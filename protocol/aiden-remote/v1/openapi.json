@@ -10281,7 +10281,8 @@
                 "stream:snapshot-reasons",
                 "approval:plain-words",
                 "chat:agent-slider",
-                "agents:worktrees"
+                "agents:worktrees",
+                "agents:background-v1"
               ]
             },
             "uniqueItems": true
@@ -10346,7 +10347,8 @@
                 "stream:snapshot-reasons",
                 "approval:plain-words",
                 "chat:agent-slider",
-                "agents:worktrees"
+                "agents:worktrees",
+                "agents:background-v1"
               ]
             },
             "uniqueItems": true
@@ -10514,7 +10516,8 @@
                 "stream:snapshot-reasons",
                 "approval:plain-words",
                 "chat:agent-slider",
-                "agents:worktrees"
+                "agents:worktrees",
+                "agents:background-v1"
               ]
             },
             "uniqueItems": true
@@ -10588,7 +10591,8 @@
                 "stream:snapshot-reasons",
                 "approval:plain-words",
                 "chat:agent-slider",
-                "agents:worktrees"
+                "agents:worktrees",
+                "agents:background-v1"
               ]
             },
             "uniqueItems": true
@@ -14643,6 +14647,13 @@
           },
           "worktree": {
             "$ref": "#/components/schemas/ChatAgentWorktree"
+          },
+          "execution": {
+            "enum": [
+              "foreground",
+              "background"
+            ],
+            "description": "Contract revision 72 (agents:background-v1): execution lane for delegated V2 agents. Emitted only when the device holds both agents:read and agents:background-v1."
           }
         },
         "allOf": [

@@ -710,8 +710,19 @@ export function createForegroundSubagentPersistenceV2(
       });
       return {
         authority: authorities.get(value.identity.runId),
-        ...(activeWorktree ? { workspaceRoot: activeWorktree.worktreeRoot } : {}),
+        ...(activeWorktree
+          ? {
+              workspaceRoot: activeWorktree.worktreeRoot,
+              hasAllocatedWorktree: true,
+              worktreeSummary: activeWorktree.summary,
+            }
+          : {}),
         ...(worktreeWarning ? { worktreeWarning } : {}),
+        markDetached: () => {
+          // Hand worktree finalization ownership over to the background runtime
+          // so foreground completion never removes or double-finalizes it.
+          allocatedWorktrees.delete(value.identity.runId);
+        },
         revalidateAuthority: async () => {
           const authority = authorities.get(value.identity.runId);
           if (

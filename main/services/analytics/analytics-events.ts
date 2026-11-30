@@ -66,7 +66,13 @@ export const ANALYTICS_EVENTS = {
   bot_created: { preset_id: id, bot_count: enumProp(...COUNT_BUCKETS), source: optional(enumProp("new", "template", "onboarding")) },
   bot_routine_ran: { trigger: RUN_TRIGGERS, result: enumProp("success", "failed") },
   scheduled_task_ran: { trigger: RUN_TRIGGERS, result: enumProp("success", "silent", "failed") },
-  subagent_launched: { role: enumProp("scout", "planner", "reviewer", "implementer", "other") },
+  subagent_launched: {
+    role: enumProp("scout", "planner", "reviewer", "implementer", "other"),
+    execution: optional(enumProp("foreground", "background")),
+  },
+  subagent_managed: {
+    action: enumProp("status", "wait", "stop", "steer", "retry", "resume", "detach"),
+  },
   skill_used: { source: enumProp("builtin", "user"), skill_id: optional(id) },
   connector_added: { preset_id: id, transport: enumProp("stdio", "http") },
   web_search_used: { search_provider: id },

@@ -7,6 +7,7 @@ import kotlinx.serialization.encodeToString
 import sbtbiswas.AidenOnTheGo.models.AidenAgentNavigation
 import sbtbiswas.AidenOnTheGo.models.AidenAgentNavigationScope
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgent
+import sbtbiswas.AidenOnTheGo.models.AidenChatAgentExecution
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentState
 import java.time.Instant
 import kotlinx.serialization.json.JsonObject
@@ -291,6 +292,31 @@ class AidenChatProgressTest {
             assertThrows(AidenRemoteContractException::class.java) {
                 AidenChatProgressCodec.parseAgentRoster(mutated)
             }
+        }
+    }
+
+    @Test
+    fun agentBackgroundDecodesSharedFixtureAndRejectsInvalidExecution() {
+        val section = fixtureRoot().getValue("agentBackground").jsonObject
+        assertEquals("agents:background-v1", section.getValue("capability").jsonPrimitive.content)
+        val rosterJson = section.getValue("agentRoster").jsonObject
+        val roster = AidenChatProgressCodec.parseAgentRoster(rosterJson)
+        val agent = roster.agents.single()
+        assertEquals(AidenChatAgentExecution.BACKGROUND, agent.execution)
+        assertEquals(AidenChatAgentState.RUNNING, agent.state)
+
+        val agentObj = rosterJson.getValue("agents").jsonArray.single().jsonObject
+        val mutated = buildJsonObject {
+            rosterJson.forEach { (k, v) -> put(k, v) }
+            put("agents", buildJsonArray {
+                add(buildJsonObject {
+                    agentObj.forEach { (k, v) -> put(k, v) }
+                    put("execution", "detached")
+                })
+            })
+        }
+        assertThrows(AidenRemoteContractException::class.java) {
+            AidenChatProgressCodec.parseAgentRoster(mutated)
         }
     }
 

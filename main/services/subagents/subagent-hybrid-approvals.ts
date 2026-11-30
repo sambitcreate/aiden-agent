@@ -122,10 +122,14 @@ export async function prepareHybridBackgroundRunGrants(
   let shellGranted = false;
 
   if (input.authority.capabilities.workspaceWrite) {
-    writeRunGrant = new SubagentRunGrantV2(input.authority, permission, input.runSignal, now);
+    // Bind the grant to the background authority's own lifetime (expiry + explicit
+    // revokeAll), NEVER the parent turn's foreground signal: stopping the parent
+    // turn after launch must not invalidate an approved background grant mid-flight.
+    // `input.runSignal` cancels only the pre-launch approval prompt below.
+    writeRunGrant = new SubagentRunGrantV2(input.authority, permission, undefined, now);
     if (permission === "full") {
       writeGranted = writeRunGrant.valid(input.authority, "full");
-    } else if (input.requestApproval) {
+    } else if (input.requestApproval && !input.runSignal?.aborted) {
       const details = buildRunGrantDetails("write", input.authority, input.workspace, input.childLabel);
       writeGranted = await writeRunGrant.ensure(input.authority, "ask", () =>
         input.requestApproval!(
@@ -144,7 +148,7 @@ export async function prepareHybridBackgroundRunGrants(
   }
 
   if (input.authority.capabilities.shell) {
-    shellRunGrant = new SubagentRunGrantV2(input.authority, permission, input.runSignal, now);
+    shellRunGrant = new SubagentRunGrantV2(input.authority, permission, undefined, now);
     if (permission === "full") {
       shellGranted = shellRunGrant.valid(input.authority, "full");
     } else if (input.requestApproval && !input.runSignal?.aborted) {

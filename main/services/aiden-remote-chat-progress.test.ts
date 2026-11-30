@@ -990,3 +990,104 @@ test("revision 71: worktree summary is projected only for agents:worktrees holde
   const legacySecond = await service.agentRoster("device-1", "chat-1");
   assert.equal(legacySecond.revision, legacyFirst.revision, "modern reads must not thrash legacy roster revision");
 });
+
+test("revision 72: background agents stay live after parent turn ends, project execution only for agents:background-v1, and support remote interrupt", async () => {
+  const stoppedCalls: Array<{ chatId: string; runId: string }> = [];
+  let backgroundState: "running" | "stopped" = "running";
+  const makeBackgroundRun = (): SubagentRunSnapshot => ({
+    version: 2,
+    runId: "run-bg-remote-1",
+    groupId: "group-bg-remote-1",
+    generationId: "generation-1",
+    childId: "child-bg-remote-1",
+    chatId: "chat-1",
+    workspaceId: "ws-1",
+    revision: backgroundState === "running" ? 2 : 3,
+    role: "implementer",
+    label: "Background refactor",
+    taskPreview: "Refactor in background",
+    state: backgroundState,
+    startedAt: 1000,
+    updatedAt: backgroundState === "running" ? 1500 : 2500,
+    ...(backgroundState === "stopped" ? { finishedAt: 2500 } : {}),
+    modelId: "model-1",
+    turns: 1,
+    tools: 2,
+    tokens: 500,
+    warnings: [],
+    depth: 1,
+    execution: "background",
+    context: "fresh",
+    authorityRevision: 1,
+  });
+  const olderLiveBackgroundRun: SubagentRunSnapshot = {
+    version: 2,
+    runId: "run-bg-older-live",
+    groupId: "group-bg-older",
+    generationId: "generation-old",
+    childId: "child-bg-older",
+    chatId: "chat-1",
+    workspaceId: "ws-1",
+    revision: 2,
+    role: "scout",
+    label: "Older background scan",
+    taskPreview: "Scan older turn",
+    state: "running",
+    startedAt: 900,
+    updatedAt: 1600,
+    modelId: "model-1",
+    turns: 1,
+    tools: 1,
+    tokens: 200,
+    warnings: [],
+    depth: 1,
+    execution: "background",
+    context: "fresh",
+    authorityRevision: 1,
+  };
+
+  const { service } = fixture({
+    readAgents: async () => [makeBackgroundRun(), olderLiveBackgroundRun],
+    stopAgent: async (target) => {
+      stoppedCalls.push(target);
+      backgroundState = "stopped";
+      return true;
+    },
+  });
+
+  // Legacy rev-<=71 client never sees background runs or `execution`
+  const legacyFirst = await service.agentRoster("device-1", "chat-1");
+  assert.deepEqual(legacyFirst.agents, []);
+
+  // Rev-72 client holding agents:background-v1 sees both current-turn and older-turn live background runs after parent turn ended
+  const modern = await service.agentRoster("device-1", "chat-1", undefined, {
+    includeBackground: true,
+  });
+  assert.equal(modern.agents.length, 2);
+  const currentBg = modern.agents.find((a) => a.label === "Background refactor");
+  const olderBg = modern.agents.find((a) => a.label === "Older background scan");
+  assert.equal(currentBg?.state, "running");
+  assert.equal(currentBg?.execution, "background");
+  assert.equal(olderBg?.state, "running");
+  assert.equal(olderBg?.execution, "background");
+
+  // Legacy rev-<=71 client without agents:background-v1 cannot interrupt hidden background runs (404)
+  await assert.rejects(
+    () => service.interruptAgent("device-1", "chat-1", currentBg!.agentId),
+    hasCode("not_found", 404),
+  );
+  assert.deepEqual(stoppedCalls, []);
+
+  // Remote interrupt stops the live background run even with no active parent turn
+  const interrupted = await service.interruptAgent("device-1", "chat-1", currentBg!.agentId, {
+    includeBackground: true,
+  });
+  assert.deepEqual(stoppedCalls, [{ chatId: "chat-1", runId: "run-bg-remote-1" }]);
+  const stoppedBg = interrupted.agents.find((a) => a.label === "Background refactor");
+  assert.equal(stoppedBg?.state, "stopped");
+  assert.equal(stoppedBg?.execution, "background");
+
+  // Legacy revision cache stayed isolated from modern background reads
+  const legacySecond = await service.agentRoster("device-1", "chat-1");
+  assert.equal(legacySecond.revision, legacyFirst.revision);
+});

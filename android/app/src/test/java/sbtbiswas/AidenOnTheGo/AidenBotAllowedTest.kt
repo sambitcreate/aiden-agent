@@ -6,6 +6,7 @@ import kotlinx.coroutines.test.*
 import sbtbiswas.AidenOnTheGo.features.bots.*
 import sbtbiswas.AidenOnTheGo.protocol.*
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
+import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsBackgroundV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsWorktrees
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestBotAllowed
 import okhttp3.OkHttpClient
@@ -181,6 +182,19 @@ class AidenBotAllowedTest {
             assertEquals("/api/aiden/v1/server", server.takeRequest().path)
             assertNull(aidenRequestAgentsWorktrees(client, agentMac(agentGranted), agentInstall.copy(deviceCapabilities=agentGranted, serverCapabilities=agentGranted)))
             assertNull(aidenRequestAgentsWorktrees(client, agentMac(agentGranted), agentInstall, stillCurrent={false}))
+            // Revision 72: agents:background-v1 negotiates alone only when offered in serverCapabilities.
+            val beforeBgRequests = server.requestCount
+            assertNull(aidenRequestAgentsBackgroundV1(client, agentMac(agentBase), agentInstall))
+            assertEquals(beforeBgRequests, server.requestCount)
+            val bgGranted = agentBase + AidenRemoteCapability.AGENTS_BACKGROUND_V1
+            server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"agents:background-v1\"]}"))
+            server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(bgGranted).copy(capabilities=bgGranted))))
+            val bgResult = aidenRequestAgentsBackgroundV1(client, agentMac(bgGranted), agentInstall)
+            assertTrue(requireNotNull(bgResult).granted!!.contains(AidenRemoteCapability.AGENTS_BACKGROUND_V1))
+            assertEquals("{\"accepts\":[\"agents:background-v1\"]}", server.takeRequest().body.readUtf8())
+            assertEquals("/api/aiden/v1/server", server.takeRequest().path)
+            assertNull(aidenRequestAgentsBackgroundV1(client, agentMac(bgGranted), agentInstall.copy(deviceCapabilities=bgGranted, serverCapabilities=bgGranted)))
+            assertNull(aidenRequestAgentsBackgroundV1(client, agentMac(bgGranted), agentInstall, stillCurrent={false}))
         } finally { server.shutdown() }
     }
 }

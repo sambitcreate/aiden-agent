@@ -6,7 +6,11 @@ import type { WorkspacePermission } from "../types.js";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { isSafeSubagentIdentifier } from "../../../renderer/shared/subagent-runs.js";
+import {
+  isSafeSubagentIdentifier,
+  type SubagentWorktreeSummary,
+} from "../../../renderer/shared/subagent-runs.js";
+import type { DetachableForegroundSubagentRun } from "./subagent-background-bridge.js";
 import { reportAnalyticsEvent } from "../analytics/analytics-report.js";
 import {
   MAX_SUBAGENT_LAUNCHES_PER_GENERATION,
@@ -14,6 +18,8 @@ import {
   MAX_SUBAGENT_TOOL_RESULT_CHARS,
   parseSubagentToolRequest,
   effectiveSubagentTaskCapabilities,
+  type SubagentExecutionMode,
+  type SubagentManagementToolAction,
   type SubagentRequestedCapabilities,
   type SubagentTaskRequest,
   type SubagentTaskResult,
@@ -153,6 +159,12 @@ export interface PreparedSubagentRun {
     bindings: readonly SubagentShellToolBindingV2[],
     runSignal?: AbortSignal,
   ) => SubagentShellGateV2;
+  /** True when this run owns an isolated worktree allocated for it. */
+  hasAllocatedWorktree?: boolean;
+  /** Initial sanitized worktree summary, when isolated. */
+  worktreeSummary?: SubagentWorktreeSummary;
+  /** Hand off ownership of this run (and any allocated worktree) to background execution. */
+  markDetached?(): void;
   /** Idempotently remove a run that never crossed the launch barrier. */
   abortPreparation(reason: Error): void | Promise<void>;
   /**
@@ -329,6 +341,22 @@ export interface SubagentSupervisorInput {
    * state. Observe-only and never awaited; absent means no hooks run.
    */
   stopHooks?: SurfaceHooks;
+  /** Allow explicit `execution: "foreground" | "background"` in `subagent` calls. */
+  allowExecution?: boolean;
+  /** Default execution mode when `execution` is omitted (`"foreground"` unless host enables background). */
+  defaultExecution?: SubagentExecutionMode;
+  /** Host bridge that launches background subagent batches and returns immediately. */
+  launchBackgroundBatch?: (params: {
+    readonly groupId: string;
+    readonly request: SubagentToolRequest;
+    readonly identities: readonly SubagentRunIdentity[];
+    readonly signal?: AbortSignal;
+  }) => Promise<string>;
+  /** Host bridge for management actions (`status|wait|stop|steer|retry|resume|detach`). */
+  manageAction?: (
+    action: SubagentManagementToolAction,
+    signal?: AbortSignal,
+  ) => Promise<string>;
   now?: () => number;
   /** Test seam for deterministic opaque-identifier allocation. */
   randomUUID?: () => string;
@@ -602,6 +630,8 @@ export class SubagentSupervisor {
   private readonly childModels = new Map<string, SubagentChildModel<ResolvedModelRuntime>>();
   /** Live child handles for foreground control-plane steering. */
   private readonly liveChildren = new Map<string, SubagentRuntimeChild>();
+  /** Live depth-1 foreground V2 runs eligible to detach into background execution. */
+  private readonly detachableRuns = new Map<string, DetachableForegroundSubagentRun>();
   private readonly liveBatchStops = new Set<(reason: Error) => number>();
   private pendingUserGuidance?: () => boolean;
 
@@ -643,6 +673,10 @@ export class SubagentSupervisor {
 
   get launchesUsed(): number {
     return this.launches;
+  }
+
+  getDetachableForegroundRun(runId: string): DetachableForegroundSubagentRun | undefined {
+    return this.detachableRuns.get(runId);
   }
 
   snapshots() {
@@ -1267,6 +1301,48 @@ export class SubagentSupervisor {
     }
   }
 
+  async manage(
+    action: SubagentManagementToolAction,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error
+        ? signal.reason
+        : new Error("Parent generation cancelled.");
+    }
+    if (!this.input.manageAction) {
+      throw new Error("Subagent management actions are unavailable for this chat.");
+    }
+    const launchesChild = action.action === "retry" || action.action === "resume";
+    if (launchesChild) {
+      if (this.clock.expired) {
+        if (this.timeLimit === "bot") return BOT_SUBAGENT_LIMIT_REACHED_RESULT;
+        throw new Error("Subagent tree deadline elapsed.");
+      }
+      if (this.treeBudgetExhausted) {
+        throw new Error(
+          "Subagent generation tree budget exhausted. Start a new parent turn with narrower tasks.",
+        );
+      }
+      if (this.launches + 1 > this.launchBudget) {
+        throw new Error(
+          `Subagent launch budget exceeded: ${this.launchBudget} children are allowed per parent response.`,
+        );
+      }
+      this.launches += 1;
+    }
+    try {
+      const output = await this.input.manageAction(action, signal);
+      reportAnalyticsEvent("subagent_managed", { action: action.action });
+      return output;
+    } catch (error) {
+      if (launchesChild) {
+        this.launches = Math.max(0, this.launches - 1);
+      }
+      throw error;
+    }
+  }
+
   async execute(
     input: SubagentToolRequest | unknown,
     signal?: AbortSignal,
@@ -1276,7 +1352,10 @@ export class SubagentSupervisor {
         ? signal.reason
         : new Error("Parent generation cancelled.");
     }
-    const request = parseSubagentToolRequest(input);
+    const request = parseSubagentToolRequest(input, {
+      allowExecution: this.input.allowExecution,
+      defaultExecution: this.input.defaultExecution,
+    });
     if (this.pendingUserGuidance?.()) {
       // The user's guidance lands when this tool call returns. Launch nothing
       // and charge no budget, so a retry after reading it can still run.
@@ -1309,6 +1388,19 @@ export class SubagentSupervisor {
         childId,
       };
     });
+    if (request.execution === "background") {
+      if (!this.input.launchBackgroundBatch) {
+        throw new Error("Background subagents are unavailable for this chat.");
+      }
+      const output = await this.input.launchBackgroundBatch({
+        groupId,
+        request,
+        identities,
+        signal,
+      });
+      this.launches += request.tasks.length;
+      return output;
+    }
     // `performance.now()` is intentionally high-resolution and therefore
     // fractional. The V2 authority contract persists its deadline budget and
     // correctly accepts only safe integers; normalize at this host-owned
@@ -1338,10 +1430,9 @@ export class SubagentSupervisor {
     }
     const deadlineMs = Math.min(this.childDeadlineMs, remainingTreeMs);
     const executionController = new AbortController();
+    const detachedChildren = new Set<number>();
     const childControllers = request.tasks.map(() => new AbortController());
-    const childSignals = childControllers.map((controller) =>
-      AbortSignal.any([executionController.signal, controller.signal]),
-    );
+    const childSignals = childControllers.map((controller) => controller.signal);
     const settledChildren = new Set<number>();
     let childrenLaunched = false;
     const interruptedResult = (task: SubagentTaskRequest, index: number) =>
@@ -1351,7 +1442,7 @@ export class SubagentSupervisor {
       if (!childrenLaunched) return 0;
       let stopped = 0;
       childControllers.forEach((controller, index) => {
-        if (controller.signal.aborted || settledChildren.has(index)) return;
+        if (detachedChildren.has(index) || controller.signal.aborted || settledChildren.has(index)) return;
         // Abort only. A queued child still dispatches and settles through
         // runPreparedTask, so its run and control records reach a terminal state.
         controller.abort(reason);
@@ -1409,6 +1500,11 @@ export class SubagentSupervisor {
       cancellationKind ??= kind;
       if (!executionController.signal.aborted)
         executionController.abort(reason);
+      childControllers.forEach((controller, index) => {
+        if (!detachedChildren.has(index) && !controller.signal.aborted) {
+          controller.abort(reason);
+        }
+      });
       treeScheduler?.cancel(reason);
       if (settlementTimer) return;
       // A child drains for up to the same grace before it hands over partial
@@ -1573,7 +1669,12 @@ export class SubagentSupervisor {
       // same cancellation immediately after the initial write settles.
       await this.input.projector?.flush();
       childrenLaunched = true;
-      for (const task of request.tasks) reportAnalyticsEvent("subagent_launched", { role: task.role });
+      for (const task of request.tasks) {
+        reportAnalyticsEvent("subagent_launched", {
+          role: task.role,
+          execution: "foreground",
+        });
+      }
       this.liveBatchStops.add(stopLiveForGuidance);
       if (this.pendingUserGuidance?.()) {
         stopLiveForGuidance(new SubagentUserGuidanceStop());
@@ -1867,27 +1968,118 @@ export class SubagentSupervisor {
               },
             });
             const childStop = childControllers[index]?.signal;
-            completedBeforeStop =
-              result.status === "completed" &&
-              !executionController.signal.aborted &&
-              !signal?.aborted &&
-              !cancellationKind &&
-              (!childStop?.aborted ||
-                childStop.reason instanceof SubagentUserGuidanceStop);
+            completedBeforeStop = detachedChildren.has(index)
+              ? result.status === "completed" && !childStop?.aborted
+              : result.status === "completed" &&
+                !executionController.signal.aborted &&
+                !signal?.aborted &&
+                !cancellationKind &&
+                (!childStop?.aborted ||
+                  childStop.reason instanceof SubagentUserGuidanceStop);
           } catch {
-            result =
-              cancellationKind === "timed_out"
+            result = detachedChildren.has(index)
+              ? childControllers[index]?.signal.aborted
+                ? interruptedResult(task, index)
+                : safeFailedResult(task)
+              : cancellationKind === "timed_out"
                 ? safeTimedOutResult(task, this.timeLimit)
                 : signal?.aborted ||
                     childControllers[index]?.signal.aborted ||
                     cancellationKind === "interrupted"
                   ? interruptedResult(task, index)
                   : safeFailedResult(task);
+          } finally {
+            this.detachableRuns.delete(identity.runId);
           }
           return { kind: "result", result };
         })();
-        const outcome = await Promise.race([childOperation, settlementSeal]);
+
+        let resolveDetached: ((detachedRunId: string) => void) | undefined;
+        const detachedSentinel = new Promise<{
+          kind: "detached";
+          detachedRunId: string;
+        }>((resolve) => {
+          resolveDetached = (detachedRunId) =>
+            resolve({ kind: "detached", detachedRunId });
+        });
+        if (preparedRun?.authority) {
+          const auth = preparedRun.authority;
+          this.detachableRuns.set(identity.runId, {
+            runId: identity.runId,
+            groupId,
+            authority: auth,
+            task,
+            runtime: childModels[index]?.runtime ?? this.input.runtime,
+            thinkingLevel:
+              childModels[index]?.selection.effort ?? this.input.thinkingLevel,
+            workspaceRoot: preparedRun.workspaceRoot ?? this.input.workspaceRoot,
+            hasAllocatedWorktree: Boolean(preparedRun.hasAllocatedWorktree),
+            ...(preparedRun.worktreeSummary
+              ? { worktreeSummary: preparedRun.worktreeSummary }
+              : {}),
+            hasUpfrontBackgroundGrants: false,
+            waitForResult: async (bgSignal: AbortSignal) => {
+              const onBgAbort = () => {
+                if (!childControllers[index]!.signal.aborted) {
+                  childControllers[index]!.abort(
+                    bgSignal.reason instanceof Error
+                      ? bgSignal.reason
+                      : new Error("Background subagent stopped."),
+                  );
+                }
+              };
+              if (bgSignal.aborted) onBgAbort();
+              else bgSignal.addEventListener("abort", onBgAbort, { once: true });
+              try {
+                const settled = await childOperation;
+                const finalDetachedResult = settled.result;
+                this.liveChildren.delete(identity.runId);
+                this.recordings?.settle(
+                  identity.runId,
+                  transcriptStatus(finalDetachedResult.status),
+                );
+                await Promise.resolve(
+                  preparedRun.complete(finalDetachedResult),
+                ).catch(() => undefined);
+                return finalDetachedResult;
+              } finally {
+                bgSignal.removeEventListener("abort", onBgAbort);
+              }
+            },
+            steer: (instruction: string) => {
+              this.liveChildren.get(identity.runId)?.steer?.(instruction);
+            },
+            cancel: (reason?: Error) => {
+              if (!childControllers[index]!.signal.aborted) {
+                childControllers[index]!.abort(
+                  reason ?? new Error("Background subagent stopped."),
+                );
+              }
+            },
+            markDetached: (detachedRunId: string) => {
+              detachedChildren.add(index);
+              this.detachableRuns.delete(identity.runId);
+              preparedRun.markDetached?.();
+              resolveDetached?.(detachedRunId);
+            },
+          });
+        }
+
+        const outcome = await Promise.race([
+          childOperation,
+          settlementSeal,
+          detachedSentinel,
+        ]);
         settledChildren.add(index);
+        if (outcome.kind === "detached") {
+          return {
+            role: task.role,
+            label: task.label,
+            status: "completed",
+            summary: `Detached into background run ${outcome.detachedRunId}.`,
+          };
+        }
+        this.detachableRuns.delete(identity.runId);
         if (outcome.kind === "sealed") recordCleanupFailure(identity.runId);
         if (
           !cancellationKind &&

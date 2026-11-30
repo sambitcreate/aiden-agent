@@ -99,6 +99,7 @@ export interface SubagentRuntimeChild {
 }
 
 interface RegisteredSubagentChild {
+  runId?: string;
   agent: PiAgentRuntimeHarness;
   cancellation: AbortController;
   completion: Promise<PiRuntimeTerminalOutcome> | null;
@@ -390,6 +391,7 @@ export class SubagentRuntimeRegistry {
       },
     });
     entry = {
+      ...(spec.runId ? { runId: spec.runId } : {}),
       agent,
       cancellation,
       completion: null,
@@ -627,6 +629,54 @@ export class SubagentRuntimeRegistry {
         execution !== "background" && authority.generationId === generationId,
       new Error("The parent generation was cancelled."),
     );
+  }
+
+  /**
+   * Transition an active foreground child into the background execution lane so
+   * parent-turn completion and `abortGeneration` no longer abort it, while
+   * `abortChat`, `abortWorkspace`, and `shutdown` still terminate it.
+   */
+  detachToBackground(
+    scope: { readonly chatId: string; readonly workspaceId: string },
+    runId: string,
+  ): boolean {
+    for (const entry of this.children.values()) {
+      if (
+        entry.runId === runId &&
+        entry.authority.chatId === scope.chatId &&
+        entry.authority.workspaceId === scope.workspaceId &&
+        entry.execution === "foreground" &&
+        !entry.closed &&
+        !entry.cancellation.signal.aborted
+      ) {
+        entry.execution = "background";
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Roll back `detachToBackground` if background launch fails before handing
+   * the child over to the background coordinator.
+   */
+  reattachToForeground(
+    scope: { readonly chatId: string; readonly workspaceId: string },
+    runId: string,
+  ): boolean {
+    for (const entry of this.children.values()) {
+      if (
+        entry.runId === runId &&
+        entry.authority.chatId === scope.chatId &&
+        entry.authority.workspaceId === scope.workspaceId &&
+        entry.execution === "background" &&
+        !entry.closed
+      ) {
+        entry.execution = "foreground";
+        return true;
+      }
+    }
+    return false;
   }
 
   async shutdown(graceMs = DEFAULT_SHUTDOWN_GRACE_MS): Promise<boolean> {

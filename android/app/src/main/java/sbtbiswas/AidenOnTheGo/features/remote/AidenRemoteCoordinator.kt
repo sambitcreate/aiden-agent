@@ -192,6 +192,20 @@ internal suspend fun aidenRequestAgentsWorktrees(
     client, stillCurrent
 )
 
+/**
+ * Revision 72: `agents:background-v1`, asked for alone when the host offers it so delegated agent
+ * roster entries carry live background agents and optional `execution` beside `agents:read`.
+ */
+internal suspend fun aidenRequestAgentsBackgroundV1(
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_BACKGROUND_V1, server, installation)) {
+        listOf(AidenRemoteCapability.AGENTS_BACKGROUND_V1)
+    } else emptyList(),
+    client, stillCurrent
+)
+
 internal fun aidenShouldRequestBotAccessRequests(server: AidenServer, installation: AidenInstallation): Boolean =
     aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_ACCESS_REQUESTS, server, installation)
 
@@ -919,6 +933,8 @@ class AidenRemoteCoordinator(
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestApprovalPlainWords)
                 // Revision 71: sanitized subagent worktree summaries on delegated agent rosters.
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsWorktrees)
+                // Revision 72: live background subagents and execution metadata on delegated agent rosters.
+                negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsBackgroundV1)
                 if (!isCurrent(generation, installation.id, newClient)) return@launch
                 installationStore.updateServerCapabilities(
                     instanceId = installation.instanceId,

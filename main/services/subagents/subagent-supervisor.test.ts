@@ -3790,7 +3790,13 @@ test("each foreground subagent counts once, and a batch over budget counts nothi
   });
   const batch = request(["1", "2"]);
   await supervisor.execute(batch);
-  assert.deepEqual(sent, batch.tasks.map((task) => ({ event: "subagent_launched", props: { role: task.role } })));
+  assert.deepEqual(
+    sent,
+    batch.tasks.map((task) => ({
+      event: "subagent_launched",
+      props: { role: task.role, execution: "foreground" },
+    })),
+  );
 
   sent.length = 0;
   await assert.rejects(supervisor.execute(request(["3"])), /launch budget exceeded/i);

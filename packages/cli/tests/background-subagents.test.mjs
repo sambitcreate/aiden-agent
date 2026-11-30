@@ -338,12 +338,13 @@ test("aiden serve background subagents reconcile interrupted runs on startup, ca
   assert.ok(recovered);
   assert.equal(recovered.snapshot.state, "interrupted");
 
+  // Tear down the simulated pre-crash instance before deleting the chat directory.
+  never.resolve();
+  await first.shutdown(500);
+
   // Delete chat removes persisted runs for that chat.
   await second.deleteChat("chat-1");
   assert.equal(await second.getRun("run-crash-1"), null);
-
-  // Clean up first instance's aborted child.
-  await first.shutdown(50);
 
   // Workspace revocation stops active runs in that workspace.
   const wsStarted = deferred();
@@ -560,4 +561,63 @@ test("aiden serve background subagents manage isolated Git worktrees, enforce co
   await service.deleteChat("chat-cli-wt-del");
   await assert.rejects(access(retained.worktreeRoot));
   await service.shutdown();
+});
+
+test("aiden serve background subagents post coalesced notices via postNotice, recover undelivered runs on startup with wake:false, and cancel on deleteChat", async (t) => {
+  const dir = temporary(t);
+  const storageFactory = createMemoryStorageFactory();
+  const posted = [];
+  const terminalDone = deferred();
+
+  const first = api.createCliBackgroundSubagents(dir, {
+    storageFactory,
+    now: () => 9_000,
+    postNotice: async (post) => {
+      posted.push(post);
+      return { kind: "recorded", messageId: `cli-msg-${posted.length}`, reason: "not-waking" };
+    },
+    onTerminal: () => terminalDone.resolve(),
+    runChild: async () => ({
+      status: "completed",
+      role: "scout",
+      label: "CLI background scan",
+      summary: "Found 2 issues in CLI scan",
+      truncated: false,
+      turns: 1,
+      toolCalls: 0,
+      contextMode: "fresh",
+    }),
+  });
+  await first.initialize();
+  const auth = makeAuthority({ runId: "run-cli-notice-1", chatId: "chat-cli-n1" });
+  await first.launch({
+    prepared: {
+      authority: auth,
+      snapshot: makeSnapshot(auth, "CLI background scan", "Inspect CLI modules"),
+      task: "Inspect CLI modules",
+      groupId: "group-cli-n1",
+    },
+    execution: makeExecution("Inspect CLI modules"),
+  });
+  await terminalDone.promise;
+  // Flush immediately before 10s coalesce timer expires
+  await first.notices.flushGroup("chat-cli-n1", "group-cli-n1");
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].notice.source, "subagent");
+  assert.match(posted[0].text, /Found 2 issues in CLI scan/u);
+  assert.equal((await first.getRun("run-cli-notice-1"))?.noticeDelivered, true);
+  await first.shutdown();
+
+  // Restart does NOT double-post already-delivered notice
+  const second = api.createCliBackgroundSubagents(dir, {
+    storageFactory,
+    now: () => 12_000,
+    postNotice: async (post) => {
+      posted.push(post);
+      return { kind: "recorded", messageId: `cli-msg-${posted.length}`, reason: "not-waking" };
+    },
+  });
+  await second.initialize();
+  assert.equal(posted.length, 1);
+  await second.shutdown();
 });

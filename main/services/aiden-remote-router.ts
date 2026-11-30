@@ -93,6 +93,7 @@ import {
   AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CAPABILITIES,
   AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
   AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES,
+  AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES,
   AIDEN_REMOTE_CHAT_SUMMARY_MAX_CURSOR_LENGTH,
   AIDEN_REMOTE_CHAT_SUMMARY_MAX_LIMIT,
   AIDEN_REMOTE_CHAT_TASKS_FEATURE,
@@ -279,7 +280,7 @@ export interface AidenRemoteRouterDependencies {
       deviceId: string,
       chatId: string,
       turnId?: string,
-      options?: { includeWorktrees?: boolean },
+      options?: { includeWorktrees?: boolean; includeBackground?: boolean },
     ): Promise<AidenRemoteChatAgentRoster>;
     /**
      * Stop one running delegated agent addressed by its public `agentId`
@@ -292,7 +293,7 @@ export interface AidenRemoteRouterDependencies {
       deviceId: string,
       chatId: string,
       agentId: string,
-      options?: { includeWorktrees?: boolean },
+      options?: { includeWorktrees?: boolean; includeBackground?: boolean },
     ): Promise<AidenRemoteChatAgentRoster>;
     readonly supportsAgentInterrupt?: boolean;
     /**
@@ -2133,6 +2134,30 @@ function holdsAgentWorktrees(
     progressCapabilitySupported(dependencies, "agents:read")
   );
 }
+/** Revision 72: a roster reader that also accepts background execution metadata. */
+function holdsAgentBackground(
+  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
+  dependencies: AidenRemoteRouterDependencies,
+): boolean {
+  return (
+    device.acceptsProgressCapabilities === true &&
+    device.capabilities.has("agents:read") &&
+    device.capabilities.has("agents:background-v1") &&
+    progressCapabilitySupported(dependencies, "agents:read")
+  );
+}
+function agentRosterOptions(
+  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
+  dependencies: AidenRemoteRouterDependencies,
+): { includeWorktrees?: boolean; includeBackground?: boolean } | undefined {
+  const includeWorktrees = holdsAgentWorktrees(device, dependencies);
+  const includeBackground = holdsAgentBackground(device, dependencies);
+  if (!includeWorktrees && !includeBackground) return undefined;
+  return {
+    ...(includeWorktrees ? { includeWorktrees: true } : {}),
+    ...(includeBackground ? { includeBackground: true } : {}),
+  };
+}
 /** Revision 61: the Mac's approval mode and rules page. */
 function approvalSettingsWired(dependencies: AidenRemoteRouterDependencies): boolean {
   return dependencies.approvalSettings !== undefined;
@@ -2461,6 +2486,11 @@ function advertisedServerCapabilities(
     ...(device.acceptsProgressCapabilities === true &&
     progressCapabilitySupported(dependencies, "agents:read")
       ? AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES
+      : []),
+    // Revision 72: background subagent execution metadata on agent roster entries; pairs with agents:read.
+    ...(device.acceptsProgressCapabilities === true &&
+    progressCapabilitySupported(dependencies, "agents:read")
+      ? AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES
       : []),
     // Desktop-only: phones and tablets are never told this vocabulary exists.
     ...((device.type === "mac" || device.type === "linux") &&
@@ -2983,6 +3013,11 @@ export function createAidenRemoteRequestHandler(
             // Revision 71: display-only worktree metadata on agent roster entries; pairs with agents:read.
             if (!progressCapabilitySupported(dependencies, "agents:read")) {
               throw new AidenRemoteServiceError("not_found", "Agent worktree metadata is unavailable on this Aiden installation.", 404);
+            }
+          } else if ((AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES as readonly string[]).includes(capability)) {
+            // Revision 72: background subagent execution metadata; pairs with agents:read.
+            if (!progressCapabilitySupported(dependencies, "agents:read")) {
+              throw new AidenRemoteServiceError("not_found", "Background agent progress is unavailable on this Aiden installation.", 404);
             }
           } else if (capability === "simulators:control") {
             // Refuse non-desktops first so they never learn whether this Mac has simulators.
@@ -5061,7 +5096,7 @@ export function createAidenRemoteRequestHandler(
             device.id,
             chatAgentsMatch[1]!,
             agentsQuery.turnId,
-            holdsAgentWorktrees(device, dependencies) ? { includeWorktrees: true } : undefined,
+            agentRosterOptions(device, dependencies),
           ),
         );
         return;
@@ -5089,7 +5124,7 @@ export function createAidenRemoteRequestHandler(
               device.id,
               chatId!,
               agentId!,
-              holdsAgentWorktrees(device, dependencies) ? { includeWorktrees: true } : undefined,
+              agentRosterOptions(device, dependencies),
             )),
         );
         return;
@@ -5166,6 +5201,9 @@ export function createAidenRemoteRequestHandler(
         if (canReadAgents) progressGrants.add("agents:read");
         if (canReadAgents && device.capabilities.has("agents:worktrees")) {
           progressGrants.add("agents:worktrees");
+        }
+        if (canReadAgents && device.capabilities.has("agents:background-v1")) {
+          progressGrants.add("agents:background-v1");
         }
         if (canReadControls) progressGrants.add("app-controls:read");
         const progressEpoch = request.headers["aiden-progress-epoch"];

@@ -448,7 +448,18 @@ export const AIDEN_REMOTE_AGENT_SLIDER_CONTRACT_REVISION = 70 as const;
  * never cross the wire, and closed revision-<=70 decoders never receive `worktree`.
  */
 export const AIDEN_REMOTE_AGENT_WORKTREES_CONTRACT_REVISION = 71 as const;
-export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_AGENT_WORKTREES_CONTRACT_REVISION;
+/**
+ * Contract revision 72 (`agents:background-v1`, an opt-in display capability that
+ * pairs with `agents:read`): delegated agent entries in `GET /chats/{chatId}/agents`,
+ * `POST /chats/{chatId}/agents/{agentId}/interrupt`, and `agents_update` SSE
+ * events include live background subagents and may carry an optional `execution`
+ * field (`"foreground" | "background"`), remote `interrupt` stops live background
+ * runs even after the parent turn ends, and `source: "subagent"` completion notices
+ * project as sanitized single-line display text. Closed revision-<=71 decoders
+ * never receive `execution`.
+ */
+export const AIDEN_REMOTE_AGENT_BACKGROUND_CONTRACT_REVISION = 72 as const;
+export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_AGENT_BACKGROUND_CONTRACT_REVISION;
 export const AIDEN_REMOTE_BASE_PATH = "/api/aiden/v1" as const;
 export const AIDEN_REMOTE_MAX_SSE_FRAME_BYTES = 1_048_576;
 export const AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES = 1_048_576;
@@ -812,6 +823,14 @@ export const AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES = ["chat:agent-slider"] as c
 export const AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES = ["agents:worktrees"] as const;
 
 /**
+ * Contract revision 72: a device holding `agents:background-v1` (with
+ * `agents:read`) receives live background subagents and optional `execution`
+ * (`"foreground" | "background"`) on delegated agent roster entries and
+ * `agents_update` events. Display-only, grants no authority of its own.
+ */
+export const AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES = ["agents:background-v1"] as const;
+
+/**
  * Every opt-in a paired device may persist. Each changes what a device is
  * shown; `chat:jobs` also opens its two routes, which still need the chat
  * grant (`chat:read`, `chat:write`); `attachments:raw` opens a second body
@@ -834,6 +853,7 @@ export const AIDEN_REMOTE_OPT_IN_CAPABILITIES = [
   ...AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES,
 ] as const;
 
 /** Vocabulary a paired device may add after pairing through `POST /device/capabilities`. */
@@ -870,6 +890,7 @@ export const AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES = [
   ...AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteNegotiableCapability =
@@ -910,6 +931,7 @@ export const AIDEN_REMOTE_CAPABILITIES = [
   ...AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteCapability = (typeof AIDEN_REMOTE_CAPABILITIES)[number];
@@ -1405,6 +1427,10 @@ export interface AidenRemoteChatAgentWorktree {
   statLine?: string;
 }
 
+export const AIDEN_REMOTE_CHAT_AGENT_EXECUTIONS = ["foreground", "background"] as const;
+export type AidenRemoteChatAgentExecution =
+  (typeof AIDEN_REMOTE_CHAT_AGENT_EXECUTIONS)[number];
+
 /**
  * One delegated-agent record in the public roster. `agentId` is a
  * projection-minted public identifier; private run/session/group/generation/
@@ -1433,6 +1459,8 @@ export interface AidenRemoteChatAgent {
   warnings?: string[];
   /** Contract revision 71, only for devices holding `agents:worktrees` with `agents:read`. */
   worktree?: AidenRemoteChatAgentWorktree;
+  /** Contract revision 72, only for devices holding `agents:background-v1` with `agents:read`. */
+  execution?: AidenRemoteChatAgentExecution;
 }
 
 /**
@@ -2616,6 +2644,8 @@ export interface AidenRemoteContractFixture {
   agentSlider?: AidenRemoteAgentSliderFixture;
   /** Revision 71 (`agents:worktrees`): an agent roster carrying sanitized worktree metadata. */
   agentWorktrees?: AidenRemoteAgentWorktreesFixture;
+  /** Revision 72 (`agents:background-v1`): a roster with background execution and a completion notice projection. */
+  agentBackground?: AidenRemoteAgentBackgroundFixture;
   taskProgress: AidenRemoteChatTaskProgress;
   agentRoster: AidenRemoteChatAgentRoster;
   agentInterrupt: AidenRemoteChatAgentInterruptFixture;
@@ -5284,6 +5314,7 @@ function parseAidenRemoteChatAgent(
       "error",
       "warnings",
       "worktree",
+      "execution",
     ],
     `${label} agent`,
   );
@@ -5391,6 +5422,9 @@ function parseAidenRemoteChatAgent(
   const worktree = hasOwn(value, "worktree")
     ? parseAidenRemoteChatAgentWorktree(value.worktree, `${label} agent worktree`)
     : undefined;
+  const execution = hasOwn(value, "execution")
+    ? enumMember(value.execution, AIDEN_REMOTE_CHAT_AGENT_EXECUTIONS, `${label} agent execution`)
+    : undefined;
   return {
     agentId,
     ...(parentAgentId === undefined ? {} : { parentAgentId }),
@@ -5413,6 +5447,7 @@ function parseAidenRemoteChatAgent(
     ...(error === undefined ? {} : { error }),
     ...(warnings === undefined ? {} : { warnings }),
     ...(worktree === undefined ? {} : { worktree }),
+    ...(execution === undefined ? {} : { execution }),
   };
 }
 
@@ -8928,6 +8963,15 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
     }
     agentWorktrees = parseAgentWorktreesFixture(value.agentWorktrees);
   }
+  let agentBackground: AidenRemoteAgentBackgroundFixture | undefined;
+  if (value.agentBackground !== undefined) {
+    if (contractRevision < AIDEN_REMOTE_AGENT_BACKGROUND_CONTRACT_REVISION) {
+      throw new Error(
+        `Agent background fixtures require contract revision ${AIDEN_REMOTE_AGENT_BACKGROUND_CONTRACT_REVISION}.`,
+      );
+    }
+    agentBackground = parseAgentBackgroundFixture(value.agentBackground);
+  }
   let voiceInput: AidenRemoteVoiceInputFixture | undefined;
   if (value.voiceInput !== undefined) {
     if (contractRevision < AIDEN_REMOTE_VOICE_INPUT_CONTRACT_REVISION) {
@@ -9082,6 +9126,7 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
     ...(streamRecovery ? { streamRecovery } : {}),
     ...(agentSlider ? { agentSlider } : {}),
     ...(agentWorktrees ? { agentWorktrees } : {}),
+    ...(agentBackground ? { agentBackground } : {}),
   };
 }
 
@@ -9271,6 +9316,35 @@ function parseAgentWorktreesFixture(value: unknown): AidenRemoteAgentWorktreesFi
   }
   return {
     capability: AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES[0],
+    agentRoster,
+  };
+}
+
+export interface AidenRemoteAgentBackgroundFixture {
+  capability: (typeof AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES)[number];
+  agentRoster: AidenRemoteChatAgentRoster;
+}
+
+function parseAgentBackgroundFixture(value: unknown): AidenRemoteAgentBackgroundFixture {
+  const section = requiredFixtureRecord(value, "Agent background fixture", [
+    "capability",
+    "agentRoster",
+  ]);
+  if (section.capability !== AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES[0]) {
+    throw new Error("Agent background fixture must name agents:background-v1.");
+  }
+  const agentRoster = parseAidenRemoteChatAgentRoster(
+    section.agentRoster,
+    "Agent background fixture roster",
+  );
+  if (
+    agentRoster.availability !== "ready" ||
+    !agentRoster.agents.some((agent) => agent.execution === "background")
+  ) {
+    throw new Error("Agent background fixture must include at least one background agent.");
+  }
+  return {
+    capability: AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES[0],
     agentRoster,
   };
 }

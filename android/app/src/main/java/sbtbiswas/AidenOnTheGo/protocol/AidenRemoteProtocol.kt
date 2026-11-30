@@ -728,6 +728,7 @@ data class AidenRemoteCapability(val rawValue: String) {
          * pairs with `agents:read`, and asked for alone so older hosts do not reject negotiation.
          */
         val AGENTS_WORKTREES = AidenRemoteCapability("agents:worktrees")
+        val AGENTS_BACKGROUND_V1 = AidenRemoteCapability("agents:background-v1")
 
         val V1_KNOWN = listOf(
             SERVER_READ, CHAT_READ, CHAT_WRITE, APPROVAL_RESPOND,
@@ -789,13 +790,16 @@ data class AidenRemoteCapability(val rawValue: String) {
         /** Revision 71: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
         val PHONE_AGENTS_WORKTREES = listOf(AGENTS_WORKTREES)
 
+        /** Revision 72: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        val PHONE_AGENTS_BACKGROUND_V1 = listOf(AGENTS_BACKGROUND_V1)
+
         /** Every grant `POST /device/capabilities` may add. */
         val NEGOTIABLE = PROGRESS + PHONE_RUNS + PHONE_SIMULATORS + PHONE_BOT_CARDS + PHONE_BOT_ACTIVITY +
             PHONE_BOT_HANDOFFS + PHONE_SCHEDULE_CARDS + PHONE_BOT_IMAGES + PHONE_BOT_ISSUES + PHONE_CHAT_JOBS +
             PHONE_ATTACHMENTS_RAW + PHONE_CHAT_NEW_WORKTREE + PHONE_CHAT_CONTINUE_IN_NEW_CHAT +
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
-            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_AGENTS_WORKTREES
+            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1
 
         /** The pairing vocabulary plus the negotiable phone-scoped subsets. */
         val PHONE_KNOWN = V1_KNOWN + PHONE_RUNS + PHONE_SIMULATORS + PHONE_BOT_CARDS + PHONE_BOT_ACTIVITY +
@@ -803,7 +807,7 @@ data class AidenRemoteCapability(val rawValue: String) {
             PHONE_ATTACHMENTS_RAW + PHONE_CHAT_NEW_WORKTREE + PHONE_CHAT_CONTINUE_IN_NEW_CHAT +
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
-            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_AGENTS_WORKTREES
+            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1
     }
 }
 

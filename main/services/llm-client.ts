@@ -386,6 +386,7 @@ import {
   subagentWorkspaceWriteAllowedForGeneration,
 } from "./subagents/eligibility.js";
 import {
+  subagentBackgroundEnabled,
   subagentChildMcpEnabled,
   subagentChildMcpMutationsEnabled,
   subagentChildDelegationEnabled,
@@ -405,8 +406,10 @@ import { subagentRuntimeRegistry } from "./subagents/child-agent-runtime.js";
 import { subagentControlMainV2 } from "./subagents/subagent-control-main.js";
 import {
   backgroundSubagentMain,
+  backgroundSubagentNoticesMain,
   subagentWorktreeManagerMain,
 } from "./subagents/background-subagent-main.js";
+import { createSubagentBackgroundBridge } from "./subagents/subagent-background-bridge.js";
 import { resolveProductionSubagentMcpInventory } from "./subagents/subagent-mcp-inventory-production.js";
 import {
   projectRequestableSubagentMcpInventoryV2,
@@ -1981,7 +1984,98 @@ async function prepareGeneration(
   const subagentModelOptions = subagentModelPolicy
     ? subagentModelToolOptions(subagentModelPolicy)
     : undefined;
-  const subagentSupervisor =
+  const subagentChildModelResolver = subagentModelPolicy
+    ? createSubagentChildModelResolver({
+        policy: subagentModelPolicy,
+        parentRuntime: runtime,
+        savedEffort: (providerId, modelId) =>
+          savedThinkingLevelFor(settings, providerId, modelId),
+        resolveRuntime: (providerId, modelId, modelSignal) =>
+          resolveModelRuntime(providerId, modelId, modelSignal, chat.id),
+      })
+    : undefined;
+  // Static per-chat flag: Bots, Temporary Quick Chats (`ephemeral`), and owned
+  // chats stay strictly foreground; ordinary desktop workspace chats default to
+  // background execution when V2 & background flags are on.
+  const subagentBackgroundAvailable =
+    !botContext &&
+    !chat.botId &&
+    chat.owner === undefined &&
+    chat.ephemeral !== true &&
+    subagentRunStore.selection === "v2" &&
+    subagentBackgroundEnabled();
+  let subagentSupervisor: SubagentSupervisor | undefined;
+  const subagentBackgroundBridge =
+    allowSubagents && folderPath && workspace?.id && subagentBackgroundAvailable
+      ? createSubagentBackgroundBridge({
+          store: subagentRunStore,
+          generationId: streamId,
+          chatId: params.chatId,
+          workspace,
+          runtime: { ...runtime, model },
+          thinkingLevel,
+          ownerDocumentId: getOwner().documentId,
+          getOwnerDocumentId: () => getOwner().documentId,
+          permission: workspace.permission,
+          generationPermission: permission,
+          inheritedCeiling: subagentReadCeiling,
+          writeEnabled: subagentWriteEnabled,
+          webEnabled: subagentWebEnabled,
+          shellEnabled: subagentShellEnabled,
+          shellBinary: subagentShellEnabled ? subagentShellBinary : undefined,
+          mcpInventory: subagentMcpInventory,
+          mcpMutationsEnabled: childMcpMutationsRollout,
+          mcpMutationHost: productionSubagentMcpMutationHost,
+          compactionEngine: compactionEngineFrom(settings.compactionEngine),
+          compactionModelOverrides: settings.compactionModelOverrides,
+          selectChildModel: subagentChildModelResolver,
+          requestApproval: (descriptor, approvalSignal, approvalOwnerDocumentId) => {
+            notifySubagentApproval?.();
+            return approvals
+              .request(descriptor, approvalSignal, approvalOwnerDocumentId)
+              .then((outcome) => outcome === "allowed");
+          },
+          currentWorkspace: (workspaceId) => configStore.getWorkspace(workspaceId),
+          validateWorkspace: assertManagedWorktreeAdmission,
+          chatExists: async (id) => Boolean(await chatStore.getMeta(id)),
+          workspaceOperationRegistry,
+          backgroundRuntime: backgroundSubagentMain,
+          worktreeManager: subagentWorktreeManagerMain,
+          notices: backgroundSubagentNoticesMain,
+          isBackgroundEnabled: subagentBackgroundEnabled,
+          isWorktreeEnabled: subagentWorktreeEnabled,
+          readPriorTranscript: async (runId) => {
+            const transcript = await subagentTranscriptStore.read(params.chatId, runId);
+            if (!transcript) return undefined;
+            return transcript.entries
+              .map((entry) => (entry.kind === "task" ? `Task: ${entry.text}` : entry.text))
+              .filter(Boolean)
+              .join("\n\n");
+          },
+          stopRun: (scope, runId) => subagentControlMainV2.stopForChat(scope, runId),
+          steerRun: async (scope, runId, instruction) => {
+            const res = await subagentControlMainV2.executeForDocument(
+              { ...scope, ownerDocumentId: getOwner().documentId },
+              {
+                version: 2,
+                action: "steer",
+                runId,
+                instruction,
+              },
+            );
+            if (res.action !== "steer") {
+              throw new Error("Subagent steer returned an unexpected result.");
+            }
+            return { snapshot: res.snapshot };
+          },
+          detachForegroundRun: (runId) => subagentSupervisor?.getDetachableForegroundRun(runId),
+          detachRuntimeChild: (scope, runId) =>
+            subagentRuntimeRegistry.detachToBackground(scope, runId),
+          reattachRuntimeChild: (scope, runId) =>
+            subagentRuntimeRegistry.reattachToForeground(scope, runId),
+        })
+      : undefined;
+  subagentSupervisor =
     allowSubagents && folderPath && workspace?.id
       ? new SubagentSupervisor({
           compactionEngine: compactionEngineFrom(settings.compactionEngine),
@@ -1998,6 +2092,10 @@ async function prepareGeneration(
           workspaceRoot: folderPath,
           permission: toolPermission,
           inheritedCeiling: subagentReadCeiling,
+          allowExecution: subagentBackgroundAvailable,
+          defaultExecution: subagentBackgroundAvailable ? "background" : "foreground",
+          launchBackgroundBatch: subagentBackgroundBridge?.launchBackgroundBatch,
+          manageAction: subagentBackgroundBridge?.manage,
           loadPersistedChatForFork: async (forkSignal) => {
             if (subagentRunStore.selection !== "v2") {
               throw new Error("Forked subagent context is unavailable during V1 rollback.");
@@ -2019,16 +2117,7 @@ async function prepareGeneration(
             return persisted;
           },
           prepareRun: subagentPersistence?.prepareRun,
-          selectChildModel: subagentModelPolicy
-            ? createSubagentChildModelResolver({
-                policy: subagentModelPolicy,
-                parentRuntime: runtime,
-                savedEffort: (providerId, modelId) =>
-                  savedThinkingLevelFor(settings, providerId, modelId),
-                resolveRuntime: (providerId, modelId, modelSignal) =>
-                  resolveModelRuntime(providerId, modelId, modelSignal, chat.id),
-              })
-            : undefined,
+          selectChildModel: subagentChildModelResolver,
           modelOptions: subagentModelOptions,
           healthMetrics: subagentHealthMetrics,
           // One supervisor per reply: a Bot reply's helpers get 60 minutes from
@@ -2123,6 +2212,9 @@ async function prepareGeneration(
   // The person sent in a lead chat: its started chats' endings may wake it
   // again after a Stop (Phase 5, D4). A scheduled run posting here is not them.
   const personWroteTurn = personWroteChatTurn(options.usageSource, turnAudience);
+  if (params.chatId && personWroteTurn) {
+    backgroundSubagentNoticesMain.resumeChat(params.chatId);
+  }
   if (params.chatId && chatLineage && !chatLineage.startedBy && personWroteTurn) {
     (await import("./chat-orchestration/child-chats-main.js")).leadChatResumed(params.chatId);
   }
@@ -2417,6 +2509,7 @@ async function prepareGeneration(
                 mcpMutationsDeclared: childMcpMutationsRollout,
                 modelChoiceDeclared: subagentModelPolicy?.overridesAllowed === true,
                 worktreeDeclared: !botContext && subagentWorktreeEnabled(),
+                backgroundDeclared: subagentBackgroundAvailable,
               },
             )
         : undefined,
@@ -7306,8 +7399,10 @@ export const llmClient = {
     subagentRuntimeRegistry.abortGeneration(streamId);
     approvals.cancelStream(streamId);
     logger.info("pi", `Generation ${streamId} cancellation requested (${origin}).`);
-    // The person's Stop in a lead chat also stops the chats it started (Phase 5, D4).
+    // The person's Stop in a lead chat also stops the chats it started (Phase 5, D4)
+    // and quiets pending background subagent notices/wakeups until the person sends again.
     if (origin === "user_stop" && stoppedChatId) {
+      backgroundSubagentNoticesMain.quietChat(stoppedChatId);
       void import("./chat-orchestration/child-chats-main.js")
         .then(({ leadChatStopped }) => leadChatStopped(stoppedChatId))
         .catch((error: unknown) => logger.warn("chat-orchestration", "Could not stop a lead chat's started chats.", error));
@@ -7397,6 +7492,7 @@ export const llmClient = {
   async cancelChat(chatId: string): Promise<void> {
     await btwService.forget(chatId);
     cancelChatGenerations(chatId, "chat_deletion");
+    backgroundSubagentNoticesMain.chatDeleted(chatId);
     await backgroundSubagentMain.chatDeleted(chatId);
     if (!(await waitForChatSettlement(chatId, () => this.isChatBusy(chatId)))) {
       throw new Error("Aiden could not stop this chat before deletion.");

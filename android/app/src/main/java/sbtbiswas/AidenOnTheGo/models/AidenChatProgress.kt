@@ -123,6 +123,12 @@ data class AidenChatAgentWorktree(
     val statLine: String? = null
 )
 
+@Serializable
+enum class AidenChatAgentExecution {
+    @SerialName("foreground") FOREGROUND,
+    @SerialName("background") BACKGROUND
+}
+
 /**
  * Public agent metadata only. `taskPreview`, `error`, and `warnings` are wire
  * contract fields retained for strict decoding, but the Android UI deliberately
@@ -150,7 +156,8 @@ data class AidenChatAgent(
     val notices: List<AidenChatAgentNotice>? = null,
     val error: String? = null,
     val warnings: List<String>? = null,
-    val worktree: AidenChatAgentWorktree? = null
+    val worktree: AidenChatAgentWorktree? = null,
+    val execution: AidenChatAgentExecution? = null
 ) {
     val isTerminal: Boolean
         get() = state in setOf(
@@ -494,7 +501,7 @@ object AidenChatProgressCodec {
 
     private fun parseAgent(element: JsonElement, label: String): AidenChatAgent {
         val obj = element.asObject(label)
-        assertExactKeys(obj, setOf("agentId", "parentAgentId", "depth", "revision", "role", "label", "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt", "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings", "worktree"), label)
+        assertExactKeys(obj, setOf("agentId", "parentAgentId", "depth", "revision", "role", "label", "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt", "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings", "worktree", "execution"), label)
         val agentId = obj.requiredIdentifier("agentId", label, identifierPattern, AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
         val parentAgentId = obj.optionalIdentifier("parentAgentId", label)
         val depth = obj.requiredInt("depth", label)
@@ -541,6 +548,13 @@ object AidenChatProgressCodec {
         if (!terminal && (error != null || !warnings.isNullOrEmpty())) invalid("$label terminal fields")
         if (!terminal && parsedNotices?.contains(AidenChatAgentNotice.REPORT_TRUNCATED) == true) invalid("$label notices")
         val worktree = obj["worktree"]?.let { parseAgentWorktree(it, "$label.worktree") }
+        val execution = obj.optionalString("execution", label, 32)?.let {
+            when (it) {
+                "foreground" -> AidenChatAgentExecution.FOREGROUND
+                "background" -> AidenChatAgentExecution.BACKGROUND
+                else -> invalid("$label execution")
+            }
+        }
         return AidenChatAgent(
             agentId = agentId,
             parentAgentId = parentAgentId,
@@ -578,7 +592,8 @@ object AidenChatProgressCodec {
             notices = parsedNotices,
             error = error,
             warnings = warnings,
-            worktree = worktree
+            worktree = worktree,
+            execution = execution
         )
     }
 

@@ -7,7 +7,12 @@ import {
   finalizeManagedWorktreeRemovalManifest,
   removeManagedWorktreeDirectory,
 } from "../../../main/services/managed-worktree-remover.js";
+import type {
+  AgentNoticeOutcome,
+  AgentNoticePost,
+} from "../../../main/services/follow-through/notice-delivery.js";
 import type { SubagentAuthorityV2 } from "../../../main/services/subagents/authority-v2.js";
+import { BackgroundSubagentNotices } from "../../../main/services/subagents/background-subagent-notices.js";
 import { createBackgroundSubagentRuntimeV2 } from "../../../main/services/subagents/background-subagent-runtime-core.js";
 import type { BackgroundSubagentRunV2 } from "../../../main/services/subagents/background-lifecycle-v2.js";
 import { buildSubagentCapabilityTools } from "../../../main/services/subagents/capability-tools.js";
@@ -42,6 +47,7 @@ export interface CliBackgroundSubagentsOptions {
   onTerminal?: (run: BackgroundSubagentRunV2) => void | Promise<void>;
   onNeedsAttention?: (run: BackgroundSubagentRunV2) => void | Promise<void>;
   onSnapshot?: (snapshot: SubagentRunSnapshotV2) => void;
+  postNotice?: (post: AgentNoticePost) => Promise<AgentNoticeOutcome>;
 }
 
 function resolveCliNativeBinary(binaryName: string): string | undefined {
@@ -239,6 +245,34 @@ export function createCliBackgroundSubagents(
     onSnapshot: options.onSnapshot,
   });
 
+  const notices = options.postNotice
+    ? new BackgroundSubagentNotices({
+        listRuns: () => runtime.listAllRuns(),
+        listRunsForChat: (chatId) => runtime.listRunsForChat(chatId),
+        getRun: (runId) => runtime.getRun(runId),
+        markNoticeDelivered: async (run) => {
+          const res = await runtime.markNoticeDelivered(run.snapshot.runId, {
+            chatId: run.snapshot.chatId,
+            workspaceId: run.snapshot.workspaceId,
+          });
+          return res.changed;
+        },
+        post: options.postNotice,
+        setTimer: (fn, ms) => {
+          const timer = setTimeout(fn, ms);
+          timer.unref?.();
+          return timer;
+        },
+        clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+        onError: () => {
+          process.stderr.write("aiden: Could not deliver a background helper completion notice.\n");
+        },
+      })
+    : undefined;
+  if (notices) {
+    runtime.onTerminal((run) => notices.onTerminal(run));
+  }
+
   let initialized = false;
   let initializing: Promise<void> | undefined;
 
@@ -248,6 +282,7 @@ export function createCliBackgroundSubagents(
       initializing = (async () => {
         await store.initialize();
         await runtime.reconcileStartup();
+        await notices?.recoverUndelivered();
         initialized = true;
       })().finally(() => {
         initializing = undefined;
@@ -324,13 +359,23 @@ export function createCliBackgroundSubagents(
 
     trackedRun: runtime.trackedRun,
     worktreeManager,
+    notices,
     discardWorktree: runtime.discardWorktree,
+
+    quietChat(chatId: string): void {
+      notices?.quietChat(chatId);
+    },
+
+    resumeChat(chatId: string): void {
+      notices?.resumeChat(chatId);
+    },
 
     hasActiveRunsForChat(chatId: string): boolean {
       return runtime.hasActiveRunsForChat(chatId);
     },
 
     async cancelChat(chatId: string): Promise<number> {
+      notices?.chatDeleted(chatId);
       if (!initialized) return 0;
       return runtime.chatDeleted(chatId);
     },
@@ -358,12 +403,14 @@ export function createCliBackgroundSubagents(
         return;
       }
       await ensureInitialized();
+      notices?.chatDeleted(chatId);
       await runtime.chatDeleted(chatId);
       await store.deleteChat(chatId);
       await store.completeChatDeletion(chatId);
     },
 
     async shutdown(graceMs = 3_000): Promise<boolean> {
+      notices?.dispose();
       if (!initialized) return true;
       const settled = await runtime.shutdown(graceMs);
       await store.flush().catch(() => undefined);

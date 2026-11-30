@@ -1,13 +1,18 @@
 import { Type } from "typebox";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import {
+  isSubagentManagementToolActionName,
   MAX_SUBAGENT_LABEL_CHARS,
   MAX_SUBAGENT_REQUESTED_MCP_SERVERS,
   MAX_SUBAGENT_REQUESTED_MCP_TOOLS_PER_SERVER,
   MAX_SUBAGENT_REQUESTED_TURNS,
+  MAX_SUBAGENT_STEER_INSTRUCTION_CHARS,
   MAX_SUBAGENT_TASK_CHARS,
   MAX_SUBAGENT_TASKS_PER_CALL,
+  MAX_SUBAGENT_WAIT_TIMEOUT_MS,
+  parseSubagentManagementToolAction,
   SUBAGENT_SAFE_LABEL_PATTERN,
+  type SubagentManagementToolAction,
 } from "./contracts.js";
 import type { SubagentRequestableMcpInventoryV2 } from "./request-capabilities-v2.js";
 import type { SubagentSupervisor } from "./subagent-supervisor.js";
@@ -122,6 +127,17 @@ export interface SubagentToolDeclarationOptions {
   modelChoiceDeclared?: boolean;
   /** Declare per-task `worktree` isolation option when `AIDEN_SUBAGENT_WORKTREE_ENABLED` is on. */
   worktreeDeclared?: boolean;
+  /**
+   * Declare background-by-default `execution` and management actions
+   * (`status|wait|stop|steer|retry|resume|detach`). Strictly static / feature-flag
+   * gated so cached prompt prefixes remain byte-identical across turns.
+   */
+  backgroundDeclared?: boolean;
+}
+
+export interface SubagentToolExecutor {
+  execute: SubagentSupervisor["execute"];
+  manage?: (action: SubagentManagementToolAction, signal?: AbortSignal) => Promise<string>;
 }
 
 /** What the `list` action returns: the live inventories the description no longer carries. */
@@ -146,7 +162,7 @@ export function subagentToolInventory(
 }
 
 export function createSubagentTool(
-  supervisor: Pick<SubagentSupervisor, "execute">,
+  supervisor: SubagentToolExecutor,
   mcpInventory: readonly SubagentRequestableMcpInventoryV2[] = [],
   writeEnabled = false,
   mcpMutationInventory: readonly SubagentRequestableMcpInventoryV2[] = [],
@@ -158,6 +174,7 @@ export function createSubagentTool(
   const mutationsDeclared = declaration.mcpMutationsDeclared ?? mcpMutationInventory.length > 0;
   const modelChoiceDeclared = declaration.modelChoiceDeclared ?? modelOptions !== undefined;
   const worktreeDeclared = declaration.worktreeDeclared === true;
+  const backgroundDeclared = declaration.backgroundDeclared === true;
   const capabilities = capabilitySchema(
     writeEnabled,
     mutationsDeclared,
@@ -189,19 +206,63 @@ export function createSubagentTool(
   const taskFields = modelChoiceDeclared
     ? "role, label, task, optional maxTurns, optional narrower capabilities, optional model, and optional effort"
     : "role, label, task, optional maxTurns, and optional narrower capabilities";
+  const executionDescription = backgroundDeclared
+    ? 'Subagents run in the background by default and return immediately. Reports arrive as notices in this chat — do not poll in a loop. Pass execution: "foreground" only when you need the result synchronously in this turn. Management actions: "status", "wait" (<=30s), "stop", "steer" (<=8000 chars), "retry", "resume" (fresh run with bounded prior transcript + instruction), and "detach" (move an eligible foreground run to the background). Timing, deadlines, and run IDs are host-owned. A read-only task may request maxTurns up to 128; omission keeps 24 turns. Never send deadline or other budget fields. '
+    : "Timing, deadlines, and run IDs are host-owned. A read-only task may request maxTurns up to 128; omission keeps 24 turns. Never send execution, deadline, or other budget fields. ";
   return {
     name: "subagent",
     label: "Delegate to Subagents",
-    description: `${roleDescription} ${writeDescription}${shellDescription}${delegationDescription}Web and server-declared read-only MCP capabilities are requests, not grants; each exact egress call pauses for owner approval, and the configured server controls the actual effect. Mutating MCP is a separate positive request: every exact call pauses for one-shot owner approval, the configured server controls the effect, rollback is unavailable, and Aiden never retries automatically. When supplied, task capabilities may only narrow their matching root lane. Call with action "list" to see the requestable read-only and mutating MCP tools before requesting any. Context is fresh by default; request a bounded conversation fork only when persisted user-visible decisions or attachments are required. Timing, deadlines, and run IDs are host-owned. A read-only task may request maxTurns up to 128; omission keeps 24 turns. Never send execution, deadline, or other budget fields. Each task contains ${taskFields}. ${modelDescription}Use for parallel evidence gathering, comparison, planning, implementation, or fresh review. You must reconcile their ordered results and write the final synthesis. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`,
+    description: `${roleDescription} ${writeDescription}${shellDescription}${delegationDescription}Web and server-declared read-only MCP capabilities are requests, not grants; each exact egress call pauses for owner approval, and the configured server controls the actual effect. Mutating MCP is a separate positive request: every exact call pauses for one-shot owner approval, the configured server controls the effect, rollback is unavailable, and Aiden never retries automatically. When supplied, task capabilities may only narrow their matching root lane. Call with action "list" to see the requestable read-only and mutating MCP tools before requesting any. Context is fresh by default; request a bounded conversation fork only when persisted user-visible decisions or attachments are required. ${executionDescription}Each task contains ${taskFields}. ${modelDescription}Use for parallel evidence gathering, comparison, planning, implementation, or fresh review. You must reconcile their ordered results and write the final synthesis. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`,
     parameters: Type.Object(
       {
         action: Type.Optional(
           Type.String({
-            enum: ["run", "list"],
-            description:
-              '"list" returns the requestable MCP tools, models and efforts and launches nothing; "run" (the default) launches the tasks.',
+            enum: backgroundDeclared
+              ? ["run", "list", "status", "wait", "stop", "steer", "retry", "resume", "detach"]
+              : ["run", "list"],
+            description: backgroundDeclared
+              ? '"run" (default) launches tasks; "list" returns requestable MCP tools, models and efforts; "status", "wait", "stop", "steer", "retry", "resume", and "detach" manage existing subagent runs.'
+              : '"list" returns the requestable MCP tools, models and efforts and launches nothing; "run" (the default) launches the tasks.',
           }),
         ),
+        ...(backgroundDeclared
+          ? {
+              execution: Type.Optional(
+                Type.String({
+                  enum: ["background", "foreground"],
+                  description:
+                    'Default "background" returns immediately and delivers reports as chat notices. Pass "foreground" only when you need the result synchronously in this turn.',
+                }),
+              ),
+              runId: Type.Optional(
+                Type.String({
+                  minLength: 1,
+                  description:
+                    'Target subagent run ID for "status", "wait", "stop", "steer", "retry", "resume", or "detach".',
+                }),
+              ),
+              groupId: Type.Optional(
+                Type.String({
+                  minLength: 1,
+                  description: 'Target subagent batch group ID for "status" or "wait".',
+                }),
+              ),
+              timeoutMs: Type.Optional(
+                Type.Integer({
+                  minimum: 1,
+                  maximum: MAX_SUBAGENT_WAIT_TIMEOUT_MS,
+                  description: `Maximum wait time in milliseconds for action "wait" (up to ${MAX_SUBAGENT_WAIT_TIMEOUT_MS} ms).`,
+                }),
+              ),
+              instruction: Type.Optional(
+                Type.String({
+                  minLength: 1,
+                  maxLength: MAX_SUBAGENT_STEER_INSTRUCTION_CHARS,
+                  description: 'Follow-up guidance for action "steer" or "resume".',
+                }),
+              ),
+            }
+          : {}),
         context: Type.Optional(
           Type.String({
             enum: ["fresh", "fork"],
@@ -289,6 +350,15 @@ export function createSubagentTool(
         return textResult(
           JSON.stringify(subagentToolInventory(mcpInventory, mcpMutationInventory, modelOptions)),
         );
+      }
+      if (isRecord(params) && isSubagentManagementToolActionName(params.action)) {
+        if (!backgroundDeclared || !supervisor.manage) {
+          throw new Error(
+            `Subagent action "${params.action}" is unavailable when background subagents are disabled.`,
+          );
+        }
+        const parsed = parseSubagentManagementToolAction(params);
+        return textResult(await supervisor.manage(parsed, signal));
       }
       return textResult(await supervisor.execute(params, signal));
     },

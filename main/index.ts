@@ -155,6 +155,7 @@ import { studioAssetGrants, studioAssetStore } from "./services/studio-assets/ma
 import { subagentRunStore } from "./services/subagents/subagent-run-store.js";
 import {
   backgroundSubagentMain,
+  backgroundSubagentNoticesMain,
   installBackgroundSubagentMainControls,
   subagentWorktreeManagerMain,
 } from "./services/subagents/background-subagent-main.js";
@@ -437,6 +438,7 @@ function cleanupApplication(): void {
   llmClient.abortAll();
   void geminiLiveService.shutdown();
   telegramService.stop();
+  backgroundSubagentNoticesMain.dispose();
   backgroundSubagentMain.abortAll();
   subagentRuntimeRegistry.abortAll();
   botSkillContentWatcher.dispose();
@@ -2612,6 +2614,7 @@ if (!ownsSingleInstanceLock) {
         return false;
       });
       await reconcilePendingChatDeletions(subagentRunStore, async (chatId) => {
+        backgroundSubagentNoticesMain.chatDeleted(chatId);
         await subagentWorktreeManagerMain.tombstoneChatWorktrees(chatId);
         await toolOutputStore.deleteByChat(chatId);
         if (displayImageArtifactAvailability.available) {
@@ -2943,6 +2946,9 @@ if (!ownsSingleInstanceLock) {
         void import("./services/chat-orchestration/child-chats-main.js")
           .then(({ childChatCompletions }) => childChatCompletions.recoverOwed())
           .catch((error: unknown) => logger.warn("chat-orchestration", "Could not post started chats' owed endings.", error));
+        void backgroundSubagentNoticesMain
+          .recoverUndelivered()
+          .catch((error: unknown) => logger.warn("subagents", "Could not post undelivered background helper notices.", error));
       }
       // Watches runs, jobs and checks to keep the computer awake while Aiden works.
       if (!shutdownHasBegun()) {

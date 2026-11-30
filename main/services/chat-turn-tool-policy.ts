@@ -23,6 +23,7 @@ import type { InlineVisualsMode } from "../../renderer/shared/appearance.js";
 import { ASK_USER_QUESTION_TOOL_NAME } from "../../renderer/shared/ask-user-question.js";
 import { CHECK_BACK_TOOL_NAME } from "../../renderer/shared/check-backs.js";
 import { CHILD_CHATS_TOOL_NAME } from "../../renderer/shared/child-chats.js";
+import { subagentBackgroundEnabled } from "./subagents/feature-flag.js";
 import { WORKSPACE_ARTIFACT_TOOL_NAME } from "../../renderer/shared/workspace-artifacts.js";
 import { COMPUTER_USE_TOOL_NAME } from "./computer-use/tool.js";
 import { approvalAllowableAwayFromOwner } from "./chat-owed-turn-prompts.js";
@@ -284,9 +285,6 @@ export function chatTurnToolRefusal(
     if (turn.unattended && (name === COMPUTER_USE_TOOL_NAME || name === FORM_FILL_TOOL_NAME)) {
       return `${name} is not available in this turn: nobody is watching this follow-up to grant Computer Use. Describe what you would do on screen instead.`;
     }
-    if (turn.unattended && name === SUBAGENT_TOOL_NAME) {
-      return `${SUBAGENT_TOOL_NAME} is not available in this turn: nobody is watching this follow-up to approve or follow a subagent run. Do the work yourself or say what you would delegate.`;
-    }
     if (turn.remoteAudience && (name === COMPUTER_USE_TOOL_NAME || name === FORM_FILL_TOOL_NAME)) {
       return `${name} is not available in this turn: the request came from a paired device, and Computer Use is granted only on this computer. Describe what you would do on screen instead.`;
     }
@@ -374,13 +372,35 @@ function capabilitiesWrite(value: unknown): boolean {
   );
 }
 
+/** Subagent actions that only inspect or steer/stop existing runs without launching new background wakeups. */
+const SUBAGENT_READ_OR_CONTROL_ACTIONS: ReadonlySet<string> = new Set([
+  "list",
+  "status",
+  "wait",
+  "stop",
+  "steer",
+]);
+
+/** Subagent actions that start a new background wakeup or convert a run into one. */
+const SUBAGENT_BACKGROUND_LAUNCH_ACTIONS: ReadonlySet<string> = new Set([
+  "retry",
+  "resume",
+  "detach",
+]);
+
 /**
  * A `subagent` run that may change something: any task in a role other than
  * scout, planner or reviewer, or a batch or task asking for writes, shell,
- * mutating connectors or nesting. `list` launches nothing.
+ * mutating connectors or nesting. Read/control actions (`list`, `status`,
+ * `wait`, `stop`, `steer`) do not start writing helpers.
  */
 export function subagentCallMayWrite(args: Record<string, unknown>): boolean {
-  if (args.action === "list") return false;
+  if (typeof args.action === "string" && SUBAGENT_READ_OR_CONTROL_ACTIONS.has(args.action)) {
+    return false;
+  }
+  if (typeof args.action === "string" && SUBAGENT_BACKGROUND_LAUNCH_ACTIONS.has(args.action)) {
+    return true;
+  }
   if (capabilitiesWrite(args.capabilities)) return true;
   const tasks = Array.isArray(args.tasks) ? args.tasks : [];
   return tasks.some((entry) => {
@@ -388,6 +408,31 @@ export function subagentCallMayWrite(args: Record<string, unknown>): boolean {
     if (!task) return false;
     return typeof task.role !== "string" || !READ_ONLY_SUBAGENT_ROLES.has(task.role) || capabilitiesWrite(task.capabilities);
   });
+}
+
+/**
+ * Whether a `subagent` call would launch new background work (or detach an
+ * existing foreground run into a background wakeup source). Because Aiden's
+ * default `execution` is `"background"`, omitted `execution` on `run` counts
+ * as a background launch and fails closed on Aiden-started turns.
+ */
+export function subagentCallLaunchesBackground(args: Record<string, unknown>): boolean {
+  const action = args.action;
+  if (typeof action === "string" && SUBAGENT_READ_OR_CONTROL_ACTIONS.has(action)) {
+    return false;
+  }
+  if (typeof action === "string" && SUBAGENT_BACKGROUND_LAUNCH_ACTIONS.has(action)) {
+    return true;
+  }
+  if (action !== undefined && action !== "run") {
+    return true;
+  }
+  if (args.execution === "foreground") return false;
+  if (args.execution === "background") return true;
+  // When `execution` is omitted, it defaults to background only while background
+  // subagents are enabled; during `AIDEN_SUBAGENT_BACKGROUND_ENABLED=0` rollback,
+  // omitted `execution` is foreground so read-only scouts in goal rounds still work.
+  return subagentBackgroundEnabled();
 }
 
 export const TURN_ARGS_REFUSAL_RULES: readonly TurnArgsRefusalRule[] = [
@@ -409,11 +454,28 @@ export const TURN_ARGS_REFUSAL_RULES: readonly TurnArgsRefusalRule[] = [
   },
   {
     tool: SUBAGENT_TOOL_NAME,
+    turns: (turn) => turn.unattended,
+    args: (args) =>
+      !(typeof args.action === "string" && SUBAGENT_READ_OR_CONTROL_ACTIONS.has(args.action)),
+    reason:
+      `${SUBAGENT_TOOL_NAME} cannot launch, retry, resume, or detach helpers in an unattended follow-up turn: nobody is watching to approve or break wakeup loops. ` +
+      "list, status, wait, stop, and steer still work on existing helpers; do the remaining work yourself or report what is left.",
+  },
+  {
+    tool: SUBAGENT_TOOL_NAME,
     turns: (turn) => turn.goalRound === true,
     args: subagentCallMayWrite,
     reason:
       `${SUBAGENT_TOOL_NAME} can only run read-only helpers in a keep-going round: scout, planner or reviewer, without workspace writes, shell, mutating connectors or nesting. ` +
       "Make the change yourself in this round, or delegate only the reading.",
+  },
+  {
+    tool: SUBAGENT_TOOL_NAME,
+    turns: aidenStartedTurn,
+    args: subagentCallLaunchesBackground,
+    reason:
+      `${SUBAGENT_TOOL_NAME} cannot launch background helpers (or retry, resume, or detach into the background) in a turn Aiden started, to prevent wakeup loops. ` +
+      'Pass execution: "foreground" for bounded synchronous read-only helpers when allowed, or use list, status, wait, stop, and steer on existing helpers.',
   },
   {
     tool: CHILD_CHATS_TOOL_NAME,

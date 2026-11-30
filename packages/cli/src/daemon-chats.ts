@@ -21,7 +21,7 @@ import type { BotRuntimeAuthorityAdmission } from "../../../main/services/bot-ru
 import { assertBotRuntimeProviderSelection } from "../../../main/services/bot-runtime-authority.js";
 import { mkdirSync, realpathSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { dirname, basename, join, resolve } from "node:path";
 import { convertToLlm, createAgentSession, DefaultResourceLoader, SessionManager, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { createPromptCacheTelemetry, formatPromptCacheMissLog, promptCacheWarmsSinceLastResponse, type PromptCacheRequestObservation } from "../../../main/services/pi-cache-telemetry.js";
@@ -183,7 +183,21 @@ export function createDaemonChats(agentDir: string) {
     deletionRecordFailure = new Error(`Could not read unfinished chat deletions: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
   const turns = new DaemonTurnOwner<DaemonGenerationRun<AgentSession>>({ admission, isDeleting: (id) => deletionRecordFailure !== undefined || deletion.isDeleting(id) });
-  const backgroundSubagents = createCliBackgroundSubagents(agentDir);
+  const backgroundSubagents = createCliBackgroundSubagents(agentDir, {
+    postNotice: async (post) => {
+      if (deletion.isDeleting(post.chatId) || !(await chatStore.getMeta(post.chatId))) {
+        return { kind: "dropped", reason: "Chat is gone.", gone: true };
+      }
+      const messageId = randomUUID();
+      await chatStore.appendMessage(post.chatId, {
+        id: messageId,
+        role: "user",
+        content: post.text,
+        notice: post.notice,
+      });
+      return { kind: "recorded", messageId, reason: post.wake ? "wake-unavailable" : "not-waking" };
+    },
+  });
   const approvals = createDaemonApprovals({
     raised: (prompt) => activity.requestAttention(prompt.approvalId, prompt.streamId, "approval"),
     resolved: (id, decision) => { recorders.recordRunAttentionResolved(runs, id, { kind: "approval", decision }); activity.resolveAttention(id); },
@@ -196,6 +210,7 @@ export function createDaemonChats(agentDir: string) {
     /** Stops the chat's turn; the first stop's origin is what its timeline records, as on the desktop. */
     async cancelChat(id: string, origin: GenerationCancellationOrigin = "chat_deletion") {
       admission.releaseChat(id);
+      if (origin === "user_stop") backgroundSubagents.quietChat(id);
       if (origin === "chat_deletion") await backgroundSubagents.cancelChat(id);
       await turns.run(id)?.requestStop(origin);
     },
@@ -216,6 +231,9 @@ export function createDaemonChats(agentDir: string) {
     },
     async start(streamId: string, params: ChatStartParams, owner: ChatGenerationOwner, options: { usageSource: UsageRequestSource; turnId?: string; botAudienceId?: string; onTurnAccepted?(): void }) {
       if (!turns.accepting || owner.isDestroyed() || !admission.owns(params.chatId, options.turnId ?? streamId, owner.documentId)) return false;
+      if (options.usageSource === "chat" && !options.botAudienceId) {
+        backgroundSubagents.resumeChat(params.chatId);
+      }
       let releaseFile: () => void;
       try { releaseFile = acquireLease(sessionPath(params.chatId)); }
       catch (error) { admission.releaseMatching(params.chatId, options.turnId ?? streamId, owner.documentId); throw error; }

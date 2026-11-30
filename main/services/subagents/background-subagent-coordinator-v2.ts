@@ -358,7 +358,10 @@ export class BackgroundSubagentCoordinatorV2<Child> {
     // sent during launch is judged against the revision its sender saw.
     releaseWaiters();
     queueMicrotask(() => void this.execute(entry));
-    reportAnalyticsEvent("subagent_launched", { role: prepared.snapshot.role });
+    reportAnalyticsEvent("subagent_launched", {
+      role: prepared.snapshot.role,
+      execution: "background",
+    });
   }
 
   /**

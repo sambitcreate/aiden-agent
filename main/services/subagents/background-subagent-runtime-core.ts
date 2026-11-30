@@ -84,6 +84,16 @@ export interface BackgroundSubagentExecutionContextV2 {
   readonly bindNeedsAttentionHooks?: (hooks: BackgroundSubagentNeedsAttentionHooksV2) => void;
   /** True when this run owns an isolated worktree registered in `worktreeManager`. */
   readonly hasAllocatedWorktree?: boolean;
+  /**
+   * Present only when adopting an already-running foreground child via `detach`.
+   * Reuses the live child execution instead of starting a new `runChild` invocation.
+   */
+  readonly detachedRunner?: {
+    readonly waitForResult: (signal: AbortSignal) => Promise<SubagentTaskResult>;
+    readonly steer?: (instruction: string) => void;
+    readonly cancel: (reason?: Error) => void;
+    readonly worktreeOwnerRunId?: string;
+  };
 }
 
 export interface BackgroundSubagentLaunchInputV2 {
@@ -223,79 +233,82 @@ export function createBackgroundSubagentRuntimeV2(
               return operation();
             },
           });
+          const worktreeRunId = execution.detachedRunner?.worktreeOwnerRunId ?? handle.runId;
           try {
-            const result = await dependencies.runChild({
-              authority: {
-                generationId: authority.generationId,
-                chatId: authority.chatId,
-                workspaceId: authority.workspaceId,
-              },
-              execution: "background",
-              runId: snapshot.runId,
-              childId: snapshot.childId,
-              groupId: snapshot.groupId,
-              runtime: execution.runtime,
-              transformRuntime: execution.transformRuntime,
-              thinkingLevel: execution.thinkingLevel,
-              compactionEngine: execution.compactionEngine,
-              compactionModelOverrides: execution.compactionModelOverrides,
-              workspaceRoot: execution.workspaceRoot,
-              permission: execution.permission,
-              inheritedCeiling: execution.inheritedCeiling,
-              v2Authority: authority,
-              currentV2Authority: () => activeAuthorities.get(handle.runId),
-              consumeNetworkOperation: execution.consumeNetworkOperation,
-              prepareOutboundApproval: execution.prepareOutboundApproval,
-              prepareWorkspaceWriteApproval: execution.prepareWorkspaceWriteApproval,
-              prepareMcpMutationApproval: execution.prepareMcpMutationApproval,
-              prepareShellApproval: execution.prepareShellApproval,
-              context: (() => {
-                const fresh = createFreshSubagentContext({
-                  chatId: authority.chatId,
-                  generationId: authority.generationId,
+            const result = execution.detachedRunner
+              ? await execution.detachedRunner.waitForResult(signal)
+              : await dependencies.runChild({
+                  authority: {
+                    generationId: authority.generationId,
+                    chatId: authority.chatId,
+                    workspaceId: authority.workspaceId,
+                  },
+                  execution: "background",
+                  runId: snapshot.runId,
+                  childId: snapshot.childId,
+                  groupId: snapshot.groupId,
+                  runtime: execution.runtime,
+                  transformRuntime: execution.transformRuntime,
+                  thinkingLevel: execution.thinkingLevel,
+                  compactionEngine: execution.compactionEngine,
+                  compactionModelOverrides: execution.compactionModelOverrides,
+                  workspaceRoot: execution.workspaceRoot,
+                  permission: execution.permission,
+                  inheritedCeiling: execution.inheritedCeiling,
+                  v2Authority: authority,
+                  currentV2Authority: () => activeAuthorities.get(handle.runId),
+                  consumeNetworkOperation: execution.consumeNetworkOperation,
+                  prepareOutboundApproval: execution.prepareOutboundApproval,
+                  prepareWorkspaceWriteApproval: execution.prepareWorkspaceWriteApproval,
+                  prepareMcpMutationApproval: execution.prepareMcpMutationApproval,
+                  prepareShellApproval: execution.prepareShellApproval,
+                  context: (() => {
+                    const fresh = createFreshSubagentContext({
+                      chatId: authority.chatId,
+                      generationId: authority.generationId,
+                    });
+                    return {
+                      mode: fresh.mode,
+                      revisionHash: fresh.revisionHash,
+                      messages: cloneSubagentContextMessages(fresh, execution.runtime),
+                    };
+                  })(),
+                  request: {
+                    ...execution.request,
+                    task,
+                  },
+                  signal,
+                  transcript: recorder,
+                  policy: {
+                    deadlineMs: authority.budgets.deadlineMs,
+                    maxTurns: authority.budgets.maxTurns,
+                    maxToolCalls: authority.budgets.maxToolCalls,
+                    maxOutputChars: authority.budgets.maxOutputChars,
+                    ...execution.policy,
+                  },
+                  onChildCreated: (child) => {
+                    handle.liveChild = child;
+                    if (handle.stopped || signal.aborted) {
+                      child.cancel(
+                        handle.stopReason ??
+                          (signal.reason instanceof Error
+                            ? signal.reason
+                            : new Error("Background subagent stopped.")),
+                      );
+                    }
+                  },
+                  onDeadlineControl: (control) => {
+                    deadlineControl = control;
+                  },
+                  onSafeBoundary: safeBoundary,
                 });
-                return {
-                  mode: fresh.mode,
-                  revisionHash: fresh.revisionHash,
-                  messages: cloneSubagentContextMessages(fresh, execution.runtime),
-                };
-              })(),
-              request: {
-                ...execution.request,
-                task,
-              },
-              signal,
-              transcript: recorder,
-              policy: {
-                deadlineMs: authority.budgets.deadlineMs,
-                maxTurns: authority.budgets.maxTurns,
-                maxToolCalls: authority.budgets.maxToolCalls,
-                maxOutputChars: authority.budgets.maxOutputChars,
-                ...execution.policy,
-              },
-              onChildCreated: (child) => {
-                handle.liveChild = child;
-                if (handle.stopped || signal.aborted) {
-                  child.cancel(
-                    handle.stopReason ??
-                      (signal.reason instanceof Error
-                        ? signal.reason
-                        : new Error("Background subagent stopped.")),
-                  );
-                }
-              },
-              onDeadlineControl: (control) => {
-                deadlineControl = control;
-              },
-              onSafeBoundary: safeBoundary,
-            });
             if (recorder) {
               await recorder.finish(transcriptStatus(result.status)).catch(() => undefined);
             }
             const worktreeSummary =
               execution.hasAllocatedWorktree && dependencies.worktreeManager
                 ? await dependencies.worktreeManager
-                    .finalizeWorktree(handle.runId)
+                    .finalizeWorktree(worktreeRunId)
                     .catch(() => undefined)
                 : undefined;
             return {
@@ -311,7 +324,7 @@ export function createBackgroundSubagentRuntimeV2(
             const worktreeSummary =
               execution.hasAllocatedWorktree && dependencies.worktreeManager
                 ? await dependencies.worktreeManager
-                    .finalizeWorktree(handle.runId)
+                    .finalizeWorktree(worktreeRunId)
                     .catch(() => undefined)
                 : undefined;
             return {
@@ -325,13 +338,21 @@ export function createBackgroundSubagentRuntimeV2(
           }
         },
         deliverSteer(handle, instruction) {
-          if (handle.stopped || !handle.liveChild?.steer) return;
-          handle.liveChild.steer(instruction);
+          if (handle.stopped) return;
+          if (handle.execution.detachedRunner?.steer) {
+            handle.execution.detachedRunner.steer(instruction);
+            return;
+          }
+          handle.liveChild?.steer?.(instruction);
         },
         stopChild(handle, reason) {
           activeAuthorities.delete(handle.runId);
           handle.stopped = true;
           handle.stopReason = reason;
+          if (handle.execution.detachedRunner) {
+            handle.execution.detachedRunner.cancel(reason);
+            return;
+          }
           handle.liveChild?.cancel(reason);
         },
         onTerminal(run) {
@@ -442,6 +463,11 @@ export function createBackgroundSubagentRuntimeV2(
     async getRun(runId: string): Promise<BackgroundSubagentRunV2 | null> {
       if (!backgroundStore || !isSafeSubagentIdentifier(runId)) return null;
       return backgroundStore.get(runId);
+    },
+
+    async listAllRuns(): Promise<BackgroundSubagentRunV2[]> {
+      if (!backgroundStore) return [];
+      return backgroundStore.list();
     },
 
     async listRunsForChat(chatId: string): Promise<BackgroundSubagentRunV2[]> {

@@ -1,4 +1,5 @@
 import { ipcMain, logger } from "../../platform.js";
+import { chatProgressEvents } from "../chat-progress-events.js";
 import { chatStore } from "../chat-store.js";
 import { configStore } from "../config-store.js";
 import { ensureUserDataDir } from "../data-store.js";
@@ -6,6 +7,7 @@ import { gitInvalidateWorktreeDisplayCache } from "../git.js";
 import { assertManagedWorktreeAdmission } from "../managed-worktree-admission.js";
 import { resolveModelRuntime } from "../model-runtime.js";
 import { createBackgroundSubagentRuntimeV2 } from "./background-subagent-runtime-core.js";
+import { BackgroundSubagentNotices } from "./background-subagent-notices.js";
 import { subagentRuntimeRegistry } from "./child-agent-runtime.js";
 import { subagentChildWriteEnabled } from "./feature-flag.js";
 import { runProductionSubagentChild } from "./subagent-child-runtime.js";
@@ -62,8 +64,39 @@ export const backgroundSubagentMain = createBackgroundSubagentRuntimeV2({
       streamId: snapshot.generationId,
       snapshot,
     });
+    chatProgressEvents.changed(snapshot.chatId);
   },
 });
+
+/**
+ * Production coalesced completion-notice & wakeup service for background
+ * subagents. Shares `NoticeDelivery`'s `MAX_WAKES_PER_CHAT_PER_HOUR = 6`
+ * budget and marks `noticeDelivered = true` via CAS on delivery.
+ */
+export const backgroundSubagentNoticesMain = new BackgroundSubagentNotices({
+  listRuns: () => backgroundSubagentMain.listAllRuns(),
+  listRunsForChat: (chatId) => backgroundSubagentMain.listRunsForChat(chatId),
+  getRun: (runId) => backgroundSubagentMain.getRun(runId),
+  markNoticeDelivered: async (run) => {
+    const res = await backgroundSubagentMain.markNoticeDelivered(run.snapshot.runId, {
+      chatId: run.snapshot.chatId,
+      workspaceId: run.snapshot.workspaceId,
+    });
+    return res.changed;
+  },
+  post: async (post) =>
+    (await import("../follow-through/notice-delivery-main.js")).noticeDelivery.post(post),
+  setTimer: (run, ms) => {
+    const timer = setTimeout(run, ms);
+    timer.unref?.();
+    return timer;
+  },
+  clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  onError: (error) =>
+    logger.warn("subagents", "Could not deliver a background helper completion notice.", error),
+});
+
+backgroundSubagentMain.onTerminal((run) => backgroundSubagentNoticesMain.onTerminal(run));
 
 let controlsInstalled = false;
 
@@ -102,6 +135,7 @@ export function installBackgroundSubagentMainControls(): void {
           streamId: snapshot.generationId,
           snapshot,
         });
+        chatProgressEvents.changed(snapshot.chatId);
       },
     }),
   );

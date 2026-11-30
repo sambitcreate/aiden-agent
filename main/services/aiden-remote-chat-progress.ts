@@ -204,12 +204,12 @@ export class AidenRemoteChatProgressService {
     deviceId: string,
     chatId: string,
     turnId?: string,
-    options?: { includeWorktrees?: boolean },
+    options?: { includeWorktrees?: boolean; includeBackground?: boolean },
   ): Promise<AidenRemoteChatAgentRoster> {
     const includeWorktrees = options?.includeWorktrees === true;
-    const versionKey = includeWorktrees
-      ? `agents:${chatId}:${turnId ?? "current"}:worktrees`
-      : `agents:${chatId}:${turnId ?? "current"}`;
+    const includeBackground = options?.includeBackground === true;
+    const versionSuffix = `${includeWorktrees ? ":worktrees" : ""}${includeBackground ? ":background" : ""}`;
+    const versionKey = `agents:${chatId}:${turnId ?? "current"}${versionSuffix}`;
     const ticket = this.ports.events.revision(chatId);
     const chat = await this.ports.authorize(deviceId, chatId, "agents:read");
     const rawRuns = await this.ports.readAgents(chatId);
@@ -234,7 +234,10 @@ export class AidenRemoteChatProgressService {
       });
     }
     const snapshots = (runs as SubagentRunSnapshot[]).filter(
-      (run) => run.version === 1 || run.execution === "foreground",
+      (run) =>
+        run.version === 1 ||
+        run.execution === "foreground" ||
+        (includeBackground && run.execution === "background"),
     );
     const active = this.ports.events.current(chatId);
     const generationId = turnId
@@ -254,9 +257,20 @@ export class AidenRemoteChatProgressService {
         "This turn is unavailable.",
         404,
       );
-    const selected = snapshots.filter(
-      (run) => run.generationId === generationId,
-    );
+    const selectedById = new Map<string, SubagentRunSnapshot>();
+    for (const run of snapshots) {
+      const inTurn = run.generationId === generationId;
+      const liveBackground =
+        includeBackground &&
+        turnId === undefined &&
+        run.version === 2 &&
+        run.execution === "background" &&
+        !AIDEN_REMOTE_CHAT_AGENT_TERMINAL_STATES.has(run.state);
+      if (inTurn || liveBackground) {
+        selectedById.set(run.runId, run);
+      }
+    }
+    const selected = [...selectedById.values()];
     // Never silently drop a parent or report an incorrect count when corrupt/oversized.
     if (selected.length > 64)
       throw new AidenRemoteServiceError(
@@ -266,8 +280,9 @@ export class AidenRemoteChatProgressService {
       );
     const agents: AidenRemoteChatAgent[] = selected.map((run) => {
       const terminal = AIDEN_REMOTE_CHAT_AGENT_TERMINAL_STATES.has(run.state);
+      const isLiveBackground = run.version === 2 && run.execution === "background";
       const state =
-        !terminal && active?.generationId !== run.generationId
+        !terminal && !isLiveBackground && active?.generationId !== run.generationId
           ? "interrupted"
           : run.state;
       const finished = AIDEN_REMOTE_CHAT_AGENT_TERMINAL_STATES.has(state);
@@ -329,6 +344,10 @@ export class AidenRemoteChatProgressService {
               },
             }
           : {}),
+        // Revision 72 (`agents:background-v1`): execution lane for background-capable clients.
+        ...(includeBackground && run.version === 2
+          ? { execution: run.execution }
+          : {}),
       };
     });
     await this.ports.authorize(deviceId, chatId, "agents:read");
@@ -382,7 +401,7 @@ export class AidenRemoteChatProgressService {
     deviceId: string,
     chatId: string,
     agentId: string,
-    options?: { includeWorktrees?: boolean },
+    options?: { includeWorktrees?: boolean; includeBackground?: boolean },
   ): Promise<AidenRemoteChatAgentRoster> {
     const stopAgent = this.ports.stopAgent;
     if (!stopAgent) {
@@ -403,10 +422,14 @@ export class AidenRemoteChatProgressService {
     if (!target) {
       throw new AidenRemoteServiceError("not_found", "This agent is unavailable.", 404);
     }
+    const isBackgroundRun = target.version === 2 && target.execution === "background";
+    if (isBackgroundRun && options?.includeBackground !== true) {
+      throw new AidenRemoteServiceError("not_found", "This agent is unavailable.", 404);
+    }
     const active = this.ports.events.current(chatId);
     const live =
       !AIDEN_REMOTE_CHAT_AGENT_TERMINAL_STATES.has(target.state) &&
-      active?.generationId === target.generationId;
+      (active?.generationId === target.generationId || isBackgroundRun);
     if (live) {
       if (target.version !== 2) {
         throw new AidenRemoteServiceError(
@@ -558,6 +581,7 @@ export class AidenRemoteChatProgressService {
               "agents_update",
               await this.agentRoster(deviceId, chatId, undefined, {
                 includeWorktrees: grants.has("agents:worktrees"),
+                includeBackground: grants.has("agents:background-v1"),
               }),
             );
           if (observesControls) await this.authorizeControls(deviceId, chatId);

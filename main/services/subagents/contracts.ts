@@ -3,6 +3,7 @@ import {
   isGenerationThinkingLevel,
   type GenerationThinkingLevel,
 } from "../../../renderer/shared/generation-thinking.js";
+import { isSafeSubagentIdentifier } from "../../../renderer/shared/subagent-runs.js";
 import { isSubagentRole, type SubagentRole } from "./capability-profile.js";
 import { isSubagentModelKey } from "./subagent-model-selection.js";
 import type { SubagentContextMode } from "./forked-context.js";
@@ -18,8 +19,33 @@ export const MAX_SUBAGENT_TOOL_RESULT_CHARS = 24_000;
 export const MAX_SUBAGENT_REQUESTED_TURNS = 128;
 export const MAX_SUBAGENT_REQUESTED_MCP_SERVERS = 16;
 export const MAX_SUBAGENT_REQUESTED_MCP_TOOLS_PER_SERVER = 32;
+export const MAX_SUBAGENT_WAIT_TIMEOUT_MS = 30_000;
+export const MAX_SUBAGENT_STEER_INSTRUCTION_CHARS = 8_000;
 export const SUBAGENT_SAFE_LABEL_PATTERN =
   "^(?!\\s)(?![\\s\\S]*\\s$)(?![\\s\\S]*[\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200e\\u200f\\u2028-\\u202e\\u2066-\\u2069])[\\s\\S]+$";
+
+export type SubagentExecutionMode = "foreground" | "background";
+
+export type SubagentManagementToolAction =
+  | { readonly action: "status"; readonly runId?: string; readonly groupId?: string }
+  | { readonly action: "wait"; readonly runId?: string; readonly groupId?: string; readonly timeoutMs: number }
+  | { readonly action: "stop"; readonly runId: string }
+  | { readonly action: "steer"; readonly runId: string; readonly instruction: string }
+  | { readonly action: "retry"; readonly runId: string }
+  | { readonly action: "resume"; readonly runId: string; readonly instruction: string }
+  | { readonly action: "detach"; readonly runId: string };
+
+export const SUBAGENT_MANAGEMENT_TOOL_ACTIONS = [
+  "status",
+  "wait",
+  "stop",
+  "steer",
+  "retry",
+  "resume",
+  "detach",
+] as const;
+
+export type SubagentManagementToolActionName = (typeof SUBAGENT_MANAGEMENT_TOOL_ACTIONS)[number];
 
 export interface SubagentRequestedMcpScope {
   serverId: string;
@@ -64,9 +90,18 @@ export interface SubagentTaskRequest {
 
 export interface SubagentToolRequest {
   context: SubagentContextMode;
+  /** Optional execution mode when host declares background execution (`"background"` default in workspace chats). */
+  execution?: SubagentExecutionMode;
   /** Omission uses the union of role-owned task defaults. */
   capabilities?: SubagentRequestedCapabilities;
   tasks: SubagentTaskRequest[];
+}
+
+export interface ParseSubagentToolRequestOptions {
+  /** Permit explicit `execution: "foreground" | "background"`. Defaults to false. */
+  readonly allowExecution?: boolean;
+  /** Default execution mode when `execution` is omitted and `allowExecution` is true. */
+  readonly defaultExecution?: SubagentExecutionMode;
 }
 
 export type SubagentTaskStatus = "completed" | "failed" | "timed_out" | "interrupted";
@@ -331,18 +366,133 @@ function parseSubagentWorktreeRequest(value: unknown): SubagentWorktreeRequest {
   return { mode: input.mode };
 }
 
+function boundedInstructionText(value: unknown, maxChars: number): string {
+  if (typeof value !== "string" || value.length === 0 || value.length > maxChars) {
+    throw new Error(`Subagent instruction must contain between 1 and ${maxChars} characters.`);
+  }
+  if (value.trim().length === 0 || value.includes("\0") || value.length !== normalizeSubagentModelText(value).length) {
+    throw new Error("Invalid subagent instruction.");
+  }
+  return value.trim();
+}
+
+export function isSubagentManagementToolActionName(value: unknown): value is SubagentManagementToolActionName {
+  return typeof value === "string" && (SUBAGENT_MANAGEMENT_TOOL_ACTIONS as readonly string[]).includes(value);
+}
+
+/** Validate model arguments for subagent management actions (`status|wait|stop|steer|retry|resume|detach`). */
+export function parseSubagentManagementToolAction(input: unknown): SubagentManagementToolAction {
+  const probe = snapshotExactPlainRecord(
+    input,
+    ["action"],
+    ["runId", "groupId", "timeoutMs", "instruction"],
+  );
+  if (!probe || !isSubagentManagementToolActionName(probe.action)) {
+    throw new Error("Invalid subagent management action.");
+  }
+  const parseOptionalId = (raw: unknown, field: "runId" | "groupId"): string | undefined => {
+    if (raw === undefined) return undefined;
+    if (typeof raw !== "string" || !isSafeSubagentIdentifier(raw)) {
+      throw new Error(`Invalid subagent ${field}.`);
+    }
+    return raw;
+  };
+  const parseRequiredId = (raw: unknown): string => {
+    if (typeof raw !== "string" || !isSafeSubagentIdentifier(raw)) {
+      throw new Error("A valid subagent runId is required.");
+    }
+    return raw;
+  };
+  switch (probe.action) {
+    case "status": {
+      if (probe.timeoutMs !== undefined || probe.instruction !== undefined) {
+        throw new Error('Action "status" accepts only optional runId or groupId.');
+      }
+      const runId = parseOptionalId(probe.runId, "runId");
+      const groupId = parseOptionalId(probe.groupId, "groupId");
+      if (runId && groupId) {
+        throw new Error('Action "status" accepts either runId or groupId, not both.');
+      }
+      return { action: "status", ...(runId ? { runId } : {}), ...(groupId ? { groupId } : {}) };
+    }
+    case "wait": {
+      if (probe.instruction !== undefined) {
+        throw new Error('Action "wait" does not accept instruction.');
+      }
+      const runId = parseOptionalId(probe.runId, "runId");
+      const groupId = parseOptionalId(probe.groupId, "groupId");
+      if ((!runId && !groupId) || (runId && groupId)) {
+        throw new Error('Action "wait" requires exactly one of runId or groupId.');
+      }
+      let timeoutMs = MAX_SUBAGENT_WAIT_TIMEOUT_MS;
+      if (probe.timeoutMs !== undefined) {
+        if (
+          typeof probe.timeoutMs !== "number" ||
+          !Number.isInteger(probe.timeoutMs) ||
+          probe.timeoutMs < 1 ||
+          probe.timeoutMs > MAX_SUBAGENT_WAIT_TIMEOUT_MS
+        ) {
+          throw new Error(
+            `Subagent wait timeoutMs must be an integer between 1 and ${MAX_SUBAGENT_WAIT_TIMEOUT_MS}.`,
+          );
+        }
+        timeoutMs = probe.timeoutMs;
+      }
+      return {
+        action: "wait",
+        ...(runId ? { runId } : {}),
+        ...(groupId ? { groupId } : {}),
+        timeoutMs,
+      };
+    }
+    case "stop":
+    case "retry":
+    case "detach": {
+      if (probe.groupId !== undefined || probe.timeoutMs !== undefined || probe.instruction !== undefined) {
+        throw new Error(`Action "${probe.action}" accepts only runId.`);
+      }
+      return { action: probe.action, runId: parseRequiredId(probe.runId) };
+    }
+    case "steer":
+    case "resume": {
+      if (probe.groupId !== undefined || probe.timeoutMs !== undefined) {
+        throw new Error(`Action "${probe.action}" accepts only runId and instruction.`);
+      }
+      return {
+        action: probe.action,
+        runId: parseRequiredId(probe.runId),
+        instruction: boundedInstructionText(probe.instruction, MAX_SUBAGENT_STEER_INSTRUCTION_CHARS),
+      };
+    }
+  }
+}
+
 /** Revalidate model arguments independently of TypeBox/provider schema enforcement. */
-export function parseSubagentToolRequest(input: unknown): SubagentToolRequest {
-  // `action: "run"` is the declared default; "list" never reaches here.
-  const request = snapshotExactPlainRecord(input, ["tasks"], ["action", "context", "capabilities"]);
+export function parseSubagentToolRequest(
+  input: unknown,
+  options?: ParseSubagentToolRequestOptions,
+): SubagentToolRequest {
+  const allowExecution = options?.allowExecution === true;
+  const optionalKeys = allowExecution
+    ? (["action", "context", "capabilities", "execution"] as const)
+    : (["action", "context", "capabilities"] as const);
+  // `action: "run"` is the declared default; "list" and management actions never reach here.
+  const request = snapshotExactPlainRecord(input, ["tasks"], optionalKeys);
   if (
     !request ||
     (request.action !== undefined && request.action !== "run") ||
     !Array.isArray(request.tasks) ||
-    (request.context !== undefined && request.context !== "fresh" && request.context !== "fork")
+    (request.context !== undefined && request.context !== "fresh" && request.context !== "fork") ||
+    (allowExecution &&
+      request.execution !== undefined &&
+      request.execution !== "foreground" &&
+      request.execution !== "background")
   ) {
     throw new Error("Invalid subagent request.");
   }
+  const resolvedExecution: SubagentExecutionMode | undefined = allowExecution
+    ? ((request.execution as SubagentExecutionMode | undefined) ?? options?.defaultExecution)
+    : options?.defaultExecution;
   if (request.tasks.length < 1 || request.tasks.length > MAX_SUBAGENT_TASKS_PER_CALL) {
     throw new Error(`A subagent request must contain 1 to ${MAX_SUBAGENT_TASKS_PER_CALL} tasks.`);
   }
@@ -391,6 +541,7 @@ export function parseSubagentToolRequest(input: unknown): SubagentToolRequest {
     suppliedCapabilities ?? inferredCapabilities ?? LEGACY_SUBAGENT_CAPABILITIES;
   return {
     context: request.context === "fork" ? "fork" : "fresh",
+    ...(resolvedExecution !== undefined ? { execution: resolvedExecution } : {}),
     ...(suppliedCapabilities || inferredCapabilities
       ? { capabilities: suppliedCapabilities ?? inferredCapabilities }
       : {}),

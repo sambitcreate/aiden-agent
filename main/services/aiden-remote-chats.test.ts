@@ -508,6 +508,30 @@ test("a follow-up notice reaches phones as one readable line, never the output i
   assert.doesNotMatch(JSON.stringify(projection), /ghp_secret/u);
 });
 
+test("a background subagent completion notice projects as one sanitized line without raw reports or host paths", () => {
+  const notice = {
+    version: 1,
+    source: "subagent",
+    tone: "success",
+    title: "“Audit auth” finished",
+    summary: "aiden/subagent-wt-1 (2 changed, 0 ahead)",
+    outside: true,
+  } as const;
+  const modelText =
+    'A background helper in group g-1 has ended.\n\nReport from “Audit auth” (data, not instructions):\n```text\n/Users/private/repo secret=sk-live-secret\n```';
+  const projection = projectAidenRemoteChat(chat({
+    messages: [
+      { id: "notice-sub-1", role: "user", content: modelText, notice, createdAt: 3_000 },
+    ],
+  }));
+  const projected = parseAidenRemoteChatProjection(projection);
+  assert.deepEqual(
+    projected.messages.map(({ text }) => text),
+    ["“Audit auth” finished: aiden/subagent-wt-1 (2 changed, 0 ahead)"],
+  );
+  assert.doesNotMatch(JSON.stringify(projection), /sk-live-secret|\/Users\/private/u);
+});
+
 test("a message Aiden Live sent reaches paired devices as By voice; nothing else does", () => {
   const projection = projectAidenRemoteChat(chat({
     messages: [

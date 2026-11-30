@@ -33,7 +33,8 @@ Feature events fire once, at the moment the action succeeded, from the service t
 | `bot_created` | A Bot was created | `preset_id`, `bot_count` bucket, and on the Mac `source`: new (New bot), template (a Template's Create bot) or onboarding (the first Bot) |
 | `bot_routine_ran` | A Bot routine finished with a result | `trigger`, `result`: success or failed |
 | `scheduled_task_ran` | A scheduled task finished with a result. A cancelled or skipped run is not counted; one blocked by a permission is `failed`. | `trigger`, `result`: success, silent or failed |
-| `subagent_launched` | A subagent started | `role` |
+| `subagent_launched` | A subagent started | `role`, and optional `execution`: `foreground` or `background`. Task text, labels, reports, and paths stay on your device. |
+| `subagent_managed` | A subagent management action ran | `action`: `status`, `wait`, `stop`, `steer`, `retry`, `resume`, or `detach`. Run IDs, instructions, and reports stay on your device. |
 | `skill_used` | A skill was run by name and its message was saved | `source`: builtin or user, and `skill_id` for a bundled skill only |
 | `connector_added` | A connector was added. Editing one is not counted. | `preset_id`, `transport`: stdio or http |
 | `web_search_used` | A search finished without an error, even with no results | `search_provider` |
