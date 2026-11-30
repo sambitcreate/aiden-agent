@@ -7,9 +7,14 @@ Branch `claude/audit-fix-main-lifecycle`, from the main-lifecycle audit
 - `withDeadline(work, ms)` in `main/services/quit-barrier.ts` settles any step
   as fulfilled, rejected or timed-out. It does not cancel the work.
 - `shutdownAndQuit` runs every service step through `settleShutdownStep` with
-  its budget from `SHUTDOWN_BUDGET_MS` in `main/index.ts`: serial steps first
-  (Gemini Live 3 s, parent generations 7 s, background jobs 6 s, model pace
-  1 s, subagents 7 s, spending 1 s, usage data 2 s, soak receipt 5 s, Remote
+  its budget from `SHUTDOWN_BUDGET_MS` in `main/index.ts`: lazy IPC group
+  admission closes first (`closeLazyIpcGroups`, refusing new invokes across
+  untouched, in-flight, and already-loaded groups) and any already-in-flight
+  lazy handler imports settle within 2 s (`lazyIpcLoads`, blocking late
+  registrar/listener execution without importing untouched groups), then
+  serial steps run
+  (Storage cleanup 6 s, Gemini Live 3 s, parent generations 7 s, background jobs 6 s,
+  subagents 7 s, helper conversations 1 s, spending 1 s, usage data 2 s, soak receipt 5 s, Remote
   5 s), then the
   independent stores in parallel (including the Foundation Models helper stop,
   2 s, and agent harness processes, 4 s). A step that times out is logged and
@@ -85,11 +90,10 @@ Branch `claude/audit-fix-main-lifecycle`, from the main-lifecycle audit
   leaving them pending.
 
 ## Native IPC (F8) and broadcasts (F9)
-- `main/native-ipc-core.ts`: media types are allow-listed; `aiden:dialog:open`
-  keeps only title, buttonLabel, message, filters and a properties subset
-  (openFile, openDirectory, multiSelections, createDirectory,
-  showHiddenFiles). `defaultPath` is dropped. All three handlers require the
-  active main-frame sender (`rendererDocumentOwner`).
+- `main/native-ipc-core.ts`: media types are allow-listed (`parseMediaStatusType`,
+  `parseMediaRequestType`), and the native media handlers require the active
+  main-frame sender (`rendererDocumentOwner`). The unused generic open-dialog
+  bridge was retired in favor of dedicated feature pickers in main.
 - `broadcast` targets only registered receivers: the main window (all
   channels) and the pill (`PILL_NOTIFICATION_CHANNELS`). Snapshot, recorder,
   picture-in-picture and capture windows no longer get payloads. A new window

@@ -28,6 +28,9 @@ jobs:
         with:
           node-version: 22.23.4
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            packages/cli/package-lock.json
 
       - name: Require the analytics project key
         env:
@@ -38,6 +41,9 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm ci --prefix packages/cli
+
+      - name: Verify CLI TypeScript
+        run: npm --prefix packages/cli run type-check
 
       - name: Build the keyed bundle
         env:
@@ -67,7 +73,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           # Native helpers come from the build host: this package is Linux x64 only.
-          name: aiden-server-keyed-linux-x64
+          name: aiden-server-keyed-linux-x64-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/server-bundle/*.tgz
           if-no-files-found: error
           retention-days: 30

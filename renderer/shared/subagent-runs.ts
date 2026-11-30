@@ -1,6 +1,7 @@
 import { sanitizeSubagentSnapshotText } from "./subagent-safe-text.js";
 import { boundedUnicodePrefix } from "./unicode-prefix.js";
 import { isGenerationThinkingLevel, type GenerationThinkingLevel } from "./generation-thinking.js";
+import { hasExactKeys, isRecord, snapshotPlainDataRecord } from "../../main/shared/guards.js";
 
 export const SUBAGENT_RUN_SNAPSHOT_VERSION = 1 as const;
 export const MAX_SUBAGENT_RUNS_PER_GENERATION = 8;
@@ -197,10 +198,6 @@ const OPTIONAL_SNAPSHOT_KEYS = new Set([
   "modelSelection",
 ]);
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function finiteTimestamp(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
@@ -218,6 +215,7 @@ function identifierEncodingSlicesAreSafe(value: string): boolean {
     if (index + 1 < value.length) starts.push(index + 1);
   }
 
+  const seen = new Set<string>([value]);
   let checked = 0;
   for (const start of starts) {
     for (const end of ends) {
@@ -225,13 +223,21 @@ function identifierEncodingSlicesAreSafe(value: string): boolean {
       checked += 1;
       if (checked > MAX_IDENTIFIER_ENCODING_SLICES) return false;
       const slice = value.slice(start, end);
-      if (sanitizeSubagentSnapshotText(slice) !== slice) return false;
+      if (!seen.has(slice)) {
+        if (sanitizeSubagentSnapshotText(slice) !== slice) return false;
+        seen.add(slice);
+      }
       const compact = slice.replace(IDENTIFIER_ENCODING_SEPARATORS, "");
-      if (compact.length >= 8 && sanitizeSubagentSnapshotText(compact) !== compact) return false;
+      if (compact.length >= 8 && !seen.has(compact)) {
+        if (sanitizeSubagentSnapshotText(compact) !== compact) return false;
+        seen.add(compact);
+      }
     }
   }
   const compact = value.replace(IDENTIFIER_ENCODING_SEPARATORS, "");
-  if (compact.length >= 8 && sanitizeSubagentSnapshotText(compact) !== compact) return false;
+  if (compact.length >= 8 && !seen.has(compact)) {
+    if (sanitizeSubagentSnapshotText(compact) !== compact) return false;
+  }
   return true;
 }
 
@@ -252,11 +258,14 @@ export function isSafeSubagentIdentifier(value: unknown): value is string {
 }
 
 function hasControl(value: string, allowNewlines: boolean): boolean {
-  return Array.from(value).some((character) => {
-    const code = character.codePointAt(0) ?? 0;
-    if (allowNewlines && (code === 10 || code === 13)) return false;
-    return code <= 31 || (code >= 127 && code <= 159) || code === 0x2028 || code === 0x2029;
-  });
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (allowNewlines && (code === 10 || code === 13)) continue;
+    if (code <= 31 || (code >= 127 && code <= 159) || code === 0x2028 || code === 0x2029) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function safeText(
@@ -273,19 +282,11 @@ function safeText(
   );
 }
 
-function hasExactSnapshotKeys(value: Record<string, unknown>): boolean {
-  const keys = Object.keys(value);
-  return (
-    REQUIRED_SNAPSHOT_KEYS.size <= keys.length &&
-    keys.length <= REQUIRED_SNAPSHOT_KEYS.size + OPTIONAL_SNAPSHOT_KEYS.size &&
-    [...REQUIRED_SNAPSHOT_KEYS].every((key) => key in value) &&
-    keys.every((key) => REQUIRED_SNAPSHOT_KEYS.has(key) || OPTIONAL_SNAPSHOT_KEYS.has(key))
-  );
-}
-
 /** Reject malformed or non-redacted values before they cross IPC or replay from disk. */
 export function parseSubagentRunSnapshotV1(value: unknown): SubagentRunSnapshotV1 | undefined {
-  if (!isRecord(value) || !hasExactSnapshotKeys(value)) return undefined;
+  if (!isRecord(value) || !hasExactKeys(value, REQUIRED_SNAPSHOT_KEYS, OPTIONAL_SNAPSHOT_KEYS)) {
+    return undefined;
+  }
   if (
     value.version !== SUBAGENT_RUN_SNAPSHOT_VERSION ||
     !isSafeSubagentIdentifier(value.runId) ||
@@ -651,16 +652,6 @@ const V2_STATES = new Set<SubagentRunStateV2>([
 const V2_EXECUTION_MODES = new Set<SubagentExecutionModeV2>(["foreground", "background"]);
 const V2_CONTEXT_MODES = new Set<SubagentContextModeV2>(["fresh", "fork"]);
 
-function hasExactV2SnapshotKeys(value: Record<string, unknown>): boolean {
-  const keys = Object.keys(value);
-  return (
-    V2_REQUIRED_SNAPSHOT_KEYS.size <= keys.length &&
-    keys.length <= V2_REQUIRED_SNAPSHOT_KEYS.size + V2_OPTIONAL_SNAPSHOT_KEYS.size &&
-    [...V2_REQUIRED_SNAPSHOT_KEYS].every((key) => key in value) &&
-    keys.every((key) => V2_REQUIRED_SNAPSHOT_KEYS.has(key) || V2_OPTIONAL_SNAPSHOT_KEYS.has(key))
-  );
-}
-
 function v2StateAsV1(state: SubagentRunStateV2): SubagentRunState {
   return state === "needs_attention"
     ? "running"
@@ -673,8 +664,8 @@ function v2StateAsV1(state: SubagentRunStateV2): SubagentRunState {
 
 function v2BaseProjection(
   value: Record<string, unknown> | SubagentRunSnapshotV2,
+  state: SubagentRunStateV2,
 ): Record<string, unknown> {
-  const state = value.state as SubagentRunStateV2;
   return {
     version: SUBAGENT_RUN_SNAPSHOT_VERSION,
     runId: value.runId,
@@ -710,53 +701,77 @@ function v2BaseProjection(
   };
 }
 
-export function parseSubagentRunSnapshotV2(value: unknown): SubagentRunSnapshotV2 | undefined {
+function parseSubagentRunSnapshotV2Parts(
+  value: unknown,
+): { v1: SubagentRunSnapshotV1; v2: SubagentRunSnapshotV2 } | undefined {
   if (
     !isRecord(value) ||
-    !hasExactV2SnapshotKeys(value) ||
-    value.version !== SUBAGENT_RUN_SNAPSHOT_VERSION_V2 ||
-    typeof value.state !== "string" ||
-    !V2_STATES.has(value.state as SubagentRunStateV2) ||
-    !nonNegativeInteger(value.depth) ||
-    value.depth < 1 ||
-    value.depth > 2 ||
-    typeof value.execution !== "string" ||
-    !V2_EXECUTION_MODES.has(value.execution as SubagentExecutionModeV2) ||
-    typeof value.context !== "string" ||
-    !V2_CONTEXT_MODES.has(value.context as SubagentContextModeV2) ||
-    !nonNegativeInteger(value.authorityRevision) ||
-    (value.parentRunId !== undefined && !isSafeSubagentIdentifier(value.parentRunId)) ||
-    (value.retryOfRunId !== undefined && !isSafeSubagentIdentifier(value.retryOfRunId)) ||
-    (value.depth === 1 && value.parentRunId !== undefined) ||
-    (value.depth > 1 && value.parentRunId === undefined) ||
-    value.parentRunId === value.runId ||
+    !hasExactKeys(value, V2_REQUIRED_SNAPSHOT_KEYS, V2_OPTIONAL_SNAPSHOT_KEYS)
+  ) {
+    return undefined;
+  }
+  const {
+    version,
+    state: rawState,
+    depth,
+    execution,
+    context,
+    authorityRevision,
+    parentRunId,
+    retryOfRunId,
+  } = value;
+  if (
+    version !== SUBAGENT_RUN_SNAPSHOT_VERSION_V2 ||
+    typeof rawState !== "string" ||
+    !V2_STATES.has(rawState as SubagentRunStateV2) ||
+    !nonNegativeInteger(depth) ||
+    depth < 1 ||
+    depth > 2 ||
+    typeof execution !== "string" ||
+    !V2_EXECUTION_MODES.has(execution as SubagentExecutionModeV2) ||
+    typeof context !== "string" ||
+    !V2_CONTEXT_MODES.has(context as SubagentContextModeV2) ||
+    !nonNegativeInteger(authorityRevision) ||
+    (parentRunId !== undefined && !isSafeSubagentIdentifier(parentRunId)) ||
+    (retryOfRunId !== undefined && !isSafeSubagentIdentifier(retryOfRunId)) ||
+    (depth === 1 && parentRunId !== undefined) ||
+    (depth > 1 && parentRunId === undefined)
+  ) {
+    return undefined;
+  }
+  const state = rawState as SubagentRunStateV2;
+  const projection = v2BaseProjection(value, state);
+  if (
+    parentRunId === projection.runId ||
+    retryOfRunId === projection.runId ||
     // A waiting child always says what it waits on: its pending question, or
     // the generic fallback. The V1 parser below bounds and redaction-checks it.
-    (value.state === "needs_attention" && value.activity === undefined) ||
-    value.retryOfRunId === value.runId
+    (state === "needs_attention" &&
+      (projection.activity === undefined || projection.finishedAt !== undefined)) ||
+    ((state === "stopped" || state === "unknown") && projection.finishedAt === undefined)
   ) {
     return undefined;
   }
-  const state = value.state as SubagentRunStateV2;
-  const v1 = parseSubagentRunSnapshotV1(v2BaseProjection(value));
+  const v1 = parseSubagentRunSnapshotV1(projection);
   if (!v1) return undefined;
-  if (
-    (state === "needs_attention" && value.finishedAt !== undefined) ||
-    ((state === "stopped" || state === "unknown") && value.finishedAt === undefined)
-  ) {
-    return undefined;
-  }
   return {
-    ...v1,
-    version: SUBAGENT_RUN_SNAPSHOT_VERSION_V2,
-    state,
-    ...(value.parentRunId === undefined ? {} : { parentRunId: value.parentRunId as string }),
-    ...(value.retryOfRunId === undefined ? {} : { retryOfRunId: value.retryOfRunId as string }),
-    depth: value.depth,
-    execution: value.execution as SubagentExecutionModeV2,
-    context: value.context as SubagentContextModeV2,
-    authorityRevision: value.authorityRevision,
+    v1,
+    v2: {
+      ...v1,
+      version: SUBAGENT_RUN_SNAPSHOT_VERSION_V2,
+      state,
+      ...(parentRunId === undefined ? {} : { parentRunId }),
+      ...(retryOfRunId === undefined ? {} : { retryOfRunId }),
+      depth,
+      execution: execution as SubagentExecutionModeV2,
+      context: context as SubagentContextModeV2,
+      authorityRevision,
+    },
   };
+}
+
+export function parseSubagentRunSnapshotV2(value: unknown): SubagentRunSnapshotV2 | undefined {
+  return parseSubagentRunSnapshotV2Parts(value)?.v2;
 }
 
 export function parseSubagentRunSnapshot(value: unknown): SubagentRunSnapshot | undefined {
@@ -865,6 +880,54 @@ export function subagentRunSnapshotProgresses(
   );
 }
 
+function sameParsedSnapshotArrays<T>(
+  left: readonly T[] | undefined,
+  right: readonly T[] | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  return left.every((item, index) => item === right[index]);
+}
+
+function sameParsedSubagentRunSnapshot(
+  current: SubagentRunSnapshot,
+  next: SubagentRunSnapshot,
+): boolean {
+  return (
+    sameSubagentRunSnapshotIdentity(current, next) &&
+    current.revision === next.revision &&
+    current.state === next.state &&
+    current.activity === next.activity &&
+    current.updatedAt === next.updatedAt &&
+    current.finishedAt === next.finishedAt &&
+    current.turns === next.turns &&
+    current.tools === next.tools &&
+    current.tokens === next.tokens &&
+    current.latestText === next.latestText &&
+    current.terminalMarkdown === next.terminalMarkdown &&
+    current.error === next.error &&
+    sameParsedSnapshotArrays(current.milestones, next.milestones) &&
+    sameParsedSnapshotArrays(current.projectionNotices, next.projectionNotices) &&
+    sameParsedSnapshotArrays(current.warnings, next.warnings)
+  );
+}
+
+/**
+ * Monotonicity check for snapshots that have already crossed `parseSubagentRunSnapshot`.
+ * Avoids re-validating identifiers and text fields on every merge comparison.
+ */
+export function parsedSubagentRunSnapshotUpdateIsMonotonic(
+  current: SubagentRunSnapshot,
+  next: SubagentRunSnapshot,
+  options: { allowExactReplay?: boolean } = {},
+): boolean {
+  if (!sameSubagentRunSnapshotIdentity(current, next)) return false;
+  if (next.revision === current.revision) {
+    return options.allowExactReplay === true && sameParsedSubagentRunSnapshot(current, next);
+  }
+  return next.revision > current.revision && subagentRunSnapshotProgresses(current, next);
+}
+
 /**
  * The shared renderer-facing lifecycle fence. A newer revision may enrich an
  * active run, but it cannot rewrite authority/display identity, revive a
@@ -878,11 +941,8 @@ export function subagentRunSnapshotUpdateIsMonotonic(
 ): boolean {
   const current = parseSubagentRunSnapshot(currentValue);
   const next = parseSubagentRunSnapshot(nextValue);
-  if (!current || !next || !sameSubagentRunSnapshotIdentity(current, next)) return false;
-  if (next.revision === current.revision) {
-    return options.allowExactReplay === true && JSON.stringify(next) === JSON.stringify(current);
-  }
-  return next.revision > current.revision && subagentRunSnapshotProgresses(current, next);
+  if (!current || !next) return false;
+  return parsedSubagentRunSnapshotUpdateIsMonotonic(current, next, options);
 }
 
 export const MAX_SUBAGENT_EFFECT_ACTIVITY = 512;
@@ -921,65 +981,47 @@ const EFFECT_STATES = new Set<SubagentEffectActivityStateV1>([
   "unknown",
 ]);
 
-function hasExactPlainDataKeys(
-  value: unknown,
-  expected: readonly string[],
-): value is Record<string, unknown> {
-  if (!isRecord(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null) return false;
-  const descriptors = Object.getOwnPropertyDescriptors(value);
-  const keys = Reflect.ownKeys(descriptors);
-  return (
-    keys.length === expected.length &&
-    keys.every(
-      (key) =>
-        typeof key === "string" &&
-        expected.includes(key) &&
-        descriptors[key]?.enumerable === true &&
-        "value" in descriptors[key]!,
-    )
-  );
-}
-
 export function parseSubagentEffectActivityV1(
   value: unknown,
 ): SubagentEffectActivityV1 | undefined {
-  if (!hasExactPlainDataKeys(value, ["version", "kind", "state", "label", "updatedAt"])) {
+  const record = snapshotPlainDataRecord(value);
+  if (!record || !hasExactKeys(record, ["version", "kind", "state", "label", "updatedAt"])) {
     return undefined;
   }
   if (
-    value.version !== 1 ||
-    typeof value.kind !== "string" ||
-    !EFFECT_KINDS.has(value.kind as SubagentEffectActivityKindV1) ||
-    typeof value.state !== "string" ||
-    !EFFECT_STATES.has(value.state as SubagentEffectActivityStateV1) ||
-    typeof value.label !== "string" ||
-    value.label.length === 0 ||
-    value.label.length > MAX_SUBAGENT_ACTIVITY_CHARS ||
-    sanitizeSubagentSnapshotText(value.label) !== value.label ||
-    !finiteTimestamp(value.updatedAt)
+    record.version !== 1 ||
+    typeof record.kind !== "string" ||
+    !EFFECT_KINDS.has(record.kind as SubagentEffectActivityKindV1) ||
+    typeof record.state !== "string" ||
+    !EFFECT_STATES.has(record.state as SubagentEffectActivityStateV1) ||
+    typeof record.label !== "string" ||
+    record.label.length === 0 ||
+    record.label.length > MAX_SUBAGENT_ACTIVITY_CHARS ||
+    sanitizeSubagentSnapshotText(record.label) !== record.label ||
+    !finiteTimestamp(record.updatedAt)
   )
     return undefined;
   return {
     version: 1,
-    kind: value.kind as SubagentEffectActivityKindV1,
-    state: value.state as SubagentEffectActivityStateV1,
-    label: value.label,
-    updatedAt: value.updatedAt,
+    kind: record.kind as SubagentEffectActivityKindV1,
+    state: record.state as SubagentEffectActivityStateV1,
+    label: record.label,
+    updatedAt: record.updatedAt,
   };
 }
 
 export function parseSubagentHistoryDetailV1(value: unknown): SubagentHistoryDetailV1 | undefined {
+  const record = snapshotPlainDataRecord(value);
   if (
-    !hasExactPlainDataKeys(value, ["version", "snapshot", "effects"]) ||
-    value.version !== 1 ||
-    !Array.isArray(value.effects) ||
-    value.effects.length > MAX_SUBAGENT_EFFECT_ACTIVITY
+    !record ||
+    !hasExactKeys(record, ["version", "snapshot", "effects"]) ||
+    record.version !== 1 ||
+    !Array.isArray(record.effects) ||
+    record.effects.length > MAX_SUBAGENT_EFFECT_ACTIVITY
   )
     return undefined;
-  const snapshot = parseSubagentRunSnapshot(value.snapshot);
-  const effects = value.effects.map(parseSubagentEffectActivityV1);
+  const snapshot = parseSubagentRunSnapshot(record.snapshot);
+  const effects = record.effects.map(parseSubagentEffectActivityV1);
   if (!snapshot || effects.some((effect) => effect === undefined)) return undefined;
   return {
     version: 1,
@@ -1006,9 +1048,33 @@ export function adaptSubagentRunSnapshotV1ToV2(
   });
 }
 
+const TRUSTED_SUBAGENT_RUN_SNAPSHOT_LISTS = new WeakSet<readonly SubagentRunSnapshot[]>();
+
+/**
+ * Mark a freshly cloned array of validated snapshots returned by a trusted
+ * store read so immediate consumers can skip redundant schema re-parsing.
+ */
+export function markTrustedSubagentRunSnapshotList<T extends SubagentRunSnapshot>(
+  snapshots: T[],
+): T[] {
+  TRUSTED_SUBAGENT_RUN_SNAPSHOT_LISTS.add(snapshots);
+  return snapshots;
+}
+
+/**
+ * Consume a single-use trust token for a freshly cloned store projection list.
+ * Re-reads or caller-constructed arrays are never trusted without validation.
+ */
+export function consumeTrustedSubagentRunSnapshotList(
+  snapshots: readonly unknown[],
+): boolean {
+  return TRUSTED_SUBAGENT_RUN_SNAPSHOT_LISTS.delete(
+    snapshots as readonly SubagentRunSnapshot[],
+  );
+}
+
 export function adaptSubagentRunSnapshotV2ToV1(
   snapshot: SubagentRunSnapshotV2,
 ): SubagentRunSnapshotV1 | undefined {
-  const parsed = parseSubagentRunSnapshotV2(snapshot);
-  return parsed ? parseSubagentRunSnapshotV1(v2BaseProjection(parsed)) : undefined;
+  return parseSubagentRunSnapshotV2Parts(snapshot)?.v1;
 }

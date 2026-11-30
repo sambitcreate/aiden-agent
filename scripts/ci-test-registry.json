@@ -347,9 +347,11 @@
         "main/services/workspace-schedule-restoration.test.ts",
         "main/shared/bounded-body.test.ts",
         "main/shared/guards.test.ts",
+        "main/shared/plain-record.test.ts",
         "main/shared/path-containment.test.ts",
         "main/shared/redaction.test.ts",
         "main/shared/process-group.test.ts",
+        "main/shared/strict-json.test.ts",
         "main/windows/pill-window-security.test.ts",
         "main/windows/design-window-core.test.ts",
         "main/services/design-canvas/store.test.ts",
@@ -387,6 +389,7 @@
         "scripts/run-ci-tests.test.mjs",
         "scripts/ci-timings.test.mjs",
         "scripts/check-aiden-rules.test.mjs",
+        "scripts/eslint-config.test.mjs",
         "tests/e2e/axe-gate.test.ts",
         "main/services/generation-delta-coalescer.test.ts",
         "main/services/bot-connection-dismissals.test.ts",
@@ -1937,7 +1940,7 @@
         "run",
         "test:cli"
       ],
-      "reason": "Install, bundle, and test the standalone packages/cli workspace in one command."
+      "reason": "Install, type-check, bundle, and test the standalone packages/cli workspace in one command."
     }
   ],
   "workflowScripts": [
@@ -1966,6 +1969,10 @@
     {
       "file": "main/services/create-images/run-ledger.perf.test.ts",
       "reason": "Timing budget; run on demand with npm run test:create-images:perf."
+    },
+    {
+      "file": "main/services/memory-store.perf.test.ts",
+      "reason": "Timing budget; run on demand with npm run test:memory:perf."
     },
     {
       "file": "scripts/stt-smoke.test.ts",
