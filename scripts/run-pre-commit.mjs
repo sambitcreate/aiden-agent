@@ -38,6 +38,8 @@ export function shouldRunCiPolicy({ present, deleted }) {
     if (
       file === "package.json" ||
       file === "package-lock.json" ||
+      file === "tsconfig.json" ||
+      file.endsWith("/tsconfig.json") ||
       file.startsWith(".github/") ||
       file.startsWith("scripts/") ||
       file.startsWith(".githooks/") ||
@@ -303,16 +305,32 @@ async function runStagedAidenRules(topLevel, commonRoot, changes, env) {
 function runStagedCiPolicy(topLevel, commonRoot, env) {
   const baseRoot = resolveDependencyRoot(topLevel, commonRoot);
   const snapshotDir = realpathSync(mkdtempSync(path.join(tmpdir(), "aiden-pre-commit-policy-")));
+  const snapshotEnv = sanitizeSnapshotEnv(env);
   try {
     execFileSync("git", ["checkout-index", "--all", "--force", `--prefix=${snapshotDir}${path.sep}`], {
       cwd: topLevel,
       env,
       maxBuffer: 64 * 1024 * 1024,
     });
+    const stagedIndexInfo = execFileSync("git", ["ls-files", "--stage", "-z"], {
+      cwd: topLevel,
+      env,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    execFileSync("git", ["init", "--quiet"], {
+      cwd: snapshotDir,
+      env: snapshotEnv,
+    });
+    execFileSync("git", ["update-index", "-z", "--index-info"], {
+      cwd: snapshotDir,
+      env: snapshotEnv,
+      input: stagedIndexInfo,
+      maxBuffer: 64 * 1024 * 1024,
+    });
     linkNodeModules(baseRoot, snapshotDir);
     const policyResult = spawnSync("npm", ["run", "test:ci-policy"], {
       cwd: snapshotDir,
-      env: sanitizeSnapshotEnv(env),
+      env: snapshotEnv,
       stdio: "inherit",
     });
     if (policyResult.error) {

@@ -1,10 +1,12 @@
 import { Buffer } from "node:buffer";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import console from "node:console";
+import { readdirSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { clearTimeout, setTimeout } from "node:timers";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 export const STATIC_VERIFICATION_GATES = [
@@ -46,6 +48,78 @@ function scheduleGates(gates) {
 }
 
 const DEFAULT_KILL_GRACE_MS = 5_000;
+
+function terminateProcessGroup(pgid, signal) {
+  if (!Number.isSafeInteger(pgid) || pgid <= 0) {
+    return;
+  }
+  try {
+    process.kill(-pgid, signal);
+  } catch {
+    // Ignore already-exited process groups.
+  }
+}
+
+function hasLiveProcessGroupMember(pgid) {
+  if (process.platform === "win32" || !Number.isSafeInteger(pgid) || pgid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(-pgid, 0);
+  } catch (error) {
+    if (error?.code === "ESRCH") {
+      return false;
+    }
+  }
+  if (process.platform === "linux") {
+    let entries;
+    try {
+      entries = readdirSync("/proc");
+    } catch {
+      return true;
+    }
+    for (const entry of entries) {
+      if (!/^\d+$/u.test(entry)) continue;
+      try {
+        const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
+        const closeParen = stat.lastIndexOf(")");
+        if (closeParen < 0) continue;
+        const fields = stat.slice(closeParen + 2).trim().split(" ");
+        const state = fields[0] ?? "";
+        const entryPgid = Number(fields[2]);
+        if (entryPgid === pgid && state !== "Z" && state !== "X" && state !== "x") {
+          return true;
+        }
+      } catch {
+        // Ignore processes that exited while scanning /proc.
+      }
+    }
+    return false;
+  }
+  try {
+    const out = spawnSync("ps", ["-A", "-o", "pgid=,stat="], {
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "C" },
+      timeout: 2_000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    if (out.status !== 0) {
+      return true;
+    }
+    for (const line of out.stdout.split("\n")) {
+      const match = line.trim().match(/^(\d+)\s+(\S+)/u);
+      if (!match) continue;
+      const entryPgid = Number(match[1]);
+      const stat = match[2] ?? "";
+      if (entryPgid === pgid && !stat.startsWith("Z")) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
 
 function terminateChildTree(child, signal) {
   const pid = child.pid;
@@ -104,21 +178,36 @@ export async function runVerifyStatic({
   const detachChildren = process.platform !== "win32";
   const startedAt = Date.now();
   const activeChildren = new Set();
+  const canceledPgids = new Set();
   const results = [];
   let nextIndex = 0;
   let canceledSignal = null;
+  let cancelDeadline = 0;
   let forceKillTimer = null;
 
   const cancelRun = (signal) => {
     const firstCancel = canceledSignal === null;
     if (firstCancel) {
       canceledSignal = signal;
+      const grace = Number.isFinite(killGraceMs) && killGraceMs > 0 ? killGraceMs : 0;
+      cancelDeadline = Date.now() + grace;
     }
     for (const child of activeChildren) {
+      if (detachChildren && Number.isSafeInteger(child.pid) && child.pid > 0) {
+        canceledPgids.add(child.pid);
+      }
       terminateChildTree(child, signal);
     }
-    if (firstCancel && activeChildren.size > 0 && Number.isFinite(killGraceMs) && killGraceMs > 0) {
+    if (
+      firstCancel &&
+      (activeChildren.size > 0 || canceledPgids.size > 0) &&
+      Number.isFinite(killGraceMs) &&
+      killGraceMs > 0
+    ) {
       forceKillTimer = setTimeout(() => {
+        for (const pgid of canceledPgids) {
+          terminateProcessGroup(pgid, "SIGKILL");
+        }
         for (const child of activeChildren) {
           terminateChildTree(child, "SIGKILL");
         }
@@ -148,6 +237,9 @@ export async function runVerifyStatic({
       });
       activeChildren.add(child);
       if (canceledSignal) {
+        if (detachChildren && Number.isSafeInteger(child.pid) && child.pid > 0) {
+          canceledPgids.add(child.pid);
+        }
         terminateChildTree(child, canceledSignal);
       }
 
@@ -202,6 +294,27 @@ export async function runVerifyStatic({
       }
     });
     await Promise.all(workers);
+    if (canceledSignal && detachChildren && canceledPgids.size > 0) {
+      while (Date.now() < cancelDeadline) {
+        if (![...canceledPgids].some((pgid) => hasLiveProcessGroupMember(pgid))) {
+          break;
+        }
+        await delay(Math.min(20, Math.max(1, cancelDeadline - Date.now())));
+      }
+      const stubbornPgids = [...canceledPgids].filter((pgid) => hasLiveProcessGroupMember(pgid));
+      if (stubbornPgids.length > 0) {
+        for (const pgid of stubbornPgids) {
+          terminateProcessGroup(pgid, "SIGKILL");
+        }
+        const confirmDeadline = Date.now() + 1_000;
+        while (Date.now() < confirmDeadline) {
+          if (!stubbornPgids.some((pgid) => hasLiveProcessGroupMember(pgid))) {
+            break;
+          }
+          await delay(20);
+        }
+      }
+    }
   } finally {
     if (forceKillTimer) {
       clearTimeout(forceKillTimer);

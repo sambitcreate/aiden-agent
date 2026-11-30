@@ -871,20 +871,9 @@ export function indexHasRegularFile(root, file, env = process.env) {
 
 function collectIndexIpcContextFiles(root, env, files, deleted) {
   const loadedByPath = new Map(files.map((entry) => [entry.path, entry.text]));
-  const output = execFileSync("git", ["ls-files", "--stage", "-z", "--", "main/services", "renderer/shared"], {
-    cwd: root,
-    env,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-  });
   const regularIndexFiles = new Set();
-  for (const record of output.split("\0")) {
-    if (!record) continue;
-    const tabIndex = record.indexOf("\t");
-    if (tabIndex === -1) continue;
-    const mode = record.slice(0, tabIndex).trim().split(/\s+/u)[0] ?? "";
-    const file = record.slice(tabIndex + 1);
-    if (file && (mode === "100644" || mode === "100755")) {
+  for (const { file, mode } of listIndexFilesWithModes(root, env)) {
+    if ((mode === "100644" || mode === "100755") && !deleted.has(file) && isRelevantAidenRuleFile(file)) {
       regularIndexFiles.add(file);
     }
   }
@@ -903,7 +892,9 @@ function collectIndexIpcContextFiles(root, env, files, deleted) {
 
   const knownPaths = new Map();
   for (const file of regularIndexFiles) knownPaths.set(file, true);
-  for (const file of loadedByPath.keys()) knownPaths.set(file, true);
+  for (const file of loadedByPath.keys()) {
+    if (!deleted.has(file)) knownPaths.set(file, true);
+  }
 
   const contextFiles = [];
   const visited = new Set();
@@ -936,7 +927,7 @@ function collectIndexIpcContextFiles(root, env, files, deleted) {
     }
   }
 
-  return contextFiles;
+  return { contextFiles, reachablePaths: visited };
 }
 
 export function checkStagedAidenRules(root, { env = process.env } = {}) {
@@ -986,22 +977,23 @@ export function checkStagedAidenRules(root, { env = process.env } = {}) {
   }
 
   const touchedPaths = new Set([...present.keys(), ...deleted]);
-  const touchesSharedIpcSurface = [...present.keys()].some(
-    (file) =>
-      file === "renderer/lib/types.ts" ||
-      (!isTest(file) && /^(?:main\/services|renderer\/shared)\/.*\.ts$/u.test(file)),
-  );
-  if (
-    touchesSharedIpcSurface &&
-    !present.has("renderer/lib/types.ts") &&
+  let contextFiles = [];
+  if (present.has("renderer/lib/types.ts") && !deleted.has("renderer/lib/types.ts")) {
+    ({ contextFiles } = collectIndexIpcContextFiles(root, env, files, deleted));
+  } else if (
     !deleted.has("renderer/lib/types.ts") &&
+    [...present.keys()].some((file) => !isTest(file) && /\.tsx?$/u.test(file)) &&
     indexHasRegularFile(root, "renderer/lib/types.ts", env)
   ) {
-    files.push({
-      path: "renderer/lib/types.ts",
-      text: readIndexBlob(root, "renderer/lib/types.ts", env),
-    });
-    touchedPaths.add("renderer/lib/types.ts");
+    const ipcGraph = collectIndexIpcContextFiles(root, env, files, deleted);
+    if ([...present.keys()].some((file) => ipcGraph.reachablePaths.has(file))) {
+      files.push({
+        path: "renderer/lib/types.ts",
+        text: readIndexBlob(root, "renderer/lib/types.ts", env),
+      });
+      touchedPaths.add("renderer/lib/types.ts");
+      contextFiles = ipcGraph.contextFiles;
+    }
   }
 
   const scopedAllowlist = allowlist.filter((entry) => touchedPaths.has(entry?.file));
@@ -1009,9 +1001,6 @@ export function checkStagedAidenRules(root, { env = process.env } = {}) {
     return { problems: [], allowances: 0, allowlistCount: 0, checkedFiles: 0 };
   }
 
-  const contextFiles = files.some((entry) => entry.path === "renderer/lib/types.ts")
-    ? collectIndexIpcContextFiles(root, env, files, deleted)
-    : [];
   const { problems, allowances } = checkAidenRules({ files, allowlist: scopedAllowlist, contextFiles });
   return { problems, allowances, allowlistCount: scopedAllowlist.length, checkedFiles: files.length };
 }

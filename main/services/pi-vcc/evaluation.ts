@@ -63,7 +63,8 @@ export async function runVccReplayCases() {
       preparation: preparation.value,
       contextWindow: 32000,
     });
-    const durationMs = performance.now() - start;
+    const elapsedMs = performance.now() - start;
+    const durationMs = Number.isFinite(elapsedMs) && elapsedMs > 0 ? Math.max(1, Math.round(elapsedMs)) : 1;
     await session.appendCompaction({ id: `checkpoint-${scenario.id}`, ...result });
     const afterBranch = await session.getBranch();
     const facts = scenario.facts.map(([category, fact]) => ({
@@ -79,7 +80,7 @@ export async function runVccReplayCases() {
         (n, m) => n + estimateTokens(m),
         0,
       ),
-      durationMs: Math.round(durationMs),
+      durationMs,
       summarizationCalls: 0,
       processPeakRssBytes: process.resourceUsage().maxRSS * 1024,
     });

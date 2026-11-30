@@ -74,7 +74,11 @@ function createTempWorkspace(t) {
 
 function seedHookedRepo(
   repoDir,
-  { policyCommand = "node -e \"process.exit(0)\"", verifyStaticCommand, includeTypeCheck = false } = {},
+  {
+    policyCommand = "node -e \"const { execFileSync } = require('node:child_process'); const files = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).split('\\0').filter(Boolean); if (!files.includes('package.json')) process.exit(1);\"",
+    verifyStaticCommand,
+    includeTypeCheck = false,
+  } = {},
 ) {
   mkdirSync(path.join(repoDir, ".githooks"), { recursive: true });
   mkdirSync(path.join(repoDir, "scripts"), { recursive: true });
@@ -655,10 +659,41 @@ async function waitForFile(filePath, timeoutMs = 5_000) {
 function isPidAlive(pid) {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
-    return error?.code !== "ESRCH";
+    if (error?.code === "ESRCH") {
+      return false;
+    }
   }
+  if (process.platform === "linux") {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const closeParen = stat.lastIndexOf(")");
+      const state = closeParen >= 0 ? (stat.slice(closeParen + 2).trimStart()[0] ?? "") : "";
+      if (state === "Z" || state === "X" || state === "x") {
+        return false;
+      }
+      return true;
+    } catch (error) {
+      return error?.code !== "ENOENT" && error?.code !== "ESRCH";
+    }
+  }
+  if (process.platform !== "win32") {
+    const out = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "C" },
+      timeout: 2_000,
+    });
+    if (out.status !== 0) {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (error) {
+        return error?.code !== "ESRCH";
+      }
+    }
+    return !out.stdout.trim().startsWith("Z");
+  }
+  return true;
 }
 
 async function waitForPidExit(pid, timeoutMs = 5_000) {
@@ -868,6 +903,121 @@ test("runVerifyStatic stops scheduling queued gates, terminates active process t
   assert.equal(trapOutcome.code, 143, trapStderr);
   assert.match(trapStderr, /canceled by SIGTERM/u);
   assert.equal(existsSync(neverStartedFile), false, "queued gate must not start even if active gate exits 0 on SIGTERM");
+
+  if (process.platform !== "win32") {
+    // Even if the direct gate child exits immediately on SIGTERM while a descendant with closed stdio ignores SIGTERM,
+    // runVerifyStatic must escalate to SIGKILL after killGraceMs before resolving.
+    const stubbornWorkspace = createTempWorkspace(t);
+    const stubbornPidFile = path.join(stubbornWorkspace, "stubborn.pid");
+    const stubbornReadyFile = path.join(stubbornWorkspace, "stubborn.ready");
+    const stubbornChildPath = path.join(stubbornWorkspace, "stubborn-child.cjs");
+    const stubbornGatePath = path.join(stubbornWorkspace, "stubborn-gate.cjs");
+    const queuedAfterStubbornFile = path.join(stubbornWorkspace, "queued.started");
+    const queuedAfterStubbornPath = path.join(stubbornWorkspace, "queued.cjs");
+
+    writeFileSync(
+      stubbornChildPath,
+      [
+        'const fs = require("node:fs");',
+        'process.on("SIGTERM", () => {});',
+        'process.on("SIGINT", () => {});',
+        `fs.writeFileSync(${JSON.stringify(stubbornPidFile)}, String(process.pid));`,
+        `fs.writeFileSync(${JSON.stringify(stubbornReadyFile)}, "ready");`,
+        "setInterval(() => {}, 1000);",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      stubbornGatePath,
+      [
+        'const { spawn } = require("node:child_process");',
+        `const child = spawn(process.execPath, [${JSON.stringify(stubbornChildPath)}], { stdio: "ignore" });`,
+        "child.unref();",
+        'process.on("SIGTERM", () => process.exit(0));',
+        "setInterval(() => {}, 1000);",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      queuedAfterStubbornPath,
+      [
+        'const fs = require("node:fs");',
+        `fs.writeFileSync(${JSON.stringify(queuedAfterStubbornFile)}, "started");`,
+        "process.exit(0);",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(stubbornWorkspace, "package.json"),
+      `${JSON.stringify(
+        {
+          name: "verify-static-cancel-stubborn-descendant",
+          private: true,
+          scripts: {
+            "gate-stubborn": `node ${JSON.stringify(stubbornGatePath)}`,
+            "gate-queued": `node ${JSON.stringify(queuedAfterStubbornPath)}`,
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+
+    const stubbornRunnerCode = [
+      `import { runVerifyStatic } from ${JSON.stringify(runnerModuleUrl)};`,
+      `const result = await runVerifyStatic({ gates: ["gate-stubborn", "gate-queued"], cwd: ${JSON.stringify(stubbornWorkspace)}, concurrency: 1, killGraceMs: 150 });`,
+      "process.exit(result.exitCode);",
+    ].join("\n");
+
+    const stubbornRunner = spawn(process.execPath, ["--input-type=module", "-e", stubbornRunnerCode], {
+      cwd: stubbornWorkspace,
+      env: sanitizedEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stubbornStderr = "";
+    stubbornRunner.stderr.on("data", (chunk) => {
+      stubbornStderr += chunk.toString("utf8");
+    });
+
+    let stubbornPid = null;
+    t.after(() => {
+      if (stubbornPid && isPidAlive(stubbornPid)) {
+        try {
+          process.kill(stubbornPid, "SIGKILL");
+        } catch {
+          // Ignore already-exited process.
+        }
+      }
+      if (stubbornRunner.exitCode === null && stubbornRunner.signalCode === null) {
+        try {
+          stubbornRunner.kill("SIGKILL");
+        } catch {
+          // Ignore already-exited process.
+        }
+      }
+    });
+
+    await waitForFile(stubbornReadyFile);
+    stubbornPid = Number.parseInt(readFileSync(stubbornPidFile, "utf8").trim(), 10);
+    assert.ok(Number.isInteger(stubbornPid) && stubbornPid > 0);
+    assert.equal(isPidAlive(stubbornPid), true);
+
+    const stubbornExitPromise = new Promise((resolve, reject) => {
+      stubbornRunner.once("error", reject);
+      stubbornRunner.once("close", (code, sig) => resolve({ code, sig }));
+    });
+    stubbornRunner.kill("SIGTERM");
+
+    const stubbornOutcome = await stubbornExitPromise;
+    assert.equal(stubbornOutcome.sig, null);
+    assert.equal(stubbornOutcome.code, 143, stubbornStderr);
+    assert.equal(existsSync(queuedAfterStubbornFile), false, "queued gate must not start after cancellation");
+    assert.equal(isPidAlive(stubbornPid), false, "stubborn descendant must be killed via SIGKILL before runner exits");
+  }
 });
 
 test("runVerifyStatic overlaps independent gates concurrently and reports failures cleanly", async (t) => {
@@ -938,8 +1088,18 @@ test("pre-commit enforces cross-file shared-ipc-contracts against Git index blob
   mkdirSync(path.join(repoDir, "renderer/lib"), { recursive: true });
 
   writeFileSync(
+    path.join(repoDir, "renderer/ipc-shared-extra.ts"),
+    "export interface TransitiveSharedType { version: number; }\n",
+    "utf8",
+  );
+  writeFileSync(
     path.join(repoDir, "renderer/shared/ipc-provider-contracts.ts"),
-    "export interface Provider { id: string; }\nexport interface StoredProvider extends Provider { apiKey: string; }\n",
+    [
+      'export type * from "../ipc-shared-extra.js";',
+      "export interface Provider { id: string; }",
+      "export interface StoredProvider extends Provider { apiKey: string; }",
+      "",
+    ].join("\n"),
     "utf8",
   );
   writeFileSync(
@@ -955,6 +1115,7 @@ test("pre-commit enforces cross-file shared-ipc-contracts against Git index blob
   assert.equal(
     runGit(repoDir, [
       "add",
+      "renderer/ipc-shared-extra.ts",
       "renderer/shared/ipc-provider-contracts.ts",
       "main/services/types.ts",
       "renderer/lib/types.ts",
@@ -975,6 +1136,18 @@ test("pre-commit enforces cross-file shared-ipc-contracts against Git index blob
   assert.match(dupRendererCommit.stderr, /renderer\/lib\/types\.ts:1 shared-ipc-contracts/u);
   assert.equal(runGit(repoDir, ["reset", "--hard", "HEAD"]).status, 0);
 
+  // Direction 1b: Staging ONLY renderer/lib/types.ts redeclaring TransitiveSharedType (re-exported from outside renderer/shared) must also fail.
+  writeFileSync(
+    path.join(repoDir, "renderer/lib/types.ts"),
+    "export interface TransitiveSharedType { version: number; }\nexport interface RendererLocalType { ok: boolean; }\n",
+    "utf8",
+  );
+  assert.equal(runGit(repoDir, ["add", "renderer/lib/types.ts"]).status, 0);
+  const dupTransitiveRendererCommit = runGit(repoDir, ["commit", "-m", "redeclare TransitiveSharedType in renderer/lib/types.ts"]);
+  assert.equal(dupTransitiveRendererCommit.status, 1);
+  assert.match(dupTransitiveRendererCommit.stderr, /renderer\/lib\/types\.ts:1 shared-ipc-contracts/u);
+  assert.equal(runGit(repoDir, ["reset", "--hard", "HEAD"]).status, 0);
+
   // Direction 2: Staging ONLY main/services/types.ts declaring RendererLocalType must fail against index renderer/lib/types.ts.
   writeFileSync(
     path.join(repoDir, "main/services/types.ts"),
@@ -989,4 +1162,20 @@ test("pre-commit enforces cross-file shared-ipc-contracts against Git index blob
   const dupMainCommit = runGit(repoDir, ["commit", "-m", "collide with renderer/lib/types.ts from main/services/types.ts"]);
   assert.equal(dupMainCommit.status, 1);
   assert.match(dupMainCommit.stderr, /renderer\/lib\/types\.ts:2 shared-ipc-contracts/u);
+  assert.equal(runGit(repoDir, ["reset", "--hard", "HEAD"]).status, 0);
+
+  // Direction 2b: Staging ONLY renderer/ipc-shared-extra.ts (transitively re-exported outside renderer/shared) colliding with renderer/lib/types.ts must also fail.
+  writeFileSync(
+    path.join(repoDir, "renderer/ipc-shared-extra.ts"),
+    [
+      "export interface TransitiveSharedType { version: number; }",
+      "export interface RendererLocalType { ok: boolean; }",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  assert.equal(runGit(repoDir, ["add", "renderer/ipc-shared-extra.ts"]).status, 0);
+  const dupTransitiveSourceCommit = runGit(repoDir, ["commit", "-m", "collide with renderer/lib/types.ts from transitive IPC module"]);
+  assert.equal(dupTransitiveSourceCommit.status, 1);
+  assert.match(dupTransitiveSourceCommit.stderr, /renderer\/lib\/types\.ts:2 shared-ipc-contracts/u);
 });
