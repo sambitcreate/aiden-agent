@@ -592,6 +592,7 @@ From the 5c plan (`docs/superpowers/plans/2026-11-29-design-mode-v2-p5c-directio
 - **S360 (5c, build; S349).** A tests-only `pageRewrite {race, handleWrite}` dependency passes `rewriteConfinedFile`'s hooks to Adopt and the ledger, so the real function always runs.
 - **S361 (5c, build; S346).** When `beforeWrite` can't re-read a direction, as well as when its digest differs, the handler re-plans. The answer is the new refusal or `changed` with a plan.
 - **S362 (5c, build; S344).** Each `expect` string is capped at 4096 characters.
+- **S363 (5c, build E2E; S343, S354).** `focusCanvas({unlessMoved})` treats focus still inside a closing popover's content as lost, so focus returns to the canvas after a confirmed Adopt even when the next frame comes before the popover's close animation ends. A closed trigger the person focused still counts as moved.
 - **S365 (5c, build; S248).** A gate refusal, or a `lockAll` throw, on an adopt record's undo or redo drops the record and broadcasts an `io` failure.
 - **S366 (5c, build; S340).** If an undo's restore of the original fails after it touched the file, Adopt writes `after` back through the same handle; failing that, it names the file in `unrestored`.
 - **S367 (5c, build; S244).** Explore's composer focus moves in More's `onCloseAutoFocus`, because the open modal menu hides the composer. The chip and its ticket are still taken in `onSelect`.
