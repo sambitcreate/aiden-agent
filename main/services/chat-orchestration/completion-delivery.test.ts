@@ -400,9 +400,9 @@ test("a Bot is told its chats ended with one unattended turn in its conversation
   assert.deepEqual(links.get("b1")?.delivered, ["run-b1"]);
 });
 
-test("a Bot conversation gets at most six ending turns an hour; the rest wait for the hour to pass", async () => {
+test("a Bot conversation gets at most six ending turns an hour; the rest are told once the hour has room", async () => {
   const clock = { now: 2_000 };
-  const { links, completions, told } = await setupBot(undefined, clock);
+  const { links, completions, told, timers } = await setupBot(undefined, clock);
   const end = async (round: number) => {
     const runId = `run-b1-${round}`;
     await links.update("b1", (draft) => { draft.runId = runId; });
@@ -413,9 +413,11 @@ test("a Bot conversation gets at most six ending turns an hour; the rest wait fo
   for (let round = 0; round < 7; round += 1) await end(round);
   assert.equal(told.length, 6, "a Bot that answers every ending with more work stops being woken");
   assert.equal(links.get("b1")?.owed?.runId, "run-b1-6", "the ending past the limit stays owed");
-  clock.now += 60 * 60_000;
-  await completions.recoverOwed();
-  await completions.flush("bot-chat-1");
+  const held = timers[timers.length - 1]!;
+  assert.equal(held.ms, 2_000 + 60 * 60_000 - (2_000 + 6 * 60_000), "a timer waits for the oldest turn to leave the hour");
+  clock.now += held.ms;
+  held.run();
+  for (let tick = 0; tick < 20 && told.length < 7; tick += 1) await new Promise((done) => setImmediate(done));
   assert.equal(told.length, 7, "after the hour it is told");
   assert.equal(links.get("b1")?.owed, undefined);
 });
