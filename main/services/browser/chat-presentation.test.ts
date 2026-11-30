@@ -6,6 +6,7 @@ import {
   findReusableBrowserTab,
   planBrowserTabActivation,
   pruneRememberedBrowserTab,
+  resolveBrowserPopupPresentation,
   resolveBrowserShowChatId,
 } from "./chat-presentation.js";
 import { sameBrowserPage } from "./core.js";
@@ -413,4 +414,199 @@ test("ownerless foreground open updates the foreground chat's remembered tab wit
   } as unknown as BrowserState;
   assert.equal(chatBrowserState(state, "chat-a").activeTabId, "shared-pdf");
   assert.equal(chatBrowserState(state, "chat-b").activeTabId, "tab-b");
+});
+
+test("ownerless popup from A's still-presented shared tab preserves B's pending foreground handoff", () => {
+  type SimulatedTab = {
+    id: string;
+    presentationChatId?: string;
+    presentedByChatId?: string;
+    visible: boolean;
+    floating: boolean;
+  };
+  const tabs: SimulatedTab[] = [
+    {
+      id: "shared-a",
+      presentationChatId: undefined,
+      presentedByChatId: "chat-a",
+      visible: true,
+      floating: false,
+    },
+    {
+      id: "tab-b",
+      presentationChatId: "chat-b",
+      visible: false,
+      floating: false,
+    },
+  ];
+  let activeTabId: string | null = "shared-a";
+  const selectedTabIdByChat: Record<string, string> = {
+    "chat-a": "shared-a",
+    "chat-b": "tab-b",
+  };
+  let foregroundIntent = advanceBrowserPresentationIntent(undefined, 1, "chat-a");
+
+  // User switches A -> B: B's foreground intent lands while A's ownerless tab
+  // is still visible and B's restore_selection(tab-b, previousTabId: shared-a, intent: 2) is pending.
+  foregroundIntent = advanceBrowserPresentationIntent(foregroundIntent, 2, "chat-b");
+
+  // A's still-presented ownerless tab spawns a popup before B's restore is admitted.
+  const sourceTab = tabs[0];
+  const popupPresentation = resolveBrowserPopupPresentation({
+    presentationChatId: sourceTab.presentationChatId,
+    presentedByChatId: sourceTab.presentedByChatId,
+  });
+  assert.equal(popupPresentation.presentationChatId, undefined);
+  assert.equal(popupPresentation.initiatingChatId, "chat-a");
+  assert.equal(popupPresentation.explicitInitiator, true);
+
+  const popupTab: SimulatedTab = {
+    id: "shared-popup",
+    presentationChatId: popupPresentation.presentationChatId,
+    visible: false,
+    floating: false,
+  };
+  tabs.push(popupTab);
+
+  const previous = tabs.find((entry) => entry.id === activeTabId)!;
+  const popupPlan = planBrowserTabActivation({
+    target: { id: popupTab.id, presentationChatId: popupTab.presentationChatId },
+    previous: {
+      id: previous.id,
+      visible: previous.visible,
+      floating: previous.floating,
+      presentationChatId: previous.presentationChatId,
+      presentedByChatId: previous.presentedByChatId,
+    },
+    initiatingChatId: popupPresentation.initiatingChatId,
+    explicitInitiator: popupPresentation.explicitInitiator,
+    foregroundIntent,
+    preserveForeground: true,
+  });
+
+  // Popup stays ownerless, is remembered under chat-a (not chat-b), and leaves
+  // activeTabId and the visible guest untouched until chat-b restores.
+  assert.equal(popupTab.presentationChatId, undefined);
+  assert.equal(popupPlan.preserveForeground, true);
+  assert.equal(popupPlan.hidePrevious, false);
+  assert.deepEqual(popupPlan.rememberChatSelection, { chatId: "chat-a", tabId: "shared-popup" });
+  assert.equal(
+    resolveBrowserShowChatId(
+      popupPresentation.initiatingChatId,
+      popupPresentation.presentationChatId,
+    ),
+    "chat-a",
+  );
+
+  if (popupPlan.rememberChatSelection) {
+    selectedTabIdByChat[popupPlan.rememberChatSelection.chatId] =
+      popupPlan.rememberChatSelection.tabId;
+  }
+  assert.equal(activeTabId, "shared-a");
+  assert.equal(sourceTab.visible, true);
+  assert.equal(selectedTabIdByChat["chat-b"], "tab-b");
+  assert.equal(selectedTabIdByChat["chat-a"], "shared-popup");
+
+  // Chat B's pending restore_selection now arrives: activeTabId still matches previousTabId,
+  // so B's restore is admitted and B lands on tab-b instead of A's popup.
+  assert.equal(
+    canAdmitRestoreSelection({
+      activeTabId,
+      previousTabId: "shared-a",
+      targetPresentationChatId: "chat-b",
+      contextPresentationChatId: "chat-b",
+      intent: 2,
+      currentIntent: foregroundIntent,
+    }),
+    true,
+  );
+  const restorePlan = planBrowserTabActivation({
+    target: { id: "tab-b", presentationChatId: "chat-b" },
+    previous: {
+      id: sourceTab.id,
+      visible: sourceTab.visible,
+      floating: sourceTab.floating,
+      presentationChatId: sourceTab.presentationChatId,
+      presentedByChatId: sourceTab.presentedByChatId,
+    },
+    initiatingChatId: "chat-b",
+    foregroundIntent,
+    preserveForeground: false,
+  });
+  assert.equal(restorePlan.preserveForeground, false);
+  assert.equal(restorePlan.hidePrevious, true);
+  sourceTab.visible = false;
+  sourceTab.presentedByChatId = undefined;
+  activeTabId = "tab-b";
+
+  const state = {
+    activeTabId,
+    selectedTabIdByChat,
+    tabs: [
+      { id: "shared-a" },
+      { id: "tab-b", presentationChatId: "chat-b", selectedInChat: true },
+      { id: "shared-popup" },
+    ],
+  } as unknown as BrowserState;
+  assert.equal(chatBrowserState(state, "chat-b").activeTabId, "tab-b");
+  assert.equal(chatBrowserState(state, "chat-a").activeTabId, "shared-popup");
+});
+
+test("ownerless popup activates in foreground when its presenting chat is still foreground, and preserves B when opened from an unattributed page", () => {
+  // While chat-a is still the foreground chat, a popup from chat-a's visible ownerless tab
+  // activates in foreground, remains ownerless, and updates chat-a's remembered tab.
+  const chatAIntent = advanceBrowserPresentationIntent(undefined, 1, "chat-a");
+  const foregroundPopupPresentation = resolveBrowserPopupPresentation({
+    presentationChatId: undefined,
+    presentedByChatId: "chat-a",
+  });
+  const foregroundPopupPlan = planBrowserTabActivation({
+    target: { id: "shared-popup-a", presentationChatId: foregroundPopupPresentation.presentationChatId },
+    previous: {
+      id: "shared-a",
+      visible: true,
+      floating: false,
+      presentationChatId: undefined,
+      presentedByChatId: "chat-a",
+    },
+    initiatingChatId: foregroundPopupPresentation.initiatingChatId,
+    explicitInitiator: foregroundPopupPresentation.explicitInitiator,
+    foregroundIntent: chatAIntent,
+    preserveForeground: true,
+  });
+  assert.equal(foregroundPopupPresentation.presentationChatId, undefined);
+  assert.equal(foregroundPopupPlan.preserveForeground, false);
+  assert.equal(foregroundPopupPlan.hidePrevious, true);
+  assert.deepEqual(foregroundPopupPlan.rememberChatSelection, {
+    chatId: "chat-a",
+    tabId: "shared-popup-a",
+  });
+
+  // If a no-chat or hidden ownerless tab spawns a popup after chat-b's foreground intent lands,
+  // the explicit source identity prevents adopting chat-b or breaking chat-b's pending restore.
+  const chatBIntent = advanceBrowserPresentationIntent(chatAIntent, 2, "chat-b");
+  const unattributedPopupPresentation = resolveBrowserPopupPresentation({
+    presentationChatId: undefined,
+    presentedByChatId: undefined,
+  });
+  const unattributedPopupPlan = planBrowserTabActivation({
+    target: {
+      id: "shared-popup-unattributed",
+      presentationChatId: unattributedPopupPresentation.presentationChatId,
+    },
+    previous: {
+      id: "shared-draft",
+      visible: true,
+      floating: false,
+      presentationChatId: undefined,
+      presentedByChatId: undefined,
+    },
+    initiatingChatId: unattributedPopupPresentation.initiatingChatId,
+    explicitInitiator: unattributedPopupPresentation.explicitInitiator,
+    foregroundIntent: chatBIntent,
+    preserveForeground: true,
+  });
+  assert.equal(unattributedPopupPlan.preserveForeground, true);
+  assert.equal(unattributedPopupPlan.hidePrevious, false);
+  assert.equal(unattributedPopupPlan.rememberChatSelection, undefined);
 });

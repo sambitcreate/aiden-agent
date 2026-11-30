@@ -80,25 +80,34 @@ export function planBrowserTabActivation(params: {
     presentedByChatId?: string;
   };
   initiatingChatId?: string;
+  /**
+   * True when the activation originates from an existing page whose current
+   * presentation identity is known (including the no-chat state, `undefined`).
+   * Unlike an unattributed workspace open (e.g. `open_file`), a page-originated
+   * activation must not adopt a newer foreground chat.
+   */
+  explicitInitiator?: boolean;
   foregroundIntent?: BrowserPresentationIntent;
   preserveForeground: boolean;
 }): BrowserTabActivationPlan {
   const chatId = params.initiatingChatId ?? params.target.presentationChatId;
+  const hasInitiator = Boolean(chatId) || Boolean(params.explicitInitiator);
   const previous = params.previous;
   const foregroundChatId = params.foregroundIntent
     ? params.foregroundIntent.chatId
     : (previous?.presentationChatId ?? previous?.presentedByChatId);
-  // An ownerless foreground activation (e.g. open_file or an ownerless popup)
-  // takes over the visible workspace page; align the foreground chat's
-  // remembered selection so BrowserPanel does not immediately restore the
-  // previous tab over the newly opened page.
-  const rememberChatId = chatId ?? foregroundChatId;
+  // An unattributed ownerless foreground open (e.g. open_file) takes over the
+  // visible workspace page; align the foreground chat's remembered selection so
+  // BrowserPanel does not immediately restore the previous tab over the newly
+  // opened page. Page-originated activations (e.g. popups) carry their source
+  // page's presentation identity instead of adopting a different foreground chat.
+  const rememberChatId = hasInitiator ? chatId : foregroundChatId;
   const rememberChatSelection = rememberChatId
     ? { chatId: rememberChatId, tabId: params.target.id }
     : undefined;
 
   if (
-    chatId &&
+    hasInitiator &&
     params.preserveForeground &&
     previous &&
     (previous.visible || Boolean(params.foregroundIntent)) &&
@@ -116,7 +125,8 @@ export function planBrowserTabActivation(params: {
   if (previous && previous.id !== params.target.id) {
     const previousChatId = previous.presentationChatId ?? previous.presentedByChatId;
     const canTransferFloating =
-      previous.floating && (!previousChatId || !chatId || previousChatId === chatId);
+      previous.floating &&
+      (!previousChatId || (!hasInitiator && !chatId) || previousChatId === chatId);
     return {
       rememberChatSelection,
       preserveForeground: false,
@@ -130,6 +140,27 @@ export function planBrowserTabActivation(params: {
     preserveForeground: false,
     transferFloating: false,
     hidePrevious: false,
+  };
+}
+
+/**
+ * Resolve ownership and activation attribution for a popup spawned by an
+ * existing page. Preserves ownerless source pages as ownerless while carrying
+ * the page's current presentation identity so handoffs to a newer foreground
+ * chat are neither interrupted nor misattributed.
+ */
+export function resolveBrowserPopupPresentation(source: {
+  presentationChatId?: string;
+  presentedByChatId?: string;
+}): {
+  presentationChatId?: string;
+  initiatingChatId?: string;
+  explicitInitiator: true;
+} {
+  return {
+    presentationChatId: source.presentationChatId,
+    initiatingChatId: source.presentationChatId ?? source.presentedByChatId,
+    explicitInitiator: true,
   };
 }
 

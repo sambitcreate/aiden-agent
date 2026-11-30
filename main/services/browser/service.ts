@@ -70,8 +70,10 @@ import {
   findReusableBrowserTab,
   planBrowserTabActivation,
   pruneRememberedBrowserTab,
+  resolveBrowserPopupPresentation,
   resolveBrowserShowChatId,
   type BrowserPresentationIntent,
+  type BrowserTabActivationPlan,
 } from "./chat-presentation.js";
 import {
   browserProfileName,
@@ -1154,7 +1156,22 @@ export class BrowserService {
         return { action: "deny" };
       }
       const workspaceId = tab.state.workspaceId;
-      void this.create(workspaceId, url, tab.state.profileId, true, tab.state.presentationChatId, true).catch(() => {
+      const popupPresentation = resolveBrowserPopupPresentation({
+        presentationChatId: tab.state.presentationChatId,
+        presentedByChatId: tab.presentedByChatId,
+      });
+      void this.create(
+        workspaceId,
+        url,
+        tab.state.profileId,
+        true,
+        popupPresentation.presentationChatId,
+        true,
+        {
+          initiatingChatId: popupPresentation.initiatingChatId,
+          explicitInitiator: popupPresentation.explicitInitiator,
+        },
+      ).catch(() => {
         // At the tab limit (or with no owner window) load it in place, as before.
         tab.navigationCommand = undefined;
         void wc.loadURL(url).catch(() => {});
@@ -1235,7 +1252,11 @@ export class BrowserService {
     show = true,
     presentationChatId?: string,
     preserveForeground = false,
+    options?: { initiatingChatId?: string; explicitInitiator?: boolean },
   ): Promise<LiveTab> {
+    const initiatingChatId =
+      options && "initiatingChatId" in options ? options.initiatingChatId : presentationChatId;
+    const explicitInitiator = options?.explicitInitiator ?? false;
     const workspace = this.workspace(workspaceId);
     this.mainWindow(workspaceId);
     if (workspace.state.tabs.length >= BROWSER_MAX_TABS)
@@ -1306,13 +1327,23 @@ export class BrowserService {
       };
       this.tabs.set(state.id, tab);
       workspace.state.tabs.push(state);
-      if (show) this.activateTab(tab, preserveForeground, presentationChatId);
+      const activation = show
+        ? this.activateTab(tab, preserveForeground, initiatingChatId, explicitInitiator)
+        : undefined;
       view.setBounds({ x: 0, y: 0, width: state.viewport.width, height: state.viewport.height });
       this.hide(tab);
       this.observe(tab);
       view.webContents.setZoomFactor(state.zoom);
       this.emit(workspaceId);
-      if (show && !tab.state.floating) this.emit(workspaceId, { type: "show", workspaceId, tabId: state.id, presentationChatId });
+      const showChatId = resolveBrowserShowChatId(initiatingChatId, presentationChatId);
+      if (show && !tab.state.floating && (!activation?.preserveForeground || showChatId)) {
+        this.emit(workspaceId, {
+          type: "show",
+          workspaceId,
+          tabId: state.id,
+          presentationChatId: showChatId,
+        });
+      }
       try { this.beginPreviewNavigation(tab, normalized); } catch (error) { this.close(tab); throw error; }
       tab.initialLoad = view.webContents
         .loadURL(normalized)
@@ -2064,7 +2095,12 @@ export class BrowserService {
   private validDefaults(input: Partial<BrowserDefaults>): BrowserDefaults {
     return validBrowserDefaults(this.defaults, input, (profileId) => this.profile(profileId));
   }
-  private activateTab(tab: LiveTab, preserveForeground = false, initiatingChatId?: string): void {
+  private activateTab(
+    tab: LiveTab,
+    preserveForeground = false,
+    initiatingChatId?: string,
+    explicitInitiator = false,
+  ): BrowserTabActivationPlan {
     const workspace = this.workspace(tab.state.workspaceId);
     const previous = workspace.state.activeTabId ? this.tabs.get(workspace.state.activeTabId) : undefined;
     const plan = planBrowserTabActivation({
@@ -2079,6 +2115,7 @@ export class BrowserService {
           }
         : undefined,
       initiatingChatId,
+      explicitInitiator,
       foregroundIntent: workspace.presentationIntent,
       preserveForeground,
     });
@@ -2095,7 +2132,7 @@ export class BrowserService {
     // The show event tells the initiating chat which page to reveal. A
     // background chat cannot replace the currently visible foreground guest,
     // including an ownerless page or an ownerless reuse target.
-    if (plan.preserveForeground) return;
+    if (plan.preserveForeground) return plan;
     if (previous && previous !== tab) {
       if (previous.grab) void this.stopGrab(previous, "cancelled");
       if (plan.transferFloating) {
@@ -2104,6 +2141,7 @@ export class BrowserService {
       } else if (plan.hidePrevious) this.hide(previous);
     }
     workspace.state.activeTabId = tab.state.id;
+    return plan;
   }
   private floating(tab: LiveTab, enabled: boolean, publish = true): void {
     if (tab.state.floating === enabled) return;
