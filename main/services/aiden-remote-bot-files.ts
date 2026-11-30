@@ -279,6 +279,8 @@ export class AidenRemoteBotFileService {
     operation: (input: {
       folderPath: string;
       displayPath: string;
+      canonicalRootPath: string;
+      canonicalPath: string;
       signal: AbortSignal;
       identity: { device: string; inode: string };
     }) => Promise<T>,
@@ -309,6 +311,8 @@ export class AidenRemoteBotFileService {
           return await operation({
             folderPath: authority.workingDirectory,
             displayPath,
+            canonicalRootPath: current.canonicalRootPath,
+            canonicalPath: current.canonicalPath,
             signal: authority.signal,
             identity: { device: current.filesystemDevice, inode: current.filesystemInode },
           });
@@ -352,6 +356,9 @@ export class AidenRemoteBotFileService {
         fileId,
         folderPath: resolved.folderPath,
         displayPath: resolved.displayPath,
+        canonicalRootPath: resolved.canonicalRootPath,
+        canonicalPath: resolved.canonicalPath,
+        identity: resolved.identity,
         content: input.content,
         expectedVersion: input.expectedVersion,
         signal: resolved.signal,
