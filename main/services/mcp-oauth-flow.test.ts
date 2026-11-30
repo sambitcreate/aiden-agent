@@ -27,12 +27,28 @@ import { getMcpPreset, serverFromPreset } from "./mcp-presets.js";
 import { McpLiveStatusRegistry } from "./mcp-status-events.js";
 import type { McpServer } from "./types.js";
 
-async function freePort(): Promise<number> {
-  const server = net.createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as net.AddressInfo;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
+/**
+ * Pick an unbound loopback port below OS ephemeral ranges (Linux 32768+,
+ * macOS/Windows 49152+) and outside WHATWG Fetch's bad-port list, so parallel
+ * test servers using `listen(0)` cannot immediately reuse the port before the
+ * unreachable-server assertion connects.
+ */
+async function unusedNonEphemeralPort(): Promise<number> {
+  const min = 18_000;
+  const span = 12_000;
+  const start = min + Math.floor(Math.random() * span);
+  for (let offset = 0; offset < 64; offset += 1) {
+    const candidate = min + ((start - min + offset) % span);
+    const available = await new Promise<boolean>((resolve) => {
+      const server = net.createServer();
+      server.once("error", () => resolve(false));
+      server.listen(candidate, "127.0.0.1", () => {
+        server.close(() => resolve(true));
+      });
+    });
+    if (available) return candidate;
+  }
+  throw new Error("Could not find an unused non-ephemeral loopback port.");
 }
 
 /**
@@ -240,7 +256,7 @@ test("a cross-origin protected-resource redirect is a discovery miss, so discove
 
 test("an unreachable authorization server is reported by host and cause", async (t) => {
   const h = await setup(t);
-  const closedPort = await freePort();
+  const closedPort = await unusedNonEphemeralPort();
   const server = { ...h.server, url: `http://127.0.0.1:${closedPort}/mcp` };
   await assert.rejects(h.authorize(server), new RegExp(`Could not reach 127\\.0\\.0\\.1:${closedPort}: ECONNREFUSED`, "u"));
 });
