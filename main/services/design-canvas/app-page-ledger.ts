@@ -33,6 +33,8 @@ export type PageFileOutcome =
       reason: "changed" | "exists" | "io";
       /** An undo that stopped part-way: the direction files it had already put back, which stay. */
       left?: string[];
+      /** Round 2 (S377): that undo's direction files still in the Trash, the one it stopped at first. */
+      inTrash?: string[];
       /** A redo whose rollback couldn't put these back (S340). */
       unrestored?: string[];
     };
@@ -206,7 +208,7 @@ export async function rollbackWhileLocked(progress: AdoptProgress, io: Pick<Page
   return unrestored;
 }
 
-type AdoptFailure = { file: string; reason: "changed" | "exists" | "io"; left?: string[]; unrestored?: string[] };
+type AdoptFailure = { file: string; reason: "changed" | "exists" | "io"; left?: string[]; inTrash?: string[]; unrestored?: string[] };
 
 /** A rewrite refusal as an undo or redo check's reason: the file isn't what Adopt left, unless the disk itself failed. */
 const rewriteReason = (reason: RewriteRefusal["reason"]): "changed" | "io" => (reason === "io" || reason === "unavailable" ? "io" : "changed");
@@ -405,7 +407,7 @@ export class PageFileLedger {
       failure = { file: record.original.file, reason: "io" };
     }
     if (!failure) return;
-    const { file, reason, left, unrestored } = failure as AdoptFailure;
+    const { file, reason, left, inTrash, unrestored } = failure as AdoptFailure;
     this.drop(record);
     this.deps.notify({
       chatId: record.chatId,
@@ -414,6 +416,7 @@ export class PageFileLedger {
       failed,
       reason,
       ...(left && left.length > 0 ? { left } : {}),
+      ...(inTrash && inTrash.length > 0 ? { inTrash } : {}),
       ...(unrestored && unrestored.length > 0 ? { unrestored } : {}),
     });
   }
@@ -436,11 +439,14 @@ export class PageFileLedger {
           if (absent !== "absent") return { file: entry.file, reason: absent };
         }
         const left: string[] = [];
-        for (const entry of record.trashed) {
+        for (const [index, entry] of record.trashed.entries()) {
           const written = await this.deps
             .write(record.workspaceRoot, entry.file, entry.bytes, entry.mode, true)
             .catch((): WriteResult => ({ ok: false, reason: "io" }));
-          if (!written.ok) return { file: entry.file, reason: written.reason === "exists" ? "exists" : "io", left };
+          if (!written.ok) {
+            const inTrash = record.trashed.slice(index).map((rest) => rest.file);
+            return { file: entry.file, reason: written.reason === "exists" ? "exists" : "io", left, inTrash };
+          }
           left.push(entry.file);
         }
         const restored = await opened.write(record.original.before).catch((): { ok: false; touched: boolean } => ({ ok: false, touched: true }));

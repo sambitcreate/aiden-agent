@@ -419,6 +419,8 @@ export type DesignPageFileOutcome =
       reason: "changed" | "exists" | "io";
       /** 5c (S248): an adopt undo's files already put back. */
       left?: string[];
+      /** 5c round 2 (S377): that undo's direction files still in the Trash. */
+      inTrash?: string[];
       /** 5c (S248, S340): files an adopt redo's rollback couldn't put back. */
       unrestored?: string[];
     };

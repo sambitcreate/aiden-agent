@@ -12,6 +12,8 @@ import { designCanvasApi, type DesignAppPageRefusal, type DesignPageFileOutcome 
 import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import type { DesignCanvas, DesignFrame } from "../shared/design-canvas/schema";
 import type { AppViewSize } from "./app-frame-menus";
+import { notePageActionWrite } from "./app-frame-feedback";
+import { APP_SAVE_WINDOW_MS } from "./use-app-save-feedback";
 
 /** Every page action's answer when the pending save didn't land (S246): main reads the saved canvas. */
 export const UNSAVED = "The canvas couldn't be saved, so nothing was changed.";
@@ -175,13 +177,32 @@ export function pageFileMessage(outcome: DesignPageFileOutcome): string {
             : `${outcome.file} couldn't be put back.`;
   // 5c (S248): what an adopt undo already put back, and what a redo's rollback couldn't.
   const left = outcome.left ?? [];
+  const inTrash = outcome.inTrash ?? [];
   const extra = [
     left.length > 0 ? `${listed(left)} ${left.length === 1 ? "was" : "were"} put back.` : "",
+    // Round 2 (n4, S377): an undo that stopped at a direction file says which are still in the Trash, as their frames come back.
+    inTrash.length > 0 ? `${listed(inTrash)} ${inTrash.length === 1 ? "is" : "are"} still in the Trash.` : "",
     // Round 1 (m6): an undo that put nothing back left every direction's file in the Trash, while the canvas shows their frames again.
-    outcome.failed === "adopt-undo" && left.length === 0 ? `${version}'s file and any other direction files are still in the Trash.` : "",
+    outcome.failed === "adopt-undo" && left.length === 0 && inTrash.length === 0 ? `${version}'s file and any other direction files are still in the Trash.` : "",
     adoptUnrestoredMessage(outcome.unrestored ?? []),
   ].filter((part) => part.length > 0);
   return [failed, ...extra].join(" ");
+}
+
+/** How long a page action's writes are kept out of 4b's save toast before main answers (5c round 1, M1). */
+const PAGE_ACTION_REPLY_ALLOWANCE_MS = 60_000;
+
+/**
+ * From the click, this app's saves are the page action's own: they still mark
+ * their frames, but 4b doesn't toast them over the action's own toast and its
+ * Undo (5c round 1, M1; round 2, mi2 for the Trash and Duplicate). Once the
+ * invoke is sent, any reply may follow writes (or a rollback's), so `replied`
+ * ends the window a save window after it; `unsent` forgets it at once.
+ */
+export function quietPageActionWrites(workspaceId: string, appRoot: string): { replied(): void; unsent(): void } {
+  const from = performance.now();
+  const note = notePageActionWrite(workspaceId, appRoot, from, from + PAGE_ACTION_REPLY_ALLOWANCE_MS + APP_SAVE_WINDOW_MS);
+  return { replied: () => note.setUntil(performance.now() + APP_SAVE_WINDOW_MS), unsent: () => note.clear() };
 }
 
 /** How long the Trash's Undo toast waits for the canvas to show the Trash before it says ⌘Z instead. */
@@ -189,6 +210,7 @@ export const TRASH_UNDO_WAIT_MS = 5000;
 
 export function useAppPageActions({
   chatId,
+  workspaceId,
   doc,
   latestDoc,
   flush,
@@ -197,6 +219,7 @@ export function useAppPageActions({
   focusCanvas,
 }: {
   chatId: string;
+  workspaceId: string;
   doc: DesignCanvas;
   latestDoc: React.RefObject<DesignCanvas>;
   flush(): Promise<boolean>;
@@ -260,13 +283,18 @@ export function useAppPageActions({
   const busy = React.useRef(new Set<string>());
   const duplicateAppPage = React.useCallback(
     (id: string) => {
-      if (busy.current.has(id) || frameOf(id)?.kind !== "app") return;
+      const frame = frameOf(id);
+      if (busy.current.has(id) || frame?.kind !== "app") return;
       busy.current.add(id);
+      // The copy's new route file regenerates the app's route tree; that save is the copy's own.
+      const quiet = quietPageActionWrites(workspaceId, frame.appRoot ?? ".");
+      let sent = false;
       void (async () => {
         if (!(await flush().catch(() => false))) {
           toast.error(UNSAVED);
           return;
         }
+        sent = true;
         const result = await designCanvasApi.duplicateDesignAppPage(chatId, { frameId: id }).catch(() => ({ error: "io" as const }));
         if ("error" in result) {
           // Aiden removes nothing it wrote (Pullfrog r4724929189), so a refusal says where the file it left is.
@@ -279,9 +307,13 @@ export function useAppPageActions({
           return;
         }
         toast.success(`Copied the page's file to ${result.file}.`);
-      })().finally(() => busy.current.delete(id));
+      })().finally(() => {
+        busy.current.delete(id);
+        if (sent) quiet.replied();
+        else quiet.unsent();
+      });
     },
-    [chatId, flush, frameOf, refuse],
+    [chatId, flush, frameOf, refuse, workspaceId],
   );
 
   const showTrashToast = React.useCallback(
@@ -320,6 +352,9 @@ export function useAppPageActions({
       setTrashing((current) => new Set([...current, ...ids]));
       // Focus stays with the canvas, so ⌘Z works as soon as the Trash lands.
       focusCanvas();
+      // The Trash regenerates the app's route tree, and that save mustn't toast over the Trash's Undo.
+      const quiet = quietPageActionWrites(workspaceId, appRoot);
+      let sent = false;
       const undim = () =>
         setTrashing((current) => {
           const next = new Set(current);
@@ -332,6 +367,7 @@ export function useAppPageActions({
           toast.error(UNSAVED);
           return;
         }
+        sent = true;
         const result = await designCanvasApi.trashDesignAppPage(chatId, { frameId: id }).catch(() => ({ error: "io" as const }));
         if ("error" in result) {
           undim();
@@ -359,9 +395,13 @@ export function useAppPageActions({
           showTrashToast(result.trashed, false);
         }, TRASH_UNDO_WAIT_MS);
         pending.set(result.revision, { file: result.trashed, timer });
-      })().finally(() => busy.current.delete(id));
+      })().finally(() => {
+        busy.current.delete(id);
+        if (sent) quiet.replied();
+        else quiet.unsent();
+      });
     },
-    [chatId, flush, focusCanvas, frameOf, latestDoc, refuse, showTrashToast],
+    [chatId, flush, focusCanvas, frameOf, latestDoc, refuse, showTrashToast, workspaceId],
   );
 
   // Mount-bound listeners are layout effects (S336, 4b's S302), so none misses a commit.

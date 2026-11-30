@@ -27,6 +27,7 @@ import {
 } from "../../components/ui";
 import { Tooltip } from "../../components/ui-primitives";
 import { useAppCapabilities } from "../../lib/app-capabilities";
+import { toastAdoptLocked } from "../app-adopt";
 import { ADOPT_LOCKED_REASON, AppDeviceMenu, AppMoreMenu } from "../app-frame-menus";
 import { designExportFormats, type DesignExportFormat } from "../../shared/design-canvas/frame-export";
 import type { DesignFrame, DesignPaper, DesignPrintMode } from "../../shared/design-canvas/schema";
@@ -63,7 +64,8 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
     direction && adoptDirection && !compact ? (
       direction.locked ? (
         <>
-          {/* Round 1 (m4): aria-disabled keeps the button focusable and hoverable, so its name and the reason stay reachable; a click does nothing. */}
+          {/* Round 1 (m4): aria-disabled keeps the button focusable and hoverable, so its name and the reason stay reachable.
+              Round 2 (mi3): a press closes the tooltip, so it says the reason as the menu item does. */}
           <Tooltip content={ADOPT_LOCKED_REASON}>
             <Button
               ref={headerTrigger}
@@ -73,7 +75,7 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
               aria-disabled="true"
               aria-describedby={reasonId}
               className="opacity-45"
-              onClick={() => undefined}
+              onClick={() => toastAdoptLocked(frame.id)}
             >
               Adopt
             </Button>

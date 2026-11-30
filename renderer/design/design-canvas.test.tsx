@@ -1365,12 +1365,13 @@ test("5c: the header's Adopt button on a direction is named Adopt v2 into /prici
   await waitFor(() => assert.ok(document.activeElement === screen.getByRole("button", { name: "Adopt v2 into /pricing" })));
 });
 
-test("5c: with the original locked, or the set's group locked, the header button stays focusable, named and described, shows the tooltip and opens nothing", async () => {
+test("5c: with the original locked, or the set's group locked, the header button stays focusable, named and described, shows the tooltip, says why when pressed and opens nothing", async () => {
   const group: DesignFrame = { id: "g", kind: "group", title: "Set", pageId: "page-1", x: -32, y: -48, w: 1404, h: 516, createdBy: "person" };
   for (const doc of [
     canvasWith(liveAppFrame({ locked: true }), pricingV2()),
     canvasWith({ ...group, locked: true }, liveAppFrame({ groupId: "g" }), pricingV2({ groupId: "g" })),
   ]) {
+    render(<Toaster />);
     const { calls } = await mountLiveApp(doc);
     // Round 1 (m4): the button itself, not a wrapper, takes focus and carries the name and the reason.
     const button = screen.getByRole("button", { name: "Adopt v2 into /pricing" }) as HTMLButtonElement;
@@ -1384,6 +1385,12 @@ test("5c: with the original locked, or the set's group locked, the header button
     fireEvent.click(button);
     await act(async () => {});
     assert.equal(screen.queryByRole("alertdialog") === null, true, "a click opens nothing");
+    // Round 2 (mi3): the press closes the tooltip, so the reason comes as a toast, and a second press doesn't stack another.
+    const reason = "A frame or group this would change is locked. Unlock the frames first.";
+    assert.ok(await screen.findByText(reason));
+    fireEvent.click(button);
+    await act(async () => {});
+    assert.equal(screen.getAllByText(reason).length, 1, "one toast however many presses");
     assert.equal(calledWith(calls, "designCanvas:appAdoptPlan").length, 0);
     cleanup();
   }

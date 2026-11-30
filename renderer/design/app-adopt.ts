@@ -28,9 +28,7 @@ import { focusRegionEntry } from "../lib/focus-regions";
 import { directionOf, setDirections } from "../shared/design-canvas/app-directions";
 import type { DesignCanvas } from "../shared/design-canvas/schema";
 import { addAdoptChip } from "./direction-chips";
-import { notePageActionWrite } from "./app-frame-feedback";
-import { adoptUnrestoredMessage, pageActionMessage, TRASH_UNDO_WAIT_MS, UNSAVED, type PageActionError } from "./app-page-actions";
-import { APP_SAVE_WINDOW_MS } from "./use-app-save-feedback";
+import { adoptUnrestoredMessage, pageActionMessage, quietPageActionWrites, TRASH_UNDO_WAIT_MS, UNSAVED, type PageActionError } from "./app-page-actions";
 
 /** One Adopt gesture's ticket (S350). */
 export type AdoptTicket = {
@@ -79,6 +77,15 @@ export type AppAdopt = {
 export const ADOPT_STILL_FINISHING = "Adopt is still finishing for this page.";
 
 /**
+ * A locked direction's Adopt, pressed in its header or its More menu, says why
+ * (round 2, mi3). One toast per frame: a second press replaces it rather than
+ * stacking another the same.
+ */
+export function toastAdoptLocked(frameId: string): void {
+  toast(adoptMessage("locked"), { id: `design-adopt-locked:${frameId}` });
+}
+
+/**
  * Why Adopt can't run, or why it stopped, in one plain line (S249). `at` names
  * the route or file main found the refusal at, when it knows (round 1, m5).
  */
@@ -119,12 +126,6 @@ export function adoptAsksAiden(error: DesignAdoptRefusal): boolean {
 }
 
 const NONE: ReadonlySet<string> = new Set();
-/**
- * How long Adopt's writes are kept out of 4b's save toast before main answers
- * (round 1, M1); the reply then sets the end to its own time plus 4b's window.
- */
-const ADOPT_REPLY_ALLOWANCE_MS = 60_000;
-
 /** Only what main says about where a refusal is, so a state or toast never carries the rest of a reply. */
 function refusalAt(reply: object): DesignAdoptRefusalAt | undefined {
   const { route, file } = reply as DesignAdoptRefusalAt;
@@ -354,9 +355,9 @@ export function useAppAdopt(input: {
       setDimming((now) => new Set([...now, ...dimmed]));
       setAdoptState({ frameId: current.frameId, opener: current.opener, status: "adopting", plan });
       // Round 1 (M1): from the click, this app's saves are Adopt's own and don't toast (4b); the reply sets the end.
-      const clicked = performance.now();
-      const write = notePageActionWrite(ticket.workspaceId, ticket.appRoot, clicked, clicked + ADOPT_REPLY_ALLOWANCE_MS + APP_SAVE_WINDOW_MS);
-      let wrote = false;
+      const quiet = quietPageActionWrites(ticket.workspaceId, ticket.appRoot);
+      // Round 2 (mi1): once the invoke is sent, main may write (and roll back) whatever it answers.
+      let sent = false;
       const texts = (result: Extract<DesignAdoptResult, { adopted: unknown }>): AdoptToastText => {
         // Round 1 (n1): the same count of files in every form, the adopted direction's own file included.
         const moved = `Adopted v${result.n} into ${result.adopted.original}. Moved ${filesCount(result.adopted.trashed.length)} to the Trash.`;
@@ -374,6 +375,7 @@ export function useAppAdopt(input: {
           }
           // Cancelled or switched before anything was sent: nothing to send.
           if (!dialogCurrent(ticket)) return;
+          sent = true;
           const reply: DesignAdoptResult = await designCanvasApi
             .adoptDesignAppDirection(ticket.chatId, {
               frameId: ticket.frameId,
@@ -382,8 +384,6 @@ export function useAppAdopt(input: {
             })
             .catch(() => ({ error: "io" as const }));
           if ("adopted" in reply) {
-            write.setUntil(performance.now() + APP_SAVE_WINDOW_MS);
-            wrote = true;
             const text = texts(reply);
             // The frame's existence isn't checked: main's step removed it before the invoke answered (S346).
             if (!dialogCurrent(ticket)) {
@@ -420,7 +420,10 @@ export function useAppAdopt(input: {
           const unrestored = adoptUnrestoredMessage(reply.unrestored ?? [], plan.original.file);
           toast.error(unrestored ? `${message} ${unrestored}` : message);
         } finally {
-          if (!wrote) write.clear();
+          // Any reply ends the window its save window later, so a refusal's rollback saves don't toast over its error;
+          // only a confirm that never sent forgets it at once.
+          if (sent) quiet.replied();
+          else quiet.unsent();
           // A scope change already cleared these, and the new scope's are its own.
           if (scopeCurrent(ticket)) {
             busy.current.delete(key);

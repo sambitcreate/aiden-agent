@@ -1703,3 +1703,17 @@ Two Opus reviewers read `d68d9c161`: the renderer and UI reviewer found 0 blocke
 - **Main n3, accepted:** the ledger may keep up to 16 adopt records of 4 MiB per workspace, with no budget across workspaces (S334).
 - **Docs updated:** `docs/design-mode.md` covers the dialog title, locked Adopt, still finishing, the absent "Updated" toast after Adopt, refusals naming the file, and the failed-undo Trash sentence. The spec has S370–S374.
 
+### Code review round 2 (2026-11-30)
+
+Two Opus reviewers read `af569de11`. The renderer and UI reviewer resolved all 16 round-1 items and found 0 blockers, 0 majors, 3 minors and 5 nits. The main-side reviewer found it clean, with 3 optional nits. All were fixed locally and left unpushed (the release hold is still on):
+
+- **UI mi1 → S375.** Once Adopt's invoke is sent, any reply ends the page-action window a save window after it. An error's rollback saves therefore don't toast over the error. Only a confirm that sent nothing clears it at once. The Adopt unit test now covers an `io` reply with `unrestored`, and a flush that fails. It fails on `af569de11`.
+- **UI mi2 → S375.** The window is now the shared `quietPageActionWrites` in `app-page-actions.ts`, used by Adopt, Move page file to Trash and Duplicate page as variant (⌘D). `useAppPageActions` takes `workspaceId`. A new unit test covers the Trash and a copy refusal, scoped to the action's app, and a flush that fails. It fails on `af569de11`. The follow-up that round 1 dropped from `.memory` is therefore done, not restored.
+- **UI mi3, n1, n2 → S376.** Pressing the locked header Adopt toasts the same reason as the More item, through `toastAdoptLocked(frameId)`, with one toast id per frame. The no-op `onClick` is gone. `design-canvas.test.tsx` checks the toast and that a second press leaves one toast, and `app-frame-menus.test.tsx` checks the same for the menu item.
+- **UI n3.** The dialog title uses the shared dialog title tokens (`text-heading2 font-semibold`, as `ui.tsx`'s Dialog and AlertDialog titles), retaken in the Linux screenshots.
+- **UI n4 → S377.** The ledger's adopt undo that stops at a direction file sends `inTrash` (that file and the ones after it), and the toast names them. The ledger and toast tests cover it.
+- **UI n5.** `docs/design-mode.md` now quotes the toasts as they read: the undo's Trash sentences, the locked toast, and the changed-plan line "The page's files changed. Check the list again." (the doc had an older wording).
+- **Main r2-n1, fixed.** On macOS, `intact()` also requires `realpath(dir) === dir`. A folder renamed away and linked back is refused untouched, and an `lstat` or `realpath` error other than ENOENT or ENOTDIR is `io`. A new `app-page-files` race test fails on `af569de11` on macOS, and passes on Linux through the held folder.
+- **Main r2-n2.** The `docs/plans/README.md` 5c row says S370–S374 came from code review round 1 and S375–S377 from round 2.
+- **Main r2-n3.** `docs/design-mode.md` "Where they land" now says a written route that's already shown stays in its frame. Only `canvas_place_frame` with `variantOf` reuses and joins a frame Aiden placed.
+- **Still deferred from round 1:** main m1 (the `lazy-main.ts` quit drain) and n3 (the ledger budget).

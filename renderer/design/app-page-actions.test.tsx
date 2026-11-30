@@ -10,6 +10,7 @@ import { act, cleanup, render, renderHook, screen } from "@testing-library/react
 import { Toaster } from "../components/ui";
 import { emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
 import { firstVariantPath, TRASH_UNDO_WAIT_MS, useAppPageActions } from "./app-page-actions";
+import { pageActionWrote, resetFrameFeedbackForTests } from "./app-frame-feedback";
 
 afterEach(cleanup);
 
@@ -44,6 +45,7 @@ test("a Trash whose revision never reaches the canvas shows a toast without Undo
   const { result } = renderHook(() =>
     useAppPageActions({
       chatId: "chat-1",
+      workspaceId: "ws-1",
       doc,
       latestDoc: { current: doc },
       flush: async () => true,
@@ -75,7 +77,7 @@ function trashHarness() {
   const latestDoc: { current: DesignCanvas } = { current: { ...emptyDesignCanvas(), revision: 8, frames: [app] } };
   const undone: number[] = [];
   const hook = renderHook(({ doc }: { doc: DesignCanvas }) =>
-    useAppPageActions({ chatId: "chat-1", doc, latestDoc, flush: async () => true, undo: () => undone.push(1), queueOnFrame: () => true, focusCanvas: () => undefined }),
+    useAppPageActions({ chatId: "chat-1", workspaceId: "ws-1", doc, latestDoc, flush: async () => true, undo: () => undone.push(1), queueOnFrame: () => true, focusCanvas: () => undefined }),
   { initialProps: { doc: latestDoc.current } });
   const show = (doc: DesignCanvas) => {
     latestDoc.current = doc;
@@ -132,7 +134,7 @@ test("two pages trashed one after the other each get their toast once the canvas
   const latestDoc: { current: DesignCanvas } = { current: { ...emptyDesignCanvas(), revision: 8, frames: [app, about] } };
   const undone: number[] = [];
   const { result, rerender } = renderHook(({ doc }: { doc: DesignCanvas }) =>
-    useAppPageActions({ chatId: "chat-1", doc, latestDoc, flush: async () => true, undo: () => undone.push(1), queueOnFrame: () => true, focusCanvas: () => undefined }),
+    useAppPageActions({ chatId: "chat-1", workspaceId: "ws-1", doc, latestDoc, flush: async () => true, undo: () => undone.push(1), queueOnFrame: () => true, focusCanvas: () => undefined }),
   { initialProps: { doc: latestDoc.current } });
   const show = (doc: DesignCanvas) => {
     latestDoc.current = doc;
@@ -151,6 +153,63 @@ test("two pages trashed one after the other each get their toast once the canvas
   assert.ok(await screen.findByText("Moved src/routes/about.tsx to the Trash."), "and the second's");
 });
 
+/** A reply the test answers when it chooses. */
+function deferred<T>() {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
+test("5c round 2 (mi2): from the click, a Trash's and a copy's saves of their app are their own until a save window after main's reply; one that sent nothing forgets it", async () => {
+  resetFrameFeedbackForTests();
+  const trashReply = deferred<unknown>();
+  const copyReply = deferred<unknown>();
+  installBotTestIpc({ "designCanvas:appPageTrash": () => trashReply.promise, "designCanvas:appPageVariant": () => copyReply.promise });
+  render(<Toaster />);
+  const web: DesignFrame = { ...app, id: "app-2", appRoot: "web" };
+  const doc: DesignCanvas = { ...emptyDesignCanvas(), revision: 8, frames: [app, web] };
+  let saved = true;
+  const { result } = renderHook(() =>
+    useAppPageActions({
+      chatId: "chat-1",
+      workspaceId: "ws-1",
+      doc,
+      latestDoc: { current: doc },
+      flush: async () => saved,
+      undo: () => undefined,
+      queueOnFrame: () => true,
+      focusCanvas: () => undefined,
+    }),
+  );
+  const quiet = (appRoot: string, later = 0) => pageActionWrote("ws-1", appRoot, performance.now() + later);
+
+  // The Trash regenerates the route tree while main works and after it answers: those saves don't toast over its Undo.
+  assert.equal(quiet("."), false);
+  act(() => result.current.trashAppPage("app-1"));
+  assert.equal(quiet("."), true, "noted at the click, before main answers");
+  assert.equal(quiet("web"), false, "only the trashed page's app");
+  await act(async () => trashReply.resolve({ trashed: "src/routes/pricing.tsx", route: "/pricing", removed: ["app-1"], revision: 9 }));
+  await settle();
+  assert.equal(quiet("."), true, "still the Trash's after its reply");
+  assert.equal(quiet(".", 60_000), false, "the reply set the end: a save window after it");
+
+  // ⌘D: a refusal may still follow a write (an empty file it left), so its reply keeps the window too.
+  resetFrameFeedbackForTests();
+  act(() => result.current.duplicateAppPage("app-2"));
+  assert.equal(quiet("web"), true);
+  await act(async () => copyReply.resolve({ error: "io", empty: "web/src/routes/pricing-v2.tsx" }));
+  await settle();
+  assert.equal(quiet("web"), true);
+  assert.equal(quiet("web", 60_000), false);
+
+  // A save that didn't land sends nothing, so the app's next saves are the person's again.
+  resetFrameFeedbackForTests();
+  saved = false;
+  act(() => result.current.trashAppPage("app-1"));
+  await settle();
+  assert.equal(quiet("."), false, "nothing sent: forgotten at once");
+});
+
 test("Ask Aiden's copy note names the page's first variant", () => {
   assert.equal(firstVariantPath("/pricing?plan=pro"), "/pricing-v2");
   assert.equal(firstVariantPath("/pricing-v3/"), "/pricing-v2");
@@ -164,6 +223,7 @@ const renderCopyActions = () => {
   return renderHook(() =>
     useAppPageActions({
       chatId: "chat-1",
+      workspaceId: "ws-1",
       doc,
       latestDoc: { current: doc },
       flush: async () => true,
@@ -219,6 +279,21 @@ test("5c: adopt-undo and adopt-redo outcomes toast in their own chat only, with 
   );
   outcome({ chatId: "chat-1", file: "src/routes/pricing-v3.tsx", n: 2, failed: "adopt-undo", reason: "exists", left: ["src/routes/pricing-v2.tsx"] });
   assert.ok(await screen.findByText("Something is already at src/routes/pricing-v3.tsx, so it wasn't put back. src/routes/pricing-v2.tsx was put back."));
+  // Round 2 (n4): stopped at a direction file, it names those still in the Trash.
+  outcome({
+    chatId: "chat-1",
+    file: "src/routes/pricing-v3.tsx",
+    n: 3,
+    failed: "adopt-undo",
+    reason: "io",
+    left: ["src/routes/pricing-v2.tsx"],
+    inTrash: ["src/routes/pricing-v3.tsx", "src/routes/pricing-v4.tsx"],
+  });
+  assert.ok(
+    await screen.findByText(
+      "src/routes/pricing-v3.tsx couldn't be put back. src/routes/pricing-v2.tsx was put back. src/routes/pricing-v3.tsx and src/routes/pricing-v4.tsx are still in the Trash.",
+    ),
+  );
   outcome({ chatId: "chat-1", file: "src/routes/pricing-v2.tsx", n: 2, failed: "adopt-redo", reason: "changed" });
   assert.ok(await screen.findByText("src/routes/pricing-v2.tsx changed since, so it was left as it is."));
   outcome({ chatId: "chat-1", file: "src/routes/pricing-v2.tsx", n: 2, failed: "adopt-redo", reason: "io", unrestored: ["src/routes/pricing.tsx"] });
