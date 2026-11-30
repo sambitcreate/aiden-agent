@@ -65,11 +65,16 @@ export class BotChatStartCards {
   record(callId: string, places: readonly string[]): void {
     this.byCall.delete(callId);
     this.byCall.set(callId, new Set(places));
-    while (this.byCall.size > 64) this.byCall.delete(this.byCall.keys().next().value!);
+    while (this.byCall.size > 256) this.byCall.delete(this.byCall.keys().next().value!);
   }
 
   covers(callId: string, place: string): boolean {
     return this.byCall.get(callId)?.has(place) === true;
+  }
+
+  /** A card covers one start: once it ran, a later call reusing the id needs its own. */
+  forget(callId: string): void {
+    this.byCall.delete(callId);
   }
 }
 
@@ -209,16 +214,18 @@ export function createBotWorkspaceChatsTool(
         const working = (await deps.childChats.list(deps.leadChatId)).filter((view) => WORKING.has(view.state) && view.tookOver !== true).length;
         let slots = Math.max(0, BOT_WORKSPACE_CHATS_LIMITS.running - working);
         // Decided per chat before anything starts; the started-chat core still checks each place.
+        const callKey = call?.callId ?? toolCallId;
         const refusals = await Promise.all(requests.map(async (request) => {
           const approval = await deps.approvalOf(request.place!);
           if (approval === "ask" && !attended) {
             return "Starting a chat there asks the person first, and nobody is here to answer. Tell the person instead, or ask them to set that workspace to Always allow.";
           }
-          if (approval === "ask" && !deps.cards.covers(call?.callId ?? toolCallId, request.place!)) {
+          if (approval === "ask" && !deps.cards.covers(callKey, request.place!)) {
             return "That workspace was just set to Ask each time, so the person wasn't asked about this chat. Start it again to ask them.";
           }
           return undefined;
         }));
+        deps.cards.forget(callKey);
         const allowed: Array<{ index: number; request: ChildChatStartRequest }> = [];
         const outcomes: ChildChatStartOutcome[] = requests.map((request, index) => {
           const title = request.title;
