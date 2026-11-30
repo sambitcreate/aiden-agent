@@ -730,7 +730,9 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
   if (designCanvasLoader.beginShutdown()) {
     // Each chat's canvas page and viewports, written at most once a second while running.
     await settleShutdownStep("design", "Design canvas views", SHUTDOWN_BUDGET_MS.designViews, () =>
-      designCanvasLoader.flushForShutdown(),
+      designCanvasLoader.flushForShutdown({
+        drainBudgetMs: Math.floor(SHUTDOWN_BUDGET_MS.designViews * 0.6),
+      }),
     );
   }
   const subagentRuntimeRegistry =

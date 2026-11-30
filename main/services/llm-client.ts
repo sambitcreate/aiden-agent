@@ -594,6 +594,7 @@ import {
   designSystemOffers,
   recentWrittenPages,
 } from "./design-canvas/main.js";
+import { designCanvasLoader } from "./design-canvas/lazy-main.js";
 import { designTurnPages } from "./design-canvas/views.js";
 import {
   createDesignCanvasTools,
@@ -2075,7 +2076,12 @@ async function prepareGeneration(
    * page the message came from, the chat's kept page, the first page).
    */
   const designPages = designTurnPages({
-    views: designCanvasViews,
+    views: {
+      get: (chatId, workspaceId) => designCanvasViews.get(chatId, workspaceId),
+      viewports: (chatId, workspaceId) => designCanvasViews.viewports(chatId, workspaceId),
+      showPage: (chatId, workspaceId, pageId) =>
+        designCanvasLoader.track(() => designCanvasViews.showPage(chatId, workspaceId, pageId)),
+    },
     chatId: params.chatId,
     ...(params.designView ? { message: params.designView } : {}),
   });

@@ -4,21 +4,25 @@ import { peekLoadedSubsystem } from "../../loaded-subsystems.js";
 export type DesignCanvasMainModule = typeof import("./main.js");
 
 export interface DesignCanvasFlushableModule {
-  designCanvasViews: { flush(): Promise<void> };
+  designCanvasViews: { flush(options?: { drainBudgetMs?: number }): Promise<void> };
 }
+
+/**
+ * Portion of `SHUTDOWN_BUDGET_MS.designViews` (1 000 ms) spent waiting on
+ * in-flight loads and operations before forcing the final flush. Leaving
+ * headroom guarantees already-pending views reach disk even if one operation
+ * outlives the shutdown step.
+ */
+const DEFAULT_SHUTDOWN_DRAIN_BUDGET_MS = 600;
 
 export interface DesignCanvasLoader<
   TModule extends DesignCanvasFlushableModule = DesignCanvasMainModule,
 > {
-  /** Load `design-canvas/main.js` once through the shared lazy loader. */
-  load(): Promise<TModule>;
-  /** True once `load()` has resolved in this process. */
-  isLoaded(): boolean;
-  /** True when the subsystem is loaded, loading, or has a tracked view-mutating operation in flight. */
+  /** True when the subsystem is loaded or has a tracked view-mutating operation in flight. */
   hasPendingOrLoaded(): boolean;
   /**
    * Mark shutdown as begun and report whether `flushForShutdown()` has any
-   * loaded subsystem, in-flight load, or tracked operation to settle.
+   * loaded subsystem or tracked operation to settle.
    */
   beginShutdown(): boolean;
   /**
@@ -29,15 +33,30 @@ export interface DesignCanvasLoader<
   run<TResult>(work: (mod: TModule) => Promise<TResult>): Promise<TResult>;
   /**
    * Track an already-loaded operation that can mutate `designCanvasViews`
-   * (such as an active IPC handler) so shutdown waits for it before flushing.
+   * (such as an active IPC handler or a turn's `showPage`) so shutdown waits
+   * for it within budget before flushing.
    */
   track<TResult>(work: () => Promise<TResult>): Promise<TResult>;
   /**
-   * Wait for every tracked operation and in-flight load to settle, then flush
-   * `designCanvasViews` if the subsystem was loaded. Never triggers an import
-   * when nothing ever loaded or touched the subsystem.
+   * Flush already-pending views immediately, drain tracked operations and any
+   * in-flight load within `drainBudgetMs`, then flush again (even if the drain
+   * cap was reached). Never triggers an import when nothing ever loaded or
+   * touched the subsystem.
    */
-  flushForShutdown(): Promise<boolean>;
+  flushForShutdown(options?: { drainBudgetMs?: number }): Promise<boolean>;
+}
+
+function waitWithinMs(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  if (ms <= 0) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    timer.unref?.();
+    const settled = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    promise.then(settled, settled);
+  });
 }
 
 export function createDesignCanvasLoader<TModule extends DesignCanvasFlushableModule>(deps: {
@@ -47,8 +66,10 @@ export function createDesignCanvasLoader<TModule extends DesignCanvasFlushableMo
   const lazyModule = createLazyModule(deps.loadModule);
   const peekRegistered = deps.peekRegistered ?? (() => undefined);
   const activeOperations = new Set<Promise<unknown>>();
-  let inFlightLoads = 0;
   let shuttingDown = false;
+
+  const peekTarget = (): DesignCanvasFlushableModule | undefined =>
+    peekRegistered() ?? lazyModule.peek();
 
   const trackPromise = <TResult>(task: Promise<TResult>): Promise<TResult> => {
     activeOperations.add(task);
@@ -59,26 +80,10 @@ export function createDesignCanvasLoader<TModule extends DesignCanvasFlushableMo
     return task;
   };
 
-  const load = (): Promise<TModule> => {
-    if (lazyModule.isLoaded()) return lazyModule.load();
-    inFlightLoads += 1;
-    const promise = lazyModule.load();
-    const done = () => {
-      inFlightLoads -= 1;
-    };
-    promise.then(done, done);
-    return promise;
-  };
-
   const hasPendingOrLoaded = (): boolean =>
-    activeOperations.size > 0 ||
-    inFlightLoads > 0 ||
-    lazyModule.isLoaded() ||
-    peekRegistered() !== undefined;
+    activeOperations.size > 0 || lazyModule.isLoaded() || peekRegistered() !== undefined;
 
   return {
-    load,
-    isLoaded: () => lazyModule.isLoaded(),
     hasPendingOrLoaded,
     beginShutdown: () => {
       shuttingDown = true;
@@ -87,10 +92,10 @@ export function createDesignCanvasLoader<TModule extends DesignCanvasFlushableMo
     run<TResult>(work: (mod: TModule) => Promise<TResult>): Promise<TResult> {
       return trackPromise(
         (async () => {
-          const mod = await load();
+          const mod = await lazyModule.load();
           const result = await work(mod);
           if (shuttingDown) {
-            await mod.designCanvasViews.flush();
+            await mod.designCanvasViews.flush({ drainBudgetMs: 0 });
           }
           return result;
         })(),
@@ -101,39 +106,67 @@ export function createDesignCanvasLoader<TModule extends DesignCanvasFlushableMo
         (async () => {
           const result = await work();
           if (shuttingDown) {
-            const target = peekRegistered() ?? lazyModule.peek();
-            if (target) await target.designCanvasViews.flush();
+            const target = peekTarget();
+            if (target) await target.designCanvasViews.flush({ drainBudgetMs: 0 });
           }
           return result;
         })(),
       );
     },
-    async flushForShutdown(): Promise<boolean> {
+    async flushForShutdown(options?: { drainBudgetMs?: number }): Promise<boolean> {
       shuttingDown = true;
+      const drainBudgetMs = options?.drainBudgetMs ?? DEFAULT_SHUTDOWN_DRAIN_BUDGET_MS;
+      const drainDeadline = Date.now() + Math.max(0, drainBudgetMs);
       let flushed = false;
+
+      // Flush what is already loaded and dirty first so a hung operation never
+      // holds back unrelated workspaces' pending view changes.
+      const initialTarget = peekTarget();
+      if (initialTarget) {
+        await initialTarget.designCanvasViews.flush({ drainBudgetMs: 0 });
+        flushed = true;
+      }
+
+      // Wait for tracked operations and any in-flight load within the drain budget.
       for (;;) {
         if (activeOperations.size > 0) {
-          await Promise.allSettled([...activeOperations]);
+          const settled = await waitWithinMs(
+            Promise.allSettled([...activeOperations]),
+            drainDeadline - Date.now(),
+          );
+          if (!settled) break;
           continue;
         }
-        const loaded = peekRegistered() ?? (await lazyModule.peekOrAwaitInFlight());
-        if (activeOperations.size > 0) continue;
-        const target = peekRegistered() ?? lazyModule.peek() ?? loaded;
-        if (!target) return flushed;
-        await target.designCanvasViews.flush();
-        flushed = true;
-        if (activeOperations.size === 0) return true;
+        const inFlight = lazyModule.peekOrAwaitInFlight();
+        const settled = await waitWithinMs(inFlight, drainDeadline - Date.now());
+        if (!settled) break;
+        if (activeOperations.size === 0) break;
       }
+
+      // Final flush: runs even when the drain budget was hit, writing anything
+      // that completed during the drain window without blocking on hung loads.
+      const finalTarget = peekTarget();
+      if (!finalTarget) return flushed;
+      await finalTarget.designCanvasViews.flush({
+        drainBudgetMs: Math.max(0, drainDeadline - Date.now()),
+      });
+      return true;
     },
   };
 }
 
 /**
  * Shared lazy loader and shutdown-drain tracker for `design-canvas/main.js`.
- * Every main-process consumer that lazily loads the design canvas routes
- * through this singleton so quit waits for in-flight loads and view mutations
- * before the final `designCanvasViews.flush()`, while never loading the module
- * on startup or when design mode was never touched.
+ *
+ * Covered paths:
+ * - Lazy service consumers (`chat-application-service-main`,
+ *   `workspace-application-service-main`, `workspace-worktree-application-service-main`,
+ *   and startup reconciliation in `main/index.ts`) run through `run(...)`.
+ * - Already-loaded IPC view mutations (`designCanvas:view`, `designCanvas:placeArtifact`
+ *   in `main/handlers/design-canvas-main.ts`) and turn `showPage` calls in
+ *   `main/services/llm-client.ts` (whose generations also settle in `llmClient.shutdown()`
+ *   before the design shutdown step) run through `track(...)`.
+ * - Untouched sessions never import `design-canvas/main.js` at startup or quit.
  */
 export const designCanvasLoader = createDesignCanvasLoader<DesignCanvasMainModule>({
   loadModule: () => import("./main.js"),

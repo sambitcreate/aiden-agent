@@ -13,6 +13,7 @@ import { createLoadedSubsystemRegistry } from "../../loaded-subsystems.js";
 import { createDesignCanvasCarry } from "./carry.js";
 import { createDesignChatCleanup, createDesignWorkspaceCleanup } from "./cleanup.js";
 import { createDesignCanvasLoader } from "./lazy-main.js";
+import { withDeadline } from "../quit-barrier.js";
 import { DesignCanvasStore } from "./store.js";
 import { DesignCanvasViews, designTurnPages } from "./views.js";
 
@@ -263,7 +264,7 @@ test("a turn without the registry still follows its own shown page", async () =>
   assert.equal((await turn.view(doc, "ws-1")).pageId, "p2");
 });
 
-test("shutdown waits for a held carry load across admission closure and flushes its view change to disk", async (t) => {
+test("shutdown waits for a held carry load and flushes its view change to disk", async (t) => {
   const root = await tempRoot(t);
   const canvasesRoot = path.join(root, "canvases");
   const viewsRoot = path.join(root, "views");
@@ -316,21 +317,6 @@ test("shutdown waits for a held carry load across admission closure and flushes 
     peekRegistered: () => registry.peek("designCanvas"),
   });
 
-  const registered = new Map<string, IpcInvokeHandler>();
-  const scope = createIpcCaptureScope<IpcInvokeHandler>();
-  const ipcGroup = createLazyIpcGroup(
-    {
-      handle: (channel, listener) =>
-        scope.handle(channel, listener, (targetChannel, targetListener) => {
-          registered.set(targetChannel, targetListener);
-        }),
-      capture: (run) => scope.capture(run),
-    },
-    "design-canvas",
-    ["designCanvas:view"],
-    async () => () => undefined,
-  );
-
   // An attach starts carrying the chat's canvas while the design subsystem load is still held open.
   const carryPromise = loader.run(({ designCanvasCarry }) =>
     designCanvasCarry.carry({
@@ -342,11 +328,10 @@ test("shutdown waits for a held carry load across admission closure and flushes 
     }),
   );
 
-  // Shutdown closes IPC admission and starts the design views shutdown flush while loadGate is held.
-  closeLazyIpcGroups([ipcGroup]);
+  // Shutdown starts the design views flush while loadGate is held.
   assert.equal(loader.beginShutdown(), true);
   let shutdownDone = false;
-  const shutdownPromise = loader.flushForShutdown().then((flushed) => {
+  const shutdownPromise = loader.flushForShutdown({ drainBudgetMs: 1_000 }).then((flushed) => {
     shutdownDone = true;
     return flushed;
   });
@@ -366,6 +351,168 @@ test("shutdown waits for a held carry load across admission closure and flushes 
   assert.ok(kept, "carried view must be persisted on disk");
   assert.equal(kept.pageId, "carried-1");
   assert.equal(kept.focusId, 1);
+});
+
+test("a never-settling operation does not block flushing another workspace's pending views within budget", async (t) => {
+  const root = await tempRoot(t);
+  const viewsRoot = path.join(root, "views");
+  const views = new DesignCanvasViews({ root: () => viewsRoot, writeDelayMs: 60_000 });
+
+  type TestDesignSubsystems = { designCanvas: { designCanvasViews: DesignCanvasViews } };
+  const registry = createLoadedSubsystemRegistry<TestDesignSubsystems>();
+  const loader = createDesignCanvasLoader({
+    loadModule: async () => {
+      registry.register("designCanvas", { designCanvasViews: views });
+      return { designCanvasViews: views };
+    },
+    peekRegistered: () => registry.peek("designCanvas"),
+  });
+
+  // Load the subsystem and dirty an unrelated workspace before shutdown.
+  await loader.run(async ({ designCanvasViews }) => {
+    await designCanvasViews.report("chat-1", "ws-clean", view("p-clean", 42), 0);
+  });
+
+  // Hold one tracked operation open forever, and also dirty a second workspace during drain.
+  void loader.run(() => new Promise<void>(() => {}));
+  assert.equal(loader.beginShutdown(), true);
+
+  const lateDirty = views.report("chat-2", "ws-late", view("p-late", 7), 0);
+  const outcome = await withDeadline(
+    () => loader.flushForShutdown({ drainBudgetMs: 60 }),
+    500,
+  );
+  await lateDirty;
+
+  assert.equal(outcome.status, "fulfilled", "shutdown flush must settle within budget even with a hung operation");
+  assert.equal(outcome.value, true);
+
+  const reloaded = new DesignCanvasViews({ root: () => viewsRoot });
+  assert.deepEqual(await reloaded.kept("chat-1", "ws-clean"), {
+    pageId: "p-clean",
+    viewport: { x: 42, y: 0, zoom: 1 },
+    focusId: 0,
+    viewports: { "p-clean": { x: 42, y: 0, zoom: 1 } },
+  });
+  assert.deepEqual(await reloaded.kept("chat-2", "ws-late"), {
+    pageId: "p-late",
+    viewport: { x: 7, y: 0, zoom: 1 },
+    focusId: 0,
+    viewports: { "p-late": { x: 7, y: 0, zoom: 1 } },
+  });
+});
+
+test("DesignCanvasViews.flush writes ready workspaces even when another workspace load hangs", async (t) => {
+  const root = await tempRoot(t);
+  const views = new DesignCanvasViews({
+    root: () => root,
+    writeDelayMs: 60_000,
+    readFile: (file) => {
+      if (path.basename(file) === "ws-hung.json") {
+        return new Promise<string>(() => {});
+      }
+      return readFile(file, "utf8");
+    },
+  });
+
+  await views.report("chat-clean", "ws-clean", view("p-ready", 15), 0);
+  // Start a mutation on ws-hung whose initial readFile never resolves.
+  void views.showPage("chat-hung", "ws-hung", "p-hung");
+
+  const outcome = await withDeadline(() => views.flush({ drainBudgetMs: 40 }), 500);
+  assert.equal(outcome.status, "fulfilled", "a hung workspace load must not block flushing other workspaces");
+
+  const reloaded = new DesignCanvasViews({ root: () => root });
+  assert.deepEqual(await reloaded.kept("chat-clean", "ws-clean"), {
+    pageId: "p-ready",
+    viewport: { x: 15, y: 0, zoom: 1 },
+    focusId: 0,
+    viewports: { "p-ready": { x: 15, y: 0, zoom: 1 } },
+  });
+});
+
+test("closing lazy IPC refuses new view invokes while shutdown waits for an active tracked designCanvas:view handler", async (t) => {
+  const root = await tempRoot(t);
+  const viewsRoot = path.join(root, "views");
+  const views = new DesignCanvasViews({ root: () => viewsRoot, writeDelayMs: 60_000 });
+
+  type TestDesignSubsystems = { designCanvas: { designCanvasViews: DesignCanvasViews } };
+  const registry = createLoadedSubsystemRegistry<TestDesignSubsystems>();
+  const loader = createDesignCanvasLoader({
+    loadModule: async () => ({ designCanvasViews: views }),
+    peekRegistered: () => registry.peek("designCanvas"),
+  });
+
+  let releaseActiveView!: () => void;
+  const activeViewGate = new Promise<void>((resolve) => {
+    releaseActiveView = resolve;
+  });
+
+  const registered = new Map<string, IpcInvokeHandler>();
+  const scope = createIpcCaptureScope<IpcInvokeHandler>();
+  const registerHandle = (channel: string, listener: IpcInvokeHandler) => {
+    scope.handle(channel, listener, (targetChannel, targetListener) => {
+      registered.set(targetChannel, targetListener);
+    });
+  };
+
+  const ipcGroup = createLazyIpcGroup(
+    { handle: registerHandle, capture: (run) => scope.capture(run) },
+    "design-canvas",
+    ["designCanvas:view"],
+    async () => {
+      registry.register("designCanvas", { designCanvasViews: views });
+      return () => {
+        // Mirrors main/handlers/design-canvas-main.ts wrapping designCanvas:view in loader.track.
+        registerHandle("designCanvas:view", (_event, mode, pageId) =>
+          loader.track(async () => {
+            if (mode === "hold") await activeViewGate;
+            await views.report("chat-ipc", "ws-ipc", view(String(pageId), 77), 0);
+          }),
+        );
+      };
+    },
+  );
+
+  // First invoke loads the lazy IPC group cleanly.
+  await registered.get("designCanvas:view")?.({}, "immediate", "p-initial");
+
+  // Start a second invoke that is already admitted before shutdown closes IPC admission.
+  const activeInvoke = Promise.resolve().then(() =>
+    registered.get("designCanvas:view")?.({}, "hold", "p-active"),
+  );
+  await Promise.resolve();
+
+  closeLazyIpcGroups([ipcGroup]);
+  await assert.rejects(
+    async () => await registered.get("designCanvas:view")?.({}, "immediate", "p-rejected"),
+    /closed for shutdown/u,
+  );
+
+  assert.equal(loader.beginShutdown(), true);
+  let shutdownDone = false;
+  const shutdownPromise = loader.flushForShutdown({ drainBudgetMs: 1_000 }).then((flushed) => {
+    shutdownDone = true;
+    return flushed;
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(shutdownDone, false, "shutdown must wait for the active tracked designCanvas:view handler");
+
+  releaseActiveView();
+  await activeInvoke;
+  assert.equal(await shutdownPromise, true);
+
+  const reloaded = new DesignCanvasViews({ root: () => viewsRoot });
+  assert.deepEqual(await reloaded.kept("chat-ipc", "ws-ipc"), {
+    pageId: "p-active",
+    viewport: { x: 77, y: 0, zoom: 1 },
+    focusId: 0,
+    viewports: {
+      "p-initial": { x: 77, y: 0, zoom: 1 },
+      "p-active": { x: 77, y: 0, zoom: 1 },
+    },
+  });
 });
 
 test("shutdown waits for held forgetChat and removeWorkspace loads before flushing views", async (t) => {
