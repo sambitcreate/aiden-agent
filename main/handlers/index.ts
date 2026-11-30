@@ -127,9 +127,6 @@ const CHAT_GENERATION_CHANNELS = [
   "chat:cancel",
   "chat:admitRunInput",
   "chat:approve",
-  "chat:listApprovalRules",
-  "chat:revokeApprovalRule",
-  "chat:revokeAllApprovalRules",
   "chat:answerQuestionnaire",
   "chat:claimHandoff",
 ] as const;
@@ -169,7 +166,6 @@ const WORKSPACE_CHANNELS = [
   "git:worktrees",
   "git:createWorktree",
   "git:deleteManagedWorktree",
-  "git:restoreManagedWorktree",
   "workspaces:folderPresence",
   "workspaces:restoreDeletedWorktree",
   "workspaces:openFolder",
@@ -254,7 +250,6 @@ const PHASE2_CHANNELS = [
   "mcp:openMacApp",
   "mcp:reconnect",
   "webSearch:get",
-  "webSearch:existingAuth:get",
   "webSearch:existingAuth:consent",
   "webSearch:existingAuth:revoke",
   "webSearch:setEnabled",
@@ -564,12 +559,10 @@ const CHILD_CHAT_CHANNELS = [
 
 const TTS_CHANNELS = [
   "tts:status",
-  "tts:settings:get",
   "tts:settings:update",
   "tts:credential:set",
   "tts:credential:clear",
   "tts:voices:starter",
-  "tts:voices:list",
   "tts:preview",
   "tts:start",
   "tts:audio:read",
