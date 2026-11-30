@@ -51,7 +51,7 @@ import type { runDesignMdWorker } from "./design-canvas/design-md/lint-client.js
 import { DesignMdOffers } from "./design-canvas/design-md/offers.js";
 import { DesignMdReader } from "./design-canvas/design-md/reader.js";
 import { createDesignMdTurn } from "./design-canvas/design-md/turn.js";
-import { DESIGN_LIVE_FEATURE_FLAG, designLiveEnabled } from "./studio/feature-flags.js";
+import { DESIGN_LIVE_KILL_SWITCH, designLiveEnabled } from "./studio/feature-flags.js";
 import type { AppControlContext, AppControlsService } from "./app-controls-core.js";
 import { chatToolOffers, chatTurnAudienceFor, chatTurnToolRefusal, declaresAppTools, declaresWindowTools, windowlessChatTurn, type ChatToolSurface, type ChatTurnAudience, type ChatTurnOwnerScope } from "./chat-turn-tool-policy.js";
 import { remoteGenerationSurface, scheduledGenerationSurface } from "./conversation-surface-generation.js";
@@ -1422,11 +1422,11 @@ describe("prompt prefix stability: design mode with DESIGN.md (live flag on)", (
 
   for (const { wire, midConversationSystem, label } of wires.slice(0, 2)) {
     test(`${label}: two design turns whose DESIGN.md counts differ send the same system prompt and tools`, async (t) => {
-      const before = process.env[DESIGN_LIVE_FEATURE_FLAG];
-      process.env[DESIGN_LIVE_FEATURE_FLAG] = "1";
+      const before = process.env[DESIGN_LIVE_KILL_SWITCH];
+      delete process.env[DESIGN_LIVE_KILL_SWITCH];
       t.after(() => {
-        if (before === undefined) delete process.env[DESIGN_LIVE_FEATURE_FLAG];
-        else process.env[DESIGN_LIVE_FEATURE_FLAG] = before;
+        if (before === undefined) delete process.env[DESIGN_LIVE_KILL_SWITCH];
+        else process.env[DESIGN_LIVE_KILL_SWITCH] = before;
       });
       assert.equal(designLiveEnabled(), true);
       const workspace = await mkdtemp(path.join(tmpdir(), "aiden-prefix-design-md-"));

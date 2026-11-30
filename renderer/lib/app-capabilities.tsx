@@ -33,7 +33,7 @@ export interface AppCapabilities {
   createImages: boolean;
   /** Design mode: a chat column beside a design canvas (on unless `AIDEN_DESIGN_MODE=0`). */
   designMode: boolean;
-  /** Design mode v2's DESIGN.md and live apps (`AIDEN_EXPERIMENTAL_DESIGN_LIVE`). */
+  /** Design mode v2's DESIGN.md and live apps (on with design mode unless `AIDEN_DESIGN_LIVE=0`). */
   designLive: boolean;
 }
 

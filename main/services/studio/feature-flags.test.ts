@@ -2,9 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   CREATE_IMAGES_FEATURE_FLAG,
-  DESIGN_LIVE_FEATURE_FLAG,
+  DESIGN_LIVE_KILL_SWITCH,
   DESIGN_MODE_KILL_SWITCH,
-  designFlagOn,
   designLiveEnabled,
   designModeEnabled,
   studioAssetsEnabled,
@@ -15,6 +14,8 @@ import {
 const RETIRED_DESIGN_STUDIO_FLAG = "AIDEN_EXPERIMENTAL_DESIGN_STUDIO";
 // Design mode's flag before launch; it no longer changes anything.
 const OLD_DESIGN_MODE_FLAG = "AIDEN_EXPERIMENTAL_DESIGN_MODE";
+// Design mode v2's flag before launch; it no longer changes anything.
+const OLD_DESIGN_LIVE_FLAG = "AIDEN_EXPERIMENTAL_DESIGN_LIVE";
 const DESIGN_OFF = { [DESIGN_MODE_KILL_SWITCH]: "0" };
 
 /** Asserts the named capabilities, field by field, so a new capability needs no edit here. */
@@ -90,31 +91,31 @@ test("design mode does not open the shared asset store", () => {
   assert.equal(studioAssetsEnabled({}), false);
 });
 
-test("live apps are on only for 1, true, yes or on", () => {
-  assert.equal(DESIGN_LIVE_FEATURE_FLAG, "AIDEN_EXPERIMENTAL_DESIGN_LIVE");
-  assert.equal(designLiveEnabled({}), false);
-  for (const value of ["", "0", "false", "off", "no", "maybe"]) {
-    assert.equal(designLiveEnabled({ [DESIGN_LIVE_FEATURE_FLAG]: value }), false, value);
-    assert.equal(designFlagOn(value), false, value);
+test("live apps are on by default unless AIDEN_DESIGN_LIVE turns them off", () => {
+  assert.equal(DESIGN_LIVE_KILL_SWITCH, "AIDEN_DESIGN_LIVE");
+  assert.equal(designLiveEnabled({}), true);
+  for (const value of ["0", " false ", "OFF", "no"]) {
+    assert.equal(designLiveEnabled({ [DESIGN_LIVE_KILL_SWITCH]: value }), false, value);
   }
-  for (const value of ["1", "TRUE", " true ", "yes", "On"]) {
-    assert.equal(designLiveEnabled({ [DESIGN_LIVE_FEATURE_FLAG]: value }), true, value);
-    assert.equal(designFlagOn(value), true, value);
+  for (const value of ["1", "", "true", "yes", "maybe"]) {
+    assert.equal(designLiveEnabled({ [DESIGN_LIVE_KILL_SWITCH]: value }), true, value);
   }
-  assert.equal(designFlagOn(undefined), false);
+  // The pre-launch experimental flag neither turns live apps on nor off.
+  assert.equal(designLiveEnabled({ [OLD_DESIGN_LIVE_FLAG]: "0" }), true);
+  assert.equal(
+    designLiveEnabled({ [DESIGN_LIVE_KILL_SWITCH]: "0", [OLD_DESIGN_LIVE_FLAG]: "1" }),
+    false,
+  );
 });
 
-test("the live flag is a capability of its own, off unless set and whenever design mode is off", () => {
-  assertCapabilities({}, { designLive: false, designMode: true });
-  assertCapabilities({ [DESIGN_LIVE_FEATURE_FLAG]: "1" }, { designLive: true, designMode: true });
-  assertCapabilities({ ...DESIGN_OFF, [DESIGN_LIVE_FEATURE_FLAG]: "1" }, { designLive: false, designMode: false });
-});
-
-test("live apps are off whenever design mode is off", () => {
-  assert.equal(designLiveEnabled({ ...DESIGN_OFF, [DESIGN_LIVE_FEATURE_FLAG]: "1" }), false);
-  // The live flag never turns Create Images on.
-  assertCapabilities({ [DESIGN_LIVE_FEATURE_FLAG]: "1" }, {
-    createImages: false,
-    designMode: true,
-  });
+test("live apps stay off whenever design mode is off, and studioCapabilities reports both", () => {
+  assert.equal(designLiveEnabled({ ...DESIGN_OFF }), false);
+  assert.equal(designLiveEnabled({ ...DESIGN_OFF, [DESIGN_LIVE_KILL_SWITCH]: "1" }), false);
+  assert.equal(designLiveEnabled({ ...DESIGN_OFF, [OLD_DESIGN_LIVE_FLAG]: "1" }), false);
+  assertCapabilities({}, { createImages: false, designMode: true, designLive: true });
+  assertCapabilities(
+    { [DESIGN_LIVE_KILL_SWITCH]: "0" },
+    { createImages: false, designMode: true, designLive: false },
+  );
+  assertCapabilities(DESIGN_OFF, { createImages: false, designMode: false, designLive: false });
 });
