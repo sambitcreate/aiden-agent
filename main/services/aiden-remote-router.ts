@@ -2,6 +2,7 @@ import {
   parseBotRoutineModelDirectory,
   type BotRoutineModelDirectory,
 } from "../../renderer/shared/bot-routine-model-directory.js";
+import { isRecord } from "../shared/guards.js";
 import { isChatAudience } from "./chat-orchestration/audience.js";
 import {
   parseBotExecutionResumeStatus,
@@ -2414,10 +2415,6 @@ function scheduleCardsWired(dependencies: AidenRemoteRouterDependencies): boolea
   return Boolean(dependencies.streams || dependencies.hostRuns);
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /** Revision 61: typed cards ride on stream approvals, phone run approvals and Bot approvals. */
 function approvalCardsWired(dependencies: AidenRemoteRouterDependencies): boolean {
   return Boolean(dependencies.streams || dependencies.hostRuns || dependencies.botSessions);
@@ -3708,7 +3705,7 @@ export function createAidenRemoteRequestHandler(
         // introduces itself). Every other device keeps the earlier rule that
         // both are required.
         const omitsLegacyField =
-          isPlainRecord(body) &&
+          isRecord(body) &&
           (!Object.prototype.hasOwnProperty.call(body, "purpose") ||
             !Object.prototype.hasOwnProperty.call(body, "instructions"));
         if (omitsLegacyField && !holdsBotTemplates(device, dependencies)) {
@@ -3720,7 +3717,7 @@ export function createAidenRemoteRequestHandler(
         }
         const oneField =
           omitsLegacyField &&
-          isPlainRecord(body) &&
+          isRecord(body) &&
           !Object.prototype.hasOwnProperty.call(body, "instructions");
         const created = await dependencies.bots.create(device.id, key, body);
         if (oneField) dependencies.botSessions!.introduceCreated!(created.id);

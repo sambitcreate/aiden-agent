@@ -9,11 +9,10 @@ import { createPackage } from "@electron/asar";
 import { productionRendererCsp } from "./renderer-csp.js";
 // The release verifiers are JavaScript scripts also used outside TypeScript.
 // @ts-expect-error The release script has no declaration file.
-import {
-  assertProductionRendererCsp,
-  verifyPackagedRendererCsp,
-  verifyRendererBuildCsp,
-} from "./verify-renderer-csp.mjs";
+import * as rendererCspVerifier from "./verify-renderer-csp.mjs";
+
+const { assertProductionRendererCsp, verifyPackagedRendererCsp, verifyRendererBuildCsp } =
+  rendererCspVerifier;
 
 const pages = [
   "main-window.html",

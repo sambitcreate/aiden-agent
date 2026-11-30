@@ -46,27 +46,33 @@ export function registerBrowserHandlers(): void {
     browserService.attachOwner(workspaceId, owner);
     return browserService.getState(workspaceId);
   });
-  ipcMain.handle("browser:command", async (event, workspaceId: unknown, command: unknown) => {
-    const owner = rendererDocumentOwner(
-      event,
-      () => new Error("Browser access requires the active application document."),
-    );
-    if (typeof workspaceId !== "string" || !workspaceId)
-      throw new Error("A valid workspace is required for the browser.");
-    const lifecycle = new AbortController();
-    const cleanup = owner.onInvalidated(() =>
-      lifecycle.abort(new Error("The browser's application document changed.")),
-    );
-    try {
-      return await browserService.command(workspaceId, command as BrowserCommand, {
-        owner,
-        signal: lifecycle.signal,
-        source: "user",
-      });
-    } finally {
-      cleanup();
-    }
-  });
+  ipcMain.handle(
+    "browser:command",
+    async (event, workspaceId: unknown, command: unknown, presentationChatId?: unknown) => {
+      const owner = rendererDocumentOwner(
+        event,
+        () => new Error("Browser access requires the active application document."),
+      );
+      if (typeof workspaceId !== "string" || !workspaceId)
+        throw new Error("A valid workspace is required for the browser.");
+      const lifecycle = new AbortController();
+      const cleanup = owner.onInvalidated(() =>
+        lifecycle.abort(new Error("The browser's application document changed.")),
+      );
+      try {
+        return await browserService.command(workspaceId, command as BrowserCommand, {
+          owner,
+          signal: lifecycle.signal,
+          source: "user",
+          ...(typeof presentationChatId === "string" && presentationChatId.length <= 256
+            ? { presentationChatId }
+            : {}),
+        });
+      } finally {
+        cleanup();
+      }
+    },
+  );
   // A recording the agent made, played in its chat. Only the recorder's own
   // ids are opened, from Aiden's own folder; a chat names them in its timeline.
   ipcMain.handle("browser:recording", async (event, recordingId: unknown) => {

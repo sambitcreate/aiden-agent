@@ -12,7 +12,6 @@ import {
   createModels,
   createInitialSystemMessage,
   toToolDeclaration,
-  Type,
   type AssistantMessage,
 } from "@earendil-works/pi-ai";
 import {
@@ -22,6 +21,7 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
+import { Type } from "typebox";
 import { PiAgentRuntimeHarness } from "../../../main/services/pi-agent-runtime-harness.js";
 import { InMemorySessionRepo } from "../../../main/services/pi-session-repository-port.js";
 import { createPiSessionPort } from "../../../main/services/pi-session-port.js";
@@ -236,7 +236,6 @@ const harness = new PiAgentRuntimeHarness({
       models,
       model,
       thinkingLevel: "off",
-      retryDelayMs: 0,
       ...(input.automaticSummary === false ? { settings: { enabled: false } } : {}),
     },
   },

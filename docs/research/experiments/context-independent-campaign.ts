@@ -9,7 +9,8 @@ import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
-import { getCurrentSystemPrompt, Type, type AssistantMessage } from "@earendil-works/pi-ai";
+import { getCurrentSystemPrompt, type AssistantMessage } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import {
   compactGenerationContext as candidate,
   estimateStaticContextTokens,

@@ -175,6 +175,7 @@ export function ChatLayout() {
       sidebarSize={{ default: 272, min: 236, max: 340 }}
     >
       <DesignShell
+        chatId={localChatId}
         design={design}
         suppressed={onRemoteHost || studioSurface || botsSurface}
         renderActiveWorkbench={({ containerRef, onSnapshotChange }) => (

@@ -3,7 +3,6 @@ import { ipcMain, logger } from "../platform.js";
 import { configStore } from "./config-store.js";
 import { ensureUserDataDir } from "./data-store.js";
 import {
-  gitApplyManagedWorktreeSnapshot,
   gitCaptureManagedWorktreeSnapshot,
   gitCheckIgnoredPaths,
   gitCreateWorktree,
@@ -16,11 +15,8 @@ import {
   gitManagedWorktreeDirtyBytes,
   gitManagedWorktreeDirtyState,
   gitManagedWorktreeRegistered,
-  gitManagedWorktreeSnapshotCommit,
   gitManagedWorktreeUsable,
   gitRepositoryPaths,
-  gitRestoreManagedWorktreeCheckout,
-  gitResumeManagedWorktreeCheckout,
   gitRestoreDeletedManagedWorktreeCheckout,
   gitRollbackWorktree,
   gitExpandManagedWorktreeIgnored,
@@ -37,9 +33,9 @@ import {
 } from "./managed-worktree-capacity.js";
 import { provisionWorktreeIncludedFiles } from "./managed-worktree-provisioner.js";
 import { closeWorkspaceFollowThrough } from "./follow-through/follow-through-main.js";
-import { llmClient } from "./llm-client.js";
+import { lazyLlmLifecycleClient } from "./llm-turn-gates-main.js";
+import { peekLoadedSubsystem } from "../loaded-subsystems.js";
 import { scheduleService } from "./schedule-service.js";
-import { terminalService } from "./terminal.js";
 import { workspaceGitWatcher } from "./workspace-git-watcher-main.js";
 import { defaultWorkspaceId } from "./workspace-application-service.js";
 import { workspaceEnvironmentApplicationService } from "./workspace-environment-application-service-main.js";
@@ -47,7 +43,7 @@ import { workspaceMutationGate } from "./workspace-mutation-gate.js";
 import { workspaceOperationRegistry } from "./workspace-operation-registry.js";
 import { createWorkspaceWorktreeApplicationService } from "./workspace-worktree-application-service.js";
 import { removeWorkspaceArtifacts } from "./workspace-artifacts/main.js";
-import { designGrants } from "./design-canvas/main.js";
+import { designGrants } from "./design-canvas/grants-main.js";
 
 export const workspaceWorktreeApplicationService = createWorkspaceWorktreeApplicationService({
   environment: workspaceEnvironmentApplicationService,
@@ -120,11 +116,8 @@ export const workspaceWorktreeApplicationService = createWorkspaceWorktreeApplic
   expandIgnoredPaths: gitExpandManagedWorktreeIgnored,
   snapshotContentBytes: gitManagedWorktreeDirtyBytes,
   captureWorktreeSnapshot: gitCaptureManagedWorktreeSnapshot,
-  snapshotRefCommit: gitManagedWorktreeSnapshotCommit,
   deleteSnapshotRef: (repositoryPath, snapshotId, expectedCommit) =>
     gitDeleteManagedWorktreeSnapshotRef(repositoryPath, snapshotId, expectedCommit),
-  restoreManagedCheckout: gitRestoreManagedWorktreeCheckout,
-  resumeManagedCheckout: gitResumeManagedWorktreeCheckout,
   restoreDeletedCheckout: (managed, root, workspaceSubpath, commit, signal) =>
     gitRestoreDeletedManagedWorktreeCheckout(
       managed.repositoryPath,
@@ -137,8 +130,6 @@ export const workspaceWorktreeApplicationService = createWorkspaceWorktreeApplic
       commit,
       signal,
     ),
-  applyWorktreeSnapshot: (worktreePath, snapshotCommit, signal) =>
-    gitApplyManagedWorktreeSnapshot(worktreePath, worktreePath, snapshotCommit, signal),
   workspacePathExists: async (worktreePath) => {
     try {
       await fs.stat(worktreePath);
@@ -159,9 +150,13 @@ export const workspaceWorktreeApplicationService = createWorkspaceWorktreeApplic
   cancelWorkspaceOperations: (workspaceId, exceptSignal) =>
     workspaceOperationRegistry.cancelAndSettle(workspaceId, { exceptSignal }),
   closeWorkspaceFollowThrough,
-  closeWorkspaceTerminals: (workspaceId) => terminalService.closeForWorkspaceAndWait(workspaceId),
+  closeWorkspaceTerminals: async (workspaceId) => {
+    const loaded = peekLoadedSubsystem("terminalService");
+    if (loaded) await loaded.closeForWorkspaceAndWait(workspaceId);
+  },
   closeWorkspaceGitWatcher: (workspaceId) => workspaceGitWatcher.close(workspaceId),
-  cancelWorkspaceGeneration: (workspaceId) => llmClient.cancelWorkspaceAndSettle(workspaceId),
+  cancelWorkspaceGeneration: (workspaceId) =>
+    lazyLlmLifecycleClient.cancelWorkspaceAndSettle(workspaceId),
   cancelWorkspaceSchedules: (workspaceId) => scheduleService.cancelWorkspace(workspaceId),
   resumeWorkspaceSchedules: (workspaceId) => scheduleService.resumeWorkspace(workspaceId),
   createWorkspaceId: defaultWorkspaceId,

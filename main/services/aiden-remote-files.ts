@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
-import { lstat, stat } from "node:fs/promises";
+import { lstat, realpath, stat } from "node:fs/promises";
 import type { Workspace } from "./types.js";
 import {
   readConfinedWorkspaceFile,
@@ -10,6 +10,7 @@ import {
 } from "./managed-worktree-file-io.js";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
 import {
+  assertRemoteMayWriteTarget,
   FILE_HANDLE_TTL_MS,
   languageFor,
   mapSnapshotReadError,
@@ -549,12 +550,28 @@ export class AidenRemoteFileService {
           fileId,
           folderPath: resolved.folderPath,
           displayPath: resolved.displayPath,
+          canonicalRootPath: resolved.claims.canonicalRootPath,
+          canonicalPath: resolved.claims.canonicalPath,
+          identity: {
+            device: resolved.claims.filesystemDevice,
+            inode: resolved.claims.filesystemInode,
+          },
           content: input.content,
           expectedVersion: input.expectedVersion,
           signal: resolved.signal,
         });
       }
       try {
+        const lexicalTargetPath = path.join(resolved.folderPath, resolved.displayPath);
+        const canonicalTargetPath = await realpath(lexicalTargetPath).catch(
+          () => resolved.claims.canonicalPath,
+        );
+        assertRemoteMayWriteTarget(
+          resolved.displayPath,
+          lexicalTargetPath,
+          canonicalTargetPath,
+          resolved.claims.canonicalPath,
+        );
         const buffer = Buffer.from(input.content, "utf8");
         decodeWorkspaceFileText(buffer, resolved.displayPath);
         const id = this.handles.issue(
@@ -584,6 +601,7 @@ export class AidenRemoteFileService {
           throw error;
         }
       } catch (error) {
+        if (error instanceof AidenRemoteServiceError) throw error;
         if (error instanceof ManagedWorktreeFileIoError && error.code === "recovery_limit") {
           throw new AidenRemoteServiceError(
             "workspace_unavailable",

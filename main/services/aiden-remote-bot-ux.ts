@@ -31,6 +31,7 @@ import {
   type BotSettingsField,
 } from "../../renderer/shared/bot-settings-changes.js";
 import type { BotPreset } from "../../renderer/shared/bot-presets.js";
+import { hasExactKeys, isRecord } from "../shared/guards.js";
 import {
   parseAidenRemoteBotPresetList,
   type AidenRemoteBotPreset,
@@ -39,16 +40,15 @@ import {
 // ---------------------------------------------------------------------------
 // Strict-parse helpers
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function exactKeys(
+function assertAllowedKeys(
   value: Record<string, unknown>,
   allowed: readonly string[],
   label: string,
 ): void {
-  for (const key of Object.keys(value))
-    if (!allowed.includes(key)) throw new Error(`${label} has an unknown field: ${key}.`);
+  if (!hasExactKeys(value, [], allowed)) {
+    const key = Object.keys(value).find((candidate) => !allowed.includes(candidate))!;
+    throw new Error(`${label} has an unknown field: ${key}.`);
+  }
 }
 function has(value: Record<string, unknown>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(value, key);
@@ -108,7 +108,7 @@ function parseCardText(
   label: string,
 ): { format: "command" | "text"; text: string } {
   if (!isRecord(value)) throw new Error(`${label} must be an object.`);
-  exactKeys(value, ["format", "text"], label);
+  assertAllowedKeys(value, ["format", "text"], label);
   return {
     format: member(value.format, ["command", "text"] as const, `${label} format`),
     text: text(value.text, `${label} text`, APPROVAL_CARD_LIMITS.body),
@@ -117,7 +117,7 @@ function parseCardText(
 
 function parseCardButton(value: unknown, index: number): ApprovalCardButton {
   if (!isRecord(value)) throw new Error("Approval card button must be an object.");
-  exactKeys(value, ["label", "decision", "scope", "answered"], "Approval card button");
+  assertAllowedKeys(value, ["label", "decision", "scope", "answered"], "Approval card button");
   const decision = member(
     value.decision,
     ["allow", "deny"] as const,
@@ -140,7 +140,7 @@ function parseCardButton(value: unknown, index: number): ApprovalCardButton {
 /** Strict parse of the typed card, as a revision-61 client decodes it. */
 export function parseAidenRemoteApprovalCard(value: unknown): ApprovalCard {
   if (!isRecord(value)) throw new Error("Approval card must be an object.");
-  exactKeys(
+  assertAllowedKeys(
     value,
     [
       "kind",
@@ -178,7 +178,7 @@ export function parseAidenRemoteApprovalCard(value: unknown): ApprovalCard {
       APPROVAL_CARD_LIMITS.argumentCount,
       (entry) => {
         if (!isRecord(entry)) throw new Error("Approval card argument must be an object.");
-        exactKeys(entry, ["key", "value"], "Approval card argument");
+        assertAllowedKeys(entry, ["key", "value"], "Approval card argument");
         return {
           key: text(entry.key, "Approval card argument key", APPROVAL_CARD_LIMITS.key),
           value: text(entry.value, "Approval card argument value", APPROVAL_CARD_LIMITS.value),
@@ -196,7 +196,7 @@ export function parseAidenRemoteApprovalCard(value: unknown): ApprovalCard {
       ? {
           rows: list(value.rows, "Approval card rows", APPROVAL_CARD_LIMITS.rows, (row) => {
             if (!isRecord(row)) throw new Error("Approval card row must be an object.");
-            exactKeys(row, ["label", "value"], "Approval card row");
+            assertAllowedKeys(row, ["label", "value"], "Approval card row");
             return {
               label: text(row.label, "Approval card row label", APPROVAL_CARD_LIMITS.key * 2),
               value: text(row.value, "Approval card row value", APPROVAL_CARD_LIMITS.value, {
@@ -237,7 +237,7 @@ function parseCardTags(card: Record<string, unknown>): CommandTag[] {
   plainWordsCard(card);
   const tags = list(card.tags, "Approval card tags", APPROVAL_CARD_LIMITS.tags, (entry) => {
     if (!isRecord(entry)) throw new Error("Approval card tag must be an object.");
-    exactKeys(entry, ["label", "tone"], "Approval card tag");
+    assertAllowedKeys(entry, ["label", "tone"], "Approval card tag");
     return {
       label: text(entry.label, "Approval card tag label", APPROVAL_CARD_LIMITS.tagLabel),
       tone: member(entry.tone, ["calm", "risk"] as const, "Approval card tag tone"),
@@ -464,7 +464,7 @@ export function parseAidenRemoteBotUxEntry(value: unknown): AidenRemoteBotUxEntr
     : {};
   switch (value.type) {
     case "settings_change": {
-      exactKeys(
+      assertAllowedKeys(
         value,
         [
           "type",
@@ -543,7 +543,7 @@ export function parseAidenRemoteBotUxEntry(value: unknown): AidenRemoteBotUxEntr
                 DIFF_LINES_MAX,
                 (line) => {
                   if (!isRecord(line)) throw new Error("Instructions diff line must be an object.");
-                  exactKeys(line, ["kind", "text"], "Instructions diff line");
+                  assertAllowedKeys(line, ["kind", "text"], "Instructions diff line");
                   return {
                     kind: member(
                       line.kind,
@@ -561,7 +561,7 @@ export function parseAidenRemoteBotUxEntry(value: unknown): AidenRemoteBotUxEntr
       };
     }
     case "skill_proposal":
-      exactKeys(
+      assertAllowedKeys(
         value,
         [
           "type",
@@ -602,7 +602,7 @@ export function parseAidenRemoteBotUxEntry(value: unknown): AidenRemoteBotUxEntr
         ...createdAt,
       };
     case "lesson": {
-      exactKeys(
+      assertAllowedKeys(
         value,
         ["type", "id", "lessonId", "kind", "text", "routineName", "runs", "status", "createdAt"],
         "Lesson entry",
@@ -628,7 +628,7 @@ export function parseAidenRemoteBotUxEntry(value: unknown): AidenRemoteBotUxEntr
       };
     }
     case "memory_tidy":
-      exactKeys(value, ["type", "id", "changeId", "createdAt"], "Memory tidy entry");
+      assertAllowedKeys(value, ["type", "id", "changeId", "createdAt"], "Memory tidy entry");
       return {
         type: "memory_tidy",
         id,
@@ -649,7 +649,7 @@ export function parseBotUxDecision<T extends string>(
   label: string,
 ): T {
   if (!isRecord(value)) throw new Error(`${label} must be an object.`);
-  exactKeys(value, ["decision"], label);
+  assertAllowedKeys(value, ["decision"], label);
   return member(value.decision, decisions, `${label} decision`);
 }
 
@@ -715,7 +715,7 @@ export function parseAidenRemoteBotTemplateList(value: unknown): {
   presets: Array<AidenRemoteBotPreset & AidenRemoteBotTemplateFields>;
 } {
   if (!isRecord(value)) throw new Error("Template list must be an object.");
-  exactKeys(value, ["presets"], "Template list");
+  assertAllowedKeys(value, ["presets"], "Template list");
   if (!Array.isArray(value.presets)) throw new Error("Template list presets must be an array.");
   const rows = value.presets.map((row) => {
     if (!isRecord(row)) throw new Error("Template must be an object.");
@@ -745,7 +745,7 @@ export function parseAidenRemoteBotTemplateCreateRequest(value: unknown): {
   version: number;
 } {
   if (!isRecord(value)) throw new Error("Template create request must be an object.");
-  exactKeys(value, ["presetId", "version"], "Template create request");
+  assertAllowedKeys(value, ["presetId", "version"], "Template create request");
   if (!Number.isSafeInteger(value.version) || (value.version as number) < 1)
     throw new Error("Template version must be a positive integer.");
   return {
@@ -766,7 +766,7 @@ export interface AidenRemoteApprovalModeView {
 
 export function parseAidenRemoteApprovalModeView(value: unknown): AidenRemoteApprovalModeView {
   if (!isRecord(value)) throw new Error("Approval mode must be an object.");
-  exactKeys(value, ["mode", "autoAvailable"], "Approval mode");
+  assertAllowedKeys(value, ["mode", "autoAvailable"], "Approval mode");
   return {
     mode: member(value.mode, APPROVAL_MODES, "Approval mode"),
     autoAvailable: bool(value.autoAvailable, "Approval mode autoAvailable"),
@@ -775,6 +775,6 @@ export function parseAidenRemoteApprovalModeView(value: unknown): AidenRemoteApp
 
 export function parseAidenRemoteApprovalModeRequest(value: unknown): ApprovalMode {
   if (!isRecord(value)) throw new Error("Approval mode request must be an object.");
-  exactKeys(value, ["mode"], "Approval mode request");
+  assertAllowedKeys(value, ["mode"], "Approval mode request");
   return member(value.mode, APPROVAL_MODES, "Approval mode");
 }

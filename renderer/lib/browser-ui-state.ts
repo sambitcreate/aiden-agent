@@ -20,6 +20,12 @@ export function enqueueBrowserPresentation(operation: () => Promise<unknown>): P
   return next;
 }
 
+let browserPresentationIntent = 0;
+export function nextBrowserPresentationIntent(): number {
+  browserPresentationIntent += 1;
+  return browserPresentationIntent;
+}
+
 export function acceptBrowserState(
   current: BrowserState | null,
   next: BrowserState,

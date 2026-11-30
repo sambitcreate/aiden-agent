@@ -42,3 +42,6 @@ export const skillRegistry = new SkillRegistry({
     discoverSkillCandidatesWithCachedGlobals(workspaceRoot),
   onInvalidate: invalidateSkillDiscoveryCache,
 });
+
+import { registerLoadedSubsystem } from "../loaded-subsystems.js";
+registerLoadedSubsystem("skillRegistry", skillRegistry);

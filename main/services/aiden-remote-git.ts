@@ -5,6 +5,7 @@ import {
 import { ManagedWorktreeProcessActiveError } from "./managed-worktree-cleanup-errors.js";
 import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
+import { hasExactKeys, isRecord } from "../shared/guards.js";
 import { executeAidenDurableOperation } from "./aiden-remote-durable-operation.js";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
 import {
@@ -194,19 +195,6 @@ function branchesDigest(value: GitBranches): string {
       detached: value.detached ?? false,
       unborn: value.unborn ?? false,
     }),
-  );
-}
-
-function ownRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function exactKeys(record: Record<string, unknown>, required: string[]): boolean {
-  return (
-    Object.keys(record).length === required.length &&
-    required.every((key) => Object.prototype.hasOwnProperty.call(record, key))
   );
 }
 
@@ -464,10 +452,10 @@ export class AidenRemoteGitService {
   }
 
   async diff(deviceId: string, workspaceId: string, value: unknown): Promise<AidenRemoteGitResult> {
-    const record = ownRecord(value);
+    const record = isRecord(value) ? value : null;
     if (
       !record ||
-      !exactKeys(record, ["snapshotId", "fileId"]) ||
+      !hasExactKeys(record, ["snapshotId", "fileId"]) ||
       !boundedString(record.snapshotId, 128) ||
       !boundedString(record.fileId, 128)
     ) {
@@ -545,10 +533,10 @@ export class AidenRemoteGitService {
     key: string,
     value: unknown,
   ): Promise<AidenRemoteGitResult> {
-    const record = ownRecord(value);
+    const record = isRecord(value) ? value : null;
     if (
       !record ||
-      !exactKeys(record, ["branch", "snapshotId", "confirmedForeground"]) ||
+      !hasExactKeys(record, ["branch", "snapshotId", "confirmedForeground"]) ||
       !boundedString(record.branch, 500) ||
       !boundedString(record.snapshotId, 128)
     ) {
@@ -598,10 +586,10 @@ export class AidenRemoteGitService {
     key: string,
     value: unknown,
   ): Promise<AidenRemoteGitResult> {
-    const record = ownRecord(value);
+    const record = isRecord(value) ? value : null;
     if (
       !record ||
-      !exactKeys(record, ["name", "startPoint", "confirmedForeground"]) ||
+      !hasExactKeys(record, ["name", "startPoint", "confirmedForeground"]) ||
       !boundedString(record.name, 200) ||
       !boundedString(record.startPoint, 500)
     ) {
@@ -650,10 +638,10 @@ export class AidenRemoteGitService {
     key: string,
     value: unknown,
   ): Promise<AidenRemoteGitResult> {
-    const record = ownRecord(value);
+    const record = isRecord(value) ? value : null;
     if (
       !record ||
-      !exactKeys(record, ["snapshotId", "message", "scope", "confirmedForeground"]) ||
+      !hasExactKeys(record, ["snapshotId", "message", "scope", "confirmedForeground"]) ||
       !boundedString(record.snapshotId, 128) ||
       !boundedString(record.message, 20_000) ||
       (record.scope !== "all-reviewed" && record.scope !== "staged-reviewed")
@@ -743,10 +731,10 @@ export class AidenRemoteGitService {
     key: string,
     value: unknown,
   ): Promise<AidenRemoteGitResult> {
-    const record = ownRecord(value);
+    const record = isRecord(value) ? value : null;
     if (
       !record ||
-      !exactKeys(record, ["snapshotId", "remote", "branch", "confirmedForeground"]) ||
+      !hasExactKeys(record, ["snapshotId", "remote", "branch", "confirmedForeground"]) ||
       !boundedString(record.snapshotId, 128) ||
       !boundedString(record.remote, 200) ||
       !boundedString(record.branch, 500)
@@ -821,8 +809,8 @@ export class AidenRemoteGitService {
     workspaceId: string,
     value: unknown,
   ): Promise<AidenRemoteGitResult> {
-    const record = ownRecord(value);
-    if (!record || !exactKeys(record, ["baseRef"]) || !boundedString(record.baseRef, 500)) {
+    const record = isRecord(value) ? value : null;
+    if (!record || !hasExactKeys(record, ["baseRef"]) || !boundedString(record.baseRef, 500)) {
       throw new AidenRemoteServiceError(
         "invalid_request",
         "The Git comparison request is invalid.",
@@ -859,10 +847,10 @@ export class AidenRemoteGitService {
     workspaceId: string,
     value: unknown,
   ): Promise<AidenRemoteGitResult> {
-    const record = ownRecord(value);
+    const record = isRecord(value) ? value : null;
     if (
       !record ||
-      !exactKeys(record, ["comparisonId", "fileId"]) ||
+      !hasExactKeys(record, ["comparisonId", "fileId"]) ||
       !boundedString(record.comparisonId, 128) ||
       !boundedString(record.fileId, 128)
     ) {
@@ -953,10 +941,10 @@ export class AidenRemoteGitService {
     key: string,
     value: unknown,
   ): Promise<AidenRemoteGitResult> {
-    const record = ownRecord(value);
+    const record = isRecord(value) ? value : null;
     if (
       !record ||
-      !exactKeys(record, ["branch", "name", "confirmedForeground"]) ||
+      !hasExactKeys(record, ["branch", "name", "confirmedForeground"]) ||
       !boundedString(record.branch, 500) ||
       !boundedString(record.name, 120)
     ) {
@@ -1008,8 +996,8 @@ export class AidenRemoteGitService {
     key: string,
     value: unknown,
   ): Promise<AidenRemoteGitResult> {
-    const record = ownRecord(value);
-    if (!record || !exactKeys(record, ["confirmedForeground"])) {
+    const record = isRecord(value) ? value : null;
+    if (!record || !hasExactKeys(record, ["confirmedForeground"])) {
       throw new AidenRemoteServiceError(
         "invalid_request",
         "The managed-worktree deletion request is invalid.",

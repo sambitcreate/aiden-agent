@@ -60,7 +60,6 @@ for (const payloadExpansion of [0, 40_000]) {
         model,
         thinkingLevel: "off",
         settings: { enabled: false },
-        retryDelayMs: 0,
       },
     },
     onContextProjection: (projection) => projections.push(projection.contextTokens),

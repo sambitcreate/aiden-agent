@@ -10,8 +10,20 @@ import {
   GENERATIVE_UI_EXPORT_HOST_CSP,
   GENERATIVE_UI_PARENT_FRAME_SRC,
   GENERATIVE_UI_PROTOCOL_SCHEME,
+  RENDER_ARTIFACT_TOOL_NAME,
+  RENDER_UI_TOOL_NAME,
 } from "../../renderer/shared/generative-ui.js";
+import type {
+  AgentToolStep,
+  GenerationTimeline,
+} from "../../renderer/shared/generation-timeline.js";
 import { GENERATIVE_UI_DEFAULT_THEME_VARS } from "../../renderer/shared/generative-ui-theme.js";
+import {
+  livePresentationActivityVisibility,
+  resolveAgentActivity,
+  resolveVisibleAgentActivity,
+} from "../../renderer/lib/agent-activity.js";
+import { liveAssistantPresentationRows } from "../../renderer/lib/assistant-message-presentation.js";
 import {
   createGenerativeUiDraftCheck,
   generativeUiDraftDocumentHead,
@@ -1587,7 +1599,84 @@ test("artifact chrome promotes one interactive iframe into the modal top layer",
     chatPane,
     /hasActiveToolStep\(displayedGenerationTimeline, RENDER_ARTIFACT_TOOL_NAME\)/u,
   );
-  assert.match(chatPane, /visualizingVisible:/u);
+
+  const visibilityFor = (steps: AgentToolStep[]) => {
+    const timeline: GenerationTimeline = {
+      version: 1,
+      generationId: "gen-visual-visibility",
+      status: "running",
+      startedAt: 1,
+      steps,
+    };
+    return livePresentationActivityVisibility(liveAssistantPresentationRows("", timeline, ""));
+  };
+  const makeStep = (
+    toolName: string,
+    status: AgentToolStep["status"],
+    order = 1,
+  ): AgentToolStep => ({
+    kind: "tool",
+    id: `step-${order}`,
+    order,
+    toolCallId: `call-${order}`,
+    toolName,
+    label: toolName,
+    status,
+    startedAt: order,
+    updatedAt: order,
+    ...(status === "completed" ? { finishedAt: order + 1 } : {}),
+    contentOffset: 0,
+  });
+  const visualizingActivity = resolveAgentActivity({
+    isStarting: false,
+    isStopping: false,
+    streamingText: "",
+    pendingApproval: false,
+    toolActivity: {
+      state: "running",
+      label: "Render artifact",
+      toolName: RENDER_ARTIFACT_TOOL_NAME,
+    },
+  });
+  assert.equal(visualizingActivity?.phase, "visualizing");
+
+  for (const [toolName, status] of [
+    [RENDER_ARTIFACT_TOOL_NAME, "pending"],
+    [RENDER_ARTIFACT_TOOL_NAME, "running"],
+    [RENDER_UI_TOOL_NAME, "running"],
+  ] as const) {
+    const visibility = visibilityFor([makeStep(toolName, status)]);
+    assert.deepEqual(visibility, {
+      reasoningVisible: false,
+      visualizingVisible: true,
+      toolVisible: true,
+    });
+    assert.equal(resolveVisibleAgentActivity(visualizingActivity, visibility), null);
+  }
+
+  const nonVisualVisibility = visibilityFor([makeStep("read_file", "running")]);
+  assert.deepEqual(nonVisualVisibility, {
+    reasoningVisible: false,
+    visualizingVisible: false,
+    toolVisible: true,
+  });
+  assert.equal(
+    resolveVisibleAgentActivity(visualizingActivity, nonVisualVisibility),
+    visualizingActivity,
+  );
+
+  const completedVisualVisibility = visibilityFor([
+    makeStep(RENDER_ARTIFACT_TOOL_NAME, "completed"),
+  ]);
+  assert.deepEqual(completedVisualVisibility, {
+    reasoningVisible: false,
+    visualizingVisible: false,
+    toolVisible: false,
+  });
+  assert.equal(
+    resolveVisibleAgentActivity(visualizingActivity, completedVisualVisibility),
+    visualizingActivity,
+  );
 });
 
 test("wrapper emits sanitized vars, the kit stylesheet, and a transparent inline canvas", () => {

@@ -1402,3 +1402,6 @@ export function withForegroundComposioSettingsMcpClient<T>(
 ): Promise<T> {
   return mcpManager.withForegroundComposioSettingsClient(server, signal, operation);
 }
+
+import { registerLoadedSubsystem } from "../loaded-subsystems.js";
+registerLoadedSubsystem("mcpManager", mcpManager);

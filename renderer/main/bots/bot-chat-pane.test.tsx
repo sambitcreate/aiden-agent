@@ -3880,7 +3880,6 @@ test("a repeated approval requests Always truthfully, preserves the draft and Ma
       new Promise((resolve) => {
         release = resolve;
       }),
-    "bots:allowed:list": () => [],
   });
   const { router } = await mountWithBotRouter(<BotChatRoute botId="bot-1" />, {
     initialPath: "/bots/bot-1/chat",
@@ -3940,7 +3939,6 @@ test("the first approval card already offers Always allow, without a repeat note
     "bots:live:subscribe": () => snapshot(),
     "bots:pendingApprovals": () => [],
     "bots:approve": () => ({ decided: true }),
-    "bots:allowed:list": () => [],
     "settings:get": () => ({ approvalMode: "ask" }),
     "providers:list": () => USABLE,
   });

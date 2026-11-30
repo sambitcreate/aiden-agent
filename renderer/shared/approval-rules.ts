@@ -18,6 +18,7 @@
 //
 // Shared by the main process (store, resolver, IPC) and the renderer (page).
 
+import { hasExactKeys } from "../../main/shared/guards.js";
 import { BOT_RULE_TEXT_MAX_CHARS, normalizeBotRuleText } from "./bot-rules.js";
 
 export const APPROVAL_RULE_DECISIONS = ["allow", "ask", "block"] as const;
@@ -552,10 +553,6 @@ export const APPROVAL_RULE_CHANNELS = {
 
 const MAC_GRANTS = new Set(["shell", "files", "computer-use"]);
 
-function exactKeys(record: Record<string, unknown>, keys: readonly string[]): boolean {
-  return Object.keys(record).every((key) => keys.includes(key));
-}
-
 /** Strict parse of a row reference from the renderer. */
 export function parseApprovalRuleRowRef(value: unknown): ApprovalRuleRowRef {
   if (value === null || typeof value !== "object" || Array.isArray(value))
@@ -565,7 +562,7 @@ export function parseApprovalRuleRowRef(value: unknown): ApprovalRuleRowRef {
     case "rule":
     case "workspace-exact":
       if (
-        exactKeys(record, ["source", "id"]) &&
+        hasExactKeys(record, [], ["source", "id"]) &&
         typeof record.id === "string" &&
         RULE_ID.test(record.id)
       ) {
@@ -575,7 +572,7 @@ export function parseApprovalRuleRowRef(value: unknown): ApprovalRuleRowRef {
     case "bot-allow":
     case "bot-folder":
       if (
-        exactKeys(record, ["source", "botId", "entryId"]) &&
+        hasExactKeys(record, [], ["source", "botId", "entryId"]) &&
         validId(record.botId) &&
         validId(record.entryId)
       ) {
@@ -584,7 +581,7 @@ export function parseApprovalRuleRowRef(value: unknown): ApprovalRuleRowRef {
       break;
     case "bot-rule":
       if (
-        exactKeys(record, ["source", "botId", "ruleId"]) &&
+        hasExactKeys(record, [], ["source", "botId", "ruleId"]) &&
         validId(record.botId) &&
         validId(record.ruleId)
       ) {
@@ -593,7 +590,7 @@ export function parseApprovalRuleRowRef(value: unknown): ApprovalRuleRowRef {
       break;
     case "workspace-mac":
       if (
-        exactKeys(record, ["source", "workspaceId", "grant"]) &&
+        hasExactKeys(record, [], ["source", "workspaceId", "grant"]) &&
         validId(record.workspaceId) &&
         MAC_GRANTS.has(record.grant as string)
       ) {
@@ -606,7 +603,7 @@ export function parseApprovalRuleRowRef(value: unknown): ApprovalRuleRowRef {
       break;
     case "bot-chat-mac":
       if (
-        exactKeys(record, ["source", "botId", "grantId"]) &&
+        hasExactKeys(record, [], ["source", "botId", "grantId"]) &&
         validId(record.botId) &&
         typeof record.grantId === "string" &&
         RULE_ID.test(record.grantId)
@@ -615,7 +612,7 @@ export function parseApprovalRuleRowRef(value: unknown): ApprovalRuleRowRef {
       }
       break;
     case "computer-use-everywhere":
-      if (exactKeys(record, ["source"])) return { source: "computer-use-everywhere" };
+      if (hasExactKeys(record, [], ["source"])) return { source: "computer-use-everywhere" };
       break;
   }
   throw new Error("Invalid rule.");
@@ -625,7 +622,7 @@ export function parseApprovalRuleAddInput(value: unknown): ApprovalRuleAddInput 
   if (value === null || typeof value !== "object" || Array.isArray(value))
     throw new Error("Invalid rule.");
   const record = value as Record<string, unknown>;
-  if (!exactKeys(record, ["target", "decision", "owner", "handOff", "label"]))
+  if (!hasExactKeys(record, [], ["target", "decision", "owner", "handOff", "label"]))
     throw new Error("Invalid rule.");
   const target = parseApprovalRuleTarget(record.target);
   const decision = parseApprovalRuleDecision(record.decision);
@@ -665,7 +662,7 @@ export function parseApprovalRuleChangeInput(value: unknown): ApprovalRuleChange
   if (value === null || typeof value !== "object" || Array.isArray(value))
     throw new Error("Invalid rule.");
   const record = value as Record<string, unknown>;
-  if (!exactKeys(record, ["ref", "decision", "handOff"])) throw new Error("Invalid rule.");
+  if (!hasExactKeys(record, [], ["ref", "decision", "handOff"])) throw new Error("Invalid rule.");
   const ref = parseApprovalRuleRowRef(record.ref);
   const decision =
     record.decision === undefined ? undefined : parseApprovalRuleDecision(record.decision);

@@ -12,18 +12,26 @@ const ALLOWED_STAGES = new Set([
 ]);
 const ALLOWED_CODES = new Set(["test-failed", "build-failed", "timed-out", "cancelled", "unknown"]);
 
-const [output, stage, code = "unknown", detailsFile] = process.argv.slice(2);
-if (!output || !ALLOWED_STAGES.has(stage) || !ALLOWED_CODES.has(code)) {
+const args = process.argv.slice(2);
+const [output, stage, code, detailsArg] = args;
+if (
+  args.length !== 4 ||
+  !output ||
+  !ALLOWED_STAGES.has(stage) ||
+  !ALLOWED_CODES.has(code) ||
+  !detailsArg ||
+  (detailsArg.startsWith("-") && detailsArg !== "--no-details")
+) {
   throw new Error(
-    "Usage: write-diagnostic-failure-receipt.mjs <output> <allowed-stage> <allowed-code>",
+    "Usage: write-diagnostic-failure-receipt.mjs <output> <allowed-stage> <allowed-code> (<details-file>|--no-details)",
   );
 }
 
 let details = [];
-if (detailsFile) {
+if (detailsArg !== "--no-details") {
   try {
-    if (fs.statSync(detailsFile).size <= 65536)
-      details = sanitizeTestDetails(JSON.parse(fs.readFileSync(detailsFile, "utf8")));
+    if (fs.statSync(detailsArg).size <= 65536)
+      details = sanitizeTestDetails(JSON.parse(fs.readFileSync(detailsArg, "utf8")));
   } catch {
     /* Setup may fail before reporter starts. */
   }

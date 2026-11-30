@@ -668,3 +668,20 @@ test("a review someone cancelled does not come back when a slower preview lands"
   await flush();
   assert.ok(!screen.queryByRole("alertdialog"));
 });
+
+test("removed worktree snapshots are presented as local archival copies without promising in-app restore", async () => {
+  mount({
+    report: assembleStorageReport({
+      categories: [{ id: "snapshots", bytes: 25_000_000, itemCount: 4 }],
+      worktrees: [],
+      threads: [],
+      browserCacheBytes: 0,
+      scan: { status: "ready", scannedAt: NOW, error: null, truncated: false },
+    }),
+  });
+  const row = await screen.findByRole("group", { name: "Removed worktree snapshots" });
+  assert.equal(rowActions(row).length, 0);
+  fireEvent.click(within(row).getByRole("button", { name: "About Removed worktree snapshots" }));
+  const hint = await screen.findByText(/manual recovery only/iu);
+  assert.match(hint.textContent ?? "", /no in-app restore/iu);
+});

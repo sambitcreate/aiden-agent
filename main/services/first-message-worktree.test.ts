@@ -195,15 +195,7 @@ async function harness(
     captureWorktreeSnapshot: async () => {
       throw new Error("unexpected snapshot");
     },
-    snapshotRefCommit: async () => undefined,
     deleteSnapshotRef: async () => true,
-    restoreManagedCheckout: async () => {
-      throw new Error("unexpected restore");
-    },
-    applyWorktreeSnapshot: async () => undefined,
-    resumeManagedCheckout: async () => {
-      throw new Error("unexpected resume");
-    },
     saveWorkspace: async (workspace) => {
       workspaces.set(workspace.id, workspace);
       return workspace;

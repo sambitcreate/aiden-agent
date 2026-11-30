@@ -8,7 +8,6 @@ import {
   createAssistantMessageEventStream,
   createModels,
   getCurrentTools,
-  Type,
   type AssistantMessage,
 } from "@earendil-works/pi-ai";
 import {
@@ -18,14 +17,17 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
+import { Type } from "typebox";
 import { PiAgentRuntimeHarness } from "../../../main/services/pi-agent-runtime-harness.js";
 import {
   createGenerationContextTransform,
   updateGenerationContextOptions,
 } from "../../../main/services/generation-context.js";
 import {
+  ATTENDED_TOOL_FAILURE_RECOVERY_REPLY,
   recoverAttendedToolErrorContext,
   advanceAttendedToolErrorState,
+  type AttendedToolErrorState,
 } from "../../../main/services/assistant/tool-loop-guard.js";
 import { createPiSessionPort } from "../../../main/services/pi-session-port.js";
 import { InMemorySessionRepo } from "../../../main/services/pi-session-repository-port.js";
@@ -87,7 +89,7 @@ for (const refreshAfterRecovery of [false, true]) {
       kind: result.emergencyProjection.kind,
     }),
   );
-  let consecutiveErrors = 0;
+  let errorState: AttendedToolErrorState | undefined;
   let recovered = false;
   const requests: {
     tools: string[];
@@ -124,13 +126,7 @@ for (const refreshAfterRecovery of [false, true]) {
       session,
       initialMessages: [user],
       appendMessages: appendPiMessages,
-      compaction: {
-        models,
-        model,
-        thinkingLevel: "off",
-        settings: { enabled: false },
-        retryDelayMs: 0,
-      },
+      compaction: { models, model, thinkingLevel: "off", settings: { enabled: false } },
     },
     onContextProjection: (projection, options) =>
       projections.push({
@@ -141,8 +137,8 @@ for (const refreshAfterRecovery of [false, true]) {
     prepareNextTurnWithContext: ({ context, toolResults }) => {
       // Reproduce the caller's existing ordering: no schema/instruction change
       // precedes the attended guard, then recovery removes all executable tools.
-      const next = advanceAttendedToolErrorState(consecutiveErrors, toolResults);
-      consecutiveErrors = next.consecutiveErrorTurns;
+      const next = advanceAttendedToolErrorState(errorState, toolResults);
+      errorState = next;
       if (!next.shouldStop) return undefined;
       const recoveredContext = recoverAttendedToolErrorContext(context, 5);
       recovered = true;
@@ -154,7 +150,7 @@ for (const refreshAfterRecovery of [false, true]) {
       requests.push({
         tools: getCurrentTools(context.messages).map((item) => item.name),
         hasOriginalIntent: text.includes("ORIGINAL_USER_INTENT_47"),
-        hasRecoveryInstruction: text.includes("Two consecutive tool attempts failed"),
+        hasRecoveryInstruction: text.includes(ATTENDED_TOOL_FAILURE_RECOVERY_REPLY),
         messages: context.messages.length,
       });
       const next = responses.shift();

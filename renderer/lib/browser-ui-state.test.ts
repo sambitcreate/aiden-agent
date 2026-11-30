@@ -17,7 +17,7 @@ import {
   validBrowserViewport,
   visibleBrowserNativeOccluders,
 } from "./browser-ui-state.js";
-import type { BrowserElement, BrowserState } from "../shared/browser.js";
+import { chatBrowserState, type BrowserElement, type BrowserState } from "../shared/browser.js";
 import { browserAnnotationCropBounds } from "./browser-annotation-capture.js";
 
 test("browser updates reject another workspace and an older revision", () => {
@@ -32,6 +32,40 @@ test("browser updates reject another workspace and an older revision", () => {
   );
   const next = { workspaceId: "a", revision: 6 } as BrowserState;
   assert.equal(acceptBrowserState(current, next, "a"), next);
+});
+
+test("a chat restores its selected live browser guest while another chat uses the workspace browser", () => {
+  const state = {
+    activeTabId: "b",
+    tabs: [
+      { id: "a1", presentationChatId: "first" },
+      { id: "a2", presentationChatId: "first", selectedInChat: true },
+      { id: "b", presentationChatId: "second" },
+    ],
+  } as BrowserState;
+  const first = chatBrowserState(state, "first");
+  assert.deepEqual(
+    first.tabs.map((tab) => tab.id),
+    ["a1", "a2"],
+  );
+  assert.equal(first.activeTabId, "a2");
+  assert.equal(chatBrowserState(state, "third").activeTabId, null);
+  assert.equal(chatBrowserState(state, "second").activeTabId, "b");
+
+  // A chat remembers its own selection even when another chat is actively viewing a shared ownerless page,
+  // and can also remember a reused shared ownerless page without taking ownership of it.
+  const sharedState = {
+    activeTabId: "shared",
+    selectedTabIdByChat: { first: "shared", second: "b" },
+    tabs: [
+      { id: "shared" },
+      { id: "a1", presentationChatId: "first" },
+      { id: "b", presentationChatId: "second", selectedInChat: true },
+    ],
+  } as unknown as BrowserState;
+  assert.equal(chatBrowserState(sharedState, "first").activeTabId, "shared");
+  assert.equal(chatBrowserState(sharedState, "second").activeTabId, "b");
+  assert.equal(chatBrowserState(sharedState, "third").activeTabId, "shared");
 });
 
 test("device dimensions have bounded area and lock ratio without accepting invalid edits", () => {

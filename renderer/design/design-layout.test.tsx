@@ -102,6 +102,7 @@ beforeEach(() => {
     chat("design-chat", { designMode: true }),
     chat("second-design-chat", { designMode: true }),
     chat("plain-chat"),
+    chat("second-plain-chat"),
     chat("bot-chat", { botId: "bot-1" }),
   ];
   installBotTestIpc({
@@ -121,6 +122,10 @@ beforeEach(() => {
     "chats:setDesignMode": (id, enabled) => {
       savedDesignModes.push([id as string, enabled as boolean]);
       const saved = chats.find((entry) => entry.id === id);
+      if (saved) {
+        if (enabled === true) saved.designMode = true;
+        else delete saved.designMode;
+      }
       return saved ? { ...saved, designMode: enabled === true } : null;
     },
     "app:widenForDesign": () => {
@@ -850,4 +855,47 @@ test("⌘⇧\\ expands and minimizes in design mode and is left alone outside it
     pressExpandShortcut();
   });
   await waitFor(() => assert.equal(localStorage.getItem(SIDEBAR_COLLAPSED_KEY), "0"));
+});
+
+test("visiting a normal chat while in design mode keeps each chat's own Environment tab on exit", async () => {
+  const view = render(<Shell chatId="plain-chat" />);
+  await act(async () => panel.setActiveChat("plain-chat", WORKSPACE.id));
+  await act(async () => panel.showTools("files"));
+  assert.deepEqual([panel.toolsOpen, panel.tab], [true, "files"]);
+
+  // Enter design mode through the real toggle (persisting designMode on the chat),
+  // switch to another chat (which has no saved tabs), return, and exit design mode.
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Design mode" }));
+  });
+  await waitFor(() => assert.equal(layoutState(), "split"));
+  assert.equal(panel.toolsOpen, false);
+
+  await act(async () => {
+    view.rerender(<Shell chatId="second-plain-chat" />);
+    panel.setActiveChat("second-plain-chat", WORKSPACE.id);
+  });
+  await waitFor(() => assert.equal(layoutState(), "off"));
+  assert.deepEqual(
+    [panel.toolsOpen, panel.tab],
+    [true, "new-tab"],
+    "the other chat keeps its own launcher tab",
+  );
+
+  await act(async () => {
+    view.rerender(<Shell chatId="plain-chat" />);
+    panel.setActiveChat("plain-chat", WORKSPACE.id);
+  });
+  await waitFor(() => assert.equal(layoutState(), "split"));
+  assert.equal(panel.toolsOpen, false);
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Design mode" }));
+  });
+  await waitFor(() => assert.equal(layoutState(), "off"));
+  assert.deepEqual(
+    [panel.toolsOpen, panel.tab],
+    [true, "files"],
+    "exiting design mode restores this chat's Files tab",
+  );
 });

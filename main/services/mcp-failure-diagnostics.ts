@@ -111,6 +111,15 @@ const TIMEOUT_ERRNOS = new Set([
   "UND_ERR_BODY_TIMEOUT",
 ]);
 const SPAWN_ERRNOS = new Set(["ENOENT", "EACCES", "EPERM", "ENOEXEC", "E2BIG"]);
+// A stdio child that exits before or during a stdin write fails with a broken
+// pipe or closed stream rather than a network error.
+const STDIO_EXIT_ERRNOS = new Set([
+  "EPIPE",
+  "EOF",
+  "ECONNRESET",
+  "ERR_STREAM_DESTROYED",
+  "ERR_STREAM_WRITE_AFTER_END",
+]);
 const TLS_ERRNO =
   /^(?:ERR_TLS_|ERR_SSL_|CERT_|UNABLE_TO_|DEPTH_ZERO_SELF_SIGNED_CERT$|SELF_SIGNED_CERT_IN_CHAIN$|HOSTNAME_MISMATCH$|ERR_OSSL_)/u;
 const ERRNO_GRAMMAR = /^[A-Z][A-Z0-9_]{1,47}$/u;
@@ -255,6 +264,7 @@ function classifyLevel(
   if (errno) {
     if (TLS_ERRNO.test(errno)) return "tls";
     if (TIMEOUT_ERRNOS.has(errno)) return "timeout";
+    if (transport === "stdio" && STDIO_EXIT_ERRNOS.has(errno)) return "stdio-exit";
     if (NETWORK_ERRNOS.has(errno)) return "network";
     const syscall = own(error, "syscall");
     if (

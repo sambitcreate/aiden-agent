@@ -1,10 +1,13 @@
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
+import { isProtectedAgentConfigPath } from "./protected-agent-config-paths.js";
 import {
   rebindAidenFileHandleToSavedFile,
   type AidenOpaqueHandleStore,
 } from "./aiden-remote-opaque-handles.js";
 import {
+  hasWorkspaceGitSegment,
   readWorkspaceFile,
   WorkspaceFileError,
   writeWorkspaceFileInstalling,
@@ -191,7 +194,41 @@ export async function readSnapshotFile(input: {
   }
 }
 
+export const REMOTE_PROTECTED_FILE_WRITE_MESSAGE =
+  "Hook, agent, and Git configuration files can only be edited directly on your computer.";
+
+export function isRemoteWritableTarget(...candidates: readonly string[]): boolean {
+  return !candidates.some(
+    (candidate) => hasWorkspaceGitSegment(candidate) || isProtectedAgentConfigPath(candidate),
+  );
+}
+
+export function assertRemoteMayWriteTarget(...candidates: readonly string[]): void {
+  if (!isRemoteWritableTarget(...candidates)) {
+    throw new AidenRemoteServiceError(
+      "capability_denied",
+      REMOTE_PROTECTED_FILE_WRITE_MESSAGE,
+      403,
+    );
+  }
+}
+
 export function mapSnapshotWriteError(error: unknown): never {
+  if (error instanceof AidenRemoteServiceError) throw error;
+  if (error instanceof WorkspaceFileError && error.code === "target_denied") {
+    throw new AidenRemoteServiceError(
+      "capability_denied",
+      REMOTE_PROTECTED_FILE_WRITE_MESSAGE,
+      403,
+    );
+  }
+  if (error instanceof WorkspaceFileError && error.code === "identity_changed") {
+    throw new AidenRemoteServiceError(
+      "filesystem_identity_changed",
+      "This file link is no longer valid. Refresh Files and try again.",
+      409,
+    );
+  }
   if (error instanceof WorkspaceFileError && error.code === "changed_on_disk") {
     throw new AidenRemoteServiceError(
       "revision_conflict",
@@ -211,17 +248,37 @@ export async function writeSnapshotFile(input: {
   fileId: string;
   folderPath: string;
   displayPath: string;
+  canonicalRootPath: string;
+  canonicalPath: string;
+  identity: { device: string; inode: string };
   content: string;
   expectedVersion: string;
   signal: AbortSignal;
 }): Promise<AidenRemoteFileDocument> {
   try {
+    const lexicalTargetPath = path.join(input.folderPath, input.displayPath);
+    const canonicalTargetPath = await realpath(lexicalTargetPath).catch(() => input.canonicalPath);
+    assertRemoteMayWriteTarget(
+      input.displayPath,
+      lexicalTargetPath,
+      canonicalTargetPath,
+      input.canonicalPath,
+    );
     const { document, installed } = await writeWorkspaceFileInstalling(
       input.folderPath,
       input.displayPath,
       input.content,
       input.expectedVersion,
       input.signal,
+      undefined,
+      {
+        authorizedTarget: {
+          canonicalRootPath: input.canonicalRootPath,
+          canonicalPath: input.canonicalPath,
+          exclusiveIdentity: input.identity,
+          isTargetAllowed: isRemoteWritableTarget,
+        },
+      },
     );
     await rebindAidenFileHandleToSavedFile(
       input.handles,

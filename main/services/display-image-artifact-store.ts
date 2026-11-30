@@ -1,5 +1,6 @@
 import * as fs from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { hasExactKeys, isRecord } from "../shared/guards.js";
 import { DataStore } from "./data-store.js";
 import type { Attachment } from "./types.js";
 import {
@@ -13,7 +14,7 @@ import {
   MAX_DISPLAY_IMAGES_PER_CHAT,
   displayedAssistantImageUsage,
   validateDisplayImageDimensions,
-} from "./display-image-extension.js";
+} from "./display-image-limits.js";
 import { MAX_ATTACHMENTS_PER_MESSAGE } from "../../renderer/shared/attachment-contract.js";
 
 const STORE_VERSION = 1 as const;
@@ -76,20 +77,6 @@ function emptyDatabase(): DisplayImageArtifactDatabase {
   return { version: STORE_VERSION, revision: 0, records: [] };
 }
 
-function exactKeys(
-  value: Record<string, unknown>,
-  expected: ReadonlySet<string>,
-  optional: ReadonlySet<string> = new Set(),
-): boolean {
-  const keys = Object.keys(value);
-  return (
-    keys.length >= expected.size &&
-    keys.length <= expected.size + optional.size &&
-    expected.size === [...expected].filter((key) => key in value).length &&
-    keys.every((key) => expected.has(key) || optional.has(key))
-  );
-}
-
 function boundedIdentity(value: unknown): value is string {
   if (
     typeof value !== "string" ||
@@ -107,10 +94,10 @@ function boundedIdentity(value: unknown): value is string {
 }
 
 function parseRecord(value: unknown): StagedDisplayImageArtifact | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
+  if (!isRecord(value)) return undefined;
+  const record = value;
   if (
-    !exactKeys(record, REQUIRED_RECORD_KEYS, OPTIONAL_RECORD_KEYS) ||
+    !hasExactKeys(record, REQUIRED_RECORD_KEYS, OPTIONAL_RECORD_KEYS) ||
     record.version !== STORE_VERSION ||
     !boundedIdentity(record.chatId) ||
     !boundedIdentity(record.generationId) ||
@@ -149,10 +136,10 @@ function parseRecord(value: unknown): StagedDisplayImageArtifact | undefined {
 }
 
 function parseDatabase(value: unknown): DisplayImageArtifactDatabase | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const database = value as Record<string, unknown>;
+  if (!isRecord(value)) return undefined;
+  const database = value;
   if (
-    !exactKeys(database, DATABASE_KEYS) ||
+    !hasExactKeys(database, DATABASE_KEYS) ||
     database.version !== STORE_VERSION ||
     !Number.isSafeInteger(database.revision) ||
     (database.revision as number) < 0 ||

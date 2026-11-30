@@ -37,6 +37,24 @@
     "max": 12
   },
   {
+    "rule": "no-local-structural-guard",
+    "file": "main/services/bot-routine-proposals.ts",
+    "reason": "Domain type guard narrowing a parsed JSON entry to BotRoutineProposalRecord.",
+    "max": 1
+  },
+  {
+    "rule": "no-local-structural-guard",
+    "file": "main/services/first-message-worktree.ts",
+    "reason": "Domain type guard narrowing a parsed ledger entry to FirstMessageWorktreeRecord.",
+    "max": 1
+  },
+  {
+    "rule": "no-local-structural-guard",
+    "file": "renderer/shared/aiden-ui/own.ts",
+    "reason": "Returns a null-prototype own-property copy for Aiden UI evaluation, not a boolean guard.",
+    "max": 1
+  },
+  {
     "rule": "no-source-grep-test",
     "file": "main/handlers/aiden-remote.test.ts",
     "reason": "legacy; replace with behavioral test"

@@ -6,7 +6,8 @@
  * repeats five times, so this does not establish an unbounded real-model loop.
  */
 import assert from "node:assert/strict";
-import { createModels, Type } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import {
   createFauxCore,
   fauxAssistantMessage,

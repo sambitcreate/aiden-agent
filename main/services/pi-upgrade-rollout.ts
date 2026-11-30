@@ -14,6 +14,7 @@ import {
   unlink,
 } from "node:fs/promises";
 import path from "node:path";
+import { hasExactKeys, isRecord } from "../shared/guards.js";
 import type { Chat } from "./types.js";
 import {
   evaluatePiUpgradeReplay,
@@ -70,15 +71,11 @@ export interface PiUpgradeInstalledIdentity {
   buildId: string;
 }
 
-function exactKeys(record: Record<string, unknown>, keys: readonly string[]): boolean {
-  return Object.keys(record).sort().join(",") === [...keys].sort().join(",");
-}
-
 function parseDocument(value: unknown): PiUpgradeRolloutDocument | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
+  if (!isRecord(value)) return undefined;
+  const record = value;
   if (
-    !exactKeys(record, ["version", "stage", "activatedAt", "revision"]) ||
+    !hasExactKeys(record, ["version", "stage", "activatedAt", "revision"]) ||
     record.version !== 1 ||
     !PI_UPGRADE_ROLLOUT_STAGES.includes(record.stage as PiUpgradeRolloutStage) ||
     !Number.isSafeInteger(record.activatedAt) ||
@@ -155,10 +152,10 @@ function canonicalJson(value: unknown): string {
 }
 
 function parseEvaluationReceipt(value: unknown): PiUpgradeEvaluationReceipt | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
+  if (!isRecord(value)) return undefined;
+  const record = value;
   if (
-    !exactKeys(record, [
+    !hasExactKeys(record, [
       "schema",
       "version",
       "generatedAt",
@@ -200,10 +197,10 @@ function parseEvaluationReceipt(value: unknown): PiUpgradeEvaluationReceipt | un
 }
 
 function parseInstalledReceipt(value: unknown): PiUpgradeInstalledReceipt | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
+  if (!isRecord(value)) return undefined;
+  const record = value;
   if (
-    !exactKeys(record, [
+    !hasExactKeys(record, [
       "schema",
       "version",
       "packageSha256",

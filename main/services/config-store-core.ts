@@ -6,6 +6,7 @@ import {
   type CompactionModelBudget,
   type CompactionModelOverrides,
 } from "../../renderer/shared/compaction.js";
+import { isRecord } from "../shared/guards.js";
 import { validateLocalClassifierPreference } from "../../renderer/shared/local-classifier.js";
 import { isUsageLimitWaitHours } from "../../renderer/shared/usage-limits.js";
 import { parseSpendingLimitsSettings } from "../../renderer/shared/spending.js";
@@ -58,14 +59,16 @@ import {
   type ProviderModelCacheShape,
   type SettingsShape,
 } from "./portable-config-core.js";
-import { GOOGLE_PROVIDER_ID } from "./google-provider.js";
 import {
   PROVIDER_LEGACY_QUARANTINE_BINDING_PREFIX,
   PROVIDER_LEGACY_QUARANTINE_KEY_PREFIX,
 } from "./secret-map-core.js";
 import { parseTtsSettingsDocument } from "./tts/settings.js";
 import { normalizeTtsSettings, type TtsSettingsV1 } from "../../renderer/shared/tts.js";
-import { migratePiProviderConfig } from "./provider-config-migration-core.js";
+import {
+  migratePiProviderConfig,
+  needsLegacyGooglePresetCatalog,
+} from "./provider-config-migration-core.js";
 import { providerConnectionSnapshot } from "./provider-credential-rotation-core.js";
 import {
   mergeGoogleThinkingPreference,
@@ -89,7 +92,10 @@ import {
   remapAgentSliderProvider,
   type AgentSliderSettings,
 } from "../../renderer/shared/agent-slider.js";
-import { migrateLegacyPiProviderId } from "../../renderer/shared/google-provider.js";
+import {
+  GOOGLE_PROVIDER_ID,
+  migrateLegacyPiProviderId,
+} from "../../renderer/shared/google-provider.js";
 import {
   hideAllProviderModels,
   remapHiddenModelProvider,
@@ -163,10 +169,6 @@ function defaultWorkspace(): Workspace {
 }
 
 const PERMISSIONS = new Set(["full", "ask", "none"]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
-}
 
 /** Point every Agent Slider stop at its provider's current id, as `lastProviderId` is. */
 function withResolvedStopProviders(
@@ -608,7 +610,13 @@ export function createConfigStore(
           providerIdAliases: config.providerIdAliases,
           settings: { lastProviderId: currentSettings.lastProviderId },
         };
-        providersChanged = migratePiProviderConfig(draft);
+        const googlePreset = needsLegacyGooglePresetCatalog(draft)
+          ? await import("./google-provider.js").then((mod) => ({
+              models: mod.googleProviderModelIds(),
+              metadata: mod.googleProviderModelMetadata(),
+            }))
+          : undefined;
+        providersChanged = migratePiProviderConfig(draft, googlePreset);
         config.providers = draft.providers.map((provider) => splitStoredProvider(provider).intent);
         config.providerIdAliases = draft.providerIdAliases ?? {};
         aliasRoutesForMigration = aliasesBeforeMigration;
