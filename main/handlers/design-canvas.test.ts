@@ -279,7 +279,7 @@ test("a save that names another workspace than the chat's is answered moved, and
   await assert.rejects(invoke("designCanvas:save", "chat-1", note, 1, { workspaceId: "../ws" }), /save options/u);
   // A save that does not say which workspace's canvas it is cannot replace any.
   await assert.rejects(invokeFrom({}, "designCanvas:save", "chat-1", note, 1), /save options/u);
-  await assert.rejects(invokeFrom({}, "designCanvas:save", "chat-1", note, 1, { undone: [] }), /save options/u);
+  await assert.rejects(invokeFrom({}, "designCanvas:save", "chat-1", note, 1, { undoneRoutes: [] }), /save options/u);
 });
 
 test("designCanvas:view stores a parsed view and refuses a malformed one", async (t) => {
@@ -412,28 +412,6 @@ test("when the window that reports views reloads, crashes or goes away, every ca
   assert.equal((await views.get("chat-1", "workspace-1"))?.pageId, "page-1", "the page is kept");
 });
 
-test("a page a save takes off is remembered as removed, unless the save says the person's undo took it off", async (t) => {
-  const { invoke } = await fixture(t);
-  const page = (path: string) => ({
-    id: path,
-    kind: "file" as const,
-    title: path,
-    path,
-    x: 0,
-    y: 0,
-    w: 640,
-    h: 436,
-    designWidth: 1280 as const,
-    pageId: "page-1",
-    createdBy: "aiden" as const,
-  });
-  await invoke("designCanvas:save", "chat-1", { ...note, frames: [...note.frames, page("design/a.html"), page("design/b.html")] }, 0);
-  await invoke("designCanvas:save", "chat-1", { ...note, frames: [...note.frames, page("design/b.html")] }, 1, { undone: ["design/a.html"] });
-  assert.equal(((await invoke("designCanvas:get", "chat-1")) as DesignCanvas).removedPagePaths, undefined);
-  await invoke("designCanvas:save", "chat-1", note, 2);
-  assert.deepEqual(((await invoke("designCanvas:get", "chat-1")) as DesignCanvas).removedPagePaths, ["design/b.html"]);
-});
-
 test("3b: an app route a save takes off is remembered, unless the save says the person's undo took it off", async (t) => {
   const { invoke } = await fixture(t);
   const app = (id: string, route: string) => ({
@@ -481,13 +459,9 @@ test("malformed parameters are rejected before the store is used", async (t) => 
   await assert.rejects(invoke("designCanvas:save", "chat-1", note, 1.5));
   await assert.rejects(invoke("designCanvas:save", "chat-1", note, "0"));
   await assert.rejects(invoke("designCanvas:save", undefined, note, 0));
-  await assert.rejects(invoke("designCanvas:save", "chat-1", note, 0, { undone: "design/a.html" }), /save options/u);
-  await assert.rejects(invoke("designCanvas:save", "chat-1", note, 0, { undone: ["../outside.html"] }), /save options/u);
-  await assert.rejects(invoke("designCanvas:save", "chat-1", note, 0, { undone: [42] }), /save options/u);
   await assert.rejects(invoke("designCanvas:save", "chat-1", note, 0, { undoneRoutes: appRouteKey(".", "/a") }), /save options/u);
   await assert.rejects(invoke("designCanvas:save", "chat-1", note, 0, { undoneRoutes: ["design/a.html"] }), /save options/u);
   await assert.rejects(invoke("designCanvas:save", "chat-1", note, 0, { undoneRoutes: [appRouteKey("../x", "/")] }), /save options/u);
-  await assert.rejects(invoke("designCanvas:save", "chat-1", note, 0, { undone: [appRouteKey(".", "/a")] }), /save options/u, "a route key isn't a page path");
   assert.deepEqual(await fs.readdir(root), []);
   assert.deepEqual(broadcasts, []);
 });

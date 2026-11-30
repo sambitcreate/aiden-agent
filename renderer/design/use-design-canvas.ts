@@ -35,7 +35,7 @@ import * as React from "react";
 import { designCanvasApi } from "../lib/ipc";
 import { registerLifecycleFlush, setRendererLifecycleGuard } from "../lib/lifecycle-guard";
 import { applyStoredClaims } from "../shared/design-canvas/chat-pages";
-import { isAppRouteKey, shownAppRoutes, shownPagePaths, type DesignCanvas } from "../shared/design-canvas/schema";
+import { isAppRouteKey, shownAppRoutes, type DesignCanvas } from "../shared/design-canvas/schema";
 import {
   carryUnrecorded,
   changesBetween,
@@ -455,14 +455,12 @@ function forgetOldRevisions(
   return kept;
 }
 
-/** The pages and app routes a canvas shows: what an undo can take off and the store remembers as removed. */
+/** The app routes a canvas shows: what an undo can take off and the store remembers as removed. */
 function shownUndoKeys(doc: DesignCanvas): Set<string> {
-  const shown = shownPagePaths(doc);
-  for (const route of shownAppRoutes(doc)) shown.add(route);
-  return shown;
+  return shownAppRoutes(doc);
 }
 
-/** What each step's keys are: an undo tracks pages and app routes, a redo app routes only (S330). */
+/** What each step's keys are: app routes for both undo and redo (S330, S382). */
 type ShownKeys = (doc: DesignCanvas) => Set<string>;
 
 /**
@@ -1156,8 +1154,7 @@ function createCanvasSync(
       try {
         const result = await designCanvasApi.saveDesignCanvas(chatId, doc, baseRevision, {
           workspaceId,
-          ...(undone.some((key) => !isAppRouteKey(key)) ? { undone: undone.filter((key) => !isAppRouteKey(key)) } : {}),
-          ...(undone.some(isAppRouteKey) ? { undoneRoutes: undone.filter(isAppRouteKey) } : {}),
+          ...(undone.length > 0 ? { undoneRoutes: [...undone] } : {}),
           ...(redone.length > 0 ? { redoneRoutes: [...redone] } : {}),
         });
         if (result.ok) {

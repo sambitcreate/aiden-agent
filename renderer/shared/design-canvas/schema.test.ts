@@ -800,3 +800,15 @@ test("5b: placeFrame of a 300 × 200 styles frame comes out 480 × 360, and a no
   assert.ok(!("error" in note));
   assert.deepEqual([note.doc.frames[0]!.w, note.doc.frames[0]!.h], [300, 200]);
 });
+
+test("Phase 7 (S382): stored v3 canvases with legacy removedPagePaths parse cleanly and drop the retired field", () => {
+  const result = parseDesignCanvas({
+    ...emptyDesignCanvas(),
+    frames: [frame({ id: "kept-note" })],
+    removedPagePaths: ["design/old.html"],
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal("removedPagePaths" in result.doc, false);
+  assert.deepEqual(result.doc.frames.map((entry) => entry.id), ["kept-note"]);
+});

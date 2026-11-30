@@ -276,16 +276,9 @@ export type DesignCanvas = {
   frames: DesignFrame[];
   comments: DesignComment[];
   /**
-   * Pages (workspace paths) whose last frame the person took off the canvas,
-   * oldest first, so a page Aiden writes again does not come back by itself.
-   * Kept by the main process's store, never by the canvas: a path leaves the
-   * list once any frame shows it again. See `withRemovedPagePaths`.
-   */
-  removedPagePaths?: string[];
-  /**
    * 3b (S83): app routes (`appRouteKey(appRoot, route)`) whose last frame the
    * person took off, oldest first, so a route file Aiden writes again doesn't
-   * put it back by itself. Kept like `removedPagePaths`, by the store only.
+   * put it back by itself. Kept by the store only.
    */
   removedAppRoutes?: string[];
 };
@@ -310,7 +303,6 @@ export const DESIGN_CANVAS_LIMITS = {
   minStrokeWidth: 1,
   maxStrokeWidth: 24,
   maxRadius: 200,
-  removedPagePaths: 200,
   removedAppRoutes: 200,
 } as const;
 
@@ -530,9 +522,6 @@ export function parseDesignCanvas(value: unknown): DesignCanvasParseResult {
     comments.push(comment);
   }
 
-  const removedPagePaths = Array.isArray(value.removedPagePaths)
-    ? [...new Set((value.removedPagePaths as unknown[]).filter(isDesignRelativePath))].slice(-DESIGN_CANVAS_LIMITS.removedPagePaths)
-    : [];
   const removedAppRoutes = Array.isArray(value.removedAppRoutes)
     ? [...new Set((value.removedAppRoutes as unknown[]).filter(isAppRouteKey))].slice(-DESIGN_CANVAS_LIMITS.removedAppRoutes)
     : [];
@@ -547,37 +536,10 @@ export function parseDesignCanvas(value: unknown): DesignCanvasParseResult {
       chatPages,
       frames,
       comments,
-      ...(removedPagePaths.length > 0 ? { removedPagePaths } : {}),
       ...(removedAppRoutes.length > 0 ? { removedAppRoutes } : {}),
     }),
     dropped,
   };
-}
-
-/** The workspace pages the frames of `doc` show. */
-export function shownPagePaths(doc: Pick<DesignCanvas, "frames">): Set<string> {
-  return new Set(doc.frames.flatMap((frame) => (frame.kind === "file" && frame.path ? [frame.path] : [])));
-}
-
-/**
- * The removed pages `after` should carry when it replaces `before`. The list
- * is the store's alone, so whatever `after` says is ignored: it starts from
- * `before`'s. With `byPerson`, a page every frame of which is gone joins it;
- * any page a frame of `after` shows leaves it, whoever added that frame.
- * A page in `undone` (one the person's undo took off) is not noted as removed.
- */
-export function withRemovedPagePaths<T extends DesignCanvas>(
-  before: DesignCanvas,
-  after: T,
-  byPerson: boolean,
-  undone: ReadonlySet<string> = new Set(),
-): T {
-  const shown = shownPagePaths(after);
-  const gone = byPerson ? [...shownPagePaths(before)].filter((entry) => !shown.has(entry) && !undone.has(entry)) : [];
-  const kept = (before.removedPagePaths ?? []).filter((entry) => !shown.has(entry) && !gone.includes(entry));
-  const removedPagePaths = [...kept, ...gone].slice(-DESIGN_CANVAS_LIMITS.removedPagePaths);
-  const { removedPagePaths: _ignored, ...rest } = after;
-  return (removedPagePaths.length > 0 ? { ...rest, removedPagePaths } : rest) as T;
 }
 
 const APP_ROUTE_KEY_CHARS = 2300;
@@ -603,10 +565,11 @@ export function shownAppRoutes(doc: Pick<DesignCanvas, "frames">): Set<string> {
 }
 
 /**
- * The removed app routes `after` should carry when it replaces `before`, kept
- * exactly as `withRemovedPagePaths` keeps pages: with `byPerson`, a route every
- * frame of which is gone joins; any route a frame of `after` shows leaves; a
- * route in `undone` (the person's undo of an Aiden placement) isn't noted.
+ * The removed app routes `after` should carry when it replaces `before`. The
+ * list is the store's alone, so whatever `after` says is ignored: with
+ * `byPerson`, a route every frame of which is gone joins; any route a frame of
+ * `after` shows leaves; a route in `undone` (the person's undo of an Aiden
+ * placement) isn't noted.
  */
 export function withRemovedAppRoutes<T extends DesignCanvas>(
   before: DesignCanvas,

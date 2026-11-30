@@ -629,7 +629,6 @@ import { CANVAS_STATUS_SECTION, canvasPromptLine, withCanvasStatusNote } from ".
 import { withJournaledCanvasStatusNote } from "./design-canvas/status-note.js";
 import { placeArtifactsOnCanvas, placeImagesOnCanvas, type CanvasArtifact } from "./design-canvas/artifact-frames.js";
 import {
-  createDesignPageScanner,
   createWrittenRouteTurn,
   placeWrittenPagesOnCanvas,
   routeWrittenFile,
@@ -663,9 +662,6 @@ type GenerationPermission = WorkspacePermission | "read-only";
 
 /** The inline visual tools, declared from the start on /visualize turns and in design mode. */
 const VISUAL_TOOL_NAMES: readonly string[] = [RENDER_UI_TOOL_NAME, GENERATIVE_UI_TOOL_NAME, VISUALIZE_GUIDE_TOOL_NAME];
-
-/** Tools whose writes are not reported file by file, so design/ is looked at after each one ends. */
-const DESIGN_PAGE_COMMAND_TOOLS: ReadonlySet<string> = new Set(["run_command", "codemode"]);
 
 /** Canvas tools held back until the person enters design mode during the turn. */
 interface EnteredCanvasTools {
@@ -3352,28 +3348,19 @@ async function prepareGeneration(
     }
   }
   /**
-   * Set when this turn could use the canvas: puts an HTML page Aiden just wrote
-   * or edited on it while design mode is on, so the person watches the design
-   * take shape. Design mode is checked at each write, so turning it on
-   * mid-reply works too. Writes are placed one after another.
-   */
-  let placeWrittenPage: ((relativePath: string) => void) | undefined;
-  /**
    * 3b (S83), live app frames on: a written file that is one of the workspace's
    * app routes lands as an `app` frame, at most 12 a turn. Never inspected.
    */
   let placeWrittenRoute: ((relativePath: string) => void) | undefined;
   /** 3d: forgets the turn's route read after design_app scaffold wrote a design app. */
   let resetWrittenRoutes: (() => void) | undefined;
-  /** Inspects each page `placeWrittenPage` placed; its reports join the next request (see `withDesignInspectNote`). */
+  /** Inspects written design/ HTML pages that a manually placed file frame shows (`withDesignInspectNote`). */
   let writtenPageInspector: WrittenPageInspector | undefined;
   /**
-   * 3d (S114), live apps on: design/ pages don't land by themselves, but a
-   * written one a file frame shows is still checked, so its report follows.
+   * 3d (S114), Phase 7 (S382): design/ pages don't land by themselves, but a
+   * written one a manually placed file frame shows is still checked in both flag states.
    */
   let inspectWrittenPage: ((relativePath: string) => void) | undefined;
-  /** Puts the design/ pages a terminal command made or changed on the canvas, as `placeWrittenPage` does for file tools. */
-  let commandPages: { started(): void; finished(): void } | undefined;
   if (
     folderPath &&
     !windowless &&
@@ -3411,38 +3398,7 @@ async function prepareGeneration(
       },
     });
     writtenPageInspector = inspector;
-    if (designLive) inspectWrittenPage = (relativePath) => inspector.written(relativePath);
-    else placeWrittenPage = (relativePath) => {
-      recentWrittenPages.note(params.chatId, relativePath);
-      pagesPlaced = pagesPlaced.then(async () => {
-        // The write already happened, so Stop does not drop it; design mode
-        // and the chat's workspace folder are checked as they are now.
-        if (!(await canSaveWrittenPage())) return;
-        let leftOff = false;
-        const placed = await placeWrittenPagesOnCanvas({
-          chatId: params.chatId,
-          workspaceRoot: pageRoot,
-          paths: [relativePath],
-          shouldSave: canSaveWrittenPage,
-          store: designCanvasStore,
-          pages: designPages,
-          broadcast: announceCanvasChange,
-          newId: randomUUID,
-          pendingEntry: designPendingEntry,
-          isLive: designLiveChats,
-          onRemoved: () => {
-            leftOff = true;
-          },
-        });
-        if (placed.frameIds.length > 0 && placed.pageId) {
-          focusDesignCanvas({ pageId: placed.pageId, frameIds: placed.frameIds });
-        }
-        if (leftOff) inspector.removed(relativePath);
-        else inspector.written(relativePath);
-      }).catch((error) => {
-        logger.warn("pi", "Could not put a written page on the design canvas.", error);
-      });
-    };
+    inspectWrittenPage = (relativePath) => inspector.written(relativePath);
     if (designLive && workspace) {
       const routeWorkspaceId = workspace.id;
       // One snapshot and one canvas.json read per turn, shared by every write; never a walk.
@@ -3465,8 +3421,6 @@ async function prepareGeneration(
             if (routeTurn.room() === 0 || !(await canSaveWrittenPage())) return;
             const placed = await placeWrittenPagesOnCanvas({
               chatId: params.chatId,
-              workspaceRoot: pageRoot,
-              paths: [],
               routes: [route],
               // The turn's routes came from this workspace's apps.
               workspaceId: routeWorkspaceId,
@@ -3492,23 +3446,6 @@ async function prepareGeneration(
           });
       };
     }
-    // A design turn notes design/ before its first command; a turn that
-    // enters design mode later notes it when its next command starts.
-    // 3d (S114): with live apps on, a command's design/ pages don't land, so there's no scanner.
-    let pageScanner = canvasStatusOffered && !designLive ? createDesignPageScanner(pageRoot) : undefined;
-    if (!designLive) commandPages = {
-      started: () => {
-        if (!pageScanner && canvasToolsEntered) pageScanner = createDesignPageScanner(pageRoot);
-      },
-      finished: () => {
-        pageScanner?.changedSinceLastLook().then(
-          (pages) => {
-            for (const page of pages) placeWrittenPage?.(page);
-          },
-          (error) => logger.warn("pi", "Could not look for pages a command wrote in design/.", error),
-        );
-      },
-    };
   }
   /**
    * Declares the held canvas tools, and the design-mode prompt section, from
@@ -3609,10 +3546,8 @@ async function prepareGeneration(
     displayedImages,
     displayedHtmlArtifacts,
     placeCanvasArtifacts,
-    placeWrittenPage,
     placeWrittenRoute,
     inspectWrittenPage,
-    commandPages,
     enteredCanvasTools,
     // On a /visualize turn and in design mode the visual tools are declared
     // from the start, so the first visual needs no load step. Design mode
@@ -4030,10 +3965,8 @@ export const llmClient = {
       displayedImages,
       displayedHtmlArtifacts,
       placeCanvasArtifacts,
-      placeWrittenPage,
       placeWrittenRoute,
       inspectWrittenPage,
-      commandPages,
       enteredCanvasTools,
       preloadedOnDemandTools,
       appPanels,
@@ -6481,7 +6414,6 @@ export const llmClient = {
           }
           case "tool_execution_start":
             timeline.toolStarted(event.toolCallId, event.toolName, event.args);
-            if (DESIGN_PAGE_COMMAND_TOOLS.has(event.toolName)) commandPages?.started();
             sendGeneration(streamId, "chat:tool", {
               streamId,
               phase: "call",
@@ -6544,13 +6476,10 @@ export const llmClient = {
             if (!denied && !event.isError) {
               noteOwnAppWrite(designLiveEnabled(), workspaceId, event.toolName, event.result?.details);
               routeWrittenFile(event.toolName, event.result?.details, {
-                ...(placeWrittenPage ? { placePage: placeWrittenPage } : {}),
                 ...(inspectWrittenPage ? { inspectPage: inspectWrittenPage } : {}),
                 ...(placeWrittenRoute ? { placeRoute: placeWrittenRoute } : {}),
               });
             }
-            // A command, even a failed one, may have written or copied pages into design/.
-            if (!denied && DESIGN_PAGE_COMMAND_TOOLS.has(event.toolName)) commandPages?.finished();
             break;
           }
           default:
@@ -7029,7 +6958,6 @@ export const llmClient = {
                 notifyWorkspaceFilesTouched(workspaceId, toolName);
                 noteOwnAppWrite(designLiveEnabled(), workspaceId, toolName, { producedFile });
                 routeWrittenFile(toolName, { producedFile }, {
-                  ...(placeWrittenPage ? { placePage: placeWrittenPage } : {}),
                   ...(inspectWrittenPage ? { inspectPage: inspectWrittenPage } : {}),
                   ...(placeWrittenRoute ? { placeRoute: placeWrittenRoute } : {}),
                 });

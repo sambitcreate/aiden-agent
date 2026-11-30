@@ -318,47 +318,7 @@ test("undo and redo step through recorded edits, and unrecorded edits fold into 
   assert.equal(xOf(saves()[0]!.args[1] as DesignCanvas, "a"), 30);
 });
 
-test("a save says which pages an undo took off, so the store does not remember them as the person's removals", async () => {
-  await mount();
-  const page: DesignFrame = { id: "p", kind: "file", title: "q.html", path: "design/q.html", x: 0, y: 400, w: 640, h: 436, designWidth: 1280, pageId: "page-1", createdBy: "aiden" };
-  const dropPage = (doc: DesignCanvas): DesignCanvas => ({ ...doc, frames: doc.frames.filter((frame) => frame.id !== "p") });
-  const undoneOf = (index: number) => (saves()[index]!.args[3] as { undone?: string[] } | undefined)?.undone;
-  await act(async () => controller.change((doc) => ({ ...doc, frames: [...doc.frames, page] })));
-  await tick(800);
-  assert.equal(undoneOf(0), undefined);
-
-  await act(async () => controller.undo());
-  await tick(800);
-  assert.deepEqual(undoneOf(1), ["design/q.html"], "the undo took the page off");
-
-  await act(async () => controller.redo());
-  await tick(800);
-  // Within one save: an undo takes the page off, a redo puts it back, then the person deletes it.
-  await act(async () => controller.undo());
-  await act(async () => controller.redo());
-  await act(async () => controller.change(dropPage));
-  await tick(800);
-  assert.equal(saves().length, 4);
-  assert.deepEqual(ids(saves()[3]!.args[1] as DesignCanvas), ["a"]);
-  assert.equal(undoneOf(3), undefined, "deleting the page is the person's removal");
-
-  // An undo and redo within one save leave the page shown; another window then takes it off.
-  await act(async () => controller.change((doc) => ({ ...doc, frames: [...doc.frames, page] })));
-  await act(async () => controller.undo());
-  await act(async () => controller.redo());
-  await tick(800);
-  assert.equal(undoneOf(4), undefined);
-  stored = { ...stored, revision: stored.revision + 1, frames: stored.frames.filter((frame) => frame.id !== "p") };
-  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: stored.revision }));
-  await settle();
-  assert.deepEqual(ids(controller.doc), ["a"]);
-  await act(async () => controller.change(moveTo("a", 50)));
-  await tick(800);
-  assert.equal(saves().length, 6);
-  assert.equal(undoneOf(5), undefined, "the other window's removal is not called an undo of this one");
-});
-
-test("3b: a save says which app routes an undo took off, apart from its pages", async () => {
+test("3b: a save says which app routes an undo took off, ignoring static file frames", async () => {
   await mount();
   const app: DesignFrame = { id: "r", kind: "app", title: "/pricing", appRoot: ".", route: "/pricing", viewport: { width: 1280, height: 800 }, scale: 0.5, x: 0, y: 400, w: 640, h: 436, pageId: "page-1", createdBy: "aiden" };
   const page: DesignFrame = { id: "p", kind: "file", title: "q.html", path: "design/q.html", x: 700, y: 400, w: 640, h: 436, designWidth: 1280, pageId: "page-1", createdBy: "aiden" };
@@ -369,7 +329,7 @@ test("3b: a save says which app routes an undo took off, apart from its pages", 
 
   await act(async () => controller.undo());
   await tick(800);
-  assert.deepEqual(optionsOf(1)?.undone, ["design/q.html"]);
+  assert.equal(optionsOf(1)?.undone, undefined, "retired HTML undone option is not sent");
   assert.deepEqual(optionsOf(1)?.undoneRoutes, [appRouteKey(".", "/pricing")], "the undo took the route off");
 
   await act(async () => controller.redo());

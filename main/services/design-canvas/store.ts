@@ -23,7 +23,6 @@ import {
   isDesignChatId,
   parseDesignCanvas,
   withRemovedAppRoutes,
-  withRemovedPagePaths,
   type DesignCanvas,
 } from "../../../renderer/shared/design-canvas/schema.js";
 import { isWorkspaceArtifactWorkspaceId } from "../../../renderer/shared/workspace-artifacts.js";
@@ -146,7 +145,6 @@ export class DesignCanvasStore {
     doc: DesignCanvas,
     baseRevision: number,
     options: {
-      undone?: readonly string[];
       /** 3b (S83): app routes (`appRouteKey`) the person's undo took off, which aren't remembered as removed. */
       undoneRoutes?: readonly string[];
       beforeWrite?: () => Promise<void> | void;
@@ -184,15 +182,15 @@ export class DesignCanvasStore {
       const deleted = this.deletedOf(workspaceId);
       const isLive = await this.livenessFor(current, parsed.doc, deleted, options.chatsLive);
       const merged = mergeSavedChatPages(current, parsed.doc, deleted, isLive);
-      // A save comes from the person's canvas: a page they took off is remembered,
+      // A save comes from the person's canvas: an app route they took off is remembered,
       // unless it was their undo that took it off.
       const doc = withRemovedAppRoutes(
         current,
-        withRemovedPagePaths(current, { ...merged.doc, revision }, true, new Set(options.undone ?? [])),
+        { ...merged.doc, revision },
         true,
         new Set(options.undoneRoutes ?? []),
       );
-      // The pages remembered as taken off count too: what is written must read back.
+      // The routes remembered as taken off count too: what is written must read back.
       if (this.tooLarge(doc)) return tooLarge();
       await options.beforeWrite?.();
       await this.write(workspaceId, doc);
@@ -231,9 +229,9 @@ export class DesignCanvasStore {
       const revision = current.revision + 1;
       const parsed = parseDesignCanvas(isRecord(next) ? { ...next, revision } : next);
       if (!parsed.ok) throw new Error(`The canvas update is invalid: ${parsed.issues.join(" ")}`);
-      // An update comes from Aiden or the app itself: a page shown again is forgotten, but no removal is
+      // An update comes from Aiden or the app itself: a route shown again is forgotten, but no removal is
       // noted, unless the person made it through main (a Trash of a page file).
-      const doc = withRemovedAppRoutes(current, withRemovedPagePaths(current, parsed.doc, false), options.byPerson === true);
+      const doc = withRemovedAppRoutes(current, parsed.doc, options.byPerson === true);
       if (this.tooLarge(doc)) throw new Error("The canvas is too large to save.");
       await options.beforeWrite?.();
       await this.write(workspaceId, doc);
@@ -534,7 +532,6 @@ export class DesignChatCanvases {
     doc: DesignCanvas,
     baseRevision: number,
     options: {
-      undone?: readonly string[];
       undoneRoutes?: readonly string[];
       workspaceId?: string;
       /** `DesignCanvasStore.save`'s `onCommitted`. */
@@ -544,7 +541,6 @@ export class DesignChatCanvases {
     const workspaceId = await this.workspaceFor(chatId, options.workspaceId);
     const ask = this.chatIsLive;
     const result = await this.store.save(workspaceId, doc, baseRevision, {
-      ...(options.undone ? { undone: options.undone } : {}),
       ...(options.undoneRoutes ? { undoneRoutes: options.undoneRoutes } : {}),
       ...(options.onCommitted ? { onCommitted: options.onCommitted } : {}),
       beforeWrite: () => this.assertWorkspaceExists(workspaceId),

@@ -50,8 +50,6 @@ export async function placeMockHome(input: MockHomeInput, deps: MockHomeDeps): P
   }
   const placed = await placeWrittenPagesOnCanvas({
     chatId: input.chatId,
-    workspaceRoot: input.workspaceRoot,
-    paths: [],
     // The person asked for this design app: its `/` lands even where an earlier one in the folder was taken off.
     routes: [{ appRoot: input.appRoot, route: MOCK_HOME_ROUTE, evenIfRemoved: true }],
     workspaceId: input.workspaceId,

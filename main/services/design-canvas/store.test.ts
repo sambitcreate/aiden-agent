@@ -233,15 +233,17 @@ test("a canvas too large to read back is refused and the previous one stays", as
   );
 });
 
-test("a save that fits only without the pages remembered as taken off is refused, and the stored canvas still reads back", async (t) => {
+test("a save that fits only without the app routes remembered as taken off is refused, and the stored canvas still reads back", async (t) => {
   const root = await v3Root(t);
-  const removedPagePaths = Array.from({ length: 30 }, (_, index) => `pages/${"p".repeat(80)}-${index}.html`);
-  await fs.writeFile(path.join(root, "ws-1.json"), JSON.stringify({ ...emptyDesignCanvas(), revision: 1, removedPagePaths }));
+  const removedAppRoutes = Array.from({ length: 30 }, (_, index) =>
+    appRouteKey("apps/web", `/${"p".repeat(80)}-${index}`),
+  );
+  await fs.writeFile(path.join(root, "ws-1.json"), JSON.stringify({ ...emptyDesignCanvas(), revision: 1, removedAppRoutes }));
   const store = new DesignCanvasStore({ root: () => root, maxDocumentBytes: 4096 });
   let doc = await store.get("ws-1");
-  assert.equal(doc.removedPagePaths?.length, 30);
+  assert.equal(doc.removedAppRoutes?.length, 30);
   for (let index = 0; index < 12; index += 1) doc = withNote(doc, `note-${index}`);
-  const { removedPagePaths: _remembered, ...saved } = doc;
+  const { removedAppRoutes: _remembered, ...saved } = doc;
   assert.ok(Buffer.byteLength(JSON.stringify(saved)) < 4096, "the saved canvas alone fits");
 
   const result = await store.save("ws-1", saved, 1);
@@ -249,7 +251,7 @@ test("a save that fits only without the pages remembered as taken off is refused
   if (result.ok || result.reason !== "invalid") return assert.fail("expected invalid");
   const current = await store.get("ws-1");
   assert.equal(current.revision, 1, "the stored canvas was not replaced by one too large to read");
-  assert.equal(current.removedPagePaths?.length, 30);
+  assert.equal(current.removedAppRoutes?.length, 30);
 });
 
 test("a canvas file over the read cap is set aside instead of being overwritten", async (t) => {
@@ -461,7 +463,7 @@ test("an undo that brings a deleted page back brings its claims back", async (t)
   const { store, doc: before } = await claimedStore(t, ["P2"], { B: "P2" });
   await saveOk(store, deletePage(before, "P2"));
   assert.deepEqual((await store.get("ws-1")).chatPages, { B: "page-1" });
-  await saveOk(store, before, { undone: [] });
+  await saveOk(store, before);
   const stored = await store.get("ws-1");
   assert.deepEqual(pageIdsOf(stored), ["page-1", "P2"]);
   assert.deepEqual(stored.chatPages, { B: "P2" });

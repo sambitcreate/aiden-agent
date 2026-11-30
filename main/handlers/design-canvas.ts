@@ -457,27 +457,26 @@ function isKeyList(value: unknown, isKey: (entry: string) => boolean): value is 
 }
 
 /**
- * A save's options: the pages and app routes it says the person's undo took
- * off, the app routes their redo took off (5c, S330), and the workspace whose
- * canvas the renderer is saving. Anything malformed is refused.
+ * A save's options: the app routes it says the person's undo took off, the app
+ * routes their redo took off (5c, S330), and the workspace whose canvas the
+ * renderer is saving. Anything malformed is refused.
  */
-function saveOptions(options: unknown): { undone: string[]; undoneRoutes: string[]; redoneRoutes: string[]; workspaceId: string } {
+function saveOptions(options: unknown): { undoneRoutes: string[]; redoneRoutes: string[]; workspaceId: string } {
   // The workspace is required: without it a stale canvas from a workspace the
   // chat has left could replace the new one whenever their revisions match.
   if (typeof options !== "object" || options === null || Array.isArray(options)) throw new Error("Invalid canvas save options.");
-  const { undone, undoneRoutes, redoneRoutes, workspaceId } = options as {
-    undone?: unknown;
+  const { undoneRoutes, redoneRoutes, workspaceId } = options as {
     undoneRoutes?: unknown;
     redoneRoutes?: unknown;
     workspaceId?: unknown;
   };
-  if (!isKeyList(undone, isDesignRelativePath) || !isKeyList(undoneRoutes, isAppRouteKey) || !isKeyList(redoneRoutes, isAppRouteKey)) {
+  if (!isKeyList(undoneRoutes, isAppRouteKey) || !isKeyList(redoneRoutes, isAppRouteKey)) {
     throw new Error("Invalid canvas save options.");
   }
   if (!isWorkspaceArtifactWorkspaceId(workspaceId)) {
     throw new Error("Invalid canvas save options.");
   }
-  return { undone: undone ?? [], undoneRoutes: undoneRoutes ?? [], redoneRoutes: redoneRoutes ?? [], workspaceId };
+  return { undoneRoutes: undoneRoutes ?? [], redoneRoutes: redoneRoutes ?? [], workspaceId };
 }
 
 /** The workspace whose canvas a chat works on. */
@@ -767,7 +766,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     ) {
       throw new Error("Invalid canvas revision.");
     }
-    const { undone, undoneRoutes, redoneRoutes, workspaceId: expected } = saveOptions(options);
+    const { undoneRoutes, redoneRoutes, workspaceId: expected } = saveOptions(options);
     const chat = await requireChat(chatId);
     // One workspace for the whole save: the one this chat is in now.
     const workspaceId = designCanvasWorkspaceOf(chat);
@@ -778,7 +777,6 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       return { ok: false, reason: "moved", workspaceId } satisfies DesignCanvasSaveResult;
     }
     const { result } = await deps.store.save(chat.id, doc as DesignCanvas, baseRevision, {
-      undone,
       undoneRoutes,
       workspaceId,
       // 3c (S97): the page-file ledger reads each committed save on its own queue; the reply never waits for it.
