@@ -19,6 +19,9 @@ import { registerAnalyticsHandlers } from "./analytics.js";
 import { registerBotSurfaceLazyGroups } from "./bot-lazy-groups.js";
 import { registerDiagnosticHandlers } from "./diagnostics.js";
 import { registerLazyIpcGroup, type LazyIpcGroup } from "./lazy-ipc.js";
+import { loadRemoteCompanionHandlerGroups } from "./remote-companion-groups.js";
+import { peekLoadedSubsystem } from "../loaded-subsystems.js";
+import { devicesEnabled } from "../services/devices/feature-flag.js";
 
 const APP_CONTROL_CHANNELS = [
   "settings:controls:navigation-ack",
@@ -697,6 +700,11 @@ export function registerHandlers(
   const createImages = options?.createImages ?? createImagesEnabled();
   const groups: LazyIpcGroup[] = [];
 
+  // Always registered (outside the lazy aiden-remote group) so always-mounted
+  // renderer surfaces can skip Remote reads until Remote Access is loaded,
+  // without loading the Remote runtime on a cold launch.
+  ipcMain.handle("remote:runtimeLoaded", () => peekLoadedSubsystem("aidenRemote") !== undefined);
+
   ipcMain.handle("app:getInfo", async (_event) => {
     const { appHandlers } = await loadAppHandlers();
     return await appHandlers.getInfo();
@@ -971,7 +979,10 @@ export function registerHandlers(
     }),
     registerLazyIpcGroup("aiden-remote", AIDEN_REMOTE_CHANNELS, async () => {
       const { registerAidenRemoteHandlers } = await import("./aiden-remote.js");
-      return () => registerAidenRemoteHandlers();
+      return () =>
+        registerAidenRemoteHandlers({
+          beforeEnable: () => loadRemoteCompanionHandlerGroups(groups, { devicesEnabled: devicesEnabled() }),
+        });
     }),
     registerLazyIpcGroup("aiden-mcp", AIDEN_MCP_CHANNELS, async () => {
       const [
