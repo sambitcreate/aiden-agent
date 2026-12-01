@@ -524,7 +524,9 @@
         "main/services/design-canvas/design-md/watcher.test.ts",
         "main/handlers/design-canvas-sender-resets.test.ts",
         "main/services/design-canvas/design-mode-exit.test.ts",
-        "main/services/design-canvas/cleanup.test.ts"
+        "main/services/design-canvas/cleanup.test.ts",
+        "main/services/design-canvas/components/component-discovery-core.test.ts",
+        "main/services/design-canvas/components/component-discovery.test.ts"
       ],
       "preserved": [
         "browser"
