@@ -6,6 +6,7 @@ import { isCompactionEngine, parseCompactionModelOverrides } from "../../rendere
 import { parseModelPreferencesPatch } from "../../renderer/shared/model-preferences.js";
 import { parseAgentSliderSettingsPatch } from "../../renderer/shared/agent-slider.js";
 import { parseDictationDictionary } from "../../renderer/shared/dictation-dictionary.js";
+import { parseDictationVocabulary } from "../../renderer/shared/dictation-vocabulary.js";
 import { parseDictationPreferencePatch } from "../../renderer/shared/dictation-preferences.js";
 import { parseDictationHistoryPatch } from "../../renderer/shared/dictation-history.js";
 import { parseVoicePreferencePatch, parseVoiceProviderPatch } from "../../renderer/shared/voice-preferences.js";
@@ -76,6 +77,7 @@ export function parseSettingsPatch(patch: unknown, platform: NodeJS.Platform): P
   Object.assign(next, parseDictationPreferencePatch(p));
   Object.assign(next, parseVoicePreferencePatch(p));
   present("dictationDictionary", parseDictationDictionary);
+  present("dictationVocabulary", parseDictationVocabulary);
   lenient("dictationSilenceStop", asBoolean);
   lenient("dictationCleanup", asBoolean);
   lenient("dictationSounds", asBoolean);

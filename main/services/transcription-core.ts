@@ -19,6 +19,8 @@ export interface GeminiTranscriptionRequest {
       mode: { type: "verbatim" };
       /** BCP-47 hints; omitted for automatic detection. */
       language_codes?: string[];
+      /** Phrases recognition is biased toward (the dictation vocabulary). */
+      custom_vocabulary?: string[];
     };
   };
   store: false;
@@ -29,6 +31,7 @@ export function buildGeminiTranscriptionRequest(input: {
   mimeType: string;
   model?: string;
   language?: string;
+  vocabulary?: readonly string[];
 }): GeminiTranscriptionRequest {
   return {
     model: input.model ?? GEMINI_TRANSCRIPTION_MODEL,
@@ -43,6 +46,7 @@ export function buildGeminiTranscriptionRequest(input: {
       transcription_config: {
         mode: { type: "verbatim" },
         ...(input.language ? { language_codes: [input.language] } : {}),
+        ...(input.vocabulary?.length ? { custom_vocabulary: [...input.vocabulary] } : {}),
       },
     },
     // Match the old one-shot request's privacy boundary: Aiden does not need
@@ -57,6 +61,8 @@ export function buildOpenAITranscriptionForm(input: {
   mimeType: string;
   model: string;
   language?: string;
+  /** Context text that biases recognition toward the dictation vocabulary. */
+  prompt?: string | null;
 }): FormData {
   const form = new FormData();
   form.append(
@@ -66,6 +72,7 @@ export function buildOpenAITranscriptionForm(input: {
   );
   form.append("model", input.model);
   if (input.language) form.append("language", input.language);
+  if (input.prompt) form.append("prompt", input.prompt);
   return form;
 }
 

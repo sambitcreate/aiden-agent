@@ -192,3 +192,9 @@ test("reports whether the approval mode is being changed", () => {
   assert.equal(parsed.settings.approvalMode, "never");
   assert.equal(parse({ approvalChangesSeen: true }).approvalModeChanged, false);
 });
+
+test("the dictation vocabulary is cleaned into a bounded list of unique words", () => {
+  const { settings } = parse({ dictationVocabulary: [" Aiden ", "aiden", 3, "", "Kubernetes"] });
+  assert.deepEqual(settings.dictationVocabulary, ["Aiden", "Kubernetes"]);
+  assert.deepEqual(parse({ dictationVocabulary: "Aiden" }).settings.dictationVocabulary, []);
+});

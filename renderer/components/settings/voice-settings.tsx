@@ -39,6 +39,7 @@ import {
 } from "../../shared/voice-models";
 import { DictationShortcutSettings } from "./dictation-shortcut-settings";
 import { DictationDictionarySettings } from "./dictation-dictionary-settings";
+import { DictationVocabularySettings } from "./dictation-vocabulary-settings";
 import { DictationHistorySettings } from "./dictation-history-settings";
 import { BuiltinProviderEditor } from "./builtin-provider-editor";
 import { GeminiVoiceSetupDialog } from "./gemini-voice-setup-dialog";
@@ -84,6 +85,7 @@ export function VoiceSettings() {
     <div className="flex flex-col gap-6">
       <VoiceInputSettings />
       <DictationShortcutSettings />
+      <DictationVocabularySettings />
       <DictationDictionarySettings />
       <DictationHistorySettings />
     </div>

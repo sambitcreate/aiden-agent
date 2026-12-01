@@ -5,6 +5,7 @@ import { withoutRetiredMcpServers } from "../../renderer/shared/mcp-retired-serv
 import { parseCustomModelOptions } from "../../renderer/shared/custom-model-options.js";
 import { compactionEngineFrom, parseCompactionModelOverrides } from "../../renderer/shared/compaction.js";
 import { parseDictationDictionary } from "../../renderer/shared/dictation-dictionary.js";
+import { parseDictationVocabulary } from "../../renderer/shared/dictation-vocabulary.js";
 import { DICTATION_LINUX_PASTE_METHODS, isLocalVoiceIdleUnloadMinutes } from "../../renderer/shared/dictation-preferences.js";
 import { DICTATION_HISTORY_AUDIO_POLICIES, DICTATION_HISTORY_RETENTIONS } from "../../renderer/shared/dictation-history.js";
 import { normalizeLanguageIntent } from "../../renderer/shared/voice-language.js";
@@ -868,6 +869,9 @@ export function runtimeSettingsFrom(settings: AppSettings): AppSettings {
   retainKnownValue("dictationHistoryAudio", DICTATION_HISTORY_AUDIO_POLICIES);
   if (settings.dictationDictionary !== undefined) {
     runtime.dictationDictionary = parseDictationDictionary(settings.dictationDictionary);
+  }
+  if (settings.dictationVocabulary !== undefined) {
+    runtime.dictationVocabulary = parseDictationVocabulary(settings.dictationVocabulary);
   }
   if (
     settings.localVoiceIdleUnloadMinutes !== undefined &&

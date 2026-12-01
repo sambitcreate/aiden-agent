@@ -275,6 +275,8 @@ export interface AppSettings extends AidenLiveSettingsFields {
   dictationLinuxPasteMethod?: DictationLinuxPasteMethod;
   /** Vocabulary and replacement rules applied to finished dictation transcripts. */
   dictationDictionary?: DictationDictionaryEntry[];
+  /** Words and phrases recognition is biased toward (transcribe.cpp models and cloud voice). */
+  dictationVocabulary?: string[];
   /** Minutes an idle on-device voice model stays loaded; 0 keeps it loaded. */
   localVoiceIdleUnloadMinutes?: number;
   /** End dictation shortly after silence. */

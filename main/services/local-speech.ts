@@ -10,6 +10,7 @@ import { localVoiceIdleUnloadMs } from "../../renderer/shared/dictation-preferen
 import { effectiveLanguage } from "../../renderer/shared/voice-language.js";
 import { effectiveLocalModelId } from "../../renderer/shared/voice-provider.js";
 import { voiceTrimSilenceEnabled } from "../../renderer/shared/voice-preferences.js";
+import { dictationVocabularyFromSettings } from "../../renderer/shared/dictation-vocabulary.js";
 import { decodeAidenRemotePcm16ToInt16 } from "./aiden-remote-speech-codec.js";
 import type { SpeechModelFamily, SpeechModelSpec } from "./local-speech-catalog.js";
 import { speechEngine } from "./local-speech-engine.js";
@@ -292,6 +293,7 @@ async function transcribeAudio(audio: LocalSpeechAudio, modelId: string, signal?
     translate: settings.voiceTranslateToEnglish === true,
     trimSilence: voiceTrimSilenceEnabled(settings.voiceTrimSilence),
     vadModelPath: await vadModelPath(),
+    vocabulary: dictationVocabularyFromSettings(settings),
   };
 
   const target: SpeechWorkerTarget = { modelId, family: model.spec.family, language: request.language };
@@ -374,14 +376,16 @@ export function openLocalSpeechStream(modelId: string): LiveStreamDriver {
       endLease = idleUnloader.begin();
       try {
         const { configStore } = await import("./config-store.js");
-        const language = effectiveLanguage(model.spec, (await configStore.getSettings()).voiceLanguage).language;
+        const settings = await configStore.getSettings();
+        const language = effectiveLanguage(model.spec, settings.voiceLanguage).language;
+        const vocabulary = dictationVocabularyFromSettings(settings);
         await lane.run(async () => {
           if (closed) throw new Error("The live transcription stream was cancelled.");
           const load = modelState.request(modelId);
           try {
             const worker = await host.prepare({ modelId, family: model.spec.family, language });
             load.announceLoad();
-            await worker.streamStart({ streamId, modelId, modelDirectory: model.directory, spec: model.spec, language });
+            await worker.streamStart({ streamId, modelId, modelDirectory: model.directory, spec: model.spec, language, vocabulary });
             client = worker;
             load.succeed();
           } catch (error) {

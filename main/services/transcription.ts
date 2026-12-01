@@ -27,6 +27,10 @@ import { transcribeLocalOggOpus } from "./local-speech.js";
 import { resolveVoiceProviderNow } from "./voice-provider-resolution.js";
 import { cloudLanguageHint } from "../../renderer/shared/voice-language.js";
 import {
+  dictationVocabularyFromSettings,
+  dictationVocabularyPrompt,
+} from "../../renderer/shared/dictation-vocabulary.js";
+import {
   GEMINI_TRANSCRIPTION_MODEL,
   resolveCloudVoiceModel,
 } from "../../renderer/shared/voice-models.js";
@@ -84,6 +88,7 @@ async function transcribeOpenAI(input: TranscribeInput): Promise<string> {
     mimeType: input.mimeType,
     model,
     language: cloudLanguageHint(settings.voiceLanguage),
+    prompt: dictationVocabularyPrompt(dictationVocabularyFromSettings(settings)),
   });
 
   const deadline = startTranscriptionDeadline(bytes.byteLength, input.signal);
@@ -141,7 +146,9 @@ async function transcribeGemini(input: TranscribeInput): Promise<string> {
   const model = GEMINI_TRANSCRIPTION_MODEL;
   const provider = await providerRegistry.selectionProvider(GOOGLE_PROVIDER_ID);
   if (!provider) throw new Error("Google Gemini provider settings are unavailable.");
-  const language = cloudLanguageHint((await configStore.getSettings()).voiceLanguage);
+  const settings = await configStore.getSettings();
+  const language = cloudLanguageHint(settings.voiceLanguage);
+  const vocabulary = dictationVocabularyFromSettings(settings);
 
   const deadline = startTranscriptionDeadline(
     Math.floor((input.audioBase64.length * 3) / 4),
@@ -162,6 +169,7 @@ async function transcribeGemini(input: TranscribeInput): Promise<string> {
             mimeType: input.mimeType,
             model,
             language,
+            vocabulary,
           }),
         ),
         signal: deadline.signal,

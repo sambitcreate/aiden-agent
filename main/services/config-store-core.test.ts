@@ -982,6 +982,7 @@ test("hand-edited dictation preferences reach consumers only in supported shapes
       { from: "AIDEN", to: "duplicate" },
       { from: "pie", to: "Pi" },
     ],
+    dictationVocabulary: ["  Kubernetes ", 7, "kubernetes", "x".repeat(49), "Aiden"],
   });
   await fs.writeFile(h.settingsFile, JSON.stringify(file, null, 2), "utf-8");
 
@@ -1006,6 +1007,7 @@ test("hand-edited dictation preferences reach consumers only in supported shapes
     { from: "aiden", to: "Aiden" },
     { from: "pie", to: "Pi" },
   ]);
+  assert.deepEqual(runtime.dictationVocabulary, ["Kubernetes", "Aiden"]);
 });
 
 test("saved voice language and decode preferences survive a restart", async (t) => {
