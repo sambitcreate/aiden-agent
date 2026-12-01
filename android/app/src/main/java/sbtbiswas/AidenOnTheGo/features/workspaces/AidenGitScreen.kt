@@ -17,6 +17,7 @@ import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,7 +56,9 @@ import sbtbiswas.AidenOnTheGo.ui.theme.aidenCheckboxColors
 fun AidenGitScreen(
     workspaceId: String,
     coordinator: AidenRemoteCoordinator,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    /** Opens the commit sheet once, when a fresh review allows a commit (a run card's Commit). */
+    opensCommitWhenReady: Boolean = false
 ) {
     val palette = AidenTheme.palette
     val resources = LocalResources.current
@@ -155,6 +158,14 @@ fun AidenGitScreen(
         gitReviewResult?.capability?.reason ?: stringResource(R.string.git_commit_unavailable)
     } else null
     val diffColors = aidenDiffColors(palette)
+    // Commit from a run's card: never commits, only opens the sheet over a fresh review.
+    var commitRequestPending by rememberSaveable(workspaceId) { mutableStateOf(opensCommitWhenReady) }
+    LaunchedEffect(commitRequestPending, canCommit, reviewIsFresh) {
+        if (commitRequestPending && reviewIsFresh) {
+            commitRequestPending = false
+            if (canCommit) showCommitSheet = true
+        }
+    }
 
     Scaffold(
         topBar = {

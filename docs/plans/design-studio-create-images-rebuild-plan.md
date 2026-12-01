@@ -2,14 +2,14 @@
 
 > **For agentic workers:** This is the orchestration (umbrella) plan. Each phase below gets its own bite-sized TDD task plan (`docs/plans/<track>-phase-<n>-tasks.md`) written immediately before that phase executes, against the then-current `main`. REQUIRED SUB-SKILL for execution: superpowers:subagent-driven-development. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-> **Superseded in part (2026-10-31):** the Design Studio half (ADR-DS, Track DS, DS-4 "Connected app") is replaced by [Design mode](../superpowers/specs/2026-10-31-design-mode-design.md), whose P0 removed the Studio code and the `AIDEN_EXPERIMENTAL_DESIGN_STUDIO` flag. Track F (Studio Foundation) and Create Images continue under this plan. The rest of this document is kept as history.
+> **Superseded in part (2026-10-31):** the Design Studio half (ADR-DS, Track DS, DS-4 "Connected app") is replaced by [Design Mode](../design-mode.md), whose P0 removed the Studio code and the `AIDEN_EXPERIMENTAL_DESIGN_STUDIO` flag. Track F ([Studio Foundation ADR](../adr/studio-foundation.md)) and Create Images ([Create Images ADR](../adr/create-images.md)) continue under this plan. The rest of this document is kept as history.
 
 Status: Active — owner approved direction 2026-10-07
 Date: 2026-10-07
 
 **Owner decisions (2026-10-07):**
 1. Create Images generates through **Pi image models** (`generateImages`), with optional direct Google registration.
-2. **Designer Mode folds into Design Studio** as DS-4 "Connected app"; `designer-mode-plan.md` is superseded.
+2. **Designer Mode folded into Design Studio** (later superseded and retired in favor of [Design Mode](../design-mode.md)).
 3. **Studio Foundation PR lands first**, then the DS and CI tracks run in parallel.
 4. The orchestrator **keeps going** through phases and asks the owner questions along the way. The owner is still needed for the live image acceptance (CI-1.10) and for merges.
 Baseline: `main` @ `bd232b85` (0.54.0 + #368)
@@ -44,7 +44,7 @@ The full audits were run read-only against both branch tips and current `main`.
 - `DESIGN.md` design language.
 - Prototype links.
 - Deterministic export.
-- A "Connected app" mode that already covers the planned [Designer Mode](designer-mode-plan.md) MVP.
+- A "Connected app" mode that already covers the planned Designer Mode MVP.
 
 **The implementation does not fit current main:**
 
@@ -111,7 +111,7 @@ These apply to every task in every track.
   - No onboarding tile until a flag defaults on.
 - **Routes and code splitting:**
   - All feature routes use `lazyRouteComponent`; feature CSS is imported only by the lazy route.
-  - `npm run check:bundle-budget` must stay green (entry + modulepreloads ≤ 3,520,000 B raw / 1,075,000 B gzip).
+  - `npm run check:bundle-budget` must stay green (traversed initial JS closure ≤ 2,735,000 B raw / 880,000 B gzip).
 - **IPC:**
   - Each feature owns its own handler files under `main/handlers/<feature>/` and its own client module on `renderer/lib/ipc-bridge.ts` (not in the 1,705-line `renderer/lib/ipc.ts`).
   - Budget: **≤ 25 invoke channels per feature** at MVP; the orchestrator must approve going over.
@@ -186,7 +186,7 @@ These failure modes are not exercised by any single task's happy-path tests. Eac
 
 ## 4. Worktree and branch layout
 
-All work happens in worktrees under `/Users/sambitbiswas/projects/aiden-macos/.claude/worktrees/`.
+All work happens in local git worktrees under `<repo>/.claude/worktrees/`.
 
 | Worktree | Branch | Base | Purpose | Lifetime |
 |---|---|---|---|---|
@@ -253,7 +253,7 @@ Rules:
 
 ## 6. Phase 0: Decisions and ADRs (orchestrator, this worktree)
 
-**Deliverables:** `docs/plans/design-studio-adr.md`, `docs/plans/create-images-adr.md`, `docs/plans/studio-foundation-adr.md`, each one page.
+**Deliverables:** `docs/adr/studio-foundation.md`, `docs/adr/create-images.md` (and the since-retired Design Studio ADR in git history).
 
 - [x] **ADR-F (foundation)**
   - **Flags:** `designStudio` and `createImages` capabilities, default off.
@@ -275,7 +275,7 @@ Rules:
   - **Quota:** a project-scoped artifact quota replaces the per-chat 40/8 MiB ceiling.
   - **Tool profile:** a `design` capability profile in the agent runtime with the tool allowlist (`render_artifact`), a `finishTurn`-based stop and a bounded context builder.
   - **IPC budget:** ≤ 25 channels, using an op-based `designProjects:mutate` with a discriminated union in place of many CRUD channels.
-  - **Designer Mode:** folded in as DS-4. Mark `designer-mode-plan.md` *superseded by this plan*, and keep its Phase 0 GO gate, Vite-first scope and license-provenance ledger as DS-4 entry criteria.
+  - **Designer Mode:** folded in as DS-4 (subsequently superseded and retired in favor of [Design Mode](../design-mode.md)).
   - **Dropped:**
     - V1→V2 and legacy-chat migrations
     - CDP prototype verification
@@ -299,7 +299,7 @@ Rules:
     - decoder window and `sips`
     - stress routes and spike fixtures
 - [ ] Owner review and approval of the three ADRs (gate).
-- [x] Write `docs/plans/studio-foundation-tasks.md` (TDD task plan for Track F).
+- [x] Write Track F TDD task plan (completed and retired after merge).
 
 **Exit:** the ADRs are approved, the Track F task plan exists, and `docs/plans/README.md` lists this plan as Active with Designer Mode marked superseded.
 
@@ -314,7 +314,7 @@ Rules:
 | F-3 Chat visibility predicate | `isUserVisibleChat(chat)` (or the `owner` field) replacing the scattered `ASSISTANT_WORKSPACE_ID` exclusions, applied in every listing/Remote/peer/fork projection | `chat-workspace-authority.ts`, `aiden-remote-chats.ts`, `aiden-remote-host-feed.ts`, `chat-fork-service`, `main/handlers/chats.ts`, … | Per-projection tests: a hidden chat is absent from the sidebar list, Remote summary, host feed, peer list, fork, search; existing Assistant behavior unchanged. iOS/Android contract suites run. |
 | F-4 Shared asset store and protocol | `main/services/studio-assets/` (content-addressed put/get/thumb/GC) and the `aiden-asset:` protocol with document-bound grants, in one privileged-scheme registration | new `studio-assets/*-core.ts`, `generative-ui-protocol.ts` (shared registration), `main/index.ts` reconcile chain | Put/dedupe/GC/ref-count; invalid magic bytes and oversize pixels rejected; grant bound to document and revoked on navigation; both schemes privileged (register-and-invoke) |
 | F-5 Canvas kit | `renderer/canvas/` on pinned `@xyflow/react`: `<StudioCanvas>`, tool rail, node chrome, keyboard map, fit/zoom | new files; CSS imported only by lazy routes | Testing Library render plus keyboard tool switching; Playwright smoke for pan/zoom/select on the placeholder route |
-| F-6 Test suites and docs | npm suites filed into existing lanes in `ci-test-registry.json`, `package.json` scripts, `.memory/studio-foundation.md`, plan index | registry, `package.json` | `test:ci-policy` / `validateRegistry` green |
+| F-6 Test suites and docs | npm suites filed into existing lanes in `ci-test-registry.json`, `package.json` scripts, `docs/adr/studio-foundation.md`, plan index | registry, `package.json` | `test:ci-policy` / `validateRegistry` green |
 
 **Exit:** with both flags off, behavior matches `main` (sidebar, router and bundle-budget evidence). With them on, two empty canvases render. F-3 passes on desktop and native suites. CI is green at the exact head, and the PR merges.
 
@@ -513,4 +513,4 @@ Rules:
 - Everything listed under "Dropped" in ADR-DS and ADR-CI
 - All source-grep tests
 - Reformat churn in unrelated files
-- `.papercuts/` edits
+- Ephemeral scratch/friction note edits

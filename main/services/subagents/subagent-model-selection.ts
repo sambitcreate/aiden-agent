@@ -8,40 +8,27 @@ import {
   isGenerationThinkingLevel,
   type GenerationThinkingLevel,
 } from "../../../renderer/shared/generation-thinking.js";
+import type {
+  SubagentModelRoleSetting,
+  SubagentModelSettings,
+} from "../../../renderer/shared/ipc-settings-usage-contracts.js";
 import type { SubagentModelSelectionSource } from "../../../renderer/shared/subagent-runs.js";
 import { isSubagentRole, type SubagentRole } from "./capability-profile.js";
 import { canDispatchSubagentModel } from "./eligibility.js";
+import { isPlainObject } from "../../shared/guards.js";
 
 /** The tool schema lists at most this many models, parent first. */
 export const MAX_SUBAGENT_MODEL_CHOICES = 6;
 const MAX_MODEL_KEY_LENGTH = 320;
 const SAFE_KEY = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u;
 
-export type { SubagentModelSelectionSource };
+export type { SubagentModelRoleSetting, SubagentModelSelectionSource, SubagentModelSettings };
 
 export interface SubagentModelCandidate {
   providerId: string;
   providerLabel: string;
   modelId: string;
   modelLabel: string;
-}
-
-export interface SubagentModelRoleSetting {
-  model?: string;
-  effort?: GenerationThinkingLevel;
-  /** A locked role ignores spawn arguments and applies after every default. */
-  locked?: boolean;
-}
-
-/** Optional `settings.subagentModels`; absent means children inherit the parent. */
-export interface SubagentModelSettings {
-  defaultModel?: string;
-  defaultEffort?: GenerationThinkingLevel;
-  roles?: Partial<Record<SubagentRole, SubagentModelRoleSetting>>;
-  /** Keys an agent may request. Absent: the parent plus each provider's default model. */
-  allowedModels?: string[];
-  maxEffort?: GenerationThinkingLevel;
-  allowCostlierModels?: boolean;
 }
 
 export interface SubagentModelPolicy {
@@ -114,18 +101,10 @@ function effortRank(level: GenerationThinkingLevel): number {
   return GENERATION_THINKING_LEVELS.indexOf(level);
 }
 
-function plainRecord(value: unknown): Record<string, unknown> | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
 /** Lenient: an invalid field is dropped so a bad edit never blocks delegation. */
 export function parseSubagentModelSettings(value: unknown): SubagentModelSettings | undefined {
-  const input = plainRecord(value);
-  if (!input) return undefined;
+  if (!isPlainObject(value)) return undefined;
+  const input = value;
   const settings: SubagentModelSettings = {};
   if (isSubagentModelKey(input.defaultModel)) settings.defaultModel = input.defaultModel;
   if (isGenerationThinkingLevel(input.defaultEffort)) settings.defaultEffort = input.defaultEffort;
@@ -136,12 +115,11 @@ export function parseSubagentModelSettings(value: unknown): SubagentModelSetting
   if (Array.isArray(input.allowedModels)) {
     settings.allowedModels = [...new Set(input.allowedModels.filter(isSubagentModelKey))];
   }
-  const roles = plainRecord(input.roles);
-  if (roles) {
+  if (isPlainObject(input.roles)) {
     const parsed: Partial<Record<SubagentRole, SubagentModelRoleSetting>> = {};
-    for (const [role, raw] of Object.entries(roles)) {
-      const entry = plainRecord(raw);
-      if (!isSubagentRole(role) || !entry) continue;
+    for (const [role, raw] of Object.entries(input.roles)) {
+      if (!isSubagentRole(role) || !isPlainObject(raw)) continue;
+      const entry = raw;
       const setting: SubagentModelRoleSetting = {};
       if (isSubagentModelKey(entry.model)) setting.model = entry.model;
       if (isGenerationThinkingLevel(entry.effort)) setting.effort = entry.effort;

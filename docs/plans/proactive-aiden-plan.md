@@ -2,7 +2,7 @@
 
 Written 2026-11-22 against main `c26b7979`.
 
-**Status (2026-11-22):** Phases 1, 2, 4 and 5 are built and in review as one PR, to save CI runs; E1 moved into Phase 4. Phase 3 (B1–B6) is blocked: it waits on the subagent panel plan's PR 1 and 2, which have not landed, and on the in-flight subagent upgrade ([subagent-desktop-serve-upgrade-plan.md](subagent-desktop-serve-upgrade-plan.md)), which is activating the same background coordinator. Phase 6 stays later.
+**Status (2026-11-28):** Phases 1, 2, 4 and 5 merged in PR #879 and are live on `main` (E1 moved into Phase 4). Phase 3 (B1–B6, background helpers) remains blocked on activating `BackgroundSubagentCoordinatorV2` (see [subagent-orchestration-expansion-plan.md](subagent-orchestration-expansion-plan.md)). Phase 6 (phones, `aiden serve`, experiments) remains unshipped.
 
 All five ideas, with the owner's 23 answers folded in, come to **44 planned pull-request units in 6 phases**. Two reviewers checked every unit against the code, and their 40 findings are fixed below.
 
@@ -150,7 +150,7 @@ The "Scheduled Automations" gallery tile shows a check-back chip and a result po
 
 ### A1. Goal core and prompts
 
-Pure state machine (set, pause, resume, clear, settle → verdict, stalls, 50-round cap, boot pause, compare-and-set), prompt rendering and escaping, verdict parsing. New `main/services/goal/goal-core.ts`, `goal-prompts.ts`, `goal-verdict.ts`, `renderer/shared/goal.ts`. Tests: scenario tables over real transitions; an objective containing `</untrusted_objective>` can't escape; fenced JSON parses; `wait` refused with nothing running. New `test:goal` lane appended to `test:serial`, with its files assigned in `scripts/ci-test-registry.json` (root `test` runs `scripts/run-ci-tests.mjs`). Docs: plans row, `.memory/goal-loop.md`. **Revision:** no. **Screenshots:** no. **Size:** S–M.
+Pure state machine (set, pause, resume, clear, settle → verdict, stalls, 50-round cap, boot pause, compare-and-set), prompt rendering and escaping, verdict parsing. New `main/services/goal/goal-core.ts`, `goal-prompts.ts`, `goal-verdict.ts`, `renderer/shared/goal.ts`. Tests: scenario tables over real transitions; an objective containing `</untrusted_objective>` can't escape; fenced JSON parses; `wait` refused with nothing running. New `test:goal` lane appended to `test:serial`, with its files assigned in `scripts/ci-test-registry.json` (root `test` runs `scripts/run-ci-tests.mjs`). Docs: plans row, `.memory/subagents-and-proactivity.md`. **Revision:** no. **Screenshots:** no. **Size:** S–M.
 
 ### A2. Reviewer
 
