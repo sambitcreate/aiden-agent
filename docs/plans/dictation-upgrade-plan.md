@@ -219,6 +219,15 @@ pill. Choices made where the decisions above left room:
   MediaRecorder. OpenAI uploads are now named after their format
   (`audio.wav`, `audio.ogg` and so on), because the API infers the format from
   the file name.
+- Review follow-ups: the pause planner keeps energy per 50 ms hop rather than
+  per sample (about 36k values for 30 minutes). History's Retry of a long
+  cloud recording uses the same chunking in main, from the WAV the History
+  page decodes. The pill reports the recording length for cloud as well as
+  on-device, and main's watchdog takes the longer of the two budgets (Retry
+  arms it with the failed recording's length). When main gives up first, the
+  pill aborts any transcription still running. A failure says "Saved to
+  History" only after the entry is written; the write gets 3 s before the
+  failure is shown without it.
 
 ## Tracks
 

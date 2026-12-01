@@ -439,15 +439,13 @@ export function PillApp() {
                 await dictationApi.reportResult(operationId, "");
                 return;
               }
-              // Only the on-device budget scales with the recording; a cloud fence keeps its floor.
-              const progressAudioSeconds = voice.provider === "local" ? audioSeconds : undefined;
               if (!text) {
                 if (active.liveStart) {
                   setPhase("fallback");
-                  await dictationApi.reportProgress(operationId, "fallback", progressAudioSeconds);
+                  await dictationApi.reportProgress(operationId, "fallback", audioSeconds);
                 } else {
                   // Batch transcription is the first attempt, not a retry.
-                  await dictationApi.reportProgress(operationId, "finalizing", progressAudioSeconds);
+                  await dictationApi.reportProgress(operationId, "finalizing", audioSeconds);
                 }
                 active.batchOperationId = `${operationId}-batch`;
                 active.batchProvider = voice.provider;
@@ -705,8 +703,19 @@ export function PillApp() {
           setCopiedNotice({ reason: payload.reason, message: payload.message });
           setPhase("copied");
           break;
-        case "error":
+        case "error": {
           recordedRetryConsent.resolve(false);
+          // Main may give up first (its watchdog): stop any transcription still
+          // running for this pill, so nothing keeps working with no consumer.
+          // Aborting work that already finished is a no-op; held audio stays.
+          abortRetry();
+          const inflight = transcriptionRef.current;
+          if (inflight) {
+            inflight.transcriptionController.abort();
+            if (inflight.batchOperationId && inflight.batchProvider) {
+              void cancelTranscription(inflight.batchProvider, inflight.batchOperationId).catch(() => {});
+            }
+          }
           stopWaveform();
           if (soundsEnabledRef.current) void playDictationCue("error");
           setErrorMessage(payload.message ?? "Dictation failed.");
@@ -719,6 +728,7 @@ export function PillApp() {
           setSavedToHistory(payload.savedToHistory === true);
           setPhase("error");
           break;
+        }
         case "cancelled":
           discardRecording();
           break;
@@ -736,7 +746,7 @@ export function PillApp() {
       active = false;
       unsubscribe();
     };
-  }, [discardRecording, recordedRetryConsent, startRecording, stopRecording, stopWaveform]);
+  }, [abortRetry, discardRecording, recordedRetryConsent, startRecording, stopRecording, stopWaveform]);
 
   // Keyboard: Enter retries and Escape dismisses a retryable failure.
   React.useEffect(() => {

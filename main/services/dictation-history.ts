@@ -30,11 +30,17 @@ export function dictationHistory(): DictationHistoryStore {
   return store;
 }
 
-/** Fire-and-forget: a History write must never hold back or fail a paste. */
-export function recordDictationHistory(record: DictationHistoryRecord): void {
-  void dictationHistory()
+/**
+ * Never rejects: a History write must not fail a paste. Resolves whether the
+ * entry was written, so a failure can say "Saved to History" only when true.
+ */
+export function recordDictationHistory(record: DictationHistoryRecord): Promise<boolean> {
+  return dictationHistory()
     .record(record)
-    .catch((error: unknown) => logger.warn("dictation-history", "Could not save a dictation to History.", error));
+    .catch((error: unknown) => {
+      logger.warn("dictation-history", "Could not save a dictation to History.", error);
+      return false;
+    });
 }
 
 /** Settings changed: apply the new window or audio policy now (off deletes everything). */
@@ -90,9 +96,10 @@ export const retryDictationHistoryEntry = createDictationHistoryRetry({
       throw error;
     }
   },
-  transcribeCloud: async (input, provider) => {
+  transcribeCloud: async (input, provider, signal) => {
     const { transcribeCloud } = await import("./transcription.js");
-    return transcribeCloud({ ...input, signal: AbortSignal.timeout(120_000) }, provider);
+    const timeout = AbortSignal.timeout(120_000);
+    return transcribeCloud({ ...input, signal: signal ? AbortSignal.any([signal, timeout]) : timeout }, provider);
   },
   applyDictionary: async (text) =>
     applyDictationDictionary(text, parseDictationDictionary((await configStore.getSettings()).dictationDictionary)),

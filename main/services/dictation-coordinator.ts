@@ -72,7 +72,8 @@ export interface DictationCoordinatorDeps {
    * Saves one finished or failed dictation. Called after delivery and never
    * awaited, so a slow or failing write cannot hold back a paste.
    */
-  recordHistory?: (record: DictationHistoryRecord) => void | Promise<void>;
+  /** Resolves false (or rejects) when the entry was not written, e.g. History is off. */
+  recordHistory?: (record: DictationHistoryRecord) => boolean | void | Promise<boolean | void>;
   createHistoryId?: () => string;
 }
 
@@ -118,14 +119,17 @@ export const HOLD_RELEASE_GRACE_MS = 50;
 // fence replaces it at finalize, so a long on-device recording is not preempted.
 export const TRANSCRIPTION_WATCHDOG_MS = 135_000;
 const WATCHDOG_HEADROOM_MS = 10_000;
+/** How long a failure waits for its History write before saying nothing was saved. */
+export const HISTORY_ACK_TIMEOUT_MS = 3_000;
 
 /**
- * The last-resort fence must outlast the renderer's own audio-scaled budget.
- * It is sized with the on-device budget for every provider: that budget is
- * never shorter than the cloud's, so the fence never preempts either.
+ * The last-resort fence must outlast the renderer's own audio-scaled budget
+ * for either provider, so it takes the longer of the on-device and cloud
+ * budgets: long cloud recordings are chunked and may outrun the local floor.
  */
 export function transcriptionWatchdogMs(audioSeconds?: number): number {
-  return Math.min(MAX_TIMER_DELAY_MS, transcriptionBudgetMs("local", audioSeconds) + WATCHDOG_HEADROOM_MS);
+  const budget = Math.max(transcriptionBudgetMs("local", audioSeconds), transcriptionBudgetMs("cloud", audioSeconds));
+  return Math.min(MAX_TIMER_DELAY_MS, budget + WATCHDOG_HEADROOM_MS);
 }
 
 /**
@@ -162,7 +166,12 @@ export class DictationCoordinator {
   /** The History entry this operation replaces (a pill retry of a saved failure). */
   private historyEntryId: string | null = null;
   /** The last failure the pill may retry with the audio it still holds. */
-  private lastFailure: { operationId: string; entryId: string; voice: ReadyVoiceProvider | undefined } | null = null;
+  private lastFailure: {
+    operationId: string;
+    entryId: string;
+    voice: ReadyVoiceProvider | undefined;
+    durationSeconds: number;
+  } | null = null;
 
   constructor(private readonly deps: DictationCoordinatorDeps) {}
 
@@ -213,11 +222,15 @@ export class DictationCoordinator {
     );
   }
 
-  /** Hand one record to History without waiting for it. Returns the entry id, or null when nothing was saved. */
+  /**
+   * Hand one record to History. Returns the entry id and whether the write
+   * committed (callers that must not wait, such as a paste, ignore it), or
+   * null when History does not take this operation.
+   */
   private saveHistory(
     entry: Omit<DictationHistoryRecord, "id" | "provider" | "modelId" | "durationSeconds" | "audio">,
     capture: ParsedDictationCapture | undefined,
-  ): string | null {
+  ): { id: string; committed: Promise<boolean> } | null {
     const voice = this.voice;
     const entryId = this.historyEntryId;
     this.historyEntryId = null;
@@ -236,15 +249,31 @@ export class DictationCoordinator {
           : {}),
       ...(capture?.audio ? { audio: capture.audio } : {}),
     };
+    let committed: Promise<boolean>;
     try {
-      void Promise.resolve(recordHistory(record)).catch((error: unknown) => {
-        this.deps.logError("Could not save the dictation to History.", error);
-      });
+      committed = Promise.resolve(recordHistory(record)).then(
+        (written) => written !== false,
+        (error: unknown) => {
+          this.deps.logError("Could not save the dictation to History.", error);
+          return false;
+        },
+      );
     } catch (error) {
       this.deps.logError("Could not save the dictation to History.", error);
       return null;
     }
-    return id;
+    return { id, committed };
+  }
+
+  /** A History write that has not settled in a few seconds counts as not saved. */
+  private historyCommitted(committed: Promise<boolean>): Promise<boolean> {
+    return new Promise((resolve) => {
+      const timer = this.deps.setTimer(() => resolve(false), HISTORY_ACK_TIMEOUT_MS);
+      void committed.then((written) => {
+        this.deps.clearTimer(timer);
+        resolve(written);
+      });
+    });
   }
 
   private newHistoryId(): string {
@@ -755,7 +784,7 @@ export class DictationCoordinator {
    * audio (no microphone, no provider) is neither.
    */
   error(value: unknown, operationId?: unknown, capture?: unknown): Promise<void> {
-    return this.enqueue(() => {
+    return this.enqueue(async () => {
       if (
         this.stage === "idle" ||
         typeof operationId !== "string" ||
@@ -774,14 +803,23 @@ export class DictationCoordinator {
         this.broadcastError(operationId, message);
         return;
       }
-      const savedId = this.saveHistory({ status: "failed", text: "", error: message }, parsed);
-      this.lastFailure = { operationId, entryId: savedId ?? this.newHistoryId(), voice: this.voice };
+      const voice = this.voice;
+      const saved = this.saveHistory({ status: "failed", text: "", error: message }, parsed);
+      // Say "Saved to History" only once the entry is written; nothing is
+      // pasted on this path, so waiting for the write holds nothing back.
+      const savedToHistory = saved ? await this.historyCommitted(saved.committed) : false;
+      this.lastFailure = {
+        operationId,
+        entryId: saved?.id ?? this.newHistoryId(),
+        voice,
+        durationSeconds: parsed.durationSeconds,
+      };
       this.deps.broadcast({
         state: "error",
         operationId,
         message,
         retryable: true,
-        ...(savedId ? { savedToHistory: true } : {}),
+        ...(savedToHistory ? { savedToHistory: true } : {}),
       });
       this.scheduleHide(Math.max(RETRYABLE_ERROR_HIDE_MS, errorHideDelayMs(message)));
     });
@@ -813,7 +851,7 @@ export class DictationCoordinator {
       this.recordingAt = this.pressedAt;
       this.stoppedAt = this.pressedAt;
       this.stage = "transcribing";
-      this.armWatchdog();
+      this.armWatchdog(transcriptionWatchdogMs(failure.durationSeconds));
       this.startDeliveryChecks();
       this.deps.broadcast({ state: "finalizing", operationId: this.operationId });
       started = this.operationId;

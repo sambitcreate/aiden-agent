@@ -192,7 +192,7 @@ test("a slow on-device model load shows Loading model… while transcription wai
   assert.equal(screen.queryByText("Loading model…"), null);
 });
 
-test("a cloud transcription reports no recording length, so the coordinator keeps its cloud fence", async () => {
+test("a cloud transcription reports its recording length, so main can size its watchdog", async () => {
   const { calls } = mount(
     { kind: "ready", provider: "openai", automatic: false },
     async () => "",
@@ -206,9 +206,43 @@ test("a cloud transcription reports no recording length, so the coordinator keep
 
   const progress = calls.find((call) => call.channel === "dictation:progress");
   assert.equal(progress?.args[1], "finalizing");
-  // Only the on-device budget scales with the recording; a cloud fence stays at its floor.
-  assert.equal(progress?.args[2], undefined);
+  // Long cloud recordings are chunked with a length-scaled budget, so main needs the length too.
+  assert.equal(typeof progress?.args[2], "number");
+  assert.ok((progress?.args[2] as number) >= 0);
   assert.equal(calls.find((call) => call.channel === "dictation:result")?.args[1], "hello");
+});
+
+test("when main gives up on an operation, the pill cancels the transcription still running for it", async () => {
+  // Like main, a cancel makes the request in flight reject.
+  let rejectTranscribe: ((error: Error) => void) | undefined;
+  const { calls } = mount(
+    { kind: "ready", provider: "openai", automatic: false },
+    async () => "",
+    {
+      "voice:transcribe": () =>
+        new Promise<string>((_resolve, reject) => {
+          rejectTranscribe = reject;
+        }),
+      "voice:transcribeCancel": () => rejectTranscribe?.(new Error("Transcription cancelled.")),
+    },
+  );
+  await waitFor(() => assert.ok(calls.some((call) => call.channel === "dictation:ready")));
+  act(() => emitBotTestNotification("dictation:state", { state: "recording", operationId: "op-9" }));
+  await screen.findByRole("button", { name: "Cancel dictation" });
+  act(() => emitBotTestNotification("dictation:state", { state: "stopping", operationId: "op-9" }));
+  await waitFor(() => assert.ok(calls.some((call) => call.channel === "voice:transcribe")));
+
+  act(() =>
+    emitBotTestNotification("dictation:state", {
+      state: "error",
+      operationId: "op-9",
+      message: "Transcription took too long. Your recording was stopped safely; try again.",
+    }),
+  );
+  await waitFor(() =>
+    assert.ok(calls.some((call) => call.channel === "voice:transcribeCancel" && call.args[0] === "op-9-batch")),
+  );
+  assert.equal(calls.some((call) => call.channel === "dictation:result"), false);
 });
 
 test("on-device dictation records with the press's provider and sends raw samples, with no decode", async () => {

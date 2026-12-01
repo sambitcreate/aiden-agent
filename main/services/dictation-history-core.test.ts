@@ -13,6 +13,7 @@ import {
   type RetryVoice,
 } from "./dictation-history-core.js";
 import type { DictationHistoryPolicy } from "../../renderer/shared/dictation-history.js";
+import type { DictationHistoryRetryDeps } from "./dictation-history-core.js";
 import { encodeMonoInt16Wav } from "../../renderer/lib/wav-audio.js";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -331,7 +332,11 @@ test("a saved WAV decodes back to the samples the pill recorded", () => {
   assert.throws(() => pcm16FromDictationWav(WEBM), /isn't a WAV/u);
 });
 
-function retrySubject(voice: RetryVoice, audio: { bytes: Uint8Array; mimeType: "audio/wav" | "audio/webm" } | null) {
+function retrySubject(
+  voice: RetryVoice,
+  audio: { bytes: Uint8Array; mimeType: "audio/wav" | "audio/webm" } | null,
+  transcribeCloud?: DictationHistoryRetryDeps["transcribeCloud"],
+) {
   const calls: string[] = [];
   const updates: unknown[] = [];
   let clipboard = "";
@@ -354,10 +359,12 @@ function retrySubject(voice: RetryVoice, audio: { bytes: Uint8Array; mimeType: "
       calls.push(`local:${modelId}:${pcm.length}`);
       return "teh aiden app";
     },
-    transcribeCloud: async (input, provider) => {
-      calls.push(`${provider}:${input.mimeType}`);
-      return "teh aiden app";
-    },
+    transcribeCloud:
+      transcribeCloud ??
+      (async (input, provider) => {
+        calls.push(`${provider}:${input.mimeType}`);
+        return "teh aiden app";
+      }),
     applyDictionary: (text) => text.replace("aiden", "Aiden"),
     writeClipboard: (text) => {
       clipboard = text;
@@ -391,6 +398,38 @@ test("History retry sends WebM straight to OpenAI but needs a decoded WAV for on
   const local = retrySubject({ kind: "ready", provider: "local", modelId: "m" }, { bytes: WEBM, mimeType: "audio/webm" });
   await local.retry("known", wav([1, 2]));
   assert.deepEqual(local.calls, ["local:m:2"]);
+});
+
+test("a long recording retried with cloud voice goes as pause-cut chunks, retrying a rate-limited one", async () => {
+  // 150 s of tone with silent gaps at 70 s and 130 s, saved as WebM and decoded by the History page.
+  const rate = 16_000;
+  const samples = new Int16Array(150 * rate).fill(8_000);
+  samples.fill(0, 70 * rate, 71 * rate);
+  samples.fill(0, 130 * rate, 131 * rate);
+  const decoded = encodeMonoInt16Wav(samples, rate);
+  const seconds: number[] = [];
+  let rateLimited = false;
+  const subjectRetry = retrySubject(
+    { kind: "ready", provider: "openai" },
+    { bytes: WEBM, mimeType: "audio/webm" },
+    async (input, provider, signal) => {
+      assert.equal(provider, "openai");
+      assert.equal(input.mimeType, "audio/wav");
+      assert.ok(signal, "each chunk request can be stopped");
+      const length = pcm16FromDictationWav(Buffer.from(input.audioBase64, "base64")).length / rate;
+      const first = length < 75;
+      if (first && !rateLimited) {
+        rateLimited = true;
+        throw new Error("Transcription failed: 429 Too Many Requests");
+      }
+      seconds.push(Math.round(length));
+      return first ? "first part" : "second part";
+    },
+  );
+  assert.equal(await subjectRetry.retry("known", decoded), "first part second part");
+  assert.ok(rateLimited);
+  // Cut inside the 70 s pause; no request carries the whole 150 s.
+  assert.deepEqual(seconds.sort((a, b) => a - b), [70, 80]);
 });
 
 test("History retry refuses unknown ids, missing recordings and unready providers without transcribing", async () => {

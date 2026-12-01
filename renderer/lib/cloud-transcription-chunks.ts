@@ -30,21 +30,32 @@ export interface CloudChunk {
 }
 
 /**
- * Where to cut `samples` (16 kHz mono). Short audio is one chunk. Longer audio
- * is cut at the quietest window between 45 s and 90 s into each chunk, so cuts
- * fall in pauses rather than mid-word.
+ * Where to cut `samples` (16 kHz mono, float or PCM16: only relative loudness
+ * matters). Short audio is one chunk. Longer audio is cut at the quietest
+ * window between 45 s and 90 s into each chunk, so cuts fall in pauses rather
+ * than mid-word.
  */
-export function planCloudChunks(samples: Float32Array, sampleRate: number = CLOUD_CHUNK_SAMPLE_RATE): CloudChunk[] {
+export function planCloudChunks(
+  samples: ArrayLike<number>,
+  sampleRate: number = CLOUD_CHUNK_SAMPLE_RATE,
+): CloudChunk[] {
   const total = samples.length;
   if (total <= CLOUD_CHUNK_THRESHOLD_SECONDS * sampleRate) return total > 0 ? [{ start: 0, end: total }] : [];
-  // Prefix sums of energy make every window's mean energy O(1).
-  const energy = new Float64Array(total + 1);
-  for (let index = 0; index < total; index += 1) {
-    const sample = samples[index]!;
-    energy[index + 1] = energy[index]! + sample * sample;
-  }
-  const window = Math.max(1, Math.round((CLOUD_CHUNK_WINDOW_MS / 1_000) * sampleRate));
+  // Energy is kept per hop (50 ms), not per sample: prefix sums over hops make
+  // any window's energy O(1) while 30 minutes needs only ~36k entries.
   const hop = Math.max(1, Math.round((CLOUD_CHUNK_HOP_MS / 1_000) * sampleRate));
+  const hops = Math.ceil(total / hop);
+  const energy = new Float64Array(hops + 1);
+  for (let block = 0; block < hops; block += 1) {
+    let sum = 0;
+    const end = Math.min(total, (block + 1) * hop);
+    for (let index = block * hop; index < end; index += 1) {
+      const sample = samples[index]!;
+      sum += sample * sample;
+    }
+    energy[block + 1] = energy[block]! + sum;
+  }
+  const windowHops = Math.max(1, Math.round(CLOUD_CHUNK_WINDOW_MS / CLOUD_CHUNK_HOP_MS));
   const minLength = CLOUD_CHUNK_MIN_SECONDS * sampleRate;
   const maxLength = CLOUD_CHUNK_MAX_SECONDS * sampleRate;
   const minTail = CLOUD_CHUNK_MIN_TAIL_SECONDS * sampleRate;
@@ -52,16 +63,17 @@ export function planCloudChunks(samples: Float32Array, sampleRate: number = CLOU
   const chunks: CloudChunk[] = [];
   let start = 0;
   while (total - start > maxLength) {
-    const searchFrom = start + minLength;
-    const searchTo = Math.min(start + maxLength, total - minTail) - window;
+    // Candidate windows start on hop boundaries inside [min, max] of this chunk.
+    const fromHop = Math.ceil((start + minLength) / hop);
+    const toHop = Math.floor((Math.min(start + maxLength, total - minTail) - windowHops * hop) / hop);
     let cut = start + maxLength;
-    if (searchTo >= searchFrom) {
+    if (toHop >= fromHop) {
       let quietest = Number.POSITIVE_INFINITY;
-      for (let at = searchFrom; at <= searchTo; at += hop) {
-        const level = energy[at + window]! - energy[at]!;
+      for (let at = fromHop; at <= toHop; at += 1) {
+        const level = energy[at + windowHops]! - energy[at]!;
         if (level < quietest) {
           quietest = level;
-          cut = at + Math.floor(window / 2);
+          cut = at * hop + Math.floor((windowHops * hop) / 2);
         }
       }
     }

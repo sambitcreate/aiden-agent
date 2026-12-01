@@ -4,6 +4,7 @@ import { captureAnalyticsEvents } from "./analytics/test-support.js";
 import type { DictationStatePayload } from "../../renderer/shared/dictation.js";
 import {
   DictationCoordinator,
+  HISTORY_ACK_TIMEOUT_MS,
   HOLD_RELEASE_GRACE_MS,
   TRANSCRIPTION_WATCHDOG_MS,
   transcriptionWatchdogMs,
@@ -11,7 +12,7 @@ import {
   type DictationCoordinatorDeps,
 } from "./dictation-coordinator.js";
 import { HYBRID_TAP_THRESHOLD_MS } from "../../renderer/shared/dictation-preferences.js";
-import { MAX_TIMER_DELAY_MS } from "../../renderer/lib/dictation-operation-gate.js";
+import { MAX_TIMER_DELAY_MS, transcriptionBudgetMs } from "../../renderer/lib/dictation-operation-gate.js";
 import type { DictationHistoryPolicy } from "../../renderer/shared/dictation-history.js";
 import type { DictationHistoryRecord } from "./dictation-history-core.js";
 
@@ -1074,6 +1075,67 @@ test("the pill's Retry starts a new operation that pastes and updates the same H
       ["entry-1", "completed"],
     ],
   );
+});
+
+test("a failure says Saved to History only when the write lands, and stays retryable either way", async () => {
+  for (const recordHistory of [
+    () => false,
+    async () => {
+      throw new Error("disk full");
+    },
+  ]) {
+    const subject = historyHarness(undefined, { recordHistory, logError: () => {} });
+    const operationId = await startAndStop(subject);
+    await subject.coordinator.error("Network down.", operationId, { durationSeconds: 3, audio: WAV_BYTES });
+    const error = last(subject.events)!;
+    assert.equal(error.state, "error");
+    assert.equal(error.retryable, true);
+    assert.equal(error.savedToHistory, undefined);
+  }
+});
+
+test("a failure whose History write hangs gives up waiting and says nothing was saved", async () => {
+  let giveUp: (() => void) | undefined;
+  const subject = historyHarness(undefined, {
+    recordHistory: () => new Promise<void>(() => {}),
+    setTimer: (callback, delayMs) => {
+      if (delayMs === HISTORY_ACK_TIMEOUT_MS) giveUp = callback;
+      return dormantTimer();
+    },
+  });
+  const operationId = await startAndStop(subject);
+  const reported = subject.coordinator.error("Network down.", operationId, { durationSeconds: 3, audio: WAV_BYTES });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.notEqual(last(subject.events)?.state, "error", "the failure waits briefly for its write");
+  giveUp!();
+  await reported;
+  assert.equal(last(subject.events)?.state, "error");
+  assert.equal(last(subject.events)?.savedToHistory, undefined);
+});
+
+test("the watchdog outlasts a long cloud transcription, on first try and on Retry", async () => {
+  // Thirty minutes of cloud audio is allowed its scaled budget (well past the 135 s default).
+  const thirtyMinutes = 30 * 60;
+  assert.ok(transcriptionWatchdogMs(thirtyMinutes) > transcriptionBudgetMs("openai", thirtyMinutes));
+  assert.ok(transcriptionBudgetMs("openai", thirtyMinutes) > TRANSCRIPTION_WATCHDOG_MS);
+
+  const fences: number[] = [];
+  const subject = historyHarness(undefined, {
+    resolveVoice: async () => ({ ok: true, voice: { kind: "ready", provider: "openai", automatic: true } }),
+    setTimer: (_callback, delayMs) => {
+      fences.push(delayMs);
+      return dormantTimer();
+    },
+  });
+  const failed = await startAndStop(subject);
+  await subject.coordinator.progress("finalizing", failed, thirtyMinutes);
+  assert.ok(last(fences)! > transcriptionBudgetMs("openai", thirtyMinutes));
+  await subject.coordinator.error("Server error.", failed, { durationSeconds: thirtyMinutes, audio: WAV_BYTES });
+  const before = fences.length;
+  assert.ok(await subject.coordinator.retry(failed));
+  // Retry arms the fence for the recording's length, not the 135 s default.
+  assert.ok(fences.slice(before).includes(transcriptionWatchdogMs(thirtyMinutes)));
+  assert.ok(!fences.slice(before).includes(TRANSCRIPTION_WATCHDOG_MS));
 });
 
 test("dismissing a retryable failure hides the pill and forgets it", async () => {

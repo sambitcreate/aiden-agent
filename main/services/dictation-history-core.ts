@@ -14,6 +14,14 @@ import * as path from "node:path";
 import { writeFileAtomic, writeJsonAtomic } from "./durable-fs.js";
 import { isRecord } from "../shared/guards.js";
 import {
+  CLOUD_CHUNK_SAMPLE_RATE,
+  CLOUD_CHUNK_THRESHOLD_SECONDS,
+  cloudTranscriptionBudgetMs,
+  planCloudChunks,
+  transcribeCloudChunks,
+} from "../../renderer/lib/cloud-transcription-chunks.js";
+import { encodeMonoInt16Wav } from "../../renderer/lib/wav-audio.js";
+import {
   DICTATION_HISTORY_MAX_AUDIO_BYTES,
   DICTATION_HISTORY_MAX_AUDIO_UPLOAD_BYTES,
   DICTATION_HISTORY_MAX_ENTRIES,
@@ -608,14 +616,48 @@ export interface DictationHistoryRetryDeps {
   /** The provider dictation would use now, not the one the entry was recorded with. */
   resolveVoice: () => Promise<RetryVoice>;
   transcribeLocal: (pcm: Int16Array, modelId: string) => Promise<string>;
+  /** One cloud request; `signal` stops it when a chunked retry fails or runs out of time. */
   transcribeCloud: (
     input: { audioBase64: string; mimeType: string },
     provider: "openai" | "gemini",
+    signal?: AbortSignal,
   ) => Promise<string>;
   /** The user dictionary only; History's retry never runs LLM cleanup. */
   applyDictionary: (text: string) => string | Promise<string>;
   writeClipboard: (text: string) => void;
   cloudModelId?: (provider: "openai" | "gemini") => Promise<string | undefined> | string | undefined;
+}
+
+/** Length of a 16 kHz mono PCM16 WAV from its size (header aside), without parsing it. */
+function wavSeconds(wav: Uint8Array): number {
+  return Math.max(0, wav.byteLength - 44) / 2 / CLOUD_CHUNK_SAMPLE_RATE;
+}
+
+/**
+ * A long saved recording is retried the way a long dictation is sent: cut at
+ * pauses, at most three requests in flight, one retry per chunk on a transient
+ * failure, all inside the same length-scaled budget.
+ */
+async function transcribeLongCloudRecording(
+  pcm: Int16Array,
+  provider: "openai" | "gemini",
+  transcribeCloud: DictationHistoryRetryDeps["transcribeCloud"],
+): Promise<string> {
+  const chunks = planCloudChunks(pcm, CLOUD_CHUNK_SAMPLE_RATE);
+  const budget = AbortSignal.timeout(cloudTranscriptionBudgetMs(pcm.length / CLOUD_CHUNK_SAMPLE_RATE));
+  return transcribeCloudChunks(
+    chunks.length,
+    (index, _attempt, signal) => {
+      const chunk = chunks[index]!;
+      const wav = encodeMonoInt16Wav(pcm.subarray(chunk.start, chunk.end), CLOUD_CHUNK_SAMPLE_RATE);
+      return transcribeCloud(
+        { audioBase64: Buffer.from(wav).toString("base64"), mimeType: "audio/wav" },
+        provider,
+        signal,
+      );
+    },
+    { signal: budget },
+  );
 }
 
 export const NO_SAVED_RECORDING_MESSAGE = "This dictation has no saved recording to retry.";
@@ -660,6 +702,8 @@ export function createDictationHistoryRetry(deps: DictationHistoryRetryDeps) {
         if (voice.provider === "local") {
           if (!wav) throw new Error(NEEDS_DECODED_AUDIO_MESSAGE);
           raw = await deps.transcribeLocal(pcm16FromDictationWav(wav), voice.modelId);
+        } else if (wav && wavSeconds(wav) > CLOUD_CHUNK_THRESHOLD_SECONDS) {
+          raw = await transcribeLongCloudRecording(pcm16FromDictationWav(wav), voice.provider, deps.transcribeCloud);
         } else {
           // OpenAI takes the WebM as recorded; Gemini's one-shot model takes WAV.
           const upload =
