@@ -1280,6 +1280,19 @@ test("6a (S395, m-F): packaged design board runner must ship ASAR-unpacked, synt
   await withRunnerAsar("ok", { content: 'import fs from "node:fs";\nexport const ok = Boolean(fs);\n' }, (asar) =>
     assert.doesNotReject(verifyPackagedDesignBoardRunner(asar)),
   );
+  await withRunnerAsar(
+    "regex-and-nested-template",
+    {
+      content: [
+        'import fs from "node:fs";',
+        'const esc = (s) => s.replace(/"/gu, "&quot;");',
+        'const tpl = (x) => `start ${x ? `import y from ${JSON.stringify("react")};` : ""} end`;',
+        'export const check = (code, i) => Boolean(fs && esc && tpl && code.startsWith("import", i));',
+        "",
+      ].join("\n"),
+    },
+    (asar) => assert.doesNotReject(verifyPackagedDesignBoardRunner(asar)),
+  );
   await withRunnerAsar("missing", { omit: true }, (asar) =>
     assert.rejects(verifyPackagedDesignBoardRunner(asar), /ASAR-unpacked regular file/u),
   );

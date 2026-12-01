@@ -688,11 +688,16 @@ export async function verifyPackagedDesignMdLinter(appAsar) {
 }
 
 /** Extracts real ESM static/dynamic import specifiers while ignoring string/template/comment contents. */
+const REGEX_PRECEDING_WORDS = new Set([
+  "return", "case", "throw", "in", "of", "typeof", "void", "delete", "new", "yield", "await", "else", "do",
+]);
+
 export function findBareExternalImports(source) {
   const bare = [];
   const len = source.length;
   let i = 0;
   let lastWord = "";
+  let canStartRegex = true;
   const isWord = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 36;
   const readString = (quote) => {
     const start = i + 1;
@@ -721,31 +726,77 @@ export function findBareExternalImports(source) {
       i = end < 0 ? len : end + 2;
       continue;
     }
-    if (c === 96) {
-      // Skip template literal contents (including nested `${...}` expressions conservatively)
-      let depth = 0;
+    if (c === 47 && canStartRegex) {
+      // Skip regex literal (respecting escapes and [...] character classes).
       i += 1;
+      let inClass = false;
       while (i < len) {
-        const tc = source.charCodeAt(i);
-        if (tc === 92) { i += 2; continue; }
-        if (tc === 36 && i + 1 < len && source.charCodeAt(i + 1) === 123) { depth += 1; i += 2; continue; }
-        if (tc === 125 && depth > 0) { depth -= 1; i += 1; continue; }
-        if (tc === 96 && depth === 0) { i += 1; break; }
+        const rc = source.charCodeAt(i);
+        if (rc === 92) { i += 2; continue; }
+        if (rc === 10 || rc === 13) break;
+        if (rc === 91) { inClass = true; i += 1; continue; }
+        if (rc === 93) { inClass = false; i += 1; continue; }
+        if (rc === 47 && !inClass) {
+          i += 1;
+          while (i < len && isWord(source.charCodeAt(i))) i += 1;
+          break;
+        }
         i += 1;
       }
       lastWord = "";
+      canStartRegex = false;
+      continue;
+    }
+    if (c === 96) {
+      // Skip template literal contents, tracking nested `${...}` brace depth, strings, comments, and nested templates.
+      const stack = [0];
+      i += 1;
+      while (i < len && stack.length > 0) {
+        const top = stack[stack.length - 1];
+        const tc = source.charCodeAt(i);
+        if (top === 0) {
+          if (tc === 92) { i += 2; continue; }
+          if (tc === 36 && i + 1 < len && source.charCodeAt(i + 1) === 123) {
+            stack[stack.length - 1] = 1;
+            i += 2;
+            continue;
+          }
+          if (tc === 96) { stack.pop(); i += 1; continue; }
+          i += 1;
+        } else {
+          if (tc === 34 || tc === 39) { readString(tc); continue; }
+          if (tc === 96) { stack.push(0); i += 1; continue; }
+          if (tc === 47 && i + 1 < len && source.charCodeAt(i + 1) === 47) {
+            i += 2;
+            while (i < len && source.charCodeAt(i) !== 10) i += 1;
+            continue;
+          }
+          if (tc === 47 && i + 1 < len && source.charCodeAt(i + 1) === 42) {
+            const end = source.indexOf("*/", i + 2);
+            i = end < 0 ? len : end + 2;
+            continue;
+          }
+          if (tc === 123) { stack[stack.length - 1] = top + 1; i += 1; continue; }
+          if (tc === 125) { stack[stack.length - 1] = top - 1; i += 1; continue; }
+          i += 1;
+        }
+      }
+      lastWord = "";
+      canStartRegex = false;
       continue;
     }
     if (c === 34 || c === 39) {
       const val = readString(c);
       if (lastWord === "from" || lastWord === "import") checkSpec(val);
       lastWord = "";
+      canStartRegex = false;
       continue;
     }
     if (isWord(c)) {
       const s = i;
       while (i < len && isWord(source.charCodeAt(i))) i += 1;
       lastWord = source.slice(s, i);
+      canStartRegex = REGEX_PRECEDING_WORDS.has(lastWord);
       continue;
     }
     if (c === 40 && lastWord === "import") {
@@ -756,9 +807,11 @@ export function findBareExternalImports(source) {
         checkSpec(readString(source.charCodeAt(i)));
       }
       lastWord = "";
+      canStartRegex = true;
       continue;
     }
     lastWord = "";
+    canStartRegex = c !== 41 && c !== 93 && c !== 125;
     i += 1;
   }
   return bare;
