@@ -5,8 +5,11 @@ import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import * as React from "react";
-import { cleanup, render } from "@testing-library/react";
+import { ReactFlowProvider } from "@xyflow/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { installBotTestIpc } from "../../main/bots/test-dom";
 import type { DesignBoardSnapshot, DesignBoardStatus } from "../../shared/design-app";
+import { COMPONENT_SIZE_PRESETS as SHARED_PRESETS } from "../../shared/design-canvas/component-frame";
 import type { DesignFrame } from "../../shared/design-canvas/schema";
 import { COMPONENT_SIZE_PRESETS, componentNodeOverlay, ComponentNodeView } from "./component-node";
 import { DesignNodeContext, type DesignNodeContextValue } from "./design-node-context";
@@ -148,12 +151,104 @@ test("ComponentNodeView renders Start board when stopped, Retry + Fix with Aiden
   assert.match(liveOffHtml, /Live apps are off/);
 });
 
-test("COMPONENT_SIZE_PRESETS includes Compact, Card, Wide, and Mobile within component viewport limits", () => {
+test("COMPONENT_SIZE_PRESETS matches shared canonical presets (UI m1)", () => {
+  assert.deepEqual(COMPONENT_SIZE_PRESETS, SHARED_PRESETS);
   assert.deepEqual(
-    COMPONENT_SIZE_PRESETS.map((p) => p.label),
-    ["Compact", "Card", "Wide", "Mobile"],
+    COMPONENT_SIZE_PRESETS.map((p) => `${p.label}:${p.width}x${p.height}`),
+    ["Compact:280x160", "Card:400x240", "Wide:640x320", "Mobile:390x600"],
   );
-  for (const preset of COMPONENT_SIZE_PRESETS) {
-    assert.ok(preset.width >= 120 && preset.height >= 80, preset.label);
-  }
+});
+
+test("UI B1 + n8 + M2: mounted iframe has inert before entering, drops inert + sets data-app-frame-entered when entered, leaves on own escape or crash, and offers Dark + Download", async () => {
+  installBotTestIpc();
+  const left: string[] = [];
+  const updated: Array<{ id: string; patch: Record<string, unknown> }> = [];
+  const downloaded: Array<{ id: string; format: string }> = [];
+  const snap: DesignBoardSnapshot = { workspaceId: "ws-1", boards: [board()] };
+  const mountFrame = async () => ({
+    origin: "http://127.0.0.1:5174",
+    cardPath: "/__aiden/card?file=src%2FButton.canvas.tsx&export=Primary",
+  });
+  // Wide card (w: 640) renders Dark + Download directly in header
+  const wideFrame = sampleFrame({ w: 640, h: 356, viewport: { width: 640, height: 320 }, scale: 1 });
+
+  const baseCtx = stubContext({
+    boardSnapshot: snap,
+    leave: (id) => left.push(id),
+    update: (id, patch) => updated.push({ id, patch }),
+    download: (id, format) => downloaded.push({ id, format }),
+  });
+
+  const view = render(
+    <ReactFlowProvider>
+      <DesignNodeContext.Provider value={baseCtx}>
+        <ComponentNodeView frame={wideFrame} selected deps={{ designLive: true, mountFrame }} />
+      </DesignNodeContext.Provider>
+    </ReactFlowProvider>,
+  );
+
+  const iframe = await waitFor(() => {
+    const el = document.querySelector<HTMLIFrameElement>('iframe[data-app-frame-id="card-1"]');
+    assert.ok(el, "mounted component iframe exists");
+    return el;
+  });
+
+  // UI B1: React 19 boolean inert={!inside} MUST produce the inert attribute before entering!
+  assert.equal(iframe.hasAttribute("inert"), true, "unentered component card iframe must be inert");
+  assert.equal(iframe.hasAttribute("data-app-frame-entered"), false);
+
+  // UI M2: Dark toggle button updates colorScheme
+  const darkBtn = screen.getByRole("button", { name: "Show Primary dark" });
+  fireEvent.click(darkBtn);
+  assert.deepEqual(updated, [{ id: "card-1", patch: { colorScheme: "dark" } }]);
+
+  // UI M2: Download button exists on wide card
+  assert.ok(screen.getByRole("button", { name: "Download Primary" }));
+
+  // Enter the card -> inert disappears and data-app-frame-entered="true" appears
+  view.rerender(
+    <ReactFlowProvider>
+      <DesignNodeContext.Provider value={{ ...baseCtx, entered: "card-1" }}>
+        <ComponentNodeView frame={wideFrame} selected deps={{ designLive: true, mountFrame }} />
+      </DesignNodeContext.Provider>
+    </ReactFlowProvider>,
+  );
+  assert.equal(iframe.hasAttribute("inert"), false, "entered component card iframe must NOT be inert");
+  assert.equal(iframe.getAttribute("data-app-frame-entered"), "true");
+
+  // Bridge escape message from another source is ignored; from iframe's own contentWindow leaves!
+  const fakeFrameWin = { postMessage: () => {} } as unknown as Window;
+  Object.defineProperty(iframe, "contentWindow", { value: fakeFrameWin, configurable: true });
+  act(() => {
+    window.dispatchEvent(new window.MessageEvent("message", { origin: "http://127.0.0.1:5174", source: window, data: { type: "aiden-app:escape" } }));
+  });
+  assert.deepEqual(left, [], "escape from non-iframe source is ignored");
+  act(() => {
+    window.dispatchEvent(
+      new window.MessageEvent("message", {
+        origin: "http://127.0.0.1:5174",
+        source: fakeFrameWin,
+        data: { type: "aiden-app:escape" },
+      }),
+    );
+  });
+  assert.deepEqual(left, ["card-1"], "escape from card iframe calls ctx.leave");
+
+  // UI n8: board crash while entered calls ctx.leave
+  left.length = 0;
+  view.rerender(
+    <ReactFlowProvider>
+      <DesignNodeContext.Provider
+        value={{
+          ...baseCtx,
+          entered: "card-1",
+          boardSnapshot: { workspaceId: "ws-1", boards: [board({ phase: "crashed", exitCode: 1 })] },
+        }}
+      >
+        <ComponentNodeView frame={wideFrame} selected deps={{ designLive: true, mountFrame }} />
+      </DesignNodeContext.Provider>
+    </ReactFlowProvider>,
+  );
+  await waitFor(() => assert.deepEqual(left, ["card-1"], "board crash clears entered state"));
+  void downloaded;
 });

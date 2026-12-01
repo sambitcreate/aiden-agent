@@ -528,6 +528,8 @@ test("6a (S397): the board consent card shows command and launchFiles, focuses N
   assert.ok(text.includes("vite.config.ts"));
   assert.ok(text.includes(".aiden/canvas/setup.tsx"));
   assert.ok(text.includes("@acme/ui"));
+  assert.ok(text.includes("workspace folder"), "root '.' displays as 'workspace folder' (UI n4)");
+  assert.ok(text.includes("component board then runs this app's own Vite config"), "board-specific scope copy (UI n4)");
 
   const notNow = screen.getByRole("button", { name: "Not now" });
   await waitFor(() => assert.equal(document.activeElement, notNow), { timeout: 500 });

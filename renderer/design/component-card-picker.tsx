@@ -108,7 +108,7 @@ function cardDisplayTitle(card: DesignComponentCardEntry): string {
   return custom && custom.length > 0 ? custom : card.exportName;
 }
 
-function buildRows(files: readonly DesignComponentFileEntry[]): {
+function buildRows(files: readonly DesignComponentFileEntry[], filtered: boolean): {
   selectable: PickerRow[];
   unreadable: DesignComponentFileEntry[];
 } {
@@ -132,7 +132,14 @@ function buildRows(files: readonly DesignComponentFileEntry[]): {
     });
     for (const card of entry.cards) {
       const displayTitle = cardDisplayTitle(card);
-      const detail = displayTitle === card.exportName ? entry.file : `${card.exportName} · ${entry.file}`;
+      // UI n7: omit repeating the file path on export rows when unfiltered directly under the file's "Add all" row.
+      const detail = filtered
+        ? displayTitle === card.exportName
+          ? entry.file
+          : `${card.exportName} · ${entry.file}`
+        : displayTitle === card.exportName
+          ? ""
+          : card.exportName;
       selectable.push({
         kind: "card",
         key: `card:${entry.file}:${card.exportName}`,
@@ -151,8 +158,8 @@ export function rankComponentPickerRows(
   files: readonly DesignComponentFileEntry[],
   query: string,
 ): { rows: RankedPickerRow[]; unreadable: DesignComponentFileEntry[]; hidden: number } {
-  const { selectable, unreadable } = buildRows(files);
   const needle = query.trim();
+  const { selectable, unreadable } = buildRows(files, needle !== "");
   const ranked = rankMatches(selectable, needle, (row) => ({ title: row.title, keywords: row.keywords }));
   const shown = ranked.slice(0, COMPONENT_CARD_PICKER_ROWS).map(({ item, ranges }) => ({ row: item, ranges }));
   const filteredUnreadable = needle === ""
@@ -178,6 +185,8 @@ export function ComponentCardPicker({
   returnFocus?: () => HTMLElement | null;
 }) {
   const [answer, setAnswer] = React.useState<ComponentCardsLoadAnswer | null>(null);
+  const [loading, setLoading] = React.useState(false);
+  const [requestedAppRoot, setRequestedAppRoot] = React.useState<string | undefined>(undefined);
   const [filter, setFilter] = React.useState("");
   const [active, setActive] = React.useState(0);
   const [problem, setProblem] = React.useState<string | null>(null);
@@ -187,19 +196,26 @@ export function ComponentCardPicker({
   const keyedMove = React.useRef(false);
 
   const load = React.useCallback(
-    (appRoot?: string) => {
+    (appRoot?: string, options?: { keepApps?: boolean }) => {
       const seq = ++loadSeq.current;
       const live = () => seq === loadSeq.current;
-      setAnswer(null);
+      setLoading(true);
+      setRequestedAppRoot(appRoot);
+      // UI m3: keep the app list mounted while switching apps so the Select keeps keyboard focus.
+      if (!options?.keepApps) setAnswer(null);
       setProblem(null);
       source.load(appRoot).then(
         (next) => {
           if (!live()) return;
           setAnswer(next);
+          setLoading(false);
           setActive(0);
         },
         () => {
-          if (live()) setAnswer({ error: "unavailable" });
+          if (live()) {
+            setAnswer({ error: "unavailable" });
+            setLoading(false);
+          }
         },
       );
       return () => {
@@ -212,11 +228,12 @@ export function ComponentCardPicker({
   React.useEffect(() => {
     if (!open) return;
     setFilter("");
+    setRequestedAppRoot(undefined);
     return load();
   }, [open, load]);
 
   const loaded = answer && !("error" in answer) ? answer : null;
-  const discovery = loaded?.discovery ?? null;
+  const discovery = !loading ? (loaded?.discovery ?? null) : null;
   const okDiscovery = discovery && discovery.status === "ok" ? discovery : null;
   const { rows, unreadable, hidden } = okDiscovery
     ? rankComponentPickerRows(okDiscovery.files, filter)
@@ -263,7 +280,7 @@ export function ComponentCardPicker({
   };
 
   const confirmLabel = current?.kind === "file-all" ? `Add ${current.count} ${current.count === 1 ? "card" : "cards"}` : "Add";
-  const selectedAppRoot = discovery?.appRoot ?? loaded?.apps[0]?.appRoot ?? ".";
+  const selectedAppRoot = requestedAppRoot ?? loaded?.discovery.appRoot ?? loaded?.apps[0]?.appRoot ?? ".";
 
   return (
     <Dialog
@@ -278,7 +295,14 @@ export function ComponentCardPicker({
     >
       <div className="flex flex-col gap-3">
         {loaded && loaded.apps.length >= 2 ? (
-          <Select value={selectedAppRoot} onValueChange={(appRoot) => load(appRoot)}>
+          <Select
+            value={selectedAppRoot}
+            onValueChange={(appRoot) => {
+              setFilter("");
+              setActive(0);
+              load(appRoot, { keepApps: true });
+            }}
+          >
             <SelectTrigger aria-label="App">
               <SelectValue />
             </SelectTrigger>
@@ -310,7 +334,7 @@ export function ComponentCardPicker({
           />
         ) : null}
 
-        {answer === null ? (
+        {loading || answer === null ? (
           <p role="status" className="text-small text-secondary">
             Reading component cards…
           </p>
@@ -365,7 +389,9 @@ export function ComponentCardPicker({
                       <span className={cn("min-w-0 truncate text-regular text-primary", row.kind === "file-all" && "font-medium")}>
                         <MatchText text={row.title} ranges={ranges} />
                       </span>
-                      <span className="min-w-0 truncate font-mono text-small text-secondary">{row.detail}</span>
+                      {row.detail ? (
+                        <span className="min-w-0 truncate font-mono text-small text-secondary">{row.detail}</span>
+                      ) : null}
                     </div>
                   );
                 })}

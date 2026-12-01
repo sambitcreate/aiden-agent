@@ -104,6 +104,7 @@ import {
 } from "./nodes/design-node-context";
 import { DesignAppStatusChip } from "./design-app-chip";
 import { DesignAppLogsDrawer } from "./design-app-logs";
+import { useDesignBoardSnapshot } from "./design-board-client";
 import { designNodeTypes } from "./nodes/registry";
 import { useDesignCanvas } from "./use-design-canvas";
 import { useDesignView, type DesignViewHandle } from "./use-design-view";
@@ -559,6 +560,8 @@ function LoadedDesignCanvas({
   const textEdits = usePageTextEdits({ chatId, doc, pageWindow, queueComment: comments.queueOnElement, flush, reload: reloadPath });
   // 3c (S93, S95, S96): the person's actions on a live app frame's page.
   const { designLive } = useAppCapabilities();
+  // 6a (UI m6): single board snapshot subscription per canvas, shared with all mounted component cards via context.
+  const boardSnapshot = useDesignBoardSnapshot(chatId, designLive);
   const focusCanvas = React.useCallback((options?: { unlessMoved?: boolean; onlyIfLost?: boolean; from?: HTMLElement | null }) => {
     requestAnimationFrame(() => {
       const host = wrapper.current;
@@ -1407,8 +1410,19 @@ function LoadedDesignCanvas({
           return true;
         }
         // 5b (S242): a Styles frame is entered like an app frame; it then moves focus into its first section.
-        if (!frame || (frame.kind !== "file" && frame.kind !== "artifact" && frame.kind !== "app" && frame.kind !== "styles")) return false;
+        // 6a (UI M1): a component card is entered when it has a live mounted page.
+        if (
+          !frame ||
+          (frame.kind !== "file" &&
+            frame.kind !== "artifact" &&
+            frame.kind !== "app" &&
+            frame.kind !== "component" &&
+            frame.kind !== "styles")
+        ) {
+          return false;
+        }
         if (frame.kind === "file" && missing.get(frame.id) === frameVersionOf(frame)) return false;
+        if (frame.kind === "component" && (frame.locked || !frameProbe(frame.id))) return false;
         setEntered(frame.id);
         return true;
       }
@@ -1579,9 +1593,12 @@ function LoadedDesignCanvas({
       // Set straight away rather than through fitView, which waits for the next
       // node update and could land after Exit has put the canvas back.
       const bounds = { ...instance.getNodesBounds([presentedId]) };
-      // A page, artifact or image is shown without its title row (design-canvas.css).
+      // A page, artifact, image, live app or component card is shown without its title row (design-canvas.css).
       const kind = latestDoc.current.frames.find((frame) => frame.id === presentedId)?.kind;
-      if ((kind === "file" || kind === "artifact" || kind === "image" || kind === "app") && bounds.height > DESIGN_FRAME_HEADER_PX) {
+      if (
+        (kind === "file" || kind === "artifact" || kind === "image" || kind === "app" || kind === "component") &&
+        bounds.height > DESIGN_FRAME_HEADER_PX
+      ) {
         bounds.y += DESIGN_FRAME_HEADER_PX;
         bounds.height -= DESIGN_FRAME_HEADER_PX;
       }
@@ -1827,6 +1844,7 @@ function LoadedDesignCanvas({
           return duplicateFrames(current, [id], () => (ids[index++] ??= crypto.randomUUID())).doc;
         });
       },
+      boardSnapshot,
       ...(designLive ? { checkConsistency: checkFrameConsistency } : {}),
       trashAppPage: pageActions.trashAppPage,
       trashing: dimmed,
@@ -1891,6 +1909,7 @@ function LoadedDesignCanvas({
       leaveFrame,
       stylesWatchFailed,
       firstLiveApp,
+      boardSnapshot,
     ],
   );
 

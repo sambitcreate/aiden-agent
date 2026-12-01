@@ -93,8 +93,8 @@ export function designMdTokensOf(reply: DesignSystemReply | null | undefined): D
   return reply && !("error" in reply) && reply.status === "ok" && Array.isArray(reply.tokens) ? reply.tokens : [];
 }
 
-function liveAppFrame(frame: DesignFrame | undefined): frame is DesignFrame & { kind: "app"; appRoot: string } {
-  return frame?.kind === "app" && typeof frame.appRoot === "string";
+function liveAppFrame(frame: DesignFrame | undefined): frame is DesignFrame & { kind: "app" | "component"; appRoot: string } {
+  return (frame?.kind === "app" || frame?.kind === "component") && typeof frame.appRoot === "string";
 }
 
 /** Reads one live app frame's root variables, or null when the page didn't answer. */

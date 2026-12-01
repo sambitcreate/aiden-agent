@@ -200,8 +200,10 @@ function stateWords(app: DesignAppStatus): string {
   }
 }
 
-function triggerLabel(chip: ChipModel, mockProblem?: string): string {
-  if (chip.label.startsWith("Components")) return `Live app: ${chip.label}`;
+type RenderedChipModel = ChipModel & { board?: true; ariaLabel?: string };
+
+function triggerLabel(chip: RenderedChipModel, mockProblem?: string): string {
+  if (chip.board) return chip.ariaLabel ?? `Live app: ${chip.label}`;
   if (chip.connectOnly) {
     if (mockProblem) return `Live app: can't add a design app. ${mockProblem}`;
     return chip.label === "Connect" ? "Live app: connect a running server" : `Live app: ${chip.label}`;
@@ -257,7 +259,7 @@ function boardFallbackChip(
   model: ChipModel,
   apps: readonly DesignAppStatus[],
   boards: readonly DesignBoardStatus[],
-): ChipModel {
+): RenderedChipModel {
   if (boards.length === 0) return model;
   const appActive =
     !model.connectOnly &&
@@ -270,18 +272,45 @@ function boardFallbackChip(
         app.phase === "crashed",
     );
   if (appActive) return model;
-  const crashed = boards.find((board) => board.phase === "crashed" || board.problem !== undefined);
-  if (crashed) return { ...model, label: "Components: Crashed", tone: "problem" };
+  const crashed = boards.find((board) => board.phase === "crashed");
+  if (crashed) {
+    return { ...model, board: true, label: "Components: Crashed", ariaLabel: "Live app: Components, crashed", tone: "problem" };
+  }
+  const stoppedProblem = boards.find((board) => board.phase === "stopped" && board.problem !== undefined);
+  if (stoppedProblem) {
+    return { ...model, board: true, label: "Components: Not running", ariaLabel: "Live app: Components, not running", tone: "problem" };
+  }
   const running = boards.find((board) => board.phase === "running");
   if (running) {
+    const label = running.port !== undefined ? `Components · :${running.port}` : "Components";
     return {
       ...model,
-      label: running.port !== undefined ? `Components · :${running.port}` : "Components",
+      board: true,
+      label,
+      ariaLabel: running.port !== undefined ? `Live app: Components, running at port ${running.port}` : "Live app: Components, running",
       tone: "running",
     };
   }
-  const busy = boards.find((board) => board.phase === "starting" || board.phase === "consent");
-  if (busy) return { ...model, label: "Components · Starting…", tone: "busy" };
+  const consent = boards.find((board) => board.phase === "consent");
+  if (consent) {
+    return {
+      ...model,
+      board: true,
+      label: "Components · Approval",
+      ariaLabel: "Live app: Components, waiting for approval",
+      tone: "busy",
+    };
+  }
+  const starting = boards.find((board) => board.phase === "starting");
+  if (starting) {
+    return {
+      ...model,
+      board: true,
+      label: "Components · Starting…",
+      ariaLabel: "Live app: Components, starting",
+      tone: "busy",
+    };
+  }
   return model;
 }
 
@@ -562,7 +591,7 @@ export function DesignAppStatusChip({
     if (board.phase === "running" || board.phase === "starting" || board.phase === "consent") {
       list.push({ label: "Stop", run: () => void actBoard(board, "stop") });
     }
-    if (board.phase === "running" || board.phase === "crashed") list.push({ label: "Restart", run: () => void actBoard(board, "restart") });
+    if (board.phase === "running") list.push({ label: "Restart", run: () => void actBoard(board, "restart") });
     if (board.phase === "crashed" || (board.phase === "stopped" && board.problem !== undefined)) {
       list.push({ label: "Retry", run: () => void actBoard(board, "retry") });
     }
@@ -583,7 +612,7 @@ export function DesignAppStatusChip({
         <DropdownMenuTrigger asChild>
           <Button ref={triggerRef} variant="bar" size="small" aria-label={triggerLabel(chip, mockTrouble)} data-design-app-chip="">
             <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[chip.tone])} />
-            <span key={chip.label} className="design-app-chip-label">
+            <span key={chip.label} className="design-app-chip-label max-w-[160px] truncate">
               {chip.label}
             </span>
           </Button>

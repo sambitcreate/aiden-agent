@@ -71,8 +71,11 @@ test("ComponentCardPicker lists file-all & single exports, ranks with MatchText,
   const options = within(list).getAllByRole("option");
   assert.equal(options.length, 3, "Add all 2 cards + Primary CTA + Disabled");
   assert.match(options[0]!.textContent ?? "", /Add all 2 cards · Button/);
+  assert.match(options[0]!.textContent ?? "", /src\/components\/Button\.canvas\.tsx/);
   assert.match(options[1]!.textContent ?? "", /Primary CTA/);
   assert.match(options[2]!.textContent ?? "", /Disabled/);
+  // UI n7: unfiltered export row directly under "Add all" does not repeat the file path
+  assert.equal(options[2]!.textContent?.includes("src/components/Button.canvas.tsx"), false);
 
   // Unreadable file shown outside listbox as a warning note
   const unreadable = document.querySelector('[data-problem="unreadable"]');
@@ -178,6 +181,59 @@ test("ComponentCardPicker shows empty state with Ask Aiden to create cards (adds
   render(<ComponentCardPicker open onOpenChange={() => {}} source={notSupported} />);
   await waitFor(() => assert.ok(screen.getByText("Component cards currently require Vite.")));
   assert.equal((screen.getByRole("button", { name: "Add" }) as HTMLButtonElement).disabled, true);
+});
+
+test("UI m3: switching apps in multi-app picker keeps Select mounted (focus stays inside dialog) and resets filter", async () => {
+  let resolveSecond!: (ans: ComponentCardsLoadAnswer) => void;
+  const apps = [
+    { appRoot: "apps/web", label: "Vite · apps/web" },
+    { appRoot: "apps/admin", label: "Vite · apps/admin" },
+  ];
+  const source = makeSource(async (appRoot) => {
+    if (appRoot === "apps/admin") {
+      return await new Promise<ComponentCardsLoadAnswer>((resolve) => {
+        resolveSecond = resolve;
+      });
+    }
+    return {
+      apps,
+      discovery: okDiscovery({ appRoot: "apps/web" }),
+    };
+  });
+
+  render(<ComponentCardPicker open onOpenChange={() => {}} source={source} />);
+  await screen.findByRole("listbox", { name: "Component cards" });
+  const filterInput = screen.getByRole("combobox", { name: "Filter component cards" }) as HTMLInputElement;
+  fireEvent.change(filterInput, { target: { value: "Primary" } });
+  assert.equal(filterInput.value, "Primary");
+
+  const dialog = screen.getByRole("dialog");
+  const selectTrigger = screen.getByRole("combobox", { name: "App" });
+  selectTrigger.focus();
+  fireEvent.click(selectTrigger);
+  const adminOption = await screen.findByRole("option", { name: "Vite · apps/admin" });
+  fireEvent.click(adminOption);
+
+  // While apps/admin discovery is still loading, Select stays mounted and focus stays inside dialog!
+  assert.ok(screen.getByRole("combobox", { name: "App" }), "Select remains mounted during app-switch reload");
+  await waitFor(() => {
+    assert.equal(dialog.contains(document.activeElement), true, "focus must not drop to document.body during app switch");
+  });
+
+  await act(async () => {
+    resolveSecond({
+      apps,
+      discovery: okDiscovery({
+        appRoot: "apps/admin",
+        files: [{ file: "src/Badge.canvas.tsx", title: "Badge", cards: [{ exportName: "AdminBadge" }] }],
+      }),
+    });
+  });
+
+  const nextList = await screen.findByRole("listbox", { name: "Component cards" });
+  assert.match(nextList.textContent ?? "", /AdminBadge/);
+  const refreshedFilter = screen.getByRole("combobox", { name: "Filter component cards" }) as HTMLInputElement;
+  assert.equal(refreshedFilter.value, "", "stale filter resets on app change");
 });
 
 test("componentCardPlacer flushes pending edits first and always passes evenIfRemoved: true (M7)", async () => {

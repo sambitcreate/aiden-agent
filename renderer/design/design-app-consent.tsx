@@ -20,6 +20,7 @@ import { isDismissKey } from "../lib/dismiss-key";
 import { designAppApi } from "../lib/ipc";
 import {
   DESIGN_APP_ATTACH_SCOPE,
+  DESIGN_APP_BOARD_CONSENT_SCOPE,
   DESIGN_APP_CONSENT_SCOPE,
   designAppRootClass,
   designAppRootText,
@@ -317,7 +318,7 @@ function DesignBoardConsentCard({ request, stacked = false }: { request: DesignB
         <div className="min-w-0 flex-1">
           <p className="text-small font-medium text-primary">{title}</p>
           <p className="mt-0.5 text-small break-words text-secondary">
-            <span className="font-mono">{consentDisplayText(request.appRoot)}</span>
+            <span className={designAppRootClass(request.appRoot)}>{designAppRootText(request.appRoot)}</span>
             {request.packageName ? (
               <>
                 {" · "}
@@ -347,7 +348,7 @@ function DesignBoardConsentCard({ request, stacked = false }: { request: DesignB
             ))}
           </p>
         ) : null}
-        <p className="mt-2 text-small text-tertiary">{DESIGN_APP_CONSENT_SCOPE}</p>
+        <p className="mt-2 text-small text-tertiary">{DESIGN_APP_BOARD_CONSENT_SCOPE}</p>
       </div>
       <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
         {more ? <p className="mr-auto pl-5.5 text-small text-tertiary">Scroll for more</p> : null}

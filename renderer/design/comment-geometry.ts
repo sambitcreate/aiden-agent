@@ -2,6 +2,7 @@
 // pins layer and tests share it.
 
 import { APP_DEFAULT_SCALE } from "../shared/design-canvas/app-frame";
+import { COMPONENT_FRAME_LIMITS } from "../shared/design-canvas/component-frame";
 import type { DesignCommentPlace, DesignPageElement } from "../shared/design-canvas/comments";
 import type { DesignCanvas, DesignComment, DesignFrame } from "../shared/design-canvas/schema";
 import { DESIGN_DEFAULT_WIDTH, DESIGN_FRAME_HEADER_PX } from "./nodes/design-node-context";
@@ -18,9 +19,10 @@ export type PinPlace = {
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const TOP: FrameScroll = { x: 0, y: 0 };
 
-/** Canvas units per page CSS px: a page frame fits its design width, an app frame draws at its scale. */
+/** Canvas units per page CSS px: a page frame fits its design width; an app or component frame draws at its scale. */
 function pageScale(frame: DesignFrame): number {
   if (frame.kind === "app") return frame.scale ?? APP_DEFAULT_SCALE;
+  if (frame.kind === "component") return frame.scale ?? COMPONENT_FRAME_LIMITS.defaultScale;
   return frame.w / (frame.designWidth ?? DESIGN_DEFAULT_WIDTH);
 }
 
@@ -67,7 +69,7 @@ export function pinPlace(
 ): PinPlace {
   const frame = comment.frameId ? doc.frames.find((entry) => entry.id === comment.frameId) : undefined;
   if (!frame) return { x: comment.x, y: comment.y, hidden: false };
-  if ((frame.kind === "file" || frame.kind === "app") && comment.anchor?.point) {
+  if ((frame.kind === "file" || frame.kind === "app" || frame.kind === "component") && comment.anchor?.point) {
     const { x, y } = pagePlace(frame, comment.anchor.point, scroll.get(frame.id));
     const hidden = x < frame.x || x > frame.x + frame.w || y < frame.y + DESIGN_FRAME_HEADER_PX || y > frame.y + frame.h;
     return { x, y, hidden };

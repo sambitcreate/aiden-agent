@@ -1,6 +1,6 @@
 // Which design frames get a real iframe. Live iframes are expensive, so at
-// most six exist at once; every other file, artifact or app frame shows its last
-// snapshot. Pure, so it is tested without a DOM.
+// most six exist at once; every other file, artifact, app or component frame
+// shows its last snapshot. Pure, so it is tested without a DOM.
 
 import type { DesignFrame } from "../shared/design-canvas/schema";
 

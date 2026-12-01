@@ -811,7 +811,7 @@ test("6a (m6): Component cards menu section triggers start, stop, restart, retry
   });
   assert.equal(calls2.some((c) => c.channel === "designApp:boardRestart"), true);
 
-  // Crashed board shows Components: Crashed and offers Fix with Aiden + Retry
+  // Crashed board shows Components: Crashed and offers Fix with Aiden + Retry (and NOT duplicate Restart — UI n2)
   act(() =>
     emitBotTestNotification("designApp:boardStatus", {
       workspaceId: "ws",
@@ -824,5 +824,32 @@ test("6a (m6): Component cards menu section triggers start, stop, restart, retry
   const crashedItems = within(crashedSection).getAllByRole("menuitem").map((el) => el.textContent);
   assert.ok(crashedItems.includes("Fix with Aiden"));
   assert.ok(crashedItems.includes("Retry"));
+  assert.equal(crashedItems.includes("Restart"), false, "crashed board should not duplicate Restart alongside Retry (UI n2)");
+  await act(async () => {
+    fireEvent.keyDown(crashedMenu, { key: "Escape" });
+  });
+  await until(() => assert.equal(screen.queryByRole("menu"), null));
+
+  // UI m2: consent phase shows "Components · Approval" with waiting-for-approval aria-label
+  act(() =>
+    emitBotTestNotification("designApp:boardStatus", {
+      workspaceId: "ws",
+      boards: [{ ...boardStatus, phase: "consent", origin: undefined, port: undefined, revision: 7 }],
+    }),
+  );
+  await until(() => {
+    const btn = screen.getByRole("button", { name: /^Live app:/u });
+    assert.equal(btn.textContent, "Components · Approval");
+    assert.equal(btn.getAttribute("aria-label"), "Live app: Components, waiting for approval");
+  });
+
+  // UI m2: stopped with a problem (e.g. consent-declined) shows "Components: Not running", NOT "Components: Crashed"
+  act(() =>
+    emitBotTestNotification("designApp:boardStatus", {
+      workspaceId: "ws",
+      boards: [{ ...boardStatus, phase: "stopped", origin: undefined, port: undefined, problem: { problem: "consent-declined" }, revision: 8 }],
+    }),
+  );
+  await until(() => assert.equal(screen.getByRole("button", { name: /^Live app:/u }).textContent, "Components: Not running"));
   assert.equal(calls.length > 0, true);
 });

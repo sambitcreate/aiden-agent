@@ -11,6 +11,7 @@ import type { AdoptOpener } from "../app-adopt";
 import type { DesignPageElement } from "../../shared/design-canvas/comments";
 import type { DesignExportFormat } from "../../shared/design-canvas/frame-export";
 import type { DesignFrame } from "../../shared/design-canvas/schema";
+import type { DesignBoardSnapshot } from "../../shared/design-app";
 
 /** Height of a frame's title bar; a page frame's content box is the rest. */
 export { DESIGN_FRAME_HEADER_PX } from "../../shared/design-canvas/app-frame";
@@ -113,6 +114,8 @@ export type DesignNodeContextValue = {
   duplicateAppPage(id: string): void;
   /** 6a (S396): Canvas-only duplicate of a component card frame (never copies files on disk). */
   duplicateComponentCard?(id: string): void;
+  /** 6a (UI m6): single workspace-level board snapshot shared across all mounted component cards. */
+  boardSnapshot?: DesignBoardSnapshot | null;
   /** 5a (S224): Check consistency in an app frame's More menu; left out with live design off. */
   checkConsistency?(id: string): void;
   /** 3c (S96): Move page file to Trash, already confirmed: every frame of the route dims until main answers. */

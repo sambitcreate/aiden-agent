@@ -6,14 +6,19 @@
 // artifact frames and shows last live capture + phase overlay when not live.
 
 import type { NodeProps } from "@xyflow/react";
+import { Download, Moon } from "lucide-react";
 import * as React from "react";
 import { CanvasNodeChrome } from "../../canvas";
 import {
   Button,
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
   toast,
 } from "../../components/ui";
@@ -36,8 +41,10 @@ import {
 import {
   COMPONENT_DEFAULT_VIEWPORT,
   COMPONENT_FRAME_LIMITS,
+  COMPONENT_SIZE_PRESETS,
   componentCardPath,
 } from "../../shared/design-canvas/component-frame";
+import { designExportFormats, type DesignExportFormat } from "../../shared/design-canvas/frame-export";
 import { designMinSize, type DesignFrame } from "../../shared/design-canvas/schema";
 import { designAppProblemMessage, type DesignBoardSnapshot, type DesignBoardStatus } from "../../shared/design-app";
 import type { DesignNode } from "../canvas-adapter-core";
@@ -55,7 +62,7 @@ import {
   useFrameFeedback,
 } from "../app-frame-feedback";
 import { APP_FRAME_ENTERED_ATTRIBUTE, holdAppFrameFocusGuard } from "../app-frame-focus-guard";
-import { boardStatusFor, useDesignBoardSnapshot } from "../design-board-client";
+import { boardStatusFor } from "../design-board-client";
 import { pageGeometry } from "../frame-geometry";
 import { deliverFrameEvent, deliverFrameReply, registerFrameProbe, type FrameProbe } from "../frame-probe";
 import { captureFrameSnapshot, designFrameSnapshots, useFrameSnapshot } from "../frame-snapshots";
@@ -65,12 +72,13 @@ import { AppFrameResizers, FrameSkeleton, useRetiringFrame } from "./frame-parts
 import { FrameTitle } from "./frame-title";
 import { LayoutGuide } from "./layout-guide";
 
-export const COMPONENT_SIZE_PRESETS = [
-  { id: "compact", label: "Compact", width: 280, height: 160 },
-  { id: "card", label: "Card", width: 400, height: 280 },
-  { id: "wide", label: "Wide", width: 640, height: 360 },
-  { id: "mobile", label: "Mobile", width: 390, height: 640 },
-] as const;
+export { COMPONENT_SIZE_PRESETS };
+
+const FORMAT_LABELS: Readonly<Record<DesignExportFormat, string>> = {
+  png: "PNG image",
+  pdf: "PDF",
+  source: "Original file",
+};
 
 function newMountToken(): string {
   const bytes = new Uint8Array(12);
@@ -153,8 +161,8 @@ export function ComponentNodeView({
   const ctx = useDesignNodeContext();
   const capabilities = useAppCapabilities();
   const designLive = deps?.designLive ?? capabilities.designLive;
-  const hookSnapshot = useDesignBoardSnapshot(ctx.chatId, designLive && deps?.snapshot === undefined);
-  const boardSnapshot = deps?.snapshot !== undefined ? deps.snapshot : hookSnapshot;
+  // UI m6: read the single canvas-level board snapshot from context instead of subscribing per card.
+  const boardSnapshot = deps?.snapshot !== undefined ? deps.snapshot : (ctx.boardSnapshot ?? null);
   const appRoot = frame.appRoot ?? ".";
   const board = boardStatusFor(boardSnapshot, appRoot);
   const live = ctx.live.has(frame.id);
@@ -412,7 +420,14 @@ export function ComponentNodeView({
   });
 
   const pageCard = feedback.error !== null && feedback.error.origin !== "server" && !feedback.errorHidden && iframeSrc !== null;
-  const inside = entered && iframeSrc !== null && !overlay && !pageCard;
+  const covered = overlay !== null || pageCard;
+  const inside = entered && iframeSrc !== null && !covered;
+
+  // UI n8: clear entered state when a board crash, stop, or page error covers the card (matching app-node.tsx).
+  const leaveFrame = ctx.leave;
+  React.useEffect(() => {
+    if (entered && covered) leaveFrame(frame.id);
+  }, [entered, covered, leaveFrame, frame.id]);
 
   const handleStart = async () => {
     try {
@@ -487,8 +502,13 @@ export function ComponentNodeView({
     </>
   );
 
+  const formats = designExportFormats(frame);
+  const name = frame.title || "card";
+  const compact = frame.w < 460;
+  const toggleDark = () => ctx.update(frame.id, { colorScheme: dark ? undefined : "dark" }, { record: true });
+
   const toolbar = (
-    <div className="nodrag nopan flex shrink-0 items-center gap-1">
+    <div className="nodrag nopan flex shrink-0 items-center gap-0.5" onDoubleClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
@@ -526,7 +546,40 @@ export function ComponentNodeView({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {/* More menu: Check consistency, Duplicate, Remove from canvas — never Explore 3 directions, Adopt, or Trash */}
+      {/* UI M2: wide cards show Dark + Download directly (matching FrameActions); compact cards fold them into More. */}
+      {!compact ? (
+        <>
+          <Button
+            iconOnly
+            size="small"
+            variant="transparent"
+            aria-label={`Show ${name} dark`}
+            aria-pressed={dark}
+            title="Dark"
+            onClick={toggleDark}
+          >
+            <Moon aria-hidden />
+          </Button>
+          {formats.length > 0 ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button iconOnly size="small" variant="transparent" aria-label={`Download ${name}`} title="Download">
+                  <Download aria-hidden />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-44">
+                {formats.map((format) => (
+                  <DropdownMenuItem key={format} onSelect={() => ctx.download(frame.id, format)}>
+                    {FORMAT_LABELS[format]}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
+        </>
+      ) : null}
+
+      {/* More menu: Dark + Download (when compact), Check consistency, Duplicate, Remove from canvas — never Explore 3 directions, Adopt, or Trash */}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
@@ -538,6 +591,26 @@ export function ComponentNodeView({
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          {compact ? (
+            <>
+              <DropdownMenuCheckboxItem checked={dark} onCheckedChange={toggleDark}>
+                Dark
+              </DropdownMenuCheckboxItem>
+              {formats.length > 0 ? (
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>Download</DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="min-w-44">
+                    {formats.map((format) => (
+                      <DropdownMenuItem key={format} onSelect={() => ctx.download(frame.id, format)}>
+                        {FORMAT_LABELS[format]}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              ) : null}
+              <DropdownMenuSeparator />
+            </>
+          ) : null}
           {ctx.checkConsistency ? (
             <DropdownMenuItem onSelect={() => ctx.checkConsistency?.(frame.id)}>Check consistency</DropdownMenuItem>
           ) : null}
@@ -629,7 +702,7 @@ export function ComponentNodeView({
                 sandbox={APP_FRAME_SANDBOX}
                 allow={APP_FRAME_ALLOW}
                 referrerPolicy="no-referrer"
-                {...(!inside ? { inert: "" as unknown as boolean } : {})}
+                inert={!inside}
                 {...(inside ? { [APP_FRAME_ENTERED_ATTRIBUTE]: "true" } : {})}
                 onLoad={() => {
                   if (iframeSrc) setLoadedSrc(iframeSrc);

@@ -114,6 +114,28 @@ test("a live app frame reads DESIGN.md and tokens-read once, and builds the set"
   assert.equal(state.pageKey, "p1");
 });
 
+test("UI M2: a live component card frame also reads DESIGN.md and tokens-read for Tokens & Drift", async () => {
+  const page = fakePage();
+  const { api, calls } = fakeApi();
+  const compFrame = frame({
+    kind: "component",
+    route: undefined,
+    componentFile: "src/Button.canvas.tsx",
+    exportName: "Primary",
+    viewport: { width: 400, height: 240 },
+    scale: 1,
+  });
+  const { result } = renderHook(() =>
+    useFrameTokenSet({ chatId: "chat-1", frame: compFrame, enabled: true, live: true, withFrequency: false, api }),
+  );
+  await waitFor(() => assert.equal(result.current.status, "ready"));
+  const state = ready(result.current);
+  assert.deepEqual(calls, [["chat-1", "web"]]);
+  assert.equal(page.count("tokens-read"), 1);
+  assert.equal(state.set.scales.spacing.source, "design-md");
+  assert.equal(state.set.scales.color.source, "css-vars");
+});
+
 test("an hmr re-reads tokens 250 ms later; a ready re-reads at once; a scroll doesn't", async () => {
   const page = fakePage();
   const { api, calls } = fakeApi();

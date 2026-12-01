@@ -98,3 +98,37 @@ test("a comment on an element of a phone-width app frame is placed on the elemen
   // Far below the frame, the place is kept on it.
   assert.equal(elementPlace(phone, { ...card, rect: { x: 20, y: 5000, w: 350, h: 40 } }).y, phone.h);
 });
+
+test("UI M3: component card pagePlace and pinPlace scale by frame.scale (default 1), not w/1280", () => {
+  const card = {
+    id: "comp-1",
+    kind: "component" as const,
+    title: "Primary",
+    x: 100,
+    y: 200,
+    w: 400,
+    h: 276,
+    appRoot: ".",
+    componentFile: "src/Button.canvas.tsx",
+    exportName: "Primary",
+    viewport: { width: 400, height: 240 },
+    scale: 1,
+    pageId: "page-1",
+    createdBy: "person" as const,
+  };
+  const withCard: DesignCanvas = { ...emptyDesignCanvas(), frames: [card] };
+  // At scale 1: (100, 50) maps to (100 + 100*1, 200 + 36 + 50*1) = (200, 286)
+  assert.deepEqual(pagePlace(card, [100, 50]), { x: 200, y: 286 });
+  const anchored = comment({
+    frameId: "comp-1",
+    anchor: { commentId: "c", selector: "button", text: "Save", tag: "button", point: [100, 50] },
+  });
+  assert.deepEqual(pinPlace(withCard, anchored), { x: 200, y: 286, hidden: false });
+  assert.equal(pinPlace(withCard, anchored, new Map([["comp-1", { x: 0, y: 400 }]])).hidden, true);
+  // Without explicit scale, defaults to COMPONENT_FRAME_LIMITS.defaultScale (1)
+  const { scale: _s, ...unscaled } = card;
+  assert.deepEqual(pagePlace(unscaled, [100, 50]), { x: 200, y: 286 });
+  // Half-scale card maps accurately too
+  const half = { ...card, w: 200, h: 156, scale: 0.5 };
+  assert.deepEqual(pagePlace(half, [100, 50]), { x: 150, y: 261 });
+});

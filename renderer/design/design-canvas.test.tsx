@@ -2442,3 +2442,70 @@ test("5b: the Styles frame's resizer stops at 480 × 360", async () => {
     assert.deepEqual({ w: frame.w, h: frame.h }, { w: 480, h: 360 });
   }, SAVE_WAIT);
 });
+
+test("6a (UI B1 + M1 + m6): Return/Enter enters a mounted component card (dropping inert and setting data-app-frame-entered) and Esc leaves", async () => {
+  measureCanvasAt1000x800();
+  const compFrame: DesignFrame = {
+    id: "comp-1",
+    kind: "component",
+    title: "Primary",
+    x: 0,
+    y: 0,
+    w: 400,
+    h: 276,
+    appRoot: ".",
+    componentFile: "src/Button.canvas.tsx",
+    exportName: "Primary",
+    viewport: { width: 400, height: 240 },
+    scale: 1,
+    pageId: "page-1",
+    createdBy: "person",
+  };
+  setup(canvasWith(compFrame), {
+    "designApp:boardStatus:get": () => ({
+      workspaceId: "workspace-1",
+      boards: [
+        {
+          workspaceId: "workspace-1",
+          appRoot: ".",
+          frameworkLabel: "Vite",
+          phase: "running",
+          since: 1,
+          origin: "http://127.0.0.1:5174",
+          port: 5174,
+          runtime: "app-vite",
+          revision: 1,
+        },
+      ],
+    }),
+    "designCanvas:appFrameMount": () => ({
+      origin: "http://127.0.0.1:5174",
+      cardPath: "/__aiden/card?file=src%2FButton.canvas.tsx&export=Primary",
+    }),
+  });
+  const region = await mount({ designLive: true });
+
+  const iframe = await waitFor(() => {
+    const el = document.querySelector<HTMLIFrameElement>('iframe[data-app-frame-id="comp-1"]');
+    assert.ok(el, "component card iframe mounts via single canvas board snapshot");
+    return el;
+  });
+  assert.equal(iframe.hasAttribute("inert"), true, "iframe starts inert");
+  assert.equal(iframe.hasAttribute("data-app-frame-entered"), false);
+
+  // Select the component card and press Enter -> enters the card!
+  fireEvent.click(nodeOf("comp-1")!);
+  region.focus();
+  fireEvent.keyDown(region, { key: "Enter", code: "Enter" });
+  await waitFor(() => {
+    assert.equal(iframe.hasAttribute("inert"), false, "Enter drops inert on component card");
+    assert.equal(iframe.getAttribute("data-app-frame-entered"), "true");
+  });
+
+  // Press Escape -> leaves the card and restores inert!
+  fireEvent.keyDown(region, { key: "Escape", code: "Escape" });
+  await waitFor(() => {
+    assert.equal(iframe.hasAttribute("inert"), true, "Escape restores inert on component card");
+    assert.equal(iframe.hasAttribute("data-app-frame-entered"), false);
+  });
+});
