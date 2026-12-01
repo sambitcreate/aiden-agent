@@ -156,7 +156,7 @@ test("enforces file cap (100) and caches for 5s with injectable clock and explic
   if (r4.ok) assert.equal(r4.files.length, 3);
 });
 
-test("Main M4, M7, m9: resolveDiscoveredSetupPath honors setupScope; Next.js React app returns not-supported; monorepo owningAppRootForPath picks second app", async (t) => {
+test("Main M4, M7, m9 & 6b: resolveDiscoveredSetupPath honors setupScope; Next.js React app is supported while Gatsby is not-supported; monorepo owningAppRootForPath picks second app", async (t) => {
   const ws = await tempDir("aiden-cd-m4m7m9-");
   t.after(async () => {
     await rm(ws, { recursive: true, force: true });
@@ -172,7 +172,7 @@ test("Main M4, M7, m9: resolveDiscoveredSetupPath honors setupScope; Next.js Rea
     path.join(ws, "apps", "web", ".aiden", "canvas", "setup.tsx"),
   );
 
-  // Main M7: Next.js React app returns status: "not-supported" (never falls through as truthy string)
+  // 6b: Next.js React app is accepted (bundled-vite) and discovers cards
   const nextApp = {
     root: ".",
     kind: "web" as const,
@@ -185,16 +185,30 @@ test("Main M4, M7, m9: resolveDiscoveredSetupPath honors setupScope; Next.js Rea
     installed: true,
     packageManager: { name: "npm" as const, source: "lockfile" as const, lockfile: "package-lock.json", lockfileLevelsUp: 0 },
   };
-  let discoverCalled = false;
+  let nextDiscoverCalled = false;
   const nextRes = await discoverWorkspaceComponentsWith(ws, undefined, {
     detect: async () => ({ apps: [nextApp] }),
     discover: async () => {
-      discoverCalled = true;
+      nextDiscoverCalled = true;
       return { ok: true, appRoot: ".", files: [], truncated: false };
     },
   });
-  assert.equal(nextRes.status, "not-supported");
-  assert.equal(discoverCalled, false, "Next.js app must be rejected before scanning files");
+  assert.equal(nextRes.status, "ok");
+  assert.equal(nextRes.framework, "next");
+  assert.equal(nextDiscoverCalled, true, "Next.js app is eligible for bundled-vite component discovery");
+
+  // Unsupported React framework (Gatsby) still returns status: "not-supported" before scanning files
+  const gatsbyApp = { ...nextApp, framework: "gatsby" as const };
+  let gatsbyDiscoverCalled = false;
+  const gatsbyRes = await discoverWorkspaceComponentsWith(ws, undefined, {
+    detect: async () => ({ apps: [gatsbyApp] }),
+    discover: async () => {
+      gatsbyDiscoverCalled = true;
+      return { ok: true, appRoot: ".", files: [], truncated: false };
+    },
+  });
+  assert.equal(gatsbyRes.status, "not-supported");
+  assert.equal(gatsbyDiscoverCalled, false, "Gatsby app must be rejected before scanning files");
 
   // Main m9: owningAppRootForPath selects the longest matching app prefix in a monorepo
   const apps = [{ root: "apps/web" }, { root: "apps/admin" }, { root: "." }];

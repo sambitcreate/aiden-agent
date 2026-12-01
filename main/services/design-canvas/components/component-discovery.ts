@@ -10,7 +10,7 @@ import { isPathInside } from "../../../shared/path-containment.js";
 import { isProtectedCredentialPath } from "../../model-file-policy.js";
 import { confinedRoot, routeFs, type RouteFs } from "../app-server/app-routes.js";
 import type { DetectedApp } from "../app-server/app-server-core.js";
-import { isViteFamilyApp } from "./board-runtime.js";
+import { resolveBoardAppSupport } from "./board-runtime.js";
 import {
   CANVAS_SETUP_CANDIDATES,
   COMPONENT_DISCOVERY_LIMITS,
@@ -299,7 +299,8 @@ export function owningAppRootForPath(apps: readonly Pick<DetectedApp, "root">[],
 
 /**
  * Classifies a workspace app and discovers its `*.canvas.{tsx,jsx}` cards
- * without running user code (Main M7: checks `isViteFamilyApp(...) === "ok"`).
+ * without running user code (6a/6b: checks `resolveBoardAppSupport(...)` for
+ * `"app-vite"` or `"bundled-vite"`).
  */
 export async function discoverWorkspaceComponentsWith(
   workspaceRoot: string,
@@ -307,7 +308,7 @@ export async function discoverWorkspaceComponentsWith(
   deps: {
     detect(workspaceRoot: string): Promise<{ apps: DetectedApp[] }>;
     discover(workspaceRoot: string, appRoot: string): Promise<ComponentDiscoveryOutput>;
-    checkViteFamily?: typeof isViteFamilyApp;
+    checkBoardSupport?: typeof resolveBoardAppSupport;
   },
 ): Promise<DesignComponentDiscovery> {
   const detected = await deps.detect(workspaceRoot);
@@ -322,20 +323,21 @@ export async function discoverWorkspaceComponentsWith(
               a.framework === "react-router" ||
               a.framework === "remix" ||
               a.framework === "tanstack-start" ||
+              a.framework === "next" ||
               a.mock),
         ) ?? detected.apps[0]);
   if (!app) {
     return { status: "unavailable", message: "No web app found in this workspace." };
   }
-  const eligibility = await (deps.checkViteFamily ?? isViteFamilyApp)(workspaceRoot, app);
+  const eligibility = await (deps.checkBoardSupport ?? resolveBoardAppSupport)(workspaceRoot, app);
   if (eligibility === "not-react") {
     return { status: "not-react", appRoot: app.root, message: "Component cards require a React app." };
   }
-  if (eligibility !== "ok") {
+  if (eligibility !== "app-vite" && eligibility !== "bundled-vite") {
     return {
       status: "not-supported",
       appRoot: app.root,
-      message: "Component cards currently support Vite-family React apps with vite.config.*.",
+      message: "Component cards currently support Vite-family React apps (with vite.config.*) and Next.js React apps.",
     };
   }
   const result = await deps.discover(workspaceRoot, app.root);
