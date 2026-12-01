@@ -22,8 +22,11 @@ import {
   Text,
   toast,
 } from "../ui";
+import { Tooltip } from "../ui-primitives";
 import { dictationHistoryApi, settingsApi } from "../../lib/ipc";
-import { queryKeys, useSettings } from "../../lib/queries";
+import { queryKeys, useLocalModels, useSettings } from "../../lib/queries";
+import type { LocalVoiceModel } from "../../lib/types";
+import { cloudVoiceModelLabel } from "../../shared/voice-models";
 import { blobToMono16k } from "../../lib/voice-recorder-core";
 import { encodeMonoPcm16Wav } from "../../lib/wav-audio";
 import {
@@ -57,6 +60,23 @@ const PROVIDER_LABEL: Record<DictationHistoryItem["provider"], string> = {
   gemini: "Gemini",
 };
 
+/** The model's display name: the on-device catalog's name, or the cloud model's label. */
+export function dictationModelName(
+  item: Pick<DictationHistoryItem, "provider" | "modelId">,
+  localModels: readonly Pick<LocalVoiceModel, "id" | "name">[] | undefined,
+): string | undefined {
+  if (!item.modelId) return undefined;
+  if (item.provider !== "local") return cloudVoiceModelLabel(item.modelId);
+  return localModels?.find((model) => model.id === item.modelId)?.name ?? item.modelId;
+}
+
+/** "3 dictations · 1 starred" above the list. */
+export function dictationHistorySummary(items: readonly Pick<DictationHistoryItem, "starred">[]): string {
+  const count = `${items.length} ${items.length === 1 ? "dictation" : "dictations"}`;
+  const starred = items.filter((item) => item.starred).length;
+  return starred > 0 ? `${count} · ${starred} starred` : count;
+}
+
 function formatWhen(epochMs: number): string {
   try {
     return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(epochMs);
@@ -75,6 +95,8 @@ export interface DictationHistoryListProps {
   /** Entries with a retry, star, delete or playback request in flight. */
   busyIds: ReadonlySet<string>;
   playingId: string | null;
+  /** The name to show for a model id; the id itself when there is none. */
+  modelName?: (item: DictationHistoryItem) => string | undefined;
   onCopy: (item: DictationHistoryItem) => void;
   onRetry: (item: DictationHistoryItem) => void;
   onPlay: (item: DictationHistoryItem) => void;
@@ -82,24 +104,67 @@ export interface DictationHistoryListProps {
   onDelete: (item: DictationHistoryItem) => void;
 }
 
+/** An icon-only row action with its name as a hover and focus hint. */
+function RowAction({
+  label,
+  hint,
+  pressed,
+  disabled,
+  onClick,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  pressed?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <Tooltip content={hint ?? label}>
+      <Button
+        variant="transparent"
+        size="small"
+        iconOnly
+        className="text-secondary hover:text-primary"
+        disabled={disabled}
+        aria-label={label}
+        aria-pressed={pressed}
+        onClick={onClick}
+      >
+        {children}
+      </Button>
+    </Tooltip>
+  );
+}
+
+/** Row-shaped placeholders while the first read is in flight. */
+function DictationHistorySkeleton() {
+  return (
+    <div role="status" aria-label="Loading dictation history" className="flex flex-col gap-1">
+      {[0, 1, 2].map((row) => (
+        <div key={row} className="flex flex-col gap-2 px-3 py-3">
+          <span className="h-2.5 w-48 max-w-full rounded-full bg-control motion-safe:animate-pulse" />
+          <span className="h-3 w-full max-w-md rounded-full bg-control motion-safe:animate-pulse" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** The History list, newest first. Pure, so it renders in tests without IPC. */
 export function DictationHistoryList({
   items,
   busyIds,
   playingId,
+  modelName,
   onCopy,
   onRetry,
   onPlay,
   onStar,
   onDelete,
 }: DictationHistoryListProps) {
-  if (items === undefined) {
-    return (
-      <Text as="p" variant="small" color="secondary" className="py-6 text-center">
-        Loading…
-      </Text>
-    );
-  }
+  if (items === undefined) return <DictationHistorySkeleton />;
   if (items.length === 0) {
     return (
       <EmptyState
@@ -115,86 +180,66 @@ export function DictationHistoryList({
         const busy = busyIds.has(item.id);
         const failed = item.status === "failed";
         const words = failed ? item.rawText ?? "" : item.text;
+        const model = item.modelId ? (modelName?.(item) ?? item.modelId) : null;
         const meta = [
           formatWhen(item.createdAt),
-          item.modelId ? `${PROVIDER_LABEL[item.provider]} · ${item.modelId}` : PROVIDER_LABEL[item.provider],
+          model ? `${PROVIDER_LABEL[item.provider]} · ${model}` : PROVIDER_LABEL[item.provider],
           item.durationSeconds > 0 ? formatDuration(item.durationSeconds) : null,
         ].filter(Boolean);
+        const playing = playingId === item.id;
         return (
           <li
             key={item.id}
             aria-busy={busy || undefined}
-            className="flex min-w-0 flex-col gap-1.5 rounded-control px-3 py-2.5 hover:bg-list-hover"
+            className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 rounded-control py-2 pl-3 pr-1.5 hover:bg-list-hover"
           >
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               {failed ? <Badge color="red">Failed</Badge> : null}
-              <Text variant="small" color="secondary" className="min-w-0 truncate">
+              <Text variant="small" color="secondary" className="min-w-0 break-words">
                 {meta.join(" · ")}
               </Text>
-              <div className="ml-auto flex shrink-0 items-center gap-0.5">
-                <Button
-                  variant="transparent"
-                  size="small"
-                  iconOnly
-                  disabled={!words}
-                  aria-label="Copy text"
-                  onClick={() => onCopy(item)}
-                >
+            </div>
+            <div className="flex shrink-0 items-center">
+              {words ? (
+                <RowAction label="Copy text" onClick={() => onCopy(item)}>
                   <Copy className="size-4" />
-                </Button>
-                {item.audio ? (
-                  <>
-                    <Button
-                      variant="transparent"
-                      size="small"
-                      iconOnly
-                      disabled={busy}
-                      aria-label="Retry transcription"
-                      onClick={() => onRetry(item)}
-                    >
-                      <RotateCcw className="size-4" />
-                    </Button>
-                    <Button
-                      variant="transparent"
-                      size="small"
-                      iconOnly
-                      aria-label={playingId === item.id ? "Stop playback" : "Play recording"}
-                      onClick={() => onPlay(item)}
-                    >
-                      {playingId === item.id ? <Pause className="size-4" /> : <Play className="size-4" />}
-                    </Button>
-                  </>
-                ) : null}
-                <Button
-                  variant="transparent"
-                  size="small"
-                  iconOnly
-                  disabled={busy}
-                  aria-label={item.starred ? "Unstar" : "Star (keep forever)"}
-                  aria-pressed={item.starred}
-                  onClick={() => onStar(item, !item.starred)}
-                >
-                  <Star className={item.starred ? "size-4 fill-current" : "size-4"} />
-                </Button>
-                <Button
-                  variant="transparent"
-                  size="small"
-                  iconOnly
-                  disabled={busy}
-                  aria-label="Delete"
-                  onClick={() => onDelete(item)}
-                >
-                  <Trash2 className="size-4" />
-                </Button>
-              </div>
+                </RowAction>
+              ) : null}
+              {item.audio ? (
+                <>
+                  <RowAction
+                    label="Retry transcription"
+                    hint="Transcribe again and copy"
+                    disabled={busy}
+                    onClick={() => onRetry(item)}
+                  >
+                    <RotateCcw className="size-4" />
+                  </RowAction>
+                  <RowAction label={playing ? "Stop playback" : "Play recording"} onClick={() => onPlay(item)}>
+                    {playing ? <Pause className="size-4" /> : <Play className="size-4" />}
+                  </RowAction>
+                </>
+              ) : null}
+              <RowAction
+                label={item.starred ? "Unstar" : "Star"}
+                hint={item.starred ? "Unstar" : "Star to keep it until you delete it"}
+                pressed={item.starred}
+                disabled={busy}
+                onClick={() => onStar(item, !item.starred)}
+              >
+                <Star className={item.starred ? "size-4 fill-current text-primary" : "size-4"} />
+              </RowAction>
+              <RowAction label="Delete" disabled={busy} onClick={() => onDelete(item)}>
+                <Trash2 className="size-4" />
+              </RowAction>
             </div>
             {words ? (
-              <Text as="p" variant="small" className="line-clamp-3 select-text break-words">
+              <Text as="p" variant="small" className="col-span-2 line-clamp-3 select-text break-words pr-1.5">
                 {words}
               </Text>
             ) : null}
             {failed && item.error ? (
-              <Text as="p" variant="small" color="red" className="line-clamp-2 break-words">
+              <Text as="p" variant="small" color="red" className="col-span-2 line-clamp-2 break-words pr-1.5">
                 {item.error}
               </Text>
             ) : null}
@@ -219,6 +264,11 @@ function DictationHistorySheet({ open, onOpenChange }: { open: boolean; onOpenCh
   const [confirmClear, setConfirmClear] = React.useState(false);
   const [clearing, setClearing] = React.useState(false);
   const audioRef = React.useRef<{ element: HTMLAudioElement; url: string } | null>(null);
+  const localModels = useLocalModels();
+  const modelName = React.useCallback(
+    (item: DictationHistoryItem) => dictationModelName(item, localModels.data),
+    [localModels.data],
+  );
 
   const refresh = React.useCallback(async () => {
     try {
@@ -349,12 +399,15 @@ function DictationHistorySheet({ open, onOpenChange }: { open: boolean; onOpenCh
         open={open}
         onOpenChange={onOpenChange}
         title="Dictation history"
-        description="Saved on this device only. Retry transcribes again with your current voice provider and copies the text."
+        description="Saved only on this device. Retry transcribes a recording again with your current voice settings and copies the text."
         size="large"
         confirmHidden
       >
         {items && items.length > 0 ? (
-          <div className="mb-2 flex justify-end">
+          <div className="mb-1 flex items-center justify-between gap-3 pl-3">
+            <Text variant="small" color="secondary">
+              {dictationHistorySummary(items)}
+            </Text>
             <Button variant="transparent" size="small" onClick={() => setConfirmClear(true)}>
               Clear all…
             </Button>
@@ -364,6 +417,7 @@ function DictationHistorySheet({ open, onOpenChange }: { open: boolean; onOpenCh
           items={items}
           busyIds={busyIds}
           playingId={playingId}
+          modelName={modelName}
           onCopy={(item) => void copy(item)}
           onRetry={(item) => void retry(item)}
           onPlay={(item) => void play(item)}
@@ -411,8 +465,8 @@ export function DictationHistoryControls({
         label="Keep dictations"
         description={
           off
-            ? "Nothing is saved, and turning this off deleted any saved dictations."
-            : "Recent dictations are saved on this device only and never leave it. Starred ones are kept until you delete them."
+            ? "New dictations aren’t saved."
+            : "Saved only on this device. Starred dictations stay until you delete them."
         }
       >
         <Select
@@ -437,7 +491,7 @@ export function DictationHistoryControls({
         <>
           <Field
             label="Keep recordings"
-            description="Failed only keeps the audio of dictations that failed, so you can retry them. All also keeps successful ones (up to 1 GB, oldest first)."
+            description="Failed only keeps the audio of failed dictations so you can retry them. All keeps every recording, up to 1 GB."
           >
             <Select
               value={audio}

@@ -276,7 +276,7 @@ export function DictationShortcutSettings() {
   };
 
   return (
-    <FieldSet title="Dictation Shortcut">
+    <FieldSet title="Dictation shortcut">
       <DictationHotkey />
       {capabilities.accessibilityPaste ? (
         <AccessibilityAccess />

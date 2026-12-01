@@ -2,14 +2,26 @@ import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { TooltipProvider } from "../ui.js";
 import {
   DictationHistoryControls,
   DictationHistoryList,
+  dictationHistorySummary,
+  dictationModelName,
   type DictationHistoryListProps,
 } from "./dictation-history-settings.js";
 import type { DictationHistoryItem } from "../../shared/dictation-history.js";
 
 afterEach(cleanup);
+
+/** The list's icon actions carry hover hints, which need the app's tooltip provider. */
+function renderList(props: DictationHistoryListProps) {
+  return render(
+    <TooltipProvider>
+      <DictationHistoryList {...props} />
+    </TooltipProvider>,
+  );
+}
 
 const noop = () => undefined;
 
@@ -52,14 +64,20 @@ const failed: DictationHistoryItem = {
   starred: false,
 };
 
+test("the first read shows a loading placeholder, not an empty History", () => {
+  renderList(listProps({ items: undefined }));
+  screen.getByRole("status", { name: "Loading dictation history" });
+  assert.equal(screen.queryByText("No dictations yet"), null);
+});
+
 test("an empty History explains what will appear there", () => {
-  render(<DictationHistoryList {...listProps()} />);
+  renderList(listProps());
   screen.getByText("No dictations yet");
   assert.equal(screen.queryByRole("list", { name: "Dictation history" }), null);
 });
 
 test("entries show their text or failure, and only entries with a recording offer Retry and Play", () => {
-  render(<DictationHistoryList {...listProps({ items: [completed, failed] })} />);
+  renderList(listProps({ items: [completed, failed] }));
   const rows = within(screen.getByRole("list", { name: "Dictation history" })).getAllByRole("listitem");
   assert.equal(rows.length, 2);
 
@@ -73,25 +91,44 @@ test("entries show their text or failure, and only entries with a recording offe
   const broken = within(rows[1]!);
   broken.getByText("Failed");
   broken.getByText("Transcription took too long.");
-  broken.getByText(/OpenAI · gpt-4o-transcribe · 1:05/u);
   broken.getByRole("button", { name: "Retry transcription" });
   broken.getByRole("button", { name: "Play recording" });
-  // A failure has no words to copy.
-  assert.equal((broken.getByRole("button", { name: "Copy text" }) as HTMLButtonElement).disabled, true);
+  // A failure has no words to copy, so it offers no Copy at all.
+  assert.equal(broken.queryByRole("button", { name: "Copy text" }), null);
+  done.getByRole("button", { name: "Copy text" });
+});
+
+test("rows name the model people chose, not its id", () => {
+  const catalog = [{ id: "parakeet-v3", name: "Parakeet TDT 0.6B v3" }];
+  renderList(
+    listProps({
+      items: [completed, failed, { ...completed, id: "u1", modelId: "retired-model" }],
+      modelName: (item) => dictationModelName(item, catalog),
+    }),
+  );
+  const rows = within(screen.getByRole("list", { name: "Dictation history" })).getAllByRole("listitem");
+  within(rows[0]!).getByText(/On-device · Parakeet TDT 0\.6B v3 · 0:04/u);
+  within(rows[1]!).getByText(/OpenAI · GPT-4o Transcribe · 1:05/u);
+  // A model no longer in the catalog still says which one it was.
+  within(rows[2]!).getByText(/On-device · retired-model/u);
+  assert.equal(screen.queryByText(/parakeet-v3|gpt-4o-transcribe/u), null);
+});
+
+test("the summary counts dictations and starred ones", () => {
+  assert.equal(dictationHistorySummary([completed]), "1 dictation · 1 starred");
+  assert.equal(dictationHistorySummary([failed, { ...failed, id: "f2" }]), "2 dictations");
 });
 
 test("row actions report the entry they belong to, and a busy entry can't be changed twice", () => {
   const actions: string[] = [];
-  render(
-    <DictationHistoryList
-      {...listProps({
-        items: [failed],
-        busyIds: new Set(["f1"]),
-        playingId: "f1",
-        onPlay: (item) => actions.push(`play:${item.id}`),
-        onStar: (item, starred) => actions.push(`star:${item.id}:${starred}`),
-      })}
-    />,
+  renderList(
+    listProps({
+      items: [failed],
+      busyIds: new Set(["f1"]),
+      playingId: "f1",
+      onPlay: (item) => actions.push(`play:${item.id}`),
+      onStar: (item, starred) => actions.push(`star:${item.id}:${starred}`),
+    }),
   );
   fireEvent.click(screen.getByRole("button", { name: "Stop playback" }));
   assert.equal((screen.getByRole("button", { name: "Retry transcription" }) as HTMLButtonElement).disabled, true);
@@ -128,5 +165,5 @@ test("History controls hide the recording and list rows while History is off", (
   );
   assert.equal(screen.queryByRole("combobox", { name: "Keep recordings" }), null);
   assert.equal(screen.queryByRole("button", { name: "Open" }), null);
-  screen.getByText(/Nothing is saved/u);
+  screen.getByText(/New dictations aren’t saved/u);
 });
