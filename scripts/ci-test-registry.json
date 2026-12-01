@@ -1706,7 +1706,8 @@
         "renderer/design/design-inspect.test.tsx",
         "renderer/design/font-availability.test.ts",
         "renderer/design/styles-frame-data.test.ts",
-        "renderer/design/nodes/styles-node.test.tsx"
+        "renderer/design/nodes/styles-node.test.tsx",
+        "renderer/shared/design-canvas/component-frame.test.ts"
       ],
       "preserved": [
         "ios-release-policy",

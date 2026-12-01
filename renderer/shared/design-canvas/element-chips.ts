@@ -36,9 +36,13 @@ export type DesignElementChip = {
   id: string;
   frameId: string;
   frameTitle: string;
-  frameKind: "app" | "file";
+  frameKind: "app" | "file" | "component";
   /** The frame's own route from the canvas document, never the page-reported in-app path (S149). */
   route?: string;
+  /** A component card's app-relative `*.canvas.{tsx,jsx}` file (6a, S396). */
+  componentFile?: string;
+  /** A component card's exported variant name (6a, S396). */
+  exportName?: string;
   /** A page frame's file. */
   file?: string;
   viewport?: { width: number; height: number };
@@ -62,6 +66,8 @@ export type DesignErrorChip = {
   frameId?: string;
   frameTitle?: string;
   route?: string;
+  componentFile?: string;
+  exportName?: string;
   viewport?: { width: number; height: number };
   look?: "light" | "dark";
   message: string;
@@ -138,6 +144,9 @@ export type DesignAdoptChip = {
   reason: string;
 };
 
+/** Ask Aiden to create component cards (6a, S398): deduplicated per app root. */
+export type DesignComponentsChip = { kind: "components"; id: string; appRoot: string };
+
 export type DesignChip =
   | DesignElementChip
   | DesignErrorChip
@@ -147,7 +156,8 @@ export type DesignChip =
   | DesignTokenChip
   | DesignDraftChip
   | DesignDirectionsChip
-  | DesignAdoptChip;
+  | DesignAdoptChip
+  | DesignComponentsChip;
 
 export const DESIGN_DRIFT_CHIP_LIMITS = { groups: 40, drifts: 40, frames: 12, examples: 3, value: 64, token: 200 } as const;
 
@@ -196,6 +206,8 @@ export function sameDesignChip(a: DesignChip, b: DesignChip): boolean {
   // 5b (S242): one token chip per app root and token, whatever its value; one draft chip per app root.
   if (a.kind === "token" && b.kind === "token") return a.appRoot === b.appRoot && a.token === b.token;
   if (a.kind === "draft" && b.kind === "draft") return a.appRoot === b.appRoot;
+  // 6a (S398): one create-component-cards chip per app root.
+  if (a.kind === "components" && b.kind === "components") return a.appRoot === b.appRoot;
   // 5c (S244, S250): one directions chip per app root and page path, whatever the query; one adopt chip per set original.
   if (a.kind === "directions" && b.kind === "directions") return a.appRoot === b.appRoot && pagePath(a.route).path === pagePath(b.route).path;
   if (a.kind === "adopt" && b.kind === "adopt") return a.appRoot === b.appRoot && a.original.frameId === b.original.frameId;
@@ -212,6 +224,7 @@ export function designChipLabel(chip: DesignChip): string {
   if (chip.kind === "drift") return `${chip.direction === "code" ? "Update code" : "Update DESIGN.md"}: ${pageText(chip.token, DESIGN_DRIFT_CHIP_LIMITS.token)}`;
   if (chip.kind === "token") return `Change ${tokenPath(chip.token)}`;
   if (chip.kind === "draft") return chip.appRoot === "." ? "Draft DESIGN.md" : `Draft DESIGN.md for ${pageText(chip.appRoot, 512) ?? ""}`;
+  if (chip.kind === "components") return chip.appRoot === "." ? "Create component cards" : `Create component cards for ${pageText(chip.appRoot, 512) ?? ""}`;
   if (chip.kind === "directions") return `Explore directions: ${directionRoute(chip.route)}`;
   if (chip.kind === "adopt") return `Adopt v${directionNumber(chip.direction.n)} of ${directionRoute(chip.original.route)}`;
   if (chip.kind === "consistency") {
@@ -219,10 +232,10 @@ export function designChipLabel(chip: DesignChip): string {
   }
   if (chip.kind === "error") {
     if (chip.origin === "server") return chip.appRoot === "." ? "App server stopped" : `${pageText(chip.appRoot, 512)} server stopped`;
-    const where = chip.route ?? chip.frameTitle;
+    const where = chip.exportName ?? chip.route ?? chip.frameTitle;
     return where ? `Error on ${where}` : "Error";
   }
-  const where = chip.route ?? chip.file ?? chip.frameTitle;
+  const where = chip.exportName ?? chip.route ?? chip.file ?? chip.frameTitle;
   return where ? `Text on ${where}` : "Text";
 }
 
@@ -250,9 +263,12 @@ export function designChipLabels(chips: readonly DesignChip[]): string[] {
   return uniqueNames(labels);
 }
 
+const componentProvenance = (chip: { componentFile?: string; exportName?: string }) =>
+  [pageText(chip.componentFile, 256), pageText(chip.exportName, 64)].filter(Boolean).join(" · ");
+
 /** The tooltip's extra words: the message for errors, the change for text edits (S161). */
 export function designChipDetail(chip: DesignChip): string {
-  if (chip.kind === "element") return [chip.selector, chip.source].filter(Boolean).join(" · ");
+  if (chip.kind === "element") return [componentProvenance(chip), chip.selector, chip.source].filter(Boolean).join(" · ");
   if (chip.kind === "drift") {
     const what = chip.direction === "code" ? `${chip.cssVar} to ${chip.designValue}` : `${chip.token} to ${chip.liveValue}`;
     return [`Change ${what}`, `DESIGN.md ${chip.designValue}, the app ${chip.liveValue}`].join(" · ");
@@ -260,13 +276,14 @@ export function designChipDetail(chip: DesignChip): string {
   if (chip.kind === "consistency") return chip.sources;
   if (chip.kind === "token") return [`Now ${tokenValue(chip.value)}`, designPath(chip.designMdPath)].filter(Boolean).join(" · ");
   if (chip.kind === "draft") return `Write ${designPath(chip.target)}`;
+  if (chip.kind === "components") return chip.appRoot === "." ? "Write *.canvas.tsx component cards" : `Write *.canvas.tsx component cards in ${pageText(chip.appRoot, 512) ?? ""}`;
   if (chip.kind === "directions") return [directionTitle(chip.title), chip.appRoot === "." ? "" : directionRoot(chip.appRoot)].filter(Boolean).join(" · ");
   if (chip.kind === "adopt") {
     return [`${directionRoute(chip.direction.route)} into ${directionRoute(chip.original.route)}`, directionReason(chip.reason)].filter(Boolean).join(" · ");
   }
-  if (chip.kind === "error") return [chip.message, chip.source].filter(Boolean).join(" · ");
+  if (chip.kind === "error") return [componentProvenance(chip), chip.message, chip.source].filter(Boolean).join(" · ");
   const change = chip.changes ? chip.changes.map((entry) => `${entry.before} → ${entry.after}`).join("; ") : `→ ${chip.after ?? ""}`;
-  return [change, chip.source].filter(Boolean).join(" · ");
+  return [componentProvenance(chip), change, chip.source].filter(Boolean).join(" · ");
 }
 
 /**
@@ -298,6 +315,9 @@ export function emptyDesignChipsSentence(chips: readonly DesignChip[]): string {
   if (chips.length > 0 && chips.every((chip) => chip.kind === "drift" || chip.kind === "consistency")) return "Please fix these design-system drifts.";
   if (chips.length > 0 && chips.every((chip) => chip.kind === "token")) return "Please change these design tokens.";
   if (chips.length > 0 && chips.every((chip) => chip.kind === "draft")) return "Please draft a DESIGN.md.";
+  if (chips.length > 0 && chips.every((chip) => chip.kind === "components")) {
+    return chips.length === 1 ? "Please create component cards for this app." : "Please create component cards for these apps.";
+  }
   if (chips.length > 0 && chips.every((chip) => chip.kind === "directions")) {
     return chips.length === 1 ? "Please explore up to three directions for this page." : "Please explore up to three directions for these pages.";
   }
@@ -309,10 +329,10 @@ export function emptyDesignChipsSentence(chips: readonly DesignChip[]): string {
   return chips.length === 1 ? "Please look at the design element I pointed at." : "Please look at the design elements I pointed at.";
 }
 
-/** "<Component or tag> on <route or file>", for the chip, its remove button and announcements. */
+/** "<Component or tag> on <export, route or file>", for the chip, its remove button and announcements. */
 export function elementChipLabel(chip: DesignElementChip): string {
   const what = pageText(chip.component, DESIGN_ELEMENT_CHIP_LIMITS.component) || chip.tag;
-  const where = chip.route ?? chip.file ?? chip.frameTitle;
+  const where = chip.exportName ?? chip.route ?? chip.file ?? chip.frameTitle;
   return where ? `${what} on ${where}` : what;
 }
 
@@ -324,6 +344,8 @@ function errorEntryOf(chip: DesignErrorChip): Record<string, unknown> {
   }
   entry.appRoot = pageText(chip.appRoot, 512) ?? "";
   if (chip.route !== undefined) entry.route = pageText(chip.route, 2048);
+  if (chip.componentFile !== undefined) entry.componentFile = pageText(chip.componentFile, 256);
+  if (chip.exportName !== undefined) entry.exportName = pageText(chip.exportName, 64);
   if (chip.viewport) entry.viewport = { width: chip.viewport.width, height: chip.viewport.height };
   if (chip.look) entry.look = chip.look === "dark" ? "dark" : "light";
   const error: Record<string, unknown> = { origin: chip.origin, message: pageText(chip.message, ERROR_MESSAGE_CHARS) ?? "" };
@@ -556,6 +578,15 @@ export function withConsistencyGroup(
   };
 }
 
+function componentsEntryOf(chip: DesignComponentsChip): Record<string, unknown> {
+  return {
+    kind: "components",
+    note: "The person asked for *.canvas.tsx component cards for this app",
+    elementId: chip.id,
+    appRoot: pageText(chip.appRoot, 512) ?? "",
+  };
+}
+
 function entryOf(chip: DesignChip, picture: string | undefined): Record<string, unknown> {
   if (chip.kind === "error") return errorEntryOf(chip);
   // 5a (S226): neither kind carries a picture.
@@ -567,6 +598,8 @@ function entryOf(chip: DesignChip, picture: string | undefined): Record<string, 
   // 5c (S244, S250): nor does a directions or an adopt chip.
   if (chip.kind === "directions") return directionsEntryOf(chip);
   if (chip.kind === "adopt") return adoptEntryOf(chip);
+  // 6a (S398): nor does a create-component-cards chip.
+  if (chip.kind === "components") return componentsEntryOf(chip);
   const entry: Record<string, unknown> = {
     kind: chip.kind,
     ...(chip.kind === "text-edit" ? { note: "Change this text" } : {}),
@@ -576,6 +609,10 @@ function entryOf(chip: DesignChip, picture: string | undefined): Record<string, 
   };
   if (chip.frameKind === "app") {
     if (chip.route !== undefined) entry.route = pageText(chip.route, 2048);
+    if (chip.viewport) entry.viewport = { width: chip.viewport.width, height: chip.viewport.height };
+  } else if (chip.frameKind === "component") {
+    if (chip.componentFile !== undefined) entry.componentFile = pageText(chip.componentFile, 256);
+    if (chip.exportName !== undefined) entry.exportName = pageText(chip.exportName, 64);
     if (chip.viewport) entry.viewport = { width: chip.viewport.width, height: chip.viewport.height };
   } else {
     if (chip.file !== undefined) entry.file = pageText(chip.file, 1024);

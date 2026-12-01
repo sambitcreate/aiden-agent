@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   appRouteKey,
+  canDesignGuide,
   type DesignCanvas,
   DESIGN_CANVAS_LIMITS,
   emptyDesignCanvas,
@@ -12,8 +13,13 @@ import {
   isDesignRelativePath,
   isSourceStamp,
   parseDesignCanvas,
+  shownComponentCards,
   stylesFrameOn,
+  withRemovedComponentCards,
 } from "./schema.js";
+import { canKeepMeasures } from "./measures.js";
+import { componentCardKey } from "./component-frame.js";
+import { DESIGN_FRAME_HEADER_PX } from "./app-frame.js";
 import { placeFrame } from "./placement.js";
 
 function frame(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -811,4 +817,87 @@ test("Phase 7 (S382): stored v3 canvases with legacy removedPagePaths parse clea
   if (!result.ok) return;
   assert.equal("removedPagePaths" in result.doc, false);
   assert.deepEqual(result.doc.frames.map((entry) => entry.id), ["kept-note"]);
+});
+
+function componentFrame(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: "c1",
+    kind: "component",
+    title: "Primary",
+    x: 20,
+    y: 30,
+    w: 999,
+    h: 999,
+    appRoot: "apps/web",
+    componentFile: "src/Button.canvas.tsx",
+    exportName: "Primary",
+    viewport: { width: 400, height: 240 },
+    scale: 1,
+    colorScheme: "dark",
+    label: "Hover",
+    guide: "columns-4",
+    createdBy: "person",
+    ...overrides,
+  };
+}
+
+test("Phase 6a (S396): valid component frame parses, recomputes box from viewport/scale, and supports guides & measures", () => {
+  assert.equal(canDesignGuide("component"), true);
+  assert.equal(canKeepMeasures("component"), true);
+  const { doc, dropped } = parsed(
+    canvas({
+      frames: [
+        componentFrame(),
+        componentFrame({ id: "bad-file", componentFile: "src/Button.tsx" }),
+        componentFrame({ id: "bad-export", exportName: "primary" }),
+        componentFrame({ id: "bad-vp", viewport: { width: 80, height: 240 } }),
+      ],
+    }),
+  );
+  assert.equal(dropped, 3);
+  assert.equal(doc.frames.length, 1);
+  const kept = doc.frames[0]!;
+  assert.equal(kept.kind, "component");
+  assert.equal(kept.appRoot, "apps/web");
+  assert.equal(kept.componentFile, "src/Button.canvas.tsx");
+  assert.equal(kept.exportName, "Primary");
+  assert.deepEqual(kept.viewport, { width: 400, height: 240 });
+  assert.equal(kept.scale, 1);
+  assert.equal(kept.w, 400);
+  assert.equal(kept.h, 240 + DESIGN_FRAME_HEADER_PX);
+  assert.equal(kept.colorScheme, "dark");
+  assert.equal(kept.label, "Hover");
+  assert.equal(kept.guide, "columns-4");
+});
+
+test("Phase 6a (S410): shownComponentCards and withRemovedComponentCards mirror removedAppRoutes with undo and cap 200", () => {
+  const key1 = componentCardKey("apps/web", "src/Button.canvas.tsx", "Primary");
+  const key2 = componentCardKey("apps/web", "src/Button.canvas.tsx", "Secondary");
+  const before = parsed(
+    canvas({
+      frames: [
+        componentFrame({ id: "c1", exportName: "Primary" }),
+        componentFrame({ id: "c2", exportName: "Secondary" }),
+      ],
+    }),
+  ).doc;
+  assert.deepEqual([...shownComponentCards(before)], [key1, key2]);
+
+  const afterRemove = { ...before, frames: [before.frames[1]!] };
+  const personRemoved = withRemovedComponentCards(before, afterRemove, true);
+  assert.deepEqual(personRemoved.removedComponentCards, [key1]);
+
+  const undone = withRemovedComponentCards(before, afterRemove, true, new Set([key1]));
+  assert.equal(undone.removedComponentCards, undefined, "undo of an Aiden placement does not record removal");
+
+  const aidenRemoved = withRemovedComponentCards(before, afterRemove, false);
+  assert.equal(aidenRemoved.removedComponentCards, undefined, "non-person removal does not record");
+
+  const readded = withRemovedComponentCards(personRemoved, before, true);
+  assert.equal(readded.removedComponentCards, undefined, "re-showing removes key from removedComponentCards");
+
+  const many = Array.from({ length: 205 }, (_, i) => componentCardKey(".", "Buttons.canvas.tsx", `Card${i}`));
+  const capped = parsed(canvas({ removedComponentCards: [...many, "bad-key"] })).doc;
+  assert.equal(capped.removedComponentCards?.length, 200);
+  assert.equal(capped.removedComponentCards?.[0], many[5]);
 });

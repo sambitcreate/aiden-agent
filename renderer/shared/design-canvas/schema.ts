@@ -25,6 +25,15 @@ import {
   isAppScale,
   isAppViewportSide,
 } from "./app-frame.js";
+import {
+  COMPONENT_FRAME_LIMITS,
+  componentCardKey,
+  isComponentCanvasFile,
+  isComponentCardKey,
+  isComponentExportName,
+  isComponentViewportHeight,
+  isComponentViewportWidth,
+} from "./component-frame.js";
 
 export type DesignFrameKind =
   | "file"
@@ -38,7 +47,8 @@ export type DesignFrameKind =
   | "stroke"
   | "frame"
   | "app"
-  | "styles";
+  | "styles"
+  | "component";
 export type DesignWidth = 390 | 768 | 1280 | 1440;
 
 /** The fixed colours a drawn item can use; each follows the theme (`designColorVar`). */
@@ -125,21 +135,25 @@ export type DesignFrame = {
   tweaks?: DesignTweakValues;
   /** file: saved sets of tweak values to switch between (V1, the file as it is, is never stored). */
   tweakVersions?: DesignTweakVersion[];
-  /** app and styles: the app's folder in the workspace (`.` for the workspace folder). */
+  /** app, styles and component: the app's folder in the workspace (`.` for the workspace folder). */
   appRoot?: string;
   /** app: the route shown, from the app's own origin (main decides the origin at mount time). */
   route?: string;
-  /** app: the size the page is laid out at, in CSS pixels. */
+  /** component (6a, S396): the app-relative `*.canvas.{tsx,jsx}` file shown by this card. */
+  componentFile?: string;
+  /** component (6a, S396): the uppercase named export rendered by this card. */
+  exportName?: string;
+  /** app and component: the size the page or card is laid out at, in CSS pixels. */
   viewport?: { width: number; height: number };
-  /** app: how the viewport is drawn on the canvas; `w` and `h` follow from it (4 decimals). */
+  /** app and component: how the viewport is drawn on the canvas; `w` and `h` follow from it (4 decimals). */
   scale?: number;
-  /** app: the page's colour scheme (the Dark switch). */
+  /** app and component: the page's or card's colour scheme (the Dark switch). */
   colorScheme?: "light" | "dark";
-  /** app: a short label for a variant (Phase 3c writes it). */
+  /** app and component: a short label for a variant. */
   label?: string;
   /** app: the frame this one is a variant of (Phase 3c writes it). */
   variantOf?: string;
-  /** app and file: the measurements the person kept with ⌥S (4c, S195), in the page's CSS px. */
+  /** app, component and file: the measurements the person kept with ⌥S (4c, S195), in CSS px. */
   measures?: DesignMeasure[];
   /** Not drawn on the canvas (it stays in the layer list). */
   hidden?: true;
@@ -155,9 +169,9 @@ export function isDesignPrintable(kind: DesignFrameKind): boolean {
   return kind === "file" || kind === "artifact";
 }
 
-/** Kinds a layout guide can be drawn over: pages, artifacts, artboards and app frames. */
+/** Kinds a layout guide can be drawn over: pages, artifacts, artboards, app frames and component cards. */
 export function canDesignGuide(kind: DesignFrameKind): boolean {
-  return kind === "file" || kind === "artifact" || kind === "frame" || kind === "app";
+  return kind === "file" || kind === "artifact" || kind === "frame" || kind === "app" || kind === "component";
 }
 
 /** Kinds other frames can sit in, with `groupId`: a group, or an empty artboard drawn with the Frame tool. */
@@ -176,6 +190,7 @@ export function designMinSize(kind: DesignFrameKind): number {
   if (kind === "text" || kind === "shape") return 8;
   // The smallest app box (a 200 px viewport at scale 0.05), so the clamp never moves a recomputed one.
   if (kind === "app") return APP_FRAME_LIMITS.minViewport * APP_FRAME_LIMITS.minScale;
+  if (kind === "component") return COMPONENT_FRAME_LIMITS.minHeight * COMPONENT_FRAME_LIMITS.minScale;
   return DESIGN_CANVAS_LIMITS.minSize;
 }
 
@@ -184,10 +199,16 @@ export const STYLES_FRAME_BOX = { w: 960, h: 720, minW: 480, minH: 360 } as cons
 
 /**
  * The smallest width and height a frame of this kind keeps: a Styles frame's
- * 480 × 360, else `designMinSize` on both axes.
+ * 480 × 360, a component card's 6 × 4, else `designMinSize` on both axes.
  */
 export function designMinBox(kind: DesignFrameKind): { w: number; h: number } {
   if (kind === "styles") return { w: STYLES_FRAME_BOX.minW, h: STYLES_FRAME_BOX.minH };
+  if (kind === "component") {
+    return {
+      w: COMPONENT_FRAME_LIMITS.minWidth * COMPONENT_FRAME_LIMITS.minScale,
+      h: COMPONENT_FRAME_LIMITS.minHeight * COMPONENT_FRAME_LIMITS.minScale,
+    };
+  }
   const min = designMinSize(kind);
   return { w: min, h: min };
 }
@@ -281,6 +302,12 @@ export type DesignCanvas = {
    * put it back by itself. Kept by the store only.
    */
   removedAppRoutes?: string[];
+  /**
+   * 6a (S410): component cards (`componentCardKey(appRoot, componentFile, exportName)`)
+   * whose last frame the person took off, oldest first, so writing the canvas
+   * file again doesn't re-place them automatically. Kept by the store only.
+   */
+  removedComponentCards?: string[];
 };
 
 export const DESIGN_CANVAS_LIMITS = {
@@ -304,6 +331,7 @@ export const DESIGN_CANVAS_LIMITS = {
   maxStrokeWidth: 24,
   maxRadius: 200,
   removedAppRoutes: 200,
+  removedComponentCards: 200,
 } as const;
 
 export const DESIGN_WIDTHS = [390, 768, 1280, 1440] as const;
@@ -340,6 +368,7 @@ const FRAME_KINDS: ReadonlySet<string> = new Set<DesignFrameKind>([
   "frame",
   "app",
   "styles",
+  "component",
 ]);
 const COLORS: ReadonlySet<string> = new Set(DESIGN_COLORS);
 const SIDES: ReadonlySet<string> = new Set<DesignSide>(["top", "right", "bottom", "left"]);
@@ -525,6 +554,9 @@ export function parseDesignCanvas(value: unknown): DesignCanvasParseResult {
   const removedAppRoutes = Array.isArray(value.removedAppRoutes)
     ? [...new Set((value.removedAppRoutes as unknown[]).filter(isAppRouteKey))].slice(-DESIGN_CANVAS_LIMITS.removedAppRoutes)
     : [];
+  const removedComponentCards = Array.isArray(value.removedComponentCards)
+    ? [...new Set((value.removedComponentCards as unknown[]).filter(isComponentCardKey))].slice(-DESIGN_CANVAS_LIMITS.removedComponentCards)
+    : [];
 
   return {
     ok: true,
@@ -537,6 +569,7 @@ export function parseDesignCanvas(value: unknown): DesignCanvasParseResult {
       frames,
       comments,
       ...(removedAppRoutes.length > 0 ? { removedAppRoutes } : {}),
+      ...(removedComponentCards.length > 0 ? { removedComponentCards } : {}),
     }),
     dropped,
   };
@@ -583,6 +616,38 @@ export function withRemovedAppRoutes<T extends DesignCanvas>(
   const removedAppRoutes = [...kept, ...gone].slice(-DESIGN_CANVAS_LIMITS.removedAppRoutes);
   const { removedAppRoutes: _ignored, ...rest } = after;
   return (removedAppRoutes.length > 0 ? { ...rest, removedAppRoutes } : rest) as T;
+}
+
+/** 6a (S410): the component cards the frames of `doc` show. */
+export function shownComponentCards(doc: Pick<DesignCanvas, "frames">): Set<string> {
+  return new Set(
+    doc.frames.flatMap((frame) =>
+      frame.kind === "component" &&
+      frame.appRoot !== undefined &&
+      frame.componentFile !== undefined &&
+      frame.exportName !== undefined
+        ? [componentCardKey(frame.appRoot, frame.componentFile, frame.exportName)]
+        : [],
+    ),
+  );
+}
+
+/**
+ * 6a (S410): the removed component cards `after` should carry when it replaces
+ * `before`. Mirrors `withRemovedAppRoutes` verbatim.
+ */
+export function withRemovedComponentCards<T extends DesignCanvas>(
+  before: DesignCanvas,
+  after: T,
+  byPerson: boolean,
+  undone: ReadonlySet<string> = new Set(),
+): T {
+  const shown = shownComponentCards(after);
+  const gone = byPerson ? [...shownComponentCards(before)].filter((entry) => !shown.has(entry) && !undone.has(entry)) : [];
+  const kept = (before.removedComponentCards ?? []).filter((entry) => !shown.has(entry) && !gone.includes(entry));
+  const removedComponentCards = [...kept, ...gone].slice(-DESIGN_CANVAS_LIMITS.removedComponentCards);
+  const { removedComponentCards: _ignored, ...rest } = after;
+  return (removedComponentCards.length > 0 ? { ...rest, removedComponentCards } : rest) as T;
 }
 
 /** The pages of a document; never empty, and ids are unique. `dropped` counts pages past the limit. */
@@ -638,7 +703,7 @@ function parseFrame(value: unknown, pageId: string): DesignFrame | null {
   };
   const groupId = identifier(value.groupId);
   if (groupId) frame.groupId = groupId;
-  if (frame.kind !== "app" && (DESIGN_WIDTHS as readonly unknown[]).includes(value.designWidth)) {
+  if (frame.kind !== "app" && frame.kind !== "component" && (DESIGN_WIDTHS as readonly unknown[]).includes(value.designWidth)) {
     frame.designWidth = value.designWidth as DesignWidth;
   }
   if (frame.kind === "file" || frame.kind === "image") {
@@ -646,6 +711,7 @@ function parseFrame(value: unknown, pageId: string): DesignFrame | null {
     frame.path = value.path;
   }
   if (frame.kind === "app" && !parseAppFields(frame, value)) return null;
+  if (frame.kind === "component" && !parseComponentFields(frame, value)) return null;
   if (frame.kind === "styles") {
     if (!isAppRoot(value.appRoot)) return null;
     frame.appRoot = value.appRoot;
@@ -737,6 +803,27 @@ function parseAppFields(frame: DesignFrame, value: Record<string, unknown>): boo
   if (typeof value.label === "string" && value.label.trim()) frame.label = value.label.slice(0, APP_FRAME_LIMITS.labelChars);
   const variantOf = identifier(value.variantOf);
   if (variantOf) frame.variantOf = variantOf;
+  return true;
+}
+
+/** A component card frame's fields (6a, S396). Recomputes box from viewport and scale. */
+function parseComponentFields(frame: DesignFrame, value: Record<string, unknown>): boolean {
+  if (!isAppRoot(value.appRoot)) return false;
+  if (!isComponentCanvasFile(value.componentFile)) return false;
+  if (!isComponentExportName(value.exportName)) return false;
+  const viewport = value.viewport;
+  if (!isRecord(viewport) || !isComponentViewportWidth(viewport.width) || !isComponentViewportHeight(viewport.height)) return false;
+  if (!isAppScale(value.scale)) return false;
+  frame.appRoot = value.appRoot;
+  frame.componentFile = value.componentFile;
+  frame.exportName = value.exportName;
+  frame.viewport = { width: viewport.width, height: viewport.height };
+  frame.scale = fitAppScale(frame.viewport, value.scale, DESIGN_CANVAS_LIMITS.maxSize);
+  const box = appFrameBox(frame.viewport, frame.scale);
+  frame.w = box.w;
+  frame.h = box.h;
+  if (value.colorScheme === "light" || value.colorScheme === "dark") frame.colorScheme = value.colorScheme;
+  if (typeof value.label === "string" && value.label.trim()) frame.label = value.label.slice(0, APP_FRAME_LIMITS.labelChars);
   return true;
 }
 

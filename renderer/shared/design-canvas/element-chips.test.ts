@@ -20,6 +20,7 @@ import {
   consistencyChipFrom,
   withConsistencyGroup,
   type DesignAdoptChip,
+  type DesignComponentsChip,
   type DesignConsistencyChip,
   type DesignDirectionsChip,
   type DesignDraftChip,
@@ -644,4 +645,59 @@ test("directions and adopt entries carry no picture, and their strings are bound
   assert.ok(entriesOf(block).every((entry) => !("picture" in entry)));
   assert.equal((directions!.title as string).length, 200);
   assert.ok(!designChipDetail(directionsChip({ title: `${long}\nx` })).includes("\n"));
+});
+
+test("Phase 6a (S396, S398): component provenance on element/error/text-edit chips and kind: components chip", () => {
+  const compElement = chip({
+    frameKind: "component",
+    route: undefined,
+    componentFile: "src/Button.canvas.tsx",
+    exportName: "Primary",
+    frameTitle: "Primary",
+    component: "Button",
+  });
+  assert.equal(elementChipLabel(compElement), "Button on Primary");
+  assert.match(designChipDetail(compElement), /src\/Button\.canvas\.tsx · Primary/u);
+
+  const compError: DesignErrorChip = {
+    kind: "error",
+    id: "err-c1",
+    origin: "page",
+    appRoot: "apps/web",
+    frameId: "c1",
+    frameTitle: "Primary",
+    componentFile: "src/Button.canvas.tsx",
+    exportName: "Primary",
+    message: "TypeError: boom",
+  };
+  assert.equal(designChipLabel(compError), "Error on Primary");
+  assert.match(designChipDetail(compError), /src\/Button\.canvas\.tsx · Primary/u);
+
+  const compEdit: DesignTextEditChip = {
+    ...compElement,
+    kind: "text-edit",
+    id: "te-c1",
+    changes: [{ before: "Save", after: "Submit" }],
+  };
+  assert.equal(designChipLabel(compEdit), "Text on Primary");
+
+  const compReq1: DesignComponentsChip = { kind: "components", id: "cc1", appRoot: "." };
+  const compReq2: DesignComponentsChip = { kind: "components", id: "cc2", appRoot: "apps/web" };
+  assert.equal(sameDesignChip(compReq1, { kind: "components", id: "cc3", appRoot: "." }), true);
+  assert.equal(sameDesignChip(compReq1, compReq2), false);
+  assert.equal(designChipLabel(compReq1), "Create component cards");
+  assert.equal(designChipLabel(compReq2), "Create component cards for apps/web");
+  assert.equal(emptyDesignChipsSentence([compReq1]), "Please create component cards for this app.");
+  assert.equal(emptyDesignChipsSentence([compReq1, compReq2]), "Please create component cards for these apps.");
+
+  const block = designElementsBlock([compElement, compError, compEdit, compReq1]);
+  const entries = entriesOf(block);
+  assert.equal(entries[0]!.componentFile, "src/Button.canvas.tsx");
+  assert.equal(entries[0]!.exportName, "Primary");
+  assert.equal(entries[1]!.componentFile, "src/Button.canvas.tsx");
+  assert.equal(entries[1]!.exportName, "Primary");
+  assert.equal(entries[2]!.componentFile, "src/Button.canvas.tsx");
+  assert.equal(entries[2]!.exportName, "Primary");
+  assert.equal(entries[3]!.kind, "components");
+  assert.equal(entries[3]!.appRoot, ".");
 });
