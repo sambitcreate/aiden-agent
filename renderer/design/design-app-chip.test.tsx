@@ -853,3 +853,36 @@ test("6a (m6): Component cards menu section triggers start, stop, restart, retry
   await until(() => assert.equal(screen.getByRole("button", { name: /^Live app:/u }).textContent, "Board · Not running"));
   assert.equal(calls.length > 0, true);
 });
+
+test("6b (S421): board installing phase shows Board · Installing…, menu status line, and Stop action", async () => {
+  const installingBoard = {
+    workspaceId: "ws",
+    appRoot: ".",
+    frameworkLabel: "Next.js",
+    phase: "installing" as const,
+    since: 1,
+    runtime: "bundled-vite" as const,
+    revision: 2,
+  };
+  const calls = mount(snapshot([status({ phase: "stopped", framework: "next", frameworkLabel: "Next.js" })]), {
+    "designApp:boardStatus:get": () => ({ workspaceId: "ws", boards: [installingBoard] }),
+    "designApp:boardStop": () => ({ ...installingBoard, phase: "stopped", revision: 3 }),
+  });
+
+  await until(() => {
+    const btn = screen.getByRole("button", { name: /^Live app:/u });
+    assert.equal(btn.textContent, "Board · Installing…");
+    assert.equal(btn.getAttribute("aria-label"), "Live app: Components, installing runtime");
+  });
+
+  const menu = await openMenu();
+  const section = within(menu).getByRole("group", { name: "Component cards" });
+  assert.ok((section.textContent ?? "").includes("Installing component board runtime…"));
+  const items = within(section).getAllByRole("menuitem").map((el) => el.textContent);
+  assert.deepEqual(items, ["Stop"]);
+
+  await act(async () => {
+    fireEvent.click(within(section).getByRole("menuitem", { name: "Stop" }));
+  });
+  assert.equal(calls.some((c) => c.channel === "designApp:boardStop"), true);
+});

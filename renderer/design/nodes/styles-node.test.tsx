@@ -602,3 +602,141 @@ test("flag off: the node asks nothing", async () => {
   assert.equal(calls.some((call) => call.channel === "designCanvas:designSystem"), false);
 });
 
+// ── 6b (S427-S430): DESIGN.md component links ──
+
+const sampleRefs = [
+  { file: "src/components/Button.canvas.tsx", exportName: "Primary", componentName: "button-primary", status: "ok" as const },
+  { file: "src/components/Missing.canvas.tsx", componentName: "Missing", status: "missing" as const },
+  { file: "src/components/Secret.canvas.tsx", componentName: "Secret", status: "unreadable" as const },
+  { file: "src/components/Card.canvas.tsx", componentName: "Card", status: "ok" as const },
+];
+
+test("6b (S427/n4): unentered Styles frame draws component ref statuses without interactive buttons", () => {
+  render(<Frame read={ready(okReply({ componentRefs: sampleRefs }))} />);
+  assert.ok(screen.getByText("src/components/Button.canvas.tsx#Primary"));
+  assert.ok(screen.getByText("File not found"));
+  assert.ok(screen.getByText("Can't read file"));
+  assert.ok(screen.getByText("src/components/Card.canvas.tsx"));
+  assert.equal(within(region()).queryAllByRole("button").length, 0, "unentered frame has no buttons");
+});
+
+test("6b (S428/m3): entered Components section shares one roving Tab stop across ref buttons and token properties", () => {
+  const cardIds = new Map<string, string[]>([["src/components/Card.canvas.tsx#", ["card-existing"]]]);
+  render(
+    <Frame
+      entered
+      read={ready(okReply({ componentRefs: sampleRefs }))}
+      componentCards={{
+        frameIds: (file, exportName) => cardIds.get(`${file}#${exportName ?? ""}`) ?? [],
+        activate: async () => {},
+      }}
+    />,
+  );
+  const section = screen.getByRole("heading", { name: "Components" }).closest("section")!;
+  const items = within(section).getAllByRole("button");
+  // Order: matched ref Button.canvas.tsx#Primary -> 2 YAML properties -> unmatched ref Card.canvas.tsx
+  assert.equal(items.length, 4);
+  assert.equal(items[0]!.getAttribute("aria-label"), "Show cards for src/components/Button.canvas.tsx#Primary");
+  assert.equal(items[3]!.getAttribute("aria-label"), "Focus cards for Card (src/components/Card.canvas.tsx)");
+  assert.deepEqual(
+    items.map((el) => el.tabIndex),
+    [0, -1, -1, -1],
+    "single Tab stop for the entire Components section",
+  );
+  act(() => items[0]!.focus());
+  fireEvent.keyDown(items[0]!, { key: "ArrowDown", code: "ArrowDown" });
+  assert.equal(document.activeElement, items[1]);
+  fireEvent.keyDown(items[1]!, { key: "End", code: "End" });
+  assert.equal(document.activeElement, items[3]);
+  assert.equal(items[3]!.tabIndex, 0);
+});
+
+test("6b (m4/M6/n-r2-3/S319): clicking Show cards uses aria-disabled while in flight, blocks double-click, traps non-cmd keys, and refreshes on enter and settle", async () => {
+  let resolveActivate!: () => void;
+  const activations: Array<[string, string | undefined]> = [];
+  const left: string[] = [];
+  let refreshes = 0;
+
+  const { rerender } = render(
+    <Frame
+      entered={false}
+      read={ready(okReply({ componentRefs: sampleRefs }))}
+      onLeave={() => left.push("leave")}
+      onRefreshRead={() => {
+        refreshes += 1;
+      }}
+      componentCards={{
+        frameIds: () => [],
+        activate: (file, exportName) => {
+          activations.push([file, exportName]);
+          return new Promise<void>((resolve) => {
+            resolveActivate = resolve;
+          });
+        },
+      }}
+    />,
+  );
+  assert.equal(refreshes, 0);
+
+  // Entering triggers an immediate refresh read (M6).
+  rerender(
+    <Frame
+      entered
+      read={ready(okReply({ componentRefs: sampleRefs }))}
+      onLeave={() => left.push("leave")}
+      onRefreshRead={() => {
+        refreshes += 1;
+      }}
+      componentCards={{
+        frameIds: () => [],
+        activate: (file, exportName) => {
+          activations.push([file, exportName]);
+          return new Promise<void>((resolve) => {
+            resolveActivate = resolve;
+          });
+        },
+      }}
+    />,
+  );
+  assert.equal(refreshes, 1, "entering Styles frame refreshes DESIGN.md ref statuses");
+
+  const showBtn = screen.getByRole("button", { name: "Show cards for src/components/Button.canvas.tsx#Primary" });
+  // S319: non-⌘ keys on a focused ref button never bubble to the canvas.
+  let leakedToDocument = false;
+  const listener = () => {
+    leakedToDocument = true;
+  };
+  document.addEventListener("keydown", listener);
+  fireEvent.keyDown(showBtn, { key: "Backspace", code: "Backspace" });
+  document.removeEventListener("keydown", listener);
+  assert.equal(leakedToDocument, false, "non-modifier key stays trapped inside entered Styles frame");
+
+  // Click starts activation: aria-disabled keeps Tab stop (n-r2-3), second click ignored (m4).
+  fireEvent.click(showBtn);
+  assert.deepEqual(activations, [["src/components/Button.canvas.tsx", "Primary"]]);
+  assert.deepEqual(left, ["leave"]);
+  assert.equal(showBtn.getAttribute("aria-disabled"), "true");
+  assert.equal(showBtn.hasAttribute("disabled"), false);
+  fireEvent.click(showBtn);
+  assert.equal(activations.length, 1, "double-click while in flight is ignored");
+
+  await act(async () => {
+    resolveActivate();
+  });
+  await waitFor(() => assert.equal(showBtn.getAttribute("aria-disabled"), null));
+  assert.equal(refreshes, 2, "settling activation refreshes DESIGN.md ref statuses");
+});
+
+test("6b (m9): lint-failed DESIGN.md still surfaces componentRefs with interactive Show cards buttons", () => {
+  const lintFailed: Reply = {
+    status: "parse-error",
+    appRoot: "web",
+    path: "web/DESIGN.md",
+    findings: [{ severity: "error", rule: "yaml", message: "Bad YAML block." }],
+    componentRefs: [{ file: "src/components/Card.canvas.tsx", componentName: "Card", status: "ok" }],
+  };
+  render(<Frame entered read={ready(lintFailed)} />);
+  assert.ok(screen.getByRole("button", { name: "Show cards for Card (src/components/Card.canvas.tsx)" }));
+  assert.ok(screen.getByText("Bad YAML block."));
+});
+

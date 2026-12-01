@@ -358,7 +358,7 @@ export function ComponentCardPicker({
           </p>
         ) : "error" in answer ? (
           <p role="status" className="text-small text-secondary">
-            {answer.error === "no-app" ? "No Vite React app in this workspace" : PLACE_ERRORS.unavailable}
+            {answer.error === "no-app" ? "No Vite or Next.js React app in this workspace" : PLACE_ERRORS.unavailable}
           </p>
         ) : discovery && discovery.status !== "ok" ? (
           <p role="status" className="text-small text-secondary">

@@ -103,6 +103,10 @@ test("componentNodeOverlay maps board phases, 6-live cap, and live-off flag accu
     action: "start",
   });
   assert.equal(componentNodeOverlay({ designLive: true, live: true, board: board({ phase: "consent" }), mountResult: null })?.title, "Waiting for approval");
+  assert.deepEqual(componentNodeOverlay({ designLive: true, live: true, board: board({ phase: "installing", runtime: "bundled-vite" }), mountResult: null }), {
+    title: "Installing…",
+    detail: "Installing the component board runtime.",
+  });
   assert.equal(componentNodeOverlay({ designLive: true, live: true, board: board({ phase: "starting" }), mountResult: null })?.title, "Starting…");
   const crashed = componentNodeOverlay({
     designLive: true,
@@ -143,6 +147,11 @@ test("ComponentNodeView renders Start board when stopped, Retry + Fix with Aiden
   assert.match(crashedHtml, /Crashed/);
   assert.match(crashedHtml, /Retry/);
   assert.match(crashedHtml, /Fix with Aiden/);
+
+  const installingHtml = renderWith({ workspaceId: "ws-1", boards: [board({ phase: "installing", runtime: "bundled-vite" })] }, true, true);
+  assert.match(installingHtml, /Installing…/);
+  assert.match(installingHtml, /Installing the component board runtime\./);
+  assert.doesNotMatch(installingHtml, /Start board|Retry/);
 
   const notLiveHtml = renderWith({ workspaceId: "ws-1", boards: [board()] }, true, false);
   assert.match(notLiveHtml, /Not live/);

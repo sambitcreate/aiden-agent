@@ -111,6 +111,9 @@ export function componentNodeOverlay(input: {
   if (board?.phase === "consent") {
     return { title: "Waiting for approval", detail: "Approve the component board card in chat to start." };
   }
+  if (board?.phase === "installing") {
+    return { title: "Installing…", detail: "Installing the component board runtime." };
+  }
   if (board?.phase === "starting") {
     return { title: "Starting…", detail: "Starting the component board server." };
   }

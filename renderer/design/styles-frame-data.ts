@@ -42,12 +42,20 @@ export function stylesFrameRoots(frames: readonly DesignFrame[], pageId: string)
  * design flag); unavailable otherwise, with nothing asked. A re-read keeps
  * the last reply on screen until its answer lands.
  */
-export function useDesignSystemRead(chatId: string, workspaceId: string, appRoot: string, enabled: boolean): DesignSystemRead {
+export function useDesignSystemRead(
+  chatId: string,
+  workspaceId: string,
+  appRoot: string,
+  enabled: boolean,
+  refreshTrigger = 0,
+): DesignSystemRead {
   const key = `${chatId}\u0000${workspaceId}\u0000${appRoot}`;
   const [state, setState] = React.useState<{ key: string; read: DesignSystemRead }>({ key, read: enabled ? LOADING : UNAVAILABLE });
+  const readFnRef = React.useRef<(() => void) | null>(null);
 
   React.useLayoutEffect(() => {
     if (!enabled) {
+      readFnRef.current = null;
       setState({ key, read: UNAVAILABLE });
       return;
     }
@@ -66,6 +74,7 @@ export function useDesignSystemRead(chatId: string, workspaceId: string, appRoot
           if (active && mine === generation) setState({ key, read: next });
         });
     };
+    readFnRef.current = read;
     setState((current) => (current.key === key && current.read.status === "ready" ? current : { key, read: LOADING }));
     const stop = designCanvasApi.onDesignSystemChanged((event) => {
       if (event.workspaceId === workspaceId && event.appRoot === appRoot) read();
@@ -73,9 +82,15 @@ export function useDesignSystemRead(chatId: string, workspaceId: string, appRoot
     read();
     return () => {
       active = false;
+      if (readFnRef.current === read) readFnRef.current = null;
       stop();
     };
   }, [enabled, key, chatId, workspaceId, appRoot]);
+
+  React.useEffect(() => {
+    if (!enabled || refreshTrigger <= 0) return;
+    readFnRef.current?.();
+  }, [enabled, refreshTrigger]);
 
   if (!enabled) return UNAVAILABLE;
   // A reply for the key this hook showed before is never this key's.

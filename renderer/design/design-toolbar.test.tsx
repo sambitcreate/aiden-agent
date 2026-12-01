@@ -95,7 +95,33 @@ test("6a (S398): Add ▸ Component cards… is hidden when designLive is false",
   assert.equal(menu.textContent?.includes("Component cards…"), false);
 });
 
-test("6a (n6): when workspace has no Vite React app, Component cards… is focusable aria-disabled with reason sublabel", async () => {
+test("6a/6b (n6): when workspace has no Vite or Next.js React app, Component cards… is focusable aria-disabled with reason sublabel", async () => {
+  renderToolbar({
+    designLive: true,
+    snapshot: {
+      workspaceId: "ws",
+      target: "single",
+      apps: [],
+      candidates: [{ appRoot: ".", framework: "gatsby", frameworkLabel: "Gatsby", script: "dev" }],
+      chosen: [],
+    },
+  });
+  // Allow status snapshot to settle
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 30)));
+  await openAddMenu();
+  const item = await until(() => screen.getByRole("menuitem", { name: /Component cards…/u }));
+  assert.equal(item.getAttribute("aria-disabled"), "true", "disabled state uses aria-disabled so item stays keyboard-focusable");
+  assert.equal(item.hasAttribute("data-disabled"), false, "not skipped by Radix disabled attr");
+  assert.match(item.textContent ?? "", /No Vite or Next\.js React app in this workspace/);
+
+  // Clicking it does not open the picker
+  await act(async () => {
+    fireEvent.click(item);
+  });
+  assert.equal(screen.queryByRole("dialog", { name: "Add component cards" }), null);
+});
+
+test("6b: when workspace has a Next.js app, selecting Add ▸ Component cards… opens ComponentCardPicker", async () => {
   renderToolbar({
     designLive: true,
     snapshot: {
@@ -106,19 +132,14 @@ test("6a (n6): when workspace has no Vite React app, Component cards… is focus
       chosen: [],
     },
   });
-  // Allow status snapshot to settle
   await act(() => new Promise<void>((resolve) => setTimeout(resolve, 30)));
   await openAddMenu();
   const item = await until(() => screen.getByRole("menuitem", { name: /Component cards…/u }));
-  assert.equal(item.getAttribute("aria-disabled"), "true", "disabled state uses aria-disabled so item stays keyboard-focusable");
-  assert.equal(item.hasAttribute("data-disabled"), false, "not skipped by Radix disabled attr");
-  assert.match(item.textContent ?? "", /No Vite React app in this workspace/);
-
-  // Clicking it does not open the picker
+  assert.equal(item.getAttribute("aria-disabled"), null);
   await act(async () => {
     fireEvent.click(item);
   });
-  assert.equal(screen.queryByRole("dialog", { name: "Add component cards" }), null);
+  await until(() => screen.getByRole("dialog", { name: "Add component cards" }));
 });
 
 test("6a (S398): when workspace has a Vite app, selecting Add ▸ Component cards… opens ComponentCardPicker", async () => {

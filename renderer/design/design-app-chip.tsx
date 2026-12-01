@@ -245,7 +245,7 @@ export function designBoardStatusLine(board: DesignBoardStatus, problem?: Design
     case "starting":
       return "Starting…";
     case "installing":
-      return "Starting…";
+      return "Installing component board runtime…";
     case "consent":
       return "Waiting for your approval";
     case "crashed":
@@ -298,6 +298,16 @@ function boardFallbackChip(
       board: true,
       label: "Board · Approval",
       ariaLabel: "Live app: Components, waiting for approval",
+      tone: "busy",
+    };
+  }
+  const installing = boards.find((board) => board.phase === "installing");
+  if (installing) {
+    return {
+      ...model,
+      board: true,
+      label: "Board · Installing…",
+      ariaLabel: "Live app: Components, installing runtime",
       tone: "busy",
     };
   }
@@ -588,7 +598,7 @@ export function DesignAppStatusChip({
     const list: Array<{ label: string; run: () => void }> = [];
     if (designLive && board.phase === "crashed") list.push({ label: "Fix with Aiden", run: () => fixBoardWithAiden(board) });
     if (board.phase === "stopped") list.push({ label: "Start", run: () => void actBoard(board, "start") });
-    if (board.phase === "running" || board.phase === "starting" || board.phase === "consent") {
+    if (board.phase === "running" || board.phase === "starting" || board.phase === "installing" || board.phase === "consent") {
       list.push({ label: "Stop", run: () => void actBoard(board, "stop") });
     }
     if (board.phase === "running") list.push({ label: "Restart", run: () => void actBoard(board, "restart") });

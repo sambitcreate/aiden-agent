@@ -270,3 +270,22 @@ test("flag off: nothing is read or watched", async () => {
     [],
   );
 });
+
+test("6b (M6): incrementing refreshTrigger re-reads DESIGN.md in place without dropping the current reply", async () => {
+  const api = designSystemApi({ hold: true });
+  const calls = installBotTestIpc({ "designCanvas:designSystem": api.handler });
+  const { result, rerender } = renderHook(({ trigger }) => useDesignSystemRead("chat-1", "ws-1", "web", true, trigger), {
+    initialProps: { trigger: 0 },
+  });
+  await waitFor(() => assert.equal(api.held.length, 1));
+  await act(async () => api.held[0]!());
+  await waitFor(() => assert.equal(hashOf(result.current), "h1"));
+
+  rerender({ trigger: 1 });
+  await waitFor(() => assert.equal(api.held.length, 2));
+  assert.equal(hashOf(result.current), "h1", "keeps previous reply visible while refresh is in flight");
+  assert.equal(reads(calls).length, 2);
+
+  await act(async () => api.held[1]!());
+  await waitFor(() => assert.equal(hashOf(result.current), "h2"));
+});

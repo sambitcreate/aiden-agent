@@ -31,6 +31,7 @@ import {
   stylesModel,
   type CssVarSnapshot,
   type StylesColor,
+  type StylesComponentRef,
   type StylesModel,
   type StylesProseBlock,
 } from "../../shared/design-canvas/styles-frame";
@@ -100,6 +101,13 @@ export type StylesFrameProps = {
   measure?: FontMeasurer;
   /** Tests: the page's root variables; the bridge's `tokens-read` otherwise. */
   readVars?(frameId: string): Promise<LiveVars | null>;
+  /** 6b (S397, m4): component card presence lookup & place-or-focus action for DESIGN.md links. */
+  componentCards?: {
+    frameIds(file: string, exportName?: string): string[];
+    activate(file: string, exportName?: string): Promise<void>;
+  };
+  /** 6b (M6): triggers an in-place DESIGN.md re-read on enter transition and after link actions. */
+  onRefreshRead?(): void;
 };
 
 type ChipTarget = { chatId: string; workspaceId: string; announce(text: string): void };
@@ -441,42 +449,187 @@ function LengthSection({
   );
 }
 
-function ComponentsSection({ model, entered, add }: { model: StylesModel; entered: boolean; add(token: string, value: string): void }) {
-  const keys = model.components.flatMap((component) => component.properties.map((property) => `components.${component.name}.${property.name}`));
+const componentRefKey = (ref: StylesComponentRef) => `componentRef:${ref.file}#${ref.exportName ?? ""}`;
+
+function ComponentRefRow({
+  refItem,
+  showComponentName,
+  componentCards,
+  busy,
+  onActivate,
+}: {
+  refItem: StylesComponentRef;
+  showComponentName: boolean;
+  componentCards?: StylesFrameProps["componentCards"];
+  busy: boolean;
+  onActivate(refItem: StylesComponentRef): void;
+}) {
+  const section = React.useContext(SectionContext);
+  const itemKey = componentRefKey(refItem);
+  const displayPath = refItem.exportName ? `${refItem.file}#${refItem.exportName}` : refItem.file;
+  const displayName = showComponentName && refItem.componentName ? `${refItem.componentName} (${displayPath})` : displayPath;
+
+  let trailing: React.ReactNode;
+  if (refItem.status === "missing") {
+    trailing = <span className="shrink-0 text-small text-tertiary">File not found</span>;
+  } else if (refItem.status === "unreadable") {
+    trailing = <span className="shrink-0 text-small text-tertiary">Can&apos;t read file</span>;
+  } else {
+    const existingIds = componentCards?.frameIds(refItem.file, refItem.exportName) ?? [];
+    const label = existingIds.length > 0 ? "Focus cards" : "Show cards";
+    trailing = section.entered ? (
+      <Button
+        size="small"
+        variant="muted"
+        data-styles-item=""
+        tabIndex={section.stop === itemKey ? 0 : -1}
+        onFocus={() => section.setStop(itemKey)}
+        aria-disabled={busy || undefined}
+        aria-label={`${label} for ${displayName}`}
+        onClick={() => {
+          if (busy) return;
+          onActivate(refItem);
+        }}
+      >
+        {label}
+      </Button>
+    ) : (
+      <Button asChild size="small" variant="muted">
+        <span>{label}</span>
+      </Button>
+    );
+  }
+
+  return (
+    <div data-component-ref="" className="flex min-w-0 items-center justify-between gap-2 px-2 py-1">
+      <span className="flex min-w-0 flex-col">
+        {showComponentName && refItem.componentName ? (
+          <span className="min-w-0 truncate text-small font-medium text-primary">{refItem.componentName}</span>
+        ) : null}
+        <span className="min-w-0 truncate font-mono text-small text-secondary">{displayPath}</span>
+      </span>
+      {trailing}
+    </div>
+  );
+}
+
+function ComponentsSection({
+  model,
+  entered,
+  add,
+  componentCards,
+  busyRefs,
+  onActivateRef,
+}: {
+  model: StylesModel;
+  entered: boolean;
+  add(token: string, value: string): void;
+  componentCards?: StylesFrameProps["componentCards"];
+  busyRefs: ReadonlySet<string>;
+  onActivateRef(refItem: StylesComponentRef): void;
+}) {
+  // Match refs whose componentName matches a YAML component group; keep the rest in a Component cards list.
+  const refsByComponent = new Map<string, StylesComponentRef[]>();
+  const componentLookup = new Map<string, string>();
+  for (const component of model.components) {
+    componentLookup.set(component.name.toLowerCase(), component.name);
+  }
+  const unmatchedRefs: StylesComponentRef[] = [];
+  for (const refItem of model.componentRefs) {
+    const matched = refItem.componentName ? componentLookup.get(refItem.componentName.toLowerCase()) : undefined;
+    if (matched) {
+      const list = refsByComponent.get(matched) ?? [];
+      list.push(refItem);
+      refsByComponent.set(matched, list);
+    } else {
+      unmatchedRefs.push(refItem);
+    }
+  }
+
+  // Exact DOM order of interactive items so ArrowUp/ArrowDown and single Tab stop match visual order (m3).
+  const keys: string[] = [];
+  for (const component of model.components) {
+    for (const refItem of refsByComponent.get(component.name) ?? []) {
+      if (refItem.status === "ok") keys.push(componentRefKey(refItem));
+    }
+    for (const property of component.properties) {
+      keys.push(`components.${component.name}.${property.name}`);
+    }
+  }
+  for (const refItem of unmatchedRefs) {
+    if (refItem.status === "ok") keys.push(componentRefKey(refItem));
+  }
+
   return (
     <Section title="Components" keys={keys} entered={entered}>
-      {model.components.length === 0 ? (
+      {model.components.length === 0 && model.componentRefs.length === 0 ? (
         <Empty>No component tokens in DESIGN.md.</Empty>
       ) : (
-        model.components.map((component) => (
-          <div key={component.name} className="flex flex-col gap-1">
-            <h4 className="px-1 font-mono text-small text-tertiary">{component.name}</h4>
-            {component.properties.length === 0 ? (
-              <Empty>No properties.</Empty>
-            ) : (
-              <div className="flex flex-col gap-1 rounded-lg bg-well p-2">
-                {component.properties.map((property) => {
-                  const token = `components.${component.name}.${property.name}`;
-                  const unresolved = property.kind === "unresolved";
-                  return (
-                    <Item
-                      key={token}
-                      itemKey={token}
-                      label={`Change ${token}, ${property.value}${unresolved ? ", not found" : ""}`}
-                      onActivate={() => add(token, property.value)}
-                    >
-                      {property.hex ? <Swatch hex={property.hex} alpha={property.hex.length === 9} small /> : null}
-                      <span className="min-w-0 flex-1 truncate font-mono text-small text-primary">{property.name}</span>{" "}
-                      <span className="min-w-0 truncate font-mono text-small text-secondary">{property.value}</span>
-                      {unresolved ? " " : null}
-                      {unresolved ? <span className="shrink-0 text-small text-tertiary">not found</span> : null}
-                    </Item>
-                  );
-                })}
+        <>
+          {model.components.map((component) => {
+            const matchedRefs = refsByComponent.get(component.name) ?? [];
+            return (
+              <div key={component.name} className="flex flex-col gap-1">
+                <h4 className="px-1 font-mono text-small text-tertiary">{component.name}</h4>
+                {matchedRefs.length > 0 ? (
+                  <div className="flex flex-col gap-1 rounded-lg bg-well p-1.5">
+                    {matchedRefs.map((refItem) => (
+                      <ComponentRefRow
+                        key={componentRefKey(refItem)}
+                        refItem={refItem}
+                        showComponentName={false}
+                        componentCards={componentCards}
+                        busy={busyRefs.has(componentRefKey(refItem))}
+                        onActivate={onActivateRef}
+                      />
+                    ))}
+                  </div>
+                ) : null}
+                {component.properties.length === 0 ? (
+                  matchedRefs.length === 0 ? <Empty>No properties.</Empty> : null
+                ) : (
+                  <div className="flex flex-col gap-1 rounded-lg bg-well p-2">
+                    {component.properties.map((property) => {
+                      const token = `components.${component.name}.${property.name}`;
+                      const unresolved = property.kind === "unresolved";
+                      return (
+                        <Item
+                          key={token}
+                          itemKey={token}
+                          label={`Change ${token}, ${property.value}${unresolved ? ", not found" : ""}`}
+                          onActivate={() => add(token, property.value)}
+                        >
+                          {property.hex ? <Swatch hex={property.hex} alpha={property.hex.length === 9} small /> : null}
+                          <span className="min-w-0 flex-1 truncate font-mono text-small text-primary">{property.name}</span>{" "}
+                          <span className="min-w-0 truncate font-mono text-small text-secondary">{property.value}</span>
+                          {unresolved ? " " : null}
+                          {unresolved ? <span className="shrink-0 text-small text-tertiary">not found</span> : null}
+                        </Item>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-        ))
+            );
+          })}
+          {unmatchedRefs.length > 0 ? (
+            <div className="flex flex-col gap-1">
+              <h4 className="px-1 text-small text-tertiary">Component cards</h4>
+              <div className="flex flex-col gap-1 rounded-lg bg-well p-1.5">
+                {unmatchedRefs.map((refItem) => (
+                  <ComponentRefRow
+                    key={componentRefKey(refItem)}
+                    refItem={refItem}
+                    showComponentName
+                    componentCards={componentCards}
+                    busy={busyRefs.has(componentRefKey(refItem))}
+                    onActivate={onActivateRef}
+                  />
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </>
       )}
     </Section>
   );
@@ -574,7 +727,7 @@ function SectionCounts({ model }: { model: StylesModel }) {
     ["Typography", model.type.length],
     ["Rounded", model.rounded.length],
     ["Spacing", model.spacing.length],
-    ["Components", model.components.length],
+    ["Components", model.components.length > 0 ? model.components.length : model.componentRefs.length],
     ["Guidance", model.prose.overview.length + model.prose.dosAndDonts.length],
     ["Findings", model.findings.length],
   ];
@@ -712,6 +865,8 @@ export function StylesFrame({
   titleSlot,
   measure,
   readVars = readLiveVars,
+  componentCards,
+  onRefreshRead,
 }: StylesFrameProps) {
   const appRoot = frame.appRoot ?? ".";
   const label = frame.title || appRoot;
@@ -720,10 +875,28 @@ export function StylesFrame({
   const missing = reply?.status === "missing";
   const vars = useLiveVars(missing && liveFrame ? liveFrame.frameId : null, readVars);
   const bodyRef = React.useRef<HTMLDivElement | null>(null);
+  const busyRefsRef = React.useRef<Set<string>>(new Set());
+  const [busyRefs, setBusyRefs] = React.useState<ReadonlySet<string>>(() => new Set());
 
   const [said, setSaid] = React.useState("");
   // The same words twice still change the live region, so a second refusal is heard.
   const announce = React.useCallback((text: string) => setSaid((previous) => (previous === text ? `${text}\u00a0` : text)), []);
+
+  const activateRef = React.useCallback(
+    (refItem: StylesComponentRef) => {
+      const key = componentRefKey(refItem);
+      if (busyRefsRef.current.has(key)) return;
+      busyRefsRef.current.add(key);
+      setBusyRefs(new Set(busyRefsRef.current));
+      onLeave();
+      void Promise.resolve(componentCards?.activate(refItem.file, refItem.exportName)).finally(() => {
+        busyRefsRef.current.delete(key);
+        setBusyRefs(new Set(busyRefsRef.current));
+        onRefreshRead?.();
+      });
+    },
+    [componentCards, onLeave, onRefreshRead],
+  );
 
   // The gesture's chat and workspace are the ones drawn now; the chip ticket is taken in `addChip`, before anything waits.
   const target: ChipTarget = { chatId, workspaceId, announce };
@@ -739,17 +912,18 @@ export function StylesFrame({
     focusRegionEntry("composer")?.focus();
   };
 
-  // Entering moves focus to the first section's stop (S242).
+  // Entering moves focus to the first section's stop (S242) and refreshes DESIGN.md ref status (M6).
   const wasEntered = React.useRef(entered);
   React.useLayoutEffect(() => {
     const before = wasEntered.current;
     wasEntered.current = entered;
     if (!entered || before) return;
+    onRefreshRead?.();
     const body = bodyRef.current;
     if (!body) return;
     const first = body.querySelector<HTMLElement>('[data-styles-item][tabindex="0"], [data-styles-entry]');
     (first ?? body).focus({ preventScroll: true });
-  }, [entered]);
+  }, [entered, onRefreshRead]);
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (!entered) return;
@@ -788,7 +962,14 @@ export function StylesFrame({
         <TypeSection model={model} entered={entered} measure={measure} add={addToken} />
         <LengthSection title="Rounded" empty="No rounded tokens in DESIGN.md." rows={model.rounded} kind="radius" entered={entered} add={addToken} />
         <LengthSection title="Spacing" empty="No spacing tokens in DESIGN.md." rows={model.spacing} kind="spacing" entered={entered} add={addToken} />
-        <ComponentsSection model={model} entered={entered} add={addToken} />
+        <ComponentsSection
+          model={model}
+          entered={entered}
+          add={addToken}
+          componentCards={componentCards}
+          busyRefs={busyRefs}
+          onActivateRef={activateRef}
+        />
         <GuidanceSection model={model} />
         <FindingsSection findings={model.findings} />
       </>
@@ -799,6 +980,16 @@ export function StylesFrame({
     body = (
       <>
         <p className="px-1 text-regular text-primary">{designMdStatusWords(reply.status) ?? CANT_SHOW}</p>
+        {model.componentRefs.length > 0 && !zoomedOut ? (
+          <ComponentsSection
+            model={model}
+            entered={entered}
+            add={addToken}
+            componentCards={componentCards}
+            busyRefs={busyRefs}
+            onActivateRef={activateRef}
+          />
+        ) : null}
         {model.findings.length > 0 && !zoomedOut ? <FindingsSection findings={model.findings} /> : null}
       </>
     );
@@ -839,12 +1030,25 @@ export function StylesNode({ id, data, selected }: NodeProps<DesignNode>) {
   const { designLive } = useAppCapabilities();
   const { frame } = data;
   const appRoot = frame.appRoot ?? ".";
-  const read = useDesignSystemRead(canvas.chatId, canvas.workspaceId, appRoot, designLive);
+  const [refreshTrigger, setRefreshTrigger] = React.useState(0);
+  const onRefreshRead = React.useCallback(() => setRefreshTrigger((n) => n + 1), []);
+  const read = useDesignSystemRead(canvas.chatId, canvas.workspaceId, appRoot, designLive, refreshTrigger);
   const zoomedOut = useStore((state) => (state.transform[2] || 1) < DESIGN_LIVE_MIN_ZOOM);
   const missing = read.status === "ready" && read.reply.status === "missing";
   // A frame stays live (drawn) while its app is stopped, so the variables come only from an app main says is running.
   const apps = useDesignAppsSnapshot(canvas.chatId, designLive);
   const running = apps?.apps.some((app) => app.appRoot === appRoot && app.phase === "running") === true;
+  const { componentCardFrameIds, activateComponentCards } = canvas;
+  const componentCards = React.useMemo(
+    () =>
+      componentCardFrameIds && activateComponentCards
+        ? {
+            frameIds: (file: string, exportName?: string) => componentCardFrameIds(appRoot, file, exportName),
+            activate: (file: string, exportName?: string) => activateComponentCards(appRoot, file, exportName),
+          }
+        : undefined,
+    [appRoot, componentCardFrameIds, activateComponentCards],
+  );
   return (
     <>
       <DesignNodeResizer selected={selected} minWidth={STYLES_MIN_BOX.w} minHeight={STYLES_MIN_BOX.h} />
@@ -862,6 +1066,8 @@ export function StylesNode({ id, data, selected }: NodeProps<DesignNode>) {
         onLeave={() => canvas.leave(id)}
         onRemove={() => canvas.remove(id)}
         titleSlot={<FrameTitle frame={frame} />}
+        componentCards={componentCards}
+        onRefreshRead={onRefreshRead}
       />
     </>
   );

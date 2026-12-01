@@ -157,7 +157,11 @@ function isBoardRequest(request: unknown): request is DesignBoardConsentRequest 
     typeof candidate.appRoot === "string" &&
     typeof candidate.frameworkLabel === "string" &&
     typeof candidate.runCommand === "string" &&
-    candidate.runtime === "app-vite" &&
+    (candidate.runtime === "app-vite" || candidate.runtime === "bundled-vite") &&
+    (candidate.installCommand === undefined || typeof candidate.installCommand === "string") &&
+    (candidate.packages === undefined ||
+      (Array.isArray(candidate.packages) &&
+        candidate.packages.every((entry) => typeof entry?.name === "string" && typeof entry.version === "string"))) &&
     Array.isArray(candidate.launchFiles) &&
     candidate.launchFiles.every((file) => typeof file === "string")
   );
@@ -336,6 +340,29 @@ function DesignBoardConsentCard({ request, stacked = false }: { request: DesignB
         onScroll={measure}
         className={`${stacked ? "max-h-[25vh]" : "max-h-[50vh]"} min-w-0 overflow-y-auto rounded-control pl-5.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring`}
       >
+        {request.installCommand ? (
+          <>
+            <ScriptWell label="Installs" text={request.installCommand} />
+            {request.packages && request.packages.length > 0 ? (
+              <p className="mt-1.5 text-small break-words text-secondary">
+                {request.packages.map((pkg, index) => (
+                  <React.Fragment key={pkg.name}>
+                    {index > 0 ? ", " : null}
+                    <span className="font-mono">
+                      {consentDisplayText(pkg.name)} {consentDisplayText(pkg.version)}
+                    </span>
+                  </React.Fragment>
+                ))}
+              </p>
+            ) : null}
+            <p className="mt-1 text-small text-tertiary">
+              {DESIGN_APP_SCAFFOLD_NETWORK} {DESIGN_APP_SCAFFOLD_NO_SCRIPTS}
+            </p>
+            <p className="mt-1 text-small text-tertiary">
+              Saved once in Aiden&apos;s app data (never inside your workspace).
+            </p>
+          </>
+        ) : null}
         <ScriptWell label="Runs" text={request.runCommand} />
         {request.launchFiles.length > 0 ? (
           <p className="mt-2 text-small break-words text-secondary">

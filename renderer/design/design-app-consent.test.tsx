@@ -549,3 +549,53 @@ test("6a (S397): the board consent card shows command and launchFiles, focuses N
     ],
   );
 });
+
+test("6b (S421): bundled-vite board consent card shows npm ci, pinned packages, no-scripts + userData disclosures, focuses Not now, and answers Allow", async () => {
+  const calls = installBotTestIpc({ "designApp:consentAnswer": () => true });
+  render(<ChatSlot chatId="chat-1" />);
+  ask({
+    kind: "board",
+    requestId: "b-next-1",
+    chatId: "chat-1",
+    workspaceId: "ws",
+    appRoot: ".",
+    packageName: "@acme/next-app",
+    frameworkLabel: "Next.js",
+    reason: "install",
+    runtime: "bundled-vite",
+    installCommand: "npm ci --ignore-scripts --no-audit --no-fund",
+    packages: [
+      { name: "vite", version: "8.3.5" },
+      { name: "@vitejs/plugin-react", version: "6.0.3" },
+    ],
+    runCommand: "node design-board-runner.mjs",
+    launchFiles: ["tsconfig.json", ".aiden/canvas/setup.tsx"],
+  });
+
+  const shown = await screen.findByRole("group", { name: "Start Next.js component board?" });
+  const text = shown.textContent ?? "";
+  for (const expected of [
+    "npm ci --ignore-scripts --no-audit --no-fund",
+    "vite 8.3.5",
+    "@vitejs/plugin-react 6.0.3",
+    "Downloads these from the npm registry with your npm settings.",
+    "The packages' install scripts don't run.",
+    "Saved once in Aiden's app data (never inside your workspace).",
+    "node design-board-runner.mjs",
+    "tsconfig.json",
+    ".aiden/canvas/setup.tsx",
+    "component board then runs this app's own Vite config and component code",
+  ]) {
+    assert.ok(text.includes(expected), `shows ${expected}`);
+  }
+  assert.equal(text.includes("Installing runs your dependencies' install scripts."), false);
+
+  const notNow = within(shown).getByRole("button", { name: "Not now" });
+  await waitFor(() => assert.equal(document.activeElement, notNow), { timeout: 500 });
+  fireEvent.click(within(shown).getByRole("button", { name: "Allow" }));
+  await waitFor(() => assert.ok(screen.getByText("No card for chat-1")));
+  assert.deepEqual(
+    calls.filter((call) => call.channel === "designApp:consentAnswer").map((call) => call.args),
+    [["b-next-1", "allow"]],
+  );
+});

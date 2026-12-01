@@ -611,6 +611,66 @@ function LoadedDesignCanvas({
     (appRoot: string) => firstLiveAppFrame(doc.frames, pageId, live, appRoot),
     [doc.frames, pageId, live],
   );
+  // 6b (S397, m4): reactive lookup of component card frame IDs on the shown page for Styles frame Show/Focus cards.
+  const componentCardFrameIds = React.useCallback(
+    (appRoot: string, componentFile: string, exportName?: string): string[] => {
+      const ids: string[] = [];
+      for (const frame of doc.frames) {
+        if (frame.kind !== "component" || frame.pageId !== pageId) continue;
+        if ((frame.appRoot ?? ".") !== appRoot) continue;
+        if (frame.componentFile !== componentFile) continue;
+        if (exportName !== undefined && frame.exportName !== exportName) continue;
+        ids.push(frame.id);
+      }
+      return ids;
+    },
+    [doc.frames, pageId],
+  );
+  const activateComponentCards = React.useCallback(
+    async (appRoot: string, componentFile: string, exportName?: string): Promise<void> => {
+      const flushed = await flush();
+      if (!flushed) {
+        toast.error("The canvas couldn't be saved, so the component cards weren't added. Try again in a moment.");
+        return;
+      }
+      const viewSize =
+        viewSizeRef.current.w >= 1 && viewSizeRef.current.h >= 1 ? { ...viewSizeRef.current } : undefined;
+      let answer;
+      try {
+        answer = await designCanvasApi.placeComponents(chatId, {
+          appRoot,
+          componentFile,
+          ...(exportName ? { exportName } : {}),
+          pageId: pageIdRef.current,
+          ...(viewSize ? { viewSize } : {}),
+          evenIfRemoved: true,
+        });
+      } catch {
+        toast.error("Component cards can't be added right now.");
+        return;
+      }
+      if ("error" in answer) {
+        const message =
+          answer.error === "not-found"
+            ? "That component card file or export wasn't found."
+            : answer.error === "full"
+              ? "This page is full. Remove a frame or use another page."
+              : answer.error === "no-app"
+                ? "That app doesn't support live component cards."
+                : "Component cards can't be added right now.";
+        toast.error(message);
+        return;
+      }
+      const targetIds = [...new Set([...answer.placed, ...answer.already])];
+      if (targetIds.length === 0) {
+        toast.info("No component cards found in that file.");
+        return;
+      }
+      void designAppApi.boardStart(chatId, appRoot).catch(() => {});
+      setPendingFocus({ ids: targetIds, pageId: answer.pageId, own: true, select: true, at: Date.now() });
+    },
+    [chatId, flush],
+  );
   useForgetRemovedFrames(chatId, doc.frames);
   // 4b (S164, S182): an app frame showing an error is red in the minimap.
   const erroring = useAnyFrameError();
@@ -1819,6 +1879,8 @@ function LoadedDesignCanvas({
       workspaceId,
       stylesWatchFailed,
       firstLiveAppFrame: firstLiveApp,
+      componentCardFrameIds,
+      activateComponentCards,
       grant,
       live,
       entered,

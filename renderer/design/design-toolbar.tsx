@@ -144,7 +144,7 @@ export function DesignToolbar({
   const stylesApps = designLive && onAddStyles ? styleableApps(snapshot) : [];
   // An attached server or a canvas.json url app counts, whatever the target says (M6.4).
   const hasApp = !!snapshot && snapshot.target !== "unavailable" && (snapshot.apps.length > 0 || snapshot.candidates.length > 0);
-  const hasViteApp = hasViteBoardApp(snapshot);
+  const hasBoardApp = hasComponentBoardApp(snapshot);
   const [picking, setPicking] = React.useState(false);
   const [pickingComponents, setPickingComponents] = React.useState(false);
   const addRef = React.useRef<HTMLButtonElement | null>(null);
@@ -244,10 +244,10 @@ export function DesignToolbar({
           ) : null}
           {designLive && componentCards ? (
             <DropdownMenuItem
-              aria-disabled={!hasViteApp || undefined}
-              className={!hasViteApp ? "opacity-50" : undefined}
+              aria-disabled={!hasBoardApp || undefined}
+              className={!hasBoardApp ? "opacity-50" : undefined}
               onSelect={(event) => {
-                if (!hasViteApp) {
+                if (!hasBoardApp) {
                   event.preventDefault();
                   return;
                 }
@@ -256,7 +256,7 @@ export function DesignToolbar({
             >
               <span className="flex flex-col">
                 <span>Component cards…</span>
-                {hasViteApp ? null : <span className="text-small text-tertiary">No Vite React app in this workspace</span>}
+                {hasBoardApp ? null : <span className="text-small text-tertiary">No Vite or Next.js React app in this workspace</span>}
               </span>
             </DropdownMenuItem>
           ) : null}
@@ -303,21 +303,22 @@ export function DesignToolbar({
   );
 }
 
-const VITE_BOARD_FRAMEWORKS: ReadonlySet<FrameworkId> = new Set([
+const COMPONENT_BOARD_FRAMEWORKS: ReadonlySet<FrameworkId> = new Set([
   "vite",
   "tanstack-router",
   "react-router",
   "remix",
   "tanstack-start",
+  "next",
 ]);
 
-function hasViteBoardApp(snapshot: DesignAppsSnapshot | null | undefined): boolean {
+function hasComponentBoardApp(snapshot: DesignAppsSnapshot | null | undefined): boolean {
   if (!snapshot || snapshot.target === "unavailable") return false;
   for (const app of snapshot.apps) {
-    if (app.mock || (app.framework && VITE_BOARD_FRAMEWORKS.has(app.framework))) return true;
+    if (app.mock || (app.framework && COMPONENT_BOARD_FRAMEWORKS.has(app.framework))) return true;
   }
   for (const candidate of snapshot.candidates) {
-    if (candidate.mock || (candidate.framework && VITE_BOARD_FRAMEWORKS.has(candidate.framework))) return true;
+    if (candidate.mock || (candidate.framework && COMPONENT_BOARD_FRAMEWORKS.has(candidate.framework))) return true;
   }
   return false;
 }

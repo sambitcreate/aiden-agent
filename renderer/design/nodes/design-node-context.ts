@@ -114,6 +114,10 @@ export type DesignNodeContextValue = {
   duplicateAppPage(id: string): void;
   /** 6a (S396): Canvas-only duplicate of a component card frame (never copies files on disk). */
   duplicateComponentCard?(id: string): void;
+  /** 6b (S397, m4): Component card frame IDs currently on the shown page matching appRoot + componentFile (+ optional exportName). */
+  componentCardFrameIds?(appRoot: string, componentFile: string, exportName?: string): string[];
+  /** 6b (S397, m4): Unified place-or-focus action for DESIGN.md component card links. */
+  activateComponentCards?(appRoot: string, componentFile: string, exportName?: string): Promise<void>;
   /** 6a (UI m6): single workspace-level board snapshot shared across all mounted component cards. */
   boardSnapshot?: DesignBoardSnapshot | null;
   /** 5a (S224): Check consistency in an app frame's More menu; left out with live design off. */
