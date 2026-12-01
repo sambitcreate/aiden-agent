@@ -7,6 +7,7 @@ import { parseModelPreferencesPatch } from "../../renderer/shared/model-preferen
 import { parseAgentSliderSettingsPatch } from "../../renderer/shared/agent-slider.js";
 import { parseDictationDictionary } from "../../renderer/shared/dictation-dictionary.js";
 import { parseDictationPreferencePatch } from "../../renderer/shared/dictation-preferences.js";
+import { parseDictationHistoryPatch } from "../../renderer/shared/dictation-history.js";
 import { parseVoicePreferencePatch, parseVoiceProviderPatch } from "../../renderer/shared/voice-preferences.js";
 import { isUsageLimitWaitHours } from "../../renderer/shared/usage-limits.js";
 import { parseSpendingLimitsSettings } from "../../renderer/shared/spending.js";
@@ -78,6 +79,7 @@ export function parseSettingsPatch(patch: unknown, platform: NodeJS.Platform): P
   lenient("dictationSilenceStop", asBoolean);
   lenient("dictationCleanup", asBoolean);
   lenient("dictationSounds", asBoolean);
+  Object.assign(next, parseDictationHistoryPatch(p));
   lenient("showLocalModelReasoning", asBoolean);
   strict("compactionEngine", (value) => (isCompactionEngine(value) ? value : undefined), "Invalid compaction engine.");
   present("compactionModelOverrides", parseCompactionModelOverrides);

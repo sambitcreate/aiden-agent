@@ -39,6 +39,7 @@ import {
 } from "../../shared/voice-models";
 import { DictationShortcutSettings } from "./dictation-shortcut-settings";
 import { DictationDictionarySettings } from "./dictation-dictionary-settings";
+import { DictationHistorySettings } from "./dictation-history-settings";
 import { BuiltinProviderEditor } from "./builtin-provider-editor";
 import { GeminiVoiceSetupDialog } from "./gemini-voice-setup-dialog";
 import { LocalVoiceSettings } from "./local-voice-settings";
@@ -84,6 +85,7 @@ export function VoiceSettings() {
       <VoiceInputSettings />
       <DictationShortcutSettings />
       <DictationDictionarySettings />
+      <DictationHistorySettings />
     </div>
   );
 }
