@@ -7,6 +7,7 @@
 // registers them under the same channels.
 import type { IpcMainInvokeEvent } from "electron";
 import { randomUUID } from "node:crypto";
+import { asString } from "../shared/guards.js";
 import {
   appendReconciliationFailureMessage,
   MAX_MODEL_ID_BYTES,
@@ -36,13 +37,6 @@ import { countBucket } from "../services/analytics/analytics-sanitize.js";
 import { chatForRenderer } from "../services/visible-chat-projection.js";
 import type { WorkspaceMutationGate } from "../services/workspace-mutation-gate.js";
 import { parseChatAppend } from "./chat-append-params.js";
-
-export function asString(value: unknown, name: string): string {
-  if (typeof value !== "string" || value.length === 0) {
-    throw new Error(`Expected non-empty string for "${name}".`);
-  }
-  return value;
-}
 
 function boundedId(value: unknown, name: string, maxChars: number, maxBytes: number): string {
   const text = asString(value, name);
@@ -78,7 +72,8 @@ export interface RendererChatMutationDeps {
   chatStore: Pick<
     ReturnType<typeof createChatStore>,
     "get" | "appendMessage" | "setComputerUsePendingContinue"
-  >;
+  > &
+    Partial<Pick<ReturnType<typeof createChatStore>, "getWithImageReferences">>;
   chatApplicationService: Pick<
     ReturnType<typeof createChatApplicationService>,
     "rename" | "setModelSelection" | "setDesignMode" | "remove"
@@ -128,6 +123,10 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
     designModeEnabled,
     broadcastDesignModeChanged,
   } = deps;
+  const getChatWithReferences = (chatId: string) =>
+    chatStore.getWithImageReferences
+      ? chatStore.getWithImageReferences(chatId)
+      : chatStore.get(chatId);
   return {
     rename: async (_event: IpcMainInvokeEvent, id: unknown, title: unknown) => {
       await chatApplicationService.rename(asString(id, "id"), asString(title, "title"), {
@@ -184,7 +183,7 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
     remove: async (event: IpcMainInvokeEvent, id: unknown) => {
       const chatId = asString(id, "id");
       deps.assertChatAccess?.(event, chatId);
-      const chat = await chatStore.get(chatId);
+      const chat = await getChatWithReferences(chatId);
       const result = chat?.botId && hostPlatformCapabilities().bots
         ? await botApplicationService.deleteChat({ botId: chat.botId, chatId })
         : await chatApplicationService.remove(chatId, { rejectFeatureOwned: true });
@@ -252,7 +251,7 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
             );
           }
           const authoritativeChat = skillReference
-            ? await chatStore.get(chatId)
+            ? await getChatWithReferences(chatId)
             : undefined;
           if (skillReference && !authoritativeChat) {
             throw new Error("This chat is no longer available.");
@@ -320,7 +319,7 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
                     rejectFeatureOwned: true,
                   },
                 ),
-              recover: () => chatStore.get(chatId),
+              recover: () => getChatWithReferences(chatId),
             });
           const chat = skillReference
             ? await commitSkillInvocationForAppend(

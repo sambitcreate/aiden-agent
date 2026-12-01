@@ -1,7 +1,7 @@
 // Electron wiring for the Floating Chat Starter (Quick Chat) IPC handlers.
 
 import type { IpcMainInvokeEvent } from "electron";
-import { ipcMain, logger } from "../platform.js";
+import { handleIpc, logger } from "../platform.js";
 import { captureAnalyticsReporter } from "../services/analytics/analytics-report.js";
 import { chatStore } from "../services/chat-store.js";
 import { desktopHandoffTickets } from "../services/desktop-stream-handoff-main.js";
@@ -28,7 +28,7 @@ export function registerQuickChatHandlers(deps: QuickChatHandlerDependencies): v
   registerQuickChatHandlersCore({
     isMainWindow: deps.isMainWindow,
     navigateMainWindow: deps.navigateMainWindow,
-    handle: (channel, listener) => ipcMain.handle(channel, listener),
+    handle: handleIpc,
     windowPort: {
       isCurrentQuickChatEvent,
       toggleQuickChat,

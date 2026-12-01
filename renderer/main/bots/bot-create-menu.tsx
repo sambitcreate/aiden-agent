@@ -1,4 +1,4 @@
-// The Create (+) menu (docs/plans/bot-ux-simplification.md §4.2): New bot and
+// The Create (+) menu: New bot and
 // Templates. Both dialogs live here, so the sidebar and the empty Bots page
 // open the same ones.
 
@@ -36,10 +36,17 @@ export function useBotCreateDialogs(onOpenChat: (bot: BotDefinition) => void) {
 }
 
 /** The + button and its menu. */
-export const BotCreateMenu = React.forwardRef<
-  HTMLButtonElement,
-  { onNewBot(): void; onTemplates(): void; variant?: "bar" | "toolbar" }
->(function BotCreateMenu({ onNewBot, onTemplates, variant = "bar" }, ref) {
+export function BotCreateMenu({
+  onNewBot,
+  onTemplates,
+  variant = "bar",
+  ref,
+}: {
+  onNewBot(): void;
+  onTemplates(): void;
+  variant?: "bar" | "toolbar";
+  ref?: React.Ref<HTMLButtonElement>;
+}) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -65,4 +72,4 @@ export const BotCreateMenu = React.forwardRef<
       </DropdownMenuContent>
     </DropdownMenu>
   );
-});
+}

@@ -181,7 +181,7 @@ import {
 } from "../components/chat-top-bar";
 import { AttachWorkspaceDialog } from "../components/attach-workspace-dialog";
 import { OpenInEditorPicker } from "../components/open-in-editor-picker";
-import { DesignModeBannerSlot, useDesignChatBodyHidden } from "../design/design-layout";
+import { DesignModeBannerSlot, useDesignChatBodyHidden } from "../design/design-shell";
 import { useCommandHandler, useCommandSystem, useShortcutBinding, useShortcutLabel } from "../lib/command-system";
 import { useComposerTypeFocus } from "../lib/use-composer-type-focus";
 import {
@@ -262,7 +262,7 @@ import {
 } from "../lib/use-model-selection";
 import { turnThinkingLevel } from "../lib/turn-thinking-level";
 import { useActiveWorkspace } from "../lib/workspace-context";
-import { useWorkspaceTerminal } from "../components/terminal-drawer";
+import { useWorkspaceTerminal } from "../components/workspace-terminal-provider";
 import {
   EnvironmentPanelToggle,
   QuickViewIcon,
@@ -289,6 +289,7 @@ import {
 } from "../shared/interrupted-reply";
 import type { CompactionEngine } from "../shared/compaction";
 import {
+  livePresentationActivityVisibility,
   resolveAgentActivity,
   resolveVisibleAgentActivity,
   type ToolActivity,
@@ -297,7 +298,6 @@ import { STREAMING_REVEAL_FALLBACK_MS } from "../lib/streaming-reveal";
 import { liveAssistantPresentationRows } from "../lib/assistant-message-presentation";
 import { isLatestRemoteApprovalRefresh, mergeRemoteApproval } from "../lib/remote-approval";
 import {
-  hasActiveThinkingStep,
   hasActiveToolStep,
   isToolStep,
   latestActiveAgentStep,
@@ -4077,19 +4077,13 @@ export function ChatPane({ chatId }: { chatId: string }) {
     displayedGenerationTimeline,
     displayedStreamingReasoning ?? "",
   );
-  const visibleAgentActivity = resolveVisibleAgentActivity(timelineActivity, {
-    reasoningVisible:
-      hasActiveThinkingStep(displayedGenerationTimeline) &&
-      chronologicalLiveRows?.some((row) => row.kind === "reasoning" && row.step.finishedAt === undefined) === true,
-    visualizingVisible:
-      visualizingLive && chronologicalLiveRows?.some((row) => row.kind === "activity" &&
-        row.steps.some((step) => step.kind === "tool" &&
-          (step.toolName === RENDER_ARTIFACT_TOOL_NAME || step.toolName === RENDER_UI_TOOL_NAME))) === true,
-    toolVisible:
-      chronologicalLiveRows?.some((row) => row.kind === "activity" &&
-        row.steps.some((step) => step.kind === "tool" &&
-          (step.status === "pending" || step.status === "running"))) === true,
-  });
+  // A prior reasoning block can remain open in the provider stream long
+  // after prose has pushed it away from the live edge of the transcript,
+  // while parallel tool calls in the final activity row can settle out of order.
+  const visibleAgentActivity = resolveVisibleAgentActivity(
+    timelineActivity,
+    livePresentationActivityVisibility(chronologicalLiveRows),
+  );
 
   React.useEffect(() => {
     if (!pending) return;

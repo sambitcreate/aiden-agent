@@ -53,8 +53,8 @@ struct AidenMachineRow: Identifiable, Equatable {
     let name: String
     /// The last four characters of the instance ID, when another machine reads the same.
     let identitySuffix: String?
-    let symbol: AidenMachineSymbol
-    let color: AidenMachineColor
+    let kind: AidenMachineKind
+    let finish: AidenMachineFinish
     let isHidden: Bool
     let isSelected: Bool
     let status: AidenMachineStatus
@@ -64,11 +64,20 @@ struct AidenMachineRow: Identifiable, Equatable {
     let transport: String
     let lastConnectedAt: Date?
     let workspaceCount: Int
+    /// What the computer last said it is. It stays while the computer is
+    /// offline, so it says nothing about being online: read `status` for that.
+    /// Nil before the first `/server` answer, after a disconnect or revoke,
+    /// and from a host older than contract revision 71, which doesn't say.
+    var host: AidenServerHost? = nil
 
     /// A machine that was revoked or lost its pairing can't be reconnected; it has to be paired again.
     var offersReconnect: Bool { status != .revoked && status != .needsPairing }
 
     var canReconnect: Bool { offersReconnect && !isReconnecting }
+
+    /// Reconnect is offered as an action, in the list and on the machine's
+    /// page, only while the machine is not already online.
+    var offersReconnectNow: Bool { offersReconnect && status != .online }
 
     var accessibilityLabel: String {
         if let identitySuffix {
@@ -90,7 +99,7 @@ struct AidenMachineRow: Identifiable, Equatable {
 /// Reads and edits every paired machine. Machine appearance lives in the
 /// preferences store and is never sent to a machine.
 ///
-/// `AidenMachinePreferencesStore.preferences(for:)` assigns a colour the first
+/// `AidenMachinePreferencesStore.preferences(for:)` assigns a finish the first
 /// time it sees a machine. That is a write, and `NavigationLink` builds its
 /// destination as soon as the row does, so nothing here writes while a model
 /// or a view is being built. `register()` does it, from a page's `.task` once
@@ -100,7 +109,7 @@ struct AidenMachineRow: Identifiable, Equatable {
 final class AidenMachinesModel {
     /// Longest name kept. Longer text is clipped, so a row never has to wrap
     /// without end.
-    static let maxNameLength = 40
+    static let maxNameLength = AidenMachineEditDraft.maxLength
 
     @ObservationIgnored private let coordinator: AidenRemoteCoordinator
     @ObservationIgnored private let preferences: AidenMachinePreferencesStore
@@ -132,15 +141,16 @@ final class AidenMachinesModel {
                 ownName: connection.installation.name,
                 name: name,
                 identitySuffix: isShared ? String(connection.instanceId.suffix(4)).lowercased() : nil,
-                symbol: appearance.symbol,
-                color: appearance.color,
+                kind: appearance.kind,
+                finish: appearance.finish,
                 isHidden: appearance.isHidden,
                 isSelected: coordinator.defaultInstanceId == connection.instanceId,
                 status: Self.status(of: connection),
                 isReconnecting: connection.isConnectInFlight,
                 transport: AidenInstallationPresentation.endpointType(connection.installation.endpoint),
                 lastConnectedAt: connection.installation.lastConnectedAt,
-                workspaceCount: connection.workspaces.count
+                workspaceCount: connection.workspaces.count,
+                host: connection.server?.host
             )
         }
     }
@@ -154,7 +164,7 @@ final class AidenMachinesModel {
         machineIDs.contains(instanceId) && !registered.contains(instanceId)
     }
 
-    /// Gives every paired machine its saved appearance, assigning a colour to one
+    /// Gives every paired machine its saved appearance, assigning a finish to one
     /// seen for the first time. Call from model code or `.task`.
     func register() {
         let ids = coordinator.hosts.ordered.map(\.instanceId)
@@ -170,12 +180,12 @@ final class AidenMachinesModel {
         edit(instanceId) { $0.isHidden = hidden }
     }
 
-    func setSymbol(_ instanceId: String, _ symbol: AidenMachineSymbol) {
-        edit(instanceId) { $0.symbol = symbol }
+    func setKind(_ instanceId: String, _ kind: AidenMachineKind) {
+        edit(instanceId) { $0.kind = kind }
     }
 
-    func setColor(_ instanceId: String, _ color: AidenMachineColor) {
-        edit(instanceId) { $0.color = color }
+    func setFinish(_ instanceId: String, _ finish: AidenMachineFinish) {
+        edit(instanceId) { $0.finish = finish }
     }
 
     /// Saves the name this phone shows. Blank text goes back to the machine's own name.
@@ -218,10 +228,22 @@ final class AidenMachinesModel {
     /// Nothing on the other machines changes.
     func select(_ instanceId: String) async -> AidenRemoteMutationOutcome<Void> {
         let outcome = coordinator.setDefaultMachine(instanceId)
-        guard case .success = outcome, let connection = coordinator.hosts.connection(for: instanceId),
-              connection.connectionState != .connected, !connection.isConnectInFlight else { return outcome }
+        guard case .success = outcome, needsAnswer(instanceId) else { return outcome }
+        return await tryToReach(instanceId) ? .success(()) : .failure
+    }
+
+    /// True when the machine is neither connected nor being reached, so a
+    /// choice of it still waits on `tryToReach`.
+    func needsAnswer(_ instanceId: String) -> Bool {
+        guard let connection = coordinator.hosts.connection(for: instanceId) else { return false }
+        return connection.connectionState != .connected && !connection.isConnectInFlight
+    }
+
+    /// One bounded try to reach a machine. Cancelling the caller stops the try.
+    func tryToReach(_ instanceId: String) async -> Bool {
+        guard let connection = coordinator.hosts.connection(for: instanceId) else { return false }
         await connection.connect(timeout: Self.reconnectTimeout)
-        return connection.connectionState == .connected ? .success(()) : .failure
+        return connection.connectionState == .connected
     }
 
     /// Removes the pairing, its drafts and Bot outbox, and (inside the
@@ -237,7 +259,7 @@ final class AidenMachinesModel {
 
     /// What the forget confirmation says will happen.
     func forgetMessage(for instanceId: String) -> String {
-        var message = String(localized: "This removes its pairing from this phone, along with its name, symbol and colour here, drafts, queued Bot messages and chats saved on this phone. Nothing is deleted on the computer, and you can pair it again later.")
+        var message = String(localized: "This removes its pairing from this phone, along with its name, device and finish here, drafts, queued Bot messages and chats saved on this phone. Nothing is deleted on the computer, and you can pair it again later.")
         if coordinator.installationStore.installations.count == 1 {
             message += " " + String(localized: "It is your only computer, so you will be asked to pair again.")
         } else if coordinator.defaultInstanceId == instanceId {
@@ -329,7 +351,7 @@ struct AidenMachinesView: View {
                                 .disabled(model.isBusy)
                         }
                         .swipeActions(edge: .leading) {
-                            if row.offersReconnect, row.status != .online {
+                            if row.offersReconnectNow {
                                 Button("Reconnect") { Task { await model.reconnect(row.id) } }
                                     .disabled(!row.canReconnect)
                                     .aidenSolidFillTint()
@@ -459,7 +481,7 @@ struct AidenMachinesRouteView: View {
     }
 }
 
-/// One machine on the page: symbol, name, state, and what hiding it means.
+/// One machine on the page: its art, name, state, and what hiding it means.
 private struct AidenMachineRowView: View {
     let row: AidenMachineRow
     @Environment(\.aidenPalette) private var palette
@@ -470,7 +492,7 @@ private struct AidenMachineRowView: View {
     var body: some View {
         let stacked = dynamicTypeSize.isAccessibilitySize
         AidenListRowLayout(isStacked: stacked, hasSummary: true, markStyle: .avatar(chipSize)) {
-            AidenMachineChipImage(symbol: row.symbol, color: row.color, size: chipSize)
+            AidenMachineChipImage(kind: row.kind, finish: row.finish, size: chipSize)
         } title: {
             Text(row.name)
                 .font(.body)

@@ -1,10 +1,11 @@
+import { chatBrowserState } from "../shared/browser";
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, ArrowRight, ExternalLink, Globe, History, Link2, Loader2, MessageCirclePlus, MoreVertical, MousePointer2, PictureInPicture2, Plus, RadioTower, RotateCw, Square, Unlink2, Volume2, VolumeX, X } from "lucide-react";
 import type { BrowserAnnotation, BrowserCommand, BrowserCommandResult, BrowserGrabSource, BrowserImage, BrowserSnapshot, BrowserState, BrowserStylePreview, BrowserTab, BrowserViewport } from "../shared/browser";
 import { resolveGrabAccent, type GrabbedElementAccent } from "../shared/browser-element-grab";
 import { browserApi } from "../lib/ipc";
-import { acceptBrowserState, BROWSER_DEVICE_PRESETS, browserBoundsFromRect, enqueueBrowserPresentation, resizeBrowserViewport, savedBrowserScreenshotPath, validBrowserViewport, visibleBrowserNativeOccluders, browserNativeViewObstructed, browserOcclusionMutated, browserOcclusionScrolled } from "../lib/browser-ui-state";
+import { acceptBrowserState, BROWSER_DEVICE_PRESETS, browserBoundsFromRect, enqueueBrowserPresentation, nextBrowserPresentationIntent, resizeBrowserViewport, savedBrowserScreenshotPath, validBrowserViewport, visibleBrowserNativeOccluders, browserNativeViewObstructed, browserOcclusionMutated, browserOcclusionScrolled } from "../lib/browser-ui-state";
 import { Button, Input, Text, TooltipProvider, toast } from "./ui";
 import { Kbd, Tooltip } from "./ui-primitives";
 import { BrowserMenuButton, type BrowserMenuOption } from "./browser-menu-button";
@@ -53,7 +54,7 @@ export function browserHoldNotice(reason: NonNullable<BrowserTab["heldForPerson"
   }
 }
 
-export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = false, onStateChange, variant = "workspace", agentName }: { workspaceId: string; active: boolean; onDock?: () => void; integratedTabs?: boolean; onStateChange?: (state: BrowserState | null) => void; variant?: BrowserPanelVariant; agentName?: string }) {
+export function BrowserPanel({ workspaceId, presentationChatId, active, onDock, integratedTabs = false, onStateChange, variant = "workspace", agentName }: { workspaceId: string; presentationChatId?: string | null; active: boolean; onDock?: () => void; integratedTabs?: boolean; onStateChange?: (state: BrowserState | null) => void; variant?: BrowserPanelVariant; agentName?: string }) {
   // A Bot's own browser: no profile choice, annotations, DevTools, capture, recording or floating.
   const bot = variant === "bot";
   const [state, setState] = React.useState<BrowserState | null>(null);
@@ -67,6 +68,8 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
   const annotationTargetRef = React.useRef<{ workspaceId: string; tabId: string } | null>(null);
   const annotationPreviewQueueRef = React.useRef(new BrowserAnnotationPreviewQueue());
   const ownerRef = React.useRef(workspaceId);
+  const presentationChatIdRef = React.useRef(presentationChatId);
+  presentationChatIdRef.current = presentationChatId;
   const activeRef = React.useRef(active);
   const tabIdRef = React.useRef<string | null>(null);
   const mountedRef = React.useRef(true);
@@ -90,7 +93,9 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
   const [address, setAddress] = React.useState("");
   const [addressFocused, setAddressFocused] = React.useState(false);
   ownerRef.current = workspaceId;
-  const visibleState = state?.workspaceId === workspaceId ? state : null;
+  const visibleState = React.useMemo(() => state?.workspaceId === workspaceId
+    ? presentationChatId === undefined ? state : chatBrowserState(state, presentationChatId)
+    : null, [state, workspaceId, presentationChatId]);
   React.useEffect(() => { onStateChange?.(visibleState); }, [visibleState, onStateChange]);
   const tab = visibleState?.tabs.find((item) => item.id === visibleState.activeTabId) ?? null;
   const surfaceActive = active || Boolean(tab?.floating);
@@ -120,7 +125,7 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
   const run = React.useCallback<RunCommand>(async (command) => {
     const owner = workspaceId;
     try {
-      const result = await browserApi.command(owner, command);
+      const result = await browserApi.command(owner, command, presentationChatId);
       if (!mountedRef.current || ownerRef.current !== owner) return null;
       commit(result.state);
       setError(null);
@@ -129,7 +134,37 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
       if (mountedRef.current && ownerRef.current === owner) setError(cause instanceof Error ? cause.message : "The browser action could not be completed. Try again.");
       return null;
     }
-  }, [workspaceId, commit]);
+  }, [workspaceId, presentationChatId, commit]);
+
+  const presentationIntentRef = React.useRef(0);
+  React.useLayoutEffect(() => {
+    if (presentationChatId === undefined) return;
+    const intent = nextBrowserPresentationIntent();
+    presentationIntentRef.current = intent;
+    void browserApi
+      .command(workspaceId, { action: "presentation_intent", intent }, presentationChatId)
+      .catch(() => undefined);
+  }, [workspaceId, presentationChatId, active]);
+
+  // Main accepts presentation only for the active workspace guest. Select
+  // the returning chat's remembered guest before its geometry is reported.
+  const needsSelection = Boolean(active && presentationChatId !== undefined && tab && state?.activeTabId !== tab.id);
+  React.useEffect(() => {
+    if (!needsSelection || !tab?.id) return;
+    let current = true;
+    const intent = presentationIntentRef.current;
+    void enqueueBrowserPresentation(async () => {
+      if (current && presentationIntentRef.current === intent) {
+        await run({
+          action: "restore_selection",
+          tabId: tab.id,
+          previousTabId: state?.activeTabId ?? null,
+          ...(intent > 0 ? { intent } : {}),
+        });
+      }
+    });
+    return () => { current = false; };
+  }, [needsSelection, tab?.id, state?.activeTabId, run]);
 
   const previewAnnotation = React.useCallback((changes: BrowserStylePreview[]) => {
     const target = annotationTargetRef.current;
@@ -215,13 +250,23 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
       const overlay = bounds
         ? browserNativeViewObstructed(bounds, occluders.map((element) => element.getBoundingClientRect()))
         : false;
-      const visible = surfaceActive && ready && !annotation && !settingsOpen && !overlay && Boolean(bounds);
-      const command: BrowserCommand = { action: "present", tabId, visible, ...(bounds ? { bounds } : {}) };
-      const key = JSON.stringify(command);
+      const visible = !needsSelection && surfaceActive && ready && !annotation && !settingsOpen && !overlay && Boolean(bounds);
+      const currentChatId = presentationChatIdRef.current;
+      const intent = visible && currentChatId !== undefined && presentationIntentRef.current > 0
+        ? presentationIntentRef.current
+        : undefined;
+      const command: BrowserCommand = {
+        action: "present",
+        tabId,
+        visible,
+        ...(bounds ? { bounds } : {}),
+        ...(intent !== undefined ? { intent } : {}),
+      };
+      const key = JSON.stringify({ tabId, visible, bounds });
       if (previous === key) return;
       previous = key;
       void enqueueBrowserPresentation(async () => {
-        if (!disposed && previous === key) await browserApi.command(workspaceId, command);
+        if (!disposed && previous === key) await browserApi.command(workspaceId, command, currentChatId);
       }).catch(() => {
         if (previous === key) previous = "";
       });
@@ -243,7 +288,7 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
       window.removeEventListener("resize", schedule); window.removeEventListener("scroll", scrolled, true); document.removeEventListener("transitionend", schedule, true);
       void enqueueBrowserPresentation(() => browserApi.command(workspaceId, { action: "present", tabId, visible: false })).catch(() => undefined);
     };
-  }, [workspaceId, tab?.id, tab?.floating, surfaceActive, ready, annotation, settingsOpen]);
+  }, [workspaceId, tab?.id, tab?.floating, needsSelection, surfaceActive, ready, annotation, settingsOpen]);
 
   const submitAddress = React.useCallback((url: string) => {
     if (!url.trim()) return;

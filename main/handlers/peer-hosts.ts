@@ -4,7 +4,7 @@ import { configStore } from "../services/config-store.js";
 import { hostIdentifier } from "../../renderer/shared/peer-host.js";
 import { registerPeerIntentHandlers } from "./peer-intents.js";
 import { getPeerIntentStore } from "../services/peer-intent-store-main.js";
-import { ipcMain } from "../platform.js";
+import { handleIpc, ipcMain } from "../platform.js";
 import { getPeerDiscovery } from "../services/peer-discovery-main.js";
 import { getPeerHostManager } from "../services/peer-host-manager-main.js";
 import { getPeerHostRegistry } from "../services/peer-host-service-main.js";
@@ -15,7 +15,7 @@ import { registerPeerPairingHandlers } from "./peer-pairing.js";
 
 export function registerPeerHostHandlers(): void {
   registerPeerProjectCloneHandlers<Electron.IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     owner: event => {
       const owner = rendererDocumentOwner(event, () => new Error("Project transfer requires an active application document."));
       return { key: `${owner.id}:${owner.documentId}`, isDestroyed: owner.isDestroyed, onInvalidated: owner.onInvalidated };
@@ -25,7 +25,7 @@ export function registerPeerHostHandlers(): void {
     manager: getPeerHostManager,
   });
   registerPeerIntentHandlers<Electron.IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     active: event => {
       const owner = rendererDocumentOwner(event, () => new Error("Saved requests require an active application document."));
       if (owner.isDestroyed()) throw new Error("The application document changed.");
@@ -62,7 +62,7 @@ export function registerPeerHostHandlers(): void {
     }
   });
   registerPeerHostLiveHandlers<Electron.IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     owner: (event) => {
       const owner = rendererDocumentOwner(
         event,
@@ -79,7 +79,7 @@ export function registerPeerHostHandlers(): void {
     intents: getPeerIntentStore,
   });
   registerPeerPairingHandlers<Electron.IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     owner: (event) => {
       const owner = rendererDocumentOwner(
         event,
