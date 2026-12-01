@@ -564,7 +564,8 @@ live(
     // Do NOT zoom out below 25%: activateComponentCards already focused the newly placed Button cards into view.
     await expect(inside(page, "Primary").getByTestId("fixture-button")).toBeVisible({ timeout: 30_000 });
 
-    // Zoom to the Styles frame (Shift+2 on selection keeps zoom > 25%), re-enter, verify Focus cards, and click it.
+    // Fit all frames so Styles frame is back in view, select it, Zoom to selection (Shift+2 keeps zoom > 25%), re-enter, verify Focus cards, and click it.
+    await designCanvas(page).getByRole("button", { name: "Fit to screen" }).click();
     await stylesNode.click();
     await designCanvas(page).focus();
     await page.keyboard.press("Shift+2");
