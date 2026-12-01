@@ -244,3 +244,210 @@ test("never auto-starts, checks pre-card refusals, persists board consent, track
   void jobListener;
   assert.ok(stoppedJobs.length >= 2);
 });
+
+test("Main M3, M6, m2, m3, m4, m6: remote owner refused even with stored consent; spoofed ready port ignored; logs survive crash; stop/forget/restart/admission abort races", async (t) => {
+  const tmp = await tempDir("aiden-board-r1-");
+  const ws = path.join(tmp, "ws");
+  const userData = path.join(tmp, "userData");
+  t.after(async () => {
+    await rm(tmp, { recursive: true, force: true });
+  });
+  await mkdir(ws, { recursive: true });
+  await mkdir(userData, { recursive: true });
+
+  const records = createDesignAppRecords(() => path.join(userData, "design-app-records.json"));
+  // Seed a stored board consent record matching fingerprint "fp-1" (M3 test!)
+  await records.approveBoardShown("ws-1", ".", { runtime: "app-vite", installShown: false }, "fp-1", "fp-1");
+
+  const detectedApp: DetectedApp = {
+    root: ".",
+    kind: "web",
+    reason: "ok",
+    installRoot: ".",
+    framework: "vite",
+    script: "dev",
+    scripts: ["dev"],
+    usesReact: true,
+    installed: true,
+    packageManager: { name: "npm", source: "lockfile", lockfile: "package-lock.json", lockfileLevelsUp: 0 },
+  };
+
+  let startDesignCalls = 0;
+  const stoppedJobs: string[] = [];
+  const closedConsentKeys: string[] = [];
+  let jobListener: ((view: DesignJobView) => void) | null = null;
+  let nextJobId = 1;
+  const jobs = new Map<string, { view: DesignJobView; tail: string }>();
+  let nextTail = "";
+  let admissionController = new AbortController();
+  let consentDeferred: { resolve: (ans: "allow" | "decline" | "unanswered" | "unavailable") => void } | null = null;
+  let fingerprintValue = "fp-1";
+
+  const server = createDesignBoardServers({
+    jobs: {
+      startDesign(input) {
+        startDesignCalls += 1;
+        const id = `job-${nextJobId++}`;
+        const view: DesignJobView = {
+          id,
+          workspaceId: input.workspaceId,
+          command: input.display,
+          description: input.description,
+          cwd: input.cwd,
+          state: "running",
+          startedAt: Date.now(),
+          outputBytes: 0,
+          exitCode: null,
+        } as unknown as DesignJobView;
+        jobs.set(id, { view, tail: nextTail });
+        return view;
+      },
+      async stopDesign(jobId) {
+        stoppedJobs.push(jobId);
+        const rec = jobs.get(jobId)!;
+        rec.view = { ...rec.view, state: "stopped" } as DesignJobView;
+        return rec.view;
+      },
+      getDesign(jobId) {
+        return jobs.get(jobId)?.view;
+      },
+      designTail(jobId) {
+        return jobs.get(jobId)?.tail ?? "";
+      },
+      async designSockets(jobIds) {
+        const out = new Map();
+        for (const id of jobIds) out.set(id, { ok: true, sockets: [{ address: "127.0.0.1", port: 5174 }] });
+        return out;
+      },
+      async readDesignLog(jobId) {
+        const text = jobs.get(jobId)?.tail ?? "";
+        return { text, from: 0, next: text.length, end: text.length, truncated: false };
+      },
+    },
+    onJobChange(fn) {
+      jobListener = fn;
+      return () => {
+        jobListener = null;
+      };
+    },
+    detect: async () => ({ apps: [detectedApp], candidates: [detectedApp], rootConfig: null } as never),
+    resolveRuntime: async () => ({
+      ok: true,
+      node: "/usr/local/bin/node",
+      nodeVersion: "22.23.4",
+      viteEntry: "/ws/node_modules/vite/dist/node/index.js",
+      viteMajor: 8,
+      reactMajor: 19,
+    }),
+    fingerprint: async () => ({
+      fingerprint: fingerprintValue,
+      launchFiles: ["vite.config.ts"],
+      packageName: "demo",
+      dirs: { app: ws, ids: { app: "1:1" } },
+    }),
+    discoverSetup: async () => ({}),
+    dirsUnchanged: async () => true,
+    records,
+    choosePort: async () => 5174,
+    consent: {
+      request() {
+        return new Promise((resolve) => {
+          consentDeferred = { resolve };
+        });
+      },
+      forgetDecline() {},
+      closeAll(prefix) {
+        closedConsentKeys.push(prefix);
+        consentDeferred?.resolve("unanswered");
+        consentDeferred = null;
+      },
+      isDeclined: () => false,
+    },
+    views: { visible: () => 1, onPresence: () => () => {} },
+    workspace: async () => ({ id: "ws-1", path: ws, permission: "full" as const }),
+    gate: { admit: () => ({ release() {}, signal: admissionController.signal }) },
+    recoveryReady: Promise.resolve(true),
+    launchEnv: () => ({ env: { PATH: "/usr/bin" }, providerKeys: [] }),
+    userDataDir: () => userData,
+    runnerPath: () => "/app/build/main/design-board-runner.mjs",
+    enabled: () => true,
+    platform: "darwin",
+  });
+
+  // Main M3: remote owner is refused with desktop-only EVEN WHEN stored board consent exists!
+  const remoteRes = await server.start({
+    chatId: "c1",
+    workspaceId: "ws-1",
+    appRoot: ".",
+    by: "aiden",
+    owner: { kind: "remote" } as never,
+  });
+  assert.equal(remoteRes.problem?.problem, "desktop-only");
+  assert.equal(startDesignCalls, 0, "remote owner must never spawn a board");
+
+  // Main m2: spoofed AIDEN_BOARD_READY for wrong port 5173 is ignored until real port 5174 arrives
+  nextTail = `AIDEN_BOARD_READY {"origin":"http://127.0.0.1:5173","port":5173}\n`;
+  const startP = server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: makeFakeOwner() });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(server.statusOf("ws-1", ".")?.phase, "starting", "spoofed port 5173 must not mark board running");
+  // Now emit real port 5174
+  jobs.get("job-1")!.tail += `AIDEN_BOARD_READY {"origin":"http://127.0.0.1:5174","port":5174}\n`;
+  const running = await startP;
+  assert.equal(running.phase, "running");
+  assert.equal(running.port, 5174);
+
+  // Main m4 + m3: crash with board-config-load-failed preserves logs on server.logs()
+  jobs.get("job-1")!.tail += `SyntaxError: unexpected token\nAIDEN_BOARD_ERROR {"problem":"board-config-load-failed","reason":"bad syntax"}\n`;
+  jobs.get("job-1")!.view = { ...jobs.get("job-1")!.view, state: "exited", exitCode: 1 } as unknown as DesignJobView;
+  jobListener?.(jobs.get("job-1")!.view);
+  assert.equal(server.statusOf("ws-1", ".")?.phase, "crashed");
+  assert.equal(server.statusOf("ws-1", ".")?.problem?.problem, "board-config-load-failed");
+  const crashedLogs = await server.logs("ws-1", ".");
+  assert.equal(crashedLogs.run, "job-1", "board_logs stays readable after crash");
+  assert.match(crashedLogs.text, /SyntaxError/u);
+
+  // Main M6: admission.signal abort during starting stops job cleanly as stopped (not crashed)
+  admissionController = new AbortController();
+  nextTail = "";
+  const abortedStart = server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: makeFakeOwner() });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(server.statusOf("ws-1", ".")?.phase, "starting");
+  admissionController.abort();
+  const afterAbort = await abortedStart;
+  assert.equal(afterAbort.phase, "stopped", "admission.signal abort must leave board stopped, not crashed");
+  assert.ok(stoppedJobs.includes("job-2"));
+
+  // Main M6: restart() during starting cancels first job and starts a fresh second job
+  admissionController = new AbortController();
+  nextTail = "";
+  const stuckStart = server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: makeFakeOwner() });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(server.statusOf("ws-1", ".")?.phase, "starting");
+  nextTail = `AIDEN_BOARD_READY {"origin":"http://127.0.0.1:5174","port":5174}\n`;
+  const restarted = await server.restart({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: makeFakeOwner() });
+  await stuckStart;
+  assert.equal(restarted.phase, "running");
+  assert.ok(stoppedJobs.includes("job-3"), "restart during starting stopped stale job");
+
+  // Main m6: stop() during consent closes the consent card
+  await server.stop("ws-1", ".");
+  fingerprintValue = "fp-changed";
+  const consentStart = server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: makeFakeOwner() });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(server.statusOf("ws-1", ".")?.phase, "consent");
+  await server.stop("ws-1", ".");
+  await consentStart;
+  assert.ok(closedConsentKeys.some((k) => k.includes("ws-1")), "stop() during consent closes consent card");
+  assert.equal(server.statusOf("ws-1", ".")?.phase, "stopped");
+
+  // Main M6: forgetWorkspace during starting cancels job AND deletes cache dir permanently
+  fingerprintValue = "fp-1";
+  nextTail = "";
+  const forgetStart = server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: makeFakeOwner() });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(server.statusOf("ws-1", ".")?.phase, "starting");
+  await server.forgetWorkspace("ws-1");
+  await forgetStart;
+  assert.equal(existsSync(workspaceBoardCacheDir(userData, "ws-1")), false, "cache dir stays deleted after forgetWorkspace during starting");
+  assert.equal(server.statusOf("ws-1", "."), undefined);
+});

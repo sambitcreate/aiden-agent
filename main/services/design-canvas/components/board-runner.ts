@@ -34,6 +34,8 @@ main().catch((error) => {
   const message = String((error as Error)?.message ?? error);
   if (message.startsWith("board-config-refused")) {
     process.stderr.write(`AIDEN_BOARD_ERROR ${JSON.stringify({ problem: "board-config-refused", reason: message })}\n`);
+  } else if (message.startsWith("board-config-load-failed")) {
+    process.stderr.write(`AIDEN_BOARD_ERROR ${JSON.stringify({ problem: "board-config-load-failed", reason: message })}\n`);
   } else {
     process.stderr.write(`${message}\n`);
   }

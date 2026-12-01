@@ -175,3 +175,26 @@ test("resolveBoardRunnerPath picks app.asar.unpacked when packaged and build/mai
     path.join("/repo", "build", "main", "design-board-runner.mjs"),
   );
 });
+
+test("Main m1: AIDEN_E2E_DESIGN_NODE_MISSING is honored unpackaged and ignored when isPackaged: true", async (t) => {
+  const ws = await tempDir("aiden-br-pkg-");
+  t.after(async () => {
+    await rm(ws, { recursive: true, force: true });
+  });
+  await writeFile(path.join(ws, "vite.config.ts"), "export default {};\n");
+  await mkdir(path.join(ws, "node_modules", "vite", "dist", "node"), { recursive: true });
+  await mkdir(path.join(ws, "node_modules", "react"), { recursive: true });
+  await writeFile(
+    path.join(ws, "node_modules", "vite", "package.json"),
+    JSON.stringify({ name: "vite", version: "8.3.5", main: "dist/node/index.js", engines: { node: ">=20.0.0" } }),
+  );
+  await writeFile(path.join(ws, "node_modules", "vite", "dist", "node", "index.js"), "export {};\n");
+  await writeFile(path.join(ws, "node_modules", "react", "package.json"), JSON.stringify({ name: "react", version: "19.2.7" }));
+
+  const envWithHook = { ...process.env, AIDEN_E2E_DESIGN_NODE_MISSING: "1" };
+  const unpackaged = await resolveBoardRuntime(ws, appStub(), { runtime: { isPackaged: false, env: envWithHook } });
+  assert.deepEqual(unpackaged, { ok: false, problem: "node-missing" });
+
+  const packaged = await resolveBoardRuntime(ws, appStub(), { runtime: { isPackaged: true, env: envWithHook } });
+  assert.equal(packaged.ok, true, "packaged build must ignore AIDEN_E2E_DESIGN_NODE_MISSING");
+});

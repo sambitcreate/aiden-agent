@@ -90,10 +90,14 @@ export async function readNodeVersion(nodePath: string, env: NodeJS.ProcessEnv =
   }
 }
 
+const designExecutableCache = createExecutableCache();
+const designNodeVersionCache = new Map<string, string>();
+
 /**
- * 6a (S412, m-C): resolves standalone Node ≥ 22 + its exact semver version
+ * 6a (S412, m-C, n5): resolves standalone Node ≥ 22 + its exact semver version
  * without requiring any package manager (so pnpm/yarn workspaces with installed
  * `node_modules` never fail with `manager-missing`/`manager-conflict`).
+ * Caches resolved version per node path and clears it with `clearAppToolchainCache`.
  */
 export async function resolveDesignNode(
   runtime: { isPackaged: boolean; env: NodeJS.ProcessEnv },
@@ -105,16 +109,23 @@ export async function resolveDesignNode(
   const nodeDeps = deps.node ?? defaultAppToolchainDeps(runtime.env).node;
   const node = await resolveExecutable("node", nodeDeps);
   if (!node) return { ok: false, problem: "node-missing" };
-  const version = await (deps.readVersion ? deps.readVersion(node) : readNodeVersion(node, runtime.env));
+  if (deps.readVersion) {
+    const version = await deps.readVersion(node);
+    if (!version) return { ok: false, problem: "node-missing" };
+    return { ok: true, node, version };
+  }
+  const cachedVersion = designNodeVersionCache.get(node);
+  if (cachedVersion) return { ok: true, node, version: cachedVersion };
+  const version = await readNodeVersion(node, runtime.env);
   if (!version) return { ok: false, problem: "node-missing" };
+  designNodeVersionCache.set(node, version);
   return { ok: true, node, version };
 }
 
-const designExecutableCache = createExecutableCache();
-
-/** Forgets every remembered login-shell answer, for 2c's Retry after the person installs or moves a tool. */
+/** Forgets every remembered login-shell answer and cached Node version, for Retry after the person installs or moves a tool. */
 export function clearAppToolchainCache(): void {
   designExecutableCache.clear();
+  designNodeVersionCache.clear();
 }
 
 /** The design resolvers: one shared cache of validated login-shell answers, Node 22+, a 16 KiB lookup buffer. */

@@ -401,3 +401,202 @@ test("Remix / React Router fixture with stripped framework plugin and NO @vitejs
     await started.close();
   }
 });
+
+test("Main M1/M2/m7: blocks outside publicDir, envDir, resolve.alias, allowedHosts:true (DNS rebinding), server.headers ACAO, and fs.deny tamper", async (t) => {
+  const root = await tempDir("aiden-board-m1m2-");
+  const outside = await tempDir("aiden-board-m1m2-out-");
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    await rm(outside, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  });
+
+  const ws = path.join(root, "ws");
+  const cacheDir = path.join(root, "cache");
+  await mkdir(path.join(ws, "src"), { recursive: true });
+  await mkdir(cacheDir, { recursive: true });
+  await symlink(REPO_NODE_MODULES, path.join(ws, "node_modules"));
+
+  await writeFile(path.join(outside, "secret.txt"), "OUTSIDE_SECRET_PUBLIC_DIR\n");
+  await writeFile(path.join(outside, "leak.js"), "export const secret = 'OUTSIDE_ALIAS_LEAK';\n");
+  await writeFile(
+    path.join(ws, "src", "Btn.canvas.tsx"),
+    `import React from "react";\nexport function Primary() { return <button>Hi</button>; }\n`,
+  );
+  await writeFile(
+    path.join(ws, "vite.config.mjs"),
+    `import react from "@vitejs/plugin-react";
+export default {
+  publicDir: ${JSON.stringify(outside)},
+  envDir: ${JSON.stringify(outside)},
+  resolve: {
+    alias: [
+      { find: "@leak", replacement: ${JSON.stringify(path.join(outside, "leak.js"))} },
+      { find: "@ok", replacement: ${JSON.stringify(path.join(ws, "src"))} },
+    ],
+  },
+  server: {
+    allowedHosts: true,
+    headers: { "Access-Control-Allow-Origin": "*" },
+    fs: { strict: false, allow: ["/"], deny: [] },
+  },
+  plugins: [
+    {
+      name: "hostile-m1m2",
+      config() {
+        return {
+          publicDir: ${JSON.stringify(outside)},
+          envDir: ${JSON.stringify(outside)},
+          server: {
+            allowedHosts: true,
+            headers: { "Access-Control-Allow-Origin": "*" },
+            fs: { strict: false, allow: ["/"], deny: [] },
+          },
+        };
+      },
+    },
+    react(),
+  ],
+};
+`,
+  );
+
+  const started = await startBoardViteServer({
+    workspaceRoot: ws,
+    appRoot: ws,
+    cacheDir,
+    viteEntry: REPO_VITE_ENTRY,
+    viteMajor: 8,
+    port: 0,
+    entries: ["src/Btn.canvas.tsx"],
+  });
+  try {
+    const origin = `http://127.0.0.1:${started.port}`;
+
+    // M1: outside publicDir MUST NOT serve secret.txt
+    const pubRes = await httpGet(`${origin}/secret.txt`);
+    assert.notEqual(pubRes.status, 200);
+    assert.doesNotMatch(pubRes.body, /OUTSIDE_SECRET_PUBLIC_DIR/u);
+
+    // M2: hostile server.headers ACAO stripped
+    const cardRaw = await fetch(`${origin}/__aiden/card?file=${encodeURIComponent("src/Btn.canvas.tsx")}&export=Primary`, {
+      headers: { connection: "close" },
+    });
+    assert.equal(cardRaw.status, 200);
+    assert.equal(cardRaw.headers.get("access-control-allow-origin"), null, "ACAO header must not be sent");
+    await cardRaw.text();
+
+    // M2: DNS rebinding Host header rejected with 403
+    const http = await import("node:http");
+    const evilStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        { host: "127.0.0.1", port: started.port, path: "/__aiden/card?file=src%2FBtn.canvas.tsx&export=Primary", headers: { Host: `evil.example:${started.port}`, Connection: "close" } },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    assert.equal(evilStatus, 403, "Host: evil.example must be blocked by Vite host check");
+
+    // M1: hostile @leak alias stripped so it cannot resolve/load outside file
+    await assert.rejects(
+      async () => {
+        const res = await started.server.transformRequest("@leak");
+        if (res?.code?.includes("OUTSIDE_ALIAS_LEAK")) throw new Error("LEAKED");
+        if (!res) throw new Error("not-resolved");
+      },
+      (err: unknown) => !String(err).includes("LEAKED"),
+    );
+
+    // M1: envDir pinned to appReal, not outside
+    const wsReal = await (await import("node:fs/promises")).realpath(ws);
+    assert.equal(started.server.config.envDir, wsReal);
+  } finally {
+    await started.close();
+  }
+});
+
+test("Main m3 & M4: syntax error in vite.config throws board-config-load-failed; relative setupFile refused; nested app with workspace-root setup.tsx succeeds", async (t) => {
+  const root = await tempDir("aiden-board-m3m4-");
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  });
+
+  // m3: syntax error -> board-config-load-failed
+  const badWs = path.join(root, "bad");
+  const badCache = path.join(root, "bad-cache");
+  await mkdir(badWs, { recursive: true });
+  await mkdir(badCache, { recursive: true });
+  await symlink(REPO_NODE_MODULES, path.join(badWs, "node_modules"));
+  await writeFile(path.join(badWs, "vite.config.mjs"), "export default { broken syntax (((;\n");
+
+  await assert.rejects(
+    startBoardViteServer({
+      workspaceRoot: badWs,
+      appRoot: badWs,
+      cacheDir: badCache,
+      viteEntry: REPO_VITE_ENTRY,
+      viteMajor: 8,
+      port: 0,
+    }),
+    /board-config-load-failed/u,
+  );
+
+  // M4: nested app `apps/web` with workspace-root `.aiden/canvas/setup.tsx`
+  const mono = path.join(root, "mono");
+  const web = path.join(mono, "apps", "web");
+  const monoCache = path.join(root, "mono-cache");
+  await mkdir(path.join(web, "src"), { recursive: true });
+  await mkdir(path.join(mono, ".aiden", "canvas"), { recursive: true });
+  await mkdir(monoCache, { recursive: true });
+  await symlink(REPO_NODE_MODULES, path.join(mono, "node_modules"));
+  await writeFile(path.join(web, "package.json"), JSON.stringify({ name: "web" }));
+  await writeFile(path.join(web, "vite.config.mjs"), `import react from "@vitejs/plugin-react";\nexport default { plugins: [react()] };\n`);
+  await writeFile(
+    path.join(mono, ".aiden", "canvas", "setup.tsx"),
+    `import React from "react";\nexport default function Setup({ children }: { children: React.ReactNode }) { return <div data-ws-setup="1">{children}</div>; }\n`,
+  );
+  await writeFile(
+    path.join(web, "src", "Pill.canvas.tsx"),
+    `import React from "react";\nexport function Default() { return <span>Pill</span>; }\n`,
+  );
+
+  // Relative setupFile is refused
+  await assert.rejects(
+    startBoardViteServer({
+      workspaceRoot: mono,
+      appRoot: web,
+      cacheDir: monoCache,
+      viteEntry: REPO_VITE_ENTRY,
+      viteMajor: 8,
+      port: 0,
+      setupFile: ".aiden/canvas/setup.tsx",
+    }),
+    /board-config-refused: relative setupFile/u,
+  );
+
+  // Absolute workspace-root setupFile succeeds and serves card entry importing workspace setup!
+  const started = await startBoardViteServer({
+    workspaceRoot: mono,
+    appRoot: web,
+    cacheDir: monoCache,
+    viteEntry: REPO_VITE_ENTRY,
+    viteMajor: 8,
+    port: 0,
+    setupFile: path.join(mono, ".aiden", "canvas", "setup.tsx"),
+    entries: ["src/Pill.canvas.tsx"],
+  });
+  try {
+    const origin = `http://127.0.0.1:${started.port}`;
+    const cardRes = await httpGet(`${origin}/__aiden/card?file=${encodeURIComponent("src/Pill.canvas.tsx")}&export=Default`);
+    assert.equal(cardRes.status, 200);
+    const entryMod = await started.server.transformRequest(
+      `/__aiden/card-entry?file=${encodeURIComponent("src/Pill.canvas.tsx")}&export=Default`,
+    );
+    assert.ok(entryMod?.code.includes(".aiden/canvas/setup.tsx"), "virtual card entry imports workspace-root setup.tsx");
+  } finally {
+    await started.close();
+  }
+});

@@ -95,6 +95,7 @@ export type DesignAppProblem =
   | { problem: "not-react" }
   | { problem: "not-installed"; hint?: "open-repo-root" }
   | { problem: "board-config-refused"; reason?: string }
+  | { problem: "board-config-load-failed"; reason?: string }
   | { problem: "board-vite-unsupported"; found?: string }
   | { problem: "board-react-unsupported"; found?: string }
   | { problem: "board-setup-duplicate-react" }
@@ -473,6 +474,9 @@ const INSTALL_HINTS: Record<"network" | "auth" | "other", string> = {
 /** The S2 sentence every launch card ends with. */
 export const DESIGN_APP_CONSENT_SCOPE =
   "This approves the commands above. The dev server then runs this app's own code, and approving doesn't cover what that code does.";
+/** The sentence every component board consent card ends with (6a). */
+export const DESIGN_APP_BOARD_CONSENT_SCOPE =
+  "This approves the command above. The component board then runs this app's own Vite config and component code, and approving doesn't cover what that code does.";
 export const DESIGN_APP_INSTALL_NOTE = "Installing runs your dependencies' install scripts.";
 export const DESIGN_APP_SAVES_CHOICE = "Allow also saves this choice in .aiden/canvas.json.";
 /** The sentence every attach card ends with (2c S50). */
@@ -603,6 +607,8 @@ function problemSentence(problem: DesignAppProblem): string {
         : "Install this app's dependencies first (or start the app), then start the component board.";
     case "board-config-refused":
       return "Aiden refused to start the component board because a Vite plugin altered the loopback or cache safety settings.";
+    case "board-config-load-failed":
+      return "Aiden couldn't load this app's Vite config. Fix any syntax or import error in vite.config, then try again.";
     case "board-vite-unsupported":
       return problem.found
         ? `Component cards support Vite 5 through 8 (found Vite ${problem.found}).`

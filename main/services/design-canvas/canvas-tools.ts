@@ -71,6 +71,7 @@ import {
   type DesignBeside,
   type PlaceFrameInput,
 } from "../../../renderer/shared/design-canvas/placement.js";
+import { placeComponentCardGrid } from "./components/place-component-cards.js";
 import { DESIGN_MEASURES_DATA_NOTE, measuresOnPage } from "../../../renderer/shared/design-canvas/measures.js";
 import {
   canDesignGuide,
@@ -1593,117 +1594,37 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
         };
       }
 
-      let groupId: string | undefined;
-      if (toCreate.length > 1) {
-        groupId = newId();
-        nextDoc = {
-          ...nextDoc,
-          frames: [
-            ...nextDoc.frames,
-            {
-              id: groupId,
-              kind: "group",
-              title: (title || fileEntry.title || "Components").slice(0, DESIGN_CANVAS_LIMITS.titleChars),
-              x: 0,
-              y: 0,
-              w: 100,
-              h: 100,
-              pageId,
-              createdBy: "aiden",
-            },
-          ],
-        };
-      }
-
-      let maxW = 0;
-      let maxH = 0;
-      for (const card of toCreate) {
+      const specs = toCreate.map((card) => {
         const vp = {
           width: customW ?? card.width ?? COMPONENT_DEFAULT_VIEWPORT.width,
           height: customH ?? card.height ?? COMPONENT_DEFAULT_VIEWPORT.height,
         };
         const sc = fitAppScale(vp, explicitScale, DESIGN_CANVAS_LIMITS.maxSize);
-        const bx = componentFrameBox(vp, sc);
-        if (bx.w > maxW) maxW = bx.w;
-        if (bx.h > maxH) maxH = bx.h;
-      }
-
-      const cols = toCreate.length > 4 ? 4 : Math.max(1, toCreate.length);
-      const GAP = 32;
-      let anchorX = 0;
-      let anchorY = 0;
-
-      for (let idx = 0; idx < toCreate.length; idx += 1) {
-        const card = toCreate[idx]!;
-        const vp = {
-          width: customW ?? card.width ?? COMPONENT_DEFAULT_VIEWPORT.width,
-          height: customH ?? card.height ?? COMPONENT_DEFAULT_VIEWPORT.height,
+        return {
+          appRoot,
+          componentFile,
+          exportName: card.exportName,
+          title: toCreate.length === 1 && title ? title : (card.title ?? card.exportName),
+          viewport: vp,
+          scale: sc,
         };
-        const sc = fitAppScale(vp, explicitScale, DESIGN_CANVAS_LIMITS.maxSize);
-        const bx = componentFrameBox(vp, sc);
-        const cardTitle = (toCreate.length === 1 && title ? title : (card.title ?? card.exportName)).slice(0, DESIGN_CANVAS_LIMITS.titleChars);
+      });
 
-        if (idx === 0) {
-          const placed = placeFrame(
-            nextDoc,
-            {
-              kind: "component",
-              title: cardTitle,
-              appRoot,
-              componentFile,
-              exportName: card.exportName,
-              viewport: vp,
-              scale: sc,
-              pageId,
-              ...(groupId ? { groupId } : {}),
-              createdBy: "aiden",
-              ...bx,
-            },
-            canvasView(nextDoc, view),
-            newId,
-          );
-          if ("error" in placed) {
-            throw new CanvasToolError(
-              `The canvas is full (${DESIGN_CANVAS_LIMITS.frames} frames, ${DESIGN_CANVAS_LIMITS.framesPerPage} on a page). Remove a frame first.`,
-            );
-          }
-          nextDoc = placed.doc;
-          placedIds.push(placed.id);
-          const first = nextDoc.frames.find((f) => f.id === placed.id)!;
-          anchorX = first.x;
-          anchorY = first.y;
-        } else {
-          if (nextDoc.frames.length >= DESIGN_CANVAS_LIMITS.frames) break;
-          const col = idx % cols;
-          const row = Math.floor(idx / cols);
-          const id = newId();
-          nextDoc = {
-            ...nextDoc,
-            frames: [
-              ...nextDoc.frames,
-              {
-                id,
-                kind: "component",
-                title: cardTitle,
-                appRoot,
-                componentFile,
-                exportName: card.exportName,
-                viewport: vp,
-                scale: sc,
-                pageId,
-                ...(groupId ? { groupId } : {}),
-                createdBy: "aiden",
-                x: anchorX + col * (maxW + GAP),
-                y: anchorY + row * (maxH + GAP),
-                ...bx,
-              },
-            ],
-          };
-          placedIds.push(id);
-        }
+      const gridRes = placeComponentCardGrid(nextDoc, {
+        cards: specs,
+        pageId,
+        view: canvasView(nextDoc, view),
+        createdBy: "aiden",
+        ...(toCreate.length > 1 ? { groupTitle: title || fileEntry.title || "Components" } : {}),
+        newId,
+      });
+      if ("error" in gridRes) {
+        throw new CanvasToolError(
+          `The canvas is full (${DESIGN_CANVAS_LIMITS.frames} frames, ${DESIGN_CANVAS_LIMITS.framesPerPage} on a page). Remove a frame first.`,
+        );
       }
-
-      if (groupId) nextDoc = refitGroups(nextDoc, [groupId]);
+      nextDoc = gridRes.doc;
+      placedIds.push(...gridRes.placedIds);
       const frames = [...placedIds, ...reusedIds].map((id) => summarizeFrame(nextDoc.frames.find((f) => f.id === id)!));
       return {
         doc: nextDoc,
@@ -1713,7 +1634,7 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
           units: "canvas",
           frames,
           ...(frames.length === 1 ? { frame: frames[0] } : {}),
-          ...(truncated ? { truncated: true } : {}),
+          ...(truncated || gridRes.truncated ? { truncated: true } : {}),
         },
       };
     }, workspaceId);

@@ -602,6 +602,7 @@ import {
   designMdOffers,
   designMdReader,
   discoverWorkspaceComponents,
+  discoverWorkspaceComponentsForFile,
   recentWrittenPages,
 } from "./design-canvas/main.js";
 import { createDesignMdTurn, withDesignModeSection, type DesignMdTurn } from "./design-canvas/design-md/turn.js";
@@ -3463,7 +3464,7 @@ async function prepareGeneration(
           .then(async () => {
             if (writtenComponentCardsPlaced >= EARLIER_PAGES_LIMIT || !(await canSaveWrittenPage())) return;
             designComponentDiscovery.invalidate(pageRoot);
-            const discovered = await discoverWorkspaceComponents(pageRoot);
+            const discovered = await discoverWorkspaceComponentsForFile(pageRoot, relativePath);
             if (discovered.status !== "ok") return;
             const appPrefix = discovered.appRoot === "." ? "" : `${discovered.appRoot}/`;
             if (appPrefix && !relativePath.startsWith(appPrefix)) return;

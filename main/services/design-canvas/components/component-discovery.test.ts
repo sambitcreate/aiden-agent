@@ -5,7 +5,13 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { createComponentDiscovery, discoverComponents } from "./component-discovery.js";
+import {
+  createComponentDiscovery,
+  discoverComponents,
+  discoverWorkspaceComponentsWith,
+  owningAppRootForPath,
+  resolveDiscoveredSetupPath,
+} from "./component-discovery.js";
 
 async function tempDir(prefix: string): Promise<string> {
   return mkdtemp(path.join(os.tmpdir(), prefix));
@@ -148,4 +154,51 @@ test("enforces file cap (100) and caches for 5s with injectable clock and explic
   const r4 = await discovery.discover(ws, ".");
   assert.equal(r4.ok, true);
   if (r4.ok) assert.equal(r4.files.length, 3);
+});
+
+test("Main M4, M7, m9: resolveDiscoveredSetupPath honors setupScope; Next.js React app returns not-supported; monorepo owningAppRootForPath picks second app", async (t) => {
+  const ws = await tempDir("aiden-cd-m4m7m9-");
+  t.after(async () => {
+    await rm(ws, { recursive: true, force: true });
+  });
+
+  // Main M4: workspace-scope vs app-scope setup resolution
+  assert.equal(
+    resolveDiscoveredSetupPath(ws, { appRoot: "apps/web", setupFile: ".aiden/canvas/setup.tsx", setupScope: "workspace" }),
+    path.join(ws, ".aiden", "canvas", "setup.tsx"),
+  );
+  assert.equal(
+    resolveDiscoveredSetupPath(ws, { appRoot: "apps/web", setupFile: ".aiden/canvas/setup.tsx", setupScope: "app" }),
+    path.join(ws, "apps", "web", ".aiden", "canvas", "setup.tsx"),
+  );
+
+  // Main M7: Next.js React app returns status: "not-supported" (never falls through as truthy string)
+  const nextApp = {
+    root: ".",
+    kind: "web" as const,
+    reason: "ok" as const,
+    installRoot: ".",
+    framework: "next" as const,
+    script: "dev",
+    scripts: ["dev"],
+    usesReact: true,
+    installed: true,
+    packageManager: { name: "npm" as const, source: "lockfile" as const, lockfile: "package-lock.json", lockfileLevelsUp: 0 },
+  };
+  let discoverCalled = false;
+  const nextRes = await discoverWorkspaceComponentsWith(ws, undefined, {
+    detect: async () => ({ apps: [nextApp] }),
+    discover: async () => {
+      discoverCalled = true;
+      return { ok: true, appRoot: ".", files: [], truncated: false };
+    },
+  });
+  assert.equal(nextRes.status, "not-supported");
+  assert.equal(discoverCalled, false, "Next.js app must be rejected before scanning files");
+
+  // Main m9: owningAppRootForPath selects the longest matching app prefix in a monorepo
+  const apps = [{ root: "apps/web" }, { root: "apps/admin" }, { root: "." }];
+  assert.equal(owningAppRootForPath(apps, "apps/admin/src/Badge.canvas.tsx"), "apps/admin");
+  assert.equal(owningAppRootForPath(apps, "apps/web/src/Btn.canvas.tsx"), "apps/web");
+  assert.equal(owningAppRootForPath(apps, "src/Root.canvas.tsx"), ".");
 });

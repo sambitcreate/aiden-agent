@@ -122,7 +122,7 @@ test("returns unreadable on unclosed strings, comments, braces, or malformed exp
   }
 });
 
-test("caps at 40 exports per file and runs in linear O(n) time on 64 KiB adversarial input", () => {
+test("caps at 40 exports per file, skips ALL_CAPS constants, and handles 256 KiB adversarial unclosed `<a` and 2,000-deep JSX nesting in linear time without throwing (Main M5, m8, n6)", () => {
   const many = Array.from({ length: 50 }, (_, i) => `export function Card${i}() { return <p>Don't</p>; }`).join("\n");
   const capped = scanCanvasFile(many);
   assert.equal(capped.status, "ok");
@@ -130,17 +130,42 @@ test("caps at 40 exports per file and runs in linear O(n) time on 64 KiB adversa
   assert.equal(capped.cards[0]!.exportName, "Card0");
   assert.equal(capped.cards[39]!.exportName, "Card39");
 
-  const smallUnit = `export function A() { return <p>${"Don't \" ` http://x ".repeat(10)}</p>; }\n`;
-  const input1x = smallUnit.repeat(40); // ~8.8 KiB
-  const input8x = smallUnit.repeat(320); // ~70 KiB
-  assert.ok(input8x.length >= 64_000);
-  // Warm up JIT
-  scanCanvasFile(input1x);
+  // Main n6: ALL_CAPS constant bindings are skipped while PascalCase components & single-letter functions work
+  const withConstants = scanCanvasFile(`
+    export const COLORS = { primary: "#000" };
+    export const MAX_WIDTH = 400;
+    export function CTA() { return <button>Go</button>; }
+    export const Primary = () => <button>Primary</button>;
+  `);
+  assert.equal(withConstants.status, "ok");
+  assert.deepEqual(
+    withConstants.cards.map((c) => c.exportName),
+    ["CTA", "Primary"],
+  );
+
+  // Main M5: 256 KiB repeated unclosed `<a` (previously 43s O(n^2) hang) finishes in linear time
+  const unclosed256k = "x=<a ".repeat(52_429);
+  assert.ok(unclosed256k.length >= 256 * 1024);
   const t0 = performance.now();
-  for (let i = 0; i < 5; i += 1) scanCanvasFile(input1x);
-  const dt1 = Math.max(0.5, performance.now() - t0);
+  const unclosedRes = scanCanvasFile(unclosed256k);
+  const unclosedMs = performance.now() - t0;
+  assert.equal(unclosedRes.status, "unreadable");
+  assert.ok(unclosedMs < 1000, `expected linear-time scan of 256 KiB unclosed '<a', took ${unclosedMs.toFixed(1)}ms`);
+
+  // Main M5 + m8: 2,000-deep nested JSX attribute expressions never throw RangeError
+  const depth = 2000;
+  const deepNested = `export function Deep() { return ${"<A attr={".repeat(depth)}1${"} />".repeat(depth)}; }`;
+  const deepRes = scanCanvasFile(deepNested);
+  assert.equal(deepRes.status, "unreadable");
+
+  // Valid 256 KiB file with tricky JSX text also finishes quickly
+  const validUnit = `export function A() { return <p>${"Don't \" ` http://x ".repeat(10)}</p>; }\n`;
+  const valid256k = validUnit.repeat(1200);
+  assert.ok(valid256k.length >= 256 * 1024);
   const t1 = performance.now();
-  for (let i = 0; i < 5; i += 1) scanCanvasFile(input8x);
-  const dt8 = performance.now() - t1;
-  assert.ok(dt8 < dt1 * 24, `expected linear scaling: 8x took ${dt8.toFixed(2)}ms vs 1x ${dt1.toFixed(2)}ms`);
+  const validRes = scanCanvasFile(valid256k);
+  const validMs = performance.now() - t1;
+  assert.equal(validRes.status, "ok");
+  assert.deepEqual(validRes.cards.map((c) => c.exportName), ["A"]);
+  assert.ok(validMs < 1000, `expected linear-time scan of 256 KiB valid JSX, took ${validMs.toFixed(1)}ms`);
 });

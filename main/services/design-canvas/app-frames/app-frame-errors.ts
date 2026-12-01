@@ -23,7 +23,7 @@ export type StoredFrameError = {
   appRoot: string;
 };
 
-type Entry = { route: string; error: StoredFrameError };
+type Entry = { route: string; server: "app" | "board"; error: StoredFrameError };
 
 export class DesignAppFrameErrors {
   private readonly entries = new Map<string, Map<string, Entry>>();
@@ -43,11 +43,12 @@ export class DesignAppFrameErrors {
       frames?.delete(frameId);
       return;
     }
-    const run = entry.server === "board" ? this.boardRunOf(workspaceId, entry.error.appRoot) : this.runOf(workspaceId, entry.error.appRoot);
+    const server = entry.server ?? "app";
+    const run = server === "board" ? this.boardRunOf(workspaceId, entry.error.appRoot) : this.runOf(workspaceId, entry.error.appRoot);
     if (run === null) return;
     const kept = frames ?? new Map<string, Entry>();
     kept.delete(frameId);
-    kept.set(frameId, { route: entry.route, error: entry.error });
+    kept.set(frameId, { route: entry.route, server, error: entry.error });
     while (kept.size > APP_FRAME_ERROR_LIMITS.perWorkspace) kept.delete(kept.keys().next().value!);
     this.entries.set(workspaceId, kept);
   }
@@ -126,9 +127,7 @@ export class DesignAppFrameErrors {
     if (!frames) return;
     for (const [id, entry] of [...frames]) {
       if (entry.error.appRoot !== appRoot) continue;
-      const isBoardEntry = entry.route.startsWith("/__aiden/card?");
-      if (server === "board" && !isBoardEntry) continue;
-      if (server === "app" && isBoardEntry) continue;
+      if (server !== undefined && entry.server !== server) continue;
       frames.delete(id);
     }
   }

@@ -56,6 +56,7 @@ import {
 import { canvasView, parseDesignViewState } from "../../renderer/shared/design-canvas/canvas-summary.js";
 import { parseDesignChatView, type DesignChatView } from "../../renderer/shared/design-canvas/view.js";
 import { placeFrame, refitGroups } from "../../renderer/shared/design-canvas/placement.js";
+import { placeComponentCardGrid } from "../services/design-canvas/components/place-component-cards.js";
 import { designAppLabel, designPickerApps } from "../services/design-canvas/app-labels.js";
 import { placeStylesFrame } from "../services/design-canvas/styles-frames.js";
 import { isHtmlArtifactMediaId } from "../../renderer/shared/generative-ui.js";
@@ -1187,17 +1188,8 @@ export function registerDesignCanvasHandlers<Event>(deps: {
         chat.id,
         (doc) => {
           const view = viewOf(doc);
-          const placed: string[] = [];
           const already: string[] = [];
           let nextDoc = doc;
-          let groupId: string | undefined;
-          let anchorX: number | undefined;
-          let anchorY: number | undefined;
-          let maxW = 0;
-          let maxH = 0;
-          const cols = cardsToPlace.length > 4 ? 4 : Math.max(1, cardsToPlace.length);
-          const GAP = 32;
-          let placedIdx = 0;
 
           // Clear removedComponentCards entries explicitly when evenIfRemoved is requested (M7).
           if (evenIfRemoved === true && nextDoc.removedComponentCards) {
@@ -1224,126 +1216,50 @@ export function registerDesignCanvasHandlers<Event>(deps: {
           }
 
           if (toCreate.length === 0) {
-            outcome = { placed, already, pageId: view.pageId, ...(truncated ? { truncated: true } : {}) };
+            outcome = { placed: [], already, pageId: view.pageId, ...(truncated ? { truncated: true } : {}) };
             if (nextDoc === doc) throw UNCHANGED;
             return nextDoc;
           }
 
-          for (const card of toCreate) {
-            const vp = {
-              width: card.width ?? COMPONENT_DEFAULT_VIEWPORT.width,
-              height: card.height ?? COMPONENT_DEFAULT_VIEWPORT.height,
-            };
-            const sc = fitAppScale(vp, COMPONENT_FRAME_LIMITS.defaultScale, DESIGN_CANVAS_LIMITS.maxSize);
-            const bx = componentFrameBox(vp, sc);
-            if (bx.w > maxW) maxW = bx.w;
-            if (bx.h > maxH) maxH = bx.h;
-          }
-
-          if (toCreate.length > 1) {
-            const title = (fileEntry.title || componentFile.split("/").pop()?.replace(/\.canvas\.[tj]sx$/iu, "") || "Components").slice(
-              0,
-              DESIGN_CANVAS_LIMITS.titleChars,
-            );
-            const rows = Math.ceil(toCreate.length / cols);
-            const groupW = cols * maxW + Math.max(0, cols - 1) * GAP + 64;
-            const groupH = rows * maxH + Math.max(0, rows - 1) * GAP + 80;
-            const groupRes = placeFrame(
-              nextDoc,
-              {
-                kind: "group",
-                title,
-                w: groupW,
-                h: groupH,
-                pageId: view.pageId,
-                createdBy: "person",
-              },
-              canvasView(nextDoc, view),
-              makeId,
-            );
-            if ("error" in groupRes) {
-              outcome = { error: "full" };
-              throw UNCHANGED;
-            }
-            nextDoc = groupRes.doc;
-            groupId = groupRes.id;
-            const groupFrame = nextDoc.frames.find((f) => f.id === groupId)!;
-            anchorX = groupFrame.x + 32;
-            anchorY = groupFrame.y + 48;
-          }
-
-          for (const card of toCreate) {
+          const groupTitle =
+            toCreate.length > 1
+              ? fileEntry.title || componentFile.split("/").pop()?.replace(/\.canvas\.[tj]sx$/iu, "") || "Components"
+              : undefined;
+          const specs = toCreate.map((card) => {
             const viewport = {
               width: card.width ?? COMPONENT_DEFAULT_VIEWPORT.width,
               height: card.height ?? COMPONENT_DEFAULT_VIEWPORT.height,
             };
             const scale = fitAppScale(viewport, COMPONENT_FRAME_LIMITS.defaultScale, DESIGN_CANVAS_LIMITS.maxSize);
-            const box = componentFrameBox(viewport, scale);
-            const title = (card.title ?? card.exportName).slice(0, DESIGN_CANVAS_LIMITS.titleChars);
-            if (placedIdx === 0 && !groupId) {
-              const res = placeFrame(
-                nextDoc,
-                {
-                  kind: "component",
-                  title,
-                  appRoot,
-                  componentFile,
-                  exportName: card.exportName,
-                  viewport,
-                  scale,
-                  pageId: view.pageId,
-                  createdBy: "person",
-                  ...box,
-                },
-                canvasView(nextDoc, view),
-                makeId,
-              );
-              if ("error" in res) {
-                outcome = { error: "full" };
-                throw UNCHANGED;
-              }
-              nextDoc = res.doc;
-              placed.push(res.id);
-              const firstFrame = nextDoc.frames.find((f) => f.id === res.id)!;
-              anchorX = firstFrame.x;
-              anchorY = firstFrame.y;
-            } else {
-              if (nextDoc.frames.length >= DESIGN_CANVAS_LIMITS.frames) {
-                break;
-              }
-              const col = placedIdx % cols;
-              const row = Math.floor(placedIdx / cols);
-              const id = makeId();
-              nextDoc = {
-                ...nextDoc,
-                frames: [
-                  ...nextDoc.frames,
-                  {
-                    id,
-                    kind: "component",
-                    title,
-                    appRoot,
-                    componentFile,
-                    exportName: card.exportName,
-                    viewport,
-                    scale,
-                    pageId: view.pageId,
-                    ...(groupId ? { groupId } : {}),
-                    createdBy: "person",
-                    x: (anchorX ?? 0) + col * (maxW + GAP),
-                    y: (anchorY ?? 0) + row * (maxH + GAP),
-                    ...box,
-                  },
-                ],
-              };
-              placed.push(id);
-            }
-            placedIdx += 1;
-          }
+            return {
+              appRoot,
+              componentFile,
+              exportName: card.exportName,
+              title: card.title ?? card.exportName,
+              viewport,
+              scale,
+            };
+          });
 
-          if (groupId) nextDoc = refitGroups(nextDoc, [groupId]);
-          outcome = { placed, already, pageId: view.pageId, ...(truncated ? { truncated: true } : {}) };
-          return nextDoc;
+          const gridRes = placeComponentCardGrid(nextDoc, {
+            cards: specs,
+            pageId: view.pageId,
+            view: canvasView(nextDoc, view),
+            createdBy: "person",
+            ...(groupTitle ? { groupTitle } : {}),
+            newId: makeId,
+          });
+          if ("error" in gridRes) {
+            outcome = { error: "full" };
+            throw UNCHANGED;
+          }
+          outcome = {
+            placed: gridRes.placedIds,
+            already,
+            pageId: view.pageId,
+            ...(truncated || gridRes.truncated ? { truncated: true } : {}),
+          };
+          return gridRes.doc;
         },
         {
           workspaceId,
@@ -2557,7 +2473,9 @@ export function registerDesignCanvasHandlers<Event>(deps: {
         }
         const fileReal = await fs.realpath(cursor);
         if (!isPathInside(wsReal, fileReal) || fileReal === wsReal) return { error: "missing" };
-        const noFollow = process.platform === "darwin" ? 0x20000000 : (fsConstants.O_NOFOLLOW ?? 0);
+        // macOS `O_NOFOLLOW_ANY` (0x20000000 from <sys/fcntl.h>) refuses symlinks on any path segment; Linux falls back to `O_NOFOLLOW` after per-segment lstat above.
+        const DARWIN_O_NOFOLLOW_ANY = 0x20000000;
+        const noFollow = process.platform === "darwin" ? DARWIN_O_NOFOLLOW_ANY : (fsConstants.O_NOFOLLOW ?? 0);
         const handle = await fs.open(fileReal, fsConstants.O_RDONLY | noFollow);
         try {
           const stat = await handle.stat();

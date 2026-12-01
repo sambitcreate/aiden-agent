@@ -61,9 +61,14 @@ import { installedAppNetwork } from "./app-frames/app-network-main.js";
 import { DesignAppFrameErrors } from "./app-frames/app-frame-errors.js";
 import { DesignAppSaveWatcher, readMockAliases } from "./app-frames/app-save-watch.js";
 import { DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, DESIGN_APP_SAVED_CHANNEL } from "../../../renderer/shared/design-canvas/app-saved.js";
-import { createComponentDiscovery } from "./components/component-discovery.js";
+import {
+  createComponentDiscovery,
+  discoverWorkspaceComponentsWith,
+  owningAppRootForPath,
+  resolveDiscoveredSetupPath,
+} from "./components/component-discovery.js";
 import { boardDirsUnchanged, readBoardSurface } from "./components/board-fingerprint.js";
-import { isViteFamilyApp, resolveBoardRunnerPath, resolveBoardRuntime } from "./components/board-runtime.js";
+import { resolveBoardRunnerPath, resolveBoardRuntime } from "./components/board-runtime.js";
 import { createDesignBoardServers } from "./components/board-server-main.js";
 
 /** One canvas file per workspace, under `userData/design-canvases/`. */
@@ -352,48 +357,26 @@ export const designComponentDiscovery = createComponentDiscovery();
 
 /** 6a: classifies the workspace app and discovers its `*.canvas.{tsx,jsx}` cards without running user code. */
 export async function discoverWorkspaceComponents(workspaceRoot: string, appRoot?: string): Promise<DesignComponentDiscovery> {
+  return discoverWorkspaceComponentsWith(workspaceRoot, appRoot, {
+    detect: (root) => detectWebApp(root, { stopAt: os.homedir(), homeDir: os.homedir() }),
+    discover: (root, target) => designComponentDiscovery.discover(root, target),
+  });
+}
+
+/** 6a (Main m9): resolves the owning app for a workspace-relative `*.canvas.*` file and discovers its cards. */
+export async function discoverWorkspaceComponentsForFile(
+  workspaceRoot: string,
+  relativePath: string,
+): Promise<DesignComponentDiscovery> {
   const detected = await detectWebApp(workspaceRoot, { stopAt: os.homedir(), homeDir: os.homedir() });
-  const app =
-    appRoot !== undefined
-      ? detected.apps.find((a) => a.root === appRoot)
-      : (detected.apps.find((a) => a.usesReact && (a.framework === "vite" || a.framework === "tanstack-router" || a.framework === "react-router" || a.framework === "remix" || a.framework === "tanstack-start" || a.mock)) ??
-        detected.apps[0]);
-  if (!app) {
-    return { status: "unavailable", message: "No web app found in this workspace." };
+  const appRoot = owningAppRootForPath(detected.apps, relativePath);
+  if (!appRoot) {
+    return { status: "unavailable", message: "No web app found for this component file." };
   }
-  if (!app.usesReact) {
-    return { status: "not-react", appRoot: app.root, message: "Component cards require a React app." };
-  }
-  if (!(await isViteFamilyApp(workspaceRoot, app))) {
-    return {
-      status: "not-supported",
-      appRoot: app.root,
-      message: "Component cards currently support Vite-family React apps with vite.config.*.",
-    };
-  }
-  const result = await designComponentDiscovery.discover(workspaceRoot, app.root);
-  if (!result.ok) {
-    return { status: "unavailable", appRoot: app.root, message: "Could not read component card files in this folder." };
-  }
-  return {
-    status: "ok",
-    appRoot: result.appRoot,
-    ...(app.framework ? { framework: app.framework } : {}),
-    ...(result.setupFile ? { setupFile: result.setupFile } : {}),
-    ...(result.setupError ? { setupError: result.setupError } : {}),
-    files: result.files.map((file) => ({
-      file: file.file,
-      title: file.title,
-      cards: file.cards.map((card) => ({
-        exportName: card.exportName,
-        ...(card.title ? { title: card.title } : {}),
-        ...(card.width !== undefined ? { width: card.width } : {}),
-        ...(card.height !== undefined ? { height: card.height } : {}),
-      })),
-      ...(file.problem ? { problem: file.problem } : {}),
-    })),
-    truncated: result.truncated,
-  };
+  return discoverWorkspaceComponentsWith(workspaceRoot, appRoot, {
+    detect: async () => detected,
+    discover: (root, target) => designComponentDiscovery.discover(root, target),
+  });
 }
 
 /** Every workspace's design-mode dev servers. Construction does no I/O and starts nothing. */
@@ -508,13 +491,15 @@ export const designBoardServers = createDesignBoardServers({
     return () => designJobListeners.delete(listener);
   },
   detect: (workspaceRoot) => detectWebApp(workspaceRoot, { stopAt: os.homedir(), homeDir: os.homedir() }),
-  resolveRuntime: (workspaceRoot, detectedApp) => resolveBoardRuntime(workspaceRoot, detectedApp),
+  resolveRuntime: (workspaceRoot, detectedApp) =>
+    resolveBoardRuntime(workspaceRoot, detectedApp, { runtime: { isPackaged: app.isPackaged, env: process.env } }),
   fingerprint: readBoardSurface,
   discoverSetup: async (workspaceRoot, appRoot) => {
     const res = await designComponentDiscovery.discover(workspaceRoot, appRoot, { refresh: true });
     if (!res.ok) return {};
+    const setupPath = resolveDiscoveredSetupPath(workspaceRoot, res);
     return {
-      ...(res.setupFile ? { setupFile: res.setupFile } : {}),
+      ...(setupPath ? { setupFile: setupPath } : {}),
       ...(res.setupError ? { setupError: res.setupError } : {}),
       entries: res.files.filter((f) => !f.problem).map((f) => f.file),
     };

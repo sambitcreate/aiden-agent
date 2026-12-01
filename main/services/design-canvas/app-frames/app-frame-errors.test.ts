@@ -95,3 +95,18 @@ test("forgetting a workspace drops its entries and runs", () => {
   assert.equal(errors.errorFor("ws", { id: "a", route: "/" }), undefined);
   assert.equal(errors.runOf("ws", "."), null);
 });
+
+test("Main n4: board and app errors clear independently by stored server kind regardless of route prefix", () => {
+  const errors = new DesignAppFrameErrors();
+  running(errors, ".");
+  errors.syncBoardStatus({
+    workspaceId: "ws",
+    boards: [{ workspaceId: "ws", appRoot: ".", phase: "running", since: 1, runtime: "app-vite", revision: 1 }],
+  });
+  errors.report("ws", "app-frame", { route: "/__aiden/card?fake=1", server: "app", error: error(".") });
+  errors.report("ws", "board-frame", { route: "/custom-board-route", server: "board", error: error(".") });
+  // Stopping the board clears ONLY board-frame, leaving app-frame intact
+  errors.syncBoardStatus({ workspaceId: "ws", boards: [] });
+  assert.equal(errors.errorFor("ws", { id: "board-frame", route: "/custom-board-route" }), undefined);
+  assert.ok(errors.errorFor("ws", { id: "app-frame", route: "/__aiden/card?fake=1" }));
+});

@@ -15,12 +15,12 @@ import { fillRoute, isConcreteRoute, patternParams } from "../../../renderer/sha
 import { canvasView } from "../../../renderer/shared/design-canvas/canvas-summary.js";
 import { directionPathOf, isOriginalPath, pagePath } from "../../../renderer/shared/design-canvas/app-directions.js";
 import { placeAppVariant, variantRootOf } from "../../../renderer/shared/design-canvas/app-variants.js";
-import { placeFrame, refitGroups } from "../../../renderer/shared/design-canvas/placement.js";
+import { placeFrame } from "../../../renderer/shared/design-canvas/placement.js";
+import { placeComponentCardGrid } from "./components/place-component-cards.js";
 import {
   COMPONENT_DEFAULT_VIEWPORT,
   COMPONENT_FRAME_LIMITS,
   componentCardKey,
-  componentFrameBox,
   isComponentCanvasFile,
 } from "../../../renderer/shared/design-canvas/component-frame.js";
 import { parseProducedFile } from "../../../renderer/shared/produced-file.js";
@@ -720,114 +720,32 @@ export function placeWrittenComponentCards(
   }
   if (pending.length === 0) return { doc, placedIds: [] };
 
-  let next = doc;
-  const placedIds: string[] = [];
-  let maxW = 0;
-  let maxH = 0;
-  for (const card of pending) {
+  const sameFile = pending.length > 1 && pending.every((c) => c.componentFile === pending[0]!.componentFile && c.appRoot === pending[0]!.appRoot);
+  const groupTitle = sameFile
+    ? pending[0]!.groupTitle ?? pending[0]!.componentFile.split("/").pop()?.replace(/\.canvas\.[tj]sx$/iu, "") ?? "Components"
+    : undefined;
+  const specs = pending.map((card) => {
     const vp = { width: card.width ?? COMPONENT_DEFAULT_VIEWPORT.width, height: card.height ?? COMPONENT_DEFAULT_VIEWPORT.height };
     const sc = fitAppScale(vp, COMPONENT_FRAME_LIMITS.defaultScale, DESIGN_CANVAS_LIMITS.maxSize);
-    const bx = componentFrameBox(vp, sc);
-    if (bx.w > maxW) maxW = bx.w;
-    if (bx.h > maxH) maxH = bx.h;
-  }
-
-  const cols = pending.length > 4 ? 4 : Math.max(1, pending.length);
-  const GAP = 32;
-  let anchorX = 0;
-  let anchorY = 0;
-  let groupId: string | undefined;
-  if (pending.length > 1) {
-    const sameFile = pending.every((c) => c.componentFile === pending[0]!.componentFile && c.appRoot === pending[0]!.appRoot);
-    if (sameFile) {
-      const title = (pending[0]!.groupTitle ?? pending[0]!.componentFile.split("/").pop()?.replace(/\.canvas\.[tj]sx$/iu, "") ?? "Components").slice(
-        0,
-        DESIGN_CANVAS_LIMITS.titleChars,
-      );
-      const rows = Math.ceil(pending.length / cols);
-      const groupW = cols * maxW + Math.max(0, cols - 1) * GAP + 64;
-      const groupH = rows * maxH + Math.max(0, rows - 1) * GAP + 80;
-      const groupPlaced = placeFrame(
-        next,
-        { kind: "group", title, w: groupW, h: groupH, pageId, createdBy: "aiden" },
-        canvasView(next, view ?? { pageId, viewport: DESIGN_FRESH_VIEWPORT }),
-        newId,
-      );
-      if (!("error" in groupPlaced)) {
-        next = groupPlaced.doc;
-        groupId = groupPlaced.id;
-        const gf = next.frames.find((f) => f.id === groupId)!;
-        anchorX = gf.x + 32;
-        anchorY = gf.y + 48;
-      }
-    }
-  }
-
-  for (let i = 0; i < pending.length; i += 1) {
-    const card = pending[i]!;
-    const vp = { width: card.width ?? COMPONENT_DEFAULT_VIEWPORT.width, height: card.height ?? COMPONENT_DEFAULT_VIEWPORT.height };
-    const sc = fitAppScale(vp, COMPONENT_FRAME_LIMITS.defaultScale, DESIGN_CANVAS_LIMITS.maxSize);
-    const bx = componentFrameBox(vp, sc);
-    const title = (card.title ?? card.exportName).slice(0, DESIGN_CANVAS_LIMITS.titleChars);
-
-    if (i === 0 && !groupId) {
-      const placed = placeFrame(
-        next,
-        {
-          kind: "component",
-          title,
-          appRoot: card.appRoot,
-          componentFile: card.componentFile,
-          exportName: card.exportName,
-          viewport: vp,
-          scale: sc,
-          pageId,
-          createdBy: "aiden",
-          ...bx,
-        },
-        canvasView(next, view ?? { pageId, viewport: DESIGN_FRESH_VIEWPORT }),
-        newId,
-      );
-      if ("error" in placed) break;
-      next = placed.doc;
-      placedIds.push(placed.id);
-      const first = next.frames.find((f) => f.id === placed.id)!;
-      anchorX = first.x;
-      anchorY = first.y;
-    } else {
-      if (next.frames.length >= DESIGN_CANVAS_LIMITS.frames) break;
-      const col = i % cols;
-      const row = Math.floor(i / cols);
-      const id = newId();
-      next = {
-        ...next,
-        frames: [
-          ...next.frames,
-          {
-            id,
-            kind: "component",
-            title,
-            appRoot: card.appRoot,
-            componentFile: card.componentFile,
-            exportName: card.exportName,
-            viewport: vp,
-            scale: sc,
-            pageId,
-            ...(groupId ? { groupId } : {}),
-            createdBy: "aiden",
-            x: anchorX + col * (maxW + GAP),
-            y: anchorY + row * (maxH + GAP),
-            ...bx,
-          },
-        ],
-      };
-      placedIds.push(id);
-    }
-  }
-
-  if (placedIds.length === 0) return { doc, placedIds: [] };
-  if (groupId) next = refitGroups(next, [groupId]);
-  return { doc: next, placedIds };
+    return {
+      appRoot: card.appRoot,
+      componentFile: card.componentFile,
+      exportName: card.exportName,
+      title: card.title ?? card.exportName,
+      viewport: vp,
+      scale: sc,
+    };
+  });
+  const gridRes = placeComponentCardGrid(doc, {
+    cards: specs,
+    pageId,
+    view: canvasView(doc, view ?? { pageId, viewport: DESIGN_FRESH_VIEWPORT }),
+    createdBy: "aiden",
+    ...(groupTitle ? { groupTitle } : {}),
+    newId,
+  });
+  if ("error" in gridRes) return { doc, placedIds: [] };
+  return { doc: gridRes.doc, placedIds: gridRes.placedIds };
 }
 
 /** Places written component cards on the chat's canvas page, honoring `removedComponentCards` and turn cap (6a, S399, M7). */

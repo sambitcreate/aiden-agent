@@ -41,6 +41,7 @@ export type BoardRuntimeReady = {
 export type BoardRuntimeResult = BoardRuntimeReady | ({ ok: false } & DesignAppProblem);
 
 export type BoardRuntimeDeps = {
+  runtime?: { isPackaged: boolean; env: NodeJS.ProcessEnv };
   resolveNode?: () => Promise<DesignNodeResolution>;
 };
 
@@ -245,10 +246,10 @@ export async function resolveBoardRuntime(
     return { ok: false, problem: "board-react-unsupported", ...(reactVerStr ? { found: reactVerStr } : {}) };
   }
 
-  // 4. Node-only toolchain resolution + Vite engines.node check (M10, m-C, S412)
+  // 4. Node-only toolchain resolution + Vite engines.node check (M10, m-C, S412, m1)
   const nodeRes = await (deps.resolveNode
     ? deps.resolveNode()
-    : resolveDesignNode({ isPackaged: false, env: process.env }));
+    : resolveDesignNode(deps.runtime ?? { isPackaged: false, env: process.env }));
   if (!nodeRes.ok) return { ok: false, problem: "node-missing" };
   const engines = (vitePkg.pkgJson.engines as Record<string, unknown> | undefined)?.node;
   const enginesNode = typeof engines === "string" ? engines : undefined;

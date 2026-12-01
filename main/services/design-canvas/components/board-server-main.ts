@@ -85,7 +85,6 @@ export interface DesignBoardServersDeps {
   now?(): number;
   timers?: { set(fn: () => void, ms: number): unknown; clear(handle: unknown): void };
   clearToolchainCache?(): void;
-  onStoppedOrigin?(origin: string): void;
 }
 
 export interface BoardOriginInfo {
@@ -151,9 +150,12 @@ type BoardState = {
   problem?: DesignAppProblem;
   revision: number;
   jobId?: string;
+  lastJobId?: string;
   configFile?: string;
   exposureFailures: number;
   pendingStart?: Promise<DesignBoardStatus>;
+  attemptAbort?: AbortController;
+  forgotten?: boolean;
 };
 
 const keyOf = (workspaceId: string, appRoot: string) => `${workspaceId}\u0000${appRoot}`;
@@ -163,7 +165,7 @@ function boardFrameworkLabel(app: Pick<DetectedApp, "framework" | "mock">): stri
   return FRAMEWORKS.find((spec) => spec.id === app.framework)?.label ?? "Vite";
 }
 
-function parseReadyOrigin(tail: string): { origin: string; port: number } | null {
+function parseReadyOrigin(tail: string, expectedPort: number): { origin: string; port: number } | null {
   const lines = tail.split(/\r?\n/u);
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const line = lines[i] ?? "";
@@ -172,7 +174,15 @@ function parseReadyOrigin(tail: string): { origin: string; port: number } | null
     if (at >= 0) {
       try {
         const parsed = JSON.parse(line.slice(at + marker.length)) as { origin?: unknown; port?: unknown };
-        if (typeof parsed.origin === "string" && typeof parsed.port === "number" && parsed.origin.startsWith("http://127.0.0.1:")) {
+        if (
+          typeof parsed.origin === "string" &&
+          typeof parsed.port === "number" &&
+          Number.isInteger(parsed.port) &&
+          parsed.port > 0 &&
+          parsed.port <= 65_535 &&
+          (expectedPort <= 0 || parsed.port === expectedPort) &&
+          parsed.origin === `http://127.0.0.1:${parsed.port}`
+        ) {
           return { origin: parsed.origin, port: parsed.port };
         }
       } catch {
@@ -192,8 +202,8 @@ function parseBoardError(tail: string): DesignAppProblem | null {
     if (at >= 0) {
       try {
         const parsed = JSON.parse(line.slice(at + marker.length)) as { problem?: unknown; reason?: unknown };
-        if (parsed.problem === "board-config-refused") {
-          return { problem: "board-config-refused", ...(typeof parsed.reason === "string" ? { reason: parsed.reason } : {}) };
+        if (parsed.problem === "board-config-refused" || parsed.problem === "board-config-load-failed") {
+          return { problem: parsed.problem, ...(typeof parsed.reason === "string" ? { reason: parsed.reason } : {}) };
         }
       } catch {
         // ignore
@@ -206,12 +216,12 @@ function parseBoardError(tail: string): DesignAppProblem | null {
 export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBoardServers {
   const now = deps.now ?? Date.now;
   const timers = deps.timers ?? {
-    set: (fn, ms) => {
-      const handle = setTimeout(fn, ms);
-      (handle as { unref?: () => void }).unref?.();
-      return handle;
-    },
+    set: (fn, ms) => setTimeout(fn, ms),
     clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  };
+  const unrefIfHandle = (handle: unknown) => {
+    (handle as { unref?: () => void } | null | undefined)?.unref?.();
+    return handle;
   };
   const platform = deps.platform ?? process.platform;
   const enabled = deps.enabled ?? (() => true);
@@ -268,7 +278,7 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
     state.revision += 1;
     if (patch.phase !== undefined) state.since = now();
     if (state.origin) sessionOrigins.add(state.origin);
-    emit(state.workspaceId);
+    if (!state.forgotten) emit(state.workspaceId);
     schedulePoll();
     return toPublic(state);
   };
@@ -281,14 +291,16 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
   };
 
   const stopOne = async (state: BoardState, reason?: DesignAppProblem): Promise<DesignBoardStatus> => {
+    // M6 + m6: cancel any in-flight start attempt and close any pending board consent card.
+    state.attemptAbort?.abort();
+    deps.consent.closeAll(boardConsentKey(state.workspaceId, state.appRoot));
     const jobId = state.jobId;
-    const prevOrigin = state.origin;
+    if (jobId) state.lastJobId = jobId;
     state.jobId = undefined;
     await cleanupConfigFile(state);
     if (jobId) {
       await deps.jobs.stopDesign(jobId).catch(() => undefined);
     }
-    if (prevOrigin) deps.onStoppedOrigin?.(prevOrigin);
     return setState(state, {
       phase: reason ? "crashed" : "stopped",
       origin: undefined,
@@ -310,10 +322,12 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
     }
     if (pollTimer !== null) return;
     const interval = active.some((b) => b.phase === "starting") ? DESIGN_APP_POLL_STARTING_MS : DESIGN_APP_POLL_RUNNING_MS;
-    pollTimer = timers.set(() => {
-      pollTimer = null;
-      void runPoll();
-    }, interval);
+    pollTimer = unrefIfHandle(
+      timers.set(() => {
+        pollTimer = null;
+        void runPoll();
+      }, interval),
+    );
   };
 
   const runPoll = async () => {
@@ -353,10 +367,9 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
       const rawTail = deps.jobs.designTail(view.id);
       const tail = lastLines(rawTail, TAIL_LINES, TAIL_CHARS);
       const parsedProblem = parseBoardError(rawTail);
-      const prevOrigin = state.origin;
+      state.lastJobId = state.jobId;
       state.jobId = undefined;
       void cleanupConfigFile(state);
-      if (prevOrigin) deps.onStoppedOrigin?.(prevOrigin);
       setState(state, {
         phase: "crashed",
         origin: undefined,
@@ -379,15 +392,17 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
       (b) => b.workspaceId === workspaceId && (b.phase === "running" || b.phase === "starting"),
     );
     if (!hasRunning) return;
-    const handle = timers.set(() => {
-      presenceTimers.delete(workspaceId);
-      if (deps.views.visible(workspaceId) > 0) return;
-      for (const state of [...boards.values()]) {
-        if (state.workspaceId === workspaceId && (state.phase === "running" || state.phase === "starting")) {
-          void stopOne(state);
+    const handle = unrefIfHandle(
+      timers.set(() => {
+        presenceTimers.delete(workspaceId);
+        if (deps.views.visible(workspaceId) > 0) return;
+        for (const state of [...boards.values()]) {
+          if (state.workspaceId === workspaceId && (state.phase === "running" || state.phase === "starting")) {
+            void stopOne(state);
+          }
         }
-      }
-    }, DESIGN_APP_PRESENCE_GRACE_MS);
+      }, DESIGN_APP_PRESENCE_GRACE_MS),
+    );
     presenceTimers.set(workspaceId, handle);
   });
 
@@ -400,182 +415,268 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
     signal?: AbortSignal;
   }): Promise<DesignBoardStatus> => {
     const state = getOrCreate(input.workspaceId, input.appRoot);
+    const attempt = new AbortController();
+    state.attemptAbort = attempt;
 
+    const onExternalAbort = () => attempt.abort();
+    if (input.signal?.aborted) attempt.abort();
+    else input.signal?.addEventListener("abort", onExternalAbort, { once: true });
+
+    const aborted = () => attempt.signal.aborted || state.forgotten === true || disposed;
     const refuse = (problem: DesignAppProblem): DesignBoardStatus =>
-      setState(state, { phase: "stopped", origin: undefined, port: undefined, problem });
+      aborted() ? toPublic(state) : setState(state, { phase: "stopped", origin: undefined, port: undefined, problem });
 
-    if (!enabled() || (platform !== "darwin" && platform !== "linux")) return refuse({ problem: "unavailable" });
-    if (!(await deps.recoveryReady)) return refuse({ problem: "recovery-failed" });
-
-    const ws = await deps.workspace(input.workspaceId);
-    if (!ws?.path || ws.permission === "none" || ws.permission === "read-only") return refuse({ problem: "no-access" });
-
-    const detection = await deps.detect(ws.path);
-    const app = detection.apps.find((entry) => entry.root === input.appRoot);
-    if (!app) return refuse({ problem: "not-web" });
-    const fwLabel = boardFrameworkLabel(app);
-    state.framework = app.framework;
-    state.frameworkLabel = fwLabel;
-
-    // Pre-card runtime + Node + setup checks (S407, S409, S412)
-    const runtime = await deps.resolveRuntime(ws.path, app);
-    if (!runtime.ok) {
-      const { ok: _ok, ...problem } = runtime;
-      return refuse(problem);
-    }
-
-    const setupInfo = await deps.discoverSetup(ws.path, input.appRoot);
-    if (setupInfo.setupError) return refuse({ problem: setupInfo.setupError });
-
-    const surface = await deps.fingerprint(ws.path, input.appRoot);
-    if ("problem" in surface) return refuse(surface);
-
-    const consentKey = boardConsentKey(input.workspaceId, input.appRoot);
-    if (input.by === "person") deps.consent.forgetDecline(consentKey);
-
-    const existingConsent = await deps.records.boardConsentOf(input.workspaceId, input.appRoot);
-    const needsConsent = !existingConsent || existingConsent.fingerprint !== surface.fingerprint;
-    if (needsConsent) {
-      const isRemoteOwner = input.owner?.kind === "remote";
+    try {
+      if (!enabled() || (platform !== "darwin" && platform !== "linux")) return refuse({ problem: "unavailable" });
+      // Main M3 (D5): desktop-only check MUST run BEFORE stored board consent so a remote/missing owner can never start a board.
       if (!isDesktopOwner(input.owner)) {
-        return refuse({ problem: isRemoteOwner ? "desktop-only" : "consent-unavailable" });
+        return refuse({ problem: input.owner?.kind === "remote" ? "desktop-only" : "consent-unavailable" });
       }
-      setState(state, { phase: "consent", problem: undefined });
-      const answer = await deps.consent.request({
-        key: consentKey,
-        by: input.by,
-        owner: input.owner,
-        signal: input.signal,
-        request: {
-          kind: "board",
-          chatId: input.chatId,
-          workspaceId: input.workspaceId,
-          appRoot: input.appRoot,
-          ...(surface.packageName ? { packageName: surface.packageName } : {}),
-          frameworkLabel: fwLabel,
-          reason: existingConsent ? "changed" : "first",
-          runtime: "app-vite",
-          runCommand: `node design-board-runner.mjs (Vite ${runtime.viteMajor})`,
-          launchFiles: surface.launchFiles,
-        },
-      });
-      if (answer === "decline") return refuse({ problem: "consent-declined" });
-      if (answer === "unanswered") return refuse({ problem: "consent-unanswered" });
-      if (answer === "unavailable") return refuse({ problem: "consent-unavailable" });
+      if (!(await deps.recoveryReady)) return refuse({ problem: "recovery-failed" });
+      if (aborted()) return toPublic(state);
 
-      // Re-hash before persisting approval (S26 / TOCTOU)
-      const currentSurface = await deps.fingerprint(ws.path, input.appRoot);
-      if ("problem" in currentSurface) return refuse(currentSurface);
-      const saved = await deps.records.approveBoardShown(
-        input.workspaceId,
-        input.appRoot,
-        { runtime: "app-vite", installShown: false },
-        surface.fingerprint,
-        currentSurface.fingerprint,
-      );
-      if (!saved) return refuse({ problem: "interrupted" });
-    }
+      const ws = await deps.workspace(input.workspaceId);
+      if (aborted()) return toPublic(state);
+      if (!ws?.path || ws.permission === "none" || ws.permission === "read-only") return refuse({ problem: "no-access" });
 
-    if (!(await dirsUnchanged(surface.dirs))) return refuse({ problem: "interrupted" });
+      const detection = await deps.detect(ws.path);
+      if (aborted()) return toPublic(state);
+      const app = detection.apps.find((entry) => entry.root === input.appRoot);
+      if (!app) return refuse({ problem: "not-web" });
+      const fwLabel = boardFrameworkLabel(app);
+      state.framework = app.framework;
+      state.frameworkLabel = fwLabel;
 
-    let admission: { signal: AbortSignal; release(): void };
-    try {
-      admission = deps.gate.admit(input.workspaceId);
-    } catch {
-      return refuse({ problem: "no-access" });
-    }
+      // Pre-card runtime + Node + setup checks (S407, S409, S412)
+      const runtime = await deps.resolveRuntime(ws.path, app);
+      if (aborted()) return toPublic(state);
+      if (!runtime.ok) {
+        const { ok: _ok, ...problem } = runtime;
+        return refuse(problem);
+      }
 
-    try {
-      const sticky = await deps.records.boardPortOf(input.workspaceId, input.appRoot);
-      const port = await deps.choosePort({ sticky, fallback: BOARD_FALLBACK_PORT });
+      const setupInfo = await deps.discoverSetup(ws.path, input.appRoot);
+      if (aborted()) return toPublic(state);
+      if (setupInfo.setupError) return refuse({ problem: setupInfo.setupError });
 
-      const cacheDir = appBoardCacheDir(deps.userDataDir(), input.workspaceId, input.appRoot);
-      await mkdir(cacheDir, { recursive: true, mode: 0o700 });
-      const configFile = path.join(cacheDir, `board-config-${now()}.json`);
-      await writeFile(
-        configFile,
-        JSON.stringify({
-          workspaceRoot: ws.path,
-          appRoot: surface.dirs.app,
-          cacheDir,
-          viteEntry: runtime.viteEntry,
-          viteMajor: runtime.viteMajor,
-          port,
-          ...(setupInfo.setupFile ? { setupFile: setupInfo.setupFile } : {}),
-          ...(setupInfo.entries ? { entries: setupInfo.entries } : {}),
-        }),
-        { mode: 0o600 },
-      );
-      state.configFile = configFile;
+      const surface = await deps.fingerprint(ws.path, input.appRoot);
+      if (aborted()) return toPublic(state);
+      if ("problem" in surface) return refuse(surface);
 
-      const { env: baseEnv, providerKeys } = deps.launchEnv();
-      const env = launchEnvironment(baseEnv, { binDirs: [path.dirname(runtime.node)], providerKeys, platform });
-      setState(state, { phase: "starting", startedBy: input.by, problem: undefined, tail: undefined, exitCode: undefined });
+      const consentKey = boardConsentKey(input.workspaceId, input.appRoot);
+      if (input.by === "person") deps.consent.forgetDecline(consentKey);
 
-      let job: DesignJobView;
-      try {
-        job = deps.jobs.startDesign({
-          workspaceId: input.workspaceId,
-          appRoot: input.appRoot,
-          cwd: surface.dirs.app,
-          argv: { file: runtime.node, args: [deps.runnerPath(), "--config", configFile] },
-          display: `node design-board-runner.mjs (Vite ${runtime.viteMajor})`,
-          description: `Component board (${input.appRoot})`,
-          env,
+      const existingConsent = await deps.records.boardConsentOf(input.workspaceId, input.appRoot);
+      if (aborted()) return toPublic(state);
+      const needsConsent = !existingConsent || existingConsent.fingerprint !== surface.fingerprint;
+      if (needsConsent) {
+        setState(state, { phase: "consent", problem: undefined });
+        const answer = await deps.consent.request({
+          key: consentKey,
+          by: input.by,
+          owner: input.owner,
+          signal: attempt.signal,
+          request: {
+            kind: "board",
+            chatId: input.chatId,
+            workspaceId: input.workspaceId,
+            appRoot: input.appRoot,
+            ...(surface.packageName ? { packageName: surface.packageName } : {}),
+            frameworkLabel: fwLabel,
+            reason: existingConsent ? "changed" : "first",
+            runtime: "app-vite",
+            runCommand: `node design-board-runner.mjs (Vite ${runtime.viteMajor})`,
+            launchFiles: surface.launchFiles,
+          },
         });
-      } catch (error) {
-        await cleanupConfigFile(state);
-        if (error instanceof BackgroundJobLimitError) return refuse({ problem: "job-limit" });
-        throw error;
-      }
-      state.jobId = job.id;
+        if (aborted()) return toPublic(state);
+        if (answer === "decline") return refuse({ problem: "consent-declined" });
+        if (answer === "unanswered") return refuse({ problem: "consent-unanswered" });
+        if (answer === "unavailable") return refuse({ problem: "consent-unavailable" });
 
-      // Poll tail & sockets until ready, crashed, or timeout
-      const deadline = now() + BOARD_READY_TIMEOUT_MS;
-      while (now() <= deadline) {
-        if (input.signal?.aborted) {
+        // Re-hash before persisting approval (S26 / TOCTOU)
+        const currentSurface = await deps.fingerprint(ws.path, input.appRoot);
+        if (aborted()) return toPublic(state);
+        if ("problem" in currentSurface) return refuse(currentSurface);
+        const saved = await deps.records.approveBoardShown(
+          input.workspaceId,
+          input.appRoot,
+          { runtime: "app-vite", installShown: false },
+          surface.fingerprint,
+          currentSurface.fingerprint,
+        );
+        if (aborted()) return toPublic(state);
+        if (!saved) return refuse({ problem: "interrupted" });
+      }
+
+      if (!(await dirsUnchanged(surface.dirs))) return refuse({ problem: "interrupted" });
+      if (aborted()) return toPublic(state);
+
+      let admission: { signal: AbortSignal; release(): void };
+      try {
+        admission = deps.gate.admit(input.workspaceId);
+      } catch {
+        return refuse({ problem: "no-access" });
+      }
+
+      const onAdmissionAbort = () => attempt.abort();
+      if (admission.signal.aborted) attempt.abort();
+      else admission.signal.addEventListener("abort", onAdmissionAbort, { once: true });
+
+      try {
+        if (aborted()) return toPublic(state);
+        const sticky = await deps.records.boardPortOf(input.workspaceId, input.appRoot);
+        if (aborted()) return toPublic(state);
+        const port = await deps.choosePort({ sticky, fallback: BOARD_FALLBACK_PORT });
+        if (aborted()) return toPublic(state);
+
+        const cacheDir = appBoardCacheDir(deps.userDataDir(), input.workspaceId, input.appRoot);
+        await mkdir(cacheDir, { recursive: true, mode: 0o700 });
+        if (aborted()) return toPublic(state);
+
+        const configFile = path.join(cacheDir, `board-config-${now()}.json`);
+        await writeFile(
+          configFile,
+          JSON.stringify({
+            workspaceRoot: ws.path,
+            appRoot: surface.dirs.app,
+            cacheDir,
+            viteEntry: runtime.viteEntry,
+            viteMajor: runtime.viteMajor,
+            port,
+            ...(setupInfo.setupFile ? { setupFile: setupInfo.setupFile } : {}),
+            ...(setupInfo.entries ? { entries: setupInfo.entries } : {}),
+          }),
+          { mode: 0o600 },
+        );
+        state.configFile = configFile;
+        if (aborted()) {
+          await cleanupConfigFile(state);
+          return toPublic(state);
+        }
+
+        const { env: baseEnv, providerKeys } = deps.launchEnv();
+        const env = launchEnvironment(baseEnv, { binDirs: [path.dirname(runtime.node)], providerKeys, platform });
+        setState(state, { phase: "starting", startedBy: input.by, problem: undefined, tail: undefined, exitCode: undefined });
+
+        let job: DesignJobView;
+        try {
+          job = deps.jobs.startDesign({
+            workspaceId: input.workspaceId,
+            appRoot: input.appRoot,
+            cwd: surface.dirs.app,
+            argv: { file: runtime.node, args: [deps.runnerPath(), "--config", configFile] },
+            display: `node design-board-runner.mjs (Vite ${runtime.viteMajor})`,
+            description: `Component board (${input.appRoot})`,
+            env,
+          });
+        } catch (error) {
+          await cleanupConfigFile(state);
+          if (error instanceof BackgroundJobLimitError) return refuse({ problem: "job-limit" });
+          throw error;
+        }
+        state.jobId = job.id;
+        state.lastJobId = job.id;
+
+        if (aborted()) {
           await stopOne(state);
           return toPublic(state);
         }
-        const currentJob = deps.jobs.getDesign(job.id);
-        const rawTail = deps.jobs.designTail(job.id);
-        if (!currentJob || currentJob.state !== "running") {
-          const errProb = parseBoardError(rawTail);
-          return setState(state, {
-            phase: "crashed",
-            exitCode: currentJob?.exitCode ?? null,
-            tail: lastLines(rawTail, TAIL_LINES, TAIL_CHARS),
-            problem: errProb ?? undefined,
-          });
-        }
-        const ready = parseReadyOrigin(rawTail);
-        if (ready) {
-          const sockMap = await deps.jobs.designSockets([job.id]);
-          const sock = sockMap.get(job.id);
-          if (sock?.ok && exposedSockets(sock.sockets).length > 0) {
-            return await stopOne(state, { problem: "exposed" });
-          }
-          await deps.records.setBoardPort(input.workspaceId, input.appRoot, ready.port);
-          // m7: deliberately NEVER emits `design_app_started`.
-          return setState(state, {
-            phase: "running",
-            origin: ready.origin,
-            port: ready.port,
-            problem: undefined,
-            exposureFailures: 0,
-          });
-        }
-        await new Promise<void>((resolve) => {
-          timers.set(resolve, 50);
-        });
-      }
 
-      const tail = lastLines(deps.jobs.designTail(job.id), TAIL_LINES, TAIL_CHARS);
-      await stopOne(state, { problem: "not-ready", tail });
-      return toPublic(state);
+        // Poll tail & sockets until ready, crashed, aborted, or timeout
+        const deadline = now() + BOARD_READY_TIMEOUT_MS;
+        while (now() <= deadline) {
+          if (aborted() || state.jobId !== job.id) {
+            if (state.jobId === job.id) await stopOne(state);
+            return toPublic(state);
+          }
+          const currentJob = deps.jobs.getDesign(job.id);
+          const rawTail = deps.jobs.designTail(job.id);
+          if (!currentJob || currentJob.state !== "running") {
+            if (aborted() || state.jobId !== job.id) return toPublic(state);
+            const errProb = parseBoardError(rawTail);
+            state.lastJobId = job.id;
+            state.jobId = undefined;
+            await cleanupConfigFile(state);
+            return setState(state, {
+              phase: "crashed",
+              exitCode: currentJob?.exitCode ?? null,
+              tail: lastLines(rawTail, TAIL_LINES, TAIL_CHARS),
+              problem: errProb ?? undefined,
+            });
+          }
+          // Main m2: verify AIDEN_BOARD_READY names the exact port & 127.0.0.1 origin we requested
+          const ready = parseReadyOrigin(rawTail, port);
+          if (ready) {
+            const sockMap = await deps.jobs.designSockets([job.id]);
+            if (aborted() || state.jobId !== job.id) {
+              if (state.jobId === job.id) await stopOne(state);
+              return toPublic(state);
+            }
+            const sock = sockMap.get(job.id);
+            if (sock?.ok && exposedSockets(sock.sockets).length > 0) {
+              return await stopOne(state, { problem: "exposed" });
+            }
+            await deps.records.setBoardPort(input.workspaceId, input.appRoot, ready.port);
+            if (aborted() || state.jobId !== job.id) {
+              if (state.jobId === job.id) await stopOne(state);
+              return toPublic(state);
+            }
+            // m7: deliberately NEVER emits `design_app_started`.
+            return setState(state, {
+              phase: "running",
+              origin: ready.origin,
+              port: ready.port,
+              problem: undefined,
+              exposureFailures: 0,
+            });
+          }
+          await new Promise<void>((resolve) => {
+            const onAbortWake = () => {
+              timers.clear(handle);
+              resolve();
+            };
+            const handle = timers.set(() => {
+              attempt.signal.removeEventListener("abort", onAbortWake);
+              resolve();
+            }, 50);
+            attempt.signal.addEventListener("abort", onAbortWake, { once: true });
+          });
+        }
+
+        if (aborted() || state.jobId !== job.id) {
+          if (state.jobId === job.id) await stopOne(state);
+          return toPublic(state);
+        }
+        const tail = lastLines(deps.jobs.designTail(job.id), TAIL_LINES, TAIL_CHARS);
+        await stopOne(state, { problem: "not-ready", tail });
+        return toPublic(state);
+      } finally {
+        admission.signal.removeEventListener("abort", onAdmissionAbort);
+        admission.release();
+      }
     } finally {
-      admission.release();
+      input.signal?.removeEventListener("abort", onExternalAbort);
+      if (state.attemptAbort === attempt) state.attemptAbort = undefined;
     }
+  };
+
+  const startBoard = async (input: {
+    chatId: string;
+    workspaceId: string;
+    appRoot: string;
+    by: "person" | "aiden";
+    owner?: DesignAppConsentOwner;
+    signal?: AbortSignal;
+  }): Promise<DesignBoardStatus> => {
+    const state = getOrCreate(input.workspaceId, input.appRoot);
+    if (state.phase === "running" && state.origin) return toPublic(state);
+    if (state.pendingStart) return state.pendingStart;
+    const run = doStart(input).finally(() => {
+      if (state.pendingStart === run) state.pendingStart = undefined;
+    });
+    state.pendingStart = run;
+    return run;
   };
 
   return {
@@ -587,35 +688,32 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
       const s = boards.get(keyOf(workspaceId, appRoot));
       return s ? toPublic(s) : undefined;
     },
-    async start(input) {
-      const state = getOrCreate(input.workspaceId, input.appRoot);
-      if (state.phase === "running" && state.origin) return toPublic(state);
-      if (state.pendingStart) return state.pendingStart;
-      const run = doStart(input).finally(() => {
-        state.pendingStart = undefined;
-      });
-      state.pendingStart = run;
-      return run;
-    },
+    start: startBoard,
     async stop(workspaceId, appRoot) {
       const state = getOrCreate(workspaceId, appRoot);
-      return stopOne(state);
+      const pending = state.pendingStart;
+      const stopped = await stopOne(state);
+      if (pending) await pending.catch(() => undefined);
+      return toPublic(state) ?? stopped;
     },
     async restart(input) {
       const state = getOrCreate(input.workspaceId, input.appRoot);
+      const pending = state.pendingStart;
       await stopOne(state);
-      return this.start(input);
+      if (pending) await pending.catch(() => undefined);
+      return startBoard(input);
     },
     async retry(input) {
       deps.clearToolchainCache?.();
-      return this.start({ ...input, by: "person" });
+      return startBoard({ ...input, by: "person" });
     },
     async logs(workspaceId, appRoot, options = {}) {
       const state = boards.get(keyOf(workspaceId, appRoot));
-      if (!state?.jobId) return { text: "", from: 0, next: 0, end: 0, truncated: false };
+      const jobId = state?.jobId ?? state?.lastJobId;
+      if (!jobId) return { text: "", from: 0, next: 0, end: 0, truncated: false };
       const maxBytes = Math.min(DESIGN_APP_LOG_MAX_BYTES, Math.max(1, options.maxBytes ?? DESIGN_APP_LOG_MAX_BYTES));
-      const read = await deps.jobs.readDesignLog(state.jobId, { after: Math.max(0, options.after ?? 0), maxBytes });
-      return { run: state.jobId, ...read };
+      const read = await deps.jobs.readDesignLog(jobId, { after: Math.max(0, options.after ?? 0), maxBytes });
+      return { run: jobId, ...read };
     },
     boardForOrigin(origin) {
       for (const state of boards.values()) {
@@ -652,9 +750,18 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
         presenceTimers.delete(workspaceId);
       }
       deps.consent.closeAll(`${workspaceId}\0`);
-      for (const [key, state] of [...boards.entries()]) {
-        if (state.workspaceId !== workspaceId) continue;
+      const matching = [...boards.entries()].filter(([, state]) => state.workspaceId === workspaceId);
+      const pendingRuns: Array<Promise<DesignBoardStatus>> = [];
+      for (const [, state] of matching) {
+        state.forgotten = true;
+        if (state.pendingStart) pendingRuns.push(state.pendingStart);
         await stopOne(state);
+      }
+      if (pendingRuns.length > 0) {
+        await Promise.allSettled(pendingRuns);
+      }
+      for (const [key, state] of matching) {
+        if (state.jobId) await stopOne(state);
         boards.delete(key);
       }
       await deps.records.forgetWorkspace(workspaceId);
@@ -665,13 +772,18 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
       for (const timer of presenceTimers.values()) timers.clear(timer);
       presenceTimers.clear();
       for (const state of [...boards.values()]) {
-        if (state.phase === "running" || state.phase === "starting") await stopOne(state);
+        if (state.phase === "running" || state.phase === "starting" || state.phase === "consent") {
+          const pending = state.pendingStart;
+          await stopOne(state);
+          if (pending) await pending.catch(() => undefined);
+        }
       }
     },
     dispose() {
       disposed = true;
       unsubJobs();
       unsubPresence();
+      for (const state of boards.values()) state.attemptAbort?.abort();
       if (pollTimer !== null) {
         timers.clear(pollTimer);
         pollTimer = null;

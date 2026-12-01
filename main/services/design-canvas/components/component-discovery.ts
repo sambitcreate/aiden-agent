@@ -4,10 +4,13 @@
 // confined app/workspace roots, and caches 5 s with an injectable clock.
 
 import path from "node:path";
+import type { DesignComponentDiscovery } from "../../../../renderer/shared/design-app.js";
 import { isComponentCanvasFile } from "../../../../renderer/shared/design-canvas/component-frame.js";
 import { isPathInside } from "../../../shared/path-containment.js";
 import { isProtectedCredentialPath } from "../../model-file-policy.js";
 import { confinedRoot, routeFs, type RouteFs } from "../app-server/app-routes.js";
+import type { DetectedApp } from "../app-server/app-server-core.js";
+import { isViteFamilyApp } from "./board-runtime.js";
 import {
   CANVAS_SETUP_CANDIDATES,
   COMPONENT_DISCOVERY_LIMITS,
@@ -134,14 +137,15 @@ export async function discoverComponents(
     return { ok: false, appRoot, reason: "unconfined" };
   }
 
-  // BFS walk inside appReal
+  // BFS walk inside appReal (index cursor avoids O(n^2) queue.shift)
   const queue: Array<{ abs: string; rel: string; depth: number }> = [{ abs: appReal, rel: "", depth: 0 }];
+  let head = 0;
   const foundFiles: string[] = [];
   let entriesSeen = 0;
   let truncated = false;
 
-  while (queue.length > 0) {
-    const current = queue.shift()!;
+  while (head < queue.length) {
+    const current = queue[head++]!;
     let entries;
     try {
       if (fs.listOpened) {
@@ -164,7 +168,7 @@ export async function discoverComponents(
       entriesSeen += 1;
       if (entriesSeen > COMPONENT_DISCOVERY_LIMITS.maxEntries) {
         truncated = true;
-        queue.length = 0;
+        head = queue.length;
         break;
       }
       if (entry.isSymbolicLink()) continue;
@@ -186,7 +190,7 @@ export async function discoverComponents(
       if (isProtectedCredentialPath(wsRel, "file")) continue;
       if (foundFiles.length >= COMPONENT_DISCOVERY_LIMITS.maxFiles) {
         truncated = true;
-        queue.length = 0;
+        head = queue.length;
         break;
       }
       foundFiles.push(rel);
@@ -254,6 +258,110 @@ export type ComponentDiscoveryService = {
   invalidate(workspaceRoot: string, appRoot?: string): void;
   clear(): void;
 };
+
+/** Resolves a discovered `setupFile` + `setupScope` to an absolute path for the board runner (Main M4). */
+export function resolveDiscoveredSetupPath(
+  workspaceRoot: string,
+  result: Pick<ComponentDiscoveryResult, "appRoot" | "setupFile" | "setupScope">,
+): string | undefined {
+  if (!result.setupFile) return undefined;
+  const base =
+    result.setupScope === "workspace" || result.appRoot === "."
+      ? workspaceRoot
+      : path.join(workspaceRoot, ...result.appRoot.split("/"));
+  return path.join(base, ...result.setupFile.split("/"));
+}
+
+/**
+ * Maps a workspace-relative file path to its owning detected app root using
+ * longest-prefix matching (Main m9: monorepos with multiple Vite apps).
+ */
+export function owningAppRootForPath(apps: readonly Pick<DetectedApp, "root">[], relativePath: string): string | undefined {
+  const normalized = relativePath.replace(/^\/+/u, "");
+  let best: string | undefined;
+  let bestLen = -1;
+  for (const app of apps) {
+    if (app.root === ".") {
+      if (bestLen < 0) {
+        best = ".";
+        bestLen = 0;
+      }
+      continue;
+    }
+    const prefix = `${app.root}/`;
+    if (normalized.startsWith(prefix) && prefix.length > bestLen) {
+      best = app.root;
+      bestLen = prefix.length;
+    }
+  }
+  return best;
+}
+
+/**
+ * Classifies a workspace app and discovers its `*.canvas.{tsx,jsx}` cards
+ * without running user code (Main M7: checks `isViteFamilyApp(...) === "ok"`).
+ */
+export async function discoverWorkspaceComponentsWith(
+  workspaceRoot: string,
+  appRoot: string | undefined,
+  deps: {
+    detect(workspaceRoot: string): Promise<{ apps: DetectedApp[] }>;
+    discover(workspaceRoot: string, appRoot: string): Promise<ComponentDiscoveryOutput>;
+    checkViteFamily?: typeof isViteFamilyApp;
+  },
+): Promise<DesignComponentDiscovery> {
+  const detected = await deps.detect(workspaceRoot);
+  const app =
+    appRoot !== undefined
+      ? detected.apps.find((a) => a.root === appRoot)
+      : (detected.apps.find(
+          (a) =>
+            a.usesReact &&
+            (a.framework === "vite" ||
+              a.framework === "tanstack-router" ||
+              a.framework === "react-router" ||
+              a.framework === "remix" ||
+              a.framework === "tanstack-start" ||
+              a.mock),
+        ) ?? detected.apps[0]);
+  if (!app) {
+    return { status: "unavailable", message: "No web app found in this workspace." };
+  }
+  const eligibility = await (deps.checkViteFamily ?? isViteFamilyApp)(workspaceRoot, app);
+  if (eligibility === "not-react") {
+    return { status: "not-react", appRoot: app.root, message: "Component cards require a React app." };
+  }
+  if (eligibility !== "ok") {
+    return {
+      status: "not-supported",
+      appRoot: app.root,
+      message: "Component cards currently support Vite-family React apps with vite.config.*.",
+    };
+  }
+  const result = await deps.discover(workspaceRoot, app.root);
+  if (!result.ok) {
+    return { status: "unavailable", appRoot: app.root, message: "Could not read component card files in this folder." };
+  }
+  return {
+    status: "ok",
+    appRoot: result.appRoot,
+    ...(app.framework ? { framework: app.framework } : {}),
+    ...(result.setupFile ? { setupFile: result.setupFile } : {}),
+    ...(result.setupError ? { setupError: result.setupError } : {}),
+    files: result.files.map((file) => ({
+      file: file.file,
+      title: file.title,
+      cards: file.cards.map((card) => ({
+        exportName: card.exportName,
+        ...(card.title ? { title: card.title } : {}),
+        ...(card.width !== undefined ? { width: card.width } : {}),
+        ...(card.height !== undefined ? { height: card.height } : {}),
+      })),
+      ...(file.problem ? { problem: file.problem } : {}),
+    })),
+    truncated: result.truncated,
+  };
+}
 
 /** 5 s cached component discovery with an injectable clock (S392, n1). */
 export function createComponentDiscovery(deps: { now?: () => number; fs?: Partial<RouteFs> } = {}): ComponentDiscoveryService {

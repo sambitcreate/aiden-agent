@@ -100,15 +100,19 @@ function isWhitespace(code: number): boolean {
 
 type PrevKind = "start" | "op" | "punct-open" | "ident" | "literal" | "punct-close" | "keyword-expr";
 
+const MAX_LEXER_STACK_DEPTH = 256;
+
 type StackFrame =
   | { kind: "code"; braces: number; parens: number; brackets: number; stopOnBrace?: boolean; prev: PrevKind }
   | { kind: "template" }
-  | { kind: "jsx-text"; tagDepth: number };
+  | { kind: "jsx-text"; tagDepth: number }
+  | { kind: "jsx-tag"; mode: "code-entry" | "jsx-child"; angleDepth: number; sawGenericMarker: boolean };
 
 /**
  * Tokenizes ONLY top-level code (root frame with braces=0, parens=0, brackets=0)
  * while skipping nested bodies, strings, templates, regexes, comments, and JSX
- * in one O(n) pass. Returns `null` on unclosed strings/comments/templates or
+ * in one strictly linear O(n) iterative pass (no recursion, bounded stack depth).
+ * Returns `null` on unclosed strings/comments/templates, excessive nesting, or
  * unbalanced delimiters.
  */
 function tokenizeTopLevel(source: string): Token[] | null {
@@ -123,7 +127,13 @@ function tokenizeTopLevel(source: string): Token[] | null {
     return f.kind === "code" && f.braces === 0 && f.parens === 0 && f.brackets === 0;
   };
 
-  /** Consumes a quoted JS string starting at `i` (at `quote`). Returns new index or -1 if unclosed. */
+  const pushFrame = (frame: StackFrame): boolean => {
+    if (stack.length >= MAX_LEXER_STACK_DEPTH) return false;
+    stack.push(frame);
+    return true;
+  };
+
+  /** Consumes a quoted JS string starting at `start` (at `quote`). Returns new index or -1 if unclosed. */
   const skipString = (start: number, quote: number): number => {
     let p = start + 1;
     while (p < len) {
@@ -139,7 +149,7 @@ function tokenizeTopLevel(source: string): Token[] | null {
     return -1;
   };
 
-  /** Consumes a regex literal starting at `i` (at `/`). Returns new index or -1 if unclosed. */
+  /** Consumes a regex literal starting at `start` (at `/`). Returns new index or -1 if unclosed. */
   const skipRegex = (start: number): number => {
     let p = start + 1;
     let inClass = false;
@@ -164,22 +174,21 @@ function tokenizeTopLevel(source: string): Token[] | null {
     return -1;
   };
 
-  /**
-   * Parses a JSX opening tag `<Tag ...>` or fragment `<>` starting at `<`.
-   * Returns:
-   * - `{ kind: "open", next }`: enters JSX text
-   * - `{ kind: "self", next }`: self-closing `<Tag />`, stays in code
-   * - `{ kind: "generic", next }`: TS generic `<T,>` or `<T extends ...>`, stays in code
-   * - `null`: unclosed/malformed
-   */
-  const scanJsxOpenTag = (start: number): { kind: "open" | "self" | "generic"; next: number } | null => {
+  /** Enters a JSX open tag (`<Tag...`) or fragment (`<>`) iteratively on `stack`. Returns next index or -1 on failure. */
+  const enterJsxTag = (start: number, mode: "code-entry" | "jsx-child"): number => {
     let p = start + 1;
     if (p < len && source.charCodeAt(p) === 62) {
       // Fragment `<>`
-      return { kind: "open", next: p + 1 };
+      if (mode === "code-entry") {
+        if (!pushFrame({ kind: "jsx-text", tagDepth: 1 })) return -1;
+      } else {
+        const parent = stack[stack.length - 1];
+        if (!parent || parent.kind !== "jsx-text") return -1;
+        parent.tagDepth += 1;
+      }
+      return p + 1;
     }
-    // Tag name: Ident(.Ident)*(:Ident)?(-Ident)*
-    if (p >= len || !isIdentStart(source.charCodeAt(p))) return null;
+    if (p >= len || !isIdentStart(source.charCodeAt(p))) return -1;
     while (p < len) {
       const c = source.charCodeAt(p);
       if (isIdentPart(c) || c === 46 || c === 45 || c === 58) {
@@ -188,337 +197,326 @@ function tokenizeTopLevel(source: string): Token[] | null {
         break;
       }
     }
-    // Scan attributes or TS generic tokens until unnested `>` or `/>`
-    let angleDepth = 0;
-    let sawGenericMarker = false;
-    while (p < len) {
-      const c = source.charCodeAt(p);
-      if (isWhitespace(c)) {
-        p += 1;
+    if (!pushFrame({ kind: "jsx-tag", mode, angleDepth: 0, sawGenericMarker: false })) return -1;
+    return p;
+  };
+
+  while (i < len) {
+    const top = stack[stack.length - 1]!;
+    if (top.kind === "template") {
+      const c = source.charCodeAt(i);
+      if (c === 92) {
+        i += 2;
         continue;
       }
-      if (c === 47 && p + 1 < len && source.charCodeAt(p + 1) === 62 && angleDepth === 0) {
-        return { kind: "self", next: p + 2 };
+      if (c === 96) {
+        stack.pop();
+        i += 1;
+        const parent = stack[stack.length - 1];
+        if (parent && parent.kind === "code") parent.prev = "literal";
+        continue;
+      }
+      if (c === 36 && i + 1 < len && source.charCodeAt(i + 1) === 123) {
+        if (!pushFrame({ kind: "code", braces: 0, parens: 0, brackets: 0, stopOnBrace: true, prev: "start" })) return null;
+        i += 2;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (top.kind === "jsx-tag") {
+      const c = source.charCodeAt(i);
+      if (isWhitespace(c)) {
+        i += 1;
+        continue;
+      }
+      if (c === 47 && i + 1 < len && source.charCodeAt(i + 1) === 62 && top.angleDepth === 0) {
+        stack.pop();
+        i += 2;
+        if (top.mode === "code-entry") {
+          const parent = stack[stack.length - 1];
+          if (parent && parent.kind === "code") parent.prev = "literal";
+        }
+        continue;
       }
       if (c === 62) {
-        if (angleDepth > 0) {
-          angleDepth -= 1;
-          p += 1;
+        if (top.angleDepth > 0) {
+          top.angleDepth -= 1;
+          i += 1;
           continue;
         }
-        return { kind: sawGenericMarker ? "generic" : "open", next: p + 1 };
-      }
-      if (c === 60) {
-        angleDepth += 1;
-        p += 1;
+        stack.pop();
+        i += 1;
+        if (top.mode === "code-entry") {
+          if (top.sawGenericMarker) {
+            const parent = stack[stack.length - 1];
+            if (parent && parent.kind === "code") parent.prev = "op";
+          } else {
+            if (!pushFrame({ kind: "jsx-text", tagDepth: 1 })) return null;
+          }
+        } else {
+          const parent = stack[stack.length - 1];
+          if (parent && parent.kind === "jsx-text") parent.tagDepth += 1;
+        }
         continue;
       }
-      if (c === 44 && angleDepth === 0) {
-        // Comma at tag top level -> TS generic `<T,>`
-        sawGenericMarker = true;
-        p += 1;
+      if (c === 60) {
+        top.angleDepth += 1;
+        i += 1;
+        continue;
+      }
+      if (c === 44 && top.angleDepth === 0) {
+        top.sawGenericMarker = true;
+        i += 1;
         continue;
       }
       if (c === 34 || c === 39) {
-        // JSX string attribute (can span lines in JSX)
-        let q = p + 1;
+        let q = i + 1;
         while (q < len && source.charCodeAt(q) !== c) q += 1;
         if (q >= len) return null;
-        p = q + 1;
+        i = q + 1;
         continue;
       }
       if (c === 123) {
-        // JSX attribute expression `{ ... }` — skip balanced code block
-        const after = skipBalancedBraceExpr(p);
-        if (after < 0) return null;
-        p = after;
+        if (!pushFrame({ kind: "code", braces: 0, parens: 0, brackets: 0, stopOnBrace: true, prev: "start" })) return null;
+        i += 1;
         continue;
       }
-      if (c === 47 && p + 1 < len) {
-        const n = source.charCodeAt(p + 1);
+      if (c === 47 && i + 1 < len) {
+        const n = source.charCodeAt(i + 1);
         if (n === 47) {
-          p += 2;
-          while (p < len && source.charCodeAt(p) !== 10) p += 1;
-          continue;
-        }
-        if (n === 42) {
-          const end = source.indexOf("*/", p + 2);
-          if (end < 0) return null;
-          p = end + 2;
-          continue;
-        }
-      }
-      if (isIdentStart(c)) {
-        const wordStart = p;
-        p += 1;
-        while (p < len && (isIdentPart(source.charCodeAt(p)) || source.charCodeAt(p) === 45)) p += 1;
-        const word = source.slice(wordStart, p);
-        if (word === "extends" && angleDepth === 0) {
-          let look = p;
-          while (look < len && isWhitespace(source.charCodeAt(look))) look += 1;
-          if (look < len && source.charCodeAt(look) !== 61) sawGenericMarker = true;
-        }
-        continue;
-      }
-      p += 1;
-    }
-    return null;
-  };
-
-  /** Skips a `{ ... }` expression inside a JSX attribute cleanly using nested scanning. */
-  const skipBalancedBraceExpr = (openBrace: number): number => {
-    const saved = stack.length;
-    stack.push({ kind: "code", braces: 0, parens: 0, brackets: 0, stopOnBrace: true, prev: "start" });
-    let savedI = i;
-    i = openBrace + 1;
-    const ok = runUntilStackDepth(saved);
-    const result = ok ? i : -1;
-    i = savedI;
-    return result;
-  };
-
-  const runUntilStackDepth = (targetDepth: number): boolean => {
-    while (i < len && stack.length > targetDepth) {
-      const top = stack[stack.length - 1]!;
-      if (top.kind === "template") {
-        const c = source.charCodeAt(i);
-        if (c === 92) {
-          i += 2;
-          continue;
-        }
-        if (c === 96) {
-          stack.pop();
-          i += 1;
-          const parent = stack[stack.length - 1];
-          if (parent && parent.kind === "code") parent.prev = "literal";
-          continue;
-        }
-        if (c === 36 && i + 1 < len && source.charCodeAt(i + 1) === 123) {
-          stack.push({ kind: "code", braces: 0, parens: 0, brackets: 0, stopOnBrace: true, prev: "start" });
-          i += 2;
-          continue;
-        }
-        i += 1;
-        continue;
-      }
-
-      if (top.kind === "jsx-text") {
-        const c = source.charCodeAt(i);
-        if (c === 123) {
-          stack.push({ kind: "code", braces: 0, parens: 0, brackets: 0, stopOnBrace: true, prev: "start" });
-          i += 1;
-          continue;
-        }
-        if (c === 60) {
-          if (i + 1 < len && source.charCodeAt(i + 1) === 47) {
-            // Closing tag `</...>` or `</>`
-            const close = source.indexOf(">", i + 2);
-            if (close < 0) return false;
-            i = close + 1;
-            top.tagDepth -= 1;
-            if (top.tagDepth <= 0) {
-              stack.pop();
-              const parent = stack[stack.length - 1];
-              if (parent && parent.kind === "code") parent.prev = "literal";
-            }
-            continue;
-          }
-          if (i + 1 < len && (source.charCodeAt(i + 1) === 62 || isIdentStart(source.charCodeAt(i + 1)))) {
-            const tag = scanJsxOpenTag(i);
-            if (!tag) return false;
-            i = tag.next;
-            if (tag.kind === "open") top.tagDepth += 1;
-            continue;
-          }
-        }
-        i += 1;
-        continue;
-      }
-
-      // top.kind === "code"
-      const c = source.charCodeAt(i);
-
-      // Whitespace
-      if (isWhitespace(c)) {
-        if ((c === 10 || c === 13) && isAtTopLevel() && targetDepth === 0) {
-          const last = tokens[tokens.length - 1];
-          if (last && last.kind !== "newline") {
-            tokens.push({ kind: "newline", value: "\n", start: i, end: i + 1 });
-          }
-        }
-        i += 1;
-        continue;
-      }
-
-      // Comments or regex or `/`
-      if (c === 47) {
-        const next = i + 1 < len ? source.charCodeAt(i + 1) : -1;
-        if (next === 47) {
           i += 2;
           while (i < len && source.charCodeAt(i) !== 10) i += 1;
           continue;
         }
-        if (next === 42) {
+        if (n === 42) {
           const end = source.indexOf("*/", i + 2);
-          if (end < 0) return false;
+          if (end < 0) return null;
           i = end + 2;
           continue;
         }
-        if (top.prev === "start" || top.prev === "op" || top.prev === "punct-open" || top.prev === "keyword-expr") {
-          const after = skipRegex(i);
-          if (after < 0) return false;
-          i = after;
-          top.prev = "literal";
-          continue;
-        }
-        if (isAtTopLevel() && targetDepth === 0) tokens.push({ kind: "punct", value: "/", start: i, end: i + 1 });
-        top.prev = "op";
-        i += 1;
-        continue;
       }
-
-      // Strings
-      if (c === 34 || c === 39) {
-        const after = skipString(i, c);
-        if (after < 0) return false;
-        if (isAtTopLevel() && targetDepth === 0) {
-          tokens.push({ kind: "string", value: source.slice(i, after), start: i, end: after });
-        }
-        top.prev = "literal";
-        i = after;
-        continue;
-      }
-
-      // Template literal
-      if (c === 96) {
-        stack.push({ kind: "template" });
-        i += 1;
-        continue;
-      }
-
-      // Possible JSX opening tag in expression position
-      if (
-        c === 60 &&
-        (top.prev === "start" || top.prev === "op" || top.prev === "punct-open" || top.prev === "keyword-expr") &&
-        i + 1 < len &&
-        (source.charCodeAt(i + 1) === 62 || isIdentStart(source.charCodeAt(i + 1)))
-      ) {
-        const tag = scanJsxOpenTag(i);
-        if (tag) {
-          i = tag.next;
-          if (tag.kind === "open") {
-            stack.push({ kind: "jsx-text", tagDepth: 1 });
-          } else if (tag.kind === "self") {
-            top.prev = "literal";
-          } else {
-            // TS generic `<T,>` or `<T extends ...>` — next token is usually `(`
-            top.prev = "op";
-          }
-          continue;
-        }
-      }
-
-      // Braces
-      if (c === 123) {
-        if (isAtTopLevel() && targetDepth === 0) tokens.push({ kind: "punct", value: "{", start: i, end: i + 1 });
-        top.braces += 1;
-        top.prev = "punct-open";
-        i += 1;
-        continue;
-      }
-      if (c === 125) {
-        if (top.braces === 0) {
-          if (top.stopOnBrace) {
-            stack.pop();
-            i += 1;
-            continue;
-          }
-          return false;
-        }
-        top.braces -= 1;
-        if (isAtTopLevel() && targetDepth === 0) tokens.push({ kind: "punct", value: "}", start: i, end: i + 1 });
-        top.prev = "punct-close";
-        i += 1;
-        continue;
-      }
-
-      // Parens
-      if (c === 40) {
-        if (isAtTopLevel() && targetDepth === 0) tokens.push({ kind: "punct", value: "(", start: i, end: i + 1 });
-        top.parens += 1;
-        top.prev = "punct-open";
-        i += 1;
-        continue;
-      }
-      if (c === 41) {
-        if (top.parens === 0) return false;
-        top.parens -= 1;
-        if (isAtTopLevel() && targetDepth === 0) tokens.push({ kind: "punct", value: ")", start: i, end: i + 1 });
-        top.prev = "punct-close";
-        i += 1;
-        continue;
-      }
-
-      // Brackets
-      if (c === 91) {
-        if (isAtTopLevel() && targetDepth === 0) tokens.push({ kind: "punct", value: "[", start: i, end: i + 1 });
-        top.brackets += 1;
-        top.prev = "punct-open";
-        i += 1;
-        continue;
-      }
-      if (c === 93) {
-        if (top.brackets === 0) return false;
-        top.brackets -= 1;
-        if (isAtTopLevel() && targetDepth === 0) tokens.push({ kind: "punct", value: "]", start: i, end: i + 1 });
-        top.prev = "punct-close";
-        i += 1;
-        continue;
-      }
-
-      // Identifiers & keywords
       if (isIdentStart(c)) {
-        const startPos = i;
+        const wordStart = i;
         i += 1;
-        while (i < len && isIdentPart(source.charCodeAt(i))) i += 1;
-        const word = source.slice(startPos, i);
-        if (isAtTopLevel() && targetDepth === 0) tokens.push({ kind: "ident", value: word, start: startPos, end: i });
-        top.prev = EXPR_PREFIX_KEYWORDS.has(word) ? "keyword-expr" : "ident";
+        while (i < len && (isIdentPart(source.charCodeAt(i)) || source.charCodeAt(i) === 45)) i += 1;
+        const word = source.slice(wordStart, i);
+        if (word === "extends" && top.angleDepth === 0) {
+          let look = i;
+          while (look < len && isWhitespace(source.charCodeAt(look))) look += 1;
+          if (look < len && source.charCodeAt(look) !== 61) top.sawGenericMarker = true;
+        }
         continue;
       }
+      i += 1;
+      continue;
+    }
 
-      // Numbers
-      if (c >= 48 && c <= 57) {
-        const startPos = i;
+    if (top.kind === "jsx-text") {
+      const c = source.charCodeAt(i);
+      if (c === 123) {
+        if (!pushFrame({ kind: "code", braces: 0, parens: 0, brackets: 0, stopOnBrace: true, prev: "start" })) return null;
         i += 1;
-        while (i < len) {
-          const ch = source.charCodeAt(i);
-          if (isIdentPart(ch) || ch === 46) i += 1;
-          else break;
+        continue;
+      }
+      if (c === 60) {
+        if (i + 1 < len && source.charCodeAt(i + 1) === 47) {
+          // Closing tag `</...>` or `</>`
+          const close = source.indexOf(">", i + 2);
+          if (close < 0) return null;
+          i = close + 1;
+          top.tagDepth -= 1;
+          if (top.tagDepth <= 0) {
+            stack.pop();
+            const parent = stack[stack.length - 1];
+            if (parent && parent.kind === "code") parent.prev = "literal";
+          }
+          continue;
         }
-        if (isAtTopLevel() && targetDepth === 0) tokens.push({ kind: "number", value: source.slice(startPos, i), start: startPos, end: i });
+        if (i + 1 < len && (source.charCodeAt(i + 1) === 62 || isIdentStart(source.charCodeAt(i + 1)))) {
+          const nextIdx = enterJsxTag(i, "jsx-child");
+          if (nextIdx < 0) return null;
+          i = nextIdx;
+          continue;
+        }
+      }
+      i += 1;
+      continue;
+    }
+
+    // top.kind === "code"
+    const c = source.charCodeAt(i);
+
+    // Whitespace
+    if (isWhitespace(c)) {
+      if ((c === 10 || c === 13) && isAtTopLevel()) {
+        const last = tokens[tokens.length - 1];
+        if (last && last.kind !== "newline") {
+          tokens.push({ kind: "newline", value: "\n", start: i, end: i + 1 });
+        }
+      }
+      i += 1;
+      continue;
+    }
+
+    // Comments or regex or `/`
+    if (c === 47) {
+      const next = i + 1 < len ? source.charCodeAt(i + 1) : -1;
+      if (next === 47) {
+        i += 2;
+        while (i < len && source.charCodeAt(i) !== 10) i += 1;
+        continue;
+      }
+      if (next === 42) {
+        const end = source.indexOf("*/", i + 2);
+        if (end < 0) return null;
+        i = end + 2;
+        continue;
+      }
+      if (top.prev === "start" || top.prev === "op" || top.prev === "punct-open" || top.prev === "keyword-expr") {
+        const after = skipRegex(i);
+        if (after < 0) return null;
+        i = after;
         top.prev = "literal";
         continue;
       }
-
-      // Arrow `=>`
-      if (c === 61 && i + 1 < len && source.charCodeAt(i + 1) === 62) {
-        if (isAtTopLevel() && targetDepth === 0) tokens.push({ kind: "punct", value: "=>", start: i, end: i + 2 });
-        top.prev = "op";
-        i += 2;
-        continue;
-      }
-
-      // Other single punctuation
-      const ch = source[i]!;
-      if (isAtTopLevel() && targetDepth === 0) tokens.push({ kind: "punct", value: ch, start: i, end: i + 1 });
-      top.prev = ch === ";" || ch === "," || ch === ":" || ch === "=" || ch === "?" || ch === "!" || ch === "&" || ch === "|" || ch === "+" || ch === "-" || ch === "*" || ch === "%" || ch === "<" || ch === ">" ? "op" : "punct-close";
+      if (isAtTopLevel()) tokens.push({ kind: "punct", value: "/", start: i, end: i + 1 });
+      top.prev = "op";
       i += 1;
+      continue;
     }
-    return true;
-  };
 
-  if (!runUntilStackDepth(0)) return null;
+    // Strings
+    if (c === 34 || c === 39) {
+      const after = skipString(i, c);
+      if (after < 0) return null;
+      if (isAtTopLevel()) {
+        tokens.push({ kind: "string", value: source.slice(i, after), start: i, end: after });
+      }
+      top.prev = "literal";
+      i = after;
+      continue;
+    }
+
+    // Template literal
+    if (c === 96) {
+      if (!pushFrame({ kind: "template" })) return null;
+      i += 1;
+      continue;
+    }
+
+    // JSX opening tag or TS generic in expression position
+    if (
+      c === 60 &&
+      (top.prev === "start" || top.prev === "op" || top.prev === "punct-open" || top.prev === "keyword-expr") &&
+      i + 1 < len &&
+      (source.charCodeAt(i + 1) === 62 || isIdentStart(source.charCodeAt(i + 1)))
+    ) {
+      const nextIdx = enterJsxTag(i, "code-entry");
+      if (nextIdx < 0) return null;
+      i = nextIdx;
+      continue;
+    }
+
+    // Braces
+    if (c === 123) {
+      if (isAtTopLevel()) tokens.push({ kind: "punct", value: "{", start: i, end: i + 1 });
+      top.braces += 1;
+      top.prev = "punct-open";
+      i += 1;
+      continue;
+    }
+    if (c === 125) {
+      if (top.braces === 0) {
+        if (top.stopOnBrace) {
+          stack.pop();
+          i += 1;
+          continue;
+        }
+        return null;
+      }
+      top.braces -= 1;
+      if (isAtTopLevel()) tokens.push({ kind: "punct", value: "}", start: i, end: i + 1 });
+      top.prev = "punct-close";
+      i += 1;
+      continue;
+    }
+
+    // Parens
+    if (c === 40) {
+      if (isAtTopLevel()) tokens.push({ kind: "punct", value: "(", start: i, end: i + 1 });
+      top.parens += 1;
+      top.prev = "punct-open";
+      i += 1;
+      continue;
+    }
+    if (c === 41) {
+      if (top.parens === 0) return null;
+      top.parens -= 1;
+      if (isAtTopLevel()) tokens.push({ kind: "punct", value: ")", start: i, end: i + 1 });
+      top.prev = "punct-close";
+      i += 1;
+      continue;
+    }
+
+    // Brackets
+    if (c === 91) {
+      if (isAtTopLevel()) tokens.push({ kind: "punct", value: "[", start: i, end: i + 1 });
+      top.brackets += 1;
+      top.prev = "punct-open";
+      i += 1;
+      continue;
+    }
+    if (c === 93) {
+      if (top.brackets === 0) return null;
+      top.brackets -= 1;
+      if (isAtTopLevel()) tokens.push({ kind: "punct", value: "]", start: i, end: i + 1 });
+      top.prev = "punct-close";
+      i += 1;
+      continue;
+    }
+
+    // Identifiers & keywords
+    if (isIdentStart(c)) {
+      const startPos = i;
+      i += 1;
+      while (i < len && isIdentPart(source.charCodeAt(i))) i += 1;
+      const word = source.slice(startPos, i);
+      if (isAtTopLevel()) tokens.push({ kind: "ident", value: word, start: startPos, end: i });
+      top.prev = EXPR_PREFIX_KEYWORDS.has(word) ? "keyword-expr" : "ident";
+      continue;
+    }
+
+    // Numbers
+    if (c >= 48 && c <= 57) {
+      const startPos = i;
+      i += 1;
+      while (i < len) {
+        const ch = source.charCodeAt(i);
+        if (isIdentPart(ch) || ch === 46) i += 1;
+        else break;
+      }
+      if (isAtTopLevel()) tokens.push({ kind: "number", value: source.slice(startPos, i), start: startPos, end: i });
+      top.prev = "literal";
+      continue;
+    }
+
+    // Arrow `=>`
+    if (c === 61 && i + 1 < len && source.charCodeAt(i + 1) === 62) {
+      if (isAtTopLevel()) tokens.push({ kind: "punct", value: "=>", start: i, end: i + 2 });
+      top.prev = "op";
+      i += 2;
+      continue;
+    }
+
+    // Other single punctuation
+    const ch = source[i]!;
+    if (isAtTopLevel()) tokens.push({ kind: "punct", value: ch, start: i, end: i + 1 });
+    top.prev = ch === ";" || ch === "," || ch === ":" || ch === "=" || ch === "?" || ch === "!" || ch === "&" || ch === "|" || ch === "+" || ch === "-" || ch === "*" || ch === "%" || ch === "<" || ch === ">" ? "op" : "punct-close";
+    i += 1;
+  }
+
   if (stack.length !== 1) return null;
   const root = stack[0]!;
   if (root.kind !== "code" || root.braces !== 0 || root.parens !== 0 || root.brackets !== 0) return null;
@@ -796,11 +794,23 @@ function parseExportListSlice(slice: string): string[] | null {
   return exports;
 }
 
+/** `ALL_CAPS_CONSTANTS` (2+ uppercase/digit/underscore chars, no lowercase) are skipped as value exports (n6). */
+const ALL_CAPS_CONSTANT = /^[A-Z][A-Z0-9_]+$/u;
+
 /**
  * Scans a `*.canvas.{tsx,jsx}` source file for uppercase-initial named exports
  * and optional static `export const meta = { width?, height?, title? }`.
+ * Never throws: malformed or excessively nested inputs answer `{ status: "unreadable" }`.
  */
 export function scanCanvasFile(source: string): ScanCanvasFileResult {
+  try {
+    return scanCanvasFileInner(source);
+  } catch {
+    return { status: "unreadable" };
+  }
+}
+
+function scanCanvasFileInner(source: string): ScanCanvasFileResult {
   const rawTokens = tokenizeTopLevel(source);
   if (rawTokens === null) return { status: "unreadable" };
 
@@ -917,7 +927,7 @@ export function scanCanvasFile(source: string): ScanCanvasFileResult {
           }
           scan += 1;
         }
-      } else {
+      } else if (!ALL_CAPS_CONSTANT.test(nameTok.value)) {
         record(nameTok.value);
       }
       idx = nameIdx + 1;

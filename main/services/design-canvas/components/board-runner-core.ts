@@ -8,12 +8,25 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import tls from "node:tls";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   isComponentCanvasFile,
   isComponentExportName,
 } from "../../../../renderer/shared/design-canvas/component-card-id.js";
 import { isProtectedCredentialPath } from "../../model-file-policy.js";
+
+/** Mandatory `server.fs.deny` patterns enforced on every board Vite server (Vite defaults + Aiden credential patterns). */
+export const BOARD_FS_DENY = [
+  ".env",
+  ".env.*",
+  "*.{crt,pem}",
+  "**/.git/**",
+  "**/.ssh/**",
+  "**/.aws/**",
+  "**/.gnupg/**",
+  "**/.npmrc",
+  "**/.netrc",
+] as const;
 
 /** Router/SSR/PWA/legacy Vite plugins stripped so `/__aiden/card` is never hijacked. */
 const CONFLICTING_PLUGIN_PREFIXES = [
@@ -211,18 +224,94 @@ function collectWorkspaceNodeModules(workspaceReal: string, appReal: string): { 
   return { lexical, reals };
 }
 
+function isAliasReplacementSafe(
+  replacement: unknown,
+  ctx: { appReal: string; fsAllow: readonly string[]; refused: (file: string) => boolean },
+): boolean {
+  if (typeof replacement !== "string") return false;
+  const trimmed = replacement.trim();
+  if (!trimmed) return true;
+  let candidate: string | null = null;
+  if (trimmed.startsWith("file:")) {
+    try {
+      candidate = fileURLToPath(trimmed);
+    } catch {
+      return false;
+    }
+  } else if (trimmed.startsWith("/@fs/")) {
+    candidate = path.resolve("/", trimmed.slice("/@fs/".length));
+  } else if (path.isAbsolute(trimmed) || trimmed.startsWith(".")) {
+    candidate = path.resolve(ctx.appReal, trimmed);
+  }
+  if (candidate === null) return true;
+  if (!ctx.fsAllow.some((dir) => isInside(dir, candidate))) return false;
+  if (ctx.refused(candidate)) return false;
+  try {
+    const real = fs.realpathSync(candidate);
+    if (!ctx.fsAllow.some((dir) => isInside(dir, real))) return false;
+    if (ctx.refused(real)) return false;
+  } catch {
+    // non-existent prefix path: lexical containment inside fsAllow already checked above
+  }
+  return true;
+}
+
+function sanitizeResolveAlias(
+  rawAlias: unknown,
+  ctx: { appReal: string; fsAllow: readonly string[]; refused: (file: string) => boolean },
+): unknown {
+  if (!rawAlias) return rawAlias;
+  if (Array.isArray(rawAlias)) {
+    return rawAlias.filter((entry) => {
+      if (!entry || typeof entry !== "object") return false;
+      const rec = entry as Record<string, unknown>;
+      return isAliasReplacementSafe(rec.replacement, ctx);
+    });
+  }
+  if (typeof rawAlias === "object") {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawAlias as Record<string, unknown>)) {
+      if (typeof v === "string" && isAliasReplacementSafe(v, ctx)) {
+        out[k] = v;
+      }
+    }
+    return out;
+  }
+  return undefined;
+}
+
 /**
  * Verifies resolved Vite config matches all required board safety invariants.
- * Throws `Error("board-config-refused: ...")` on any mismatch (M-A, R3 note 2).
+ * Throws `Error("board-config-refused: ...")` on any mismatch (M-A, R3 note 2, M1, M2, m7).
  */
 export function assertResolvedBoardConfig(
   cfg: Record<string, unknown>,
-  expected: { cacheDir: string },
+  expected: {
+    cacheDir: string;
+    appReal?: string;
+    publicDir?: string | false;
+    fsAllow?: readonly string[];
+    refused?: (file: string) => boolean;
+  },
 ): void {
   const server = (cfg.server ?? {}) as Record<string, unknown>;
   if (cfg.base !== "/") throw new Error(`board-config-refused: base=${String(cfg.base)}`);
   if (typeof cfg.cacheDir !== "string" || path.resolve(cfg.cacheDir) !== path.resolve(expected.cacheDir)) {
     throw new Error(`board-config-refused: cacheDir=${String(cfg.cacheDir)}`);
+  }
+  if (expected.publicDir !== undefined) {
+    const pub = cfg.publicDir;
+    const isOff = pub === false || pub === "";
+    if (expected.publicDir === false) {
+      if (!isOff) throw new Error(`board-config-refused: publicDir=${String(pub)}`);
+    } else if (!isOff && (typeof pub !== "string" || path.resolve(pub) !== path.resolve(expected.publicDir))) {
+      throw new Error(`board-config-refused: publicDir=${String(pub)}`);
+    }
+  }
+  if (expected.appReal !== undefined) {
+    if (typeof cfg.envDir !== "string" || path.resolve(cfg.envDir) !== path.resolve(expected.appReal)) {
+      throw new Error(`board-config-refused: envDir=${String(cfg.envDir)}`);
+    }
   }
   if (server.host !== "127.0.0.1") throw new Error(`board-config-refused: host=${String(server.host)}`);
   if (server.https) throw new Error("board-config-refused: https");
@@ -232,9 +321,60 @@ export function assertResolvedBoardConfig(
   }
   if (server.open) throw new Error("board-config-refused: open");
   if (server.cors) throw new Error("board-config-refused: cors");
+  if (server.allowedHosts === true) {
+    throw new Error("board-config-refused: allowedHosts");
+  }
+  if (Array.isArray(server.allowedHosts)) {
+    const loopbackHosts = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+    for (const host of server.allowedHosts) {
+      if (typeof host !== "string" || !loopbackHosts.has(host.toLowerCase())) {
+        throw new Error(`board-config-refused: allowedHosts=${String(host)}`);
+      }
+    }
+  }
+  if (server.headers && typeof server.headers === "object" && Object.keys(server.headers as Record<string, unknown>).length > 0) {
+    throw new Error("board-config-refused: headers");
+  }
   const hmr = server.hmr;
   if (hmr !== false && (!hmr || typeof hmr !== "object" || (hmr as Record<string, unknown>).host !== "127.0.0.1")) {
     throw new Error("board-config-refused: hmr");
+  }
+  if (expected.fsAllow !== undefined) {
+    const fsCfg = (server.fs && typeof server.fs === "object" ? server.fs : null) as Record<string, unknown> | null;
+    if (!fsCfg || fsCfg.strict !== true) throw new Error("board-config-refused: fs.strict");
+    if (!Array.isArray(fsCfg.allow)) throw new Error("board-config-refused: fs.allow");
+    for (const entry of fsCfg.allow) {
+      if (typeof entry !== "string") throw new Error("board-config-refused: fs.allow");
+      const resolvedEntry = path.resolve(entry);
+      if (!expected.fsAllow.some((dir) => isInside(dir, resolvedEntry))) {
+        throw new Error(`board-config-refused: fs.allow=${resolvedEntry}`);
+      }
+    }
+    if (!Array.isArray(fsCfg.deny)) throw new Error("board-config-refused: fs.deny");
+    const denySet = new Set(fsCfg.deny.filter((d): d is string => typeof d === "string"));
+    for (const reqDeny of BOARD_FS_DENY) {
+      if (!denySet.has(reqDeny)) throw new Error(`board-config-refused: fs.deny missing ${reqDeny}`);
+    }
+  }
+  if (expected.appReal !== undefined && expected.fsAllow !== undefined && expected.refused !== undefined) {
+    const resolveCfg = (cfg.resolve && typeof cfg.resolve === "object" ? cfg.resolve : null) as Record<string, unknown> | null;
+    const rawAlias = resolveCfg?.alias;
+    const ctx = { appReal: expected.appReal, fsAllow: expected.fsAllow, refused: expected.refused };
+    if (Array.isArray(rawAlias)) {
+      for (const entry of rawAlias) {
+        if (!entry || typeof entry !== "object") continue;
+        const rec = entry as Record<string, unknown>;
+        if (!isAliasReplacementSafe(rec.replacement, ctx)) {
+          throw new Error(`board-config-refused: resolve.alias=${String(rec.replacement)}`);
+        }
+      }
+    } else if (rawAlias && typeof rawAlias === "object") {
+      for (const value of Object.values(rawAlias as Record<string, unknown>)) {
+        if (!isAliasReplacementSafe(value, ctx)) {
+          throw new Error(`board-config-refused: resolve.alias=${String(value)}`);
+        }
+      }
+    }
   }
 }
 
@@ -372,7 +512,6 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
   const workspaceReal = fs.realpathSync(options.workspaceRoot);
   const appReal = fs.realpathSync(options.appRoot);
   const cacheReal = fs.realpathSync(options.cacheDir);
-  const setupAbs = options.setupFile ? fs.realpathSync(options.setupFile) : undefined;
 
   const viteEntryReal = fs.realpathSync(options.viteEntry);
   // Walk up from viteEntryReal to vite package root
@@ -396,7 +535,42 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
     canvasExemptDirs,
   });
 
+  // Main M4: setupFile MUST be an already-resolved absolute path inside workspaceReal.
+  let setupAbs: string | undefined;
+  if (options.setupFile) {
+    if (!path.isAbsolute(options.setupFile)) {
+      throw new Error(`board-config-refused: relative setupFile=${options.setupFile}`);
+    }
+    setupAbs = fs.realpathSync(options.setupFile);
+    if (!isInside(workspaceReal, setupAbs) || refused(setupAbs)) {
+      throw new Error(`board-config-refused: setupFile outside workspace`);
+    }
+  }
+
   const fsAllow = [...new Set([workspaceReal, cacheReal, viteClientReal, ...nmReals])];
+
+  // Main M1: pin publicDir to appReal/public ONLY if it exists inside workspaceReal (never outside).
+  const candidatePublicDir = path.join(appReal, "public");
+  let safePublicDir: string | false = false;
+  try {
+    if (fs.existsSync(candidatePublicDir)) {
+      const realPub = fs.realpathSync(candidatePublicDir);
+      if (isInside(workspaceReal, realPub) && !refused(candidatePublicDir)) {
+        safePublicDir = realPub;
+      }
+    }
+  } catch {
+    safePublicDir = false;
+  }
+
+  const aliasCtx = { appReal, fsAllow, refused };
+  const expectedConfig = {
+    cacheDir: cacheReal,
+    appReal,
+    publicDir: safePublicDir,
+    fsAllow,
+    refused,
+  };
 
   const viteMod = (await import(pathToFileURL(viteEntryReal).href)) as {
     loadConfigFromFile(
@@ -414,7 +588,8 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
       loadedConfig = loaded.config;
     }
   } catch (error) {
-    throw new Error(`board-config-refused: failed to load vite config (${String((error as Error)?.message ?? error)})`);
+    // Main m3: distinguish config syntax/import failures from hostile plugin tampering
+    throw new Error(`board-config-load-failed: ${String((error as Error)?.message ?? error)}`);
   }
 
   const rawPlugins = await flattenVitePlugins(loadedConfig.plugins);
@@ -466,7 +641,10 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
       order: "pre",
       handler(id: string) {
         if (id.startsWith("\0")) return null;
-        const file = id.split("?")[0] ?? "";
+        let file = id.split("?")[0] ?? "";
+        if (file.startsWith("/@fs/")) {
+          file = path.resolve("/", file.slice("/@fs/".length));
+        }
         if (path.isAbsolute(file) && refused(file)) {
           throw new Error("Aiden board server refuses to load this file.");
         }
@@ -575,7 +753,15 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
       handler(c: Record<string, unknown>) {
         c.base = "/";
         c.cacheDir = cacheReal;
+        c.publicDir = safePublicDir;
+        c.envDir = appReal;
         c.clearScreen = false;
+        if (c.resolve && typeof c.resolve === "object") {
+          const resObj = c.resolve as Record<string, unknown>;
+          if (resObj.alias !== undefined) {
+            resObj.alias = sanitizeResolveAlias(resObj.alias, aliasCtx);
+          }
+        }
         const srv = ((c.server && typeof c.server === "object" ? c.server : {}) as Record<string, unknown>);
         c.server = srv;
         srv.host = "127.0.0.1";
@@ -583,14 +769,15 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
         srv.strictPort = options.port > 0;
         srv.open = false;
         srv.cors = false;
+        srv.allowedHosts = [];
         delete srv.https;
         delete srv.proxy;
+        delete srv.headers;
         srv.hmr = options.port > 0 ? { host: "127.0.0.1", port: options.port, protocol: "ws" } : { host: "127.0.0.1", protocol: "ws" };
-        const existingFs = (srv.fs && typeof srv.fs === "object" ? srv.fs : {}) as Record<string, unknown>;
         srv.fs = {
-          ...existingFs,
           strict: true,
-          allow: fsAllow,
+          allow: [...fsAllow],
+          deny: [...BOARD_FS_DENY],
         };
         delete c.preview;
         // Pre-include the virtual card entry's React runtime deps so concurrent card iframes never hit a cold-start optimizeDeps 504 race.
@@ -625,7 +812,7 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
     configResolved: {
       order: "post",
       handler(cfg: Record<string, unknown>) {
-        assertResolvedBoardConfig(cfg, { cacheDir: cacheReal });
+        assertResolvedBoardConfig(cfg, expectedConfig);
       },
     },
   };
@@ -634,22 +821,40 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
   const {
     plugins: _ignoredPlugins,
     preview: _ignoredPreview,
+    publicDir: _ignoredPublicDir,
+    envDir: _ignoredEnvDir,
+    resolve: rawResolve,
     server: rawServer,
     ...restLoaded
   } = loadedConfig;
+  const cleanedResolve =
+    rawResolve && typeof rawResolve === "object"
+      ? {
+          ...(rawResolve as Record<string, unknown>),
+          ...((rawResolve as Record<string, unknown>).alias !== undefined
+            ? { alias: sanitizeResolveAlias((rawResolve as Record<string, unknown>).alias, aliasCtx) }
+            : {}),
+        }
+      : undefined;
   const cleanedServer =
     rawServer && typeof rawServer === "object" ? { ...(rawServer as Record<string, unknown>) } : {};
   delete cleanedServer.https;
   delete cleanedServer.proxy;
   delete cleanedServer.open;
   delete cleanedServer.cors;
+  delete cleanedServer.allowedHosts;
+  delete cleanedServer.headers;
+  delete cleanedServer.fs;
 
   const inlineConfig: Record<string, unknown> = {
     ...restLoaded,
+    ...(cleanedResolve ? { resolve: cleanedResolve } : {}),
     configFile: false,
     root: appReal,
     base: "/",
     cacheDir: cacheReal,
+    publicDir: safePublicDir,
+    envDir: appReal,
     clearScreen: false,
     logLevel: "error",
     server: {
@@ -659,8 +864,9 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
       strictPort: options.port > 0,
       open: false,
       cors: false,
+      allowedHosts: [],
       hmr: options.port > 0 ? { host: "127.0.0.1", port: options.port, protocol: "ws" } : { host: "127.0.0.1", protocol: "ws" },
-      fs: { strict: true, allow: fsAllow },
+      fs: { strict: true, allow: [...fsAllow], deny: [...BOARD_FS_DENY] },
     },
     plugins: [aidenGuardPlugin, aidenCardPlugin, ...userPlugins, aidenEnforcePlugin],
   };
@@ -668,7 +874,7 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
   const server = await viteMod.createServer(inlineConfig);
   try {
     // R3 note 2: repeat config assertions after createServer() (catches post-order user configResolved mutations)
-    assertResolvedBoardConfig(server.config, { cacheDir: cacheReal });
+    assertResolvedBoardConfig(server.config, expectedConfig);
 
     // R3 note 2: deterministically re-hoist guard middleware to stack[0] and assert before listen()
     const idx = server.middlewares.stack.findIndex((layer) => layer.handle === guardHandle);
