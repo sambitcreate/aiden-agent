@@ -12,7 +12,8 @@ import { designAppApi } from "../lib/ipc";
 import { useLayer } from "../lib/layer-stack";
 import { usePresence } from "../lib/use-presence";
 import { designAppRootText, EMPTY_LOG_CARRY, logDisplayChunk, type DesignAppLogs, type LogCarry } from "../shared/design-app";
-import { designAppStatusLine, useDesignAppsSnapshot } from "./design-app-chip";
+import { designAppStatusLine, designBoardStatusLine, useDesignAppsSnapshot } from "./design-app-chip";
+import { useDesignBoardSnapshot } from "./design-board-client";
 import { useDesignPane } from "./design-pane";
 
 /** How much of a run the drawer starts with and keeps (D4), in UTF-8 bytes. */
@@ -78,7 +79,13 @@ function keep(chunks: readonly Chunk[], added: readonly Chunk[]): Chunk[] {
  * to read (after a pause, or a long new run) drops what the drawer holds and
  * jumps to the last `DESIGN_APP_LOGS_KEEP` bytes, so catching up is bounded (B2).
  */
-function useDesignAppLog(chatId: string, appRoot: string, active: boolean, pollMs: number): readonly Chunk[] {
+function useDesignAppLog(
+  chatId: string,
+  appRoot: string,
+  kind: "app" | "board",
+  active: boolean,
+  pollMs: number,
+): readonly Chunk[] {
   const [chunks, setChunks] = React.useState<readonly Chunk[]>([]);
   const cursor = React.useRef<Cursor | null>(null);
   const carry = React.useRef<LogCarry>(EMPTY_LOG_CARRY);
@@ -88,7 +95,7 @@ function useDesignAppLog(chatId: string, appRoot: string, active: boolean, pollM
     cursor.current = null;
     carry.current = EMPTY_LOG_CARRY;
     setChunks([]);
-  }, [chatId, appRoot]);
+  }, [chatId, appRoot, kind]);
 
   React.useEffect(() => {
     if (!active) return;
@@ -104,11 +111,16 @@ function useDesignAppLog(chatId: string, appRoot: string, active: boolean, pollM
       if (added.length > 0) setChunks((current) => keep(current, added));
     };
 
+    const fetchLogs = (options: { run?: string; after: number }) =>
+      kind === "board"
+        ? designAppApi.boardLogs(chatId, appRoot, { after: options.after })
+        : designAppApi.logs(chatId, appRoot, options);
+
     const read = async (): Promise<boolean> => {
       const at = cursor.current;
       let answer: DesignAppLogs;
       if (!at) {
-        answer = await designAppApi.logs(chatId, appRoot, { after: 0 });
+        answer = await fetchLogs({ after: 0 });
         if (!live || answer.run === undefined) return false;
         if (answer.end > DESIGN_APP_LOGS_KEEP) {
           // Too much to show: drop the probe's text and start at the last 256 KiB.
@@ -121,7 +133,7 @@ function useDesignAppLog(chatId: string, appRoot: string, active: boolean, pollM
         cursor.current = { run: answer.run, next: answer.next };
         return answer.next < answer.end && answer.next > 0;
       }
-      answer = await designAppApi.logs(chatId, appRoot, { run: at.run, after: at.next });
+      answer = await fetchLogs({ run: at.run, after: at.next });
       if (!live || answer.run === undefined) return false;
       if (answer.end - answer.next > DESIGN_APP_LOGS_KEEP) {
         carry.current = EMPTY_LOG_CARRY;
@@ -152,7 +164,7 @@ function useDesignAppLog(chatId: string, appRoot: string, active: boolean, pollM
       live = false;
       clearTimeout(timer);
     };
-  }, [active, chatId, appRoot, pollMs]);
+  }, [active, chatId, appRoot, kind, pollMs]);
 
   return chunks;
 }
@@ -160,13 +172,15 @@ function useDesignAppLog(chatId: string, appRoot: string, active: boolean, pollM
 export function DesignAppLogsDrawer({
   chatId,
   appRoot,
+  kind = "app",
   onClose,
   returnFocus,
   pollMs = POLL_MS,
 }: {
   chatId: string;
-  /** The app whose output shows; null when the drawer is closed. */
+  /** The app or component board whose output shows; null when the drawer is closed. */
   appRoot: string | null;
+  kind?: "app" | "board";
   onClose: () => void;
   /** The element focus goes back to when the drawer closes: the chip. */
   returnFocus?: () => HTMLElement | null;
@@ -174,9 +188,11 @@ export function DesignAppLogsDrawer({
   pollMs?: number;
 }) {
   const open = appRoot !== null;
-  const [shown, setShown] = React.useState(appRoot);
-  if (appRoot !== null && appRoot !== shown) setShown(appRoot);
-  const root = appRoot ?? shown;
+  const [shown, setShown] = React.useState<{ appRoot: string; kind: "app" | "board" } | null>(
+    appRoot !== null ? { appRoot, kind } : null,
+  );
+  if (appRoot !== null && (appRoot !== shown?.appRoot || kind !== shown?.kind)) setShown({ appRoot, kind });
+  const target = appRoot !== null ? { appRoot, kind } : shown;
   const ref = React.useRef<HTMLDivElement>(null);
   const { rendered, exiting } = usePresence(open, ref);
 
@@ -186,7 +202,7 @@ export function DesignAppLogsDrawer({
   }, [onClose, returnFocus]);
   useLayer(open, "panel", { name: "design-app-logs", onEscape: close });
 
-  if (!rendered || root === null) return null;
+  if (!rendered || target === null) return null;
   return (
     <div
       ref={ref}
@@ -194,7 +210,7 @@ export function DesignAppLogsDrawer({
       // bottom-14 keeps the canvas's zoom controls (bottom-3, one control row high) visible and usable below it (B5).
       className="design-app-logs glass-surface absolute inset-x-3 bottom-14 z-10 flex flex-col overflow-hidden rounded-button shadow-control"
     >
-      <DesignAppLogsBody chatId={chatId} appRoot={root} open={open} onClose={close} pollMs={pollMs} />
+      <DesignAppLogsBody chatId={chatId} appRoot={target.appRoot} kind={target.kind} open={open} onClose={close} pollMs={pollMs} />
     </div>
   );
 }
@@ -202,23 +218,27 @@ export function DesignAppLogsDrawer({
 function DesignAppLogsBody({
   chatId,
   appRoot,
+  kind,
   open,
   onClose,
   pollMs,
 }: {
   chatId: string;
   appRoot: string;
+  kind: "app" | "board";
   open: boolean;
   onClose: () => void;
   pollMs: number;
 }) {
-  const snapshot = useDesignAppsSnapshot(chatId, true);
-  const app = snapshot ? snapshot.apps.find((candidate) => candidate.appRoot === appRoot) : undefined;
-  // Reads only while open, while the canvas is shown (never document.visibilityState, B-m1), and while the app is known.
+  const snapshot = useDesignAppsSnapshot(chatId, kind === "app");
+  const boardSnapshot = useDesignBoardSnapshot(chatId, kind === "board");
+  const app = kind === "app" && snapshot ? snapshot.apps.find((candidate) => candidate.appRoot === appRoot) : undefined;
+  const board = kind === "board" && boardSnapshot ? boardSnapshot.boards.find((candidate) => candidate.appRoot === appRoot) : undefined;
+  // Reads only while open, while the canvas is shown (never document.visibilityState, B-m1), and while the server is known.
   const { stacked, pane } = useDesignPane();
   const visible = !stacked || pane === "canvas";
-  const gone = snapshot !== undefined && app === undefined;
-  const chunks = useDesignAppLog(chatId, appRoot, open && visible && !gone, pollMs);
+  const gone = kind === "board" ? boardSnapshot !== undefined && board === undefined : snapshot !== undefined && app === undefined;
+  const chunks = useDesignAppLog(chatId, appRoot, kind, open && visible && !gone, pollMs);
 
   const output = React.useRef<HTMLPreElement>(null);
   const [following, setFollowing] = React.useState(true);
@@ -246,7 +266,11 @@ function DesignAppLogsBody({
     setFollowing(true);
   };
 
-  const label = `${app?.frameworkLabel ?? "App"} · ${designAppRootText(appRoot)}`;
+  const label =
+    kind === "board"
+      ? `Component board · ${designAppRootText(appRoot)}`
+      : `${app?.frameworkLabel ?? "App"} · ${designAppRootText(appRoot)}`;
+  const statusLine = kind === "board" ? (board ? designBoardStatusLine(board) : null) : app ? designAppStatusLine(app) : null;
   return (
     <>
       <div className="flex items-center gap-2 px-3 pb-1 pt-2">
@@ -254,7 +278,7 @@ function DesignAppLogsBody({
           <h2 className="truncate text-small font-medium text-primary">
             Logs: <span className="font-mono">{label}</span>
           </h2>
-          {app ? <p className="truncate text-small text-secondary">{designAppStatusLine(app)}</p> : null}
+          {statusLine ? <p className="truncate text-small text-secondary">{statusLine}</p> : null}
         </div>
         {following ? null : (
           <Button variant="bar" size="small" onClick={jump}>

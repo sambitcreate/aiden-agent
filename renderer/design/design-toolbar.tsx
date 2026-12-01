@@ -38,11 +38,12 @@ import {
   DropdownMenuTrigger,
   Input,
 } from "../components/ui";
-import { designAppRootClass, designAppRootText, type DesignAppsSnapshot } from "../shared/design-app";
+import { designAppRootClass, designAppRootText, type DesignAppsSnapshot, type FrameworkId } from "../shared/design-app";
 import { chatsOnPage } from "../shared/design-canvas/chat-pages";
 import { canAddPage } from "../shared/design-canvas/pages";
 import { prettyAccelerator } from "../shared/keybindings";
 import { DESIGN_DRAW_SHORTCUTS } from "./canvas-keymap-core";
+import { ComponentCardPicker, type ComponentCardSource } from "./component-card-picker";
 import { DesignCommentsPanel } from "./design-comments-panel";
 import type { DesignDrawTool } from "./design-drawing";
 import { DESIGN_CANVAS_LIMITS, type DesignCanvas } from "../shared/design-canvas/schema";
@@ -102,6 +103,7 @@ export function DesignToolbar({
   drawTool,
   onDraw,
   appRoutes,
+  componentCards,
   onCheckConsistency,
   onAddStyles,
 }: {
@@ -130,17 +132,21 @@ export function DesignToolbar({
   onPage(action: DesignPageAction): void;
   /** 3b (S87): Add ▸ Page from app…, shown with live app frames on. */
   appRoutes?: AppRouteSource;
+  /** 6a (S398): Add ▸ Component cards…, shown with live app frames on. */
+  componentCards?: ComponentCardSource;
   /** 5a (S224): Check consistency on this page, in the page menu; left out with live design off. */
   onCheckConsistency?(): void;
   /** 5b (S235): Add ▸ Styles frame for one of the workspace's apps; left out with live design off. */
   onAddStyles?(appRoot: string): void;
 }) {
   const { designLive } = useAppCapabilities();
-  const snapshot = useDesignAppsSnapshot(chatId, designLive && (appRoutes !== undefined || onAddStyles !== undefined));
+  const snapshot = useDesignAppsSnapshot(chatId, designLive && (appRoutes !== undefined || componentCards !== undefined || onAddStyles !== undefined));
   const stylesApps = designLive && onAddStyles ? styleableApps(snapshot) : [];
   // An attached server or a canvas.json url app counts, whatever the target says (M6.4).
   const hasApp = !!snapshot && snapshot.target !== "unavailable" && (snapshot.apps.length > 0 || snapshot.candidates.length > 0);
+  const hasViteApp = hasViteBoardApp(snapshot);
   const [picking, setPicking] = React.useState(false);
+  const [pickingComponents, setPickingComponents] = React.useState(false);
   const addRef = React.useRef<HTMLButtonElement | null>(null);
   return (
     <div
@@ -236,6 +242,24 @@ export function DesignToolbar({
               </span>
             </DropdownMenuItem>
           ) : null}
+          {designLive && componentCards ? (
+            <DropdownMenuItem
+              aria-disabled={!hasViteApp || undefined}
+              className={!hasViteApp ? "opacity-50" : undefined}
+              onSelect={(event) => {
+                if (!hasViteApp) {
+                  event.preventDefault();
+                  return;
+                }
+                setPickingComponents(true);
+              }}
+            >
+              <span className="flex flex-col">
+                <span>Component cards…</span>
+                {hasViteApp ? null : <span className="text-small text-tertiary">No Vite React app in this workspace</span>}
+              </span>
+            </DropdownMenuItem>
+          ) : null}
           {designLive && onAddStyles ? (
             stylesApps.length === 1 ? (
               <DropdownMenuItem onSelect={() => onAddStyles(stylesApps[0]!.appRoot)}>Styles frame</DropdownMenuItem>
@@ -267,8 +291,35 @@ export function DesignToolbar({
       {designLive && appRoutes ? (
         <AppRoutePicker open={picking} onOpenChange={setPicking} source={appRoutes} returnFocus={() => addRef.current} />
       ) : null}
+      {designLive && componentCards ? (
+        <ComponentCardPicker
+          open={pickingComponents}
+          onOpenChange={setPickingComponents}
+          source={componentCards}
+          returnFocus={() => addRef.current}
+        />
+      ) : null}
     </div>
   );
+}
+
+const VITE_BOARD_FRAMEWORKS: ReadonlySet<FrameworkId> = new Set([
+  "vite",
+  "tanstack-router",
+  "react-router",
+  "remix",
+  "tanstack-start",
+]);
+
+function hasViteBoardApp(snapshot: DesignAppsSnapshot | null | undefined): boolean {
+  if (!snapshot || snapshot.target === "unavailable") return false;
+  for (const app of snapshot.apps) {
+    if (app.mock || (app.framework && VITE_BOARD_FRAMEWORKS.has(app.framework))) return true;
+  }
+  for (const candidate of snapshot.candidates) {
+    if (candidate.mock || (candidate.framework && VITE_BOARD_FRAMEWORKS.has(candidate.framework))) return true;
+  }
+  return false;
 }
 
 /**

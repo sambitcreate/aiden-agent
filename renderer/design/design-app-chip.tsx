@@ -36,10 +36,12 @@ import {
   type DesignAppScaffoldResult,
   type DesignAppsSnapshot,
   type DesignAppStatus,
+  type DesignBoardStatus,
 } from "../shared/design-app";
 import { serverStoppedSentence } from "../shared/design-canvas/app-frame-errors";
 import { addErrorChip } from "./app-error-chips";
 import { DesignAppChooseSheet, DesignAppConnectSheet } from "./design-app-sheets";
+import { resetDesignBoardClientForTests, useDesignBoardSnapshot } from "./design-board-client";
 
 const ACTION_FAILED = "Aiden couldn't do that.";
 const CANVAS_UNSAVED = "The canvas couldn't be saved, so the design app can't be added yet.";
@@ -84,6 +86,7 @@ export function resetDesignAppChipForTests(): void {
   chatWorkspaces.clear();
   broadcastAt.clear();
   broadcasts = 0;
+  resetDesignBoardClientForTests();
 }
 
 function cachedFor(chatId: string): DesignAppsSnapshot | undefined {
@@ -198,6 +201,7 @@ function stateWords(app: DesignAppStatus): string {
 }
 
 function triggerLabel(chip: ChipModel, mockProblem?: string): string {
+  if (chip.label.startsWith("Components")) return `Live app: ${chip.label}`;
   if (chip.connectOnly) {
     if (mockProblem) return `Live app: can't add a design app. ${mockProblem}`;
     return chip.label === "Connect" ? "Live app: connect a running server" : `Live app: ${chip.label}`;
@@ -228,6 +232,60 @@ export function designAppStatusLine(app: DesignAppStatus, problem?: DesignAppPro
   }
 }
 
+/** One board's line in the Component cards menu section and logs drawer header. */
+export function designBoardStatusLine(board: DesignBoardStatus, problem?: DesignAppProblem): string {
+  const shown = problem ?? board.problem;
+  if (shown) return designAppProblemMessage(shown);
+  const address = board.origin?.replace(/^http:\/\//u, "");
+  switch (board.phase) {
+    case "running":
+      return `Running at ${address ?? `:${board.port}`}`;
+    case "starting":
+      return "Starting…";
+    case "installing":
+      return "Starting…";
+    case "consent":
+      return "Waiting for your approval";
+    case "crashed":
+      return "The component board stopped.";
+    case "stopped":
+      return "Not running";
+  }
+}
+
+function boardFallbackChip(
+  model: ChipModel,
+  apps: readonly DesignAppStatus[],
+  boards: readonly DesignBoardStatus[],
+): ChipModel {
+  if (boards.length === 0) return model;
+  const appActive =
+    !model.connectOnly &&
+    apps.some(
+      (app) =>
+        app.phase === "running" ||
+        app.phase === "starting" ||
+        app.phase === "installing" ||
+        app.phase === "consent" ||
+        app.phase === "crashed" ||
+        app.problem !== undefined,
+    );
+  if (appActive) return model;
+  const crashed = boards.find((board) => board.phase === "crashed" || board.problem !== undefined);
+  if (crashed) return { ...model, label: "Components: Crashed", tone: "problem" };
+  const running = boards.find((board) => board.phase === "running");
+  if (running) {
+    return {
+      ...model,
+      label: running.port !== undefined ? `Components · :${running.port}` : "Components",
+      tone: "running",
+    };
+  }
+  const busy = boards.find((board) => board.phase === "starting" || board.phase === "consent");
+  if (busy) return { ...model, label: "Components · Starting…", tone: "busy" };
+  return model;
+}
+
 const TONE_DOT: Record<ChipModel["tone"], string> = {
   running: "bg-status-green",
   busy: "bg-tertiary",
@@ -238,11 +296,13 @@ const TONE_DOT: Record<ChipModel["tone"], string> = {
 export function DesignAppStatusChip({
   chatId,
   onShowLogs,
+  onShowBoardLogs,
   pageId,
   flush,
 }: {
   chatId: string;
   onShowLogs?: (appRoot: string) => void;
+  onShowBoardLogs?: (appRoot: string) => void;
   /** 3d: the page on screen, where a new design app's `/` goes. */
   pageId?: string;
   /** 3d: saves the canvas first, so main sees the page on screen. */
@@ -250,8 +310,10 @@ export function DesignAppStatusChip({
 }) {
   const { designLive } = useAppCapabilities();
   const snapshot = useDesignAppsSnapshot(chatId, designLive);
+  const boardSnapshot = useDesignBoardSnapshot(chatId, designLive);
   const [pending, setPending] = React.useState<ReadonlyMap<string, Pending>>(new Map());
   const [problems, setProblems] = React.useState<ReadonlyMap<string, DesignAppProblem>>(new Map());
+  const [boardProblems, setBoardProblems] = React.useState<ReadonlyMap<string, DesignAppProblem>>(new Map());
   const [announcement, setAnnouncement] = React.useState("");
   /** 3d: a scaffold the service refused, shown in the menu; and whether one is on its way. */
   const [mockProblem, setMockProblem] = React.useState<DesignAppProblem | null>(null);
@@ -259,8 +321,8 @@ export function DesignAppStatusChip({
   const [sheet, setSheet] = React.useState<{ kind: "choose" } | { kind: "connect"; filterRoot?: string } | null>(null);
   const triggerRef = React.useRef<HTMLButtonElement>(null);
   const previous = React.useRef<Map<string, DesignAppStatus>>(new Map());
-  /** The app Show logs picked: the drawer opens once the menu has closed, so its focus trap can't take focus back. */
-  const logsFor = React.useRef<string | null>(null);
+  /** The app or board Show logs picked: the drawer opens once the menu has closed, so its focus trap can't take focus back. */
+  const logsFor = React.useRef<{ kind: "app" | "board"; appRoot: string } | null>(null);
 
   // A broadcast with a newer revision for an app replaces its pending state and its inline problem;
   // an app no longer in the snapshot drops its pending state.
@@ -317,13 +379,16 @@ export function DesignAppStatusChip({
   }
 
   const apps = snapshot.apps.map((app) => pending.get(app.appRoot)?.status ?? app);
+  const boards = boardSnapshot?.boards ?? [];
   const model = designAppChip({ ...snapshot, apps });
   if (!model) return null;
   const mockLine = model.connectOnly && !scaffolding ? mockMenuLine(snapshot, mockProblem) : null;
   // A missing toolchain, or a refusal the person's own Add design app… met, shows on the closed chip too.
   const mockTrouble = mockLine !== null && (mockLine.retry || mockProblem !== null) ? mockLine.message : undefined;
-  const chip: ChipModel =
+  const baseChip: ChipModel =
     scaffolding && model.connectOnly ? { ...model, label: "Adding design app…", tone: "busy" } : mockTrouble ? { ...model, tone: "problem" } : model;
+  const chip: ChipModel =
+    scaffolding || mockTrouble ? baseChip : boardFallbackChip(baseChip, apps, boards);
   const canAdd =
     chip.connectOnly &&
     !scaffolding &&
@@ -440,7 +505,73 @@ export function DesignAppStatusChip({
       list.push({
         label: "Show logs",
         run: () => {
-          logsFor.current = app.appRoot;
+          logsFor.current = { kind: "app", appRoot: app.appRoot };
+        },
+      });
+    }
+    return list;
+  };
+
+  const actBoard = async (board: DesignBoardStatus, action: "start" | "stop" | "restart" | "retry") => {
+    const root = board.appRoot;
+    setBoardProblems((current) => {
+      if (!current.has(root)) return current;
+      const next = new Map(current);
+      next.delete(root);
+      return next;
+    });
+    try {
+      const result =
+        action === "start"
+          ? await designAppApi.boardStart(chatId, root)
+          : action === "stop"
+            ? await designAppApi.boardStop(chatId, root)
+            : action === "restart"
+              ? await designAppApi.boardRestart(chatId, root)
+              : await designAppApi.boardRetry(chatId, root);
+      if (result.problem && result.phase === board.phase) {
+        const problem = result.problem;
+        setBoardProblems((current) => new Map(current).set(root, problem));
+      }
+    } catch (error) {
+      toast.error(error instanceof Error && error.message ? error.message : ACTION_FAILED);
+    }
+  };
+
+  const fixBoardWithAiden = (board: DesignBoardStatus) => {
+    const workspaceId = snapshot?.workspaceId;
+    if (!workspaceId) return;
+    void addErrorChip({
+      chatId,
+      workspaceId,
+      chip: {
+        origin: "server",
+        appRoot: board.appRoot,
+        message:
+          board.exitCode != null
+            ? `The component board stopped (exit code ${board.exitCode}).`
+            : "The component board stopped.",
+      },
+      announce: (text) => setAnnouncement((previous) => (previous === text ? `${text}\u00a0` : text)),
+    });
+  };
+
+  const boardItems = (board: DesignBoardStatus) => {
+    const list: Array<{ label: string; run: () => void }> = [];
+    if (designLive && board.phase === "crashed") list.push({ label: "Fix with Aiden", run: () => fixBoardWithAiden(board) });
+    if (board.phase === "stopped") list.push({ label: "Start", run: () => void actBoard(board, "start") });
+    if (board.phase === "running" || board.phase === "starting" || board.phase === "consent") {
+      list.push({ label: "Stop", run: () => void actBoard(board, "stop") });
+    }
+    if (board.phase === "running" || board.phase === "crashed") list.push({ label: "Restart", run: () => void actBoard(board, "restart") });
+    if (board.phase === "crashed" || (board.phase === "stopped" && board.problem !== undefined)) {
+      list.push({ label: "Retry", run: () => void actBoard(board, "retry") });
+    }
+    if (onShowBoardLogs && board.revision > 0 && board.phase !== "consent") {
+      list.push({
+        label: "Show logs",
+        run: () => {
+          logsFor.current = { kind: "board", appRoot: board.appRoot };
         },
       });
     }
@@ -463,11 +594,13 @@ export function DesignAppStatusChip({
           className="w-72"
           onCloseAutoFocus={(event) => {
             // Show logs hands focus to the drawer's output; anything else returns it to the chip.
-            const root = logsFor.current;
+            const target = logsFor.current;
             logsFor.current = null;
-            if (root === null || !onShowLogs) return;
+            if (target === null) return;
+            const openLogs = target.kind === "board" ? onShowBoardLogs : onShowLogs;
+            if (!openLogs) return;
             event.preventDefault();
-            onShowLogs(root);
+            openLogs(target.appRoot);
           }}
         >
           {chip.connectOnly
@@ -488,6 +621,30 @@ export function DesignAppStatusChip({
                   ))}
                 </React.Fragment>
               ))}
+          {boards.length > 0 ? (
+            <div role="group" aria-label="Component cards">
+              {chip.connectOnly ? null : <DropdownMenuSeparator />}
+              <DropdownMenuLabel className="py-1 text-small font-medium text-secondary">Component cards</DropdownMenuLabel>
+              {boards.map((board, index) => (
+                <React.Fragment key={`board:${board.appRoot}`}>
+                  {index > 0 ? <DropdownMenuSeparator /> : null}
+                  <DropdownMenuLabel className="flex flex-col gap-0.5 py-1 font-normal">
+                    <span className="text-small font-medium text-primary">
+                      {board.frameworkLabel ?? "Vite"} · <span className={designAppRootClass(board.appRoot)}>{designAppRootText(board.appRoot)}</span>
+                    </span>
+                    <span className="text-small whitespace-normal break-words text-secondary">
+                      {designBoardStatusLine(board, boardProblems.get(board.appRoot))}
+                    </span>
+                  </DropdownMenuLabel>
+                  {boardItems(board).map((item) => (
+                    <DropdownMenuItem key={`board:${board.appRoot}:${item.label}`} onSelect={item.run}>
+                      {item.label}
+                    </DropdownMenuItem>
+                  ))}
+                </React.Fragment>
+              ))}
+            </div>
+          ) : null}
           {mockLine ? (
             <DropdownMenuLabel className="py-1.5 font-normal">
               <span className="text-small whitespace-normal break-words text-secondary">{mockLine.message}</span>
@@ -495,7 +652,7 @@ export function DesignAppStatusChip({
           ) : null}
           {mockLine?.retry && pageId !== undefined ? <DropdownMenuItem onSelect={() => void scaffold()}>Retry</DropdownMenuItem> : null}
           {canAdd ? <DropdownMenuItem onSelect={() => void scaffold()}>Add design app…</DropdownMenuItem> : null}
-          {chip.connectOnly && !(mockLine || canAdd) ? null : <DropdownMenuSeparator />}
+          {chip.connectOnly && !(mockLine || canAdd || boards.length > 0) ? null : <DropdownMenuSeparator />}
           {chip.choose ? <DropdownMenuItem onSelect={() => setSheet({ kind: "choose" })}>Choose apps…</DropdownMenuItem> : null}
           <DropdownMenuItem onSelect={() => setSheet({ kind: "connect" })}>Connect running server…</DropdownMenuItem>
         </DropdownMenuContent>

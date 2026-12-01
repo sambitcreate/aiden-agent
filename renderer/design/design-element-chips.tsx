@@ -11,7 +11,7 @@
 // Phase 5c (S244, S250): directions chips use the accent fill with a split
 // mark, and adopt chips the accent fill with a merge mark.
 
-import { FilePlus, Merge, Palette, Ruler, ScanSearch, Split, TriangleAlert, Type, X } from "lucide-react";
+import { Component, FilePlus, Merge, Palette, Ruler, ScanSearch, Split, TriangleAlert, Type, X } from "lucide-react";
 import * as React from "react";
 import { designChipDetail, designChipLabels, type DesignChip } from "../shared/design-canvas/element-chips";
 
@@ -23,6 +23,7 @@ function ChipIcon({ chip }: { chip: DesignChip }) {
   if (chip.kind === "draft") return <FilePlus aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
   if (chip.kind === "directions") return <Split aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
   if (chip.kind === "adopt") return <Merge aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
+  if (chip.kind === "components") return <Component aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
   return <ScanSearch aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
 }
 import { removeDesignElementChip, useDesignElementChips } from "./element-chip-store";

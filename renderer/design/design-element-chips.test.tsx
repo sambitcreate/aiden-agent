@@ -444,3 +444,13 @@ test("5a (S286): whatever the values, every chip in the row has its own label an
     clearDesignElementChips(CHAT);
   }
 });
+
+test("6a (S398): renders a kind='components' chip with its accessible label and remove button", () => {
+  addDesignElementChip(CHAT, "ws", { kind: "components", id: "comp-1", appRoot: "apps/web" });
+  render(<Row onFocusComposer={() => {}} />);
+  const list = screen.getByRole("list", { name: "Design elements for Aiden" });
+  const item = within(list).getByRole("listitem");
+  assert.equal(item.getAttribute("data-chip-kind"), "components");
+  assert.match(item.textContent ?? "", /Component cards/i);
+  assert.ok(within(item).getByRole("button", { name: /^Remove /u }));
+});

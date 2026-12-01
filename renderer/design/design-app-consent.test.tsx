@@ -502,3 +502,48 @@ test("3d: a malformed scaffold card never shows", async () => {
   await act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
   assert.ok(screen.getByText("No card for chat-1"));
 });
+
+test("6a (S397): the board consent card shows command and launchFiles, focuses Not now, and answers Allow / Decline", async () => {
+  const calls = installBotTestIpc({ "designApp:consentAnswer": () => true });
+  render(<ChatSlot chatId="chat-1" />);
+  const boardReq = (overrides: Partial<Extract<DesignAppConsentRequest, { kind: "board" }>> = {}): DesignAppConsentRequest => ({
+    kind: "board",
+    requestId: "b1",
+    chatId: "chat-1",
+    workspaceId: "ws",
+    appRoot: ".",
+    packageName: "@acme/ui",
+    frameworkLabel: "Vite",
+    reason: "first",
+    runtime: "app-vite",
+    runCommand: "node design-board-runner.mjs",
+    launchFiles: ["vite.config.ts", ".aiden/canvas/setup.tsx"],
+    ...overrides,
+  });
+
+  ask(boardReq());
+  const shown = await screen.findByRole("group", { name: "Start Vite component board?" });
+  const text = shown.textContent ?? "";
+  assert.ok(text.includes("node design-board-runner.mjs"));
+  assert.ok(text.includes("vite.config.ts"));
+  assert.ok(text.includes(".aiden/canvas/setup.tsx"));
+  assert.ok(text.includes("@acme/ui"));
+
+  const notNow = screen.getByRole("button", { name: "Not now" });
+  await waitFor(() => assert.equal(document.activeElement, notNow), { timeout: 500 });
+  fireEvent.click(notNow);
+  await waitFor(() => assert.ok(screen.getByText("No card for chat-1")));
+
+  ask(boardReq({ requestId: "b2", reason: "changed" }));
+  await screen.findByRole("group", { name: "Start Vite component board again?" });
+  fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+  await waitFor(() => assert.ok(screen.getByText("No card for chat-1")));
+
+  assert.deepEqual(
+    calls.filter((call) => call.channel === "designApp:consentAnswer").map((call) => call.args),
+    [
+      ["b1", "decline"],
+      ["b2", "allow"],
+    ],
+  );
+});

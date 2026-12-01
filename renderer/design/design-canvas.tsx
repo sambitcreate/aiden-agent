@@ -10,7 +10,8 @@ import { EmptyState, toast } from "../components/ui";
 import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import { prefersReducedMotion } from "../lib/appearance-runtime";
 import { noteDesignCanvasView } from "../lib/design-mode";
-import { browserApi, designCanvasApi } from "../lib/ipc";
+import { browserApi, designAppApi, designCanvasApi } from "../lib/ipc";
+import { designAppRootText } from "../shared/design-app";
 import { addPage, deletePage, duplicatePage, movePage, renamePage } from "../shared/design-canvas/pages";
 import { attachTargetAt, syncConnectors, type DesignPoint } from "../shared/design-canvas/connectors";
 import { withAppViewport, type AppResizeMode } from "../shared/design-canvas/app-frame";
@@ -69,6 +70,8 @@ import {
 import { reorderLayer, stepLayer, type DesignLayerPlace } from "./layers-core";
 import { DesignToolbar, type DesignAddKind, type DesignPageAction } from "./design-toolbar";
 import { appRoutePlacer, type AppRouteSource } from "./app-route-picker";
+import { componentCardPlacer, type ComponentCardSource } from "./component-card-picker";
+import { addDesignElementChip } from "./element-chip-store";
 import { useAppPageActions } from "./app-page-actions";
 import { useAppAdopt } from "./app-adopt";
 import { addExploreChip } from "./direction-chips";
@@ -290,8 +293,8 @@ function LoadedDesignCanvas({
   const [presentation, setPresentation] = React.useState<DesignPresentation | null>(null);
   const [panel, setPanel] = React.useState(readPanelState);
   // The app whose output the logs drawer shows, from the chip's Show logs.
-  const [logsRoot, setLogsRoot] = React.useState<string | null>(null);
-  const closeLogs = React.useCallback(() => setLogsRoot(null), []);
+  const [logsTarget, setLogsTarget] = React.useState<{ kind: "app" | "board"; appRoot: string } | null>(null);
+  const closeLogs = React.useCallback(() => setLogsTarget(null), []);
   const chipTrigger = React.useCallback(() => document.querySelector<HTMLElement>("[data-design-app-chip]"), []);
   React.useEffect(() => writePanelState(panel), [panel]);
   const presentingRef = React.useRef(false);
@@ -1096,6 +1099,42 @@ function LoadedDesignCanvas({
       }),
     }),
     [chatId, flush],
+  );
+  const componentCards = React.useMemo<ComponentCardSource>(
+    () => ({
+      load: async (appRoot) => {
+        const [statusResult, discovery] = await Promise.all([
+          designAppApi.status(chatId).catch(() => null),
+          designAppApi.components(chatId, appRoot),
+        ]);
+        const seen = new Set<string>();
+        const apps: { appRoot: string; label: string }[] = [];
+        const addApp = (root: string, frameworkLabel?: string) => {
+          if (seen.has(root)) return;
+          seen.add(root);
+          const rootText = designAppRootText(root);
+          apps.push({ appRoot: root, label: frameworkLabel ? `${frameworkLabel} · ${rootText}` : rootText });
+        };
+        for (const candidate of statusResult?.candidates ?? []) addApp(candidate.appRoot, candidate.frameworkLabel);
+        for (const app of statusResult?.apps ?? []) addApp(app.appRoot, app.frameworkLabel);
+        if (discovery.appRoot) addApp(discovery.appRoot);
+        return { apps, discovery };
+      },
+      place: componentCardPlacer({
+        flush,
+        place: (request) => designCanvasApi.placeComponents(chatId, request),
+        pageId: () => pageIdRef.current,
+        viewSize: () => (viewSizeRef.current.w >= 1 && viewSizeRef.current.h >= 1 ? { ...viewSizeRef.current } : undefined),
+      }),
+      askAiden: (appRoot) => {
+        addDesignElementChip(chatId, workspaceId, {
+          kind: "components",
+          id: `components-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          appRoot,
+        });
+      },
+    }),
+    [chatId, flush, workspaceId],
   );
 
   // 5b (S235): Add ▸ Styles frame. The ticket is taken at the click; a page
@@ -1938,7 +1977,13 @@ function LoadedDesignCanvas({
             presenting={presentation !== null}
             actions={
               <div className="flex items-center gap-2">
-                <DesignAppStatusChip chatId={chatId} onShowLogs={setLogsRoot} pageId={pageId} flush={flush} />
+                <DesignAppStatusChip
+                  chatId={chatId}
+                  onShowLogs={(root) => setLogsTarget({ kind: "app", appRoot: root })}
+                  onShowBoardLogs={(root) => setLogsTarget({ kind: "board", appRoot: root })}
+                  pageId={pageId}
+                  flush={flush}
+                />
                 <div
                   role="toolbar"
                   aria-label="Canvas view"
@@ -1970,7 +2015,8 @@ function LoadedDesignCanvas({
                 {presentation ? null : (
                   <DesignAppLogsDrawer
                     chatId={chatId}
-                    appRoot={logsRoot}
+                    appRoot={logsTarget?.appRoot ?? null}
+                    kind={logsTarget?.kind ?? "app"}
                     onClose={closeLogs}
                     returnFocus={chipTrigger}
                   />
@@ -2006,6 +2052,7 @@ function LoadedDesignCanvas({
                 drawTool={drawTool}
                 onDraw={chooseDrawTool}
                 appRoutes={appRoutes}
+                componentCards={componentCards}
                 {...(designLive ? { onCheckConsistency: () => checkConsistency("page"), onAddStyles: (appRoot: string) => void addStyles(appRoot) } : {})}
               />
             }

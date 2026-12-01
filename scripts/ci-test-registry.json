@@ -1715,7 +1715,9 @@
         "renderer/design/nodes/styles-node.test.tsx",
         "renderer/shared/design-canvas/component-frame.test.ts",
         "renderer/design/design-board-client.test.ts",
-        "renderer/design/nodes/component-node.test.tsx"
+        "renderer/design/nodes/component-node.test.tsx",
+        "renderer/design/component-card-picker.test.tsx",
+        "renderer/design/design-toolbar.test.tsx"
       ],
       "preserved": [
         "ios-release-policy",

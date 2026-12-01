@@ -13,7 +13,7 @@
 // `npm ci` downloads and what `npm run dev` runs; its Allow is the launch
 // consent too.
 
-import { AppWindow } from "lucide-react";
+import { AppWindow, Component } from "lucide-react";
 import * as React from "react";
 import { Button, Callout, toast } from "../components/ui";
 import { isDismissKey } from "../lib/dismiss-key";
@@ -39,6 +39,7 @@ import {
 export type DesignAppLaunchRequest = Extract<DesignAppConsentRequest, { kind: "launch" }>;
 export type DesignAppAttachRequest = Extract<DesignAppConsentRequest, { kind: "attach" }>;
 export type DesignAppScaffoldRequest = Extract<DesignAppConsentRequest, { kind: "scaffold" }>;
+export type DesignBoardConsentRequest = Extract<DesignAppConsentRequest, { kind: "board" }>;
 
 /** The scaffold card shows this many files, then "and N more". */
 const SCAFFOLD_FILES_SHOWN = 40;
@@ -145,6 +146,22 @@ function isScaffoldRequest(request: unknown): request is DesignAppScaffoldReques
   );
 }
 
+function isBoardRequest(request: unknown): request is DesignBoardConsentRequest {
+  if (!request || typeof request !== "object") return false;
+  const candidate = request as Partial<DesignBoardConsentRequest>;
+  return (
+    candidate.kind === "board" &&
+    typeof candidate.requestId === "string" &&
+    typeof candidate.chatId === "string" &&
+    typeof candidate.appRoot === "string" &&
+    typeof candidate.frameworkLabel === "string" &&
+    typeof candidate.runCommand === "string" &&
+    candidate.runtime === "app-vite" &&
+    Array.isArray(candidate.launchFiles) &&
+    candidate.launchFiles.every((file) => typeof file === "string")
+  );
+}
+
 /** The scaffold card's question (S102): React mocks of a desktop or native app's screens, or a starter app. */
 export function scaffoldQuestion(request: Pick<DesignAppScaffoldRequest, "mockKind" | "shellLabel" | "folder">): string {
   const folder = `${consentDisplayText(request.folder)}/`;
@@ -158,7 +175,7 @@ function install() {
   installed = true;
   designAppApi.onConsent((request) => {
     // A malformed card is never shown half-filled.
-    if (!isLaunchRequest(request) && !isAttachRequest(request) && !isScaffoldRequest(request)) return;
+    if (!isLaunchRequest(request) && !isAttachRequest(request) && !isScaffoldRequest(request) && !isBoardRequest(request)) return;
     waiting.set(request.requestId, request);
     changed();
   });
@@ -277,8 +294,78 @@ function useCardAnswer(requestId: string) {
 }
 
 export function DesignAppConsentCard({ request, stacked = false }: { request: DesignAppConsentRequest; stacked?: boolean }) {
+  if (request.kind === "board") return <DesignBoardConsentCard request={request} stacked={stacked} />;
   if (request.kind === "scaffold") return <DesignAppScaffoldCard request={request} stacked={stacked} />;
   return request.kind === "attach" ? <DesignAppAttachCard request={request} /> : <DesignAppLaunchCard request={request} stacked={stacked} />;
+}
+
+/**
+ * 6a (S397): before Aiden starts the app's Vite component board server.
+ * Shows the exact node command, the app root, and the Vite config / setup
+ * files Vite will execute. Not now holds initial focus.
+ */
+function DesignBoardConsentCard({ request, stacked = false }: { request: DesignBoardConsentRequest; stacked?: boolean }) {
+  const { answering, notNowRef, answer, onKeyDown } = useCardAnswer(request.requestId);
+  const detailsRef = React.useRef<HTMLDivElement>(null);
+  const [more, measure] = useMoreBelow(detailsRef);
+  const title = `Start ${request.frameworkLabel} component board${request.reason === "changed" ? " again" : ""}?`;
+
+  return (
+    <Callout role="group" aria-label={title} data-design-app-card="" data-consent-kind="board" onKeyDown={onKeyDown}>
+      <div className="flex items-start gap-2">
+        <Component className="mt-0.5 size-3.5 shrink-0 text-secondary" aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <p className="text-small font-medium text-primary">{title}</p>
+          <p className="mt-0.5 text-small break-words text-secondary">
+            <span className="font-mono">{consentDisplayText(request.appRoot)}</span>
+            {request.packageName ? (
+              <>
+                {" · "}
+                <span className="font-mono">{consentDisplayText(request.packageName)}</span>
+              </>
+            ) : null}
+          </p>
+        </div>
+      </div>
+      <div
+        ref={detailsRef}
+        role="region"
+        aria-label="What Allow runs"
+        tabIndex={0}
+        onScroll={measure}
+        className={`${stacked ? "max-h-[25vh]" : "max-h-[50vh]"} min-w-0 overflow-y-auto rounded-control pl-5.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring`}
+      >
+        <ScriptWell label="Runs" text={request.runCommand} />
+        {request.launchFiles.length > 0 ? (
+          <p className="mt-2 text-small break-words text-secondary">
+            Also reads{" "}
+            {request.launchFiles.map((file, index) => (
+              <React.Fragment key={file}>
+                {index > 0 ? ", " : null}
+                <span className="font-mono">{consentDisplayText(file)}</span>
+              </React.Fragment>
+            ))}
+          </p>
+        ) : null}
+        <p className="mt-2 text-small text-tertiary">{DESIGN_APP_CONSENT_SCOPE}</p>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
+        {more ? <p className="mr-auto pl-5.5 text-small text-tertiary">Scroll for more</p> : null}
+        <Button
+          ref={notNowRef}
+          variant="transparent"
+          size="small"
+          disabled={answering !== null}
+          onClick={() => void answer("decline")}
+        >
+          Not now
+        </Button>
+        <Button variant="accent" size="small" disabled={answering !== null} onClick={() => void answer("allow")}>
+          {answering === "allow" ? "Starting…" : "Allow"}
+        </Button>
+      </div>
+    </Callout>
+  );
 }
 
 /**

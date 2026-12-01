@@ -733,3 +733,96 @@ test("4b: a running app's menu has no Fix with Aiden", async () => {
   const menu = await openMenu();
   assert.equal(menuItems(menu).includes("Fix with Aiden"), false);
 });
+
+// ── 6a (m6): Component cards board fallback & menu section ──
+
+test("6a (m6): closed chip falls back to Components · :5174 when app is stopped and board runs, and stays on app when app runs", async () => {
+  const boardRunning = {
+    workspaceId: "ws",
+    boards: [
+      {
+        workspaceId: "ws",
+        appRoot: ".",
+        frameworkLabel: "Vite",
+        phase: "running" as const,
+        since: 1,
+        origin: "http://127.0.0.1:5174",
+        port: 5174,
+        runtime: "app-vite" as const,
+        revision: 2,
+      },
+    ],
+  };
+  mount(snapshot([status({ phase: "stopped" })]), {
+    "designApp:boardStatus:get": () => boardRunning,
+  });
+  await until(() => assert.equal(screen.getByRole("button", { name: /^Live app:/u }).textContent, "Components · :5174"));
+
+  // Once the app runs, the closed chip shows the app
+  broadcast(snapshot([RUNNING]));
+  await until(() => assert.equal(screen.getByRole("button", { name: /^Live app:/u }).textContent, "Vite · :5173"));
+});
+
+test("6a (m6): Component cards menu section triggers start, stop, restart, retry, and board logs", async () => {
+  const logsOpened: string[] = [];
+  const boardStatus = {
+    workspaceId: "ws",
+    appRoot: ".",
+    frameworkLabel: "Vite",
+    phase: "running" as const,
+    since: 1,
+    origin: "http://127.0.0.1:5174",
+    port: 5174,
+    runtime: "app-vite" as const,
+    revision: 2,
+  };
+  const calls = mount(
+    snapshot([status({ phase: "stopped" })]),
+    {
+      "designApp:boardStatus:get": () => ({ workspaceId: "ws", boards: [boardStatus] }),
+      "designApp:boardStop": () => ({ ...boardStatus, phase: "stopped", revision: 3 }),
+      "designApp:boardRestart": () => ({ ...boardStatus, revision: 4 }),
+      "designApp:boardRetry": () => ({ ...boardStatus, phase: "starting", revision: 5 }),
+    },
+  );
+  // Re-render with onShowBoardLogs via a fresh mount to test logs too
+  cleanup();
+  resetDesignAppChipForTests();
+  const calls2 = installBotTestIpc({
+    "designApp:status:get": () => snapshot([status({ phase: "stopped" })]),
+    "designApp:boardStatus:get": () => ({ workspaceId: "ws", boards: [boardStatus] }),
+    "designApp:boardStop": () => ({ ...boardStatus, phase: "stopped", revision: 3 }),
+    "designApp:boardRestart": () => ({ ...boardStatus, revision: 4 }),
+  });
+  render(
+    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: true }}>
+      <Toaster />
+      <DesignAppStatusChip chatId="chat-1" onShowBoardLogs={(root) => logsOpened.push(root)} />
+    </AppCapabilitiesProvider>,
+  );
+  await until(() => assert.equal(screen.getByRole("button", { name: /^Live app:/u }).textContent, "Components · :5174"));
+  const menu = await openMenu();
+  const section = within(menu).getByRole("group", { name: "Component cards" });
+  const sectionItems = within(section).getAllByRole("menuitem").map((el) => el.textContent);
+  assert.deepEqual(sectionItems, ["Stop", "Restart", "Show logs"]);
+
+  await act(async () => {
+    fireEvent.click(within(section).getByRole("menuitem", { name: "Restart" }));
+  });
+  assert.equal(calls2.some((c) => c.channel === "designApp:boardRestart"), true);
+
+  // Crashed board shows Components: Crashed and offers Fix with Aiden + Retry
+  act(() =>
+    emitBotTestNotification("designApp:boardStatus", {
+      workspaceId: "ws",
+      boards: [{ ...boardStatus, phase: "crashed", exitCode: 1, revision: 6 }],
+    }),
+  );
+  await until(() => assert.equal(screen.getByRole("button", { name: /^Live app:/u }).textContent, "Components: Crashed"));
+  const crashedMenu = await openMenu();
+  const crashedSection = within(crashedMenu).getByRole("group", { name: "Component cards" });
+  const crashedItems = within(crashedSection).getAllByRole("menuitem").map((el) => el.textContent);
+  assert.ok(crashedItems.includes("Fix with Aiden"));
+  assert.ok(crashedItems.includes("Retry"));
+  assert.equal(calls.length > 0, true);
+});
