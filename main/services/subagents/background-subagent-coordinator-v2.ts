@@ -402,6 +402,21 @@ export class BackgroundSubagentCoordinatorV2<Child> {
     });
   }
 
+  /** Record a bounded, non-blocking `progress_update` activity note while running. */
+  async updateActivity(runId: string, activity: string): Promise<BackgroundSubagentRunV2 | undefined> {
+    const entry = this.active.get(runId);
+    if (!entry) return undefined;
+    return this.enqueue(entry, async () => {
+      if (entry.run.snapshot.state !== "running") return undefined;
+      entry.run = await this.lifecycle.updateActivity(
+        statusProof(entry.run),
+        activity,
+      );
+      this.emitSnapshot(entry.run.snapshot);
+      return structuredClone(entry.run);
+    });
+  }
+
   async manage(value: unknown): Promise<BackgroundSubagentRunV2> {
     const request = parseBackgroundSubagentManagementRequestV2(value);
     let entry: ActiveBackgroundRunV2<Child> | undefined;

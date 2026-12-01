@@ -238,6 +238,12 @@ import {
   type SubagentRunSnapshot,
 } from "../shared/subagent-runs";
 import {
+  parseSubagentPendingEscalationView,
+  type SubagentEscalationAnswerRequest,
+  type SubagentEscalationAnswerResult,
+  type SubagentPendingEscalationView,
+} from "../shared/subagent-escalations";
+import {
   parseSubagentManagementResultV2,
   type SubagentManagementRequestV2,
   type SubagentManagementResultV2,
@@ -2332,8 +2338,6 @@ export const subagentsApi = {
     subagentsApi.manage(chatId, { version: 2, action: "steer", runId, instruction }),
   retry: (chatId: string, runId: string) =>
     subagentsApi.manage(chatId, { version: 2, action: "retry", runId }),
-  resume: (chatId: string, runId: string, instruction: string) =>
-    subagentsApi.manage(chatId, { version: 2, action: "resume", runId, instruction }),
   detach: (chatId: string, runId: string) =>
     subagentsApi.manage(chatId, { version: 2, action: "detach", runId }),
   discardWorktree: (chatId: string, runId: string) =>
@@ -2357,6 +2361,32 @@ export const subagentsApi = {
       diff: candidate.diff,
       truncated: candidate.truncated,
     };
+  },
+  escalations: async (chatId: string): Promise<SubagentPendingEscalationView[]> => {
+    const raw = await invoke<unknown>("subagents:escalations", chatId);
+    if (!Array.isArray(raw)) return [];
+    const results: SubagentPendingEscalationView[] = [];
+    for (const item of raw) {
+      const parsed = parseSubagentPendingEscalationView(item);
+      if (parsed && parsed.chatId === chatId) {
+        results.push(parsed);
+      }
+    }
+    return results;
+  },
+  answerEscalation: async (
+    input: SubagentEscalationAnswerRequest,
+  ): Promise<SubagentEscalationAnswerResult> => {
+    const raw = await invoke<unknown>("subagents:answerEscalation", input);
+    if (
+      !raw ||
+      typeof raw !== "object" ||
+      Array.isArray(raw) ||
+      typeof (raw as Record<string, unknown>).answered !== "boolean"
+    ) {
+      throw new Error("Aiden returned an invalid subagent answer response.");
+    }
+    return { answered: (raw as Record<string, unknown>).answered as boolean };
   },
 };
 

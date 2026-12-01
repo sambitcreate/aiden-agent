@@ -1656,5 +1656,19 @@ Contract revision 73 (`AIDEN_REMOTE_AGENT_CONTROL_CONTRACT_REVISION`) lets paire
 
 **Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `agentControl` (`capability: "agents:control-v1"`, `steerRequest`, `discardWorktreeRequest`, and a ready `agentRoster`). Both iOS (`AidenRemoteClient.steerAgent`/`retryAgent`/`detachAgent`/`discardAgentWorktree`) and Android (`AidenRemoteClient.steerAgent`/`retryAgent`/`detachAgent`/`discardAgentWorktree`) negotiate `agents:control-v1` alone and validate request inputs before sending.
 
+## Delegated agent pending questions, revision 74 (`agents:questions-v1`)
+
+Contract revision 74 (`AIDEN_REMOTE_AGENT_QUESTIONS_CONTRACT_REVISION`) lets paired devices observe pending blocking questions raised by delegated helpers via `contact_supervisor` and reply to them safely over Remote.
+
+**Negotiation.** Desktop hosts and `aiden serve` hosts with wired escalation registries list `agents:questions-v1` in `serverCapabilities` for progress-capable devices and accept `POST /device/capabilities {accepts: ["agents:questions-v1"]}` (returning `404 not_found` when delegated agent questions are not wired). Pairing never issues it, and there is no `/server` feature token. Devices ask for it alone so hosts older than revision 74 do not reject other capabilities.
+
+**Projection.** `GET /chats/{chatId}/agents`, control/answer responses, and `agents_update` SSE frames include an optional `pendingQuestion` object on active V2 `ChatAgent` entries **only** when the authenticated device holds both `agents:read` and `agents:questions-v1` (closed revision-<=73 decoders never receive `pendingQuestion` and keep independent version cache keys). `pendingQuestion` contains only bounded public fields: projection-minted opaque `questionId` (never the raw internal escalation ID), `kind` (`"need_decision" | "interview_request"`), sanitized `summary` (1–500 chars), optional `options` (2–5 distinct sanitized strings, 1–120 chars each), `askedAt`, and `expiresAt`. Terminal agents never carry `pendingQuestion`.
+
+**Route & authorization.**
+- `POST /chats/{chatId}/agents/{agentId}/questions/{questionId}/answer` — body `{ "reply": string }` (1–8,000 non-empty characters after `normalizeSubagentModelText` sanitization, no NUL bytes, rejects bidi/control-only text, exact keys, rejects forbidden wire keys). Requires `chat:write`, negotiated `agents:read`, and negotiated `agents:questions-v1`, enforces chat write access (`runChatMutation`), resolves both the agent and pending question solely by their projection-minted opaque public IDs against the chat's own roster and pending escalations, re-authorizes `agents:questions-v1` (including `chat:write`, `agents:read`, live device revocation, and non-Bot chat) immediately before settling, and returns the refreshed `ChatAgentRoster` (or `409 operation_stale` if already answered by desktop, parent steer, timeout, or stop).
+
+**Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `agentQuestions` (`capability: "agents:questions-v1"`, `answerRequest`, and a ready `agentRoster` with a `needs_attention` agent carrying `pendingQuestion`). Both iOS (`AidenRemoteChatAgentQuestion` + `AidenRemoteClient.answerAgentQuestion`) and Android (`AidenChatAgentQuestion` + `AidenRemoteClient.answerAgentQuestion`) negotiate `agents:questions-v1` alone, decode the shared fixture strictly, and validate inputs before sending.
+
+
 
 

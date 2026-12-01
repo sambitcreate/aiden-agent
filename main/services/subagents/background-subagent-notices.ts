@@ -475,6 +475,43 @@ export class BackgroundSubagentNotices {
     }
   }
 
+  /**
+   * Post an immediate waking notice to the parent chat when a background
+   * subagent requests a supervisor decision (`contact_supervisor({ kind: "need_decision" })`).
+   * Honors deleted chats, `quietChats` (user Stop), outside taint propagation,
+   * and `NoticeDelivery`'s hourly wakeup budget.
+   */
+  async postEscalationNotice(input: {
+    readonly chatId: string;
+    readonly runId: string;
+    readonly escalationId: string;
+    readonly title: string;
+    readonly summary: string;
+    readonly detail: string;
+    readonly outside: boolean;
+  }): Promise<AgentNoticeOutcome | undefined> {
+    if (this.disposed || this.deletedChats.has(input.chatId)) return undefined;
+    try {
+      const notice: AgentNoticeV1 = agentNotice({
+        source: "subagent",
+        tone: "info",
+        title: input.title,
+        summary: input.summary,
+        ...(input.outside ? { outside: true } : {}),
+      });
+      const wake = !this.quietChats.has(input.chatId);
+      return await this.deps.post({
+        chatId: input.chatId,
+        notice,
+        text: input.detail,
+        wake,
+      });
+    } catch (error) {
+      this.deps.onError?.(error);
+      return undefined;
+    }
+  }
+
   dispose(): void {
     this.disposed = true;
     for (const group of this.pending.values()) {

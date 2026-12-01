@@ -711,6 +711,7 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "agents:worktrees"),
         Self(rawValue: "agents:background-v1"),
         Self(rawValue: "agents:control-v1"),
+        Self(rawValue: "agents:questions-v1"),
     ] + botUX
 
     /// Revision 27: the device renders `memory_update` and `routine_proposal`
@@ -811,6 +812,8 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     static let agentsBackgroundV1 = Self(rawValue: "agents:background-v1")
     /// Revision 73: live delegated agent controls (`steer`, `retry`, `detach`, `discard-worktree`), negotiated alone.
     static let agentsControlV1 = Self(rawValue: "agents:control-v1")
+    /// Revision 74: delegated agent pending questions & answers (`pendingQuestion`, `/questions/{questionId}/answer`), negotiated alone.
+    static let agentsQuestionsV1 = Self(rawValue: "agents:questions-v1")
 
     /// Revision 42: the device receives the Bot session `issues` list and
     /// `issues` frames, a summary `issueCount`, and issue items in the routine
@@ -2087,6 +2090,70 @@ enum AidenRemoteChatAgentExecution: String, Codable, Sendable {
     case background
 }
 
+enum AidenRemoteChatAgentQuestionKind: String, Codable, Sendable {
+    case needDecision = "need_decision"
+    case interviewRequest = "interview_request"
+}
+
+struct AidenRemoteChatAgentQuestion: Decodable, Equatable, Sendable {
+    let questionId: String
+    let kind: AidenRemoteChatAgentQuestionKind
+    let summary: String
+    let options: [String]?
+    let askedAt: AidenRemoteTimestamp
+    let expiresAt: AidenRemoteTimestamp
+
+    init(from decoder: Decoder) throws {
+        let dynamic = try decoder.container(keyedBy: AidenDynamicCodingKey.self)
+        try assertKnownKeys(
+            dynamic,
+            allowed: Set(["questionId", "kind", "summary", "options", "askedAt", "expiresAt"])
+        )
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        questionId = try boundedProgressIdentifier(
+            values,
+            forKey: .questionId,
+            maxLength: AidenRemoteProtocol.maxIdentifierLength,
+            field: "agent.pendingQuestion.questionId",
+            required: true
+        )!
+        kind = try values.decode(AidenRemoteChatAgentQuestionKind.self, forKey: .kind)
+        summary = try boundedString(
+            values,
+            forKey: .summary,
+            maxLength: 500,
+            field: "agent.pendingQuestion.summary",
+            required: true
+        )!
+        if values.contains(.options) {
+            let decoded = try values.decode([String].self, forKey: .options)
+            guard (2...5).contains(decoded.count) else {
+                throw AidenRemoteContractError.unsafePayloadField("agent.pendingQuestion.options")
+            }
+            var seen = Set<String>()
+            options = try decoded.map { option in
+                guard !option.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      option.unicodeScalars.count <= 120,
+                      seen.insert(option).inserted else {
+                    throw AidenRemoteContractError.unsafePayloadField("agent.pendingQuestion.options")
+                }
+                return option
+            }
+        } else {
+            options = nil
+        }
+        askedAt = try values.decode(AidenRemoteTimestamp.self, forKey: .askedAt)
+        expiresAt = try values.decode(AidenRemoteTimestamp.self, forKey: .expiresAt)
+        guard AidenRemoteTimestamp.isOrdered(createdAt: askedAt, updatedAt: expiresAt) else {
+            throw AidenRemoteContractError.unsafePayloadField("agent.pendingQuestion.expiresAt")
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case questionId, kind, summary, options, askedAt, expiresAt
+    }
+}
+
 struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
     let agentId: String
     let parentAgentId: String?
@@ -2110,6 +2177,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
     let warnings: [String]?
     let worktree: AidenRemoteChatAgentWorktree?
     let execution: AidenRemoteChatAgentExecution?
+    let pendingQuestion: AidenRemoteChatAgentQuestion?
 
     var id: String { agentId }
 
@@ -2121,7 +2189,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
                 "agentId", "parentAgentId", "depth", "revision", "role", "label",
                 "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt",
                 "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings",
-                "worktree", "execution",
+                "worktree", "execution", "pendingQuestion",
             ])
         )
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -2231,6 +2299,10 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
         }
         worktree = try decodeOptionalNonNull(values, AidenRemoteChatAgentWorktree.self, forKey: .worktree)
         execution = try decodeOptionalNonNull(values, AidenRemoteChatAgentExecution.self, forKey: .execution)
+        pendingQuestion = try decodeOptionalNonNull(values, AidenRemoteChatAgentQuestion.self, forKey: .pendingQuestion)
+        if state.isTerminal, pendingQuestion != nil {
+            throw AidenRemoteContractError.unsafePayloadField("agent.pendingQuestion")
+        }
     }
 
     private static func nonNegativeInt(
@@ -2262,7 +2334,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case agentId, parentAgentId, depth, revision, role, label, taskPreview, state, activity
         case startedAt, updatedAt, finishedAt, modelId, turns, tools, tokens, milestones, notices
-        case error, warnings, worktree, execution
+        case error, warnings, worktree, execution, pendingQuestion
     }
 }
 

@@ -220,6 +220,20 @@ internal suspend fun aidenRequestAgentsControlV1(
     client, stillCurrent
 )
 
+/**
+ * Revision 74: `agents:questions-v1`, asked for alone when the host offers it so paired phones can
+ * observe `pendingQuestion` on blocked delegated agents and reply via `/questions/{questionId}/answer`.
+ */
+internal suspend fun aidenRequestAgentsQuestionsV1(
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_QUESTIONS_V1, server, installation)) {
+        listOf(AidenRemoteCapability.AGENTS_QUESTIONS_V1)
+    } else emptyList(),
+    client, stillCurrent
+)
+
 internal fun aidenShouldRequestBotAccessRequests(server: AidenServer, installation: AidenInstallation): Boolean =
     aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_ACCESS_REQUESTS, server, installation)
 
@@ -950,6 +964,7 @@ class AidenRemoteCoordinator(
                 // Revision 72: live background subagents and execution metadata on delegated agent rosters.
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsBackgroundV1)
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsControlV1)
+                negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsQuestionsV1)
                 if (!isCurrent(generation, installation.id, newClient)) return@launch
                 installationStore.updateServerCapabilities(
                     instanceId = installation.instanceId,

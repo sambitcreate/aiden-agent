@@ -6,6 +6,11 @@ import {
   parseSubagentRunSnapshot,
   type SubagentRunSnapshot,
 } from "../../renderer/shared/subagent-runs.js";
+import {
+  sanitizeSubagentEscalationOption,
+  sanitizeSubagentEscalationSummary,
+  type SubagentPendingEscalationView,
+} from "../../renderer/shared/subagent-escalations.js";
 import { sanitizeSubagentSnapshotText } from "../../renderer/shared/subagent-safe-text.js";
 import { boundedUnicodePrefix } from "../../renderer/shared/unicode-prefix.js";
 import { ChatProgressEvents } from "./chat-progress-events.js";
@@ -20,7 +25,14 @@ import {
   type AidenRemoteChatTaskProgress,
   type AidenRemoteChatAgentRoster,
   type AidenRemoteChatAgent,
+  type AidenRemoteChatAgentQuestion,
 } from "./aiden-remote-protocol.js";
+
+export interface AgentRosterProjectionOptions {
+  includeWorktrees?: boolean;
+  includeBackground?: boolean;
+  includeQuestions?: boolean;
+}
 
 interface ProgressChat {
   id: string;
@@ -34,7 +46,12 @@ interface ProgressPorts {
   authorize(
     deviceId: string,
     chatId: string,
-    capability: "tasks:read" | "agents:read" | "agents:control-v1" | "app-controls:read",
+    capability:
+      | "tasks:read"
+      | "agents:read"
+      | "agents:control-v1"
+      | "agents:questions-v1"
+      | "app-controls:read",
   ): Promise<ProgressChat>;
   appControlsEnabled?(): Promise<boolean>;
   readTodo(chatId: string): Promise<TodoSnapshotViewV1>;
@@ -60,6 +77,17 @@ interface ProgressPorts {
   detachAgent?(run: { chatId: string; runId: string }): Promise<boolean>;
   /** Contract revision 73 (`agents:control-v1`): discard a terminal agent's retained worktree after confirmation. */
   discardAgentWorktree?(run: { chatId: string; runId: string; confirmed: true }): Promise<boolean>;
+  /** Contract revision 74 (`agents:questions-v1`): list pending blocking escalations for one chat. */
+  readAgentQuestions?(
+    chatId: string,
+  ): Promise<readonly SubagentPendingEscalationView[]> | readonly SubagentPendingEscalationView[];
+  /** Contract revision 74 (`agents:questions-v1`): answer one pending blocking escalation. */
+  answerAgentQuestion?(input: {
+    chatId: string;
+    runId: string;
+    escalationId: string;
+    reply: string;
+  }): Promise<boolean>;
   now?: () => number;
 }
 
@@ -212,15 +240,49 @@ export class AidenRemoteChatProgressService {
     deviceId: string,
     chatId: string,
     turnId?: string,
-    options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+    options?: AgentRosterProjectionOptions,
   ): Promise<AidenRemoteChatAgentRoster> {
     const includeWorktrees = options?.includeWorktrees === true;
     const includeBackground = options?.includeBackground === true;
-    const versionSuffix = `${includeWorktrees ? ":worktrees" : ""}${includeBackground ? ":background" : ""}`;
+    const includeQuestions = options?.includeQuestions === true;
+    const versionSuffix = `${includeWorktrees ? ":worktrees" : ""}${includeBackground ? ":background" : ""}${includeQuestions ? ":questions" : ""}`;
     const versionKey = `agents:${chatId}:${turnId ?? "current"}${versionSuffix}`;
     const ticket = this.ports.events.revision(chatId);
     const chat = await this.ports.authorize(deviceId, chatId, "agents:read");
     const rawRuns = await this.ports.readAgents(chatId);
+    const rawQuestions =
+      includeQuestions && this.ports.readAgentQuestions
+        ? await this.ports.readAgentQuestions(chatId)
+        : [];
+    const pendingQuestionByRunKey = new Map<string, AidenRemoteChatAgentQuestion>();
+    for (const question of rawQuestions) {
+      if (question.chatId !== chatId) continue;
+      const runKey = `${question.runId}\u0000${question.workspaceId}`;
+      if (pendingQuestionByRunKey.has(runKey)) continue;
+      const summary = sanitizeSubagentEscalationSummary(question.summary);
+      if (!summary || sanitizeSubagentSnapshotText(summary).trim().length === 0) continue;
+      const sanitizedOptions: string[] = [];
+      if (question.options) {
+        const seen = new Set<string>();
+        for (const opt of question.options) {
+          const clean = sanitizeSubagentEscalationOption(opt);
+          if (clean && sanitizeSubagentSnapshotText(clean).trim().length > 0 && !seen.has(clean)) {
+            seen.add(clean);
+            sanitizedOptions.push(clean);
+          }
+        }
+      }
+      pendingQuestionByRunKey.set(runKey, {
+        questionId: this.publicId("question", chatId, question.escalationId),
+        kind: question.kind,
+        summary,
+        ...(sanitizedOptions.length >= 2 && sanitizedOptions.length <= 5
+          ? { options: sanitizedOptions }
+          : {}),
+        askedAt: new Date(question.createdAt).toISOString(),
+        expiresAt: new Date(Math.max(question.expiresAt, question.createdAt)).toISOString(),
+      });
+    }
     const runs: ReadonlyArray<SubagentRunSnapshot | undefined> =
       consumeTrustedSubagentRunSnapshotList(rawRuns)
         ? rawRuns
@@ -289,11 +351,16 @@ export class AidenRemoteChatProgressService {
     const agents: AidenRemoteChatAgent[] = selected.map((run) => {
       const terminal = AIDEN_REMOTE_CHAT_AGENT_TERMINAL_STATES.has(run.state);
       const isLiveBackground = run.version === 2 && run.execution === "background";
-      const state =
+      const baseState =
         !terminal && !isLiveBackground && active?.generationId !== run.generationId
           ? "interrupted"
           : run.state;
-      const finished = AIDEN_REMOTE_CHAT_AGENT_TERMINAL_STATES.has(state);
+      const finished = AIDEN_REMOTE_CHAT_AGENT_TERMINAL_STATES.has(baseState);
+      const pendingQuestion =
+        includeQuestions && !finished
+          ? pendingQuestionByRunKey.get(`${run.runId}\u0000${run.workspaceId}`)
+          : undefined;
+      const state = pendingQuestion ? "needs_attention" : baseState;
       const milestone = run.milestones?.[run.milestones.length - 1];
       return {
         agentId: this.publicId("agent", chatId, run.runId),
@@ -356,6 +423,8 @@ export class AidenRemoteChatProgressService {
         ...(includeBackground && run.version === 2
           ? { execution: run.execution }
           : {}),
+        // Revision 74 (`agents:questions-v1`): pending contact_supervisor question with opaque public questionId.
+        ...(pendingQuestion ? { pendingQuestion } : {}),
       };
     });
     await this.ports.authorize(deviceId, chatId, "agents:read");
@@ -407,11 +476,18 @@ export class AidenRemoteChatProgressService {
     );
   }
 
+  get supportsAgentQuestions(): boolean {
+    return (
+      typeof this.ports.readAgentQuestions === "function" &&
+      typeof this.ports.answerAgentQuestion === "function"
+    );
+  }
+
   private async resolveOwnedTargetAgent(
     deviceId: string,
     chatId: string,
     agentId: string,
-    options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+    options?: AgentRosterProjectionOptions,
   ): Promise<SubagentRunSnapshot> {
     await this.ports.authorize(deviceId, chatId, "agents:read");
     const rawRuns = await this.ports.readAgents(chatId);
@@ -440,7 +516,7 @@ export class AidenRemoteChatProgressService {
     chatId: string,
     agentId: string,
     instruction: string,
-    options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+    options?: AgentRosterProjectionOptions,
   ): Promise<AidenRemoteChatAgentRoster> {
     const steerAgent = this.ports.steerAgent;
     if (!steerAgent) {
@@ -480,7 +556,7 @@ export class AidenRemoteChatProgressService {
     deviceId: string,
     chatId: string,
     agentId: string,
-    options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+    options?: AgentRosterProjectionOptions,
   ): Promise<AidenRemoteChatAgentRoster> {
     const retryAgent = this.ports.retryAgent;
     if (!retryAgent) {
@@ -518,7 +594,7 @@ export class AidenRemoteChatProgressService {
     deviceId: string,
     chatId: string,
     agentId: string,
-    options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+    options?: AgentRosterProjectionOptions,
   ): Promise<AidenRemoteChatAgentRoster> {
     const detachAgent = this.ports.detachAgent;
     if (!detachAgent) {
@@ -570,7 +646,7 @@ export class AidenRemoteChatProgressService {
     chatId: string,
     agentId: string,
     confirmed: true,
-    options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+    options?: AgentRosterProjectionOptions,
   ): Promise<AidenRemoteChatAgentRoster> {
     const discardAgentWorktree = this.ports.discardAgentWorktree;
     if (!discardAgentWorktree) {
@@ -621,6 +697,73 @@ export class AidenRemoteChatProgressService {
   }
 
   /**
+   * Contract revision 74 (`agents:questions-v1`): answer one pending blocking
+   * question from a delegated agent, addressed solely by projection-minted
+   * public `agentId` and `questionId`.
+   */
+  async answerAgentQuestion(
+    deviceId: string,
+    chatId: string,
+    agentId: string,
+    questionId: string,
+    reply: string,
+    options?: AgentRosterProjectionOptions,
+  ): Promise<AidenRemoteChatAgentRoster> {
+    const readAgentQuestions = this.ports.readAgentQuestions;
+    const answerAgentQuestion = this.ports.answerAgentQuestion;
+    if (!readAgentQuestions || !answerAgentQuestion) {
+      throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+    }
+    await this.ports.authorize(deviceId, chatId, "agents:questions-v1");
+    const target = await this.resolveOwnedTargetAgent(deviceId, chatId, agentId, options);
+    if (
+      target.version !== 2 ||
+      AIDEN_REMOTE_CHAT_AGENT_TERMINAL_STATES.has(target.state)
+    ) {
+      throw new AidenRemoteServiceError(
+        "operation_stale",
+        "This question is no longer waiting for an answer. Refresh and try again.",
+        409,
+      );
+    }
+    const pendingQuestions = await readAgentQuestions(chatId);
+    const pending = pendingQuestions.find(
+      (entry) =>
+        entry.chatId === chatId &&
+        entry.workspaceId === target.workspaceId &&
+        entry.runId === target.runId &&
+        this.publicId("question", chatId, entry.escalationId) === questionId,
+    );
+    if (!pending) {
+      throw new AidenRemoteServiceError(
+        "operation_stale",
+        "This question is no longer waiting for an answer. Refresh and try again.",
+        409,
+      );
+    }
+    await this.ports.authorize(deviceId, chatId, "agents:questions-v1");
+    let handled = false;
+    try {
+      handled = await answerAgentQuestion({
+        chatId,
+        runId: target.runId,
+        escalationId: pending.escalationId,
+        reply,
+      });
+    } catch {
+      handled = false;
+    }
+    if (!handled) {
+      throw new AidenRemoteServiceError(
+        "operation_stale",
+        "This question has already been answered or expired. Refresh and try again.",
+        409,
+      );
+    }
+    return this.agentRoster(deviceId, chatId, undefined, options);
+  }
+
+  /**
    * Stop one running delegated agent in the chat's active turn. The caller
    * addresses the agent only by its projection-minted public `agentId`; the
    * private run ID is resolved here from the chat's own durable roster.
@@ -631,7 +774,7 @@ export class AidenRemoteChatProgressService {
     deviceId: string,
     chatId: string,
     agentId: string,
-    options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+    options?: AgentRosterProjectionOptions,
   ): Promise<AidenRemoteChatAgentRoster> {
     const stopAgent = this.ports.stopAgent;
     if (!stopAgent) {
@@ -812,6 +955,7 @@ export class AidenRemoteChatProgressService {
               await this.agentRoster(deviceId, chatId, undefined, {
                 includeWorktrees: grants.has("agents:worktrees"),
                 includeBackground: grants.has("agents:background-v1"),
+                includeQuestions: grants.has("agents:questions-v1"),
               }),
             );
           if (observesControls) await this.authorizeControls(deviceId, chatId);

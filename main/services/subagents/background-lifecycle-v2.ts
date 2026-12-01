@@ -767,6 +767,45 @@ export class BackgroundSubagentLifecycleV2 {
   }
 
   /**
+   * Persist a bounded `progress_update` activity update on a running background
+   * subagent without rewriting its state transition table or consuming event
+   * ledger slots.
+   */
+  async updateActivity(
+    value: unknown,
+    activity: string,
+  ): Promise<BackgroundSubagentRunV2> {
+    const request = parseBackgroundSubagentManagementRequestV2(value);
+    if (request.action !== "status") {
+      throw new Error("A status ownership proof is required to update activity.");
+    }
+    const run = await this.owned(request);
+    if (run.snapshot.state !== "running") {
+      throw new Error("Only running background subagents may record progress updates.");
+    }
+    const at = this.now();
+    if (!Number.isFinite(at) || at < run.snapshot.updatedAt) {
+      throw new Error("Background lifecycle clock moved backwards.");
+    }
+    const nextActivity = projectBackgroundActivityV2(
+      safeVisible(activity, 512, "activity"),
+      "Background work running.",
+    );
+    run.snapshot = {
+      ...run.snapshot,
+      revision: run.snapshot.revision + 1,
+      activity: nextActivity,
+      updatedAt: at,
+    };
+    if (!(await this.store.put(copy(run), request.expectedRevision))) {
+      throw new Error(
+        "Background subagent revision changed before persistence.",
+      );
+    }
+    return run;
+  }
+
+  /**
    * Atomically transition an active background run to a terminal outcome and
    * persist its sanitized terminal report in a single store CAS.
    */

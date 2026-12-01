@@ -851,3 +851,60 @@ test("Slice A3 live controls: active background Stop, Steer input, foreground De
   });
   assert.deepEqual(discarded, ["run-1"]);
 });
+
+test("Slice A4 inline SubagentEscalationCard renders helper question options & custom reply cleanly separate from approvals", async () => {
+  const answers: Array<{ escalationId: string; reply: string }> = [];
+  const pendingEscalation = {
+    escalationId: "esc-ui-1",
+    runId: "run-1",
+    chatId: "chat-1",
+    workspaceId: "workspace-1",
+    role: "implementer" as const,
+    label: "Migration helper",
+    execution: "background" as const,
+    kind: "interview_request" as const,
+    summary: "Should I target staging or production?",
+    activity: "Waiting: Should I target staging or production?",
+    options: ["Target staging", "Pause for review"],
+    createdAt: 2_000,
+    expiresAt: 1_802_000,
+  };
+
+  render(
+    <SubagentHelperChat
+      run={helper({
+        execution: "background",
+        state: "needs_attention",
+        activity: "Waiting for your answer",
+      })}
+      transcript={conversation(2, [{ text: "Checking database targets." }])}
+      pendingEscalation={pendingEscalation}
+      onAnswerEscalation={async (esc, reply) => {
+        answers.push({ escalationId: esc.escalationId, reply });
+      }}
+      now={4_000}
+    />,
+  );
+
+  const card = document.querySelector("[data-testid='subagent-escalation-card']");
+  assert.ok(card, "renders inline escalation card");
+  assert.equal(document.querySelector("[data-subagent-helper-approval]"), null, "never mixes with tool approval card");
+  assert.match(card.textContent ?? "", /Should I target staging or production\?/u);
+
+  // Clicking a quick-choice option pill submits that option directly.
+  await act(async () => {
+    fireEvent.click(within(card as HTMLElement).getByRole("button", { name: "Target staging" }));
+  });
+  assert.deepEqual(answers, [{ escalationId: "esc-ui-1", reply: "Target staging" }]);
+
+  // Submitting a custom free-form reply also works.
+  const input = within(card as HTMLElement).getByLabelText("Reply to Migration helper") as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "Run dry-run first" } });
+  await act(async () => {
+    fireEvent.click(within(card as HTMLElement).getByRole("button", { name: "Reply" }));
+  });
+  assert.deepEqual(answers, [
+    { escalationId: "esc-ui-1", reply: "Target staging" },
+    { escalationId: "esc-ui-1", reply: "Run dry-run first" },
+  ]);
+});

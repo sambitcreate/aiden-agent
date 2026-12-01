@@ -184,6 +184,17 @@ export function createDaemonChats(agentDir: string) {
   }
   const turns = new DaemonTurnOwner<DaemonGenerationRun<AgentSession>>({ admission, isDeleting: (id) => deletionRecordFailure !== undefined || deletion.isDeleting(id) });
   const backgroundSubagents = createCliBackgroundSubagents(agentDir, {
+    onEscalationRaised: (view) => {
+      activity.requestBackgroundAttention(
+        `subagent-escalation:${view.escalationId}`,
+        view.runId,
+        view.chatId,
+        "input",
+      );
+    },
+    onEscalationSettled: (view) => {
+      activity.resolveBackgroundAttention(`subagent-escalation:${view.escalationId}`);
+    },
     postNotice: async (post) => {
       if (deletion.isDeleting(post.chatId) || !(await chatStore.getMeta(post.chatId))) {
         return { kind: "dropped", reason: "Chat is gone.", gone: true };

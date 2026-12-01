@@ -1,4 +1,5 @@
 import { createCliMcpPool } from "./mcp.ts";
+import { answerCliRemoteAgentQuestion } from "./background-subagents.ts";
 import { selectedMcpServers } from "../../../main/services/mcp-selection.js";
 import { createCliBots } from "./bots.ts";
 import { createCliRemoteBots } from "./remote-bots.ts";
@@ -302,6 +303,18 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
           );
           return true;
         },
+        readAgentQuestions: (chatId) => chats.backgroundSubagents.listPendingEscalations(chatId),
+        answerAgentQuestion: ({ chatId, runId, escalationId, reply }) =>
+          answerCliRemoteAgentQuestion({
+            chatId,
+            runId,
+            escalationId,
+            reply,
+            getChat: (id) => chats.chatStore.getWithImageReferences(id),
+            getWorkspace: (id) => workspaces.configStore.getWorkspace(id),
+            resolveWorkspaceId: (workspaceId) => persistedChatWorkspaceId(workspaceId ?? undefined),
+            answerEscalation: (req) => chats.backgroundSubagents.answerEscalation(req),
+          }),
       });
       activeProgress = chatProgressService;
       chatProgress = chatProgressService;
@@ -312,6 +325,7 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
         workspaces.configStore.onWorkspacesChanged(() => feed.invalidate()),
         chats.runs.onChange((summary, removed) => feed.noteRun(summary, removed)),
         chats.backgroundSubagents.onSnapshot((snapshot) => progressEvents.changed(snapshot.chatId)),
+        chats.backgroundSubagents.onEscalationChanged((chatId) => progressEvents.changed(chatId)),
         () => activeProgress?.close(),
         // A turn started or ended (a new reply), a pause, or an approval opened or settled.
         ...(signals ? [signals.onChange(() => feed.invalidate())] : []),

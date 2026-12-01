@@ -128,6 +128,8 @@ function ExpandedHelperChatView({ chatId, runId }: { chatId: string; runId: stri
   if (!store || !panel || !run || !transcript) return null;
   const stopPending = panel.subagentStopPendingRunIds.includes(run.runId);
   const refreshFailed = run.runId in panel.subagentTranscriptRefetchFailures;
+  const pendingEscalation =
+    panel.subagentEscalations?.find((entry) => entry.runId === run.runId) ?? null;
   return (
     <div
       className="flex min-h-0 flex-1 flex-col"
@@ -154,6 +156,8 @@ function ExpandedHelperChatView({ chatId, runId }: { chatId: string; runId: stri
         onRetry={panel.retrySubagent}
         onDiscardWorktree={panel.discardSubagentWorktree}
         onReadWorktreeDiff={panel.readSubagentWorktreeDiff}
+        pendingEscalation={pendingEscalation}
+        onAnswerEscalation={panel.answerSubagentEscalation}
         onAskRetry={(text) => askMainChatToRetrySubagent(store, chatId, text)}
         expanded
         onBack={() => store.collapse()}

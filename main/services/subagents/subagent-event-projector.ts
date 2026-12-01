@@ -12,6 +12,7 @@ import {
   SUBAGENT_RUN_SNAPSHOT_VERSION,
   parseSubagentRunSnapshotV1,
   parseSubagentRunSnapshotV2,
+  subagentPendingQuestionActivity,
   type SubagentRunSnapshotV1,
   type SubagentRunSnapshotV2,
   type SubagentRunState,
@@ -208,6 +209,11 @@ function safeToolMilestone(toolName: string): {
         activity: "Preparing a delegation",
         milestone: "inspecting",
       };
+    case "contact_supervisor":
+      return {
+        activity: "Contacting supervisor",
+        milestone: "inspecting",
+      };
     default:
       // A child's only `<server>__<tool>` names are its scoped MCP tools.
       return toolName.includes("__")
@@ -327,6 +333,47 @@ export class SubagentEventProjector {
       state: "running",
       activity: "Reviewing workspace context",
     });
+  }
+
+  /**
+   * Persist a non-terminal `needs_attention` transition (for example a live
+   * `contact_supervisor` `interview_request`), normalizing the question via
+   * `subagentPendingQuestionActivity` (≤160 chars single-line redacted).
+   */
+  needsAttention(runId: string, question: string): void {
+    const current = this.require(runId);
+    if (current.finishedAt !== undefined) return;
+    this.update(
+      runId,
+      {
+        activity: subagentPendingQuestionActivity(question),
+      },
+      undefined,
+      true,
+    );
+  }
+
+  /** Clear pending-question activity once answered or timed out. */
+  resumedFromAttention(runId: string, activity = "Continuing work"): void {
+    const current = this.require(runId);
+    if (current.finishedAt !== undefined || current.state !== "running") return;
+    this.update(
+      runId,
+      {
+        activity: bounded(activity, MAX_SUBAGENT_ACTIVITY_CHARS) || "Continuing work",
+      },
+      undefined,
+      true,
+    );
+  }
+
+  /** Non-blocking progress activity update from `contact_supervisor({ kind: "progress_update" })`. */
+  activityUpdated(runId: string, activity: string): void {
+    const current = this.require(runId);
+    if (current.finishedAt !== undefined || current.state !== "running") return;
+    const safeActivity = subagentPendingQuestionActivity(activity);
+    if (safeActivity === current.activity) return;
+    this.update(runId, { activity: safeActivity }, undefined, false);
   }
 
   turnStarted(runId: string): void {

@@ -24,6 +24,7 @@ import { subagentControlMainV2 } from "./subagent-control-main.js";
 import { resolveSubagentFileMutatorBinary } from "./subagent-file-mutator-io.js";
 import { resolveSubagentShellRunnerBinary } from "./subagent-shell-runner-io.js";
 import { createSubagentNotificationService } from "./subagent-notifications.js";
+import { SubagentEscalationRegistryV2 } from "./subagent-escalation-v2.js";
 import { createSubagentRetryPreparationAdapterV2 } from "./subagent-retry-v2.js";
 import { subagentRunStore, subagentTranscriptStore } from "./subagent-run-store.js";
 import { createSubagentTranscriptFactory } from "./subagent-transcript-store.js";
@@ -63,6 +64,30 @@ export const subagentNotificationsMain = createSubagentNotificationService({
   },
 });
 
+export const subagentEscalationRegistryMain = new SubagentEscalationRegistryV2({
+  onPendingOpened: (view) => {
+    chatActivityRegistry.requestBackgroundAttention(
+      view.escalationId,
+      view.runId,
+      view.chatId,
+      "input",
+    );
+    ipcMain.broadcast("chat:subagent-escalations", {
+      chatId: view.chatId,
+      escalations: subagentEscalationRegistryMain.listPendingForChatId(view.chatId),
+    });
+    chatProgressEvents.changed(view.chatId);
+  },
+  onPendingSettled: (view) => {
+    chatActivityRegistry.resolveBackgroundAttention(view.escalationId);
+    ipcMain.broadcast("chat:subagent-escalations", {
+      chatId: view.chatId,
+      escalations: subagentEscalationRegistryMain.listPendingForChatId(view.chatId),
+    });
+    chatProgressEvents.changed(view.chatId);
+  },
+});
+
 const backgroundRetryResumeMain = createBackgroundRetryResumeAdapter({
   getChat: (chatId) => chatStore.get(chatId),
   getWorkspace: (workspaceId) => configStore.getWorkspace(workspaceId),
@@ -97,6 +122,9 @@ const backgroundRetryResumeMain = createBackgroundRetryResumeAdapter({
 export const backgroundSubagentMain = createBackgroundSubagentRuntimeV2({
   store: subagentRunStore,
   worktreeManager: subagentWorktreeManagerMain,
+  escalationRegistry: subagentEscalationRegistryMain,
+  onPostEscalationNotice: (notice) =>
+    backgroundSubagentNoticesMain.postEscalationNotice(notice).then(() => undefined),
   runChild: runProductionSubagentChild,
   createTranscript: createSubagentTranscriptFactory(subagentTranscriptStore, {
     onError: (error) => {

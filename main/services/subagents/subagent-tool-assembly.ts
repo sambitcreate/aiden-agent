@@ -1,3 +1,4 @@
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { WorkspacePermission } from "../types.js";
 import type { SubagentAuthorityV2 } from "./authority-v2.js";
 import type { SubagentReadToolName } from "./capability-profile.js";
@@ -32,6 +33,12 @@ export interface ProductionSubagentToolAssemblyInput {
   consumeNetworkOperation?: (authority: SubagentAuthorityV2) => boolean;
   mcpMutationsEnabled?: boolean;
   shellEnabled?: boolean;
+  /**
+   * Opt-in `contact_supervisor` tool for eligible depth-1 workspace chats
+   * (desktop and `aiden serve`). Never supplied for Bots, unattended turns,
+   * goal-round implementers, or depth-2 nested children.
+   */
+  contactSupervisorTool?: AgentTool;
   now?: () => number;
   signal?: AbortSignal;
 }
@@ -186,6 +193,13 @@ export async function buildProductionSubagentChildTools(
     const shell = createSubagentShellTool(input.role === "implementer");
     tools.push(shell.tool);
     shellApprovalBindings.push(shell.binding);
+  }
+  if (
+    input.contactSupervisorTool &&
+    authority.depth === 1 &&
+    authority.parentRunId === undefined
+  ) {
+    tools.push(input.contactSupervisorTool);
   }
   return {
     tools,

@@ -24,6 +24,12 @@ transcript card, sidebar `backgroundSubagentChatIds` **Working** indicator, Help
 **Steer** / **Detach to background** / **Run again** / **View diff** / confirmed
 **Discard worktree**, unfocused sanitized OS notifications with validated deep-links,
 and Remote Contract Revision 73 `agents:control-v1` across Desktop, `aiden serve`,
+iOS, and Android), and Slice A4 (blocking child-to-parent supervisor escalation
+via `contact_supervisor` with D5 split routing, pausable child/tree deadlines
+and `authority.expiresAt` headroom, `local: 1` inference lease yield, single-winner
+human/parent-steer settlement, 3-per-run atomic cap, Desktop inline question cards
+and Inbox/Sidebar `Needs you` surfacing, Electron-free `aiden serve` registry, and
+Remote Contract Revision 74 `agents:questions-v1` across Desktop, `aiden serve`,
 iOS, and Android) are complete. The
 2026-08-18 worker-startup diagnostic hardening
 and the 2026-08-25 Pi semantic, foreground presentation/recovery, and parent-only

@@ -1274,3 +1274,241 @@ test("revision 73: steerAgent, retryAgent, detachAgent, and discardAgentWorktree
   );
   assert.equal(calls.length, 4);
 });
+
+test("revision 74: pendingQuestion projects only for includeQuestions with opaque questionId, isolated versionKey, and single-winner answer", async () => {
+  const events = new ChatProgressEvents();
+  events.begin("chat-1", "gen-1");
+  let pending: Array<{
+    escalationId: string;
+    runId: string;
+    chatId: string;
+    workspaceId: string;
+    role: "implementer";
+    label: string;
+    execution: "background";
+    kind: "interview_request";
+    summary: string;
+    activity: string;
+    options: string[];
+    createdAt: number;
+    expiresAt: number;
+  }> = [
+    {
+      escalationId: "esc-private-secret-id",
+      runId: "run-bg-q1",
+      chatId: "chat-1",
+      workspaceId: "ws-1",
+      role: "implementer",
+      label: "Migration helper",
+      execution: "background",
+      kind: "interview_request",
+      summary: "Which target should I migrate?",
+      activity: "Waiting: Which target should I migrate?",
+      options: ["Staging", "Hold"],
+      createdAt: 2_000,
+      expiresAt: 1_802_000,
+    },
+  ];
+  const authorizedCaps: string[] = [];
+  const answeredReplies: string[] = [];
+
+  const service = new AidenRemoteChatProgressService({
+    instanceId: "inst-q1",
+    events,
+    authorize: async (_deviceId, chatId, cap) => {
+      authorizedCaps.push(cap);
+      return { id: chatId, latestGenerationId: "gen-1" };
+    },
+    readTodo: async (chatId) => ({
+      version: 1,
+      chatId,
+      availability: "ready",
+      epoch: "e1",
+      revision: 1,
+      updatedAt: new Date(1_000).toISOString(),
+      tasks: [],
+    }),
+    readAgents: async () => [
+      {
+        version: 2,
+        runId: "run-bg-q1",
+        groupId: "group-bg-q1",
+        childId: "child-bg-q1",
+        chatId: "chat-1",
+        workspaceId: "ws-1",
+        generationId: "gen-1",
+        depth: 1,
+        execution: "background",
+        context: "fresh",
+        authorityRevision: 1,
+        role: "implementer",
+        label: "Migration helper",
+        taskPreview: "Migrate",
+        state: pending.length > 0 ? "needs_attention" : "running",
+        activity: pending.length > 0 ? "Waiting for your answer" : "Running",
+        modelId: "model-1",
+        startedAt: 1_000,
+        updatedAt: 2_000,
+        revision: 2,
+        turns: 2,
+        tools: 3,
+        tokens: 1000,
+        warnings: [],
+      },
+    ],
+    readAgentQuestions: async () => pending,
+    answerAgentQuestion: async ({ escalationId, reply }) => {
+      const idx = pending.findIndex((entry) => entry.escalationId === escalationId);
+      if (idx === -1) return false;
+      pending = [];
+      answeredReplies.push(reply);
+      return true;
+    },
+  });
+
+  // Legacy rev <= 73 reader (includeQuestions omitted/false) NEVER sees pendingQuestion.
+  const legacyRoster = await service.agentRoster("device-legacy", "chat-1", undefined, {
+    includeBackground: true,
+  });
+  assert.equal(legacyRoster.agents[0]?.pendingQuestion, undefined);
+
+  // Rev 74 reader sees pendingQuestion with opaque public questionId (never raw escalationId).
+  const qRoster = await service.agentRoster("device-q", "chat-1", undefined, {
+    includeBackground: true,
+    includeQuestions: true,
+  });
+  const qAgent = qRoster.agents[0]!;
+  assert.ok(qAgent.pendingQuestion);
+  assert.notEqual(qAgent.pendingQuestion.questionId, "esc-private-secret-id");
+  assert.match(qAgent.pendingQuestion.questionId, /^question_/u);
+  assert.equal(qAgent.pendingQuestion.summary, "Which target should I migrate?");
+  assert.deepEqual(qAgent.pendingQuestion.options, ["Staging", "Hold"]);
+
+  // Legacy reader revision cache is isolated from rev 74 reader (re-reading keeps same revision).
+  const legacyAgain = await service.agentRoster("device-legacy", "chat-1", undefined, {
+    includeBackground: true,
+  });
+  assert.equal(legacyAgain.revision, legacyRoster.revision);
+  assert.equal(legacyAgain.agents[0]?.pendingQuestion, undefined);
+
+  // Answering resolves cleanly and returns refreshed roster without pendingQuestion.
+  const afterAnswer = await service.answerAgentQuestion(
+    "device-q",
+    "chat-1",
+    qAgent.agentId,
+    qAgent.pendingQuestion.questionId,
+    "Staging",
+    { includeBackground: true, includeQuestions: true },
+  );
+  assert.deepEqual(answeredReplies, ["Staging"]);
+  assert.equal(afterAnswer.agents[0]?.pendingQuestion, undefined);
+  assert.ok(authorizedCaps.filter((c) => c === "agents:questions-v1").length >= 2);
+
+  // Competing second answer fails with 409 operation_stale.
+  await assert.rejects(
+    () =>
+      service.answerAgentQuestion(
+        "device-q",
+        "chat-1",
+        qAgent.agentId,
+        qAgent.pendingQuestion!.questionId,
+        "Hold",
+        { includeBackground: true, includeQuestions: true },
+      ),
+    hasCode("operation_stale", 409),
+  );
+
+  // Mismatched workspaceId escalation is neither projected nor answerable, while a
+  // matching foreground V2 run projects state: "needs_attention" alongside pendingQuestion.
+  let fgPending = [
+    {
+      escalationId: "esc-wrong-ws",
+      runId: "run-fg-q2",
+      chatId: "chat-1",
+      workspaceId: "ws-other",
+      role: "scout" as const,
+      label: "Foreground scout",
+      execution: "foreground" as const,
+      kind: "interview_request" as const,
+      summary: "Wrong workspace question",
+      activity: "Waiting: Wrong workspace question",
+      createdAt: 3_000,
+      expiresAt: 1_803_000,
+    },
+  ];
+  const fgService = new AidenRemoteChatProgressService({
+    instanceId: "inst-q2",
+    events,
+    authorize: async (_deviceId, chatId) => ({ id: chatId, latestGenerationId: "gen-1" }),
+    readTodo: async (chatId) => ({
+      version: 1,
+      chatId,
+      availability: "ready",
+      epoch: "e1",
+      revision: 1,
+      updatedAt: new Date(1_000).toISOString(),
+      tasks: [],
+    }),
+    readAgents: async () => [
+      {
+        version: 2,
+        runId: "run-fg-q2",
+        groupId: "group-fg-q2",
+        childId: "child-fg-q2",
+        chatId: "chat-1",
+        workspaceId: "ws-1",
+        generationId: "gen-1",
+        depth: 1,
+        execution: "foreground",
+        context: "fresh",
+        authorityRevision: 1,
+        role: "scout",
+        label: "Foreground scout",
+        taskPreview: "Inspect repo",
+        state: "running",
+        activity: "Inspecting",
+        modelId: "model-1",
+        startedAt: 1_000,
+        updatedAt: 2_000,
+        revision: 2,
+        turns: 1,
+        tools: 2,
+        tokens: 500,
+        warnings: [],
+      },
+    ],
+    readAgentQuestions: async () => fgPending,
+    answerAgentQuestion: async () => true,
+  });
+  const mismatchedRoster = await fgService.agentRoster("device-q", "chat-1", undefined, {
+    includeQuestions: true,
+  });
+  const fgAgent = mismatchedRoster.agents[0]!;
+  assert.equal(fgAgent.pendingQuestion, undefined);
+  assert.equal(fgAgent.state, "running");
+
+  // Even knowing the minted questionId for the mismatched workspace must fail with 409.
+  const wrongWsQuestionId = (
+    fgService as unknown as { publicId(kind: string, chatId: string, id: string): string }
+  ).publicId("question", "chat-1", "esc-wrong-ws");
+  await assert.rejects(
+    () =>
+      fgService.answerAgentQuestion(
+        "device-q",
+        "chat-1",
+        fgAgent.agentId,
+        wrongWsQuestionId,
+        "Yes",
+        { includeQuestions: true },
+      ),
+    hasCode("operation_stale", 409),
+  );
+
+  // Matching workspaceId on the foreground run projects pendingQuestion + state: "needs_attention".
+  fgPending = [{ ...fgPending[0]!, workspaceId: "ws-1", summary: "Keep v1 endpoint?" }];
+  const matchedRoster = await fgService.agentRoster("device-q", "chat-1", undefined, {
+    includeQuestions: true,
+  });
+  assert.equal(matchedRoster.agents[0]?.state, "needs_attention");
+  assert.equal(matchedRoster.agents[0]?.pendingQuestion?.summary, "Keep v1 endpoint?");
+});

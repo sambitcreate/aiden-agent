@@ -1568,6 +1568,48 @@ final class AidenRemoteClientTests: XCTestCase {
         } catch {}
     }
 
+    /// Revision 74: `agents:questions-v1` is negotiated alone and powers answering
+    /// pending `contact_supervisor` questions by opaque public `agentId` and `questionId`.
+    func testAgentsQuestionsV1IsAnOptInNegotiatedAloneAndAnswersQuestion() async throws {
+        XCTAssertEqual(AidenRemoteCapability(rawValue: "agents:questions-v1"), .agentsQuestionsV1)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.agentsQuestionsV1))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsQuestionsV1))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.agentsQuestionsV1]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], ["agents:questions-v1"])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["server:read","agents:read","agents:questions-v1"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.agentsQuestionsV1])
+        XCTAssertTrue(grants.contains(.agentsQuestionsV1))
+
+        let rosterJson = #"{"version":1,"chatId":"chat_fixture_01","turnId":"turn_fixture_01","availability":"ready","epoch":"epoch_fixture_01","revision":6,"updatedAt":"2026-11-30T12:03:00.000Z","agents":[]}"#
+        let client = makeClient()
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/chats/chat_fixture_01/agents/agent_fixture_01/questions/question_fixture_01/answer")
+            XCTAssertEqual(try Self.jsonBody(request)["reply"] as? String, "Use staging.")
+            return Self.response(for: request, status: 200, json: rosterJson)
+        }
+        let answered = try await client.answerAgentQuestion(
+            chatId: "chat_fixture_01",
+            agentId: "agent_fixture_01",
+            questionId: "question_fixture_01",
+            reply: "Use staging."
+        )
+        XCTAssertEqual(answered.chatId, "chat_fixture_01")
+
+        do {
+            _ = try await client.answerAgentQuestion(
+                chatId: "chat_fixture_01",
+                agentId: "agent_fixture_01",
+                questionId: "question_fixture_01",
+                reply: "   "
+            )
+            XCTFail("Expected blank reply to fail")
+        } catch {}
+    }
+
     /// Revision 64: Continue in a new chat posts only the destination workspace
     /// to the fork route, with the chat's revision and a key, and accepts only a
     /// new chat in that workspace that records this chat as its source.

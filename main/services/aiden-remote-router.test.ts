@@ -688,6 +688,27 @@ async function fixture(options: {
                     agents: [],
                   };
                 },
+                supportsAgentQuestions: true,
+                answerAgentQuestion: async (
+                  deviceId: string,
+                  chatId: string,
+                  agentId: string,
+                  questionId: string,
+                  reply: string,
+                ) => {
+                  calls.push(
+                    `agent-question-answer:${deviceId}:${chatId}:${agentId}:${questionId}:${reply}`,
+                  );
+                  return {
+                    version: 1 as const,
+                    chatId,
+                    availability: "ready" as const,
+                    epoch: "epoch_fixture_01",
+                    revision: 10,
+                    updatedAt: new Date(4_000).toISOString(),
+                    agents: [],
+                  };
+                },
               }),
           openEvents: async (_deviceId, chatId, grants, after, response) => {
             calls.push(`progress-events:${chatId}:${after}:${[...grants].join(",")}`);
@@ -8201,5 +8222,86 @@ test("revision 73: agents:control-v1 gates steer, retry, detach, and confirmed d
     );
   } finally {
     await withControl.close();
+  }
+});
+
+test("revision 74: agents:questions-v1 advertises, negotiates, and gates question answer route", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+
+  // Without agents:questions-v1 -> 403.
+  const withoutGrant = await fixture({
+    capabilities: ["server:read", "chat:read", "chat:write", "agents:read"],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const denied = await fetch(
+      `${withoutGrant.base}/chats/chat-1/agents/agent-1/questions/question-1/answer`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ reply: "Use staging" }),
+      },
+    );
+    assert.equal(denied.status, 403);
+  } finally {
+    await withoutGrant.close();
+  }
+
+  // With agents:questions-v1 -> advertised on /server, strict body checks (400), and 200 routing.
+  const withQuestions = await fixture({
+    capabilities: [
+      "server:read",
+      "chat:read",
+      "chat:write",
+      "agents:read",
+      "agents:questions-v1",
+    ],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const server = await (await fetch(`${withQuestions.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:questions-v1"), true);
+
+    const badExtra = await fetch(
+      `${withQuestions.base}/chats/chat-1/agents/agent-1/questions/question-1/answer`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ reply: "ok", runId: "forbidden" }),
+      },
+    );
+    assert.equal(badExtra.status, 400);
+
+    const badBidi = await fetch(
+      `${withQuestions.base}/chats/chat-1/agents/agent-1/questions/question-1/answer`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ reply: "\u202e\u200b" }),
+      },
+    );
+    assert.equal(badBidi.status, 400);
+
+    const okAnswer = await fetch(
+      `${withQuestions.base}/chats/chat-1/agents/agent-1/questions/question-1/answer`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ reply: "Use staging" }),
+      },
+    );
+    assert.equal(okAnswer.status, 200);
+    assert.equal(
+      withQuestions.calls.includes(
+        "agent-question-answer:device-authorized-12345678:chat-1:agent-1:question-1:Use staging",
+      ),
+      true,
+    );
+  } finally {
+    await withQuestions.close();
   }
 });

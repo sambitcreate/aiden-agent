@@ -1591,7 +1591,7 @@ final class AidenRemoteClient: @unchecked Sendable {
             .botWatches, .botOpenWork, .botRoutineModels, .botPeers,
             .botMessaging, .botAccessRequests, .botPlans, .botAllowed,
             .appControlsRead, .appControlsRespond, .scheduleCards, .chatJobs, .attachmentsRaw, .chatNewWorktree,
-            .chatContinueInNewChat, .streamSnapshotReasons, .botNeedsYou, .approvalPlainWords, .chatAgentSlider, .agentsWorktrees, .agentsBackgroundV1, .agentsControlV1,
+            .chatContinueInNewChat, .streamSnapshotReasons, .botNeedsYou, .approvalPlainWords, .chatAgentSlider, .agentsWorktrees, .agentsBackgroundV1, .agentsControlV1, .agentsQuestionsV1,
         ]).union(AidenRemoteCapability.botUX)
         guard !accepts.isEmpty,
               Set(accepts).count == accepts.count,
@@ -1743,6 +1743,33 @@ final class AidenRemoteClient: @unchecked Sendable {
             method: "POST",
             path: ["chats", chatId, "agents", agentId, "discard-worktree"],
             body: AgentDiscardWorktreeRequest(confirmed: true)
+        )
+        guard value.chatId == chatId else { throw AidenRemoteClientError.invalidResponse }
+        return value
+    }
+
+    private struct AgentQuestionAnswerRequest: Encodable {
+        let reply: String
+    }
+
+    /// Revision 74 (`agents:questions-v1`): answer one pending blocking question from a delegated agent.
+    func answerAgentQuestion(
+        chatId: String,
+        agentId: String,
+        questionId: String,
+        reply: String
+    ) async throws -> AidenRemoteChatAgentRoster {
+        guard agentId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil,
+              questionId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil,
+              !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              reply.count <= 8_000,
+              !reply.contains("\u{0}") else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        let value: AidenRemoteChatAgentRoster = try await send(
+            method: "POST",
+            path: ["chats", chatId, "agents", agentId, "questions", questionId, "answer"],
+            body: AgentQuestionAnswerRequest(reply: reply)
         )
         guard value.chatId == chatId else { throw AidenRemoteClientError.invalidResponse }
         return value

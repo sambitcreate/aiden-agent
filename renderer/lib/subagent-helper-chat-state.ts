@@ -373,11 +373,25 @@ export function withSubagentApprovalWaitSnapshots(
   runs: readonly SubagentRunSnapshot[],
   approvals: readonly ApprovalPrompt[],
   helpers: readonly SubagentHelperPeer[] = runs,
+  pendingEscalations: ReadonlyArray<{ readonly runId: string; readonly activity: string }> = [],
 ): readonly SubagentRunSnapshot[] {
-  if (approvals.length === 0) return runs;
+  if (approvals.length === 0 && pendingEscalations.length === 0) return runs;
+  const escalationByRunId =
+    pendingEscalations.length > 0
+      ? new Map(pendingEscalations.map((entry) => [entry.runId, entry]))
+      : undefined;
   let changed = false;
   const next = runs.map((run) => {
     if (run.state !== "running" || run.version !== 2) return run;
+    const escalation = escalationByRunId?.get(run.runId);
+    if (escalation) {
+      changed = true;
+      return {
+        ...run,
+        state: "needs_attention" as const,
+        activity: escalation.activity || SUBAGENT_NEEDS_ATTENTION_FALLBACK_ACTIVITY,
+      };
+    }
     if (subagentHelperApprovalsFor(run, approvals, helpers).length === 0) return run;
     changed = true;
     return {
@@ -392,10 +406,19 @@ export function withSubagentApprovalWaitSnapshots(
 /** The same overlay for run views that carry a snapshot. */
 export function withSubagentApprovalWaitViews<
   T extends { state: SubagentRunSnapshot["state"]; snapshot?: SubagentRunSnapshot },
->(views: readonly T[], approvals: readonly ApprovalPrompt[]): readonly T[] {
-  if (approvals.length === 0) return views;
+>(
+  views: readonly T[],
+  approvals: readonly ApprovalPrompt[],
+  pendingEscalations: ReadonlyArray<{ readonly runId: string; readonly activity: string }> = [],
+): readonly T[] {
+  if (approvals.length === 0 && pendingEscalations.length === 0) return views;
   const snapshots = views.flatMap((view) => (view.snapshot ? [view.snapshot] : []));
-  const overlaid = withSubagentApprovalWaitSnapshots(snapshots, approvals);
+  const overlaid = withSubagentApprovalWaitSnapshots(
+    snapshots,
+    approvals,
+    snapshots,
+    pendingEscalations,
+  );
   if (overlaid === snapshots) return views;
   const byRun = new Map(overlaid.map((run) => [run.runId, run]));
   let changed = false;

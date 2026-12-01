@@ -34,6 +34,11 @@ import {
   createSubagentWorktreeManager,
   type SubagentWorktreeManager,
 } from "../../../main/services/subagents/subagent-worktree-manager.js";
+import { SubagentEscalationRegistryV2 } from "../../../main/services/subagents/subagent-escalation-v2.js";
+import type {
+  SubagentEscalationAnswerResult,
+  SubagentPendingEscalationView,
+} from "../../../renderer/shared/subagent-escalations.js";
 import type { SubagentRunSnapshotV2 } from "../../../renderer/shared/subagent-runs.js";
 import { runCliSubagent } from "./subagent-process.ts";
 
@@ -47,6 +52,12 @@ export interface CliBackgroundSubagentsOptions {
   onTerminal?: (run: BackgroundSubagentRunV2) => void | Promise<void>;
   onNeedsAttention?: (run: BackgroundSubagentRunV2) => void | Promise<void>;
   onSnapshot?: (snapshot: SubagentRunSnapshotV2) => void;
+  onEscalationRaised?: (view: SubagentPendingEscalationView) => void;
+  onEscalationSettled?: (view: SubagentPendingEscalationView) => void;
+  onEscalationChanged?: (
+    chatId: string,
+    pending: readonly SubagentPendingEscalationView[],
+  ) => void;
   postNotice?: (post: AgentNoticePost) => Promise<AgentNoticeOutcome>;
   retryBackgroundRun?: Parameters<typeof createBackgroundSubagentRuntimeV2>[0]["retryBackgroundRun"];
   resumeBackgroundRun?: Parameters<typeof createBackgroundSubagentRuntimeV2>[0]["resumeBackgroundRun"];
@@ -129,15 +140,30 @@ function defaultCliBackgroundChildRunner(agentDir: string, now: () => number) {
         inheritedCeiling: input.inheritedCeiling,
       },
     }).tools;
+    let deadlineController: { pause(): void; resume(): void } | undefined;
+    const contactSupervisorTool = input.contactSupervisor?.({
+      isReportingTurn: () => false,
+      pauseDeadline: () => deadlineController?.pause(),
+      resumeDeadline: () => deadlineController?.resume(),
+      withoutInferenceLease: (op) => op(),
+    });
+    const childTools = contactSupervisorTool
+      ? [...readTools, contactSupervisorTool]
+      : readTools;
     return runCliSubagent(
       agentDir,
       input,
-      readTools,
+      childTools,
       async () => {
         assertCliBackgroundToolAuthority(authority, input.currentV2Authority?.(), now, input.signal);
       },
       (error) => {
         process.stderr.write(`aiden: background subagent diagnostic: ${error.message}\n`);
+      },
+      {
+        onController: (controller) => {
+          deadlineController = controller;
+        },
       },
     );
   };
@@ -232,9 +258,40 @@ export function createCliBackgroundSubagents(
       },
     });
   let noticesRef: BackgroundSubagentNotices | undefined;
+  const escalationChangedListeners = new Set<
+    (chatId: string, pending: readonly SubagentPendingEscalationView[]) => void
+  >();
+  if (options.onEscalationChanged) {
+    escalationChangedListeners.add(options.onEscalationChanged);
+  }
+  const notifyEscalationChanged = (chatId: string) => {
+    const pending = escalationRegistry.listPendingForChatId(chatId);
+    for (const listener of escalationChangedListeners) {
+      try {
+        listener(chatId, pending);
+      } catch {
+        // Subscriber failures must never disrupt escalation delivery.
+      }
+    }
+  };
+  const escalationRegistry = new SubagentEscalationRegistryV2({
+    now,
+    onPendingOpened: (view) => {
+      options.onEscalationRaised?.(view);
+      notifyEscalationChanged(view.chatId);
+    },
+    onPendingSettled: (view) => {
+      options.onEscalationSettled?.(view);
+      notifyEscalationChanged(view.chatId);
+    },
+  });
   const runtime = createBackgroundSubagentRuntimeV2({
     store,
     worktreeManager,
+    escalationRegistry,
+    onPostEscalationNotice: async (input) => {
+      await noticesRef?.postEscalationNotice(input);
+    },
     runChild: options.runChild ?? defaultCliBackgroundChildRunner(agentDir, now),
     createTranscript: createSubagentTranscriptFactory(transcriptStore, {
       onError: () => {
@@ -318,6 +375,28 @@ export function createCliBackgroundSubagents(
     onTerminal: runtime.onTerminal,
     onNeedsAttention: runtime.onNeedsAttention,
     onSnapshot: runtime.onSnapshot,
+    escalationRegistry,
+
+    onEscalationChanged(
+      listener: (chatId: string, pending: readonly SubagentPendingEscalationView[]) => void,
+    ): () => void {
+      escalationChangedListeners.add(listener);
+      return () => escalationChangedListeners.delete(listener);
+    },
+
+    listPendingEscalations(chatId: string): SubagentPendingEscalationView[] {
+      return escalationRegistry.listPendingForChatId(chatId);
+    },
+
+    answerEscalation(input: {
+      chatId: string;
+      workspaceId: string;
+      runId: string;
+      escalationId: string;
+      reply: string;
+    }): SubagentEscalationAnswerResult {
+      return { answered: escalationRegistry.answerByHuman(input).resolved };
+    },
 
     async launch(input: Parameters<typeof runtime.launch>[0]) {
       await ensureInitialized();
@@ -428,3 +507,46 @@ export function createCliBackgroundSubagents(
 }
 
 export type CliBackgroundSubagents = ReturnType<typeof createCliBackgroundSubagents>;
+
+/**
+ * Fail-closed Remote Rev 74 (`agents:questions-v1`) question-answer guard for
+ * `aiden serve`: verifies chat ownership (non-Bot, non-ephemeral, non-owned)
+ * AND live workspace permission (`!== "none"`) before settling an escalation.
+ */
+export async function answerCliRemoteAgentQuestion(input: {
+  chatId: string;
+  runId: string;
+  escalationId: string;
+  reply: string;
+  getChat: (chatId: string) => Promise<
+    | {
+        id: string;
+        workspaceId?: string | null;
+        botId?: string | null;
+        ephemeral?: boolean;
+        owner?: unknown;
+      }
+    | undefined
+    | null
+  >;
+  getWorkspace: (
+    workspaceId: string,
+  ) => Promise<{ permission: string } | undefined | null>;
+  resolveWorkspaceId: (workspaceId?: string | null) => string;
+  answerEscalation: CliBackgroundSubagents["answerEscalation"];
+}): Promise<boolean> {
+  const chat = await input.getChat(input.chatId);
+  if (!chat || chat.id !== input.chatId || chat.botId || chat.ephemeral || chat.owner) {
+    return false;
+  }
+  const workspaceId = input.resolveWorkspaceId(chat.workspaceId);
+  const workspace = await input.getWorkspace(workspaceId);
+  if (!workspace || workspace.permission === "none") return false;
+  return input.answerEscalation({
+    chatId: input.chatId,
+    workspaceId,
+    runId: input.runId,
+    escalationId: input.escalationId,
+    reply: input.reply,
+  }).answered;
+}

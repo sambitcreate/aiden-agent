@@ -95,8 +95,10 @@ import {
   AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES,
   AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES,
   AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES,
+  AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES,
   parseAidenRemoteAgentSteerRequest,
   parseAidenRemoteAgentDiscardWorktreeRequest,
+  parseAidenRemoteAgentQuestionAnswerRequest,
   AIDEN_REMOTE_CHAT_SUMMARY_MAX_CURSOR_LENGTH,
   AIDEN_REMOTE_CHAT_SUMMARY_MAX_LIMIT,
   AIDEN_REMOTE_CHAT_TASKS_FEATURE,
@@ -283,7 +285,11 @@ export interface AidenRemoteRouterDependencies {
       deviceId: string,
       chatId: string,
       turnId?: string,
-      options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+      options?: {
+        includeWorktrees?: boolean;
+        includeBackground?: boolean;
+        includeQuestions?: boolean;
+      },
     ): Promise<AidenRemoteChatAgentRoster>;
     /**
      * Stop one running delegated agent addressed by its public `agentId`
@@ -296,7 +302,11 @@ export interface AidenRemoteRouterDependencies {
       deviceId: string,
       chatId: string,
       agentId: string,
-      options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+      options?: {
+        includeWorktrees?: boolean;
+        includeBackground?: boolean;
+        includeQuestions?: boolean;
+      },
     ): Promise<AidenRemoteChatAgentRoster>;
     readonly supportsAgentInterrupt?: boolean;
     steerAgent?(
@@ -304,28 +314,57 @@ export interface AidenRemoteRouterDependencies {
       chatId: string,
       agentId: string,
       instruction: string,
-      options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+      options?: {
+        includeWorktrees?: boolean;
+        includeBackground?: boolean;
+        includeQuestions?: boolean;
+      },
     ): Promise<AidenRemoteChatAgentRoster>;
     retryAgent?(
       deviceId: string,
       chatId: string,
       agentId: string,
-      options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+      options?: {
+        includeWorktrees?: boolean;
+        includeBackground?: boolean;
+        includeQuestions?: boolean;
+      },
     ): Promise<AidenRemoteChatAgentRoster>;
     detachAgent?(
       deviceId: string,
       chatId: string,
       agentId: string,
-      options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+      options?: {
+        includeWorktrees?: boolean;
+        includeBackground?: boolean;
+        includeQuestions?: boolean;
+      },
     ): Promise<AidenRemoteChatAgentRoster>;
     discardAgentWorktree?(
       deviceId: string,
       chatId: string,
       agentId: string,
       confirmed: true,
-      options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+      options?: {
+        includeWorktrees?: boolean;
+        includeBackground?: boolean;
+        includeQuestions?: boolean;
+      },
     ): Promise<AidenRemoteChatAgentRoster>;
     readonly supportsAgentControl?: boolean;
+    answerAgentQuestion?(
+      deviceId: string,
+      chatId: string,
+      agentId: string,
+      questionId: string,
+      reply: string,
+      options?: {
+        includeWorktrees?: boolean;
+        includeBackground?: boolean;
+        includeQuestions?: boolean;
+      },
+    ): Promise<AidenRemoteChatAgentRoster>;
+    readonly supportsAgentQuestions?: boolean;
     /**
      * Opens the resumable chat-scoped progress journal whose `streamId` is
      * the chat ID. The implementation must emit `task_update` events only
@@ -608,6 +647,7 @@ export type AidenRemoteRouteLabel =
   | "chatAgentRetry"
   | "chatAgentDetach"
   | "chatAgentDiscardWorktree"
+  | "chatAgentQuestionAnswer"
   | "chatSkills"
   | "chatContext"
   | "chatProgressEvents"
@@ -742,6 +782,7 @@ export const AIDEN_REMOTE_ROUTE_TEMPLATES: Readonly<Record<AidenRemoteRouteLabel
   chatAgentRetry: ["/chats/:id/agents/:agentId/retry"],
   chatAgentDetach: ["/chats/:id/agents/:agentId/detach"],
   chatAgentDiscardWorktree: ["/chats/:id/agents/:agentId/discard-worktree"],
+  chatAgentQuestionAnswer: ["/chats/:id/agents/:agentId/questions/:questionId/answer"],
   chatSkills: ["/chats/:id/skills"],
   chatContext: ["/chats/:id/context"],
   chatProgressEvents: ["/chats/:id/progress/events"],
@@ -2142,6 +2183,14 @@ function agentControlSupported(dependencies: AidenRemoteRouterDependencies): boo
   );
 }
 
+function agentQuestionsSupported(dependencies: AidenRemoteRouterDependencies): boolean {
+  return (
+    progressCapabilitySupported(dependencies, "agents:read") &&
+    dependencies.chatProgress?.supportsAgentQuestions === true &&
+    typeof dependencies.chatProgress.answerAgentQuestion === "function"
+  );
+}
+
 /** Revision 30: the activity frames and the Chat activity field ship together, or not at all. */
 function botActivityWired(dependencies: AidenRemoteRouterDependencies): boolean {
   return dependencies.botSessions?.supportsActivity === true && dependencies.bots?.supportsChatActivity === true;
@@ -2195,16 +2244,30 @@ function holdsAgentBackground(
     progressCapabilitySupported(dependencies, "agents:read")
   );
 }
+/** Revision 74: a roster reader that also accepts pending helper questions. */
+function holdsAgentQuestions(
+  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
+  dependencies: AidenRemoteRouterDependencies,
+): boolean {
+  return (
+    device.acceptsProgressCapabilities === true &&
+    device.capabilities.has("agents:read") &&
+    device.capabilities.has("agents:questions-v1") &&
+    agentQuestionsSupported(dependencies)
+  );
+}
 function agentRosterOptions(
   device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
   dependencies: AidenRemoteRouterDependencies,
-): { includeWorktrees?: boolean; includeBackground?: boolean } | undefined {
+): { includeWorktrees?: boolean; includeBackground?: boolean; includeQuestions?: boolean } | undefined {
   const includeWorktrees = holdsAgentWorktrees(device, dependencies);
   const includeBackground = holdsAgentBackground(device, dependencies);
-  if (!includeWorktrees && !includeBackground) return undefined;
+  const includeQuestions = holdsAgentQuestions(device, dependencies);
+  if (!includeWorktrees && !includeBackground && !includeQuestions) return undefined;
   return {
     ...(includeWorktrees ? { includeWorktrees: true } : {}),
     ...(includeBackground ? { includeBackground: true } : {}),
+    ...(includeQuestions ? { includeQuestions: true } : {}),
   };
 }
 /** Revision 61: the Mac's approval mode and rules page. */
@@ -2545,6 +2608,11 @@ function advertisedServerCapabilities(
     ...(device.acceptsProgressCapabilities === true &&
     agentControlSupported(dependencies)
       ? AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES
+      : []),
+    // Revision 74: pending delegated agent questions and answers; pairs with agents:read & chat:write.
+    ...(device.acceptsProgressCapabilities === true &&
+    agentQuestionsSupported(dependencies)
+      ? AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES
       : []),
     // Desktop-only: phones and tablets are never told this vocabulary exists.
     ...((device.type === "mac" || device.type === "linux") &&
@@ -3077,6 +3145,11 @@ export function createAidenRemoteRequestHandler(
             // Revision 73: live delegated agent controls; pairs with agents:read and chat:write.
             if (!agentControlSupported(dependencies)) {
               throw new AidenRemoteServiceError("not_found", "Delegated agent controls are unavailable on this Aiden installation.", 404);
+            }
+          } else if ((AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES as readonly string[]).includes(capability)) {
+            // Revision 74: delegated agent questions & answers; pairs with agents:read and chat:write.
+            if (!agentQuestionsSupported(dependencies)) {
+              throw new AidenRemoteServiceError("not_found", "Delegated agent questions are unavailable on this Aiden installation.", 404);
             }
           } else if (capability === "simulators:control") {
             // Refuse non-desktops first so they never learn whether this Mac has simulators.
@@ -5321,6 +5394,57 @@ export function createAidenRemoteRequestHandler(
         );
         return;
       }
+      const chatAgentQuestionAnswerMatch =
+        /^\/chats\/([A-Za-z0-9._:-]{1,128})\/agents\/([A-Za-z0-9._:-]{1,128})\/questions\/([A-Za-z0-9._:-]{1,128})\/answer$/u.exec(
+          path,
+        );
+      if (chatAgentQuestionAnswerMatch && request.method === "POST") {
+        requireNoQuery(query);
+        const [, chatId, agentId, questionId] = chatAgentQuestionAnswerMatch;
+        route = "chatAgentQuestionAnswer";
+        const device = await authenticate(request, dependencies.devices, "chat:write");
+        deviceIdSuffix = device.id.slice(-8);
+        const chatProgress = dependencies.chatProgress;
+        if (!dependencies.chats || !chatProgress || !agentQuestionsSupported(dependencies)) {
+          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        }
+        requireNegotiatedProgressCapability(device, "agents:read");
+        if (!device.capabilities.has("agents:questions-v1")) {
+          throw new AidenRemoteServiceError(
+            "capability_denied",
+            "This device does not have access to delegated agent questions.",
+            403,
+          );
+        }
+        const rawBody = await readJsonBody(request, 16_384);
+        let parsedAnswer: { reply: string };
+        try {
+          parsedAnswer = parseAidenRemoteAgentQuestionAnswerRequest(rawBody);
+        } catch (error) {
+          throw new AidenRemoteServiceError(
+            "invalid_request",
+            error instanceof Error
+              ? error.message
+              : "The agent question answer request is invalid.",
+            400,
+          );
+        }
+        const rosterOpts = agentRosterOptions(device, dependencies);
+        writeJson(
+          response,
+          200,
+          await runChatMutation(dependencies.chats, device, chatId!, "chat", () =>
+            chatProgress.answerAgentQuestion!(
+              device.id,
+              chatId!,
+              agentId!,
+              questionId!,
+              parsedAnswer.reply,
+              rosterOpts,
+            )),
+        );
+        return;
+      }
       const chatSkillsMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/skills$/u.exec(path);
       if (chatSkillsMatch && request.method === "GET") {
         requireNoQuery(query);
@@ -5396,6 +5520,9 @@ export function createAidenRemoteRequestHandler(
         }
         if (canReadAgents && device.capabilities.has("agents:background-v1")) {
           progressGrants.add("agents:background-v1");
+        }
+        if (canReadAgents && holdsAgentQuestions(device, dependencies)) {
+          progressGrants.add("agents:questions-v1");
         }
         if (canReadControls) progressGrants.add("app-controls:read");
         const progressEpoch = request.headers["aiden-progress-epoch"];

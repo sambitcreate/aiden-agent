@@ -542,6 +542,38 @@ class AidenRemoteClientTest {
     }
 
     @Test
+    fun testAnswerAgentQuestionPostsReplyAndRejectsBlank() = runBlocking {
+        val fixtureRoot = Json.parseToJsonElement(
+            javaClass.classLoader!!.getResource("contract.json")!!.readText()
+        ).jsonObject
+        val rosterJson = fixtureRoot.getValue("agentQuestions").jsonObject.getValue("agentRoster").toString()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(rosterJson))
+
+        val answered = client.answerAgentQuestion(
+            "chat_fixture_01",
+            "agent_fixture_bg_01",
+            "question_fixture_01",
+            "Use the staging migration path."
+        )
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals(
+            "/api/aiden/v1/chats/chat_fixture_01/agents/agent_fixture_bg_01/questions/question_fixture_01/answer",
+            req.path
+        )
+        assertEquals("""{"reply":"Use the staging migration path."}""", req.body.readUtf8())
+        assertEquals("chat_fixture_01", answered.chatId)
+        assertEquals("question_fixture_01", answered.agents.single().pendingQuestion?.questionId)
+
+        try {
+            client.answerAgentQuestion("chat_fixture_01", "agent_fixture_bg_01", "question_fixture_01", "   ")
+            fail("Expected blank question reply to be rejected")
+        } catch (_: AidenRemoteClientException.InvalidResponse) {
+        }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
     fun testProgressCapabilityUpgradePostsOnlyKnownGrantsAndRequiresCompleteResponse() = runBlocking {
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
@@ -1660,7 +1692,7 @@ class AidenRemoteClientTest {
     @Test
     fun streamSnapshotReasonsDecodeSharedFixtureRejectInvalidReasonsAndNegotiateSolo() = runBlocking {
         val fixture = contractFixture()
-        assertEquals(73, fixture.getValue("contractRevision").jsonPrimitive.int)
+        assertEquals(74, fixture.getValue("contractRevision").jsonPrimitive.int)
         val section = fixture.getValue("streamRecovery").jsonObject
         assertEquals("stream:snapshot-reasons", section.getValue("capability").jsonPrimitive.content)
 

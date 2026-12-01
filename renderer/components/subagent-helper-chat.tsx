@@ -14,6 +14,10 @@ import {
 } from "lucide-react";
 import { cn } from "../lib/ui-utils";
 import type { ApprovalPrompt, SubagentWorktreeDiffResult } from "../lib/ipc";
+import {
+  MAX_SUBAGENT_ESCALATION_REPLY_CHARS,
+  type SubagentPendingEscalationView,
+} from "../shared/subagent-escalations";
 import { prefersReducedMotion } from "../lib/appearance-runtime";
 import { pauseWhenUnseen } from "../lib/offscreen-pause";
 import type { MainChatWaitingKind } from "../lib/subagent-helper-chat-store";
@@ -117,6 +121,13 @@ export interface SubagentHelperChatProps {
   onDiscardWorktree?: (run: SubagentRunSnapshot) => Promise<void> | void;
   /** Read a bounded, sanitized git diff for this run's managed worktree. */
   onReadWorktreeDiff?: (run: SubagentRunSnapshot) => Promise<SubagentWorktreeDiffResult>;
+  /** Active `contact_supervisor` question waiting on a decision or human reply. */
+  pendingEscalation?: SubagentPendingEscalationView | null;
+  /** Submit a human reply to an active `contact_supervisor` question. */
+  onAnswerEscalation?: (
+    escalation: SubagentPendingEscalationView,
+    reply: string,
+  ) => Promise<void> | void;
   /** Put a retry request in the main chat's message box without sending it. */
   onAskRetry?: (text: string) => void;
   /** The chat fills the main pane in place of the main chat's messages. */
@@ -271,6 +282,162 @@ function sameHelperMessage(previous: HelperMessageProps, next: HelperMessageProp
 
 const HelperMessage = React.memo(HelperMessageView, sameHelperMessage);
 
+export interface SubagentEscalationCardProps {
+  escalation: SubagentPendingEscalationView;
+  onAnswer: (escalation: SubagentPendingEscalationView, reply: string) => Promise<void> | void;
+  /** Show the helper's name/role header when rendered outside its own pane (e.g. main chat). */
+  showHelperLabel?: boolean;
+  onOpenHelper?: (runId: string) => void;
+  className?: string;
+}
+
+/**
+ * Inline question card for a helper blocked on `contact_supervisor`.
+ * Intentionally distinct from tool approval prompts: it presents the helper's
+ * question, optional quick-choice pills, and a free-form reply input.
+ */
+export function SubagentEscalationCard({
+  escalation,
+  onAnswer,
+  showHelperLabel = false,
+  onOpenHelper,
+  className,
+}: SubagentEscalationCardProps) {
+  const [customReply, setCustomReply] = React.useState("");
+  const [submitting, setSubmitting] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    setCustomReply("");
+    setSubmitting(false);
+    setError(null);
+  }, [escalation.escalationId]);
+
+  const submitReply = React.useCallback(
+    async (rawReply: string) => {
+      const trimmed = rawReply.trim();
+      if (!trimmed || submitting) return;
+      setSubmitting(true);
+      setError(null);
+      try {
+        await onAnswer(escalation, trimmed);
+        setCustomReply("");
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not send reply.");
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [escalation, onAnswer, submitting],
+  );
+
+  const helperName = escalation.label?.trim() || "Helper";
+  const heading =
+    escalation.kind === "need_decision"
+      ? showHelperLabel
+        ? `${helperName} needs a decision`
+        : "Helper needs a decision"
+      : showHelperLabel
+        ? `${helperName} has a question`
+        : "Helper has a question";
+
+  return (
+    <div
+      data-testid="subagent-escalation-card"
+      data-escalation-id={escalation.escalationId}
+      data-escalation-kind={escalation.kind}
+      role="region"
+      aria-label={heading}
+      className={cn("rounded-xl bg-well p-3 space-y-2.5", className)}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center rounded-md bg-status-warning-surface px-1.5 py-0.5 text-[11px] font-medium text-status-warning">
+              {escalation.kind === "need_decision" ? "Decision needed" : "Question"}
+            </span>
+            <Text variant="small-strong" className="text-text-primary">
+              {heading}
+            </Text>
+          </div>
+          <Text variant="small" className="text-text-primary whitespace-pre-wrap break-words">
+            {escalation.summary}
+          </Text>
+        </div>
+        {showHelperLabel && onOpenHelper && (
+          <Button
+            type="button"
+            variant="transparent"
+            size="small"
+            className="shrink-0 h-7 px-2 text-xs text-text-secondary"
+            onClick={() => onOpenHelper(escalation.runId)}
+          >
+            Inspect
+          </Button>
+        )}
+      </div>
+
+      {escalation.options && escalation.options.length > 0 && (
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Suggested replies">
+          {escalation.options.map((option) => (
+            <Button
+              key={option}
+              type="button"
+              variant="muted"
+              size="small"
+              disabled={submitting}
+              onClick={() => {
+                void submitReply(option);
+              }}
+              className="h-auto min-h-[28px] py-1 px-2.5 text-xs text-left whitespace-normal"
+            >
+              {option}
+            </Button>
+          ))}
+        </div>
+      )}
+
+      <form
+        className="flex items-center gap-1.5"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submitReply(customReply);
+        }}
+      >
+        <input
+          type="text"
+          value={customReply}
+          onChange={(event) => {
+            setCustomReply(event.target.value);
+            if (error) setError(null);
+          }}
+          maxLength={MAX_SUBAGENT_ESCALATION_REPLY_CHARS}
+          disabled={submitting}
+          placeholder="Reply to this helper..."
+          aria-label={`Reply to ${helperName}`}
+          className="h-8 min-w-0 flex-1 rounded-lg border border-line-subtle bg-input px-2.5 text-xs text-text-primary placeholder:text-text-tertiary focus:outline-none disabled:opacity-50"
+        />
+        <Button
+          type="submit"
+          variant="accent"
+          size="small"
+          disabled={submitting || !customReply.trim()}
+          className="h-8 px-2.5 text-xs shrink-0"
+        >
+          <Send className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{submitting ? "Sending…" : "Reply"}</span>
+        </Button>
+      </form>
+
+      {error && (
+        <Text variant="small" role="alert" className="text-status-danger">
+          {error}
+        </Text>
+      )}
+    </div>
+  );
+}
+
 /**
  * One helper's own conversation: what it was asked, what it said and the
  * steps it took, in the main chat's message style.
@@ -289,6 +456,8 @@ export function SubagentHelperChat({
   onRetry,
   onDiscardWorktree,
   onReadWorktreeDiff,
+  pendingEscalation = null,
+  onAnswerEscalation,
   onAskRetry,
   expanded = false,
   onExpand,
@@ -322,7 +491,7 @@ export function SubagentHelperChat({
     const [diffLoading, setDiffLoading] = React.useState(false);
     const [diffData, setDiffData] = React.useState<SubagentWorktreeDiffResult | null>(null);
     const [diffError, setDiffError] = React.useState<string | null>(null);
-    const state = shownState(run, approval !== null);
+    const state = shownState(run, approval !== null || pendingEscalation !== null);
     const tone = subagentHelperTone(state);
     const active = subagentHelperIsActive(run.state);
     const status = statusWord(state, presentation);
@@ -796,6 +965,13 @@ export function SubagentHelperChat({
                     </Button>
                   ) : null}
                 </div>
+              ) : null}
+
+              {pendingEscalation && onAnswerEscalation ? (
+                <SubagentEscalationCard
+                  escalation={pendingEscalation}
+                  onAnswer={onAnswerEscalation}
+                />
               ) : null}
 
               {problem ? (

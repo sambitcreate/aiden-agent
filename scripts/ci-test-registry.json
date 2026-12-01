@@ -811,6 +811,7 @@
         "main/services/subagents/subagent-worktree-and-hybrid-approvals.test.ts",
         "main/services/subagents/background-subagent-notices-and-actions.test.ts",
         "main/services/subagents/subagent-notifications.test.ts",
+        "main/services/subagents/subagent-escalation-v2.test.ts",
         "main/services/subagents/capability-profile.test.ts",
         "main/services/subagents/forked-context-supervisor.test.ts",
         "main/services/subagents/forked-context.test.ts",

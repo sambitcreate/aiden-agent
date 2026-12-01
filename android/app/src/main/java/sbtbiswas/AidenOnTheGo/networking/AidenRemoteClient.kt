@@ -1004,6 +1004,36 @@ class AidenRemoteClient(
         }
     }
 
+    /** Revision 74 (`agents:questions-v1`): answer one pending blocking question from a delegated agent. */
+    suspend fun answerAgentQuestion(
+        chatId: String,
+        agentId: String,
+        questionId: String,
+        reply: String
+    ): AidenChatAgentRoster {
+        if (!agentId.matches(Regex("^[A-Za-z0-9._:-]{1,128}$")) ||
+            !questionId.matches(Regex("^[A-Za-z0-9._:-]{1,128}$")) ||
+            reply.trim().isEmpty() ||
+            reply.length > 8_000 ||
+            reply.contains('\u0000')
+        ) {
+            throw AidenRemoteClientException.InvalidResponse("Invalid question answer request.")
+        }
+        val payload = buildJsonObject { put("reply", reply) }.toString()
+        return executeRequest(
+            "/chats/$chatId/agents/$agentId/questions/$questionId/answer",
+            method = "POST",
+            bodyJson = payload,
+            retryConnectionFailure = false,
+            botScope = AidenBotPrivateResponseScope.ChatProgressProjection,
+            maximumResponseBytes = AidenRemoteProtocol.MAX_JSON_BODY_BYTES
+        ) { bytes ->
+            val roster = AidenChatProgressCodec.decodeAgentRoster(bytes)
+            if (roster.chatId != chatId) throw AidenRemoteClientException.InvalidResponse("Agent roster belongs to another chat.")
+            roster
+        }
+    }
+
     suspend fun createChat(
         workspaceId: String,
         providerId: String? = null,

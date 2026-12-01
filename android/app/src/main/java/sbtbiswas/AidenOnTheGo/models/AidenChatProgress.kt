@@ -129,6 +129,22 @@ enum class AidenChatAgentExecution {
     @SerialName("background") BACKGROUND
 }
 
+@Serializable
+enum class AidenChatAgentQuestionKind {
+    @SerialName("need_decision") NEED_DECISION,
+    @SerialName("interview_request") INTERVIEW_REQUEST
+}
+
+@Serializable
+data class AidenChatAgentQuestion(
+    val questionId: String,
+    val kind: AidenChatAgentQuestionKind,
+    val summary: String,
+    val options: List<String>? = null,
+    @Serializable(with = InstantIso8601Serializer::class) val askedAt: Instant,
+    @Serializable(with = InstantIso8601Serializer::class) val expiresAt: Instant
+)
+
 /**
  * Public agent metadata only. `taskPreview`, `error`, and `warnings` are wire
  * contract fields retained for strict decoding, but the Android UI deliberately
@@ -157,7 +173,8 @@ data class AidenChatAgent(
     val error: String? = null,
     val warnings: List<String>? = null,
     val worktree: AidenChatAgentWorktree? = null,
-    val execution: AidenChatAgentExecution? = null
+    val execution: AidenChatAgentExecution? = null,
+    val pendingQuestion: AidenChatAgentQuestion? = null
 ) {
     val isTerminal: Boolean
         get() = state in setOf(
@@ -499,9 +516,38 @@ object AidenChatProgressCodec {
         )
     }
 
+    private fun parseAgentQuestion(element: JsonElement, label: String): AidenChatAgentQuestion {
+        val obj = element.asObject(label)
+        assertExactKeys(obj, setOf("questionId", "kind", "summary", "options", "askedAt", "expiresAt"), label)
+        val questionId = obj.requiredIdentifier("questionId", label, identifierPattern, AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
+        val kind = when (obj.requiredString("kind", label, 32)) {
+            "need_decision" -> AidenChatAgentQuestionKind.NEED_DECISION
+            "interview_request" -> AidenChatAgentQuestionKind.INTERVIEW_REQUEST
+            else -> invalid("$label kind")
+        }
+        val summary = obj.requiredString("summary", label, 500)
+        if (summary.trim().isEmpty()) invalid("$label summary")
+        val options = obj.optionalStringArray("options", label, 5, 120)?.also { list ->
+            if (list.size < 2 || list.any { it.trim().isEmpty() } || list.toSet().size != list.size) {
+                invalid("$label options")
+            }
+        }
+        val askedAt = obj.requiredInstant("askedAt", label)
+        val expiresAt = obj.requiredInstant("expiresAt", label)
+        if (expiresAt.isBefore(askedAt)) invalid("$label expiresAt")
+        return AidenChatAgentQuestion(
+            questionId = questionId,
+            kind = kind,
+            summary = summary,
+            options = options,
+            askedAt = askedAt,
+            expiresAt = expiresAt
+        )
+    }
+
     private fun parseAgent(element: JsonElement, label: String): AidenChatAgent {
         val obj = element.asObject(label)
-        assertExactKeys(obj, setOf("agentId", "parentAgentId", "depth", "revision", "role", "label", "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt", "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings", "worktree", "execution"), label)
+        assertExactKeys(obj, setOf("agentId", "parentAgentId", "depth", "revision", "role", "label", "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt", "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings", "worktree", "execution", "pendingQuestion"), label)
         val agentId = obj.requiredIdentifier("agentId", label, identifierPattern, AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
         val parentAgentId = obj.optionalIdentifier("parentAgentId", label)
         val depth = obj.requiredInt("depth", label)
@@ -555,6 +601,8 @@ object AidenChatProgressCodec {
                 else -> invalid("$label execution")
             }
         }
+        val pendingQuestion = obj["pendingQuestion"]?.let { parseAgentQuestion(it, "$label.pendingQuestion") }
+        if (terminal && pendingQuestion != null) invalid("$label pendingQuestion")
         return AidenChatAgent(
             agentId = agentId,
             parentAgentId = parentAgentId,
@@ -593,7 +641,8 @@ object AidenChatProgressCodec {
             error = error,
             warnings = warnings,
             worktree = worktree,
-            execution = execution
+            execution = execution,
+            pendingQuestion = pendingQuestion
         )
     }
 

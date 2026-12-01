@@ -1,4 +1,5 @@
 import type { CompactionEngine, CompactionModelOverrides } from "../../../renderer/shared/compaction.js";
+import { MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS } from "../../../renderer/shared/subagent-escalations.js";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type {
   AgentEvent,
@@ -115,6 +116,7 @@ export interface SubagentChildRunnerDependencies {
     authority?: SubagentAuthorityV2;
     currentAuthority?: () => SubagentAuthorityV2 | undefined;
     consumeNetworkOperation?: (authority: SubagentAuthorityV2) => boolean;
+    contactSupervisorTool?: AgentTool;
     signal?: AbortSignal;
   }) => Promise<AgentTool[] | SubagentChildToolAssembly>;
   recordUsage?: (message: AssistantMessage, runtime: ResolvedModelRuntime) => Promise<void>;
@@ -191,6 +193,17 @@ export interface RunSubagentChildInput {
   onSafeBoundary?: () => Promise<void> | void;
   /** Exposes pausable child deadline control for `needs_attention` waits (D3/D5). */
   onDeadlineControl?: (control: { pause(): void; resume(): void }) => void;
+  /**
+   * Opt-in factory for the Slice A4 `contact_supervisor` child tool. Mounted
+   * ONLY for eligible depth-1 workspace chats (never Bots, unattended turns,
+   * goal-round helpers, or depth-2 nested children).
+   */
+  contactSupervisor?: (hooks: {
+    readonly isReportingTurn: () => boolean;
+    readonly pauseDeadline: () => void;
+    readonly resumeDeadline: () => void;
+    readonly withoutInferenceLease: <T>(operation: () => Promise<T>) => Promise<T>;
+  }) => AgentTool | undefined;
   now?: () => number;
   policy?: SubagentChildRunnerPolicy;
   dependencies?: SubagentChildRunnerDependencies;
@@ -431,6 +444,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
   let shellApproval: SubagentShellGateV2 | undefined;
   let deadlinePauseDepth = 0;
   let deadlinePausedAt: number | undefined;
+  let totalDeadlinePausedMs = 0;
   let deadlineSettled = false;
   let resolveDeadline!: (value: { kind: "timed_out" }) => void;
   const armDeadlineTimer = () => {
@@ -453,30 +467,42 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
     resolveDeadline = resolve;
     armDeadlineTimer();
   });
+  const pauseDeadline = () => {
+    if (deadlineSettled) return;
+    if (deadlinePauseDepth === 0) {
+      deadlinePausedAt = now();
+      if (deadlineTimer) {
+        clearTimeout(deadlineTimer);
+        deadlineTimer = undefined;
+      }
+    }
+    deadlinePauseDepth += 1;
+  };
+  const resumeDeadline = () => {
+    if (deadlineSettled || deadlinePauseDepth === 0) return;
+    deadlinePauseDepth -= 1;
+    if (deadlinePauseDepth === 0) {
+      const resumedAt = now();
+      if (
+        deadlinePausedAt !== undefined &&
+        Number.isFinite(resumedAt) &&
+        resumedAt > deadlinePausedAt
+      ) {
+        const remainingPauseAllowance = Math.max(
+          0,
+          MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS - totalDeadlinePausedMs,
+        );
+        const appliedPauseMs = Math.min(resumedAt - deadlinePausedAt, remainingPauseAllowance);
+        totalDeadlinePausedMs += appliedPauseMs;
+        deadlineAt += appliedPauseMs;
+      }
+      deadlinePausedAt = undefined;
+      armDeadlineTimer();
+    }
+  };
   input.onDeadlineControl?.({
-    pause: () => {
-      if (deadlineSettled) return;
-      if (deadlinePauseDepth === 0) {
-        deadlinePausedAt = now();
-        if (deadlineTimer) {
-          clearTimeout(deadlineTimer);
-          deadlineTimer = undefined;
-        }
-      }
-      deadlinePauseDepth += 1;
-    },
-    resume: () => {
-      if (deadlineSettled || deadlinePauseDepth === 0) return;
-      deadlinePauseDepth -= 1;
-      if (deadlinePauseDepth === 0) {
-        const resumedAt = now();
-        if (deadlinePausedAt !== undefined && Number.isFinite(resumedAt) && resumedAt > deadlinePausedAt) {
-          deadlineAt += resumedAt - deadlinePausedAt;
-        }
-        deadlinePausedAt = undefined;
-        armDeadlineTimer();
-      }
-    },
+    pause: pauseDeadline,
+    resume: resumeDeadline,
   });
   const parentAbort = new Promise<{ kind: "parent_aborted" }>((resolve) => {
     if (!input.signal) return;
@@ -499,6 +525,26 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
     return !Number.isFinite(current) || current >= deadlineAt;
   };
 
+  let child: SubagentRuntimeChild | undefined;
+  let reportingWarning: string | undefined;
+  const contactSupervisorTool =
+    input.contactSupervisor &&
+    input.v2Authority &&
+    input.v2Authority.depth === 1 &&
+    input.v2Authority.parentRunId === undefined
+      ? input.contactSupervisor({
+          isReportingTurn: () => reportingWarning !== undefined,
+          pauseDeadline,
+          resumeDeadline,
+          withoutInferenceLease: async <T>(operation: () => Promise<T>): Promise<T> => {
+            if (child?.withoutInferenceLease) {
+              return child.withoutInferenceLease(operation);
+            }
+            return operation();
+          },
+        })
+      : undefined;
+
   try {
     const toolConstruction = Promise.resolve()
       .then(() =>
@@ -510,6 +556,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
           authority: input.v2Authority,
           currentAuthority: input.currentV2Authority,
           consumeNetworkOperation: input.consumeNetworkOperation,
+          ...(contactSupervisorTool ? { contactSupervisorTool } : {}),
           signal: constructionSignal,
         }),
       )
@@ -664,10 +711,14 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
         },
       };
     });
-    let child: SubagentRuntimeChild | undefined;
+    if (
+      contactSupervisorTool &&
+      !childTools.some((tool) => tool.name === contactSupervisorTool.name)
+    ) {
+      childTools.push(contactSupervisorTool);
+    }
     let turns = 0;
     let toolCalls = 0;
-    let reportingWarning: string | undefined;
     if (input.executeNested) {
       const authority = input.v2Authority;
       if (
@@ -874,7 +925,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       if (limitWarning) return;
       limitWarning = warning;
       input.transcript?.cancelling();
-      child.cancel(new Error(warning));
+      child?.cancel(new Error(warning));
     };
     unsubscribe = child.agent.subscribe(async (event) => {
       // Display-only; a recorder failure never changes the run.
@@ -997,8 +1048,9 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       }
     });
 
+    const activeChild = child;
     const prompt = Promise.resolve()
-      .then(() => child.prompt(subagentTaskPrompt(input.request.task)))
+      .then(() => activeChild.prompt(subagentTaskPrompt(input.request.task)))
       .then(
         (runtimeOutcome) => ({ kind: "settled" as const, runtimeOutcome }),
         (error: unknown) => ({ kind: "failed" as const, error }),
@@ -1079,6 +1131,8 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       ...projectSubagentCompletedSummary(terminalOutput.trim() || "[No textual result.]"),
     };
   } finally {
+    deadlineSettled = true;
+    deadlinePausedAt = undefined;
     clearTimeout(deadlineTimer);
     removeParentAbort();
     unsubscribe();

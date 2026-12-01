@@ -44,6 +44,10 @@ import {
   type SubagentTranscriptFactory,
 } from "./subagent-supervisor-core.js";
 import type { SubagentWorktreeManager } from "./subagent-worktree-manager.js";
+import {
+  createContactSupervisorTool,
+  type SubagentEscalationRegistryV2,
+} from "./subagent-escalation-v2.js";
 
 const DEFAULT_BACKGROUND_SHUTDOWN_GRACE_MS = 3_500;
 const MAX_MANAGEMENT_CAS_ATTEMPTS = 6;
@@ -109,6 +113,21 @@ export interface BackgroundSubagentRuntimeDependenciesV2 {
   readonly runChild: (input: RunSubagentChildInput) => Promise<SubagentTaskResult>;
   readonly createTranscript?: SubagentTranscriptFactory;
   readonly worktreeManager?: SubagentWorktreeManager;
+  /**
+   * Opt-in escalation registry enabling `contact_supervisor` on background runs
+   * for eligible desktop & `aiden serve` workspace chats. Never wired for Bots.
+   */
+  readonly escalationRegistry?: SubagentEscalationRegistryV2;
+  /** Posts an immediate waking notice to the parent chat for background `need_decision`. */
+  readonly onPostEscalationNotice?: (notice: {
+    readonly chatId: string;
+    readonly runId: string;
+    readonly escalationId: string;
+    readonly title: string;
+    readonly summary: string;
+    readonly detail: string;
+    readonly outside: boolean;
+  }) => void | Promise<void>;
   readonly abortChatChildren?: (chatId: string) => void;
   readonly abortWorkspaceChildren?: (workspaceId: string) => void;
   readonly isEnabled?: () => boolean;
@@ -319,6 +338,38 @@ export function createBackgroundSubagentRuntimeV2(
                   onDeadlineControl: (control) => {
                     deadlineControl = control;
                   },
+                  ...(dependencies.escalationRegistry
+                    ? {
+                        contactSupervisor: (hooks) =>
+                          createContactSupervisorTool({
+                            registry: dependencies.escalationRegistry!,
+                            runId: handle.runId,
+                            chatId: authority.chatId,
+                            workspaceId: authority.workspaceId,
+                            role: snapshot.role,
+                            label: snapshot.label,
+                            execution: "background",
+                            untrustedOutsideContext:
+                              authority.capabilities.web || authority.capabilities.mcp.length > 0,
+                            isReportingTurn: hooks.isReportingTurn,
+                            onProgressActivity: async (activity) => {
+                              await coordinator?.updateActivity(handle.runId, activity);
+                            },
+                            markNeedsAttention: async (activity) => {
+                              if (!coordinator) return;
+                              await coordinator.markNeedsAttention(handle.runId, activity);
+                            },
+                            resumeFromNeedsAttention: async () => {
+                              if (!coordinator) return;
+                              await coordinator.resumeFromNeedsAttention(handle.runId);
+                            },
+                            pauseDeadline: hooks.pauseDeadline,
+                            resumeDeadline: hooks.resumeDeadline,
+                            withoutInferenceLease: hooks.withoutInferenceLease,
+                            onPostParentNotice: dependencies.onPostEscalationNotice,
+                          }),
+                      }
+                    : {}),
                   onSafeBoundary: safeBoundary,
                 });
             if (recorder) {
@@ -352,6 +403,7 @@ export function createBackgroundSubagentRuntimeV2(
               ...(worktreeSummary ? { worktreeSummary } : {}),
             };
           } finally {
+            dependencies.escalationRegistry?.cancelRun(handle.runId);
             activeAuthorities.delete(handle.runId);
             handles.delete(handle.runId);
           }
@@ -365,6 +417,7 @@ export function createBackgroundSubagentRuntimeV2(
           handle.liveChild?.steer?.(instruction);
         },
         stopChild(handle, reason) {
+          dependencies.escalationRegistry?.cancelRun(handle.runId, reason.message);
           activeAuthorities.delete(handle.runId);
           handle.stopped = true;
           handle.stopReason = reason;
@@ -751,6 +804,21 @@ export function createBackgroundSubagentRuntimeV2(
           throw new Error("Subagent control authority does not match.");
         }
         const wasActive = !isSubagentRunStateTerminal(existing.snapshot.state);
+        if (
+          request.action === "steer" &&
+          wasActive &&
+          dependencies.escalationRegistry
+        ) {
+          const answered = dependencies.escalationRegistry.answerByParentSteer({
+            chatId: scope.chatId,
+            workspaceId: scope.workspaceId,
+            runId: existing.snapshot.runId,
+            instruction: request.instruction,
+          });
+          if (answered.resolved) {
+            return { version: 2, action: "steer", snapshot: existing.snapshot };
+          }
+        }
         const proof = {
           version: 2 as const,
           action: request.action,
@@ -960,6 +1028,7 @@ export function createBackgroundSubagentRuntimeV2(
 
     async chatDeleted(chatId: string): Promise<number> {
       if (!isSafeSubagentIdentifier(chatId)) return 0;
+      dependencies.escalationRegistry?.cancelChat(chatId);
       for (const [runId, authority] of activeAuthorities) {
         if (authority.chatId === chatId) activeAuthorities.delete(runId);
       }
@@ -973,6 +1042,7 @@ export function createBackgroundSubagentRuntimeV2(
 
     async workspaceRevoked(workspaceId: string): Promise<number> {
       if (!isSafeSubagentIdentifier(workspaceId)) return 0;
+      dependencies.escalationRegistry?.cancelWorkspace(workspaceId);
       for (const [runId, authority] of activeAuthorities) {
         if (authority.workspaceId === workspaceId) activeAuthorities.delete(runId);
       }
@@ -982,6 +1052,7 @@ export function createBackgroundSubagentRuntimeV2(
     },
 
     abortAll(): void {
+      dependencies.escalationRegistry?.cancelAll();
       activeAuthorities.clear();
       const reason = new Error("Background subagent runtime is shutting down.");
       for (const handle of handles.values()) {

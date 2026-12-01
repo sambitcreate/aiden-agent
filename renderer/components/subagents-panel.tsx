@@ -29,6 +29,7 @@ import {
   type SubagentDetailAnnouncementState,
 } from "../lib/subagent-panel-state";
 import type { SubagentEffectActivityV1, SubagentRunSnapshot } from "../shared/subagent-runs";
+import type { SubagentPendingEscalationView } from "../shared/subagent-escalations";
 import { SubagentMark, subagentStateLabel } from "./subagent-chips";
 import { SubagentDetail } from "./subagent-detail";
 import { SubagentHelperChat, type SubagentHelperChatApproval } from "./subagent-helper-chat";
@@ -101,6 +102,11 @@ export interface SubagentsPanelProps {
   onReadWorktreeDiff?: (
     run: SubagentRunSnapshot,
   ) => Promise<import("../lib/ipc").SubagentWorktreeDiffResult>;
+  pendingEscalations?: readonly SubagentPendingEscalationView[];
+  onAnswerEscalation?: (
+    escalation: SubagentPendingEscalationView,
+    reply: string,
+  ) => Promise<void> | void;
   stopPendingRunIds?: readonly string[];
   stopErrorsByRunId?: Readonly<Record<string, string>>;
   onDetailAnnouncement?: (ownerKey: string, message: string) => void;
@@ -217,6 +223,8 @@ function OwnedSubagentsPanel({
   onRetryRun,
   onDiscardWorktree,
   onReadWorktreeDiff,
+  pendingEscalations = [],
+  onAnswerEscalation,
   stopPendingRunIds = [],
   stopErrorsByRunId = {},
   onDetailAnnouncement,
@@ -509,6 +517,10 @@ function OwnedSubagentsPanel({
           onRetry={onRetryRun}
           onDiscardWorktree={onDiscardWorktree}
           onReadWorktreeDiff={onReadWorktreeDiff}
+          pendingEscalation={
+            pendingEscalations.find((entry) => entry.runId === detailSnapshot.runId) ?? null
+          }
+          onAnswerEscalation={onAnswerEscalation}
           onAskRetry={helperChat.onAskRetry}
           onExpand={
             helperChat.onExpand

@@ -166,6 +166,7 @@ import {
   SubagentComposerPill,
   useSubagentComposerPill,
 } from "../components/subagent-composer-pill";
+import { SubagentEscalationCard } from "../components/subagent-helper-chat";
 import { BtwCard, reduceBtwView, type BtwLiveView } from "../components/btw-card";
 import { ModelPicker } from "../components/model-picker";
 import { AgentModelPopover } from "../components/agent-model-popover";
@@ -1274,6 +1275,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
   );
   const chatSubagentViews =
     environmentPanel.subagents.chatId === chatId ? environmentPanel.subagentViews : null;
+  const chatSubagentEscalations =
+    environmentPanel.subagents.chatId === chatId ? environmentPanel.subagentEscalations : [];
   // A helper that waits on one of your approvals reads "Waiting on you" in the
   // chat's helper rows and the tray, as its own chat does. Display only. Shared
   // labels are judged against every helper in the chat, as the side panel does.
@@ -1283,12 +1286,16 @@ export function ChatPane({ chatId }: { chatId: string }) {
         displayedLiveSubagents,
         approvals,
         chatSubagentViews ?? displayedLiveSubagents,
+        chatSubagentEscalations,
       ),
-    [approvals, chatSubagentViews, displayedLiveSubagents],
+    [approvals, chatSubagentEscalations, chatSubagentViews, displayedLiveSubagents],
   );
   const shownSubagentViews = React.useMemo(
-    () => (chatSubagentViews ? withSubagentApprovalWaitViews(chatSubagentViews, approvals) : null),
-    [approvals, chatSubagentViews],
+    () =>
+      chatSubagentViews
+        ? withSubagentApprovalWaitViews(chatSubagentViews, approvals, chatSubagentEscalations)
+        : null,
+    [approvals, chatSubagentEscalations, chatSubagentViews],
   );
   const subagentPill = useSubagentComposerPill(
     chatId,
@@ -4780,6 +4787,19 @@ export function ChatPane({ chatId }: { chatId: string }) {
                   if (mainWorkspaceId) newChatInMainCheckout(mainWorkspaceId);
                 } : undefined}
               />
+            ) : null}
+            {chatSubagentEscalations.length > 0 && !questionnaire ? (
+              <div className="aiden-dock-inset chat-content-column pb-2 space-y-2">
+                {chatSubagentEscalations.map((escalation) => (
+                  <SubagentEscalationCard
+                    key={escalation.escalationId}
+                    escalation={escalation}
+                    onAnswer={environmentPanel.answerSubagentEscalation}
+                    showHelperLabel
+                    onOpenHelper={(runId) => environmentPanel.openSubagent(runId)}
+                  />
+                ))}
+              </div>
             ) : null}
             {questionnaire ? (
               <AskUserQuestionComposer

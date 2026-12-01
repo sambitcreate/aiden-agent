@@ -64,6 +64,7 @@ import {
   type SubagentWorktreeManager,
 } from "./subagent-worktree-manager.js";
 import type { SubagentWorktreeSummary } from "../../../renderer/shared/subagent-runs.js";
+import { MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS } from "../../../renderer/shared/subagent-escalations.js";
 
 const READ_ONLY_CAPABILITIES: SubagentCapabilitySetV2 = {
   workspaceRead: true,
@@ -124,6 +125,8 @@ export interface ForegroundSubagentPersistenceV2Input {
   delegationEnabled?: boolean;
   worktreeManager?: SubagentWorktreeManager;
   worktreeEnabled?: boolean;
+  /** True when depth-1 foreground children may block on `contact_supervisor` (extends `expiresAt` by cumulative pause headroom while keeping `budgets.deadlineMs` unchanged). */
+  escalationsEligible?: boolean;
   requestApproval?: (
     descriptor: Omit<ToolApprovalPrompt, "approvalId">,
     signal: AbortSignal | undefined,
@@ -361,7 +364,11 @@ export function createForegroundSubagentPersistenceV2(
       },
       expiresAt: Math.min(
         parentAuthority?.expiresAt ?? Number.POSITIVE_INFINITY,
-        issuedAt + deadlineMs,
+        issuedAt +
+          deadlineMs +
+          (!parentAuthority && input.escalationsEligible === true
+            ? MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS
+            : 0),
       ),
     });
     authorities.set(identity.runId, authority);

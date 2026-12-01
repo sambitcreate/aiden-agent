@@ -471,7 +471,18 @@ export const AIDEN_REMOTE_AGENT_BACKGROUND_CONTRACT_REVISION = 72 as const;
  * All targets are addressed solely by projection-minted public `agentId`.
  */
 export const AIDEN_REMOTE_AGENT_CONTROL_CONTRACT_REVISION = 73 as const;
-export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_AGENT_CONTROL_CONTRACT_REVISION;
+/**
+ * Contract revision 74 (`agents:questions-v1`, an opt-in capability that pairs
+ * with `agents:read` and `chat:write`): delegated agent entries in
+ * `GET /chats/{chatId}/agents`, control/answer responses, and `agents_update`
+ * SSE events may carry an optional `pendingQuestion` payload when a helper is
+ * blocked on `contact_supervisor`, and paired devices can reply via
+ * `POST /chats/{chatId}/agents/{agentId}/questions/{questionId}/answer`.
+ * Both `agentId` and `questionId` are projection-minted opaque public IDs.
+ * Closed revision-<=73 decoders never receive `pendingQuestion`.
+ */
+export const AIDEN_REMOTE_AGENT_QUESTIONS_CONTRACT_REVISION = 74 as const;
+export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_AGENT_QUESTIONS_CONTRACT_REVISION;
 export const AIDEN_REMOTE_BASE_PATH = "/api/aiden/v1" as const;
 export const AIDEN_REMOTE_MAX_SSE_FRAME_BYTES = 1_048_576;
 export const AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES = 1_048_576;
@@ -853,6 +864,21 @@ export const AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES = ["agents:control-v1"] as 
 export const AIDEN_REMOTE_AGENT_STEER_MAX_CHARS = 8_000 as const;
 
 /**
+ * Contract revision 74: a device holding `agents:questions-v1` (with
+ * `agents:read` and `chat:write`) receives `pendingQuestion` on blocked
+ * delegated agents and may answer via
+ * `POST /chats/{chatId}/agents/{agentId}/questions/{questionId}/answer`.
+ * Opt-in only; pairing never issues it.
+ */
+export const AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES = ["agents:questions-v1"] as const;
+
+export const AIDEN_REMOTE_AGENT_QUESTION_REPLY_MAX_CHARS = 8_000 as const;
+export const AIDEN_REMOTE_AGENT_QUESTION_SUMMARY_MAX_CHARS = 500 as const;
+export const AIDEN_REMOTE_AGENT_QUESTION_MIN_OPTIONS = 2 as const;
+export const AIDEN_REMOTE_AGENT_QUESTION_MAX_OPTIONS = 5 as const;
+export const AIDEN_REMOTE_AGENT_QUESTION_OPTION_MAX_CHARS = 120 as const;
+
+/**
  * Every opt-in a paired device may persist. Each changes what a device is
  * shown; `chat:jobs` also opens its two routes, which still need the chat
  * grant (`chat:read`, `chat:write`); `attachments:raw` opens a second body
@@ -877,6 +903,7 @@ export const AIDEN_REMOTE_OPT_IN_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES,
 ] as const;
 
 /** Vocabulary a paired device may add after pairing through `POST /device/capabilities`. */
@@ -915,6 +942,7 @@ export const AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteNegotiableCapability =
@@ -957,6 +985,7 @@ export const AIDEN_REMOTE_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteCapability = (typeof AIDEN_REMOTE_CAPABILITIES)[number];
@@ -1456,6 +1485,29 @@ export const AIDEN_REMOTE_CHAT_AGENT_EXECUTIONS = ["foreground", "background"] a
 export type AidenRemoteChatAgentExecution =
   (typeof AIDEN_REMOTE_CHAT_AGENT_EXECUTIONS)[number];
 
+export const AIDEN_REMOTE_CHAT_AGENT_QUESTION_KINDS = [
+  "need_decision",
+  "interview_request",
+] as const;
+
+export type AidenRemoteChatAgentQuestionKind =
+  (typeof AIDEN_REMOTE_CHAT_AGENT_QUESTION_KINDS)[number];
+
+/**
+ * Contract revision 74 (`agents:questions-v1`): pending blocking question from
+ * a delegated agent via `contact_supervisor`. `questionId` is a
+ * projection-minted opaque public identifier; private escalation/run/workspace
+ * identifiers never cross this boundary.
+ */
+export interface AidenRemoteChatAgentQuestion {
+  questionId: string;
+  kind: AidenRemoteChatAgentQuestionKind;
+  summary: string;
+  options?: string[];
+  askedAt: string;
+  expiresAt: string;
+}
+
 /**
  * One delegated-agent record in the public roster. `agentId` is a
  * projection-minted public identifier; private run/session/group/generation/
@@ -1486,6 +1538,8 @@ export interface AidenRemoteChatAgent {
   worktree?: AidenRemoteChatAgentWorktree;
   /** Contract revision 72, only for devices holding `agents:background-v1` with `agents:read`. */
   execution?: AidenRemoteChatAgentExecution;
+  /** Contract revision 74, only for devices holding `agents:questions-v1` with `agents:read`. */
+  pendingQuestion?: AidenRemoteChatAgentQuestion;
 }
 
 /**
@@ -2673,6 +2727,8 @@ export interface AidenRemoteContractFixture {
   agentBackground?: AidenRemoteAgentBackgroundFixture;
   /** Revision 73 (`agents:control-v1`): steer & discard-worktree request bodies and resulting roster. */
   agentControl?: AidenRemoteAgentControlFixture;
+  /** Revision 74 (`agents:questions-v1`): pending question roster entry and answer request body. */
+  agentQuestions?: AidenRemoteAgentQuestionsFixture;
   taskProgress: AidenRemoteChatTaskProgress;
   agentRoster: AidenRemoteChatAgentRoster;
   agentInterrupt: AidenRemoteChatAgentInterruptFixture;
@@ -5312,6 +5368,70 @@ export function parseAidenRemoteChatAgentWorktree(
   };
 }
 
+export function parseAidenRemoteChatAgentQuestion(
+  value: unknown,
+  label = "Agent pending question",
+): AidenRemoteChatAgentQuestion {
+  if (!isRecord(value)) throw new Error(`${label} must be an object.`);
+  assertExactKeys(
+    value,
+    ["questionId", "kind", "summary", "options", "askedAt", "expiresAt"],
+    label,
+  );
+  const questionId = progressIdentifier(value, "questionId", label);
+  const kind = enumMember(value.kind, AIDEN_REMOTE_CHAT_AGENT_QUESTION_KINDS, `${label} kind`);
+  const summary = boundedText(
+    value.summary,
+    `${label} summary`,
+    AIDEN_REMOTE_AGENT_QUESTION_SUMMARY_MAX_CHARS,
+  );
+  if (sanitizeSubagentSnapshotText(summary).trim().length === 0) {
+    throw new Error(`${label} summary must contain visible text.`);
+  }
+  let options: string[] | undefined;
+  if (hasOwn(value, "options")) {
+    const rawOptions = value.options;
+    if (
+      !Array.isArray(rawOptions) ||
+      rawOptions.length < AIDEN_REMOTE_AGENT_QUESTION_MIN_OPTIONS ||
+      rawOptions.length > AIDEN_REMOTE_AGENT_QUESTION_MAX_OPTIONS
+    ) {
+      throw new Error(
+        `${label} options must contain ${AIDEN_REMOTE_AGENT_QUESTION_MIN_OPTIONS}..${AIDEN_REMOTE_AGENT_QUESTION_MAX_OPTIONS} items.`,
+      );
+    }
+    const seen = new Set<string>();
+    options = rawOptions.map((entry, index) => {
+      const text = boundedText(
+        entry,
+        `${label} options[${index}]`,
+        AIDEN_REMOTE_AGENT_QUESTION_OPTION_MAX_CHARS,
+      );
+      if (sanitizeSubagentSnapshotText(text).trim().length === 0) {
+        throw new Error(`${label} options[${index}] must contain visible text.`);
+      }
+      if (seen.has(text)) {
+        throw new Error(`${label} options must be unique.`);
+      }
+      seen.add(text);
+      return text;
+    });
+  }
+  const askedAt = progressTimestamp(value, "askedAt", label);
+  const expiresAt = progressTimestamp(value, "expiresAt", label);
+  if (Date.parse(expiresAt) < Date.parse(askedAt)) {
+    throw new Error(`${label} expiresAt must not precede askedAt.`);
+  }
+  return {
+    questionId,
+    kind,
+    summary,
+    ...(options ? { options } : {}),
+    askedAt,
+    expiresAt,
+  };
+}
+
 function parseAidenRemoteChatAgent(
   value: unknown,
   label: string,
@@ -5342,6 +5462,7 @@ function parseAidenRemoteChatAgent(
       "warnings",
       "worktree",
       "execution",
+      "pendingQuestion",
     ],
     `${label} agent`,
   );
@@ -5452,6 +5573,12 @@ function parseAidenRemoteChatAgent(
   const execution = hasOwn(value, "execution")
     ? enumMember(value.execution, AIDEN_REMOTE_CHAT_AGENT_EXECUTIONS, `${label} agent execution`)
     : undefined;
+  const pendingQuestion = hasOwn(value, "pendingQuestion")
+    ? parseAidenRemoteChatAgentQuestion(value.pendingQuestion, `${label} agent pendingQuestion`)
+    : undefined;
+  if (terminal && pendingQuestion !== undefined) {
+    throw new Error(`${label} agent pendingQuestion is invalid on a terminal state.`);
+  }
   return {
     agentId,
     ...(parentAgentId === undefined ? {} : { parentAgentId }),
@@ -5475,6 +5602,7 @@ function parseAidenRemoteChatAgent(
     ...(warnings === undefined ? {} : { warnings }),
     ...(worktree === undefined ? {} : { worktree }),
     ...(execution === undefined ? {} : { execution }),
+    ...(pendingQuestion === undefined ? {} : { pendingQuestion }),
   };
 }
 
@@ -9008,6 +9136,15 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
     }
     agentControl = parseAgentControlFixture(value.agentControl);
   }
+  let agentQuestions: AidenRemoteAgentQuestionsFixture | undefined;
+  if (value.agentQuestions !== undefined) {
+    if (contractRevision < AIDEN_REMOTE_AGENT_QUESTIONS_CONTRACT_REVISION) {
+      throw new Error(
+        `Agent questions fixtures require contract revision ${AIDEN_REMOTE_AGENT_QUESTIONS_CONTRACT_REVISION}.`,
+      );
+    }
+    agentQuestions = parseAgentQuestionsFixture(value.agentQuestions);
+  }
   let voiceInput: AidenRemoteVoiceInputFixture | undefined;
   if (value.voiceInput !== undefined) {
     if (contractRevision < AIDEN_REMOTE_VOICE_INPUT_CONTRACT_REVISION) {
@@ -9164,6 +9301,7 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
     ...(agentWorktrees ? { agentWorktrees } : {}),
     ...(agentBackground ? { agentBackground } : {}),
     ...(agentControl ? { agentControl } : {}),
+    ...(agentQuestions ? { agentQuestions } : {}),
   };
 }
 
@@ -9481,6 +9619,82 @@ function parseAgentControlFixture(value: unknown): AidenRemoteAgentControlFixtur
     capability: AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES[0],
     steerRequest,
     discardWorktreeRequest,
+    agentRoster,
+  };
+}
+
+export interface AidenRemoteAgentQuestionAnswerRequest {
+  reply: string;
+}
+
+export function parseAidenRemoteAgentQuestionAnswerRequest(
+  value: unknown,
+  label = "Agent question answer request",
+): AidenRemoteAgentQuestionAnswerRequest {
+  if (!isRecord(value)) throw new Error(`${label} must be an object.`);
+  for (const key of Object.keys(value)) {
+    if (AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS.has(key)) {
+      throw new Error(`${label} contains a forbidden wire field.`);
+    }
+  }
+  assertExactKeys(value, ["reply"], label);
+  const reply = value.reply;
+  if (
+    typeof reply !== "string" ||
+    reply.length > AIDEN_REMOTE_AGENT_QUESTION_REPLY_MAX_CHARS ||
+    reply.includes("\0")
+  ) {
+    throw new Error(
+      `${label} reply must be 1..${AIDEN_REMOTE_AGENT_QUESTION_REPLY_MAX_CHARS} non-empty characters.`,
+    );
+  }
+  const normalized = normalizeSubagentModelText(reply);
+  if (
+    normalized.trim().length === 0 ||
+    sanitizeSubagentSnapshotText(normalized).trim().length === 0 ||
+    normalized.length > AIDEN_REMOTE_AGENT_QUESTION_REPLY_MAX_CHARS
+  ) {
+    throw new Error(
+      `${label} reply must be 1..${AIDEN_REMOTE_AGENT_QUESTION_REPLY_MAX_CHARS} non-empty characters.`,
+    );
+  }
+  return { reply: normalized };
+}
+
+export interface AidenRemoteAgentQuestionsFixture {
+  capability: (typeof AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES)[number];
+  answerRequest: AidenRemoteAgentQuestionAnswerRequest;
+  agentRoster: AidenRemoteChatAgentRoster;
+}
+
+function parseAgentQuestionsFixture(value: unknown): AidenRemoteAgentQuestionsFixture {
+  const section = requiredFixtureRecord(value, "Agent questions fixture", [
+    "capability",
+    "answerRequest",
+    "agentRoster",
+  ]);
+  if (section.capability !== AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES[0]) {
+    throw new Error("Agent questions fixture must name agents:questions-v1.");
+  }
+  const answerRequest = parseAidenRemoteAgentQuestionAnswerRequest(
+    section.answerRequest,
+    "Agent questions fixture answerRequest",
+  );
+  const agentRoster = parseAidenRemoteChatAgentRoster(
+    section.agentRoster,
+    "Agent questions fixture roster",
+  );
+  if (
+    agentRoster.availability !== "ready" ||
+    !agentRoster.agents.some((agent) => agent.pendingQuestion !== undefined)
+  ) {
+    throw new Error(
+      "Agent questions fixture roster must be ready with at least one agent carrying pendingQuestion.",
+    );
+  }
+  return {
+    capability: AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES[0],
+    answerRequest,
     agentRoster,
   };
 }

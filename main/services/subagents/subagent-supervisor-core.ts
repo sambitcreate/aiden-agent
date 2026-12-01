@@ -83,6 +83,11 @@ import type {
   SubagentShellGateV2,
   SubagentShellToolBindingV2,
 } from "./subagent-shell.js";
+import { MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS } from "../../../renderer/shared/subagent-escalations.js";
+import {
+  createContactSupervisorTool,
+  type SubagentEscalationRegistryV2,
+} from "./subagent-escalation-v2.js";
 
 /** The one tool result a Bot reply gets once its helpers' 60 minutes are spent. */
 export const BOT_SUBAGENT_LIMIT_REACHED_RESULT =
@@ -357,6 +362,12 @@ export interface SubagentSupervisorInput {
     action: SubagentManagementToolAction,
     signal?: AbortSignal,
   ) => Promise<string>;
+  /**
+   * Opt-in escalation registry for `contact_supervisor` (`interview_request` /
+   * `progress_update`) on eligible attended depth-1 foreground workspace chats.
+   * Never passed for Bots, unattended turns, or goal-round implementers.
+   */
+  escalationRegistry?: SubagentEscalationRegistryV2;
   now?: () => number;
   /** Test seam for deterministic opaque-identifier allocation. */
   randomUUID?: () => string;
@@ -1522,10 +1533,47 @@ export class SubagentSupervisor {
         this.cancellationGraceMs + sealMarginMs,
       );
     };
-    treeTimer = setTimeout(() => {
-      this.clock.expire();
-      abortExecution("timed_out", new Error("Subagent tree deadline elapsed."));
-    }, remainingTreeMs);
+    let treePauseDepth = 0;
+    let treePausedAt: number | undefined;
+    let totalTreePausedMs = 0;
+    const armTreeTimer = () => {
+      clearTimeout(treeTimer);
+      treeTimer = undefined;
+      if (cancellationKind || treePauseDepth > 0) return;
+      const elapsedActiveMs = Math.max(0, this.now() - replyStartedAt - totalTreePausedMs);
+      const remainingMs = Math.max(0, Math.floor(this.treeDeadlineMs - elapsedActiveMs));
+      treeTimer = setTimeout(() => {
+        if (cancellationKind || treePauseDepth > 0) return;
+        this.clock.expire();
+        abortExecution("timed_out", new Error("Subagent tree deadline elapsed."));
+      }, remainingMs);
+    };
+    const pauseTreeDeadline = () => {
+      if (cancellationKind) return;
+      if (treePauseDepth === 0) {
+        treePausedAt = this.now();
+        clearTimeout(treeTimer);
+        treeTimer = undefined;
+      }
+      treePauseDepth += 1;
+    };
+    const resumeTreeDeadline = () => {
+      if (cancellationKind || treePauseDepth === 0) return;
+      treePauseDepth -= 1;
+      if (treePauseDepth === 0) {
+        const resumedAt = this.now();
+        if (treePausedAt !== undefined && Number.isFinite(resumedAt) && resumedAt > treePausedAt) {
+          const remainingAllowance = Math.max(
+            0,
+            MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS - totalTreePausedMs,
+          );
+          totalTreePausedMs += Math.min(resumedAt - treePausedAt, remainingAllowance);
+        }
+        treePausedAt = undefined;
+        armTreeTimer();
+      }
+    };
+    armTreeTimer();
     if (signal) {
       const abort = () =>
         abortExecution(
@@ -1822,6 +1870,39 @@ export class SubagentSupervisor {
                 ),
               },
               onCleanupFailure: () => recordCleanupFailure(identity.runId),
+              ...(this.input.escalationRegistry && this.timeLimit !== "bot" && preparedRun?.authority
+                ? {
+                    contactSupervisor: (hooks) =>
+                      createContactSupervisorTool({
+                        registry: this.input.escalationRegistry!,
+                        runId: identity.runId,
+                        chatId: this.input.chatId,
+                        workspaceId: this.input.workspaceId,
+                        role: task.role,
+                        label: task.label,
+                        execution: "foreground",
+                        untrustedOutsideContext:
+                          preparedRun.authority!.capabilities.web ||
+                          preparedRun.authority!.capabilities.mcp.length > 0,
+                        isReportingTurn: hooks.isReportingTurn,
+                        onProgressActivity: (activity) =>
+                          this.input.projector?.activityUpdated(identity.runId, activity),
+                        markNeedsAttention: (activity) =>
+                          this.input.projector?.needsAttention(identity.runId, activity),
+                        resumeFromNeedsAttention: () =>
+                          this.input.projector?.resumedFromAttention(identity.runId),
+                        pauseDeadline: () => {
+                          hooks.pauseDeadline();
+                          pauseTreeDeadline();
+                        },
+                        resumeDeadline: () => {
+                          hooks.resumeDeadline();
+                          resumeTreeDeadline();
+                        },
+                        withoutInferenceLease: hooks.withoutInferenceLease,
+                      }),
+                  }
+                : {}),
               onChildCreated: (live) => {
                 this.liveChildren.set(identity.runId, live);
               },
@@ -1990,6 +2071,7 @@ export class SubagentSupervisor {
                   : safeFailedResult(task);
           } finally {
             this.detachableRuns.delete(identity.runId);
+            this.input.escalationRegistry?.cancelRun(identity.runId);
           }
           return { kind: "result", result };
         })();
@@ -2083,7 +2165,7 @@ export class SubagentSupervisor {
         if (outcome.kind === "sealed") recordCleanupFailure(identity.runId);
         if (
           !cancellationKind &&
-          this.now() - replyStartedAt >= this.treeDeadlineMs
+          this.now() - replyStartedAt - totalTreePausedMs >= this.treeDeadlineMs
         ) {
           this.clock.expire();
           abortExecution(

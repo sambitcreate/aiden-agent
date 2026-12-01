@@ -407,6 +407,7 @@ import { subagentControlMainV2 } from "./subagents/subagent-control-main.js";
 import {
   backgroundSubagentMain,
   backgroundSubagentNoticesMain,
+  subagentEscalationRegistryMain,
   subagentWorktreeManagerMain,
 } from "./subagents/background-subagent-main.js";
 import { createSubagentBackgroundBridge } from "./subagents/subagent-background-bridge.js";
@@ -1859,6 +1860,27 @@ async function prepareGeneration(
           return () => hooks.notify("Aiden needs your permission for a subagent", "permission_prompt");
         })()
       : undefined;
+  // Static per-chat flags: Bots, Temporary Quick Chats (`ephemeral`), owned
+  // chats, unattended runs, and keep-going goal rounds stay strictly foreground
+  // and never mount `contact_supervisor`.
+  const subagentBackgroundAvailable =
+    !botContext &&
+    !chat.botId &&
+    chat.owner === undefined &&
+    chat.ephemeral !== true &&
+    options.unattended !== true &&
+    options.goalRound !== true &&
+    subagentRunStore.selection === "v2" &&
+    subagentBackgroundEnabled();
+  const subagentEscalationsEligible =
+    !botContext &&
+    !chat.botId &&
+    chat.owner === undefined &&
+    chat.ephemeral !== true &&
+    options.unattended !== true &&
+    options.goalRound !== true &&
+    !assistantMode &&
+    subagentRunStore.selection === "v2";
   let subagentProjector: SubagentEventProjector | undefined;
   const subagentPersistence =
     allowSubagents && workspace && folderPath
@@ -1883,6 +1905,7 @@ async function prepareGeneration(
           delegationEnabled: subagentDelegationEnabled,
           worktreeManager: !botContext ? subagentWorktreeManagerMain : undefined,
           worktreeEnabled: !botContext && subagentWorktreeEnabled(),
+          escalationsEligible: subagentEscalationsEligible,
           requestApproval: (descriptor, approvalSignal, approvalOwnerDocumentId) => {
             notifySubagentApproval?.();
             return approvals
@@ -1995,16 +2018,6 @@ async function prepareGeneration(
           resolveModelRuntime(providerId, modelId, modelSignal, chat.id),
       })
     : undefined;
-  // Static per-chat flag: Bots, Temporary Quick Chats (`ephemeral`), and owned
-  // chats stay strictly foreground; ordinary desktop workspace chats default to
-  // background execution when V2 & background flags are on.
-  const subagentBackgroundAvailable =
-    !botContext &&
-    !chat.botId &&
-    chat.owner === undefined &&
-    chat.ephemeral !== true &&
-    subagentRunStore.selection === "v2" &&
-    subagentBackgroundEnabled();
   let subagentSupervisor: SubagentSupervisor | undefined;
   const subagentBackgroundBridge =
     allowSubagents && folderPath && workspace?.id && subagentBackgroundAvailable
@@ -2019,6 +2032,14 @@ async function prepareGeneration(
           getOwnerDocumentId: () => getOwner().documentId,
           permission: workspace.permission,
           generationPermission: permission,
+          hasPendingEscalation: subagentEscalationsEligible
+            ? (escalationScope, escalationRunId) =>
+                subagentEscalationRegistryMain.getPendingForRun({
+                  chatId: escalationScope.chatId,
+                  workspaceId: escalationScope.workspaceId,
+                  runId: escalationRunId,
+                }) !== undefined
+            : undefined,
           inheritedCeiling: subagentReadCeiling,
           writeEnabled: subagentWriteEnabled,
           webEnabled: subagentWebEnabled,
@@ -2097,6 +2118,9 @@ async function prepareGeneration(
           defaultExecution: subagentBackgroundAvailable ? "background" : "foreground",
           launchBackgroundBatch: subagentBackgroundBridge?.launchBackgroundBatch,
           manageAction: subagentBackgroundBridge?.manage,
+          ...(subagentEscalationsEligible
+            ? { escalationRegistry: subagentEscalationRegistryMain }
+            : {}),
           loadPersistedChatForFork: async (forkSignal) => {
             if (subagentRunStore.selection !== "v2") {
               throw new Error("Forked subagent context is unavailable during V1 rollback.");

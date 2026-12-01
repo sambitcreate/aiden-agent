@@ -8,6 +8,7 @@ import sbtbiswas.AidenOnTheGo.protocol.*
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsBackgroundV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsControlV1
+import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsQuestionsV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsWorktrees
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestBotAllowed
 import okhttp3.OkHttpClient
@@ -209,6 +210,19 @@ class AidenBotAllowedTest {
             assertEquals("/api/aiden/v1/server", server.takeRequest().path)
             assertNull(aidenRequestAgentsControlV1(client, agentMac(ctrlGranted), agentInstall.copy(deviceCapabilities=ctrlGranted, serverCapabilities=ctrlGranted)))
             assertNull(aidenRequestAgentsControlV1(client, agentMac(ctrlGranted), agentInstall, stillCurrent={false}))
+            // Revision 74: agents:questions-v1 negotiates alone only when offered in serverCapabilities.
+            val beforeQRequests = server.requestCount
+            assertNull(aidenRequestAgentsQuestionsV1(client, agentMac(agentBase), agentInstall))
+            assertEquals(beforeQRequests, server.requestCount)
+            val qGranted = agentBase + AidenRemoteCapability.AGENTS_QUESTIONS_V1
+            server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"agents:questions-v1\"]}"))
+            server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(qGranted).copy(capabilities=qGranted))))
+            val qResult = aidenRequestAgentsQuestionsV1(client, agentMac(qGranted), agentInstall)
+            assertTrue(requireNotNull(qResult).granted!!.contains(AidenRemoteCapability.AGENTS_QUESTIONS_V1))
+            assertEquals("{\"accepts\":[\"agents:questions-v1\"]}", server.takeRequest().body.readUtf8())
+            assertEquals("/api/aiden/v1/server", server.takeRequest().path)
+            assertNull(aidenRequestAgentsQuestionsV1(client, agentMac(qGranted), agentInstall.copy(deviceCapabilities=qGranted, serverCapabilities=qGranted)))
+            assertNull(aidenRequestAgentsQuestionsV1(client, agentMac(qGranted), agentInstall, stillCurrent={false}))
         } finally { server.shutdown() }
     }
 }

@@ -621,3 +621,119 @@ test("aiden serve background subagents post coalesced notices via postNotice, re
   assert.equal(posted.length, 1);
   await second.shutdown();
 });
+
+test("aiden serve background subagents expose Electron-free escalation registry, notify listeners, and resolve need_decision via human or steer", async (t) => {
+  const dir = await realpath(temporary(t));
+  const changed = [];
+  const notices = [];
+  const service = api.createCliBackgroundSubagents(dir, {
+    storageFactory: createMemoryStorageFactory(),
+    now: () => 5_000,
+    onEscalationChanged: (chatId, pending) => {
+      changed.push({ chatId, count: pending.length });
+    },
+    postNotice: async (post) => {
+      notices.push(post);
+      return { kind: "recorded", messageId: `esc-msg-${notices.length}`, reason: "not-waking" };
+    },
+    runChild: async (input) => {
+      assert.ok(input.contactSupervisor, "CLI background child receives contactSupervisor hook");
+      const open = service.escalationRegistry.openBlocking({
+        runId: input.runId,
+        chatId: "chat-cli-esc",
+        workspaceId: "ws-cli-esc",
+        role: "scout",
+        label: "CLI escalation helper",
+        execution: "background",
+        kind: "interview_request",
+        summary: "Confirm CLI target?",
+        options: ["Yes", "No"],
+      });
+      assert.equal(open.accepted, true);
+      const resolution = await open.wait;
+      assert.equal(resolution.status, "answered");
+      return {
+        status: "completed",
+        role: "scout",
+        label: "CLI escalation helper",
+        summary: `Resolved with ${resolution.reply}`,
+        truncated: false,
+        turns: 1,
+        toolCalls: 1,
+        contextMode: "fresh",
+      };
+    },
+  });
+  await service.initialize();
+  const auth = makeAuthority({
+    runId: "run-cli-esc-1",
+    chatId: "chat-cli-esc",
+    workspaceId: "ws-cli-esc",
+  });
+  await service.launch({
+    prepared: {
+      authority: auth,
+      snapshot: makeSnapshot(auth, "CLI escalation helper", "Confirm target"),
+      task: "Confirm target",
+    },
+    execution: makeExecution("Confirm target"),
+  });
+
+  for (let i = 0; i < 60 && service.listPendingEscalations("chat-cli-esc").length === 0; i += 1) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const pending = service.listPendingEscalations("chat-cli-esc");
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].summary, "Confirm CLI target?");
+
+  const answered = service.answerEscalation({
+    chatId: "chat-cli-esc",
+    workspaceId: "ws-cli-esc",
+    runId: "run-cli-esc-1",
+    escalationId: pending[0].escalationId,
+    reply: "Yes",
+  });
+  assert.equal(answered.answered, true);
+  assert.equal(service.listPendingEscalations("chat-cli-esc").length, 0);
+  assert.ok(changed.some((e) => e.chatId === "chat-cli-esc" && e.count === 1));
+  assert.ok(changed.some((e) => e.chatId === "chat-cli-esc" && e.count === 0));
+
+  // Remote Rev 74 CLI guard fails closed when workspace is revoked ("none") or missing.
+  const open2 = service.escalationRegistry.openBlocking({
+    runId: "run-cli-esc-revoked",
+    chatId: "chat-cli-esc",
+    workspaceId: "ws-cli-esc",
+    role: "scout",
+    label: "CLI escalation helper",
+    execution: "background",
+    kind: "interview_request",
+    summary: "Check revoked workspace?",
+  });
+  assert.equal(open2.accepted, true);
+  const revokedRes = await api.answerCliRemoteAgentQuestion({
+    chatId: "chat-cli-esc",
+    runId: "run-cli-esc-revoked",
+    escalationId: open2.view.escalationId,
+    reply: "Yes",
+    getChat: async () => ({ id: "chat-cli-esc", workspaceId: "ws-cli-esc" }),
+    getWorkspace: async () => ({ permission: "none" }),
+    resolveWorkspaceId: (id) => id,
+    answerEscalation: (req) => service.answerEscalation(req),
+  });
+  assert.equal(revokedRes, false);
+  const missingWsRes = await api.answerCliRemoteAgentQuestion({
+    chatId: "chat-cli-esc",
+    runId: "run-cli-esc-revoked",
+    escalationId: open2.view.escalationId,
+    reply: "Yes",
+    getChat: async () => ({ id: "chat-cli-esc", workspaceId: "ws-cli-esc" }),
+    getWorkspace: async () => undefined,
+    resolveWorkspaceId: (id) => id,
+    answerEscalation: (req) => service.answerEscalation(req),
+  });
+  assert.equal(missingWsRes, false);
+  assert.equal(service.listPendingEscalations("chat-cli-esc").length, 1);
+  service.escalationRegistry.cancelRun("run-cli-esc-revoked");
+  await open2.wait;
+  await service.shutdown();
+});

@@ -7,13 +7,21 @@ import { validateToolArguments, type AssistantMessage } from "@earendil-works/pi
 import { projectSubagentPartialFindings, type RunSubagentChildInput } from "../../../main/services/subagents/subagent-child-runner.js";
 import { subagentRoleSystemPrompt } from "../../../main/services/subagents/role-catalog.js";
 import { MAX_SUBAGENT_SUMMARY_CHARS } from "../../../main/services/subagents/contracts.js";
+import { MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS } from "../../../renderer/shared/subagent-escalations.js";
 import { terminalAssistantActivityAnchors, terminalAssistantText } from "../../../main/services/generation-runtime.js";
 import { safeToolIssueDetails } from "../../../main/services/generation-timeline.js";
 import type { SubagentTranscriptRecorder } from "../../../main/services/subagents/subagent-transcript-recorder.js";
 import { recordUsage } from "./usage-ledger.ts";
 
 /** Inference is isolated; exact tools and approvals remain owned by the parent. */
-export async function runCliSubagent(agentDir: string, input: RunSubagentChildInput, tools: AgentTool[], beforeTool: (name: string, id: string, args: unknown, context?: BeforeToolCallContext, signal?: AbortSignal) => Promise<void>, diagnostic?: (error: Error) => void) {
+export async function runCliSubagent(
+  agentDir: string,
+  input: RunSubagentChildInput,
+  tools: AgentTool[],
+  beforeTool: (name: string, id: string, args: unknown, context?: BeforeToolCallContext, signal?: AbortSignal) => Promise<void>,
+  diagnostic?: (error: Error) => void,
+  deadlineHooks?: { onController?: (controller: { pause(): void; resume(): void }) => void },
+) {
   const limits = {
     deadline: input.policy?.deadlineMs ?? DEFAULT_SUBAGENT_CHILD_DEADLINE_MS,
     events: input.policy?.maxEvents ?? MAX_SUBAGENT_CHILD_EVENTS,
@@ -23,7 +31,7 @@ export async function runCliSubagent(agentDir: string, input: RunSubagentChildIn
     protocol: input.policy?.maxProtocolChars ?? MAX_SUBAGENT_CHILD_PROTOCOL_CHARS,
   };
   if (Object.values(limits).some((limit) => !Number.isSafeInteger(limit) || limit < 1)) throw new Error("Invalid subagent execution budget.");
-  const startedAt = Date.now(), messages: AssistantMessage[] = [];
+  const messages: AssistantMessage[] = [];
   // Recording the helper's conversation must never break the helper itself.
   let recordFailed = false;
   const record = (step: (transcript: SubagentTranscriptRecorder) => void) => {
@@ -41,7 +49,45 @@ export async function runCliSubagent(agentDir: string, input: RunSubagentChildIn
   const stop = (error: Error) => { if (failure) return; failure = error; toolAbort.abort(error); kill("SIGTERM"); escalation = setTimeout(() => kill("SIGKILL"), 1000); };
   const abort = () => stop(new Error("Subagent cancelled."));
   input.signal?.addEventListener("abort", abort, { once: true });
-  const timer = setTimeout(() => stop(new Error("Subagent deadline elapsed.")), limits.deadline);
+  let deadlineRemainingMs = limits.deadline;
+  let deadlineArmAt = Date.now();
+  let deadlinePaused = false;
+  let deadlinePausedAt = 0;
+  let totalPausedMs = 0;
+  let deadlineTimedOut = false;
+  let deadlineSettled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
+    deadlineTimedOut = true;
+    stop(new Error("Subagent deadline elapsed."));
+  }, deadlineRemainingMs);
+  const pauseDeadline = () => {
+    if (deadlinePaused || deadlineSettled || failure) return;
+    const nowMs = Date.now();
+    deadlineRemainingMs = Math.max(1, deadlineRemainingMs - Math.max(0, nowMs - deadlineArmAt));
+    if (timer) { clearTimeout(timer); timer = undefined; }
+    deadlinePaused = true;
+    deadlinePausedAt = nowMs;
+  };
+  const resumeDeadline = () => {
+    if (!deadlinePaused || deadlineSettled || failure) return;
+    deadlinePaused = false;
+    const nowMs = Date.now();
+    const pausedDuration = Math.max(0, nowMs - deadlinePausedAt);
+    const excessPause = Math.max(0, totalPausedMs + pausedDuration - MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS);
+    totalPausedMs = Math.min(MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS, totalPausedMs + pausedDuration);
+    deadlineRemainingMs = Math.max(0, deadlineRemainingMs - excessPause);
+    deadlineArmAt = nowMs;
+    if (deadlineRemainingMs <= 0) {
+      deadlineTimedOut = true;
+      stop(new Error("Subagent deadline elapsed."));
+      return;
+    }
+    timer = setTimeout(() => {
+      deadlineTimedOut = true;
+      stop(new Error("Subagent deadline elapsed."));
+    }, deadlineRemainingMs);
+  };
+  deadlineHooks?.onController?.({ pause: pauseDeadline, resume: resumeDeadline });
   let stderr = "";
   child.stderr?.on("data", (value) => { stderr = (stderr + value.toString()).slice(-8_192); });
   const reply = (value: object) => { if (child.connected) child.send(value, (error) => { if (error && !done) stop(error); }); };
@@ -122,14 +168,15 @@ export async function runCliSubagent(agentDir: string, input: RunSubagentChildIn
     return { role: input.request.role, label: input.request.label, status: "completed" as const, summary: summary.slice(0, MAX_SUBAGENT_SUMMARY_CHARS), ...(summary.length > MAX_SUBAGENT_SUMMARY_CHARS ? { summaryTruncated: true as const } : {}) };
   } catch (error) {
     diagnostic?.(error instanceof Error ? error : new Error(String(error)));
-    const status = input.signal?.aborted ? "interrupted" as const : Date.now() - startedAt >= (limits.deadline) ? "timed_out" as const : "failed" as const;
+    const status = input.signal?.aborted ? "interrupted" as const : deadlineTimedOut ? "timed_out" as const : "failed" as const;
     const base = { role: input.request.role, label: input.request.label, status, summary: "", warning: "The subagent did not complete this investigation." };
     // A failed child's text is not passed on. A stopped or timed-out one hands
     // over what it streamed, filtered like desktop partial work and marked unverified.
     const partial = status === "failed" || !text.trim() ? undefined : projectSubagentPartialFindings([text]);
     return partial?.summary.trim() ? { ...base, ...partial, warning: `${base.warning} ${SUBAGENT_PARTIAL_WORK_NOTE}` } : base;
   } finally {
-    toolAbort.abort(); kill("SIGKILL"); clearTimeout(timer); if (escalation) clearTimeout(escalation); input.signal?.removeEventListener("abort", abort);
+    deadlineSettled = true;
+    toolAbort.abort(); kill("SIGKILL"); if (timer) clearTimeout(timer); if (escalation) clearTimeout(escalation); input.signal?.removeEventListener("abort", abort);
     await Promise.allSettled(activeTools);
     for (const message of messages) await recordUsage(agentDir, "subagent", message).catch(() => {});
   }

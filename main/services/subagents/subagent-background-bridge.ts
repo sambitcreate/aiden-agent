@@ -12,6 +12,9 @@ import type {
   CompactionModelOverrides,
 } from "../../../renderer/shared/compaction.js";
 import {
+  MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS,
+} from "../../../renderer/shared/subagent-escalations.js";
+import {
   isSafeSubagentIdentifier,
   isSubagentRunStateTerminal,
   type SubagentRunSnapshotV2,
@@ -170,6 +173,11 @@ export interface SubagentBackgroundBridgeInput {
   readonly selectChildModel?: SubagentChildModelResolver<ResolvedModelRuntime>;
   readonly requestApproval?: SubagentApprovalRequester;
   readonly currentWorkspace?: (workspaceId: string) => Promise<Workspace | undefined>;
+  /** Returns true when a foreground run currently has a pending `contact_supervisor` escalation. */
+  readonly hasPendingEscalation?: (
+    scope: { chatId: string; workspaceId: string },
+    runId: string,
+  ) => boolean;
   readonly validateWorkspace?: (workspace: Workspace) => Promise<void>;
   readonly chatExists?: (chatId: string) => Promise<boolean>;
   readonly workspaceOperationRegistry?: WorkspaceOperationRegistry;
@@ -555,7 +563,9 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             maxNetworkOperations: 16,
             deadlineMs,
           },
-          expiresAt: issuedAt + deadlineMs,
+          // Include bounded escalation pause headroom so resuming from up to
+          // 3 x 30-min `needs_attention` waits does not prematurely expire tools.
+          expiresAt: issuedAt + deadlineMs + MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS,
         });
 
         const runGrants = await prepareHybridBackgroundRunGrants({
@@ -845,6 +855,11 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
     if (!target) {
       throw new Error(
         `No active foreground helper \`${runId}\` is eligible to detach in this chat.`,
+      );
+    }
+    if (input.hasPendingEscalation?.(scope, runId)) {
+      throw new Error(
+        "Cannot detach this helper while it is waiting for your answer. Answer its question or stop it first.",
       );
     }
     const auth = target.authority;

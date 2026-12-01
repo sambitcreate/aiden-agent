@@ -95,6 +95,10 @@ import {
   type SubagentRunSnapshot,
 } from "../shared/subagent-runs";
 import {
+  parseSubagentPendingEscalationView,
+  type SubagentPendingEscalationView,
+} from "../shared/subagent-escalations";
+import {
   buildSubagentRunViews,
   captureSubagentDetailRequest,
   isSubagentRunSnapshotTerminal,
@@ -319,6 +323,11 @@ export interface EnvironmentPanelContextValue {
   retrySubagent: (run: SubagentRunSnapshot) => Promise<void>;
   discardSubagentWorktree: (run: SubagentRunSnapshot) => Promise<void>;
   readSubagentWorktreeDiff: (run: SubagentRunSnapshot) => Promise<SubagentWorktreeDiffResult>;
+  subagentEscalations: readonly SubagentPendingEscalationView[];
+  answerSubagentEscalation: (
+    escalation: SubagentPendingEscalationView,
+    reply: string,
+  ) => Promise<void>;
   editorState: FilesEditorState;
   agentBusy: boolean;
   /** A Git operation started from Aiden is running; panel and tool changes wait for it. */
@@ -1430,6 +1439,110 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     [subagentsEnabled],
   );
 
+  const [subagentEscalationsState, setSubagentEscalationsState] = React.useState<{
+    chatId: string | null;
+    items: SubagentPendingEscalationView[];
+  }>({ chatId: null, items: [] });
+
+  React.useEffect(() => {
+    const activeChatId = subagents.chatId;
+    const activeWorkspaceId = subagents.workspaceId;
+    if (!subagentsEnabled || !activeChatId || !activeWorkspaceId) {
+      setSubagentEscalationsState({ chatId: null, items: [] });
+      return;
+    }
+
+    let disposed = false;
+    const applyEscalations = (rawList: unknown) => {
+      if (disposed || !Array.isArray(rawList)) return;
+      const next: SubagentPendingEscalationView[] = [];
+      for (const item of rawList) {
+        const parsed = parseSubagentPendingEscalationView(item);
+        if (parsed && parsed.chatId === activeChatId && parsed.workspaceId === activeWorkspaceId) {
+          next.push(parsed);
+        }
+      }
+      setSubagentEscalationsState({ chatId: activeChatId, items: next });
+    };
+
+    const unsubscribe = onNotification<{ chatId?: unknown; escalations?: unknown }>(
+      "chat:subagent-escalations",
+      (payload) => {
+        if (payload?.chatId !== activeChatId) return;
+        if (Array.isArray(payload.escalations)) {
+          applyEscalations(payload.escalations);
+        } else {
+          void subagentsApi.escalations(activeChatId).then(applyEscalations).catch(() => undefined);
+        }
+      },
+    );
+
+    void subagentsApi
+      .escalations(activeChatId)
+      .then((list) => {
+        applyEscalations(list);
+      })
+      .catch(() => {
+        if (!disposed) {
+          setSubagentEscalationsState({ chatId: activeChatId, items: [] });
+        }
+      });
+
+    return () => {
+      disposed = true;
+      unsubscribe();
+    };
+  }, [subagents.chatId, subagents.workspaceId, subagentsEnabled]);
+
+  const answerSubagentEscalation = React.useCallback(
+    async (escalation: SubagentPendingEscalationView, reply: string) => {
+      const chatId = subagentChatIdRef.current;
+      const workspaceId = subagentWorkspaceIdRef.current;
+      if (
+        !subagentsEnabled ||
+        !chatId ||
+        !workspaceId ||
+        escalation.chatId !== chatId ||
+        escalation.workspaceId !== workspaceId
+      ) {
+        throw new Error("This helper question is no longer available.");
+      }
+      const result = await subagentsApi.answerEscalation({
+        chatId,
+        runId: escalation.runId,
+        escalationId: escalation.escalationId,
+        reply,
+      });
+      if (!result.answered) {
+        setSubagentEscalationsState((current) =>
+          current.chatId === chatId
+            ? {
+                chatId,
+                items: current.items.filter(
+                  (entry) => entry.escalationId !== escalation.escalationId,
+                ),
+              }
+            : current,
+        );
+        throw new Error("This helper question is no longer waiting for a reply.");
+      }
+      setSubagentEscalationsState((current) =>
+        current.chatId === chatId
+          ? {
+              chatId,
+              items: current.items.filter(
+                (entry) => entry.escalationId !== escalation.escalationId,
+              ),
+            }
+          : current,
+      );
+    },
+    [subagentsEnabled],
+  );
+
+  const visibleSubagentEscalations =
+    subagentEscalationsState.chatId === subagents.chatId ? subagentEscalationsState.items : [];
+
   React.useEffect(() => {
     if (!subagents.chatId || !subagents.workspaceId) return;
     const ownerKey = subagentPanelOwnerKey(subagents.chatId, subagents.workspaceId);
@@ -1827,6 +1940,8 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       retrySubagent,
       discardSubagentWorktree,
       readSubagentWorktreeDiff,
+      subagentEscalations: visibleSubagentEscalations,
+      answerSubagentEscalation,
       editorState: activeEditorState,
       agentBusy,
       gitOperationBusy,
@@ -1879,6 +1994,8 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       retrySubagent,
       discardSubagentWorktree,
       readSubagentWorktreeDiff,
+      visibleSubagentEscalations,
+      answerSubagentEscalation,
       selectSubagent,
       selectedSubagentRunId,
       displayedSubagentSelection.loading,
@@ -1997,8 +2114,11 @@ function HelperAwareSubagentsPanel({
   const expandedRunId = useSubagentHelperChatSelector((state) => state.expandedRunId);
   // A running helper that waits on one of your approvals reads as waiting on you.
   const runs = React.useMemo(
-    () => (scoped ? withSubagentApprovalWaitViews(props.runs, approvals) : props.runs),
-    [approvals, props.runs, scoped],
+    () =>
+      scoped
+        ? withSubagentApprovalWaitViews(props.runs, approvals, props.pendingEscalations)
+        : props.runs,
+    [approvals, props.pendingEscalations, props.runs, scoped],
   );
   const selectedRunSnapshot =
     runs === props.runs
@@ -2349,6 +2469,8 @@ function EnvironmentPanelSurface({
           onRetryRun={panel.retrySubagent}
           onDiscardWorktree={panel.discardSubagentWorktree}
           onReadWorktreeDiff={panel.readSubagentWorktreeDiff}
+          pendingEscalations={panel.subagentEscalations}
+          onAnswerEscalation={panel.answerSubagentEscalation}
           stopPendingRunIds={panel.subagentStopPendingRunIds}
           stopErrorsByRunId={panel.subagentStopErrorsByRunId}
           onDetailAnnouncement={panel.announceSubagentDetail}

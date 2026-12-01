@@ -8,6 +8,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { isAcpHarnessProvider } from "../../../renderer/shared/acp-harness.js";
 import { fenceAsData } from "../../../renderer/shared/agent-notices.js";
+import { MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS } from "../../../renderer/shared/subagent-escalations.js";
 import {
   isSafeSubagentIdentifier,
   isSubagentRunStateTerminal,
@@ -318,7 +319,7 @@ export function createBackgroundRetryResumeAdapter(
           maxNetworkOperations: 16,
           deadlineMs,
         },
-        expiresAt: issuedAt + deadlineMs,
+        expiresAt: issuedAt + deadlineMs + MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS,
       });
 
       const ledger = new SubagentApprovalLedgerV2(now);

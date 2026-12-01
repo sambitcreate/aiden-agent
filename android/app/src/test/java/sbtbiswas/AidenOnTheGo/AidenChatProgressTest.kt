@@ -8,6 +8,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenAgentNavigation
 import sbtbiswas.AidenOnTheGo.models.AidenAgentNavigationScope
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgent
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentExecution
+import sbtbiswas.AidenOnTheGo.models.AidenChatAgentQuestionKind
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentState
 import java.time.Instant
 import kotlinx.serialization.json.JsonObject
@@ -334,6 +335,21 @@ class AidenChatProgressTest {
         )
         val roster = AidenChatProgressCodec.parseAgentRoster(section.getValue("agentRoster").jsonObject)
         assertEquals(AidenChatAgentExecution.BACKGROUND, roster.agents.single().execution)
+    }
+
+    @Test
+    fun agentQuestionsDecodesSharedFixture() {
+        val section = fixtureRoot().getValue("agentQuestions").jsonObject
+        assertEquals("agents:questions-v1", section.getValue("capability").jsonPrimitive.content)
+        assertEquals(
+            "Use the staging migration path.",
+            section.getValue("answerRequest").jsonObject.getValue("reply").jsonPrimitive.content
+        )
+        val roster = AidenChatProgressCodec.parseAgentRoster(section.getValue("agentRoster").jsonObject)
+        val pending = requireNotNull(roster.agents.single().pendingQuestion)
+        assertEquals("question_fixture_01", pending.questionId)
+        assertEquals(AidenChatAgentQuestionKind.INTERVIEW_REQUEST, pending.kind)
+        assertEquals(2, pending.options?.size)
     }
 
     @Test
