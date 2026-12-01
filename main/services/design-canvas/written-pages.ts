@@ -15,7 +15,13 @@ import { fillRoute, isConcreteRoute, patternParams } from "../../../renderer/sha
 import { canvasView } from "../../../renderer/shared/design-canvas/canvas-summary.js";
 import { directionPathOf, isOriginalPath, pagePath } from "../../../renderer/shared/design-canvas/app-directions.js";
 import { placeAppVariant, variantRootOf } from "../../../renderer/shared/design-canvas/app-variants.js";
-import { placeFrame } from "../../../renderer/shared/design-canvas/placement.js";
+import { placeFrame, refitGroups } from "../../../renderer/shared/design-canvas/placement.js";
+import {
+  COMPONENT_DEFAULT_VIEWPORT,
+  componentCardKey,
+  componentFrameBox,
+  isComponentCanvasFile,
+} from "../../../renderer/shared/design-canvas/component-frame.js";
 import { parseProducedFile } from "../../../renderer/shared/produced-file.js";
 import { deletePage } from "../../../renderer/shared/design-canvas/pages.js";
 import {
@@ -89,16 +95,24 @@ export function writtenPagePath(toolName: string, details: unknown): string | un
 export function routeWrittenFile(
   toolName: string,
   details: unknown,
-  sinks: { inspectPage?: (relativePath: string) => void; placeRoute?: (relativePath: string) => void },
+  sinks: {
+    inspectPage?: (relativePath: string) => void;
+    placeRoute?: (relativePath: string) => void;
+    placeComponent?: (relativePath: string) => void;
+  },
 ): void {
   const page = writtenPagePath(toolName, details);
   if (page !== undefined) {
     sinks.inspectPage?.(page);
     return;
   }
-  if (!sinks.placeRoute) return;
   const file = writtenFilePath(toolName, details);
-  if (file !== undefined) sinks.placeRoute(file);
+  if (file === undefined) return;
+  if (sinks.placeComponent && isComponentCanvasFile(file)) {
+    sinks.placeComponent(file);
+    return;
+  }
+  sinks.placeRoute?.(file);
 }
 
 /** The workspace-relative file a completed first-party write or edit produced, whatever it is (3b: route files). */
@@ -660,5 +674,218 @@ async function retractPlacedFrames(
     input.broadcast({ workspaceId, chatId: input.chatId, revision: retracted.revision });
   } catch (error) {
     if (error !== UNCHANGED) throw error;
+  }
+}
+
+// ── 6a (S399, S410, M7): Auto-placement of written `*.canvas.{tsx,jsx}` component cards ──
+
+export type WrittenComponentCard = {
+  appRoot: string;
+  componentFile: string;
+  exportName: string;
+  title?: string;
+  groupTitle?: string;
+  width?: number;
+  height?: number;
+  evenIfRemoved?: true;
+};
+
+/**
+ * Pure placement of newly written component cards onto `doc` (6a, S399, S410, M7):
+ * skips cards already on the canvas and cards the person previously removed
+ * (`removedComponentCards`), unless `evenIfRemoved` is set.
+ */
+export function placeWrittenComponentCards(
+  doc: DesignCanvas,
+  cards: readonly WrittenComponentCard[],
+  newId: () => string,
+  view?: DesignChatView,
+): { doc: DesignCanvas; placedIds: string[] } {
+  const pageId = view?.pageId && doc.pages.some((p) => p.id === view.pageId) ? view.pageId : doc.pages[0]!.id;
+  const shown = new Set<string>();
+  for (const frame of doc.frames) {
+    if (frame.kind === "component" && frame.appRoot && frame.componentFile && frame.exportName) {
+      shown.add(componentCardKey(frame.appRoot, frame.componentFile, frame.exportName));
+    }
+  }
+  const removed = new Set(doc.removedComponentCards ?? []);
+  const pending: WrittenComponentCard[] = [];
+  for (const card of cards) {
+    const key = componentCardKey(card.appRoot, card.componentFile, card.exportName);
+    if (shown.has(key)) continue;
+    if (!card.evenIfRemoved && removed.has(key)) continue;
+    shown.add(key);
+    pending.push(card);
+  }
+  if (pending.length === 0) return { doc, placedIds: [] };
+
+  let next = doc;
+  const placedIds: string[] = [];
+  let groupId: string | undefined;
+  if (pending.length > 1) {
+    const sameFile = pending.every((c) => c.componentFile === pending[0]!.componentFile && c.appRoot === pending[0]!.appRoot);
+    if (sameFile) {
+      groupId = newId();
+      const title = (pending[0]!.groupTitle ?? pending[0]!.componentFile.split("/").pop()?.replace(/\.canvas\.[tj]sx$/iu, "") ?? "Components").slice(
+        0,
+        DESIGN_CANVAS_LIMITS.titleChars,
+      );
+      next = {
+        ...next,
+        frames: [
+          ...next.frames,
+          { id: groupId, kind: "group", title, x: 0, y: 0, w: 100, h: 100, pageId, createdBy: "aiden" },
+        ],
+      };
+    }
+  }
+
+  let maxW = 0;
+  let maxH = 0;
+  for (const card of pending) {
+    const vp = { width: card.width ?? COMPONENT_DEFAULT_VIEWPORT.width, height: card.height ?? COMPONENT_DEFAULT_VIEWPORT.height };
+    const sc = fitAppScale(vp, 0.5, DESIGN_CANVAS_LIMITS.maxSize);
+    const bx = componentFrameBox(vp, sc);
+    if (bx.w > maxW) maxW = bx.w;
+    if (bx.h > maxH) maxH = bx.h;
+  }
+
+  const cols = pending.length > 4 ? 4 : Math.max(1, pending.length);
+  const GAP = 32;
+  let anchorX = 0;
+  let anchorY = 0;
+
+  for (let i = 0; i < pending.length; i += 1) {
+    const card = pending[i]!;
+    const vp = { width: card.width ?? COMPONENT_DEFAULT_VIEWPORT.width, height: card.height ?? COMPONENT_DEFAULT_VIEWPORT.height };
+    const sc = fitAppScale(vp, 0.5, DESIGN_CANVAS_LIMITS.maxSize);
+    const bx = componentFrameBox(vp, sc);
+    const title = (card.title ?? card.exportName).slice(0, DESIGN_CANVAS_LIMITS.titleChars);
+
+    if (i === 0) {
+      const placed = placeFrame(
+        next,
+        {
+          kind: "component",
+          title,
+          appRoot: card.appRoot,
+          componentFile: card.componentFile,
+          exportName: card.exportName,
+          viewport: vp,
+          scale: sc,
+          pageId,
+          ...(groupId ? { groupId } : {}),
+          createdBy: "aiden",
+          ...bx,
+        },
+        canvasView(next, view ?? { pageId, viewport: DESIGN_FRESH_VIEWPORT }),
+        newId,
+      );
+      if ("error" in placed) break;
+      next = placed.doc;
+      placedIds.push(placed.id);
+      const first = next.frames.find((f) => f.id === placed.id)!;
+      anchorX = first.x;
+      anchorY = first.y;
+    } else {
+      if (next.frames.length >= DESIGN_CANVAS_LIMITS.frames) break;
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const id = newId();
+      next = {
+        ...next,
+        frames: [
+          ...next.frames,
+          {
+            id,
+            kind: "component",
+            title,
+            appRoot: card.appRoot,
+            componentFile: card.componentFile,
+            exportName: card.exportName,
+            viewport: vp,
+            scale: sc,
+            pageId,
+            ...(groupId ? { groupId } : {}),
+            createdBy: "aiden",
+            x: anchorX + col * (maxW + GAP),
+            y: anchorY + row * (maxH + GAP),
+            ...bx,
+          },
+        ],
+      };
+      placedIds.push(id);
+    }
+  }
+
+  if (placedIds.length === 0) return { doc, placedIds: [] };
+  if (groupId) next = refitGroups(next, [groupId]);
+  return { doc: next, placedIds };
+}
+
+/** Places written component cards on the chat's canvas page, honoring `removedComponentCards` and turn cap (6a, S399, M7). */
+export async function placeWrittenComponentsOnCanvas(input: {
+  chatId: string;
+  cards: readonly WrittenComponentCard[];
+  workspaceId?: string;
+  shouldSave?: () => Promise<boolean> | boolean;
+  store: Pick<DesignChatCanvases, "update" | "workspaceIdOf">;
+  pages: DesignTurnPages;
+  broadcast(update: DesignCanvasUpdated): void;
+  newId: () => string;
+  pendingEntry?: PendingEntries;
+  isLive?: IsChatLive;
+}): Promise<{ frameIds: string[]; pageId?: string; focusId?: number }> {
+  await input.pendingEntry?.wait(input.chatId);
+  if (input.cards.length === 0) return { frameIds: [] };
+  const shouldSave = input.shouldSave ?? (() => true);
+  if (!(await shouldSave())) return { frameIds: [] };
+  const workspaceId = input.workspaceId ?? (await input.store.workspaceIdOf(input.chatId));
+  if (workspaceId === null) return { frameIds: [] };
+  const viewOf = await input.pages.resolver(workspaceId);
+  let placedIds: string[] = [];
+  let pageId: string | undefined;
+  let landed: string | undefined;
+  try {
+    const { doc: saved } = await input.store.update(
+      input.chatId,
+      (doc) => {
+        const view = viewOf(doc);
+        pageId = view.pageId;
+        const result = placeWrittenComponentCards(doc, input.cards, input.newId, view);
+        if (result.doc === doc) throw UNCHANGED;
+        placedIds = result.placedIds;
+        landed = landedPageId(doc, result.doc, view.pageId);
+        return withLazyClaim(result.doc, input.chatId, landed);
+      },
+      {
+        workspaceId,
+        beforeWrite: async () => {
+          if (!(await shouldSave())) throw UNCHANGED;
+        },
+      },
+    );
+    if (!(await shouldSave())) {
+      if (placedIds.length > 0) await retractPlacedFrames(input, workspaceId, saved.revision, placedIds, shouldSave);
+      return { frameIds: [] };
+    }
+    input.broadcast({ workspaceId, chatId: input.chatId, revision: saved.revision });
+    await claimWithRoom({
+      chatId: input.chatId,
+      workspaceId,
+      pageId: landed,
+      saved,
+      store: input.store,
+      isLive: input.isLive,
+      broadcast: input.broadcast,
+      stillOwned: shouldSave,
+    });
+    if (!(await shouldSave())) return { frameIds: placedIds, ...(pageId ? { pageId } : {}) };
+    const focusId = pageId ? await input.pages.show(workspaceId, pageId, shouldSave) : undefined;
+    if (!(await shouldSave())) return { frameIds: placedIds, ...(pageId ? { pageId } : {}) };
+    return { frameIds: placedIds, ...(pageId ? { pageId } : {}), ...(focusId !== undefined ? { focusId } : {}) };
+  } catch (error) {
+    if (error === UNCHANGED) return { frameIds: [] };
+    throw error;
   }
 }

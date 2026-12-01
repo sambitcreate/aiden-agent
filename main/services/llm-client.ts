@@ -596,9 +596,12 @@ import {
   designAppRoots,
   designAppFrameErrors,
   designAppServers,
+  designBoardServers,
   designAppSaveWatcher,
+  designComponentDiscovery,
   designMdOffers,
   designMdReader,
+  discoverWorkspaceComponents,
   recentWrittenPages,
 } from "./design-canvas/main.js";
 import { createDesignMdTurn, withDesignModeSection, type DesignMdTurn } from "./design-canvas/design-md/turn.js";
@@ -630,6 +633,8 @@ import { withJournaledCanvasStatusNote } from "./design-canvas/status-note.js";
 import { placeArtifactsOnCanvas, placeImagesOnCanvas, type CanvasArtifact } from "./design-canvas/artifact-frames.js";
 import {
   createWrittenRouteTurn,
+  EARLIER_PAGES_LIMIT,
+  placeWrittenComponentsOnCanvas,
   placeWrittenPagesOnCanvas,
   routeWrittenFile,
   writtenFilePath,
@@ -3239,6 +3244,8 @@ async function prepareGeneration(
           ? {
               designLive: true,
               apps: { snapshot: (workspaceId: string) => designAppServers.snapshot(workspaceId) },
+              boards: { snapshot: (workspaceId: string) => designBoardServers.snapshot(workspaceId) },
+              discoverComponents: (appRoot?: string) => discoverWorkspaceComponents(canvasRoot, appRoot),
               // 3b (S85): what each live frame's guard blocked, summed over its mounts.
               blockedFor: (frameId: string) => installedAppNetwork()?.registry.blockedForFrame(frameId) ?? 0,
               // 4b (S162): each live frame's page or load error.
@@ -3258,6 +3265,7 @@ async function prepareGeneration(
                   {
                     servers: {
                       apps: designAppServers,
+                      boards: designBoardServers,
                       clearSettled: async (origin) => {
                         await installedAppNetwork()?.clearSettled(origin);
                       },
@@ -3289,6 +3297,8 @@ async function prepareGeneration(
               owner: () => getOwner(),
               stillAvailable: async () => designLiveEnabled() && (await canvasStillAvailable()),
               servers: designAppServers,
+              boards: designBoardServers,
+              discoverComponents: (appRoot?: string) => discoverWorkspaceComponents(canvasRoot, appRoot),
               // 3d (S113): the design app's `/` goes on the turn's page.
               scaffoldPage: () => ({ pages: designPages }),
               onScaffolded: () => resetWrittenRoutes?.(),
@@ -3352,6 +3362,8 @@ async function prepareGeneration(
    * app routes lands as an `app` frame, at most 12 a turn. Never inspected.
    */
   let placeWrittenRoute: ((relativePath: string) => void) | undefined;
+  /** 6a (S399): a written `*.canvas.{tsx,jsx}` file lands its newly exported cards on this chat's page (cap 12/turn). */
+  let placeWrittenComponent: ((relativePath: string) => void) | undefined;
   /** 3d: forgets the turn's route read after design_app scaffold wrote a design app. */
   let resetWrittenRoutes: (() => void) | undefined;
   /** Inspects written design/ HTML pages that a manually placed file frame shows (`withDesignInspectNote`). */
@@ -3443,6 +3455,50 @@ async function prepareGeneration(
           })
           .catch((error) => {
             logger.warn("pi", "Could not put a written route on the design canvas.", error);
+          });
+      };
+      let writtenComponentCardsPlaced = 0;
+      placeWrittenComponent = (relativePath) => {
+        pagesPlaced = pagesPlaced
+          .then(async () => {
+            if (writtenComponentCardsPlaced >= EARLIER_PAGES_LIMIT || !(await canSaveWrittenPage())) return;
+            designComponentDiscovery.invalidate(pageRoot);
+            const discovered = await discoverWorkspaceComponents(pageRoot);
+            if (discovered.status !== "ok") return;
+            const appPrefix = discovered.appRoot === "." ? "" : `${discovered.appRoot}/`;
+            if (appPrefix && !relativePath.startsWith(appPrefix)) return;
+            const componentFile = appPrefix ? relativePath.slice(appPrefix.length) : relativePath;
+            const entry = discovered.files.find((f) => f.file === componentFile);
+            if (!entry || entry.problem || entry.cards.length === 0) return;
+            const room = EARLIER_PAGES_LIMIT - writtenComponentCardsPlaced;
+            const cards = entry.cards.slice(0, room).map((c) => ({
+              appRoot: discovered.appRoot,
+              componentFile: entry.file,
+              exportName: c.exportName,
+              ...(c.title ? { title: c.title } : {}),
+              groupTitle: entry.title,
+              ...(c.width !== undefined ? { width: c.width } : {}),
+              ...(c.height !== undefined ? { height: c.height } : {}),
+            }));
+            const placed = await placeWrittenComponentsOnCanvas({
+              chatId: params.chatId,
+              cards,
+              workspaceId: routeWorkspaceId,
+              shouldSave: canSaveWrittenPage,
+              store: designCanvasStore,
+              pages: designPages,
+              broadcast: announceCanvasChange,
+              newId: randomUUID,
+              pendingEntry: designPendingEntry,
+              isLive: designLiveChats,
+            });
+            writtenComponentCardsPlaced += placed.frameIds.length;
+            if (placed.frameIds.length > 0 && placed.pageId) {
+              focusDesignCanvas({ pageId: placed.pageId, frameIds: placed.frameIds });
+            }
+          })
+          .catch((error) => {
+            logger.warn("pi", "Could not put written component cards on the design canvas.", error);
           });
       };
     }
@@ -6478,6 +6534,7 @@ export const llmClient = {
               routeWrittenFile(event.toolName, event.result?.details, {
                 ...(inspectWrittenPage ? { inspectPage: inspectWrittenPage } : {}),
                 ...(placeWrittenRoute ? { placeRoute: placeWrittenRoute } : {}),
+                ...(placeWrittenComponent ? { placeComponent: placeWrittenComponent } : {}),
               });
             }
             break;
@@ -6960,6 +7017,7 @@ export const llmClient = {
                 routeWrittenFile(toolName, { producedFile }, {
                   ...(inspectWrittenPage ? { inspectPage: inspectWrittenPage } : {}),
                   ...(placeWrittenRoute ? { placeRoute: placeWrittenRoute } : {}),
+                  ...(placeWrittenComponent ? { placeComponent: placeWrittenComponent } : {}),
                 });
               },
             }),

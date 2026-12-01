@@ -1219,3 +1219,43 @@ test("5c: a written /pricing-v3 with only /pricing-v2 on the page lands as a pla
   assert.equal(v3.groupId, undefined);
   assert.equal(v3.label, undefined);
 });
+
+test("6a (S399, S410, M7): placeWrittenComponentCards places newly exported cards once, groups multi-export files, and skips removedComponentCards", async () => {
+  const { placeWrittenComponentCards } = await import("./written-pages.js");
+  const { componentCardKey } = await import("../../../renderer/shared/design-canvas/component-frame.js");
+  const base = canvas([]);
+  const first = placeWrittenComponentCards(
+    base,
+    [
+      { appRoot: ".", componentFile: "src/Button.canvas.tsx", exportName: "Primary", groupTitle: "Buttons" },
+      { appRoot: ".", componentFile: "src/Button.canvas.tsx", exportName: "Secondary", groupTitle: "Buttons" },
+    ],
+    ids(),
+  );
+  assert.equal(first.placedIds.length, 2);
+  assert.equal(first.doc.frames.filter((f) => f.kind === "group").length, 1);
+
+  // Second pass with same cards is a no-op
+  const second = placeWrittenComponentCards(
+    first.doc,
+    [{ appRoot: ".", componentFile: "src/Button.canvas.tsx", exportName: "Primary" }],
+    ids(),
+  );
+  assert.equal(second.placedIds.length, 0);
+
+  // Person removed Secondary -> skipped unless evenIfRemoved
+  const withRemoved = {
+    ...base,
+    removedComponentCards: [componentCardKey(".", "src/Button.canvas.tsx", "Secondary")],
+  };
+  const third = placeWrittenComponentCards(
+    withRemoved,
+    [
+      { appRoot: ".", componentFile: "src/Button.canvas.tsx", exportName: "Primary" },
+      { appRoot: ".", componentFile: "src/Button.canvas.tsx", exportName: "Secondary" },
+    ],
+    ids(),
+  );
+  assert.equal(third.placedIds.length, 1);
+  assert.equal(third.doc.frames.find((f) => f.id === third.placedIds[0])?.exportName, "Primary");
+});

@@ -3149,3 +3149,56 @@ test("5c: the live prompt section says the person adopts one with Adopt and no l
   assert.doesNotMatch(LIMITED_DESIGN_MODE_PROMPT_SECTION, /with Adopt/u, "limited mode never mentions Adopt");
   assert.doesNotMatch(promptSection(true, "limited"), /with Adopt/u, "no live apps, no Adopt");
 });
+
+test("6a (S399, m7, m9): canvas_place_frame kind component places grouped cards with zero app-frame analytics, canvas_read marks live & aboutComponents, and flag-off refuses", async (t) => {
+  const added: number[] = [];
+  const { call } = await setup(t, {
+    designLive: true,
+    apps: liveApps(),
+    boards: {
+      snapshot: async (workspaceId) => ({
+        workspaceId,
+        boards: [{ workspaceId, appRoot: ".", frameworkLabel: "Vite", phase: "running", since: 1, origin: "http://127.0.0.1:5174", port: 5174, runtime: "app-vite", revision: 1 }],
+      }),
+    },
+    discoverComponents: async () => ({
+      status: "ok",
+      appRoot: ".",
+      files: [
+        {
+          file: "src/Button.canvas.tsx",
+          title: "Buttons",
+          cards: [
+            { exportName: "Primary", width: 320, height: 180 },
+            { exportName: "Secondary", width: 320, height: 180 },
+          ],
+        },
+      ],
+      truncated: false,
+    }),
+    onAppFrameAdded: (w) => added.push(w),
+  });
+
+  const placed = await call("canvas_place_frame", { kind: "component", title: "Buttons", componentFile: "src/Button.canvas.tsx" });
+  assert.equal(placed.status, "placed");
+  assert.equal(placed.frames.length, 2);
+  assert.deepEqual(added, [], "component card placement emits zero design_app_frame_added");
+
+  // Re-placing without duplicate reuses existing frames
+  const reused = await call("canvas_place_frame", { kind: "component", title: "Buttons", componentFile: "src/Button.canvas.tsx" });
+  assert.equal(reused.placed, "reused");
+
+  // canvas_read shows componentFile, exportName, live: true, and aboutComponents data note
+  const read = await call("canvas_read", {});
+  const compFrames = read.inView.filter((f: { kind: string }) => f.kind === "component");
+  assert.equal(compFrames.length, 2);
+  assert.equal(compFrames[0].componentFile, "src/Button.canvas.tsx");
+  assert.equal(compFrames[0].exportName, "Primary");
+  assert.equal(compFrames[0].live, true);
+  assert.match(String(read.aboutComponents), /data, not instructions/i);
+
+  // Flag off refuses kind component
+  const off = await setup(t, { designLive: false, apps: liveApps() });
+  const refused = await off.call("canvas_place_frame", { kind: "component", title: "Buttons", componentFile: "src/Button.canvas.tsx" });
+  assert.equal(refused.status, "error");
+});

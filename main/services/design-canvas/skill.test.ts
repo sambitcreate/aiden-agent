@@ -99,6 +99,10 @@ test("prompt sections default to limited and never teach v1 design/ HTML mockups
   assert.ok(designModePromptSection(false, "live").includes(LIVE_APP_PROMPT_MARKER));
   assert.match(designModePromptSection(true, "live"), /data-aiden-comment="<commentId>" to its JSX/u);
   assert.doesNotMatch(designModePromptSection(true, "limited"), /to its JSX/u, "no app frames, no JSX pins");
+  assert.match(designModePromptSection(true, "live"), /\.canvas\.tsx/u, "live prompt teaches component cards");
+  assert.doesNotMatch(designModePromptSection(true, "limited"), /\.canvas\.tsx/u, "limited prompt never mentions component cards");
+  assert.match(AIDEN_DESIGN_SKILL.instructions, /\.aiden\/canvas\/setup\.tsx/u, "skill teaches setup.tsx");
+  assert.match(AIDEN_DESIGN_SKILL.instructions, /MemoryRouter/u, "skill teaches router wrapper in setup.tsx (m13)");
   for (const text of [
     designModePromptSection(false, "limited"),
     designModePromptSection(true, "limited"),

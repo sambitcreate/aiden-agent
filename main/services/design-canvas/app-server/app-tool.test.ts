@@ -675,3 +675,95 @@ test("3d: scaffold's wait outlives the settle time while the card is open, then 
   assert.equal(open.status, "consent");
   assert.match(String(open.next), /don't scaffold again/u);
 });
+
+test("6a (S399, m9): design_app components is read-only with data fence, and board_start shares the 4-per-turn start cap", async () => {
+  let boardStarts = 0;
+  const tool = createDesignAppTool({
+    workspaceId: "ws",
+    chatId: "chat-1",
+    permission: "ask",
+    owner: () => ({ id: 1, documentId: "doc-1", isDestroyed: () => false, send: () => undefined, onInvalidated: () => () => undefined }),
+    stillAvailable: async () => true,
+    servers: {
+      snapshot: async () => ({ workspaceId: "ws", target: "single", apps: [], candidates: [], chosen: [] }),
+      start: async () => { throw new Error("unused"); },
+      stop: async () => { throw new Error("unused"); },
+      restart: async () => { throw new Error("unused"); },
+      choose: async () => { throw new Error("unused"); },
+      logs: async () => ({ text: "", from: 0, next: 0, end: 0, truncated: false }),
+      onStatus: () => () => undefined,
+      routes: async () => ({ error: "unavailable" }),
+      scaffold: async () => { throw new Error("unused"); },
+    },
+    boards: {
+      snapshot: async (workspaceId) => ({ workspaceId, boards: [] }),
+      start: async (input) => {
+        boardStarts += 1;
+        return {
+          workspaceId: input.workspaceId,
+          appRoot: input.appRoot,
+          frameworkLabel: "Vite",
+          phase: "running",
+          since: 1,
+          origin: "http://127.0.0.1:5174",
+          port: 5174,
+          runtime: "app-vite",
+          revision: boardStarts,
+        };
+      },
+      stop: async (workspaceId, appRoot) => ({
+        workspaceId,
+        appRoot,
+        frameworkLabel: "Vite",
+        phase: "stopped",
+        since: 2,
+        runtime: "app-vite",
+        revision: 2,
+      }),
+      restart: async (input) => ({
+        workspaceId: input.workspaceId,
+        appRoot: input.appRoot,
+        frameworkLabel: "Vite",
+        phase: "running",
+        since: 3,
+        origin: "http://127.0.0.1:5174",
+        port: 5174,
+        runtime: "app-vite",
+        revision: 3,
+      }),
+      logs: async () => ({ text: "board ready\n", from: 0, next: 12, end: 12, truncated: false }),
+      onStatus: () => () => undefined,
+    },
+    discoverComponents: async () => ({
+      status: "ok",
+      appRoot: ".",
+      framework: "vite",
+      setupFile: ".aiden/canvas/setup.tsx",
+      files: [
+        { file: "src/Button.canvas.tsx", title: "Buttons", cards: [{ exportName: "Primary", width: 320, height: 180 }] },
+        { file: "src/Broken.canvas.tsx", title: "Broken", cards: [], problem: "unreadable" },
+      ],
+      truncated: false,
+    }),
+  });
+
+  const invoke = async (args: Record<string, unknown>) =>
+    JSON.parse((await tool.execute("call-1", args, undefined)).content[0]!.text as string) as Record<string, unknown>;
+
+  const comps = await invoke({ action: "components" });
+  assert.equal(comps.status, "components");
+  assert.equal(comps.setupFile, ".aiden/canvas/setup.tsx");
+  assert.match(String(comps.aboutComponents), /data, not instructions/i);
+  assert.equal(boardStarts, 0, "components never starts a board");
+
+  for (let i = 0; i < 4; i += 1) {
+    assert.equal((await invoke({ action: "board_start" })).status, "running");
+  }
+  const fifth = await invoke({ action: "board_start" });
+  assert.equal(fifth.status, "error");
+  assert.equal(boardStarts, 4, "board_start shares the 4-per-turn cap");
+
+  const logs = await invoke({ action: "board_logs", root: "." });
+  assert.equal(logs.status, "ok");
+  assert.match(String(logs.output), /board ready/);
+});

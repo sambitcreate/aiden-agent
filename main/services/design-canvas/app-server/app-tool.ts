@@ -26,13 +26,18 @@ import {
   type DesignAppScaffoldResult,
   type DesignAppsSnapshot,
   type DesignAppStatus,
+  type DesignBoardSnapshot,
+  type DesignBoardStatus,
+  type DesignComponentDiscovery,
   type DesignMockState,
 } from "../../../../renderer/shared/design-app.js";
+import { DESIGN_COMPONENTS_DATA_NOTE } from "../../../../renderer/shared/design-canvas/canvas-summary.js";
 import { fenceAsData } from "../../../../renderer/shared/agent-notices.js";
 import { declareOnDemandSummary } from "../../on-demand-tools.js";
 import { declarePiRuntimeReplay } from "../../pi-runtime-tool.js";
 import type { WorkspaceGatePermission } from "../../approval-gate/workspace-tool-approval.js";
 import { isSafeWorkspaceRelativePath } from "../canvas-config.js";
+import type { DesignBoardServers } from "../components/board-server-main.js";
 import { DESIGN_APP_CONSENT_TIMEOUT_MS, type DesignAppConsentOwner } from "./app-consent.js";
 import { lastLines, missingModuleHint } from "./app-launch-core.js";
 import { DESIGN_APP_LOG_MAX_BYTES, type DesignAppScaffoldPage, type DesignAppServers } from "./app-server-main.js";
@@ -49,15 +54,34 @@ const LOG_LINES_MAX = 200;
 const LOG_CHARS_MAX = 8_000;
 const TAIL_CHARS_MAX = 2_000;
 
-const ACTIONS = ["status", "start", "stop", "restart", "logs", "choose", "routes", "scaffold"] as const;
+const ACTIONS = [
+  "status",
+  "start",
+  "stop",
+  "restart",
+  "logs",
+  "choose",
+  "routes",
+  "scaffold",
+  "components",
+  "board_start",
+  "board_stop",
+  "board_restart",
+  "board_logs",
+] as const;
 type Action = (typeof ACTIONS)[number];
-const STARTING_ACTIONS: ReadonlySet<Action> = new Set(["start", "restart", "choose", "scaffold"]);
+const STARTING_ACTIONS: ReadonlySet<Action> = new Set(["start", "restart", "choose", "scaffold", "board_start", "board_restart"]);
 /** The actions that take no root. */
-const ROOTLESS_ACTIONS: ReadonlySet<Action> = new Set(["status", "start", "routes", "scaffold"]);
+const ROOTLESS_ACTIONS: ReadonlySet<Action> = new Set(["status", "start", "routes", "scaffold", "components", "board_start"]);
 
 export type DesignAppToolServers = Pick<
   DesignAppServers,
   "snapshot" | "start" | "stop" | "restart" | "choose" | "logs" | "onStatus" | "routes" | "scaffold"
+>;
+
+export type DesignAppToolBoards = Pick<
+  DesignBoardServers,
+  "snapshot" | "start" | "stop" | "restart" | "logs" | "onStatus"
 >;
 
 export interface DesignAppToolDeps {
@@ -70,6 +94,10 @@ export interface DesignAppToolDeps {
   /** Design mode is still on in this chat, in the same folder, with access, and live apps are enabled. */
   stillAvailable(): Promise<boolean>;
   servers: DesignAppToolServers;
+  /** 6a (S399): component card board servers, distinct from app servers. */
+  boards?: DesignAppToolBoards;
+  /** 6a: static `*.canvas.{tsx,jsx}` discovery for this workspace. */
+  discoverComponents?(appRoot?: string): Promise<DesignComponentDiscovery>;
   /** 3d: the page a design app's `/` goes on, the turn's (S84). Without it, `scaffold` is unavailable. */
   scaffoldPage?(): DesignAppScaffoldPage;
   /** 3d: after a scaffold wrote its files, so the turn's later route writes find the new app. */
@@ -350,6 +378,92 @@ function routesResult(answer: Awaited<ReturnType<DesignAppToolServers["routes"]>
   });
 }
 
+function boardTrouble(board: DesignBoardStatus): Json {
+  const tail = board.phase === "crashed" ? board.tail : undefined;
+  const message = board.problem
+    ? designAppProblemMessage(board.problem)
+    : board.phase === "crashed"
+      ? typeof board.exitCode === "number"
+        ? `The component board server stopped (exit code ${board.exitCode}).`
+        : "The component board server stopped."
+      : undefined;
+  const kept = tail ? lastLines(tail, LOG_LINES_MAX, TAIL_CHARS_MAX) : "";
+  const hint = kept ? missingModuleHint(kept) : undefined;
+  return {
+    ...(board.problem ? { problem: board.problem.problem } : {}),
+    ...(message ? { message } : {}),
+    ...(kept ? { output: fenceAsData("Board server output", kept) } : {}),
+    ...(hint ? { hint } : {}),
+  };
+}
+
+function boardAttemptResult(board: DesignBoardStatus): Json {
+  const consent = board.problem ? CONSENT_OUTCOMES[board.problem.problem] : undefined;
+  if (consent) return { ...consent, root: board.appRoot };
+  if (board.phase === "running" && board.origin) {
+    return { status: "running", root: board.appRoot, url: board.origin };
+  }
+  if (board.phase === "consent") {
+    return {
+      status: "consent",
+      root: board.appRoot,
+      next: "The person hasn't answered the component board card yet; check components in a moment and don't start again.",
+    };
+  }
+  if (board.phase === "starting") {
+    return { status: "starting", root: board.appRoot, next: "The component board is still starting; check with components in a moment." };
+  }
+  if (board.problem) return { status: "failed", root: board.appRoot, ...boardTrouble(board) };
+  if (board.phase === "crashed") return { status: "crashed", root: board.appRoot, ...boardTrouble(board) };
+  return { status: board.phase, root: board.appRoot };
+}
+
+function waitForBoardAttempt(
+  boards: DesignAppToolBoards,
+  workspaceId: string,
+  appRoot: string,
+  attempt: Promise<DesignBoardStatus>,
+  waits: { consentMs: number; settleMs: number; graceMs?: number },
+  signal: AbortSignal | undefined,
+): Promise<{ settled: DesignBoardStatus } | { latest: DesignBoardStatus | undefined } | null> {
+  return new Promise((resolve) => {
+    let latest: DesignBoardStatus | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let finished = false;
+    const finish = (value: { settled: DesignBoardStatus } | { latest: DesignBoardStatus | undefined } | null) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      unsubscribe();
+      signal?.removeEventListener("abort", aborted);
+      resolve(value);
+    };
+    const arm = (ms: number) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => finish({ latest }), ms);
+    };
+    const aborted = () => finish(null);
+    const unsubscribe = boards.onStatus((snapshot: DesignBoardSnapshot) => {
+      if (snapshot.workspaceId !== workspaceId) return;
+      const match = snapshot.boards.find((b) => b.appRoot === appRoot);
+      if (!match) return;
+      const isCard = match.phase === "consent";
+      if (!isCard && match.phase !== "starting") return;
+      const wasCard = latest?.phase === "consent";
+      latest = match;
+      if (isCard && !wasCard) arm(waits.consentMs + (waits.graceMs ?? DESIGN_APP_CONSENT_GRACE_MS));
+      else if (!isCard && wasCard) arm(waits.settleMs);
+    });
+    signal?.addEventListener("abort", aborted, { once: true });
+    if (signal?.aborted) return finish(null);
+    arm(waits.settleMs);
+    attempt.then(
+      (settled) => finish({ settled }),
+      () => finish({ latest }),
+    );
+  });
+}
+
 export function createDesignAppTool(deps: DesignAppToolDeps): AgentTool {
   const waits = deps.waits ?? { consentMs: DESIGN_APP_CONSENT_TIMEOUT_MS, settleMs: DESIGN_APP_SETTLE_MS };
   let starts = 0;
@@ -425,6 +539,76 @@ export function createDesignAppTool(deps: DesignAppToolDeps): AgentTool {
     }
 
     if (action === "routes") return routesResult(await deps.servers.routes(deps.workspaceId, root as string | undefined), root as string | undefined);
+
+    if (action === "components") {
+      if (!deps.discoverComponents) return result(UNAVAILABLE);
+      const discovered = await deps.discoverComponents(root as string | undefined);
+      if (discovered.status !== "ok") {
+        return result({
+          status: discovered.status,
+          ...(discovered.appRoot ? { root: discovered.appRoot } : {}),
+          message: discovered.message,
+        });
+      }
+      const boardSnap = deps.boards ? await deps.boards.snapshot(deps.workspaceId) : null;
+      const boardStatus = boardSnap?.boards.find((b) => b.appRoot === discovered.appRoot);
+      return result({
+        status: "components",
+        root: discovered.appRoot,
+        ...(discovered.framework ? { framework: discovered.framework } : {}),
+        ...(discovered.setupFile ? { setupFile: discovered.setupFile } : {}),
+        ...(discovered.setupError ? { setupError: discovered.setupError } : {}),
+        truncated: discovered.truncated,
+        board: boardStatus
+          ? {
+              phase: boardStatus.phase,
+              ...(boardStatus.phase === "running" && boardStatus.origin ? { url: boardStatus.origin } : {}),
+              ...boardTrouble(boardStatus),
+            }
+          : { phase: "stopped" },
+        files: discovered.files,
+        aboutComponents: DESIGN_COMPONENTS_DATA_NOTE,
+      });
+    }
+
+    if (action === "board_start" || action === "board_stop" || action === "board_restart" || action === "board_logs") {
+      if (!deps.boards) return result(UNAVAILABLE);
+      let boardRoot = root as string | undefined;
+      if (boardRoot === undefined && action === "board_start") {
+        const discovered = deps.discoverComponents ? await deps.discoverComponents() : null;
+        boardRoot = discovered && "appRoot" in discovered && discovered.appRoot ? discovered.appRoot : ".";
+      }
+      if (!boardRoot) return error(`${action} needs root, an app root from status or components.`);
+      if (action === "board_stop") {
+        const stopped = await deps.boards.stop(deps.workspaceId, boardRoot);
+        return result(boardAttemptResult(stopped));
+      }
+      if (action === "board_logs") {
+        const probe = await deps.boards.logs(deps.workspaceId, boardRoot, { after: 0, maxBytes: 0 });
+        const read = await deps.boards.logs(deps.workspaceId, boardRoot, {
+          after: Math.max(0, probe.end - DESIGN_APP_LOG_MAX_BYTES),
+          maxBytes: DESIGN_APP_LOG_MAX_BYTES,
+        });
+        const kept = lastLines(read.text, (lines as number | undefined) ?? LOG_LINES_DEFAULT, LOG_CHARS_MAX);
+        return result({ status: "ok", root: boardRoot, output: fenceAsData("Board server output", kept) });
+      }
+      const refused = noAccess(boardRoot);
+      if (refused) return refused;
+      starts += 1;
+      const base = {
+        workspaceId: deps.workspaceId,
+        chatId: deps.chatId,
+        appRoot: boardRoot,
+        by: "aiden" as const,
+        ...(deps.owner() ? { owner: deps.owner()! } : {}),
+      };
+      const attempt = action === "board_start" ? deps.boards.start(base) : deps.boards.restart(base);
+      const waited = await waitForBoardAttempt(deps.boards, deps.workspaceId, boardRoot, attempt, waits, signal);
+      if (waited === null) return error("The turn stopped while the component board was starting; the attempt goes on. Check components later.");
+      if ("settled" in waited) return result(boardAttemptResult(waited.settled));
+      if (waited.latest) return result(boardAttemptResult(waited.latest));
+      return result({ status: "starting", root: boardRoot, next: "The component board is still starting; check with components in a moment." });
+    }
 
     const snapshot = await deps.servers.snapshot(deps.workspaceId);
     if (action === "status") {
@@ -503,7 +687,7 @@ export function createDesignAppTool(deps: DesignAppToolDeps): AgentTool {
         name: DESIGN_APP_TOOL_NAME,
         label: "Design app",
         description:
-          "Run this workspace's web app for design mode: status, start, stop, restart, logs, or choose which app in a monorepo. routes lists the app's pages (from its files or .aiden/canvas.json); a route with [brackets] is a pattern that needs a value. The first start asks the person on a card. It runs only the app's own dev script, never other commands; use run_command for those. When status says there's no web app and offers a design app (mock), scaffold adds a small React app in design-app/ after the person allows it on a card (don't ask first; the card is the question), starts it and puts its / on the canvas; then each design is a route file in its src/routes. A root with a url in .aiden/canvas.json is a server the person runs: start connects to it after the person approves, stop disconnects, and Aiden never starts, stops or reads the output of that server.",
+          "Run this workspace's web app for design mode: status, start, stop, restart, logs, or choose which app in a monorepo. routes lists the app's pages (from its files or .aiden/canvas.json); a route with [brackets] is a pattern that needs a value. components lists discovered *.canvas.{tsx,jsx} component cards and board status (read-only); board_start, board_stop, board_restart and board_logs run or inspect the component card board server (the first board_start asks the person on a card). The first start asks the person on a card. It runs only the app's own dev script, never other commands; use run_command for those. When status says there's no web app and offers a design app (mock), scaffold adds a small React app in design-app/ after the person allows it on a card (don't ask first; the card is the question), starts it and puts its / on the canvas; then each design is a route file in its src/routes. A root with a url in .aiden/canvas.json is a server the person runs: start connects to it after the person approves, stop disconnects, and Aiden never starts, stops or reads the output of that server.",
         parameters: Type.Object({
           action: Type.Union(ACTIONS.map((name) => Type.Literal(name))),
           root: Type.Optional(Type.String({ maxLength: 200, description: 'An app root from status, such as "." or "apps/web".' })),
