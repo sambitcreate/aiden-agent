@@ -259,7 +259,7 @@ export function ApprovalRulesSettingsView(props: ApprovalRulesSettingsViewProps)
               title={`Allowed on this ${computer}`}
               hint={
                 <InfoHint topic="what you allowed">
-                  {capabilities.computerUse ? "Commands, file changes and Computer Use" : "Commands and file changes"} you allowed for a workspace, a Bot or a chat. Remove one to be asked again.
+                  {capabilities.computerUse ? "Commands, file changes and Computer Use" : "Commands and file changes"} you allowed for a workspace, a Bot or a chat. Remove one to be asked again in Ask and Auto; Never ask goes ahead without them.
                 </InfoHint>
               }
             >
