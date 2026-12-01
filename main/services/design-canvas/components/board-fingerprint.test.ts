@@ -72,3 +72,38 @@ test("refuses symlinked or oversized config file with launch-file-unreadable", a
   const bigRes = await readBoardSurface(ws, ".");
   assert.deepEqual(bigRes, { problem: "launch-file-unreadable", file: "vite.config.ts" });
 });
+
+test("6b bundled-vite skips vite.config.*, hashes confined relative tsconfig extends chain, and incorporates bundledLockHash", async (t) => {
+  const ws = await tempDir("aiden-board-fp-next-");
+  t.after(async () => {
+    await rm(ws, { recursive: true, force: true });
+  });
+
+  await writeFile(path.join(ws, "package.json"), JSON.stringify({ name: "next-app", dependencies: { next: "15.3.0", react: "19.0.0" } }));
+  await writeFile(path.join(ws, "vite.config.ts"), "export default { a: 1 };\n");
+  await writeFile(path.join(ws, "tsconfig.base.json"), JSON.stringify({ compilerOptions: { baseUrl: "." } }));
+  await writeFile(path.join(ws, "tsconfig.json"), JSON.stringify({ extends: "./tsconfig.base.json", compilerOptions: { paths: { "@/*": ["./src/*"] } } }));
+
+  const r1 = await readBoardSurface(ws, ".", { runtime: "bundled-vite", bundledLockHash: "aaaaaaaaaaaaaaaa" });
+  assert.ok("fingerprint" in r1);
+  assert.equal(r1.launchFiles.includes("vite.config.ts"), false, "bundled-vite must skip vite.config.*");
+  assert.equal(r1.launchFiles.includes("tsconfig.json"), true);
+  assert.equal(r1.launchFiles.includes("tsconfig.base.json"), true, "confined relative extends file is hashed and listed");
+
+  // Editing vite.config.ts does NOT change bundled-vite fingerprint
+  await writeFile(path.join(ws, "vite.config.ts"), "export default { a: 2 };\n");
+  const r2 = await readBoardSurface(ws, ".", { runtime: "bundled-vite", bundledLockHash: "aaaaaaaaaaaaaaaa" });
+  assert.ok("fingerprint" in r2);
+  assert.equal(r2.fingerprint, r1.fingerprint);
+
+  // Editing tsconfig.base.json DOES change bundled-vite fingerprint
+  await writeFile(path.join(ws, "tsconfig.base.json"), JSON.stringify({ compilerOptions: { baseUrl: "./src" } }));
+  const r3 = await readBoardSurface(ws, ".", { runtime: "bundled-vite", bundledLockHash: "aaaaaaaaaaaaaaaa" });
+  assert.ok("fingerprint" in r3);
+  assert.notEqual(r3.fingerprint, r1.fingerprint);
+
+  // Changing bundledLockHash DOES change bundled-vite fingerprint
+  const r4 = await readBoardSurface(ws, ".", { runtime: "bundled-vite", bundledLockHash: "bbbbbbbbbbbbbbbb" });
+  assert.ok("fingerprint" in r4);
+  assert.notEqual(r4.fingerprint, r3.fingerprint);
+});

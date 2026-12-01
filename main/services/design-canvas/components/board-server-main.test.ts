@@ -4,7 +4,7 @@
 // zero analytics calls (6a, S393, S394, S408, S411, S412, m7, m-G, R3 note 4).
 
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -203,6 +203,7 @@ test("never auto-starts, checks pre-card refusals, persists board consent, track
   // Restore valid runtime -> first start shows consent card, persists record, starts server
   runtimeResult = {
     ok: true,
+    runtime: "app-vite",
     node: "/usr/local/bin/node",
     nodeVersion: "22.23.4",
     viteEntry: "/ws/node_modules/vite/dist/node/index.js",
@@ -364,6 +365,7 @@ async function makeLifecycleHarness(
     detect: async () => ({ apps: [detectedApp], candidates: [detectedApp], rootConfig: null } as never),
     resolveRuntime: async () => ({
       ok: true,
+      runtime: "app-vite",
       node: "/usr/local/bin/node",
       nodeVersion: "22.23.4",
       viteEntry: "/ws/node_modules/vite/dist/node/index.js",
@@ -576,4 +578,187 @@ test("Main m4-R2 + M6: forgetWorkspace during deferred choosePort (pre-job) and 
   assert.ok(h2.stoppedJobs.includes(jobId));
   assert.equal(existsSync(workspaceBoardCacheDir(h2.userData, "ws-1")), false);
   assert.equal(h2.server.statusOf("ws-1", "."), undefined);
+});
+
+test("6b M1: bundled-vite always prompts with installCommand + packages when needsInstall is true, and refuses readiness flip without installCommand", async (t) => {
+  const tmp = await tempDir("aiden-board-6b-m1-");
+  const ws = path.join(tmp, "ws");
+  const userData = path.join(tmp, "userData");
+  t.after(async () => {
+    await rm(tmp, { recursive: true, force: true });
+  });
+  await mkdir(ws, { recursive: true });
+  await mkdir(userData, { recursive: true });
+
+  const records = createDesignAppRecords(() => path.join(userData, "design-app-records.json"));
+  // Pre-seed stored consent WITH installShown: true and matching fingerprint & runtime!
+  await records.approveBoardShown("ws-1", ".", { runtime: "bundled-vite", installShown: true }, "fp-next", "fp-next");
+
+  const nextApp: DetectedApp = {
+    root: ".",
+    kind: "web",
+    reason: "ok",
+    installRoot: ".",
+    framework: "next",
+    script: "dev",
+    scripts: ["dev"],
+    usesReact: true,
+    installed: true,
+    packageManager: { name: "npm", source: "lockfile", lockfile: "package-lock.json", lockfileLevelsUp: 0 },
+  };
+
+  const fakeSpec = {
+    lockHash: "0123456789abcdef",
+    packages: [
+      { name: "vite", version: "8.3.5" },
+      { name: "@vitejs/plugin-react", version: "6.0.3" },
+    ],
+    viteVersion: "8.3.5",
+    pluginReactVersion: "6.0.3",
+    files: { packageJson: "{}", packageLockJson: "{}", npmrc: "ignore-scripts=true\n" },
+    shimsDir: "/app/resources/design-board-runner/shims/next",
+  };
+
+  const consentRequests: Array<Record<string, unknown>> = [];
+  let consentAnswer: "allow" | "decline" = "decline";
+  let installCalls = 0;
+  let verifyFlipToNotReady = false;
+  let runtimeNeedsInstall = true;
+  let spawnedConfigJson: Record<string, unknown> | null = null;
+  const jobs = new Map<string, { view: DesignJobView; tail: string }>();
+
+  const server = createDesignBoardServers({
+    jobs: {
+      startDesign(input) {
+        const cfgIdx = input.argv.args.indexOf("--config");
+        if (cfgIdx >= 0) {
+          spawnedConfigJson = JSON.parse(readFileSync(input.argv.args[cfgIdx + 1]!, "utf8")) as Record<string, unknown>;
+        }
+        const id = "next-job-1";
+        const view = {
+          id,
+          workspaceId: input.workspaceId,
+          command: input.display,
+          description: input.description,
+          cwd: input.cwd,
+          state: "running",
+          startedAt: Date.now(),
+          outputBytes: 0,
+          exitCode: null,
+        } as unknown as DesignJobView;
+        jobs.set(id, { view, tail: `AIDEN_BOARD_READY {"origin":"http://127.0.0.1:5174","port":5174}\n` });
+        return view;
+      },
+      async stopDesign(jobId) {
+        const rec = jobs.get(jobId)!;
+        rec.view = { ...rec.view, state: "stopped" } as DesignJobView;
+        return rec.view;
+      },
+      getDesign: (jobId) => jobs.get(jobId)?.view,
+      designTail: (jobId) => jobs.get(jobId)?.tail ?? "",
+      designSockets: async (ids) => new Map(ids.map((id) => [id, { ok: true, sockets: [{ address: "127.0.0.1", port: 5174 }] }])),
+      readDesignLog: async () => ({ text: "", from: 0, next: 0, end: 0, truncated: false }),
+    },
+    onJobChange: () => () => {},
+    detect: async () => ({ apps: [nextApp], candidates: [nextApp], rootConfig: null } as never),
+    resolveRuntime: async () => ({
+      ok: true,
+      runtime: "bundled-vite",
+      node: "/usr/local/bin/node",
+      nodeVersion: "22.23.4",
+      npm: "/usr/local/bin/npm",
+      viteMajor: 8,
+      reactMajor: 19,
+      spec: fakeSpec,
+      runtimeDir: path.join(userData, "design-board-runtime", fakeSpec.lockHash),
+      ...(runtimeNeedsInstall
+        ? {}
+        : {
+            readyRuntime: {
+              viteEntry: "/rt/node_modules/vite/dist/node/index.js",
+              reactPluginEntry: "/rt/node_modules/@vitejs/plugin-react/dist/index.js",
+              nodeModulesDir: "/rt/node_modules",
+            },
+          }),
+      needsInstall: runtimeNeedsInstall,
+    }),
+    fingerprint: async () => ({
+      fingerprint: "fp-next",
+      launchFiles: ["tsconfig.json"],
+      packageName: "next-demo",
+      dirs: { app: ws, ids: { app: "1:1" } },
+    }),
+    discoverSetup: async () => ({}),
+    dirsUnchanged: async () => true,
+    installBundledRuntime: async () => {
+      installCalls += 1;
+      return {
+        ok: true,
+        runtimeDir: path.join(userData, "design-board-runtime", fakeSpec.lockHash),
+        viteEntry: "/rt/node_modules/vite/dist/node/index.js",
+        reactPluginEntry: "/rt/node_modules/@vitejs/plugin-react/dist/index.js",
+        nodeModulesDir: "/rt/node_modules",
+      };
+    },
+    verifyBundledRuntimeReady: async () =>
+      verifyFlipToNotReady
+        ? { ready: false }
+        : {
+            ready: true,
+            viteEntry: "/rt/node_modules/vite/dist/node/index.js",
+            reactPluginEntry: "/rt/node_modules/@vitejs/plugin-react/dist/index.js",
+            nodeModulesDir: "/rt/node_modules",
+          },
+    records,
+    choosePort: async () => 5174,
+    consent: {
+      async request(input) {
+        consentRequests.push(input.request as Record<string, unknown>);
+        return consentAnswer;
+      },
+      forgetDecline() {},
+      closeAll() {},
+      isDeclined: () => false,
+    },
+    views: { visible: () => 1, onPresence: () => () => {} },
+    workspace: async () => ({ id: "ws-1", path: ws, permission: "full" as const }),
+    gate: { admit: () => ({ release() {}, signal: new AbortController().signal }) },
+    recoveryReady: Promise.resolve(true),
+    launchEnv: () => ({ env: { PATH: "/usr/bin" }, providerKeys: [] }),
+    userDataDir: () => userData,
+    runnerPath: () => "/app/build/main/design-board-runner.mjs",
+    enabled: () => true,
+    platform: "darwin",
+  });
+  t.after(() => server.dispose());
+
+  // 1) Even with stored consent (installShown: true + matching fp), needsInstall: true MUST prompt with reason: "install"!
+  const declined = await server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: makeFakeOwner() });
+  assert.equal(declined.problem?.problem, "consent-declined");
+  assert.equal(consentRequests.length, 1);
+  assert.equal(consentRequests[0]!.reason, "install");
+  assert.equal(consentRequests[0]!.runtime, "bundled-vite");
+  assert.equal(consentRequests[0]!.installCommand, "npm ci --ignore-scripts --no-audit --no-fund");
+  assert.deepEqual(consentRequests[0]!.packages, fakeSpec.packages);
+  assert.equal(installCalls, 0, "installer must NOT run when consent is declined");
+
+  // 2) Allowing installs and spawns with mode: "bundled-vite" + shimsDir + reactPluginEntry + runtimeNodeModulesDir
+  consentAnswer = "allow";
+  const running = await server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: makeFakeOwner() });
+  assert.equal(running.phase, "running");
+  assert.equal(running.runtime, "bundled-vite");
+  assert.equal(installCalls, 1);
+  assert.equal(spawnedConfigJson?.mode, "bundled-vite");
+  assert.equal(spawnedConfigJson?.shimsDir, fakeSpec.shimsDir);
+  assert.equal(spawnedConfigJson?.reactPluginEntry, "/rt/node_modules/@vitejs/plugin-react/dist/index.js");
+  assert.equal(spawnedConfigJson?.runtimeNodeModulesDir, "/rt/node_modules");
+
+  await server.stop("ws-1", ".");
+
+  // 3) M1 readiness flip: runtime reported ready before card (so card skipped), then verifyBundledRuntimeReady returns false -> refuse interrupted, NEVER install!
+  runtimeNeedsInstall = false;
+  verifyFlipToNotReady = true;
+  const flipped = await server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: makeFakeOwner() });
+  assert.equal(flipped.problem?.problem, "interrupted");
+  assert.equal(installCalls, 1, "readiness flip without installCommand card must never run installer");
 });

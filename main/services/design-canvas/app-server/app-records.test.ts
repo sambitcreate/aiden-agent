@@ -183,15 +183,35 @@ test("a 17th approved root drops the oldest attach and no consent", async (t) =>
   assert.equal((await records.consentOf("ws", "apps/a0"))?.fingerprint, "F", "consents are capped on their own");
 });
 
-test("6a (S411, n-C): boardConsentOf/approveBoardShown/boardPortOf round-trip, reject non-app-vite runtimes, and clear on forgetWorkspace", async (t) => {
+test("6a/6b (S411, S423): boardConsentOf/approveBoardShown/boardPortOf round-trip app-vite & bundled-vite, reject unknown runtimes, and clear on forgetWorkspace", async (t) => {
   const file = await recordsFile(t);
   const records = createDesignAppRecords(() => file);
   assert.equal(await records.approveBoardShown("ws", ".", { runtime: "app-vite", installShown: false }, "fp1", "fp2"), false);
   assert.equal(await records.approveBoardShown("ws", ".", { runtime: "app-vite", installShown: false }, "fp1", "fp1"), true);
   assert.equal((await records.boardConsentOf("ws", "."))?.fingerprint, "fp1");
+  assert.equal((await records.boardConsentOf("ws", "."))?.runtime, "app-vite");
+
+  assert.equal(await records.approveBoardShown("ws", "apps/next", { runtime: "bundled-vite", installShown: true }, "fp-next", "fp-next"), true);
+  assert.deepEqual(
+    {
+      fingerprint: (await records.boardConsentOf("ws", "apps/next"))?.fingerprint,
+      runtime: (await records.boardConsentOf("ws", "apps/next"))?.runtime,
+      installShown: (await records.boardConsentOf("ws", "apps/next"))?.installShown,
+    },
+    { fingerprint: "fp-next", runtime: "bundled-vite", installShown: true },
+  );
+
+  // Unknown runtime persisted on disk is rejected when reading back.
+  const raw = JSON.parse(await readFile(file, "utf8")) as { workspaces: { ws: { boards: Record<string, unknown> } } };
+  raw.workspaces.ws.boards["apps/bad"] = { fingerprint: "fp-bad", runtime: "webpack", installShown: false, at: Date.now() };
+  await writeFile(file, JSON.stringify(raw, null, 2));
+  assert.equal(await records.boardConsentOf("ws", "apps/bad"), undefined);
+  assert.equal((await records.boardConsentOf("ws", "apps/next"))?.runtime, "bundled-vite");
+
   await records.setBoardPort("ws", ".", 5174);
   assert.equal(await records.boardPortOf("ws", "."), 5174);
   await records.forgetWorkspace("ws");
   assert.equal(await records.boardConsentOf("ws", "."), undefined);
+  assert.equal(await records.boardConsentOf("ws", "apps/next"), undefined);
   assert.equal(await records.boardPortOf("ws", "."), undefined);
 });

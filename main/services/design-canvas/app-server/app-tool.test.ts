@@ -769,3 +769,69 @@ test("6a (S399, m9): design_app components is read-only with data fence, and boa
   assert.equal(logs.status, "ok");
   assert.match(String(logs.output), /board ready/);
 });
+
+test("6b m1: board_start transitioning consent -> installing returns status installing instead of unanswered consent", async () => {
+  const listeners = new Set<(snap: { workspaceId: string; boards: Array<Record<string, unknown>> }) => void>();
+  const tool = createDesignAppTool({
+    workspaceId: "ws",
+    chatId: "chat-1",
+    permission: "ask",
+    owner: () => ({ id: 1, documentId: "doc-1", isDestroyed: () => false, send: () => undefined, onInvalidated: () => () => undefined }),
+    stillAvailable: async () => true,
+    waits: { consentMs: 80, settleMs: 30, graceMs: 10 },
+    servers: {
+      snapshot: async () => ({ workspaceId: "ws", target: "single", apps: [], candidates: [], chosen: [] }),
+      start: async () => { throw new Error("unused"); },
+      stop: async () => { throw new Error("unused"); },
+      restart: async () => { throw new Error("unused"); },
+      choose: async () => { throw new Error("unused"); },
+      logs: async () => ({ text: "", from: 0, next: 0, end: 0, truncated: false }),
+      onStatus: () => () => undefined,
+      routes: async () => ({ error: "unavailable" }),
+      scaffold: async () => { throw new Error("unused"); },
+    },
+    boards: {
+      snapshot: async (workspaceId) => ({ workspaceId, boards: [] }),
+      start: () =>
+        new Promise(() => {
+          // Emit consent first, then transition to installing while install continues longer than settleMs.
+          setTimeout(() => {
+            for (const fn of listeners) {
+              fn({
+                workspaceId: "ws",
+                boards: [{ workspaceId: "ws", appRoot: ".", phase: "consent", since: 1, runtime: "bundled-vite", revision: 1 }],
+              });
+            }
+          }, 5);
+          setTimeout(() => {
+            for (const fn of listeners) {
+              fn({
+                workspaceId: "ws",
+                boards: [{ workspaceId: "ws", appRoot: ".", phase: "installing", since: 2, runtime: "bundled-vite", revision: 2 }],
+              });
+            }
+          }, 15);
+        }),
+      stop: async () => { throw new Error("unused"); },
+      restart: async () => { throw new Error("unused"); },
+      logs: async () => ({ text: "", from: 0, next: 0, end: 0, truncated: false }),
+      onStatus: (fn) => {
+        listeners.add(fn as never);
+        return () => listeners.delete(fn as never);
+      },
+    },
+    discoverComponents: async () => ({
+      status: "ok",
+      appRoot: ".",
+      framework: "next",
+      files: [],
+      truncated: false,
+    }),
+  });
+
+  const first = (await tool.execute("call-1", { action: "board_start", root: "." }, undefined)).content[0]!;
+  const res = JSON.parse("text" in first ? first.text : "") as Record<string, unknown>;
+  assert.equal(res.status, "installing");
+  assert.equal(res.root, ".");
+  assert.match(String(res.next), /installing the component board runtime/i);
+});

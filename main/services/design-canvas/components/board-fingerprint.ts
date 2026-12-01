@@ -7,10 +7,13 @@
 import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import path from "node:path";
+import type { DesignBoardRuntime } from "../../../../renderer/shared/design-app.js";
 import { isPathInside } from "../../../shared/path-containment.js";
+import { isProtectedCredentialPath } from "../../model-file-policy.js";
 import { readBounded } from "../app-server/app-detect.js";
 import { folderIdentity, hashBounded } from "../app-server/app-fingerprint.js";
 import { parsePackageJson } from "../app-server/app-server-core.js";
+import { readConfinedTsconfigChain } from "./tsconfig-paths-core.js";
 
 const RC_CAP = 1024 * 1024;
 const LOCK_CAP = 64 * 1024 * 1024;
@@ -20,13 +23,24 @@ const MAX_FILE_NAME = 200;
 const RC_FILES = [".npmrc", ".yarnrc", ".yarnrc.yml", "pnpm-workspace.yaml", ".pnpmfile.cjs", "bunfig.toml"] as const;
 const LOCKFILES = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"] as const;
 const CONFIG_EXTS = ["js", "mjs", "cjs", "ts", "mts", "cts"] as const;
-const CONFIG_BASES = ["vite.config", "postcss.config", "tailwind.config"] as const;
+const APP_VITE_CONFIG_BASES = ["vite.config", "postcss.config", "tailwind.config"] as const;
+const BUNDLED_VITE_CONFIG_BASES = ["postcss.config", "tailwind.config"] as const;
 const EXTRA_CONFIGS = ["tsconfig.json", "jsconfig.json", "aiden.mock.json"] as const;
 
-const BOARD_CONFIG_FILES = [
-  ...CONFIG_BASES.flatMap((base) => CONFIG_EXTS.map((ext) => `${base}.${ext}`)),
+const APP_VITE_BOARD_CONFIG_FILES = [
+  ...APP_VITE_CONFIG_BASES.flatMap((base) => CONFIG_EXTS.map((ext) => `${base}.${ext}`)),
   ...EXTRA_CONFIGS,
 ];
+
+const BUNDLED_VITE_BOARD_CONFIG_FILES = [
+  ...BUNDLED_VITE_CONFIG_BASES.flatMap((base) => CONFIG_EXTS.map((ext) => `${base}.${ext}`)),
+  ...EXTRA_CONFIGS,
+];
+
+export interface BoardSurfaceOptions {
+  runtime?: DesignBoardRuntime;
+  bundledLockHash?: string;
+}
 
 export interface BoardSurfaceRead {
   fingerprint: string;
@@ -60,16 +74,22 @@ export async function boardDirsUnchanged(dirs: BoardSurfaceRead["dirs"]): Promis
 export async function readBoardSurface(
   workspaceRoot: string,
   appRoot: string,
+  options: BoardSurfaceOptions = {},
 ): Promise<BoardSurfaceRead | BoardSurfaceProblem> {
   try {
-    return await readSurface(workspaceRoot, appRoot);
+    return await readSurface(workspaceRoot, appRoot, options);
   } catch (error) {
     if (error instanceof Refused) return error.result;
     throw error;
   }
 }
 
-async function readSurface(workspaceRoot: string, appRoot: string): Promise<BoardSurfaceRead> {
+async function readSurface(
+  workspaceRoot: string,
+  appRoot: string,
+  options: BoardSurfaceOptions,
+): Promise<BoardSurfaceRead> {
+  const runtime = options.runtime ?? "app-vite";
   const realRoot = await realpath(workspaceRoot);
   const relName = (absolute: string) => path.relative(realRoot, absolute).split(path.sep).join("/") || ".";
   const appDir = await realpath(appRoot === "." ? realRoot : path.join(realRoot, ...appRoot.split("/")));
@@ -122,7 +142,8 @@ async function readSurface(workspaceRoot: string, appRoot: string): Promise<Boar
   }
 
   // Board config files in appDir (and workspaceRoot tsconfig/tailwind/postcss when nested)
-  for (const name of BOARD_CONFIG_FILES) {
+  const configFiles = runtime === "bundled-vite" ? BUNDLED_VITE_BOARD_CONFIG_FILES : APP_VITE_BOARD_CONFIG_FILES;
+  for (const name of configFiles) {
     const abs = path.join(appDir, name);
     const res = await hashBounded(abs, RC_CAP);
     if ("missing" in res) continue;
@@ -136,11 +157,32 @@ async function readSurface(workspaceRoot: string, appRoot: string): Promise<Boar
       await hashFile(abs, RC_CAP, true);
     }
   }
+  if (runtime === "bundled-vite") {
+    const refused = (absPath: string) => {
+      const rel = relName(absPath);
+      if (!rel || rel.startsWith("..")) return false;
+      return isProtectedCredentialPath(rel, "file");
+    };
+    const chain = readConfinedTsconfigChain(realRoot, appDir, refused);
+    for (const cfgAbs of chain.configFiles) {
+      await hashFile(cfgAbs, RC_CAP, true);
+    }
+  }
 
   entries.sort(([a], [b]) => a.localeCompare(b));
-  const fingerprint = createHash("sha256")
-    .update(JSON.stringify({ version: 1, kind: "board", checkout: realRoot, appRoot, entries }))
-    .digest("hex");
+  const payload =
+    runtime === "bundled-vite"
+      ? {
+          version: 1,
+          kind: "board",
+          runtime,
+          ...(options.bundledLockHash ? { bundledLockHash: options.bundledLockHash } : {}),
+          checkout: realRoot,
+          appRoot,
+          entries,
+        }
+      : { version: 1, kind: "board", checkout: realRoot, appRoot, entries };
+  const fingerprint = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 
   const appInfo = await lstat(appDir, { bigint: true });
   return {

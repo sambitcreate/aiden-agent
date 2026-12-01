@@ -410,6 +410,13 @@ function boardAttemptResult(board: DesignBoardStatus): Json {
       next: "The person hasn't answered the component board card yet; check components in a moment and don't start again.",
     };
   }
+  if (board.phase === "installing") {
+    return {
+      status: "installing",
+      root: board.appRoot,
+      next: "Aiden is installing the component board runtime; check components in a moment.",
+    };
+  }
   if (board.phase === "starting") {
     return { status: "starting", root: board.appRoot, next: "The component board is still starting; check with components in a moment." };
   }
@@ -448,7 +455,7 @@ function waitForBoardAttempt(
       const match = snapshot.boards.find((b) => b.appRoot === appRoot);
       if (!match) return;
       const isCard = match.phase === "consent";
-      if (!isCard && match.phase !== "starting") return;
+      if (!isCard && match.phase !== "installing" && match.phase !== "starting") return;
       const wasCard = latest?.phase === "consent";
       latest = match;
       if (isCard && !wasCard) arm(waits.consentMs + (waits.graceMs ?? DESIGN_APP_CONSENT_GRACE_MS));

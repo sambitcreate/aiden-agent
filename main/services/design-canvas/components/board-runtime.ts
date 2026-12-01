@@ -1,13 +1,27 @@
 // Board runtime eligibility, workspace-confined package resolution, Vite 5-8 &
-// React >= 18 validation, Node-only engines.node check, and unpacked runner
-// path resolution (design mode v2 Phase 6a, S395, S407, S412, M-B, m-A, m-C).
+// React >= 18 validation, Next.js bundled-vite eligibility, Node-only engines.node
+// check, and unpacked runner path resolution (design mode v2 Phases 6a & 6b,
+// S395, S407, S412, S420, S422–S424, M-B, m-A, m-C, m10).
 
 import { access, lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import type { DesignAppProblem, FrameworkId } from "../../../../renderer/shared/design-app.js";
 import { isPathInside } from "../../../shared/path-containment.js";
+import { resolveExecutable } from "../../node-toolchain.js";
 import type { DetectedApp } from "../app-server/app-server-core.js";
-import { resolveDesignNode, type DesignNodeResolution } from "../app-server/app-toolchain.js";
+import {
+  defaultAppToolchainDeps,
+  resolveDesignNode,
+  type DesignNodeResolution,
+} from "../app-server/app-toolchain.js";
+import {
+  bundledRuntimeDir,
+  designBoardRunnerDir,
+  e2eDesignBoardNodeModules,
+  isBundledRuntimeReady,
+  readBundledRunnerSpec,
+  type BundledRunnerSpec,
+} from "./board-runtime-install.js";
 
 const VITE_FAMILY_FRAMEWORKS: ReadonlySet<FrameworkId> = new Set([
   "vite",
@@ -29,20 +43,43 @@ const VITE_CONFIG_FILES = [
 export const SUPPORTED_BOARD_VITE_MAJORS = { min: 5, max: 8 } as const;
 export const SUPPORTED_BOARD_REACT_MIN_MAJOR = 18;
 
-export type BoardRuntimeReady = {
-  ok: true;
-  node: string;
-  nodeVersion: string;
-  viteEntry: string;
-  viteMajor: number;
-  reactMajor: number;
-};
+export type BoardRuntimeReady =
+  | {
+      ok: true;
+      runtime: "app-vite";
+      node: string;
+      nodeVersion: string;
+      viteEntry: string;
+      viteMajor: number;
+      reactMajor: number;
+    }
+  | {
+      ok: true;
+      runtime: "bundled-vite";
+      node: string;
+      nodeVersion: string;
+      npm?: string;
+      viteMajor: number;
+      reactMajor: number;
+      spec: BundledRunnerSpec;
+      runtimeDir: string;
+      e2eNodeModules?: string;
+      readyRuntime?: {
+        viteEntry: string;
+        reactPluginEntry: string;
+        nodeModulesDir: string;
+      };
+      needsInstall: boolean;
+    };
 
 export type BoardRuntimeResult = BoardRuntimeReady | ({ ok: false } & DesignAppProblem);
 
 export type BoardRuntimeDeps = {
-  runtime?: { isPackaged: boolean; env: NodeJS.ProcessEnv };
+  runtime?: { isPackaged: boolean; env: NodeJS.ProcessEnv; resourcesPath?: string; appPath?: string };
+  userDataDir?: string;
+  runnerDir?: string;
   resolveNode?: () => Promise<DesignNodeResolution>;
+  resolveNpm?: (nodePath: string) => Promise<string | null>;
 };
 
 async function hasViteConfigFile(appDir: string): Promise<boolean> {
@@ -58,17 +95,19 @@ async function hasViteConfigFile(appDir: string): Promise<boolean> {
 }
 
 /**
- * 6a (S407, m-A): eligibility requires `usesReact === true` AND either 3d
- * `mock: true` OR (`framework ∈ VITE_FAMILY_FRAMEWORKS` AND a `vite.config.*`
- * exists in `appRoot`). Explicitly excludes classic Remix, vinxi TanStack Start,
- * `remix-3`, Next.js, CRA, and Gatsby.
+ * 6a/6b (S407, S420): resolves component board runtime support for an app root.
+ * - `"app-vite"`: 3d mock app or Vite-family React app with `vite.config.*`.
+ * - `"bundled-vite"`: Next.js React app (uses Aiden's bundled Vite + React plugin + Next shims).
+ * - `"not-react"`: non-React app (Vue, Svelte, Angular, Nuxt, plain Astro).
+ * - `"not-supported"`: CRA, Gatsby, classic Remix, vinxi TanStack Start, `remix-3`, or Vite-family without `vite.config.*`.
  */
-export async function isViteFamilyApp(
+export async function resolveBoardAppSupport(
   workspaceRoot: string,
   app: Pick<DetectedApp, "root" | "framework" | "usesReact" | "mock">,
-): Promise<"ok" | "not-react" | "not-supported"> {
+): Promise<"app-vite" | "bundled-vite" | "not-react" | "not-supported"> {
   if (!app.usesReact) return "not-react";
-  if (app.mock === true) return "ok";
+  if (app.mock === true) return "app-vite";
+  if (app.framework === "next") return "bundled-vite";
   if (!app.framework || !VITE_FAMILY_FRAMEWORKS.has(app.framework)) return "not-supported";
   let workspaceReal: string;
   let appReal: string;
@@ -79,7 +118,18 @@ export async function isViteFamilyApp(
     return "not-supported";
   }
   if (!isPathInside(workspaceReal, appReal)) return "not-supported";
-  return (await hasViteConfigFile(appReal)) ? "ok" : "not-supported";
+  return (await hasViteConfigFile(appReal)) ? "app-vite" : "not-supported";
+}
+
+/** Backwards-compatible wrapper for Vite-family eligibility (6a). */
+export async function isViteFamilyApp(
+  workspaceRoot: string,
+  app: Pick<DetectedApp, "root" | "framework" | "usesReact" | "mock">,
+): Promise<"ok" | "not-react" | "not-supported"> {
+  const support = await resolveBoardAppSupport(workspaceRoot, app);
+  if (support === "app-vite") return "ok";
+  if (support === "not-react") return "not-react";
+  return "not-supported";
 }
 
 function parseSemver(version: string): [number, number, number] | null {
@@ -191,20 +241,33 @@ async function resolveViteEntry(pkgDir: string, pkgJson: Record<string, unknown>
   return null;
 }
 
+async function resolveDesignNpm(
+  nodePath: string,
+  env: NodeJS.ProcessEnv,
+): Promise<string | null> {
+  const managerDeps = defaultAppToolchainDeps(env).manager;
+  const besideNode = path.join(path.dirname(nodePath), "npm");
+  if (await managerDeps.isExecutable(besideNode)) {
+    return besideNode;
+  }
+  return resolveExecutable("npm", managerDeps);
+}
+
 /**
- * Validates framework eligibility, resolves `vite` & `react` confined to
+ * Validates framework eligibility, resolves `vite` & `react` (for Vite-family)
+ * or `react` & `react-dom` + bundled runner spec (for Next.js) confined to
  * `workspaceReal` (accepting symlinked `node_modules` inside workspace, refusing
  * hoisted-only-above-workspace with `open-repo-root` hint), checks Vite 5–8,
- * React ≥ 18, and checks standalone Node against Vite's `engines.node` (m-C).
+ * React ≥ 18, and checks standalone Node against Vite's `engines.node` (m-C, m10).
  */
 export async function resolveBoardRuntime(
   workspaceRoot: string,
   app: DetectedApp,
   deps: BoardRuntimeDeps = {},
 ): Promise<BoardRuntimeResult> {
-  const eligible = await isViteFamilyApp(workspaceRoot, app);
-  if (eligible === "not-react") return { ok: false, problem: "not-react" };
-  if (eligible === "not-supported") return { ok: false, problem: "not-supported", ...(app.framework ? { framework: app.framework } : {}) };
+  const support = await resolveBoardAppSupport(workspaceRoot, app);
+  if (support === "not-react") return { ok: false, problem: "not-react" };
+  if (support === "not-supported") return { ok: false, problem: "not-supported", ...(app.framework ? { framework: app.framework } : {}) };
 
   let workspaceReal: string;
   let appReal: string;
@@ -215,6 +278,94 @@ export async function resolveBoardRuntime(
     return { ok: false, problem: "no-access" };
   }
   if (!isPathInside(workspaceReal, appReal)) return { ok: false, problem: "no-access" };
+
+  if (support === "bundled-vite") {
+    const reactPkg = await findPackageInWalk(appReal, workspaceReal, "react");
+    const reactDomPkg = await findPackageInWalk(appReal, workspaceReal, "react-dom");
+    if (!reactPkg || !reactDomPkg) {
+      const parentOfWs = path.dirname(workspaceReal);
+      const above =
+        parentOfWs !== workspaceReal
+          ? ((await findPackageInWalk(parentOfWs, null, "react")) ??
+            (await findPackageInWalk(parentOfWs, null, "react-dom")))
+          : null;
+      return above
+        ? { ok: false, problem: "not-installed", hint: "open-repo-root" }
+        : { ok: false, problem: "not-installed" };
+    }
+
+    const reactVerStr = typeof reactPkg.pkgJson.version === "string" ? reactPkg.pkgJson.version : "";
+    const reactSemver = parseSemver(reactVerStr);
+    if (!reactSemver || reactSemver[0] < SUPPORTED_BOARD_REACT_MIN_MAJOR) {
+      return { ok: false, problem: "board-react-unsupported", ...(reactVerStr ? { found: reactVerStr } : {}) };
+    }
+
+    const runtimeEnv = deps.runtime ?? { isPackaged: false, env: process.env };
+    const runnerDir =
+      deps.runnerDir ??
+      designBoardRunnerDir({
+        isPackaged: runtimeEnv.isPackaged,
+        resourcesPath: runtimeEnv.resourcesPath ?? process.resourcesPath ?? process.cwd(),
+        appPath: runtimeEnv.appPath ?? process.cwd(),
+      });
+    let spec: BundledRunnerSpec;
+    try {
+      spec = await readBundledRunnerSpec(runnerDir);
+    } catch {
+      return { ok: false, problem: "unavailable" };
+    }
+
+    const nodeRes = await (deps.resolveNode
+      ? deps.resolveNode()
+      : resolveDesignNode({ isPackaged: runtimeEnv.isPackaged, env: runtimeEnv.env }));
+    if (!nodeRes.ok) return { ok: false, problem: "node-missing" };
+    if (spec.enginesNode && !checkNodeSatisfiesViteEngines(nodeRes.version, spec.enginesNode)) {
+      return { ok: false, problem: "node-too-old", required: spec.enginesNode, found: nodeRes.version };
+    }
+
+    const e2eNodeModules = e2eDesignBoardNodeModules({ isPackaged: runtimeEnv.isPackaged, env: runtimeEnv.env });
+    const userDataDir = deps.userDataDir;
+    if (!userDataDir) {
+      return { ok: false, problem: "unavailable" };
+    }
+    const targetRuntimeDir = bundledRuntimeDir(userDataDir, spec.lockHash, { e2e: Boolean(e2eNodeModules) });
+    const readyCheck = await isBundledRuntimeReady(targetRuntimeDir, spec, { isPackaged: runtimeEnv.isPackaged });
+
+    let npmPath: string | undefined;
+    if (!readyCheck.ready && !e2eNodeModules) {
+      const resolvedNpm = await (deps.resolveNpm
+        ? deps.resolveNpm(nodeRes.node)
+        : resolveDesignNpm(nodeRes.node, runtimeEnv.env));
+      if (!resolvedNpm) {
+        return { ok: false, problem: "manager-missing", manager: "npm" };
+      }
+      npmPath = resolvedNpm;
+    }
+
+    const viteMajor = parseSemver(spec.viteVersion)?.[0] ?? 8;
+    return {
+      ok: true,
+      runtime: "bundled-vite",
+      node: nodeRes.node,
+      nodeVersion: nodeRes.version,
+      ...(npmPath ? { npm: npmPath } : {}),
+      viteMajor,
+      reactMajor: reactSemver[0],
+      spec,
+      runtimeDir: targetRuntimeDir,
+      ...(e2eNodeModules ? { e2eNodeModules } : {}),
+      ...(readyCheck.ready
+        ? {
+            readyRuntime: {
+              viteEntry: readyCheck.viteEntry,
+              reactPluginEntry: readyCheck.reactPluginEntry,
+              nodeModulesDir: readyCheck.nodeModulesDir,
+            },
+          }
+        : {}),
+      needsInstall: !readyCheck.ready,
+    };
+  }
 
   // 1. Confined upward walk stopping at workspaceReal (M-B)
   const vitePkg = await findPackageInWalk(appReal, workspaceReal, "vite");
@@ -262,6 +413,7 @@ export async function resolveBoardRuntime(
 
   return {
     ok: true,
+    runtime: "app-vite",
     node: nodeRes.node,
     nodeVersion: nodeRes.version,
     viteEntry,

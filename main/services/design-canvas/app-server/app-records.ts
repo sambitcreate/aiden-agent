@@ -38,10 +38,10 @@ export interface DesignAppAttachRecord {
   at: number;
 }
 
-/** 6a (S411, n-C): approved board consent per app root. Phase 6a accepts only `"app-vite"`; Phase 6b widens to `"app-vite" | "bundled-vite"`. */
+/** 6a/6b (S411, S423): approved board consent per app root. */
 export interface DesignBoardConsentRecord {
   fingerprint: string;
-  runtime: "app-vite";
+  runtime: "app-vite" | "bundled-vite";
   installShown: boolean;
   at: number;
 }
@@ -81,7 +81,7 @@ export interface DesignAppRecords {
   approveBoardShown(
     workspaceId: string,
     appRoot: string,
-    consent: { runtime: "app-vite"; installShown: boolean },
+    consent: { runtime: "app-vite" | "bundled-vite"; installShown: boolean },
     shown: string,
     current: string,
   ): Promise<boolean>;
@@ -123,7 +123,7 @@ function validBoardConsent(value: unknown): value is DesignBoardConsentRecord {
   return (
     isRecord(value) &&
     isString(value.fingerprint) &&
-    value.runtime === "app-vite" &&
+    (value.runtime === "app-vite" || value.runtime === "bundled-vite") &&
     typeof value.installShown === "boolean" &&
     isTime(value.at)
   );

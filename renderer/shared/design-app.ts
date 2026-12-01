@@ -101,7 +101,9 @@ export type DesignAppProblem =
   | { problem: "board-setup-duplicate-react" }
   | { problem: "not-supported"; framework?: FrameworkId };
 
-// ---- 6a: component cards & board server (S390–S413) ----
+// ---- 6a/6b: component cards & board server (S390–S430) ----
+
+export type DesignBoardRuntime = "app-vite" | "bundled-vite";
 
 export interface DesignBoardStatus {
   workspaceId: string;
@@ -117,7 +119,7 @@ export interface DesignBoardStatus {
   signal?: string;
   tail?: string;
   problem?: DesignAppProblem;
-  runtime: "app-vite";
+  runtime: DesignBoardRuntime;
   revision: number;
 }
 
@@ -309,7 +311,7 @@ export type DesignAppConsentRequest =
       /** Paths relative to the folder, sorted; the card shows at most 40, then "and N more". */
       files: readonly string[];
     }
-  /** 6a (S394): component board Vite dev server launch consent. */
+  /** 6a/6b (S394, S423): component board Vite dev server launch consent. */
   | {
       kind: "board";
       requestId: string;
@@ -318,9 +320,11 @@ export type DesignAppConsentRequest =
       appRoot: string;
       packageName?: string;
       frameworkLabel: string;
-      reason: "first" | "changed";
-      runtime: "app-vite";
+      reason: "first" | "changed" | "install";
+      runtime: DesignBoardRuntime;
       runCommand: string;
+      installCommand?: string;
+      packages?: Array<{ name: string; version: string }>;
       launchFiles: string[];
     };
 
@@ -620,7 +624,7 @@ function problemSentence(problem: DesignAppProblem): string {
     case "board-setup-duplicate-react":
       return "The workspace-root .aiden/canvas/setup file resolves a different copy of React than this app. Add a setup file inside the app's own .aiden/canvas/ folder instead.";
     case "not-supported":
-      return "Component cards currently support Vite-family React apps with a vite.config file.";
+      return "Component cards currently support Vite-family React apps (with vite.config.*) and Next.js React apps.";
   }
 }
 

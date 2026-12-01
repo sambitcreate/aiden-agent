@@ -15,6 +15,7 @@ import {
   type DesignAppLogs,
   type DesignAppPhase,
   type DesignAppProblem,
+  type DesignBoardRuntime,
   type DesignBoardSnapshot,
   type DesignBoardStatus,
   type FrameworkId,
@@ -42,8 +43,22 @@ import {
   type DesignAppJobs,
   type DesignWorkspace,
 } from "../app-server/app-server-main.js";
-import { boardDirsUnchanged, type BoardSurfaceProblem, type BoardSurfaceRead } from "./board-fingerprint.js";
+import {
+  boardDirsUnchanged,
+  type BoardSurfaceOptions,
+  type BoardSurfaceProblem,
+  type BoardSurfaceRead,
+} from "./board-fingerprint.js";
 import type { BoardRuntimeResult } from "./board-runtime.js";
+import {
+  BUNDLED_RUNTIME_INSTALL_COMMAND,
+  installBundledBoardRuntime,
+  isBundledRuntimeReady,
+  type BundledRunnerSpec,
+  type BundledRuntimeInstallResult,
+  type BundledRuntimeReadyResult,
+  type InstallBundledBoardRuntimeInput,
+} from "./board-runtime-install.js";
 
 const BOARD_READY_TIMEOUT_MS = 60_000;
 const BOARD_FALLBACK_PORT = 5174;
@@ -67,9 +82,17 @@ export interface DesignBoardServersDeps {
   onJobChange(listener: (view: DesignJobView) => void): () => void;
   detect(workspaceRoot: string): Promise<WebAppDetection>;
   resolveRuntime(workspaceRoot: string, app: DetectedApp): Promise<BoardRuntimeResult>;
-  fingerprint(workspaceRoot: string, appRoot: string): Promise<BoardSurfaceRead | BoardSurfaceProblem>;
+  fingerprint(workspaceRoot: string, appRoot: string, options?: BoardSurfaceOptions): Promise<BoardSurfaceRead | BoardSurfaceProblem>;
   discoverSetup(workspaceRoot: string, appRoot: string): Promise<{ setupFile?: string; setupError?: "board-setup-duplicate-react"; entries?: string[] }>;
   dirsUnchanged?(dirs: BoardSurfaceRead["dirs"]): Promise<boolean>;
+  installBundledRuntime?(input: InstallBundledBoardRuntimeInput): Promise<BundledRuntimeInstallResult>;
+  verifyBundledRuntimeReady?(
+    runtimeDir: string,
+    spec: Pick<BundledRunnerSpec, "lockHash" | "viteVersion" | "pluginReactVersion">,
+    options: { isPackaged: boolean },
+  ): Promise<BundledRuntimeReadyResult>;
+  cancelRuntimeInstalls?(): void;
+  isPackaged?: boolean;
   records: DesignAppRecords;
   choosePort(input: { sticky?: number; fallback: number }): Promise<number>;
   consent: Pick<DesignAppConsent, "request" | "forgetDecline" | "closeAll" | "isDeclined">;
@@ -139,6 +162,8 @@ type BoardState = {
   appRoot: string;
   framework?: FrameworkId;
   frameworkLabel?: string;
+  runtime: DesignBoardRuntime;
+  runtimeLockHash?: string;
   phase: DesignAppPhase;
   since: number;
   origin?: string;
@@ -249,9 +274,23 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
     ...(s.signal ? { signal: s.signal } : {}),
     ...(s.tail ? { tail: s.tail } : {}),
     ...(s.problem ? { problem: s.problem } : {}),
-    runtime: "app-vite",
+    runtime: s.runtime,
     revision: s.revision,
   });
+
+  const inUseRuntimeHashes = (): ReadonlySet<string> => {
+    const hashes = new Set<string>();
+    for (const s of boards.values()) {
+      if (
+        s.runtime === "bundled-vite" &&
+        s.runtimeLockHash &&
+        (s.phase === "running" || s.phase === "starting" || s.phase === "installing")
+      ) {
+        hashes.add(s.runtimeLockHash);
+      }
+    }
+    return hashes;
+  };
 
   const snapshotOf = (workspaceId: string): DesignBoardSnapshot => ({
     workspaceId,
@@ -267,7 +306,7 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
     const key = keyOf(workspaceId, appRoot);
     let state = boards.get(key);
     if (!state) {
-      state = { workspaceId, appRoot, phase: "stopped", since: now(), revision: 0, exposureFailures: 0 };
+      state = { workspaceId, appRoot, runtime: "app-vite", phase: "stopped", since: now(), revision: 0, exposureFailures: 0 };
       boards.set(key, state);
     }
     return state;
@@ -448,7 +487,7 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
       state.framework = app.framework;
       state.frameworkLabel = fwLabel;
 
-      // Pre-card runtime + Node + setup checks (S407, S409, S412)
+      // Pre-card runtime + Node + setup checks (S407, S409, S412, S422–S424)
       const runtime = await deps.resolveRuntime(ws.path, app);
       if (aborted()) return toPublic(state);
       if (!runtime.ok) {
@@ -456,11 +495,18 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
         return refuse(problem);
       }
 
+      state.runtime = runtime.runtime;
+      state.runtimeLockHash = runtime.runtime === "bundled-vite" ? runtime.spec.lockHash : undefined;
+
       const setupInfo = await deps.discoverSetup(ws.path, input.appRoot);
       if (aborted()) return toPublic(state);
       if (setupInfo.setupError) return refuse({ problem: setupInfo.setupError });
 
-      const surface = await deps.fingerprint(ws.path, input.appRoot);
+      const surfaceOptions: BoardSurfaceOptions = {
+        runtime: runtime.runtime,
+        ...(runtime.runtime === "bundled-vite" ? { bundledLockHash: runtime.spec.lockHash } : {}),
+      };
+      const surface = await deps.fingerprint(ws.path, input.appRoot, surfaceOptions);
       if (aborted()) return toPublic(state);
       if ("problem" in surface) return refuse(surface);
 
@@ -469,8 +515,28 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
 
       const existingConsent = await deps.records.boardConsentOf(input.workspaceId, input.appRoot);
       if (aborted()) return toPublic(state);
-      const needsConsent = !existingConsent || existingConsent.fingerprint !== surface.fingerprint;
+
+      // M1: whenever a bundled runtime install is needed, ALWAYS prompt with installCommand + packages.
+      const showInstall = runtime.runtime === "bundled-vite" && runtime.needsInstall;
+      const needsConsent =
+        showInstall ||
+        !existingConsent ||
+        existingConsent.fingerprint !== surface.fingerprint ||
+        existingConsent.runtime !== runtime.runtime;
+
+      const runCommandDisplay =
+        runtime.runtime === "bundled-vite"
+          ? `node design-board-runner.mjs (bundled Vite ${runtime.viteMajor})`
+          : `node design-board-runner.mjs (Vite ${runtime.viteMajor})`;
+
       if (needsConsent) {
+        const reason: "first" | "changed" | "install" = !existingConsent
+          ? "first"
+          : showInstall &&
+              existingConsent.fingerprint === surface.fingerprint &&
+              existingConsent.runtime === runtime.runtime
+            ? "install"
+            : "changed";
         setState(state, { phase: "consent", problem: undefined });
         const answer = await deps.consent.request({
           key: consentKey,
@@ -484,9 +550,15 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
             appRoot: input.appRoot,
             ...(surface.packageName ? { packageName: surface.packageName } : {}),
             frameworkLabel: fwLabel,
-            reason: existingConsent ? "changed" : "first",
-            runtime: "app-vite",
-            runCommand: `node design-board-runner.mjs (Vite ${runtime.viteMajor})`,
+            reason,
+            runtime: runtime.runtime,
+            runCommand: runCommandDisplay,
+            ...(showInstall
+              ? {
+                  installCommand: BUNDLED_RUNTIME_INSTALL_COMMAND,
+                  packages: runtime.spec.packages,
+                }
+              : {}),
             launchFiles: surface.launchFiles,
           },
         });
@@ -496,13 +568,13 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
         if (answer === "unavailable") return refuse({ problem: "consent-unavailable" });
 
         // Re-hash before persisting approval (S26 / TOCTOU)
-        const currentSurface = await deps.fingerprint(ws.path, input.appRoot);
+        const currentSurface = await deps.fingerprint(ws.path, input.appRoot, surfaceOptions);
         if (aborted()) return toPublic(state);
         if ("problem" in currentSurface) return refuse(currentSurface);
         const saved = await deps.records.approveBoardShown(
           input.workspaceId,
           input.appRoot,
-          { runtime: "app-vite", installShown: false },
+          { runtime: runtime.runtime, installShown: showInstall || existingConsent?.installShown === true },
           surface.fingerprint,
           currentSurface.fingerprint,
         );
@@ -526,6 +598,61 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
 
       try {
         if (aborted()) return toPublic(state);
+
+        // M4: install bundled runtime AFTER consent & dirsUnchanged, INSIDE gate.admit, BEFORE choosePort.
+        let viteEntry: string;
+        let reactPluginEntry: string | undefined;
+        let runtimeNodeModulesDir: string | undefined;
+        let shimsDir: string | undefined;
+        if (runtime.runtime === "bundled-vite") {
+          shimsDir = runtime.spec.shimsDir;
+          const isPackaged = deps.isPackaged ?? false;
+          const verifyReady = deps.verifyBundledRuntimeReady ?? isBundledRuntimeReady;
+          if (runtime.readyRuntime) {
+            const stillReady = await verifyReady(runtime.runtimeDir, runtime.spec, { isPackaged });
+            if (aborted()) return toPublic(state);
+            if (!stillReady.ready) {
+              // M1: readiness flipped after consent was skipped or shown without installCommand -> never install unprompted.
+              return refuse({ problem: "interrupted" });
+            }
+            viteEntry = stillReady.viteEntry;
+            reactPluginEntry = stillReady.reactPluginEntry;
+            runtimeNodeModulesDir = stillReady.nodeModulesDir;
+          } else {
+            const installer = deps.installBundledRuntime ?? installBundledBoardRuntime;
+            setState(state, {
+              phase: "installing",
+              startedBy: input.by,
+              problem: undefined,
+              tail: undefined,
+              exitCode: undefined,
+            });
+            const { env: baseEnv, providerKeys } = deps.launchEnv();
+            const installBinDirs = [path.dirname(runtime.node), ...(runtime.npm ? [path.dirname(runtime.npm)] : [])];
+            const installEnv = launchEnvironment(baseEnv, { binDirs: installBinDirs, providerKeys, platform });
+            const installed = await installer({
+              userDataDir: deps.userDataDir(),
+              spec: runtime.spec,
+              isPackaged,
+              ...(runtime.npm ? { npm: runtime.npm } : {}),
+              env: installEnv,
+              ...(runtime.e2eNodeModules ? { e2eNodeModules: runtime.e2eNodeModules } : {}),
+              signal: attempt.signal,
+              getInUseHashes: inUseRuntimeHashes,
+            });
+            if (aborted()) return toPublic(state);
+            if (!installed.ok) {
+              const { ok: _ok, ...problem } = installed;
+              return refuse(problem);
+            }
+            viteEntry = installed.viteEntry;
+            reactPluginEntry = installed.reactPluginEntry;
+            runtimeNodeModulesDir = installed.nodeModulesDir;
+          }
+        } else {
+          viteEntry = runtime.viteEntry;
+        }
+
         const sticky = await deps.records.boardPortOf(input.workspaceId, input.appRoot);
         if (aborted()) return toPublic(state);
         const port = await deps.choosePort({ sticky, fallback: BOARD_FALLBACK_PORT });
@@ -539,12 +666,16 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
         await writeFile(
           configFile,
           JSON.stringify({
+            mode: runtime.runtime,
             workspaceRoot: ws.path,
             appRoot: surface.dirs.app,
             cacheDir,
-            viteEntry: runtime.viteEntry,
+            viteEntry,
             viteMajor: runtime.viteMajor,
             port,
+            ...(shimsDir ? { shimsDir } : {}),
+            ...(reactPluginEntry ? { reactPluginEntry } : {}),
+            ...(runtimeNodeModulesDir ? { runtimeNodeModulesDir } : {}),
             ...(setupInfo.setupFile ? { setupFile: setupInfo.setupFile } : {}),
             ...(setupInfo.entries ? { entries: setupInfo.entries } : {}),
           }),
@@ -567,7 +698,7 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
             appRoot: input.appRoot,
             cwd: surface.dirs.app,
             argv: { file: runtime.node, args: [deps.runnerPath(), "--config", configFile] },
-            display: `node design-board-runner.mjs (Vite ${runtime.viteMajor})`,
+            display: runCommandDisplay,
             description: `Component board (${input.appRoot})`,
             env,
           });
@@ -770,10 +901,16 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
       await rm(workspaceBoardCacheDir(deps.userDataDir(), workspaceId), { recursive: true, force: true }).catch(() => undefined);
     },
     async stopAll() {
+      deps.cancelRuntimeInstalls?.();
       for (const timer of presenceTimers.values()) timers.clear(timer);
       presenceTimers.clear();
       for (const state of [...boards.values()]) {
-        if (state.phase === "running" || state.phase === "starting" || state.phase === "consent") {
+        if (
+          state.phase === "running" ||
+          state.phase === "starting" ||
+          state.phase === "installing" ||
+          state.phase === "consent"
+        ) {
           const pending = state.pendingStart;
           await stopOne(state);
           if (pending) await pending.catch(() => undefined);
@@ -782,6 +919,7 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
     },
     dispose() {
       disposed = true;
+      deps.cancelRuntimeInstalls?.();
       unsubJobs();
       unsubPresence();
       for (const state of boards.values()) state.attemptAbort?.abort();

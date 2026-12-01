@@ -69,6 +69,11 @@ import {
 } from "./components/component-discovery.js";
 import { boardDirsUnchanged, readBoardSurface } from "./components/board-fingerprint.js";
 import { resolveBoardRunnerPath, resolveBoardRuntime } from "./components/board-runtime.js";
+import {
+  cancelAllRuntimeInstalls,
+  designBoardRunnerDir,
+  installBundledBoardRuntime,
+} from "./components/board-runtime-install.js";
 import { createDesignBoardServers } from "./components/board-server-main.js";
 
 /** One canvas file per workspace, under `userData/design-canvases/`. */
@@ -492,8 +497,24 @@ export const designBoardServers = createDesignBoardServers({
   },
   detect: (workspaceRoot) => detectWebApp(workspaceRoot, { stopAt: os.homedir(), homeDir: os.homedir() }),
   resolveRuntime: (workspaceRoot, detectedApp) =>
-    resolveBoardRuntime(workspaceRoot, detectedApp, { runtime: { isPackaged: app.isPackaged, env: process.env } }),
+    resolveBoardRuntime(workspaceRoot, detectedApp, {
+      runtime: {
+        isPackaged: app.isPackaged,
+        env: process.env,
+        resourcesPath: process.resourcesPath,
+        appPath: app.getAppPath(),
+      },
+      userDataDir: app.getPath("userData"),
+      runnerDir: designBoardRunnerDir({
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+        appPath: app.getAppPath(),
+      }),
+    }),
   fingerprint: readBoardSurface,
+  installBundledRuntime: installBundledBoardRuntime,
+  cancelRuntimeInstalls: cancelAllRuntimeInstalls,
+  isPackaged: app.isPackaged,
   discoverSetup: async (workspaceRoot, appRoot) => {
     const res = await designComponentDiscovery.discover(workspaceRoot, appRoot, { refresh: true });
     if (!res.ok) return {};

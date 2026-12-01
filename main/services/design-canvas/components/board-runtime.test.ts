@@ -3,7 +3,8 @@
 // Node-only engines.node check, and unpacked runner path (6a, S407, S412, M-B, m-A, m-C).
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -11,9 +12,23 @@ import type { DetectedApp } from "../app-server/app-server-core.js";
 import {
   checkNodeSatisfiesViteEngines,
   isViteFamilyApp,
+  resolveBoardAppSupport,
   resolveBoardRunnerPath,
   resolveBoardRuntime,
 } from "./board-runtime.js";
+import {
+  bundledRuntimeDir,
+  bundledRuntimeRoot,
+  cancelAllRuntimeInstalls,
+  e2eDesignBoardNodeModules,
+  installBundledBoardRuntime,
+  isBundledRuntimeReady,
+  pruneBundledBoardRuntimes,
+  readBundledRunnerSpec,
+} from "./board-runtime-install.js";
+
+const REPO_RUNNER_DIR = path.resolve(process.cwd(), "resources/design-board-runner");
+const REPO_NODE_MODULES = path.resolve(process.cwd(), "node_modules");
 
 async function tempDir(prefix: string): Promise<string> {
   return mkdtemp(path.join(os.tmpdir(), prefix));
@@ -197,4 +212,367 @@ test("Main m1: AIDEN_E2E_DESIGN_NODE_MISSING is honored unpackaged and ignored w
 
   const packaged = await resolveBoardRuntime(ws, appStub(), { runtime: { isPackaged: true, env: envWithHook } });
   assert.equal(packaged.ok, true, "packaged build must ignore AIDEN_E2E_DESIGN_NODE_MISSING");
+});
+
+test("6b resolveBoardAppSupport & resolveBoardRuntime support Next.js with confined react/react-dom, lockfile engines.node, and npm checks", async (t) => {
+  const root = await tempDir("aiden-br-next-");
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+  const ws = path.join(root, "ws");
+  const userData = path.join(root, "userData");
+  await mkdir(ws, { recursive: true });
+  await mkdir(userData, { recursive: true });
+
+  assert.equal(await resolveBoardAppSupport(ws, appStub({ framework: "next" })), "bundled-vite");
+  assert.equal(await resolveBoardAppSupport(ws, appStub({ framework: "create-react-app" })), "not-supported");
+  assert.equal(await resolveBoardAppSupport(ws, appStub({ framework: "gatsby" })), "not-supported");
+  assert.equal(await resolveBoardAppSupport(ws, appStub({ framework: "remix-3" })), "not-supported");
+  assert.equal(await resolveBoardAppSupport(ws, appStub({ framework: "next", usesReact: false })), "not-react");
+
+  const missing = await resolveBoardRuntime(ws, appStub({ framework: "next" }), {
+    userDataDir: userData,
+    runnerDir: REPO_RUNNER_DIR,
+    resolveNode: async () => ({ ok: true, node: process.execPath, version: "22.23.4" }),
+  });
+  assert.deepEqual(missing, { ok: false, problem: "not-installed" });
+
+  await mkdir(path.join(ws, "node_modules", "react"), { recursive: true });
+  await mkdir(path.join(ws, "node_modules", "react-dom"), { recursive: true });
+  await writeFile(path.join(ws, "node_modules", "react", "package.json"), JSON.stringify({ name: "react", version: "17.0.2" }));
+  await writeFile(path.join(ws, "node_modules", "react-dom", "package.json"), JSON.stringify({ name: "react-dom", version: "17.0.2" }));
+  const oldReact = await resolveBoardRuntime(ws, appStub({ framework: "next" }), {
+    userDataDir: userData,
+    runnerDir: REPO_RUNNER_DIR,
+    resolveNode: async () => ({ ok: true, node: process.execPath, version: "22.23.4" }),
+  });
+  assert.deepEqual(oldReact, { ok: false, problem: "board-react-unsupported", found: "17.0.2" });
+
+  await writeFile(path.join(ws, "node_modules", "react", "package.json"), JSON.stringify({ name: "react", version: "19.0.0" }));
+  await writeFile(path.join(ws, "node_modules", "react-dom", "package.json"), JSON.stringify({ name: "react-dom", version: "19.0.0" }));
+  const oldNode = await resolveBoardRuntime(ws, appStub({ framework: "next" }), {
+    userDataDir: userData,
+    runnerDir: REPO_RUNNER_DIR,
+    resolveNode: async () => ({ ok: true, node: process.execPath, version: "22.10.0" }),
+  });
+  assert.equal(oldNode.ok, false);
+  if (!oldNode.ok) assert.equal(oldNode.problem, "node-too-old");
+
+  const noNpm = await resolveBoardRuntime(ws, appStub({ framework: "next" }), {
+    userDataDir: userData,
+    runnerDir: REPO_RUNNER_DIR,
+    runtime: { isPackaged: false, env: {} },
+    resolveNode: async () => ({ ok: true, node: process.execPath, version: "22.23.4" }),
+    resolveNpm: async () => null,
+  });
+  assert.deepEqual(noNpm, { ok: false, problem: "manager-missing", manager: "npm" });
+
+  const ready = await resolveBoardRuntime(ws, appStub({ framework: "next" }), {
+    userDataDir: userData,
+    runnerDir: REPO_RUNNER_DIR,
+    runtime: { isPackaged: false, env: {} },
+    resolveNode: async () => ({ ok: true, node: process.execPath, version: "22.23.4" }),
+    resolveNpm: async () => "/usr/local/bin/npm",
+  });
+  assert.equal(ready.ok, true);
+  if (ready.ok && ready.runtime === "bundled-vite") {
+    assert.equal(ready.needsInstall, true);
+    assert.equal(ready.npm, "/usr/local/bin/npm");
+    assert.equal(ready.spec.viteVersion, "8.3.5");
+  } else {
+    assert.fail("expected bundled-vite ready result");
+  }
+});
+
+test("6b M3 & m10: e2eDesignBoardNodeModules ignored when packaged; isBundledRuntimeReady rejects symlinked node_modules, e2e stamps, and version mismatch when packaged", async (t) => {
+  const root = await tempDir("aiden-br-m3-");
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+  const spec = await readBundledRunnerSpec(REPO_RUNNER_DIR);
+  assert.equal(spec.viteVersion, "8.3.5");
+  assert.equal(spec.pluginReactVersion, "6.0.3");
+  assert.ok(spec.enginesNode && spec.enginesNode.includes("22.12.0"));
+
+  assert.equal(
+    e2eDesignBoardNodeModules({ isPackaged: true, env: { AIDEN_E2E_DESIGN_BOARD_NODE_MODULES: REPO_NODE_MODULES } }),
+    undefined,
+  );
+  assert.equal(
+    e2eDesignBoardNodeModules({ isPackaged: false, env: { AIDEN_E2E_DESIGN_BOARD_NODE_MODULES: REPO_NODE_MODULES } }),
+    REPO_NODE_MODULES,
+  );
+
+  const userData = path.join(root, "userData");
+  const e2eRes = await installBundledBoardRuntime({
+    userDataDir: userData,
+    spec,
+    isPackaged: false,
+    env: {},
+    e2eNodeModules: REPO_NODE_MODULES,
+  });
+  assert.equal(e2eRes.ok, true);
+  if (e2eRes.ok) {
+    assert.equal(e2eRes.runtimeDir, bundledRuntimeDir(userData, spec.lockHash, { e2e: true }));
+    const unpackagedCheck = await isBundledRuntimeReady(e2eRes.runtimeDir, spec, { isPackaged: false });
+    assert.equal(unpackagedCheck.ready, true);
+    const packagedCheck = await isBundledRuntimeReady(e2eRes.runtimeDir, spec, { isPackaged: true });
+    assert.equal(packagedCheck.ready, false, "packaged build must refuse e2e stamp & symlinked node_modules");
+  }
+
+  const realRt = bundledRuntimeDir(userData, spec.lockHash);
+  await mkdir(path.join(realRt, "node_modules", "vite", "dist", "node"), { recursive: true });
+  await mkdir(path.join(realRt, "node_modules", "@vitejs", "plugin-react", "dist"), { recursive: true });
+  await writeFile(path.join(realRt, "node_modules", "vite", "dist", "node", "index.js"), "export {};\n");
+  await writeFile(path.join(realRt, "node_modules", "@vitejs", "plugin-react", "dist", "index.js"), "export default () => [];\n");
+  await writeFile(
+    path.join(realRt, "node_modules", "vite", "package.json"),
+    JSON.stringify({ name: "vite", version: spec.viteVersion, main: "dist/node/index.js" }),
+  );
+  await writeFile(
+    path.join(realRt, "node_modules", "@vitejs", "plugin-react", "package.json"),
+    JSON.stringify({ name: "@vitejs/plugin-react", version: spec.pluginReactVersion, main: "dist/index.js" }),
+  );
+  await writeFile(
+    path.join(realRt, ".aiden-runtime-complete.json"),
+    JSON.stringify({ version: 1, lockHash: spec.lockHash, source: "npm" }),
+  );
+  assert.equal((await isBundledRuntimeReady(realRt, spec, { isPackaged: true })).ready, true);
+
+  await writeFile(
+    path.join(realRt, "node_modules", "vite", "package.json"),
+    JSON.stringify({ name: "vite", version: "7.0.0", main: "dist/node/index.js" }),
+  );
+  assert.equal((await isBundledRuntimeReady(realRt, spec, { isPackaged: true })).ready, false);
+});
+
+test("6b M4 & m-r2-3: shared install isolates waiter abort, kills child when all waiters abort, and starts fresh after failure", async (t) => {
+  const root = await tempDir("aiden-br-m4-");
+  t.after(async () => {
+    cancelAllRuntimeInstalls();
+    await rm(root, { recursive: true, force: true });
+  });
+  const spec = await readBundledRunnerSpec(REPO_RUNNER_DIR);
+
+  const materializeFakePackages = async (cwd: string) => {
+    await mkdir(path.join(cwd, "node_modules", "vite", "dist", "node"), { recursive: true });
+    await mkdir(path.join(cwd, "node_modules", "@vitejs", "plugin-react", "dist"), { recursive: true });
+    await writeFile(path.join(cwd, "node_modules", "vite", "dist", "node", "index.js"), "export {};\n");
+    await writeFile(path.join(cwd, "node_modules", "@vitejs", "plugin-react", "dist", "index.js"), "export default () => [];\n");
+    await writeFile(
+      path.join(cwd, "node_modules", "vite", "package.json"),
+      JSON.stringify({ name: "vite", version: spec.viteVersion, main: "dist/node/index.js" }),
+    );
+    await writeFile(
+      path.join(cwd, "node_modules", "@vitejs", "plugin-react", "package.json"),
+      JSON.stringify({ name: "@vitejs/plugin-react", version: spec.pluginReactVersion, main: "dist/index.js" }),
+    );
+  };
+
+  const userData1 = path.join(root, "ud1");
+  let runnerCalls = 0;
+  let releaseInstall!: () => void;
+  const installGate = new Promise<void>((r) => {
+    releaseInstall = r;
+  });
+  let enteredRunner!: () => void;
+  const runnerEntered = new Promise<void>((r) => {
+    enteredRunner = r;
+  });
+
+  const c1 = new AbortController();
+  const c2 = new AbortController();
+  const mockRunner = async ({ cwd, signal }: { cwd: string; signal: AbortSignal }) => {
+    runnerCalls += 1;
+    enteredRunner();
+    await installGate;
+    if (signal.aborted) return { ok: false as const, problem: "interrupted" as const };
+    await materializeFakePackages(cwd);
+    return { ok: true as const };
+  };
+
+  const p1 = installBundledBoardRuntime({
+    userDataDir: userData1,
+    spec,
+    isPackaged: true,
+    npm: "/usr/local/bin/npm",
+    env: {},
+    signal: c1.signal,
+    runNpmCi: mockRunner,
+  });
+  const p2 = installBundledBoardRuntime({
+    userDataDir: userData1,
+    spec,
+    isPackaged: true,
+    npm: "/usr/local/bin/npm",
+    env: {},
+    signal: c2.signal,
+    runNpmCi: mockRunner,
+  });
+
+  await runnerEntered;
+  c1.abort();
+  const r1 = await p1;
+  assert.deepEqual(r1, { ok: false, problem: "interrupted" });
+  releaseInstall();
+  const r2 = await p2;
+  assert.equal(r2.ok, true, "second waiter still succeeds after first waiter aborts");
+  assert.equal(runnerCalls, 1, "both waiters shared a single install run");
+
+  const userData2 = path.join(root, "ud2");
+  let abortedObserved = false;
+  let startedAttempt2!: () => void;
+  const attempt2Started = new Promise<void>((r) => {
+    startedAttempt2 = r;
+  });
+  let attempt2TempDir = "";
+  const cAll = new AbortController();
+  const pAll = installBundledBoardRuntime({
+    userDataDir: userData2,
+    spec,
+    isPackaged: true,
+    npm: "/usr/local/bin/npm",
+    env: {},
+    signal: cAll.signal,
+    runNpmCi: ({ cwd, signal }) =>
+      new Promise((resolve) => {
+        attempt2TempDir = cwd;
+        startedAttempt2();
+        signal.addEventListener("abort", () => {
+          abortedObserved = true;
+          resolve({ ok: false, problem: "interrupted" });
+        });
+      }),
+  });
+  await attempt2Started;
+  cAll.abort();
+  assert.deepEqual(await pAll, { ok: false, problem: "interrupted" });
+  assert.equal(abortedObserved, true, "underlying install aborted when last waiter left");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(existsSync(attempt2TempDir), false, "aborted temp dir cleaned up");
+
+  // m-r2-3: retry after failure starts a fresh install instead of joining the failed promise
+  const failThenPassUd = path.join(root, "ud3");
+  let callCount = 0;
+  const firstFail = await installBundledBoardRuntime({
+    userDataDir: failThenPassUd,
+    spec,
+    isPackaged: true,
+    npm: "/usr/local/bin/npm",
+    env: {},
+    runNpmCi: async () => {
+      callCount += 1;
+      return { ok: false, problem: "install-failed", exitCode: 1, tail: "transient error" };
+    },
+  });
+  assert.equal(firstFail.ok, false);
+  const secondPass = await installBundledBoardRuntime({
+    userDataDir: failThenPassUd,
+    spec,
+    isPackaged: true,
+    npm: "/usr/local/bin/npm",
+    env: {},
+    runNpmCi: async ({ cwd }) => {
+      callCount += 1;
+      await materializeFakePackages(cwd);
+      return { ok: true };
+    },
+  });
+  assert.equal(secondPass.ok, true);
+  assert.equal(callCount, 2, "retry after failure launches a fresh install");
+});
+
+test("6b M5, n-r2-2, n-r2-4: safe no-follow pruning preserves symlink sentinels, inUseHashes, live-PID tmp, fresh unstamped dirs; refuses symlinked root", async (t) => {
+  const root = await tempDir("aiden-br-m5-");
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+  const spec = await readBundledRunnerSpec(REPO_RUNNER_DIR);
+
+  const udSymlink = path.join(root, "ud-symlink");
+  const outsideTarget = path.join(root, "outside-target");
+  await mkdir(udSymlink, { recursive: true });
+  await mkdir(outsideTarget, { recursive: true });
+  await symlink(outsideTarget, bundledRuntimeRoot(udSymlink));
+  const symRes = await installBundledBoardRuntime({
+    userDataDir: udSymlink,
+    spec,
+    isPackaged: false,
+    env: {},
+    e2eNodeModules: REPO_NODE_MODULES,
+  });
+  assert.equal(symRes.ok, false);
+  if (!symRes.ok) assert.equal(symRes.problem, "install-failed");
+
+  const udPrune = path.join(root, "ud-prune");
+  const rtRoot = bundledRuntimeRoot(udPrune);
+  const sentinelDir = path.join(root, "sentinel-node-modules");
+  const sentinelFile = path.join(sentinelDir, "keep-me.txt");
+  await mkdir(sentinelDir, { recursive: true });
+  await writeFile(sentinelFile, "DO_NOT_DELETE\n");
+  await mkdir(rtRoot, { recursive: true });
+
+  const oldHash = "1111111111111111";
+  const inUseHash = "2222222222222222";
+  const oldE2eDir = path.join(rtRoot, `${oldHash}-e2e`);
+  const inUseDir = path.join(rtRoot, inUseHash);
+  const deadTmpDir = path.join(rtRoot, `.tmp-${oldHash}-999999-11111111-2222-3333-4444-555555555555`);
+  const liveTmpDir = path.join(rtRoot, `.tmp-${oldHash}-${process.pid}-11111111-2222-3333-4444-666666666666`);
+  const oldStaleDir = path.join(rtRoot, `.tmp-stale-11111111-2222-3333-4444-777777777777`);
+  const oldPruneDir = path.join(rtRoot, `.tmp-prune-11111111-2222-3333-4444-888888888888`);
+  const customKeep = path.join(rtRoot, "unrelated-user-folder");
+
+  await mkdir(oldE2eDir, { recursive: true });
+  await symlink(sentinelDir, path.join(oldE2eDir, "node_modules"));
+  await mkdir(inUseDir, { recursive: true });
+  await mkdir(deadTmpDir, { recursive: true });
+  await mkdir(liveTmpDir, { recursive: true });
+  await mkdir(oldStaleDir, { recursive: true });
+  await mkdir(oldPruneDir, { recursive: true });
+  await mkdir(customKeep, { recursive: true });
+
+  const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
+  for (const d of [deadTmpDir, liveTmpDir, oldStaleDir, oldPruneDir]) {
+    await utimes(d, twoHoursAgo, twoHoursAgo);
+  }
+
+  const installed = await installBundledBoardRuntime({
+    userDataDir: udPrune,
+    spec,
+    isPackaged: false,
+    env: {},
+    e2eNodeModules: REPO_NODE_MODULES,
+    getInUseHashes: () => new Set([inUseHash]),
+    awaitPruneForTest: true,
+  });
+  assert.equal(installed.ok, true);
+
+  assert.equal(existsSync(oldE2eDir), false, "superseded old runtime dir pruned");
+  assert.equal(existsSync(sentinelFile), true, "sentinel file behind symlinked node_modules MUST survive intact");
+  assert.equal(existsSync(inUseDir), true, "inUseHash runtime dir preserved");
+  assert.equal(existsSync(deadTmpDir), false, "old dead-PID .tmp-* pruned");
+  assert.equal(existsSync(liveTmpDir), true, "live-PID .tmp-* preserved");
+  assert.equal(existsSync(oldStaleDir), false, "old .tmp-stale-* pruned (n-r2-2)");
+  assert.equal(existsSync(oldPruneDir), false, "old .tmp-prune-* pruned (n-r2-2)");
+  assert.equal(existsSync(customKeep), true, "unmatched folder name never touched");
+
+  const udFresh = path.join(root, "ud-fresh");
+  const freshFinal = bundledRuntimeDir(udFresh, spec.lockHash, { e2e: true });
+  await mkdir(freshFinal, { recursive: true });
+  await writeFile(path.join(freshFinal, "in-progress.txt"), "busy");
+  const collision = await installBundledBoardRuntime({
+    userDataDir: udFresh,
+    spec,
+    isPackaged: false,
+    env: {},
+    e2eNodeModules: REPO_NODE_MODULES,
+  });
+  assert.equal(collision.ok, false, "fresh unstamped finalDir must not be clobbered");
+  assert.equal(existsSync(path.join(freshFinal, "in-progress.txt")), true);
+  const remaining = await readdir(bundledRuntimeRoot(udFresh));
+  assert.equal(remaining.some((n) => n.startsWith(".tmp-")), false);
+
+  await symlink(sentinelDir, path.join(rtRoot, "3333333333333333"));
+  await pruneBundledBoardRuntimes({ userDataDir: udPrune, keepDirName: `${spec.lockHash}-e2e` });
+  assert.equal(existsSync(sentinelFile), true);
 });
