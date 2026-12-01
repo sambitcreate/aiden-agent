@@ -2676,9 +2676,15 @@ export class BrowserService {
             "[Math.round(innerWidth),Math.round(innerHeight),globalThis.visualViewport?visualViewport.scale:1,scrollX,scrollY]",
             true,
           )) as unknown;
-          // The crop and the field boxes are mapped through `viewport`: a page
-          // resized since the grab was measured would put them in the wrong place.
-          if (!Array.isArray(measured) || measured[0] !== viewport.width || measured[1] !== viewport.height) {
+          // The crop and the field boxes are mapped through `viewport` at scale 1:
+          // a page resized or pinch-zoomed since the grab would put them in the
+          // wrong place, so refuse it like the screenshot masking boundary does.
+          if (
+            !Array.isArray(measured) ||
+            measured[0] !== viewport.width ||
+            measured[1] !== viewport.height ||
+            measured[2] !== 1
+          ) {
             throw new Error("The page's viewport changed since the grab.");
           }
           return `${tab.navigationSequence}:${tab.committedNavigation}:${JSON.stringify(measured)}`;
