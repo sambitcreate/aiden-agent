@@ -8,7 +8,7 @@ import { latestPeerRuns, peerFeedBotAttention, peerFeedChatState } from "../../r
 import type { PeerHostFeedSnapshot, PeerHostStatus } from "../../renderer/shared/peer-host.js";
 
 /**
- * The Dock badge for the Inbox (docs/plans/inbox-sidebar-plan.md, Phase 2c):
+ * The Dock badge for the Inbox:
  * how many rows sit in Needs you, counted in the main process so the badge
  * stays right with no window open. Placement is the sidebar's own
  * (`renderer/shared/inbox-state.ts`); this file only gathers the rows.
@@ -196,8 +196,8 @@ export interface InboxBadgeRequestIpc<Event> {
 /**
  * `app:setInboxDockBadge(enabled)`: a window reports whether the badge should
  * show (the Inbox is the sidebar view and its switch is on). The latest report
- * wins. Only the main window reports, as for `app:setDockIcon`; any other
- * sender is ignored and leaves the request as it was.
+ * wins. Only the main window reports; any other sender is ignored and leaves
+ * the request as it was.
  */
 export function registerInboxBadgeRequest<Event>(
   ipc: InboxBadgeRequestIpc<Event>,

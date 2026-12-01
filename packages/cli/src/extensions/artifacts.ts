@@ -34,6 +34,20 @@ const LIBRARY_FILES: Record<Exclude<HostLibraryName, "aiden-ui.css">, string> = 
   "katex.css": "katex.min.css",
 };
 
+/**
+ * Each vendored library's source, by resolved path, after its first
+ * successful read. The files are fixed for an install (an update replaces
+ * dist and restarts the server), so every render_artifact call and its still
+ * image share one copy instead of rereading several megabytes. A failed read
+ * is not kept, so the next call tries again.
+ */
+const librarySources = new Map<string, string>();
+function readLibrarySource(path: string): string {
+  let source = librarySources.get(path);
+  if (source === undefined) { source = readFileSync(path, "utf8"); librarySources.set(path, source); }
+  return source;
+}
+
 export interface ArtifactsExtensionOptions {
   /** Where this turn's visuals go on its reply. Without one, nothing reaches the person's app. */
   visuals?: ServerVisualCollector;
@@ -61,7 +75,7 @@ export function createArtifactsExtension(agentDir: string, options: ArtifactsExt
         const title = requireGenerativeUiTitle(input.title);
         validateGenerativeUiHtml(input.html);
         const root = dirname(process.env.AIDEN_CLI_ENTRY!);
-        const library = (name: HostLibraryName) => readFileSync(join(root, "generative-ui", LIBRARY_FILES[name as keyof typeof LIBRARY_FILES]), "utf8");
+        const library = (name: HostLibraryName) => readLibrarySource(join(root, "generative-ui", LIBRARY_FILES[name as keyof typeof LIBRARY_FILES]));
         const libraries = Object.fromEntries(Object.keys(LIBRARY_FILES).map((name) => [name, library(name as HostLibraryName)]));
         const html = generativeUiExportDocument(input.html, title, libraries);
         const directory = join(agentDir, "artifacts"); mkdirSync(directory, { recursive: true, mode: 0o700 });

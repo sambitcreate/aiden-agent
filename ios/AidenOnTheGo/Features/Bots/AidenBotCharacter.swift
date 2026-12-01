@@ -206,6 +206,11 @@ enum AidenBotDeletion {
         guard coordinator.holds(context) else { return }
         AidenBotRoutineControlStore.shared.purge(instanceID: context.instanceId, deviceID: context.deviceId, botID: botID)
         AidenBotPeerControlStore.shared.purge(instanceID: context.instanceId, deviceID: context.deviceId, botID: botID)
+        // A deleted Bot has no row left to unpin it from.
+        AidenDrawerPinsStore.shared.remove(AidenDrawerPin(
+            kind: .bot,
+            id: AidenHostObjectID(instanceId: context.instanceId, deviceId: context.deviceId, objectId: botID)
+        ))
         _ = await coordinator.withRetainedInstallationData(for: context) {
             _ = try? await AidenBotCache.shared.removeBotAndStore(
                 botId: botID,
@@ -239,18 +244,44 @@ struct AidenBotDeleteConfirmation: Equatable {
 }
 
 extension View {
-    /// Asks before deleting a Bot, using the shared confirmation copy.
+    /// Asks before deleting a Bot, using the shared confirmation copy, on a
+    /// small centred card with Cancel and a soft-red Delete Bot: the words
+    /// carry the danger, not a banner.
     func aidenBotDeleteConfirmation(
         isPresented: Binding<Bool>,
         botName: String,
         onConfirm: @escaping () -> Void
     ) -> some View {
-        let copy = AidenBotDeleteConfirmation(botName: botName)
-        return alert(copy.title, isPresented: isPresented) {
-            Button(copy.confirmTitle, role: .destructive, action: onConfirm)
-            Button("Cancel", role: .cancel) { }
-        } message: {
-            Text(copy.message)
-        }
+        modifier(AidenBotDeleteConfirmationModifier(isPresented: isPresented, botName: botName, onConfirm: onConfirm))
+    }
+}
+
+private struct AidenBotDeleteConfirmationModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    let botName: String
+    let onConfirm: () -> Void
+
+    /// The name stays on the card while it fades out after the caller clears it.
+    @State private var shownName = ""
+
+    func body(content: Content) -> some View {
+        let copy = AidenBotDeleteConfirmation(botName: shownName)
+        content
+            .onChange(of: botName, initial: true) { _, name in
+                if !name.isEmpty { shownName = name }
+            }
+            .aidenConfirmCover(isPresented: isPresented, onDismiss: { isPresented = false }) {
+                AidenConfirmCard(
+                    title: "\(copy.title)",
+                    message: "\(copy.message)",
+                    confirmTitle: "\(copy.confirmTitle)",
+                    onCancel: { isPresented = false },
+                    onConfirm: {
+                        // The caller reads what it is deleting before the binding clears it.
+                        onConfirm()
+                        isPresented = false
+                    }
+                )
+            }
     }
 }

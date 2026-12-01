@@ -32,6 +32,7 @@ import { SkillInvocationError, type SkillCatalogEntry } from "../../renderer/sha
 import type { PreparedSkillInvocation } from "./skill-invocation-turn.js";
 import { ChatForkError, ForkSummaryStateError } from "./chat-fork-error.js";
 import { createChatForkService, type ChatForkRequest } from "./chat-fork-service.js";
+import { createChatImageStore, imageSha256 } from "./chat-image-store.js";
 import { createChatStore } from "./chat-store-core.js";
 import type { RegisteredSkill } from "./skill-registry.js";
 import type { VisualViewerAppearance, VisualViewerSource } from "./visual-viewer-document.js";
@@ -1529,6 +1530,46 @@ test("visual documents read a stored picture back from its file", async () => {
   assert.deepEqual(ui.kind === "ui" && ui.attachments, [{ id: "photo-1", mimeType: "image/png", data: ONE_PIXEL_PNG }]);
 });
 
+test("visual documents open a visual from a later message, past messages that cannot project it", async () => {
+  const stored = visualsMessage();
+  const storedUi = stored.uiVisuals![0]!;
+  const recorder = viewerRecorder({ "html-1": "<p>Weekly</p>", "html-2": "<p>Later</p>" });
+  const { service } = fixture(chat({
+    messages: [
+      // A user message never projects visuals, whatever it carries.
+      { id: "user-1", role: "user", content: "Draw it", createdAt: 500, uiVisuals: [{ ...storedUi, title: "From the user" }] },
+      // An earlier reply whose copy of the visual is damaged is passed over.
+      visualsMessage({
+        id: "assistant-damaged",
+        htmlArtifacts: [{ mediaId: "html-2" } as NonNullable<ChatMessage["htmlArtifacts"]>[number]],
+        uiVisuals: [{ ...storedUi, tree: undefined } as unknown as NonNullable<ChatMessage["uiVisuals"]>[number]],
+      }),
+      { id: "assistant-plain", role: "assistant", content: "Thinking.", createdAt: 1_500 },
+      visualsMessage({
+        id: "assistant-later",
+        htmlArtifacts: [...stored.htmlArtifacts!, { mediaId: "html-2", title: "Later total" } as NonNullable<ChatMessage["htmlArtifacts"]>[number]],
+        uiVisuals: [{ ...storedUi, title: "Later plan" }],
+      }),
+    ],
+  }), { visualViewer: recorder.viewer });
+  const light = { scheme: "light" as const, preset: "aiden" as const };
+
+  assert.equal(await service.visualDocument("chat-1", "ui-1", light), "<!DOCTYPE html><title>Later plan</title>");
+  assert.equal(await service.visualDocument("chat-1", "html-2", light), "<!DOCTYPE html><title>Later total</title>");
+  assert.deepEqual(recorder.htmlReads, [["chat-1", "html-2"]]);
+});
+
+test("visual documents only open the visuals a message's capped projection lists", async () => {
+  const artifacts = Array.from({ length: 41 }, (_, index) => ({ mediaId: `html-${index + 1}`, title: `Chart ${index + 1}` }) as NonNullable<ChatMessage["htmlArtifacts"]>[number]);
+  const recorder = viewerRecorder(Object.fromEntries(artifacts.map((artifact) => [artifact.mediaId, "<p>x</p>"])));
+  const { service } = fixture(chat({
+    messages: [visualsMessage({ htmlArtifacts: artifacts, htmlArtifactPlacements: [], uiVisuals: [], visualSnapshots: [] })],
+  }), { visualViewer: recorder.viewer });
+  const light = { scheme: "light" as const, preset: "aiden" as const };
+  assert.equal(await service.visualDocument("chat-1", "html-40", light), "<!DOCTYPE html><title>Chart 40</title>");
+  await assert.rejects(service.visualDocument("chat-1", "html-41", light), hasCode("not_found", 404));
+});
+
 test("visual documents refuse visuals the chat does not project and hosts without a viewer", async () => {
   const recorder = viewerRecorder({});
   const { service } = fixture(chat({ messages: [visualsMessage()] }), { visualViewer: recorder.viewer });
@@ -2685,6 +2726,16 @@ test("chat skill catalog revalidates the workspace projection and narrows Bot ch
 
 test("chat skill catalog fails closed without a wired registry", async () => {
   const app = fixture(chat());
+  // The catalog method always exists, so hosts ask whether skills are wired.
+  assert.equal(app.service.supportsSkills, false);
+  const catalogOnly = fixture(chat(), { skillCatalog: async () => [] });
+  assert.equal(catalogOnly.service.supportsSkills, false, "listing without running would offer skills a turn refuses");
+  const wired = fixture(chat(), {
+    skillCatalog: async () => [],
+    deviceSupportsSkillInvocation: async () => true,
+    resolveSkillInvocation: async () => { throw new Error("not reached"); },
+  });
+  assert.equal(wired.service.supportsSkills, true);
   await assert.rejects(
     app.service.chatSkillCatalog("device-1", "chat-1"),
     (error: unknown) =>
@@ -3813,4 +3864,152 @@ test("a phone's message to a Bot counts as a Bot message, outside any workspace"
   await app.service.startTurn("device-1", "chat-1", "counted-turn-00000005", { text: "hello" });
   await analyticsSettled();
   assert.deepEqual(sent.map(({ props }) => [props?.origin, props?.in_workspace]), [["bot", false]]);
+});
+
+test("remote chat reads and turns read zero historical image files while attachmentContent reads only the requested hash", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "aiden-remote-image-refs-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const rawImages = createChatImageStore(async () => root);
+  const readHashes: string[] = [];
+  const store = createChatStore(async () => root, undefined, {
+    images: {
+      ...rawImages,
+      read: async (sha256, size) => {
+        readHashes.push(sha256);
+        return rawImages.read(sha256, size);
+      },
+    },
+  });
+
+  // Two valid PNGs (distinct hashes) stored in chat history.
+  const png1Bytes = Buffer.from(ONE_PIXEL_PNG, "base64");
+  const png2Bytes = Buffer.concat([
+    png1Bytes.subarray(0, png1Bytes.length - 12),
+    // Valid zero-length ancillary comment chunk ("tEXt" with CRC 0x9e4449b6) before IEND:
+    Buffer.from([0x00, 0x00, 0x00, 0x00, 0x74, 0x45, 0x58, 0x74, 0x9e, 0x44, 0x49, 0xb6]),
+    png1Bytes.subarray(png1Bytes.length - 12),
+  ]);
+  const sha1 = imageSha256(png1Bytes);
+  const sha2 = imageSha256(png2Bytes);
+  assert.notEqual(sha1, sha2);
+
+  const seeded = await store.createWithFirstMessage({
+    id: "remote-seeded-chat-1",
+    workspaceId: "workspace-1",
+    providerId: "provider-1",
+    model: "model-1",
+    title: "Screenshots",
+    turnId: "turn-remote-seed-1",
+    fingerprint: "fp-remote-seed-1",
+    assertCurrent: () => undefined,
+    message: {
+      id: "msg-remote-seed-1",
+      content: "Check these two screenshots",
+      attachments: [
+        {
+          id: "att-remote-1",
+          name: "first.png",
+          mimeType: "image/png",
+          kind: "image",
+          size: png1Bytes.length,
+          data: png1Bytes.toString("base64"),
+        },
+        {
+          id: "att-remote-2",
+          name: "second.png",
+          mimeType: "image/png",
+          kind: "image",
+          size: png2Bytes.length,
+          data: png2Bytes.toString("base64"),
+        },
+      ],
+    },
+  });
+
+  const streams = new AidenRemoteStreamService({
+    now: () => 10_000,
+    cancel: () => true,
+    approve: () => true,
+  });
+  const remote = new AidenRemoteChatService({
+    application: {
+      list: async () => store.list(),
+      listRegular: async (workspaceId) => store.listRegular(workspaceId),
+      listSummaryMetadata: async () => store.listSummaryMetadata(),
+      get: async (id) => ({
+        chat: await store.getWithImageReferences(id),
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      }),
+      create: async (input) => store.create(input),
+      rename: async (id, title) => store.rename(id, title),
+      moveEmptyToWorkspace: async (id, workspaceId) => store.moveEmptyChatToWorkspace(id, workspaceId),
+      remove: async (id) => store.remove(id),
+    },
+    chatStore: {
+      get: (id) => store.getWithImageReferences(id),
+      readImage: (sha256, size) => store.readImage(sha256, size),
+      appendMessage: (id, message, meta) => store.appendMessage(id, message, meta),
+    },
+    generation: {
+      beginChatTurn: () => {
+        let active = true;
+        return {
+          isActive: () => active,
+          reserveAppendPayload: () => undefined,
+          reserveSkillPreparation: () => undefined,
+          prepareSkillInvocation: () => undefined,
+          settleAsyncWork: () => undefined,
+          onReleased: () => undefined,
+          release: () => {
+            active = false;
+          },
+        };
+      },
+      start: async (_streamId, _params, _owner, options) => {
+        options.onTurnAccepted();
+        return true;
+      },
+    },
+    streams,
+    models: {
+      resolve: async (providerId, modelId) => ({
+        providerId: providerId ?? "provider-1",
+        modelId: modelId ?? "model-1",
+        thinkingLevels: ["low", "high"],
+        supportsImages: true,
+      }),
+    },
+    bots: { get: async () => null },
+    botMutations: new BotMutationGate(),
+    botTurnAuthorityPreflight: async () => undefined,
+    deviceSupportsAgentSlider: async () => true,
+    hostHasAgentSlider: async () => true,
+    notifyChanged: () => undefined,
+  });
+
+  const projected = await remote.get(seeded.id);
+  const windowed = await remote.messagesWindow(seeded.id, { limit: 20 });
+  const turn = await remote.startTurn("device-1", seeded.id, "remote-turn-key-0001", {
+    text: "Send follow-up from phone slider",
+    providerId: "provider-1",
+    modelId: "model-1",
+    thinkingLevel: "high",
+    saveSelection: true,
+  });
+  await analyticsSettled();
+
+  assert.deepEqual(readHashes, [], "get, messagesWindow and startTurn read zero historical image files");
+  assert.equal((await store.getWithImageReferences(seeded.id))?.thinkingLevel, "high");
+  assert.equal(turn.message.text, "Send follow-up from phone slider");
+  assert.equal(windowed.messages.length, 1);
+
+  const firstProjectedId = projected.messages[0]!.attachments![0]!.id;
+  const content = await remote.attachmentContent(seeded.id, firstProjectedId);
+  assert.deepEqual(readHashes, [sha1], "attachmentContent reads only the requested attachment hash");
+  assert.equal(content.mimeType, "image/png");
+  assert.equal(content.sha256, sha1);
+  assert.deepEqual(Buffer.from(content.bytes), png1Bytes);
 });

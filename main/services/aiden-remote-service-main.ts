@@ -19,9 +19,13 @@ import { forkSummaryService } from "./fork-summary-service-main.js";
 import { workspaceMutationGate } from "./workspace-mutation-gate.js";
 import { workspaceFolderRemoteRefusal } from "./workspace-folder-presence.js";
 import { AidenRemoteTtsService } from "./aiden-remote-tts.js";
+import type { AidenRemoteLiveVoiceService } from "./aiden-remote-live-voice.js";
+import { createDesktopLiveVoiceService } from "./aiden-remote-live-voice-main.js";
 import { generativeUiArtifactStore } from "./generative-ui-artifact-store.js";
 import { buildVisualViewerDocument, type VisualViewerAppearance, type VisualViewerSource } from "./visual-viewer-document.js";
 import { loadVisualViewerBundle, loadVisualViewerLibraries, visualViewerInstalled } from "./visual-viewer-main.js";
+import { AidenRemoteWorkspaceArtifactService } from "./aiden-remote-workspace-artifacts.js";
+import type { AidenRemoteBotRecency } from "./aiden-remote-protocol.js";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
@@ -465,6 +469,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     botAllowed?: AidenRemoteBotAllowList;
   }>();
   let activeReadAloud: AidenRemoteTtsService | undefined;
+  let activeLiveVoice: AidenRemoteLiveVoiceService | undefined;
   let activeStreams: AidenRemoteStreamService | undefined;
   let activeChats: AidenRemoteChatService | undefined;
   let activeProgress: AidenRemoteChatProgressService | undefined;
@@ -500,6 +505,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     botNotices: BotNoticeRevokePolicy = "required",
   ): Promise<boolean> => {
     activeReadAloud?.revokeDevice(deviceId);
+    activeLiveVoice?.revokeDevice(deviceId);
     activeProgress?.revokeDevice(deviceId);
     simulatorShareRelay.revokeDevice(deviceId);
     // Revocation drains host-wide subscriptions; it never cancels a run.
@@ -515,6 +521,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     // A stream or relay admitted between the first close and the revocation
     // fence is closed here.
     activeReadAloud?.revokeDevice(deviceId);
+    activeLiveVoice?.revokeDevice(deviceId);
     activeProgress?.revokeDevice(deviceId);
     simulatorShareRelay.revokeDevice(deviceId);
     activeHostFeed?.revokeDevice(deviceId);
@@ -637,7 +644,11 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
               },
             },
             application: chatApplicationService,
-            chatStore,
+            chatStore: {
+              get: (id) => chatStore.getWithImageReferences(id),
+              readImage: (sha256, size) => chatStore.readImage(sha256, size),
+              appendMessage: (id, message, meta) => chatStore.appendMessage(id, message, meta),
+            },
             generation: {
               beginChatTurn: (chatId, turnId, ownerId) =>
                 llmClient.beginChatTurn(chatId, turnId, ownerId),
@@ -854,13 +865,13 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                 ),
               chatMetadata: () => chatStore.listSummaryMetadata(),
               readChat: async (chatId) =>
-                (await chatStore.get(chatId)) ?? undefined,
+                (await chatStore.getWithImageReferences(chatId)) ?? undefined,
               authorizeRetainedBotChat: (input) =>
                 chats.authorizeRetainedBotChat(input),
               events: chatProgressEvents,
             }),
             readTodo: async (chatId) => {
-              const chat = await chatStore.get(chatId);
+              const chat = await chatStore.getWithImageReferences(chatId);
               if (!chat) throw new AidenRemoteServiceError("not_found", "This chat is unavailable.", 404);
               const opened = await piCompactionSessionStore.openChatIfEligible(chatId, chat);
               return (await loadDurableTodoSnapshot(chatId, opened.session)).snapshot;
@@ -869,7 +880,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             // Reuses the desktop Subagents panel stop path. The chat's
             // persisted workspace, not the run snapshot, scopes the binding.
             stopAgent: async ({ chatId, runId }) => {
-              const chat = await chatStore.get(chatId);
+              const chat = await chatStore.getWithImageReferences(chatId);
               if (!chat || chat.id !== chatId) return false;
               const result = await subagentControlMainV2.stopForChat(
                 { chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId) },
@@ -1196,11 +1207,18 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             persistIdempotency: (snapshot) => operationStore.save(snapshot),
             onPushed: (result) => pullRequestBranchPushed(result.pullRequestRepository),
           });
+          const { applyKeepAwakeEnabled, keepAwakeStatus } = await import("./keep-awake/keep-awake-main.js");
           const schedules = new AidenRemoteScheduleService({
             application: scheduledTaskApplicationService,
             models,
             idempotency,
             persistIdempotency: (snapshot) => operationStore.save(snapshot),
+            // Revision 71: the Scheduled tasks keep-awake switch on phones.
+            keepAwake: {
+              supported: hostPlatformCapabilities().keepAwake,
+              holding: () => keepAwakeStatus().holding,
+              apply: applyKeepAwakeEnabled,
+            },
           });
           const hostRuns = new AidenRemoteHostRunService({
             registry: hostRunRegistry,
@@ -1321,6 +1339,10 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           activeReadAloud?.close();
           const readAloud = new AidenRemoteTtsService(ttsService);
           activeReadAloud = readAloud;
+          // Revision 72: calls from a paired phone, held with this computer's Google key.
+          activeLiveVoice?.close();
+          const liveVoice = createDesktopLiveVoiceService() ?? undefined;
+          activeLiveVoice = liveVoice;
           return {
             instanceId,
             workspaceBrowser,
@@ -1354,6 +1376,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             usage: usageStore,
             speech,
             readAloud,
+            ...(liveVoice ? { liveVoice } : {}),
             ...await electronConnectorWatchRemotePorts({ bots: botsSupported }, async () =>
               (await import("./bot-routine-events/sources-main.js")).botConnectorWatches),
             ...(botsSupported
@@ -1371,6 +1394,21 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                     );
                     return new Set(waiting.filter((botId): botId is string => botId !== null));
                   },
+                  // Revision 71 (`bot:last-active`): the sidebar row's recency, read from the same summary.
+                  botRecency: async (botIds: readonly string[]) => {
+                    const { botLiveProjection } = await import("./bot-runtime/bot-session-main.js");
+                    const live = botLiveProjection();
+                    const rows = await mapWithConcurrency(botIds, 4, async (botId) => {
+                      const summary = await live.summary(botId).catch(() => null);
+                      if (!summary) return null;
+                      const recency: AidenRemoteBotRecency = {
+                        ...(summary.updatedAt !== null ? { lastActiveAt: summary.updatedAt } : {}),
+                        ...(summary.lastTurnEnd ? { lastTurnEnd: summary.lastTurnEnd } : {}),
+                      };
+                      return [botId, recency] as const;
+                    });
+                    return new Map(rows.filter((row): row is readonly [string, AidenRemoteBotRecency] => row !== null));
+                  },
                   botOpenWork: (await import("./bot-open-work/service-main.js")).botOpenWork,
                   botRoutineModels: { ...(await import("./bot-routine-models-main.js")).botRoutineModels, resumeStatus: async (botId: string) => (await (await import("./bot-runtime/bot-session-main.js")).botSessionRuntime()).executionResumeStatus(botId) },
                   botPeers: (await import("./bot-peers/service-main.js")).botPeers,
@@ -1379,7 +1417,17 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
               : {}),
             hostFeed,
             hostRuns,
-            settle: () => { readAloud.suspend(); return streams.settlePersistence(); },
+            // Revision 71: a workspace's saved pages, opened on phones as read-only snapshots.
+            workspaceArtifacts: new AidenRemoteWorkspaceArtifactService({
+              list: async (workspaceId) => (await import("./workspace-artifacts/main.js")).workspaceArtifactStore.list(workspaceId),
+              ...(visualViewerInstalled()
+                ? {
+                    render: async (source: VisualViewerSource, appearance: VisualViewerAppearance) =>
+                      buildVisualViewerDocument(source, appearance, await loadVisualViewerBundle(), await loadVisualViewerLibraries()),
+                  }
+                : {}),
+            }),
+            settle: () => { readAloud.suspend(); liveVoice?.endAll(); return streams.settlePersistence(); },
             workspaces: new AidenRemoteWorkspaceService({
               clone: workspaceIntakeService.clone,
               application: workspaceApplicationService,
@@ -1531,3 +1579,9 @@ export async function aidenChatOrchestrationServices() {
 export async function aidenHostDisplayName(): Promise<string> {
   return (await (await getAidenRemoteRuntime()).state.snapshot()).displayName;
 }
+
+import { registerLoadedSubsystem } from "../loaded-subsystems.js";
+registerLoadedSubsystem("aidenRemote", {
+  aidenRemoteServiceKeepsApplicationAlive,
+  stopAidenRemoteServiceAndSettle,
+});

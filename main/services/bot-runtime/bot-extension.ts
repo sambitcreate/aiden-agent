@@ -50,7 +50,7 @@ import { botExecutionScope } from "./bot-execution.js";
 //   flushes memory and may supply a steered summary. `memoryOffered` gates
 //   the flush by the current run; the compacted conversation is handed over
 //   too, so the flush also reads each historical entry's own ingress.
-// - Hooks (docs/plans/aiden-hooks-plan.md §7, `hooks` dep): the person's
+// - Hooks (docs/hooks.md, `hooks` dep): the person's
 //   global and Bot hooks run in the Bot's folder. PreToolUse runs only after
 //   the Bot's rules allow a call, so a hook can block it or ask for approval
 //   but never loosen a rule; on an unattended turn an ask blocks. PostToolUse

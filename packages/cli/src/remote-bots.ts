@@ -14,6 +14,7 @@ import type { createCliRemoteChats } from "./remote-chats.ts";
 import type { createDaemonChats } from "./daemon-chats.ts";
 import { createBotLiveProjection, type BotLiveProjection } from "../../../main/services/bot-runtime/live-projection.js";
 import { hostFeedBotSignals, type AidenRemoteHostFeedBotSignals } from "../../../main/services/aiden-remote-host-feed.js";
+import type { AidenRemoteBotRecency } from "../../../main/services/aiden-remote-protocol.js";
 
 /** Four at a time, like the desktop: each read may open a Bot's transcript. */
 async function eachBot<T>(ids: readonly string[], read: (id: string) => Promise<T>): Promise<Array<readonly [string, T]>> {
@@ -59,6 +60,15 @@ export function createCliBotSignals(durable: NonNullable<Awaited<ReturnType<type
     /** Revision 68 (`bot:needs-you`): which Bots wait on the person, without reading transcripts. */
     botNeedsYou: async (botIds: readonly string[]): Promise<ReadonlySet<string>> =>
       new Set((await eachBot(botIds, (id) => live.needsYou(id).catch(() => false))).filter(([, waiting]) => waiting).map(([id]) => id)),
+    /** Revision 71 (`bot:last-active`): each Bot's newest activity and how its last turn ended. */
+    botRecency: async (botIds: readonly string[]): Promise<ReadonlyMap<string, AidenRemoteBotRecency>> =>
+      new Map(await eachBot(botIds, async (id): Promise<AidenRemoteBotRecency> => {
+        const summary = await live.summary(id).catch(() => undefined);
+        return {
+          ...(summary?.updatedAt != null ? { lastActiveAt: summary.updatedAt } : {}),
+          ...(summary?.lastTurnEnd ? { lastTurnEnd: summary.lastTurnEnd } : {}),
+        };
+      })),
     /** A Bot's row changed: a turn started or ended, a pause, or an approval. */
     onChange(listener: () => void): () => void {
       listeners.add(listener);
@@ -110,5 +120,5 @@ export function createCliRemoteBots(agentDir: string, instanceId: string, runtim
   }) : undefined;
   const signals = runtime.durable ? createCliBotSignals(runtime.durable) : undefined;
   // `signals` is for the host feed; the rest are Remote routes.
-  return { bots, botFiles, ...(botSessions ? { botSessions } : {}), ...(signals ? { botNeedsYou: signals.botNeedsYou, signals } : {}) };
+  return { bots, botFiles, ...(botSessions ? { botSessions } : {}), ...(signals ? { botNeedsYou: signals.botNeedsYou, botRecency: signals.botRecency, signals } : {}) };
 }
