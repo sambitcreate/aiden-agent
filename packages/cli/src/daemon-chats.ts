@@ -507,7 +507,7 @@ export function createDaemonChats(agentDir: string) {
         botAdmission || (workspace.folderPath && initialAccess !== "none"),
       );
       const cwd = hasWorkspaceAccess && workspace.folderPath ? workspace.folderPath : root;
-      // Hooks (docs/plans/aiden-hooks-plan.md §7): a workspace chat runs the
+      // Hooks (docs/hooks.md): a workspace chat runs the
       // person's global, workspace and chat hooks; a legacy Bot chat runs
       // global and Bot hooks, for its tools only.
       const hookTarget = {

@@ -57,7 +57,7 @@ A worktree is kept when:
 
 A chat is kept when:
 
-- another Aiden surface owns it, such as a Bot's conversation or a Design project (`owned`);
+- another Aiden surface owns it, such as a Bot's conversation or a legacy feature-owned chat (`owned`);
 - it is generating or waiting (`active`);
 - it is pinned in the Inbox (`pinned`). An unreadable Inbox store keeps every chat.
 
@@ -95,6 +95,10 @@ Every action drops the cache and starts a new scan, so the page shows the result
 | `storage:changed` | Notification: `{ kind: "scan-started" \| "scan-finished" }`. |
 
 Every handler requires the active renderer document. `parseStorageCleanupRequest` rejects an unknown action, an inactivity window outside `STORAGE_INACTIVE_DAYS`, any id that is not a non-empty bounded string, and a chat delete that does not name exactly one chat.
+
+## SQLite maintenance
+
+New Aiden-owned SQLite stores (workspace Memory, durable-job ledger, studio asset metadata, image run history, and Pi Durable Bot sessions — including the standalone CLI's workspace Memory) use incremental auto-vacuum configured before their first tables are created. Opening a store reclaims at most 128 unused pages; Memory, durable jobs, studio assets, and image run history also reclaim up to 128 pages on close, while Bot sessions run their next pass when reopening after an idle close. Existing databases created without auto-vacuum keep their mode and reuse freed pages internally without startup rewrites.
 
 ## Mobile
 

@@ -1,6 +1,6 @@
 /**
  * Aiden hooks for the surfaces outside desktop workspace chats
- * (docs/plans/aiden-hooks-plan.md §7, phase 3): Bots, routines, subagents,
+ * (see docs/hooks.md): Bots, routines, subagents,
  * managed worktrees and the CLI daemon. Desktop workspace chats use
  * `workspace-chat-hooks.ts`; the wording here matches it, so a hook's
  * block, ask and continuation read the same on every surface.

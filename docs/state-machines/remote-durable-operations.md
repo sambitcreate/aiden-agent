@@ -1,6 +1,6 @@
 # Remote durable operations and named state machines
 
-Formal record of the P3 (`#746`–`#750`) and P4 (`#751`–`#754`) state-machine work landed on `main` (summarized during rollout in `.memory/remote-durable-operations.md`). No serialized snapshot format, existing API fixture, or Aiden Remote protocol revision changed; `protocol/aiden-remote/v1/fixtures/bot-outbox-delivery.json` is a new contract fixture recording existing phone outbox behavior.
+Formal record of the P3 (`#746`–`#750`) and P4 (`#751`–`#754`) state-machine work landed on `main` (see also `.memory/remote-and-cli.md`). No serialized snapshot format, existing API fixture, or Aiden Remote protocol revision changed; `protocol/aiden-remote/v1/fixtures/bot-outbox-delivery.json` is a new contract fixture recording existing phone outbox behavior.
 
 ## Idempotency ledger (`aiden-remote-durable-operation.ts`)
 

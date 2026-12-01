@@ -5,7 +5,7 @@ import { LOAD_TOOLS_TOOL_NAME } from "./on-demand-tools.js";
 
 /**
  * Built-in skill that teaches the model when and how to propose Aiden hooks
- * (docs/plans/aiden-hooks-plan.md §9). It lives in main beside the tool, like
+ * (see docs/hooks.md). It lives in main beside the tool, like
  * the artifacts skill, and is withheld wherever the `hooks` tool is.
  */
 export const AIDEN_HOOKS_SKILL = Object.freeze({

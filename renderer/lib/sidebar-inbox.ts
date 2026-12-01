@@ -8,7 +8,7 @@ import {
 } from "../shared/inbox-state";
 
 /**
- * Pure Inbox ordering (docs/plans/inbox-sidebar-plan.md, "Status model"). One
+ * Pure Inbox ordering. One
  * row's placement lives in `renderer/shared/inbox-state.ts`, which the Dock
  * badge shares. Nothing here reads React state, storage or the clock: callers
  * pass `now`, so the same inputs always give the same sections.

@@ -22,7 +22,7 @@ type FirstBotState =
   | { kind: "failed" };
 
 /**
- * The first Bot (docs/plans/bot-ux-simplification.md §4.1). Onboarding makes it
+ * The first Bot. Onboarding makes it
  * silently, "Chief" with a random look and no job yet, and hands over to its
  * chat: it opens when setup finishes and its first message asks what it should
  * help with. Making it is idempotent in main, so showing this twice, or

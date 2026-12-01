@@ -116,7 +116,7 @@ Every item previously left open in this slice has now been audited in source and
 
 ## Cross-lane shutdown and restart trace (P1–P5)
 
-Traced end-to-end across `main/index.ts` (`requestApplicationQuit`, `runShutdownAndQuit`, `cleanupApplication`, and `app.whenReady` startup reconciliation) and the landed P1–P4 owners (`retained-p1-owners.md`, `docs/audits/state-machine-worksheets-lane-b.md`, `.memory/remote-durable-operations.md`):
+Traced end-to-end across `main/index.ts` (`requestApplicationQuit`, `runShutdownAndQuit`, `cleanupApplication`, and `app.whenReady` startup reconciliation) and the landed P1–P4 owners (`remote-durable-operations.md`, `.memory/remote-and-cli.md`, `.memory/desktop-lifecycle-and-teardown.md`):
 
 ### Shutdown order (`runShutdownAndQuit`)
 

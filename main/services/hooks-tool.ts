@@ -1,6 +1,5 @@
 /**
- * The agent's `hooks` tool for desktop workspace chats
- * (docs/plans/aiden-hooks-plan.md §9).
+ * The agent's `hooks` tool for desktop workspace chats (see docs/hooks.md).
  *
  * The agent can read this chat's hooks, propose a workspace or chat hook, and
  * turn one off. It can never make a hook run on its own authority:

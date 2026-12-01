@@ -1,4 +1,4 @@
-// The rules page's one list (docs/plans/bot-ux-simplification.md §3.5, §7):
+// The rules page's one list (docs/bot-rules.md):
 // the page's own rules plus every grant Aiden kept from before it, each still
 // stored where it always was. Nothing is copied between stores or owners:
 //

@@ -267,7 +267,7 @@ privacy validation is recursive and normalized, but visible parent text stays
 opaque and exact. Aggregate desktop gates, Android 104/104 unit tests, and a
 physical-iPhone Phase 0 run (26 pass, 2 expected skips) are green.
 
-Mobile progress follow-on (2026-09-14): [Mobile Task Progress and Subagents](mobile-task-progress-and-subagents-plan.md) introduces a separately negotiated, read-only public roster with opaque public identities and bounded display facts. Ordinary parent transcripts and turn streams retain the historical parent-only contract; private child histories, raw prompts/results, and child mutation authority remain excluded. Follow-on validation does not replace the historical evidence above or activate background controls.
+Mobile progress follow-on (2026-09-14): Mobile Task Progress and Subagents (shipped) introduced a separately negotiated, read-only public roster with opaque public identities and bounded display facts. Ordinary parent transcripts and turn streams retain the historical parent-only contract; private child histories, raw prompts/results, and child mutation authority remain excluded. Follow-on validation does not replace the historical evidence above or activate background controls.
 
 Foreground failure remediation (2026-09-01): installed-production evidence
 showed three independent failures in one attended turn. `share_image` was being
@@ -800,7 +800,7 @@ Focused coordinator tests passed 3/3 with TypeScript clean.
 The original August 5 design baseline remains historical. The latest comparison
 is `nicobailon/pi-subagents@940406c0d48890060d1f5f5280925c8f5a5c7389`
 (v0.67.0 plus 23 commits); see
-[the integrated-upstream audit](../testing/integrated-upstream-audit-2026-09-12.md).
+the September 12, 2026 integrated-upstream audit (in git history).
 This refresh does not activate the coordinator or change the Pi runtime pin.
 
 Production activation must demonstrate all of the following in crash-point

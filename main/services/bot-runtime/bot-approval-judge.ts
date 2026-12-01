@@ -1,4 +1,4 @@
-// The Auto judge for Bots (docs/plans/bot-ux-simplification.md §3.2): the
+// The Auto judge for Bots: the
 // workspace judge (`approval-judge/`) with a Bot's job as context, the Bot's
 // own model (or the approval model the person named in Advanced), verdicts
 // cached per effect within one run, and each call's cost counted against the

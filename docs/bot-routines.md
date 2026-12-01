@@ -37,7 +37,7 @@ Each Bot has **Daily check-ins on unfinished work** under **Advanced → Permiss
 
 ## When a routine fails
 
-Desktop Bots heal their own routines (spec: `docs/superpowers/specs/2026-10-27-bot-autonomy-design.md` §5).
+Desktop Bots heal their own routines using per-Bot records under `<profile>/bots/<dir>/` (`issues.json`, `deliveries.json`, `learning-history.json`, `skill-approvals.json`, `lessons.json`) and a full SHA-256 `botBehaviorFingerprint` over persona, rules, memory, active lessons, admitted skill hashes, sorted tools, and app version (so reflections detect confounded setup changes and Undo refuses conflicting reverts).
 
 - **Why it failed.** Every failed run records a kind: temporary (the AI service was unreachable or busy), sign-in, access changed, model setup, a step that didn't work, stalled, or other. The provider's message is kept, with credentials redacted.
 - **Retries.** After a temporary failure or a 10-minute watchdog stop, Aiden retries only if the durable Bot session confirms the attempt ended before it requested any tool. If a tool may have run, the person receives the failure and can check the Bot chat before choosing **Run now**. Eligible retries run after 5 minutes and then another 20 minutes, unless the next regular fire comes first. A retry is saved like any claimed fire, so it survives a restart and still runs for a one-time routine. Pausing the routine or changing its prompt or schedule retires queued retries. If a retry already reached the Bot, Aiden observes that submission and delivers its result, including after a lost reply stream.

@@ -4168,7 +4168,7 @@ textarea {
   }
 }
 
-/* Bot sprites (Hi-bit; docs/plans/hibit-sprite-avatars-plan.md). Still poses live in the
+/* Bot sprites (Hi-bit; see renderer/shared/bot-sprite.ts). Still poses live in the
    markup and these rules, so Reduce Motion, hidden documents and static avatars show a
    complete pose. Motion is stepped, transform and opacity only, and runs only in a live
    avatar with Aiden's Reduce Motion off; off screen it pauses where it is. Pixel art
@@ -4644,7 +4644,7 @@ textarea {
 
 /* Aiden Live's floating ribbon: a dark glass pill above the chat composer.
    Live tokens. Two owner-approved exceptions to the theme palette live here
-   and nowhere else (decisions 5a and 6a in docs/plans/aiden-live-voice-upgrade.md):
+   and nowhere else:
    - --live-glass-*: the pill stays dark glass in light themes too, so it
      carries its own fill, ink and control tokens and re-scopes the shared
      control tokens for the buttons inside it.

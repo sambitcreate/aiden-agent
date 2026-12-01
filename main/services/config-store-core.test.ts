@@ -4110,7 +4110,7 @@ test("botMessaging validates booleans and persists only off", async (t) => {
   assert.equal((await h.store.getSettings()).botMessaging, undefined);
 });
 
-// ── Approval mode migration (docs/plans/bot-ux-simplification.md §7) ───────
+// ── Approval mode migration ────────────────────────────────────────────────
 
 function restartStore(h: Awaited<ReturnType<typeof harness>>) {
   return createConfigStore(

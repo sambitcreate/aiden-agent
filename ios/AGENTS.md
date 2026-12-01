@@ -7,19 +7,18 @@ Aiden On The Go is the native SwiftUI iPhone/iPad companion for the Aiden Agent 
 Read these before changing mobile behavior or contracts:
 
 1. `../AGENTS.md` for repository-wide requirements.
-2. `../docs/superpowers/specs/2026-10-07-bots-rework-design.md` for current Bot scope (it supersedes the completed `../docs/plans/bot-first-aiden-on-the-go-plan.md`, which is now history).
-3. `../docs/plans/aiden-on-the-go-plan.md` for the shipped mobile foundation and its still-open release gates.
-4. `PROJECT_SPEC.md` for the approved mobile product contract.
-5. `../docs/aiden-remote-api-v1.md` and `../protocol/aiden-remote/v1/openapi.json` for protocol behavior and exact wire shapes.
-6. `../protocol/aiden-remote/v1/fixtures/contract.json` for cross-platform contract fixtures.
+2. `PROJECT_SPEC.md` for the approved mobile product contract.
+3. `../docs/aiden-on-the-go-remote-access.md` and `../docs/bot-*.md` for current desktop/mobile feature guides.
+4. `../docs/aiden-remote-api-v1.md` and `../protocol/aiden-remote/v1/openapi.json` for protocol behavior and exact wire shapes.
+5. `../protocol/aiden-remote/v1/fixtures/contract.json` for cross-platform contract fixtures.
 
-For bot behavior, the bot-first plan supersedes the older plan only where it says so explicitly; the older plan continues to govern the existing Workspace experience and unrelated security rules. If these disagree elsewhere, stop at the narrower safety boundary and resolve the documents together. Do not consult or preserve Hermes WebUI endpoints as a fallback.
+If documents disagree, stop at the narrower safety boundary and resolve them together against code. Do not consult or preserve Hermes WebUI endpoints as a fallback.
 
 ## Delivery rules
 
-- Keep the completed phases 0–12 foundation stable. Keep the completed bot-first phases 0–9 stable; new Bot work follows the Bots rework spec and the current Remote contract revision.
+- Keep the shipped mobile foundation and durable Bot behavior stable; new work follows `PROJECT_SPEC.md` and the current Remote contract revision.
 - Add or update focused XCTest and cross-platform contract coverage with every behavioral slice.
-- Before advancing a bot-first phase, satisfy its evidence gate in `../docs/testing/aiden-on-the-go/`, run the applicable full suites, and have a different subagent perform a direct source-and-test review. Fix every P0/P1 finding, rerun affected checks, and repeat review until the phase is clear. The owner explicitly requested phased subagent implementation and review on August 22, 2026.
+- Run the applicable full suites and perform direct source-and-test review before merging; distinguish simulator regression checks from signed physical-device acceptance.
 - Preserve unrelated user changes and imported MIT attribution.
 - New third-party dependencies require explicit approval. Prefer Apple frameworks and the dependencies already locked by the imported project.
 - Use terminal-based `xcodebuild`/`xcrun` verification against an explicitly selected simulator or physical device. Simulator builds and XCTest execution are authorized for development and regression verification. Record the destination and distinguish simulator results from physical-device acceptance. Use a connected, unlocked physical device for hardware-dependent behavior (including real audio routes and interruption handling), manual Keychain/entitlements checks, and release acceptance; an unsupported device proves the Image Playground-unavailable fallback, not a successful Apple Intelligence generation flow. A `CODE_SIGNING_ALLOWED=NO` build is compile/test-only and is not valid manual Keychain or entitlements evidence.
@@ -39,7 +38,7 @@ For bot behavior, the bot-first plan supersedes the older plan only where it say
 ## Product boundaries
 
 - Retain native Hermex UI/behavior only where `PROJECT_SPEC.md` maps it to Aiden 1:1.
-- Remove Kanban and every Hermes-only panel, profile/personality concept, generic voice-note upload path, and Cloudflare-specific onboarding during the designated cleanup phases. Permitted remote speech paths are explicit composer dictation to the paired Mac's local model and the user-approved desktop-configured Read Aloud `tts-v1` contract. Mobile TTS settings remain read-only; credentials stay on the Mac.
+- Do not reintroduce Kanban or any Hermes-only panel, profile/personality concept, generic voice-note upload path, or Cloudflare-specific onboarding. Permitted remote speech paths are explicit composer dictation to the paired Mac's local model and the user-approved desktop-configured Read Aloud `tts-v1` contract. Mobile TTS settings remain read-only; credentials stay on the Mac.
 - Workspace permission belongs in Workspace Settings opened from the conversation-toolbar ellipsis, never in the composer.
 - App Intents are App-Group-cache-only navigation. Live Activities are bounded last-known state without cloud push. Dictation may use native on-device recognition or the explicitly selected paired-Mac local model; Read Aloud uses native playback with the desktop-owned `tts-v1` setup; mobile enablement/configuration is deferred.
 - The iPhone/iPad app is one three-tab shell (owner decision 2026-11-27): Chats (whose root shows Home and an All / Inbox filter), Bots, and Workspaces, plus a leading drawer (search, pins, recents, Scheduled/Usage/Computers, Settings) that overlays the content at every width. Inbox is exposed through the Chats tab's All / Inbox filter rather than as a fourth visible tab, while preserving its own list and navigation stack (internally `AidenAppTab.inbox`, mapped to `.chats` on the bar, with Chats reopening on the last chosen filter). Never hide a tab; a tab that can't be used says why. Mac UI redesign is deferred; Mac changes in this scope are runtime/persistence integration and canonical bot-photo display in existing surfaces.

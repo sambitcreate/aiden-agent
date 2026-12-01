@@ -4,8 +4,8 @@ import { DEFAULT_CHAT_WORKSPACE_ID } from "./chat-workspace.js";
 import type { ChatTriageEntry } from "./chat-triage.js";
 
 /**
- * Inbox placement for one row (docs/plans/inbox-sidebar-plan.md, "Status
- * model"), shared by the sidebar (`renderer/lib/sidebar-inbox.ts`) and the
+ * Inbox placement for one row, shared by the sidebar
+ * (`renderer/lib/sidebar-inbox.ts`) and the
  * main process's Dock badge (`main/services/inbox-dock-badge.ts`), so both
  * place a chat by one implementation. Pure: callers pass `now`.
  */

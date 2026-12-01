@@ -1,5 +1,5 @@
 // What each local chat is waiting on, for the Inbox's Needs you section and
-// Working shelf (docs/plans/inbox-sidebar-plan.md). Live prompts come from the
+// Working shelf. Live prompts come from the
 // host run registry. A prompt the host settled because its window left the
 // chat is kept here, in memory, until the chat runs again or the person
 // dismisses it. Waits a quit or crash cut short come from the interrupted-wait

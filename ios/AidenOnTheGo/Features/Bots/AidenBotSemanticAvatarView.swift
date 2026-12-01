@@ -77,7 +77,7 @@ extension AidenBotAvatarShape {
     }
 }
 
-/// A Bot's drawn avatar: its Hi-bit sprite (docs/plans/hibit-sprite-avatars-plan.md).
+/// A Bot's drawn avatar: its Hi-bit sprite (see AidenBotSprite.swift).
 struct AidenBotSemanticAvatarView: View {
     let avatar: AidenBotSemanticAvatar
     let name: String

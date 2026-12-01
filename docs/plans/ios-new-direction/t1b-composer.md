@@ -7,7 +7,7 @@ Headline findings:
 1. **Phones have no Agent Slider at all.**
    - There are zero `agentSlider` references in `ios/` or `android/`.
    - `GET /models` does not project the slider.
-   - The plan's PR 5 (phones) was never built. `docs/plans/README.md:91` and `docs/plans/agent-slider-plan.md:3` say "the owner is building the phone slider by hand".
+   - The plan's PR 5 (phones) was never built; earlier status notes said "the owner is building the phone slider by hand".
    - The idea sheet's claim "phones read agentSlider from GET /models" is false today.
 2. **Both native decoders tolerate unknown keys.**
    - iOS validates against `AidenUnknownJSONValue` and then decodes synthesized Codable (`iOS/Networking/AidenRemoteContract.swift:3407-3424`).
@@ -19,14 +19,14 @@ Headline findings:
    - The chat projection has no `thinkingLevel` (`aiden-remote-chats.ts:723-735`).
    - Result: a phone cannot show the active stop of a chat whose level was set on the desktop.
 4. **Aiden Live voice is desktop-only by design.**
-   - The main process owns the Google credential and streams the microphone straight to Gemini (`docs/plans/gemini-live-assistant-plan.md:170-186`).
+   - The main process owns the Google credential and streams the microphone straight to Gemini (`main/services/gemini-live/`).
    - There is no phone or remote route.
    - What phones have:
      - composer dictation: on-device `SFSpeechRecognizer`, or the Mac's model via `POST /speech/transcriptions`;
      - Read Aloud: `/chats/:id/read-aloud*`.
    - Concept 9 can be delivered faithfully as a turn-based **voice mode** on existing routes. A true full-duplex Live session on the phone is an XL server project.
 5. **The desktop composer already does what the concept shows.**
-   - An empty draft's last button starts Live; typing turns it into Send (`.memory/aiden-live-send-button.md`).
+   - An empty draft's last button starts Live; typing turns it into Send (`.memory/voice-live-and-dictation.md`).
    - The concept's "dark voice button" is therefore faithful to the product. It just needs a phone-side voice mode behind it.
 
 ---
@@ -90,14 +90,14 @@ Headline findings:
 
 ### 3. Concept delta (concepts 01 Home and 04 Bot chat)
 
-| #   | Concept                                                                                                                           | Today                                                  | Faithful proposal                                                                                                                                                                                                                                                                                                                                                                             |
-| --- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A1  | One glass capsule: `+` · "Ask anything or hold to talk" · mic · **dark circular voice button** (waveform glyph). No Send visible. | Send is always visible. There is no voice-mode button. | **Primary-button swap**, matching the desktop (`.memory/aiden-live-send-button.md`): an empty draft shows the Voice button (filled, `waveform` glyph); any text, attachment or skill turns it into Send. Port the desktop's settle delay: Send turns into Voice only after the field has been empty for 400 ms, and presses within 350 ms of the swap are ignored. Return never starts voice. |
-| A2  | Placeholder "Ask anything or hold to talk" (Home).                                                                                | "Message Aiden" / "Message <Bot>".                     | Use the concept copy only on the Home composer, where the hold gesture exists. Keep "Message <Bot>" in Bot chats, as concept 04 does ("Message Meal Planner").                                                                                                                                                                                                                                |
-| A3  | "Hold to talk".                                                                                                                   | The mic is tap-to-toggle only.                         | Add press-and-hold on the **mic**: hold starts dictation, release stops it and keeps the words in the field. Keep tap-to-toggle, because a hold-only control fails VoiceOver and Switch Control. Make the accessibility action the tap. Open question: does release auto-send?                                                                                                                |
-| A4  | In-chat composer is single-row in the concept, with no model chip in the row.                                                     | Stacked with a model chip.                             | The chip becomes the **Agent Slider chip**: a stop glyph plus the stop label ("Balanced"). See section C. Keep the stacked layout while a chip shows, and at accessibility sizes. The concept's single row is the Bot and Home variant.                                                                                                                                                       |
-| A5  | Home has a composer.                                                                                                              | None.                                                  | t1a places it. The contract is: the first send creates a **Just chat** (no-workspace) chat on the selected machine, then sends the turn (section B flow). When the host lacks the Chats home (revision 51, `docs/aiden-remote-api-v1.md:1090`), the send opens the New chat sheet instead.                                                                                                    |
-| A6  | Concept Inbox has no composer.                                                                                                    | No composer.                                           | No change. Inbox keeps its compose button.                                                                                                                                                                                                                                                                                                                                                    |
+| #   | Concept                                                                                                                           | Today                                                  | Faithful proposal                                                                                                                                                                                                                                                                                                                                                                               |
+| --- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A1  | One glass capsule: `+` · "Ask anything or hold to talk" · mic · **dark circular voice button** (waveform glyph). No Send visible. | Send is always visible. There is no voice-mode button. | **Primary-button swap**, matching the desktop (`.memory/voice-live-and-dictation.md`): an empty draft shows the Voice button (filled, `waveform` glyph); any text, attachment or skill turns it into Send. Port the desktop's settle delay: Send turns into Voice only after the field has been empty for 400 ms, and presses within 350 ms of the swap are ignored. Return never starts voice. |
+| A2  | Placeholder "Ask anything or hold to talk" (Home).                                                                                | "Message Aiden" / "Message <Bot>".                     | Use the concept copy only on the Home composer, where the hold gesture exists. Keep "Message <Bot>" in Bot chats, as concept 04 does ("Message Meal Planner").                                                                                                                                                                                                                                  |
+| A3  | "Hold to talk".                                                                                                                   | The mic is tap-to-toggle only.                         | Add press-and-hold on the **mic**: hold starts dictation, release stops it and keeps the words in the field. Keep tap-to-toggle, because a hold-only control fails VoiceOver and Switch Control. Make the accessibility action the tap. Open question: does release auto-send?                                                                                                                  |
+| A4  | In-chat composer is single-row in the concept, with no model chip in the row.                                                     | Stacked with a model chip.                             | The chip becomes the **Agent Slider chip**: a stop glyph plus the stop label ("Balanced"). See section C. Keep the stacked layout while a chip shows, and at accessibility sizes. The concept's single row is the Bot and Home variant.                                                                                                                                                         |
+| A5  | Home has a composer.                                                                                                              | None.                                                  | t1a places it. The contract is: the first send creates a **Just chat** (no-workspace) chat on the selected machine, then sends the turn (section B flow). When the host lacks the Chats home (revision 51, `docs/aiden-remote-api-v1.md:1090`), the send opens the New chat sheet instead.                                                                                                      |
+| A6  | Concept Inbox has no composer.                                                                                                    | No composer.                                           | No change. Inbox keeps its compose button.                                                                                                                                                                                                                                                                                                                                                      |
 
 AGENTS.md checks:
 
@@ -296,7 +296,7 @@ Server contract, one PR. Claim the next Remote revision at merge (`main/services
 4. **Fixtures and docs:**
    - `protocol/aiden-remote/v1/fixtures/contract.json` (add `agentSlider` and a chat with `thinkingLevel`);
    - `docs/aiden-remote-api-v1.md` (new revision section);
-   - `docs/plans/agent-slider-plan.md` and the `docs/plans/README.md:91` status row.
+   - `docs/plans/follow-ups.md` (Agent Slider follow-ups) and `docs/plans/README.md`.
 
 The rest:
 
@@ -410,9 +410,9 @@ Nothing. The slider is editable only in desktop Settings (`renderer/components/s
 ### 2. What's live (desktop and Android)
 
 - **Desktop Aiden Live:** Gemini Live, full-duplex.
-  - The main process owns the Google API key, mic capture and provider socket (`docs/plans/gemini-live-assistant-plan.md:170-186`).
-  - Ribbon pill above the composer; the send-button launcher (`.memory/aiden-live-send-button.md`).
-  - Chat tools (send, stop, open chat) mark sends `inputSource: "voice"` (`gemini-live-assistant-plan.md:108-116`).
+  - The main process owns the Google API key, mic capture and provider socket (`main/services/gemini-live/`).
+  - Ribbon pill above the composer; the send-button launcher (`.memory/voice-live-and-dictation.md`).
+  - Chat tools (send, stop, open chat) mark sends `inputSource: "voice"`.
 - **Android:** no Live voice; its hits are streaming "live transcript" only.
 - **Phones:** no Live route of any kind.
 

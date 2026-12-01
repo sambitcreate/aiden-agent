@@ -1,5 +1,5 @@
 /**
- * Inbox triage (docs/plans/inbox-sidebar-plan.md, Phase 2a): Pin, Done and
+ * Inbox triage: Pin, Done and
  * Snooze, kept by the host that owns the chat so every surface paired to it
  * sees the same state. The store lives in main (`main/services/chat-triage.ts`);
  * this module holds the shapes and the pure rules both sides share.

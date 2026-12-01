@@ -1,5 +1,5 @@
-// A step the Bot handed back to the person (plan §4.1; take control in
-// docs/plans/bot-ux-simplification.md §3.4): "Needs you: Enter the 2FA code
+// A step the Bot handed back to the person (see docs/bot-rules.md):
+// "Needs you: Enter the 2FA code
 // for your bank." with the reason and, first, **Take control** alone (the page
 // or screen that helps, when there is one). Once the person has taken
 // control the card offers **I'm done** and **Skip**. It sits in the chat's

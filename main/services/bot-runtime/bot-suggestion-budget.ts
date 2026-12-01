@@ -1,5 +1,5 @@
-// The shared budget on a Bot's own suggestions (docs/plans/bot-ux-simplification.md
-// §4.7): routines, skills and lessons it offers on its own count together, at
+// The shared budget on a Bot's own suggestions: routines, skills and lessons
+// it offers on its own count together, at
 // most three in any rolling 24 hours per Bot. Each kind keeps its own waiting
 // limit and back-off; this caps how often the chat is offered anything at all.
 // One the person asked for in their own message (`always`) is never held back

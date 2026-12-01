@@ -47,7 +47,11 @@ Refused attempts do not spend a quota slot; an accepted exchange that later fail
 
 The serve-only CLI daemon supports the same tool, bounded exchange, controls and durable recovery for its Bots. Paired phones use the same capability-gated Remote contract. The CLI records paid Bot response costs in its profile-local spending ledger and enforces configured monthly and routine-run limits. It does not wait out provider usage limits or offer a spending settings editor. The CLI has no terminal chat interface. See [durable CLI Bots](cli-durable-bots.md).
 
-For storage, recovery and implementation details, see [Bot messaging core](bot-messaging-core.md). The [implementation plan](plans/bot-messaging-plan.md) tracks review and acceptance; source tests and simulator checks do not establish physical-device or live-model acceptance.
+## Storage and recovery invariants
+
+- **Ledger:** `<profile>/bots/bot-messages.json` (atomic writes, mode `0600`), protected by one profile-wide serial lock never held across session, approval, or delivery-funnel calls. Retains up to 500 full display rows without evicting open work or unacknowledged effects; quota bookkeeping and hashed replay receipts (carrying the host durable tool task ID, never message text) live independently of display pruning.
+- **Courier & input provenance:** `message_bot` records a delivery and returns immediately; an external courier submits only via atomic idle-only send and observes busy targets via cancelable `awaitReply`. Incoming turns use host-owned `aiden.bot-message-input` entries (request IDs `bot:<sender>:<hop>:<uuid>` / `botreply:<uuid>`), which memory review, compaction flush, and recall treat as unattended independently of display notices.
+- **Fail-closed deletion markers:** Deleting a Bot records an immutable mode-`0600` marker (`<sha256-of-bot-id>.<uuid>.json`) inside mode-`0700` `<profile>/bots/.bot-messages.json.pending-purges/` before reading the main ledger, so a corrupt ledger never blocks Bot deletion and damaged markers fail closed without overwriting evidence.
 
 ## Approved Bot pairs
 

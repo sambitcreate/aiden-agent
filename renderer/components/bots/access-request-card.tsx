@@ -1,5 +1,5 @@
 // A Bot's request to use a folder or the whole Mac, drawn as an ask card
-// (docs/plans/bot-ux-simplification.md §3.3): Deny and Allow once, with
+// (docs/bot-access-requests.md): Deny and Allow once, with
 // "Always for this folder" in the menu beside Allow when the request offers
 // it. Whole-Mac access is only ever Allow once or Deny. The answers are the
 // same as before: Deny is `not_now`, Allow once `once`, Always `always`.

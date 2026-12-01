@@ -1,12 +1,9 @@
 // The approval decision table: what asks, what runs and what is refused,
-// recorded from the code as it stood before the gate was extracted
-// (docs/plans/bot-ux-simplification.md, Phase 1). Every expected value below
-// is a literal outcome captured from that code; the scenarios drive the real
-// entry points (the workspace decision llm-client calls, ACP's
-// `answerPermission`, a Bot's `checkPolicy`, the Computer Use access gate and
-// a subagent run grant). Phase 1 did not change a single row; Phases 2 and 3
-// change only the rows marked "Phase 2" or "Phase 3", each listed in that
-// phase's notes in the plan.
+// recorded from the real entry points (the workspace decision llm-client
+// calls, ACP's `answerPermission`, a Bot's `checkPolicy`, the Computer Use
+// access gate and a subagent run grant). Every expected value below is a
+// literal outcome verified against the shared approval gate (see
+// docs/bot-rules.md and .memory/security-and-approvals.md).
 
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";

@@ -1,6 +1,6 @@
 # Upstream week of 2026-11-11: integration plan
 
-Status: In progress (2026-11-17). Planned 2026-11-11 against `main` at `6b1ab304e` (0.64.0, Pi 1.4.0). Each workstream's PR is listed in the [plans index](README.md); W3 waits for the next Pi release. Update 2026-11-24: Pi 1.6.0 is pinned (see the [Pi 1.6.0 upgrade](completed/pi-1.6.0-upgrade-plan.md)) and its pi-durable releases signals and tools that park, so W3 is no longer blocked; it has not started.
+Status: In progress (2026-11-17). Planned 2026-11-11 against `main` at `6b1ab304e` (0.64.0, Pi 1.4.0). All workstreams except W3 merged in PRs #795–#808; W3 waits to be started. Update 2026-11-24: Pi 1.6.0 is pinned and its `pi-durable` releases signals and tools that park, so W3 is no longer blocked; it has not started.
 
 This plan covers ten upstream items from Pi, T3 Code and OpenCode. Before writing it, four read-only research passes read each upstream PR or commit diff and traced it to the matching Aiden code. Several items turned out smaller than their headlines, and two turned out not to apply. The findings below record why, so the same items are not re-proposed.
 
@@ -55,7 +55,7 @@ Each row is one thread. Rows in the same workstream stack in the order listed. R
 - **Wire up.** Call `cleanupSessionResources` when a Bot harness closes.
 - **One-way migration.** A Bot database opened with 1.5.2 cannot be opened by an older build (`task_too_old`). Say so in the release notes.
 - **Verification.** Run `test:compaction:evaluate` (replay gate), `test:compaction`, `test:bot-runtime`, the hook suites, `cli:build` plus the bundle and CLI tests, `npm run test`, and the Bot live-view E2E in a Cua Space. Also run the run-lifecycle harness tests named in W6b.
-- **Docs.** README, `packages/cli/README.md`, this index, and a new `.memory/pi-1.5.2-upgrade.md`.
+- **Docs.** README, `packages/cli/README.md`, this index, and `.memory/pi-runtime-and-prompt-cache.md`.
 
 ### W2: MCP OAuth refresh
 

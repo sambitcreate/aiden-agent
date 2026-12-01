@@ -4,7 +4,7 @@ Status: Proposed (2026-11-18), revised the same day after two adversarial review
 
 Prototype: [`assets/settings-deslop-prototype.html`](assets/settings-deslop-prototype.html), a static before/after mock of three pages and the proposed row kit, also published as a private [artifact](https://claude.ai/artifact/XrR9Gnj9T3CRYBbvNnxG55). Sample data only.
 
-Builds on the [settings reorganization and InfoHint plan](completed/settings-reorg-and-info-hints-plan.md), which fixed the sidebar (17 pages in 5 groups) and moved some explanations behind `InfoHint`. This plan goes after what that one left alone: the description line under almost every row, state written as sentences, and the pages that still build their own rows and cards.
+Builds on the shipped settings reorganization and InfoHint pass, which fixed the sidebar and moved explanations behind `InfoHint`. This plan goes after what that one left alone: the description line under almost every row, state written as sentences, and the pages that still build their own rows and cards.
 
 ## Summary
 

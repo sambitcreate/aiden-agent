@@ -1,4 +1,4 @@
-// The rules page (docs/plans/bot-ux-simplification.md §3.5): one list of rules
+// The rules page (docs/bot-rules.md): one list of rules
 // for this Mac, in Settings → Approvals under the mode.
 //
 //   Always allow   a rule allows the action without a card

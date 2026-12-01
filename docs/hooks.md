@@ -2,7 +2,7 @@
 
 A hook is a shell command Aiden runs at a fixed point in a chat: before or after a tool, when you send a message, when a chat starts, when a reply finishes, and a few more. A hook can block a tool, ask you first, flag a result, add context for the model or keep the agent working. It can never let a chat do more than its access already allows. Hooks run on macOS and Linux only (`hooks` in `main/services/host-platform-capabilities.ts`).
 
-The format is Claude Code's, so most Claude Code command hooks work unchanged. Aiden runs only what you approve. See the [plan](plans/aiden-hooks-plan.md) for the design record.
+The format is Claude Code's, so most Claude Code command hooks work unchanged. Aiden runs only what you approve.
 
 ## Where hooks live
 

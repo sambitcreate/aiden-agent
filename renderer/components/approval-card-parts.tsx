@@ -183,7 +183,7 @@ export function ApprovalStatusLine({ status }: { status: ApprovalStatus }) {
 
 /**
  * The ask card's frame for cards that are not tool approvals but ask the same
- * way (docs/plans/bot-ux-simplification.md §3.3): a Bot's folder or Mac
+ * way: a Bot's folder or Mac
  * request, and the batch card that approves a plan. The tile, an optional
  * quiet line above the question, the question, the body, and Deny and Allow
  * at the foot. Aiden Live never presses anything in it.

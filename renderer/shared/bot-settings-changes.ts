@@ -1,4 +1,4 @@
-// Settings from chat (docs/plans/bot-ux-simplification.md §4.6): the Bot's
+// Settings from chat: the Bot's
 // own `update_bot` tool, its chat receipt ("Settings updated" with Undo) and
 // its held card ("Update instructions?" with Apply / Edit / Dismiss).
 //

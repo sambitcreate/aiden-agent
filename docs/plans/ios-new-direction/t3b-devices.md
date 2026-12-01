@@ -210,7 +210,7 @@ S–M for UI + Version + Last seen. Keep-awake switch M + contract revision. WoL
 - Shell sheet `.pairing(showsDesktopCheck:)` (`AidenAppShellView.swift:357-363`) via `openAddComputer` (`:279-280`); also from `AidenMachinesRouteView` (`AidenMachinesView.swift:451-458`) and the no-computers empty view (`AidenPairingView.swift:256-305`).
 - `Features/Remote/AidenPairingView.swift` (1338 lines): `AidenPairingView` `:321`; desktop-check page (`:420-483`, "Connect Aiden"), Get Aiden page (`:540-603`), `addComputerPage` `:669-723`, `scanCard` `:725-822`, `nearbySection` `:824-893`, `manualEntrySection` `:895-982`; camera permission `:996-1016`; scan handler `:1018`; manual submit `:1028`; pairing `:1052`; inline AVCapture scanner `:1187-1338`; frosted cutout `:1112`. Bonjour discovery model `:5-255` (`NetServiceBrowser`, TXT instance id `:158`).
 - Client: `pair(` `Networking/AidenRemoteClient.swift:1380,1444`, `manualPairingPayload(` `:1473`, `normalizeManualPairingCode` `:1548` (20-char Crockford, rejects lookalikes).
-- Plan: `docs/plans/aiden-manual-pairing-plan.md` — Implemented; manual LAN/Tailscale UI acceptance still open (`:3`, `:51`). Invariants `:17-26`: code never leaves the phone, decrypted envelope must name the exact selected endpoint, one pairing window for QR and code.
+- Manual pairing (`docs/aiden-on-the-go-remote-access.md`): implemented; manual LAN/Tailscale physical-device UI acceptance still open. Invariants: code never leaves the phone, decrypted envelope must name the exact selected endpoint, one pairing window for QR and code.
 
 ### 2. What's live
 

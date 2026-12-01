@@ -226,8 +226,8 @@ function textInputFocusRing(file, text) {
   return hits;
 }
 
-// no-dialog-dom-sniff — plan unit 1: open overlays come from the shared layer stack, not DOM queries
-// for `[data-slot="dialog-content"]` or an open menu/popover (docs/plans/completed/ui-sdk-lessons-plan.md).
+// no-dialog-dom-sniff — open overlays come from the shared layer stack, not DOM queries
+// for `[data-slot="dialog-content"]` or an open menu/popover (see .memory/ui-and-design-gotchas.md).
 const DIALOG_SLOT = /\[data-slot=["']?dialog-content["']?\]/u;
 const OPEN_STATE = /\[data-state=["']?open["']?\]/u;
 const OVERLAY_MARKER =

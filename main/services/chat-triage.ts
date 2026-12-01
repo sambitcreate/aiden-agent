@@ -1,4 +1,4 @@
-// Inbox triage: Pin, Done and Snooze (docs/plans/inbox-sidebar-plan.md, Phase 2a).
+// Inbox triage: Pin, Done and Snooze.
 //
 // One small main-owned JSON document (userData/chat-triage.json) shared by the
 // desktop sidebar and every paired Aiden Remote device, so a chat marked done

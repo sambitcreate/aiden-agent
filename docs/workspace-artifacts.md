@@ -130,4 +130,4 @@ A page can be saved as a file and added to another workspace, on this computer o
 - Tab: `renderer/components/artifacts-panel.tsx`, wired into the Environment panel.
 - Phones (Remote contract revision 71): `GET /workspaces/{id}/artifacts` lists a workspace's pages by id, title, kind and time, and `.../artifacts/{artifactId}/document` renders one as a read-only snapshot with each source's last good data, in the sandboxed visual viewer document (`main/services/aiden-remote-workspace-artifacts.ts`). Nothing there runs a source, a button or a refresh, and nothing names a path. `aiden serve` keeps no artifacts and answers 404. See [Phone direction batch, revision 71](aiden-remote-api-v1.md#phone-direction-batch-revision-71-provisional).
 - Tests: `npm run test:workspace-artifacts`.
-- Design and decisions: [Workspace Artifacts plan](plans/workspace-artifacts-plan.md).
+- Architecture and security invariants: see [`.memory/design-mode-and-visuals.md`](../.memory/design-mode-and-visuals.md).

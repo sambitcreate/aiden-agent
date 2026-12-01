@@ -21,7 +21,7 @@ import {
 import type { PeerHostFeedSnapshot, PeerHostStatus } from "../../renderer/shared/peer-host.js";
 
 /**
- * The Dock badge for the Inbox (docs/plans/inbox-sidebar-plan.md, Phase 2c):
+ * The Dock badge for the Inbox:
  * how many rows sit in Needs you, counted in the main process so the badge
  * stays right with no window open. Placement is the sidebar's own
  * (`renderer/shared/inbox-state.ts`); this file only gathers the rows.

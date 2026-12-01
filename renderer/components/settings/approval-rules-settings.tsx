@@ -1,5 +1,5 @@
-// Settings → Approvals → the rules page (docs/plans/bot-ux-simplification.md
-// §3.5): every standing answer on this Mac in one place. Three groups, Always
+// Settings → Approvals → the rules page (docs/bot-rules.md): every standing
+// answer on this Mac in one place. Three groups, Always
 // allow, Always ask and Blocked, each row with an Allow / Ask / Block control
 // and Remove; then what the Mac itself allows (read and remove), links to the
 // other places that hold trust, and the note that passwords, two-factor codes

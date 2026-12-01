@@ -10,7 +10,7 @@ Progress:
 
 Aiden's clients still show loading states that carry no information. The clearest case is the iOS home screen on a cold launch: the Recents list says "No Chats Yet / Start a new Workspace chat to begin." behind a "Connecting to Aiden Agent…" spinner, and Scheduled Tasks and Usage are greyed out. The phone already has the user's chats on disk; it just doesn't show them.
 
-The audit below covers every read on iOS, Android and the desktop renderer, as of `main` at `1575fda4`. Android already did most of this work in the Material 3 overhaul (PR #374, `.memory/android-optimistic-loading.md`), so it is the reference pattern. iOS has the pattern only for Bots. The desktop has caching in memory but nothing that survives a relaunch, and many screens use text-only "Loading…" placeholders.
+The audit below covers every read on iOS, Android and the desktop renderer, as of `main` at `1575fda4`. Android already did most of this work in the Material 3 overhaul (PR #374, `.memory/android-client.md`), so it is the reference pattern. iOS has the pattern only for Bots. The desktop has caching in memory but nothing that survives a relaunch, and many screens use text-only "Loading…" placeholders.
 
 ## Product rule
 
@@ -218,7 +218,7 @@ Per `AGENTS.md`, behavioral tests only, extending existing suites:
 
 - `docs/design-guide.md`: add a "Loading states" section with the product rule above and the skeleton primitives.
 - `ios/CONTEXT.md` / `ios/DEVELOPMENT.md` and the Android notes: the new caches and their purge points.
-- `.memory/android-optimistic-loading.md`: correct the stale "remaining indicators" note (Pairing and Appearance no longer have read spinners) and add the new caches.
+- `.memory/android-client.md`: keep the optimistic loading notes current with any new caches.
 - `docs/plans/README.md`: status row for this plan.
 
 ## Decisions (2026-10-17)

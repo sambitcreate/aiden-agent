@@ -1,4 +1,4 @@
-// The rules page's own rules (docs/plans/bot-ux-simplification.md §3.5):
+// The rules page's own rules (docs/bot-rules.md):
 // `approval-rules.json` in the profile, device-local and never portable. A
 // separate file from `tool-approval-rules.json`, so an earlier release, which
 // rewrites that document from the fields it knows, never drops a rule here,

@@ -1,6 +1,6 @@
 # Aiden voice engine spike
 
-A throwaway benchmark for phase 2 of the [voice dictation speed plan](../../docs/plans/voice-dictation-speed-plan.md). It compares sherpa-onnx, the engine Aiden ships, with transcribe.cpp (ggml, the engine Handy moved to in v0.9.0) on the same clips. It runs each engine offline and as a live stream.
+A throwaway benchmark from the voice dictation speed evaluation. It compares sherpa-onnx with transcribe.cpp (ggml) on the same clips, running each engine offline and as a live stream.
 
 It is not part of the app. It is not bundled, and the root `npm install` does not install it.
 

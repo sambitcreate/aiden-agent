@@ -1,6 +1,6 @@
 // One pure approval gate for every surface that runs tools: workspace chats,
-// Bot turns, subagents and ACP harness permission requests
-// (docs/plans/bot-ux-simplification.md §3.2).
+// Bot turns, subagents and ACP harness permission requests (see
+// docs/bot-rules.md and .memory/security-and-approvals.md).
 //
 // The steps run in Rakazo's order:
 //
