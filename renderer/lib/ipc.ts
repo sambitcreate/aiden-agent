@@ -370,7 +370,7 @@ import {
 } from "../shared/approval-rules";
 
 export { invoke, onNotification } from "./ipc-bridge";
-export { dictationApi, settingsApi, voiceApi } from "./ipc-voice";
+export { dictationApi, dictationHistoryApi, settingsApi, voiceApi } from "./ipc-voice";
 
 export interface AppInfo {
   name: string;

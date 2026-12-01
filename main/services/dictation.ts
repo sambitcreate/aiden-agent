@@ -23,6 +23,7 @@ import { DictationCoordinator } from "./dictation-coordinator.js";
 import { applyDictationDictionary, parseDictationDictionary } from "../../renderer/shared/dictation-dictionary.js";
 import { resolveDictationActivationMode, resolveDictationLinuxPasteMethod } from "../../renderer/shared/dictation-preferences.js";
 import { createPressVoiceCheck } from "./dictation-voice-check.js";
+import { resolveDictationHistoryPolicy } from "../../renderer/shared/dictation-history.js";
 
 import { activeLinuxDictationHoldShortcut, initLinuxDictationSessionLost, subscribeLinuxDictationRelease } from "./shortcut.js";
 
@@ -125,6 +126,9 @@ const coordinator = new DictationCoordinator({
     dictationPlatformBehavior().holdToTalk
       ? watchMacKeyUntilUp(keyCode, onRelease, { onFailed })
       : null,
+  getHistoryPolicy: async () => resolveDictationHistoryPolicy(await configStore.getSettings()),
+  // Loaded on first use so the store never costs anything at startup.
+  recordHistory: async (record) => (await import("./dictation-history.js")).recordDictationHistory(record),
 });
 
 // A portal can disappear before the queued press has installed its release watcher.
@@ -140,13 +144,18 @@ export function toggleDictation(): void {
 }
 
 /** Pill finished transcribing. */
-export async function handleDictationResult(text: unknown, operationId: unknown): Promise<void> {
-  await coordinator.result(text, operationId);
+export async function handleDictationResult(text: unknown, operationId: unknown, capture?: unknown): Promise<void> {
+  await coordinator.result(text, operationId, capture);
 }
 
 /** Pill reports a capture/transcription failure. */
-export async function handleDictationError(message: unknown, operationId: unknown): Promise<void> {
-  await coordinator.error(message, operationId);
+export async function handleDictationError(message: unknown, operationId: unknown, capture?: unknown): Promise<void> {
+  await coordinator.error(message, operationId, capture);
+}
+
+/** Pill Retry after a failure: resolves the new operation id, or null when it can't be retried. */
+export function retryDictation(previousOperationId: unknown): Promise<string | null> {
+  return coordinator.retry(previousOperationId);
 }
 
 /** Pill reports a non-terminal transcription phase. */

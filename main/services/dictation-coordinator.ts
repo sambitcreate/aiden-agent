@@ -8,8 +8,18 @@ import {
   type DictationActivationMode,
 } from "../../renderer/shared/dictation-preferences.js";
 import { MAX_TIMER_DELAY_MS, transcriptionBudgetMs } from "../../renderer/lib/dictation-operation-gate.js";
+import { randomUUID } from "node:crypto";
 import { reportAnalyticsEvent } from "./analytics/analytics-report.js";
 import type { PasteDeliveryResult, PasteOutcome } from "./dictation-paste.js";
+import {
+  dictationHistoryCapture,
+  type DictationHistoryPolicy,
+} from "../../renderer/shared/dictation-history.js";
+import {
+  parseDictationCapture,
+  type DictationHistoryRecord,
+  type ParsedDictationCapture,
+} from "./dictation-history-core.js";
 
 export type DictationStage = "idle" | "starting" | "recording" | "transcribing" | "delivering";
 
@@ -56,6 +66,14 @@ export interface DictationCoordinatorDeps {
     onRelease: () => void,
     onFailed?: () => void,
   ) => (() => void) | null | undefined;
+  /** History settings, read once per press. Absent or failing: nothing is recorded. */
+  getHistoryPolicy?: () => DictationHistoryPolicy | Promise<DictationHistoryPolicy>;
+  /**
+   * Saves one finished or failed dictation. Called after delivery and never
+   * awaited, so a slow or failing write cannot hold back a paste.
+   */
+  recordHistory?: (record: DictationHistoryRecord) => void | Promise<void>;
+  createHistoryId?: () => string;
 }
 
 export type VoiceResolutionCheck = { ok: true; voice?: ReadyVoiceProvider } | { ok: false; message: string };
@@ -92,6 +110,8 @@ export function errorHideDelayMs(message: string): number {
   );
 }
 export const WARNING_HIDE_DELAY_MS = 4_000;
+/** A failure the pill can retry stays up long enough to reach the Retry button. */
+export const RETRYABLE_ERROR_HIDE_MS = 10_000;
 const MAX_TRANSCRIPT_LENGTH = 100_000;
 export const HOLD_RELEASE_GRACE_MS = 50;
 // Armed when recording stops, before the audio length is known. The audio-scaled
@@ -137,6 +157,12 @@ export class DictationCoordinator {
   private voice: ReadyVoiceProvider | undefined;
   private recordingAt = 0;
   private stoppedAt = 0;
+  /** History settings frozen at this operation's press; null records nothing. */
+  private historyPolicy: DictationHistoryPolicy | null = null;
+  /** The History entry this operation replaces (a pill retry of a saved failure). */
+  private historyEntryId: string | null = null;
+  /** The last failure the pill may retry with the audio it still holds. */
+  private lastFailure: { operationId: string; entryId: string; voice: ReadyVoiceProvider | undefined } | null = null;
 
   constructor(private readonly deps: DictationCoordinatorDeps) {}
 
@@ -158,12 +184,75 @@ export class DictationCoordinator {
   }
 
   private broadcastRecording(message?: string): void {
+    const historyCapture = this.historyEnabled() && this.historyPolicy
+      ? dictationHistoryCapture(this.historyPolicy)
+      : undefined;
     this.deps.broadcast({
       state: "recording",
       operationId: this.operationId ?? undefined,
       ...(message ? { message } : {}),
       ...(this.voice ? { voice: this.voice } : {}),
+      ...(historyCapture ? { historyCapture } : {}),
     });
+  }
+
+  private async loadHistoryPolicy(): Promise<DictationHistoryPolicy | null> {
+    if (!this.deps.getHistoryPolicy || !this.deps.recordHistory) return null;
+    try {
+      return await this.deps.getHistoryPolicy();
+    } catch (error) {
+      this.deps.logError("Could not read dictation history settings.", error);
+      return null;
+    }
+  }
+
+  /** Whether this operation's result or failure goes to History. */
+  private historyEnabled(): boolean {
+    return Boolean(
+      this.deps.recordHistory && this.voice && this.historyPolicy && this.historyPolicy.retention !== "off",
+    );
+  }
+
+  /** Hand one record to History without waiting for it. Returns the entry id, or null when nothing was saved. */
+  private saveHistory(
+    entry: Omit<DictationHistoryRecord, "id" | "provider" | "modelId" | "durationSeconds" | "audio">,
+    capture: ParsedDictationCapture | undefined,
+  ): string | null {
+    const voice = this.voice;
+    const entryId = this.historyEntryId;
+    this.historyEntryId = null;
+    const recordHistory = this.deps.recordHistory;
+    if (!this.historyEnabled() || !voice || !recordHistory) return null;
+    const id = entryId ?? this.newHistoryId();
+    const record: DictationHistoryRecord = {
+      ...entry,
+      id,
+      provider: voice.provider,
+      durationSeconds: capture?.durationSeconds ?? 0,
+      ...(voice.provider === "local"
+        ? { modelId: voice.modelId }
+        : capture?.modelId
+          ? { modelId: capture.modelId }
+          : {}),
+      ...(capture?.audio ? { audio: capture.audio } : {}),
+    };
+    try {
+      void Promise.resolve(recordHistory(record)).catch((error: unknown) => {
+        this.deps.logError("Could not save the dictation to History.", error);
+      });
+    } catch (error) {
+      this.deps.logError("Could not save the dictation to History.", error);
+      return null;
+    }
+    return id;
+  }
+
+  private newHistoryId(): string {
+    try {
+      return (this.deps.createHistoryId ?? randomUUID)();
+    } catch {
+      return randomUUID();
+    }
   }
 
   /** Hybrid only: the shortcut stopped being watched, so behave as a latched toggle. */
@@ -357,9 +446,12 @@ export class DictationCoordinator {
       if (this.stage === "idle") {
         this.replayOnReady = null;
         this.voice = undefined;
+        this.lastFailure = null;
+        this.historyEntryId = null;
         // Freeze the activation behavior for this operation. A Settings edit
         // takes effect on the next recording, never halfway through this one.
         await this.refreshHoldMode();
+        this.historyPolicy = await this.loadHistoryPolicy();
         this.pendingRelease = false;
         this.pressedAt = pressedAt;
         this.operationSequence += 1;
@@ -549,7 +641,8 @@ export class DictationCoordinator {
     });
   }
 
-  result(value: unknown, operationId?: unknown): Promise<void> {
+  /** `capture` is the pill's untrusted capture report (duration, model, and audio when History keeps it). */
+  result(value: unknown, operationId?: unknown, capture?: unknown): Promise<void> {
     return this.enqueue(async () => {
       if (
         this.stage !== "transcribing" ||
@@ -567,11 +660,14 @@ export class DictationCoordinator {
         let transcript =
           typeof value === "string" ? value.trim().slice(0, MAX_TRANSCRIPT_LENGTH) : "";
         if (!transcript) {
+          // Nothing was said: not a dictation worth keeping in History.
+          this.historyEntryId = null;
           this.stage = "idle";
           this.operationId = null;
           this.broadcastError(operationId, "No speech detected.");
           return;
         }
+        const rawTranscript = transcript;
         // A long transcription outlives the probe started at stop; refresh it
         // alongside cleanup instead of after it.
         this.startDeliveryChecks();
@@ -616,13 +712,22 @@ export class DictationCoordinator {
         this.scheduleHide(
           reason === "secure-input" ? WARNING_HIDE_DELAY_MS : RESULT_HIDE_DELAY_MS,
         );
+        // Delivered first; History is written in the background afterwards.
+        this.saveHistory(
+          { status: "completed", text: transcript, rawText: rawTranscript, outcome },
+          parseDictationCapture(capture),
+        );
       } catch (error) {
         this.stage = "idle";
         this.operationId = null;
         this.deps.logError("Dictation delivery failed.", error);
-        this.broadcastError(
-          operationId,
-          error instanceof Error && error.message.trim() ? error.message.trim() : "Dictation failed.",
+        const message =
+          error instanceof Error && error.message.trim() ? error.message.trim() : "Dictation failed.";
+        this.broadcastError(operationId, message);
+        const words = typeof value === "string" ? value.trim().slice(0, MAX_TRANSCRIPT_LENGTH) : "";
+        this.saveHistory(
+          { status: "failed", text: "", ...(words ? { rawText: words } : {}), error: message },
+          parseDictationCapture(capture),
         );
       }
     });
@@ -644,7 +749,12 @@ export class DictationCoordinator {
     }
   }
 
-  error(value: unknown, operationId?: unknown): Promise<void> {
+  /**
+   * `capture` is the pill's untrusted capture report. A failure with captured
+   * audio is saved to History and may be retried from the pill; one before any
+   * audio (no microphone, no provider) is neither.
+   */
+  error(value: unknown, operationId?: unknown, capture?: unknown): Promise<void> {
     return this.enqueue(() => {
       if (
         this.stage === "idle" ||
@@ -657,16 +767,69 @@ export class DictationCoordinator {
       this.operationId = null;
       this.pendingRelease = false;
       this.endHoldWatch();
-      this.broadcastError(
+      const message = typeof value === "string" && value.trim() ? value.trim() : "Dictation failed.";
+      const parsed = parseDictationCapture(capture);
+      if (!parsed || parsed.durationSeconds <= 0) {
+        this.historyEntryId = null;
+        this.broadcastError(operationId, message);
+        return;
+      }
+      const savedId = this.saveHistory({ status: "failed", text: "", error: message }, parsed);
+      this.lastFailure = { operationId, entryId: savedId ?? this.newHistoryId(), voice: this.voice };
+      this.deps.broadcast({
+        state: "error",
         operationId,
-        typeof value === "string" && value.trim() ? value.trim() : "Dictation failed.",
-      );
+        message,
+        retryable: true,
+        ...(savedId ? { savedToHistory: true } : {}),
+      });
+      this.scheduleHide(Math.max(RETRYABLE_ERROR_HIDE_MS, errorHideDelayMs(message)));
     });
+  }
+
+  /**
+   * The pill's Retry after a failure it still holds audio for. Starts a new
+   * operation in the transcribing stage, so the result is delivered (pasted)
+   * like any dictation and updates the same History entry. Resolves the new
+   * operation id, or null when that failure can no longer be retried.
+   */
+  retry(previousOperationId: unknown): Promise<string | null> {
+    let started: string | null = null;
+    return this.enqueue(() => {
+      const failure = this.lastFailure;
+      if (this.stage !== "idle" || !failure || failure.operationId !== previousOperationId) return;
+      this.lastFailure = null;
+      this.clearHideTimer();
+      this.clearReleaseTimer();
+      this.endHoldWatch();
+      this.holdToTalk = false;
+      this.pendingRelease = false;
+      this.replayOnReady = null;
+      this.voice = failure.voice;
+      this.historyEntryId = failure.entryId;
+      this.operationSequence += 1;
+      this.operationId = `${this.now()}-${this.operationSequence}`;
+      this.pressedAt = this.now();
+      this.recordingAt = this.pressedAt;
+      this.stoppedAt = this.pressedAt;
+      this.stage = "transcribing";
+      this.armWatchdog();
+      this.startDeliveryChecks();
+      this.deps.broadcast({ state: "finalizing", operationId: this.operationId });
+      started = this.operationId;
+    }).then(() => started);
   }
 
   cancel(): Promise<void> {
     return this.enqueue(() => {
-      if (this.stage === "idle") return;
+      if (this.stage === "idle") {
+        // Dismissing a retryable error hides the pill now instead of waiting.
+        if (!this.lastFailure) return;
+        this.lastFailure = null;
+        this.clearHideTimer();
+        this.deps.hidePill();
+        return;
+      }
       const operationId = this.operationId ?? undefined;
       this.stage = "idle";
       this.operationId = null;

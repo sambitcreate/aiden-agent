@@ -12,6 +12,7 @@ import type { CodexThinkingLevel } from "./codex-thinking.js";
 import type { CompactionEngine, CompactionModelOverrides } from "./compaction.js";
 import type { DictationDictionaryEntry } from "./dictation-dictionary.js";
 import type { DictationActivationMode, DictationLinuxPasteMethod } from "./dictation-preferences.js";
+import type { DictationHistoryAudioPolicy, DictationHistoryRetention } from "./dictation-history.js";
 import type { GenerationThinkingLevel } from "./generation-thinking.js";
 import type { GoogleThinkingLevel } from "./google-thinking.js";
 import type { ScheduledTaskMode, ScheduledTaskPermission } from "./ipc-chat-schedule-contracts.js";
@@ -282,6 +283,10 @@ export interface AppSettings extends AidenLiveSettingsFields {
   dictationCleanup?: boolean;
   /** Play start/stop/done cues from the dictation pill. */
   dictationSounds?: boolean;
+  /** How long dictations stay in History on this device (default `7d`); `off` keeps none. */
+  dictationHistoryRetention?: DictationHistoryRetention;
+  /** Which recordings History keeps beside the text (default `failed`). */
+  dictationHistoryAudio?: DictationHistoryAudioPolicy;
   /** Versioned command overrides. Legacy global fields remain migration fallbacks. */
   keybindings?: KeybindingOverridesV1;
   /** Background chat-title generation policy. Defaults to automatic. */

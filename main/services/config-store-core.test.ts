@@ -969,6 +969,8 @@ test("hand-edited dictation preferences reach consumers only in supported shapes
   Object.assign(settings, {
     dictationActivationMode: "double-tap",
     dictationLinuxPasteMethod: "middle-click",
+    dictationHistoryRetention: "forever",
+    dictationHistoryAudio: 7,
     localVoiceIdleUnloadMinutes: -5,
     voiceLanguage: "klingon!",
     voiceTranslateToEnglish: "yes",
@@ -993,6 +995,8 @@ test("hand-edited dictation preferences reach consumers only in supported shapes
   const runtime = await restarted.getSettings();
   assert.equal(runtime.dictationActivationMode, undefined);
   assert.equal(runtime.dictationLinuxPasteMethod, undefined);
+  assert.equal(runtime.dictationHistoryRetention, undefined);
+  assert.equal(runtime.dictationHistoryAudio, undefined);
   assert.equal(runtime.localVoiceIdleUnloadMinutes, undefined);
   assert.equal(runtime.voiceLanguage, undefined);
   assert.equal(runtime.voiceTranslateToEnglish, undefined);

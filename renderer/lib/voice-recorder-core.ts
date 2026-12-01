@@ -79,7 +79,7 @@ export function float32ToPcm16(samples: Float32Array): Int16Array<ArrayBuffer> {
 }
 
 /** Decode recorded audio and resample to 16 kHz mono Float32 PCM. */
-async function blobToMono16k(blob: Blob): Promise<Float32Array> {
+export async function blobToMono16k(blob: Blob): Promise<Float32Array> {
   const arrayBuf = await blob.arrayBuffer();
   const decodeCtx = new AudioContext();
   let decoded: AudioBuffer;

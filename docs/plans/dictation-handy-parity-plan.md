@@ -104,6 +104,37 @@ belong to C1 and C2.
 - Retry re-transcribes with the provider resolved now and copies the result to
   the clipboard. It never pastes, because focus has moved on.
 
+#### D3/D4 implementation notes (track C1)
+
+Shipped in `main/services/dictation-history-core.ts` (store, pruning, History
+retry), `main/services/dictation-history.ts` (Electron wiring),
+`main/handlers/dictation-history.ts` (main-window IPC), the coordinator and the
+pill. Choices made where the decisions above left room:
+
+- The pill learns the policy from the coordinator's `recording` broadcast
+  (`historyCapture`, absent when History is off) and sends one capture report
+  with the result or error: its length, the cloud model, and the recording only
+  when the policy keeps it. On-device PCM travels as a 16 kHz WAV, cloud audio
+  as the recorded WebM, as one `ArrayBuffer` (no base64), at most 64 MiB, and
+  main checks the container from its bytes.
+- The pill's Retry works whenever it still holds audio, even with History off
+  (then nothing is saved). It is a new coordinator operation (`dictation:retry`)
+  that pastes like any dictation and updates the same History entry. Esc
+  dismisses the failure and Enter retries. A failure main raises itself (the
+  watchdog) or one before any audio is captured is neither saved nor retryable.
+- A delivery failure after transcription is saved as failed with the words in
+  `rawText`, so they are not lost.
+- History retry of a WebM recording: OpenAI takes it as is; on-device and
+  Gemini need WAV, so the History page decodes it to 16 kHz WAV and sends that
+  with the retry (main has no WebM decoder).
+- Audio policy and stars: **None** removes every recording, starred ones
+  included. **Failed only** drops a finished dictation's recording unless the
+  entry is starred. The 500-entry cap removes the oldest unstarred entries and
+  touches starred ones only if they alone exceed it; the 1 GB cap removes the
+  oldest unstarred recordings first and keeps their text.
+- Choosing **Off** in Settings asks for confirmation first, since it deletes
+  everything saved.
+
 ### D5. Linux paste
 
 - After writing the clipboard, send a paste keystroke with the first working

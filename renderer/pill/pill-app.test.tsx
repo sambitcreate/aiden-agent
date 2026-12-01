@@ -1,7 +1,7 @@
 import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { emitBotTestNotification, installBotTestIpc } from "../main/bots/test-dom";
 import { PillApp } from "./pill-app";
 import type { VoiceProviderResolution } from "../shared/voice-provider";
@@ -294,4 +294,80 @@ test("a streaming model's stream is handed to the final transcription, and its t
   await waitFor(() => assert.ok(calls.some((call) => call.channel === "dictation:result")));
   assert.equal(calls.some((call) => call.channel === "voice:localLiveStop"), false, "main finishes the stream");
   assert.deepEqual(calls.find((call) => call.channel === "dictation:result")?.args, ["op-8", "Streamed to the end."]);
+});
+
+test("a failed dictation hands its recording to History, and Retry re-transcribes the held audio as a new operation", async () => {
+  const voice = { kind: "ready", provider: "local", modelId: "parakeet-v3", automatic: true } as const;
+  let attempts = 0;
+  const { calls } = mount(
+    voice,
+    async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("The on-device model crashed.");
+      return "second time lucky";
+    },
+    { "dictation:retry": (operationId) => (operationId === "op-7" ? "op-8" : null) },
+  );
+  await waitFor(() => assert.ok(calls.some((call) => call.channel === "dictation:ready")));
+  act(() =>
+    emitBotTestNotification("dictation:state", {
+      state: "recording",
+      operationId: "op-7",
+      voice,
+      historyCapture: "failed",
+    }),
+  );
+  await screen.findByRole("button", { name: "Cancel dictation" });
+  act(() => emitBotTestNotification("dictation:state", { state: "stopping", operationId: "op-7" }));
+  await waitFor(() => assert.ok(calls.some((call) => call.channel === "dictation:error")));
+
+  // The failure carries the recording as a WAV of exactly the captured samples.
+  const [operationId, , capture] = calls.find((call) => call.channel === "dictation:error")!.args as [
+    string,
+    string,
+    { durationSeconds: number; audio: ArrayBuffer; mimeType: string },
+  ];
+  assert.equal(operationId, "op-7");
+  assert.equal(capture.mimeType, "audio/wav");
+  assert.equal(capture.audio.byteLength, 44 + 3_200);
+  assert.equal(typeof capture.durationSeconds, "number");
+
+  act(() =>
+    emitBotTestNotification("dictation:state", {
+      state: "error",
+      operationId: "op-7",
+      message: "The on-device model crashed.",
+      retryable: true,
+      savedToHistory: true,
+    }),
+  );
+  await screen.findByText("Saved to History");
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+
+  await waitFor(() => assert.ok(calls.some((call) => call.channel === "dictation:result")));
+  assert.deepEqual(
+    calls.filter((call) => call.channel === "voice:transcribeLocal").map((call) => call.args[2]),
+    ["op-7-batch", "op-8-batch"],
+  );
+  // The success goes to the retry's operation; History keeps no audio for successes by default.
+  const result = calls.find((call) => call.channel === "dictation:result")!.args as [
+    string,
+    string,
+    { audio?: ArrayBuffer },
+  ];
+  assert.equal(result[0], "op-8");
+  assert.equal(result[1], "second time lucky");
+  assert.equal(result[2].audio, undefined);
+});
+
+test("a failure the coordinator says is not retryable offers no Retry", async () => {
+  const voice = { kind: "ready", provider: "local", modelId: "parakeet-v3", automatic: true } as const;
+  const { calls } = mount(voice, async () => "");
+  await waitFor(() => assert.ok(calls.some((call) => call.channel === "dictation:ready")));
+  act(() =>
+    emitBotTestNotification("dictation:state", { state: "error", operationId: "op-9", message: "No speech detected." }),
+  );
+  await screen.findByText("No speech detected.");
+  assert.equal(screen.queryByRole("button", { name: "Retry" }), null);
+  assert.equal(screen.queryByText("Saved to History"), null);
 });

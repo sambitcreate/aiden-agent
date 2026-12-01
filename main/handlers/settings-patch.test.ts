@@ -175,6 +175,17 @@ test("Apple Foundation Models titles are accepted only on macOS", () => {
   });
 });
 
+test("dictation History settings accept only the offered choices", () => {
+  assert.deepEqual(parse({ dictationHistoryRetention: "30d", dictationHistoryAudio: "all" }).settings, {
+    dictationHistoryRetention: "30d",
+    dictationHistoryAudio: "all",
+  });
+  assert.deepEqual(parse({ dictationHistoryRetention: "off" }).settings, { dictationHistoryRetention: "off" });
+  assert.throws(() => parse({ dictationHistoryRetention: "365d" }), /retention/u);
+  assert.throws(() => parse({ dictationHistoryRetention: 7 }), /retention/u);
+  assert.throws(() => parse({ dictationHistoryAudio: "some" }), /audio/u);
+});
+
 test("reports whether the approval mode is being changed", () => {
   const parsed = parse({ approvalMode: "never" });
   assert.equal(parsed.approvalModeChanged, true);
