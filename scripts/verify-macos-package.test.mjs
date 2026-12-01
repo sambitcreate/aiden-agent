@@ -55,7 +55,9 @@ import {
   verifyPackagedMetalSpeechEngine,
   PACKAGED_METAL_SPEECH_ENTRIES,
   verifyPackagedSpeechResources,
+  PACKAGED_DESIGN_BOARD_RUNNER_ENTRY,
   verifyPackagedDesignAppTemplate,
+  verifyPackagedDesignBoardRunner,
   PACKAGED_DESIGN_APP_TEMPLATE_FILES,
   verifyPackagedVccWorker,
   verifyPackagedNodePtyResources,
@@ -1191,4 +1193,40 @@ test("each package build.files leaves out is reached in production only through 
     [...reached.keys()].some((target) => target === `node_modules/${name}` || target.endsWith(`/node_modules/${name}`)),
   );
   assert.deepEqual(leaked, [], "another production dependency needs these, so build.files must ship them");
+});
+
+test("6a (S395, m-F): packaged design board runner must ship ASAR-unpacked, syntax-valid, and bare-import-free", async () => {
+  const withRunnerAsar = async (name, { content, unpack = true, omit = false }, check) => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), `aiden-board-runner-asar-${name}-`)));
+    try {
+      const stage = path.join(dir, "stage");
+      await mkdir(path.join(stage, "build", "main"), { recursive: true });
+      await writeFile(path.join(stage, "build", "main", "index.js"), "export {};\n");
+      if (!omit) {
+        await writeFile(path.join(stage, "build", "main", "design-board-runner.mjs"), content);
+      }
+      const asar = path.join(dir, "app.asar");
+      await createPackageWithOptions(stage, asar, unpack ? { unpack: "**/design-board-runner.mjs" } : {});
+      await check(asar);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+
+  assert.equal(PACKAGED_DESIGN_BOARD_RUNNER_ENTRY, "build/main/design-board-runner.mjs");
+  await withRunnerAsar("ok", { content: 'import fs from "node:fs";\nexport const ok = Boolean(fs);\n' }, (asar) =>
+    assert.doesNotReject(verifyPackagedDesignBoardRunner(asar)),
+  );
+  await withRunnerAsar("missing", { omit: true }, (asar) =>
+    assert.rejects(verifyPackagedDesignBoardRunner(asar), /ASAR-unpacked regular file/u),
+  );
+  await withRunnerAsar("packed", { content: "export const x = 1;\n", unpack: false }, (asar) =>
+    assert.rejects(verifyPackagedDesignBoardRunner(asar), /ASAR-unpacked regular file/u),
+  );
+  await withRunnerAsar("bare-import", { content: 'import foo from "vite";\nexport default foo;\n' }, (asar) =>
+    assert.rejects(verifyPackagedDesignBoardRunner(asar), /bare external packages: vite/u),
+  );
+  await withRunnerAsar("syntax-error", { content: "export const = ;;\n" }, (asar) =>
+    assert.rejects(verifyPackagedDesignBoardRunner(asar), /failed node --check/u),
+  );
 });

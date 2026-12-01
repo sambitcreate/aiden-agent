@@ -214,3 +214,9 @@ test("Linux package carries the design app template with its dotfiles", () => {
     assert.throws(() => assertLinuxBuildConfiguration(missing), (error) => error.message.includes(dotfile), dotfile);
   }
 });
+
+test("Linux package unpacks the design board runner beside app.asar (6a, m-F)", () => {
+  const without = JSON.parse(JSON.stringify(packageJson));
+  without.build.asarUnpack = without.build.asarUnpack.filter((entry) => entry !== "build/main/design-board-runner.mjs");
+  assert.throws(() => assertLinuxBuildConfiguration(without), /design-board-runner\.mjs/u);
+});

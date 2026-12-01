@@ -73,6 +73,8 @@ const PACKAGED_MODELS_DEV_ENTRY = "resources/model-capabilities.json";
 const PACKAGED_SUBAGENT_INFERENCE_WORKER_ENTRY = "build/main/subagent-inference-worker.js";
 const PACKAGED_SUBAGENT_INFERENCE_RUNTIME_ENTRY = "build/main/subagent-inference-worker-runtime.js";
 const PACKAGED_LOCAL_SPEECH_WORKER_ENTRY = "build/main/local-speech-worker.js";
+export const PACKAGED_DESIGN_BOARD_RUNNER_ENTRY = "build/main/design-board-runner.mjs";
+const MAX_DESIGN_BOARD_RUNNER_BYTES = 4 * 1024 * 1024;
 const PACKAGED_DESIGN_MD_PACKAGE = "node_modules/@google/design.md";
 /** The DESIGN.md lint worker and the one linter entry it loads (spec S42). */
 export const PACKAGED_DESIGN_MD_ENTRIES = Object.freeze([
@@ -610,6 +612,130 @@ export async function verifyPackagedDesignMdLinter(appAsar) {
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+}
+
+/** Extracts real ESM static/dynamic import specifiers while ignoring string/template/comment contents. */
+export function findBareExternalImports(source) {
+  const bare = [];
+  const len = source.length;
+  let i = 0;
+  let lastWord = "";
+  const isWord = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 36;
+  const readString = (quote) => {
+    const start = i + 1;
+    i += 1;
+    while (i < len) {
+      const c = source.charCodeAt(i);
+      if (c === 92) { i += 2; continue; }
+      if (c === quote) { const val = source.slice(start, i); i += 1; return val; }
+      i += 1;
+    }
+    return null;
+  };
+  const checkSpec = (spec) => {
+    if (spec && !spec.startsWith("node:") && !spec.startsWith(".") && !spec.startsWith("/")) bare.push(spec);
+  };
+  while (i < len) {
+    const c = source.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) { i += 1; continue; }
+    if (c === 47 && i + 1 < len && source.charCodeAt(i + 1) === 47) {
+      i += 2;
+      while (i < len && source.charCodeAt(i) !== 10) i += 1;
+      continue;
+    }
+    if (c === 47 && i + 1 < len && source.charCodeAt(i + 1) === 42) {
+      const end = source.indexOf("*/", i + 2);
+      i = end < 0 ? len : end + 2;
+      continue;
+    }
+    if (c === 96) {
+      // Skip template literal contents (including nested `${...}` expressions conservatively)
+      let depth = 0;
+      i += 1;
+      while (i < len) {
+        const tc = source.charCodeAt(i);
+        if (tc === 92) { i += 2; continue; }
+        if (tc === 36 && i + 1 < len && source.charCodeAt(i + 1) === 123) { depth += 1; i += 2; continue; }
+        if (tc === 125 && depth > 0) { depth -= 1; i += 1; continue; }
+        if (tc === 96 && depth === 0) { i += 1; break; }
+        i += 1;
+      }
+      lastWord = "";
+      continue;
+    }
+    if (c === 34 || c === 39) {
+      const val = readString(c);
+      if (lastWord === "from" || lastWord === "import") checkSpec(val);
+      lastWord = "";
+      continue;
+    }
+    if (isWord(c)) {
+      const s = i;
+      while (i < len && isWord(source.charCodeAt(i))) i += 1;
+      lastWord = source.slice(s, i);
+      continue;
+    }
+    if (c === 40 && lastWord === "import") {
+      // Dynamic import("...")
+      i += 1;
+      while (i < len && (source.charCodeAt(i) === 32 || source.charCodeAt(i) === 9 || source.charCodeAt(i) === 10)) i += 1;
+      if (i < len && (source.charCodeAt(i) === 34 || source.charCodeAt(i) === 39)) {
+        checkSpec(readString(source.charCodeAt(i)));
+      }
+      lastWord = "";
+      continue;
+    }
+    lastWord = "";
+    i += 1;
+  }
+  return bare;
+}
+
+/**
+ * Design mode v2 Phase 6a (S395, m-E, m-F): the component board runner ships
+ * ASAR-unpacked so the person's standalone `node` can execute it outside the
+ * asar, must pass `node --check`, and must have zero bare imports outside `node:*`.
+ */
+export async function verifyPackagedDesignBoardRunner(appAsar) {
+  await assertRegularFile(appAsar);
+  let entry;
+  try {
+    entry = statFile(appAsar, PACKAGED_DESIGN_BOARD_RUNNER_ENTRY, false);
+  } catch {
+    entry = null;
+  }
+  if (
+    !entry ||
+    entry.unpacked !== true ||
+    typeof entry.size !== "number" ||
+    !Number.isSafeInteger(entry.size) ||
+    entry.size <= 0 ||
+    entry.size > MAX_DESIGN_BOARD_RUNNER_BYTES ||
+    "files" in entry ||
+    "link" in entry
+  ) {
+    throw new Error(`Packaged design board runner must be a bounded ASAR-unpacked regular file: ${PACKAGED_DESIGN_BOARD_RUNNER_ENTRY}`);
+  }
+  const unpackedFile = path.join(`${appAsar}.unpacked`, PACKAGED_DESIGN_BOARD_RUNNER_ENTRY);
+  const info = await assertRegularFile(unpackedFile);
+  if (info.size <= 0 || info.size > MAX_DESIGN_BOARD_RUNNER_BYTES) {
+    throw new Error(`Packaged design board runner size out of bounds: ${unpackedFile}`);
+  }
+  const source = await readFile(unpackedFile, "utf8");
+  const bare = findBareExternalImports(source);
+  if (bare.length > 0) {
+    throw new Error(`Packaged design board runner must not import bare external packages: ${bare[0]}`);
+  }
+  try {
+    await executeFile(process.execPath, ["--check", unpackedFile], {
+      env: {},
+      timeout: 30_000,
+      maxBuffer: 256 * 1024,
+    });
+  } catch (error) {
+    const detail = typeof error?.stderr === "string" ? error.stderr.trim().slice(-2_000) : String(error?.message ?? error);
+    throw new Error(`Packaged design board runner failed node --check: ${detail}`);
   }
 }
 
@@ -1186,6 +1312,7 @@ export async function verifyMacPackage(appPath) {
   await verifyPackagedMetalSpeechEngine(appAsar);
   await verifyPackagedVccWorker(appAsar);
   await verifyPackagedDesignMdLinter(appAsar);
+  await verifyPackagedDesignBoardRunner(appAsar);
   await verifyPackagedNodePtyResources(appAsar);
   await verifyPackagedGenerativeUiLibraries(paths.app);
   await verifyPackagedSpeechResources(path.join(paths.app, "Contents", "Resources"));

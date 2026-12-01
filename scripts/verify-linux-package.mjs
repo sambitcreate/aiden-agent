@@ -12,7 +12,9 @@ import { verifyAidenFuses } from "./configure-electron-fuses.mjs";
 import { verifyPackagedRendererCsp } from "./verify-renderer-csp.mjs";
 import {
   DESIGN_MD_BUILD_FILE_RULES,
+  PACKAGED_DESIGN_BOARD_RUNNER_ENTRY,
   verifyPackagedDesignAppTemplate,
+  verifyPackagedDesignBoardRunner,
   verifyPackagedDesignMdLinter,
   verifyPackagedModelCatalogResources,
   verifyPackagedLocalSpeechWorker,
@@ -261,6 +263,9 @@ export function assertLinuxBuildConfiguration(packageJson) {
   ) {
     throw new Error("Linux sherpa-onnx native packages are not unpacked.");
   }
+  if (!(build.asarUnpack ?? []).includes(PACKAGED_DESIGN_BOARD_RUNNER_ENTRY)) {
+    throw new Error(`build.asarUnpack must include ${PACKAGED_DESIGN_BOARD_RUNNER_ENTRY}.`);
+  }
   if (
     (build.extraResources ?? []).some((entry) =>
       String(entry.from).includes("computer-use"),
@@ -366,6 +371,7 @@ export async function verifyLinuxPackage(appDirectory) {
   await verifyPackagedSubagentInferenceWorker(asar);
   await verifyPackagedLocalSpeechWorker(asar);
   await verifyPackagedDesignMdLinter(asar);
+  await verifyPackagedDesignBoardRunner(asar);
   await verifyPackagedSpeechResources(resources);
   await verifyPackagedDesignAppTemplate(resources);
 

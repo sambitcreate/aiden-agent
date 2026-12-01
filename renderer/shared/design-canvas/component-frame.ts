@@ -12,7 +12,9 @@ import {
   roundAppScale,
   type AppResizeSide,
 } from "./app-frame.js";
-import { isDesignRelativePath } from "./schema.js";
+import { isComponentCanvasFile, isComponentExportName } from "./component-card-id.js";
+
+export { isComponentCanvasFile, isComponentExportName };
 
 export const COMPONENT_FRAME_LIMITS = {
   fileChars: 256,
@@ -41,23 +43,7 @@ export const COMPONENT_SIZE_PRESETS = [
   { id: "mobile", label: "Mobile", width: 390, height: 600 },
 ] as const;
 
-const COMPONENT_CANVAS_FILE_SUFFIX = /\.canvas\.(?:tsx|jsx)$/u;
-const COMPONENT_EXPORT_NAME = /^[A-Z][A-Za-z0-9_$]{0,63}$/u;
 const CARD_PATH_PREFIX = "/__aiden/card?";
-
-/** An app-relative POSIX `*.canvas.{tsx,jsx}` path: no hidden segments, no `node_modules`, no `:`, `?`, or `#`. */
-export function isComponentCanvasFile(value: unknown): value is string {
-  if (typeof value !== "string" || value.length === 0 || value.length > COMPONENT_FRAME_LIMITS.fileChars) return false;
-  if (!COMPONENT_CANVAS_FILE_SUFFIX.test(value)) return false;
-  if (value.includes(":") || value.includes("?") || value.includes("#")) return false;
-  if (value.split("/").some((segment) => segment.toLowerCase() === "node_modules")) return false;
-  return isDesignRelativePath(value);
-}
-
-/** An uppercase-initial JavaScript identifier naming one exported component card. */
-export function isComponentExportName(value: unknown): value is string {
-  return typeof value === "string" && COMPONENT_EXPORT_NAME.test(value);
-}
 
 /** One component card key as `removedComponentCards` and `undoneCards` store it. */
 export function componentCardKey(appRoot: string, componentFile: string, exportName: string): string {

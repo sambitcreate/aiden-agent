@@ -526,7 +526,8 @@
         "main/services/design-canvas/design-mode-exit.test.ts",
         "main/services/design-canvas/cleanup.test.ts",
         "main/services/design-canvas/components/component-discovery-core.test.ts",
-        "main/services/design-canvas/components/component-discovery.test.ts"
+        "main/services/design-canvas/components/component-discovery.test.ts",
+        "main/services/design-canvas/components/board-runner.test.ts"
       ],
       "preserved": [
         "browser"
