@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.Headers
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.tls.HandshakeCertificates
@@ -42,6 +43,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Base64
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
@@ -315,6 +317,31 @@ class AidenRemotePairingTlsTest {
             } finally {
                 scope.cancel()
             }
+        }
+    }
+
+    @Test
+    fun manualBootstrapCompletesOverHttp2WithoutReusingConnections() = runBlocking {
+        val leaf = leaf("localhost")
+        val server = httpsServer(leaf)
+        val endpoint = endpoint(server)
+        val code = "0123456789ABCDEFGHJK"
+        val expiresAt = expiry()
+        val body = sealedBootstrap(code, payloadJson(endpoint, pin(leaf), expiresAt), expiresAt)
+
+        repeat(20) {
+            // Trailing HTTP/2 frames arrive after all Content-Length bytes, exercising
+            // Exchange.ResponseBodySource releasing the call before ResponseBody.bytes() sees EOF.
+            server.enqueue(
+                MockResponse()
+                    .setBody(body)
+                    .setTrailers(Headers.headersOf("x-pairing-complete", "1"))
+            )
+            val payload = AidenRemoteClient.manualPairingPayload(code, endpoint)
+            assertEquals("desktop_lan", payload.bootstrap.instanceId)
+            val recorded = server.takeRequest(5, TimeUnit.SECONDS)!!
+            assertEquals("/api/aiden/v1/pairing/manual-bootstrap", recorded.path)
+            assertEquals(0, recorded.sequenceNumber)
         }
     }
 
