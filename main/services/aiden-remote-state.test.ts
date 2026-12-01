@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -1158,6 +1159,19 @@ test("startup restore reads the state document Remote Access actually writes", a
     assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "an enabled MCP server restores at startup");
     await writeFile(statePath, "{not json");
     assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "a corrupt file restores so the service can log the repair");
+    // A pristine document padded past the store's bound is refused, not read whole.
+    await writeFile(statePath, JSON.stringify(pristine) + " ".repeat(512 * 1_024));
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "an oversized file goes to the service's repair path");
+    // A link to a pristine document elsewhere is not followed.
+    const elsewhere = join(userData, "elsewhere.json");
+    await writeFile(elsewhere, JSON.stringify(pristine));
+    await rm(statePath);
+    await symlink(elsewhere, statePath);
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "a linked file goes to the service's repair path");
+    // A FIFO never blocks launch: no writer ever opens it.
+    await rm(statePath);
+    execFileSync("mkfifo", [statePath]);
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "a FIFO goes to the service's repair path without blocking");
   } finally {
     await rm(userData, { recursive: true, force: true });
   }

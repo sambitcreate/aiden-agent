@@ -413,7 +413,7 @@ const DEVICE_FILES = /^\/dev\/(null|zero|stdin|stdout|stderr|tty|u?random|fd\/\d
  * see in the command text: `LD_PRELOAD=./x.so ls`, `GIT_SSH_COMMAND='…' git fetch`.
  */
 const CODE_LOADING_VARIABLES =
-  /^(?:LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|DYLD_[A-Z_]+|GIT_SSH_COMMAND|GIT_SSH|GIT_EXTERNAL_DIFF|GIT_ASKPASS|SSH_ASKPASS|GIT_PAGER|PAGER|GIT_EDITOR|EDITOR|VISUAL|GIT_CONFIG_[A-Z_0-9]+|GIT_EXEC_PATH|BASH_ENV|ENV|PROMPT_COMMAND|ZDOTDIR|NODE_OPTIONS|PERL5OPT|PYTHONSTARTUP|RUBYOPT)=/u;
+  /^(?:LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|DYLD_[A-Z_]+|GIT_SSH_COMMAND|GIT_SSH|GIT_EXTERNAL_DIFF|GIT_ASKPASS|SSH_ASKPASS|GIT_PAGER|PAGER|GIT_EDITOR|EDITOR|VISUAL|GIT_CONFIG_[A-Z_0-9]+|GIT_EXEC_PATH|BASH_ENV|ENV|PROMPT_COMMAND|ZDOTDIR|NODE_OPTIONS|NODE_PATH|PERL5OPT|PERL5LIB|PERLLIB|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PYTHONINSPECT|RUBYOPT|RUBYLIB|GEM_PATH|GEM_HOME|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|CLASSPATH|GCONV_PATH|LUA_PATH|LUA_CPATH|LUA_INIT|NPM_CONFIG_[A-Z_]+|npm_config_[a-z_]+)=/u;
 
 /** Shell reserved words that only open or close a compound command: `{ rm -rf .; }`, `if …; then rm …; fi`. */
 const RESERVED_PREFIXES = new Set(["!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until"]);
@@ -454,7 +454,11 @@ function stripWrappers(words: readonly string[], seen: Set<string>, scripts?: st
               : undefined;
         if (split !== undefined) {
           const after = rest.slice(option.startsWith("--split-string=") || /^-S./u.test(option) ? 1 : 2);
-          if (scripts) scripts.push([split, ...after.map((word) => `'${word.replace(/'/gu, "'\\''")}'`)].join(" "));
+          // env splits on its own escapes (`\_` is a space), not the shell's: decode
+          // the separators, and call any other escape or `${…}` unreadable.
+          const decoded = split.replace(/\\_/gu, " ");
+          if (/[\\$]/u.test(decoded)) seen.add("unread");
+          if (scripts) scripts.push([decoded, ...after.map((word) => `'${word.replace(/'/gu, "'\\''")}'`)].join(" "));
           else seen.add("unread");
           return [];
         }
@@ -659,6 +663,10 @@ function gitSubcommand(args: readonly string[], found: Set<string>): string | un
       index += 1;
     } else if (/^-c./u.test(arg)) {
       value = arg.slice(2);
+    } else if (/^--(?:git-dir|work-tree|namespace|exec-path|config-env)=/u.test(arg)) {
+      // Attached spellings take their value with them.
+      if (arg.startsWith("--config-env=")) found.add("unread");
+      continue;
     }
     if ((arg === "-c" || /^-c./u.test(arg)) && value !== undefined && gitConfigRunsCode(value)) found.add("unread");
     if (arg === "--config-env") found.add("unread");

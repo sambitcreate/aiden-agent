@@ -93,7 +93,7 @@ import {
   browserGrabStartScript,
 } from "./grab-world.js";
 import { sanitizeRawGrabPayload } from "./grab-sanitize.js";
-import { computeGrabCropPlan, finalizeGrabThumbnail, grabThumbnailMaskRects } from "./grab-thumbnail.js";
+import { computeGrabCropPlan, finalizeGrabThumbnail, captureMaskedGrabThumbnail } from "./grab-thumbnail.js";
 import {
   resolveGrabAccent,
   type GrabbedElementAccent,
@@ -2658,23 +2658,30 @@ export class BrowserService {
     if (!plan) return undefined;
 
     // Fail closed like agent screenshots: no thumbnail unless the protocol scan
-    // ran and every visible frame could be inspected.
-    const sensitiveRects = await grabThumbnailMaskRects({
-      pageRects: domSensitiveRects,
-      devToolsOpen: wc.isDevToolsOpened(),
-      scan: () => {
-        const pid = wc.mainFrame?.processId;
-        const remembered = typeof pid === "number" ? tab.sensitiveFields.of(pid) : undefined;
-        return sensitiveFieldBoxes(this.cdpPort(tab), viewport, remembered);
-      },
-    });
-    if (!sensitiveRects) return undefined;
-
+    // ran before and after the capture, the document and viewport held still,
+    // and every visible frame could be inspected.
     const release = tab.backgroundThrottling.acquire();
     const unhost = this.hostWhileActive(tab);
     try {
-      const captured = await browserDeadline(wc.capturePage(plan.captureRect), 1_200);
-      return finalizeGrabThumbnail(captured, nativeImage, sensitiveRects, plan.cssCrop);
+      const captured = await captureMaskedGrabThumbnail({
+        pageRects: domSensitiveRects,
+        devToolsOpen: wc.isDevToolsOpened(),
+        scan: () => {
+          const pid = wc.mainFrame?.processId;
+          const remembered = typeof pid === "number" ? tab.sensitiveFields.of(pid) : undefined;
+          return sensitiveFieldBoxes(this.cdpPort(tab), viewport, remembered);
+        },
+        fence: async () => {
+          const measured = await wc.executeJavaScript(
+            "JSON.stringify([innerWidth,innerHeight,globalThis.visualViewport?visualViewport.scale:1,scrollX,scrollY])",
+            true,
+          );
+          return `${tab.navigationSequence}:${tab.committedNavigation}:${String(measured)}`;
+        },
+        capture: () => browserDeadline(wc.capturePage(plan.captureRect), 1_200),
+      });
+      if (!captured) return undefined;
+      return finalizeGrabThumbnail(captured.image, nativeImage, captured.maskRects, plan.cssCrop);
     } finally {
       unhost();
       release();

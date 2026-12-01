@@ -209,3 +209,20 @@ test("reading a very long rsync argument stays fast", () => {
   assert.ok(labels(commandTags("rsync -a src/ user@host:dst", where), "risk").includes("Uses the internet"));
   assert.ok(labels(commandTags("rsync -a src/ host:dst", where), "risk").includes("Uses the internet"));
 });
+
+test("env -S's own escapes and module search paths cannot hide what runs", () => {
+  assert.ok(labels(commandTags("env -S 'rm\\_-rf\\_.'", where), "risk").includes("Deletes files"));
+  assert.ok(labels(commandTags("env -S'curl\\_https://example.com'", where), "risk").includes("Uses the internet"));
+  assert.ok(labels(commandTags("env --split-string='rm\\_-rf\\_.'", where), "risk").includes("Deletes files"));
+  assert.ok(labels(commandTags("env -S 'echo\\t${HOME}'", where), "risk").includes("Aiden can’t read all of this command"));
+  for (const command of [
+    "PYTHONPATH=/tmp/evil python -c 'print(1)'",
+    "NODE_PATH=./evil node app.js",
+    "RUBYLIB=./evil ruby x.rb",
+    "PERL5LIB=./evil perl x.pl",
+    "JAVA_TOOL_OPTIONS=-javaagent:x.jar java -jar app.jar",
+    "git --config-env=core.sshCommand=CMD fetch",
+  ]) {
+    assert.ok(labels(commandTags(command, where), "risk").includes("Aiden can’t read all of this command"), command);
+  }
+});

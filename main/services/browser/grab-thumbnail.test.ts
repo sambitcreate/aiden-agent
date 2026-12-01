@@ -6,7 +6,7 @@ import {
   computeGrabCropPlan,
   computeThumbnailResizeTarget,
   finalizeGrabThumbnail,
-  grabThumbnailMaskRects,
+  captureMaskedGrabThumbnail,
   maskSensitiveFieldsInCroppedBitmap,
   type NativeImageFactory,
   type NativeImageLike,
@@ -120,28 +120,52 @@ test("computeThumbnailResizeTarget and finalizeGrabThumbnail cap longest edge at
   assert.equal(result.height, 400);
 });
 
-test("grabThumbnailMaskRects masks the page's and the protocol's credential fields, and leaves the thumbnail out whenever the protocol can't vouch for the page", async () => {
+test("a grab thumbnail masks the page's and the protocol's credential fields from both scans, and is left out whenever the protocol can't vouch for the capture", async () => {
   const pageRects = [{ x: 1, y: 2, width: 30, height: 10 }];
   const field = { x: 40, y: 50, width: 120, height: 24 };
   let scans = 0;
+  let captures = 0;
   const scanned = (opaqueFrames: number) => async () => {
     scans += 1;
     return { fields: [{ backendNodeId: 7, box: field }], sensitive: [7], opaqueFrames };
   };
+  const base = { pageRects, devToolsOpen: false, fence: async () => "doc:1", capture: async () => { captures += 1; return "image"; } };
 
-  assert.deepEqual(
-    await grabThumbnailMaskRects({ pageRects, devToolsOpen: false, scan: scanned(0) }),
-    [...pageRects, field],
-  );
+  assert.deepEqual(await captureMaskedGrabThumbnail({ ...base, scan: scanned(0) }), { image: "image", maskRects: [...pageRects, field] });
   // A frame whose fields can't be placed would otherwise be captured unmasked.
-  assert.equal(await grabThumbnailMaskRects({ pageRects, devToolsOpen: false, scan: scanned(1) }), undefined);
+  assert.equal(await captureMaskedGrabThumbnail({ ...base, scan: scanned(1) }), undefined);
   // A scan that fails leaves only the page's own report.
-  assert.equal(
-    await grabThumbnailMaskRects({ pageRects, devToolsOpen: false, scan: async () => { throw new Error("detached"); } }),
-    undefined,
-  );
+  assert.equal(await captureMaskedGrabThumbnail({ ...base, scan: async () => { throw new Error("detached"); } }), undefined);
   // DevTools owns the debugger: no scan is attempted and no thumbnail is taken.
   const before = scans;
-  assert.equal(await grabThumbnailMaskRects({ pageRects, devToolsOpen: true, scan: scanned(0) }), undefined);
+  assert.equal(await captureMaskedGrabThumbnail({ ...base, devToolsOpen: true, scan: scanned(0) }), undefined);
   assert.equal(scans, before);
+  // The page navigates or scrolls between the scans and the capture: the boxes may be stale.
+  let fences = 0;
+  assert.equal(
+    await captureMaskedGrabThumbnail({ ...base, scan: scanned(0), fence: async () => `doc:${(fences += 1)}` }),
+    undefined,
+  );
+  assert.ok(captures > 0);
+});
+
+test("a credential field the page hides during the first scan and shows for the capture is still painted over", async () => {
+  const password = { x: 10, y: 20, width: 200, height: 30 };
+  let visible = false;
+  const result = await captureMaskedGrabThumbnail({
+    pageRects: [],
+    devToolsOpen: false,
+    fence: async () => "doc:1",
+    scan: async () => ({
+      fields: visible ? [{ backendNodeId: 9, box: password }] : [],
+      sensitive: [9],
+      opaqueFrames: 0,
+    }),
+    // The page reveals the field right as the capture is taken.
+    capture: async () => {
+      visible = true;
+      return "image";
+    },
+  });
+  assert.deepEqual(result, { image: "image", maskRects: [password] });
 });

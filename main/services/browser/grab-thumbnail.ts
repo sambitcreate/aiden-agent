@@ -4,36 +4,60 @@ import {
   type GrabbedElementThumbnail,
 } from "../../../renderer/shared/browser-element-grab.js";
 import type { CssRect, SensitiveFieldBoxes } from "./credential-fields.js";
+import { sensitiveAreas } from "./credential-boundary.js";
 import { cssRectsToImageRects, paintRects, type RawBitmap } from "./credential-mask.js";
 
 export const GRAB_THUMBNAIL_PADDING_CSS = 8;
 export const GRAB_THUMBNAIL_MAX_EDGE_PX = 640;
 
-export interface GrabThumbnailMaskSources {
+export interface GrabThumbnailCaptureSources<Image> {
   /** The page's own report of its credential fields: untrusted, so never enough by itself. */
   pageRects: readonly CssRect[];
   /** DevTools holds the tab's debugger, so the protocol scan can't run. */
   devToolsOpen: boolean;
   /** The protocol scan for credential fields and unreadable frames. */
   scan: () => Promise<SensitiveFieldBoxes>;
+  /**
+   * What the capture is fenced on: the document and its viewport and scroll.
+   * A change between the scans and the capture means the boxes may be stale.
+   */
+  fence: () => Promise<string>;
+  capture: () => Promise<Image>;
 }
 
 /**
- * Every area a grab thumbnail must paint over, or `undefined` when the
- * thumbnail must be left out: the same fail-closed rule as the agent's page
- * screenshots. Without a protocol scan, or with a visible frame whose fields
- * can't be placed, only the page's word says where its credentials are.
+ * Capture a grab thumbnail and every area it must paint over, or `undefined`
+ * when it must be left out: the same fail-closed rule as the agent's page
+ * screenshots (`maskBrowserSnapshotImage`). Fields are scanned before and after
+ * the capture, so one the page hides during the first scan and shows for the
+ * capture is still painted over; a navigation or viewport change in between,
+ * a failed scan, or a visible frame whose fields can't be placed leaves the
+ * thumbnail out.
  */
-export async function grabThumbnailMaskRects(sources: GrabThumbnailMaskSources): Promise<CssRect[] | undefined> {
+export async function captureMaskedGrabThumbnail<Image>(
+  sources: GrabThumbnailCaptureSources<Image>,
+): Promise<{ image: Image; maskRects: CssRect[] } | undefined> {
   if (sources.devToolsOpen) return undefined;
-  let scan: SensitiveFieldBoxes;
+  let before: SensitiveFieldBoxes;
+  let fenceBefore: string;
   try {
-    scan = await sources.scan();
+    fenceBefore = await sources.fence();
+    before = await sources.scan();
   } catch {
     return undefined;
   }
-  if (scan.opaqueFrames > 0) return undefined;
-  return [...sources.pageRects, ...scan.fields.map((field) => field.box)];
+  if (before.opaqueFrames > 0) return undefined;
+  const image = await sources.capture();
+  let after: SensitiveFieldBoxes;
+  let fenceAfter: string;
+  try {
+    after = await sources.scan();
+    fenceAfter = await sources.fence();
+  } catch {
+    return undefined;
+  }
+  if (after.opaqueFrames > 0 || fenceAfter !== fenceBefore) return undefined;
+  return { image, maskRects: [...sources.pageRects, ...sensitiveAreas(before, after)] };
 }
 
 export interface GrabCropPlan {

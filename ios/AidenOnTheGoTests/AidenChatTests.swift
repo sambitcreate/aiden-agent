@@ -3172,6 +3172,17 @@ final class AidenChatTests: XCTestCase {
         XCTAssertEqual(model.draft, "Hello")
         XCTAssertNil(model.pendingSend, "Home's Send went before the catalog read")
 
+        // A load superseded by a newer one is cancelled: its unwinding catalog
+        // read must not release Home's queued send without a catalog.
+        let superseded = Task { @MainActor in await model.load(observeProgress: false) }
+        superseded.cancel()
+        await superseded.value
+        XCTAssertNil(model.catalog)
+        XCTAssertFalse(model.hasSettledModelCatalog, "A cancelled catalog read settled the launch gate")
+        XCTAssertFalse(model.isReadyForLaunchSend)
+        model.sendForLaunch()
+        XCTAssertNil(model.pendingSend, "Home's Send went between a cancelled and a replacement catalog read")
+
         await model.load(observeProgress: false)
         XCTAssertTrue(model.hasSettledModelCatalog)
         XCTAssertEqual(model.isReadyForLaunchSend, model.canSend)

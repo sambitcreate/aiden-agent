@@ -1142,18 +1142,24 @@ final class AidenChatViewModel {
     }
 
     private func refreshModelCatalog(context: AidenRemoteRequestContext) async {
-        defer { hasSettledModelCatalog = true }
+        // A new read holds Home's queued send until it lands or genuinely fails.
+        // Only this read, still current and not cancelled, may release it: a
+        // superseded load unwinding must not send without the Agent Slider stop.
+        hasSettledModelCatalog = false
         do {
             let remoteCatalog = try await coordinator.remoteClient(for: context).modelCatalog()
             guard !isRemoved, !Task.isCancelled, coordinator.isLive(context) else { return }
             catalog = remoteCatalog
             // Resolve against the live selection, never the values captured at load.
             resolveModelSelection()
+            hasSettledModelCatalog = true
         } catch {
             clearProgressStateIfCredentialRevoked(error)
             if await coordinator.handleCredentialRevocation(error, context: context) { return }
+            guard !isRemoved, !Task.isCancelled, !(error is CancellationError), coordinator.isLive(context) else { return }
             // An optional catalog failure must not replace a readable transcript
             // with a load error or discard the last usable model choices.
+            hasSettledModelCatalog = true
         }
     }
 
