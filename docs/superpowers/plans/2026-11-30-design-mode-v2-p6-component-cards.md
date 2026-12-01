@@ -669,11 +669,34 @@ All resolved in S390–S413 (overridable before build):
 - **Probe 2 (React 19 `_debugStack` source mapping in `/__aiden/card`):** PASS (`{ component: "Button", owners: ["Primary", "Mount"], path: "src/components/Button.tsx", line: 3 }`).
 - **Probe 4 (`.aiden/canvas/setup.tsx` HMR & serve-guard 403s):** PASS (setup HMR `"v1"` → `"v2"`, `hooksStatus: 403`, `canvasJsonStatus: 403`, `envStatus: 403`, `escapeStatus: 403`).
 
-### Commits (local on `t3/design-mode-v2-p6`)
-- _pending build_
+### Commits (local on `t3/design-mode-v2-p6`, stacked on `t3/design-mode-v2-p7` `036e4c0de`)
+- `0e7ec3f63` — Initial Phase 6 plan.
+- `7483e0458` — Plan Rev 2 (6a full + 6b/6c outlines + pre-build spike results, S403–S413).
+- `14b4ba4d0` — Plan Rev 3 (round-2 review fixes: M-A, M-B, m-A..m-G, n-A..n-E).
+- `5c4b0b1cc` — Task 1: shared component frame schema (`kind: "component"`, `component-frame.ts`, `removedComponentCards` / `shownComponentCards` / `withRemovedComponentCards`), `element-chips.ts` (`componentFile`/`exportName` + `kind: "components"`), `canvas-summary.ts`.
+- `95924a115` — Task 2: JSX-safe O(n) static scanner (`component-discovery-core.ts`), confined no-follow walker + `.aiden/canvas/setup.*` resolver with `realpath(react)` single-copy guard & 5 s clock-injectable cache (`component-discovery.ts`).
+- `c40be16cf` — Task 3: leaf `component-card-id.ts`, `board-runner-core.ts`, `board-runner.ts`, esbuild `build/main/design-board-runner.mjs` (0 bare imports, `asarUnpack`), macOS & Linux package verifiers.
+- `5ec84d920` — Task 4: `design-app.ts` board types/channels/problems, Node-only `resolveDesignNode` (`app-toolchain.ts`), `kind: "board"` consent (`app-consent.ts`, `app-records.ts`), `board-fingerprint.ts`, `board-runtime.ts`, `board-server-main.ts`.
+- `9008d1801` — Task 5: kind-strict `running-app-origin.ts`, `app-frame-events.ts` (`cardPath`), `frame-export.ts`, `store.ts` (`removedComponentCards` merge), `app-save-watch.ts` (confined `.aiden/canvas/`), `app-frame-errors.ts`, `app-inspect.ts`, `main/handlers/design-canvas.ts` & `design-app.ts`, `main.ts`, preload & renderer IPC.
+- `57b27a5ad` — Task 6: `design_app` (`components`, `board_start|stop|restart|logs`), `canvas_place_frame` / `canvas_update_frame` / `canvas_read`, `written-pages.ts` auto-placement, `skill.ts`, `llm-client.ts`.
+- `2c9c976ec` — Task 7: `design-board-client.ts`, `ComponentNode` (`component-node.tsx`), `registry.ts`, `live-set-core.ts`, `canvas-adapter-core.ts`, `use-design-canvas.ts`, `frame-source.ts`, `design-side-panel.tsx`, `item-names.ts`, `frame-search.ts`, `consistency-check.ts`, `design-inspect.tsx`, `design-canvas.tsx`.
+- `7cf1c7361` — Task 8: `ComponentCardPicker`, `Add ▸ Component cards…`, `kind: "board"` consent card, `"Components · :PORT"` / `"Components: Crashed"` closed chip fallback & **"Component cards"** menu section, `DesignAppLogs`, `DesignElementChips`, registered in `package.json` & `scripts/ci-test-registry.json`.
+- `b3f087574` — Task 9: offline fixture `tests/fixtures/design-live-components/`, E2E `tests/e2e/design-live-components.spec.ts` (Scenarios A, B, E, F, G + Light/Dark/Berry screenshots + axe), `scripts/ci-e2e-spec-map.json`, live-only onboarding copy (`"and component cards"`), `design-live-routes.spec.ts` Add menu update, plus integration fixes found during E2E.
+- Task 10 (this commit) — Docs (`docs/design-mode.md`, `docs/linux.md`, `README.md`, `PRODUCT.md`, `docs/plans/README.md`, live-app spec S390–S413, `.memory/design-mode.md`, plan As built).
 
 ### Deviations by task
-- _pending build_
+- **Task 3 (`board-runner-core.ts` + `app-bridge-source.ts`):** Added `<style>html,body{margin:0;padding:0;}</style>` to card HTML to prevent browser-default body margins from adding scrollbars on compact cards; pre-included resolvable React runtime deps (`react`, `react-dom`, `react-dom/client`, `react/jsx-runtime`, `react/jsx-dev-runtime`) in `optimizeDeps.include` so concurrent cold-start card iframes never race on `504 Outdated Optimize Dep`; added `window.__aidenLastCardError` + `reportEarlyCardError()` after `send("ready", {})` in `app-bridge-source.ts` so synchronous render throws caught by `CardErrorBoundary` before `dom-ready` reliably display the frame error card with **Fix with Aiden**; added `httpServer.closeAllConnections?.()` on close and `maxRetries` on temp dir cleanup in `board-runner.test.ts`.
+- **Task 5 & Task 6 (`main/handlers/design-canvas.ts`, `written-pages.ts`):** Placed multi-card component groups via `placeFrame` using the full grid's bounding box before inserting child cards (instead of inserting a `(0, 0)` placeholder group first) so multi-card sets never overlap existing `/` frames; aligned `written-pages.ts` component card default scale with `COMPONENT_FRAME_LIMITS.defaultScale` (`1`).
+- **Task 7 & Task 8 (`component-node.tsx`, `design-inspect.tsx`, `design-app-chip.tsx`):** Wrapped `ComponentNode`'s `<iframe>` in the same `pointerEvents: inside ? undefined : "none"` container as `AppNode` so clicking a live card selects/drags it instead of the iframe swallowing pointer events; added `"component"` to `inspectable()`, `notLiveText()`, and Edit text checks in `design-inspect.tsx`; limited `boardFallbackChip`'s `appActive` check to non-stopped app phases (`running | starting | installing | consent | crashed`) so declining the full-app consent card (`stopped` with `consent-declined`) still lets a running component board surface `Components · :PORT` on the closed chip.
+- **Task 9 (`tests/e2e/design-live-routes.spec.ts`):** Updated the live-on `Add` menu expectation to include `"Component cards…"` between `"Page from app…"` and `"Styles frame"`.
+- **Deferred (per S403):** Phase 6b (Next.js bundled runtime, `next/*` shims, `DESIGN.md` `@*.canvas.tsx` refs) and Phase 6c (sequential `renderAppFrame` offscreen snapshots) remain planned follow-ups.
 
 ### Verification results
-- _pending build_
+- **TypeScript:** `NODE_OPTIONS=--max-old-space-size=8192 npx tsc --noEmit -p .` — **0 errors**; `npx tsc --noEmit -p tests/e2e/tsconfig.json` — **0 errors**.
+- **Lint & policy:** `npm run lint` — **0 errors, 0 warnings**; `npm run check:aiden-rules` — **PASS** (111 allowlist entries, 10 inline allowances); `npm run test:ci-policy` — **132/132 PASS**.
+- **Build & packaging:** `npm run build` — **PASS** (`build/main/design-board-runner.mjs` 23.4 KB, 0 bare imports, `node --check` PASS); `TMPDIR=/tmp node --test scripts/verify-macos-package.test.mjs scripts/verify-linux-package.test.mjs` — **51/51 PASS**; `npm run package && npm run package:verify` — **PASS** (`Verified hardened macOS package`, unpacked `app.asar.unpacked/build/main/design-board-runner.mjs` verified).
+- **Unit suites:** `npm run test:design-mode` — **3304/3304 PASS** (4 skipped, 0 failed); `npm run test:onboarding` — **86/86 PASS**; `npm run test:analytics` — **189/189 PASS**; `ipc-contract.test.ts` + `on-demand-tools.test.ts` + `prompt-prefix-stability.test.ts` — **99/99 PASS** (3 pre-existing todos, 0 failed).
+- **E2E (Cua Space Linux `aiden-p6a`, deleted after run):**
+  - `tests/e2e/design-live-components.spec.ts` — **4/4 PASS** (0 retries, 0 flakes; 9 Light/Dark/Berry screenshots visually verified and archived in scratchpad `p6a-shots/`).
+  - Neighbour & guard specs (`design-live-frames.spec.ts`, `design-live-inspect.spec.ts`, `design-live-routes.spec.ts`, `design-mode.spec.ts`, `guided-setup.spec.ts`) — **28/28 PASS** (0 retries, 0 flakes).
+- **Boundaries:** `git diff --stat t3/design-mode-v2-p7 -- protocol/ 'main/services/aiden-remote*' renderer/shared/visible-chat-projection.ts ios/ android/ packages/cli/src/ main/services/analytics/` — **0 files changed**.

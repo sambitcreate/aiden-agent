@@ -112,7 +112,7 @@ Tailscale refuses it.
 The workspace agent, providers, local models, MCP, skills, Web Search,
 web page reading with extract mode,
 schedules, terminal, Git, file editor, generative UI artifacts, workspace
-artifacts, coding follow-through (background jobs, followed pull requests,
+artifacts, Design mode (including live app dev servers and Vite React component card boards), coding follow-through (background jobs, followed pull requests,
 `/until` checks and check-backs), [chats that run other chats](chats-that-run-chats.md), diagnostics,
 Gemini voice transcription, remote access, notifications, profile, themes, and
 native subagents and [hooks](hooks.md) use the same contracts as macOS. Linux-specific integrations include:
