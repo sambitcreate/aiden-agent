@@ -11,7 +11,7 @@ import type { ApprovalMode } from "./approval-mode.js";
 import type { CodexThinkingLevel } from "./codex-thinking.js";
 import type { CompactionEngine, CompactionModelOverrides } from "./compaction.js";
 import type { DictationDictionaryEntry } from "./dictation-dictionary.js";
-import type { DictationActivationMode } from "./dictation-preferences.js";
+import type { DictationActivationMode, DictationLinuxPasteMethod } from "./dictation-preferences.js";
 import type { GenerationThinkingLevel } from "./generation-thinking.js";
 import type { GoogleThinkingLevel } from "./google-thinking.js";
 import type { ScheduledTaskMode, ScheduledTaskPermission } from "./ipc-chat-schedule-contracts.js";
@@ -270,6 +270,8 @@ export interface AppSettings extends AidenLiveSettingsFields {
   dictationHoldToTalk?: boolean;
   /** Refines a release-capable shortcut: `hold` (push-to-talk) or `hybrid` (tap toggles, hold talks). */
   dictationActivationMode?: DictationActivationMode;
+  /** Linux only: how a finished dictation reaches the focused app (default `auto`, Ctrl+V). */
+  dictationLinuxPasteMethod?: DictationLinuxPasteMethod;
   /** Vocabulary and replacement rules applied to finished dictation transcripts. */
   dictationDictionary?: DictationDictionaryEntry[];
   /** Minutes an idle on-device voice model stays loaded; 0 keeps it loaded. */

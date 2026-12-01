@@ -1446,6 +1446,7 @@
         "renderer/shared/devices.test.ts",
         "renderer/shared/dictation-dictionary.test.ts",
         "renderer/shared/dictation-preferences.test.ts",
+        "main/services/dictation-paste-linux-core.test.ts",
         "renderer/shared/follow-through.test.ts",
         "renderer/shared/gemini-usage-scope.test.ts",
         "renderer/shared/onboarding.test.ts",
