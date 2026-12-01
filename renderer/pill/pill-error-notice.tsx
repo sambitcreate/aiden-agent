@@ -1,7 +1,7 @@
 // A failed dictation in the pill: the reason, whether History kept the
 // recording, and Retry and Dismiss when the pill still holds that recording.
 
-import { X } from "lucide-react";
+import { RotateCcw, X } from "lucide-react";
 
 export interface PillErrorNoticeProps {
   message: string;
@@ -31,13 +31,23 @@ export function PillErrorNotice({ message, savedToHistory, retryable, onRetry, o
       </span>
       {retryable ? (
         <span className="flex shrink-0 items-center gap-1">
+          {/* Icon first; "Retry" slides out beside it on hover or keyboard focus,
+              inside the pill, since a tooltip would be clipped by its small window. */}
           <button
             type="button"
+            aria-label="Retry"
             aria-keyshortcuts="Enter"
+            title="Retry"
             onClick={onRetry}
-            className="rounded-control bg-fill-accent px-2.5 py-1 text-mini font-medium text-fill-accent-foreground transition-colors duration-150 ease-out hover:bg-fill-accent-hover active:bg-fill-accent-active"
+            className="group flex h-6 items-center rounded-full bg-fill-accent px-[5px] text-mini font-medium text-fill-accent-foreground transition-colors duration-150 ease-out hover:bg-fill-accent-hover focus-visible:bg-fill-accent-hover active:bg-fill-accent-active"
           >
-            Retry
+            <RotateCcw className="size-3.5 shrink-0" aria-hidden="true" />
+            <span
+              aria-hidden="true"
+              className="max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-[max-width,opacity,padding] duration-150 ease-out group-hover:max-w-12 group-hover:pl-1 group-hover:pr-0.5 group-hover:opacity-100 group-focus-visible:max-w-12 group-focus-visible:pl-1 group-focus-visible:pr-0.5 group-focus-visible:opacity-100 motion-reduce:transition-none"
+            >
+              Retry
+            </span>
           </button>
           <button
             type="button"
