@@ -367,7 +367,7 @@ export class BotCapabilityStore {
   }
 
   /** Revalidate read-only leases outside the mutex; an unrelated document write can retry safely. */
-  private async publishPrivateDocument(key:"routineModels"|"peerMessaging",previous:string|null,next:string,assertCurrent:()=>Promise<void>,isCurrent:()=>boolean):Promise<void>{
+  private async publishPrivateDocument(key:"routineModels"|"peerMessaging"|"urlWatchAuthority",previous:string|null,next:string,assertCurrent:()=>Promise<void>,isCurrent:()=>boolean):Promise<void>{
     for(let attempt=0;attempt<8;attempt++){
       const sequence=await this.serialized(async()=>(await this.persistence.load()).sequence);
       await assertCurrent();let invalidated=false;
@@ -390,6 +390,17 @@ export class BotCapabilityStore {
     this.requireInitialized();
     if (Buffer.byteLength(next) > 2 * 1024 * 1024) throw new BotCapabilityUnavailableError("Protected Bot messaging history is full. No unfinished exchange was discarded.");
     await this.publishPrivateDocument("peerMessaging",previous,next,assertCurrent,isCurrent);
+  }
+
+  async getUrlWatchAuthorityState(): Promise<string | null> {
+    this.requireInitialized();
+    return this.serialized(async () => (await this.persistence.load()).urlWatchAuthority ?? null);
+  }
+
+  async saveUrlWatchAuthorityState(previous: string | null, next: string, assertCurrent: () => Promise<void>, isCurrent: () => boolean): Promise<void> {
+    this.requireInitialized();
+    if (Buffer.byteLength(next) > 1024 * 1024) throw new BotCapabilityUnavailableError("Protected URL watch authority storage is full.");
+    await this.publishPrivateDocument("urlWatchAuthority",previous,next,assertCurrent,isCurrent);
   }
 
   async createBotPolicy(input: {

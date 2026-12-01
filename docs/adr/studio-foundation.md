@@ -1,8 +1,8 @@
 # ADR: Studio Foundation
 
-Status: Accepted and shipped (PRs [#375](https://github.com/sambitcreate/aiden-agent/pull/375), [#376](https://github.com/sambitcreate/aiden-agent/pull/376)).  
-Updated: 2026-11-28 (Design Studio retired 2026-10-31 in favor of [Design Mode](../design-mode.md); shared foundation serves **Create Images** and **Design Mode**).  
-Related: [Create Images ADR](create-images.md), [Design Mode](../design-mode.md).
+- **Status:** Accepted and shipped (PRs [#375](https://github.com/sambitcreate/aiden-agent/pull/375), [#376](https://github.com/sambitcreate/aiden-agent/pull/376)).
+- **Updated:** 2026-11-28 (Design Studio retired 2026-10-31 in favor of [Design Mode](../design-mode.md); shared foundation serves **Create Images** and **Design Mode**).
+- **Related:** [Create Images ADR](create-images.md), [Design Mode](../design-mode.md).
 
 This ADR records the shared architectural invariants owned by the Studio Foundation: feature flags, hidden feature-chat classification, the content-addressed studio asset store (`aiden-asset:`), and the shared React Flow canvas kit.
 

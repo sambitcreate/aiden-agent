@@ -35,7 +35,11 @@ sealed class AidenScreen {
     data class BotRoutineModels(val botId: String) : AidenScreen()
     data class BotOpenWork(val botId: String) : AidenScreen()
     data class WorkspaceFiles(val workspaceId: String) : AidenScreen()
-    data class WorkspaceGit(val workspaceId: String) : AidenScreen()
+    /**
+     * [opensCommit] comes from a run's changes card: the commit sheet opens once the
+     * review is fresh. It is not saved, so a restored stack shows the review alone.
+     */
+    data class WorkspaceGit(val workspaceId: String, val opensCommit: Boolean = false) : AidenScreen()
     data class Settings(val page: AidenSettingsPage = AidenSettingsPage.ROOT) : AidenScreen()
     data object Installations : AidenScreen()
     data object PairDesktop : AidenScreen()

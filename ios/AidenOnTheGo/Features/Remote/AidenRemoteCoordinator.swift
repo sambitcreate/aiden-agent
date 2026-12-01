@@ -6,6 +6,9 @@ struct AidenConnectionIssue: Equatable {
     let title: String
     let message: String
     let canRetry: Bool
+    /// Offers Pair again, because the computer no longer knows this device
+    /// although the saved installation is kept.
+    var pairAgain = false
 
     static func classify(_ error: Error) -> Self {
         let url = error as? URLError
@@ -22,6 +25,9 @@ struct AidenConnectionIssue: Equatable {
             switch remote {
             case .missingCredential, .missingTrustConfiguration:
                 return Self(title: "Pairing required", message: "Open Connections on the computer and pair this device again.", canRetry: false)
+            case .server(401, let body) where body.code.rawValue == "authentication_required":
+                // The computer forgot this device: retrying can't succeed.
+                return Self(title: "Pairing required", message: "Open Connections on the computer and pair this device again.", canRetry: false, pairAgain: true)
             case .server(_, let body) where body.code.rawValue == "unsupported_protocol" || body.code.rawValue == "client_upgrade_required":
                 return Self(title: "Update required", message: "Update Aiden on both devices, then retry.", canRetry: true)
             default: break
@@ -1283,7 +1289,10 @@ final class AidenRemoteCoordinator {
         workspaceArchiveStore.purge(instanceID: installationId)
         AidenProductNavigationStore.shared.purge(instanceID: installationId)
         AidenAppNavigationStore().purge(instanceID: installationId)
+        AidenDrawerPinsStore.shared.purge(instanceID: installationId)
         AidenChatForkPrefillHandoff.purge(instanceId: installationId)
+        // Home's "From your Bots" card never shows a forgotten machine's feed.
+        AidenBotRoutineFeedReader.shared.forget(instanceId: installationId)
         await AidenBotCache.shared.purge(instanceId: installationId)
         await AidenChatDraftStore.shared.purge(instanceId: installationId)
         AidenBotWatchDraftStore.shared.purge(instanceID: installationId)
@@ -1295,7 +1304,7 @@ final class AidenRemoteCoordinator {
         await AidenBotOutboxStore.shared.purge(instanceId: installationId)
         AidenModelPreferenceStore.shared.purge(instanceID: installationId)
         // A machine that is still paired, such as one pairing again with a new device ID, keeps
-        // the name, symbol and colour the person gave it.
+        // the name, device and finish the person gave it.
         if !installationStore.installations.contains(where: { $0.id == installationId }) {
             machinePreferences.remove(installationId)
         }

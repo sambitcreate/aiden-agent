@@ -102,8 +102,9 @@ const { registry } = defineRegistry(catalog, {
   },
 });
 export function AppControlsView({ snapshot, pending, change }: ControlContext) {
+  const value = React.useMemo(() => ({ snapshot, pending, change }), [snapshot, pending, change]);
   return (
-    <Context.Provider value={{ snapshot, pending, change }}>
+    <Context.Provider value={value}>
       <JSONUIProvider registry={registry}>
         <Renderer spec={appControlsSpec(snapshot)} registry={registry} />
       </JSONUIProvider>
@@ -171,47 +172,53 @@ export function AppControlsPanel({ panel, chatId }: { panel: AppControlPanel; ch
       unsubscribe();
     };
   }, [refresh, visible]);
-  const apply = async (operation: AppControlOperation) => {
-    if (applying.current) return;
-    applying.current = true;
-    const epoch = owner.current;
-    setPending(operation.control);
-    setMessage("");
-    retry.current = operation;
-    try {
-      const receipt = await appControlsApi.apply(chatId, panel.id, operation);
-      if (epoch !== owner.current) return;
-      if (receipt.status === "outcome_unknown")
-        setMessage(
-          "This change could not be confirmed. Refresh its current value; checking the change will not repeat it.",
-        );
-      else {
-        retry.current = undefined;
-        setMessage(
-          receipt.warning ??
-            (receipt.effective === "now" ? "Saved." : "Saved. Applies to subsequent agent work."),
-        );
+  const apply = React.useCallback(
+    async (operation: AppControlOperation) => {
+      if (applying.current) return;
+      applying.current = true;
+      const epoch = owner.current;
+      setPending(operation.control);
+      setMessage("");
+      retry.current = operation;
+      try {
+        const receipt = await appControlsApi.apply(chatId, panel.id, operation);
+        if (epoch !== owner.current) return;
+        if (receipt.status === "outcome_unknown")
+          setMessage(
+            "This change could not be confirmed. Refresh its current value; checking the change will not repeat it.",
+          );
+        else {
+          retry.current = undefined;
+          setMessage(
+            receipt.warning ??
+              (receipt.effective === "now" ? "Saved." : "Saved. Applies to subsequent agent work."),
+          );
+        }
+      } catch (error) {
+        if (epoch === owner.current)
+          setMessage(error instanceof Error ? error.message : "Change could not be confirmed.");
+      } finally {
+        applying.current = false;
+        setPending(undefined);
+        if (epoch === owner.current) await refresh();
       }
-    } catch (error) {
-      if (epoch === owner.current)
-        setMessage(error instanceof Error ? error.message : "Change could not be confirmed.");
-    } finally {
-      applying.current = false;
-      setPending(undefined);
-      if (epoch === owner.current) await refresh();
-    }
-  };
-  const change = (row: AppControlRow, value: string | boolean) => {
-    if (pending || value === row.value || row.disabledReason) return;
-    const operation = {
-      control: row.id,
-      value,
-      expectedRevision: row.revision,
-      operationId: crypto.randomUUID(),
-    };
-    if (snapshot?.policy === "ask" || value === true) setConfirmation(operation);
-    else void apply(operation);
-  };
+    },
+    [chatId, panel.id, refresh],
+  );
+  const change = React.useCallback(
+    (row: AppControlRow, value: string | boolean) => {
+      if (pending || value === row.value || row.disabledReason) return;
+      const operation = {
+        control: row.id,
+        value,
+        expectedRevision: row.revision,
+        operationId: crypto.randomUUID(),
+      };
+      if (snapshot?.policy === "ask" || value === true) setConfirmation(operation);
+      else void apply(operation);
+    },
+    [apply, pending, snapshot],
+  );
   return (
     <section
       ref={ref}

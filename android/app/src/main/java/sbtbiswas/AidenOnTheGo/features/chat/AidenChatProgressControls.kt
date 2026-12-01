@@ -150,9 +150,12 @@ fun AidenChatProgressControls(
     connectionState: AidenChatViewModel.ProgressConnectionState,
     onTasksClick: () -> Unit,
     onAgentsClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** True only while a run streams; the task line needs a working run. */
+    isRunning: Boolean = false
 ) {
     val palette = AidenTheme.palette
+    val statusLine = AidenRunStatusLine.from(taskProgress, isRunning)
     val tasks = taskProgress?.takeIf { it.availability == AidenChatProgressAvailability.READY }
         ?.tasks
         ?.filter { it.status != AidenChatTaskStatus.DELETED }
@@ -190,12 +193,17 @@ fun AidenChatProgressControls(
     ) return
 
     Column(modifier = modifier) {
+        if (statusLine != null) {
+            // The task the run is on, as a line over the composer; Details
+            // opens the same sheet as the chip.
+            AidenRunStatusLineRow(line = statusLine, onDetails = onTasksClick)
+        }
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (showTaskChip) {
+            if (showTaskChip && statusLine == null) {
                 val currentIndex = tasks.indexOfFirst { it.status == AidenChatTaskStatus.IN_PROGRESS }
                 val completed = tasks.count { it.status == AidenChatTaskStatus.COMPLETED }
                 val title = if (currentIndex >= 0) {

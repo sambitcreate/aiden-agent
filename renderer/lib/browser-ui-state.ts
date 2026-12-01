@@ -12,6 +12,12 @@ export function enqueueBrowserPresentation(operation: () => Promise<unknown>): P
   return next;
 }
 
+let browserPresentationIntent = 0;
+export function nextBrowserPresentationIntent(): number {
+  browserPresentationIntent += 1;
+  return browserPresentationIntent;
+}
+
 export function acceptBrowserState(current: BrowserState | null, next: BrowserState, workspaceId: string): BrowserState | null {
   if (next.workspaceId !== workspaceId) return current;
   if (current?.workspaceId === workspaceId && current.revision > next.revision) return current;

@@ -1,8 +1,8 @@
 # ADR: Create Images on Pi Image Models
 
-Status: Accepted; CI-1 and library/auto-save shipped (PRs [#382](https://github.com/sambitcreate/aiden-agent/pull/382), [#383](https://github.com/sambitcreate/aiden-agent/pull/383), [#443](https://github.com/sambitcreate/aiden-agent/pull/443), [#689](https://github.com/sambitcreate/aiden-agent/pull/689)); remains behind `AIDEN_EXPERIMENTAL_CREATE_IMAGES=1` (default off).  
-Depends on: [Studio Foundation ADR](studio-foundation.md) (`createImages` flag, `/images` lazy route, `renderer/canvas/` kit, `main/services/studio-assets/` store, `aiden-asset:` document-bound grants).  
-Roadmap: [Create Images rebuild plan](../plans/design-studio-create-images-rebuild-plan.md).
+- **Status:** Accepted; CI-1 and library/auto-save shipped (PRs [#382](https://github.com/sambitcreate/aiden-agent/pull/382), [#383](https://github.com/sambitcreate/aiden-agent/pull/383), [#443](https://github.com/sambitcreate/aiden-agent/pull/443), [#689](https://github.com/sambitcreate/aiden-agent/pull/689)); remains behind `AIDEN_EXPERIMENTAL_CREATE_IMAGES=1` (default off).
+- **Depends on:** [Studio Foundation ADR](studio-foundation.md) (`createImages` flag, `/images` lazy route, `renderer/canvas/` kit, `main/services/studio-assets/` store, `aiden-asset:` document-bound grants).
+- **Roadmap:** [Create Images rebuild plan](../plans/design-studio-create-images-rebuild-plan.md).
 
 ---
 

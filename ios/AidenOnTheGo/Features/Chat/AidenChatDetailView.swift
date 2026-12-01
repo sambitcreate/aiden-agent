@@ -135,6 +135,8 @@ final class AidenChatScreen {
     /// a swap, for the backstop.
     private var heldHide: (@MainActor () -> Void)?
     private var backstop: Task<Void, Never>?
+    /// Home's Send, for the chat's model once a view makes it.
+    private var launchSend: AidenLaunchSend?
     private let isOpen: @MainActor () -> Bool
     private let onLeft: @MainActor () -> Void
     private let pause: @MainActor (Duration) async -> Void
@@ -162,6 +164,17 @@ final class AidenChatScreen {
         let made = make()
         parts = made
         return made
+    }
+
+    /// Holds Home's words for this chat to send as soon as it opens.
+    func queueLaunchSend(_ launch: AidenLaunchSend) {
+        if let parts { parts.model.queueLaunchSend(launch) } else { launchSend = launch }
+    }
+
+    /// The held send, once.
+    func takeLaunchSend() -> AidenLaunchSend? {
+        defer { launchSend = nil }
+        return launchSend
     }
 
     /// The shell is about to swap its containers. A screen on screen now gets
@@ -248,6 +261,8 @@ struct AidenChatDetailView: View {
     @Environment(\.aidenConversationMachine) private var conversationMachine
     @State private var workspaceFileReference: String?
     @State private var showsWorkspaceFile = false
+    /// The latest run's Review or Commit, opened over the chat.
+    @State private var runGitSheet: AidenRunGitSheet?
     @State private var progressSheet: AidenProgressSheet?
     @State private var follow: AidenTranscriptFollowController
     /// The one settled message whose footer a tap has shown.
@@ -257,7 +272,7 @@ struct AidenChatDetailView: View {
     @State private var parts: AidenChatScreenParts
     @State private var isFileImporterPresented = false
     @State private var attachmentButtonCenter: CGPoint?
-    @Namespace private var attachmentMotionNamespace
+    @State private var composerTopY: CGFloat?
     @State private var coordinator: AidenRemoteCoordinator?
     @State private var forkSummaryRequest: AidenForkSummaryRequest?
     @State private var simulators = AidenChatSimulatorsModel()
@@ -317,6 +332,7 @@ struct AidenChatDetailView: View {
             )
         }
         let parts = screen?.parts(make) ?? make()
+        if let launch = screen?.takeLaunchSend() { parts.model.queueLaunchSend(launch) }
         _parts = State(initialValue: parts)
         _model = State(initialValue: parts.model)
         _composerSession = State(initialValue: parts.composerSession)
@@ -351,6 +367,21 @@ struct AidenChatDetailView: View {
         model.ownerWorkspace
     }
 
+    /// Review, and Commit with `git:write`, under the latest run's edits: a
+    /// workspace chat with a folder on a Mac that shares Git, between runs.
+    /// Once the Mac reports a clean working tree (after a commit, here or on
+    /// the Mac) the card has nothing left to offer and goes.
+    private var runChangesActions: AidenRunChangesActions? {
+        guard coordinator != nil, model.chat.botId == nil, workspace?.hasFolder == true,
+              !model.isStreaming, workspace?.git?.uncommitted != 0,
+              let capabilities = model.ownerServer?.capabilities, capabilities.contains(.gitRead) else { return nil }
+        let canCommit = allowsMutations && !model.isReadOnlyPresentation && capabilities.contains(.gitWrite)
+        return AidenRunChangesActions(
+            onReview: { runGitSheet = .review },
+            onCommit: canCommit ? { runGitSheet = .commit } : nil
+        )
+    }
+
     /// `./relative` links open the chat's workspace file only in a workspace
     /// chat with a folder. The agent's `relativePath` is relative to that same
     /// folder (also for a managed worktree, which is its own workspace).
@@ -383,6 +414,10 @@ struct AidenChatDetailView: View {
     }
 
     var body: some View {
+        chatLifecycleStack
+    }
+
+    private var chatConfiguredStack: some View {
         chatStack
         .background(palette.canvas.ignoresSafeArea())
         .onChange(of: effectiveAllowsMutations, initial: true) { _, allowed in
@@ -403,7 +438,10 @@ struct AidenChatDetailView: View {
             attachmentPicker.dismiss()
         }
         .onChange(of: model.isStreaming) { _, isStreaming in
-            guard isStreaming else { return }
+            guard isStreaming else {
+                Task { await model.refreshOwnerWorkspacesAfterRun() }
+                return
+            }
             attachmentPicker.dismiss()
         }
         .onChange(of: dockContent.keepsComposer) { _, keepsComposer in
@@ -466,9 +504,25 @@ struct AidenChatDetailView: View {
             if url.isFileURL || raw.hasPrefix("/") || raw.hasPrefix("./") || raw.hasPrefix("../") || raw.hasPrefix("~/") { return .discarded }
             return .systemAction
         })
+    }
+
+    private var chatPresentedStack: some View {
+        chatConfiguredStack
         .sheet(isPresented: $showsWorkspaceFile) {
             if let coordinator, let workspace {
                 NavigationStack { AidenWorkspaceFilesView(coordinator: coordinator, workspace: workspace, owner: model.owner, initialReference: workspaceFileReference) }
+            }
+        }
+        .sheet(item: $runGitSheet) { sheet in
+            if let coordinator, let workspace {
+                NavigationStack {
+                    AidenWorkspaceGitView(
+                        coordinator: coordinator,
+                        workspace: workspace,
+                        context: model.owner,
+                        opensCommitWhenReady: sheet == .commit
+                    )
+                }
             }
         }
         .sheet(item: $botSheet) { botSheetContent($0) }
@@ -498,6 +552,10 @@ struct AidenChatDetailView: View {
             Button("Cancel", role: .cancel) {}
             Button("Save") { Task { await model.rename(to: renameTitle) } }
         }
+    }
+
+    private var chatTasksAndAlertsStack: some View {
+        chatPresentedStack
         .task(id: simulatorRefreshKey) {
             // Once when the chat opens, again after each return to the
             // foreground (chatLoadEpoch) and when the viewer closes. No polling.
@@ -541,6 +599,10 @@ struct AidenChatDetailView: View {
                 onChoose: performContinueInNewChat(workspaceID:)
             )
         }
+    }
+
+    private var chatLifecycleStack: some View {
+        chatTasksAndAlertsStack
         .environment(\.aidenChatScreen, screen)
         // `/server` can grant the slider after the catalog loaded.
         .onChange(of: model.agentSlider != nil) { model.reconcileAgentSliderAvailability() }
@@ -636,16 +698,17 @@ struct AidenChatDetailView: View {
                 .safeAreaBar(edge: .top, spacing: 0) { stackedBotTitle }
             AidenAttachmentPickerOverlay(
                 picker: attachmentPicker,
-                motionNamespace: attachmentMotionNamespace,
                 attachmentCapacity: attachmentCapacity,
                 canChoosePhotos: model.acceptsImageAttachments,
                 isBotChat: model.chat.isBotChat,
                 isBusy: attachmentControlsAreBusy,
                 attachmentButtonCenter: attachmentButtonCenter,
+                composerTopY: composerTopY,
                 onUnavailableBotPhotos: { model.requestBotVisionSetup() },
                 onChooseFiles: { isFileImporterPresented = true },
                 onCaptureCameraPhoto: commitCapturedPhoto,
-                onCommitPhotos: commitSelectedPhotos
+                onCommitPhotos: commitSelectedPhotos,
+                onPickQuickPhoto: commitQuickPhoto
             )
             .allowsHitTesting(attachmentPicker.isPresented)
             .accessibilityHidden(!attachmentPicker.isPresented)
@@ -653,23 +716,19 @@ struct AidenChatDetailView: View {
         }
         .coordinateSpace(name: AidenChatAttachmentCoordinateSpace.name)
         .onPreferenceChange(AidenAttachmentButtonCenterPreferenceKey.self) { center in
+            guard attachmentButtonCenter != center else { return }
             attachmentButtonCenter = center
         }
-        .animation(
-            AidenAttachmentPickerPresentationMotion.transition(
-                isPresented: attachmentPicker.isPresented,
-                reduceMotion: reduceMotion
-            ),
-            value: attachmentPicker.isPresented
-        )
+        .onPreferenceChange(AidenComposerTopYPreferenceKey.self) { topY in
+            guard composerTopY != topY else { return }
+            composerTopY = topY
+        }
         .fileImporter(
             isPresented: $isFileImporterPresented,
             allowedContentTypes: allowedAttachmentContentTypes,
             allowsMultipleSelection: true
         ) { result in
-            model.prepareAttachments(result) { url in
-                try await AidenAttachmentPreparation.fileUploadAsync(url: url)
-            }
+            commitImportedFiles(result)
         }
     }
 
@@ -825,6 +884,7 @@ struct AidenChatDetailView: View {
                     _ = model.appendVisualPrompt(prompt)
                 },
                 browserRecordingsAvailable: model.supportsBrowserRecordings,
+                runChangesActions: runChangesActions,
                 onRowFrame: { [parts, rowFrameScreen] id, frame in
                     // The place's row measured at a new height after the
                     // reader was brought back: bring them back again, or an
@@ -976,9 +1036,9 @@ struct AidenChatDetailView: View {
                         session: composerSession,
                         autoStartVoice: autoStartVoice,
                         attachmentPicker: attachmentPicker,
-                        motionNamespace: attachmentMotionNamespace,
                         canToggleAttachments: canToggleAttachmentPicker,
                         onToggleAttachmentPicker: toggleAttachmentPicker,
+                        onLongPressAttachmentButton: canQuickPickPhotos ? openQuickPhotos : nil,
                         placeholder: config.placeholder
                     )
                     .disabled(model.isReadOnlyPresentation)
@@ -1037,6 +1097,7 @@ struct AidenChatDetailView: View {
             canReadAgents: model.canReadAgentRoster,
             taskIsStale: model.isTaskProgressStale,
             agentIsStale: model.isAgentRosterStale,
+            isRunning: model.isStreaming,
             openTasks: { progressSheet = .tasks },
             openAgents: { progressSheet = .agents }
         )
@@ -1050,7 +1111,9 @@ struct AidenChatDetailView: View {
     }
 
     private var attachmentCapacity: Int {
-        AidenAttachmentPickerPolicy.availableCapacity(pendingCount: model.pendingAttachments.count)
+        AidenAttachmentPickerPolicy.availableCapacity(
+            pendingCount: model.pendingAttachments.count + model.stagingAttachments.count
+        )
     }
 
     private var attachmentControlsAreBusy: Bool {
@@ -1062,9 +1125,13 @@ struct AidenChatDetailView: View {
             isReadOnly: model.isReadOnlyPresentation,
             isStreaming: model.isStreaming,
             isUploading: model.isUploadingAttachment,
-            isPreparing: model.isPreparingAttachments,
+            isPreparing: model.isPreparingAttachments || !model.stagingAttachments.isEmpty,
             capacity: attachmentCapacity
         )
+    }
+
+    private var canQuickPickPhotos: Bool {
+        canToggleAttachmentPicker && model.isConnected && model.acceptsImageAttachments
     }
 
     private var allowedAttachmentContentTypes: [UTType] {
@@ -1082,10 +1149,28 @@ struct AidenChatDetailView: View {
         }
     }
 
+    private func openQuickPhotos() {
+        guard canQuickPickPhotos else { return }
+        composerSession.putAwayKeyboard()
+        if model.chat.isBotChat && !model.acceptsImageAttachments {
+            model.requestBotVisionSetup()
+            return
+        }
+        guard model.acceptsImageAttachments else { return }
+        attachmentPicker.openQuickPhotos()
+    }
+
     private func openCameraForLaunch() {
         guard canToggleAttachmentPicker, model.acceptsImageAttachments else { return }
         composerSession.putAwayKeyboard()
         attachmentPicker.beginShowingCamera()
+    }
+
+    private func commitQuickPhoto(_ selection: AidenQuickPhotoSelection) {
+        attachmentPicker.dismiss()
+        guard !attachmentControlsAreBusy, attachmentCapacity > 0,
+              model.acceptsImageAttachments else { return }
+        model.stageAndUploadAttachments([.quickPhoto(selection)])
     }
 
     private func commitSelectedPhotos() {
@@ -1093,13 +1178,8 @@ struct AidenChatDetailView: View {
         let commit = attachmentPicker.beginCommit(pendingCount: model.pendingAttachments.count)
         guard let commit else { return }
 
-        let preparation = model.prepareAttachments(Result<[PHAsset], Error>.success(commit.assets)) { asset in
-            let picked = try await AidenPhotoLibraryImageLoader.pickedImage(for: asset)
-            return try await AidenAttachmentPreparation.imageUploadAsync(
-                data: picked.data,
-                name: picked.name
-            )
-        }
+        let items = commit.assets.map(AidenAttachmentStageItem.photoAsset)
+        let preparation = model.stageAndUploadAttachments(items)
         guard let preparation else {
             attachmentPicker.finishCommit(commit.id)
             return
@@ -1114,11 +1194,17 @@ struct AidenChatDetailView: View {
         guard !attachmentControlsAreBusy, attachmentCapacity > 0,
               model.acceptsImageAttachments else { return }
         attachmentPicker.dismiss()
-        model.prepareAttachments(.success([data])) { capturedData in
-            try await AidenAttachmentPreparation.imageUploadAsync(
-                data: capturedData,
-                name: "Camera Photo.jpg"
-            )
+        model.stageAndUploadAttachments([.cameraCapture(data)])
+    }
+
+    private func commitImportedFiles(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard !urls.isEmpty else { return }
+            model.stageAndUploadAttachments(urls.map(AidenAttachmentStageItem.fileURL))
+        case .failure(let error):
+            guard !aidenIsCancellation(error), (error as? CocoaError)?.code != .userCancelled else { return }
+            model.presentedError = String(localized: "One selected attachment could not be added. Other attachments are still ready to send.")
         }
     }
 
@@ -1381,23 +1467,23 @@ struct AidenChatDetailView: View {
         }
     }
 
+    /// Deletes at once (R15): the chat closes and the Bot leaves the Bots
+    /// list while the delete goes to its Mac. A refusal brings the Bot back
+    /// and the app-wide alert says so, since this chat is gone by then.
     private func deleteBotFromChat() {
         guard let coordinator, let bot = botToolsModel?.bot else { return }
-        Task {
-            do {
-                try await AidenBotDeletion.delete(
-                    botID: bot.id,
-                    revision: bot.revision,
-                    coordinator: coordinator,
-                    machine: pinnedOwner
-                )
-                dismissChat()
-            } catch is CancellationError {
-                return
-            } catch {
-                model.presentedError = "\(bot.name) wasn’t deleted. Please try again."
+        let botID = bot.id
+        let revision = bot.revision
+        let machine = pinnedOwner
+        coordinator.deleteBotInBackground(
+            botID: botID,
+            name: bot.name,
+            machine: machine,
+            operation: { [coordinator] in
+                try await AidenBotDeletion.delete(botID: botID, revision: revision, coordinator: coordinator, machine: machine)
             }
-        }
+        )
+        dismissChat()
     }
 
     private func openBotFiles(

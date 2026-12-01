@@ -2,7 +2,7 @@
 
 This directory tracks **genuinely active, unshipped, or partially shipped plans** only. Code and git history are the source of truth for shipped behavior — when a plan finishes shipping, update the relevant guide in [`docs/`](../README.md) and **delete the plan** instead of archiving it.
 
-Last refreshed 2026-11-28 against `main` (`v0.70.0`, Remote API revision 70, Pi `1.6.0`).
+Last refreshed 2026-11-30 against `main` (`v0.70.0`, Remote API revision 72, Pi `1.6.0`).
 
 ---
 
@@ -12,7 +12,7 @@ Last refreshed 2026-11-28 against `main` (`v0.70.0`, Remote API revision 70, Pi 
 
 | Plan | Status | Remaining Scope |
 | --- | --- | --- |
-| [Mobile push and Live Activities over push](mobile-push-relay-plan.md) | Planned (no code yet) | Owner-run stateless Cloudflare Worker relay, APNs + Android FCM, AES-256-GCM sealed previews (claims next Remote rev after 70). Needs owner APNs/Firebase/Cloudflare setup first. |
+| [Mobile push and Live Activities over push](mobile-push-relay-plan.md) | Planned (no code yet) | Owner-run stateless Cloudflare Worker relay, APNs + Android FCM, AES-256-GCM sealed previews (claims next Remote rev after 72). Needs owner APNs/Firebase/Cloudflare setup first. |
 | [Settings deslop](settings-deslop-plan.md) ([prototype](assets/settings-deslop-prototype.html)) | Proposed (no code yet) | Copy budget, title-only headings, shared settings row/sheet kit, disclosure behavioral tests, lint guardrail. 7 owner decisions open. |
 | [Renderer custom-protocol compatibility](renderer-protocol-compatibility-plan.md) | Deferred | Replace `file://` renderer loading and disable `GrantFileProtocolExtraPrivileges` fuse after packaged scheme/preload/worker verification. |
 | [Form-fill specialist](form-fill-specialist-plan.md) | Blocked upstream | Scorer groundwork exists disabled in `main/services/form-fill/`; blocked on `cua-driver` document-lifetime identity and atomic conditional writes. |
@@ -23,6 +23,7 @@ Last refreshed 2026-11-28 against `main` (`v0.70.0`, Remote API revision 70, Pi 
 
 | Plan | Shipped on `main` | Remaining Scope |
 | --- | --- | --- |
+| [iOS new direction: concept-to-live upgrade](ios-new-direction-upgrade-plan.md) ([track reports](ios-new-direction/t1a-shell.md)) | Foundation kit, Home + Aurora, compact dock + push drawer + tab deck, Chats/Bots/Workspaces/Devices/Settings/Usage lanes, pixel-art device looks, workspace detail & run fold (iOS + Android), Remote rev 71 (keep-awake, Bot recency/memory-text, per-Bot spend, workspace pages) and rev 72 (`live:voice` relay & iPhone Live calls) (`#934`) | Remaining server fills (workspace `git` list fields, mode Option B), Workspace detail bottom composer, live-reply folding, Android Usage month/By Bot & Live call UI, and physical-device/Duo polish. |
 | [Proactive Aiden](proactive-aiden-plan.md) | Phases 1, 2, 4, 5 (`#879`: keep-awake, check-backs, `/goal`, triggers, `child_chats`) | Phase 3 (background helpers, blocked on `BackgroundSubagentCoordinatorV2` activation) and Phase 6 (phones, `aiden serve`, experiments). |
 | [Pull request babysitting](pr-babysitting-plan.md) | A1 (review bots, 10 comment-only cap, 1h red-check card, playbook) | B1 richer signals, C1 `pull_request` tool, C2 tap-to-merge, D1 until-merged + Inbox Watching, D2 phones, G1 goals waiting on PR. |
 | [Upstream week of 2026-11-11](upstream-week-2026-11-11-plan.md) | All workstreams except W3 (`#795`–`#808`) | **W3:** suspendable Bot approvals, hook asks, and hand-offs on `pi-durable` signals/park (unblocked since Pi 1.6.0). |
@@ -32,6 +33,7 @@ Last refreshed 2026-11-28 against `main` (`v0.70.0`, Remote API revision 70, Pi 
 | [Managed worktree lifecycle](managed-worktree-lifecycle-plan.md) | P0 (`#185`), admission hardening (`#221`), process-before-files delete (`#500`), deleted-folder restore | Owner kinds, opt-in retention policy, automatic GC, worktree setup scripts, lifecycle UI. |
 | [Subagent orchestration expansion](subagent-orchestration-expansion-plan.md) | Phases 0–6, 7A lifecycle core, 7B1 storage seam, implementer role, helper chat (`#885`) | Activating `BackgroundSubagentCoordinatorV2` in production (blocks Proactive Aiden Phase 3), P1 child-model Settings UI & mobile display. |
 | [Durable jobs & leases](durable-jobs-leases-plan.md) | PR 1 SQLite ledger (`main/services/durable-jobs/`, unwired); Bot slice superseded by Pi Durable | Decision on wiring for ordinary workspace chats (or retiring the unwired ledger). |
+| [Audit (39 claims): confirmed fixes](audit-39-confirmed-fixes-plan.md) | Units A–F landed (`#1013`): parallel startup, table-driven `settings:set`, shared `handleIpc`/guards, woff2-only KaTeX, CLI/renderer hot-path wins | Disposition record for deferred follow-ups (#16 `ChatRow` memoization, #21 legacy PID, #23–#25 per-turn/re-read lifecycle redesigns). |
 
 ### Narrow Follow-Ups From Shipped Features
 
