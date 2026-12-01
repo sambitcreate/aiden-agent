@@ -1509,6 +1509,7 @@ function LoadedDesignCanvas({
   const download = React.useCallback(
     (id: string, format: DesignExportFormat) => {
       // Main exports what is saved, so a frame added a moment ago is saved first.
+      const isComponent = latestDoc.current.frames.find((f) => f.id === id)?.kind === "component";
       void (async () => {
         const saved = await flush().catch(() => false);
         if (!saved) {
@@ -1519,7 +1520,13 @@ function LoadedDesignCanvas({
           .exportDesignFrame(chatId, id, format, readDesignArtifactTheme(true))
           .catch(() => ({ error: "failed" as const }));
         if ("saved" in result) toast.success(format === "source" ? "Saved the original file." : `Saved the ${format.toUpperCase()}.`);
-        else if ("error" in result) toast.error(EXPORT_ERRORS[result.error]);
+        else if ("error" in result) {
+          toast.error(
+            result.error === "app-not-running" && isComponent
+              ? "Start the component board to download this card."
+              : EXPORT_ERRORS[result.error],
+          );
+        }
       })();
     },
     [chatId, flush],

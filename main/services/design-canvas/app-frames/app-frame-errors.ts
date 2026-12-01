@@ -36,14 +36,14 @@ export class DesignAppFrameErrors {
   report(
     workspaceId: string,
     frameId: string,
-    entry: { route: string; error: StoredFrameError | null; server?: "app" | "board" },
+    entry: { route: string; error: StoredFrameError | null; server: "app" | "board" },
   ): void {
     const frames = this.entries.get(workspaceId);
     if (entry.error === null) {
       frames?.delete(frameId);
       return;
     }
-    const server = entry.server ?? "app";
+    const { server } = entry;
     const run = server === "board" ? this.boardRunOf(workspaceId, entry.error.appRoot) : this.runOf(workspaceId, entry.error.appRoot);
     if (run === null) return;
     const kept = frames ?? new Map<string, Entry>();

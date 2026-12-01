@@ -115,7 +115,7 @@ type StackFrame =
  * Returns `null` on unclosed strings/comments/templates, excessive nesting, or
  * unbalanced delimiters.
  */
-function tokenizeTopLevel(source: string): Token[] | null {
+function tokenizeTopLevel(source: string, metrics?: { steps: number }): Token[] | null {
   const len = source.length;
   const tokens: Token[] = [];
   const stack: StackFrame[] = [{ kind: "code", braces: 0, parens: 0, brackets: 0, prev: "start" }];
@@ -202,6 +202,7 @@ function tokenizeTopLevel(source: string): Token[] | null {
   };
 
   while (i < len) {
+    if (metrics) metrics.steps += 1;
     const top = stack[stack.length - 1]!;
     if (top.kind === "template") {
       const c = source.charCodeAt(i);
@@ -794,8 +795,21 @@ function parseExportListSlice(slice: string): string[] | null {
   return exports;
 }
 
-/** `ALL_CAPS_CONSTANTS` (2+ uppercase/digit/underscore chars, no lowercase) are skipped as value exports (n6). */
+/**
+ * `ALL_CAPS_CONSTANTS` (2+ uppercase/digit/underscore chars, no lowercase) are skipped ONLY
+ * when their initializer is a plain data literal (`{`, `[`, string, number, boolean/null),
+ * so acronym components like `export const CTA = () => <button />` or `FAQ = memo(...)` stay (n2-R2).
+ */
 const ALL_CAPS_CONSTANT = /^[A-Z][A-Z0-9_]+$/u;
+const LITERAL_KEYWORDS = new Set(["true", "false", "null", "undefined"]);
+
+function isPlainDataInitializer(tok: Token | undefined): boolean {
+  if (!tok) return false;
+  if (tok.kind === "string" || tok.kind === "number") return true;
+  if (tok.kind === "punct" && (tok.value === "{" || tok.value === "[")) return true;
+  if (tok.kind === "ident" && LITERAL_KEYWORDS.has(tok.value)) return true;
+  return false;
+}
 
 /**
  * Scans a `*.canvas.{tsx,jsx}` source file for uppercase-initial named exports
@@ -810,8 +824,19 @@ export function scanCanvasFile(source: string): ScanCanvasFileResult {
   }
 }
 
-function scanCanvasFileInner(source: string): ScanCanvasFileResult {
-  const rawTokens = tokenizeTopLevel(source);
+/** Deterministic step-counter wrapper for linear-time O(n) tests (n3-R2). */
+export function scanCanvasFileWithStatsForTests(source: string): { result: ScanCanvasFileResult; steps: number } {
+  const metrics = { steps: 0 };
+  try {
+    const result = scanCanvasFileInner(source, metrics);
+    return { result, steps: metrics.steps };
+  } catch {
+    return { result: { status: "unreadable" }, steps: metrics.steps };
+  }
+}
+
+function scanCanvasFileInner(source: string, metrics?: { steps: number }): ScanCanvasFileResult {
+  const rawTokens = tokenizeTopLevel(source, metrics);
   if (rawTokens === null) return { status: "unreadable" };
 
   // Helper to skip newlines when advancing inside an export header
@@ -834,6 +859,7 @@ function scanCanvasFileInner(source: string): ScanCanvasFileResult {
 
   let idx = 0;
   while (idx < rawTokens.length) {
+    if (metrics) metrics.steps += 1;
     const tok = rawTokens[idx]!;
     if (tok.kind !== "ident" || tok.value !== "export") {
       idx += 1;
@@ -907,29 +933,61 @@ function scanCanvasFileInner(source: string): ScanCanvasFileResult {
         return { status: "unreadable" };
       }
       if (nameTok.value === "meta") {
-        // Look ahead for `= { ... }` at top level before `;` or newline
+        // m2-R2: strictly O(n) single-pass lookahead — stops at newline, `;`, or next `export`,
+        // advances `idx` past scanned tokens, and parses only the first `meta` declaration.
         let scan = nameIdx + 1;
         while (scan < rawTokens.length) {
+          if (metrics) metrics.steps += 1;
           const st = rawTokens[scan]!;
-          if (st.kind === "punct" && st.value === ";") break;
+          if (st.kind === "newline" || (st.kind === "punct" && st.value === ";") || (st.kind === "ident" && st.value === "export")) {
+            break;
+          }
           if (st.kind === "punct" && st.value === "=") {
-            const valIdx = nextMeaningful(scan + 1);
-            if (
-              valIdx + 1 < rawTokens.length &&
-              rawTokens[valIdx]!.kind === "punct" &&
-              rawTokens[valIdx]!.value === "{" &&
-              rawTokens[valIdx + 1]!.kind === "punct" &&
-              rawTokens[valIdx + 1]!.value === "}"
-            ) {
-              meta = parseStaticMetaObject(source.slice(rawTokens[valIdx]!.start, rawTokens[valIdx + 1]!.end));
+            if (meta === undefined) {
+              const valIdx = nextMeaningful(scan + 1);
+              if (
+                valIdx + 1 < rawTokens.length &&
+                rawTokens[valIdx]!.kind === "punct" &&
+                rawTokens[valIdx]!.value === "{" &&
+                rawTokens[valIdx + 1]!.kind === "punct" &&
+                rawTokens[valIdx + 1]!.value === "}"
+              ) {
+                meta = parseStaticMetaObject(source.slice(rawTokens[valIdx]!.start, rawTokens[valIdx + 1]!.end));
+                scan = valIdx + 2;
+                break;
+              }
             }
+            scan += 1;
             break;
           }
           scan += 1;
         }
-      } else if (!ALL_CAPS_CONSTANT.test(nameTok.value)) {
-        record(nameTok.value);
+        idx = scan;
+        continue;
       }
+      if (ALL_CAPS_CONSTANT.test(nameTok.value)) {
+        // n2-R2: skip ALL_CAPS bindings only when initialized to a plain data literal, keeping `CTA = () => ...` / `FAQ = memo(...)`.
+        let scan = nameIdx + 1;
+        let isData = false;
+        while (scan < rawTokens.length) {
+          if (metrics) metrics.steps += 1;
+          const st = rawTokens[scan]!;
+          if (st.kind === "newline" || (st.kind === "punct" && st.value === ";") || (st.kind === "ident" && st.value === "export")) {
+            break;
+          }
+          if (st.kind === "punct" && st.value === "=") {
+            const valIdx = nextMeaningful(scan + 1);
+            isData = isPlainDataInitializer(rawTokens[valIdx]);
+            scan += 1;
+            break;
+          }
+          scan += 1;
+        }
+        if (!isData) record(nameTok.value);
+        idx = scan;
+        continue;
+      }
+      record(nameTok.value);
       idx = nameIdx + 1;
       continue;
     }

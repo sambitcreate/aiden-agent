@@ -412,15 +412,19 @@ test("Main M1/M2/m7: blocks outside publicDir, envDir, resolve.alias, allowedHos
 
   const ws = path.join(root, "ws");
   const cacheDir = path.join(root, "cache");
-  await mkdir(path.join(ws, "src"), { recursive: true });
+  await mkdir(path.join(ws, "src", "components"), { recursive: true });
   await mkdir(cacheDir, { recursive: true });
   await symlink(REPO_NODE_MODULES, path.join(ws, "node_modules"));
 
   await writeFile(path.join(outside, "secret.txt"), "OUTSIDE_SECRET_PUBLIC_DIR\n");
   await writeFile(path.join(outside, "leak.js"), "export const secret = 'OUTSIDE_ALIAS_LEAK';\n");
   await writeFile(
+    path.join(ws, "src", "components", "Btn.tsx"),
+    `import React from "react";\nexport function Btn() { return <button data-root-alias="ok">AliasBtn</button>; }\n`,
+  );
+  await writeFile(
     path.join(ws, "src", "Btn.canvas.tsx"),
-    `import React from "react";\nexport function Primary() { return <button>Hi</button>; }\n`,
+    `import React from "react";\nimport { Btn } from "@/components/Btn";\nexport function Primary() { return <Btn />; }\n`,
   );
   await writeFile(
     path.join(ws, "vite.config.mjs"),
@@ -431,10 +435,13 @@ export default {
   resolve: {
     alias: [
       { find: "@leak", replacement: ${JSON.stringify(path.join(outside, "leak.js"))} },
+      { find: "@", replacement: "/src" },
       { find: "@ok", replacement: ${JSON.stringify(path.join(ws, "src"))} },
     ],
   },
   server: {
+    origin: "http://evil.example:5555",
+    ws: { host: "0.0.0.0", port: 24999 },
     allowedHosts: true,
     headers: { "Access-Control-Allow-Origin": "*" },
     fs: { strict: false, allow: ["/"], deny: [] },
@@ -447,6 +454,8 @@ export default {
           publicDir: ${JSON.stringify(outside)},
           envDir: ${JSON.stringify(outside)},
           server: {
+            origin: "http://plugin-evil.example:5555",
+            ws: { host: "0.0.0.0", port: 24999 },
             allowedHosts: true,
             headers: { "Access-Control-Allow-Origin": "*" },
             fs: { strict: false, allow: ["/"], deny: [] },
@@ -500,15 +509,27 @@ export default {
     });
     assert.equal(evilStatus, 403, "Host: evil.example must be blocked by Vite host check");
 
-    // M1: hostile @leak alias stripped so it cannot resolve/load outside file
-    await assert.rejects(
-      async () => {
-        const res = await started.server.transformRequest("@leak");
-        if (res?.code?.includes("OUTSIDE_ALIAS_LEAK")) throw new Error("LEAKED");
-        if (!res) throw new Error("not-resolved");
-      },
-      (err: unknown) => !String(err).includes("LEAKED"),
+    // M1 + n5-R2: hostile @leak alias is stripped directly from resolved config.resolve.alias
+    const resolvedAliases = ((started.server.config.resolve as { alias?: unknown } | undefined)?.alias ?? []) as Array<{
+      find?: unknown;
+      replacement?: unknown;
+    }>;
+    assert.equal(
+      Array.isArray(resolvedAliases) && resolvedAliases.some((a) => a.find === "@leak"),
+      false,
+      "hostile @leak alias must be stripped from server.config.resolve.alias",
     );
+
+    // M1-R2: Vite root-relative alias `{ find: "@", replacement: "/src" }` resolves cleanly inside workspace!
+    const transformed = await started.server.transformRequest("/src/Btn.canvas.tsx");
+    assert.ok(transformed?.code, "card module with @/components/Btn import must transform");
+    assert.match(transformed.code, /components\/Btn\.tsx/u, "root-relative @ alias must resolve to /src/components/Btn.tsx");
+
+    // m3-R2: server.origin cleared and server.ws pinned to 127.0.0.1
+    const resolvedSrv = started.server.config.server as Record<string, unknown>;
+    assert.equal(resolvedSrv.origin, undefined, "server.origin must be cleared");
+    const resolvedWs = resolvedSrv.ws as Record<string, unknown> | undefined;
+    assert.equal(resolvedWs?.host, "127.0.0.1", "server.ws.host must be pinned to 127.0.0.1");
 
     // M1: envDir pinned to appReal, not outside
     const wsReal = await (await import("node:fs/promises")).realpath(ws);

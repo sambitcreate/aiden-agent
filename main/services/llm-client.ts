@@ -3494,6 +3494,12 @@ async function prepareGeneration(
               isLive: designLiveChats,
             });
             writtenComponentCardsPlaced += placed.frameIds.length;
+            if (placed.truncated) {
+              logger.info("pi", "Some written component cards were skipped because the canvas frame cap was reached.", {
+                placed: placed.frameIds.length,
+                requested: cards.length,
+              });
+            }
             if (placed.frameIds.length > 0 && placed.pageId) {
               focusDesignCanvas({ pageId: placed.pageId, frameIds: placed.frameIds });
             }

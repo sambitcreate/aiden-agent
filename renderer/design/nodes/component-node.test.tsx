@@ -202,8 +202,17 @@ test("UI B1 + n8 + M2: mounted iframe has inert before entering, drops inert + s
   fireEvent.click(darkBtn);
   assert.deepEqual(updated, [{ id: "card-1", patch: { colorScheme: "dark" } }]);
 
-  // UI M2: Download button exists on wide card
-  assert.ok(screen.getByRole("button", { name: "Download Primary" }));
+  // UI M2 + m2-R2: Download menu on wide card invokes ctx.download(id, "png")
+  const downloadBtn = screen.getByRole("button", { name: "Download Primary" });
+  await act(async () => {
+    fireEvent.pointerDown(downloadBtn, { button: 0, ctrlKey: false });
+    fireEvent.keyDown(downloadBtn, { key: "Enter" });
+  });
+  const pngItem = await waitFor(() => screen.getByRole("menuitem", { name: "PNG image" }));
+  await act(async () => {
+    fireEvent.click(pngItem);
+  });
+  assert.deepEqual(downloaded, [{ id: "card-1", format: "png" }]);
 
   // Enter the card -> inert disappears and data-app-frame-entered="true" appears
   view.rerender(
@@ -250,5 +259,61 @@ test("UI B1 + n8 + M2: mounted iframe has inert before entering, drops inert + s
     </ReactFlowProvider>,
   );
   await waitFor(() => assert.deepEqual(left, ["card-1"], "board crash clears entered state"));
-  void downloaded;
+});
+
+test("UI m2-R2: default compact (260px) card folds Dark and Download (PDF) into More menu", async () => {
+  installBotTestIpc();
+  const updated: Array<{ id: string; patch: Record<string, unknown> }> = [];
+  const downloaded: Array<{ id: string; format: string }> = [];
+  const snap: DesignBoardSnapshot = { workspaceId: "ws-1", boards: [board()] };
+  const mountFrame = async () => ({
+    origin: "http://127.0.0.1:5174",
+    cardPath: "/__aiden/card?file=src%2FButton.canvas.tsx&export=Primary",
+  });
+  const compactFrame = sampleFrame({ w: 260, h: 176, viewport: { width: 260, height: 140 }, scale: 1 });
+  const ctx = stubContext({
+    boardSnapshot: snap,
+    update: (id, patch) => updated.push({ id, patch }),
+    download: (id, format) => downloaded.push({ id, format }),
+  });
+
+  render(
+    <ReactFlowProvider>
+      <DesignNodeContext.Provider value={ctx}>
+        <ComponentNodeView frame={compactFrame} selected deps={{ designLive: true, mountFrame }} />
+      </DesignNodeContext.Provider>
+    </ReactFlowProvider>,
+  );
+
+  // Header must NOT show standalone Dark or Download buttons on a 260px card
+  assert.equal(screen.queryByRole("button", { name: "Show Primary dark" }), null);
+  assert.equal(screen.queryByRole("button", { name: "Download Primary" }), null);
+
+  // Open More menu -> toggle Dark checkbox item
+  const moreBtn = screen.getByRole("button", { name: "Component card options" });
+  await act(async () => {
+    fireEvent.pointerDown(moreBtn, { button: 0, ctrlKey: false });
+    fireEvent.keyDown(moreBtn, { key: "Enter" });
+  });
+  const darkItem = await waitFor(() => screen.getByRole("menuitemcheckbox", { name: "Dark" }));
+  await act(async () => {
+    fireEvent.click(darkItem);
+  });
+  assert.deepEqual(updated, [{ id: "card-1", patch: { colorScheme: "dark" } }]);
+
+  // Re-open More menu -> open Download submenu -> click PDF
+  await act(async () => {
+    fireEvent.pointerDown(moreBtn, { button: 0, ctrlKey: false });
+    fireEvent.keyDown(moreBtn, { key: "Enter" });
+  });
+  const downloadSub = await waitFor(() => screen.getByRole("menuitem", { name: "Download" }));
+  await act(async () => {
+    fireEvent.pointerMove(downloadSub);
+    fireEvent.keyDown(downloadSub, { key: "ArrowRight" });
+  });
+  const pdfItem = await waitFor(() => screen.getByRole("menuitem", { name: "PDF" }));
+  await act(async () => {
+    fireEvent.click(pdfItem);
+  });
+  assert.deepEqual(downloaded, [{ id: "card-1", format: "pdf" }]);
 });

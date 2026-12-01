@@ -274,15 +274,15 @@ function boardFallbackChip(
   if (appActive) return model;
   const crashed = boards.find((board) => board.phase === "crashed");
   if (crashed) {
-    return { ...model, board: true, label: "Components: Crashed", ariaLabel: "Live app: Components, crashed", tone: "problem" };
+    return { ...model, board: true, label: "Board · Crashed", ariaLabel: "Live app: Components, crashed", tone: "problem" };
   }
   const stoppedProblem = boards.find((board) => board.phase === "stopped" && board.problem !== undefined);
   if (stoppedProblem) {
-    return { ...model, board: true, label: "Components: Not running", ariaLabel: "Live app: Components, not running", tone: "problem" };
+    return { ...model, board: true, label: "Board · Not running", ariaLabel: "Live app: Components, not running", tone: "problem" };
   }
   const running = boards.find((board) => board.phase === "running");
   if (running) {
-    const label = running.port !== undefined ? `Components · :${running.port}` : "Components";
+    const label = running.port !== undefined ? `Board · :${running.port}` : "Board";
     return {
       ...model,
       board: true,

@@ -141,3 +141,64 @@ test("6a (S398): when workspace has a Vite app, selecting Add ▸ Component card
   });
   await until(() => screen.getByRole("dialog", { name: "Add component cards" }));
 });
+
+test("UI m1-R2: cancelling ComponentCardPicker returns focus to Add (+) even when an unrelated launch consent card is pending", async () => {
+  installBotTestIpc({
+    "designApp:status:get": () => ({
+      workspaceId: "ws",
+      target: "single",
+      apps: [],
+      candidates: [{ appRoot: ".", framework: "vite", frameworkLabel: "Vite", script: "dev" }],
+      chosen: [],
+    }),
+  });
+  const doc = emptyDesignCanvas();
+  render(
+    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: true }}>
+      <div data-design-app-card="">
+        <button type="button" data-consent-default-focus="">
+          Launch Not now
+        </button>
+      </div>
+      <DesignToolbar
+        doc={doc}
+        chatId="chat-toolbar-cancel-test"
+        pageId={doc.pages[0]!.id}
+        tool="select"
+        onToolChange={() => {}}
+        drawTool={null}
+        onDraw={() => {}}
+        commenting={false}
+        onComment={() => {}}
+        onOpenComment={() => {}}
+        canAddFiles
+        onAdd={() => {}}
+        onPage={() => {}}
+        componentCards={makeSource()}
+      />
+    </AppCapabilitiesProvider>,
+  );
+
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 30)));
+  await openAddMenu();
+  const item = await until(() => screen.getByRole("menuitem", { name: /Component cards…/u }));
+  await act(async () => {
+    fireEvent.click(item);
+  });
+  const dialog = await until(() => screen.getByRole("dialog", { name: "Add component cards" }));
+
+  // Cancel / Escape closes picker -> focus MUST return to Add (+), NOT the pending launch card
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  });
+  await until(() => assert.equal(screen.queryByRole("dialog", { name: "Add component cards" }), null));
+  void dialog;
+  const addButton = screen.getByRole("button", { name: "Add" });
+  await until(() =>
+    assert.equal(
+      document.activeElement === addButton,
+      true,
+      `Cancel must return focus to Add trigger (got ${document.activeElement?.tagName}:${document.activeElement?.textContent})`,
+    ),
+  );
+});

@@ -701,7 +701,7 @@ export function placeWrittenComponentCards(
   cards: readonly WrittenComponentCard[],
   newId: () => string,
   view?: DesignChatView,
-): { doc: DesignCanvas; placedIds: string[] } {
+): { doc: DesignCanvas; placedIds: string[]; truncated?: boolean } {
   const pageId = view?.pageId && doc.pages.some((p) => p.id === view.pageId) ? view.pageId : doc.pages[0]!.id;
   const shown = new Set<string>();
   for (const frame of doc.frames) {
@@ -744,8 +744,8 @@ export function placeWrittenComponentCards(
     ...(groupTitle ? { groupTitle } : {}),
     newId,
   });
-  if ("error" in gridRes) return { doc, placedIds: [] };
-  return { doc: gridRes.doc, placedIds: gridRes.placedIds };
+  if ("error" in gridRes) return { doc, placedIds: [], truncated: pending.length > 0 };
+  return { doc: gridRes.doc, placedIds: gridRes.placedIds, ...(gridRes.truncated ? { truncated: true } : {}) };
 }
 
 /** Places written component cards on the chat's canvas page, honoring `removedComponentCards` and turn cap (6a, S399, M7). */
@@ -760,7 +760,7 @@ export async function placeWrittenComponentsOnCanvas(input: {
   newId: () => string;
   pendingEntry?(): Promise<void>;
   isLive?(chatIds: string[], workspaceId: string): Promise<Set<string>>;
-}): Promise<{ frameIds: string[]; pageId?: string; focusId?: number }> {
+}): Promise<{ frameIds: string[]; pageId?: string; focusId?: number; truncated?: boolean }> {
   await input.pendingEntry?.();
   if (input.cards.length === 0) return { frameIds: [] };
   const shouldSave = async (): Promise<boolean> => Boolean(await (input.shouldSave ? input.shouldSave() : true));
@@ -769,6 +769,7 @@ export async function placeWrittenComponentsOnCanvas(input: {
   if (workspaceId === null) return { frameIds: [] };
   const viewOf = await input.pages.resolver(workspaceId);
   let placedIds: string[] = [];
+  let truncated = false;
   let pageId: string | undefined;
   let landed: string | undefined;
   try {
@@ -780,6 +781,7 @@ export async function placeWrittenComponentsOnCanvas(input: {
         const result = placeWrittenComponentCards(doc, input.cards, input.newId, view);
         if (result.doc === doc) throw UNCHANGED;
         placedIds = result.placedIds;
+        truncated = result.truncated === true;
         landed = landedPageId(doc, result.doc, view.pageId);
         return withLazyClaim(result.doc, input.chatId, landed);
       },
@@ -805,10 +807,15 @@ export async function placeWrittenComponentsOnCanvas(input: {
       broadcast: input.broadcast,
       stillOwned: shouldSave,
     });
-    if (!(await shouldSave())) return { frameIds: placedIds, ...(pageId ? { pageId } : {}) };
+    if (!(await shouldSave())) return { frameIds: placedIds, ...(pageId ? { pageId } : {}), ...(truncated ? { truncated: true } : {}) };
     const focusId = pageId ? await input.pages.show(workspaceId, pageId, shouldSave) : undefined;
-    if (!(await shouldSave())) return { frameIds: placedIds, ...(pageId ? { pageId } : {}) };
-    return { frameIds: placedIds, ...(pageId ? { pageId } : {}), ...(focusId !== undefined ? { focusId } : {}) };
+    if (!(await shouldSave())) return { frameIds: placedIds, ...(pageId ? { pageId } : {}), ...(truncated ? { truncated: true } : {}) };
+    return {
+      frameIds: placedIds,
+      ...(pageId ? { pageId } : {}),
+      ...(focusId !== undefined ? { focusId } : {}),
+      ...(truncated ? { truncated: true } : {}),
+    };
   } catch (error) {
     if (error === UNCHANGED) return { frameIds: [] };
     throw error;

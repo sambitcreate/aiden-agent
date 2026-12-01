@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { scanCanvasFile } from "./component-discovery-core.js";
+import { scanCanvasFile, scanCanvasFileWithStatsForTests } from "./component-discovery-core.js";
 
 test("extracts uppercase function, const/let/var, export list, and re-export cards", () => {
   const source = `
@@ -130,42 +130,55 @@ test("caps at 40 exports per file, skips ALL_CAPS constants, and handles 256 KiB
   assert.equal(capped.cards[0]!.exportName, "Card0");
   assert.equal(capped.cards[39]!.exportName, "Card39");
 
-  // Main n6: ALL_CAPS constant bindings are skipped while PascalCase components & single-letter functions work
+  // Main n6 + n2-R2: ALL_CAPS data constants skipped while acronym arrow/HOC components (CTA, FAQ) stay
   const withConstants = scanCanvasFile(`
     export const COLORS = { primary: "#000" };
     export const MAX_WIDTH = 400;
-    export function CTA() { return <button>Go</button>; }
+    export const SIZES = ["sm", "lg"];
+    export const LABEL = "Hi";
+    export const CTA = () => <button>Go</button>;
+    export const FAQ = memo(() => <section>Q&A</section>);
     export const Primary = () => <button>Primary</button>;
   `);
   assert.equal(withConstants.status, "ok");
   assert.deepEqual(
     withConstants.cards.map((c) => c.exportName),
-    ["CTA", "Primary"],
+    ["CTA", "FAQ", "Primary"],
   );
 
-  // Main M5: 256 KiB repeated unclosed `<a` (previously 43s O(n^2) hang) finishes in linear time
+  // Main M5 + n3-R2: 256 KiB repeated unclosed `<a` (previously 43s O(n^2)) stays strictly linear in step count
   const unclosed256k = "x=<a ".repeat(52_429);
   assert.ok(unclosed256k.length >= 256 * 1024);
-  const t0 = performance.now();
-  const unclosedRes = scanCanvasFile(unclosed256k);
-  const unclosedMs = performance.now() - t0;
-  assert.equal(unclosedRes.status, "unreadable");
-  assert.ok(unclosedMs < 1000, `expected linear-time scan of 256 KiB unclosed '<a', took ${unclosedMs.toFixed(1)}ms`);
+  const unclosedStats = scanCanvasFileWithStatsForTests(unclosed256k);
+  assert.equal(unclosedStats.result.status, "unreadable");
+  assert.ok(
+    unclosedStats.steps <= unclosed256k.length * 4,
+    `expected linear step count for unclosed '<a', got ${unclosedStats.steps} for ${unclosed256k.length} chars`,
+  );
+
+  // Main m2-R2 + n3-R2: 256 KiB repeated `export const meta\n` stays strictly linear in step count (no quadratic export lookahead)
+  const repeatedMeta256k = "export const meta\n".repeat(14_600);
+  assert.ok(repeatedMeta256k.length >= 256 * 1024);
+  const metaStats = scanCanvasFileWithStatsForTests(repeatedMeta256k);
+  assert.equal(metaStats.result.status, "ok");
+  assert.ok(
+    metaStats.steps <= repeatedMeta256k.length * 4,
+    `expected linear step count for repeated 'export const meta', got ${metaStats.steps} for ${repeatedMeta256k.length} chars`,
+  );
 
   // Main M5 + m8: 2,000-deep nested JSX attribute expressions never throw RangeError
   const depth = 2000;
   const deepNested = `export function Deep() { return ${"<A attr={".repeat(depth)}1${"} />".repeat(depth)}; }`;
-  const deepRes = scanCanvasFile(deepNested);
-  assert.equal(deepRes.status, "unreadable");
+  const deepStats = scanCanvasFileWithStatsForTests(deepNested);
+  assert.equal(deepStats.result.status, "unreadable");
+  assert.ok(deepStats.steps <= deepNested.length * 4);
 
-  // Valid 256 KiB file with tricky JSX text also finishes quickly
+  // Valid 256 KiB file with tricky JSX text also stays strictly linear
   const validUnit = `export function A() { return <p>${"Don't \" ` http://x ".repeat(10)}</p>; }\n`;
   const valid256k = validUnit.repeat(1200);
   assert.ok(valid256k.length >= 256 * 1024);
-  const t1 = performance.now();
-  const validRes = scanCanvasFile(valid256k);
-  const validMs = performance.now() - t1;
-  assert.equal(validRes.status, "ok");
-  assert.deepEqual(validRes.cards.map((c) => c.exportName), ["A"]);
-  assert.ok(validMs < 1000, `expected linear-time scan of 256 KiB valid JSX, took ${validMs.toFixed(1)}ms`);
+  const validStats = scanCanvasFileWithStatsForTests(valid256k);
+  assert.equal(validStats.result.status, "ok");
+  assert.deepEqual(validStats.result.cards.map((c) => c.exportName), ["A"]);
+  assert.ok(validStats.steps <= valid256k.length * 4);
 });

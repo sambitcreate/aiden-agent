@@ -2582,7 +2582,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     const appRoot = frame.appRoot!;
     if (!latest()) return "ok";
     if (report.error === null) {
-      errors.report(workspaceId, frame.id, { route: report.route, error: null, ...(isBoard ? { server: "board" } : {}) });
+      errors.report(workspaceId, frame.id, { route: report.route, server: isBoard ? "board" : "app", error: null });
       return "ok";
     }
     const { origin, message, at, more } = report.error;
@@ -2601,7 +2601,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     if (readRun() !== run || !latest()) return "ok";
     errors.report(workspaceId, frame.id, {
       route: report.route,
-      ...(isBoard ? { server: "board" } : {}),
+      server: isBoard ? "board" : "app",
       error: { origin, message, ...(source ? { source } : {}), ...(more !== undefined && more > 0 ? { more } : {}), appRoot },
     });
     return "ok";

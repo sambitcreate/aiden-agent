@@ -291,9 +291,9 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
   };
 
   const stopOne = async (state: BoardState, reason?: DesignAppProblem): Promise<DesignBoardStatus> => {
-    // M6 + m6: cancel any in-flight start attempt and close any pending board consent card.
+    // M6 + m1-R2: aborting `attemptAbort` cancels any in-flight start or consent card
+    // via its AbortSignal without wiping remembered "Not now" declines (`closeAll` stays in `forgetWorkspace`).
     state.attemptAbort?.abort();
-    deps.consent.closeAll(boardConsentKey(state.workspaceId, state.appRoot));
     const jobId = state.jobId;
     if (jobId) state.lastJobId = jobId;
     state.jobId = undefined;

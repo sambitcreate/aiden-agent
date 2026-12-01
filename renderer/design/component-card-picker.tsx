@@ -181,7 +181,10 @@ export function ComponentCardPicker({
   open: boolean;
   onOpenChange(open: boolean): void;
   source: ComponentCardSource;
-  /** Where focus goes when the dialog closes: the Add trigger. */
+  /**
+   * Where focus goes when the dialog closes: the Add trigger (or a newly raised
+   * board consent card's `Not now` button when Add triggers consent).
+   */
   returnFocus?: () => HTMLElement | null;
 }) {
   const [answer, setAnswer] = React.useState<ComponentCardsLoadAnswer | null>(null);
@@ -194,6 +197,7 @@ export function ComponentCardPicker({
   const listId = React.useId();
   const loadSeq = React.useRef(0);
   const keyedMove = React.useRef(false);
+  const placedOnClose = React.useRef(false);
 
   const load = React.useCallback(
     (appRoot?: string, options?: { keepApps?: boolean }) => {
@@ -227,6 +231,7 @@ export function ComponentCardPicker({
 
   React.useEffect(() => {
     if (!open) return;
+    placedOnClose.current = false;
     setFilter("");
     setRequestedAppRoot(undefined);
     return load();
@@ -258,8 +263,12 @@ export function ComponentCardPicker({
         componentFile: row.file,
         ...(row.kind === "card" ? { exportName: row.exportName } : {}),
       });
-      if ("error" in result) setProblem(PLACE_ERRORS[result.error]);
-      else onOpenChange(false);
+      if ("error" in result) {
+        setProblem(PLACE_ERRORS[result.error]);
+      } else {
+        placedOnClose.current = true;
+        onOpenChange(false);
+      }
     } catch {
       setProblem(PLACE_ERRORS.unavailable);
     } finally {
@@ -291,7 +300,16 @@ export function ComponentCardPicker({
       confirmDisabled={!current}
       busy={busy}
       onConfirm={() => add()}
-      {...(returnFocus ? { returnFocus } : {})}
+      returnFocus={() => {
+        if (placedOnClose.current) {
+          placedOnClose.current = false;
+          const boardNotNow = document.querySelector<HTMLElement>(
+            '[data-consent-kind="board"] [data-consent-default-focus]',
+          );
+          if (boardNotNow) return boardNotNow;
+        }
+        return returnFocus?.() ?? null;
+      }}
     >
       <div className="flex flex-col gap-3">
         {loaded && loaded.apps.length >= 2 ? (

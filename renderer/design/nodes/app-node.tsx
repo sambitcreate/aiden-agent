@@ -286,7 +286,7 @@ function useAppFrameCaptures(frameId: string, content: React.RefObject<HTMLEleme
 }
 
 /** Main's notices for this mount: blocked requests, suppressed dialogs, refused links, and putting the frame back. */
-function useAppFrameEvents(
+export function useAppFrameEvents(
   frameId: string,
   mountToken: string | null,
   onOpenInBrowser: (url: string) => void,

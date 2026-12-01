@@ -736,7 +736,7 @@ test("4b: a running app's menu has no Fix with Aiden", async () => {
 
 // ── 6a (m6): Component cards board fallback & menu section ──
 
-test("6a (m6): closed chip falls back to Components · :5174 when app is stopped and board runs, and stays on app when app runs", async () => {
+test("6a (m6, m3-R2): closed chip falls back to Board · :5174 when app is stopped and board runs, and stays on app when app runs", async () => {
   const boardRunning = {
     workspaceId: "ws",
     boards: [
@@ -756,7 +756,7 @@ test("6a (m6): closed chip falls back to Components · :5174 when app is stopped
   mount(snapshot([status({ phase: "stopped" })]), {
     "designApp:boardStatus:get": () => boardRunning,
   });
-  await until(() => assert.equal(screen.getByRole("button", { name: /^Live app:/u }).textContent, "Components · :5174"));
+  await until(() => assert.equal(screen.getByRole("button", { name: /^Live app:/u }).textContent, "Board · :5174"));
 
   // Once the app runs, the closed chip shows the app
   broadcast(snapshot([RUNNING]));
@@ -800,7 +800,7 @@ test("6a (m6): Component cards menu section triggers start, stop, restart, retry
       <DesignAppStatusChip chatId="chat-1" onShowBoardLogs={(root) => logsOpened.push(root)} />
     </AppCapabilitiesProvider>,
   );
-  await until(() => assert.equal(screen.getByRole("button", { name: /^Live app:/u }).textContent, "Components · :5174"));
+  await until(() => assert.equal(screen.getByRole("button", { name: /^Live app:/u }).textContent, "Board · :5174"));
   const menu = await openMenu();
   const section = within(menu).getByRole("group", { name: "Component cards" });
   const sectionItems = within(section).getAllByRole("menuitem").map((el) => el.textContent);
@@ -811,14 +811,14 @@ test("6a (m6): Component cards menu section triggers start, stop, restart, retry
   });
   assert.equal(calls2.some((c) => c.channel === "designApp:boardRestart"), true);
 
-  // Crashed board shows Components: Crashed and offers Fix with Aiden + Retry (and NOT duplicate Restart — UI n2)
+  // Crashed board shows Board · Crashed and offers Fix with Aiden + Retry (and NOT duplicate Restart — UI n2)
   act(() =>
     emitBotTestNotification("designApp:boardStatus", {
       workspaceId: "ws",
       boards: [{ ...boardStatus, phase: "crashed", exitCode: 1, revision: 6 }],
     }),
   );
-  await until(() => assert.equal(screen.getByRole("button", { name: /^Live app:/u }).textContent, "Components: Crashed"));
+  await until(() => assert.equal(screen.getByRole("button", { name: /^Live app:/u }).textContent, "Board · Crashed"));
   const crashedMenu = await openMenu();
   const crashedSection = within(crashedMenu).getByRole("group", { name: "Component cards" });
   const crashedItems = within(crashedSection).getAllByRole("menuitem").map((el) => el.textContent);
@@ -830,7 +830,7 @@ test("6a (m6): Component cards menu section triggers start, stop, restart, retry
   });
   await until(() => assert.equal(screen.queryByRole("menu"), null));
 
-  // UI m2 + m7: consent phase shows compact "Board · Approval" (avoids 3-row toolbar wrap at 1440px) with waiting-for-approval aria-label
+  // UI m2 + m7 + m3-R2: consent phase shows unified "Board · Approval" with waiting-for-approval aria-label
   act(() =>
     emitBotTestNotification("designApp:boardStatus", {
       workspaceId: "ws",
@@ -843,13 +843,13 @@ test("6a (m6): Component cards menu section triggers start, stop, restart, retry
     assert.equal(btn.getAttribute("aria-label"), "Live app: Components, waiting for approval");
   });
 
-  // UI m2: stopped with a problem (e.g. consent-declined) shows "Components: Not running", NOT "Components: Crashed"
+  // UI m2 + m3-R2: stopped with a problem (e.g. consent-declined) shows "Board · Not running", NOT "Board · Crashed"
   act(() =>
     emitBotTestNotification("designApp:boardStatus", {
       workspaceId: "ws",
       boards: [{ ...boardStatus, phase: "stopped", origin: undefined, port: undefined, problem: { problem: "consent-declined" }, revision: 8 }],
     }),
   );
-  await until(() => assert.equal(screen.getByRole("button", { name: /^Live app:/u }).textContent, "Components: Not running"));
+  await until(() => assert.equal(screen.getByRole("button", { name: /^Live app:/u }).textContent, "Board · Not running"));
   assert.equal(calls.length > 0, true);
 });

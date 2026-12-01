@@ -136,8 +136,12 @@ live(
     expect(initialBoards.boards).toHaveLength(0);
     await expect(boardConsentCard(page)).toHaveCount(0);
 
-    // Remove the stopped `/` app frame deterministically once entry has settled so the 8 Button cards fill the shared 6-live cap cleanly (UI m4).
-    if (await frameGroup(page, "/").waitFor({ state: "visible", timeout: 3_000 }).then(() => true, () => false)) {
+    // UI n1-R2: wait for design-mode entry's persisted canvas, then remove the stopped `/` app frame deterministically if present
+    // so the 8 Button cards fill the shared 6-live cap cleanly (6 live + 2 Not live).
+    await expect.poll(async () => (await savedCanvas(aiden.userDataDir)) !== undefined, { timeout: 10_000 }).toBe(true);
+    const entryDoc = await savedCanvas(aiden.userDataDir);
+    if (entryDoc?.frames.some((f) => f.kind === "app" && (f.route ?? "/") === "/")) {
+      await expect(frameGroup(page, "/")).toBeVisible({ timeout: 10_000 });
       await frameGroup(page, "/").click();
       await page.keyboard.press("Backspace");
       await expect(frameGroup(page, "/")).toHaveCount(0);
@@ -166,7 +170,7 @@ live(
       .toBe("running");
     const runningBoard = (await boardSnapshot(page, chatId)).boards.find((b) => b.appRoot === ".")!;
     expect(runningBoard.origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/u);
-    await expect(liveChip(page)).toContainText(`Components · :${runningBoard.port}`);
+    await expect(liveChip(page)).toContainText(`Board · :${runningBoard.port}`);
 
     // Fit to screen so all 8 cards are inside the viewport: 6 live + 2 "Not live".
     await designCanvas(page).getByRole("button", { name: "Fit to screen" }).click();
@@ -438,11 +442,11 @@ live(
     await expect(menu).toBeVisible();
     await expect(menu.getByText(/Component cards/u)).toHaveCount(0);
 
-    // Zero board process spawned: boardStatus:get explicitly refuses when AIDEN_DESIGN_LIVE=0 (UI m5).
+    // Zero board process spawned: boardStatus:get explicitly refuses with UNAVAILABLE when AIDEN_DESIGN_LIVE=0 (UI m5, n2-R2).
     const boardGetError = await boardSnapshot(page, chatId).then(
       () => null,
       (error) => String(error),
     );
-    expect(boardGetError).toBeTruthy();
+    expect(boardGetError).toContain("Live apps are not available.");
   },
 );

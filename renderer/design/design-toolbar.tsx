@@ -296,9 +296,7 @@ export function DesignToolbar({
           open={pickingComponents}
           onOpenChange={setPickingComponents}
           source={componentCards}
-          returnFocus={() =>
-            document.querySelector<HTMLElement>("[data-design-app-card] [data-consent-default-focus]") ?? addRef.current
-          }
+          returnFocus={() => addRef.current}
         />
       ) : null}
     </div>

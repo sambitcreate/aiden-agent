@@ -224,55 +224,115 @@ function collectWorkspaceNodeModules(workspaceReal: string, appReal: string): { 
   return { lexical, reals };
 }
 
-function isAliasReplacementSafe(
-  replacement: unknown,
-  ctx: { appReal: string; fsAllow: readonly string[]; refused: (file: string) => boolean },
+interface AliasSanitizeContext {
+  appReal: string;
+  workspaceReal: string;
+  fsAllow: readonly string[];
+  refused: (file: string) => boolean;
+}
+
+function isCandidateAllowed(
+  candidate: string,
+  allowedDirs: readonly string[],
+  refused: (file: string) => boolean,
 ): boolean {
-  if (typeof replacement !== "string") return false;
-  const trimmed = replacement.trim();
-  if (!trimmed) return true;
-  let candidate: string | null = null;
-  if (trimmed.startsWith("file:")) {
-    try {
-      candidate = fileURLToPath(trimmed);
-    } catch {
-      return false;
-    }
-  } else if (trimmed.startsWith("/@fs/")) {
-    candidate = path.resolve("/", trimmed.slice("/@fs/".length));
-  } else if (path.isAbsolute(trimmed) || trimmed.startsWith(".")) {
-    candidate = path.resolve(ctx.appReal, trimmed);
-  }
-  if (candidate === null) return true;
-  if (!ctx.fsAllow.some((dir) => isInside(dir, candidate))) return false;
-  if (ctx.refused(candidate)) return false;
+  if (!allowedDirs.some((dir) => isInside(dir, candidate))) return false;
+  if (refused(candidate)) return false;
   try {
     const real = fs.realpathSync(candidate);
-    if (!ctx.fsAllow.some((dir) => isInside(dir, real))) return false;
-    if (ctx.refused(real)) return false;
+    if (!allowedDirs.some((dir) => isInside(dir, real))) return false;
+    if (refused(real)) return false;
   } catch {
-    // non-existent prefix path: lexical containment inside fsAllow already checked above
+    // Non-existent prefix path: verify nearest existing ancestor realpath stays inside allowedDirs.
+    let ancestor = path.dirname(candidate);
+    while (ancestor !== path.dirname(ancestor)) {
+      try {
+        const ancReal = fs.realpathSync(ancestor);
+        if (!allowedDirs.some((dir) => isInside(dir, ancReal))) return false;
+        break;
+      } catch {
+        ancestor = path.dirname(ancestor);
+      }
+    }
   }
   return true;
 }
 
-function sanitizeResolveAlias(
-  rawAlias: unknown,
-  ctx: { appReal: string; fsAllow: readonly string[]; refused: (file: string) => boolean },
-): unknown {
+/**
+ * Validates (and for Vite root-relative `/src` aliases, resolves against `appReal`)
+ * an alias replacement string so only workspace/fsAllow targets survive (`M1`, `M1-R2`).
+ */
+function resolveSafeAliasReplacement(
+  replacement: unknown,
+  ctx: AliasSanitizeContext,
+): { ok: true; replacement: string } | { ok: false } {
+  if (typeof replacement !== "string") return { ok: false };
+  const trimmed = replacement.trim();
+  if (!trimmed) return { ok: true, replacement };
+  if (trimmed.startsWith("file:")) {
+    try {
+      const candidate = fileURLToPath(trimmed);
+      return isCandidateAllowed(candidate, ctx.fsAllow, ctx.refused) ? { ok: true, replacement } : { ok: false };
+    } catch {
+      return { ok: false };
+    }
+  }
+  if (trimmed.startsWith("/@fs/")) {
+    const candidate = path.resolve("/", trimmed.slice("/@fs/".length));
+    return isCandidateAllowed(candidate, ctx.fsAllow, ctx.refused) ? { ok: true, replacement } : { ok: false };
+  }
+  if (trimmed.startsWith(".")) {
+    const candidate = path.resolve(ctx.appReal, trimmed);
+    return isCandidateAllowed(candidate, ctx.fsAllow, ctx.refused) ? { ok: true, replacement } : { ok: false };
+  }
+  if (path.isAbsolute(trimmed)) {
+    const direct = path.resolve(trimmed);
+    if (isCandidateAllowed(direct, ctx.fsAllow, ctx.refused)) {
+      return { ok: true, replacement };
+    }
+    // M1-R2: mirror Vite's root-relative alias resolution (e.g. `{ "@": "/src" }`) by pinning
+    // existing in-workspace targets to `appReal/...` while still rejecting OS-root escapes.
+    const rootRel = path.resolve(ctx.appReal, trimmed.replace(/^\/+/u, ""));
+    if (
+      isInside(ctx.workspaceReal, rootRel) &&
+      fs.existsSync(rootRel) &&
+      isCandidateAllowed(rootRel, [ctx.workspaceReal], ctx.refused)
+    ) {
+      return { ok: true, replacement: trimmed.endsWith("/") ? `${rootRel}${path.sep}` : rootRel };
+    }
+    return { ok: false };
+  }
+  return { ok: true, replacement };
+}
+
+function isAliasReplacementSafe(replacement: unknown, ctx: AliasSanitizeContext): boolean {
+  return resolveSafeAliasReplacement(replacement, ctx).ok;
+}
+
+function sanitizeResolveAlias(rawAlias: unknown, ctx: AliasSanitizeContext): unknown {
   if (!rawAlias) return rawAlias;
   if (Array.isArray(rawAlias)) {
-    return rawAlias.filter((entry) => {
-      if (!entry || typeof entry !== "object") return false;
+    const out: unknown[] = [];
+    for (const entry of rawAlias) {
+      if (!entry || typeof entry !== "object") continue;
       const rec = entry as Record<string, unknown>;
-      return isAliasReplacementSafe(rec.replacement, ctx);
-    });
+      const checked = resolveSafeAliasReplacement(rec.replacement, ctx);
+      if (checked.ok) {
+        out.push(checked.replacement === rec.replacement ? rec : { ...rec, replacement: checked.replacement });
+      } else {
+        process.stderr.write(`AIDEN_BOARD_WARN alias-dropped ${String(rec.find ?? "")}\n`);
+      }
+    }
+    return out;
   }
   if (typeof rawAlias === "object") {
     const out: Record<string, string> = {};
     for (const [k, v] of Object.entries(rawAlias as Record<string, unknown>)) {
-      if (typeof v === "string" && isAliasReplacementSafe(v, ctx)) {
-        out[k] = v;
+      const checked = resolveSafeAliasReplacement(v, ctx);
+      if (checked.ok) {
+        out[k] = checked.replacement;
+      } else {
+        process.stderr.write(`AIDEN_BOARD_WARN alias-dropped ${k}\n`);
       }
     }
     return out;
@@ -289,6 +349,7 @@ export function assertResolvedBoardConfig(
   expected: {
     cacheDir: string;
     appReal?: string;
+    workspaceReal?: string;
     publicDir?: string | false;
     fsAllow?: readonly string[];
     refused?: (file: string) => boolean;
@@ -335,6 +396,15 @@ export function assertResolvedBoardConfig(
   if (server.headers && typeof server.headers === "object" && Object.keys(server.headers as Record<string, unknown>).length > 0) {
     throw new Error("board-config-refused: headers");
   }
+  if (server.origin) {
+    throw new Error(`board-config-refused: origin=${String(server.origin)}`);
+  }
+  const ws = server.ws;
+  if (ws !== undefined && ws !== false) {
+    if (typeof ws !== "object" || ws === null || (ws as Record<string, unknown>).host !== "127.0.0.1") {
+      throw new Error("board-config-refused: ws");
+    }
+  }
   const hmr = server.hmr;
   if (hmr !== false && (!hmr || typeof hmr !== "object" || (hmr as Record<string, unknown>).host !== "127.0.0.1")) {
     throw new Error("board-config-refused: hmr");
@@ -359,7 +429,12 @@ export function assertResolvedBoardConfig(
   if (expected.appReal !== undefined && expected.fsAllow !== undefined && expected.refused !== undefined) {
     const resolveCfg = (cfg.resolve && typeof cfg.resolve === "object" ? cfg.resolve : null) as Record<string, unknown> | null;
     const rawAlias = resolveCfg?.alias;
-    const ctx = { appReal: expected.appReal, fsAllow: expected.fsAllow, refused: expected.refused };
+    const ctx: AliasSanitizeContext = {
+      appReal: expected.appReal,
+      workspaceReal: expected.workspaceReal ?? expected.appReal,
+      fsAllow: expected.fsAllow,
+      refused: expected.refused,
+    };
     if (Array.isArray(rawAlias)) {
       for (const entry of rawAlias) {
         if (!entry || typeof entry !== "object") continue;
@@ -563,10 +638,11 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
     safePublicDir = false;
   }
 
-  const aliasCtx = { appReal, fsAllow, refused };
+  const aliasCtx: AliasSanitizeContext = { appReal, workspaceReal, fsAllow, refused };
   const expectedConfig: Parameters<typeof assertResolvedBoardConfig>[1] = {
     cacheDir: cacheReal,
     appReal,
+    workspaceReal,
     publicDir: safePublicDir,
     fsAllow,
     refused,
@@ -773,7 +849,13 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
         delete srv.https;
         delete srv.proxy;
         delete srv.headers;
-        srv.hmr = options.port > 0 ? { host: "127.0.0.1", port: options.port, protocol: "ws" } : { host: "127.0.0.1", protocol: "ws" };
+        delete srv.origin;
+        const loopbackWs = options.port > 0 ? { host: "127.0.0.1", port: options.port, protocol: "ws" } : { host: "127.0.0.1", protocol: "ws" };
+        srv.hmr = { ...loopbackWs };
+        if (srv.ws !== false) {
+          if (options.viteMajor >= 8) srv.ws = { ...loopbackWs };
+          else delete srv.ws;
+        }
         srv.fs = {
           strict: true,
           allow: [...fsAllow],
@@ -844,8 +926,12 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
   delete cleanedServer.cors;
   delete cleanedServer.allowedHosts;
   delete cleanedServer.headers;
+  delete cleanedServer.origin;
+  delete cleanedServer.ws;
   delete cleanedServer.fs;
 
+  const inlineLoopbackWs =
+    options.port > 0 ? { host: "127.0.0.1", port: options.port, protocol: "ws" } : { host: "127.0.0.1", protocol: "ws" };
   const inlineConfig: Record<string, unknown> = {
     ...restLoaded,
     ...(cleanedResolve ? { resolve: cleanedResolve } : {}),
@@ -865,7 +951,8 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
       open: false,
       cors: false,
       allowedHosts: [],
-      hmr: options.port > 0 ? { host: "127.0.0.1", port: options.port, protocol: "ws" } : { host: "127.0.0.1", protocol: "ws" },
+      hmr: { ...inlineLoopbackWs },
+      ...(options.viteMajor >= 8 ? { ws: { ...inlineLoopbackWs } } : {}),
       fs: { strict: true, allow: [...fsAllow], deny: [...BOARD_FS_DENY] },
     },
     plugins: [aidenGuardPlugin, aidenCardPlugin, ...userPlugins, aidenEnforcePlugin],
