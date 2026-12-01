@@ -8,11 +8,12 @@
 // Production wiring is in design-canvas-main.ts.
 
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
-import { chatRunsDesignApps, DESIGN_APP_CHANNELS } from "../../renderer/shared/design-app.js";
+import { chatRunsDesignApps, DESIGN_APP_CHANNELS, type DesignComponentDiscovery } from "../../renderer/shared/design-app.js";
 import type { WorkspaceGatePermission } from "../services/approval-gate/workspace-tool-approval.js";
 import { isSafeWorkspaceRelativePath } from "../services/design-canvas/canvas-config.js";
 import type { DesignAppConsent, DesignAppConsentOwner } from "../services/design-canvas/app-server/app-consent.js";
 import { DESIGN_APP_LOG_MAX_BYTES, type DesignAppServers } from "../services/design-canvas/app-server/app-server-main.js";
+import type { DesignBoardServers } from "../services/design-canvas/components/board-server-main.js";
 
 const MAX_ID_CHARS = 200;
 const UNAVAILABLE = "Live apps are not available.";
@@ -35,6 +36,10 @@ export interface DesignAppHandlerDeps<Event> {
   getChat(chatId: string): Promise<DesignAppChat | null>;
   workspace(workspaceId: string): Promise<{ id: string; folderPath?: string; permission: WorkspaceGatePermission } | null | undefined>;
   servers: Pick<DesignAppServers, "snapshot" | "start" | "stop" | "restart" | "choose" | "logs" | "running" | "connect" | "retry" | "scaffold">;
+  /** 6a: component card board servers; left out, board channels answer unavailable. */
+  boards?: Pick<DesignBoardServers, "snapshot" | "start" | "stop" | "restart" | "retry" | "logs">;
+  /** 6a: static `*.canvas.{tsx,jsx}` discovery for the chat's workspace. */
+  discoverComponents?(workspaceRoot: string, appRoot?: string): Promise<DesignComponentDiscovery>;
   /** 3d: whether the chat's canvas has this page, so the design app's `/` goes on the page the person sees. */
   pageOnScreen(chatId: string, pageId: string): Promise<boolean>;
   consent: Pick<DesignAppConsent, "answer">;
@@ -83,6 +88,7 @@ export function registerDesignAppHandlers<Event>(deps: DesignAppHandlerDeps<Even
     return {
       owner,
       chat,
+      workspaceFolder: workspace.folderPath,
       base: { workspaceId: workspace.id, chatId, by: "person" as const, owner, permission: workspace.permission },
     };
   };
@@ -171,6 +177,62 @@ export function registerDesignAppHandlers<Event>(deps: DesignAppHandlerDeps<Even
     if (chat.designMode !== true) throw new Error("This chat isn't in design mode.");
     if (!(await deps.pageOnScreen(base.chatId, pageId))) throw new Error("That page isn't on this chat's canvas.");
     return deps.servers.scaffold({ ...base, page: { pageId } });
+  });
+
+  // 6a (S393, S413): component card board server controls & static discovery, all gated on `deps.enabled()`.
+  deps.handle(DESIGN_APP_CHANNELS.boardStatusGet, async (event, chatId) => {
+    const { base } = await person(event, chatId);
+    if (!deps.boards) return { workspaceId: base.workspaceId, boards: [] };
+    return deps.boards.snapshot(base.workspaceId);
+  });
+
+  deps.handle(DESIGN_APP_CHANNELS.boardStart, async (event, chatId, appRoot) => {
+    const root = appRoot === undefined ? "." : appRootOf(appRoot);
+    const { base } = await person(event, chatId);
+    if (!deps.boards) throw new Error(UNAVAILABLE);
+    return deps.boards.start({ ...base, appRoot: root });
+  });
+
+  deps.handle(DESIGN_APP_CHANNELS.boardStop, async (event, chatId, appRoot) => {
+    const root = appRootOf(appRoot);
+    const { base } = await person(event, chatId);
+    if (!deps.boards) throw new Error(UNAVAILABLE);
+    return deps.boards.stop(base.workspaceId, root);
+  });
+
+  deps.handle(DESIGN_APP_CHANNELS.boardRestart, async (event, chatId, appRoot) => {
+    const root = appRootOf(appRoot);
+    const { base } = await person(event, chatId);
+    if (!deps.boards) throw new Error(UNAVAILABLE);
+    return deps.boards.restart({ ...base, appRoot: root });
+  });
+
+  deps.handle(DESIGN_APP_CHANNELS.boardRetry, async (event, chatId, appRoot) => {
+    const root = appRootOf(appRoot);
+    const { base } = await person(event, chatId);
+    if (!deps.boards) throw new Error(UNAVAILABLE);
+    return deps.boards.retry({ ...base, appRoot: root });
+  });
+
+  deps.handle(DESIGN_APP_CHANNELS.boardLogs, async (event, chatId, appRoot, options) => {
+    const root = appRootOf(appRoot);
+    const { after } = optionsOf(options);
+    if (after !== undefined && !(Number.isSafeInteger(after) && (after as number) >= 0)) {
+      throw new Error('Expected a non-negative whole number for "after".');
+    }
+    const { base } = await person(event, chatId);
+    if (!deps.boards) throw new Error(UNAVAILABLE);
+    return deps.boards.logs(base.workspaceId, root, {
+      ...(after !== undefined ? { after: after as number } : {}),
+      maxBytes: DESIGN_APP_LOG_MAX_BYTES,
+    });
+  });
+
+  deps.handle(DESIGN_APP_CHANNELS.components, async (event, chatId, appRoot) => {
+    const root = appRoot === undefined ? undefined : appRootOf(appRoot);
+    const { workspaceFolder } = await person(event, chatId);
+    if (!deps.discoverComponents) throw new Error(UNAVAILABLE);
+    return deps.discoverComponents(workspaceFolder, root);
   });
 
   // The person's answer on a run-app card; only the window that shows the card may answer it.

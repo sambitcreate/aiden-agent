@@ -25,7 +25,7 @@ import path from "node:path";
 
 import { DESIGN_APP_SAVED_LIMITS, type DesignAppSaved } from "../../../../renderer/shared/design-canvas/app-saved.js";
 import { pageText } from "../../../../renderer/shared/design-canvas/page-text.js";
-import type { DesignAppsSnapshot } from "../../../../renderer/shared/design-app.js";
+import type { DesignAppsSnapshot, DesignBoardSnapshot } from "../../../../renderer/shared/design-app.js";
 import { aliasPathShapeRefused, aliasTargetRefused } from "../app-server/mock-app-core.js";
 
 export const APP_SAVE_WATCH_LIMITS = { quietMs: 300, capMs: 2000, folders: 2000, depth: 12, aliases: 20, ownWriteMs: 3000, mockBytes: 65_536 } as const;
@@ -33,10 +33,21 @@ export const APP_SAVE_WATCH_LIMITS = { quietMs: 300, capMs: 2000, folders: 2000,
 /** Folder names never watched or reported (S150); `node_modules` is compared lower-cased. */
 export const APP_SAVE_EXCLUDED_NAMES: ReadonlySet<string> = new Set(["node_modules", "dist", "build", "out", "coverage", "storybook-static"]);
 
-/** Whether a workspace-relative path is never a save: a hidden segment, an excluded folder, or an editor's scratch file. */
+/**
+ * Whether a workspace-relative path is never a save: a hidden segment, an
+ * excluded folder, or an editor's scratch file.
+ *
+ * 6a (m5, m-D): exempts the confined `.aiden/canvas` prefix (for
+ * `.aiden/canvas/setup.*`) while keeping hidden files inside it (such as
+ * `.aiden/canvas/.env`) and all other `.aiden/*` paths excluded.
+ */
 export function appSaveExcluded(relativePath: string): boolean {
   const segments = relativePath.split("/").filter((segment) => segment.length > 0 && segment !== ".");
-  if (segments.some((segment) => segment.startsWith(".") || segment.toLowerCase() === "node_modules" || APP_SAVE_EXCLUDED_NAMES.has(segment))) return true;
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i]!;
+    if (segment === ".aiden" && segments[i + 1] === "canvas") continue;
+    if (segment.startsWith(".") || segment.toLowerCase() === "node_modules" || APP_SAVE_EXCLUDED_NAMES.has(segment)) return true;
+  }
   const name = segments[segments.length - 1] ?? "";
   return name.endsWith("~") || name.startsWith("#") || name === "4913";
 }
@@ -212,8 +223,11 @@ export class DesignAppSaveWatcher {
   private readonly pinFolder: ((folder: string) => Promise<PinnedFolder>) | null;
   private readonly now: () => number;
   private readonly apps = new Map<string, AppWatch>();
-  /** Each app's last seen phase, for S181's run edges. */
+  /** Each app's last seen app-server phase, for S181's run edges. */
   private readonly phases = new Map<string, string>();
+  /** 6a: each app's active running app-server metadata and board-server metadata so either keeps the watch open. */
+  private readonly runningApps = new Map<string, { mock: boolean; since: number }>();
+  private readonly runningBoards = new Map<string, { since: number }>();
   private readonly generations = new Map<string, number>();
   /** S314: apps whose watch gave up in their current run, until that run ends. */
   private readonly off = new Map<string, { workspaceId: string; appRoot: string; since: number }>();
@@ -226,37 +240,95 @@ export class DesignAppSaveWatcher {
     this.now = deps.now ?? Date.now;
   }
 
-  /** Feeds a status snapshot: opens an app's watch when a run starts and closes it when the run ends (S181's edges). */
+  /** Reconciles the open watches for `workspaceId` from both running app servers and running board servers. */
+  private async reconcile(workspaceId: string, reopenedKeys: ReadonlySet<string>): Promise<void> {
+    if (!this.deps.enabled()) {
+      this.forgetWorkspace(workspaceId);
+      return;
+    }
+    const prefix = `${workspaceId}\u0000`;
+    const activeKeys = new Set<string>();
+    for (const key of this.runningApps.keys()) if (key.startsWith(prefix)) activeKeys.add(key);
+    for (const key of this.runningBoards.keys()) if (key.startsWith(prefix)) activeKeys.add(key);
+
+    const opening: Promise<void>[] = [];
+    for (const key of activeKeys) {
+      const appInfo = this.runningApps.get(key);
+      const boardInfo = this.runningBoards.get(key);
+      const appRoot = key.slice(prefix.length);
+      const mock = appInfo?.mock === true;
+      const since = appInfo?.since ?? boardInfo?.since ?? 0;
+      const hasOpen = this.apps.has(key);
+      if (!hasOpen || reopenedKeys.has(key)) {
+        this.close(key);
+        opening.push(this.open(workspaceId, appRoot, mock, since, boardInfo !== undefined));
+      }
+    }
+    for (const [key, watch] of [...this.apps]) {
+      if (watch.workspaceId === workspaceId && !activeKeys.has(key)) {
+        this.close(key);
+      }
+    }
+    await Promise.all(opening);
+  }
+
+  /** Feeds an app status snapshot: opens an app's watch when a run starts and closes it when neither app nor board runs (S181's edges). */
   async sync(snapshot: Pick<DesignAppsSnapshot, "workspaceId" | "apps">): Promise<void> {
     const { workspaceId } = snapshot;
     if (!this.deps.enabled()) {
       this.forgetWorkspace(workspaceId);
       return;
     }
-    const running = new Set<string>();
-    const opening: Promise<void>[] = [];
+    const reopened = new Set<string>();
+    const seen = new Set<string>();
     for (const app of snapshot.apps) {
       const key = keyOf(workspaceId, app.appRoot);
+      seen.add(key);
       const before = this.phases.get(key);
       this.phases.set(key, app.phase);
       if (app.phase !== "running") {
-        this.close(key);
+        this.runningApps.delete(key);
         continue;
       }
-      running.add(key);
-      if (before !== "running") {
-        this.close(key);
-        opening.push(this.open(workspaceId, app.appRoot, app.mock === true, app.since));
-      }
+      this.runningApps.set(key, { mock: app.mock === true, since: app.since });
+      if (before !== "running") reopened.add(key);
     }
     // An app the snapshot no longer lists isn't running.
     for (const key of [...this.phases.keys()]) {
-      if (key.startsWith(`${workspaceId}\u0000`) && !snapshot.apps.some((app) => keyOf(workspaceId, app.appRoot) === key)) {
+      if (key.startsWith(`${workspaceId}\u0000`) && !seen.has(key)) {
         this.phases.delete(key);
-        this.close(key);
+        this.runningApps.delete(key);
       }
     }
-    await Promise.all(opening);
+    await this.reconcile(workspaceId, reopened);
+  }
+
+  /** 6a: feeds a component board status snapshot so an app root is watched while its board server runs too (even if the app server is stopped). */
+  async syncBoards(snapshot: Pick<DesignBoardSnapshot, "workspaceId" | "boards">): Promise<void> {
+    const { workspaceId } = snapshot;
+    if (!this.deps.enabled()) {
+      this.forgetWorkspace(workspaceId);
+      return;
+    }
+    const reopened = new Set<string>();
+    const seen = new Set<string>();
+    for (const board of snapshot.boards) {
+      const key = keyOf(workspaceId, board.appRoot);
+      seen.add(key);
+      const wasRunning = this.runningBoards.has(key);
+      if (board.phase !== "running") {
+        this.runningBoards.delete(key);
+        continue;
+      }
+      this.runningBoards.set(key, { since: board.since });
+      if (!wasRunning) reopened.add(key);
+    }
+    for (const key of [...this.runningBoards.keys()]) {
+      if (key.startsWith(`${workspaceId}\u0000`) && !seen.has(key)) {
+        this.runningBoards.delete(key);
+      }
+    }
+    await this.reconcile(workspaceId, reopened);
   }
 
   noteOwnWrite(workspaceId: string, relativePath: string): void {
@@ -266,13 +338,18 @@ export class DesignAppSaveWatcher {
   }
 
   forgetWorkspace(workspaceId: string): void {
-    for (const key of [...this.phases.keys()]) if (key.startsWith(`${workspaceId}\u0000`)) this.phases.delete(key);
+    const prefix = `${workspaceId}\u0000`;
+    for (const key of [...this.phases.keys()]) if (key.startsWith(prefix)) this.phases.delete(key);
+    for (const key of [...this.runningApps.keys()]) if (key.startsWith(prefix)) this.runningApps.delete(key);
+    for (const key of [...this.runningBoards.keys()]) if (key.startsWith(prefix)) this.runningBoards.delete(key);
     for (const [key, app] of [...this.apps]) if (app.workspaceId === workspaceId) this.close(key);
     for (let index = this.ownWrites.length - 1; index >= 0; index -= 1) if (this.ownWrites[index]!.workspaceId === workspaceId) this.ownWrites.splice(index, 1);
   }
 
   closeAll(): void {
     this.phases.clear();
+    this.runningApps.clear();
+    this.runningBoards.clear();
     for (const key of [...this.apps.keys()]) this.close(key);
     this.ownWrites.length = 0;
   }
@@ -326,7 +403,7 @@ export class DesignAppSaveWatcher {
     return [...this.off.values()].filter((entry) => entry.workspaceId === workspaceId).map(({ appRoot, since }) => ({ appRoot, since }));
   }
 
-  private async open(workspaceId: string, appRoot: string, mock: boolean, since: number): Promise<void> {
+  private async open(workspaceId: string, appRoot: string, mock: boolean, since: number, includeCanvasSetup = false): Promise<void> {
     const key = keyOf(workspaceId, appRoot);
     const generation = this.generations.get(key) ?? 0;
     const current = () => !app.closed && this.generations.get(key) === generation;
@@ -348,6 +425,19 @@ export class DesignAppSaveWatcher {
         return;
       }
       const candidates: Root[] = [root];
+      const explicitSetupRoots: Root[] = [];
+      if (includeCanvasSetup) {
+        // 6a (m5, m-D): watch confined `.aiden/canvas` in the app root (and workspace root for nested apps)
+        // when present so edits to `.aiden/canvas/setup.*` fire DesignAppSaved on both macOS and Linux.
+        const setupRelatives = appRoot === "." ? [".aiden/canvas"] : [joinRelative(appRoot, ".aiden/canvas"), ".aiden/canvas"];
+        for (const setupRel of setupRelatives) {
+          const confined = await confinedFolder(workspaceReal, setupRel);
+          if (!current()) return;
+          if (!refusal(confined)) {
+            explicitSetupRoots.push(confined);
+          }
+        }
+      }
       if (mock) {
         const aliases = (await this.deps.readMockAliases(root.absolute)).slice(0, APP_SAVE_WATCH_LIMITS.aliases);
         for (const alias of aliases) {
@@ -373,6 +463,15 @@ export class DesignAppSaveWatcher {
       for (const candidate of ordered) {
         if (app.roots.some((kept) => isInsideRelative(kept.relative, candidate.relative))) continue;
         app.roots.push(candidate);
+      }
+      // On Linux non-recursive walks skip `.aiden`, so explicit `.aiden/canvas` roots must be kept even when inside an ancestor root.
+      // On macOS/Windows recursive watches cover `.aiden/canvas` inside an already-watched root, so only add those outside existing roots.
+      for (const setupRoot of explicitSetupRoots) {
+        if (this.deps.platform === "linux") {
+          if (!app.roots.some((kept) => kept.relative === setupRoot.relative)) app.roots.push(setupRoot);
+        } else if (!app.roots.some((kept) => isInsideRelative(kept.relative, setupRoot.relative))) {
+          app.roots.push(setupRoot);
+        }
       }
       if (this.deps.platform === "linux") {
         for (const kept of app.roots) {

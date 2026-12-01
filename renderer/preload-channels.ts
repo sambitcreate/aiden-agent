@@ -148,6 +148,8 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "designApp:consentClosed",
   /** A workspace's live apps changed phase, port or problem: a `DesignAppsSnapshot`. */
   "designApp:status",
+  /** 6a: component card board server snapshot for a workspace (`DesignBoardSnapshot`). */
+  "designApp:boardStatus",
   /** Aiden asks the canvas to fit frames (all when empty): `{chatId, frameIds}`. */
   "designCanvas:focus",
   /** Aiden asks for a picture of the canvas: `{requestId, chatId}`; answered with `designCanvas:snapshotAnswer`. */

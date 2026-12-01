@@ -8,10 +8,21 @@
 import { resolveElementSource } from "../services/design-canvas/app-frames/element-source.js";
 import type { DesignAppFrameErrors } from "../services/design-canvas/app-frames/app-frame-errors.js";
 import { parseAppFrameErrorReport } from "../../renderer/shared/design-canvas/app-frame-errors.js";
-import { runningAppOrigin } from "../services/design-canvas/app-frames/running-app-origin.js";
+import { runningAppOrigin, runningBoardOrigin } from "../services/design-canvas/app-frames/running-app-origin.js";
 import { createHash, randomUUID } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
 import path from "node:path";
 import * as fs from "node:fs/promises";
+import {
+  COMPONENT_DEFAULT_VIEWPORT,
+  componentCardKey,
+  componentCardPath,
+  componentFrameBox,
+  isComponentCanvasFile,
+  isComponentCardKey,
+  isComponentExportName,
+} from "../../renderer/shared/design-canvas/component-frame.js";
+import type { DesignBoardSnapshot, DesignComponentDiscovery } from "../../renderer/shared/design-app.js";
 import {
   appRouteKey,
   DESIGN_CANVAS_LIMITS,
@@ -166,6 +177,11 @@ export type DesignCanvasPlaceAppRouteResult =
   | { placed: string; pageId: string }
   | { already: string; pageId: string }
   | { error: "unavailable" | "bad-route" | "unknown-root" | "full" };
+
+/** `designCanvas:placeComponents` reply (6a, S398, M7, m7). */
+export type DesignCanvasPlaceComponentsResult =
+  | { placed: string[]; already: string[]; pageId: string; truncated?: boolean }
+  | { error: "unavailable" | "no-app" | "bad-component" | "not-found" | "full" };
 
 /** `designCanvas:placeStyles` reply (5b, S235): the Styles frame placed, or the one already on the page. */
 export type DesignCanvasPlaceStylesResult =
@@ -461,22 +477,27 @@ function isKeyList(value: unknown, isKey: (entry: string) => boolean): value is 
  * routes their redo took off (5c, S330), and the workspace whose canvas the
  * renderer is saving. Anything malformed is refused.
  */
-function saveOptions(options: unknown): { undoneRoutes: string[]; redoneRoutes: string[]; workspaceId: string } {
+function saveOptions(options: unknown): { undoneRoutes: string[]; redoneRoutes: string[]; undoneCards: string[]; workspaceId: string } {
   // The workspace is required: without it a stale canvas from a workspace the
   // chat has left could replace the new one whenever their revisions match.
   if (typeof options !== "object" || options === null || Array.isArray(options)) throw new Error("Invalid canvas save options.");
-  const { undoneRoutes, redoneRoutes, workspaceId } = options as {
+  const { undoneRoutes, redoneRoutes, undoneCards, workspaceId } = options as {
     undoneRoutes?: unknown;
     redoneRoutes?: unknown;
+    undoneCards?: unknown;
     workspaceId?: unknown;
   };
-  if (!isKeyList(undoneRoutes, isAppRouteKey) || !isKeyList(redoneRoutes, isAppRouteKey)) {
+  if (
+    !isKeyList(undoneRoutes, isAppRouteKey) ||
+    !isKeyList(redoneRoutes, isAppRouteKey) ||
+    !isKeyList(undoneCards, isComponentCardKey)
+  ) {
     throw new Error("Invalid canvas save options.");
   }
   if (!isWorkspaceArtifactWorkspaceId(workspaceId)) {
     throw new Error("Invalid canvas save options.");
   }
-  return { undoneRoutes: undoneRoutes ?? [], redoneRoutes: redoneRoutes ?? [], workspaceId };
+  return { undoneRoutes: undoneRoutes ?? [], redoneRoutes: redoneRoutes ?? [], undoneCards: undoneCards ?? [], workspaceId };
 }
 
 /** The workspace whose canvas a chat works on. */
@@ -593,6 +614,13 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       /** 3b (S81): an app root's routes, for Add ▸ Page from app…. Left out, the picker is unavailable. */
       routes?(workspaceId: string, appRoot?: string): Promise<DesignAppRoutesResult>;
     };
+    /** 6a (S408, M5): kind-strict component board servers, distinct from app servers. */
+    boards?: {
+      snapshot(workspaceId: string): Promise<DesignBoardSnapshot>;
+      boardForOrigin(origin: string): { workspaceId: string; appRoot: string; server: "board" } | undefined;
+    };
+    /** 6a: confined static `*.canvas.{tsx,jsx}` discovery. */
+    discoverComponents?(workspaceRoot: string, appRoot?: string): Promise<DesignComponentDiscovery>;
     /** 3b (S88, call site 4): each app frame the person's Add placed. */
     onAppFrameAdded?(viewportWidth: number): void;
     /** 4a (S127): the person used Inspect, added a chip, or saved a comment from the inspector. */
@@ -600,7 +628,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     /** 5a (S227): a consistency check the person started completed; the off-scale groups plus drifts, bucketed. */
     onDriftChecked?(countBucket: (typeof COUNT_BUCKETS)[number]): void;
     /** 4b (S162): live app frames' errors for canvas_read. Left out, `designCanvas:appFrameError` answers unavailable. */
-    errors?: Pick<DesignAppFrameErrors, "report" | "runOf">;
+    errors?: Pick<DesignAppFrameErrors, "report" | "runOf"> & Partial<Pick<DesignAppFrameErrors, "boardRunOf">>;
     /** 3c (S96): moves a file to the Trash. Left out, Duplicate page as variant and Move page file to Trash are unavailable. */
     trash?(absolute: string): Promise<void>;
     /** 3c (S97): sends a page-file outcome on `designCanvas:pageFile`. */
@@ -766,7 +794,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     ) {
       throw new Error("Invalid canvas revision.");
     }
-    const { undoneRoutes, redoneRoutes, workspaceId: expected } = saveOptions(options);
+    const { undoneRoutes, redoneRoutes, undoneCards, workspaceId: expected } = saveOptions(options);
     const chat = await requireChat(chatId);
     // One workspace for the whole save: the one this chat is in now.
     const workspaceId = designCanvasWorkspaceOf(chat);
@@ -778,6 +806,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     }
     const { result } = await deps.store.save(chat.id, doc as DesignCanvas, baseRevision, {
       undoneRoutes,
+      undoneCards,
       workspaceId,
       // 3c (S97): the page-file ledger reads each committed save on its own queue; the reply never waits for it.
       // 5c (S330): with the app routes the person's redo took off, so an Adopt record can tell its redo from a hand removal.
@@ -931,8 +960,18 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     const workspaceId = designCanvasWorkspaceOf(chat);
     const { doc } = await deps.store.get(chat.id, { workspaceId });
     const frame = doc.frames.find((entry) => entry.id === frameId);
-    if (!frame || frame.kind !== "app" || typeof frame.appRoot !== "string") return { error: "unavailable" };
-    const origin = await runningAppOrigin(live, workspaceId, frame.appRoot);
+    if (!frame || typeof frame.appRoot !== "string") return { error: "unavailable" };
+    // 6a (S408, M5): kind-strict mount — app frames use runningAppOrigin only; component frames use runningBoardOrigin + cardPath only.
+    let origin: string | null = null;
+    let cardPath: string | undefined;
+    if (frame.kind === "app") {
+      origin = await runningAppOrigin(live, workspaceId, frame.appRoot);
+    } else if (frame.kind === "component" && typeof frame.componentFile === "string" && typeof frame.exportName === "string") {
+      origin = await runningBoardOrigin(live, workspaceId, frame.appRoot);
+      if (origin) cardPath = componentCardPath(frame.componentFile, frame.exportName);
+    } else {
+      return { error: "unavailable" };
+    }
     if (!origin) return { error: "app-not-running" };
     // A page that loaded while its origin's workers were being cleared could lose its own (S76).
     await live.clearSettled?.(origin).catch(() => undefined);
@@ -942,7 +981,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     const registry = live.registry();
     if (!registry) return { error: "unavailable" };
     if (registry.expectPlacement({ frameId, mountToken, expectedOrigin: origin }) !== "ok") return { error: "too-many-frames" };
-    return { origin };
+    return cardPath ? { origin, cardPath } : { origin };
   });
 
   // ── 3b (S87): Add ▸ Page from app… ──
@@ -1082,6 +1121,247 @@ export function registerDesignCanvasHandlers<Event>(deps: {
         // Reporting never changes the placement.
       }
     }
+    return result;
+  });
+
+  // ── 6a (S398, M7, m7): Add ▸ Component cards… ──
+  const PLACE_COMPONENTS_MAX = 24;
+  deps.handle("designCanvas:placeComponents", async (event, chatId, request): Promise<DesignCanvasPlaceComponentsResult> => {
+    if (!deps.enabled()) throw new Error(UNAVAILABLE);
+    const asked = await liveChat(chatId);
+    if (!asked || !asked.live.discoverComponents) return { error: "unavailable" };
+    if (typeof request !== "object" || request === null || Array.isArray(request)) return { error: "bad-component" };
+    const {
+      appRoot,
+      componentFile,
+      exportName,
+      pageId,
+      viewSize: rawSize,
+      evenIfRemoved,
+    } = request as {
+      appRoot?: unknown;
+      componentFile?: unknown;
+      exportName?: unknown;
+      pageId?: unknown;
+      viewSize?: unknown;
+      evenIfRemoved?: unknown;
+    };
+    if (typeof appRoot !== "string" || !isAppRoot(appRoot)) return { error: "no-app" };
+    if (typeof componentFile !== "string" || !isComponentCanvasFile(componentFile)) return { error: "bad-component" };
+    if (exportName !== undefined && (typeof exportName !== "string" || !isComponentExportName(exportName))) {
+      return { error: "bad-component" };
+    }
+    const { chat, workspaceId, live } = asked;
+    const workspaceRoot = await deps.workspaceRoot(chat);
+    if (!workspaceRoot) return { error: "unavailable" };
+    const discovered = await live.discoverComponents(workspaceRoot, appRoot);
+    if (!(await stillFraming(chat.id, workspaceId))) return { error: "unavailable" };
+    if (discovered.status !== "ok") return { error: discovered.status === "unavailable" ? "unavailable" : "no-app" };
+    const fileEntry = discovered.files.find((file) => file.file === componentFile);
+    if (!fileEntry || fileEntry.problem) return { error: "not-found" };
+    const matchingCards =
+      exportName !== undefined ? fileEntry.cards.filter((c) => c.exportName === exportName) : fileEntry.cards;
+    if (matchingCards.length === 0) return { error: "not-found" };
+    const truncated = matchingCards.length > PLACE_COMPONENTS_MAX;
+    const cardsToPlace = matchingCards.slice(0, PLACE_COMPONENTS_MAX);
+
+    const viewSize = rawSize === undefined ? undefined : parseDesignViewState({ selection: [], viewSize: rawSize })?.viewSize;
+    const pages = designTurnPages({
+      views: deps.views,
+      chatId: chat.id,
+      message: {
+        selection: [],
+        ...(typeof pageId === "string" && pageId.length > 0 && pageId.length <= 128 ? { pageId } : {}),
+        ...(viewSize ? { viewSize } : {}),
+      },
+    });
+    const viewOf = await pages.resolver(workspaceId);
+    const makeId = deps.newId ?? randomUUID;
+
+    let outcome: DesignCanvasPlaceComponentsResult = { error: "full" };
+    try {
+      const saved = await deps.store.update(
+        chat.id,
+        (doc) => {
+          const view = viewOf(doc);
+          const placed: string[] = [];
+          const already: string[] = [];
+          let nextDoc = doc;
+          let groupId: string | undefined;
+          let anchorX: number | undefined;
+          let anchorY: number | undefined;
+          let maxW = 0;
+          let maxH = 0;
+          const cols = cardsToPlace.length > 4 ? 4 : Math.max(1, cardsToPlace.length);
+          const GAP = 32;
+          let placedIdx = 0;
+
+          // Clear removedComponentCards entries explicitly when evenIfRemoved is requested (M7).
+          if (evenIfRemoved === true && nextDoc.removedComponentCards) {
+            const clearing = new Set(cardsToPlace.map((card) => componentCardKey(appRoot, componentFile, card.exportName)));
+            const remaining = nextDoc.removedComponentCards.filter((k) => !clearing.has(k));
+            nextDoc = { ...nextDoc, ...(remaining.length > 0 ? { removedComponentCards: remaining } : { removedComponentCards: undefined }) };
+          }
+
+          const toCreate: typeof cardsToPlace = [];
+          for (const card of cardsToPlace) {
+            const existing = nextDoc.frames.find(
+              (f) =>
+                f.kind === "component" &&
+                f.pageId === view.pageId &&
+                (f.appRoot ?? ".") === appRoot &&
+                f.componentFile === componentFile &&
+                f.exportName === card.exportName,
+            );
+            if (existing) {
+              already.push(existing.id);
+            } else {
+              toCreate.push(card);
+            }
+          }
+
+          if (toCreate.length === 0) {
+            outcome = { placed, already, pageId: view.pageId, ...(truncated ? { truncated: true } : {}) };
+            if (nextDoc === doc) throw UNCHANGED;
+            return nextDoc;
+          }
+
+          for (const card of toCreate) {
+            const vp = {
+              width: card.width ?? COMPONENT_DEFAULT_VIEWPORT.width,
+              height: card.height ?? COMPONENT_DEFAULT_VIEWPORT.height,
+            };
+            const sc = fitAppScale(vp, 0.5, DESIGN_CANVAS_LIMITS.maxSize);
+            const bx = componentFrameBox(vp, sc);
+            if (bx.w > maxW) maxW = bx.w;
+            if (bx.h > maxH) maxH = bx.h;
+          }
+
+          if (toCreate.length > 1) {
+            const title = (fileEntry.title || componentFile.split("/").pop()?.replace(/\.canvas\.[tj]sx$/iu, "") || "Components").slice(
+              0,
+              DESIGN_CANVAS_LIMITS.titleChars,
+            );
+            groupId = makeId();
+            nextDoc = {
+              ...nextDoc,
+              frames: [
+                ...nextDoc.frames,
+                {
+                  id: groupId,
+                  kind: "group",
+                  title,
+                  x: 0,
+                  y: 0,
+                  w: 100,
+                  h: 100,
+                  pageId: view.pageId,
+                  createdBy: "aiden",
+                },
+              ],
+            };
+          }
+
+          for (const card of toCreate) {
+            const viewport = {
+              width: card.width ?? COMPONENT_DEFAULT_VIEWPORT.width,
+              height: card.height ?? COMPONENT_DEFAULT_VIEWPORT.height,
+            };
+            const scale = fitAppScale(viewport, 0.5, DESIGN_CANVAS_LIMITS.maxSize);
+            const box = componentFrameBox(viewport, scale);
+            const title = (card.title ?? card.exportName).slice(0, DESIGN_CANVAS_LIMITS.titleChars);
+            if (placedIdx === 0) {
+              const res = placeFrame(
+                nextDoc,
+                {
+                  kind: "component",
+                  title,
+                  appRoot,
+                  componentFile,
+                  exportName: card.exportName,
+                  viewport,
+                  scale,
+                  pageId: view.pageId,
+                  ...(groupId ? { groupId } : {}),
+                  createdBy: "person",
+                  ...box,
+                },
+                canvasView(nextDoc, view),
+                makeId,
+              );
+              if ("error" in res) {
+                outcome = { error: "full" };
+                throw UNCHANGED;
+              }
+              nextDoc = res.doc;
+              placed.push(res.id);
+              const firstFrame = nextDoc.frames.find((f) => f.id === res.id)!;
+              anchorX = firstFrame.x;
+              anchorY = firstFrame.y;
+            } else {
+              if (nextDoc.frames.length >= DESIGN_CANVAS_LIMITS.maxFrames) {
+                break;
+              }
+              const col = placedIdx % cols;
+              const row = Math.floor(placedIdx / cols);
+              const id = makeId();
+              nextDoc = {
+                ...nextDoc,
+                frames: [
+                  ...nextDoc.frames,
+                  {
+                    id,
+                    kind: "component",
+                    title,
+                    appRoot,
+                    componentFile,
+                    exportName: card.exportName,
+                    viewport,
+                    scale,
+                    pageId: view.pageId,
+                    ...(groupId ? { groupId } : {}),
+                    createdBy: "person",
+                    x: (anchorX ?? 0) + col * (maxW + GAP),
+                    y: (anchorY ?? 0) + row * (maxH + GAP),
+                    ...box,
+                  },
+                ],
+              };
+              placed.push(id);
+            }
+            placedIdx += 1;
+          }
+
+          if (groupId) nextDoc = refitGroups(nextDoc, [groupId]);
+          outcome = { placed, already, pageId: view.pageId, ...(truncated ? { truncated: true } : {}) };
+          return nextDoc;
+        },
+        {
+          workspaceId,
+          beforeWrite: async () => {
+            if (!(await stillFraming(chat.id, workspaceId))) {
+              outcome = { error: "unavailable" };
+              throw UNCHANGED;
+            }
+          },
+        },
+      );
+      deps.broadcast({ workspaceId, chatId: chat.id, revision: saved.doc.revision, step: `add-components:${saved.doc.revision}` });
+    } catch (error) {
+      if (error !== UNCHANGED) throw error;
+    }
+
+    const result = outcome as DesignCanvasPlaceComponentsResult;
+    if ("placed" in result && (await stillFraming(chat.id, workspaceId))) {
+      const frameIds = result.placed.length > 0 ? result.placed : result.already;
+      if (frameIds.length > 0) {
+        const focusId = await pages.show(workspaceId, result.pageId, () => stillFraming(chat.id, workspaceId));
+        if (focusId !== undefined && (await stillFraming(chat.id, workspaceId))) {
+          deps.sendFocus?.(event, { chatId: chat.id, pageId: result.pageId, frameIds, focusId, own: true });
+        }
+      }
+    }
+    // 6a (m7): deliberately emits ZERO `design_app_frame_added` analytics!
     return result;
   });
 
@@ -2128,28 +2408,39 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       const frame = doc.frames.find((entry) => entry.id === frameId);
       if (!frame || !designExportFormats(frame).includes(kind)) return { error: "unavailable" };
 
-      // A live app frame is drawn from its running app, on the default session
-      // (D18). Everything is checked before the Save dialog opens, and the
+      // A live app or component card frame is drawn from its running server, on the default session
+      // (D18, S396). Everything is checked before the Save dialog opens, and the
       // address is main's own: the renderer never names a URL.
-      if (frame.kind === "app") {
+      if (frame.kind === "app" || frame.kind === "component") {
         const live = deps.appFrames;
         if (!live || !live.enabled()) return { error: "live-off" };
         if (!live.renderApp || (kind !== "png" && kind !== "pdf") || typeof frame.appRoot !== "string" || !frame.viewport) {
           return { error: "unavailable" };
         }
-        const origin = await runningAppOrigin(live, designCanvasWorkspaceOf(chat), frame.appRoot);
+        if (frame.kind === "component" && (typeof frame.componentFile !== "string" || typeof frame.exportName !== "string")) {
+          return { error: "unavailable" };
+        }
+        const resolveOrigin = (wsId: string) =>
+          frame.kind === "component"
+            ? runningBoardOrigin(live, wsId, frame.appRoot!)
+            : runningAppOrigin(live, wsId, frame.appRoot!);
+        const framePath =
+          frame.kind === "component"
+            ? componentCardPath(frame.componentFile!, frame.exportName!)
+            : (frame.route ?? "/");
+        const origin = await resolveOrigin(designCanvasWorkspaceOf(chat));
         if (!origin) return { error: "app-not-running" };
         const destination = await deps.saveFile(event, { defaultPath: designExportFileName(frame, kind), filters: [EXPORT_FILTERS[kind]] });
         if (destination === null) return { canceled: true };
-        // The dialog can stay open a long time: the app may have stopped, or
-        // another server taken its port. Only the same app, still running here, is drawn.
+        // The dialog can stay open a long time: the server may have stopped, or
+        // another server taken its port. Only the same server, still running here, is drawn.
         const current = await deps.getChat(chat.id);
         if (!current || !attended(current) || !live.enabled()) return { error: "unavailable" };
-        const stillRunning = await runningAppOrigin(live, designCanvasWorkspaceOf(current), frame.appRoot);
+        const stillRunning = await resolveOrigin(designCanvasWorkspaceOf(current));
         if (stillRunning !== origin) return { error: "app-not-running" };
         try {
           const bytes = await live.renderApp({
-            url: `${origin}${frame.route ?? "/"}`,
+            url: `${origin}${framePath}`,
             origin,
             width: frame.viewport.width,
             height: frame.viewport.height,
@@ -2242,6 +2533,37 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       const truncated = bytes.length > DESIGN_SOURCE_MAX_BYTES;
       return { text: truncated ? bytes.subarray(0, DESIGN_SOURCE_MAX_BYTES).toString("utf8") : html, truncated };
     }
+    if (frame?.kind === "component" && typeof frame.appRoot === "string" && typeof frame.componentFile === "string") {
+      if (!isAppRoot(frame.appRoot) || !isComponentCanvasFile(frame.componentFile)) return { error: "unavailable" };
+      const root = canFrame(chat) ? await deps.workspaceRoot(chat) : null;
+      if (!root) return { error: "unavailable" };
+      try {
+        const wsReal = await fs.realpath(root);
+        const relSegments = [...(frame.appRoot === "." ? [] : frame.appRoot.split("/")), ...frame.componentFile.split("/")];
+        let cursor = wsReal;
+        for (const seg of relSegments) {
+          cursor = path.join(cursor, seg);
+          const st = await fs.lstat(cursor);
+          if (st.isSymbolicLink()) return { error: "missing" };
+        }
+        const fileReal = await fs.realpath(cursor);
+        if (!isPathInside(wsReal, fileReal) || fileReal === wsReal) return { error: "missing" };
+        const noFollow = process.platform === "darwin" ? 0x20000000 : (fsConstants.O_NOFOLLOW ?? 0);
+        const handle = await fs.open(fileReal, fsConstants.O_RDONLY | noFollow);
+        try {
+          const stat = await handle.stat();
+          if (!stat.isFile()) return { error: "missing" };
+          const buffer = Buffer.alloc(DESIGN_SOURCE_MAX_BYTES + 1);
+          const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+          const truncated = bytesRead > DESIGN_SOURCE_MAX_BYTES;
+          return { text: buffer.subarray(0, Math.min(bytesRead, DESIGN_SOURCE_MAX_BYTES)).toString("utf8"), truncated };
+        } finally {
+          await handle.close();
+        }
+      } catch {
+        return { error: "missing" };
+      }
+    }
     if (frame?.kind !== "file" || !frame.path) return { error: "unavailable" };
     const root = canFrame(chat) ? await deps.workspaceRoot(chat) : null;
     if (!root) return { error: "unavailable" };
@@ -2277,18 +2599,18 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     if (raw.line !== undefined && typeof raw.line !== "number") return unavailable;
     const { doc } = await deps.store.get(asked.chat.id, { workspaceId: asked.workspaceId });
     const frame = doc.frames.find((entry) => entry.id === raw.frameId);
-    if (!frame || (frame.kind !== "app" && frame.kind !== "file")) return unavailable;
-    if (frame.kind === "app" && frame.appRoot === undefined) return unavailable;
+    if (!frame || (frame.kind !== "app" && frame.kind !== "component" && frame.kind !== "file")) return unavailable;
+    if ((frame.kind === "app" || frame.kind === "component") && frame.appRoot === undefined) return unavailable;
     const root = await deps.workspaceRoot(asked.chat);
     if (!root) return unavailable;
     // A design page's stamp is relative to the workspace, which is its root.
-    // An app frame's page may claim a workspace base, which counts only for a
+    // An app or component frame's page may claim a workspace base, which counts only for a
     // design app main finds on disk (S166): resolveElementSource decides.
     return resolveElementSource(root, {
-      appRoot: frame.kind === "app" ? frame.appRoot! : ".",
+      appRoot: frame.kind === "app" || frame.kind === "component" ? frame.appRoot! : ".",
       path: raw.path,
       ...(typeof raw.line === "number" ? { line: raw.line } : {}),
-      ...(frame.kind === "app" && raw.base === "workspace" ? { base: "workspace" as const } : {}),
+      ...((frame.kind === "app" || frame.kind === "component") && raw.base === "workspace" ? { base: "workspace" as const } : {}),
     });
   });
 
@@ -2322,15 +2644,24 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     const { workspaceId } = asked;
     const { doc } = await deps.store.get(asked.chat.id, { workspaceId });
     const frame = doc.frames.find((entry) => entry.id === report.frameId);
-    if (!frame || frame.kind !== "app" || frame.appRoot === undefined || (frame.route ?? "/") !== report.route) return unavailable;
-    const appRoot = frame.appRoot;
+    const frameRouteOf = (f: DesignFrame | undefined): string | null => {
+      if (!f || f.appRoot === undefined) return null;
+      if (f.kind === "app") return f.route ?? "/";
+      if (f.kind === "component" && f.componentFile && f.exportName) return componentCardPath(f.componentFile, f.exportName);
+      return null;
+    };
+    const expectedRoute = frameRouteOf(frame);
+    if (!frame || expectedRoute === null || expectedRoute !== report.route) return unavailable;
+    const isBoard = frame.kind === "component";
+    const appRoot = frame.appRoot!;
     if (!latest()) return "ok";
     if (report.error === null) {
-      errors.report(workspaceId, frame.id, { route: report.route, error: null });
+      errors.report(workspaceId, frame.id, { route: report.route, error: null, ...(isBoard ? { server: "board" } : {}) });
       return "ok";
     }
     const { origin, message, at, more } = report.error;
-    const run = errors.runOf(workspaceId, appRoot);
+    const readRun = () => (isBoard ? (errors.boardRunOf?.(workspaceId, appRoot) ?? null) : errors.runOf(workspaceId, appRoot));
+    const run = readRun();
     let source: string | undefined;
     if (at) {
       const root = await deps.workspaceRoot(asked.chat);
@@ -2340,10 +2671,11 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     if (run === null) return "ok";
     // The canvas may have moved or removed the frame while the source resolved (PR #1015 review).
     const now = (await deps.store.get(asked.chat.id, { workspaceId })).doc.frames.find((entry) => entry.id === frame.id);
-    if (!now || now.kind !== "app" || now.appRoot !== appRoot || (now.route ?? "/") !== report.route) return "ok";
-    if (errors.runOf(workspaceId, appRoot) !== run || !latest()) return "ok";
+    if (!now || now.kind !== frame.kind || now.appRoot !== appRoot || frameRouteOf(now) !== report.route) return "ok";
+    if (readRun() !== run || !latest()) return "ok";
     errors.report(workspaceId, frame.id, {
       route: report.route,
+      ...(isBoard ? { server: "board" } : {}),
       error: { origin, message, ...(source ? { source } : {}), ...(more !== undefined && more > 0 ? { more } : {}), appRoot },
     });
     return "ok";

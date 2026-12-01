@@ -23,6 +23,7 @@ import {
   isDesignChatId,
   parseDesignCanvas,
   withRemovedAppRoutes,
+  withRemovedComponentCards,
   type DesignCanvas,
 } from "../../../renderer/shared/design-canvas/schema.js";
 import { isWorkspaceArtifactWorkspaceId } from "../../../renderer/shared/workspace-artifacts.js";
@@ -147,6 +148,8 @@ export class DesignCanvasStore {
     options: {
       /** 3b (S83): app routes (`appRouteKey`) the person's undo took off, which aren't remembered as removed. */
       undoneRoutes?: readonly string[];
+      /** 6a (S410, M7, n-B): component cards (`componentCardKey`) the person's undo took off, which aren't remembered as removed. */
+      undoneCards?: readonly string[];
       beforeWrite?: () => Promise<void> | void;
       /**
        * 3c (S97): called on the workspace's chain with the exact document
@@ -182,13 +185,19 @@ export class DesignCanvasStore {
       const deleted = this.deletedOf(workspaceId);
       const isLive = await this.livenessFor(current, parsed.doc, deleted, options.chatsLive);
       const merged = mergeSavedChatPages(current, parsed.doc, deleted, isLive);
-      // A save comes from the person's canvas: an app route they took off is remembered,
+      // A save comes from the person's canvas: an app route or component card they took off is remembered,
       // unless it was their undo that took it off.
-      const doc = withRemovedAppRoutes(
+      const withRoutes = withRemovedAppRoutes(
         current,
         { ...merged.doc, revision },
         true,
         new Set(options.undoneRoutes ?? []),
+      );
+      const doc = withRemovedComponentCards(
+        current,
+        withRoutes,
+        true,
+        new Set(options.undoneCards ?? []),
       );
       // The routes remembered as taken off count too: what is written must read back.
       if (this.tooLarge(doc)) return tooLarge();
@@ -229,9 +238,10 @@ export class DesignCanvasStore {
       const revision = current.revision + 1;
       const parsed = parseDesignCanvas(isRecord(next) ? { ...next, revision } : next);
       if (!parsed.ok) throw new Error(`The canvas update is invalid: ${parsed.issues.join(" ")}`);
-      // An update comes from Aiden or the app itself: a route shown again is forgotten, but no removal is
+      // An update comes from Aiden or the app itself: a route or component card shown again is forgotten, but no removal is
       // noted, unless the person made it through main (a Trash of a page file).
-      const doc = withRemovedAppRoutes(current, parsed.doc, options.byPerson === true);
+      const withRoutes = withRemovedAppRoutes(current, parsed.doc, options.byPerson === true);
+      const doc = withRemovedComponentCards(current, withRoutes, options.byPerson === true);
       if (this.tooLarge(doc)) throw new Error("The canvas is too large to save.");
       await options.beforeWrite?.();
       await this.write(workspaceId, doc);
@@ -533,6 +543,7 @@ export class DesignChatCanvases {
     baseRevision: number,
     options: {
       undoneRoutes?: readonly string[];
+      undoneCards?: readonly string[];
       workspaceId?: string;
       /** `DesignCanvasStore.save`'s `onCommitted`. */
       onCommitted?: (doc: DesignCanvas) => void;
@@ -542,6 +553,7 @@ export class DesignChatCanvases {
     const ask = this.chatIsLive;
     const result = await this.store.save(workspaceId, doc, baseRevision, {
       ...(options.undoneRoutes ? { undoneRoutes: options.undoneRoutes } : {}),
+      ...(options.undoneCards ? { undoneCards: options.undoneCards } : {}),
       ...(options.onCommitted ? { onCommitted: options.onCommitted } : {}),
       beforeWrite: () => this.assertWorkspaceExists(workspaceId),
       ...(ask

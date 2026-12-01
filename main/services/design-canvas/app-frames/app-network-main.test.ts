@@ -728,3 +728,29 @@ test("disposing removes every subscriber, so the session has no listener left", 
   assert.equal(s.permissions.emitter.listenerCount("will-download"), 0);
 });
 
+test("6a (S29, M5): composed app+board origin restriction persists after board stops and forgetWorkspace clears board service workers", async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "aiden-board-sw-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "origins.json");
+  const cleared: string[] = [];
+  const service = createAppServiceWorkerOrigins({ file, session: { clearStorageData: async ({ origin }) => void cleared.push(origin) } });
+  const BOARD_ORIGIN = "http://127.0.0.1:5174";
+  let boardRunning = true;
+  const sessionBoardOrigins = new Set<string>([BOARD_ORIGIN]);
+  const s = setup({
+    serviceWorkers: service,
+    isAppOrigin: (origin) => origin === ORIGIN || sessionBoardOrigins.has(origin),
+    appForOrigin: (origin) =>
+      origin === BOARD_ORIGIN && boardRunning ? { workspaceId: "ws-board", appRoot: "." } : undefined,
+  });
+  await service.list();
+  const boardFrame = s.admit(11, "card-1", BOARD_ORIGIN);
+  assert.equal(s.request({ url: "https://example.com/pixel", frame: boardFrame, webContentsId: 1 }), "cancel", "outbound blocked while board runs");
+  boardRunning = false;
+  // After board stops, origin remains restricted for the session (S29)
+  assert.equal(s.request({ url: "https://example.com/pixel", frame: boardFrame, webContentsId: 1 }), "cancel", "outbound stays blocked after board stops");
+  // forgetWorkspace clears board origin's service worker
+  await s.network!.forgetWorkspace("ws-board");
+  assert.ok(cleared.includes(BOARD_ORIGIN), "forgetWorkspace cleared the board origin service worker");
+});
+

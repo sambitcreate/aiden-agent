@@ -580,3 +580,65 @@ test("a malformed reply gives null", async () => {
   );
   assert.equal(appInspectQueuedWorkspaces(), 0);
 });
+
+test("6a (S408): runDesignInspect loads a component frame from runningBoardOrigin + cardPath and refuses when only app runs", async () => {
+  const BOARD_ORIGIN = "http://127.0.0.1:5174";
+  const componentFrame: DesignFrame = {
+    id: "card-1",
+    kind: "component",
+    title: "Primary",
+    x: 0,
+    y: 0,
+    w: 160,
+    h: 126,
+    appRoot: "web",
+    componentFile: "src/Button.canvas.tsx",
+    exportName: "Primary",
+    viewport: { width: 320, height: 180 },
+    scale: 0.5,
+    pageId: "page-1",
+    createdBy: "aiden",
+  };
+  const noBoard = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: componentFrame, target: { selector: "button" }, limit: 1 },
+    {
+      servers: servers("running"),
+      registry: () => ({ addExportContents: () => () => undefined, lastExportRequest: () => undefined }),
+      inspectWindow: { createWindow: () => fakeWindow().window, zoomGate: openGate, quietMs: 1 },
+      resolveSource: async () => null,
+    },
+  );
+  assert.deepEqual(noBoard, { error: "app-not-running" });
+
+  const { window } = fakeWindow({
+    answer: (script) => (script.startsWith("(async (window, target") ? probeAnswer : undefined),
+  });
+  const loaded: string[] = [];
+  const origLoad = window.loadURL.bind(window);
+  window.loadURL = async (url: string) => {
+    loaded.push(url);
+    return origLoad(url);
+  };
+  const liveWithBoard = {
+    ...servers("stopped"),
+    boards: {
+      snapshot: async () => ({
+        workspaceId: "ws-1",
+        boards: [{ workspaceId: "ws-1", appRoot: "web", frameworkLabel: "Vite", phase: "running" as const, since: 1, revision: 1, runtime: "app-vite" as const, origin: BOARD_ORIGIN, port: 5174 }],
+      }),
+      boardForOrigin: (origin: string) => (origin === BOARD_ORIGIN ? { workspaceId: "ws-1", appRoot: "web", server: "board" as const } : undefined),
+    },
+  };
+  const answer = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: componentFrame, target: { selector: "button" }, limit: 1 },
+    {
+      servers: liveWithBoard,
+      registry: () => ({ addExportContents: () => () => undefined, lastExportRequest: () => undefined }),
+      inspectWindow: { createWindow: () => window, zoomGate: openGate, quietMs: 1 },
+      resolveSource: async () => ({ path: "web/src/Button.tsx", line: 7 }),
+    },
+  );
+  assert.ok("elements" in answer);
+  assert.deepEqual(loaded, [`${BOARD_ORIGIN}/__aiden/card?file=src%2FButton.canvas.tsx&export=Primary`]);
+  assert.deepEqual(answer.elements[0]!.resolved, { path: "web/src/Button.tsx", line: 7 });
+});

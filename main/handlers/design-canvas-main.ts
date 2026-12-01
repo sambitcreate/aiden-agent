@@ -17,8 +17,10 @@ import {
   designAppConsent,
   designAppFrameErrors,
   designAppServers,
+  designBoardServers,
   designAppSaveWatcher,
   designMdWatcher,
+  discoverWorkspaceComponents,
 } from "../services/design-canvas/main.js";
 import { chatApplicationService } from "../services/chat-application-service-main.js";
 import { renderDesignFrame } from "../services/design-canvas/frame-render.js";
@@ -68,6 +70,8 @@ export function registerDesignCanvasIpc(): void {
     getChat: (chatId) => chatStore.getMeta(chatId),
     workspace: (workspaceId) => configStore.getWorkspace(workspaceId),
     servers: designAppServers,
+    boards: designBoardServers,
+    discoverComponents: discoverWorkspaceComponents,
     // 3d (S112): the page on screen must be one of this chat's canvas pages.
     pageOnScreen: async (chatId, pageId) => {
       const { doc } = await designCanvasStore.get(chatId);
@@ -88,6 +92,8 @@ export function registerDesignCanvasIpc(): void {
       // Download draws the running app on the default session, as an export window (D18).
       renderApp: (request) => renderAppFrame(request, () => installedAppNetwork()?.registry ?? null),
       apps: designAppServers,
+      boards: designBoardServers,
+      discoverComponents: discoverWorkspaceComponents,
       // 3b (S88, call site 4): the person's Add ▸ Page from app…; 3c (S93, S95, call sites 5 and 6): their Add view
       // at width and Duplicate page as variant, each after the store commit.
       onAppFrameAdded: (viewportWidth) =>

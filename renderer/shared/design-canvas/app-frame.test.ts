@@ -268,3 +268,30 @@ test("withAppViewport keeps the scale when the box fits and shrinks it when not"
   // A frame with no scale yet draws at 0.5.
   assert.equal(withAppViewport({}, { width: 390, height: 844 }, 8000).scale, 0.5);
 });
+
+test("6a (m-B): parseDesignAppFrameMountResult preserves valid cardPath and rejects malformed cardPath", () => {
+  assert.deepEqual(
+    parseDesignAppFrameMountResult({
+      origin: "http://127.0.0.1:5174",
+      cardPath: "/__aiden/card?file=src%2FButton.canvas.tsx&export=Primary",
+    }),
+    {
+      origin: "http://127.0.0.1:5174",
+      cardPath: "/__aiden/card?file=src%2FButton.canvas.tsx&export=Primary",
+    },
+  );
+  assert.deepEqual(
+    parseDesignAppFrameMountResult({
+      origin: "http://127.0.0.1:5174",
+      cardPath: "/not-a-card",
+    }),
+    { error: "unavailable" },
+  );
+  assert.deepEqual(
+    parseDesignAppFrameMountResult({
+      origin: "http://127.0.0.1:5174",
+      cardPath: 123,
+    }),
+    { error: "unavailable" },
+  );
+});

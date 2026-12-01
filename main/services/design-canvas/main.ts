@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { findEnvKeys, getProviders } from "@earendil-works/pi-ai/compat";
 import { persistedChatWorkspaceId } from "../../../renderer/shared/chat-workspace.js";
-import { designBrowserServers } from "../../../renderer/shared/design-app.js";
+import { designBrowserServers, type DesignComponentDiscovery } from "../../../renderer/shared/design-app.js";
 import { app, ipcMain, logger } from "../../platform.js";
 import { reportAnalyticsEvent } from "../analytics/analytics-report.js";
 import { browserService } from "../browser/service.js";
@@ -61,6 +61,10 @@ import { installedAppNetwork } from "./app-frames/app-network-main.js";
 import { DesignAppFrameErrors } from "./app-frames/app-frame-errors.js";
 import { DesignAppSaveWatcher, readMockAliases } from "./app-frames/app-save-watch.js";
 import { DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, DESIGN_APP_SAVED_CHANNEL } from "../../../renderer/shared/design-canvas/app-saved.js";
+import { createComponentDiscovery } from "./components/component-discovery.js";
+import { boardDirsUnchanged, readBoardSurface } from "./components/board-fingerprint.js";
+import { isViteFamilyApp, resolveBoardRunnerPath, resolveBoardRuntime } from "./components/board-runtime.js";
+import { createDesignBoardServers } from "./components/board-server-main.js";
 
 /** One canvas file per workspace, under `userData/design-canvases/`. */
 export const designWorkspaceCanvasStore = new DesignCanvasStore({
@@ -167,6 +171,8 @@ export const designCanvasWorkspaceCleanup = createDesignWorkspaceCleanup({
       designMdWatcher.forgetWorkspace(workspaceId);
       designAppFrameErrors.forgetWorkspace(workspaceId);
       await designAppServers.forgetWorkspace(workspaceId);
+      await designBoardServers.forgetWorkspace(workspaceId);
+      designComponentDiscovery.clear();
       // Live app frames (S76): the workspace's app service workers go with it.
       await installedAppNetwork()?.forgetWorkspace(workspaceId);
     },
@@ -339,6 +345,57 @@ function attachDeps(): DesignAppAttachDeps | undefined {
 
 const designAppAttach = attachDeps();
 
+const designAppRecords = createDesignAppRecords(() => path.join(app.getPath("userData"), "design-apps.json"));
+
+/** 6a: cached static `*.canvas.{tsx,jsx}` + `.aiden/canvas/setup.*` discovery (5 s TTL). */
+export const designComponentDiscovery = createComponentDiscovery();
+
+/** 6a: classifies the workspace app and discovers its `*.canvas.{tsx,jsx}` cards without running user code. */
+export async function discoverWorkspaceComponents(workspaceRoot: string, appRoot?: string): Promise<DesignComponentDiscovery> {
+  const detected = await detectWebApp(workspaceRoot, { stopAt: os.homedir(), homeDir: os.homedir() });
+  const app =
+    appRoot !== undefined
+      ? detected.apps.find((a) => a.root === appRoot)
+      : (detected.apps.find((a) => a.usesReact && (a.framework === "vite" || a.framework === "tanstack-router" || a.framework === "react-router" || a.framework === "remix" || a.framework === "tanstack-start" || a.mock)) ??
+        detected.apps[0]);
+  if (!app) {
+    return { status: "unavailable", message: "No web app found in this workspace." };
+  }
+  if (!app.usesReact) {
+    return { status: "not-react", appRoot: app.root, message: "Component cards require a React app." };
+  }
+  if (!(await isViteFamilyApp(workspaceRoot, app))) {
+    return {
+      status: "not-supported",
+      appRoot: app.root,
+      message: "Component cards currently support Vite-family React apps with vite.config.*.",
+    };
+  }
+  const result = await designComponentDiscovery.discover(workspaceRoot, app.root);
+  if (!result.ok) {
+    return { status: "unavailable", appRoot: app.root, message: "Could not read component card files in this folder." };
+  }
+  return {
+    status: "ok",
+    appRoot: result.appRoot,
+    ...(app.framework ? { framework: app.framework } : {}),
+    ...(result.setupFile ? { setupFile: result.setupFile } : {}),
+    ...(result.setupError ? { setupError: result.setupError } : {}),
+    files: result.files.map((file) => ({
+      file: file.file,
+      title: file.title,
+      cards: file.cards.map((card) => ({
+        exportName: card.exportName,
+        ...(card.title ? { title: card.title } : {}),
+        ...(card.width !== undefined ? { width: card.width } : {}),
+        ...(card.height !== undefined ? { height: card.height } : {}),
+      })),
+      ...(file.problem ? { problem: file.problem } : {}),
+    })),
+    truncated: result.truncated,
+  };
+}
+
 /** Every workspace's design-mode dev servers. Construction does no I/O and starts nothing. */
 export const designAppServers = new DesignAppServers({
   jobs: {
@@ -359,7 +416,7 @@ export const designAppServers = new DesignAppServers({
   toolchain: (detected) => resolveDesignToolchain(detected, { isPackaged: app.isPackaged, env: process.env }),
   fingerprint: readLaunchSurface,
   dirsUnchanged: launchDirsUnchanged,
-  records: createDesignAppRecords(() => path.join(app.getPath("userData"), "design-apps.json")),
+  records: designAppRecords,
   choosePort: (input) => chooseAppPort(input),
   osPort: defaultOsPort,
   consent: designAppConsent,
@@ -436,21 +493,82 @@ function designAppScaffoldDeps(): NonNullable<ConstructorParameters<typeof Desig
   };
 }
 
+/** 6a (S393, S411): every workspace's component card board servers. Construction does no I/O and starts nothing. */
+export const designBoardServers = createDesignBoardServers({
+  jobs: {
+    startDesign: (input) => jobs().startDesign(input),
+    stopDesign: (jobId) => jobs().stopDesign(jobId),
+    getDesign: (jobId) => connectedJobs?.getDesign(jobId),
+    designTail: (jobId) => connectedJobs?.designTail(jobId) ?? "",
+    designSockets: (jobIds, roots) => (roots ? jobs().designSockets(jobIds, roots) : jobs().designSockets(jobIds)),
+    readDesignLog: (jobId, options) => jobs().readDesignLog(jobId, options),
+  },
+  onJobChange: (listener) => {
+    designJobListeners.add(listener);
+    return () => designJobListeners.delete(listener);
+  },
+  detect: (workspaceRoot) => detectWebApp(workspaceRoot, { stopAt: os.homedir(), homeDir: os.homedir() }),
+  resolveRuntime: (workspaceRoot, detectedApp) =>
+    resolveBoardRuntime(workspaceRoot, detectedApp, { isPackaged: app.isPackaged, env: process.env }),
+  fingerprint: readBoardSurface,
+  discoverSetup: async (workspaceRoot, appRoot) => {
+    const res = await designComponentDiscovery.discover(workspaceRoot, appRoot, { refresh: true });
+    if (!res.ok) return {};
+    return {
+      ...(res.setupFile ? { setupFile: res.setupFile } : {}),
+      ...(res.setupError ? { setupError: res.setupError } : {}),
+      entries: res.files.filter((f) => !f.problem).map((f) => f.file),
+    };
+  },
+  dirsUnchanged: boardDirsUnchanged,
+  records: designAppRecords,
+  choosePort: (input) => chooseAppPort(input),
+  consent: designAppConsent,
+  views: designCanvasViews,
+  workspace: async (workspaceId) => {
+    const workspace = await configStore.getWorkspace(workspaceId);
+    if (!workspace) return undefined;
+    return { id: workspace.id, ...(workspace.folderPath ? { path: workspace.folderPath } : {}), permission: workspace.permission };
+  },
+  gate: workspaceMutationGate,
+  recoveryReady: designAppRecovery,
+  launchEnv: () => {
+    const env = agentShellCommandEnvironment();
+    const set = Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+    return { env, providerKeys: providerKeyNames(env, getProviders(), (provider) => findEnvKeys(provider, set)) };
+  },
+  userDataDir: () => app.getPath("userData"),
+  runnerPath: () =>
+    resolveBoardRunnerPath({
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath,
+      appPath: app.getAppPath(),
+    }),
+  enabled: () => designLiveEnabled(),
+  platform: process.platform,
+  clearToolchainCache: clearAppToolchainCache,
+});
+
 // Every window hears each workspace's app status; it carries no output beyond a crash's bounded tail.
 designAppServers.onStatus((snapshot) => ipcMain.broadcast("designApp:status", snapshot));
+// 6a: every window hears each workspace's component board status.
+designBoardServers.onStatus((snapshot) => ipcMain.broadcast("designApp:boardStatus", snapshot));
 // D12: running design apps, started and attached, lead the browser panel's Local servers.
 designAppServers.onStatus((snapshot) => browserService.setDesignServers(snapshot.workspaceId, designBrowserServers(snapshot)));
 
 /**
- * 4b (S150–S152, S181): one save watch per running app, broadcast on
- * `designCanvas:appSaved`. It opens only while an app's phase is `running`
+ * 4b (S150–S152, S181): one save watch per running app or component board, broadcast on
+ * `designCanvas:appSaved`. It opens only while an app or board's phase is `running`
  * and live apps are enabled; it reads only the workspace's own files.
  */
 export const designAppSaveWatcher = new DesignAppSaveWatcher({
   platform: process.platform,
   workspaceRoot: async (workspaceId) => (await configStore.getWorkspace(workspaceId))?.folderPath ?? null,
   readMockAliases,
-  onSaved: (event) => ipcMain.broadcast(DESIGN_APP_SAVED_CHANNEL, event),
+  onSaved: (event) => {
+    designComponentDiscovery.clear();
+    ipcMain.broadcast(DESIGN_APP_SAVED_CHANNEL, event);
+  },
   // S312: the canvas tells the person once that this run's save updates are off.
   onStopped: (event) => ipcMain.broadcast(DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, event),
   log: (code) => logger.warn("design", "The app save watcher stopped.", { code }),
@@ -459,7 +577,11 @@ export const designAppSaveWatcher = new DesignAppSaveWatcher({
 designAppServers.onStatus((snapshot) => {
   void designAppSaveWatcher.sync(snapshot).catch(() => undefined);
 });
+designBoardServers.onStatus((snapshot) => {
+  void designAppSaveWatcher.syncBoards(snapshot).catch(() => undefined);
+});
 
-/** 4b (S162, S181): live app frames' errors for canvas_read; a run's start or end drops its app root's. */
+/** 4b (S162, S181): live app & component frames' errors for canvas_read; a run's start or end drops its app root's. */
 export const designAppFrameErrors = new DesignAppFrameErrors();
 designAppServers.onStatus((snapshot) => designAppFrameErrors.syncStatus(snapshot));
+designBoardServers.onStatus((snapshot) => designAppFrameErrors.syncBoardStatus(snapshot));

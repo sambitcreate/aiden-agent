@@ -81,3 +81,9 @@ test("an app frame saves as a picture or a PDF, never its source, at its viewpor
   assert.deepEqual(designExportFormats(app), ["png", "pdf"]);
   assert.equal(designExportWidth(app), 1024);
 });
+
+test("6a: a component card frame saves as a picture or a PDF at its viewport width", () => {
+  const card = { kind: "component", viewport: { width: 320, height: 180 }, w: 160 } as DesignFrame;
+  assert.deepEqual(designExportFormats(card), ["png", "pdf"]);
+  assert.equal(designExportWidth(card), 320);
+});

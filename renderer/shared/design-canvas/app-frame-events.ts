@@ -3,6 +3,7 @@
 // navigations and dialog notices come from main, never from the page.
 
 import { parseAppFrameName } from "./app-frame.js";
+import { isComponentCardPath } from "./component-frame.js";
 
 export const DESIGN_APP_FRAME_CHANNEL = "designCanvas:appFrame";
 export const DESIGN_APP_FRAME_MOUNT_CHANNEL = "designCanvas:appFrameMount";
@@ -27,7 +28,7 @@ export type DesignAppFrameEvent =
   | { kind: "load-failed"; frameId: string; mountToken: string; reason: "http"; status: number };
 
 export type DesignAppFrameMountError = "live-off" | "app-not-running" | "too-many-frames" | "unavailable";
-export type DesignAppFrameMountResult = { origin: string } | { error: DesignAppFrameMountError };
+export type DesignAppFrameMountResult = { origin: string; cardPath?: string } | { error: DesignAppFrameMountError };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -89,6 +90,10 @@ export function parseDesignAppFrameEvent(value: unknown): DesignAppFrameEvent | 
 export function parseDesignAppFrameMountResult(value: unknown): DesignAppFrameMountResult {
   if (isRecord(value)) {
     if (typeof value.origin === "string" && /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$/u.test(value.origin)) {
+      if (value.cardPath !== undefined) {
+        if (typeof value.cardPath !== "string" || !isComponentCardPath(value.cardPath)) return { error: "unavailable" };
+        return { origin: value.origin, cardPath: value.cardPath };
+      }
       return { origin: value.origin };
     }
     if (

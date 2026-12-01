@@ -10,7 +10,7 @@
 // - A read whose frame changed route drops the entry, as does `retain` for
 //   frames no longer on the canvas, and a reported `null`.
 
-import type { DesignAppsSnapshot } from "../../../../renderer/shared/design-app.js";
+import type { DesignAppsSnapshot, DesignBoardSnapshot } from "../../../../renderer/shared/design-app.js";
 import { APP_FRAME_ERROR_LIMITS } from "../../../../renderer/shared/design-canvas/app-frame-errors.js";
 
 export type StoredFrameError = {
@@ -29,15 +29,22 @@ export class DesignAppFrameErrors {
   private readonly entries = new Map<string, Map<string, Entry>>();
   /** The current run of each running app, by `workspaceId\nappRoot`. */
   private readonly runs = new Map<string, number>();
+  /** 6a: the current run of each running component board, by `workspaceId\nappRoot`. */
+  private readonly boardRuns = new Map<string, number>();
   private runCount = 0;
 
-  report(workspaceId: string, frameId: string, entry: { route: string; error: StoredFrameError | null }): void {
+  report(
+    workspaceId: string,
+    frameId: string,
+    entry: { route: string; error: StoredFrameError | null; server?: "app" | "board" },
+  ): void {
     const frames = this.entries.get(workspaceId);
     if (entry.error === null) {
       frames?.delete(frameId);
       return;
     }
-    if (this.runOf(workspaceId, entry.error.appRoot) === null) return;
+    const run = entry.server === "board" ? this.boardRunOf(workspaceId, entry.error.appRoot) : this.runOf(workspaceId, entry.error.appRoot);
+    if (run === null) return;
     const kept = frames ?? new Map<string, Entry>();
     kept.delete(frameId);
     kept.set(frameId, { route: entry.route, error: entry.error });
@@ -70,13 +77,31 @@ export class DesignAppFrameErrors {
       const [owner, appRoot] = key.split("\n") as [string, string];
       if (owner !== workspaceId || runningNow.has(appRoot)) continue;
       this.runs.delete(key);
-      this.dropRoot(workspaceId, appRoot);
+      this.dropRoot(workspaceId, appRoot, "app");
     }
     for (const appRoot of runningNow) {
       const key = `${workspaceId}\n${appRoot}`;
       if (this.runs.has(key)) continue;
       this.runs.set(key, (this.runCount += 1));
-      this.dropRoot(workspaceId, appRoot);
+      this.dropRoot(workspaceId, appRoot, "app");
+    }
+  }
+
+  /** 6a: tracks component board runs so component card errors clear when a board stops or restarts. */
+  syncBoardStatus(snapshot: Pick<DesignBoardSnapshot, "workspaceId" | "boards">): void {
+    const { workspaceId } = snapshot;
+    const runningNow = new Set(snapshot.boards.filter((board) => board.phase === "running").map((board) => board.appRoot));
+    for (const key of [...this.boardRuns.keys()]) {
+      const [owner, appRoot] = key.split("\n") as [string, string];
+      if (owner !== workspaceId || runningNow.has(appRoot)) continue;
+      this.boardRuns.delete(key);
+      this.dropRoot(workspaceId, appRoot, "board");
+    }
+    for (const appRoot of runningNow) {
+      const key = `${workspaceId}\n${appRoot}`;
+      if (this.boardRuns.has(key)) continue;
+      this.boardRuns.set(key, (this.runCount += 1));
+      this.dropRoot(workspaceId, appRoot, "board");
     }
   }
 
@@ -85,14 +110,26 @@ export class DesignAppFrameErrors {
     return this.runs.get(`${workspaceId}\n${appRoot}`) ?? null;
   }
 
+  /** 6a: the component board's current run, or null while it isn't running. */
+  boardRunOf(workspaceId: string, appRoot: string): number | null {
+    return this.boardRuns.get(`${workspaceId}\n${appRoot}`) ?? null;
+  }
+
   forgetWorkspace(workspaceId: string): void {
     this.entries.delete(workspaceId);
     for (const key of [...this.runs.keys()]) if (key.startsWith(`${workspaceId}\n`)) this.runs.delete(key);
+    for (const key of [...this.boardRuns.keys()]) if (key.startsWith(`${workspaceId}\n`)) this.boardRuns.delete(key);
   }
 
-  private dropRoot(workspaceId: string, appRoot: string): void {
+  private dropRoot(workspaceId: string, appRoot: string, server?: "app" | "board"): void {
     const frames = this.entries.get(workspaceId);
     if (!frames) return;
-    for (const [id, entry] of [...frames]) if (entry.error.appRoot === appRoot) frames.delete(id);
+    for (const [id, entry] of [...frames]) {
+      if (entry.error.appRoot !== appRoot) continue;
+      const isBoardEntry = entry.route.startsWith("/__aiden/card?");
+      if (server === "board" && !isBoardEntry) continue;
+      if (server === "app" && isBoardEntry) continue;
+      frames.delete(id);
+    }
   }
 }

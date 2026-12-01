@@ -16,6 +16,7 @@
 import type { DesignAppRenderRequest } from "../../../handlers/design-canvas.js";
 import type { DesignFrame } from "../../../../renderer/shared/design-canvas/schema.js";
 import { APP_DEFAULT_VIEWPORT } from "../../../../renderer/shared/design-canvas/app-frame.js";
+import { componentCardPath } from "../../../../renderer/shared/design-canvas/component-frame.js";
 import type { DesignZoomGate } from "../zoom-gate.js";
 import type { AppFrameRegistry } from "./app-frame-registry.js";
 import {
@@ -43,7 +44,7 @@ import type { DesignAppRoutesResult, DesignAppServers } from "../app-server/app-
 import { resolveElementSource, type ElementSourceRequest, type ResolvedElementSource } from "./element-source.js";
 import { APP_SHEET_WALK_SOURCE } from "./sheet-walk-source.js";
 import { TOKENS_CORE_SOURCE } from "./tokens-core-source.js";
-import { runningAppOrigin, type RunningAppServers } from "./running-app-origin.js";
+import { runningAppOrigin, runningBoardOrigin, type RunningAppServers } from "./running-app-origin.js";
 
 /** The longest a call waits for its workspace's slot before it answers busy. */
 export const APP_INSPECT_WAIT_MS = 30_000;
@@ -261,10 +262,21 @@ export async function runDesignInspect(
   },
 ): Promise<AppInspectResult | DesignInspectError> {
   const { frame, signal } = input;
-  if (frame.kind !== "app" || typeof frame.appRoot !== "string") return { error: "app-not-running" };
-  const appRoot = frame.appRoot;
+  const isApp = frame.kind === "app" && typeof frame.appRoot === "string";
+  const isComponent =
+    frame.kind === "component" &&
+    typeof frame.appRoot === "string" &&
+    typeof frame.componentFile === "string" &&
+    typeof frame.exportName === "string";
+  if (!isApp && !isComponent) return { error: "app-not-running" };
+  const appRoot = frame.appRoot!;
+  const resolveOrigin = () =>
+    isComponent
+      ? runningBoardOrigin(deps.servers, input.workspaceId, appRoot)
+      : runningAppOrigin(deps.servers, input.workspaceId, appRoot);
+  const framePath = isComponent ? componentCardPath(frame.componentFile!, frame.exportName!) : (frame.route ?? "/");
   // Checked before queueing, to refuse at once, and again once the slot is ours.
-  if (!(await runningAppOrigin(deps.servers, input.workspaceId, appRoot))) return { error: "app-not-running" };
+  if (!(await resolveOrigin())) return { error: "app-not-running" };
   let release: () => void;
   try {
     release = await acquireAppInspectSlot(input.workspaceId, signal);
@@ -273,9 +285,9 @@ export async function runDesignInspect(
     throw error;
   }
   try {
-    // The app may have stopped or moved port while this call waited: a freed
+    // The server may have stopped or moved port while this call waited: a freed
     // port could now be another local service, so the origin is read again.
-    const origin = await runningAppOrigin(deps.servers, input.workspaceId, appRoot);
+    const origin = await resolveOrigin();
     if (!origin) return { error: "app-not-running" };
     // A page that loads while its origin's workers are cleared could lose its own (S76).
     await deps.servers.clearSettled?.(origin).catch(() => undefined);
@@ -285,7 +297,7 @@ export async function runDesignInspect(
     try {
       text = await inspectAppFrame(
         {
-          url: `${origin}${frame.route ?? "/"}`,
+          url: `${origin}${framePath}`,
           origin,
           width: viewport.width,
           height: viewport.height,

@@ -835,3 +835,49 @@ test("3c: a throwing onCommitted doesn't fail the save", async (t) => {
   assert.equal(result.ok, true);
   assert.deepEqual((await store.get("ws-1")).frames, []);
 });
+
+// 6a (S410, M7, n-B): removed component cards mirror removedAppRoutes.
+test("6a: a person's save that removes a component card's last frame notes it, unless undoneCards names it; showing again clears it", async (t) => {
+  const { componentCardKey } = await import("../../../renderer/shared/design-canvas/component-frame.js");
+  const root = await tempRoot(t);
+  const store = new DesignCanvasStore({ root: () => root });
+  const chats = new DesignChatCanvases({ store, workspaceIdOf: async () => "ws-1" });
+  const withCard = (doc: DesignCanvas, id: string, exportName = "Primary"): DesignCanvas => ({
+    ...doc,
+    frames: [
+      ...doc.frames,
+      {
+        id,
+        kind: "component",
+        title: exportName,
+        x: 0,
+        y: 0,
+        w: 160,
+        h: 126,
+        appRoot: ".",
+        componentFile: "src/Button.canvas.tsx",
+        exportName,
+        viewport: { width: 320, height: 180 },
+        scale: 0.5,
+        pageId: "page-1",
+        createdBy: "aiden",
+      },
+    ],
+  });
+  const key = componentCardKey(".", "src/Button.canvas.tsx", "Primary");
+  const placed = await store.update("ws-1", (doc) => withCard(doc, "c1"));
+  // Undo removes it without recording in removedComponentCards
+  const undone = await chats.save("chat-1", { ...placed, frames: [] }, placed.revision, { undoneCards: [key] });
+  assert.equal(undone.result.ok, true);
+  assert.equal((await store.get("ws-1")).removedComponentCards, undefined);
+
+  // Re-place then remove by person (not undone) -> recorded
+  const placed2 = await store.update("ws-1", (doc) => withCard(doc, "c2"));
+  const removed = await chats.save("chat-1", { ...placed2, frames: [] }, placed2.revision);
+  assert.equal(removed.result.ok, true);
+  assert.deepEqual((await store.get("ws-1")).removedComponentCards, [key]);
+
+  // Showing again via update clears removedComponentCards
+  await store.update("ws-1", (doc) => withCard(doc, "c3"));
+  assert.equal((await store.get("ws-1")).removedComponentCards, undefined);
+});

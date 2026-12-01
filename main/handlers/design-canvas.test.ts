@@ -3857,3 +3857,150 @@ test("5b: 200 designCanvas:view reports from one sender leave one views callback
   assert.equal(unmounts, 1);
   assert.equal(views.mounted("workspace-1"), 0);
 });
+
+test("6a (S396, S398, S408, M5, M7, m7, n-B): kind-strict mount, placeComponents (zero analytics), source, export, and undoneCards", async (t) => {
+  const { componentCardKey } = await import("../../renderer/shared/design-canvas/component-frame.js");
+  const APP_ORIGIN = "http://127.0.0.1:5173";
+  const BOARD_ORIGIN = "http://127.0.0.1:5174";
+  let appRunning = true;
+  let boardRunning = false;
+  let liveEnabled = true;
+  const appAddedEvents: number[] = [];
+  const rendered: Array<{ url: string; origin: string; width: number; height: number; format: string }> = [];
+
+  const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-dc-6a-"));
+  const exportPath = path.join(workspaceDir, "card.png");
+  t.after(() => fs.rm(workspaceDir, { recursive: true, force: true }));
+
+  const fx = await fixture(t, {
+    roots: { "workspace-1": workspaceDir },
+    saveFile: () => exportPath,
+    extraDeps: {
+      appFrames: {
+        enabled: () => liveEnabled,
+        registry: () => ({ expectPlacement: () => "ok" as const }),
+        renderApp: async (req) => {
+          rendered.push({ url: req.url, origin: req.origin, width: req.width, height: req.height, format: req.format });
+          return new Uint8Array([1, 2, 3]);
+        },
+        apps: {
+          snapshot: async (workspaceId) => ({
+            workspaceId,
+            target: "single",
+            apps: appRunning
+              ? [{ workspaceId, appRoot: ".", source: "started", frameworkLabel: "Vite", phase: "running", since: 1, revision: 1, origin: APP_ORIGIN, port: 5173 }]
+              : [],
+            candidates: [],
+            chosen: [],
+          }),
+          appForOrigin: (origin) => (appRunning && origin === APP_ORIGIN ? { workspaceId: "workspace-1", appRoot: "." } : undefined),
+        },
+        boards: {
+          snapshot: async (workspaceId) => ({
+            workspaceId,
+            boards: boardRunning
+              ? [{ workspaceId, appRoot: ".", frameworkLabel: "Vite", phase: "running", since: 2, revision: 1, runtime: "app-vite", origin: BOARD_ORIGIN, port: 5174 }]
+              : [],
+          }),
+          boardForOrigin: (origin) => (boardRunning && origin === BOARD_ORIGIN ? { workspaceId: "workspace-1", appRoot: ".", server: "board" } : undefined),
+        },
+        discoverComponents: async () => ({
+          status: "ok",
+          appRoot: ".",
+          files: [
+            {
+              file: "src/Button.canvas.tsx",
+              title: "Buttons",
+              cards: [
+                { exportName: "Primary", width: 320, height: 180 },
+                { exportName: "Secondary", width: 320, height: 180 },
+              ],
+            },
+          ],
+          truncated: false,
+        }),
+        onAppFrameAdded: (w) => appAddedEvents.push(w),
+      },
+    },
+  });
+
+  await fs.mkdir(path.join(workspaceDir, "src"), { recursive: true });
+  await fs.writeFile(path.join(workspaceDir, "src/Button.canvas.tsx"), "export function Primary() { return <button>Hi</button>; }\n");
+
+  // Place all exports in Button.canvas.tsx -> grouped, zero design_app_frame_added analytics (m7)
+  const placed = (await fx.invoke("designCanvas:placeComponents", "chat-1", {
+    appRoot: ".",
+    componentFile: "src/Button.canvas.tsx",
+  })) as { placed: string[]; already: string[]; pageId: string };
+  assert.equal(placed.placed.length, 2);
+  assert.equal(placed.already.length, 0);
+  assert.deepEqual(appAddedEvents, [], "placeComponents emits zero design_app_frame_added");
+
+  // Also add an app frame to test cross-server mount isolation (M5)
+  const docAfterPlace = (await fx.invoke("designCanvas:get", "chat-1")) as DesignCanvas;
+  const appId = "app-frame-1";
+  const withBoth: DesignCanvas = {
+    ...docAfterPlace,
+    frames: [
+      ...docAfterPlace.frames,
+      {
+        id: appId,
+        kind: "app",
+        title: "Home",
+        x: 0,
+        y: 0,
+        w: 640,
+        h: 436,
+        appRoot: ".",
+        route: "/",
+        viewport: { width: 1280, height: 800 },
+        scale: 0.5,
+        pageId: "page-1",
+        createdBy: "person",
+      },
+    ],
+  };
+  assert.equal(((await fx.invoke("designCanvas:save", "chat-1", withBoth, docAfterPlace.revision)) as { ok: boolean }).ok, true);
+
+  const cardId = placed.placed[0]!;
+  // Only app runs -> component frame mount refuses app-not-running; app frame succeeds
+  assert.deepEqual(await fx.invoke("designCanvas:appFrameMount", "chat-1", { frameId: cardId, mountToken: "abcdefghijklmnop" }), { error: "app-not-running" });
+  assert.deepEqual(await fx.invoke("designCanvas:appFrameMount", "chat-1", { frameId: appId, mountToken: "abcdefghijklmnop" }), { origin: APP_ORIGIN });
+
+  // Only board runs -> app frame refuses app-not-running; component frame succeeds with origin + cardPath
+  appRunning = false;
+  boardRunning = true;
+  assert.deepEqual(await fx.invoke("designCanvas:appFrameMount", "chat-1", { frameId: appId, mountToken: "abcdefghijklmnop" }), { error: "app-not-running" });
+  assert.deepEqual(await fx.invoke("designCanvas:appFrameMount", "chat-1", { frameId: cardId, mountToken: "abcdefghijklmnop" }), {
+    origin: BOARD_ORIGIN,
+    cardPath: "/__aiden/card?file=src%2FButton.canvas.tsx&export=Primary",
+  });
+
+  // Source reads confined *.canvas.tsx
+  const src = (await fx.invoke("designCanvas:source", "chat-1", cardId)) as { text: string; truncated: boolean };
+  assert.match(src.text, /export function Primary/);
+  assert.equal(src.truncated, false);
+
+  // Export uses runningBoardOrigin + cardPath
+  const exported = (await fx.invoke("designCanvas:export", "chat-1", cardId, "png")) as { saved?: boolean };
+  assert.equal(exported.saved, true);
+  assert.equal(rendered[0]!.url, `${BOARD_ORIGIN}/__aiden/card?file=src%2FButton.canvas.tsx&export=Primary`);
+
+  // Save validates undoneCards (rejects malformed, honors valid) (M7, n-B)
+  const latest = (await fx.invoke("designCanvas:get", "chat-1")) as DesignCanvas;
+  await assert.rejects(
+    Promise.resolve(fx.invoke("designCanvas:save", "chat-1", latest, latest.revision, { workspaceId: "workspace-1", undoneCards: ["not-a-card-key"] })),
+    /Invalid canvas save options/u,
+  );
+  const key = componentCardKey(".", "src/Button.canvas.tsx", "Primary");
+  const withoutPrimary = { ...latest, frames: latest.frames.filter((f) => f.id !== cardId) };
+  // Undo removes Primary without recording it in removedComponentCards
+  const undoSave = (await fx.invoke("designCanvas:save", "chat-1", withoutPrimary, latest.revision, { workspaceId: "workspace-1", undoneCards: [key] })) as { ok: boolean };
+  assert.equal(undoSave.ok, true);
+  assert.equal(((await fx.invoke("designCanvas:get", "chat-1")) as DesignCanvas).removedComponentCards, undefined);
+
+  // Live off refuses placeComponents and mount
+  liveEnabled = false;
+  assert.deepEqual(await fx.invoke("designCanvas:placeComponents", "chat-1", { appRoot: ".", componentFile: "src/Button.canvas.tsx" }), { error: "unavailable" });
+  assert.deepEqual(await fx.invoke("designCanvas:appFrameMount", "chat-1", { frameId: cardId, mountToken: "abcdefghijklmnop" }), { error: "live-off" });
+});

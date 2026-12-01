@@ -186,6 +186,7 @@ import {
   designAppRecoveryDone,
   designCanvasChatCleanup,
   designAppServers,
+  designBoardServers,
   designAppSaveWatcher,
   designMdWatcher,
   designCanvasViews,
@@ -475,6 +476,8 @@ function cleanupApplication(): void {
   disposeWorkspaceGitWatchers();
   // Design mode 4b (S181): no app save watch outlives quit.
   designAppSaveWatcher.closeAll();
+  // 6a: no component board server timer outlives quit.
+  designBoardServers.dispose();
   // 5b (S238): nor a DESIGN.md watch.
   designMdWatcher.closeAll();
   geminiLiveTranscription.dispose();
@@ -2000,11 +2003,11 @@ async function createMainWindow(
     ownPorts: () => appFrameOwnPorts(),
     frameFromId: (processId, routingId) => webFrameMain.fromId(processId, routingId) ?? null,
   });
-  // With live apps on, admitted app frames get the canvas bridge (D12).
+  // With live apps on, admitted app & component board frames get the canvas bridge (D12, S408).
   installAppBridge(createdWindow.webContents, {
     enabled: designLiveEnabled(),
     registry: () => appFrameRegistry,
-    isAppOrigin: (origin) => designAppServers.isAppOrigin(origin),
+    isAppOrigin: (origin) => designAppServers.isAppOrigin(origin) || designBoardServers.isBoardOrigin(origin),
     fromId: (processId, routingId) => webFrameMain.fromId(processId, routingId),
   });
 
@@ -2485,8 +2488,8 @@ if (!ownsSingleInstanceLock) {
         enabled: designLiveEnabled(),
         webRequest: defaultWebRequest,
         permissions: defaultPermissions,
-        isAppOrigin: (origin) => designAppServers.isAppOrigin(origin),
-        appForOrigin: (origin) => designAppServers.appForOrigin(origin),
+        isAppOrigin: (origin) => designAppServers.isAppOrigin(origin) || designBoardServers.isBoardOrigin(origin),
+        appForOrigin: (origin) => designAppServers.appForOrigin(origin) ?? designBoardServers.boardForOrigin(origin),
         mainContents: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null),
         rendererOrigin: rendererOrigin(),
         loopbackPorts: aidenLoopbackPorts,

@@ -619,3 +619,47 @@ test("flag off: sync opens nothing", async () => {
   await h.sync([{ appRoot: "web", phase: "running" }]);
   assert.equal(h.open().length, 0, "the flag reading off closes it");
 });
+
+test("6a (m5, m-D): board server keeps watch open, exempts confined .aiden/canvas/setup.tsx while keeping .aiden/canvas/.env and .aiden/hooks.json excluded", async () => {
+  assert.equal(appSaveExcluded(".aiden/canvas/setup.tsx"), false);
+  assert.equal(appSaveExcluded("apps/web/.aiden/canvas/setup.tsx"), false);
+  assert.equal(appSaveExcluded(".aiden/canvas/.env"), true);
+  assert.equal(appSaveExcluded(".aiden/hooks.json"), true);
+  assert.equal(appSaveExcluded(".aiden/canvas.json"), true);
+
+  for (const platform of ["darwin", "linux"] as const) {
+    folders(temp, ["apps/web/src", "apps/web/.aiden/canvas", ".aiden/canvas"]);
+    const h = harness({ platform });
+    await h.watcher.syncBoards({
+      workspaceId: "ws",
+      boards: [{ workspaceId: "ws", appRoot: "apps/web", phase: "running", since: 10, revision: 1, runtime: "app-vite" }],
+    });
+    const watchedPaths = h.open().map((entry) => path.relative(temp, entry.folder));
+    assert.ok(watchedPaths.includes("apps/web"), `${platform}: watches appRoot`);
+    assert.ok(watchedPaths.includes(".aiden/canvas"), `${platform}: watches workspace .aiden/canvas`);
+    if (platform === "linux") {
+      assert.ok(watchedPaths.includes("apps/web/.aiden/canvas"), "linux: explicitly watches appRoot/.aiden/canvas");
+    }
+
+    const setupWatch = h.open().find((entry) => path.relative(temp, entry.folder) === ".aiden/canvas")!;
+    setupWatch.emit("change", ".env");
+    mock.timers.tick(2500);
+    assert.equal(h.saved.length, 0, `${platform}: .aiden/canvas/.env stays excluded`);
+
+    const appWatch = h.open().find((entry) => path.relative(temp, entry.folder) === "apps/web")!;
+    appWatch.emit("change", ".aiden/hooks.json");
+    mock.timers.tick(2500);
+    assert.equal(h.saved.length, 0, `${platform}: .aiden/hooks.json stays excluded`);
+
+    setupWatch.emit("change", "setup.tsx");
+    mock.timers.tick(350);
+    assert.equal(h.saved.length, 1, `${platform}: .aiden/canvas/setup.tsx emits DesignAppSaved`);
+    assert.equal(h.saved[0]!.appRoot, "apps/web");
+
+    await h.watcher.syncBoards({
+      workspaceId: "ws",
+      boards: [{ workspaceId: "ws", appRoot: "apps/web", phase: "stopped", since: 11, revision: 2, runtime: "app-vite" }],
+    });
+    assert.equal(h.open().length, 0, `${platform}: closes when board stops and no app runs`);
+  }
+});

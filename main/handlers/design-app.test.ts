@@ -128,6 +128,13 @@ const PERSON_CHANNELS: Array<[string, unknown[]]> = [
   ["designApp:connect", ["site-chat", { port: 5173, pid: 300 }]],
   ["designApp:retry", ["site-chat", "."]],
   ["designApp:scaffold", ["site-chat", { pageId: "page-1" }]],
+  ["designApp:boardStatus:get", ["site-chat"]],
+  ["designApp:boardStart", ["site-chat", "."]],
+  ["designApp:boardStop", ["site-chat", "."]],
+  ["designApp:boardRestart", ["site-chat", "."]],
+  ["designApp:boardRetry", ["site-chat", "."]],
+  ["designApp:boardLogs", ["site-chat", ".", {}]],
+  ["designApp:components", ["site-chat"]],
 ];
 
 const SCAN: DesignAppRunningScan = {
@@ -410,4 +417,81 @@ test("saveWatchOff:get answers the chat's workspace apps whose save watch is off
   const window = windowContents(1);
   assert.deepEqual(await invoke("designApp:saveWatchOff:get", window.fromMain, "site-chat"), [{ appRoot: "apps/web", since: 4 }]);
   assert.deepEqual(calls, [{ method: "saveWatchOff", input: "site" }]);
+});
+
+test("6a (S413): board and component channels require live enabled and forward person args cleanly", async () => {
+  const calls: Array<{ method: string; input: unknown }> = [];
+  const handlers = new Map<string, Handler>();
+  const boardStatus = { workspaceId: "site", appRoot: ".", frameworkLabel: "Vite", phase: "running" as const, since: 1, revision: 1, runtime: "app-vite" as const };
+  let enabled = false;
+  registerDesignAppHandlers({
+    enabled: () => enabled,
+    handle: (ch, h) => handlers.set(ch, h),
+    owner: (event) => rendererDocumentOwner(event, () => new Error("Active renderer required.")),
+    getChat: async (chatId) => CHATS[chatId] ?? null,
+    workspace: async (workspaceId) => (workspaceId === "site" ? { id: "site", folderPath: "/Users/person/site", permission: "ask" } : undefined),
+    servers: {} as never,
+    boards: {
+      snapshot: async (workspaceId) => {
+        calls.push({ method: "boardSnapshot", input: workspaceId });
+        return { workspaceId, boards: [boardStatus] };
+      },
+      start: async (input) => {
+        calls.push({ method: "boardStart", input });
+        return boardStatus;
+      },
+      stop: async (workspaceId, appRoot) => {
+        calls.push({ method: "boardStop", input: { workspaceId, appRoot } });
+        return { ...boardStatus, phase: "stopped" };
+      },
+      restart: async (input) => {
+        calls.push({ method: "boardRestart", input });
+        return boardStatus;
+      },
+      retry: async (input) => {
+        calls.push({ method: "boardRetry", input });
+        return boardStatus;
+      },
+      logs: async (workspaceId, appRoot, opts) => {
+        calls.push({ method: "boardLogs", input: { workspaceId, appRoot, ...opts } });
+        return { text: "board ready", from: 0, next: 11, end: 11, truncated: false };
+      },
+    },
+    discoverComponents: async (workspaceRoot, appRoot) => {
+      calls.push({ method: "discoverComponents", input: { workspaceRoot, appRoot } });
+      return { status: "ok", appRoot: appRoot ?? ".", files: [], truncated: false };
+    },
+    pageOnScreen: async () => true,
+    consent: new DesignAppConsent(),
+    saveWatchOff: () => [],
+  });
+
+  const window = windowContents(2);
+  // Flag off refuses every new channel
+  for (const [ch, args] of [
+    ["designApp:boardStatus:get", ["site-chat"]],
+    ["designApp:boardStart", ["site-chat", "."]],
+    ["designApp:boardStop", ["site-chat", "."]],
+    ["designApp:boardRestart", ["site-chat", "."]],
+    ["designApp:boardRetry", ["site-chat", "."]],
+    ["designApp:boardLogs", ["site-chat", "."]],
+    ["designApp:components", ["site-chat"]],
+  ] as const) {
+    await assert.rejects(Promise.resolve(handlers.get(ch)!(window.fromMain, ...args)), /not available/u, `${ch} refused when live off`);
+  }
+  assert.deepEqual(calls, []);
+
+  // Flag on forwards all 7 channels
+  enabled = true;
+  await handlers.get("designApp:boardStatus:get")!(window.fromMain, "site-chat");
+  await handlers.get("designApp:boardStart")!(window.fromMain, "site-chat", ".");
+  await handlers.get("designApp:boardStop")!(window.fromMain, "site-chat", ".");
+  await handlers.get("designApp:boardRestart")!(window.fromMain, "site-chat", ".");
+  await handlers.get("designApp:boardRetry")!(window.fromMain, "site-chat", ".");
+  await handlers.get("designApp:boardLogs")!(window.fromMain, "site-chat", ".", { after: 0 });
+  await handlers.get("designApp:components")!(window.fromMain, "site-chat", "apps/web");
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["boardSnapshot", "boardStart", "boardStop", "boardRestart", "boardRetry", "boardLogs", "discoverComponents"],
+  );
 });

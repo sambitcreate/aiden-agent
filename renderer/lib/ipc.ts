@@ -34,6 +34,9 @@ import type {
   DesignAppScaffoldResult,
   DesignAppsSnapshot,
   DesignAppStatus,
+  DesignBoardSnapshot,
+  DesignBoardStatus,
+  DesignComponentDiscovery,
 } from "../shared/design-app";
 import type {
   BufferedGenerationNotification,
@@ -2946,7 +2949,7 @@ export const designCanvasApi = {
     chatId: string,
     doc: DesignCanvas,
     baseRevision: number,
-    options?: { undoneRoutes?: string[]; redoneRoutes?: string[]; workspaceId?: string },
+    options?: { undoneRoutes?: string[]; redoneRoutes?: string[]; undoneCards?: string[]; workspaceId?: string },
   ) =>
     options === undefined
       ? invoke<DesignCanvasSaveResult>("designCanvas:save", chatId, doc, baseRevision)
@@ -2999,6 +3002,22 @@ export const designCanvasApi = {
       | { already: string; pageId: string }
       | { error: "unavailable" | "bad-route" | "unknown-root" | "full" }
     >("designCanvas:placeAppRoute", chatId, request),
+  /** 6a (S398): places one component card or all discovered cards in a `*.canvas.{tsx,jsx}` file. */
+  placeComponents: (
+    chatId: string,
+    request: {
+      appRoot: string;
+      componentFile: string;
+      exportName?: string;
+      pageId?: string;
+      viewSize?: { w: number; h: number };
+      evenIfRemoved?: boolean;
+    },
+  ) =>
+    invoke<
+      | { placed: string[]; already: string[]; pageId: string; truncated?: boolean }
+      | { error: "unavailable" | "no-app" | "bad-component" | "not-found" | "full" }
+    >("designCanvas:placeComponents", chatId, request),
   /**
    * 5b (S235): Add ▸ Styles frame, for one of the workspace's apps, on
    * `pageId` (the page on screen). Main checks the app root against its own
@@ -3208,6 +3227,19 @@ export const designAppApi = {
     onNotification<DesignAppConsentRequest>("designApp:consent", handler),
   onConsentClosed: (handler: (closed: DesignAppConsentClosed) => void) =>
     onNotification<DesignAppConsentClosed>("designApp:consentClosed", handler),
+  /** 6a (S393): component card board server status & lifecycle controls. */
+  boardStatus: (chatId: string) => invoke<DesignBoardSnapshot>("designApp:boardStatus:get", chatId),
+  boardStart: (chatId: string, appRoot?: string) =>
+    invoke<DesignBoardStatus>("designApp:boardStart", ...(appRoot === undefined ? [chatId] : [chatId, appRoot])),
+  boardStop: (chatId: string, appRoot: string) => invoke<DesignBoardStatus>("designApp:boardStop", chatId, appRoot),
+  boardRestart: (chatId: string, appRoot: string) => invoke<DesignBoardStatus>("designApp:boardRestart", chatId, appRoot),
+  boardRetry: (chatId: string, appRoot: string) => invoke<DesignBoardStatus>("designApp:boardRetry", chatId, appRoot),
+  boardLogs: (chatId: string, appRoot: string, options: { after?: number } = {}) =>
+    invoke<DesignAppLogs>("designApp:boardLogs", chatId, appRoot, options),
+  components: (chatId: string, appRoot?: string) =>
+    invoke<DesignComponentDiscovery>("designApp:components", ...(appRoot === undefined ? [chatId] : [chatId, appRoot])),
+  onBoardStatus: (handler: (snapshot: DesignBoardSnapshot) => void) =>
+    onNotification<DesignBoardSnapshot>("designApp:boardStatus", handler),
 };
 
 /**
