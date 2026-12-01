@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { DataStore } from "./data-store.js";
+import { shouldRestoreAidenRemoteAtStartup } from "./aiden-remote-startup-restore.js";
 import {
   AidenRemoteStateRegistry,
   createDefaultAidenRemoteState,
@@ -1140,4 +1141,24 @@ test("the MCP server is off by default and keeps its switch and port across rest
   const again = fixture(restored.stored());
   await again.registry.initialize();
   assert.deepEqual(await again.registry.mcpServerSettings(), { enabled: false, port: 49_401 });
+});
+
+test("startup restore reads the state document Remote Access actually writes", async () => {
+  const userData = await mkdtemp(join(tmpdir(), "aiden-remote-restore-"));
+  try {
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), false, "no state file: nothing to restore");
+    // The service persists its state as aiden-remote-v1.json under userData.
+    const statePath = join(userData, "aiden-remote-v1.json");
+    const pristine = createDefaultAidenRemoteState();
+    await writeFile(statePath, JSON.stringify(pristine));
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), false, "pristine off state skips the service");
+    await writeFile(statePath, JSON.stringify({ ...pristine, enabled: true }));
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "enabled Remote Access restores at startup");
+    await writeFile(statePath, JSON.stringify({ ...pristine, mcpServer: { enabled: true, port: 47_100 } }));
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "an enabled MCP server restores at startup");
+    await writeFile(statePath, "{not json");
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "a corrupt file restores so the service can log the repair");
+  } finally {
+    await rm(userData, { recursive: true, force: true });
+  }
 });
