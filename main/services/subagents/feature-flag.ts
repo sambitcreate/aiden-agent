@@ -18,6 +18,8 @@ export const SUBAGENT_BACKGROUND_FEATURE_FLAG =
   "AIDEN_SUBAGENT_BACKGROUND_ENABLED";
 export const SUBAGENT_WORKTREE_FEATURE_FLAG =
   "AIDEN_SUBAGENT_WORKTREE_ENABLED";
+export const SUBAGENT_STRUCTURED_OUTPUT_FEATURE_FLAG =
+  "AIDEN_SUBAGENT_STRUCTURED_OUTPUT_ENABLED";
 export const SUBAGENT_HISTORY_DISABLED_ERROR =
   "Subagent history is unavailable while subagents are disabled.";
 
@@ -125,6 +127,16 @@ export function subagentWorktreeEnabled(
   return (
     subagentV2Enabled(environment) &&
     environment[SUBAGENT_WORKTREE_FEATURE_FLAG]?.trim() !== "0"
+  );
+}
+
+/** Independent default-on rollback for schema-validated subagent structured output (`outputSchema` + `submit_result`). */
+export function subagentStructuredOutputEnabled(
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return (
+    subagentV2Enabled(environment) &&
+    environment[SUBAGENT_STRUCTURED_OUTPUT_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 

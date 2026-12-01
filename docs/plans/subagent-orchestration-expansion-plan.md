@@ -30,7 +30,15 @@ and `authority.expiresAt` headroom, `local: 1` inference lease yield, single-win
 human/parent-steer settlement, 3-per-run atomic cap, Desktop inline question cards
 and Inbox/Sidebar `Needs you` surfacing, Electron-free `aiden serve` registry, and
 Remote Contract Revision 74 `agents:questions-v1` across Desktop, `aiden serve`,
-iOS, and Android) are complete. The
+iOS, and Android), and Track B Slice B1 (ReDoS-safe structured output via per-task
+`outputSchema` + internal read-only `submit_result` tool reusing `result-schema.ts`,
+adversarial JS arg hardening, recursive credential/bidi redaction + post-redaction
+64 KiB cap, `reportingWarning` stripping, truthful failure with partial work on
+missing/invalid submission, fair-budget fenced JSON projection for foreground &
+background runs on Desktop and `aiden serve`, digest-only `outputSchemaDigest` +
+`structuredOutputStatus` in private V2 manifests, detach/retry/resume schema
+preservation with fail-closed post-restart guard, and `AIDEN_SUBAGENT_STRUCTURED_OUTPUT_ENABLED`
+rollback) are complete. The
 2026-08-18 worker-startup diagnostic hardening
 and the 2026-08-25 Pi semantic, foreground presentation/recovery, and parent-only
 mobile projection repairs are complete. The 2026-09-01 foreground failure

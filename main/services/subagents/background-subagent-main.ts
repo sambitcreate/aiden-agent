@@ -17,6 +17,7 @@ import { subagentRuntimeRegistry } from "./child-agent-runtime.js";
 import {
   subagentChildShellEnabled,
   subagentChildWriteEnabled,
+  subagentStructuredOutputEnabled,
   subagentWorktreeEnabled,
 } from "./feature-flag.js";
 import { runProductionSubagentChild } from "./subagent-child-runtime.js";
@@ -111,6 +112,8 @@ const backgroundRetryResumeMain = createBackgroundRetryResumeAdapter({
   writeEnabled: subagentChildWriteEnabled,
   shellEnabled: subagentChildShellEnabled,
   worktreeEnabled: subagentWorktreeEnabled,
+  structuredOutputEnabled: subagentStructuredOutputEnabled,
+  resolveOutputSchema: (runId, scope) => backgroundSubagentMain.getOutputSchemaForRun(runId, scope),
 });
 
 /**

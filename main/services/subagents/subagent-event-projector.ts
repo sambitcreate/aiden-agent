@@ -214,6 +214,11 @@ function safeToolMilestone(toolName: string): {
         activity: "Contacting supervisor",
         milestone: "inspecting",
       };
+    case "submit_result":
+      return {
+        activity: "Submitting structured result",
+        milestone: "inspecting",
+      };
     default:
       // A child's only `<server>__<tool>` names are its scoped MCP tools.
       return toolName.includes("__")

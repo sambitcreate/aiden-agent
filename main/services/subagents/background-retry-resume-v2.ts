@@ -51,6 +51,8 @@ import {
   type SubagentWorktreeAllocationResult,
   type SubagentWorktreeManager,
 } from "./subagent-worktree-manager.js";
+import { subagentStructuredOutputEnabled } from "./feature-flag.js";
+import { subagentOutputSchemaDigest } from "./subagent-structured-output.js";
 
 const DEFAULT_BACKGROUND_DEADLINE_MS = 10 * 60_000;
 const MAX_PRIOR_TRANSCRIPT_SEED_CHARS = 3_600;
@@ -87,6 +89,11 @@ export interface BackgroundRetryResumeDependencies {
   readonly writeEnabled?: () => boolean;
   readonly shellEnabled?: () => boolean;
   readonly worktreeEnabled?: () => boolean;
+  readonly structuredOutputEnabled?: () => boolean;
+  readonly resolveOutputSchema?: (
+    runId: string,
+    scope: { readonly chatId: string; readonly workspaceId: string },
+  ) => Readonly<Record<string, unknown>> | undefined;
   readonly now?: () => number;
   readonly randomUUID?: () => string;
 }
@@ -206,6 +213,23 @@ export function createBackgroundRetryResumeAdapter(
       throw new Error(
         "Re-running a background helper with web or MCP capabilities requires a new launch from chat.",
       );
+    }
+
+    const priorSchemaDigest = prior.manifest.outputSchemaDigest;
+    let priorOutputSchema: Readonly<Record<string, unknown>> | undefined;
+    if (priorSchemaDigest !== undefined) {
+      if (!(dependencies.structuredOutputEnabled ?? subagentStructuredOutputEnabled)()) {
+        throw new Error(
+          "Cannot re-run a structured-output helper while structured output is disabled.",
+        );
+      }
+      const resolvedSchema = dependencies.resolveOutputSchema?.(prior.snapshot.runId, scope);
+      if (!resolvedSchema || subagentOutputSchemaDigest(resolvedSchema) !== priorSchemaDigest) {
+        throw new Error(
+          "Cannot retry or resume this helper because its original outputSchema is no longer available in memory (for example, after restart). Launch a new subagent with the schema instead.",
+        );
+      }
+      priorOutputSchema = resolvedSchema;
     }
 
     const allowWrite = wantsWrite && (dependencies.writeEnabled?.() ?? true);
@@ -386,6 +410,7 @@ export function createBackgroundRetryResumeAdapter(
         role: prior.snapshot.role,
         label: prior.snapshot.label,
         task: taskText,
+        ...(priorOutputSchema ? { outputSchema: priorOutputSchema } : {}),
         capabilities: {
           workspaceRead: granted.workspaceRead,
           workspaceWrite: granted.workspaceWrite,
@@ -435,6 +460,7 @@ export function createBackgroundRetryResumeAdapter(
           task: taskText,
           groupId,
           ...(input.kind === "resume" ? { resumedFromRunId: prior.snapshot.runId } : {}),
+          ...(priorSchemaDigest ? { outputSchemaDigest: priorSchemaDigest } : {}),
         },
         execution: {
           runtime,

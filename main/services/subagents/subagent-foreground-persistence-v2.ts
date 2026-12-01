@@ -4,6 +4,7 @@ import {
   adaptSubagentRunSnapshotV2ToV1,
   isSafeSubagentIdentifier,
   parseSubagentRunSnapshotV2,
+  SUBAGENT_V2_ACTIVE_STATES,
   type SubagentRunSnapshotV1,
   type SubagentRunSnapshotV2,
   type SubagentRunSnapshot,
@@ -28,6 +29,7 @@ import {
   MAX_SUBAGENT_LAUNCHES_PER_GENERATION,
   MAX_SUBAGENT_SUMMARY_CHARS,
   type SubagentTaskRequest,
+  type SubagentTaskResult,
   type SubagentRequestedCapabilities,
 } from "./contracts.js";
 import type { SubagentRunIdentity } from "./subagent-event-projector.js";
@@ -63,6 +65,10 @@ import {
   type SubagentWorktreeAllocationResult,
   type SubagentWorktreeManager,
 } from "./subagent-worktree-manager.js";
+import {
+  subagentOutputSchemaDigest,
+  type SubagentStructuredOutputStatus,
+} from "./subagent-structured-output.js";
 import type { SubagentWorktreeSummary } from "../../../renderer/shared/subagent-runs.js";
 import { MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS } from "../../../renderer/shared/subagent-escalations.js";
 
@@ -188,6 +194,8 @@ export function createForegroundSubagentPersistenceV2(
   const authorities = new Map<string, SubagentAuthorityV2>();
   const allocatedWorktrees = new Map<string, SubagentWorktreeAllocationResult>();
   const worktreeSummaries = new Map<string, SubagentWorktreeSummary>();
+  const outputSchemaDigests = new Map<string, string>();
+  const structuredOutputStatuses = new Map<string, SubagentStructuredOutputStatus>();
   const approvals = new SubagentApprovalLedgerV2(now);
   const revokedRuns = new Set<string>();
   const networkBudgets = new SubagentNetworkBudgetV2();
@@ -387,6 +395,11 @@ export function createForegroundSubagentPersistenceV2(
         "Foreground subagent authority was not resolved before launch.",
       );
     }
+    const outputSchemaDigest = outputSchemaDigests.get(canonical.runId);
+    const structuredOutputStatus =
+      outputSchemaDigest !== undefined && !SUBAGENT_V2_ACTIVE_STATES.has(canonical.state)
+        ? structuredOutputStatuses.get(canonical.runId)
+        : undefined;
     return {
       version: 2,
       provenance: "v2_native",
@@ -398,6 +411,8 @@ export function createForegroundSubagentPersistenceV2(
       task: canonical.taskPreview,
       reusableAuthority: false,
       authority,
+      ...(outputSchemaDigest === undefined ? {} : { outputSchemaDigest }),
+      ...(structuredOutputStatus === undefined ? {} : { structuredOutputStatus }),
     };
   }
 
@@ -668,6 +683,12 @@ export function createForegroundSubagentPersistenceV2(
                 )
               : undefined,
           );
+          if (value.task.outputSchema !== undefined) {
+            outputSchemaDigests.set(
+              value.identity.runId,
+              subagentOutputSchemaDigest(value.task.outputSchema),
+            );
+          }
         } catch (error) {
           input.store.releaseRunReservation(value.identity.runId);
           if (allocatedWorktree && input.worktreeManager) {
@@ -969,6 +990,8 @@ export function createForegroundSubagentPersistenceV2(
           }
           preparedRuns.delete(value.identity.runId);
           authorities.delete(value.identity.runId);
+          outputSchemaDigests.delete(value.identity.runId);
+          structuredOutputStatuses.delete(value.identity.runId);
           if (allocatedWorktrees.delete(value.identity.runId) && input.worktreeManager) {
             worktreeSummaries.delete(value.identity.runId);
             await input.worktreeManager
@@ -977,9 +1000,12 @@ export function createForegroundSubagentPersistenceV2(
           }
           input.store.releaseRunReservation(value.identity.runId);
         },
-        complete: async () => {
+        complete: async (result?: SubagentTaskResult) => {
           revokeAuthority(value.identity.runId);
           approvals.cancelRun(value.identity.runId);
+          if (result?.structuredOutputStatus !== undefined && outputSchemaDigests.has(value.identity.runId)) {
+            structuredOutputStatuses.set(value.identity.runId, result.structuredOutputStatus);
+          }
           if (allocatedWorktrees.delete(value.identity.runId) && input.worktreeManager) {
             const finalized = await input.worktreeManager
               .finalizeWorktree(value.identity.runId)

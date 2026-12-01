@@ -133,6 +133,11 @@ export interface SubagentToolDeclarationOptions {
    * gated so cached prompt prefixes remain byte-identical across turns.
    */
   backgroundDeclared?: boolean;
+  /**
+   * Declare per-task `outputSchema` for schema-validated `submit_result`
+   * structured output. Strictly static / feature-flag gated for prompt-cache stability.
+   */
+  structuredOutputDeclared?: boolean;
 }
 
 export interface SubagentToolExecutor {
@@ -175,6 +180,7 @@ export function createSubagentTool(
   const modelChoiceDeclared = declaration.modelChoiceDeclared ?? modelOptions !== undefined;
   const worktreeDeclared = declaration.worktreeDeclared === true;
   const backgroundDeclared = declaration.backgroundDeclared === true;
+  const structuredOutputDeclared = declaration.structuredOutputDeclared === true;
   const capabilities = capabilitySchema(
     writeEnabled,
     mutationsDeclared,
@@ -209,10 +215,13 @@ export function createSubagentTool(
   const executionDescription = backgroundDeclared
     ? 'Subagents run in the background by default and return immediately. Reports arrive as notices in this chat — do not poll in a loop. Pass execution: "foreground" only when you need the result synchronously in this turn. Management actions: "status", "wait" (<=30s), "stop", "steer" (<=8000 chars), "retry", "resume" (fresh run with bounded prior transcript + instruction), and "detach" (move an eligible foreground run to the background). Timing, deadlines, and run IDs are host-owned. A read-only task may request maxTurns up to 128; omission keeps 24 turns. Never send deadline or other budget fields. '
     : "Timing, deadlines, and run IDs are host-owned. A read-only task may request maxTurns up to 128; omission keeps 24 turns. Never send execution, deadline, or other budget fields. ";
+  const structuredOutputDescription = structuredOutputDeclared
+    ? "A task may include an optional outputSchema (JSON Schema <= 16 KiB, no regex keywords, local #/$defs only) requiring the child to call submit_result with matching JSON. "
+    : "";
   return {
     name: "subagent",
     label: "Delegate to Subagents",
-    description: `${roleDescription} ${writeDescription}${shellDescription}${delegationDescription}Web and server-declared read-only MCP capabilities are requests, not grants; each exact egress call pauses for owner approval, and the configured server controls the actual effect. Mutating MCP is a separate positive request: every exact call pauses for one-shot owner approval, the configured server controls the effect, rollback is unavailable, and Aiden never retries automatically. When supplied, task capabilities may only narrow their matching root lane. Call with action "list" to see the requestable read-only and mutating MCP tools before requesting any. Context is fresh by default; request a bounded conversation fork only when persisted user-visible decisions or attachments are required. ${executionDescription}Each task contains ${taskFields}. ${modelDescription}Use for parallel evidence gathering, comparison, planning, implementation, or fresh review. You must reconcile their ordered results and write the final synthesis. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`,
+    description: `${roleDescription} ${writeDescription}${shellDescription}${delegationDescription}Web and server-declared read-only MCP capabilities are requests, not grants; each exact egress call pauses for owner approval, and the configured server controls the actual effect. Mutating MCP is a separate positive request: every exact call pauses for one-shot owner approval, the configured server controls the effect, rollback is unavailable, and Aiden never retries automatically. When supplied, task capabilities may only narrow their matching root lane. Call with action "list" to see the requestable read-only and mutating MCP tools before requesting any. Context is fresh by default; request a bounded conversation fork only when persisted user-visible decisions or attachments are required. ${executionDescription}${structuredOutputDescription}Each task contains ${taskFields}. ${modelDescription}Use for parallel evidence gathering, comparison, planning, implementation, or fresh review. You must reconcile their ordered results and write the final synthesis. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`,
     parameters: Type.Object(
       {
         action: Type.Optional(
@@ -327,6 +336,20 @@ export function createSubagentTool(
                           }),
                         },
                         { additionalProperties: false },
+                      ),
+                    ),
+                  }
+                : {}),
+              ...(structuredOutputDeclared
+                ? {
+                    outputSchema: Type.Optional(
+                      Type.Object(
+                        {},
+                        {
+                          additionalProperties: true,
+                          description:
+                            "Optional JSON Schema (<= 16 KiB, no regex keywords, local #/$defs only) requiring the child to call submit_result with matching JSON.",
+                        },
                       ),
                     ),
                   }

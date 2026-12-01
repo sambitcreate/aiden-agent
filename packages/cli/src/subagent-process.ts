@@ -7,6 +7,13 @@ import { validateToolArguments, type AssistantMessage } from "@earendil-works/pi
 import { projectSubagentPartialFindings, type RunSubagentChildInput } from "../../../main/services/subagents/subagent-child-runner.js";
 import { subagentRoleSystemPrompt } from "../../../main/services/subagents/role-catalog.js";
 import { MAX_SUBAGENT_SUMMARY_CHARS } from "../../../main/services/subagents/contracts.js";
+import { subagentStructuredOutputEnabled } from "../../../main/services/subagents/feature-flag.js";
+import {
+  createSubagentStructuredOutputCollector,
+  createSubagentSubmitResultTool,
+  SUBMIT_RESULT_TOOL_NAME,
+  type SubagentStructuredOutputCollector,
+} from "../../../main/services/subagents/subagent-structured-output.js";
 import { MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS } from "../../../renderer/shared/subagent-escalations.js";
 import { terminalAssistantActivityAnchors, terminalAssistantText } from "../../../main/services/generation-runtime.js";
 import { safeToolIssueDetails } from "../../../main/services/generation-timeline.js";
@@ -31,6 +38,23 @@ export async function runCliSubagent(
     protocol: input.policy?.maxProtocolChars ?? MAX_SUBAGENT_CHILD_PROTOCOL_CHARS,
   };
   if (Object.values(limits).some((limit) => !Number.isSafeInteger(limit) || limit < 1)) throw new Error("Invalid subagent execution budget.");
+  let structuredOutputCollector: SubagentStructuredOutputCollector | undefined;
+  let effectiveTools = tools;
+  if (input.request.outputSchema !== undefined) {
+    if (!subagentStructuredOutputEnabled()) {
+      throw new Error("Subagent structured output (outputSchema) is unavailable.");
+    }
+    if (tools.some((tool) => tool.name === SUBMIT_RESULT_TOOL_NAME)) {
+      throw new Error("Subagent submit_result tool name collision.");
+    }
+    structuredOutputCollector = createSubagentStructuredOutputCollector(input.request.outputSchema);
+    effectiveTools = [
+      ...tools,
+      createSubagentSubmitResultTool(structuredOutputCollector, {
+        isReportingTurn: () => false,
+      }),
+    ];
+  }
   const messages: AssistantMessage[] = [];
   // Recording the helper's conversation must never break the helper itself.
   let recordFailed = false;
@@ -103,7 +127,7 @@ export async function runCliSubagent(
       const operation = (async () => {
         try {
           if (typeof event.id !== "string" || event.id.length > 256) throw new Error("Invalid child tool call identity.");
-          const tool = tools.find((tool) => tool.name === event.name);
+          const tool = effectiveTools.find((tool) => tool.name === event.name);
           if (!tool) throw new Error("Tool outside delegated capability profile.");
           const toolCall = { type: "toolCall" as const, id: event.id, name: tool.name, arguments: event.args };
           const args = validateToolArguments(tool, toolCall);
@@ -115,7 +139,7 @@ export async function runCliSubagent(
             const cancelled = () => reject(toolAbort.signal.reason);
             toolAbort.signal.addEventListener("abort", cancelled, { once: true });
             if (toolAbort.signal.aborted) cancelled();
-            beforeTool(tool.name, event.id, args, { toolCall, args, assistantMessage, context: { messages, tools } }, toolAbort.signal)
+            beforeTool(tool.name, event.id, args, { toolCall, args, assistantMessage, context: { messages, tools: effectiveTools } }, toolAbort.signal)
               .then(resolve, (error: unknown) => { if (!toolAbort.signal.aborted) refused = true; reject(error); }).finally(() => toolAbort.signal.removeEventListener("abort", cancelled));
           });
           if (toolAbort.signal.aborted) throw new Error("Subagent cancelled before tool execution.");
@@ -157,19 +181,61 @@ export async function runCliSubagent(
       child.once("error", reject);
       child.once("close", (code) => { if (failure) reject(failure); else if (code !== 0 || !done) { if (stderr) diagnostic?.(new Error(stderr)); reject(new Error("Subagent exited before completing.")); } else resolve(); });
       child.send({ type: "start", agentDir, cwd: input.workspaceRoot, provider: input.runtime.model.provider, model: input.runtime.model.id,
-        thinkingLevel: input.thinkingLevel, prompt: input.request.task, systemPrompt: subagentRoleSystemPrompt(input.request.role, { contextMode: input.context.mode, workspaceRead: input.v2Authority?.capabilities.workspaceRead ?? tools.length > 0, workspaceWrite: input.v2Authority?.capabilities.workspaceWrite, shell: input.v2Authority?.capabilities.shell, delegation: Boolean(input.executeNested), mcpRead: input.v2Authority?.capabilities.mcp.some((scope) => scope.tools.some((tool) => tool.effect === "read")), mcpMutation: input.v2Authority?.capabilities.mcp.some((scope) => scope.tools.some((tool) => tool.effect === "mutating")) }),
-        messages: input.context.messages, tools: tools.map(({ name, description, parameters }) => ({ name, description, parameters })),
+        thinkingLevel: input.thinkingLevel, prompt: input.request.task, systemPrompt: subagentRoleSystemPrompt(input.request.role, { contextMode: input.context.mode, workspaceRead: input.v2Authority?.capabilities.workspaceRead ?? tools.length > 0, workspaceWrite: input.v2Authority?.capabilities.workspaceWrite, shell: input.v2Authority?.capabilities.shell, delegation: Boolean(input.executeNested), ...(structuredOutputCollector ? { structuredOutputRequired: true } : {}), mcpRead: input.v2Authority?.capabilities.mcp.some((scope) => scope.tools.some((tool) => tool.effect === "read")), mcpMutation: input.v2Authority?.capabilities.mcp.some((scope) => scope.tools.some((tool) => tool.effect === "mutating")) }),
+        messages: input.context.messages, tools: effectiveTools.map(({ name, description, parameters }) => ({ name, description, parameters })),
       });
       input.telemetry?.running(); if (input.signal?.aborted) abort();
     });
     const last = messages.at(-1);
     if (!last || last.stopReason === "error" || last.stopReason === "aborted" || last.stopReason === "length") throw new Error("The child model returned no successful final answer.");
     const summary = messages.flatMap((message) => message.content.filter((part) => part.type === "text").map((part) => part.text)).join("\n");
+    if (structuredOutputCollector) {
+      if (structuredOutputCollector.status !== "valid") {
+        const schemaWarning =
+          structuredOutputCollector.status === "invalid"
+            ? `The child did not submit a valid structured result matching outputSchema (${structuredOutputCollector.lastError ?? "validation failed"}).`
+            : "The child finished without calling submit_result to provide a valid structured result matching outputSchema.";
+        const partial = summary.trim() ? projectSubagentPartialFindings([summary]) : undefined;
+        return {
+          role: input.request.role,
+          label: input.request.label,
+          status: "failed" as const,
+          summary: partial?.summary ?? "",
+          ...(partial?.summaryTruncated ? { summaryTruncated: true as const } : {}),
+          warning: partial?.summary ? `${schemaWarning} ${SUBAGENT_PARTIAL_WORK_NOTE}` : schemaWarning,
+          structuredOutputStatus: structuredOutputCollector.status,
+          outputSchemaDigest: structuredOutputCollector.digest,
+        };
+      }
+      const trimmedSummary = summary.trim() || "Submitted structured result.";
+      return {
+        role: input.request.role,
+        label: input.request.label,
+        status: "completed" as const,
+        summary: trimmedSummary.slice(0, MAX_SUBAGENT_SUMMARY_CHARS),
+        ...(trimmedSummary.length > MAX_SUBAGENT_SUMMARY_CHARS ? { summaryTruncated: true as const } : {}),
+        structuredOutput: structuredOutputCollector.value,
+        structuredOutputStatus: "valid" as const,
+        outputSchemaDigest: structuredOutputCollector.digest,
+      };
+    }
     return { role: input.request.role, label: input.request.label, status: "completed" as const, summary: summary.slice(0, MAX_SUBAGENT_SUMMARY_CHARS), ...(summary.length > MAX_SUBAGENT_SUMMARY_CHARS ? { summaryTruncated: true as const } : {}) };
   } catch (error) {
     diagnostic?.(error instanceof Error ? error : new Error(String(error)));
     const status = input.signal?.aborted ? "interrupted" as const : deadlineTimedOut ? "timed_out" as const : "failed" as const;
-    const base = { role: input.request.role, label: input.request.label, status, summary: "", warning: "The subagent did not complete this investigation." };
+    const base = {
+      role: input.request.role,
+      label: input.request.label,
+      status,
+      summary: "",
+      warning: "The subagent did not complete this investigation.",
+      ...(structuredOutputCollector
+        ? {
+            structuredOutputStatus: structuredOutputCollector.status,
+            outputSchemaDigest: structuredOutputCollector.digest,
+          }
+        : {}),
+    };
     // A failed child's text is not passed on. A stopped or timed-out one hands
     // over what it streamed, filtered like desktop partial work and marked unverified.
     const partial = status === "failed" || !text.trim() ? undefined : projectSubagentPartialFindings([text]);

@@ -737,3 +737,98 @@ test("aiden serve background subagents expose Electron-free escalation registry,
   await open2.wait;
   await service.shutdown();
 });
+
+test("aiden serve bundle executes ReDoS-safe structured output (ajv) and persists digest-only manifest metadata", async (t) => {
+  const dir = temporary(t);
+  const storageFactory = createMemoryStorageFactory();
+  const schema = {
+    type: "object",
+    additionalProperties: false,
+    required: ["verdict", "summary"],
+    properties: {
+      verdict: { type: "string", enum: ["approve", "reject"] },
+      summary: { type: "string" },
+    },
+  };
+
+  // Directly exercise bundled Ajv compilation & regex rejection inside dist/app ESM bundle.
+  const validated = api.validateAndFreezeSubagentOutputSchema(schema);
+  assert.match(validated.digest, /^[a-f0-9]{64}$/u);
+  assert.throws(
+    () =>
+      api.validateAndFreezeSubagentOutputSchema({
+        type: "object",
+        properties: { s: { type: "string", pattern: "^(a+)+$" } },
+      }),
+    /pattern/iu,
+  );
+
+  const collector = api.createSubagentStructuredOutputCollector(validated.schema);
+  const submitTool = api.createSubagentSubmitResultTool(collector, {
+    isReportingTurn: () => false,
+  });
+  const bad = await submitTool.execute("c1", { result: { verdict: "maybe", summary: "nope" } });
+  assert.equal(bad.details.ok, false);
+  const good = await submitTool.execute("c2", {
+    result: { verdict: "approve", summary: "Clean; Bearer sk-ant-12345678901234567890123456" },
+  });
+  assert.equal(good.details.ok, true);
+  assert.equal(collector.status, "valid");
+  assert.doesNotMatch(JSON.stringify(collector.value), /sk-ant-123456/u);
+
+  const terminal = deferred();
+  const service = api.createCliBackgroundSubagents(dir, {
+    storageFactory,
+    now: () => 5_000,
+    onTerminal: (run) => terminal.resolve(run),
+    runChild: async (input) => {
+      assert.deepEqual(input.request.outputSchema, validated.schema);
+      return {
+        role: "reviewer",
+        label: "CLI Structured Reviewer",
+        status: "completed",
+        summary: "Verified in CLI.",
+        structuredOutput: collector.value,
+        structuredOutputStatus: "valid",
+        outputSchemaDigest: validated.digest,
+      };
+    },
+  });
+  await service.initialize();
+  const authority = makeAuthority({ runId: "run-cli-so-1" });
+  await service.launch({
+    prepared: {
+      authority,
+      snapshot: makeSnapshot(authority, "CLI Structured Reviewer", "Verify output"),
+      task: "Verify output",
+      groupId: "group-cli-so",
+      outputSchemaDigest: validated.digest,
+    },
+    execution: {
+      ...makeExecution("Verify output"),
+      request: {
+        role: "reviewer",
+        label: "CLI Structured Reviewer",
+        task: "Verify output",
+        outputSchema: validated.schema,
+      },
+    },
+  });
+  const done = await terminal.promise;
+  assert.equal(done.manifest.outputSchemaDigest, validated.digest);
+  assert.equal(done.structuredOutputStatus, "valid");
+  assert.match(done.terminalReport ?? "", /"verdict":"approve"/u);
+  assert.deepEqual(
+    service.getOutputSchemaForRun("run-cli-so-1", { chatId: "chat-1", workspaceId: "ws-1" }),
+    validated.schema,
+  );
+  assert.equal(
+    service.getOutputSchemaForRun("run-cli-so-1", { chatId: "chat-other", workspaceId: "ws-1" }),
+    undefined,
+  );
+  assert.equal(
+    service.getOutputSchemaForRun("run-cli-so-1", { chatId: "chat-1", workspaceId: "ws-other" }),
+    undefined,
+  );
+  await service.shutdown();
+});

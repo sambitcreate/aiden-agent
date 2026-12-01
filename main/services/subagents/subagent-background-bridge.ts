@@ -83,6 +83,8 @@ import {
   type SubagentWorktreeAllocationResult,
   type SubagentWorktreeManager,
 } from "./subagent-worktree-manager.js";
+import { subagentStructuredOutputEnabled } from "./feature-flag.js";
+import { subagentOutputSchemaDigest } from "./subagent-structured-output.js";
 import { createHash } from "node:crypto";
 
 const MAX_PRIOR_TRANSCRIPT_SEED_CHARS = 3_600;
@@ -227,6 +229,9 @@ function formatRunStatusBlock(run: BackgroundSubagentRunV2): string {
     `- **${label}** (runId: \`${snap.runId}\`, groupId: \`${run.groupId ?? snap.groupId}\`, role: ${snap.role}, execution: ${snap.execution}, state: ${snap.state})`,
     `  Activity: ${sanitizeSubagentSnapshotText(snap.activity ?? "")}`,
   ];
+  if (run.structuredOutputStatus !== undefined) {
+    lines.push(`  Structured output: ${run.structuredOutputStatus}`);
+  }
   if (snap.worktreeSummary) {
     lines.push(`  Worktree: ${formatWorktreeInfo(snap.worktreeSummary)}`);
     if (snap.worktreeSummary.changedFiles.length > 0) {
@@ -693,6 +698,9 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             task: entry.task.task,
             groupId: params.groupId,
             ...(params.resumedFromRunId ? { resumedFromRunId: params.resumedFromRunId } : {}),
+            ...(entry.task.outputSchema !== undefined
+              ? { outputSchemaDigest: subagentOutputSchemaDigest(entry.task.outputSchema) }
+              : {}),
           },
           execution: {
             runtime: entry.childRuntime,
@@ -1009,6 +1017,9 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           groupId: target.groupId,
           resumedFromRunId: runId,
           ...(target.hasAllocatedWorktree ? { worktreeOwnerRunId: runId } : {}),
+          ...(target.task.outputSchema !== undefined
+            ? { outputSchemaDigest: subagentOutputSchemaDigest(target.task.outputSchema) }
+            : {}),
         },
         execution: {
           runtime: target.runtime,
@@ -1223,6 +1234,27 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           if (!isSubagentRunStateTerminal(prior.snapshot.state)) {
             throw new Error("Only terminal background subagent runs can be retried.");
           }
+          let priorOutputSchema: Readonly<Record<string, unknown>> | undefined;
+          if (prior.manifest.outputSchemaDigest !== undefined) {
+            if (!subagentStructuredOutputEnabled()) {
+              throw new Error(
+                "Cannot retry a structured-output helper while structured output is disabled.",
+              );
+            }
+            const resolvedSchema = input.backgroundRuntime.getOutputSchemaForRun?.(
+              prior.snapshot.runId,
+              scope,
+            );
+            if (
+              !resolvedSchema ||
+              subagentOutputSchemaDigest(resolvedSchema) !== prior.manifest.outputSchemaDigest
+            ) {
+              throw new Error(
+                "Cannot retry this helper because its original outputSchema is no longer available in memory (for example, after restart). Launch a new subagent with the schema instead.",
+              );
+            }
+            priorOutputSchema = resolvedSchema;
+          }
           const newRunId = safeId("run");
           const newChildId = safeId("child");
           const newGroupId = safeId("group");
@@ -1231,6 +1263,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             role: prior.snapshot.role,
             label: prior.snapshot.label,
             task: prior.manifest.task,
+            ...(priorOutputSchema ? { outputSchema: priorOutputSchema } : {}),
             capabilities: {
               workspaceRead: priorCaps.workspaceRead,
               workspaceWrite: priorCaps.workspaceWrite,
@@ -1274,6 +1307,27 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           if (!isSubagentRunStateTerminal(prior.snapshot.state)) {
             throw new Error("Only terminal background subagent runs can be resumed.");
           }
+          let priorOutputSchema: Readonly<Record<string, unknown>> | undefined;
+          if (prior.manifest.outputSchemaDigest !== undefined) {
+            if (!subagentStructuredOutputEnabled()) {
+              throw new Error(
+                "Cannot resume a structured-output helper while structured output is disabled.",
+              );
+            }
+            const resolvedSchema = input.backgroundRuntime.getOutputSchemaForRun?.(
+              prior.snapshot.runId,
+              scope,
+            );
+            if (
+              !resolvedSchema ||
+              subagentOutputSchemaDigest(resolvedSchema) !== prior.manifest.outputSchemaDigest
+            ) {
+              throw new Error(
+                "Cannot resume this helper because its original outputSchema is no longer available in memory (for example, after restart). Launch a new subagent with the schema instead.",
+              );
+            }
+            priorOutputSchema = resolvedSchema;
+          }
           let rawSeed =
             (await input.readPriorTranscript?.(action.runId).catch(() => undefined)) ??
             prior.terminalReport ??
@@ -1304,6 +1358,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             role: prior.snapshot.role,
             label: prior.snapshot.label,
             task: combinedTask,
+            ...(priorOutputSchema ? { outputSchema: priorOutputSchema } : {}),
             capabilities: {
               workspaceRead: priorCaps.workspaceRead,
               workspaceWrite: priorCaps.workspaceWrite,

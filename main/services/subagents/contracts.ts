@@ -9,6 +9,11 @@ import { isSubagentModelKey } from "./subagent-model-selection.js";
 import type { SubagentContextMode } from "./forked-context.js";
 import { normalizeSubagentModelText } from "./model-text.js";
 import { snapshotExactPlainRecord } from "../../shared/plain-record.js";
+import { subagentStructuredOutputEnabled } from "./feature-flag.js";
+import {
+  validateAndFreezeSubagentOutputSchema,
+  type SubagentStructuredOutputStatus,
+} from "./subagent-structured-output.js";
 
 export const MAX_SUBAGENT_TASKS_PER_CALL = 4;
 export const MAX_SUBAGENT_LAUNCHES_PER_GENERATION = 8;
@@ -86,6 +91,8 @@ export interface SubagentTaskRequest {
   effort?: GenerationThinkingLevel;
   /** Optional managed Git worktree isolation hint (`auto` default per D4). */
   worktree?: SubagentWorktreeRequest;
+  /** Optional ReDoS-safe JSON Schema (<= 16 KiB) requiring the child to call `submit_result`. */
+  outputSchema?: Readonly<Record<string, unknown>>;
 }
 
 export interface SubagentToolRequest {
@@ -102,6 +109,8 @@ export interface ParseSubagentToolRequestOptions {
   readonly allowExecution?: boolean;
   /** Default execution mode when `execution` is omitted and `allowExecution` is true. */
   readonly defaultExecution?: SubagentExecutionMode;
+  /** Permit per-task `outputSchema`. Defaults to `subagentStructuredOutputEnabled()`. */
+  readonly allowStructuredOutput?: boolean;
 }
 
 export type SubagentTaskStatus = "completed" | "failed" | "timed_out" | "interrupted";
@@ -114,6 +123,12 @@ export interface SubagentTaskResult {
   /** Present when the runner shortened a completed report or failed turn-limit partial findings. */
   summaryTruncated?: true;
   warning?: string;
+  /** Schema-validated, secret-redacted structured result submitted via `submit_result`. */
+  structuredOutput?: unknown;
+  /** Structured output compliance outcome when `outputSchema` was requested. */
+  structuredOutputStatus?: SubagentStructuredOutputStatus;
+  /** Canonical SHA-256 hex digest of the task's `outputSchema`. */
+  outputSchemaDigest?: string;
 }
 
 function hasDisallowedLabelCharacter(value: string): boolean {
@@ -473,6 +488,8 @@ export function parseSubagentToolRequest(
   options?: ParseSubagentToolRequestOptions,
 ): SubagentToolRequest {
   const allowExecution = options?.allowExecution === true;
+  const allowStructuredOutput =
+    (options?.allowStructuredOutput ?? true) && subagentStructuredOutputEnabled();
   const optionalKeys = allowExecution
     ? (["action", "context", "capabilities", "execution"] as const)
     : (["action", "context", "capabilities"] as const);
@@ -504,7 +521,7 @@ export function parseSubagentToolRequest(
     const task = snapshotExactPlainRecord(
       entry,
       ["role", "label", "task"],
-      ["capabilities", "maxTurns", "model", "effort", "worktree"],
+      ["capabilities", "maxTurns", "model", "effort", "worktree", "outputSchema"],
     );
     if (!task) throw new Error("Invalid subagent task fields.");
     if (typeof task.role !== "string" || !isSubagentRole(task.role)) {
@@ -521,6 +538,13 @@ export function parseSubagentToolRequest(
         (task.maxTurns as number) > MAX_SUBAGENT_REQUESTED_TURNS)) {
       throw new Error("Invalid subagent turn budget.");
     }
+    let outputSchema: Readonly<Record<string, unknown>> | undefined;
+    if (Object.prototype.hasOwnProperty.call(task, "outputSchema") && task.outputSchema !== undefined) {
+      if (!allowStructuredOutput) {
+        throw new Error("Subagent structured output (outputSchema) is unavailable.");
+      }
+      outputSchema = validateAndFreezeSubagentOutputSchema(task.outputSchema).schema;
+    }
     return {
       role: task.role,
       label: boundedText(task.label, "label", MAX_SUBAGENT_LABEL_CHARS),
@@ -532,6 +556,7 @@ export function parseSubagentToolRequest(
       effort: task.effort as GenerationThinkingLevel | undefined,
       worktree:
         task.worktree === undefined ? undefined : parseSubagentWorktreeRequest(task.worktree),
+      outputSchema,
     };
   });
   const inferredCapabilities = suppliedCapabilities
@@ -570,6 +595,7 @@ export function parseSubagentToolRequest(
         ...(task.model === undefined ? {} : { model: task.model }),
         ...(task.effort === undefined ? {} : { effort: task.effort }),
         ...(task.worktree === undefined ? {} : { worktree: task.worktree }),
+        ...(task.outputSchema === undefined ? {} : { outputSchema: task.outputSchema }),
       };
     }),
   };

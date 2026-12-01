@@ -13,9 +13,15 @@ import type { WorkspacePermission } from "../types.js";
 import type { SubagentAuthorityV2 } from "./authority-v2.js";
 import {
   BackgroundSubagentLifecycleV2,
+  MAX_BACKGROUND_TERMINAL_REPORT_CHARS_V2,
   type BackgroundSubagentRunV2,
   type BackgroundSubagentStoreV2,
 } from "./background-lifecycle-v2.js";
+import { subagentBackgroundEnabled, subagentStructuredOutputEnabled } from "./feature-flag.js";
+import {
+  formatBackgroundStructuredReport,
+  validateAndFreezeSubagentOutputSchema,
+} from "./subagent-structured-output.js";
 import {
   BackgroundSubagentCoordinatorV2,
   type BackgroundSubagentChildOutcomeV2,
@@ -24,7 +30,6 @@ import {
 import type { SubagentReadToolName } from "./capability-profile.js";
 import type { SubagentRuntimeChild } from "./child-agent-runtime.js";
 import type { SubagentTaskRequest, SubagentTaskResult } from "./contracts.js";
-import { subagentBackgroundEnabled } from "./feature-flag.js";
 import {
   cloneSubagentContextMessages,
   createFreshSubagentContext,
@@ -181,11 +186,29 @@ function outcomeFromTaskResult(result: SubagentTaskResult): BackgroundSubagentCh
         : outcome === "interrupted"
           ? "Background work interrupted."
           : "Background work failed.";
+  let report: string | undefined = result.summary || undefined;
+  let reportTruncated = result.summaryTruncated === true;
+  if (
+    outcome === "completed" &&
+    result.structuredOutputStatus === "valid" &&
+    result.structuredOutput !== undefined
+  ) {
+    const formatted = formatBackgroundStructuredReport(
+      result.summary,
+      result.structuredOutput,
+      MAX_BACKGROUND_TERMINAL_REPORT_CHARS_V2,
+    );
+    report = formatted.report;
+    reportTruncated = formatted.reportTruncated || reportTruncated;
+  }
   return {
     outcome,
-    ...(result.summary ? { report: result.summary } : {}),
-    ...(result.summaryTruncated ? { reportTruncated: true } : {}),
+    ...(report ? { report } : {}),
+    ...(reportTruncated ? { reportTruncated: true } : {}),
     activity: outcome === "completed" ? defaultActivity : (result.warning ?? defaultActivity),
+    ...(result.structuredOutputStatus === undefined
+      ? {}
+      : { structuredOutputStatus: result.structuredOutputStatus }),
   };
 }
 
@@ -208,6 +231,32 @@ export function createBackgroundSubagentRuntimeV2(
   const pendingExecution = new Map<string, BackgroundSubagentExecutionContextV2>();
   const activeAuthorities = new Map<string, SubagentAuthorityV2>();
   const handles = new Map<string, BackgroundLiveChildHandle>();
+  const outputSchemasByRunId = new Map<
+    string,
+    {
+      readonly chatId: string;
+      readonly workspaceId: string;
+      readonly schema: Readonly<Record<string, unknown>>;
+      readonly digest: string;
+    }
+  >();
+  const MAX_RETAINED_OUTPUT_SCHEMAS = 128;
+  const rememberOutputSchema = (
+    runId: string,
+    entry: {
+      readonly chatId: string;
+      readonly workspaceId: string;
+      readonly schema: Readonly<Record<string, unknown>>;
+      readonly digest: string;
+    },
+  ) => {
+    outputSchemasByRunId.delete(runId);
+    outputSchemasByRunId.set(runId, entry);
+    if (outputSchemasByRunId.size > MAX_RETAINED_OUTPUT_SCHEMAS) {
+      const oldest = outputSchemasByRunId.keys().next().value;
+      if (oldest !== undefined) outputSchemasByRunId.delete(oldest);
+    }
+  };
 
   const backgroundStore =
     dependencies.store.selection === "v2" ? dependencies.store.background : undefined;
@@ -509,10 +558,45 @@ export function createBackgroundSubagentRuntimeV2(
       if (pendingExecution.has(runId)) {
         throw new Error("Background subagent is already active.");
       }
-      pendingExecution.set(runId, input.execution);
+      let prepared = input.prepared;
+      let execution = input.execution;
+      if (input.execution.request.outputSchema !== undefined) {
+        if (!subagentStructuredOutputEnabled()) {
+          throw new Error("Subagent structured output (outputSchema) is unavailable.");
+        }
+        const validated = validateAndFreezeSubagentOutputSchema(
+          input.execution.request.outputSchema,
+        );
+        if (
+          prepared.outputSchemaDigest !== undefined &&
+          prepared.outputSchemaDigest !== validated.digest
+        ) {
+          throw new Error("Prepared background subagent outputSchemaDigest does not match outputSchema.");
+        }
+        prepared = { ...prepared, outputSchemaDigest: validated.digest };
+        execution = {
+          ...execution,
+          request: {
+            ...execution.request,
+            outputSchema: validated.schema,
+          },
+        };
+        rememberOutputSchema(runId, {
+          chatId: prepared.authority.chatId,
+          workspaceId: prepared.authority.workspaceId,
+          schema: validated.schema,
+          digest: validated.digest,
+        });
+      } else if (prepared.outputSchemaDigest !== undefined) {
+        throw new Error(
+          "Prepared background subagent declared outputSchemaDigest without outputSchema.",
+        );
+      }
+      pendingExecution.set(runId, execution);
       try {
-        return await runtime.coordinator.launch(input.prepared);
+        return await runtime.coordinator.launch(prepared);
       } catch (error) {
+        outputSchemasByRunId.delete(runId);
         if (
           input.execution.hasAllocatedWorktree &&
           dependencies.worktreeManager &&
@@ -524,6 +608,24 @@ export function createBackgroundSubagentRuntimeV2(
       } finally {
         pendingExecution.delete(runId);
       }
+    },
+
+    getOutputSchemaForRun(
+      runId: string,
+      scope: { readonly chatId: string; readonly workspaceId: string },
+    ): Readonly<Record<string, unknown>> | undefined {
+      if (
+        !isSafeSubagentIdentifier(runId) ||
+        !isSafeSubagentIdentifier(scope.chatId) ||
+        !isSafeSubagentIdentifier(scope.workspaceId)
+      ) {
+        return undefined;
+      }
+      const entry = outputSchemasByRunId.get(runId);
+      if (!entry || entry.chatId !== scope.chatId || entry.workspaceId !== scope.workspaceId) {
+        return undefined;
+      }
+      return entry.schema;
     },
 
     async hasRun(runId: string): Promise<boolean> {
@@ -1029,6 +1131,9 @@ export function createBackgroundSubagentRuntimeV2(
     async chatDeleted(chatId: string): Promise<number> {
       if (!isSafeSubagentIdentifier(chatId)) return 0;
       dependencies.escalationRegistry?.cancelChat(chatId);
+      for (const [runId, entry] of outputSchemasByRunId) {
+        if (entry.chatId === chatId) outputSchemasByRunId.delete(runId);
+      }
       for (const [runId, authority] of activeAuthorities) {
         if (authority.chatId === chatId) activeAuthorities.delete(runId);
       }
@@ -1043,6 +1148,9 @@ export function createBackgroundSubagentRuntimeV2(
     async workspaceRevoked(workspaceId: string): Promise<number> {
       if (!isSafeSubagentIdentifier(workspaceId)) return 0;
       dependencies.escalationRegistry?.cancelWorkspace(workspaceId);
+      for (const [runId, entry] of outputSchemasByRunId) {
+        if (entry.workspaceId === workspaceId) outputSchemasByRunId.delete(runId);
+      }
       for (const [runId, authority] of activeAuthorities) {
         if (authority.workspaceId === workspaceId) activeAuthorities.delete(runId);
       }
@@ -1053,6 +1161,7 @@ export function createBackgroundSubagentRuntimeV2(
 
     abortAll(): void {
       dependencies.escalationRegistry?.cancelAll();
+      outputSchemasByRunId.clear();
       activeAuthorities.clear();
       const reason = new Error("Background subagent runtime is shutting down.");
       for (const handle of handles.values()) {

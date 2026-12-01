@@ -69,6 +69,13 @@ export {
   prepareHybridBackgroundRunGrants,
   wrapBackgroundNeedsAttentionApproval,
 } from "../../../main/services/subagents/subagent-hybrid-approvals.js";
+export {
+  createSubagentStructuredOutputCollector,
+  createSubagentSubmitResultTool,
+  formatBackgroundStructuredReport,
+  subagentOutputSchemaDigest,
+  validateAndFreezeSubagentOutputSchema,
+} from "../../../main/services/subagents/subagent-structured-output.js";
 export { BOT_SUBAGENT_LIMIT_REACHED_RESULT } from "../../../main/services/subagents/subagent-supervisor-core.js";
 
 export * from "./app-controls.ts";

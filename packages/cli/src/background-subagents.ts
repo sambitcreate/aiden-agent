@@ -466,6 +466,8 @@ export function createCliBackgroundSubagents(
       return runtime.chatDeleted(chatId);
     },
 
+    getOutputSchemaForRun: runtime.getOutputSchemaForRun,
+
     async markNoticeDelivered(
       runId: string,
       scope: { chatId: string; workspaceId: string },

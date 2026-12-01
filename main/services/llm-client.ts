@@ -387,6 +387,7 @@ import {
 } from "./subagents/eligibility.js";
 import {
   subagentBackgroundEnabled,
+  subagentStructuredOutputEnabled,
   subagentChildMcpEnabled,
   subagentChildMcpMutationsEnabled,
   subagentChildDelegationEnabled,
@@ -1881,6 +1882,11 @@ async function prepareGeneration(
     options.goalRound !== true &&
     !assistantMode &&
     subagentRunStore.selection === "v2";
+  const subagentStructuredOutputAvailable =
+    !botContext &&
+    !chat.botId &&
+    subagentRunStore.selection === "v2" &&
+    subagentStructuredOutputEnabled();
   let subagentProjector: SubagentEventProjector | undefined;
   const subagentPersistence =
     allowSubagents && workspace && folderPath
@@ -2116,6 +2122,7 @@ async function prepareGeneration(
           inheritedCeiling: subagentReadCeiling,
           allowExecution: subagentBackgroundAvailable,
           defaultExecution: subagentBackgroundAvailable ? "background" : "foreground",
+          allowStructuredOutput: subagentStructuredOutputAvailable,
           launchBackgroundBatch: subagentBackgroundBridge?.launchBackgroundBatch,
           manageAction: subagentBackgroundBridge?.manage,
           ...(subagentEscalationsEligible
@@ -2535,6 +2542,7 @@ async function prepareGeneration(
                 modelChoiceDeclared: subagentModelPolicy?.overridesAllowed === true,
                 worktreeDeclared: !botContext && subagentWorktreeEnabled(),
                 backgroundDeclared: subagentBackgroundAvailable,
+                structuredOutputDeclared: subagentStructuredOutputAvailable,
               },
             )
         : undefined,

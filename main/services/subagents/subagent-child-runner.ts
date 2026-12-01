@@ -62,6 +62,13 @@ import type {
   SubagentMcpMutationGateV2,
 } from "./subagent-mcp-mutation.js";
 import type { SubagentShellGateV2, SubagentShellToolBindingV2 } from "./subagent-shell.js";
+import { subagentStructuredOutputEnabled } from "./feature-flag.js";
+import {
+  createSubagentStructuredOutputCollector,
+  createSubagentSubmitResultTool,
+  SUBMIT_RESULT_TOOL_NAME,
+  type SubagentStructuredOutputCollector,
+} from "./subagent-structured-output.js";
 
 import { SUBAGENT_PARTIAL_WORK_NOTE, SUBAGENT_TIME_LIMIT_WARNING, type SubagentTimeLimit, DEFAULT_SUBAGENT_CHILD_DEADLINE_MS, DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS, MAX_SUBAGENT_CHILD_TURNS, MAX_SUBAGENT_CHILD_TOOL_CALLS, MAX_SUBAGENT_CHILD_EVENTS, MAX_SUBAGENT_CHILD_OUTPUT_CHARS, MAX_SUBAGENT_CHILD_PROTOCOL_CHARS } from "./subagent-child-policy.js";
 export * from "./subagent-child-policy.js";
@@ -527,6 +534,25 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
 
   let child: SubagentRuntimeChild | undefined;
   let reportingWarning: string | undefined;
+  let structuredOutputCollector: SubagentStructuredOutputCollector | undefined;
+  let submitResultTool: AgentTool | undefined;
+  if (input.request.outputSchema !== undefined) {
+    if (!subagentStructuredOutputEnabled()) {
+      throw new Error("Subagent structured output (outputSchema) is unavailable.");
+    }
+    structuredOutputCollector = createSubagentStructuredOutputCollector(input.request.outputSchema);
+    submitResultTool = createSubagentSubmitResultTool(structuredOutputCollector, {
+      isReportingTurn: () => reportingWarning !== undefined,
+    });
+  }
+  const withStructuredMeta = (base: SubagentTaskResult): SubagentTaskResult => {
+    if (!structuredOutputCollector) return base;
+    return {
+      ...base,
+      structuredOutputStatus: structuredOutputCollector.status,
+      outputSchemaDigest: structuredOutputCollector.digest,
+    };
+  };
   const contactSupervisorTool =
     input.contactSupervisor &&
     input.v2Authority &&
@@ -579,7 +605,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       ) {
         reportCleanupFailure(input);
       }
-      return timedOutResult(input.request, policy.timeLimit);
+      return withStructuredMeta(timedOutResult(input.request, policy.timeLimit));
     }
     if (constructionOutcome.kind === "failed") throw constructionOutcome.error;
 
@@ -717,6 +743,12 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
     ) {
       childTools.push(contactSupervisorTool);
     }
+    if (submitResultTool) {
+      if (childTools.some((tool) => tool.name === SUBMIT_RESULT_TOOL_NAME)) {
+        throw new Error("Subagent submit_result tool name collision.");
+      }
+      childTools.push(submitResultTool);
+    }
     let turns = 0;
     let toolCalls = 0;
     if (input.executeNested) {
@@ -733,7 +765,9 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
         createSubagentTool(
           {
             execute: (params: unknown, signal?: AbortSignal) => {
-              const request = parseSubagentToolRequest(params);
+              const request = parseSubagentToolRequest(params, {
+                allowStructuredOutput: false,
+              });
               const yieldInference = child?.withoutInferenceLease;
               if (!yieldInference) {
                 throw new Error("Nested delegation cannot release parent inference capacity.");
@@ -758,6 +792,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
           authority.capabilities.shell,
           false,
           input.nestedModelOptions,
+          { structuredOutputDeclared: false },
         ),
       );
     }
@@ -788,6 +823,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
             scope.tools.some((tool) => tool.effect === "mutating"),
           ) === true,
         delegation: input.executeNested !== undefined,
+        ...(structuredOutputCollector ? { structuredOutputRequired: true } : {}),
         permission: input.permission,
       }),
       tools: childTools,
@@ -857,7 +893,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
     if (deadlineElapsed()) {
       input.transcript?.cancelling();
       child.cancel(new Error("Subagent child deadline exceeded."));
-      return timedOutResult(input.request, policy.timeLimit);
+      return withStructuredMeta(timedOutResult(input.request, policy.timeLimit));
     }
     if (input.signal?.aborted) {
       input.transcript?.cancelling();
@@ -1071,7 +1107,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       // A stopped helper hands its settled partial work to the supervisor,
       // which keeps it under the stop or time-limit status it decides.
       const partial = partialWork();
-      if (partial) return withPartial(interruptedResult(), partial);
+      if (partial) return withStructuredMeta(withPartial(interruptedResult(), partial));
       throwIfParentAborted(input.signal);
       throw new Error("Parent generation cancelled.");
     }
@@ -1083,40 +1119,65 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
         child.markCleanupPending?.();
         reportCleanupFailure(input);
       }
-      return withPartial(timedOutResult(input.request, policy.timeLimit));
+      return withStructuredMeta(withPartial(timedOutResult(input.request, policy.timeLimit)));
     }
     if (input.signal?.aborted) {
       const partial = partialWork();
-      if (partial) return withPartial(interruptedResult(), partial);
+      if (partial) return withStructuredMeta(withPartial(interruptedResult(), partial));
     }
     throwIfParentAborted(input.signal);
     // Every unfinished ending hands over the settled partial work. Source paths
     // stay useful to the parent; the renderer projector applies its stricter
-    // snapshot/path policy separately.
-    if (limitWarning) return withPartial(safeFailure(input.request, limitWarning));
-    if (outcome.kind === "failed") return withPartial(safeFailure(input.request));
+    // snapshot/path policy separately. Never upgrade incomplete runs to completed
+    // even if an earlier submit_result call succeeded.
+    if (limitWarning) return withStructuredMeta(withPartial(safeFailure(input.request, limitWarning)));
+    if (outcome.kind === "failed") return withStructuredMeta(withPartial(safeFailure(input.request)));
     if (outcome.runtimeOutcome.kind === "host_failed") {
-      return withPartial(safeFailure(input.request));
+      return withStructuredMeta(withPartial(safeFailure(input.request)));
     }
     if (outcome.runtimeOutcome.kind === "provider_failed") {
-      return withPartial(safeFailure(
+      return withStructuredMeta(withPartial(safeFailure(
         input.request,
         outcome.runtimeOutcome.reason === "output-limit"
           ? "The child reached its output limit."
           : SAFE_CHILD_PROVIDER_FAILURE,
-      ));
+      )));
     }
-    if (outcome.runtimeOutcome.kind === "app_cancelled") return withPartial(interruptedResult());
-    if (terminalError) return withPartial(safeFailure(input.request, terminalError));
-    if (terminalAborted) return withPartial(interruptedResult());
+    if (outcome.runtimeOutcome.kind === "app_cancelled") return withStructuredMeta(withPartial(interruptedResult()));
+    if (terminalError) return withStructuredMeta(withPartial(safeFailure(input.request, terminalError)));
+    if (terminalAborted) return withStructuredMeta(withPartial(interruptedResult()));
     if (reportingWarning) {
       if (!observedTerminalAssistant || !terminalOutput.trim()) {
-        return withPartial(safeFailure(
+        return withStructuredMeta(withPartial(safeFailure(
           input.request,
           `${reportingWarning} The child did not provide a final text report.`,
-        ));
+        )));
       }
-      return withPartial(safeFailure(input.request, reportingWarning));
+      return withStructuredMeta(withPartial(safeFailure(input.request, reportingWarning)));
+    }
+    if (structuredOutputCollector) {
+      if (structuredOutputCollector.status !== "valid") {
+        const schemaWarning =
+          structuredOutputCollector.status === "invalid"
+            ? `The child did not submit a valid structured result matching outputSchema (${structuredOutputCollector.lastError ?? "validation failed"}).`
+            : "The child finished without calling submit_result to provide a valid structured result matching outputSchema.";
+        return withStructuredMeta(withPartial(safeFailure(input.request, schemaWarning)));
+      }
+      if (!observedTerminalAssistant) {
+        return withStructuredMeta(withPartial(safeFailure(
+          input.request,
+          "The child completed without a terminal assistant turn.",
+        )));
+      }
+      return {
+        role: input.request.role,
+        label: input.request.label,
+        status: "completed",
+        ...projectSubagentCompletedSummary(terminalOutput.trim() || "Submitted structured result."),
+        structuredOutput: structuredOutputCollector.value,
+        structuredOutputStatus: "valid",
+        outputSchemaDigest: structuredOutputCollector.digest,
+      };
     }
     if (!observedTerminalAssistant || !terminalOutput.trim()) {
       return withPartial(safeFailure(

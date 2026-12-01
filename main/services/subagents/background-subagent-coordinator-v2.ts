@@ -9,6 +9,7 @@ import {
   type BackgroundSubagentRunV2,
   type BackgroundSubagentTerminalStateV2,
 } from "./background-lifecycle-v2.js";
+import type { SubagentStructuredOutputStatus } from "./subagent-structured-output.js";
 
 const TERMINAL = new Set<SubagentRunStateV2>([
   "completed",
@@ -28,6 +29,8 @@ export interface PreparedBackgroundSubagentRunV2 {
   readonly resumedFromRunId?: string;
   /** Set ONLY by foreground-to-background detach when adopting the foreground run's worktree. */
   readonly worktreeOwnerRunId?: string;
+  /** Canonical SHA-256 hex digest of the task's validated outputSchema; raw schema is never persisted. */
+  readonly outputSchemaDigest?: string;
 }
 
 export interface BackgroundSubagentChildStartV2 {
@@ -43,6 +46,7 @@ export interface BackgroundSubagentChildOutcomeV2 {
   readonly reportTruncated?: boolean;
   readonly activity?: string;
   readonly worktreeSummary?: BackgroundSubagentRunV2["snapshot"]["worktreeSummary"];
+  readonly structuredOutputStatus?: SubagentStructuredOutputStatus;
 }
 
 export interface BackgroundSubagentCoordinatorDependenciesV2<Child> {
@@ -573,6 +577,7 @@ export class BackgroundSubagentCoordinatorV2<Child> {
                 report: childOutcome?.report,
                 reportTruncated: childOutcome?.reportTruncated,
                 worktreeSummary: childOutcome?.worktreeSummary,
+                structuredOutputStatus: childOutcome?.structuredOutputStatus,
               },
             );
             this.emitTerminal(entry, entry.run);

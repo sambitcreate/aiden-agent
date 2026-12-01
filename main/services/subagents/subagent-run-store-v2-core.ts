@@ -57,6 +57,11 @@ import {
   type BackgroundSubagentRunV2,
   type BackgroundSubagentStoreV2,
 } from "./background-lifecycle-v2.js";
+import {
+  isSubagentOutputSchemaDigest,
+  isSubagentStructuredOutputStatus,
+  type SubagentStructuredOutputStatus,
+} from "./subagent-structured-output.js";
 
 const STORE_VERSION = 2 as const;
 const MIGRATION_ADAPTER_VERSION = 1 as const;
@@ -76,6 +81,10 @@ export interface NativeSubagentPrivateRunManifestV2 {
   /** Persisted for audit/drift checks only. Retry must always resolve a fresh grant. */
   reusableAuthority: false;
   authority: SubagentAuthorityV2;
+  /** Canonical SHA-256 hex digest of the task's outputSchema; raw schema is never persisted. */
+  outputSchemaDigest?: string;
+  /** Terminal structured output compliance outcome; payloads are never persisted in manifests. */
+  structuredOutputStatus?: SubagentStructuredOutputStatus;
 }
 
 export type MutableSubagentPrivateRunManifestV2 =
@@ -230,18 +239,22 @@ function parseImportedManifest(value: Record<string, unknown>): ImportedSubagent
 
 function parseNativeManifest(value: Record<string, unknown>): NativeSubagentPrivateRunManifestV2 | undefined {
   if (
-    !hasExactKeys(value, [
-      "version",
-      "provenance",
-      "runId",
-      "generationId",
-      "childId",
-      "chatId",
-      "workspaceId",
-      "task",
-      "reusableAuthority",
-      "authority",
-    ]) ||
+    !hasExactKeys(
+      value,
+      [
+        "version",
+        "provenance",
+        "runId",
+        "generationId",
+        "childId",
+        "chatId",
+        "workspaceId",
+        "task",
+        "reusableAuthority",
+        "authority",
+      ],
+      ["outputSchemaDigest", "structuredOutputStatus"],
+    ) ||
     value.version !== STORE_VERSION ||
     value.provenance !== "v2_native" ||
     value.reusableAuthority !== false ||
@@ -249,7 +262,11 @@ function parseNativeManifest(value: Record<string, unknown>): NativeSubagentPriv
     typeof value.task !== "string" ||
     value.task.length === 0 ||
     value.task.length > 240 ||
-    value.task.includes("\0")
+    value.task.includes("\0") ||
+    (value.outputSchemaDigest !== undefined && !isSubagentOutputSchemaDigest(value.outputSchemaDigest)) ||
+    (value.structuredOutputStatus !== undefined &&
+      (!isSubagentStructuredOutputStatus(value.structuredOutputStatus) ||
+        value.outputSchemaDigest === undefined))
   ) {
     return undefined;
   }
@@ -266,7 +283,35 @@ function parseNativeManifest(value: Record<string, unknown>): NativeSubagentPriv
     task: value.task,
     reusableAuthority: false,
     authority,
+    ...(value.outputSchemaDigest === undefined
+      ? {}
+      : { outputSchemaDigest: value.outputSchemaDigest }),
+    ...(value.structuredOutputStatus === undefined
+      ? {}
+      : { structuredOutputStatus: value.structuredOutputStatus }),
   };
+}
+
+function manifestProgressesValidly(
+  existing: MutableSubagentPrivateRunManifestV2,
+  next: MutableSubagentPrivateRunManifestV2,
+  nextIsTerminal: boolean,
+): boolean {
+  if (existing.provenance !== "v2_native" || next.provenance !== "v2_native") {
+    return isDeepStrictEqual(existing, next);
+  }
+  const { structuredOutputStatus: existingStatus, ...existingImmutable } = existing;
+  const { structuredOutputStatus: nextStatus, ...nextImmutable } = next;
+  if (!isDeepStrictEqual(existingImmutable, nextImmutable)) {
+    return false;
+  }
+  if (existingStatus === nextStatus) return true;
+  return (
+    existingStatus === undefined &&
+    nextStatus !== undefined &&
+    existing.outputSchemaDigest !== undefined &&
+    nextIsTerminal
+  );
 }
 
 const NATIVE_MANIFEST_AUTHORITY_DIGESTS = new WeakMap<
@@ -941,6 +986,12 @@ export function createSubagentRunStoreV2(
       task: run.manifest.task,
       reusableAuthority: false,
       authority: run.manifest.authority,
+      ...(run.manifest.outputSchemaDigest === undefined
+        ? {}
+        : { outputSchemaDigest: run.manifest.outputSchemaDigest }),
+      ...(run.structuredOutputStatus === undefined
+        ? {}
+        : { structuredOutputStatus: run.structuredOutputStatus }),
     };
   }
 
@@ -1004,7 +1055,11 @@ export function createSubagentRunStoreV2(
               !existingSnapshot ||
               !existingManifest ||
               !sameSubagentRunSnapshotIdentity(existingSnapshot, run.snapshot) ||
-              !isDeepStrictEqual(existingManifest, manifest) ||
+              !manifestProgressesValidly(
+                existingManifest,
+                manifest,
+                !SUBAGENT_V2_ACTIVE_STATES.has(run.snapshot.state),
+              ) ||
               !progresses
             ) {
               throw new Error("Background lifecycle identity or progression changed.");
@@ -1141,7 +1196,14 @@ export function createSubagentRunStoreV2(
           const existing = indexes.snapshotsByRunId.get(snapshot.runId);
           if (existing) {
             const existingManifest = indexes.manifestsByRunId.get(snapshot.runId)!;
-            if (!sameSubagentRunSnapshotIdentity(existing, snapshot) || !isDeepStrictEqual(existingManifest, manifest)) {
+            if (
+              !sameSubagentRunSnapshotIdentity(existing, snapshot) ||
+              !manifestProgressesValidly(
+                existingManifest,
+                manifest,
+                !SUBAGENT_V2_ACTIVE_STATES.has(snapshot.state),
+              )
+            ) {
               throw new Error("Subagent V2 run identity or authority cannot change.");
             }
             if (snapshot.revision <= existing.revision) {

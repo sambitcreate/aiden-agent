@@ -18,6 +18,11 @@ import {
   type SubagentAuthorityV2,
 } from "./authority-v2.js";
 import { sanitizeSubagentText } from "./safe-text.js";
+import {
+  isSubagentOutputSchemaDigest,
+  isSubagentStructuredOutputStatus,
+  type SubagentStructuredOutputStatus,
+} from "./subagent-structured-output.js";
 
 export const MAX_BACKGROUND_EVENTS_V2 = 128;
 export const MAX_BACKGROUND_STEERS_V2 = 16;
@@ -112,6 +117,8 @@ export interface BackgroundSubagentRunV2 {
     acceptedAt: number;
     task: string;
     authority: SubagentAuthorityV2;
+    /** Canonical SHA-256 hex digest of the task's outputSchema; raw schema is never persisted. */
+    outputSchemaDigest?: string;
   };
   snapshot: SubagentRunSnapshotV2;
   events: BackgroundSubagentEventV2[];
@@ -130,6 +137,8 @@ export interface BackgroundSubagentRunV2 {
    * `resume` or `retry` (which do not inherit ancestor worktree ownership).
    */
   worktreeOwnerRunId?: string;
+  /** Terminal structured output compliance outcome when `outputSchemaDigest` was set. */
+  structuredOutputStatus?: SubagentStructuredOutputStatus;
 }
 
 export interface BackgroundSubagentCompleteOptionsV2 {
@@ -138,6 +147,7 @@ export interface BackgroundSubagentCompleteOptionsV2 {
   reportTruncated?: boolean;
   noticeDelivered?: boolean;
   worktreeSummary?: SubagentWorktreeSummary;
+  structuredOutputStatus?: SubagentStructuredOutputStatus;
 }
 
 export interface BackgroundSubagentStoreV2 {
@@ -193,15 +203,21 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
         "groupId",
         "resumedFromRunId",
         "worktreeOwnerRunId",
+        "structuredOutputStatus",
       ],
     ) ||
     value.version !== 2 ||
     !record(value.manifest) ||
-    !exact(value.manifest, ["version", "execution", "context", "reusableAuthority", "acceptedAt", "task", "authority"]) ||
+    !exact(
+      value.manifest,
+      ["version", "execution", "context", "reusableAuthority", "acceptedAt", "task", "authority"],
+      ["outputSchemaDigest"],
+    ) ||
     value.manifest.version !== 2 || value.manifest.execution !== "background" ||
     value.manifest.context !== "fresh" || value.manifest.reusableAuthority !== false ||
     typeof value.manifest.acceptedAt !== "number" || !Number.isFinite(value.manifest.acceptedAt) || value.manifest.acceptedAt < 0 ||
     !bounded(value.manifest.task, MAX_BACKGROUND_TASK_PREVIEW_CHARS_V2) || sanitizeSubagentText(value.manifest.task) !== value.manifest.task ||
+    (value.manifest.outputSchemaDigest !== undefined && !isSubagentOutputSchemaDigest(value.manifest.outputSchemaDigest)) ||
     !Array.isArray(value.events) || value.events.length < 1 || value.events.length > MAX_BACKGROUND_EVENTS_V2 ||
     !Array.isArray(value.steering) || value.steering.length > MAX_BACKGROUND_STEERS_V2 ||
     !Number.isSafeInteger(value.waitCount) || (value.waitCount as number) < 0 || (value.waitCount as number) > MAX_BACKGROUND_WAITS_V2 ||
@@ -232,7 +248,11 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
         value.resumedFromRunId === snapshot.runId)) ||
     (value.worktreeOwnerRunId !== undefined &&
       (!isSafeSubagentIdentifier(value.worktreeOwnerRunId) ||
-        value.worktreeOwnerRunId === snapshot.runId))
+        value.worktreeOwnerRunId === snapshot.runId)) ||
+    (value.structuredOutputStatus !== undefined &&
+      (!isTerminal ||
+        value.manifest.outputSchemaDigest === undefined ||
+        !isSubagentStructuredOutputStatus(value.structuredOutputStatus)))
   ) {
     return undefined;
   }
@@ -260,7 +280,18 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
   }
   return {
     version: 2,
-    manifest: { version: 2, execution: "background", context: "fresh", reusableAuthority: false, acceptedAt: value.manifest.acceptedAt, task: value.manifest.task, authority },
+    manifest: {
+      version: 2,
+      execution: "background",
+      context: "fresh",
+      reusableAuthority: false,
+      acceptedAt: value.manifest.acceptedAt,
+      task: value.manifest.task,
+      authority,
+      ...(value.manifest.outputSchemaDigest === undefined
+        ? {}
+        : { outputSchemaDigest: value.manifest.outputSchemaDigest }),
+    },
     snapshot,
     events,
     steering,
@@ -274,6 +305,9 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
     ...(value.worktreeOwnerRunId === undefined
       ? {}
       : { worktreeOwnerRunId: value.worktreeOwnerRunId }),
+    ...(value.structuredOutputStatus === undefined
+      ? {}
+      : { structuredOutputStatus: value.structuredOutputStatus }),
   };
 }
 
@@ -555,6 +589,7 @@ export class BackgroundSubagentLifecycleV2 {
     groupId?: string;
     resumedFromRunId?: string;
     worktreeOwnerRunId?: string;
+    outputSchemaDigest?: string;
   }): Promise<{
     accepted: true;
     runId: string;
@@ -573,7 +608,9 @@ export class BackgroundSubagentLifecycleV2 {
           input.resumedFromRunId === authority.runId)) ||
       (input.worktreeOwnerRunId !== undefined &&
         (!isSafeSubagentIdentifier(input.worktreeOwnerRunId) ||
-          input.worktreeOwnerRunId === authority.runId))
+          input.worktreeOwnerRunId === authority.runId)) ||
+      (input.outputSchemaDigest !== undefined &&
+        !isSubagentOutputSchemaDigest(input.outputSchemaDigest))
     ) {
       throw new Error("Invalid background launch metadata.");
     }
@@ -611,6 +648,9 @@ export class BackgroundSubagentLifecycleV2 {
         acceptedAt,
         task: taskPreview,
         authority,
+        ...(input.outputSchemaDigest === undefined
+          ? {}
+          : { outputSchemaDigest: input.outputSchemaDigest }),
       },
       snapshot: parsedSnapshot,
       events: [],
@@ -850,6 +890,17 @@ export class BackgroundSubagentLifecycleV2 {
       delete run.reportTruncated;
     }
     run.noticeDelivered = options.noticeDelivered === true;
+    if (options.structuredOutputStatus !== undefined) {
+      if (
+        run.manifest.outputSchemaDigest === undefined ||
+        !isSubagentStructuredOutputStatus(options.structuredOutputStatus)
+      ) {
+        throw new Error("Invalid background structured output status.");
+      }
+      run.structuredOutputStatus = options.structuredOutputStatus;
+    } else {
+      delete run.structuredOutputStatus;
+    }
     if (options.worktreeSummary !== undefined) {
       const parsedSummary = parseSubagentWorktreeSummary(options.worktreeSummary);
       if (!parsedSummary) {

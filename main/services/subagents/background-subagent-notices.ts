@@ -173,6 +173,9 @@ export function buildSubagentNoticeText(
     const headerLines = [
       `Helper “${label}” (runId: ${run.snapshot.runId}, role: ${run.snapshot.role}) ${statePhrase(run.snapshot.state)}.`,
     ];
+    if (run.structuredOutputStatus !== undefined) {
+      headerLines.push(`Structured output: ${run.structuredOutputStatus}.`);
+    }
     if (run.snapshot.worktreeSummary) {
       const wt = run.snapshot.worktreeSummary;
       const details = [
