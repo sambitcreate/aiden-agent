@@ -36,6 +36,7 @@ import {
 } from "../lib/media-recorder-stop";
 import { startPillAppearanceSync } from "../lib/pill-appearance";
 import { createVoiceRecorder, PcmRecorder, recorderStopTailMs } from "../lib/pcm-recorder";
+import { CLOUD_MAX_RECORDING_MS } from "../lib/cloud-transcription-chunks";
 import { GeminiLiveCapture, type LiveTranscriptSnapshot } from "../lib/live-pcm-capture";
 import { LocalLivePreview } from "../lib/local-live-preview";
 import { LiveTranscriptTail } from "./live-transcript-tail";
@@ -82,6 +83,8 @@ interface ActiveRecording {
   startedAt: number;
   /** Shows "Loading model…" when an on-device load outlasts the grace period. */
   slowLoad?: SlowModelLoadNotice;
+  /** Stops a cloud recording at the same 30-minute limit as on-device capture. */
+  limitTimer?: ReturnType<typeof setTimeout>;
   /** History is on and keeps these recordings (from the coordinator's "recording"). */
   historyCapture?: DictationHistoryAudioPolicy;
 }
@@ -205,6 +208,8 @@ export function PillApp() {
   const releaseRecording = React.useCallback(
     (active: ActiveRecording) => {
       stopWaveform();
+      if (active.limitTimer) clearTimeout(active.limitTimer);
+      active.limitTimer = undefined;
       active.localPreview?.stop();
       if (active.recorder instanceof PcmRecorder) active.recorder.dispose();
       active.stream.getTracks().forEach((track) => track.stop());
@@ -353,6 +358,9 @@ export function PillApp() {
           recorder.ondataavailable = (event) => {
             if (event.data.size > 0) active.chunks.push(event.data);
           };
+          active.limitTimer = setTimeout(() => {
+            void dictationApi.stopRecording();
+          }, CLOUD_MAX_RECORDING_MS);
         }
         recorder.onstop = () => {
           // A streaming model's session becomes the final transcription; a cancel ends it.

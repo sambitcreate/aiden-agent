@@ -55,6 +55,16 @@ export function buildGeminiTranscriptionRequest(input: {
   };
 }
 
+/** OpenAI infers the audio format from the upload's file name, so it must match the bytes. */
+function openAIAudioExtension(mimeType: string): string {
+  const type = mimeType.toLowerCase();
+  if (/^audio\/(x-)?wav\b|^audio\/wave\b/u.test(type)) return "wav";
+  if (/^audio\/(ogg|opus)\b/u.test(type)) return "ogg";
+  if (/^audio\/(mp4|m4a|x-m4a|aac)\b/u.test(type)) return "m4a";
+  if (/^audio\/(mpeg|mp3)\b/u.test(type)) return "mp3";
+  return "webm";
+}
+
 /** Multipart body for OpenAI `/audio/transcriptions`. */
 export function buildOpenAITranscriptionForm(input: {
   bytes: Uint8Array;
@@ -68,7 +78,7 @@ export function buildOpenAITranscriptionForm(input: {
   form.append(
     "file",
     new Blob([new Uint8Array(input.bytes)], { type: input.mimeType || "audio/webm" }),
-    "audio.webm",
+    `audio.${openAIAudioExtension(input.mimeType)}`,
   );
   form.append("model", input.model);
   if (input.language) form.append("language", input.language);

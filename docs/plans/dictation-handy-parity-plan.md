@@ -178,6 +178,13 @@ pill. Choices made where the decisions above left room:
   - Gemini one-shot: the instruction.
 - sherpa-onnx models ignore it, and Settings says which models use it.
 - Words go to a cloud provider only when that provider transcribes.
+- As built: the Gemini transcription API has a documented
+  `transcription_config.custom_vocabulary` list, so Gemini gets the words
+  there rather than in an instruction. OpenAI gets
+  `Vocabulary: a, b, c.` capped at 600 characters, because Whisper reads only
+  about the last 224 tokens of a prompt. The list also reaches paired-phone
+  speech and Telegram voice notes, because they share the on-device and cloud
+  paths. Gemini Live is not biased.
 
 ### D7. Cloud chunking
 
@@ -189,6 +196,19 @@ pill. Choices made where the decisions above left room:
 - Short recordings keep today's single WebM request.
 - The pill's cloud budget scales with the audio length.
 - Cloud dictation gets the same 30-minute cap as on-device.
+- As built: chunking runs in the renderer's shared cloud path
+  (`renderer/lib/cloud-transcription-chunks.ts`, used by the pill and the
+  composer), not in main. Each chunk goes through the existing
+  `voice:transcribe` IPC as WAV under its own operation id
+  (`<op>-c<index>-<attempt>`). Main keeps its per-request deadline, and an
+  abort cancels every chunk in flight. This adds no new IPC channel or payload
+  shape. Only 429s, 5xx responses and network failures are retried; timeouts,
+  cancellations and other 4xx responses fail at once. The cloud budget is 45 s
+  plus 0.5 s per second of audio past the first minute, capped at 10 minutes.
+  The 30-minute cap is a timer in the pill, since cloud recordings use
+  MediaRecorder. OpenAI uploads are now named after their format
+  (`audio.wav`, `audio.ogg` and so on), because the API infers the format from
+  the file name.
 
 ## Tracks
 
@@ -200,9 +220,9 @@ pill. Choices made where the decisions above left room:
 | C1 | D4 + D3 failed-dictation retry | isolated worktree, merged into the branch |
 | C2 | D7 + D3 chunk retry | after C1 |
 
-Each track gets an adversarial review from two independent Opus reviewers, and
-findings are fixed until the review is clean. A final review by four Opus
-reviewers covers the merged branch, which ships as one PR.
+A1, B and C1 were built by subagents. Afterwards the owner asked for the rest
+(A2, C2, the merge and the checks) to be done directly, without subagent
+reviews; the owner reviews the branch. It ships as one PR.
 
 ## Docs to update when shipped
 

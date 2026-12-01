@@ -14,6 +14,12 @@ import {
   transcriptionTimeoutError,
 } from "./dictation-operation-gate";
 import { GEMINI_TRANSCRIPTION_MODEL } from "../shared/voice-models";
+import {
+  CLOUD_CHUNK_SAMPLE_RATE,
+  CLOUD_CHUNK_THRESHOLD_SECONDS,
+  planCloudChunks,
+  transcribeCloudChunks,
+} from "./cloud-transcription-chunks";
 
 export interface TranscribeOptions {
   provider: VoiceProvider;
@@ -187,6 +193,23 @@ async function convertAndTranscribeBlob(
     beforeDispatch();
     return (await voiceApi.transcribeLocal(pcm.buffer, options.localModel, operationId)).trim();
   }
+  // A long cloud recording is cut at pauses and sent as several requests.
+  if ((options.audioSeconds ?? 0) > CLOUD_CHUNK_THRESHOLD_SECONDS) {
+    const samples = await blobToMono16k(blob);
+    options.signal?.throwIfAborted();
+    const chunks = planCloudChunks(samples, CLOUD_CHUNK_SAMPLE_RATE);
+    if (chunks.length > 1) {
+      beforeDispatch();
+      return transcribeChunkedCloudAudio(samples, chunks, options);
+    }
+    if (options.provider === "gemini") {
+      const wav = bytesToBase64(encodeMonoPcm16Wav(samples, CLOUD_CHUNK_SAMPLE_RATE));
+      beforeDispatch();
+      return (
+        await voiceApi.transcribe(wav, "audio/wav", "gemini", GEMINI_TRANSCRIPTION_MODEL, operationId)
+      ).trim();
+    }
+  }
   if (options.provider === "gemini") {
     const samples = await blobToMono16k(blob);
     options.signal?.throwIfAborted();
@@ -199,6 +222,33 @@ async function convertAndTranscribeBlob(
   const base64 = await blobToBase64(blob);
   beforeDispatch();
   return (await voiceApi.transcribe(base64, blob.type, "openai", options.model, operationId)).trim();
+}
+
+async function transcribeChunkedCloudAudio(
+  samples: Float32Array,
+  chunks: ReadonlyArray<{ start: number; end: number }>,
+  options: TranscribeOptions & { operationId: string },
+): Promise<string> {
+  const provider = options.provider === "gemini" ? "gemini" : "openai";
+  const model = provider === "gemini" ? GEMINI_TRANSCRIPTION_MODEL : options.model;
+  return transcribeCloudChunks(
+    chunks.length,
+    async (index, attempt, signal) => {
+      const chunk = chunks[index]!;
+      const wav = bytesToBase64(encodeMonoPcm16Wav(samples.subarray(chunk.start, chunk.end), CLOUD_CHUNK_SAMPLE_RATE));
+      signal.throwIfAborted();
+      // Each request has its own identity, so a cancel or timeout reaches every one in flight.
+      const chunkOperationId = `${options.operationId}-c${index}-${attempt}`;
+      const cancel = () => void voiceApi.cancelTranscription(chunkOperationId).catch(() => {});
+      signal.addEventListener("abort", cancel, { once: true });
+      try {
+        return await voiceApi.transcribe(wav, "audio/wav", provider, model, chunkOperationId);
+      } finally {
+        signal.removeEventListener("abort", cancel);
+      }
+    },
+    { signal: options.signal },
+  );
 }
 
 export function cancelTranscription(provider: VoiceProvider, operationId: string): Promise<void> {

@@ -153,3 +153,13 @@ test("cloud requests carry the dictation vocabulary only when there is one", () 
   const unprompted = buildOpenAITranscriptionForm({ bytes: new Uint8Array([1]), mimeType: "audio/wav", model: "whisper-1", prompt: null });
   assert.equal(unprompted.has("prompt"), false);
 });
+
+test("OpenAI uploads are named after their format, since the API infers it from the name", () => {
+  const name = (mimeType: string) =>
+    (buildOpenAITranscriptionForm({ bytes: new Uint8Array([1]), mimeType, model: "whisper-1" }).get("file") as File).name;
+  assert.equal(name("audio/wav"), "audio.wav");
+  assert.equal(name("audio/ogg; codecs=opus"), "audio.ogg");
+  assert.equal(name("audio/webm;codecs=opus"), "audio.webm");
+  assert.equal(name("audio/mp4"), "audio.m4a");
+  assert.equal(name(""), "audio.webm");
+});
