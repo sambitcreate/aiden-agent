@@ -134,6 +134,15 @@ pill. Choices made where the decisions above left room:
   oldest unstarred recordings first and keeps their text.
 - Choosing **Off** in Settings asks for confirmation first, since it deletes
   everything saved.
+- The History sheet names each model the way Settings does (the on-device
+  catalog's name, or the cloud model's label such as GPT-4o Transcribe), with
+  the id only for a model no longer in the catalog. A count line ("3
+  dictations · 1 starred") sits above the list with **Clear all…**; rows show
+  Copy only when there are words, and every icon action has a hover hint. The
+  first read shows row-shaped placeholders.
+- The pill fits its 56 px window: a saved failure shows one line of the reason
+  above "Saved to History" (History keeps the full error), any other failure
+  two lines, and the whole message is the hover title.
 
 ### D5. Linux paste
 
@@ -167,8 +176,8 @@ pill. Choices made where the decisions above left room:
 ### D6. Recognizer vocabulary biasing
 
 - `dictationVocabulary`: up to 100 custom words or phrases, each 1–48
-  characters, trimmed and de-duplicated. Edited in Dictation settings next to
-  the replacement dictionary.
+  characters, trimmed and de-duplicated. Edited as **Custom words** in the
+  Voice page's Vocabulary group, above the dictionary's **Replacements** row.
 - The effective list is the custom words first, then the dictionary's `to`
   values, capped at 100.
 - Where it is used:
@@ -176,7 +185,8 @@ pill. Choices made where the decisions above left room:
     `prompt` where `supports("context_prompt")`;
   - OpenAI: the `prompt` form field;
   - Gemini one-shot: the instruction.
-- sherpa-onnx models ignore it, and Settings says which models use it.
+- sherpa-onnx models ignore it, and Settings says which models use it (an
+  ⓘ hint on the row).
 - Words go to a cloud provider only when that provider transcribes.
 - As built: the Gemini transcription API has a documented
   `transcription_config.custom_vocabulary` list, so Gemini gets the words
