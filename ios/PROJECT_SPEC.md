@@ -174,7 +174,7 @@ Record acceptance evidence in the PR description, distinguishing automated simul
 
 ## 11. Delivery order
 
-The mobile foundation and durable Bot rework (Remote contract revision 25 and later, currently at revision 70) are shipped. New work follows this specification and the Remote API's current contract revision.
+The mobile foundation and durable Bot rework (Remote contract revision 25 and later, currently at revision 72) are shipped. New work follows this specification and the Remote API's current contract revision.
 
 ## 12. Attribution
 
