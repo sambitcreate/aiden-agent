@@ -1,4 +1,5 @@
 import type { AidenRemoteNewWorktreeOptions } from "./aiden-remote-new-worktree.js";
+import { hasExactKeys, isRecord } from "../shared/guards.js";
 import { parseChatInputSource } from "../../renderer/shared/chat-input-source.js";
 import type { WorkspaceChatAssignment } from "./workspace-application-service.js";
 import { agentNoticeDisplayText, parseAgentNoticeV1 } from "../../renderer/shared/agent-notices.js";
@@ -495,18 +496,6 @@ export type AidenRemoteBotTurnAuthorityPreflight = (
   request: Readonly<AidenRemoteBotTurnAuthorityPreflightRequest>,
 ) => Promise<{ supportsCompanionImages: boolean } | void>;
 
-function ownRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function exactKeys(record: Record<string, unknown>, required: string[], optional: string[] = []): boolean {
-  const allowed = new Set([...required, ...optional]);
-  return required.every((key) => Object.prototype.hasOwnProperty.call(record, key))
-    && Object.keys(record).every((key) => allowed.has(key));
-}
-
 function boundedString(value: unknown, maximum: number): value is string {
   return typeof value === "string" && value.length > 0 && Array.from(value).length <= maximum;
 }
@@ -601,6 +590,19 @@ const VISUAL_ID = /^[A-Za-z0-9._:-]{1,256}$/u;
 
 function projectedVisualTitle(value: string): string {
   return boundedUnicodeScalarPrefix(value.replace(/\s+/gu, " ").trim(), 120).trim() || "Visual";
+}
+
+/**
+ * A cheap pre-check for one visual id: false only when the message cannot
+ * project it (not an assistant message, or no raw html artifact or ui visual
+ * entry carries that id), so the full projection runs on candidates only.
+ */
+function messageMayHoldVisual(message: ChatMessage, visualId: string): boolean {
+  if (message.role !== "assistant") return false;
+  const hasId = (entries: unknown, key: "mediaId" | "id") =>
+    Array.isArray(entries) &&
+    entries.some((entry) => isRecord(entry) && entry[key] === visualId);
+  return hasId(message.htmlArtifacts, "mediaId") || hasId(message.uiVisuals, "id");
 }
 
 function projectMessageVisuals(
@@ -1073,10 +1075,10 @@ export function projectAidenRemoteChat(
 function parseCreate(
   input: unknown,
 ): { workspaceId: string; providerId?: string; model?: string; noWorkspace?: true } {
-  const record = ownRecord(input);
+  const record = isRecord(input) ? input : null;
   if (
     !record ||
-    !exactKeys(record, ["workspaceId"], ["providerId", "modelId", "noWorkspace"]) ||
+    !hasExactKeys(record, ["workspaceId"], ["providerId", "modelId", "noWorkspace"]) ||
     !boundedString(record.workspaceId, 128) ||
     (record.noWorkspace !== undefined && record.noWorkspace !== true) ||
     (record.providerId !== undefined && !boundedString(record.providerId, 256)) ||
@@ -1093,8 +1095,8 @@ function parseCreate(
 }
 
 function parseTitle(input: unknown): string {
-  const record = ownRecord(input);
-  if (!record || !exactKeys(record, ["title"]) || !boundedString(record.title, 200)) {
+  const record = isRecord(input) ? input : null;
+  if (!record || !hasExactKeys(record, ["title"]) || !boundedString(record.title, 200)) {
     throw new AidenRemoteServiceError("invalid_request", "The chat title is invalid.", 400);
   }
   const title = record.title.trim();
@@ -1105,10 +1107,10 @@ function parseTitle(input: unknown): string {
 }
 
 function parseMove(input: unknown): { workspaceId: string; confirmedForeground: true } {
-  const record = ownRecord(input);
+  const record = isRecord(input) ? input : null;
   if (
     !record ||
-    !exactKeys(record, ["workspaceId", "confirmedForeground"]) ||
+    !hasExactKeys(record, ["workspaceId", "confirmedForeground"]) ||
     !boundedString(record.workspaceId, 128) ||
     record.confirmedForeground !== true
   ) {
@@ -1122,14 +1124,14 @@ type ParsedFork =
   | { continueIn: { workspaceId: string }; messageId?: undefined; position?: undefined; summary?: undefined };
 
 function parseFork(input: unknown): ParsedFork {
-  const record = ownRecord(input);
+  const record = isRecord(input) ? input : null;
   if (record && Object.prototype.hasOwnProperty.call(record, "continueIn")) {
     // Revision 64: the whole conversation, into another workspace.
-    const continueIn = ownRecord(record.continueIn);
+    const continueIn = isRecord(record.continueIn) ? record.continueIn : null;
     if (
-      !exactKeys(record, ["continueIn"]) ||
+      !hasExactKeys(record, ["continueIn"]) ||
       !continueIn ||
-      !exactKeys(continueIn, ["workspaceId"]) ||
+      !hasExactKeys(continueIn, ["workspaceId"]) ||
       !boundedString(continueIn.workspaceId, 128) ||
       !SAFE_ID.test(continueIn.workspaceId)
     ) {
@@ -1137,15 +1139,15 @@ function parseFork(input: unknown): ParsedFork {
     }
     return { continueIn: { workspaceId: continueIn.workspaceId } };
   }
-  const summary = record?.summary === undefined ? undefined : ownRecord(record.summary);
+  const summary = record?.summary === undefined ? undefined : (isRecord(record.summary) ? record.summary : null);
   const focus = summary?.focus;
   if (
     !record ||
-    !exactKeys(record, ["messageId", "position"], ["summary"]) ||
+    !hasExactKeys(record, ["messageId", "position"], ["summary"]) ||
     !boundedString(record.messageId, 128) ||
     !SAFE_ID.test(record.messageId) ||
     (record.position !== "after" && record.position !== "before") ||
-    (record.summary !== undefined && (!summary || !exactKeys(summary, [], ["focus"]))) ||
+    (record.summary !== undefined && (!summary || !hasExactKeys(summary, [], ["focus"]))) ||
     (focus !== undefined &&
       (typeof focus !== "string" ||
         !focus.trim() ||
@@ -1206,10 +1208,10 @@ export interface AidenRemoteChatForkResult {
 }
 
 function parseMarkRead(input: unknown): { throughMessageId?: string } {
-  const record = ownRecord(input);
+  const record = isRecord(input) ? input : null;
   if (
     !record ||
-    !exactKeys(record, hasOwnKey(record, "throughMessageId") ? ["throughMessageId"] : []) ||
+    !hasExactKeys(record, hasOwnKey(record, "throughMessageId") ? ["throughMessageId"] : []) ||
     (hasOwnKey(record, "throughMessageId") && !boundedString(record.throughMessageId, 128))
   ) {
     throw new AidenRemoteServiceError("invalid_request", "The chat read request is invalid.", 400);
@@ -1228,8 +1230,8 @@ const RFC3339_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-
  */
 export function parseAidenRemoteChatTriage(input: unknown): { patch: ChatTriagePatch; ifRevision?: number } {
   const invalid = () => new AidenRemoteServiceError("invalid_request", "The chat triage request is invalid.", 400);
-  const record = ownRecord(input);
-  if (!record || !exactKeys(record, [], ["pinned", "done", "snoozeUntil", "restoreDoneAt", "ifRevision"])) throw invalid();
+  const record = isRecord(input) ? input : null;
+  if (!record || !hasExactKeys(record, [], ["pinned", "done", "snoozeUntil", "restoreDoneAt", "ifRevision"])) throw invalid();
   const patch: ChatTriagePatch = {};
   if (hasOwnKey(record, "pinned")) {
     if (typeof record.pinned !== "boolean") throw invalid();
@@ -1276,7 +1278,7 @@ function parseTurn(input: unknown): {
   skill?: SkillInvocationV1;
   saveSelection?: true;
 } {
-  const record = ownRecord(input);
+  const record = isRecord(input) ? input : null;
   const attachmentIds = record?.attachmentIds;
   const structurallyValidAttachmentIds =
     attachmentIds === undefined ||
@@ -1286,7 +1288,7 @@ function parseTurn(input: unknown): {
       attachmentIds.every((value) => typeof value === "string"));
   if (
     !record ||
-    !exactKeys(record, ["text"], ["providerId", "modelId", "thinkingLevel", "attachmentIds", "skill", "saveSelection"]) ||
+    !hasExactKeys(record, ["text"], ["providerId", "modelId", "thinkingLevel", "attachmentIds", "skill", "saveSelection"]) ||
     typeof record.text !== "string" ||
     Array.from(record.text).length > 200_000 ||
     (!record.text.trim() && (!Array.isArray(attachmentIds) || attachmentIds.length === 0)) ||
@@ -1468,6 +1470,15 @@ export class AidenRemoteChatService {
        */
       durableBotSessions?: () => boolean;
       botTurnAuthorityPreflight?: AidenRemoteBotTurnAuthorityPreflight;
+      /**
+       * The Bot capability audience a paired device's Bot-chat turn is
+       * admitted under, for the turn preflight and the generation run. The
+       * host's `retainedBotChatAuthorizer` applies the same mapping to writes.
+       * Omitted, each device is its own audience (the desktop). `aiden serve`
+       * maps every device to its owner audience, whose access notice is
+       * acknowledged on the host: paired devices have no route to acknowledge it.
+       */
+      botAudience?: (deviceId: string) => string;
       /**
        * Whether the person paused this Bot (plan §7). A paused Bot's chat
        * refuses turns; a throw (an unreadable pause record) refuses too.
@@ -1785,6 +1796,17 @@ export class AidenRemoteChatService {
     });
   }
 
+  /**
+   * Whether this host lists and runs chat skills (`chat-skills-v1`,
+   * `skills:invoke`): it needs the catalog, the invocation resolver and the
+   * device grant lookup. `aiden serve` has no skill registry and wires none.
+   */
+  get supportsSkills(): boolean {
+    return this.options.skillCatalog !== undefined &&
+      this.options.resolveSkillInvocation !== undefined &&
+      this.options.deviceSupportsSkillInvocation !== undefined;
+  }
+
   /** Whether this host can record read markers for `POST /chats/{chatId}/read`. */
   get supportsReadMarkers(): boolean {
     return this.options.readMarkers !== undefined;
@@ -2076,6 +2098,11 @@ export class AidenRemoteChatService {
     return {
       botId: metadata.botId,
     };
+  }
+
+  /** The Bot capability audience a device's Bot-chat turns are admitted under. */
+  private botAudienceFor(deviceId: string): string {
+    return this.options.botAudience?.(deviceId) ?? deviceId;
   }
 
   /**
@@ -2477,6 +2504,7 @@ export class AidenRemoteChatService {
     const chat = await this.chat(chatId);
     const unavailable = () => new AidenRemoteServiceError("not_found", "This visual is unavailable.", 404);
     for (const message of chat.messages) {
+      if (!messageMayHoldVisual(message, visualId)) continue;
       const projected = projectMessageVisuals(message, projectMessageAttachments(message))
         .find((visual) => visual.id === visualId);
       if (!projected) continue;
@@ -2896,7 +2924,7 @@ export class AidenRemoteChatService {
               throw new Error("Bot turn authority is unavailable.");
             }
             const preflightResult = await preflight({
-              audienceId: deviceId,
+              audienceId: this.botAudienceFor(deviceId),
               botId: authoritative.botId,
               chatId: authoritative.id,
               providerId: selection.providerId,
@@ -2951,7 +2979,7 @@ export class AidenRemoteChatService {
             providerId: selection.providerId,
             model: selection.modelId,
             thinkingLevel: turnThinkingLevel,
-            ...(authoritative.botId ? { botAudienceId: deviceId } : {}),
+            ...(authoritative.botId ? { botAudienceId: this.botAudienceFor(deviceId) } : {}),
             ...(inlineVisuals ? { inlineVisuals } : {}),
             // A lead chat's started chat asks on the desktop card, which always reads questions.
             ...(isChatAudience(deviceId) || (await this.options.deviceSupportsQuestionPrompts?.(deviceId)) === true
