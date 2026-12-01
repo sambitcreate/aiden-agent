@@ -28,6 +28,7 @@ import {
 import { createLazyModule } from "./lazy-module.js";
 import { peekLoadedSubsystem } from "./loaded-subsystems.js";
 import { aidenAppNavigation } from "./services/aiden-app-navigation.js";
+import { shouldRestoreAidenRemoteAtStartup } from "./services/aiden-remote-startup.js";
 import {
   rendererDocumentOwner,
   windowDocumentOwner,
@@ -256,32 +257,6 @@ async function pathExistsOnDisk(filePath: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     return true;
   }
-}
-
-async function shouldRestoreAidenRemoteAtStartup(userDataPath: string): Promise<boolean> {
-  const statePath = path.join(userDataPath, "aiden-remote-state.json");
-  if (!(await pathExistsOnDisk(statePath))) return false;
-  try {
-    const raw = JSON.parse(await fsp.readFile(statePath, "utf8")) as Record<string, unknown>;
-    if (
-      raw &&
-      typeof raw === "object" &&
-      !Array.isArray(raw) &&
-      raw.version === 1 &&
-      raw.enabled === false &&
-      typeof raw.displayName === "string" &&
-      typeof raw.lanPortCommitted === "boolean" &&
-      raw.tailscalePendingOutcome === undefined &&
-      Array.isArray(raw.devices) &&
-      raw.devices.length === 0
-    ) {
-      const mcpServer = raw.mcpServer as Record<string, unknown> | undefined;
-      if (!mcpServer || mcpServer.enabled !== true) return false;
-    }
-  } catch {
-    // Corrupt state files fall through to initializeAidenRemoteService() so startup logs the repair error.
-  }
-  return true;
 }
 
 async function shouldRestoreTelegramAtStartup(

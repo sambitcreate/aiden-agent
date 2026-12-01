@@ -18,6 +18,10 @@ import {
   AIDEN_REMOTE_DEVELOPMENT_LAN_PORT,
   AIDEN_REMOTE_PRODUCTION_LAN_PORT,
 } from "./aiden-remote-ports.js";
+import {
+  AIDEN_REMOTE_STATE_FILE,
+  shouldRestoreAidenRemoteAtStartup,
+} from "./aiden-remote-startup.js";
 
 function fixture(initial?: unknown, botCapabilitiesSupported = true) {
   let stored = initial ?? createDefaultAidenRemoteState(() => Buffer.alloc(24, 7));
@@ -1140,4 +1144,35 @@ test("the MCP server is off by default and keeps its switch and port across rest
   const again = fixture(restored.stored());
   await again.registry.initialize();
   assert.deepEqual(await again.registry.mcpServerSettings(), { enabled: false, port: 49_401 });
+});
+
+test("startup restore inspects aiden-remote-v1.json and wakes when Remote or MCP is enabled", async (t) => {
+  const userData = await mkdtemp(join(tmpdir(), "aiden-remote-startup-"));
+  t.after(() => rm(userData, { recursive: true, force: true }));
+  const statePath = join(userData, AIDEN_REMOTE_STATE_FILE);
+  assert.equal(AIDEN_REMOTE_STATE_FILE, "aiden-remote-v1.json");
+
+  // Missing state file stays deferred, even if an unrelated legacy filename exists.
+  await writeFile(join(userData, "aiden-remote-state.json"), JSON.stringify({
+    ...createDefaultAidenRemoteState(() => Buffer.alloc(24, 1), "Stale"),
+    enabled: true,
+  }));
+  assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), false);
+
+  // An idle v1 file with both Remote and MCP off stays deferred.
+  const idle = createDefaultAidenRemoteState(() => Buffer.alloc(24, 2), "Studio Mac");
+  await writeFile(statePath, JSON.stringify(idle));
+  assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), false);
+
+  // Enabled Remote Access restores on startup.
+  await writeFile(statePath, JSON.stringify({ ...idle, enabled: true }));
+  assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true);
+
+  // Enabled MCP server restores on startup even while Remote Access is off.
+  await writeFile(statePath, JSON.stringify({ ...idle, enabled: false, mcpServer: { enabled: true, port: 49_400 } }));
+  assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true);
+
+  // Corrupt state files fall through so startup logs the repair error.
+  await writeFile(statePath, "{not-valid-json");
+  assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true);
 });
