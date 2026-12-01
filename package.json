@@ -490,7 +490,8 @@
         "to": "design-board-runner",
         "filter": [
           "**/*",
-          ".npmrc"
+          ".npmrc",
+          "!node_modules/**"
         ]
       },
       {

@@ -567,6 +567,8 @@ export interface InstallBundledBoardRuntimeInput {
   runNpmCi?: BundledNpmRunner;
   /** Test hook: await post-stamp pruning before resolving (defaults to detached non-blocking). */
   awaitPruneForTest?: boolean;
+  /** Test hook: invoked deterministically after the shared install settles and tempDir cleanup completes. */
+  onSettledForTest?: () => void;
 }
 
 /**
@@ -768,6 +770,7 @@ export async function installBundledBoardRuntime(
       if (inFlightInstalls.get(key) === entry) {
         inFlightInstalls.delete(key);
       }
+      input.onSettledForTest?.();
     });
     inFlightInstalls.set(key, entry);
     shared = entry;

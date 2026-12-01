@@ -692,12 +692,15 @@ const REGEX_PRECEDING_WORDS = new Set([
   "return", "case", "throw", "in", "of", "typeof", "void", "delete", "new", "yield", "await", "else", "do",
 ]);
 
+const PAREN_REGEX_KEYWORDS = new Set(["if", "while", "for", "with"]);
+
 export function findBareExternalImports(source) {
   const bare = [];
   const len = source.length;
   let i = 0;
   let lastWord = "";
   let canStartRegex = true;
+  const parenStack = [];
   const isWord = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 36;
   const readString = (quote) => {
     const start = i + 1;
@@ -709,6 +712,23 @@ export function findBareExternalImports(source) {
       i += 1;
     }
     return null;
+  };
+  const skipRegex = () => {
+    i += 1;
+    let inClass = false;
+    while (i < len) {
+      const rc = source.charCodeAt(i);
+      if (rc === 92) { i += 2; continue; }
+      if (rc === 10 || rc === 13) break;
+      if (rc === 91) { inClass = true; i += 1; continue; }
+      if (rc === 93) { inClass = false; i += 1; continue; }
+      if (rc === 47 && !inClass) {
+        i += 1;
+        while (i < len && isWord(source.charCodeAt(i))) i += 1;
+        break;
+      }
+      i += 1;
+    }
   };
   const checkSpec = (spec) => {
     if (spec && !spec.startsWith("node:") && !spec.startsWith(".") && !spec.startsWith("/")) bare.push(spec);
@@ -727,45 +747,40 @@ export function findBareExternalImports(source) {
       continue;
     }
     if (c === 47 && canStartRegex) {
-      // Skip regex literal (respecting escapes and [...] character classes).
-      i += 1;
-      let inClass = false;
-      while (i < len) {
-        const rc = source.charCodeAt(i);
-        if (rc === 92) { i += 2; continue; }
-        if (rc === 10 || rc === 13) break;
-        if (rc === 91) { inClass = true; i += 1; continue; }
-        if (rc === 93) { inClass = false; i += 1; continue; }
-        if (rc === 47 && !inClass) {
-          i += 1;
-          while (i < len && isWord(source.charCodeAt(i))) i += 1;
-          break;
-        }
-        i += 1;
-      }
+      skipRegex();
       lastWord = "";
       canStartRegex = false;
       continue;
     }
     if (c === 96) {
-      // Skip template literal contents, tracking nested `${...}` brace depth, strings, comments, and nested templates.
-      const stack = [0];
+      // Skip template literal contents, tracking nested `${...}` brace depth, strings, regexes, comments, parens, and nested templates.
+      const stack = [{ braceDepth: 0, canStartRegex: true, lastWord: "", parenStack: [] }];
       i += 1;
       while (i < len && stack.length > 0) {
-        const top = stack[stack.length - 1];
+        const frame = stack[stack.length - 1];
         const tc = source.charCodeAt(i);
-        if (top === 0) {
+        if (frame.braceDepth === 0) {
           if (tc === 92) { i += 2; continue; }
           if (tc === 36 && i + 1 < len && source.charCodeAt(i + 1) === 123) {
-            stack[stack.length - 1] = 1;
+            frame.braceDepth = 1;
+            frame.canStartRegex = true;
+            frame.lastWord = "";
+            frame.parenStack = [];
             i += 2;
             continue;
           }
           if (tc === 96) { stack.pop(); i += 1; continue; }
           i += 1;
         } else {
-          if (tc === 34 || tc === 39) { readString(tc); continue; }
-          if (tc === 96) { stack.push(0); i += 1; continue; }
+          if (tc === 32 || tc === 9 || tc === 10 || tc === 13) { i += 1; continue; }
+          if (tc === 34 || tc === 39) { readString(tc); frame.lastWord = ""; frame.canStartRegex = false; continue; }
+          if (tc === 96) {
+            stack.push({ braceDepth: 0, canStartRegex: true, lastWord: "", parenStack: [] });
+            frame.lastWord = "";
+            frame.canStartRegex = false;
+            i += 1;
+            continue;
+          }
           if (tc === 47 && i + 1 < len && source.charCodeAt(i + 1) === 47) {
             i += 2;
             while (i < len && source.charCodeAt(i) !== 10) i += 1;
@@ -776,8 +791,36 @@ export function findBareExternalImports(source) {
             i = end < 0 ? len : end + 2;
             continue;
           }
-          if (tc === 123) { stack[stack.length - 1] = top + 1; i += 1; continue; }
-          if (tc === 125) { stack[stack.length - 1] = top - 1; i += 1; continue; }
+          if (tc === 47 && frame.canStartRegex) {
+            skipRegex();
+            frame.lastWord = "";
+            frame.canStartRegex = false;
+            continue;
+          }
+          if (isWord(tc)) {
+            const s = i;
+            while (i < len && isWord(source.charCodeAt(i))) i += 1;
+            frame.lastWord = source.slice(s, i);
+            frame.canStartRegex = REGEX_PRECEDING_WORDS.has(frame.lastWord);
+            continue;
+          }
+          if (tc === 40) {
+            frame.parenStack.push(PAREN_REGEX_KEYWORDS.has(frame.lastWord));
+            frame.lastWord = "";
+            frame.canStartRegex = true;
+            i += 1;
+            continue;
+          }
+          if (tc === 41) {
+            frame.canStartRegex = frame.parenStack.length > 0 ? Boolean(frame.parenStack.pop()) : false;
+            frame.lastWord = "";
+            i += 1;
+            continue;
+          }
+          if (tc === 123) { frame.braceDepth += 1; frame.lastWord = ""; frame.canStartRegex = true; i += 1; continue; }
+          if (tc === 125) { frame.braceDepth -= 1; frame.lastWord = ""; frame.canStartRegex = false; i += 1; continue; }
+          frame.lastWord = "";
+          frame.canStartRegex = tc !== 93;
           i += 1;
         }
       }
@@ -799,19 +842,33 @@ export function findBareExternalImports(source) {
       canStartRegex = REGEX_PRECEDING_WORDS.has(lastWord);
       continue;
     }
-    if (c === 40 && lastWord === "import") {
-      // Dynamic import("...")
-      i += 1;
-      while (i < len && (source.charCodeAt(i) === 32 || source.charCodeAt(i) === 9 || source.charCodeAt(i) === 10)) i += 1;
-      if (i < len && (source.charCodeAt(i) === 34 || source.charCodeAt(i) === 39)) {
-        checkSpec(readString(source.charCodeAt(i)));
+    if (c === 40) {
+      if (lastWord === "import") {
+        // Dynamic import("...")
+        parenStack.push(false);
+        i += 1;
+        while (i < len && (source.charCodeAt(i) === 32 || source.charCodeAt(i) === 9 || source.charCodeAt(i) === 10)) i += 1;
+        if (i < len && (source.charCodeAt(i) === 34 || source.charCodeAt(i) === 39)) {
+          checkSpec(readString(source.charCodeAt(i)));
+        }
+        lastWord = "";
+        canStartRegex = true;
+        continue;
       }
+      parenStack.push(PAREN_REGEX_KEYWORDS.has(lastWord));
       lastWord = "";
       canStartRegex = true;
+      i += 1;
+      continue;
+    }
+    if (c === 41) {
+      canStartRegex = parenStack.length > 0 ? Boolean(parenStack.pop()) : false;
+      lastWord = "";
+      i += 1;
       continue;
     }
     lastWord = "";
-    canStartRegex = c !== 41 && c !== 93 && c !== 125;
+    canStartRegex = c !== 93 && c !== 125;
     i += 1;
   }
   return bare;

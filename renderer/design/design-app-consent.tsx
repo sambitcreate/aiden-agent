@@ -20,6 +20,8 @@ import { isDismissKey } from "../lib/dismiss-key";
 import { designAppApi } from "../lib/ipc";
 import {
   DESIGN_APP_ATTACH_SCOPE,
+  DESIGN_APP_BOARD_BUNDLED_CONSENT_SCOPE,
+  DESIGN_APP_BOARD_BUNDLED_INSTALL_CONSENT_SCOPE,
   DESIGN_APP_BOARD_CONSENT_SCOPE,
   DESIGN_APP_CONSENT_SCOPE,
   designAppRootClass,
@@ -305,15 +307,23 @@ export function DesignAppConsentCard({ request, stacked = false }: { request: De
 }
 
 /**
- * 6a (S397): before Aiden starts the app's Vite component board server.
- * Shows the exact node command, the app root, and the Vite config / setup
- * files Vite will execute. Not now holds initial focus.
+ * 6a/6b (S397, S421, S426): before Aiden starts the component board server
+ * (`app-vite` using the app's own Vite config, or `bundled-vite` using Aiden's
+ * pinned Vite runtime with optional one-time `npm ci --ignore-scripts`).
+ * Shows the exact install/run commands, app root, and config/setup files read.
+ * Not now holds initial focus.
  */
 function DesignBoardConsentCard({ request, stacked = false }: { request: DesignBoardConsentRequest; stacked?: boolean }) {
   const { answering, notNowRef, answer, onKeyDown } = useCardAnswer(request.requestId);
   const detailsRef = React.useRef<HTMLDivElement>(null);
   const [more, measure] = useMoreBelow(detailsRef);
   const title = `Start ${request.frameworkLabel} component board${request.reason === "changed" ? " again" : ""}?`;
+  const scopeCopy =
+    request.runtime === "bundled-vite"
+      ? request.installCommand
+        ? DESIGN_APP_BOARD_BUNDLED_INSTALL_CONSENT_SCOPE
+        : DESIGN_APP_BOARD_BUNDLED_CONSENT_SCOPE
+      : DESIGN_APP_BOARD_CONSENT_SCOPE;
 
   return (
     <Callout role="group" aria-label={title} data-design-app-card="" data-consent-kind="board" onKeyDown={onKeyDown}>
@@ -375,7 +385,7 @@ function DesignBoardConsentCard({ request, stacked = false }: { request: DesignB
             ))}
           </p>
         ) : null}
-        <p className="mt-2 text-small text-tertiary">{DESIGN_APP_BOARD_CONSENT_SCOPE}</p>
+        <p className="mt-2 text-small text-tertiary">{scopeCopy}</p>
       </div>
       <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
         {more ? <p className="mr-auto pl-5.5 text-small text-tertiary">Scroll for more</p> : null}

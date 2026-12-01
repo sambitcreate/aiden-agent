@@ -486,10 +486,7 @@ function ComponentRefRow({
         onFocus={() => section.setStop(itemKey)}
         aria-disabled={busy || undefined}
         aria-label={`${label} for ${displayName}`}
-        onClick={() => {
-          if (busy) return;
-          onActivate(refItem);
-        }}
+        onClick={() => onActivate(refItem)}
       >
         {label}
       </Button>
@@ -722,12 +719,16 @@ function FindingsSection({ findings }: { findings: StylesModel["findings"] }) {
 
 /** Below 25 % zoom: the section names and their counts only (S236). */
 function SectionCounts({ model }: { model: StylesModel }) {
+  const componentNames = new Set(model.components.map((component) => component.name.toLowerCase()));
+  const unmatchedRefCount = model.componentRefs.filter(
+    (refItem) => !refItem.componentName || !componentNames.has(refItem.componentName.toLowerCase()),
+  ).length;
   const rows: [string, number][] = [
     ["Colors", colorCount(model)],
     ["Typography", model.type.length],
     ["Rounded", model.rounded.length],
     ["Spacing", model.spacing.length],
-    ["Components", model.components.length > 0 ? model.components.length : model.componentRefs.length],
+    ["Components", model.components.length + unmatchedRefCount],
     ["Guidance", model.prose.overview.length + model.prose.dosAndDonts.length],
     ["Findings", model.findings.length],
   ];
@@ -885,9 +886,14 @@ export function StylesFrame({
   const activateRef = React.useCallback(
     (refItem: StylesComponentRef) => {
       const key = componentRefKey(refItem);
-      if (busyRefsRef.current.has(key)) return;
+      if (busyRefsRef.current.has(key)) {
+        announce("Already adding those cards.");
+        return;
+      }
       busyRefsRef.current.add(key);
       setBusyRefs(new Set(busyRefsRef.current));
+      // Move focus to the frame node before leaving so unmounting the entered button never drops focus to <body>.
+      bodyRef.current?.closest<HTMLElement>(".react-flow__node")?.focus({ preventScroll: true });
       onLeave();
       void Promise.resolve(componentCards?.activate(refItem.file, refItem.exportName)).finally(() => {
         busyRefsRef.current.delete(key);
@@ -895,7 +901,7 @@ export function StylesFrame({
         onRefreshRead?.();
       });
     },
-    [componentCards, onLeave, onRefreshRead],
+    [announce, componentCards, onLeave, onRefreshRead],
   );
 
   // The gesture's chat and workspace are the ones drawn now; the chip ticket is taken in `addChip`, before anything waits.

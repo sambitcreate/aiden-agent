@@ -478,9 +478,15 @@ const INSTALL_HINTS: Record<"network" | "auth" | "other", string> = {
 /** The S2 sentence every launch card ends with. */
 export const DESIGN_APP_CONSENT_SCOPE =
   "This approves the commands above. The dev server then runs this app's own code, and approving doesn't cover what that code does.";
-/** The sentence every component board consent card ends with (6a). */
+/** The sentence every app-vite component board consent card ends with (6a). */
 export const DESIGN_APP_BOARD_CONSENT_SCOPE =
   "This approves the command above. The component board then runs this app's own Vite config and component code, and approving doesn't cover what that code does.";
+/** The sentence a bundled-vite component board consent card ends with when no install runs (6b). */
+export const DESIGN_APP_BOARD_BUNDLED_CONSENT_SCOPE =
+  "This approves the command above. The component board then runs Aiden's bundled Vite with this app's component code, setup file and tsconfig paths, and approving doesn't cover what that code does.";
+/** The sentence a bundled-vite component board consent card ends with when installing the runtime (6b). */
+export const DESIGN_APP_BOARD_BUNDLED_INSTALL_CONSENT_SCOPE =
+  "This approves the install and command above. The component board then runs Aiden's bundled Vite with this app's component code, setup file and tsconfig paths, and approving doesn't cover what that code does.";
 export const DESIGN_APP_INSTALL_NOTE = "Installing runs your dependencies' install scripts.";
 export const DESIGN_APP_SAVES_CHOICE = "Allow also saves this choice in .aiden/canvas.json.";
 /** The sentence every attach card ends with (2c S50). */

@@ -712,10 +712,11 @@ test("bundled-vite mode (S421, M2, m6, m7): shims Next.js, never opens .env*, in
   await writeFile(
     path.join(ws, "tsconfig.json"),
     `{
-      // JSONC comments + trailing commas + hostile escape alias
+      // JSONC comments + trailing commas + catch-all "*" (M1) + hostile escape alias
       "compilerOptions": {
         "baseUrl": ".",
         "paths": {
+          "*": ["./src/*", "./node_modules/*",],
           "@/*": ["./src/*",],
           "@escape/*": ["../../outside/*",],
         },
@@ -844,6 +845,13 @@ export function Primary() {
     assert.ok(envClientMod && envClientMod.code, "/@vite/env served with defines");
     assert.match(envClientMod.code, /"process\.env":\s*\{"NODE_ENV":"development"\}/u, "process.env defined safely in /@vite/env");
     assert.doesNotMatch(envClientMod.code, /SUPER_SECRET_ENV_VALUE/u, ".env value never leaked into /@vite/env");
+
+    // M1 proof: catch-all "*" was dropped so next/link still resolves to the Next shim and react still resolves to app React.
+    const nextLinkResolved = await started.server.pluginContainer?.resolveId(
+      "next/link",
+      path.join(wsReal, "src", "components", "Hero.canvas.tsx"),
+    );
+    assert.equal(nextLinkResolved?.id, path.join(await realpath(REPO_SHIMS_DIR), "link.mjs"));
 
     // m6 proof: unshimmed next/headers resolves to virtual error module even with fake node_modules/next/headers.js!
     const headersResolved = await started.server.pluginContainer?.resolveId(

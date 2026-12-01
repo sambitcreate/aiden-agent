@@ -373,10 +373,27 @@ function isConfinedTargetPath(
   }
 }
 
+const RESERVED_ALIAS_SPECIFIERS = [
+  "react",
+  "react/jsx-dev-runtime",
+  "react-dom",
+  "react-dom/client",
+  "next",
+  "next/link",
+  "/@vite/client",
+  "/@fs/a",
+] as const;
+
+function matchesReservedSpecifier(find: RegExp): boolean {
+  return RESERVED_ALIAS_SPECIFIERS.some((spec) => find.test(spec));
+}
+
 /**
  * Loads confined `RegExp` Vite aliases from `tsconfig.json` / `jsconfig.json` `paths`.
- * Drops any escape, symlink outside `workspaceReal`, or credential target and
- * reports dropped patterns in `dropped`.
+ * Drops empty-prefix catch-alls (`"*"`, `"*.ts"`), patterns matching reserved
+ * framework/Vite specifiers (`react`, `react-dom`, `next`, `/@*`), escapes,
+ * symlinks outside `workspaceReal`, or credential targets, reporting dropped
+ * patterns in `dropped`.
  */
 export function loadConfinedTsconfigPaths(
   workspaceReal: string,
@@ -430,8 +447,13 @@ export function loadConfinedTsconfigPaths(
         dropped.push(pattern);
         continue;
       }
+      const find = new RegExp(`^${escapeRegExp(pattern)}$`);
+      if (matchesReservedSpecifier(find)) {
+        dropped.push(pattern);
+        continue;
+      }
       pending.push({
-        find: new RegExp(`^${escapeRegExp(pattern)}$`),
+        find,
         replacement: escapeReplacement(resolved),
         sortLength: pattern.length,
         exact: true,
@@ -442,6 +464,11 @@ export function loadConfinedTsconfigPaths(
 
     const prefix = pattern.slice(0, patternStar);
     const suffix = pattern.slice(patternStar + 1);
+    // M1: drop empty-prefix catch-alls ("*", "*.ts") that would shadow react, next/*, and /@vite/client.
+    if (prefix === "") {
+      dropped.push(pattern);
+      continue;
+    }
     const targetPrefix = targetStar === -1 ? target : target.slice(0, targetStar);
     const targetSuffix = targetStar === -1 ? "" : target.slice(targetStar + 1);
 
@@ -452,6 +479,12 @@ export function loadConfinedTsconfigPaths(
 
     const resolvedBase = path.resolve(chain.baseUrlDir, targetPrefix || ".");
     if (!isConfinedTargetPath(resolvedBase, workspaceReal, refused)) {
+      dropped.push(pattern);
+      continue;
+    }
+
+    const find = new RegExp(`^${escapeRegExp(prefix)}(.*)${escapeRegExp(suffix)}$`);
+    if (matchesReservedSpecifier(find)) {
       dropped.push(pattern);
       continue;
     }
@@ -470,7 +503,7 @@ export function loadConfinedTsconfigPaths(
         : `${escapedBase}${needsSlash ? path.sep : ""}$1${escapedSuffix}`;
 
     pending.push({
-      find: new RegExp(`^${escapeRegExp(prefix)}(.*)${escapeRegExp(suffix)}$`),
+      find,
       replacement,
       sortLength: prefix.length,
       exact: false,

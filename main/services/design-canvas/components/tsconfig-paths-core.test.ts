@@ -169,13 +169,20 @@ test("loadConfinedTsconfigPaths confines targets, drops escapes/symlinks/credent
             "@abs/*": ["/etc/*"],
             "@sym/*": ["./src/linked-out/*"],
             "@cred": ["./.env"],
+            "*": ["./src/*", "./node_modules/*"],
+            "*.ts": ["./src/*.ts"],
+            "react": ["./src/fake-react.ts"],
+            "next/*": ["./src/fake-next/*"],
           },
         },
       }`,
     );
 
     const res = loadConfinedTsconfigPaths(workspaceReal, appDir, makeRefused(workspaceReal));
-    assert.deepEqual(res.dropped.sort(), ["@abs/*", "@cred", "@escape/*", "@sym/*"]);
+    assert.deepEqual(res.dropped.sort(), ["*", "*.ts", "@abs/*", "@cred", "@escape/*", "@sym/*", "next/*", "react"]);
+    assert.equal(applyAliases("react", res.aliases), null);
+    assert.equal(applyAliases("next/link", res.aliases), null);
+    assert.equal(applyAliases("/@vite/client", res.aliases), null);
 
     // Longest-prefix wins: @/components/* matches before @/*.
     assert.equal(

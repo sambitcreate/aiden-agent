@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -20,6 +20,7 @@ import {
   bundledRuntimeDir,
   bundledRuntimeRoot,
   cancelAllRuntimeInstalls,
+  defaultRunBundledNpmCi,
   e2eDesignBoardNodeModules,
   installBundledBoardRuntime,
   isBundledRuntimeReady,
@@ -426,6 +427,10 @@ test("6b M4 & m-r2-3: shared install isolates waiter abort, kills child when all
     startedAttempt2 = r;
   });
   let attempt2TempDir = "";
+  let markAttempt2Settled!: () => void;
+  const attempt2Settled = new Promise<void>((r) => {
+    markAttempt2Settled = r;
+  });
   const cAll = new AbortController();
   const pAll = installBundledBoardRuntime({
     userDataDir: userData2,
@@ -434,6 +439,7 @@ test("6b M4 & m-r2-3: shared install isolates waiter abort, kills child when all
     npm: "/usr/local/bin/npm",
     env: {},
     signal: cAll.signal,
+    onSettledForTest: markAttempt2Settled,
     runNpmCi: ({ cwd, signal }) =>
       new Promise((resolve) => {
         attempt2TempDir = cwd;
@@ -448,8 +454,8 @@ test("6b M4 & m-r2-3: shared install isolates waiter abort, kills child when all
   cAll.abort();
   assert.deepEqual(await pAll, { ok: false, problem: "interrupted" });
   assert.equal(abortedObserved, true, "underlying install aborted when last waiter left");
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(existsSync(attempt2TempDir), false, "aborted temp dir cleaned up");
+  await attempt2Settled;
+  assert.equal(existsSync(attempt2TempDir), false, "aborted temp dir cleaned up deterministically");
 
   // m-r2-3: retry after failure starts a fresh install instead of joining the failed promise
   const failThenPassUd = path.join(root, "ud3");
@@ -576,3 +582,117 @@ test("6b M5, n-r2-2, n-r2-4: safe no-follow pruning preserves symlink sentinels,
   await pruneBundledBoardRuntimes({ userDataDir: udPrune, keepDirName: `${spec.lockHash}-e2e` });
   assert.equal(existsSync(sentinelFile), true);
 });
+
+test(
+  "6b (m3): defaultRunBundledNpmCi kills detached process group on abort, maps timeout, and captures exitCode + output tail",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const root = await tempDir("aiden-npm-runner-");
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const isPidAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === "EPERM";
+      }
+    };
+
+    const waitForFile = async (file: string, timeoutMs = 5_000): Promise<string> => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        try {
+          const text = (await readFile(file, "utf8")).trim();
+          if (text.includes(" ")) return text;
+        } catch {
+          // wait
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      throw new Error(`Timed out waiting for ${file}`);
+    };
+
+    const waitUntilDead = async (pid: number, timeoutMs = 5_000): Promise<void> => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (!isPidAlive(pid)) return;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal(isPidAlive(pid), false, `expected PID ${pid} to be terminated`);
+    };
+
+    // 1) Abort kills detached parent + background grandchild process group and returns interrupted.
+    const pidFile = path.join(root, "pids.txt");
+    const hangNpm = path.join(root, "fake-npm-hang.sh");
+    await writeFile(
+      hangNpm,
+      `#!/bin/sh\nsleep 60 &\nchild=$!\nprintf "%s %s\\n" "$$" "$child" > "${pidFile}"\nwait "$child"\n`,
+      "utf8",
+    );
+    await chmod(hangNpm, 0o755);
+
+    const ac = new AbortController();
+    const runAbort = defaultRunBundledNpmCi({
+      npm: hangNpm,
+      cwd: root,
+      env: process.env,
+      signal: ac.signal,
+      timeoutMs: 30_000,
+    });
+    const [parentPidStr, childPidStr] = (await waitForFile(pidFile)).split(/\s+/u);
+    const parentPid = Number(parentPidStr);
+    const childPid = Number(childPidStr);
+    assert.ok(parentPid > 0 && childPid > 0, "recorded parent and grandchild PIDs");
+    assert.equal(isPidAlive(childPid), true, "grandchild running before abort");
+    ac.abort();
+    const abortRes = await runAbort;
+    assert.deepEqual(abortRes, { ok: false, problem: "interrupted" });
+    await waitUntilDead(parentPid);
+    await waitUntilDead(childPid);
+
+    // 2) Short timeout yields install-timeout and terminates the process group.
+    const pidFileTimeout = path.join(root, "pids-timeout.txt");
+    const slowNpm = path.join(root, "fake-npm-slow.sh");
+    await writeFile(
+      slowNpm,
+      `#!/bin/sh\nsleep 60 &\nchild=$!\nprintf "%s %s\\n" "$$" "$child" > "${pidFileTimeout}"\nwait "$child"\n`,
+      "utf8",
+    );
+    await chmod(slowNpm, 0o755);
+    const timeoutRes = await defaultRunBundledNpmCi({
+      npm: slowNpm,
+      cwd: root,
+      env: process.env,
+      signal: new AbortController().signal,
+      timeoutMs: 150,
+    });
+    assert.deepEqual(timeoutRes, { ok: false, problem: "install-timeout" });
+    if (existsSync(pidFileTimeout)) {
+      const parts = (await readFile(pidFileTimeout, "utf8")).trim().split(/\s+/u);
+      for (const p of parts) {
+        const num = Number(p);
+        if (num > 0) await waitUntilDead(num);
+      }
+    }
+
+    // 3) Non-zero exit returns install-failed with exact exitCode and bounded output tail.
+    const failNpm = path.join(root, "fake-npm-fail.sh");
+    await writeFile(failNpm, "#!/bin/sh\necho oops-from-fake-npm >&2\nexit 3\n", "utf8");
+    await chmod(failNpm, 0o755);
+    const failRes = await defaultRunBundledNpmCi({
+      npm: failNpm,
+      cwd: root,
+      env: process.env,
+      signal: new AbortController().signal,
+      timeoutMs: 10_000,
+    });
+    assert.equal(failRes.ok, false);
+    if (!failRes.ok && failRes.problem === "install-failed") {
+      assert.equal(failRes.exitCode, 3);
+      assert.match(failRes.tail, /oops-from-fake-npm/u);
+    } else {
+      assert.fail(`expected install-failed, got ${JSON.stringify(failRes)}`);
+    }
+  },
+);

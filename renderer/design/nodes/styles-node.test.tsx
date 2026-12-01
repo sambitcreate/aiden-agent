@@ -651,56 +651,46 @@ test("6b (S428/m3): entered Components section shares one roving Tab stop across
   assert.equal(items[3]!.tabIndex, 0);
 });
 
-test("6b (m4/M6/n-r2-3/S319): clicking Show cards uses aria-disabled while in flight, blocks double-click, traps non-cmd keys, and refreshes on enter and settle", async () => {
+test("6b (m4/M6/M2/m5/S319): clicking Show cards moves focus to the frame node, keeps Tab stop while in flight, announces busy click, traps non-cmd keys, and refreshes on enter and settle", async () => {
   let resolveActivate!: () => void;
   const activations: Array<[string, string | undefined]> = [];
   const left: string[] = [];
   let refreshes = 0;
 
-  const { rerender } = render(
-    <Frame
-      entered={false}
-      read={ready(okReply({ componentRefs: sampleRefs }))}
-      onLeave={() => left.push("leave")}
-      onRefreshRead={() => {
-        refreshes += 1;
-      }}
-      componentCards={{
-        frameIds: () => [],
-        activate: (file, exportName) => {
-          activations.push([file, exportName]);
-          return new Promise<void>((resolve) => {
-            resolveActivate = resolve;
-          });
-        },
-      }}
-    />,
+  const wrap = (entered: boolean) => (
+    <div className="react-flow__node" data-id="styles-1" tabIndex={0}>
+      <Frame
+        entered={entered}
+        read={ready(okReply({ componentRefs: sampleRefs }))}
+        onLeave={() => left.push("leave")}
+        onRefreshRead={() => {
+          refreshes += 1;
+        }}
+        componentCards={{
+          frameIds: () => [],
+          activate: (file, exportName) => {
+            activations.push([file, exportName]);
+            return new Promise<void>((resolve) => {
+              resolveActivate = resolve;
+            });
+          },
+        }}
+      />
+    </div>
   );
+
+  const { container, rerender } = render(wrap(false));
   assert.equal(refreshes, 0);
 
   // Entering triggers an immediate refresh read (M6).
-  rerender(
-    <Frame
-      entered
-      read={ready(okReply({ componentRefs: sampleRefs }))}
-      onLeave={() => left.push("leave")}
-      onRefreshRead={() => {
-        refreshes += 1;
-      }}
-      componentCards={{
-        frameIds: () => [],
-        activate: (file, exportName) => {
-          activations.push([file, exportName]);
-          return new Promise<void>((resolve) => {
-            resolveActivate = resolve;
-          });
-        },
-      }}
-    />,
-  );
+  rerender(wrap(true));
   assert.equal(refreshes, 1, "entering Styles frame refreshes DESIGN.md ref statuses");
 
+  const nodeEl = container.querySelector<HTMLElement>(".react-flow__node")!;
   const showBtn = screen.getByRole("button", { name: "Show cards for src/components/Button.canvas.tsx#Primary" });
+  act(() => showBtn.focus());
+  assert.equal(document.activeElement, showBtn);
+
   // S319: non-⌘ keys on a focused ref button never bubble to the canvas.
   let leakedToDocument = false;
   const listener = () => {
@@ -711,20 +701,33 @@ test("6b (m4/M6/n-r2-3/S319): clicking Show cards uses aria-disabled while in fl
   document.removeEventListener("keydown", listener);
   assert.equal(leakedToDocument, false, "non-modifier key stays trapped inside entered Styles frame");
 
-  // Click starts activation: aria-disabled keeps Tab stop (n-r2-3), second click ignored (m4).
+  // Click starts activation: focus moves to .react-flow__node before onLeave (M2), aria-disabled keeps Tab stop (m5),
+  // and clicking while busy announces through the live region without re-invoking activate.
   fireEvent.click(showBtn);
   assert.deepEqual(activations, [["src/components/Button.canvas.tsx", "Primary"]]);
   assert.deepEqual(left, ["leave"]);
+  assert.equal(document.activeElement, nodeEl, "focus moves to the Styles frame node instead of dropping to <body>");
+  assert.equal(document.activeElement === document.body, false);
   assert.equal(showBtn.getAttribute("aria-disabled"), "true");
   assert.equal(showBtn.hasAttribute("disabled"), false);
+  assert.equal(showBtn.tabIndex, 0, "roving Tab stop stays reachable while aria-disabled");
+
   fireEvent.click(showBtn);
   assert.equal(activations.length, 1, "double-click while in flight is ignored");
+  assert.equal(screen.getByRole("status").textContent?.trim(), "Already adding those cards.");
 
   await act(async () => {
     resolveActivate();
   });
   await waitFor(() => assert.equal(showBtn.getAttribute("aria-disabled"), null));
   assert.equal(refreshes, 2, "settling activation refreshes DESIGN.md ref statuses");
+});
+
+test("6b (n2): zoomed-out SectionCounts includes YAML components plus unmatched componentRefs", () => {
+  render(<Frame zoomedOut read={ready(okReply({ componentRefs: sampleRefs }))} />);
+  // okReply has 1 YAML component (button-primary, matched by Button.canvas.tsx#Primary) + 3 unmatched refs = 4.
+  const row = screen.getByText("Components").closest("li")!;
+  assert.equal(within(row).getByText("4").textContent, "4");
 });
 
 test("6b (m9): lint-failed DESIGN.md still surfaces componentRefs with interactive Show cards buttons", () => {

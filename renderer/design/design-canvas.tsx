@@ -1978,6 +1978,8 @@ function LoadedDesignCanvas({
       leaveFrame,
       stylesWatchFailed,
       firstLiveApp,
+      componentCardFrameIds,
+      activateComponentCards,
       boardSnapshot,
     ],
   );

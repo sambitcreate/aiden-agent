@@ -584,18 +584,48 @@ test("6b (S421): bundled-vite board consent card shows npm ci, pinned packages, 
     "node design-board-runner.mjs",
     "tsconfig.json",
     ".aiden/canvas/setup.tsx",
-    "component board then runs this app's own Vite config and component code",
+    "This approves the install and command above. The component board then runs Aiden's bundled Vite with this app's component code, setup file and tsconfig paths",
   ]) {
     assert.ok(text.includes(expected), `shows ${expected}`);
   }
+  assert.equal(text.includes("own Vite config"), false, "bundled-vite card never mentions the app's own Vite config");
   assert.equal(text.includes("Installing runs your dependencies' install scripts."), false);
 
   const notNow = within(shown).getByRole("button", { name: "Not now" });
   await waitFor(() => assert.equal(document.activeElement, notNow), { timeout: 500 });
   fireEvent.click(within(shown).getByRole("button", { name: "Allow" }));
   await waitFor(() => assert.ok(screen.getByText("No card for chat-1")));
+
+  // Re-consent without installCommand uses the non-install bundled-vite scope copy.
+  ask({
+    kind: "board",
+    requestId: "b-next-2",
+    chatId: "chat-1",
+    workspaceId: "ws",
+    appRoot: ".",
+    packageName: "@acme/next-app",
+    frameworkLabel: "Next.js",
+    reason: "changed",
+    runtime: "bundled-vite",
+    runCommand: "node design-board-runner.mjs",
+    launchFiles: ["tsconfig.json"],
+  });
+  const rerun = await screen.findByRole("group", { name: "Start Next.js component board again?" });
+  const rerunText = rerun.textContent ?? "";
+  assert.ok(
+    rerunText.includes(
+      "This approves the command above. The component board then runs Aiden's bundled Vite with this app's component code, setup file and tsconfig paths",
+    ),
+  );
+  assert.equal(rerunText.includes("own Vite config"), false);
+  fireEvent.click(within(rerun).getByRole("button", { name: "Not now" }));
+  await waitFor(() => assert.ok(screen.getByText("No card for chat-1")));
+
   assert.deepEqual(
     calls.filter((call) => call.channel === "designApp:consentAnswer").map((call) => call.args),
-    [["b-next-1", "allow"]],
+    [
+      ["b-next-1", "allow"],
+      ["b-next-2", "decline"],
+    ],
   );
 });

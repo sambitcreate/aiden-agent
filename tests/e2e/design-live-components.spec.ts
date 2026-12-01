@@ -98,11 +98,19 @@ async function shootThemes(page: Page, testInfo: TestInfo, name: string): Promis
   );
 }
 
-/** Opens design mode on the seeded component fixture without starting the app dev server. */
-async function openComponentsChat(aiden: AidenE2e, title = "Design button components"): Promise<{ chatId: string }> {
+/** Opens design mode on a seeded component fixture without starting the app dev server. */
+async function openComponentsChat(
+  aiden: AidenE2e,
+  title = "Design button components",
+  seed?: (workspaceDir: string) => Promise<void>,
+): Promise<{ chatId: string }> {
   const { app, page, workspaceDir } = aiden;
-  await seedFixture(workspaceDir, FIXTURE);
-  await writeFile(path.join(workspaceDir, ".env"), "SECRET_TOKEN=must-not-leak-to-board\n", "utf8");
+  if (seed) {
+    await seed(workspaceDir);
+  } else {
+    await seedFixture(workspaceDir, FIXTURE);
+    await writeFile(path.join(workspaceDir, ".env"), "SECRET_TOKEN=must-not-leak-to-board\n", "utf8");
+  }
   await finishLmStudioOnboarding(page);
   await waitForToastsToClear(page);
   await setDisplayWidth(app, 1440);
@@ -112,10 +120,11 @@ async function openComponentsChat(aiden: AidenE2e, title = "Design button compon
   const chatId = await chatIdFor(page, title);
   await typeSlashCommand(page, "/design");
   await expect(designCanvas(page)).toBeVisible();
-  // Decline the app dev server prompt if it appeared so the app stays stopped (UI m4: waitFor instead of racy isVisible timeout).
-  if (await runCard(page).waitFor({ state: "visible", timeout: 3_000 }).then(() => true, () => false)) {
-    await runCard(page).getByRole("button", { name: "Not now" }).click();
-  }
+  // Wait deterministically for design mode's app dev-server consent card and decline it so the app stays stopped
+  // and the card can never arrive late to steal focus from the board consent card (UI m3).
+  await expect(runCard(page)).toBeVisible({ timeout: 20_000 });
+  await runCard(page).getByRole("button", { name: "Not now" }).click();
+  await expect(runCard(page)).toHaveCount(0);
   return { chatId };
 }
 
@@ -457,7 +466,7 @@ live(
 
 live(
   "Scenario C (6b): DESIGN.md component links show live File not found -> Show cards flip, place & start board, then Focus cards",
-  async ({ aiden }, testInfo) => {
+  async ({ aiden, external }, testInfo) => {
     const { page, workspaceDir, userDataDir } = aiden;
     const { chatId } = await openComponentsChat(aiden, "Styles component links");
 
@@ -537,7 +546,11 @@ live(
       'export function Later() { return <span data-testid="later-card">Later</span>; }\n',
       "utf8",
     );
-    await expect(stylesRegion).not.toContainText("File not found", { timeout: 15_000 });
+    const refRows = stylesRegion.locator("[data-component-ref]");
+    await expect(refRows).toHaveCount(2);
+    await expect(refRows.filter({ hasText: "Show cards" })).toHaveCount(2, { timeout: 15_000 });
+    await expect(stylesRegion).not.toContainText("File not found");
+    await expect(stylesRegion).not.toContainText("Can't read file");
 
     // Enter Styles frame (click + Enter), audit accessibility, and capture Light/Dark/Berry screenshots.
     await stylesNode.click();
@@ -564,6 +577,16 @@ live(
     // Do NOT zoom out below 25%: activateComponentCards already focused the newly placed Button cards into view.
     await expect(inside(page, "Primary").getByTestId("fixture-button")).toBeVisible({ timeout: 30_000 });
 
+    // Record Button component frame count before Focus cards so we verify zero duplicate frames are added (UI m2).
+    const countButtonFrames = async () =>
+      ((await savedCanvas(userDataDir))?.frames ?? []).filter(
+        (frame) =>
+          frame.kind === "component" &&
+          (frame as { componentFile?: string }).componentFile === "src/components/Button.canvas.tsx",
+      ).length;
+    const beforeFocusCount = await countButtonFrames();
+    expect(beforeFocusCount).toBe(8);
+
     // Fit all frames so Styles frame is back in view, select it, Zoom to selection (Shift+2 keeps zoom > 25%), re-enter, verify Focus cards, and click it.
     await designCanvas(page).getByRole("button", { name: "Fit to screen" }).click();
     await stylesNode.click();
@@ -575,6 +598,13 @@ live(
     await expect(focusBtn).toBeVisible();
     await focusBtn.click();
     await expect(stylesRegion.getByRole("button")).toHaveCount(0);
+
+    // Focus cards selects the existing Button cards, brings them back live without duplicating frames, and makes zero external connections (UI m1/m2).
+    await expect(inside(page, "Primary").getByTestId("fixture-button")).toBeVisible({ timeout: 20_000 });
+    await expect(designCanvas(page).locator(".react-flow__node.selected")).toHaveCount(beforeFocusCount);
+    expect(await countButtonFrames()).toBe(beforeFocusCount);
+    expect(external.counts.connections).toBe(0);
+    expect(external.paths).toEqual([]);
   },
 );
 
@@ -588,38 +618,26 @@ live.describe("Scenario D (6b): Next.js bundled Vite 8.3.5 runtime & zero-networ
   live(
     "consents and runs Next.js Hero.canvas.tsx via bundled Vite runtime without node_modules/next or external network",
     async ({ aiden, external }, testInfo) => {
-      const { app, page, workspaceDir, userDataDir } = aiden;
-
-      // Seed offline Next.js fixture with ONLY react, react-dom, and scheduler in node_modules (NO next, NO vite).
-      await cp(NEXT_FIXTURE, workspaceDir, { recursive: true });
-      await mkdir(path.join(workspaceDir, "node_modules"), { recursive: true });
-      for (const pkg of ["react", "react-dom", "scheduler"]) {
-        await symlink(
-          path.join(REPOSITORY_ROOT, "node_modules", pkg),
-          path.join(workspaceDir, "node_modules", pkg),
-          "dir",
-        );
-      }
-      await writeFile(path.join(workspaceDir, ".env"), "NEXT_PUBLIC_FOO=secret-must-not-leak\n", "utf8");
-      expect(existsSync(path.join(workspaceDir, "node_modules", "next"))).toBe(false);
-      expect(existsSync(path.join(workspaceDir, "node_modules", "vite"))).toBe(false);
+      const { page, workspaceDir, userDataDir } = aiden;
 
       // Compute expected lockHash through the real production helper (m8).
       const spec = await readBundledRunnerSpec(BUNDLED_RUNNER_DIR);
 
-      await finishLmStudioOnboarding(page);
-      await waitForToastsToClear(page);
-      await setDisplayWidth(app, 1440);
-      await setWindowWidth(app, page, 1440);
-      await chooseWorkspace(page, new RegExp(`^${WORKSPACE_NAME}`, "u"));
-      const chatTitle = "Design Next.js hero card";
-      await sendFirstMessage(page, chatTitle);
-      const chatId = await chatIdFor(page, chatTitle);
-      await typeSlashCommand(page, "/design");
-      await expect(designCanvas(page)).toBeVisible();
-      if (await runCard(page).waitFor({ state: "visible", timeout: 3_000 }).then(() => true, () => false)) {
-        await runCard(page).getByRole("button", { name: "Not now" }).click();
-      }
+      const { chatId } = await openComponentsChat(aiden, "Design Next.js hero card", async (dir) => {
+        // Seed offline Next.js fixture with ONLY react, react-dom, and scheduler in node_modules (NO next, NO vite).
+        await cp(NEXT_FIXTURE, dir, { recursive: true });
+        await mkdir(path.join(dir, "node_modules"), { recursive: true });
+        for (const pkg of ["react", "react-dom", "scheduler"]) {
+          await symlink(
+            path.join(REPOSITORY_ROOT, "node_modules", pkg),
+            path.join(dir, "node_modules", pkg),
+            "dir",
+          );
+        }
+        await writeFile(path.join(dir, ".env"), "NEXT_PUBLIC_FOO=secret-must-not-leak\n", "utf8");
+        expect(existsSync(path.join(dir, "node_modules", "next"))).toBe(false);
+        expect(existsSync(path.join(dir, "node_modules", "vite"))).toBe(false);
+      });
 
       // Open Add ▸ Component cards… and pick HeroBanner from Hero.canvas.tsx.
       const picker = await openComponentPicker(page);
@@ -627,7 +645,7 @@ live.describe("Scenario D (6b): Next.js bundled Vite 8.3.5 runtime & zero-networ
       await picker.getByRole("option", { name: /^HeroBanner/u }).click();
       await picker.getByRole("button", { name: "Add" }).click();
 
-      // Bundled-vite board consent card discloses npm ci --ignore-scripts, pinned packages, and app-data cache.
+      // Bundled-vite board consent card discloses npm ci --ignore-scripts, pinned packages, bundled scope copy, and app-data cache.
       const consent = boardConsentCard(page);
       await expect(consent).toBeVisible({ timeout: 20_000 });
       await expect(consent.getByRole("button", { name: "Not now" })).toBeFocused();
@@ -636,6 +654,8 @@ live.describe("Scenario D (6b): Next.js bundled Vite 8.3.5 runtime & zero-networ
       await expect(consent).toContainText("@vitejs/plugin-react 6.0.3");
       await expect(consent).toContainText("The packages' install scripts don't run.");
       await expect(consent).toContainText("Saved once in Aiden's app data");
+      await expect(consent).toContainText("runs Aiden's bundled Vite with this app's component code, setup file and tsconfig paths");
+      await expect(consent).not.toContainText("own Vite config");
       await auditAccessibility(page, { surface: "next-board-consent-card", include: '[data-consent-kind="board"]' });
       await waitForToastsToClear(page);
       await shootThemes(page, testInfo, "p6b-next-consent");

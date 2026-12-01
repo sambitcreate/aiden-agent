@@ -1302,6 +1302,30 @@ test("6a (S395, m-F): packaged design board runner must ship ASAR-unpacked, synt
   await withRunnerAsar("bare-import", { content: 'import foo from "vite";\nexport default foo;\n' }, (asar) =>
     assert.rejects(verifyPackagedDesignBoardRunner(asar), /bare external packages: vite/u),
   );
+  await withRunnerAsar(
+    "bare-import-after-template-regex",
+    {
+      content: [
+        'export const t = (s) => `${s.replace(/`/g, "")}`;',
+        'import y from "bare1";',
+        "export default y;",
+        "",
+      ].join("\n"),
+    },
+    (asar) => assert.rejects(verifyPackagedDesignBoardRunner(asar), /bare external packages: bare1/u),
+  );
+  await withRunnerAsar(
+    "bare-import-after-if-paren-regex",
+    {
+      content: [
+        'export const f = (a, s) => { if (a) /"/.test(s); };',
+        'import y from "bare3";',
+        "export default y;",
+        "",
+      ].join("\n"),
+    },
+    (asar) => assert.rejects(verifyPackagedDesignBoardRunner(asar), /bare external packages: bare3/u),
+  );
   await withRunnerAsar("syntax-error", { content: "export const = ;;\n" }, (asar) =>
     assert.rejects(verifyPackagedDesignBoardRunner(asar), /failed node --check/u),
   );
