@@ -3125,6 +3125,34 @@ export const designCanvasApi = {
   /** A PNG of this window's own page inside `rect` (CSS pixels), at most 1024 px on a side. */
   captureDesignFrame: (rect: { x: number; y: number; width: number; height: number }) =>
     invoke<{ dataUrl: string } | { error: "unavailable" }>("designCanvas:capture", rect),
+  /** 6c (S444): captures one off-live component card offscreen at its exact viewport and effective appearance scheme. */
+  captureComponentSnapshot: (chatId: string, frameId: string) =>
+    invoke<
+      | {
+          dataUrl: string;
+          origin: string;
+          viewport: { width: number; height: number };
+          appScheme: "light" | "dark";
+          frameDark: boolean;
+          width: number;
+          height: number;
+          bytes: number;
+        }
+      | {
+          error:
+            | "live-off"
+            | "app-not-running"
+            | "too-large"
+            | "superseded"
+            | "canceled"
+            | "timeout"
+            | "failed"
+            | "unavailable";
+        }
+    >("designCanvas:captureComponentSnapshot", chatId, frameId),
+  /** 6c (S444, M4): sender-scoped cancellation of queued/in-flight offscreen component snapshots. */
+  cancelComponentSnapshots: (chatId: string, frameIds?: readonly string[]) =>
+    invoke<boolean>("designCanvas:cancelComponentSnapshots", chatId, frameIds),
   /** 4c (S194): copies this window's own page inside `rect` (CSS pixels) to the clipboard; the picture stays in main. */
   copyDesignImage: (rect: { x: number; y: number; width: number; height: number }) =>
     invoke<{ ok: true; width: number; height: number } | { error: "unavailable" }>("designCanvas:copyImage", rect),

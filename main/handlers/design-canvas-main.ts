@@ -1,9 +1,12 @@
 // Production wiring for the design canvas IPC; the handlers live in
 // design-canvas.ts and are tested there.
+import { nativeTheme } from "electron";
 import { BrowserWindow, clipboard, dialog, ipcMain, shell } from "../platform.js";
+import { normalizeAppearanceConfig } from "../../renderer/shared/appearance.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
 import { chatStore } from "../services/chat-store.js";
 import { configStore } from "../services/config-store.js";
+import { appearancePreview } from "../services/settings-application-effects.js";
 import {
   broadcastDesignCanvasUpdate,
   designCanvasStore,
@@ -18,6 +21,7 @@ import {
   designAppFrameErrors,
   designAppServers,
   designBoardServers,
+  designComponentSnapshots,
   designAppSaveWatcher,
   designMdWatcher,
   discoverWorkspaceComponents,
@@ -93,6 +97,15 @@ export function registerDesignCanvasIpc(): void {
       renderApp: (request) => renderAppFrame(request, () => installedAppNetwork()?.registry ?? null),
       apps: designAppServers,
       boards: designBoardServers,
+      componentSnapshots: designComponentSnapshots,
+      // 6c (B1, n3): authoritative effective appearance scheme (covers saved, previewed & system modes).
+      effectiveAppScheme: async () => {
+        const settings = await configStore.getSettings();
+        const effective = appearancePreview.effective(normalizeAppearanceConfig(settings.appearance));
+        if (effective.mode === "dark") return "dark";
+        if (effective.mode === "light") return "light";
+        return nativeTheme.shouldUseDarkColors ? "dark" : "light";
+      },
       discoverComponents: discoverWorkspaceComponents,
       // 3b (S88, call site 4): the person's Add ▸ Page from app…; 3c (S93, S95, call sites 5 and 6): their Add view
       // at width and Duplicate page as variant, each after the store commit.

@@ -187,6 +187,7 @@ import {
   designCanvasChatCleanup,
   designAppServers,
   designBoardServers,
+  designComponentSnapshots,
   designAppSaveWatcher,
   designMdWatcher,
   designCanvasViews,
@@ -476,7 +477,8 @@ function cleanupApplication(): void {
   disposeWorkspaceGitWatchers();
   // Design mode 4b (S181): no app save watch outlives quit.
   designAppSaveWatcher.closeAll();
-  // 6a: no component board server timer outlives quit.
+  // 6a/6c: no component board server timer or offscreen snapshot capture outlives quit.
+  designComponentSnapshots.dispose();
   designBoardServers.dispose();
   // 5b (S238): nor a DESIGN.md watch.
   designMdWatcher.closeAll();

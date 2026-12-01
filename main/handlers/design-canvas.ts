@@ -21,7 +21,13 @@ import {
   isComponentCanvasFile,
   isComponentCardKey,
   isComponentExportName,
+  isComponentViewportHeight,
+  isComponentViewportWidth,
 } from "../../renderer/shared/design-canvas/component-frame.js";
+import type {
+  ComponentSnapshotQueue,
+  ComponentSnapshotResult,
+} from "../services/design-canvas/components/component-snapshot-queue.js";
 import type { DesignBoardSnapshot, DesignComponentDiscovery } from "../../renderer/shared/design-app.js";
 import {
   appRouteKey,
@@ -622,6 +628,10 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       snapshot(workspaceId: string): Promise<DesignBoardSnapshot>;
       boardForOrigin(origin: string): { workspaceId: string; appRoot: string; server: "board" } | undefined;
     };
+    /** 6c (S443, S444): sequential offscreen component snapshot queue. */
+    componentSnapshots?: Pick<ComponentSnapshotQueue, "enqueue" | "cancelFrames" | "cancelSender">;
+    /** 6c (B1): authoritative effective Aiden appearance scheme ("light" | "dark"). */
+    effectiveAppScheme?(): Promise<"light" | "dark">;
     /** 6a: confined static `*.canvas.{tsx,jsx}` discovery. */
     discoverComponents?(workspaceRoot: string, appRoot?: string): Promise<DesignComponentDiscovery>;
     /** 3b (S88, call site 4): each app frame the person's Add placed. */
@@ -2832,6 +2842,112 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       return { error: "unavailable" };
     }
   });
+
+  // ── 6c (S443, S444, B1, M4, M5, m1, m2): offscreen component card snapshots ──
+  const snapshotSenderIds = new WeakMap<object, number>();
+  let nextSnapshotSenderId = 1;
+  const snapshotSenderIdFor = (event: Event): number => {
+    const sender = deps.senderOf?.(event);
+    if (!sender || typeof sender !== "object") return 0;
+    let id = snapshotSenderIds.get(sender);
+    if (id === undefined) {
+      id = nextSnapshotSenderId;
+      nextSnapshotSenderId += 1;
+      snapshotSenderIds.set(sender, id);
+    }
+    const senderId = id;
+    // `createSenderResets` replaces the same key per sender idempotently.
+    deps.whenSenderResets?.(event, "componentSnapshots", () => {
+      deps.appFrames?.componentSnapshots?.cancelSender(senderId);
+    });
+    return senderId;
+  };
+
+  deps.handle(
+    "designCanvas:captureComponentSnapshot",
+    async (event, chatId, frameId): Promise<ComponentSnapshotResult> => {
+      if (!deps.enabled()) throw new Error(UNAVAILABLE);
+      if (typeof frameId !== "string" || frameId.length === 0 || frameId.length > 128) {
+        throw new Error("Invalid design frame.");
+      }
+      if (!deps.appFrames || !deps.appFrames.enabled()) return { error: "live-off" };
+      const asked = await liveChat(chatId);
+      if (!asked) return { error: "unavailable" };
+      const queue = asked.live.componentSnapshots;
+      if (!queue) return { error: "unavailable" };
+
+      const { doc } = await deps.store.get(asked.chat.id, { workspaceId: asked.workspaceId });
+      const frame = doc.frames.find((entry) => entry.id === frameId);
+      if (
+        !frame ||
+        frame.kind !== "component" ||
+        !isAppRoot(frame.appRoot) ||
+        !isComponentCanvasFile(frame.componentFile) ||
+        !isComponentExportName(frame.exportName) ||
+        !frame.viewport ||
+        !isComponentViewportWidth(frame.viewport.width) ||
+        !isComponentViewportHeight(frame.viewport.height)
+      ) {
+        return { error: "unavailable" };
+      }
+
+      const appRoot = frame.appRoot;
+      const viewport = { width: frame.viewport.width, height: frame.viewport.height };
+      const origin = await runningBoardOrigin(asked.live, asked.workspaceId, appRoot);
+      if (!origin) return { error: "app-not-running" };
+      const appScheme = (await asked.live.effectiveAppScheme?.()) ?? "light";
+      if (!(await stillFraming(asked.chat.id, asked.workspaceId))) return { error: "unavailable" };
+
+      const cardPath = componentCardPath(frame.componentFile, frame.exportName);
+      const senderId = snapshotSenderIdFor(event);
+      return queue.enqueue({
+        workspaceId: asked.workspaceId,
+        appRoot,
+        frameId: frame.id,
+        senderId,
+        origin,
+        url: `${origin}${cardPath}`,
+        width: viewport.width,
+        height: viewport.height,
+        appScheme,
+        ...(frame.colorScheme ? { colorScheme: frame.colorScheme } : {}),
+        verifyRunning: async () => {
+          if (!asked.live.enabled()) return "unavailable";
+          if (!(await stillFraming(asked.chat.id, asked.workspaceId))) return "unavailable";
+          return (await runningBoardOrigin(asked.live, asked.workspaceId, appRoot)) === origin
+            ? "ok"
+            : "app-not-running";
+        },
+        beforeRender: async () => {
+          await asked.live.clearSettled?.(origin).catch(() => undefined);
+        },
+      });
+    },
+  );
+
+  deps.handle(
+    "designCanvas:cancelComponentSnapshots",
+    async (event, chatId, frameIds): Promise<boolean> => {
+      if (!deps.enabled()) throw new Error(UNAVAILABLE);
+      let ids: ReadonlySet<string> | undefined;
+      if (frameIds !== undefined) {
+        if (
+          !Array.isArray(frameIds) ||
+          frameIds.length > 64 ||
+          !frameIds.every((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 128)
+        ) {
+          throw new Error("Invalid design frame.");
+        }
+        ids = new Set(frameIds);
+      }
+      if (!deps.appFrames?.enabled() || !deps.appFrames.componentSnapshots) return false;
+      const asked = await liveChat(chatId);
+      if (!asked) return false;
+      const senderId = snapshotSenderIdFor(event);
+      asked.live.componentSnapshots.cancelFrames(asked.workspaceId, senderId, ids);
+      return true;
+    },
+  );
 }
 
 function shrinkTo(image: DesignCanvasCaptureImage, maxSide: number): DesignCanvasCaptureImage {

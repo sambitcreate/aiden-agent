@@ -4004,3 +4004,284 @@ test("6a (S396, S398, S408, M5, M7, m7, n-B): kind-strict mount, placeComponents
   assert.deepEqual(await fx.invoke("designCanvas:placeComponents", "chat-1", { appRoot: ".", componentFile: "src/Button.canvas.tsx" }), { error: "unavailable" });
   assert.deepEqual(await fx.invoke("designCanvas:appFrameMount", "chat-1", { frameId: cardId, mountToken: "abcdefghijklmnop" }), { error: "live-off" });
 });
+
+test("6c: designCanvas:captureComponentSnapshot & cancelComponentSnapshots enforce liveChat auth, kind-strict board origin, scheme parity, clearSettled, and sender-scoped cancellation", async (t) => {
+  const { createComponentSnapshotQueue } = await import("../services/design-canvas/components/component-snapshot-queue.ts");
+  const APP_ORIGIN = "http://127.0.0.1:5173";
+  const BOARD_ORIGIN = "http://127.0.0.1:5174";
+  let liveEnabled = true;
+  let boardRunning = false;
+  let appScheme: "light" | "dark" = "dark";
+  const settledOrigins: string[] = [];
+  const renderRequests: Array<{ url: string; width: number; height: number; appScheme: string; colorScheme?: string }> = [];
+  let nextRender: (() => Promise<
+    | { ok: true; dataUrl: string; width: number; height: number; bytes: number }
+    | { ok: false; reason: "too-large" | "empty" | "timeout" | "failed" }
+  >) | null = null;
+  let activeAbort: AbortSignal | null = null;
+
+  const queue = createComponentSnapshotQueue({
+    render: async (req, signal) => {
+      renderRequests.push({
+        url: req.url,
+        width: req.width,
+        height: req.height,
+        appScheme: req.appScheme,
+        ...(req.colorScheme ? { colorScheme: req.colorScheme } : {}),
+      });
+      activeAbort = signal;
+      onRenderStart?.();
+      onRenderStart = null;
+      if (nextRender) {
+        const fn = nextRender;
+        nextRender = null;
+        return fn();
+      }
+      return { ok: true, dataUrl: "data:image/png;base64,SNAP", width: req.width, height: req.height, bytes: 4 };
+    },
+  });
+  let onRenderStart: (() => void) | null = null;
+  const waitForRenderStart = () =>
+    new Promise<void>((resolve) => {
+      onRenderStart = resolve;
+    });
+
+  const resetCallbacks = new Map<object, Map<string, () => void>>();
+  const senderA = { id: "sender-a" };
+  const senderB = { id: "sender-b" };
+
+  const fx = await fixture(t, {
+    chats: {
+      "chat-1": { id: "chat-1", workspaceId: "workspace-1", designMode: true },
+      "chat-off": { id: "chat-off", workspaceId: "workspace-1", designMode: false },
+      "chat-bot": { id: "chat-bot", workspaceId: "workspace-1", designMode: true, botId: "bot-1" },
+    },
+    extraDeps: {
+      senderOf: (event: unknown) => (event as { sender?: object })?.sender,
+      whenSenderResets: (event: unknown, key: string, reset: () => void) => {
+        const sender = (event as { sender?: object })?.sender;
+        if (!sender) return;
+        const map = resetCallbacks.get(sender) ?? new Map<string, () => void>();
+        map.set(key, reset);
+        resetCallbacks.set(sender, map);
+      },
+      appFrames: {
+        enabled: () => liveEnabled,
+        registry: () => ({ expectPlacement: () => "ok" as const }),
+        clearSettled: async (origin: string) => {
+          settledOrigins.push(origin);
+        },
+        apps: {
+          snapshot: async (wsId: string) => ({
+            workspaceId: wsId,
+            target: "ready" as const,
+            candidates: [],
+            chosen: [],
+            apps: [
+              {
+                workspaceId: wsId,
+                appRoot: ".",
+                source: "started" as const,
+                frameworkLabel: "Vite",
+                phase: "running" as const,
+                since: 1,
+                origin: APP_ORIGIN,
+                port: 5173,
+                revision: 1,
+              },
+            ],
+          }),
+          appForOrigin: (origin: string) => (origin === APP_ORIGIN ? { workspaceId: "workspace-1", appRoot: "." } : undefined),
+        },
+        boards: {
+          snapshot: async (wsId: string) => ({
+            workspaceId: wsId,
+            boards: boardRunning
+              ? [
+                  {
+                    workspaceId: wsId,
+                    appRoot: ".",
+                    frameworkLabel: "Vite",
+                    phase: "running" as const,
+                    since: 7,
+                    origin: BOARD_ORIGIN,
+                    port: 5174,
+                    runtime: "app-vite" as const,
+                    revision: 1,
+                  },
+                ]
+              : [],
+          }),
+          boardForOrigin: (origin: string) =>
+            boardRunning && origin === BOARD_ORIGIN ? { workspaceId: "workspace-1", appRoot: ".", server: "board" as const } : undefined,
+        },
+        componentSnapshots: queue,
+        effectiveAppScheme: async () => appScheme,
+      },
+    },
+  });
+
+  // Seed a component card, an app frame, and a note on workspace-1
+  const initial = (await fx.invoke("designCanvas:get", "chat-1")) as DesignCanvas;
+  const seeded: DesignCanvas = {
+    ...initial,
+    frames: [
+      {
+        id: "comp-1",
+        kind: "component",
+        title: "Primary",
+        x: 0,
+        y: 0,
+        w: 480,
+        h: 236,
+        appRoot: ".",
+        componentFile: "src/Button.canvas.tsx",
+        exportName: "Primary",
+        viewport: { width: 480, height: 200 },
+        scale: 1,
+        colorScheme: "dark",
+        pageId: "page-1",
+        createdBy: "person",
+      },
+      {
+        id: "app-1",
+        kind: "app",
+        title: "Home",
+        x: 0,
+        y: 0,
+        w: 640,
+        h: 436,
+        appRoot: ".",
+        route: "/",
+        viewport: { width: 1280, height: 800 },
+        scale: 0.5,
+        pageId: "page-1",
+        createdBy: "person",
+      },
+      {
+        id: "note-1",
+        kind: "note",
+        title: "Note",
+        x: 0,
+        y: 0,
+        w: 200,
+        h: 120,
+        text: "hi",
+        pageId: "page-1",
+        createdBy: "person",
+      },
+    ],
+  };
+  assert.equal(((await fx.invoke("designCanvas:save", "chat-1", seeded, initial.revision)) as { ok: boolean }).ok, true);
+
+  // M5: design mode off is unavailable; Bot chats are refused outright by liveChat
+  assert.deepEqual(await fx.invokeFrom({ sender: senderA }, "designCanvas:captureComponentSnapshot", "chat-off", "comp-1"), {
+    error: "unavailable",
+  });
+  await assert.rejects(
+    fx.invokeFrom({ sender: senderA }, "designCanvas:captureComponentSnapshot", "chat-bot", "comp-1"),
+    /not available/u,
+  );
+  assert.equal(await fx.invokeFrom({ sender: senderA }, "designCanvas:cancelComponentSnapshots", "chat-off"), false);
+
+  // Non-component frames are refused
+  assert.deepEqual(await fx.invokeFrom({ sender: senderA }, "designCanvas:captureComponentSnapshot", "chat-1", "app-1"), {
+    error: "unavailable",
+  });
+  assert.deepEqual(await fx.invokeFrom({ sender: senderA }, "designCanvas:captureComponentSnapshot", "chat-1", "note-1"), {
+    error: "unavailable",
+  });
+
+  // Kind-strict board origin: app server running alone -> app-not-running
+  assert.deepEqual(await fx.invokeFrom({ sender: senderA }, "designCanvas:captureComponentSnapshot", "chat-1", "comp-1"), {
+    error: "app-not-running",
+  });
+  assert.equal(renderRequests.length, 0);
+
+  // Board running -> succeeds with main-derived URL, authoritative appScheme, clearSettled, and rendered metadata
+  boardRunning = true;
+  const snap = await fx.invokeFrom({ sender: senderA }, "designCanvas:captureComponentSnapshot", "chat-1", "comp-1");
+  assert.deepEqual(snap, {
+    dataUrl: "data:image/png;base64,SNAP",
+    origin: BOARD_ORIGIN,
+    viewport: { width: 480, height: 200 },
+    appScheme: "dark",
+    frameDark: true,
+    width: 480,
+    height: 200,
+    bytes: 4,
+  });
+  assert.deepEqual(settledOrigins, [BOARD_ORIGIN]);
+  assert.equal(renderRequests[0]!.url, `${BOARD_ORIGIN}/__aiden/card?file=src%2FButton.canvas.tsx&export=Primary`);
+  assert.equal(renderRequests[0]!.appScheme, "dark");
+  assert.equal(renderRequests[0]!.colorScheme, "dark");
+
+  // too-large & timeout error propagation
+  nextRender = async () => ({ ok: false, reason: "too-large" });
+  assert.deepEqual(await fx.invokeFrom({ sender: senderA }, "designCanvas:captureComponentSnapshot", "chat-1", "comp-1"), {
+    error: "too-large",
+  });
+  nextRender = async () => ({ ok: false, reason: "timeout" });
+  assert.deepEqual(await fx.invokeFrom({ sender: senderA }, "designCanvas:captureComponentSnapshot", "chat-1", "comp-1"), {
+    error: "timeout",
+  });
+
+  // M4: sender-scoped cancelComponentSnapshots cancels senderA without touching senderB
+  let releaseA!: () => void;
+  let started = waitForRenderStart();
+  nextRender = () =>
+    new Promise((resolve) => {
+      releaseA = () => resolve({ ok: true, dataUrl: "data:image/png;base64,A", width: 480, height: 200, bytes: 1 });
+      activeAbort?.addEventListener("abort", () => resolve({ ok: false, reason: "empty" }), { once: true });
+    });
+  appScheme = "light";
+  const inFlightA = fx.invokeFrom({ sender: senderA }, "designCanvas:captureComponentSnapshot", "chat-1", "comp-1");
+  await started;
+  const queuedB = fx.invokeFrom({ sender: senderB }, "designCanvas:captureComponentSnapshot", "chat-1", "comp-1");
+  while (queue.stats().queued < 1) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(await fx.invokeFrom({ sender: senderA }, "designCanvas:cancelComponentSnapshots", "chat-1", ["comp-1"]), true);
+  assert.deepEqual(await inFlightA, { error: "canceled" });
+  const resB = (await queuedB) as { dataUrl?: string; appScheme?: string };
+  assert.equal(resB.dataUrl, "data:image/png;base64,SNAP");
+  assert.equal(resB.appScheme, "light");
+  releaseA?.();
+
+  // m1: fake sender reset cancels in-flight captures for that sender
+  let releaseReset!: () => void;
+  started = waitForRenderStart();
+  nextRender = () =>
+    new Promise((resolve) => {
+      releaseReset = () => resolve({ ok: true, dataUrl: "data:image/png;base64,R", width: 480, height: 200, bytes: 1 });
+      activeAbort?.addEventListener("abort", () => resolve({ ok: false, reason: "empty" }), { once: true });
+    });
+  const resetPending = fx.invokeFrom({ sender: senderA }, "designCanvas:captureComponentSnapshot", "chat-1", "comp-1");
+  await started;
+  resetCallbacks.get(senderA)?.get("componentSnapshots")?.();
+  assert.deepEqual(await resetPending, { error: "canceled" });
+  releaseReset?.();
+
+  // M5: chat moves to another workspace while queued -> verifyRunning refuses unavailable without calling render
+  let releaseBlocker!: () => void;
+  started = waitForRenderStart();
+  nextRender = () =>
+    new Promise((resolve) => {
+      releaseBlocker = () => resolve({ ok: true, dataUrl: "data:image/png;base64,BLK", width: 480, height: 200, bytes: 3 });
+    });
+  const blocker = fx.invokeFrom({ sender: senderB }, "designCanvas:captureComponentSnapshot", "chat-1", "comp-1");
+  await started;
+  const rendersBeforeMove = renderRequests.length;
+  const queuedMove = fx.invokeFrom({ sender: senderA }, "designCanvas:captureComponentSnapshot", "chat-1", "comp-1");
+  while (queue.stats().queued < 1) await new Promise((r) => setTimeout(r, 5));
+  fx.chats["chat-1"] = { ...fx.chats["chat-1"]!, workspaceId: "workspace-2" };
+  releaseBlocker();
+  await blocker;
+  assert.deepEqual(await queuedMove, { error: "unavailable" });
+  assert.equal(renderRequests.length, rendersBeforeMove, "render never called for chat that moved workspace while queued");
+
+  // Live off -> live-off / false
+  liveEnabled = false;
+  assert.deepEqual(await fx.invokeFrom({ sender: senderA }, "designCanvas:captureComponentSnapshot", "chat-1", "comp-1"), {
+    error: "live-off",
+  });
+  assert.equal(await fx.invokeFrom({ sender: senderA }, "designCanvas:cancelComponentSnapshots", "chat-1"), false);
+});

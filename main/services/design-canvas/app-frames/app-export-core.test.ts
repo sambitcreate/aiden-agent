@@ -11,9 +11,13 @@ import { getEventListeners } from "node:events";
 import {
   APP_EXPORT_DARK_SCRIPT,
   AppExportTimeout,
+  COMPONENT_SNAPSHOT_MAX_BYTES,
+  COMPONENT_SNAPSHOT_READY_SCRIPT,
+  type SnapshotNativeImage,
   abortableSleep,
   appExportPixels,
   appExportWindowOptions,
+  encodeBoundedSnapshotPng,
   guardAppExportContents,
   waitForQuietNetwork,
   withAppExportRegistration,
@@ -275,4 +279,86 @@ test("4a: an abort mid-sleep clears the sleep's timer at once", async (t) => {
   const plain = abortableSleep(50).then(() => "slept");
   t.mock.timers.tick(50);
   assert.equal(await plain, "slept", "with no signal it is a plain sleep");
+});
+
+// ── 6c (S441, S442, m3): bounded component snapshot PNG encoding & readiness guard ──
+
+function fakeSnapshotImage(
+  width: number,
+  height: number,
+  bytesForSize: (w: number, h: number) => number,
+  options: { empty?: boolean; resizes?: Array<{ width: number; height: number }> } = {},
+): SnapshotNativeImage {
+  const resizes = options.resizes ?? [];
+  const make = (w: number, h: number): SnapshotNativeImage => ({
+    isEmpty: () => options.empty === true,
+    getSize: () => ({ width: w, height: h }),
+    resize: (next) => {
+      resizes.push({ width: next.width, height: next.height });
+      return make(next.width, next.height);
+    },
+    toPNG: () => Buffer.alloc(bytesForSize(w, h)),
+  });
+  return make(width, height);
+}
+
+test("6c: encodeBoundedSnapshotPng passes through images within 512 KiB untouched", () => {
+  const resizes: Array<{ width: number; height: number }> = [];
+  const image = fakeSnapshotImage(400, 240, () => 12_345, { resizes });
+  const result = encodeBoundedSnapshotPng(image);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.downscaled, false);
+  assert.equal(result.width, 400);
+  assert.equal(result.height, 240);
+  assert.equal(result.bytes, 12_345);
+  assert.equal(resizes.length, 0);
+});
+
+test("6c: encodeBoundedSnapshotPng downscales oversized captures preserving aspect ratio until under 512 KiB", () => {
+  const resizes: Array<{ width: number; height: number }> = [];
+  // Simulate high-entropy PNG (~3 bytes per pixel -> 1600x1200 = 5.76 MiB)
+  const image = fakeSnapshotImage(1600, 1200, (w, h) => w * h * 3, { resizes });
+  const result = encodeBoundedSnapshotPng(image, COMPONENT_SNAPSHOT_MAX_BYTES);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.downscaled, true);
+  assert.ok(result.bytes <= COMPONENT_SNAPSHOT_MAX_BYTES, `expected <= ${COMPONENT_SNAPSHOT_MAX_BYTES}, got ${result.bytes}`);
+  assert.ok(resizes.length >= 1 && resizes.length <= 6);
+  // 4:3 aspect ratio preserved within rounding tolerance
+  assert.ok(Math.abs(result.width / result.height - 1600 / 1200) < 0.02);
+});
+
+test("6c: encodeBoundedSnapshotPng returns too-large when PNG cannot fit cap, and empty for empty images", () => {
+  const empty = fakeSnapshotImage(400, 240, () => 0, { empty: true });
+  assert.deepEqual(encodeBoundedSnapshotPng(empty), { ok: false, reason: "empty" });
+
+  // Uncompressible pathological image always returns > 512 KiB even after downscaling
+  const uncompressible = fakeSnapshotImage(1600, 1200, () => COMPONENT_SNAPSHOT_MAX_BYTES + 1024);
+  assert.deepEqual(encodeBoundedSnapshotPng(uncompressible), { ok: false, reason: "too-large" });
+
+  // Tiny floor guard (<= 32 px side) stops without shrinking below floor
+  const tinyOverCap = fakeSnapshotImage(32, 32, () => COMPONENT_SNAPSHOT_MAX_BYTES + 10);
+  assert.deepEqual(encodeBoundedSnapshotPng(tinyOverCap), { ok: false, reason: "too-large" });
+});
+
+test("6c: COMPONENT_SNAPSHOT_READY_SCRIPT rejects blank root and error boundary renders", () => {
+  const evalReady = (html: string, lastErr?: unknown): boolean => {
+    const win = new Window({ url: `${ORIGIN}/` });
+    win.document.body.innerHTML = html;
+    (win as unknown as { __aidenLastCardError?: unknown }).__aidenLastCardError = lastErr;
+    return Boolean(new Function("document", "window", `return (${COMPONENT_SNAPSHOT_READY_SCRIPT});`)(win.document, win));
+  };
+  assert.equal(evalReady('<div id="aiden-card-root"></div>'), false, "empty root is rejected");
+  assert.equal(evalReady('<div id="aiden-card-root"><button>OK</button></div>'), true, "mounted DOM is ready");
+  assert.equal(
+    evalReady('<div id="aiden-card-root"><button>OK</button></div>', { message: "boom" }),
+    false,
+    "early card error is rejected",
+  );
+  assert.equal(
+    evalReady('<div id="aiden-card-root"><div data-aiden-card-error="1">Boom</div></div>'),
+    false,
+    "rendered error boundary is rejected",
+  );
 });

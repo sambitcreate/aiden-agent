@@ -235,3 +235,66 @@ export const APP_EXPORT_DARK_SCRIPT = `(() => {
   root.setAttribute("data-theme", "dark");
   root.classList.add("dark");
 })()`;
+
+// ── Phase 6c (S441, S442): offscreen component card snapshots ──
+
+/** Maximum encoded PNG size for an offscreen component snapshot (512 KiB, S442). */
+export const COMPONENT_SNAPSHOT_MAX_BYTES = 512 * 1024;
+/** Per-card offscreen capture timeout (S441). */
+export const COMPONENT_SNAPSHOT_TIMEOUT_MS = 15_000;
+/** Quiet-network window for a component card offscreen capture (S441). */
+export const COMPONENT_SNAPSHOT_QUIET_MS = 250;
+/** Upper bound on waiting for a component card's network to go quiet (S441). */
+export const COMPONENT_SNAPSHOT_SETTLE_CAP_MS = 8_000;
+/** Maximum iterative NativeImage.resize steps to fit within 512 KiB (S442). */
+export const COMPONENT_SNAPSHOT_MAX_DOWNSCALE_STEPS = 6;
+/** Minimum side length in pixels below which iterative downscaling stops (S442). */
+export const COMPONENT_SNAPSHOT_MIN_SIDE = 32;
+
+/**
+ * Verifies a component card actually mounted non-empty DOM inside `#aiden-card-root`
+ * without triggering the card error boundary before capturing (S441, m3).
+ */
+export const COMPONENT_SNAPSHOT_READY_SCRIPT =
+  'Boolean(document.querySelector("#aiden-card-root")?.firstElementChild) && !window.__aidenLastCardError && !document.querySelector("[data-aiden-card-error]")';
+
+/** Structural subset of Electron's NativeImage needed by `encodeBoundedSnapshotPng`. */
+export interface SnapshotNativeImage {
+  isEmpty(): boolean;
+  getSize(): { width: number; height: number };
+  resize(options: { width: number; height: number; quality?: "good" | "better" | "best" }): SnapshotNativeImage;
+  toPNG(): Buffer;
+}
+
+export type BoundedSnapshotPngResult =
+  | { ok: true; png: Buffer; width: number; height: number; bytes: number; downscaled: boolean }
+  | { ok: false; reason: "empty" | "too-large" };
+
+/**
+ * Encodes `image` as a PNG within `maxBytes` (default 512 KiB), iteratively
+ * downscaling via `NativeImage.resize` while preserving aspect ratio (S442).
+ * Returns `{ ok: false, reason: "too-large" }` if still over cap after all steps.
+ */
+export function encodeBoundedSnapshotPng(
+  image: SnapshotNativeImage,
+  maxBytes = COMPONENT_SNAPSHOT_MAX_BYTES,
+): BoundedSnapshotPngResult {
+  if (image.isEmpty()) return { ok: false, reason: "empty" };
+  let current = image;
+  let png = current.toPNG();
+  let size = current.getSize();
+  let downscaled = false;
+  for (let step = 0; step < COMPONENT_SNAPSHOT_MAX_DOWNSCALE_STEPS && png.byteLength > maxBytes; step += 1) {
+    if (size.width <= COMPONENT_SNAPSHOT_MIN_SIDE || size.height <= COMPONENT_SNAPSHOT_MIN_SIDE) break;
+    const ratio = Math.max(0.25, Math.min(0.85, Math.sqrt(maxBytes / png.byteLength) * 0.85));
+    const nextW = Math.max(1, Math.round(size.width * ratio));
+    const nextH = Math.max(1, Math.round(size.height * ratio));
+    if (nextW >= size.width && nextH >= size.height) break;
+    current = current.resize({ width: nextW, height: nextH, quality: "good" });
+    png = current.toPNG();
+    size = current.getSize();
+    downscaled = true;
+  }
+  if (png.byteLength > maxBytes) return { ok: false, reason: "too-large" };
+  return { ok: true, png, width: size.width, height: size.height, bytes: png.byteLength, downscaled };
+}

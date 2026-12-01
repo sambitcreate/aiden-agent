@@ -59,9 +59,11 @@ import { DesignCanvasViews, designTurnPages } from "./views.js";
 import { DESIGN_FILES_CHANGED_CHANNEL, DesignFileWatcher } from "./watch.js";
 import { PendingEntries, RecentWrittenPages } from "./written-pages.js";
 import { installedAppNetwork } from "./app-frames/app-network-main.js";
+import { renderComponentSnapshot } from "./app-frames/app-export.js";
 import { DesignAppFrameErrors } from "./app-frames/app-frame-errors.js";
 import { DesignAppSaveWatcher, readMockAliases } from "./app-frames/app-save-watch.js";
 import { DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, DESIGN_APP_SAVED_CHANNEL } from "../../../renderer/shared/design-canvas/app-saved.js";
+import { createComponentSnapshotQueue } from "./components/component-snapshot-queue.js";
 import {
   createComponentDiscovery,
   discoverWorkspaceComponentsWith,
@@ -190,6 +192,7 @@ export const designCanvasWorkspaceCleanup = createDesignWorkspaceCleanup({
       designAppSaveWatcher.forgetWorkspace(workspaceId);
       designMdWatcher.forgetWorkspace(workspaceId);
       designAppFrameErrors.forgetWorkspace(workspaceId);
+      designComponentSnapshots.cancelWorkspace(workspaceId);
       await designAppServers.forgetWorkspace(workspaceId);
       await designBoardServers.forgetWorkspace(workspaceId);
       designComponentDiscovery.clear();
@@ -600,3 +603,9 @@ designBoardServers.onStatus((snapshot) => {
 export const designAppFrameErrors = new DesignAppFrameErrors();
 designAppServers.onStatus((snapshot) => designAppFrameErrors.syncStatus(snapshot));
 designBoardServers.onStatus((snapshot) => designAppFrameErrors.syncBoardStatus(snapshot));
+
+/** 6c (S443): sequential global queue for offscreen component card snapshots; zero retained PNG buffers in main. */
+export const designComponentSnapshots = createComponentSnapshotQueue({
+  render: (request, signal) => renderComponentSnapshot(request, () => installedAppNetwork()?.registry ?? null, signal),
+});
+designBoardServers.onStatus((snapshot) => designComponentSnapshots.syncBoardStatus(snapshot));
