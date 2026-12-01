@@ -21,7 +21,7 @@ Apart from release update checks and the anonymous usage data described below, n
 - **Model downloads** (such as speech models or explicitly installed runtimes) contact their pinned upstream host.
 - **Pull request follow-through** (`/follow`) reads PR state from GitHub every few minutes until the follow ends.
 
-A fully local session can run with a local model (Ollama or LM Studio), on-device voice (Parakeet), no remote MCP servers, and web search disabled.
+A fully local session can run with a local model (Ollama or LM Studio), on-device voice (Parakeet or Nemotron), no remote MCP servers, and web search disabled.
 
 ## Anonymous usage data and crash reports
 

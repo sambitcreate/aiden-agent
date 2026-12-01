@@ -90,6 +90,23 @@ the app will not silently downgrade credentials to reversible local storage.
 Keyless local connections such as LM Studio and Ollama do not use secret
 storage and remain available when no keyring session is running.
 
+## On-device dictation
+
+Settings → Voice & Speech lists the sherpa-onnx models (Parakeet TDT 0.6B v3
+and v2, Canary, Whisper, SenseVoice and Moonshine) and, on x64 and arm64, the two streaming
+GGUF models: **Parakeet Unified English 0.6B** and **Nemotron 3.5 Streaming
+0.6B**. A model downloads only when you choose Download. The streaming models run
+through transcribe.cpp, which ships unpacked in every Linux package
+(`@transcribe-cpp/linux-<arch>-cpu-vulkan`, about 64 MB on x64 and 52 MB on
+arm64, plus `koffi`).
+
+transcribe.cpp uses the GPU through Vulkan when the system has a Vulkan loader
+(`libvulkan.so.1`) and a working driver. ggml loads the Vulkan backend at run
+time, so a host without the loader runs the same models on the CPU instead. If
+a model fails to load or decode on the GPU, Aiden reloads it on the CPU and
+keeps the speech worker there until it restarts. The libraries need glibc 2.27
+or newer, below the app's own baseline.
+
 ## Tailscale remote access
 
 Tailscale installs its CLI at `/usr/bin/tailscale` on mainstream Linux

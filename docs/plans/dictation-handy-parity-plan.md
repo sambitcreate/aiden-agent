@@ -24,6 +24,14 @@ decisions below are binding for the tracks; change them only with a note here.
 - GGUF models run on macOS arm64 (Metal) and Linux x64/arm64 (Vulkan, else
   CPU). The CLI catalog stays sherpa-only, as today.
 
+Status (A1, 2026-12-01): done. Pinned `transcribe-cpp` 0.5.2 (0.5.0 → 0.5.2
+only adds a Rust types crate and device UUIDs; Handy pins 0.5.0). The Linux
+packages are about 64 MB (x64) and 52 MB (arm64) unpacked, need glibc 2.27, and
+`libggml-vulkan.so` is dlopen'd, so a host with no `libvulkan.so.1` runs on the
+CPU. `scripts/verify-linux-package.mjs` checks the unpacked libraries. The
+Linux recommended model stays sherpa Parakeet v3: the streaming models are
+untested on real Linux GPUs, so they are offered but not the default.
+
 ### D2. True streaming models
 
 - Add two curated streaming GGUF models, pinned to Handy's exact Hugging Face
@@ -34,6 +42,25 @@ decisions below are binding for the tracks; change them only with a note here.
   `Session.stream()`; the pill shows committed and tentative words. Stopping
   calls `finalize()` and uses the stream's text with no second full decode.
 - The existing re-decode live preview stays for Parakeet v3 Metal.
+
+Status (A1, 2026-12-01): done, with these choices:
+
+- Nemotron covers 32 locales in **28** base languages (not 30). `engineLanguages`
+  maps Aiden's codes to its locales (`no` → `nb-NO`, `pt` → `pt-BR`, `en` →
+  `en-US`...); a detected locale maps back to its base code.
+- The ids keep Handy's dotted form (`nemotron-3.5-asr-streaming-0.6b`); Remote
+  model routes already allow dots.
+- Hand-off: the stream runs in the speech worker from `voice:localLiveStart`.
+  On stop the renderer hands the session to `voice:transcribeLocal`, which
+  checks that the streamed audio is an exact prefix of the final PCM (sample
+  count + FNV-1a hash), feeds the tail and finalizes. `PcmRecorder.start()`
+  now replays audio kept before start, so the prefix holds. Any mismatch,
+  stream error or worker loss decodes the whole clip in batch instead.
+- A handed-off stream that is never finalized expires after 15 s idle, and a
+  stream holds the idle-unload lease while open. transcribe.cpp runs one
+  operation per model, so a batch decode ends any open stream first.
+- The worker protocol version stays 2: the stream frames are additive and the
+  worker ships with the app.
 
 ### D3. Handy-style failure handling
 
@@ -47,6 +74,13 @@ decisions below are binding for the tracks; change them only with a note here.
   error offers **Retry**, which re-transcribes the audio it still holds.
 - **Cloud chunks:** each chunk retries once on a network error, 429 or 5xx.
 - LLM cleanup keeps falling back to the raw transcript (already shipped).
+
+Status (A1, 2026-12-01): GPU → CPU and stream → batch are done. A GPU failure
+that is `Aborted`, `Busy` or an input error never falls back. "Ended with no
+text while audio was captured" means the final PCM holds speech by an
+energy check (`containsSpeech`): an empty stream over silence stays empty
+instead of costing a second decode. Failed-dictation retry and chunk retry
+belong to C1 and C2.
 
 ### D4. Dictation history and retention
 
