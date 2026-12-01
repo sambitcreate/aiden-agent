@@ -15,8 +15,6 @@ export const BROWSER_GRAB_IDLE_TIMEOUT_MS = 10 * 60_000;
 export const BROWSER_GRAB_CALL_TIMEOUT_MS = 5_000;
 /** Shift-click keeps a session going; it still ends after this many grabs. */
 export const BROWSER_GRAB_MAX_PER_SESSION = 50;
-/** Grabs closer together than this are dropped rather than sent to chat. */
-export const BROWSER_GRAB_MIN_INTERVAL_MS = 120;
 
 function wrapped(source: string, boot: unknown): string {
   return `((__aidenGrabBoot) => {${source}\n})(${JSON.stringify(boot)});`;
@@ -39,22 +37,18 @@ export function browserGrabStartScript(options: { accent: { bg: string; fg: stri
   return `globalThis.__aidenGrabStart(${JSON.stringify(options)})`;
 }
 
-/** Bounds how many grabs one session may send to chat, and how fast. */
+/**
+ * Bounds how many grabs one session may send to chat. Grabs are already one at
+ * a time: the runtime takes no click from the moment one is made until main
+ * resumes it, and only the person's own clicks count.
+ */
 export class BrowserGrabBudget {
   private count = 0;
-  private last = Number.NEGATIVE_INFINITY;
 
-  constructor(
-    private readonly now: () => number = Date.now,
-    private readonly max = BROWSER_GRAB_MAX_PER_SESSION,
-    private readonly minInterval = BROWSER_GRAB_MIN_INTERVAL_MS,
-  ) {}
+  constructor(private readonly max = BROWSER_GRAB_MAX_PER_SESSION) {}
 
-  /** `send` to deliver it, `drop` to skip it and keep going, `end` to deliver it and stop the session. */
-  admit(): "send" | "drop" | "end" {
-    const at = this.now();
-    if (at - this.last < this.minInterval) return "drop";
-    this.last = at;
+  /** `send` to deliver it and keep going, `end` to deliver it and stop the session. */
+  admit(): "send" | "end" {
     this.count += 1;
     return this.count >= this.max ? "end" : "send";
   }

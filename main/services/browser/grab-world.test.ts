@@ -122,14 +122,9 @@ test("an answer the bridge did not ask for is ignored", () => {
   });
 });
 
-test("a grab session sends a bounded number of grabs, and drops ones that come faster than a person clicks", () => {
-  let now = 0;
-  const budget = new BrowserGrabBudget(() => now, 3, 100);
+test("a grab session sends a bounded number of grabs, however quickly the person clicks", () => {
+  const budget = new BrowserGrabBudget(3);
   assert.equal(budget.admit(), "send");
-  now += 20;
-  assert.equal(budget.admit(), "drop");
-  now += 100;
   assert.equal(budget.admit(), "send");
-  now += 100;
   assert.equal(budget.admit(), "end");
 });

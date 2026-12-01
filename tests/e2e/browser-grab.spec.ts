@@ -484,7 +484,7 @@ test("shortcut, unstoppable Escape, Shift+Click multi-grab, DevTools-open captur
       .poll(async () => (await state(page)).tabs.find((tab) => tab.id === tabId)?.grabbing)
       .toBe(false);
 
-    // 5. DevTools-open capture succeeds cleanly without throwing (uses viewport fallback, not CDP).
+    // 5. DevTools-open capture still grabs cleanly; with DevTools open it skips the thumbnail, since credential fields cannot be masked.
     await command(page, { action: "devtools", tabId });
     await expect
       .poll(() =>

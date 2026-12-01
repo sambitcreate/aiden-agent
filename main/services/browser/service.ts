@@ -2562,8 +2562,6 @@ export class BrowserService {
       ended,
       budget: new BrowserGrabBudget(),
     };
-    tab.state.grabbing = true;
-    this.emit(tab.state.workspaceId);
 
     try {
       // The runtime lives in Grab's isolated world, where the page can't
@@ -2586,6 +2584,11 @@ export class BrowserService {
         ended.signal,
       );
       if (tab.grab?.token !== token) return;
+      // Report the session only once the runtime takes clicks. Main reaches the
+      // isolated world over its own channel, so page scripts and input sent after
+      // `grabbing` turns on can otherwise arrive before the runtime has started.
+      tab.state.grabbing = true;
+      this.emit(tab.state.workspaceId);
       wc.focus();
       void this.runGrabLoop(tab, token);
     } catch {
@@ -2697,15 +2700,6 @@ export class BrowserService {
         return;
       }
       const admission = session.budget.admit();
-      if (admission === "drop") {
-        try {
-          await this.grabCall(tab, "globalThis.__aidenGrabResume?.()", BROWSER_GRAB_CALL_TIMEOUT_MS, session.ended.signal);
-        } catch {
-          if (tab.grab?.token === token) await this.stopGrab(tab, "cancelled");
-          return;
-        }
-        continue;
-      }
       const grabPageUrl = tab.grab.pageUrl;
 
       try {
@@ -2728,6 +2722,13 @@ export class BrowserService {
         if (tab.grab?.token !== token) return;
 
         const grabSource = tab.grab.source;
+        const keepGoing = sanitized.keepActive && admission !== "end";
+        // Take clicks again before the chip appears, so a click made as soon as
+        // the person sees it is not dropped while the runtime is still paused.
+        if (keepGoing) {
+          await this.grabCall(tab, "globalThis.__aidenGrabResume?.()", BROWSER_GRAB_CALL_TIMEOUT_MS, session.ended.signal);
+          if (tab.grab?.token !== token) return;
+        }
         reportAnalyticsEvent("browser_element_grabbed", {
           kind: sanitized.element.framework === "dom" ? "dom" : "react",
           source: grabSource,
@@ -2744,11 +2745,10 @@ export class BrowserService {
           },
         });
 
-        if (!sanitized.keepActive || admission === "end") {
+        if (!keepGoing) {
           await this.stopGrab(tab, "picked");
           return;
         }
-        await this.grabCall(tab, "globalThis.__aidenGrabResume?.()", BROWSER_GRAB_CALL_TIMEOUT_MS, session.ended.signal);
       } catch {
         if (tab.grab?.token === token) await this.stopGrab(tab, "cancelled");
         return;
