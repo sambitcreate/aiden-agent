@@ -96,10 +96,11 @@ export const retryDictationHistoryEntry = createDictationHistoryRetry({
       throw error;
     }
   },
+  // transcribeCloud sets each request's size-scaled deadline itself; `signal`
+  // only carries a chunked retry's overall budget and cancellation.
   transcribeCloud: async (input, provider, signal) => {
     const { transcribeCloud } = await import("./transcription.js");
-    const timeout = AbortSignal.timeout(120_000);
-    return transcribeCloud({ ...input, signal: signal ? AbortSignal.any([signal, timeout]) : timeout }, provider);
+    return transcribeCloud({ ...input, ...(signal ? { signal } : {}) }, provider);
   },
   applyDictionary: async (text) =>
     applyDictationDictionary(text, parseDictationDictionary((await configStore.getSettings()).dictationDictionary)),
