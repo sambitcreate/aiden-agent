@@ -531,7 +531,8 @@
         "main/services/design-canvas/components/board-fingerprint.test.ts",
         "main/services/design-canvas/components/board-runtime.test.ts",
         "main/services/design-canvas/components/board-server-main.test.ts",
-        "main/services/design-canvas/components/place-component-cards.test.ts"
+        "main/services/design-canvas/components/place-component-cards.test.ts",
+        "main/services/design-canvas/components/design-board-runner-resources.test.ts"
       ],
       "preserved": [
         "browser"

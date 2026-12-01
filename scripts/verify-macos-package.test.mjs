@@ -56,8 +56,10 @@ import {
   PACKAGED_METAL_SPEECH_ENTRIES,
   verifyPackagedSpeechResources,
   PACKAGED_DESIGN_BOARD_RUNNER_ENTRY,
+  PACKAGED_DESIGN_BOARD_RUNNER_RESOURCE_FILES,
   verifyPackagedDesignAppTemplate,
   verifyPackagedDesignBoardRunner,
+  verifyPackagedDesignBoardRunnerResources,
   PACKAGED_DESIGN_APP_TEMPLATE_FILES,
   verifyPackagedVccWorker,
   verifyPackagedNodePtyResources,
@@ -487,6 +489,67 @@ test("package verifier requires the design app template's files, its scripts-off
     const pkg = JSON.parse(await readFile(path.join(template, "package.json"), "utf8"));
     await writeFile(path.join(template, "package.json"), JSON.stringify({ ...pkg, aiden: { designApp: true } }));
     await assert.rejects(verifyPackagedDesignAppTemplate(resources), /designApp/u);
+  } finally {
+    await rm(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+test("package verifier requires the design board runner resources, scripts-off .npmrc, exact pins without react, and valid shims (6b, S421, m3)", async () => {
+  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-design-board-runner-res-"));
+  const resources = await realpath(temporaryRoot);
+  const runnerDir = path.join(resources, "design-board-runner");
+  const source = fileURLToPath(new URL("../resources/design-board-runner/", import.meta.url));
+  try {
+    await assert.rejects(
+      verifyPackagedDesignBoardRunnerResources(resources),
+      /runner resource file must be a regular non-symlinked file: package\.json/u,
+      "missing runner resources",
+    );
+    await cp(source, runnerDir, { recursive: true, filter: (from) => !from.includes(`${path.sep}node_modules`) });
+    await assert.doesNotReject(verifyPackagedDesignBoardRunnerResources(resources), "the repo's own runner resources pass");
+
+    for (const name of PACKAGED_DESIGN_BOARD_RUNNER_RESOURCE_FILES) {
+      const file = path.join(runnerDir, ...name.split("/"));
+      const saved = await readFile(file);
+      await rm(file);
+      await assert.rejects(
+        verifyPackagedDesignBoardRunnerResources(resources),
+        new RegExp(`regular non-symlinked file: ${name.replaceAll(".", "\\.")}$`, "u"),
+        `without ${name}`,
+      );
+      await symlink(path.join(source, ...name.split("/")), file);
+      await assert.rejects(
+        verifyPackagedDesignBoardRunnerResources(resources),
+        /runner resource file must be a regular non-symlinked/u,
+        `${name} as symlink`,
+      );
+      await rm(file);
+      await writeFile(file, saved);
+    }
+
+    await writeFile(path.join(runnerDir, ".npmrc"), "# ignore-scripts=true\nfund=false\n");
+    await assert.rejects(verifyPackagedDesignBoardRunnerResources(resources), /ignore-scripts=true/u);
+    await writeFile(path.join(runnerDir, ".npmrc"), "ignore-scripts=true\n");
+
+    const pkg = JSON.parse(await readFile(path.join(runnerDir, "package.json"), "utf8"));
+    await writeFile(
+      path.join(runnerDir, "package.json"),
+      JSON.stringify({ ...pkg, dependencies: { ...pkg.dependencies, react: "19.2.7" } }),
+    );
+    await assert.rejects(verifyPackagedDesignBoardRunnerResources(resources), /must not pin react/u);
+
+    await writeFile(
+      path.join(runnerDir, "package.json"),
+      JSON.stringify({ ...pkg, dependencies: { ...pkg.dependencies, vite: "^8.3.5" } }),
+    );
+    await assert.rejects(verifyPackagedDesignBoardRunnerResources(resources), /exact vite 8\.3\.5/u);
+    await writeFile(path.join(runnerDir, "package.json"), JSON.stringify(pkg));
+
+    const linkShim = path.join(runnerDir, "shims", "next", "link.mjs");
+    const savedShim = await readFile(linkShim);
+    await writeFile(linkShim, "export default function ( { broken syntax\n");
+    await assert.rejects(verifyPackagedDesignBoardRunnerResources(resources), /failed node --check/u);
+    await writeFile(linkShim, savedShim);
   } finally {
     await rm(temporaryRoot, { recursive: true, force: true });
   }

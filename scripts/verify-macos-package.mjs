@@ -239,6 +239,78 @@ export async function verifyPackagedDesignAppTemplate(resourcesDirectory) {
   if (marker !== 1) throw new Error('Packaged design app template package.json must carry "aiden": {"designApp": 1}.');
 }
 
+/** The bundled Next.js component board runner's zero-network shims (design mode v2 Phase 6b, S421). */
+export const PACKAGED_DESIGN_BOARD_RUNNER_SHIMS = Object.freeze([
+  "shims/next/link.mjs",
+  "shims/next/image.mjs",
+  "shims/next/navigation.mjs",
+  "shims/next/router.mjs",
+  "shims/next/head.mjs",
+  "shims/next/dynamic.mjs",
+  "shims/next/script.mjs",
+  "shims/next/font.mjs",
+]);
+
+/** The bundled component board runner resource files that must ship as regular files (Phase 6b, S421, m3). */
+export const PACKAGED_DESIGN_BOARD_RUNNER_RESOURCE_FILES = Object.freeze([
+  "package.json",
+  "package-lock.json",
+  ".npmrc",
+  ...PACKAGED_DESIGN_BOARD_RUNNER_SHIMS,
+]);
+
+/**
+ * Design mode v2 Phase 6b (S421, m3): `<resources>/design-board-runner` holds
+ * exact Vite + React plugin pins (never React itself), `.npmrc` with
+ * `ignore-scripts=true`, committed `package-lock.json`, and zero-network
+ * `shims/next/*.mjs`. Every file must ship as a regular non-symlinked file and
+ * every shim must pass `node --check`.
+ */
+export async function verifyPackagedDesignBoardRunnerResources(resourcesDirectory) {
+  const runnerDir = path.join(resourcesDirectory, "design-board-runner");
+  for (const name of PACKAGED_DESIGN_BOARD_RUNNER_RESOURCE_FILES) {
+    const info = await assertRegularFile(path.join(runnerDir, ...name.split("/"))).catch(() => null);
+    if (!info) throw new Error(`Packaged design board runner resource file must be a regular non-symlinked file: ${name}`);
+    if (info.size === 0) throw new Error(`Packaged design board runner resource file is empty: ${name}`);
+  }
+  const npmrc = await readFile(path.join(runnerDir, ".npmrc"), "utf8");
+  if (!npmrc.split(/\r?\n/u).some((line) => line.trim() === "ignore-scripts=true")) {
+    throw new Error("Packaged design board runner .npmrc must set ignore-scripts=true.");
+  }
+  let pkg;
+  try {
+    pkg = JSON.parse(await readFile(path.join(runnerDir, "package.json"), "utf8"));
+  } catch {
+    throw new Error("Packaged design board runner package.json must be valid JSON.");
+  }
+  if (pkg?.aiden?.designBoardRunner !== 1) {
+    throw new Error('Packaged design board runner package.json must carry "aiden": {"designBoardRunner": 1}.');
+  }
+  if (pkg?.name !== "aiden-design-board-runner") {
+    throw new Error('Packaged design board runner package.json must set "name": "aiden-design-board-runner".');
+  }
+  const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
+  if (deps.vite !== "8.3.5" || deps["@vitejs/plugin-react"] !== "6.0.3") {
+    throw new Error("Packaged design board runner package.json must pin exact vite 8.3.5 and @vitejs/plugin-react 6.0.3.");
+  }
+  if ("react" in deps || "react-dom" in deps) {
+    throw new Error("Packaged design board runner package.json must not pin react or react-dom.");
+  }
+  for (const shim of PACKAGED_DESIGN_BOARD_RUNNER_SHIMS) {
+    const shimPath = path.join(runnerDir, ...shim.split("/"));
+    try {
+      await executeFile(process.execPath, ["--check", shimPath], {
+        env: {},
+        timeout: 30_000,
+        maxBuffer: 256 * 1024,
+      });
+    } catch (error) {
+      const detail = typeof error?.stderr === "string" ? error.stderr.trim().slice(-2_000) : String(error?.message ?? error);
+      throw new Error(`Packaged design board runner shim failed node --check (${shim}): ${detail}`);
+    }
+  }
+}
+
 /** The Silero VAD model ships as an extra resource beside app.asar. */
 export async function verifyPackagedSpeechResources(resourcesDirectory) {
   const file = path.join(resourcesDirectory, PACKAGED_SILERO_VAD_RESOURCE);
@@ -1317,6 +1389,7 @@ export async function verifyMacPackage(appPath) {
   await verifyPackagedGenerativeUiLibraries(paths.app);
   await verifyPackagedSpeechResources(path.join(paths.app, "Contents", "Resources"));
   await verifyPackagedDesignAppTemplate(path.join(paths.app, "Contents", "Resources"));
+  await verifyPackagedDesignBoardRunnerResources(path.join(paths.app, "Contents", "Resources"));
   await verifyExactComputerUseHelperTree(paths.helperApp);
   assertComputerUseExecutableMode((await lstat(paths.broker)).mode, paths.broker);
   assertComputerUseExecutableMode((await lstat(paths.driver)).mode, paths.driver);

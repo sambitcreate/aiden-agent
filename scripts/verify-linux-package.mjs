@@ -15,6 +15,7 @@ import {
   PACKAGED_DESIGN_BOARD_RUNNER_ENTRY,
   verifyPackagedDesignAppTemplate,
   verifyPackagedDesignBoardRunner,
+  verifyPackagedDesignBoardRunnerResources,
   verifyPackagedDesignMdLinter,
   verifyPackagedModelCatalogResources,
   verifyPackagedLocalSpeechWorker,
@@ -221,6 +222,15 @@ export function assertLinuxBuildConfiguration(packageJson) {
       throw new Error(`The design app template's extraResources filter must name ${dotfile}.`);
     }
   }
+  // Design mode v2 Phase 6b (S421, m3): bundled Next.js board runner resources
+  // must ship with `.npmrc` explicitly listed so install scripts stay off.
+  const boardRunner = (build.extraResources ?? []).find((entry) => entry?.from === "resources/design-board-runner");
+  if (!boardRunner || boardRunner.to !== "design-board-runner") {
+    throw new Error("build.extraResources must copy resources/design-board-runner to design-board-runner.");
+  }
+  if (!(boardRunner.filter ?? []).includes(".npmrc")) {
+    throw new Error("The design board runner's extraResources filter must name .npmrc.");
+  }
   if (build.toolsets?.appimage !== "1.0.3") {
     throw new Error(
       "Linux AppImage packages must use the pinned static runtime toolset.",
@@ -374,6 +384,7 @@ export async function verifyLinuxPackage(appDirectory) {
   await verifyPackagedDesignBoardRunner(asar);
   await verifyPackagedSpeechResources(resources);
   await verifyPackagedDesignAppTemplate(resources);
+  await verifyPackagedDesignBoardRunnerResources(resources);
 
   const architecture = process.arch === "arm64" ? "arm64" : "x64";
   const unpackedModules = path.join(resources, "app.asar.unpacked", "node_modules");

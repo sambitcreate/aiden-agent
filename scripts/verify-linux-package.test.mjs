@@ -220,3 +220,14 @@ test("Linux package unpacks the design board runner beside app.asar (6a, m-F)", 
   without.build.asarUnpack = without.build.asarUnpack.filter((entry) => entry !== "build/main/design-board-runner.mjs");
   assert.throws(() => assertLinuxBuildConfiguration(without), /design-board-runner\.mjs/u);
 });
+
+test("Linux package carries the design board runner resources with .npmrc (6b, S421, m3)", () => {
+  const without = JSON.parse(JSON.stringify(packageJson));
+  without.build.extraResources = without.build.extraResources.filter((entry) => entry.from !== "resources/design-board-runner");
+  assert.throws(() => assertLinuxBuildConfiguration(without), /design-board-runner/u);
+
+  const missingNpmrc = JSON.parse(JSON.stringify(packageJson));
+  const entry = missingNpmrc.build.extraResources.find((candidate) => candidate.from === "resources/design-board-runner");
+  entry.filter = entry.filter.filter((rule) => rule !== ".npmrc");
+  assert.throws(() => assertLinuxBuildConfiguration(missingNpmrc), /\.npmrc/u);
+});
