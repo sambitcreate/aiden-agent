@@ -64,12 +64,12 @@ export interface LinuxPasteDeps {
 /**
  * Wait before the paste keys: the clipboard write settles, and modifiers of a
  * hold-to-talk shortcut released at stop are up before the synthetic chord
- * (Handy uses the same 60 ms). xdotool also clears held modifiers itself.
+ * lands. xdotool also clears held modifiers itself.
  */
 export const PRE_KEYSTROKE_DELAY_MS = 60;
 /**
  * Linux apps fetch pasted text from the clipboard owner only when they handle
- * the key, so restoring too soon pastes the old content (Handy #502).
+ * the key, so restoring too soon pastes the old content.
  */
 export const RESTORE_DELAY_MS = 500;
 export const KEY_TOOL_TIMEOUT_MS = 3_000;
@@ -214,7 +214,7 @@ export function typeCommand(tool: LinuxPasteTool, text: string): { args: string[
   }
 }
 
-/** Release every push modifier after xdotool's --clearmodifiers restore (Handy #1817). */
+/** Release every push modifier after xdotool's --clearmodifiers restore. */
 export const XDOTOOL_MODIFIER_RELEASE = [
   "keyup",
   "Control_L",

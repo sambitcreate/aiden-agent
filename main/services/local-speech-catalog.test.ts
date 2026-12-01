@@ -46,7 +46,7 @@ test("host-limited models are offered on their hosts only, and never to the port
   }
 });
 
-test("streaming models are pinned to Handy's files, and Nemotron hears its locales through Aiden's language codes", () => {
+test("streaming models are pinned to their upstream files, and Nemotron hears its locales through Aiden's language codes", () => {
   const unified = speechModel("parakeet-unified-en-0.6b")!;
   assert.equal(unified.archive.bytes, 731_357_568);
   assert.equal(unified.archive.sha256, "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795");

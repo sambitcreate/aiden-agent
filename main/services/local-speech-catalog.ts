@@ -1,10 +1,10 @@
 // Curated on-device speech catalog. sherpa-onnx models are k2-fsa release
 // archives; each transcribe.cpp model is one GGUF file at a fixed Hugging Face
-// revision (the files Handy ships). Every download is pinned by exact byte
+// revision (the published GGUF files). Every download is pinned by exact byte
 // size and SHA-256; nothing here is fetched at runtime. Scores are relative
-// display hints from Handy's catalog.json at f6b3f82 (score / 100); the
+// display hints from the upstream catalog at f6b3f82 (score / 100); the
 // streaming models' scores are estimated from the English error and speed
-// results in Handy's catalog.json at e95d488, relative to Parakeet v3.
+// results in the upstream catalog at e95d488, relative to Parakeet v3.
 
 export const SPEECH_MODEL_RELEASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models";
 export const TRANSCRIBE_CPP_MODEL_REPOSITORY = "https://huggingface.co/handy-computer";
@@ -105,7 +105,7 @@ const TRANSCRIBE_CPP_HOSTS: readonly SpeechModelHost[] = [
 ];
 
 // Nemotron 3.5 hears 32 locales; Aiden's language setting holds base codes,
-// so each maps to the locale Handy picks for it (the first one listed).
+// so each maps to the upstream default locale (the first one listed).
 const NEMOTRON_LOCALES: Readonly<Record<string, string>> = {
   en: "en-US", es: "es-US", fr: "fr-FR", it: "it-IT", pt: "pt-BR", nl: "nl-NL", de: "de-DE",
   tr: "tr-TR", ru: "ru-RU", ar: "ar-AR", hi: "hi-IN", ja: "ja-JP", ko: "ko-KR", vi: "vi-VN",

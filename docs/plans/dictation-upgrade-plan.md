@@ -1,10 +1,10 @@
-# Dictation: Handy parity upgrade
+# Dictation upgrade
 
-Status: **In progress** (branch `feat/dictation-handy-parity`, started 2026-12-01).
+Status: **In progress** (branch `feat/dictation-upgrade`, started 2026-12-01).
 
-Source: the 2026-11-30 Aiden vs Handy transcription matrix (Handy `0.10.2` at
-`e95d488`). The owner asked for six borrowings: dictation history with
-user-configurable retention, Handy-style failure handling, Linux paste, true
+Source: the 2026-11-30 transcription feature review. The owner asked for six
+improvements: dictation history with
+user-configurable retention, recoverable failure handling, Linux paste, true
 streaming models, recognizer vocabulary biasing, and cloud chunking. Windows
 and the wider model catalog stay out of scope.
 
@@ -25,7 +25,7 @@ decisions below are binding for the tracks; change them only with a note here.
   CPU). The CLI catalog stays sherpa-only, as today.
 
 Status (A1, 2026-12-01): done. Pinned `transcribe-cpp` 0.5.2 (0.5.0 → 0.5.2
-only adds a Rust types crate and device UUIDs; Handy pins 0.5.0). The Linux
+only adds a Rust types crate and device UUIDs). The Linux
 packages are about 64 MB (x64) and 52 MB (arm64) unpacked, need glibc 2.27, and
 `libggml-vulkan.so` is dlopen'd, so a host with no `libvulkan.so.1` runs on the
 CPU. `scripts/verify-linux-package.mjs` checks the unpacked libraries. The
@@ -34,7 +34,7 @@ untested on real Linux GPUs, so they are offered but not the default.
 
 ### D2. True streaming models
 
-- Add two curated streaming GGUF models, pinned to Handy's exact Hugging Face
+- Add two curated streaming GGUF models, pinned to exact Hugging Face
   revisions, sizes and SHA-256:
   - **Parakeet Unified English 0.6B** (`Q8_0`, 731 MB), English.
   - **Nemotron 3.5 ASR Streaming 0.6B** (`Q8_0`, 751 MB), 30 languages.
@@ -48,7 +48,7 @@ Status (A1, 2026-12-01): done, with these choices:
 - Nemotron covers 32 locales in **28** base languages (not 30). `engineLanguages`
   maps Aiden's codes to its locales (`no` → `nb-NO`, `pt` → `pt-BR`, `en` →
   `en-US`...); a detected locale maps back to its base code.
-- The ids keep Handy's dotted form (`nemotron-3.5-asr-streaming-0.6b`); Remote
+- The ids keep the upstream dotted form (`nemotron-3.5-asr-streaming-0.6b`); Remote
   model routes already allow dots.
 - Hand-off: the stream runs in the speech worker from `voice:localLiveStart`.
   On stop the renderer hands the session to `voice:transcribeLocal`, which
@@ -62,7 +62,7 @@ Status (A1, 2026-12-01): done, with these choices:
 - The worker protocol version stays 2: the stream frames are additive and the
   worker ships with the app.
 
-### D3. Handy-style failure handling
+### D3. recoverable failure handling
 
 - **GPU → CPU:** if a GGUF model fails to load or decode on the GPU, reload it
   with `backend: "cpu"` and retry once. That worker stays on the CPU for the
@@ -167,7 +167,7 @@ pill. Choices made where the decisions above left room:
   - **A timed-out tool stops the chain.** It may already have sent the keys,
     so trying the next tool could paste twice. The transcript stays on the
     clipboard ("Check the field — transcript copied.") and nothing is restored.
-  - Only text is restored, after 500 ms (Handy's Linux default). An empty
+  - Only text is restored, after 500 ms. An empty
     previous clipboard (an image, or nothing) leaves the transcript there.
     Shift+Insert also writes and restores the primary selection.
   - When tools are installed but all fail, the message names the tools that
