@@ -43,6 +43,7 @@ export type DesignAppPhase = "stopped" | "consent" | "installing" | "starting" |
 
 export type ToolchainProblem =
   | { problem: "node-missing" }
+  | { problem: "node-too-old"; required: string; found: string }
   | { problem: "manager-missing"; manager: PackageManagerName }
   | { problem: "manager-conflict"; conflict: PackageManagerName[]; field?: PackageManagerName }
   | { problem: "unsupported-manager"; manager: "deno" };
@@ -89,7 +90,70 @@ export type DesignAppProblem =
    * changed while the card was open, and nothing was written. What a failed
    * `write` wrote stays in its folder.
    */
-  | { problem: "scaffold-failed"; step: "template" | "changed" | "write" | "verify" | "design-md" };
+  | { problem: "scaffold-failed"; step: "template" | "changed" | "write" | "verify" | "design-md" }
+  /** 6a (S392, S406, S407, S409): component card board server refusals. */
+  | { problem: "not-react" }
+  | { problem: "not-installed"; hint?: "open-repo-root" }
+  | { problem: "board-config-refused"; reason?: string }
+  | { problem: "board-vite-unsupported"; found?: string }
+  | { problem: "board-react-unsupported"; found?: string }
+  | { problem: "board-setup-duplicate-react" }
+  | { problem: "not-supported"; framework?: FrameworkId };
+
+// ---- 6a: component cards & board server (S390–S413) ----
+
+export interface DesignBoardStatus {
+  workspaceId: string;
+  appRoot: string;
+  framework?: FrameworkId;
+  frameworkLabel?: string;
+  phase: DesignAppPhase;
+  since: number;
+  origin?: string;
+  port?: number;
+  startedBy?: "person" | "aiden";
+  exitCode?: number | null;
+  signal?: string;
+  tail?: string;
+  problem?: DesignAppProblem;
+  runtime: "app-vite";
+  revision: number;
+}
+
+export interface DesignBoardSnapshot {
+  workspaceId: string;
+  boards: DesignBoardStatus[];
+}
+
+export interface DesignComponentCardEntry {
+  exportName: string;
+  title?: string;
+  width?: number;
+  height?: number;
+}
+
+export interface DesignComponentFileEntry {
+  file: string;
+  title: string;
+  cards: DesignComponentCardEntry[];
+  problem?: "unreadable";
+}
+
+export type DesignComponentDiscovery =
+  | {
+      status: "ok";
+      appRoot: string;
+      framework?: FrameworkId;
+      setupFile?: string;
+      setupError?: "board-setup-duplicate-react";
+      files: DesignComponentFileEntry[];
+      truncated: boolean;
+    }
+  | {
+      status: "not-react" | "not-supported" | "unavailable";
+      appRoot?: string;
+      message: string;
+    };
 
 // ---- 3d: mock apps (S102–S116) ----
 
@@ -243,6 +307,20 @@ export type DesignAppConsentRequest =
       packages: Array<{ name: string; version: string }>;
       /** Paths relative to the folder, sorted; the card shows at most 40, then "and N more". */
       files: readonly string[];
+    }
+  /** 6a (S394): component board Vite dev server launch consent. */
+  | {
+      kind: "board";
+      requestId: string;
+      chatId: string;
+      workspaceId: string;
+      appRoot: string;
+      packageName?: string;
+      frameworkLabel: string;
+      reason: "first" | "changed";
+      runtime: "app-vite";
+      runCommand: string;
+      launchFiles: string[];
     };
 
 /** One row of Connect running server… (2c D6). */
@@ -308,6 +386,15 @@ export const DESIGN_APP_CHANNELS = {
   retry: "designApp:retry",
   /** 3d: (chatId, { pageId }) → DesignAppScaffoldResult; throws on a refusal, like every designApp:* handler. */
   scaffold: "designApp:scaffold",
+  /** 6a (S393): component card board server channels. */
+  boardStatusGet: "designApp:boardStatus:get",
+  boardStatus: "designApp:boardStatus",
+  boardStart: "designApp:boardStart",
+  boardStop: "designApp:boardStop",
+  boardRestart: "designApp:boardRestart",
+  boardRetry: "designApp:boardRetry",
+  boardLogs: "designApp:boardLogs",
+  components: "designApp:components",
 } as const;
 
 /** What a scaffold answered (S113). */
@@ -402,6 +489,8 @@ export function toolchainProblemMessage(problem: ToolchainProblem): string {
   switch (problem.problem) {
     case "node-missing":
       return `Node.js ${DESIGN_NODE_MIN_MAJOR} or newer wasn't found. Install it from nodejs.org or Homebrew, then try again.`;
+    case "node-too-old":
+      return `Node.js ${problem.found} is older than this app's Vite requires (${problem.required}). Update Node.js, then try again.`;
     case "manager-missing":
       return `This app uses ${problem.manager}, which wasn't found. Install ${problem.manager}, then try again.`;
     case "manager-conflict": {
@@ -443,6 +532,7 @@ function problemSentence(problem: DesignAppProblem): string {
     case "recovery-failed":
       return "Aiden couldn't clean up the processes its last session left, so it can't start apps now. Quit and reopen Aiden, then try again.";
     case "node-missing":
+    case "node-too-old":
     case "manager-missing":
     case "manager-conflict":
     case "unsupported-manager":
@@ -504,6 +594,26 @@ function problemSentence(problem: DesignAppProblem): string {
         case "design-md":
           return "Aiden couldn't draft the design app's DESIGN.md, so nothing was written. Try again.";
       }
+    case "not-react":
+      return "Component cards require a React app.";
+    case "not-installed":
+      return problem.hint === "open-repo-root"
+        ? "Dependencies live in a parent folder outside this workspace. Open the repo root as the workspace, then try again."
+        : "Install this app's dependencies first (or start the app), then start the component board.";
+    case "board-config-refused":
+      return "Aiden refused to start the component board because a Vite plugin altered the loopback or cache safety settings.";
+    case "board-vite-unsupported":
+      return problem.found
+        ? `Component cards support Vite 5 through 8 (found Vite ${problem.found}).`
+        : "Component cards support Vite 5 through 8.";
+    case "board-react-unsupported":
+      return problem.found
+        ? `Component cards require React 18 or newer (found React ${problem.found}).`
+        : "Component cards require React 18 or newer.";
+    case "board-setup-duplicate-react":
+      return "The workspace-root .aiden/canvas/setup file resolves a different copy of React than this app. Add a setup file inside the app's own .aiden/canvas/ folder instead.";
+    case "not-supported":
+      return "Component cards currently support Vite-family React apps with a vite.config file.";
   }
 }
 

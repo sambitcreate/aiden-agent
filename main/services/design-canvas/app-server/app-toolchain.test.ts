@@ -191,3 +191,12 @@ test("3d: AIDEN_E2E_DESIGN_NODE_MISSING hides Node in an unpackaged build only, 
   const unset = await resolveDesignToolchain(manager("npm"), { isPackaged: false, env: { AIDEN_E2E_DESIGN_NODE_MISSING: "0" } }, deps);
   assert.equal(unset.ok, true);
 });
+
+test("6a (m-C): resolveDesignNode resolves standalone Node and version without requiring a package manager", async () => {
+  const { resolveDesignNode } = await import("./app-toolchain.js");
+  const node = fakeDeps(["/usr/bin/node"]);
+  const ok = await resolveDesignNode({ isPackaged: false, env: {} }, { node, readVersion: async () => "22.23.4" });
+  assert.deepEqual(ok, { ok: true, node: "/usr/bin/node", version: "22.23.4" });
+  const hidden = await resolveDesignNode({ isPackaged: false, env: { AIDEN_E2E_DESIGN_NODE_MISSING: "1" } }, { node, readVersion: async () => "22.23.4" });
+  assert.deepEqual(hidden, { ok: false, problem: "node-missing" });
+});

@@ -28,6 +28,9 @@ export type AttachConsentCard = Omit<Extract<DesignAppConsentRequest, { kind: "a
 /** 3d (S102): the design app scaffold card, which is also the new app's launch consent. */
 export type ScaffoldConsentCard = Omit<Extract<DesignAppConsentRequest, { kind: "scaffold" }>, "requestId">;
 
+/** 6a (S394): component card board server launch consent. */
+export type BoardConsentCard = Omit<Extract<DesignAppConsentRequest, { kind: "board" }>, "requestId">;
+
 /**
  * The scaffold card's key: one per workspace. An app root is never empty, so
  * no launch key (`${workspaceId}\0${appRoot}`) or attach key matches it, and
@@ -40,6 +43,11 @@ export function scaffoldConsentKey(workspaceId: string): string {
 /** An attach card's key: apart from the root's launch key, so the two never join or share a decline. */
 export function attachConsentKey(workspaceId: string, appRoot: string): string {
   return `${workspaceId}\0${appRoot}\0attach`;
+}
+
+/** 6a (S394): a board server consent key, separate from launch and attach keys. */
+export function boardConsentKey(workspaceId: string, appRoot: string): string {
+  return `${workspaceId}\0${appRoot}\0board`;
 }
 
 type Pending = {
@@ -67,7 +75,7 @@ export class DesignAppConsent {
   request(input: {
     key: string;
     by: "person" | "aiden";
-    request: LaunchConsentCard | AttachConsentCard | ScaffoldConsentCard;
+    request: LaunchConsentCard | AttachConsentCard | ScaffoldConsentCard | BoardConsentCard;
     owner?: DesignAppConsentOwner;
     signal?: AbortSignal;
   }): Promise<DesignAppConsentResult> {

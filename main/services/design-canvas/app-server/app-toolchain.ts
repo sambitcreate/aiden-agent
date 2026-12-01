@@ -7,7 +7,9 @@
  * would write a second lockfile) and no corepack fallback. Misses are never
  * cached, so installing Node and pressing Retry works without a restart.
  */
+import { execFile } from "node:child_process";
 import path from "node:path";
+import { promisify } from "node:util";
 import {
   createExecutableCache,
   isExecutableFile,
@@ -64,6 +66,48 @@ export async function resolveDesignToolchain(
 ): Promise<AppToolchain> {
   if (!runtime.isPackaged && runtime.env.AIDEN_E2E_DESIGN_NODE_MISSING === "1") return { ok: false, problem: "node-missing" };
   return resolveAppToolchain(app, deps);
+}
+
+const execFileAsync = promisify(execFile);
+
+export type DesignNodeResolution =
+  | { ok: true; node: string; version: string }
+  | { ok: false; problem: "node-missing" };
+
+/** Reads `node -v` (e.g. `"v22.23.4"` → `"22.23.4"`), bounded and non-interactive. */
+export async function readNodeVersion(nodePath: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync(nodePath, ["-v"], {
+      env,
+      timeout: 5_000,
+      maxBuffer: 4_096,
+      encoding: "utf8",
+    });
+    const match = /^v?(\d+\.\d+\.\d+)/u.exec(stdout.trim());
+    return match ? match[1]! : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 6a (S412, m-C): resolves standalone Node ≥ 22 + its exact semver version
+ * without requiring any package manager (so pnpm/yarn workspaces with installed
+ * `node_modules` never fail with `manager-missing`/`manager-conflict`).
+ */
+export async function resolveDesignNode(
+  runtime: { isPackaged: boolean; env: NodeJS.ProcessEnv },
+  deps: { node?: ExecutableResolutionDeps; readVersion?: (nodePath: string) => Promise<string | null> } = {},
+): Promise<DesignNodeResolution> {
+  if (!runtime.isPackaged && runtime.env.AIDEN_E2E_DESIGN_NODE_MISSING === "1") {
+    return { ok: false, problem: "node-missing" };
+  }
+  const nodeDeps = deps.node ?? defaultAppToolchainDeps(runtime.env).node;
+  const node = await resolveExecutable("node", nodeDeps);
+  if (!node) return { ok: false, problem: "node-missing" };
+  const version = await (deps.readVersion ? deps.readVersion(node) : readNodeVersion(node, runtime.env));
+  if (!version) return { ok: false, problem: "node-missing" };
+  return { ok: true, node, version };
 }
 
 const designExecutableCache = createExecutableCache();

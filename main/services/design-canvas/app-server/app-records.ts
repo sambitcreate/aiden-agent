@@ -38,12 +38,22 @@ export interface DesignAppAttachRecord {
   at: number;
 }
 
+/** 6a (S411, n-C): approved board consent per app root. Phase 6a accepts only `"app-vite"`; Phase 6b widens to `"app-vite" | "bundled-vite"`. */
+export interface DesignBoardConsentRecord {
+  fingerprint: string;
+  runtime: "app-vite";
+  installShown: boolean;
+  at: number;
+}
+
 interface WorkspaceRecords {
   at: number;
   consents: Record<string, DesignAppConsentRecord>;
   installs: Record<string, DesignAppInstallRecord>;
   ports: Record<string, { port: number; at: number }>;
   attaches: Record<string, DesignAppAttachRecord>;
+  boards: Record<string, DesignBoardConsentRecord>;
+  boardPorts: Record<string, { port: number; at: number }>;
 }
 
 interface RecordsFile {
@@ -67,6 +77,16 @@ export interface DesignAppRecords {
   setPort(workspaceId: string, appRoot: string, port: number): Promise<void>;
   attachOf(workspaceId: string, appRoot: string): Promise<DesignAppAttachRecord | undefined>;
   approveAttach(workspaceId: string, appRoot: string, record: Omit<DesignAppAttachRecord, "at">): Promise<void>;
+  boardConsentOf(workspaceId: string, appRoot: string): Promise<DesignBoardConsentRecord | undefined>;
+  approveBoardShown(
+    workspaceId: string,
+    appRoot: string,
+    consent: { runtime: "app-vite"; installShown: boolean },
+    shown: string,
+    current: string,
+  ): Promise<boolean>;
+  boardPortOf(workspaceId: string, appRoot: string): Promise<number | undefined>;
+  setBoardPort(workspaceId: string, appRoot: string, port: number): Promise<void>;
   forgetWorkspace(workspaceId: string): Promise<void>;
 }
 
@@ -99,6 +119,16 @@ function validAttach(value: unknown): value is DesignAppAttachRecord {
   return isRecord(value) && isString(value.origin) && isString(value.configUrl) && isString(value.workspaceReal) && isTime(value.at);
 }
 
+function validBoardConsent(value: unknown): value is DesignBoardConsentRecord {
+  return (
+    isRecord(value) &&
+    isString(value.fingerprint) &&
+    value.runtime === "app-vite" &&
+    typeof value.installShown === "boolean" &&
+    isTime(value.at)
+  );
+}
+
 function entries<T>(value: unknown, valid: (entry: unknown) => entry is T): Record<string, T> {
   if (!isRecord(value)) return {};
   return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, T] => valid(entry[1])));
@@ -122,6 +152,8 @@ function parse(text: string): RecordsFile {
       installs: entries(raw.installs, validInstall),
       ports: entries(raw.ports, validPort),
       attaches: entries(raw.attaches, validAttach),
+      boards: entries(raw.boards, validBoardConsent),
+      boardPorts: entries(raw.boardPorts, validPort),
     };
   }
   return { version: 1, workspaces };
@@ -152,13 +184,15 @@ export function createDesignAppRecords(file: () => string, options: { now?: () =
     serial(async () => {
       const data = await load();
       const at = now();
-      const records = data.workspaces[workspaceId] ?? { at, consents: {}, installs: {}, ports: {}, attaches: {} };
+      const records = data.workspaces[workspaceId] ?? { at, consents: {}, installs: {}, ports: {}, attaches: {}, boards: {}, boardPorts: {} };
       change(records, at);
       records.at = at;
       records.consents = capByAge(records.consents, DESIGN_APP_RECORD_CAPS.appRoots);
       records.installs = capByAge(records.installs, DESIGN_APP_RECORD_CAPS.appRoots);
       records.ports = capByAge(records.ports, DESIGN_APP_RECORD_CAPS.appRoots);
       records.attaches = capByAge(records.attaches, DESIGN_APP_RECORD_CAPS.appRoots);
+      records.boards = capByAge(records.boards, DESIGN_APP_RECORD_CAPS.appRoots);
+      records.boardPorts = capByAge(records.boardPorts, DESIGN_APP_RECORD_CAPS.appRoots);
       data.workspaces[workspaceId] = records;
       data.workspaces = capByAge(data.workspaces, DESIGN_APP_RECORD_CAPS.workspaces);
       await writeJsonAtomic(file(), data, { mode: 0o600, space: 2 });
@@ -186,6 +220,18 @@ export function createDesignAppRecords(file: () => string, options: { now?: () =
     approveAttach: (workspaceId, appRoot, record) =>
       update(workspaceId, (records, at) => {
         records.attaches[appRoot] = { origin: record.origin, configUrl: record.configUrl, workspaceReal: record.workspaceReal, at };
+      }),
+    boardConsentOf: (workspaceId, appRoot) => read((data) => data.workspaces[workspaceId]?.boards[appRoot]),
+    approveBoardShown: (workspaceId, appRoot, consent, shown, current) => {
+      if (shown !== current) return Promise.resolve(false);
+      return update(workspaceId, (records, at) => {
+        records.boards[appRoot] = { fingerprint: shown, runtime: consent.runtime, installShown: consent.installShown, at };
+      }).then(() => true);
+    },
+    boardPortOf: (workspaceId, appRoot) => read((data) => data.workspaces[workspaceId]?.boardPorts[appRoot]?.port),
+    setBoardPort: (workspaceId, appRoot, port) =>
+      update(workspaceId, (records, at) => {
+        records.boardPorts[appRoot] = { port, at };
       }),
     forgetWorkspace: (workspaceId) =>
       serial(async () => {

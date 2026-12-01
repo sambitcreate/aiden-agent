@@ -527,7 +527,10 @@
         "main/services/design-canvas/cleanup.test.ts",
         "main/services/design-canvas/components/component-discovery-core.test.ts",
         "main/services/design-canvas/components/component-discovery.test.ts",
-        "main/services/design-canvas/components/board-runner.test.ts"
+        "main/services/design-canvas/components/board-runner.test.ts",
+        "main/services/design-canvas/components/board-fingerprint.test.ts",
+        "main/services/design-canvas/components/board-runtime.test.ts",
+        "main/services/design-canvas/components/board-server-main.test.ts"
       ],
       "preserved": [
         "browser"

@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { DesignAppConsentRequest } from "../../../../renderer/shared/design-app.js";
-import { attachConsentKey, DesignAppConsent, scaffoldConsentKey, type AttachConsentCard, type DesignAppConsentOwner, type ScaffoldConsentCard } from "./app-consent.js";
+import {
+  attachConsentKey,
+  boardConsentKey,
+  DesignAppConsent,
+  scaffoldConsentKey,
+  type AttachConsentCard,
+  type BoardConsentCard,
+  type DesignAppConsentOwner,
+  type ScaffoldConsentCard,
+} from "./app-consent.js";
 
 type Sent = { channel: string; payload: Record<string, unknown> };
 
@@ -252,4 +261,31 @@ test("3d: the scaffold card has one key per workspace, apart from every app's, a
   consent.closeAll("other\0");
   consent.closeAll("ws\0");
   assert.equal(await again, "unavailable");
+});
+
+const boardCard: BoardConsentCard = {
+  kind: "board",
+  chatId: "chat-1",
+  workspaceId: "ws",
+  appRoot: ".",
+  frameworkLabel: "Vite",
+  reason: "first",
+  runCommand: "node design-board-runner.mjs (app's Vite 8)",
+  launchFiles: ["vite.config.ts"],
+  savesChoice: true,
+};
+
+test("6a: the board card key is distinct from launch, attach, and scaffold keys, and closeAll closes it", async () => {
+  const consent = new DesignAppConsent();
+  const owner = fakeOwner(7);
+  const key = boardConsentKey("ws", ".");
+  assert.notEqual(key, "ws\0.");
+  assert.notEqual(key, attachConsentKey("ws", "."));
+  assert.notEqual(key, scaffoldConsentKey("ws"));
+  const pending = consent.request({ key, by: "person", request: boardCard, owner });
+  assert.equal(shown(owner).length, 1);
+  assert.equal(shown(owner)[0]!.payload.kind, "board");
+  consent.closeAll("ws\0");
+  assert.equal(await pending, "unavailable");
+  assert.equal(closed(owner).length, 1);
 });

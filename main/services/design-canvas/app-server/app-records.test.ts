@@ -182,3 +182,16 @@ test("a 17th approved root drops the oldest attach and no consent", async (t) =>
   assert.ok(await records.attachOf("ws", `apps/a${DESIGN_APP_RECORD_CAPS.appRoots}`));
   assert.equal((await records.consentOf("ws", "apps/a0"))?.fingerprint, "F", "consents are capped on their own");
 });
+
+test("6a (S411, n-C): boardConsentOf/approveBoardShown/boardPortOf round-trip, reject non-app-vite runtimes, and clear on forgetWorkspace", async (t) => {
+  const file = await recordsFile(t);
+  const records = createDesignAppRecords(() => file);
+  assert.equal(await records.approveBoardShown("ws", ".", { runtime: "app-vite", installShown: false }, "fp1", "fp2"), false);
+  assert.equal(await records.approveBoardShown("ws", ".", { runtime: "app-vite", installShown: false }, "fp1", "fp1"), true);
+  assert.equal((await records.boardConsentOf("ws", "."))?.fingerprint, "fp1");
+  await records.setBoardPort("ws", ".", 5174);
+  assert.equal(await records.boardPortOf("ws", "."), 5174);
+  await records.forgetWorkspace("ws");
+  assert.equal(await records.boardConsentOf("ws", "."), undefined);
+  assert.equal(await records.boardPortOf("ws", "."), undefined);
+});
