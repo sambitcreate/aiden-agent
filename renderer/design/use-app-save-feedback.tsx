@@ -178,7 +178,12 @@ export function useAppSaveFeedback(input: {
       const lookBack = Math.min(saved.elapsedMs + LOOK_BACK_EXTRA_MS, LOOK_BACK_MAX_MS);
       const frames = new Set(
         current.pageFrames
-          .filter((frame) => frame.kind === "app" && (frame.appRoot ?? ".") === saved.appRoot && current.live.has(frame.id))
+          .filter(
+            (frame) =>
+              (frame.kind === "app" || frame.kind === "component") &&
+              (frame.appRoot ?? ".") === saved.appRoot &&
+              current.live.has(frame.id),
+          )
           .filter((frame) => frameProbe(frame.id)?.kind === "app")
           .map((frame) => frame.id),
       );
@@ -266,7 +271,9 @@ export function useAppSaveFeedback(input: {
 export function useForgetRemovedFrames(chatId: string, frames: readonly DesignFrame[]): void {
   const previous = React.useRef<{ chatId: string; ids: ReadonlySet<string> } | null>(null);
   React.useEffect(() => {
-    const ids = new Set(frames.filter((frame) => frame.kind === "app").map((frame) => frame.id));
+    const ids = new Set(
+      frames.filter((frame) => frame.kind === "app" || frame.kind === "component").map((frame) => frame.id),
+    );
     const last = previous.current;
     previous.current = { chatId, ids };
     if (!last || last.chatId !== chatId) return;

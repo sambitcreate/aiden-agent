@@ -399,7 +399,7 @@ test("Main M3, M6, m2, m3, m4, m6: remote owner refused even with stored consent
   // Main m4 + m3: crash with board-config-load-failed preserves logs on server.logs()
   jobs.get("job-1")!.tail += `SyntaxError: unexpected token\nAIDEN_BOARD_ERROR {"problem":"board-config-load-failed","reason":"bad syntax"}\n`;
   jobs.get("job-1")!.view = { ...jobs.get("job-1")!.view, state: "exited", exitCode: 1 } as unknown as DesignJobView;
-  jobListener?.(jobs.get("job-1")!.view);
+  (jobListener as ((view: DesignJobView) => void) | null)?.(jobs.get("job-1")!.view);
   assert.equal(server.statusOf("ws-1", ".")?.phase, "crashed");
   assert.equal(server.statusOf("ws-1", ".")?.problem?.problem, "board-config-load-failed");
   const crashedLogs = await server.logs("ws-1", ".");

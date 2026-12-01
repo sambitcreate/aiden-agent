@@ -66,7 +66,7 @@ import { boardStatusFor } from "../design-board-client";
 import { pageGeometry } from "../frame-geometry";
 import { deliverFrameEvent, deliverFrameReply, registerFrameProbe, type FrameProbe } from "../frame-probe";
 import { captureFrameSnapshot, designFrameSnapshots, useFrameSnapshot } from "../frame-snapshots";
-import { AppFrameCard } from "./app-node";
+import { AppFrameCard, BlockedLabel } from "./app-node";
 import { useDesignNodeContext } from "./design-node-context";
 import { AppFrameResizers, FrameSkeleton, useRetiringFrame } from "./frame-parts";
 import { FrameTitle } from "./frame-title";
@@ -246,6 +246,11 @@ export function ComponentNodeView({
   const pageLoadsRef = React.useRef(0);
   const [loadedSrc, setLoadedSrc] = React.useState<string | null>(null);
   const [readySrc, setReadySrc] = React.useState<string | null>(null);
+  const [blockedState, setBlockedState] = React.useState<{ token: string; blocked: number; hosts: string[] }>({
+    token: "",
+    blocked: 0,
+    hosts: [],
+  });
 
   const feedback = useFrameFeedback(frame.id);
   const snapshot = useFrameSnapshot(frame.id, 0);
@@ -278,8 +283,8 @@ export function ComponentNodeView({
     return holdAppFrameFocusGuard();
   }, [iframeSrc]);
 
-  // Listen to main load-failed events for this frame.
-  React.useEffect(() => {
+  // Listen to main load-failed and blocked-request events for this frame (layout effect so early events cannot beat subscription).
+  React.useLayoutEffect(() => {
     if (!mountToken) return;
     return designCanvasApi.onDesignAppFrame((event) => {
       if (event.frameId !== frame.id || event.mountToken !== mountToken) return;
@@ -294,6 +299,12 @@ export function ComponentNodeView({
           route: cardPath,
           error: { origin: "load", message: sentence },
         });
+      } else if (event.kind === "blocked") {
+        setBlockedState((cur) =>
+          cur.token === mountToken && cur.blocked >= event.count
+            ? cur
+            : { token: mountToken, blocked: event.count, hosts: event.hosts },
+        );
       }
     });
   }, [frame.id, mountToken, ctx.chatId, cardPath]);
@@ -492,6 +503,8 @@ export function ComponentNodeView({
       </button>
     ) : null;
 
+  const blockedInfo = mountToken && blockedState.token === mountToken ? blockedState : { blocked: 0, hosts: [] as string[] };
+
   const titleSlot = (
     <>
       {dot}
@@ -499,6 +512,7 @@ export function ComponentNodeView({
       {frame.exportName && frame.exportName !== frame.title ? (
         <span className="max-w-[35%] shrink-0 truncate text-secondary">{frame.exportName}</span>
       ) : null}
+      <BlockedLabel blocked={blockedInfo.blocked} hosts={blockedInfo.hosts} dialogs={[]} />
     </>
   );
 

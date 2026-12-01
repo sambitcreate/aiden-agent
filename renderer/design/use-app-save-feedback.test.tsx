@@ -471,3 +471,31 @@ test("an app frame removed from the canvas forgets its error; another chat's can
   view.rerender(<Forget chatId="chat-1" frames={[frame("app-b")]} />);
   assert.equal(frameFeedback("app-b").error?.message, "Boom");
 });
+
+test("6a: a save broadcast marks a live component card updated and removing it forgets its feedback", () => {
+  const componentCard: DesignFrame = {
+    id: "comp-1",
+    pageId: "p1",
+    kind: "component",
+    title: "Primary",
+    x: 0,
+    y: 0,
+    w: 260,
+    h: 140,
+    appRoot: ".",
+    componentFile: "src/components/Button.canvas.tsx",
+    exportName: "Primary",
+    viewport: { width: 260, height: 140 },
+    scale: 1,
+    createdBy: "person",
+  };
+  stand("comp-1", true);
+  mount([componentCard]);
+  noteFrameSignal("comp-1", "hmr", clock - 10);
+  save();
+  assert.equal(frameFeedback("comp-1").updated, true);
+
+  const view = render(<Forget chatId="chat-1" frames={[componentCard]} />);
+  view.rerender(<Forget chatId="chat-1" frames={[]} />);
+  assert.equal(frameFeedback("comp-1").updated, false);
+});

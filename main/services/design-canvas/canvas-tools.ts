@@ -22,7 +22,6 @@ import {
   COMPONENT_DEFAULT_VIEWPORT,
   COMPONENT_FRAME_LIMITS,
   componentCardPath,
-  componentFrameBox,
   isComponentCanvasFile,
   isComponentExportName,
 } from "../../../renderer/shared/design-canvas/component-frame.js";

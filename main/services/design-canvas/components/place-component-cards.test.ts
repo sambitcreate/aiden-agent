@@ -37,7 +37,7 @@ test("enforces framesPerPage cap and reports truncated: true without exceeding t
   const res = placeComponentCardGrid(doc, {
     cards: Array.from({ length: 6 }, (_, i) => makeSpec(i)),
     pageId,
-    view: { pageId, viewport: { x: 0, y: 0, w: 1200, h: 800 } },
+    view: { x: 0, y: 0, w: 1200, h: 800 },
     createdBy: "person",
     groupTitle: "Button",
     newId: () => `new-${++seq}`,
@@ -76,7 +76,7 @@ test("skips group when only 2 slots remain and returns full when 0 slots remain"
     {
       cards: [makeSpec(1), makeSpec(2), makeSpec(3)],
       pageId,
-      view: { pageId, viewport: { x: 0, y: 0, w: 1200, h: 800 } },
+      view: { x: 0, y: 0, w: 1200, h: 800 },
       createdBy: "aiden",
       groupTitle: "Button",
       newId: () => `new-${++seq}`,
@@ -93,7 +93,7 @@ test("skips group when only 2 slots remain and returns full when 0 slots remain"
   const zeroLeft = placeComponentCardGrid(twoLeft.doc, {
     cards: [makeSpec(4)],
     pageId,
-    view: { pageId, viewport: { x: 0, y: 0, w: 1200, h: 800 } },
+    view: { x: 0, y: 0, w: 1200, h: 800 },
     createdBy: "aiden",
     newId: () => `new-${++seq}`,
   });

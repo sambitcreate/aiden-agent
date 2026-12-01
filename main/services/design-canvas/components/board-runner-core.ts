@@ -564,7 +564,7 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
   }
 
   const aliasCtx = { appReal, fsAllow, refused };
-  const expectedConfig = {
+  const expectedConfig: Parameters<typeof assertResolvedBoardConfig>[1] = {
     cacheDir: cacheReal,
     appReal,
     publicDir: safePublicDir,

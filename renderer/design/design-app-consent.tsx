@@ -354,6 +354,7 @@ function DesignBoardConsentCard({ request, stacked = false }: { request: DesignB
         {more ? <p className="mr-auto pl-5.5 text-small text-tertiary">Scroll for more</p> : null}
         <Button
           ref={notNowRef}
+          data-consent-default-focus=""
           variant="transparent"
           size="small"
           disabled={answering !== null}
@@ -474,6 +475,7 @@ function DesignAppLaunchCard({ request, stacked = false }: { request: DesignAppL
         {more ? <p className="mr-auto pl-5.5 text-small text-tertiary">Scroll for more</p> : null}
         <Button
           ref={notNowRef}
+          data-consent-default-focus=""
           variant="transparent"
           size="small"
           disabled={answering !== null}

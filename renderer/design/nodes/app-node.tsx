@@ -377,7 +377,7 @@ function useAppFrameEvents(
   return state.token === mountToken ? state : { blocked: 0, hosts: [], dialogs: [] };
 }
 
-function BlockedLabel({ blocked, hosts, dialogs }: { blocked: number; hosts: string[]; dialogs: AppFrameDialogKind[] }) {
+export function BlockedLabel({ blocked, hosts, dialogs }: { blocked: number; hosts: string[]; dialogs: AppFrameDialogKind[] }) {
   if (blocked === 0 && dialogs.length === 0) return null;
   return (
     <Popover>

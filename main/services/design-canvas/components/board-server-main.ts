@@ -429,8 +429,9 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
     try {
       if (!enabled() || (platform !== "darwin" && platform !== "linux")) return refuse({ problem: "unavailable" });
       // Main M3 (D5): desktop-only check MUST run BEFORE stored board consent so a remote/missing owner can never start a board.
+      const isRemoteOwner = input.owner?.kind === "remote";
       if (!isDesktopOwner(input.owner)) {
-        return refuse({ problem: input.owner?.kind === "remote" ? "desktop-only" : "consent-unavailable" });
+        return refuse({ problem: isRemoteOwner ? "desktop-only" : "consent-unavailable" });
       }
       if (!(await deps.recoveryReady)) return refuse({ problem: "recovery-failed" });
       if (aborted()) return toPublic(state);

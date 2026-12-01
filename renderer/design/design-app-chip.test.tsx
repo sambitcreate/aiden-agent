@@ -830,7 +830,7 @@ test("6a (m6): Component cards menu section triggers start, stop, restart, retry
   });
   await until(() => assert.equal(screen.queryByRole("menu"), null));
 
-  // UI m2: consent phase shows "Components · Approval" with waiting-for-approval aria-label
+  // UI m2 + m7: consent phase shows compact "Board · Approval" (avoids 3-row toolbar wrap at 1440px) with waiting-for-approval aria-label
   act(() =>
     emitBotTestNotification("designApp:boardStatus", {
       workspaceId: "ws",
@@ -839,7 +839,7 @@ test("6a (m6): Component cards menu section triggers start, stop, restart, retry
   );
   await until(() => {
     const btn = screen.getByRole("button", { name: /^Live app:/u });
-    assert.equal(btn.textContent, "Components · Approval");
+    assert.equal(btn.textContent, "Board · Approval");
     assert.equal(btn.getAttribute("aria-label"), "Live app: Components, waiting for approval");
   });
 

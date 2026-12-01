@@ -296,7 +296,7 @@ function boardFallbackChip(
     return {
       ...model,
       board: true,
-      label: "Components · Approval",
+      label: "Board · Approval",
       ariaLabel: "Live app: Components, waiting for approval",
       tone: "busy",
     };
@@ -306,7 +306,7 @@ function boardFallbackChip(
     return {
       ...model,
       board: true,
-      label: "Components · Starting…",
+      label: "Board · Starting…",
       ariaLabel: "Live app: Components, starting",
       tone: "busy",
     };
@@ -612,7 +612,7 @@ export function DesignAppStatusChip({
         <DropdownMenuTrigger asChild>
           <Button ref={triggerRef} variant="bar" size="small" aria-label={triggerLabel(chip, mockTrouble)} data-design-app-chip="">
             <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[chip.tone])} />
-            <span key={chip.label} className="design-app-chip-label max-w-[160px] truncate">
+            <span key={chip.label} className="design-app-chip-label max-w-[144px] truncate">
               {chip.label}
             </span>
           </Button>

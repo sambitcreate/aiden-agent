@@ -18,7 +18,6 @@ import {
   COMPONENT_FRAME_LIMITS,
   componentCardKey,
   componentCardPath,
-  componentFrameBox,
   isComponentCanvasFile,
   isComponentCardKey,
   isComponentExportName,

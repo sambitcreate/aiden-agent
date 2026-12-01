@@ -108,8 +108,8 @@ async function openComponentsChat(aiden: AidenE2e, title = "Design button compon
   const chatId = await chatIdFor(page, title);
   await typeSlashCommand(page, "/design");
   await expect(designCanvas(page)).toBeVisible();
-  // Decline the app dev server prompt if it appeared so the app stays stopped.
-  if (await runCard(page).isVisible({ timeout: 3_000 }).catch(() => false)) {
+  // Decline the app dev server prompt if it appeared so the app stays stopped (UI m4: waitFor instead of racy isVisible timeout).
+  if (await runCard(page).waitFor({ state: "visible", timeout: 3_000 }).then(() => true, () => false)) {
     await runCard(page).getByRole("button", { name: "Not now" }).click();
   }
   return { chatId };
@@ -136,8 +136,8 @@ live(
     expect(initialBoards.boards).toHaveLength(0);
     await expect(boardConsentCard(page)).toHaveCount(0);
 
-    // Remove the stopped `/` app frame so the 8 Button cards fill the shared 6-live cap cleanly (6 live + 2 Not live).
-    if (await frameGroup(page, "/").isVisible().catch(() => false)) {
+    // Remove the stopped `/` app frame deterministically once entry has settled so the 8 Button cards fill the shared 6-live cap cleanly (UI m4).
+    if (await frameGroup(page, "/").waitFor({ state: "visible", timeout: 3_000 }).then(() => true, () => false)) {
       await frameGroup(page, "/").click();
       await page.keyboard.press("Backspace");
       await expect(frameGroup(page, "/")).toHaveCount(0);
@@ -196,6 +196,25 @@ live(
     await waitForToastsToClear(page);
     await shootThemes(page, testInfo, "p6a-cards");
 
+    // UI B1 + M1: live component iframe starts inert, Enter enters it (drops inert + sets data-app-frame-entered), Esc leaves.
+    let liveTitle: string | undefined;
+    for (const title of allTitles) {
+      if ((await frameGroup(page, title).locator("iframe[data-app-frame-id]").count()) > 0) {
+        liveTitle = title;
+        break;
+      }
+    }
+    expect(liveTitle).toBeTruthy();
+    const liveIframe = appIframe(page, liveTitle!);
+    await expect(liveIframe).toHaveAttribute("inert", "");
+    await expect(liveIframe).not.toHaveAttribute("data-app-frame-entered", "true");
+    await frameGroup(page, liveTitle!).click();
+    await page.keyboard.press("Enter");
+    await expect(liveIframe).not.toHaveAttribute("inert", "");
+    await expect(liveIframe).toHaveAttribute("data-app-frame-entered", "true");
+    await page.keyboard.press("Escape");
+    await expect(liveIframe).toHaveAttribute("inert", "");
+
     // Clicking a "Not live" card promotes it into the 6-live set.
     let cappedTitle: string | undefined;
     for (const title of allTitles) {
@@ -243,26 +262,32 @@ live(
     await designCanvas(page).getByRole("button", { name: "Fit to screen" }).click();
     await expect(inside(page, "Primary").getByTestId("fixture-button")).toHaveText("Don't click", { timeout: 30_000 });
 
-    // Localhost containment: ExternalFetch is blocked and observer sees zero requests.
+    // Localhost containment: ExternalFetch is blocked, shows "1 blocked" badge on card, and observer sees zero requests (UI m5).
     await expect(inside(page, "ExternalFetch").getByTestId("fetch-status")).toHaveText("blocked", { timeout: 20_000 });
+    await expect(frameGroup(page, "ExternalFetch").getByRole("button", { name: /1 blocked/u })).toBeVisible({ timeout: 10_000 });
     expect(external.counts.connections).toBe(0);
     expect(external.paths).toHaveLength(0);
 
     // ThrowingCard shows an error card / Fix with Aiden.
     await expect(frameGroup(page, "ThrowingCard").getByRole("button", { name: "Fix with Aiden" })).toBeVisible({ timeout: 20_000 });
 
-    // HMR on component source and .aiden/canvas/setup.tsx updates Primary live.
+    // HMR on component source and .aiden/canvas/setup.tsx updates Primary live and lights [data-updated-dot] (UI m5).
     const btnPath = path.join(workspaceDir, "src", "components", "Button.tsx");
     // check-aiden-rules: allow no-source-grep-test edits the temp fixture copy in workspaceDir to trigger Vite HMR, never reads production source
     const btnSrc = await readFile(btnPath, "utf8");
     await writeFile(btnPath, btnSrc.replace('data-testid="fixture-button"', 'data-testid="fixture-button" data-hmr="updated"'), "utf8");
     await expect(inside(page, "Primary").getByTestId("fixture-button")).toHaveAttribute("data-hmr", "updated", { timeout: 20_000 });
+    const updatedDot = frameGroup(page, "Primary").locator("[data-updated-dot]");
+    await expect(updatedDot).toBeVisible({ timeout: 10_000 });
+    await updatedDot.click();
+    await expect(updatedDot).toHaveCount(0);
 
     const setupPath = path.join(workspaceDir, ".aiden", "canvas", "setup.tsx");
     // check-aiden-rules: allow no-source-grep-test edits the temp fixture copy in workspaceDir to trigger Vite HMR, never reads production source
     const setupSrc = await readFile(setupPath, "utf8");
     await writeFile(setupPath, setupSrc.replace('data-setup-wrapper="v1"', 'data-setup-wrapper="v2"'), "utf8");
     await expect(inside(page, "Primary").locator('[data-setup-wrapper="v2"]')).toBeVisible({ timeout: 20_000 });
+    await expect(frameGroup(page, "Primary").locator("[data-updated-dot]")).toBeVisible({ timeout: 10_000 });
 
     // Code tab shows Button.canvas.tsx when Primary is selected.
     await frameGroup(page, "Primary").click();
@@ -347,7 +372,7 @@ live(
     await page.keyboard.press(`${mod}+Shift+z`);
     await expect(frameGroup(page, "Subtle")).toHaveCount(0, { timeout: 10_000 });
 
-    // Editing Badge.canvas.tsx via agent does not re-place removed Subtle.
+    // Editing Badge.canvas.tsx directly on disk does not re-place removed Subtle (UI n6).
     await writeFile(
       path.join(workspaceDir, "src/components/Badge.canvas.tsx"),
       badgeContent.replace("New", "Updated"),
@@ -373,7 +398,8 @@ live(
       .map((result) => (typeof result.content === "string" ? result.content : JSON.stringify(result.content)))
       .join("\n");
     expect(inspectText).toContain(`Frame ${defaultId}`);
-    expect(inspectText).toMatch(/Badge\.canvas\.tsx|span|Updated/u);
+    // UI m5: assert actual inspected element text ("Updated") rather than matching fallback strings.
+    expect(inspectText).toContain("Updated");
   },
 );
 
@@ -387,8 +413,8 @@ live(
     await picker.getByRole("option", { name: /^Primary/u }).click();
     await picker.getByRole("button", { name: "Add" }).click();
     await expect(frameGroup(aiden.page, "Primary")).toBeVisible({ timeout: 15_000 });
-    // Decline board consent so test closes cleanly before relaunch.
-    if (await boardConsentCard(aiden.page).isVisible({ timeout: 5_000 }).catch(() => false)) {
+    // Decline board consent so test closes cleanly before relaunch (UI m4: waitFor instead of racy isVisible timeout).
+    if (await boardConsentCard(aiden.page).waitFor({ state: "visible", timeout: 5_000 }).then(() => true, () => false)) {
       await boardConsentCard(aiden.page).getByRole("button", { name: "Not now" }).click();
     }
     await expect
@@ -412,8 +438,11 @@ live(
     await expect(menu).toBeVisible();
     await expect(menu.getByText(/Component cards/u)).toHaveCount(0);
 
-    // Zero board process spawned.
-    const status = await boardSnapshot(page, chatId).catch(() => ({ workspaceId: "", boards: [] }));
-    expect(status.boards).toHaveLength(0);
+    // Zero board process spawned: boardStatus:get explicitly refuses when AIDEN_DESIGN_LIVE=0 (UI m5).
+    const boardGetError = await boardSnapshot(page, chatId).then(
+      () => null,
+      (error) => String(error),
+    );
+    expect(boardGetError).toBeTruthy();
   },
 );
