@@ -2685,16 +2685,6 @@ if (!ownsSingleInstanceLock) {
       // Delete-only: the retired benchmark, Artificial Analysis and pace
       // leftovers. Local, never awaited, never rejects; retried next launch.
       void cleanUpRetiredModelScoring();
-      // Local: an earlier Hide all stops hiding models providers add later.
-      // Loaded lazily: the provider list pulls Pi's SDK, which stays out of
-      // the startup graph.
-      void import("./services/model-visibility-migration.js")
-        .then(({ revealFutureProviderModels }) => revealFutureProviderModels())
-        .catch((error: unknown) => {
-          logger.debug("model-visibility", "Could not load the hidden-model migration; retrying next launch.", {
-            errorType: error instanceof Error ? error.name : typeof error,
-          });
-        });
       const packagedSubagentSoak = await loadSubagentPackagedSoakSession({
         isPackaged: isPackagedRuntime(),
       });
