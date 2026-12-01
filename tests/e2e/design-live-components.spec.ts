@@ -1,12 +1,14 @@
-// Live component cards end to end (design mode v2 Phase 6a, Scenarios A, B, E,
-// F, G). Runs fully offline using tests/fixtures/design-live-components with
-// node_modules symlinked to the repo's node_modules.
+// Live component cards end to end (design mode v2 Phases 6a & 6b, Scenarios A,
+// B, C, D, E, F, G). Runs fully offline using
+// tests/fixtures/design-live-components and
+// tests/fixtures/design-live-next-components.
 
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Locator, Page, TestInfo } from "@playwright/test";
+import { readBundledRunnerSpec } from "../../main/services/design-canvas/components/board-runtime-install";
 import type { DesignBoardSnapshot } from "../../renderer/shared/design-app";
 import { auditAccessibility } from "./axe-gate";
 import {
@@ -30,9 +32,11 @@ import {
   typeSlashCommand,
   WORKSPACE_NAME,
 } from "./design-mode-helpers";
-import { expect, finishLmStudioOnboarding, test, waitForToastsToClear, type AidenE2e } from "./fixtures";
+import { expect, finishLmStudioOnboarding, REPOSITORY_ROOT, test, waitForToastsToClear, type AidenE2e } from "./fixtures";
 
 const FIXTURE = fileURLToPath(new URL("../fixtures/design-live-components/", import.meta.url));
+const NEXT_FIXTURE = fileURLToPath(new URL("../fixtures/design-live-next-components/", import.meta.url));
+const BUNDLED_RUNNER_DIR = path.join(REPOSITORY_ROOT, "resources", "design-board-runner");
 type Ipc = { aidenAPI: { ipc: { invoke<T>(channel: string, ...args: unknown[]): Promise<T> } } };
 
 const live = test.extend<{ external: HttpObserver }>({
@@ -450,3 +454,261 @@ live(
     expect(boardGetError).toContain("Live apps are not available.");
   },
 );
+
+live(
+  "Scenario C (6b): DESIGN.md component links show live File not found -> Show cards flip, place & start board, then Focus cards",
+  async ({ aiden }, testInfo) => {
+    const { page, workspaceDir, userDataDir } = aiden;
+    const { chatId } = await openComponentsChat(aiden, "Styles component links");
+
+    // Seed DESIGN.md inside this test's workspace copy only (leaving tests/fixtures/design-live-components untouched, m8).
+    const designMd = [
+      "---",
+      "version: alpha",
+      "name: Button System",
+      "description: Phase 6b Scenario C DESIGN.md with component links.",
+      "colors:",
+      '  primary: "#1A1C1E"',
+      "typography:",
+      "  body:",
+      "    fontFamily: sans-serif",
+      "    fontSize: 16px",
+      '    lineHeight: "1.5"',
+      "rounded:",
+      "  md: 8px",
+      "spacing:",
+      "  md: 16px",
+      "components:",
+      "  button:",
+      '    backgroundColor: "{colors.primary}"',
+      "---",
+      "",
+      "## Overview",
+      "",
+      "Buttons for the fixture app.",
+      "",
+      "## Components",
+      "",
+      "Primary button cards live in @src/components/Button.canvas.tsx.",
+      "Upcoming badge cards live in @src/components/Missing.canvas.tsx.",
+      "",
+      "## Do's and Don'ts",
+      "",
+      "- Do keep button labels concise.",
+      "",
+    ].join("\n");
+    await writeFile(path.join(workspaceDir, "DESIGN.md"), designMd, "utf8");
+
+    // Add Styles frame via Add ▸ Styles frame.
+    const stylesRegion = designCanvas(page).getByRole("region", { name: /^Styles for /u });
+    await designCanvas(page).getByRole("button", { name: "Add", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Styles frame", exact: true }).click();
+    let stylesId: string | undefined;
+    await expect
+      .poll(
+        async () =>
+          (stylesId = (await savedCanvas(userDataDir))?.frames.find((frame) => frame.kind === "styles")?.id),
+        { timeout: 15_000 },
+      )
+      .toBeTruthy();
+    const stylesNode = designCanvas(page).locator(`.react-flow__node[data-id="${stylesId!}"]`);
+    await expect(stylesNode).toBeVisible();
+    await designCanvas(page).getByRole("button", { name: "Fit to screen" }).click();
+
+    // Unentered Styles frame draws Show cards + File not found with zero interactive buttons.
+    await expect(stylesRegion).toContainText("src/components/Button.canvas.tsx", { timeout: 15_000 });
+    await expect(stylesRegion).toContainText("Show cards");
+    await expect(stylesRegion).toContainText("File not found");
+    await expect(stylesRegion.getByRole("button")).toHaveCount(0);
+
+    // M6 live refresh: creating Missing.canvas.tsx on disk flips File not found -> Show cards without editing DESIGN.md!
+    await writeFile(
+      path.join(workspaceDir, "src", "components", "Missing.canvas.tsx"),
+      'export function Later() { return <span data-testid="later-card">Later</span>; }\n',
+      "utf8",
+    );
+    await expect(stylesRegion).not.toContainText("File not found", { timeout: 15_000 });
+
+    // Enter Styles frame (click + Enter), audit accessibility, and capture Light/Dark/Berry screenshots.
+    await stylesNode.click();
+    await designCanvas(page).focus();
+    await page.keyboard.press("Enter");
+    await expect(stylesRegion.locator(":focus")).toHaveCount(1);
+    const showBtn = stylesRegion.getByRole("button", { name: /Show cards for .*Button\.canvas\.tsx/u });
+    await expect(showBtn).toBeVisible();
+    await auditAccessibility(page, {
+      surface: "styles-component-links",
+      include: '[role="region"][aria-label^="Styles for "]',
+    });
+    await waitForToastsToClear(page);
+    await shootThemes(page, testInfo, "p6b-styles-links");
+
+    // Clicking Show cards places Button cards, prompts board consent, and starts the board live.
+    await showBtn.click();
+    await expect(boardConsentCard(page)).toBeVisible({ timeout: 20_000 });
+    await boardConsentCard(page).getByRole("button", { name: "Allow" }).click();
+    await expect
+      .poll(async () => (await boardSnapshot(page, chatId)).boards.find((b) => b.appRoot === ".")?.phase, { timeout: 60_000 })
+      .toBe("running");
+
+    await designCanvas(page).getByRole("button", { name: "Fit to screen" }).click();
+    await expect(inside(page, "Primary").getByTestId("fixture-button")).toBeVisible({ timeout: 30_000 });
+
+    // Re-enter Styles frame: Button.canvas.tsx now reads Focus cards; clicking it leaves Styles and focuses cards.
+    await stylesNode.click();
+    await designCanvas(page).focus();
+    await page.keyboard.press("Enter");
+    await expect(stylesRegion.locator(":focus")).toHaveCount(1);
+    const focusBtn = stylesRegion.getByRole("button", { name: /Focus cards for .*Button\.canvas\.tsx/u });
+    await expect(focusBtn).toBeVisible();
+    await focusBtn.click();
+    await expect(stylesRegion.getByRole("button")).toHaveCount(0);
+  },
+);
+
+live.describe("Scenario D (6b): Next.js bundled Vite 8.3.5 runtime & zero-network shims", () => {
+  live.use({
+    appEnvironment: {
+      AIDEN_E2E_DESIGN_BOARD_NODE_MODULES: path.join(REPOSITORY_ROOT, "node_modules"),
+    },
+  });
+
+  live(
+    "consents and runs Next.js Hero.canvas.tsx via bundled Vite runtime without node_modules/next or external network",
+    async ({ aiden, external }, testInfo) => {
+      const { app, page, workspaceDir, userDataDir } = aiden;
+
+      // Seed offline Next.js fixture with ONLY react, react-dom, and scheduler in node_modules (NO next, NO vite).
+      await cp(NEXT_FIXTURE, workspaceDir, { recursive: true });
+      await mkdir(path.join(workspaceDir, "node_modules"), { recursive: true });
+      for (const pkg of ["react", "react-dom", "scheduler"]) {
+        await symlink(
+          path.join(REPOSITORY_ROOT, "node_modules", pkg),
+          path.join(workspaceDir, "node_modules", pkg),
+          "dir",
+        );
+      }
+      await writeFile(path.join(workspaceDir, ".env"), "NEXT_PUBLIC_FOO=secret-must-not-leak\n", "utf8");
+      expect(existsSync(path.join(workspaceDir, "node_modules", "next"))).toBe(false);
+      expect(existsSync(path.join(workspaceDir, "node_modules", "vite"))).toBe(false);
+
+      // Compute expected lockHash through the real production helper (m8).
+      const spec = await readBundledRunnerSpec(BUNDLED_RUNNER_DIR);
+
+      await finishLmStudioOnboarding(page);
+      await waitForToastsToClear(page);
+      await setDisplayWidth(app, 1440);
+      await setWindowWidth(app, page, 1440);
+      await chooseWorkspace(page, new RegExp(`^${WORKSPACE_NAME}`, "u"));
+      const chatTitle = "Design Next.js hero card";
+      await sendFirstMessage(page, chatTitle);
+      const chatId = await chatIdFor(page, chatTitle);
+      await typeSlashCommand(page, "/design");
+      await expect(designCanvas(page)).toBeVisible();
+      if (await runCard(page).waitFor({ state: "visible", timeout: 3_000 }).then(() => true, () => false)) {
+        await runCard(page).getByRole("button", { name: "Not now" }).click();
+      }
+
+      // Open Add ▸ Component cards… and pick HeroBanner from Hero.canvas.tsx.
+      const picker = await openComponentPicker(page);
+      await expect(picker.getByRole("option", { name: /^HeroBanner/u })).toBeVisible({ timeout: 15_000 });
+      await picker.getByRole("option", { name: /^HeroBanner/u }).click();
+      await picker.getByRole("button", { name: "Add" }).click();
+
+      // Bundled-vite board consent card discloses npm ci --ignore-scripts, pinned packages, and app-data cache.
+      const consent = boardConsentCard(page);
+      await expect(consent).toBeVisible({ timeout: 20_000 });
+      await expect(consent.getByRole("button", { name: "Not now" })).toBeFocused();
+      await expect(consent).toContainText("npm ci --ignore-scripts --no-audit --no-fund");
+      await expect(consent).toContainText("vite 8.3.5");
+      await expect(consent).toContainText("@vitejs/plugin-react 6.0.3");
+      await expect(consent).toContainText("The packages' install scripts don't run.");
+      await expect(consent).toContainText("Saved once in Aiden's app data");
+      await auditAccessibility(page, { surface: "next-board-consent-card", include: '[data-consent-kind="board"]' });
+      await waitForToastsToClear(page);
+      await shootThemes(page, testInfo, "p6b-next-consent");
+
+      // Approve -> board installs/links into userData runtime dir and runs on loopback.
+      await consent.getByRole("button", { name: "Allow" }).click();
+      await expect
+        .poll(async () => (await boardSnapshot(page, chatId)).boards.find((b) => b.appRoot === ".")?.phase, { timeout: 60_000 })
+        .toBe("running");
+      const runningBoard = (await boardSnapshot(page, chatId)).boards.find((b) => b.appRoot === ".")!;
+      expect(runningBoard.runtime).toBe("bundled-vite");
+      expect(runningBoard.origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/u);
+
+      // Verify S8 stamp in <userData>/design-board-runtime/<lockHash>-e2e/.aiden-runtime-complete.json and zero workspace caches.
+      const stampPath = path.join(
+        userDataDir,
+        "design-board-runtime",
+        `${spec.lockHash}-e2e`,
+        ".aiden-runtime-complete.json",
+      );
+      expect(existsSync(stampPath)).toBe(true);
+      const stamp = JSON.parse(await readFile(stampPath, "utf8")) as {
+        version: number;
+        lockHash: string;
+        source: string;
+      };
+      expect(stamp.version).toBe(1);
+      expect(stamp.lockHash).toBe(spec.lockHash);
+      expect(stamp.source).toBe("e2e");
+      expect(existsSync(path.join(workspaceDir, ".vite-cache"))).toBe(false);
+      expect(existsSync(path.join(workspaceDir, "node_modules", ".vite"))).toBe(false);
+      expect(existsSync(path.join(workspaceDir, ".next"))).toBe(false);
+
+      // Fit to screen and verify HeroBanner renders live with all Next.js shims + tsconfig alias + env isolation.
+      await designCanvas(page).getByRole("button", { name: "Fit to screen" }).click();
+      const card = inside(page, "HeroBanner");
+      await expect(card.locator('[data-next-setup="v1"]')).toBeVisible({ timeout: 30_000 });
+      await expect(card.getByTestId("alias-copy")).toHaveText("Next.js alias resolved");
+      await expect(card.getByTestId("nav-path")).toHaveText("/");
+      await expect(card.getByTestId("env-value")).toHaveText("unset");
+
+      // next/font/google class + system font fallback applied.
+      const heroFont = await card.getByTestId("next-hero").evaluate((el) => ({
+        className: el.className,
+        fontFamily: getComputedStyle(el).fontFamily,
+      }));
+      expect(heroFont.className.length).toBeGreaterThan(0);
+      expect(heroFont.fontFamily.length).toBeGreaterThan(0);
+
+      // next/image string & static-object images both load from public/logo.png.
+      await expect
+        .poll(
+          async () =>
+            card.getByTestId("img-string").evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0),
+          { timeout: 15_000 },
+        )
+        .toBe(true);
+      await expect
+        .poll(
+          async () =>
+            card.getByTestId("img-object").evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0),
+          { timeout: 15_000 },
+        )
+        .toBe(true);
+
+      // Enter card and click next/link: updates React state while staying on /__aiden/card (no navigation).
+      await frameGroup(page, "HeroBanner").click();
+      await page.keyboard.press("Enter");
+      await card.getByTestId("next-link").click();
+      await expect(card.getByTestId("link-clicks")).toHaveText("1");
+      const framePath = await card.getByTestId("next-hero").evaluate(() => window.location.pathname);
+      expect(framePath).toBe("/__aiden/card");
+      await page.keyboard.press("Escape");
+
+      // /.env is blocked with HTTP 403 by board runner.
+      const envRes = await fetch(`${runningBoard.origin}/.env`);
+      expect(envRes.status).toBe(403);
+
+      // Zero external network traffic (next/font/google & next/script never touch the network).
+      expect(external.counts.connections).toBe(0);
+      expect(external.paths).toEqual([]);
+
+      await auditAccessibility(page, { surface: "next-component-card" });
+      await waitForToastsToClear(page);
+      await shootThemes(page, testInfo, "p6b-next-card");
+    },
+  );
+});
