@@ -2,7 +2,7 @@
 import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { emptyDesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
 import { DesignSidePanel, type DesignSidePanelProps } from "./design-side-panel";
 import type { DesignTweakOps } from "./design-tweaks-panel";
@@ -54,4 +54,47 @@ test("4c: flag off: no Arrange section", () => {
   panel([]);
   assert.equal(screen.queryByRole("region", { name: "Arrange" }), null);
   assert.equal(screen.queryByRole("button", { name: "Tidy up" }), null);
+});
+
+test("6a (m11): selecting a component card shows its Properties and loads its *.canvas.tsx file in Code", async () => {
+  const card: DesignFrame = {
+    id: "card-1",
+    kind: "component",
+    title: "Primary",
+    x: 40,
+    y: 80,
+    w: 200,
+    h: 176,
+    appRoot: ".",
+    componentFile: "src/components/Button.canvas.tsx",
+    exportName: "Primary",
+    viewport: { width: 400, height: 280 },
+    scale: 0.5,
+    pageId: "page-1",
+    createdBy: "person",
+  };
+  const readIds: string[] = [];
+  panel(["card-1"], {
+    doc: { ...emptyDesignCanvas(), frames: [card] },
+    tab: "properties",
+  });
+  assert.ok(screen.getByText("Primary"), "Properties shows component card title");
+  assert.ok(screen.getByText("Component"), "Properties shows Component kind label");
+  assert.equal((screen.getByLabelText("Width") as HTMLInputElement).value, "200");
+  cleanup();
+
+  panel(["card-1"], {
+    doc: { ...emptyDesignCanvas(), frames: [card] },
+    tab: "code",
+    readSource: async (frameId) => {
+      readIds.push(frameId);
+      return { text: "export function Primary() { return <button>Go</button>; }", version: 1 };
+    },
+  });
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  assert.deepEqual(readIds, ["card-1"]);
+  assert.ok(screen.getByText(/src\/components\/Button\.canvas\.tsx/));
+  assert.match(screen.getByLabelText("Code").textContent ?? "", /export function Primary/);
 });

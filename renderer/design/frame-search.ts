@@ -25,6 +25,7 @@ const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1) || path
 
 function describe(frame: DesignFrame): string {
   if (frame.kind === "app" && frame.route) return frame.route;
+  if (frame.kind === "component" && frame.componentFile) return basename(frame.componentFile);
   if (frame.path) return basename(frame.path);
   return designKindName(frame);
 }
@@ -33,6 +34,8 @@ function keywordsOf(frame: DesignFrame): string[] {
   const words: string[] = [];
   if (frame.label) words.push(frame.label);
   if (frame.route) words.push(frame.route);
+  if (frame.componentFile) words.push(frame.componentFile, basename(frame.componentFile));
+  if (frame.exportName) words.push(frame.exportName);
   if (frame.path) words.push(frame.path, basename(frame.path));
   if ((frame.kind === "note" || frame.kind === "text" || frame.kind === "shape") && frame.text) {
     words.push(frame.text.slice(0, WORDS_CHARS));

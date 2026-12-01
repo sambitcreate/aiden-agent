@@ -7,6 +7,7 @@ import {
   AppWindow,
   ArrowRight,
   Circle,
+  Component,
   Eye,
   EyeOff,
   File,
@@ -118,6 +119,8 @@ function kindIcon(frame: DesignFrame): LucideIcon {
       return AppWindow;
     case "styles":
       return Palette;
+    case "component":
+      return Component;
   }
 }
 
@@ -877,6 +880,9 @@ function LayerNameInput({ name, onDone }: { name: string; onDone(title: string |
 
 function codeLanguage(frame: DesignFrame): string {
   if (frame.kind === "artifact") return "xml";
+  if (frame.kind === "component") {
+    return frame.componentFile?.endsWith(".jsx") ? "javascript" : "typescript";
+  }
   const extension = frame.path?.split(".").pop()?.toLowerCase() ?? "";
   if (extension === "css") return "css";
   if (extension === "js" || extension === "mjs") return "javascript";
@@ -884,19 +890,24 @@ function codeLanguage(frame: DesignFrame): string {
 }
 
 
-/** The one selected page or artifact, the frames Code and Tweaks are about. */
+/** The one selected page or artifact, the frames Tweaks is about. */
 function selectedPage(selected: DesignFrame[]): DesignFrame | null {
   return selected.length === 1 && isDesignPrintable(selected[0]!.kind) ? selected[0]! : null;
 }
 
+/** 6a (m11): Code tab also shows `*.canvas.{tsx,jsx}` for a selected component card frame. */
+function selectedCodeFrame(selected: DesignFrame[]): DesignFrame | null {
+  return selected.length === 1 && (isDesignPrintable(selected[0]!.kind) || selected[0]!.kind === "component") ? selected[0]! : null;
+}
+
 function CodeTab({ readSource, selected, versionOf }: DesignSidePanelProps & { selected: DesignFrame[] }) {
-  const frame = selectedPage(selected);
+  const frame = selectedCodeFrame(selected);
   const current = useFrameSource(readSource, frame, versionOf);
-  if (!frame) return <PanelNote>Select a page or an artifact to see its code.</PanelNote>;
+  if (!frame) return <PanelNote>Select a page, component card, or artifact to see its code.</PanelNote>;
   return (
     <div className="flex flex-col gap-2 pt-1">
       <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate font-mono text-small text-secondary">{frame.path ?? designItemName(frame)}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-small text-secondary">{frame.componentFile ?? frame.path ?? designItemName(frame)}</span>
         {current && "text" in current ? <CopyButton text={current.text} label="Copy code" /> : null}
       </div>
       <p className="text-small text-secondary">Read only. Ask Aiden for changes, or open the file in your editor.</p>

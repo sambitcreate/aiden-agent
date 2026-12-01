@@ -698,3 +698,31 @@ test("5b: ⌘D of a group holding a styles frame copies the group and its other 
   assert.deepEqual(copied.doc.frames.filter((entry) => entry.groupId === group.id).map((entry) => entry.kind), ["note"]);
   assert.equal(copied.doc.frames.filter((entry) => entry.kind === "styles").length, 1);
 });
+
+test("6a: edge resize on a component card clamps viewport to 120×80 min while keeping scale", () => {
+  const card: DesignFrame = {
+    id: "c1",
+    kind: "component",
+    title: "Primary",
+    x: 100,
+    y: 100,
+    w: 200,
+    h: 176,
+    appRoot: ".",
+    componentFile: "src/Button.canvas.tsx",
+    exportName: "Primary",
+    viewport: { width: 400, height: 280 },
+    scale: 0.5,
+    pageId: "page-1",
+    createdBy: "person",
+  };
+  const doc = canvas(card);
+  const resized = applyNodeChanges(
+    doc,
+    [{ type: "dimensions", id: "c1", dimensions: { width: 20, height: 176 }, resizing: true, setAttributes: true }],
+    new Map([["c1", "right"]]),
+  );
+  const after = byId(resized, "c1")!;
+  assert.equal(after.viewport?.width, 120);
+  assert.equal(after.scale, 0.5);
+});

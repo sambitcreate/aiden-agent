@@ -30,6 +30,8 @@ export function designKindName(frame: Pick<DesignFrame, "kind" | "shape" | "arro
       return "App page";
     case "styles":
       return "Styles";
+    case "component":
+      return "Component";
   }
 }
 

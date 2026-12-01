@@ -1646,7 +1646,7 @@ const directionFrame = (id: string, route: string, x = 700): DesignFrame => ({
   createdBy: "aiden",
 });
 const V2 = appRouteKey(".", "/pricing-v2");
-type SaveOptions = { undone?: string[]; undoneRoutes?: string[]; redoneRoutes?: string[] } | undefined;
+type SaveOptions = { undone?: string[]; undoneRoutes?: string[]; redoneRoutes?: string[]; undoneCards?: string[] } | undefined;
 const saveOptionsOf = (index: number) => saves()[index]!.args[3] as SaveOptions;
 const withoutFrame = (id: string) => (doc: DesignCanvas): DesignCanvas => ({ ...doc, frames: doc.frames.filter((frame) => frame.id !== id) });
 
@@ -1890,4 +1890,49 @@ test("5c: a person step fetched before its announcement gets its entry when the 
   });
   assert.equal(answer, true);
   assert.deepEqual(ids(controller.doc), ["a", "v2", "v3"], "both of the step's revisions undo together");
+});
+
+test("6a (M7, n-B): undoing a component card placement sends undoneCards; redoing removal clears it so removal records", async () => {
+  const { componentCardKey } = await import("../shared/design-canvas/component-frame");
+  const card: DesignFrame = {
+    id: "c1",
+    kind: "component",
+    title: "Primary",
+    x: 0,
+    y: 0,
+    w: 160,
+    h: 126,
+    appRoot: ".",
+    componentFile: "src/Button.canvas.tsx",
+    exportName: "Primary",
+    viewport: { width: 320, height: 180 },
+    scale: 0.5,
+    pageId: "page-1",
+    createdBy: "person",
+  };
+  stored = canvas(1);
+  await mount();
+  // Add card then undo -> save includes undoneCards
+  await act(async () => {
+    controller.change((doc) => ({ ...doc, frames: [...doc.frames, card] }));
+  });
+  await tick(800);
+  const afterAddCount = saves().length;
+  await act(async () => {
+    controller.undo();
+  });
+  await tick(800);
+  assert.equal(saves().length, afterAddCount + 1);
+  assert.deepEqual(saveOptionsOf(saves().length - 1)?.undoneCards, [componentCardKey(".", "src/Button.canvas.tsx", "Primary")]);
+
+  // Redo adds it back, then person deletes it -> save has NO undoneCards so store records removal
+  await act(async () => {
+    controller.redo();
+  });
+  await tick(800);
+  await act(async () => {
+    controller.change((doc) => ({ ...doc, frames: [] }));
+  });
+  await tick(800);
+  assert.equal(saveOptionsOf(saves().length - 1)?.undoneCards, undefined);
 });

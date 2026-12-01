@@ -25,6 +25,11 @@ import {
   type AppResizeSide,
 } from "../shared/design-canvas/app-frame";
 import {
+  COMPONENT_DEFAULT_VIEWPORT,
+  componentEdgeResize,
+  componentFrameBox,
+} from "../shared/design-canvas/component-frame";
+import {
   DESIGN_CANVAS_LIMITS,
   isDesignContainer,
   isDesignLine,
@@ -127,7 +132,8 @@ export function applyNodeChanges(
   const edgeDrags = new Map<string, { side: AppResizeSide; x?: number; y?: number; w?: number; h?: number }>();
   const edgeOf = (id: string): AppResizeSide | undefined => {
     const mode = resizeModes?.get(id);
-    return mode !== undefined && mode !== "corner" && original.get(id)?.kind === "app" ? mode : undefined;
+    const kind = original.get(id)?.kind;
+    return mode !== undefined && mode !== "corner" && (kind === "app" || kind === "component") ? mode : undefined;
   };
   const moved = new Set<string>();
   const removed = new Set<string>();
@@ -170,11 +176,15 @@ export function applyNodeChanges(
         edgeDrags.set(change.id, { ...edgeDrags.get(change.id), side, w: change.dimensions.width, h: change.dimensions.height });
         continue;
       }
-      if (kind === "app") {
+      if (kind === "app" || kind === "component") {
         // The width decides the scale unless only the height moved; the box follows the viewport.
+        const defaultVp = kind === "component" ? COMPONENT_DEFAULT_VIEWPORT : APP_DEFAULT_VIEWPORT;
         const width = change.dimensions.width !== box.w || change.dimensions.height === box.h ? change.dimensions.width : undefined;
-        const scale = appResizeScale(frame.viewport, width, change.dimensions.height, DESIGN_CANVAS_LIMITS.maxSize);
-        const shown = appFrameBox(frame.viewport ?? APP_DEFAULT_VIEWPORT, scale);
+        const scale = appResizeScale(frame.viewport ?? defaultVp, width, change.dimensions.height, DESIGN_CANVAS_LIMITS.maxSize);
+        const shown =
+          kind === "component"
+            ? componentFrameBox(frame.viewport ?? defaultVp, scale)
+            : appFrameBox(frame.viewport ?? defaultVp, scale);
         scales.set(change.id, scale);
         box.w = shown.w;
         box.h = shown.h;
@@ -185,10 +195,13 @@ export function applyNodeChanges(
     }
   }
 
-  // One edge rule per frame per batch, from the frame before it (S89).
+  // One edge rule per frame per batch, from the frame before it (S89, 6a 120×80 min for component cards).
   for (const [id, { side, ...drag }] of edgeDrags) {
     const frame = original.get(id)!;
-    const next = appEdgeResize(frame, side, drag, DESIGN_CANVAS_LIMITS.maxSize);
+    const next =
+      frame.kind === "component"
+        ? componentEdgeResize(frame, side, drag, DESIGN_CANVAS_LIMITS.maxSize)
+        : appEdgeResize(frame, side, drag, DESIGN_CANVAS_LIMITS.maxSize);
     boxes.set(id, { x: clampCoord(next.x), y: clampCoord(next.y), w: next.w, h: next.h });
     viewports.set(id, next.viewport);
   }

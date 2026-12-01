@@ -35,7 +35,7 @@ import * as React from "react";
 import { designCanvasApi } from "../lib/ipc";
 import { registerLifecycleFlush, setRendererLifecycleGuard } from "../lib/lifecycle-guard";
 import { applyStoredClaims } from "../shared/design-canvas/chat-pages";
-import { isAppRouteKey, shownAppRoutes, type DesignCanvas } from "../shared/design-canvas/schema";
+import { isAppRouteKey, shownAppRoutes, shownComponentCards, type DesignCanvas } from "../shared/design-canvas/schema";
 import {
   carryUnrecorded,
   changesBetween,
@@ -93,6 +93,8 @@ export interface DesignCanvasInFlightSave {
   readonly undone: readonly string[];
   /** 5c (S330): the app route keys a redo took off, sent as `redoneRoutes`. */
   readonly redone: readonly string[];
+  /** 6a (S410, M7, n-B): component card keys an undo took off, sent as `undoneCards`. */
+  readonly undoneCards: readonly string[];
   readonly replayed: boolean;
   readonly source: "open" | "close" | "flush";
 }
@@ -152,6 +154,12 @@ export interface DesignCanvasSyncState {
    * takes a key off, or a canvas that shows it again, forgets it.
    */
   readonly redonePages: ReadonlySet<string>;
+  /**
+   * 6a (S410, M7, n-B): component card keys (`componentCardKey`) an undo took
+   * off the canvas. Mirrors `undoneRoutes`: redo or a person edit forgets the
+   * key so the removal records cleanly.
+   */
+  readonly undoneCards: ReadonlySet<string>;
   /**
    * 5c (S353): for each person step made through main (`person:<step>`), the
    * history entry it pushed, while the history still holds that very object.
@@ -215,6 +223,7 @@ export type DesignCanvasSyncEffect =
       readonly baseRevision: number;
       readonly undone: readonly string[];
       readonly redone: readonly string[];
+      readonly undoneCards: readonly string[];
     }
   | { readonly type: "refetch" }
   | { readonly type: "unsubscribe" }
@@ -251,6 +260,7 @@ export function createInitialDesignCanvasSyncState(): DesignCanvasSyncState {
     history: EMPTY_HISTORY,
     undoneRoutes: new Set(),
     redonePages: new Set(),
+    undoneCards: new Set(),
     personSteps: new Map(),
     failed: false,
     announced: 0,
@@ -459,9 +469,13 @@ function forgetOldRevisions(
  * another window) is no longer that step's: if it is taken off later, that
  * removal is someone's own.
  */
-function pruneShownStepKeys(keys: ReadonlySet<string>, local: DesignCanvas | null): ReadonlySet<string> {
+function pruneShownStepKeys(
+  keys: ReadonlySet<string>,
+  local: DesignCanvas | null,
+  shownOf: (doc: DesignCanvas) => ReadonlySet<string> = shownAppRoutes,
+): ReadonlySet<string> {
   if (keys.size === 0 || !local) return keys;
-  const shown = shownAppRoutes(local);
+  const shown = shownOf(local);
   let changed = false;
   for (const key of keys) {
     if (shown.has(key)) {
@@ -477,16 +491,17 @@ function pruneShownStepKeys(keys: ReadonlySet<string>, local: DesignCanvas | nul
   return next;
 }
 
-/** Tracks the route keys an edit takes off: the step that `adds` notes them, any other edit forgets them. */
+/** Tracks the route/card keys an edit takes off: the step that `adds` notes them, any other edit forgets them. */
 function updateStepKeysForEdit(
   keys: ReadonlySet<string>,
   before: DesignCanvas,
   after: DesignCanvas,
   adds: boolean,
+  shownOf: (doc: DesignCanvas) => ReadonlySet<string> = shownAppRoutes,
 ): ReadonlySet<string> {
-  const shown = shownAppRoutes(after);
+  const shown = shownOf(after);
   let next: Set<string> | null = null;
-  for (const key of shownAppRoutes(before)) {
+  for (const key of shownOf(before)) {
     if (shown.has(key)) continue;
     if (adds) {
       if (!keys.has(key)) {
@@ -498,16 +513,17 @@ function updateStepKeysForEdit(
       next.delete(key);
     }
   }
-  return pruneShownStepKeys(next ?? keys, after);
+  return pruneShownStepKeys(next ?? keys, after, shownOf);
 }
 
-type StepKeys = Pick<DesignCanvasSyncState, "undoneRoutes" | "redonePages">;
+type StepKeys = Pick<DesignCanvasSyncState, "undoneRoutes" | "redonePages" | "undoneCards">;
 
-/** Both step key sets pruned against `local`: the transitions `undoneRoutes` takes, `redonePages` takes too (S330). */
+/** Step key sets pruned against `local`: `undoneRoutes`, `redonePages` (S330), and `undoneCards` (6a, M7, n-B). */
 function pruneStepKeys(state: StepKeys, local: DesignCanvas | null): StepKeys {
   return {
-    undoneRoutes: pruneShownStepKeys(state.undoneRoutes, local),
-    redonePages: pruneShownStepKeys(state.redonePages, local),
+    undoneRoutes: pruneShownStepKeys(state.undoneRoutes, local, shownAppRoutes),
+    redonePages: pruneShownStepKeys(state.redonePages, local, shownAppRoutes),
+    undoneCards: pruneShownStepKeys(state.undoneCards, local, shownComponentCards),
   };
 }
 
@@ -556,14 +572,16 @@ function startSaveTransition(
   const doc = state.local;
   const baseRevision = state.server.revision;
   const shown = shownAppRoutes(doc);
+  const shownCards = shownComponentCards(doc);
   const undone = [...state.undoneRoutes].filter((key) => !shown.has(key));
   const redone = [...state.redonePages].filter((key) => isAppRouteKey(key) && !shown.has(key));
+  const undoneCards = [...state.undoneCards].filter((key) => !shownCards.has(key));
   let timer = state.timer;
   if (timer !== null) {
     timer = null;
     effects.push({ type: "cancel_timer" });
   }
-  effects.push({ type: "start_save", doc, baseRevision, undone, redone });
+  effects.push({ type: "start_save", doc, baseRevision, undone, redone, undoneCards });
   return {
     ...state,
     unsent: [],
@@ -578,6 +596,7 @@ function startSaveTransition(
         baseRevision,
         undone,
         redone,
+        undoneCards,
         replayed: options.replayed,
         source: options.source,
       },
@@ -645,8 +664,9 @@ function applyLocalEdit(
     if (unsettled) unsettled = appendUnsettledChange(unsettled, { unrecorded: mutate });
   }
 
-  const undoneRoutes = updateStepKeysForEdit(state.undoneRoutes, before, next, made === "undo");
-  const redonePages = updateStepKeysForEdit(state.redonePages, before, next, made === "redo");
+  const undoneRoutes = updateStepKeysForEdit(state.undoneRoutes, before, next, made === "undo", shownAppRoutes);
+  const redonePages = updateStepKeysForEdit(state.redonePages, before, next, made === "redo", shownAppRoutes);
+  const undoneCards = updateStepKeysForEdit(state.undoneCards, before, next, made === "undo", shownComponentCards);
   const timer: DesignCanvasTimer = { kind: "debounce", delayMs: DESIGN_CANVAS_SAVE_DELAY_MS };
   return {
     state: {
@@ -658,6 +678,7 @@ function applyLocalEdit(
       unsettled,
       undoneRoutes,
       redonePages,
+      undoneCards,
       timer,
       debounceElapsedWhileSaving: false,
     },
@@ -773,6 +794,8 @@ export function reduceDesignCanvasSync(
       for (const route of save.undone) nextUndone.delete(route);
       const nextRedone = new Set(state.redonePages);
       for (const key of save.redone) nextRedone.delete(key);
+      const nextUndoneCards = new Set(state.undoneCards);
+      for (const key of save.undoneCards) nextUndoneCards.delete(key);
       let nextServer: DesignCanvas = { ...save.doc, revision: event.revision };
       let nextLocal = state.local === save.doc ? nextServer : state.local;
       let history = state.history;
@@ -799,7 +822,7 @@ export function reduceDesignCanvasSync(
         history,
         personSteps,
         unsettled,
-        ...pruneStepKeys({ undoneRoutes: nextUndone, redonePages: nextRedone }, nextLocal),
+        ...pruneStepKeys({ undoneRoutes: nextUndone, redonePages: nextRedone, undoneCards: nextUndoneCards }, nextLocal),
         failed: false,
         savePhase: { kind: "idle" },
       };
@@ -934,6 +957,7 @@ export function reduceDesignCanvasSync(
           personSteps: new Map(),
           undoneRoutes: new Set(),
           redonePages: new Set(),
+          undoneCards: new Set(),
           unsettled: null,
         },
         effects,
@@ -1137,7 +1161,13 @@ function createCanvasSync(
     );
   };
 
-  const startSave = (doc: DesignCanvas, baseRevision: number, undone: readonly string[], redone: readonly string[]) => {
+  const startSave = (
+    doc: DesignCanvas,
+    baseRevision: number,
+    undone: readonly string[],
+    redone: readonly string[],
+    undoneCards: readonly string[],
+  ) => {
     let current: Promise<void> | null = null;
     current = (async () => {
       let event: DesignCanvasSyncEvent;
@@ -1146,6 +1176,7 @@ function createCanvasSync(
           workspaceId,
           ...(undone.length > 0 ? { undoneRoutes: [...undone] } : {}),
           ...(redone.length > 0 ? { redoneRoutes: [...redone] } : {}),
+          ...(undoneCards.length > 0 ? { undoneCards: [...undoneCards] } : {}),
         });
         if (result.ok) {
           event = {
@@ -1191,7 +1222,7 @@ function createCanvasSync(
         clearScheduledTimer();
         break;
       case "start_save":
-        startSave(effect.doc, effect.baseRevision, effect.undone, effect.redone);
+        startSave(effect.doc, effect.baseRevision, effect.undone, effect.redone, effect.undoneCards);
         break;
       case "refetch":
         startRefetch();

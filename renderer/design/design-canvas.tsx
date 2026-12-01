@@ -320,7 +320,7 @@ function LoadedDesignCanvas({
   const setAppViewport = React.useCallback(
     (id: string, size: { width: number; height: number }) =>
       change((current) => {
-        const frame = current.frames.find((entry) => entry.id === id && entry.kind === "app");
+        const frame = current.frames.find((entry) => entry.id === id && (entry.kind === "app" || entry.kind === "component"));
         if (!frame || frame.locked) return current;
         const next = withAppViewport(frame, size, DESIGN_CANVAS_LIMITS.maxSize);
         const own = frame.viewport;
@@ -1775,6 +1775,13 @@ function LoadedDesignCanvas({
       setViewport: setAppViewport,
       addAppView: pageActions.addAppView,
       duplicateAppPage: pageActions.duplicateAppPage,
+      duplicateComponentCard: (id: string) => {
+        const ids: string[] = [];
+        change((current) => {
+          let index = 0;
+          return duplicateFrames(current, [id], () => (ids[index++] ??= crypto.randomUUID())).doc;
+        });
+      },
       ...(designLive ? { checkConsistency: checkFrameConsistency } : {}),
       trashAppPage: pageActions.trashAppPage,
       trashing: dimmed,

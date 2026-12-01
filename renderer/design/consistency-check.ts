@@ -158,7 +158,7 @@ export async function runConsistencyCheck(input: {
   const request = input.request ?? requestFromFrame;
   const wanted = input.frameIds === "page" ? null : new Set(input.frameIds);
   const frames = input.doc.frames
-    .filter((frame) => frame.kind === "app" && frame.pageId === ticket.pageId && frame.hidden !== true && (!wanted || wanted.has(frame.id)))
+    .filter((frame) => (frame.kind === "app" || frame.kind === "component") && frame.pageId === ticket.pageId && frame.hidden !== true && (!wanted || wanted.has(frame.id)))
     .sort(readingOrder);
   const skipped: SkippedFrame[] = [];
   const scannable: Array<DesignFrame & { appRoot: string }> = [];

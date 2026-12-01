@@ -15,7 +15,8 @@ export const DESIGN_LIVE_MIN_ZOOM = 0.25;
  */
 const KEEP_LIVE_BONUS = 1.5;
 
-const canBeLive = (frame: DesignFrame) => frame.kind === "file" || frame.kind === "artifact" || frame.kind === "app";
+const canBeLive = (frame: DesignFrame) =>
+  frame.kind === "file" || frame.kind === "artifact" || frame.kind === "app" || frame.kind === "component";
 
 export function selectLiveFrames(input: {
   frames: DesignFrame[];

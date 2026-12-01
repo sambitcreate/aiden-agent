@@ -141,13 +141,14 @@ export function inspectedLabel(element: DesignInspectedElement): string {
 }
 
 function chipOf(frame: DesignFrame, element: DesignInspectedElement, source: ResolvedSource | null | undefined): DesignElementChip {
+  const liveLike = frame.kind === "app" || frame.kind === "component";
   const chip: DesignElementChip = {
     kind: "element",
     id: crypto.randomUUID(),
     frameId: frame.id,
     frameTitle: frame.title,
-    frameKind: frame.kind === "app" ? "app" : "file",
-    look: (frame.kind === "app" ? frame.colorScheme === "dark" : frame.dark === true) ? "dark" : "light",
+    frameKind: liveLike ? "app" : "file",
+    look: (liveLike ? frame.colorScheme === "dark" : frame.dark === true) ? "dark" : "light",
     owners: element.source?.owners ?? [],
     selector: element.selector,
     tag: element.tag,
@@ -156,6 +157,10 @@ function chipOf(frame: DesignFrame, element: DesignInspectedElement, source: Res
   if (frame.kind === "app") {
     chip.route = frame.route ?? "/";
     chip.viewport = { ...(frame.viewport ?? APP_DEFAULT_VIEWPORT) };
+  } else if (frame.kind === "component") {
+    if (frame.componentFile !== undefined) chip.componentFile = frame.componentFile;
+    if (frame.exportName !== undefined) chip.exportName = frame.exportName;
+    if (frame.viewport !== undefined) chip.viewport = { ...frame.viewport };
   } else {
     if (frame.path !== undefined) chip.file = frame.path;
     if (frame.designWidth !== undefined) chip.designWidth = frame.designWidth;
@@ -1065,9 +1070,10 @@ function InspectLayer({
   const source = sourceText(inspector?.source);
   const values = element?.values;
   // 5a (S221): labels for this element from the set of the frame it's in; none while the set loads.
-  const judged = tokens.status === "ready" && element && values && frame?.kind === "app" && tokens.frameId === frame.id
-    ? judgeInspectValues(values, tokens.set, { ownText: element.ownText, display: values.box.display })
-    : null;
+  const judged =
+    tokens.status === "ready" && element && values && (frame?.kind === "app" || frame?.kind === "component") && tokens.frameId === frame.id
+      ? judgeInspectValues(values, tokens.set, { ownText: element.ownText, display: values.box.display })
+      : null;
   const note = (...rows: string[]) => (judged ? <TokenNote judgements={judged.filter((entry) => rows.includes(entry.row))} /> : null);
   const sourcesLine = tokens.status === "ready" && judged ? [tokenSourcesLine(tokens.set), designMdNote(tokens.designMd)].filter(Boolean).join(". ") : null;
   const owners = element?.source?.owners ?? [];
@@ -1077,8 +1083,13 @@ function InspectLayer({
           ...(element.source?.component ? { component: element.source.component } : {}),
           ...(source ? { source } : {}),
           selector: element.selector,
-          place: frame.kind === "app" ? (frame.route ?? "/") : (frame.path ?? frame.title),
-          ...(frame.kind === "app" ? { viewport: frame.viewport ?? APP_DEFAULT_VIEWPORT } : {}),
+          place:
+            frame.kind === "app"
+              ? (frame.route ?? "/")
+              : frame.kind === "component" && frame.componentFile && frame.exportName
+                ? `${frame.componentFile} · ${frame.exportName}`
+                : (frame.path ?? frame.title),
+          ...(frame.kind === "app" || frame.kind === "component" ? { viewport: frame.viewport ?? APP_DEFAULT_VIEWPORT } : {}),
         })
       : "";
 
