@@ -10566,7 +10566,8 @@
                 "agents:worktrees",
                 "agents:background-v1",
                 "agents:control-v1",
-                "agents:questions-v1"
+                "agents:questions-v1",
+                "agents:acceptance-v1"
               ]
             },
             "uniqueItems": true
@@ -10634,7 +10635,8 @@
                 "agents:worktrees",
                 "agents:background-v1",
                 "agents:control-v1",
-                "agents:questions-v1"
+                "agents:questions-v1",
+                "agents:acceptance-v1"
               ]
             },
             "uniqueItems": true
@@ -10805,7 +10807,8 @@
                 "agents:worktrees",
                 "agents:background-v1",
                 "agents:control-v1",
-                "agents:questions-v1"
+                "agents:questions-v1",
+                "agents:acceptance-v1"
               ]
             },
             "uniqueItems": true
@@ -10882,7 +10885,8 @@
                 "agents:worktrees",
                 "agents:background-v1",
                 "agents:control-v1",
-                "agents:questions-v1"
+                "agents:questions-v1",
+                "agents:acceptance-v1"
               ]
             },
             "uniqueItems": true
@@ -14954,7 +14958,8 @@
                 "matching",
                 "searching",
                 "inspecting",
-                "composing"
+                "composing",
+                "verifying"
               ]
             },
             "uniqueItems": true
@@ -14997,6 +15002,15 @@
           },
           "pendingQuestion": {
             "$ref": "#/components/schemas/ChatAgentQuestion"
+          },
+          "acceptanceStatus": {
+            "enum": [
+              "pending",
+              "pending_review",
+              "accepted",
+              "rejected"
+            ],
+            "description": "Contract revision 75 (agents:acceptance-v1): closed-enum host acceptance gate status. Emitted only when the device holds both agents:read and agents:acceptance-v1."
           }
         },
         "allOf": [

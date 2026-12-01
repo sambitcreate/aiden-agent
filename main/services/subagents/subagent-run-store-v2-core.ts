@@ -3,11 +3,14 @@ import { hasExactKeys, isRecord } from "../../shared/guards.js";
 import { isDeepStrictEqual, TextDecoder } from "node:util";
 import {
   isSafeSubagentIdentifier,
+  isSubagentAcceptanceStatus,
   markTrustedSubagentRunSnapshotList,
   parseSubagentRunSnapshotV2,
   sameSubagentRunSnapshotIdentity,
   SUBAGENT_V2_ACTIVE_STATES,
+  subagentAcceptanceStatusProgresses,
   subagentRunSnapshotProgresses,
+  type SubagentAcceptanceStatus,
   type SubagentEffectActivityV1,
   type SubagentRunSnapshotV2,
 } from "../../../renderer/shared/subagent-runs.js";
@@ -62,6 +65,13 @@ import {
   isSubagentStructuredOutputStatus,
   type SubagentStructuredOutputStatus,
 } from "./subagent-structured-output.js";
+import {
+  isSubagentAcceptanceDigest,
+  MAX_SUBAGENT_ACCEPTANCE_RECORDS,
+  parseSubagentAcceptanceRecordV2,
+  subagentAcceptanceRecordIsMonotonic,
+  type SubagentAcceptanceRecordV2,
+} from "./subagent-acceptance-core.js";
 
 const STORE_VERSION = 2 as const;
 const MIGRATION_ADAPTER_VERSION = 1 as const;
@@ -85,6 +95,10 @@ export interface NativeSubagentPrivateRunManifestV2 {
   outputSchemaDigest?: string;
   /** Terminal structured output compliance outcome; payloads are never persisted in manifests. */
   structuredOutputStatus?: SubagentStructuredOutputStatus;
+  /** Canonical SHA-256 hex digest of the resolved acceptance policy; raw commands/schemas are never persisted. */
+  acceptancePolicyDigest?: string;
+  /** Closed acceptance outcome; updated monotonically. */
+  acceptanceStatus?: SubagentAcceptanceStatus;
 }
 
 export type MutableSubagentPrivateRunManifestV2 =
@@ -101,6 +115,8 @@ export interface MutableSubagentRunDatabaseV2 {
   effects: DurableSubagentEffectV2[];
   /** Private app-lifetime lifecycle evidence; never returned by renderer projections. */
   backgroundRuns: BackgroundSubagentRunV2[];
+  /** Digest-only acceptance gate evidence; never returned by renderer projections. */
+  acceptanceRecords: SubagentAcceptanceRecordV2[];
   pendingChatDeletions: string[];
   deletionTransactions: [];
 }
@@ -253,7 +269,7 @@ function parseNativeManifest(value: Record<string, unknown>): NativeSubagentPriv
         "reusableAuthority",
         "authority",
       ],
-      ["outputSchemaDigest", "structuredOutputStatus"],
+      ["outputSchemaDigest", "structuredOutputStatus", "acceptancePolicyDigest", "acceptanceStatus"],
     ) ||
     value.version !== STORE_VERSION ||
     value.provenance !== "v2_native" ||
@@ -266,7 +282,9 @@ function parseNativeManifest(value: Record<string, unknown>): NativeSubagentPriv
     (value.outputSchemaDigest !== undefined && !isSubagentOutputSchemaDigest(value.outputSchemaDigest)) ||
     (value.structuredOutputStatus !== undefined &&
       (!isSubagentStructuredOutputStatus(value.structuredOutputStatus) ||
-        value.outputSchemaDigest === undefined))
+        (value.outputSchemaDigest === undefined && value.acceptancePolicyDigest === undefined))) ||
+    (value.acceptancePolicyDigest !== undefined && !isSubagentAcceptanceDigest(value.acceptancePolicyDigest)) ||
+    (value.acceptanceStatus !== undefined && !isSubagentAcceptanceStatus(value.acceptanceStatus))
   ) {
     return undefined;
   }
@@ -289,6 +307,12 @@ function parseNativeManifest(value: Record<string, unknown>): NativeSubagentPriv
     ...(value.structuredOutputStatus === undefined
       ? {}
       : { structuredOutputStatus: value.structuredOutputStatus }),
+    ...(value.acceptancePolicyDigest === undefined
+      ? {}
+      : { acceptancePolicyDigest: value.acceptancePolicyDigest }),
+    ...(value.acceptanceStatus === undefined
+      ? {}
+      : { acceptanceStatus: value.acceptanceStatus }),
   };
 }
 
@@ -300,9 +324,20 @@ function manifestProgressesValidly(
   if (existing.provenance !== "v2_native" || next.provenance !== "v2_native") {
     return isDeepStrictEqual(existing, next);
   }
-  const { structuredOutputStatus: existingStatus, ...existingImmutable } = existing;
-  const { structuredOutputStatus: nextStatus, ...nextImmutable } = next;
+  const {
+    structuredOutputStatus: existingStatus,
+    acceptanceStatus: existingAcceptanceStatus,
+    ...existingImmutable
+  } = existing;
+  const {
+    structuredOutputStatus: nextStatus,
+    acceptanceStatus: nextAcceptanceStatus,
+    ...nextImmutable
+  } = next;
   if (!isDeepStrictEqual(existingImmutable, nextImmutable)) {
+    return false;
+  }
+  if (!subagentAcceptanceStatusProgresses(existingAcceptanceStatus, nextAcceptanceStatus)) {
     return false;
   }
   if (existingStatus === nextStatus) return true;
@@ -371,7 +406,7 @@ export function parseMutableSubagentRunDatabaseV2(value: unknown): MutableSubage
       "effects",
       "pendingChatDeletions",
       "deletionTransactions",
-    ], ["backgroundRuns"]) ||
+    ], ["backgroundRuns", "acceptanceRecords"]) ||
     value.version !== STORE_VERSION ||
     !positiveInteger(value.storeRevision) ||
     !Array.isArray(value.snapshots) ||
@@ -385,6 +420,8 @@ export function parseMutableSubagentRunDatabaseV2(value: unknown): MutableSubage
     value.effects.length !== value.approvals.length ||
     (value.backgroundRuns !== undefined && !Array.isArray(value.backgroundRuns)) ||
     (Array.isArray(value.backgroundRuns) && value.backgroundRuns.length > MAX_STORED_SUBAGENT_RUNS) ||
+    (value.acceptanceRecords !== undefined && !Array.isArray(value.acceptanceRecords)) ||
+    (Array.isArray(value.acceptanceRecords) && value.acceptanceRecords.length > MAX_SUBAGENT_ACCEPTANCE_RECORDS) ||
     !Array.isArray(value.pendingChatDeletions) ||
     value.pendingChatDeletions.length > MAX_SUBAGENT_CHAT_TOMBSTONES ||
     !Array.isArray(value.deletionTransactions) ||
@@ -398,6 +435,7 @@ export function parseMutableSubagentRunDatabaseV2(value: unknown): MutableSubage
   const approvals = value.approvals.map(parseDurableSubagentApprovalV2);
   const effects = value.effects.map(parseDurableSubagentEffectV2);
   const backgroundRuns = (value.backgroundRuns ?? []).map(parseBackgroundSubagentRunV2);
+  const acceptanceRecords = (value.acceptanceRecords ?? []).map(parseSubagentAcceptanceRecordV2);
   const pending = value.pendingChatDeletions;
   if (
     !migration ||
@@ -406,6 +444,7 @@ export function parseMutableSubagentRunDatabaseV2(value: unknown): MutableSubage
     approvals.some((entry) => entry === undefined) ||
     effects.some((entry) => entry === undefined) ||
     backgroundRuns.some((entry) => entry === undefined) ||
+    acceptanceRecords.some((entry) => entry === undefined) ||
     pending.some((chatId) => !isSafeSubagentIdentifier(chatId)) ||
     new Set(pending).size !== pending.length
   ) {
@@ -416,6 +455,7 @@ export function parseMutableSubagentRunDatabaseV2(value: unknown): MutableSubage
   const parsedApprovals = approvals as DurableSubagentApprovalV2[];
   const parsedEffects = effects as DurableSubagentEffectV2[];
   const parsedBackgroundRuns = backgroundRuns as BackgroundSubagentRunV2[];
+  const parsedAcceptanceRecords = acceptanceRecords as SubagentAcceptanceRecordV2[];
   const snapshotIds = new Set(parsedSnapshots.map(({ runId }) => runId));
   const manifestIds = new Set(parsedManifests.map(({ runId }) => runId));
   const pendingSet = new Set(pending as string[]);
@@ -424,6 +464,7 @@ export function parseMutableSubagentRunDatabaseV2(value: unknown): MutableSubage
   const approvalsById = new Map(parsedApprovals.map((approval) => [approval.approvalId, approval]));
   const effectsById = new Map(parsedEffects.map((effect) => [effect.effectId, effect]));
   const backgroundIds = new Set(parsedBackgroundRuns.map(({ snapshot }) => snapshot.runId));
+  const acceptanceIds = new Set(parsedAcceptanceRecords.map(({ runId }) => runId));
   if (
     snapshotIds.size !== parsedSnapshots.length ||
     manifestIds.size !== parsedManifests.length ||
@@ -440,6 +481,12 @@ export function parseMutableSubagentRunDatabaseV2(value: unknown): MutableSubage
     new Set(parsedEffects.map(({ approvalId }) => approvalId)).size !== parsedEffects.length ||
     new Set(parsedEffects.map(({ runId, toolCallId }) => `${runId}\0${toolCallId}`)).size !== parsedEffects.length ||
     backgroundIds.size !== parsedBackgroundRuns.length ||
+    acceptanceIds.size !== parsedAcceptanceRecords.length ||
+    parsedAcceptanceRecords.some((record) => {
+      if (pendingSet.has(record.chatId)) return true;
+      const snapshot = snapshotsById.get(record.runId);
+      return snapshot !== undefined && (snapshot.chatId !== record.chatId || snapshot.workspaceId !== record.workspaceId);
+    }) ||
     parsedBackgroundRuns.some((run) => {
       const snapshot = snapshotsById.get(run.snapshot.runId);
       const manifest = manifestsById.get(run.snapshot.runId);
@@ -473,6 +520,7 @@ export function parseMutableSubagentRunDatabaseV2(value: unknown): MutableSubage
     approvals: parsedApprovals,
     effects: parsedEffects,
     backgroundRuns: parsedBackgroundRuns,
+    acceptanceRecords: parsedAcceptanceRecords,
     pendingChatDeletions: [...(pending as string[])],
     deletionTransactions: [],
   };
@@ -490,6 +538,7 @@ function serializeValidatedDatabase(database: MutableSubagentRunDatabaseV2): {
     database.approvals.length > MAX_DURABLE_SUBAGENT_EFFECTS ||
     database.effects.length !== database.approvals.length ||
     database.backgroundRuns.length > MAX_STORED_SUBAGENT_RUNS ||
+    database.acceptanceRecords.length > MAX_SUBAGENT_ACCEPTANCE_RECORDS ||
     database.pendingChatDeletions.length > MAX_SUBAGENT_CHAT_TOMBSTONES ||
     database.deletionTransactions.length !== 0
   ) {
@@ -523,6 +572,7 @@ interface SubagentRunStoreV2Indexes {
   manifestsByRunId: Map<string, MutableSubagentPrivateRunManifestV2>;
   snapshotsByChatId: Map<string, SubagentRunSnapshotV2[]>;
   backgroundByRunId: Map<string, BackgroundSubagentRunV2>;
+  acceptanceByRunId: Map<string, SubagentAcceptanceRecordV2>;
   approvalsById: Map<string, DurableSubagentApprovalV2>;
   effectsById: Map<string, DurableSubagentEffectV2>;
   effectsByApprovalId: Map<string, DurableSubagentEffectV2>;
@@ -548,6 +598,7 @@ function buildIndexes(database: MutableSubagentRunDatabaseV2): SubagentRunStoreV
   const manifestsByRunId = new Map<string, MutableSubagentPrivateRunManifestV2>();
   const snapshotsByChatId = new Map<string, SubagentRunSnapshotV2[]>();
   const backgroundByRunId = new Map<string, BackgroundSubagentRunV2>();
+  const acceptanceByRunId = new Map<string, SubagentAcceptanceRecordV2>();
   const approvalsById = new Map<string, DurableSubagentApprovalV2>();
   const effectsById = new Map<string, DurableSubagentEffectV2>();
   const effectsByApprovalId = new Map<string, DurableSubagentEffectV2>();
@@ -572,6 +623,9 @@ function buildIndexes(database: MutableSubagentRunDatabaseV2): SubagentRunStoreV
   for (const run of database.backgroundRuns) {
     backgroundByRunId.set(run.snapshot.runId, run);
   }
+  for (const record of database.acceptanceRecords) {
+    acceptanceByRunId.set(record.runId, record);
+  }
   for (const approval of database.approvals) {
     approvalsById.set(approval.approvalId, approval);
   }
@@ -592,6 +646,7 @@ function buildIndexes(database: MutableSubagentRunDatabaseV2): SubagentRunStoreV
     manifestsByRunId,
     snapshotsByChatId,
     backgroundByRunId,
+    acceptanceByRunId,
     approvalsById,
     effectsById,
     effectsByApprovalId,
@@ -992,6 +1047,12 @@ export function createSubagentRunStoreV2(
       ...(run.structuredOutputStatus === undefined
         ? {}
         : { structuredOutputStatus: run.structuredOutputStatus }),
+      ...(run.manifest.acceptancePolicyDigest === undefined
+        ? {}
+        : { acceptancePolicyDigest: run.manifest.acceptancePolicyDigest }),
+      ...(run.acceptanceStatus === undefined
+        ? {}
+        : { acceptanceStatus: run.acceptanceStatus }),
     };
   }
 
@@ -1558,12 +1619,19 @@ export function createSubagentRunStoreV2(
           const backgroundRuns = database.backgroundRuns.filter(
             (run) => run.snapshot.chatId !== chatId,
           );
+          const acceptanceRecords = database.acceptanceRecords.filter(
+            (record) => record.chatId !== chatId,
+          );
           const pendingChatDeletions = indexes.pendingDeletionSet.has(chatId)
             ? database.pendingChatDeletions
             : [...database.pendingChatDeletions, chatId];
           if (pendingChatDeletions.length > MAX_SUBAGENT_CHAT_TOMBSTONES) throw new Error("Too many subagent V2 history deletions are pending.");
-          if (snapshots.length === database.snapshots.length && pendingChatDeletions === database.pendingChatDeletions) return undefined;
-          return { ...database, storeRevision: database.storeRevision + 1, snapshots, manifests, approvals, effects, backgroundRuns, pendingChatDeletions };
+          if (
+            snapshots.length === database.snapshots.length &&
+            acceptanceRecords.length === database.acceptanceRecords.length &&
+            pendingChatDeletions === database.pendingChatDeletions
+          ) return undefined;
+          return { ...database, storeRevision: database.storeRevision + 1, snapshots, manifests, approvals, effects, backgroundRuns, acceptanceRecords, pendingChatDeletions };
           });
           for (const [effectId, effect] of localUnknownEffects) {
             if (effect.chatId === chatId) localUnknownEffects.delete(effectId);
@@ -1644,6 +1712,66 @@ export function createSubagentRunStoreV2(
 
     async flush(): Promise<void> {
       await operationTail;
+    },
+
+    async upsertAcceptanceRecord(
+      rawRecord: SubagentAcceptanceRecordV2,
+    ): Promise<SubagentAcceptanceRecordV2> {
+      const record = parseSubagentAcceptanceRecordV2(rawRecord);
+      if (!record) {
+        throw new Error("Invalid subagent V2 acceptance record.");
+      }
+      if (deletedChats.has(record.chatId)) {
+        throw new Error("Subagent V2 chat was deleted.");
+      }
+      return serialized(async () => {
+        requireInitialized();
+        await mutate(({ database, indexes }) => {
+          if (indexes.pendingDeletionSet.has(record.chatId) || deletedChats.has(record.chatId)) {
+            throw new Error("Subagent V2 chat was deleted.");
+          }
+          const existing = indexes.acceptanceByRunId.get(record.runId);
+          if (existing) {
+            if (isDeepStrictEqual(existing, record)) return undefined;
+            if (!subagentAcceptanceRecordIsMonotonic(existing, record)) {
+              throw new Error("Subagent V2 acceptance record moved backward or changed identity.");
+            }
+          }
+          const snapshot = indexes.snapshotsByRunId.get(record.runId);
+          if (snapshot && (snapshot.chatId !== record.chatId || snapshot.workspaceId !== record.workspaceId)) {
+            throw new Error("Subagent V2 acceptance record does not match snapshot owner.");
+          }
+          const acceptanceRecords = [
+            record,
+            ...database.acceptanceRecords.filter((candidate) => candidate.runId !== record.runId),
+          ].slice(0, MAX_SUBAGENT_ACCEPTANCE_RECORDS);
+          return {
+            ...database,
+            storeRevision: database.storeRevision + 1,
+            acceptanceRecords,
+          };
+        });
+        return structuredClone(record);
+      });
+    },
+
+    async getAcceptanceRecord(runId: string): Promise<SubagentAcceptanceRecordV2 | null> {
+      if (!isSafeSubagentIdentifier(runId)) return null;
+      return serialized(async () => {
+        requireInitialized();
+        const found = (await read()).indexes.acceptanceByRunId.get(runId);
+        return found && !deletedChats.has(found.chatId) ? structuredClone(found) : null;
+      });
+    },
+
+    async listAcceptanceRecordsByChat(chatId: string): Promise<SubagentAcceptanceRecordV2[]> {
+      if (!isSafeSubagentIdentifier(chatId) || deletedChats.has(chatId)) return [];
+      return serialized(async () => {
+        requireInitialized();
+        return (await read()).database.acceptanceRecords
+          .filter((record) => record.chatId === chatId)
+          .map((record) => structuredClone(record));
+      });
     },
 
     async close(): Promise<void> {

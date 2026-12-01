@@ -32,6 +32,7 @@ export interface AgentRosterProjectionOptions {
   includeWorktrees?: boolean;
   includeBackground?: boolean;
   includeQuestions?: boolean;
+  includeAcceptance?: boolean;
 }
 
 interface ProgressChat {
@@ -105,6 +106,7 @@ const ACTIVITY = {
   searching: "Searching",
   inspecting: "Inspecting",
   composing: "Composing",
+  verifying: "Verifying work",
 } as const;
 const ROLES = {
   scout: "Scout",
@@ -245,7 +247,8 @@ export class AidenRemoteChatProgressService {
     const includeWorktrees = options?.includeWorktrees === true;
     const includeBackground = options?.includeBackground === true;
     const includeQuestions = options?.includeQuestions === true;
-    const versionSuffix = `${includeWorktrees ? ":worktrees" : ""}${includeBackground ? ":background" : ""}${includeQuestions ? ":questions" : ""}`;
+    const includeAcceptance = options?.includeAcceptance === true;
+    const versionSuffix = `${includeWorktrees ? ":worktrees" : ""}${includeBackground ? ":background" : ""}${includeQuestions ? ":questions" : ""}${includeAcceptance ? ":acceptance" : ""}`;
     const versionKey = `agents:${chatId}:${turnId ?? "current"}${versionSuffix}`;
     const ticket = this.ports.events.revision(chatId);
     const chat = await this.ports.authorize(deviceId, chatId, "agents:read");
@@ -361,7 +364,12 @@ export class AidenRemoteChatProgressService {
           ? pendingQuestionByRunKey.get(`${run.runId}\u0000${run.workspaceId}`)
           : undefined;
       const state = pendingQuestion ? "needs_attention" : baseState;
-      const milestone = run.milestones?.[run.milestones.length - 1];
+      const visibleMilestones = run.milestones
+        ? includeAcceptance
+          ? [...new Set(run.milestones)]
+          : [...new Set(run.milestones.filter((entry) => entry !== "verifying"))]
+        : undefined;
+      const milestone = visibleMilestones?.[visibleMilestones.length - 1];
       return {
         agentId: this.publicId("agent", chatId, run.runId),
         ...(run.version === 2 && run.parentRunId
@@ -393,8 +401,10 @@ export class AidenRemoteChatProgressService {
         tokens: run.tokens,
         // The contract requires unique kinds; the upstream journal only skips
         // consecutive duplicates, so dedupe first-occurrence before emitting.
-        ...(run.milestones
-          ? { milestones: [...new Set(run.milestones)] }
+        // Rev <= 74 decoders use a closed milestone enum without `"verifying"`.
+        ...(visibleMilestones !== undefined &&
+        (visibleMilestones.length > 0 || run.milestones?.length === 0)
+          ? { milestones: visibleMilestones }
           : {}),
         // Closed producer facts (truncation/filtering) are safe to project;
         // raw error and warning strings stay private to the parent chat.
@@ -425,6 +435,10 @@ export class AidenRemoteChatProgressService {
           : {}),
         // Revision 74 (`agents:questions-v1`): pending contact_supervisor question with opaque public questionId.
         ...(pendingQuestion ? { pendingQuestion } : {}),
+        // Revision 75 (`agents:acceptance-v1`): closed-enum acceptance status only.
+        ...(includeAcceptance && run.version === 2 && run.acceptanceStatus
+          ? { acceptanceStatus: run.acceptanceStatus }
+          : {}),
       };
     });
     await this.ports.authorize(deviceId, chatId, "agents:read");
@@ -956,6 +970,7 @@ export class AidenRemoteChatProgressService {
                 includeWorktrees: grants.has("agents:worktrees"),
                 includeBackground: grants.has("agents:background-v1"),
                 includeQuestions: grants.has("agents:questions-v1"),
+                includeAcceptance: grants.has("agents:acceptance-v1"),
               }),
             );
           if (observesControls) await this.authorizeControls(deviceId, chatId);

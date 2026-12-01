@@ -21,7 +21,7 @@ export type SubagentSnapshotRole = "scout" | "planner" | "reviewer" | "implement
  * Renderer-safe activity facts. These values are deliberately closed and
  * contain no tool names, arguments, results, commands, or filesystem data.
  */
-export const SUBAGENT_MILESTONE_KINDS = [
+export const SUBAGENT_V1_MILESTONE_KINDS = [
   "reading",
   "listing",
   "matching",
@@ -29,7 +29,50 @@ export const SUBAGENT_MILESTONE_KINDS = [
   "inspecting",
   "composing",
 ] as const;
+export type SubagentMilestoneKindV1 = (typeof SUBAGENT_V1_MILESTONE_KINDS)[number];
+
+export const SUBAGENT_MILESTONE_KINDS = [
+  ...SUBAGENT_V1_MILESTONE_KINDS,
+  "verifying",
+] as const;
 export type SubagentMilestoneKind = (typeof SUBAGENT_MILESTONE_KINDS)[number];
+
+/** Closed renderer-safe acceptance outcome for V2 runs (Track B, Slice B2). */
+export const SUBAGENT_ACCEPTANCE_STATUSES = [
+  "pending",
+  "pending_review",
+  "accepted",
+  "rejected",
+] as const;
+export type SubagentAcceptanceStatus = (typeof SUBAGENT_ACCEPTANCE_STATUSES)[number];
+const ACCEPTANCE_STATUSES = new Set<string>(SUBAGENT_ACCEPTANCE_STATUSES);
+
+export function isSubagentAcceptanceStatus(value: unknown): value is SubagentAcceptanceStatus {
+  return typeof value === "string" && ACCEPTANCE_STATUSES.has(value);
+}
+
+/**
+ * Monotonic lifecycle fence for acceptance status on V2 snapshots:
+ * `undefined -> pending | pending_review | accepted | rejected`,
+ * `pending -> pending | pending_review | accepted | rejected`,
+ * `pending_review -> pending_review | accepted | rejected`,
+ * terminal acceptance (`accepted` | `rejected`) is immutable.
+ */
+export function subagentAcceptanceStatusProgresses(
+  current: SubagentAcceptanceStatus | undefined,
+  next: SubagentAcceptanceStatus | undefined,
+): boolean {
+  if (current === undefined) return true;
+  if (next === undefined) return false;
+  if (current === next) return true;
+  if (current === "pending") {
+    return next === "pending_review" || next === "accepted" || next === "rejected";
+  }
+  if (current === "pending_review") {
+    return next === "accepted" || next === "rejected";
+  }
+  return false;
+}
 
 export const SUBAGENT_PROJECTION_NOTICE_KINDS = [
   "task_truncated",
@@ -156,6 +199,7 @@ const RUN_STATES = new Set<SubagentRunState>([
   ...SUBAGENT_TERMINAL_STATES,
 ]);
 const ROLES = new Set<SubagentSnapshotRole>(["scout", "planner", "reviewer", "implementer"]);
+const V1_MILESTONE_KINDS = new Set<SubagentMilestoneKindV1>(SUBAGENT_V1_MILESTONE_KINDS);
 const MILESTONE_KINDS = new Set<SubagentMilestoneKind>(SUBAGENT_MILESTONE_KINDS);
 const PROJECTION_NOTICE_KINDS = new Set<SubagentProjectionNoticeKind>(
   SUBAGENT_PROJECTION_NOTICE_KINDS,
@@ -320,7 +364,7 @@ export function parseSubagentRunSnapshotV1(value: unknown): SubagentRunSnapshotV
         value.milestones.some(
           (milestone) =>
             typeof milestone !== "string" ||
-            !MILESTONE_KINDS.has(milestone as SubagentMilestoneKind),
+            !V1_MILESTONE_KINDS.has(milestone as SubagentMilestoneKindV1),
         ))) ||
     (value.projectionNotices !== undefined &&
       (!Array.isArray(value.projectionNotices) ||
@@ -726,6 +770,7 @@ export interface SubagentRunSnapshotV2 extends Omit<SubagentRunSnapshotV1, "vers
   context: SubagentContextModeV2;
   authorityRevision: number;
   worktreeSummary?: SubagentWorktreeSummary;
+  acceptanceStatus?: SubagentAcceptanceStatus;
 }
 
 export type SubagentRunSnapshot = SubagentRunSnapshotV1 | SubagentRunSnapshotV2;
@@ -742,6 +787,7 @@ const V2_OPTIONAL_SNAPSHOT_KEYS = new Set([
   "parentRunId",
   "retryOfRunId",
   "worktreeSummary",
+  "acceptanceStatus",
 ]);
 export const SUBAGENT_V2_ACTIVE_STATES: ReadonlySet<SubagentRunStateV2> = new Set([
   ...SUBAGENT_ACTIVE_STATES,
@@ -797,7 +843,17 @@ function v2BaseProjection(
     turns: value.turns,
     tools: value.tools,
     tokens: value.tokens,
-    ...(value.milestones === undefined ? {} : { milestones: value.milestones }),
+    ...(value.milestones === undefined
+      ? {}
+      : {
+          milestones: Array.isArray(value.milestones)
+            ? value.milestones.filter(
+                (milestone) =>
+                  typeof milestone === "string" &&
+                  V1_MILESTONE_KINDS.has(milestone as SubagentMilestoneKindV1),
+              )
+            : value.milestones,
+        }),
     ...(value.projectionNotices === undefined
       ? {}
       : { projectionNotices: value.projectionNotices }),
@@ -827,6 +883,8 @@ function parseSubagentRunSnapshotV2Parts(
     parentRunId,
     retryOfRunId,
     worktreeSummary: rawWorktreeSummary,
+    acceptanceStatus: rawAcceptanceStatus,
+    milestones: rawMilestones,
   } = value;
   const worktreeSummary =
     rawWorktreeSummary === undefined
@@ -834,6 +892,15 @@ function parseSubagentRunSnapshotV2Parts(
       : parseSubagentWorktreeSummary(rawWorktreeSummary);
   if (
     (rawWorktreeSummary !== undefined && !worktreeSummary) ||
+    (rawAcceptanceStatus !== undefined && !isSubagentAcceptanceStatus(rawAcceptanceStatus)) ||
+    (rawMilestones !== undefined &&
+      (!Array.isArray(rawMilestones) ||
+        rawMilestones.length > MAX_SUBAGENT_MILESTONES ||
+        rawMilestones.some(
+          (milestone) =>
+            typeof milestone !== "string" ||
+            !MILESTONE_KINDS.has(milestone as SubagentMilestoneKind),
+        ))) ||
     version !== SUBAGENT_RUN_SNAPSHOT_VERSION_V2 ||
     typeof rawState !== "string" ||
     !V2_STATES.has(rawState as SubagentRunStateV2) ||
@@ -867,10 +934,13 @@ function parseSubagentRunSnapshotV2Parts(
   }
   const v1 = parseSubagentRunSnapshotV1(projection);
   if (!v1) return undefined;
+  const v2Milestones =
+    rawMilestones === undefined ? undefined : [...(rawMilestones as SubagentMilestoneKind[])];
   return {
     v1,
     v2: {
       ...v1,
+      ...(v2Milestones === undefined ? {} : { milestones: v2Milestones }),
       version: SUBAGENT_RUN_SNAPSHOT_VERSION_V2,
       state,
       ...(parentRunId === undefined ? {} : { parentRunId }),
@@ -880,6 +950,9 @@ function parseSubagentRunSnapshotV2Parts(
       context: context as SubagentContextModeV2,
       authorityRevision,
       ...(worktreeSummary === undefined ? {} : { worktreeSummary }),
+      ...(rawAcceptanceStatus === undefined
+        ? {}
+        : { acceptanceStatus: rawAcceptanceStatus as SubagentAcceptanceStatus }),
     },
   };
 }
@@ -990,6 +1063,9 @@ export function subagentRunSnapshotProgresses(
       next.projectionNotices,
       isSubagentRunStateTerminal(next.state),
     ) &&
+    (current.version !== 2 ||
+      (next.version === 2 &&
+        subagentAcceptanceStatusProgresses(current.acceptanceStatus, next.acceptanceStatus))) &&
     subagentRunStateProgresses(current.state, next.state, options)
   );
 }
@@ -1042,6 +1118,7 @@ function sameParsedSubagentRunSnapshot(
     sameParsedSnapshotArrays(current.warnings, next.warnings) &&
     (current.version !== 2 ||
       (next.version === 2 &&
+        current.acceptanceStatus === next.acceptanceStatus &&
         sameParsedWorktreeSummary(current.worktreeSummary, next.worktreeSummary)))
   );
 }

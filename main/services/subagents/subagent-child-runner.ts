@@ -185,6 +185,8 @@ export interface RunSubagentChildInput {
     messages: AgentMessage[];
   };
   request: SubagentTaskRequest;
+  /** Instructs the child to append an explicit `ACCEPTANCE:` attestation line. */
+  acceptanceAttestationRequired?: boolean;
   signal?: AbortSignal;
   /**
    * Saves this helper's conversation for the chat. The supervisor creates it
@@ -824,6 +826,11 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
           ) === true,
         delegation: input.executeNested !== undefined,
         ...(structuredOutputCollector ? { structuredOutputRequired: true } : {}),
+        ...(input.acceptanceAttestationRequired === true ||
+        input.request.acceptance?.mode === "attested" ||
+        input.request.acceptance?.mode === "checked"
+          ? { acceptanceAttestationRequired: true }
+          : {}),
         permission: input.permission,
       }),
       tools: childTools,

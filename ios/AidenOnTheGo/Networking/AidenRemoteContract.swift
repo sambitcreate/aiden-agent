@@ -712,6 +712,7 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "agents:background-v1"),
         Self(rawValue: "agents:control-v1"),
         Self(rawValue: "agents:questions-v1"),
+        Self(rawValue: "agents:acceptance-v1"),
     ] + botUX
 
     /// Revision 27: the device renders `memory_update` and `routine_proposal`
@@ -814,6 +815,8 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     static let agentsControlV1 = Self(rawValue: "agents:control-v1")
     /// Revision 74: delegated agent pending questions & answers (`pendingQuestion`, `/questions/{questionId}/answer`), negotiated alone.
     static let agentsQuestionsV1 = Self(rawValue: "agents:questions-v1")
+    /// Revision 75: display-only verifying milestone and closed-enum `acceptanceStatus`, negotiated alone.
+    static let agentsAcceptanceV1 = Self(rawValue: "agents:acceptance-v1")
 
     /// Revision 42: the device receives the Bot session `issues` list and
     /// `issues` frames, a summary `issueCount`, and issue items in the routine
@@ -1954,6 +1957,14 @@ enum AidenRemoteChatAgentMilestone: String, Codable, Sendable {
     case searching
     case inspecting
     case composing
+    case verifying
+}
+
+enum AidenRemoteChatAgentAcceptanceStatus: String, Codable, Sendable {
+    case pending
+    case pendingReview = "pending_review"
+    case accepted
+    case rejected
 }
 
 enum AidenRemoteChatAgentNotice: String, Codable, Sendable {
@@ -2178,6 +2189,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
     let worktree: AidenRemoteChatAgentWorktree?
     let execution: AidenRemoteChatAgentExecution?
     let pendingQuestion: AidenRemoteChatAgentQuestion?
+    let acceptanceStatus: AidenRemoteChatAgentAcceptanceStatus?
 
     var id: String { agentId }
 
@@ -2189,7 +2201,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
                 "agentId", "parentAgentId", "depth", "revision", "role", "label",
                 "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt",
                 "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings",
-                "worktree", "execution", "pendingQuestion",
+                "worktree", "execution", "pendingQuestion", "acceptanceStatus",
             ])
         )
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -2303,6 +2315,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
         if state.isTerminal, pendingQuestion != nil {
             throw AidenRemoteContractError.unsafePayloadField("agent.pendingQuestion")
         }
+        acceptanceStatus = try decodeOptionalNonNull(values, AidenRemoteChatAgentAcceptanceStatus.self, forKey: .acceptanceStatus)
     }
 
     private static func nonNegativeInt(
@@ -2334,7 +2347,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case agentId, parentAgentId, depth, revision, role, label, taskPreview, state, activity
         case startedAt, updatedAt, finishedAt, modelId, turns, tools, tokens, milestones, notices
-        case error, warnings, worktree, execution, pendingQuestion
+        case error, warnings, worktree, execution, pendingQuestion, acceptanceStatus
     }
 }
 

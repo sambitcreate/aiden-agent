@@ -234,6 +234,20 @@ internal suspend fun aidenRequestAgentsQuestionsV1(
     client, stillCurrent
 )
 
+/**
+ * Revision 75: `agents:acceptance-v1`, asked for alone when the host offers it so paired phones can
+ * observe the `verifying` milestone and closed-enum `acceptanceStatus` on delegated agents.
+ */
+internal suspend fun aidenRequestAgentsAcceptanceV1(
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_ACCEPTANCE_V1, server, installation)) {
+        listOf(AidenRemoteCapability.AGENTS_ACCEPTANCE_V1)
+    } else emptyList(),
+    client, stillCurrent
+)
+
 internal fun aidenShouldRequestBotAccessRequests(server: AidenServer, installation: AidenInstallation): Boolean =
     aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_ACCESS_REQUESTS, server, installation)
 
@@ -965,6 +979,7 @@ class AidenRemoteCoordinator(
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsBackgroundV1)
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsControlV1)
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsQuestionsV1)
+                negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsAcceptanceV1)
                 if (!isCurrent(generation, installation.id, newClient)) return@launch
                 installationStore.updateServerCapabilities(
                     instanceId = installation.instanceId,

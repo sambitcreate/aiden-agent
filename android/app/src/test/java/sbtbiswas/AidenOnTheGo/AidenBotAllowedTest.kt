@@ -9,6 +9,7 @@ import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsBackgroundV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsControlV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsQuestionsV1
+import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsAcceptanceV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsWorktrees
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestBotAllowed
 import okhttp3.OkHttpClient
@@ -223,6 +224,19 @@ class AidenBotAllowedTest {
             assertEquals("/api/aiden/v1/server", server.takeRequest().path)
             assertNull(aidenRequestAgentsQuestionsV1(client, agentMac(qGranted), agentInstall.copy(deviceCapabilities=qGranted, serverCapabilities=qGranted)))
             assertNull(aidenRequestAgentsQuestionsV1(client, agentMac(qGranted), agentInstall, stillCurrent={false}))
+            // Revision 75: agents:acceptance-v1 negotiates alone only when offered in serverCapabilities.
+            val beforeAccRequests = server.requestCount
+            assertNull(aidenRequestAgentsAcceptanceV1(client, agentMac(agentBase), agentInstall))
+            assertEquals(beforeAccRequests, server.requestCount)
+            val accGranted = agentBase + AidenRemoteCapability.AGENTS_ACCEPTANCE_V1
+            server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"agents:acceptance-v1\"]}"))
+            server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(accGranted).copy(capabilities=accGranted))))
+            val accResult = aidenRequestAgentsAcceptanceV1(client, agentMac(accGranted), agentInstall)
+            assertTrue(requireNotNull(accResult).granted!!.contains(AidenRemoteCapability.AGENTS_ACCEPTANCE_V1))
+            assertEquals("{\"accepts\":[\"agents:acceptance-v1\"]}", server.takeRequest().body.readUtf8())
+            assertEquals("/api/aiden/v1/server", server.takeRequest().path)
+            assertNull(aidenRequestAgentsAcceptanceV1(client, agentMac(accGranted), agentInstall.copy(deviceCapabilities=accGranted, serverCapabilities=accGranted)))
+            assertNull(aidenRequestAgentsAcceptanceV1(client, agentMac(accGranted), agentInstall, stillCurrent={false}))
         } finally { server.shutdown() }
     }
 }

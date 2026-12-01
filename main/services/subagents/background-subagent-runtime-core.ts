@@ -17,11 +17,25 @@ import {
   type BackgroundSubagentRunV2,
   type BackgroundSubagentStoreV2,
 } from "./background-lifecycle-v2.js";
-import { subagentBackgroundEnabled, subagentStructuredOutputEnabled } from "./feature-flag.js";
+import {
+  subagentAcceptanceGatesEnabled,
+  subagentBackgroundEnabled,
+  subagentStructuredOutputEnabled,
+} from "./feature-flag.js";
 import {
   formatBackgroundStructuredReport,
   validateAndFreezeSubagentOutputSchema,
 } from "./subagent-structured-output.js";
+import {
+  resolveSubagentAcceptancePolicy,
+  type SubagentAcceptanceRecordV2,
+  type SubagentAcceptanceSpec,
+} from "./subagent-acceptance-core.js";
+import {
+  evaluateSubagentAcceptanceGate,
+  type SubagentAcceptanceHostShellDependencies,
+  type SubagentAcceptanceReviewerRunner,
+} from "./subagent-acceptance-gate.js";
 import {
   BackgroundSubagentCoordinatorV2,
   type BackgroundSubagentChildOutcomeV2,
@@ -93,6 +107,10 @@ export interface BackgroundSubagentExecutionContextV2 {
   readonly bindNeedsAttentionHooks?: (hooks: BackgroundSubagentNeedsAttentionHooksV2) => void;
   /** True when this run owns an isolated worktree registered in `worktreeManager`. */
   readonly hasAllocatedWorktree?: boolean;
+  /** Host shell dependencies for `acceptance.mode === "verified"` / `gate`. */
+  readonly acceptanceHostShell?: SubagentAcceptanceHostShellDependencies;
+  /** Optional per-run override for independent acceptance `reviewer` dispatch. */
+  readonly runAcceptanceReviewer?: SubagentAcceptanceReviewerRunner;
   /**
    * Present only when adopting an already-running foreground child via `detach`.
    * Reuses the live child execution instead of starting a new `runChild` invocation.
@@ -116,6 +134,10 @@ export interface BackgroundSubagentRuntimeDependenciesV2 {
     readonly background?: BackgroundSubagentStoreV2;
   };
   readonly runChild: (input: RunSubagentChildInput) => Promise<SubagentTaskResult>;
+  /** Independent fresh read-only `reviewer` runner for `reviewRequired: true` acceptance gates. */
+  readonly runAcceptanceReviewer?: SubagentAcceptanceReviewerRunner;
+  /** Persists digest-only `SubagentAcceptanceRecordV2` entries into the V2 run store. */
+  readonly recordAcceptance?: (record: SubagentAcceptanceRecordV2) => void | Promise<void>;
   readonly createTranscript?: SubagentTranscriptFactory;
   readonly worktreeManager?: SubagentWorktreeManager;
   /**
@@ -209,6 +231,9 @@ function outcomeFromTaskResult(result: SubagentTaskResult): BackgroundSubagentCh
     ...(result.structuredOutputStatus === undefined
       ? {}
       : { structuredOutputStatus: result.structuredOutputStatus }),
+    ...(result.acceptanceStatus === undefined
+      ? {}
+      : { acceptanceStatus: result.acceptanceStatus }),
   };
 }
 
@@ -255,6 +280,31 @@ export function createBackgroundSubagentRuntimeV2(
     if (outputSchemasByRunId.size > MAX_RETAINED_OUTPUT_SCHEMAS) {
       const oldest = outputSchemasByRunId.keys().next().value;
       if (oldest !== undefined) outputSchemasByRunId.delete(oldest);
+    }
+  };
+  const acceptanceSpecsByRunId = new Map<
+    string,
+    {
+      readonly chatId: string;
+      readonly workspaceId: string;
+      readonly spec?: SubagentAcceptanceSpec;
+      readonly policyDigest: string;
+    }
+  >();
+  const rememberAcceptanceSpec = (
+    runId: string,
+    entry: {
+      readonly chatId: string;
+      readonly workspaceId: string;
+      readonly spec?: SubagentAcceptanceSpec;
+      readonly policyDigest: string;
+    },
+  ) => {
+    acceptanceSpecsByRunId.delete(runId);
+    acceptanceSpecsByRunId.set(runId, entry);
+    if (acceptanceSpecsByRunId.size > MAX_RETAINED_OUTPUT_SCHEMAS) {
+      const oldest = acceptanceSpecsByRunId.keys().next().value;
+      if (oldest !== undefined) acceptanceSpecsByRunId.delete(oldest);
     }
   };
 
@@ -321,8 +371,21 @@ export function createBackgroundSubagentRuntimeV2(
             },
           });
           const worktreeRunId = execution.detachedRunner?.worktreeOwnerRunId ?? handle.runId;
+          const acceptancePolicy = resolveSubagentAcceptancePolicy({
+            role: snapshot.role,
+            execution: "background",
+            capabilities: authority.capabilities,
+            spec: execution.request.acceptance,
+            enabled: subagentAcceptanceGatesEnabled(),
+          });
+          const acceptanceRunner =
+            execution.runAcceptanceReviewer ?? dependencies.runAcceptanceReviewer;
+          const shouldRunAcceptance =
+            (acceptancePolicy.mode !== "none" || acceptancePolicy.reviewRequired) &&
+            (acceptancePolicy.explicit ||
+              Boolean(execution.acceptanceHostShell || acceptanceRunner));
           try {
-            const result = execution.detachedRunner
+            const rawResult = execution.detachedRunner
               ? await execution.detachedRunner.waitForResult(signal)
               : await dependencies.runChild({
                   authority: {
@@ -349,6 +412,9 @@ export function createBackgroundSubagentRuntimeV2(
                   prepareWorkspaceWriteApproval: execution.prepareWorkspaceWriteApproval,
                   prepareMcpMutationApproval: execution.prepareMcpMutationApproval,
                   prepareShellApproval: execution.prepareShellApproval,
+                  acceptanceAttestationRequired:
+                    shouldRunAcceptance &&
+                    (acceptancePolicy.mode === "attested" || acceptancePolicy.mode === "checked"),
                   context: (() => {
                     const fresh = createFreshSubagentContext({
                       chatId: authority.chatId,
@@ -422,7 +488,56 @@ export function createBackgroundSubagentRuntimeV2(
                   onSafeBoundary: safeBoundary,
                 });
             if (recorder) {
-              await recorder.finish(transcriptStatus(result.status)).catch(() => undefined);
+              await recorder.finish(transcriptStatus(rawResult.status)).catch(() => undefined);
+            }
+            let result = rawResult;
+            if (shouldRunAcceptance) {
+              const preFinalizeWorktree =
+                execution.hasAllocatedWorktree && dependencies.worktreeManager
+                  ? await dependencies.worktreeManager
+                      .readWorktreeDiff({
+                        runId: worktreeRunId,
+                        chatId: authority.chatId,
+                        workspaceId: authority.workspaceId,
+                      })
+                      .then((diff) => diff?.summary)
+                      .catch(() => undefined)
+                  : undefined;
+              const gated = await evaluateSubagentAcceptanceGate({
+                policy: acceptancePolicy,
+                authority,
+                childId: snapshot.childId,
+                childLabel: snapshot.label,
+                originalTask: task,
+                childResult: rawResult,
+                workspaceRoot: execution.workspaceRoot,
+                runtime: execution.runtime,
+                thinkingLevel: execution.thinkingLevel,
+                worktreeSummary: preFinalizeWorktree,
+                signal,
+                hostShell: execution.acceptanceHostShell,
+                runReviewer: acceptanceRunner,
+                onMilestone: async (milestone) => {
+                  await coordinator?.recordVerificationProgress(handle.runId, {
+                    milestone,
+                    activity: "Verifying acceptance checks.",
+                  });
+                },
+                onAcceptanceStatus: async (status) => {
+                  if (status === "pending" || status === "pending_review") {
+                    await coordinator?.recordVerificationProgress(handle.runId, {
+                      acceptanceStatus: status,
+                      activity:
+                        status === "pending_review"
+                          ? "Waiting for independent review."
+                          : "Verifying acceptance checks.",
+                    });
+                  }
+                },
+                recordAcceptance: dependencies.recordAcceptance,
+                now,
+              });
+              result = gated.result;
             }
             const worktreeSummary =
               execution.hasAllocatedWorktree && dependencies.worktreeManager
@@ -592,11 +707,49 @@ export function createBackgroundSubagentRuntimeV2(
           "Prepared background subagent declared outputSchemaDigest without outputSchema.",
         );
       }
+      if (input.execution.request.acceptance !== undefined && !subagentAcceptanceGatesEnabled()) {
+        throw new Error("Subagent acceptance gates are unavailable.");
+      }
+      const resolvedAcceptance = resolveSubagentAcceptancePolicy({
+        role: prepared.snapshot.role,
+        execution: "background",
+        capabilities: prepared.authority.capabilities,
+        spec: input.execution.request.acceptance,
+        enabled: subagentAcceptanceGatesEnabled(),
+      });
+      const hasAcceptanceEnforcement =
+        (resolvedAcceptance.mode !== "none" || resolvedAcceptance.reviewRequired) &&
+        (resolvedAcceptance.explicit ||
+          Boolean(
+            execution.acceptanceHostShell ||
+              execution.runAcceptanceReviewer ||
+              dependencies.runAcceptanceReviewer,
+          ));
+      if (hasAcceptanceEnforcement) {
+        if (
+          prepared.acceptancePolicyDigest !== undefined &&
+          prepared.acceptancePolicyDigest !== resolvedAcceptance.policyDigest
+        ) {
+          throw new Error(
+            "Prepared background subagent acceptancePolicyDigest does not match acceptance policy.",
+          );
+        }
+        prepared = { ...prepared, acceptancePolicyDigest: resolvedAcceptance.policyDigest };
+        rememberAcceptanceSpec(runId, {
+          chatId: prepared.authority.chatId,
+          workspaceId: prepared.authority.workspaceId,
+          ...(input.execution.request.acceptance === undefined
+            ? {}
+            : { spec: input.execution.request.acceptance }),
+          policyDigest: resolvedAcceptance.policyDigest,
+        });
+      }
       pendingExecution.set(runId, execution);
       try {
         return await runtime.coordinator.launch(prepared);
       } catch (error) {
         outputSchemasByRunId.delete(runId);
+        acceptanceSpecsByRunId.delete(runId);
         if (
           input.execution.hasAllocatedWorktree &&
           dependencies.worktreeManager &&
@@ -626,6 +779,27 @@ export function createBackgroundSubagentRuntimeV2(
         return undefined;
       }
       return entry.schema;
+    },
+
+    getAcceptanceSpecForRun(
+      runId: string,
+      scope: { readonly chatId: string; readonly workspaceId: string },
+    ): { readonly spec?: SubagentAcceptanceSpec; readonly policyDigest: string } | undefined {
+      if (
+        !isSafeSubagentIdentifier(runId) ||
+        !isSafeSubagentIdentifier(scope.chatId) ||
+        !isSafeSubagentIdentifier(scope.workspaceId)
+      ) {
+        return undefined;
+      }
+      const entry = acceptanceSpecsByRunId.get(runId);
+      if (!entry || entry.chatId !== scope.chatId || entry.workspaceId !== scope.workspaceId) {
+        return undefined;
+      }
+      return {
+        ...(entry.spec === undefined ? {} : { spec: entry.spec }),
+        policyDigest: entry.policyDigest,
+      };
     },
 
     async hasRun(runId: string): Promise<boolean> {
@@ -1134,6 +1308,9 @@ export function createBackgroundSubagentRuntimeV2(
       for (const [runId, entry] of outputSchemasByRunId) {
         if (entry.chatId === chatId) outputSchemasByRunId.delete(runId);
       }
+      for (const [runId, entry] of acceptanceSpecsByRunId) {
+        if (entry.chatId === chatId) acceptanceSpecsByRunId.delete(runId);
+      }
       for (const [runId, authority] of activeAuthorities) {
         if (authority.chatId === chatId) activeAuthorities.delete(runId);
       }
@@ -1151,6 +1328,9 @@ export function createBackgroundSubagentRuntimeV2(
       for (const [runId, entry] of outputSchemasByRunId) {
         if (entry.workspaceId === workspaceId) outputSchemasByRunId.delete(runId);
       }
+      for (const [runId, entry] of acceptanceSpecsByRunId) {
+        if (entry.workspaceId === workspaceId) acceptanceSpecsByRunId.delete(runId);
+      }
       for (const [runId, authority] of activeAuthorities) {
         if (authority.workspaceId === workspaceId) activeAuthorities.delete(runId);
       }
@@ -1162,6 +1342,7 @@ export function createBackgroundSubagentRuntimeV2(
     abortAll(): void {
       dependencies.escalationRegistry?.cancelAll();
       outputSchemasByRunId.clear();
+      acceptanceSpecsByRunId.clear();
       activeAuthorities.clear();
       const reason = new Error("Background subagent runtime is shutting down.");
       for (const handle of handles.values()) {

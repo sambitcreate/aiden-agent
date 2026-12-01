@@ -10,6 +10,7 @@ import {
   type SubagentRunSnapshotV2,
 } from "../../../renderer/shared/subagent-runs.js";
 import type { SubagentRunStore } from "./subagent-run-store-core.js";
+import type { SubagentAcceptanceRecordV2 } from "./subagent-acceptance-core.js";
 import type {
   MutableSubagentPrivateRunManifestV2,
   SubagentRunStoreV2,
@@ -72,6 +73,9 @@ export interface SubagentRunStoreDispatcherOptions {
     | "close"
   > & {
     background?: BackgroundSubagentStoreV2;
+    upsertAcceptanceRecord?: SubagentRunStoreV2["upsertAcceptanceRecord"];
+    getAcceptanceRecord?: SubagentRunStoreV2["getAcceptanceRecord"];
+    listAcceptanceRecordsByChat?: SubagentRunStoreV2["listAcceptanceRecordsByChat"];
     getWithEffectActivity?(
       runId: string,
       chatId: string,
@@ -307,6 +311,26 @@ export function createSubagentRunStoreDispatcher(
       // fail-closed. A later schema phase can remove that availability gap by
       // persisting the cross-store transaction in deletionTransactions.
       await options.checkpointV1Mutation!();
+    },
+
+    async upsertAcceptanceRecord(
+      record: SubagentAcceptanceRecordV2,
+    ): Promise<SubagentAcceptanceRecordV2 | null> {
+      requireInitialized();
+      if (options.selection !== "v2" || !options.v2.upsertAcceptanceRecord) return null;
+      return options.v2.upsertAcceptanceRecord(record);
+    },
+
+    async getAcceptanceRecord(runId: string): Promise<SubagentAcceptanceRecordV2 | null> {
+      requireInitialized();
+      if (options.selection !== "v2" || !options.v2.getAcceptanceRecord) return null;
+      return options.v2.getAcceptanceRecord(runId);
+    },
+
+    async listAcceptanceRecordsByChat(chatId: string): Promise<SubagentAcceptanceRecordV2[]> {
+      requireInitialized();
+      if (options.selection !== "v2" || !options.v2.listAcceptanceRecordsByChat) return [];
+      return options.v2.listAcceptanceRecordsByChat(chatId);
     },
 
     async flush(): Promise<void> {

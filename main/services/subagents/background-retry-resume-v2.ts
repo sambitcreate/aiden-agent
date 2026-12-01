@@ -51,8 +51,12 @@ import {
   type SubagentWorktreeAllocationResult,
   type SubagentWorktreeManager,
 } from "./subagent-worktree-manager.js";
-import { subagentStructuredOutputEnabled } from "./feature-flag.js";
+import {
+  subagentAcceptanceGatesEnabled,
+  subagentStructuredOutputEnabled,
+} from "./feature-flag.js";
 import { subagentOutputSchemaDigest } from "./subagent-structured-output.js";
+import type { SubagentAcceptanceSpec } from "./subagent-acceptance-core.js";
 
 const DEFAULT_BACKGROUND_DEADLINE_MS = 10 * 60_000;
 const MAX_PRIOR_TRANSCRIPT_SEED_CHARS = 3_600;
@@ -90,10 +94,15 @@ export interface BackgroundRetryResumeDependencies {
   readonly shellEnabled?: () => boolean;
   readonly worktreeEnabled?: () => boolean;
   readonly structuredOutputEnabled?: () => boolean;
+  readonly acceptanceGatesEnabled?: () => boolean;
   readonly resolveOutputSchema?: (
     runId: string,
     scope: { readonly chatId: string; readonly workspaceId: string },
   ) => Readonly<Record<string, unknown>> | undefined;
+  readonly resolveAcceptanceSpec?: (
+    runId: string,
+    scope: { readonly chatId: string; readonly workspaceId: string },
+  ) => { readonly spec?: SubagentAcceptanceSpec; readonly policyDigest: string } | undefined;
   readonly now?: () => number;
   readonly randomUUID?: () => string;
 }
@@ -230,6 +239,23 @@ export function createBackgroundRetryResumeAdapter(
         );
       }
       priorOutputSchema = resolvedSchema;
+    }
+
+    const priorAcceptanceDigest = prior.manifest.acceptancePolicyDigest;
+    let priorAcceptanceSpec: SubagentAcceptanceSpec | undefined;
+    if (priorAcceptanceDigest !== undefined) {
+      if (!(dependencies.acceptanceGatesEnabled ?? subagentAcceptanceGatesEnabled)()) {
+        throw new Error(
+          "Cannot re-run an acceptance-gated helper while acceptance gates are disabled.",
+        );
+      }
+      const resolvedAcceptance = dependencies.resolveAcceptanceSpec?.(prior.snapshot.runId, scope);
+      if (!resolvedAcceptance || resolvedAcceptance.policyDigest !== priorAcceptanceDigest) {
+        throw new Error(
+          "Cannot retry or resume this helper because its original acceptance gate specification is no longer available in memory (for example, after restart). Launch a new subagent with the gate instead.",
+        );
+      }
+      priorAcceptanceSpec = resolvedAcceptance.spec;
     }
 
     const allowWrite = wantsWrite && (dependencies.writeEnabled?.() ?? true);
@@ -411,6 +437,7 @@ export function createBackgroundRetryResumeAdapter(
         label: prior.snapshot.label,
         task: taskText,
         ...(priorOutputSchema ? { outputSchema: priorOutputSchema } : {}),
+        ...(priorAcceptanceSpec ? { acceptance: priorAcceptanceSpec } : {}),
         capabilities: {
           workspaceRead: granted.workspaceRead,
           workspaceWrite: granted.workspaceWrite,
@@ -461,6 +488,7 @@ export function createBackgroundRetryResumeAdapter(
           groupId,
           ...(input.kind === "resume" ? { resumedFromRunId: prior.snapshot.runId } : {}),
           ...(priorSchemaDigest ? { outputSchemaDigest: priorSchemaDigest } : {}),
+          ...(priorAcceptanceDigest ? { acceptancePolicyDigest: priorAcceptanceDigest } : {}),
         },
         execution: {
           runtime,
@@ -522,6 +550,25 @@ export function createBackgroundRetryResumeAdapter(
                     now,
                     randomUUID: allocateUuid,
                   });
+                },
+              }
+            : {}),
+          ...(dependencies.shellBinary && dependencies.store?.selection === "v2"
+            ? {
+                acceptanceHostShell: {
+                  workspace: effectiveWorkspace,
+                  parentPermission: workspace.permission,
+                  ledger,
+                  journal: dependencies.store,
+                  currentAuthority: () => authority,
+                  currentWorkspace: liveWorkspaceForRun,
+                  validateWorkspace: validateWorkspaceForRun,
+                  requestApproval: failClosedRequestApproval,
+                  preGrantedShellRunGrant: shellRunGrant,
+                  binary: dependencies.shellBinary,
+                  registry: dependencies.workspaceOperationRegistry,
+                  now,
+                  randomUUID: allocateUuid,
                 },
               }
             : {}),

@@ -171,7 +171,7 @@ final class AidenRemotePhase0Tests: XCTestCase {
             from: data
         )
 
-        XCTAssertEqual(fixture.contractRevision, 74)
+        XCTAssertEqual(fixture.contractRevision, 75)
         XCTAssertEqual(fixture.streamRecovery?.capability, .streamSnapshotReasons)
         XCTAssertEqual(fixture.streamRecovery?.gapEvents.first?.payload?.reason, .gap)
         XCTAssertNil(fixture.streamRecovery?.legacyGapSnapshot.payload?.reason)
@@ -2017,7 +2017,7 @@ final class AidenRemotePhase0Tests: XCTestCase {
         let url = try XCTUnwrap(sharedContractFixtureURL)
         let data = try Data(contentsOf: url)
         let fixture = try AidenRemoteJSONDecoder.decode(AidenRemoteContractFixture.self, from: data)
-        XCTAssertEqual(fixture.contractRevision, 74)
+        XCTAssertEqual(fixture.contractRevision, 75)
         let recovery = try XCTUnwrap(fixture.streamRecovery)
         XCTAssertEqual(recovery.capability, .streamSnapshotReasons)
         XCTAssertEqual(recovery.gapEvents.map(\.sequence), [4097, 4098, 4099])
@@ -2141,6 +2141,21 @@ final class AidenRemotePhase0Tests: XCTestCase {
         XCTAssertEqual(pending.questionId, "question_fixture_01")
         XCTAssertEqual(pending.kind, .interviewRequest)
         XCTAssertEqual(pending.options?.count, 2)
+    }
+
+    func testAgentAcceptanceDecodesSharedFixture() throws {
+        let url = try XCTUnwrap(sharedContractFixtureURL)
+        let data = try Data(contentsOf: url)
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let section = try XCTUnwrap(raw["agentAcceptance"] as? [String: Any])
+        XCTAssertEqual(section["capability"] as? String, "agents:acceptance-v1")
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsAcceptanceV1))
+        let rosterData = try JSONSerialization.data(withJSONObject: try XCTUnwrap(section["agentRoster"]))
+        let roster = try AidenRemoteJSONDecoder.decode(AidenRemoteChatAgentRoster.self, from: rosterData)
+        XCTAssertEqual(roster.availability, .ready)
+        let agent = try XCTUnwrap(roster.agents.first)
+        XCTAssertEqual(agent.acceptanceStatus, .accepted)
+        XCTAssertTrue(agent.milestones?.contains(.verifying) == true)
     }
 }
 

@@ -387,6 +387,7 @@ import {
 } from "./subagents/eligibility.js";
 import {
   subagentBackgroundEnabled,
+  subagentAcceptanceGatesEnabled,
   subagentStructuredOutputEnabled,
   subagentChildMcpEnabled,
   subagentChildMcpMutationsEnabled,
@@ -1887,6 +1888,11 @@ async function prepareGeneration(
     !chat.botId &&
     subagentRunStore.selection === "v2" &&
     subagentStructuredOutputEnabled();
+  const subagentAcceptanceGatesAvailable =
+    !botContext &&
+    !chat.botId &&
+    subagentRunStore.selection === "v2" &&
+    subagentAcceptanceGatesEnabled();
   let subagentProjector: SubagentEventProjector | undefined;
   const subagentPersistence =
     allowSubagents && workspace && folderPath
@@ -2123,6 +2129,48 @@ async function prepareGeneration(
           allowExecution: subagentBackgroundAvailable,
           defaultExecution: subagentBackgroundAvailable ? "background" : "foreground",
           allowStructuredOutput: subagentStructuredOutputAvailable,
+          allowAcceptanceGates: subagentAcceptanceGatesAvailable,
+          ...(subagentAcceptanceGatesAvailable
+            ? {
+                runAcceptanceReviewer: async (reviewInput) => {
+                  const { runProductionSubagentChild } = await import(
+                    "./subagents/subagent-child-runtime.js"
+                  );
+                  const { cloneSubagentContextMessages, createFreshSubagentContext } = await import(
+                    "./subagents/forked-context.js"
+                  );
+                  const fresh = createFreshSubagentContext({
+                    chatId: reviewInput.authority.chatId,
+                    generationId: reviewInput.authority.generationId,
+                  });
+                  return runProductionSubagentChild({
+                    authority: {
+                      generationId: reviewInput.authority.generationId,
+                      chatId: reviewInput.authority.chatId,
+                      workspaceId: reviewInput.authority.workspaceId,
+                    },
+                    execution: "foreground",
+                    runId: reviewInput.reviewerRunId,
+                    childId: `child-${reviewInput.reviewerRunId}`,
+                    groupId: `accept-review-${reviewInput.reviewerRunId}`,
+                    runtime: reviewInput.runtime,
+                    thinkingLevel: reviewInput.thinkingLevel,
+                    workspaceRoot: reviewInput.workspaceRoot,
+                    permission: "none",
+                    inheritedCeiling: reviewInput.inheritedCeiling,
+                    v2Authority: reviewInput.authority,
+                    currentV2Authority: () => reviewInput.authority,
+                    context: {
+                      mode: fresh.mode,
+                      revisionHash: fresh.revisionHash,
+                      messages: cloneSubagentContextMessages(fresh, reviewInput.runtime),
+                    },
+                    request: reviewInput.request,
+                    signal: reviewInput.signal,
+                  });
+                },
+              }
+            : {}),
           launchBackgroundBatch: subagentBackgroundBridge?.launchBackgroundBatch,
           manageAction: subagentBackgroundBridge?.manage,
           ...(subagentEscalationsEligible
@@ -2543,6 +2591,7 @@ async function prepareGeneration(
                 worktreeDeclared: !botContext && subagentWorktreeEnabled(),
                 backgroundDeclared: subagentBackgroundAvailable,
                 structuredOutputDeclared: subagentStructuredOutputAvailable,
+                acceptanceGatesDeclared: subagentAcceptanceGatesAvailable,
               },
             )
         : undefined,

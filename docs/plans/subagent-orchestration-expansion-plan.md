@@ -38,7 +38,14 @@ missing/invalid submission, fair-budget fenced JSON projection for foreground &
 background runs on Desktop and `aiden serve`, digest-only `outputSchemaDigest` +
 `structuredOutputStatus` in private V2 manifests, detach/retry/resume schema
 preservation with fail-closed post-restart guard, and `AIDEN_SUBAGENT_STRUCTURED_OUTPUT_ENABLED`
-rollback) are complete. The
+rollback), and Track B Slice B2 (tiered host-verified acceptance gates via `acceptance` /
+shorthand `gate`, D7 strict background-writer `reviewRequired: true` default with independent
+read-only `reviewer` isolation & zero recursion, pinned host `verify` execution with `Full`/`Ask`
+approvals + `DurableSubagentEffectV2` + `cleanupConfirmed === false` fail-closed + unforgeable
+redacted `host_gate` JSON `<= 64 KiB`, private V2 `acceptanceRecords` persistence + `deleteChat`
+purge, `AIDEN_SUBAGENT_ACCEPTANCE_GATES_ENABLED` rollback, Desktop verifying/acceptance badges,
+and Remote Contract Revision 75 `agents:acceptance-v1` across Desktop, `aiden serve`, iOS, and
+Android) are complete. The
 2026-08-18 worker-startup diagnostic hardening
 and the 2026-08-25 Pi semantic, foreground presentation/recovery, and parent-only
 mobile projection repairs are complete. The 2026-09-01 foreground failure

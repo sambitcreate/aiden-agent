@@ -89,7 +89,16 @@ enum class AidenChatAgentMilestone {
     @SerialName("matching") MATCHING,
     @SerialName("searching") SEARCHING,
     @SerialName("inspecting") INSPECTING,
-    @SerialName("composing") COMPOSING
+    @SerialName("composing") COMPOSING,
+    @SerialName("verifying") VERIFYING
+}
+
+@Serializable
+enum class AidenChatAgentAcceptanceStatus {
+    @SerialName("pending") PENDING,
+    @SerialName("pending_review") PENDING_REVIEW,
+    @SerialName("accepted") ACCEPTED,
+    @SerialName("rejected") REJECTED
 }
 
 @Serializable
@@ -174,7 +183,8 @@ data class AidenChatAgent(
     val warnings: List<String>? = null,
     val worktree: AidenChatAgentWorktree? = null,
     val execution: AidenChatAgentExecution? = null,
-    val pendingQuestion: AidenChatAgentQuestion? = null
+    val pendingQuestion: AidenChatAgentQuestion? = null,
+    val acceptanceStatus: AidenChatAgentAcceptanceStatus? = null
 ) {
     val isTerminal: Boolean
         get() = state in setOf(
@@ -310,7 +320,7 @@ object AidenChatProgressCodec {
         "queued", "starting", "running", "needs_attention", "completed", "failed",
         "timed_out", "interrupted", "stopped", "unknown"
     )
-    private val milestones = setOf("reading", "listing", "matching", "searching", "inspecting", "composing")
+    private val milestones = setOf("reading", "listing", "matching", "searching", "inspecting", "composing", "verifying")
     private val notices = setOf("task_truncated", "report_truncated", "display_filtered")
     private val worktreeDispositions = setOf("active", "cleaned", "retained_dirty", "retained_commits", "discarded")
     private val terminalStates = setOf("completed", "failed", "timed_out", "interrupted", "stopped", "unknown")
@@ -547,7 +557,7 @@ object AidenChatProgressCodec {
 
     private fun parseAgent(element: JsonElement, label: String): AidenChatAgent {
         val obj = element.asObject(label)
-        assertExactKeys(obj, setOf("agentId", "parentAgentId", "depth", "revision", "role", "label", "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt", "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings", "worktree", "execution", "pendingQuestion"), label)
+        assertExactKeys(obj, setOf("agentId", "parentAgentId", "depth", "revision", "role", "label", "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt", "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings", "worktree", "execution", "pendingQuestion", "acceptanceStatus"), label)
         val agentId = obj.requiredIdentifier("agentId", label, identifierPattern, AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
         val parentAgentId = obj.optionalIdentifier("parentAgentId", label)
         val depth = obj.requiredInt("depth", label)
@@ -577,7 +587,8 @@ object AidenChatProgressCodec {
                 "matching" -> AidenChatAgentMilestone.MATCHING
                 "searching" -> AidenChatAgentMilestone.SEARCHING
                 "inspecting" -> AidenChatAgentMilestone.INSPECTING
-                else -> AidenChatAgentMilestone.COMPOSING
+                "composing" -> AidenChatAgentMilestone.COMPOSING
+                else -> AidenChatAgentMilestone.VERIFYING
             }
         }
         val parsedNotices = obj.optionalEnumArray("notices", label, notices, AidenRemoteProtocol.MAX_CHAT_AGENT_NOTICES)?.map {
@@ -603,6 +614,15 @@ object AidenChatProgressCodec {
         }
         val pendingQuestion = obj["pendingQuestion"]?.let { parseAgentQuestion(it, "$label.pendingQuestion") }
         if (terminal && pendingQuestion != null) invalid("$label pendingQuestion")
+        val acceptanceStatus = obj.optionalString("acceptanceStatus", label, 32)?.let {
+            when (it) {
+                "pending" -> AidenChatAgentAcceptanceStatus.PENDING
+                "pending_review" -> AidenChatAgentAcceptanceStatus.PENDING_REVIEW
+                "accepted" -> AidenChatAgentAcceptanceStatus.ACCEPTED
+                "rejected" -> AidenChatAgentAcceptanceStatus.REJECTED
+                else -> invalid("$label acceptanceStatus")
+            }
+        }
         return AidenChatAgent(
             agentId = agentId,
             parentAgentId = parentAgentId,
@@ -642,7 +662,8 @@ object AidenChatProgressCodec {
             warnings = warnings,
             worktree = worktree,
             execution = execution,
-            pendingQuestion = pendingQuestion
+            pendingQuestion = pendingQuestion,
+            acceptanceStatus = acceptanceStatus
         )
     }
 

@@ -8305,3 +8305,28 @@ test("revision 74: agents:questions-v1 advertises, negotiates, and gates questio
     await withQuestions.close();
   }
 });
+
+test("revision 75: agents:acceptance-v1 advertises on /server and negotiates via /device/capabilities", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+  const withAcceptance = await fixture({
+    capabilities: [
+      "server:read",
+      "chat:read",
+      "agents:read",
+      "agents:acceptance-v1",
+    ],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const server = await (await fetch(`${withAcceptance.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:acceptance-v1"), true);
+    const hostHealth = await (await fetch(`${withAcceptance.base}/health?detail=host`, { headers })).json();
+    assert.equal(hostHealth.contractRevision, 75);
+  } finally {
+    await withAcceptance.close();
+  }
+});

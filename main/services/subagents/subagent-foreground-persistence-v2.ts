@@ -3,8 +3,11 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
   adaptSubagentRunSnapshotV2ToV1,
   isSafeSubagentIdentifier,
+  MAX_SUBAGENT_MILESTONES,
   parseSubagentRunSnapshotV2,
   SUBAGENT_V2_ACTIVE_STATES,
+  type SubagentAcceptanceStatus,
+  type SubagentMilestoneKind,
   type SubagentRunSnapshotV1,
   type SubagentRunSnapshotV2,
   type SubagentRunSnapshot,
@@ -35,7 +38,8 @@ import {
 import type { SubagentRunIdentity } from "./subagent-event-projector.js";
 import type { ProductionSubagentRunStore } from "./subagent-run-store-production.js";
 import type { NativeSubagentPrivateRunManifestV2 } from "./subagent-run-store-v2-core.js";
-import { SubagentApprovalLedgerV2 } from "./approval-v2.js";
+import { SubagentApprovalLedgerV2, SubagentRunGrantV2 } from "./approval-v2.js";
+import type { SubagentAcceptanceRecordV2 } from "./subagent-acceptance-core.js";
 import { MAX_QUEUED_SUBAGENT_CHILDREN } from "./concurrency-gate.js";
 import type { SubagentControlMainV2 } from "./subagent-control-main.js";
 import type { ToolApprovalPrompt } from "../tool-approval.js";
@@ -196,6 +200,10 @@ export function createForegroundSubagentPersistenceV2(
   const worktreeSummaries = new Map<string, SubagentWorktreeSummary>();
   const outputSchemaDigests = new Map<string, string>();
   const structuredOutputStatuses = new Map<string, SubagentStructuredOutputStatus>();
+  const acceptancePolicyDigests = new Map<string, string>();
+  const acceptanceStatuses = new Map<string, SubagentAcceptanceStatus>();
+  const verifyingMilestoneRuns = new Set<string>();
+  const implementerShellGrants = new Map<string, SubagentRunGrantV2>();
   const approvals = new SubagentApprovalLedgerV2(now);
   const revokedRuns = new Set<string>();
   const networkBudgets = new SubagentNetworkBudgetV2();
@@ -396,10 +404,13 @@ export function createForegroundSubagentPersistenceV2(
       );
     }
     const outputSchemaDigest = outputSchemaDigests.get(canonical.runId);
+    const acceptancePolicyDigest = acceptancePolicyDigests.get(canonical.runId);
     const structuredOutputStatus =
-      outputSchemaDigest !== undefined && !SUBAGENT_V2_ACTIVE_STATES.has(canonical.state)
+      (outputSchemaDigest !== undefined || acceptancePolicyDigest !== undefined) &&
+      !SUBAGENT_V2_ACTIVE_STATES.has(canonical.state)
         ? structuredOutputStatuses.get(canonical.runId)
         : undefined;
+    const acceptanceStatus = acceptanceStatuses.get(canonical.runId);
     return {
       version: 2,
       provenance: "v2_native",
@@ -413,6 +424,8 @@ export function createForegroundSubagentPersistenceV2(
       authority,
       ...(outputSchemaDigest === undefined ? {} : { outputSchemaDigest }),
       ...(structuredOutputStatus === undefined ? {} : { structuredOutputStatus }),
+      ...(acceptancePolicyDigest === undefined ? {} : { acceptancePolicyDigest }),
+      ...(acceptanceStatus === undefined ? {} : { acceptanceStatus }),
     };
   }
 
@@ -426,8 +439,17 @@ export function createForegroundSubagentPersistenceV2(
       );
     }
     const worktreeSummary = worktreeSummaries.get(snapshot.runId);
+    const acceptanceStatus = acceptanceStatuses.get(snapshot.runId);
+    const baseMilestones = snapshot.milestones ?? [];
+    const milestones =
+      verifyingMilestoneRuns.has(snapshot.runId) &&
+      baseMilestones[baseMilestones.length - 1] !== "verifying" &&
+      baseMilestones.length < MAX_SUBAGENT_MILESTONES
+        ? [...baseMilestones, "verifying" as const]
+        : snapshot.milestones;
     const canonical = parseSubagentRunSnapshotV2({
       ...snapshot,
+      ...(milestones === undefined ? {} : { milestones }),
       version: 2,
       ...(authority.parentRunId ? { parentRunId: authority.parentRunId } : {}),
       depth: authority.depth,
@@ -435,6 +457,7 @@ export function createForegroundSubagentPersistenceV2(
       context: authority.context,
       authorityRevision: authority.authorityRevision,
       ...(worktreeSummary ? { worktreeSummary } : {}),
+      ...(acceptanceStatus ? { acceptanceStatus } : {}),
     });
     if (!canonical) {
       throw new Error(
@@ -955,6 +978,21 @@ export function createForegroundSubagentPersistenceV2(
           ) {
             throw new Error("Subagent shell approval is unavailable.");
           }
+          const grantPermission =
+            effectiveWorkspace.permission === "full" &&
+            (input.generationPermission === "full" ||
+              (input.generationPermission === undefined && input.permission === "full"))
+              ? "full"
+              : "ask";
+          const sharedShellGrant =
+            value.task.role === "implementer"
+              ? (implementerShellGrants.get(value.identity.runId) ??
+                (() => {
+                  const created = new SubagentRunGrantV2(authority, grantPermission, runSignal, now);
+                  implementerShellGrants.set(value.identity.runId, created);
+                  return created;
+                })())
+              : undefined;
           return createSubagentShellBrokerV2({
             authority,
             childId: value.identity.childId,
@@ -973,10 +1011,66 @@ export function createForegroundSubagentPersistenceV2(
             binary: input.shellBinary,
             runSignal,
             implementerRunGrant: value.task.role === "implementer",
+            preGrantedRunGrant: sharedShellGrant,
             registry: input.workspaceOperationRegistry,
             now,
             randomUUID: allocateUuid,
           });
+        },
+        ...(input.shellEnabled === true &&
+        input.shellBinary &&
+        input.requestApproval &&
+        input.currentWorkspace &&
+        input.validateWorkspace &&
+        input.store.selection === "v2" &&
+        effectiveWorkspaceRoot
+          ? {
+              acceptanceHostShell: {
+                workspace: effectiveWorkspace,
+                parentPermission:
+                  input.generationPermission === "full"
+                    ? ("full" as const)
+                    : input.generationPermission === undefined
+                      ? input.permission
+                      : ("ask" as const),
+                ledger: approvals,
+                journal: input.store,
+                currentAuthority: (runId: string) =>
+                  revokedRuns.has(runId) ? undefined : authorities.get(runId),
+                currentWorkspace: liveWorkspaceForRun,
+                validateWorkspace: validateWorkspaceForRun,
+                requestApproval: input.requestApproval,
+                get preGrantedShellRunGrant() {
+                  return implementerShellGrants.get(value.identity.runId);
+                },
+                binary: input.shellBinary,
+                registry: input.workspaceOperationRegistry,
+                now,
+                randomUUID: allocateUuid,
+              },
+            }
+          : {}),
+        recordAcceptanceProgress: (update: {
+          readonly policyDigest?: string;
+          readonly milestone?: SubagentMilestoneKind;
+          readonly acceptanceStatus?: SubagentAcceptanceStatus;
+        }) => {
+          if (update.policyDigest) {
+            acceptancePolicyDigests.set(value.identity.runId, update.policyDigest);
+          }
+          if (update.milestone === "verifying") {
+            verifyingMilestoneRuns.add(value.identity.runId);
+          }
+          if (update.acceptanceStatus) {
+            acceptanceStatuses.set(value.identity.runId, update.acceptanceStatus);
+          }
+        },
+        recordAcceptance: async (record: SubagentAcceptanceRecordV2) => {
+          acceptancePolicyDigests.set(record.runId, record.policyDigest);
+          acceptanceStatuses.set(record.runId, record.status);
+          if (input.store.selection === "v2") {
+            await input.store.upsertAcceptanceRecord?.(record);
+          }
         },
         abortPreparation: async () => {
           revokeAuthority(value.identity.runId);
@@ -1003,8 +1097,16 @@ export function createForegroundSubagentPersistenceV2(
         complete: async (result?: SubagentTaskResult) => {
           revokeAuthority(value.identity.runId);
           approvals.cancelRun(value.identity.runId);
-          if (result?.structuredOutputStatus !== undefined && outputSchemaDigests.has(value.identity.runId)) {
+          implementerShellGrants.delete(value.identity.runId);
+          if (
+            result?.structuredOutputStatus !== undefined &&
+            (outputSchemaDigests.has(value.identity.runId) ||
+              acceptancePolicyDigests.has(value.identity.runId))
+          ) {
             structuredOutputStatuses.set(value.identity.runId, result.structuredOutputStatus);
+          }
+          if (result?.acceptanceStatus !== undefined) {
+            acceptanceStatuses.set(value.identity.runId, result.acceptanceStatus);
           }
           if (allocatedWorktrees.delete(value.identity.runId) && input.worktreeManager) {
             const finalized = await input.worktreeManager

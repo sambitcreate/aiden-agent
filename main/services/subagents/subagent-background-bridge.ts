@@ -83,8 +83,12 @@ import {
   type SubagentWorktreeAllocationResult,
   type SubagentWorktreeManager,
 } from "./subagent-worktree-manager.js";
-import { subagentStructuredOutputEnabled } from "./feature-flag.js";
+import {
+  subagentAcceptanceGatesEnabled,
+  subagentStructuredOutputEnabled,
+} from "./feature-flag.js";
 import { subagentOutputSchemaDigest } from "./subagent-structured-output.js";
+import type { SubagentAcceptanceSpec } from "./subagent-acceptance-core.js";
 import { createHash } from "node:crypto";
 
 const MAX_PRIOR_TRANSCRIPT_SEED_CHARS = 3_600;
@@ -231,6 +235,9 @@ function formatRunStatusBlock(run: BackgroundSubagentRunV2): string {
   ];
   if (run.structuredOutputStatus !== undefined) {
     lines.push(`  Structured output: ${run.structuredOutputStatus}`);
+  }
+  if (run.acceptanceStatus !== undefined) {
+    lines.push(`  Acceptance: ${run.acceptanceStatus}`);
   }
   if (snap.worktreeSummary) {
     lines.push(`  Worktree: ${formatWorktreeInfo(snap.worktreeSummary)}`);
@@ -816,6 +823,21 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
                             randomUUID: allocateUuid,
                           });
                         },
+                        acceptanceHostShell: {
+                          workspace: entry.effectiveWorkspace,
+                          parentPermission: effectivePermission,
+                          ledger,
+                          journal: input.store!,
+                          currentAuthority: () => entry.authority,
+                          currentWorkspace: liveWorkspaceForRun,
+                          validateWorkspace: validateWorkspaceForRun,
+                          requestApproval: wrappedRequestApproval,
+                          preGrantedShellRunGrant: entry.runGrants.shellRunGrant,
+                          binary: input.shellBinary,
+                          registry: input.workspaceOperationRegistry,
+                          now,
+                          randomUUID: allocateUuid,
+                        },
                       }
                     : {}),
                 }
@@ -1255,6 +1277,27 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             }
             priorOutputSchema = resolvedSchema;
           }
+          let priorAcceptance: SubagentAcceptanceSpec | undefined;
+          if (prior.manifest.acceptancePolicyDigest !== undefined) {
+            if (!subagentAcceptanceGatesEnabled()) {
+              throw new Error(
+                "Cannot retry an acceptance-gated helper while acceptance gates are disabled.",
+              );
+            }
+            const resolvedAcceptance = input.backgroundRuntime.getAcceptanceSpecForRun?.(
+              prior.snapshot.runId,
+              scope,
+            );
+            if (
+              !resolvedAcceptance ||
+              resolvedAcceptance.policyDigest !== prior.manifest.acceptancePolicyDigest
+            ) {
+              throw new Error(
+                "Cannot retry this helper because its original acceptance gate specification is no longer available in memory (for example, after restart). Launch a new subagent with the gate instead.",
+              );
+            }
+            priorAcceptance = resolvedAcceptance.spec;
+          }
           const newRunId = safeId("run");
           const newChildId = safeId("child");
           const newGroupId = safeId("group");
@@ -1264,6 +1307,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             label: prior.snapshot.label,
             task: prior.manifest.task,
             ...(priorOutputSchema ? { outputSchema: priorOutputSchema } : {}),
+            ...(priorAcceptance ? { acceptance: priorAcceptance } : {}),
             capabilities: {
               workspaceRead: priorCaps.workspaceRead,
               workspaceWrite: priorCaps.workspaceWrite,
@@ -1328,6 +1372,27 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             }
             priorOutputSchema = resolvedSchema;
           }
+          let priorAcceptance: SubagentAcceptanceSpec | undefined;
+          if (prior.manifest.acceptancePolicyDigest !== undefined) {
+            if (!subagentAcceptanceGatesEnabled()) {
+              throw new Error(
+                "Cannot resume an acceptance-gated helper while acceptance gates are disabled.",
+              );
+            }
+            const resolvedAcceptance = input.backgroundRuntime.getAcceptanceSpecForRun?.(
+              prior.snapshot.runId,
+              scope,
+            );
+            if (
+              !resolvedAcceptance ||
+              resolvedAcceptance.policyDigest !== prior.manifest.acceptancePolicyDigest
+            ) {
+              throw new Error(
+                "Cannot resume this helper because its original acceptance gate specification is no longer available in memory (for example, after restart). Launch a new subagent with the gate instead.",
+              );
+            }
+            priorAcceptance = resolvedAcceptance.spec;
+          }
           let rawSeed =
             (await input.readPriorTranscript?.(action.runId).catch(() => undefined)) ??
             prior.terminalReport ??
@@ -1359,6 +1424,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             label: prior.snapshot.label,
             task: combinedTask,
             ...(priorOutputSchema ? { outputSchema: priorOutputSchema } : {}),
+            ...(priorAcceptance ? { acceptance: priorAcceptance } : {}),
             capabilities: {
               workspaceRead: priorCaps.workspaceRead,
               workspaceWrite: priorCaps.workspaceWrite,

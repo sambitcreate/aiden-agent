@@ -10,6 +10,7 @@ import { subagentModelLine, useSubagentModelCatalog } from "../lib/subagent-mode
 import { subagentRoleLabel, type SubagentRunPresentation } from "../lib/subagent-view-state";
 import {
   subagentPendingQuestion,
+  type SubagentAcceptanceStatus,
   type SubagentEffectActivityV1,
   type SubagentMilestoneKind,
   type SubagentRunSnapshot,
@@ -42,6 +43,29 @@ const SUBAGENT_MILESTONE_LABELS: Record<SubagentMilestoneKind, string> = {
   searching: "Searched the files",
   inspecting: "Used a tool",
   composing: "Wrote its report",
+  verifying: "Verified the work",
+};
+
+const SUBAGENT_ACCEPTANCE_BADGE: Record<
+  SubagentAcceptanceStatus,
+  { readonly label: string; readonly className: string }
+> = {
+  pending: {
+    label: "Verifying",
+    className: "bg-surface-secondary text-secondary",
+  },
+  pending_review: {
+    label: "Pending review",
+    className: "bg-support-warning-surface text-support-warning",
+  },
+  accepted: {
+    label: "Accepted",
+    className: "bg-support-positive-surface text-support-positive",
+  },
+  rejected: {
+    label: "Rejected",
+    className: "bg-support-danger-surface text-support-danger",
+  },
 };
 
 /**
@@ -53,6 +77,7 @@ export function subagentMilestoneLabel(
   options: { inProgress?: boolean } = {},
 ): string {
   if (milestone === "composing" && options.inProgress) return "Writing its report";
+  if (milestone === "verifying" && options.inProgress) return "Verifying the work";
   return SUBAGENT_MILESTONE_LABELS[milestone];
 }
 
@@ -260,6 +285,17 @@ export function SubagentDetail({
                   {role ? `${role} · ` : ""}
                   {presentation?.label ?? state} ·{" "}
                   <span className="tabular-nums">{formatSubagentElapsed(run.startedAt, endedAt)}</span>
+                  {run.version === 2 && run.acceptanceStatus ? (
+                    <span
+                      data-subagent-acceptance-status={run.acceptanceStatus}
+                      className={cn(
+                        "ml-2 inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium",
+                        SUBAGENT_ACCEPTANCE_BADGE[run.acceptanceStatus].className,
+                      )}
+                    >
+                      {SUBAGENT_ACCEPTANCE_BADGE[run.acceptanceStatus].label}
+                    </span>
+                  ) : null}
                 </Text>
                 <Text
                   as="p"

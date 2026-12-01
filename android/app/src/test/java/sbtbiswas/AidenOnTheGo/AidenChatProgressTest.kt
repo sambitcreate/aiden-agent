@@ -7,7 +7,9 @@ import kotlinx.serialization.encodeToString
 import sbtbiswas.AidenOnTheGo.models.AidenAgentNavigation
 import sbtbiswas.AidenOnTheGo.models.AidenAgentNavigationScope
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgent
+import sbtbiswas.AidenOnTheGo.models.AidenChatAgentAcceptanceStatus
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentExecution
+import sbtbiswas.AidenOnTheGo.models.AidenChatAgentMilestone
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentQuestionKind
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentState
 import java.time.Instant
@@ -603,6 +605,35 @@ class AidenChatProgressTest {
         """.trimIndent()
         assertThrows(AidenRemoteContractException.InvalidJson::class.java) {
             AidenSSEParser.decodeStreamEvent(unknownWithoutTerminal.toByteArray())
+        }
+    }
+
+    @Test
+    fun agentAcceptanceDecodesSharedFixtureAndRejectsUnknownAcceptanceStatus() {
+        val section = fixtureRoot().getValue("agentAcceptance").jsonObject
+        assertEquals("agents:acceptance-v1", section.getValue("capability").jsonPrimitive.content)
+        val roster = AidenChatProgressCodec.parseAgentRoster(section.getValue("agentRoster"))
+        val agent = roster.agents.single()
+        assertEquals(AidenChatAgentAcceptanceStatus.ACCEPTED, agent.acceptanceStatus)
+        assertTrue(agent.milestones?.contains(AidenChatAgentMilestone.VERIFYING) == true)
+
+        val badRoster = buildJsonObject {
+            section.getValue("agentRoster").jsonObject.forEach { (key, value) ->
+                if (key == "agents") {
+                    put(key, buildJsonArray {
+                        val first = value.jsonArray.first().jsonObject
+                        add(buildJsonObject {
+                            first.forEach { (k, v) -> put(k, v) }
+                            put("acceptanceStatus", "bogus_status")
+                        })
+                    })
+                } else {
+                    put(key, value)
+                }
+            }
+        }
+        assertThrows(AidenRemoteContractException.UnsafePayloadField::class.java) {
+            AidenChatProgressCodec.parseAgentRoster(badRoster)
         }
     }
 }

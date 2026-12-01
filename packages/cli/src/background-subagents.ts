@@ -40,6 +40,13 @@ import type {
   SubagentPendingEscalationView,
 } from "../../../renderer/shared/subagent-escalations.js";
 import type { SubagentRunSnapshotV2 } from "../../../renderer/shared/subagent-runs.js";
+import type {
+  SubagentAcceptanceReviewerRunner,
+} from "../../../main/services/subagents/subagent-acceptance-gate.js";
+import {
+  cloneSubagentContextMessages,
+  createFreshSubagentContext,
+} from "../../../main/services/subagents/forked-context.js";
 import { runCliSubagent } from "./subagent-process.ts";
 
 export interface CliBackgroundSubagentsOptions {
@@ -61,6 +68,7 @@ export interface CliBackgroundSubagentsOptions {
   postNotice?: (post: AgentNoticePost) => Promise<AgentNoticeOutcome>;
   retryBackgroundRun?: Parameters<typeof createBackgroundSubagentRuntimeV2>[0]["retryBackgroundRun"];
   resumeBackgroundRun?: Parameters<typeof createBackgroundSubagentRuntimeV2>[0]["resumeBackgroundRun"];
+  runAcceptanceReviewer?: SubagentAcceptanceReviewerRunner;
 }
 
 function resolveCliNativeBinary(binaryName: string): string | undefined {
@@ -293,6 +301,65 @@ export function createCliBackgroundSubagents(
       await noticesRef?.postEscalationNotice(input);
     },
     runChild: options.runChild ?? defaultCliBackgroundChildRunner(agentDir, now),
+    ...(options.runAcceptanceReviewer
+      ? { runAcceptanceReviewer: options.runAcceptanceReviewer }
+      : options.runChild
+        ? {}
+        : {
+            runAcceptanceReviewer: async (reviewInput) => {
+              const fresh = createFreshSubagentContext({
+                chatId: reviewInput.authority.chatId,
+                generationId: reviewInput.authority.generationId,
+              });
+              const readTools = buildSubagentCapabilityTools({
+                workspaceRoot: reviewInput.workspaceRoot,
+                permission: "full",
+                capabilityProfile: {
+                  kind: "subagent",
+                  role: "reviewer",
+                  inheritedCeiling: reviewInput.inheritedCeiling,
+                },
+              }).tools;
+              return runCliSubagent(
+                agentDir,
+                {
+                  authority: {
+                    generationId: reviewInput.authority.generationId,
+                    chatId: reviewInput.authority.chatId,
+                    workspaceId: reviewInput.authority.workspaceId,
+                  },
+                  execution: "foreground",
+                  runId: reviewInput.reviewerRunId,
+                  childId: `child-${reviewInput.reviewerRunId}`,
+                  groupId: `accept-review-${reviewInput.reviewerRunId}`,
+                  runtime: reviewInput.runtime,
+                  thinkingLevel: reviewInput.thinkingLevel,
+                  workspaceRoot: reviewInput.workspaceRoot,
+                  permission: "none",
+                  inheritedCeiling: reviewInput.inheritedCeiling,
+                  v2Authority: reviewInput.authority,
+                  currentV2Authority: () => reviewInput.authority,
+                  context: {
+                    mode: fresh.mode,
+                    revisionHash: fresh.revisionHash,
+                    messages: cloneSubagentContextMessages(fresh, reviewInput.runtime),
+                  },
+                  request: reviewInput.request,
+                  signal: reviewInput.signal,
+                },
+                readTools,
+                async () => {
+                  if (reviewInput.signal.aborted) throw new Error("Acceptance reviewer cancelled.");
+                },
+                (error) => {
+                  process.stderr.write(`aiden: acceptance reviewer diagnostic: ${error.message}\n`);
+                },
+              );
+            },
+          }),
+    recordAcceptance: async (record) => {
+      await store.upsertAcceptanceRecord(record);
+    },
     createTranscript: createSubagentTranscriptFactory(transcriptStore, {
       onError: () => {
         process.stderr.write("aiden: Could not save a background helper conversation.\n");
@@ -467,6 +534,17 @@ export function createCliBackgroundSubagents(
     },
 
     getOutputSchemaForRun: runtime.getOutputSchemaForRun,
+    getAcceptanceSpecForRun: runtime.getAcceptanceSpecForRun,
+
+    async getAcceptanceRecord(runId: string) {
+      await ensureInitialized();
+      return store.getAcceptanceRecord(runId);
+    },
+
+    async listAcceptanceRecordsByChat(chatId: string) {
+      await ensureInitialized();
+      return store.listAcceptanceRecordsByChat(chatId);
+    },
 
     async markNoticeDelivered(
       runId: string,

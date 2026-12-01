@@ -3,17 +3,28 @@ import {
   isGenerationThinkingLevel,
   type GenerationThinkingLevel,
 } from "../../../renderer/shared/generation-thinking.js";
-import { isSafeSubagentIdentifier } from "../../../renderer/shared/subagent-runs.js";
+import {
+  isSafeSubagentIdentifier,
+  type SubagentAcceptanceStatus,
+} from "../../../renderer/shared/subagent-runs.js";
 import { isSubagentRole, type SubagentRole } from "./capability-profile.js";
 import { isSubagentModelKey } from "./subagent-model-selection.js";
 import type { SubagentContextMode } from "./forked-context.js";
 import { normalizeSubagentModelText } from "./model-text.js";
 import { snapshotExactPlainRecord } from "../../shared/plain-record.js";
-import { subagentStructuredOutputEnabled } from "./feature-flag.js";
+import {
+  subagentAcceptanceGatesEnabled,
+  subagentStructuredOutputEnabled,
+} from "./feature-flag.js";
 import {
   validateAndFreezeSubagentOutputSchema,
   type SubagentStructuredOutputStatus,
 } from "./subagent-structured-output.js";
+import {
+  parseSubagentAcceptanceInput,
+  type SubagentAcceptanceSpec,
+  type SubagentStructuredOutputSource,
+} from "./subagent-acceptance-core.js";
 
 export const MAX_SUBAGENT_TASKS_PER_CALL = 4;
 export const MAX_SUBAGENT_LAUNCHES_PER_GENERATION = 8;
@@ -93,6 +104,8 @@ export interface SubagentTaskRequest {
   worktree?: SubagentWorktreeRequest;
   /** Optional ReDoS-safe JSON Schema (<= 16 KiB) requiring the child to call `submit_result`. */
   outputSchema?: Readonly<Record<string, unknown>>;
+  /** Optional tiered acceptance gate specification (`acceptance` or normalized `gate`). */
+  acceptance?: SubagentAcceptanceSpec;
 }
 
 export interface SubagentToolRequest {
@@ -111,6 +124,8 @@ export interface ParseSubagentToolRequestOptions {
   readonly defaultExecution?: SubagentExecutionMode;
   /** Permit per-task `outputSchema`. Defaults to `subagentStructuredOutputEnabled()`. */
   readonly allowStructuredOutput?: boolean;
+  /** Permit per-task `acceptance` / `gate`. Defaults to `subagentAcceptanceGatesEnabled()`. */
+  readonly allowAcceptanceGates?: boolean;
 }
 
 export type SubagentTaskStatus = "completed" | "failed" | "timed_out" | "interrupted";
@@ -123,12 +138,18 @@ export interface SubagentTaskResult {
   /** Present when the runner shortened a completed report or failed turn-limit partial findings. */
   summaryTruncated?: true;
   warning?: string;
-  /** Schema-validated, secret-redacted structured result submitted via `submit_result`. */
+  /** Schema-validated, secret-redacted structured result submitted via `submit_result` or `host_gate`. */
   structuredOutput?: unknown;
-  /** Structured output compliance outcome when `outputSchema` was requested. */
+  /** Structured output compliance outcome when `outputSchema` or JSON host gate was requested. */
   structuredOutputStatus?: SubagentStructuredOutputStatus;
-  /** Canonical SHA-256 hex digest of the task's `outputSchema`. */
+  /** Provenance of `structuredOutput`; `host_gate` is unforgeable by child prose/tools. */
+  structuredOutputSource?: SubagentStructuredOutputSource;
+  /** Canonical SHA-256 hex digest of the task's `outputSchema` or JSON gate schema. */
   outputSchemaDigest?: string;
+  /** Closed acceptance outcome after host verification / independent review. */
+  acceptanceStatus?: SubagentAcceptanceStatus;
+  /** Bounded redacted blockers reported when an acceptance gate or reviewer rejects. */
+  acceptanceBlockers?: readonly string[];
 }
 
 function hasDisallowedLabelCharacter(value: string): boolean {
@@ -490,6 +511,8 @@ export function parseSubagentToolRequest(
   const allowExecution = options?.allowExecution === true;
   const allowStructuredOutput =
     (options?.allowStructuredOutput ?? true) && subagentStructuredOutputEnabled();
+  const allowAcceptanceGates =
+    (options?.allowAcceptanceGates ?? true) && subagentAcceptanceGatesEnabled();
   const optionalKeys = allowExecution
     ? (["action", "context", "capabilities", "execution"] as const)
     : (["action", "context", "capabilities"] as const);
@@ -521,7 +544,16 @@ export function parseSubagentToolRequest(
     const task = snapshotExactPlainRecord(
       entry,
       ["role", "label", "task"],
-      ["capabilities", "maxTurns", "model", "effort", "worktree", "outputSchema"],
+      [
+        "capabilities",
+        "maxTurns",
+        "model",
+        "effort",
+        "worktree",
+        "outputSchema",
+        "acceptance",
+        "gate",
+      ],
     );
     if (!task) throw new Error("Invalid subagent task fields.");
     if (typeof task.role !== "string" || !isSubagentRole(task.role)) {
@@ -545,6 +577,11 @@ export function parseSubagentToolRequest(
       }
       outputSchema = validateAndFreezeSubagentOutputSchema(task.outputSchema).schema;
     }
+    const acceptance = parseSubagentAcceptanceInput(
+      Object.prototype.hasOwnProperty.call(task, "acceptance") ? task.acceptance : undefined,
+      Object.prototype.hasOwnProperty.call(task, "gate") ? task.gate : undefined,
+      { allowAcceptanceGates },
+    );
     return {
       role: task.role,
       label: boundedText(task.label, "label", MAX_SUBAGENT_LABEL_CHARS),
@@ -557,6 +594,7 @@ export function parseSubagentToolRequest(
       worktree:
         task.worktree === undefined ? undefined : parseSubagentWorktreeRequest(task.worktree),
       outputSchema,
+      acceptance,
     };
   });
   const inferredCapabilities = suppliedCapabilities
@@ -596,6 +634,7 @@ export function parseSubagentToolRequest(
         ...(task.effort === undefined ? {} : { effort: task.effort }),
         ...(task.worktree === undefined ? {} : { worktree: task.worktree }),
         ...(task.outputSchema === undefined ? {} : { outputSchema: task.outputSchema }),
+        ...(task.acceptance === undefined ? {} : { acceptance: task.acceptance }),
       };
     }),
   };

@@ -24,6 +24,7 @@ export interface SubagentRolePromptAuthority {
   mcpMutation?: boolean;
   delegation?: boolean;
   structuredOutputRequired?: boolean;
+  acceptanceAttestationRequired?: boolean;
   permission?: "full" | "ask" | "none";
 }
 
@@ -100,6 +101,11 @@ export function subagentRoleSystemPrompt(
     ...(authority.structuredOutputRequired === true
       ? [
           "This task requires a schema-validated structured result. Call the submit_result tool with JSON matching outputSchema before returning your final response; you may call submit_result again to fix validation errors or replace an earlier submission.",
+        ]
+      : []),
+    ...(authority.acceptanceAttestationRequired === true
+      ? [
+          'End your final response with an explicit acceptance status line: `ACCEPTANCE: passed` if you verified your changes and no blockers remain, or `ACCEPTANCE: blocked - <reason>` if blocked.',
         ]
       : []),
     "Always return a final response. If blocked, return the useful evidence gathered so far and name the blocker explicitly; never fabricate completion.",

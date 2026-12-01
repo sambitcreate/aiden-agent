@@ -482,7 +482,17 @@ export const AIDEN_REMOTE_AGENT_CONTROL_CONTRACT_REVISION = 73 as const;
  * Closed revision-<=73 decoders never receive `pendingQuestion`.
  */
 export const AIDEN_REMOTE_AGENT_QUESTIONS_CONTRACT_REVISION = 74 as const;
-export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_AGENT_QUESTIONS_CONTRACT_REVISION;
+/**
+ * Contract revision 75 (`agents:acceptance-v1`, an opt-in display capability that
+ * pairs with `agents:read`): delegated agent entries in `GET /chats/{chatId}/agents`,
+ * control/answer responses, and `agents_update` SSE events may carry the `"verifying"`
+ * milestone and an optional closed-enum `acceptanceStatus`
+ * (`"pending" | "pending_review" | "accepted" | "rejected"`). Acceptance commands,
+ * diffs, reviewer transcripts, and structured outputs never cross this boundary.
+ * Closed revision-<=74 decoders never receive `acceptanceStatus` or `"verifying"`.
+ */
+export const AIDEN_REMOTE_AGENT_ACCEPTANCE_CONTRACT_REVISION = 75 as const;
+export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_AGENT_ACCEPTANCE_CONTRACT_REVISION;
 export const AIDEN_REMOTE_BASE_PATH = "/api/aiden/v1" as const;
 export const AIDEN_REMOTE_MAX_SSE_FRAME_BYTES = 1_048_576;
 export const AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES = 1_048_576;
@@ -872,6 +882,14 @@ export const AIDEN_REMOTE_AGENT_STEER_MAX_CHARS = 8_000 as const;
  */
 export const AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES = ["agents:questions-v1"] as const;
 
+/**
+ * Contract revision 75: a device holding `agents:acceptance-v1` (with
+ * `agents:read`) receives the `"verifying"` milestone and optional closed-enum
+ * `acceptanceStatus` on delegated agent roster entries and `agents_update`
+ * events. Display-only; grants no authority of its own.
+ */
+export const AIDEN_REMOTE_AGENT_ACCEPTANCE_CAPABILITIES = ["agents:acceptance-v1"] as const;
+
 export const AIDEN_REMOTE_AGENT_QUESTION_REPLY_MAX_CHARS = 8_000 as const;
 export const AIDEN_REMOTE_AGENT_QUESTION_SUMMARY_MAX_CHARS = 500 as const;
 export const AIDEN_REMOTE_AGENT_QUESTION_MIN_OPTIONS = 2 as const;
@@ -904,6 +922,7 @@ export const AIDEN_REMOTE_OPT_IN_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_ACCEPTANCE_CAPABILITIES,
 ] as const;
 
 /** Vocabulary a paired device may add after pairing through `POST /device/capabilities`. */
@@ -943,6 +962,7 @@ export const AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_ACCEPTANCE_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteNegotiableCapability =
@@ -986,6 +1006,7 @@ export const AIDEN_REMOTE_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_ACCEPTANCE_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteCapability = (typeof AIDEN_REMOTE_CAPABILITIES)[number];
@@ -1438,9 +1459,19 @@ export const AIDEN_REMOTE_CHAT_AGENT_MILESTONES = [
   "searching",
   "inspecting",
   "composing",
+  "verifying",
 ] as const;
 export type AidenRemoteChatAgentMilestone =
   (typeof AIDEN_REMOTE_CHAT_AGENT_MILESTONES)[number];
+
+export const AIDEN_REMOTE_CHAT_AGENT_ACCEPTANCE_STATUSES = [
+  "pending",
+  "pending_review",
+  "accepted",
+  "rejected",
+] as const;
+export type AidenRemoteChatAgentAcceptanceStatus =
+  (typeof AIDEN_REMOTE_CHAT_AGENT_ACCEPTANCE_STATUSES)[number];
 
 export const AIDEN_REMOTE_CHAT_AGENT_NOTICES = [
   "task_truncated",
@@ -1540,6 +1571,8 @@ export interface AidenRemoteChatAgent {
   execution?: AidenRemoteChatAgentExecution;
   /** Contract revision 74, only for devices holding `agents:questions-v1` with `agents:read`. */
   pendingQuestion?: AidenRemoteChatAgentQuestion;
+  /** Contract revision 75, only for devices holding `agents:acceptance-v1` with `agents:read`. */
+  acceptanceStatus?: AidenRemoteChatAgentAcceptanceStatus;
 }
 
 /**
@@ -2729,6 +2762,8 @@ export interface AidenRemoteContractFixture {
   agentControl?: AidenRemoteAgentControlFixture;
   /** Revision 74 (`agents:questions-v1`): pending question roster entry and answer request body. */
   agentQuestions?: AidenRemoteAgentQuestionsFixture;
+  /** Revision 75 (`agents:acceptance-v1`): verifying milestone and closed-enum acceptance status. */
+  agentAcceptance?: AidenRemoteAgentAcceptanceFixture;
   taskProgress: AidenRemoteChatTaskProgress;
   agentRoster: AidenRemoteChatAgentRoster;
   agentInterrupt: AidenRemoteChatAgentInterruptFixture;
@@ -5463,6 +5498,7 @@ function parseAidenRemoteChatAgent(
       "worktree",
       "execution",
       "pendingQuestion",
+      "acceptanceStatus",
     ],
     `${label} agent`,
   );
@@ -5579,6 +5615,13 @@ function parseAidenRemoteChatAgent(
   if (terminal && pendingQuestion !== undefined) {
     throw new Error(`${label} agent pendingQuestion is invalid on a terminal state.`);
   }
+  const acceptanceStatus = hasOwn(value, "acceptanceStatus")
+    ? enumMember(
+        value.acceptanceStatus,
+        AIDEN_REMOTE_CHAT_AGENT_ACCEPTANCE_STATUSES,
+        `${label} agent acceptanceStatus`,
+      )
+    : undefined;
   return {
     agentId,
     ...(parentAgentId === undefined ? {} : { parentAgentId }),
@@ -5603,6 +5646,7 @@ function parseAidenRemoteChatAgent(
     ...(worktree === undefined ? {} : { worktree }),
     ...(execution === undefined ? {} : { execution }),
     ...(pendingQuestion === undefined ? {} : { pendingQuestion }),
+    ...(acceptanceStatus === undefined ? {} : { acceptanceStatus }),
   };
 }
 
@@ -9145,6 +9189,15 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
     }
     agentQuestions = parseAgentQuestionsFixture(value.agentQuestions);
   }
+  let agentAcceptance: AidenRemoteAgentAcceptanceFixture | undefined;
+  if (value.agentAcceptance !== undefined) {
+    if (contractRevision < AIDEN_REMOTE_AGENT_ACCEPTANCE_CONTRACT_REVISION) {
+      throw new Error(
+        `Agent acceptance fixtures require contract revision ${AIDEN_REMOTE_AGENT_ACCEPTANCE_CONTRACT_REVISION}.`,
+      );
+    }
+    agentAcceptance = parseAgentAcceptanceFixture(value.agentAcceptance);
+  }
   let voiceInput: AidenRemoteVoiceInputFixture | undefined;
   if (value.voiceInput !== undefined) {
     if (contractRevision < AIDEN_REMOTE_VOICE_INPUT_CONTRACT_REVISION) {
@@ -9302,6 +9355,7 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
     ...(agentBackground ? { agentBackground } : {}),
     ...(agentControl ? { agentControl } : {}),
     ...(agentQuestions ? { agentQuestions } : {}),
+    ...(agentAcceptance ? { agentAcceptance } : {}),
   };
 }
 
@@ -9695,6 +9749,41 @@ function parseAgentQuestionsFixture(value: unknown): AidenRemoteAgentQuestionsFi
   return {
     capability: AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES[0],
     answerRequest,
+    agentRoster,
+  };
+}
+
+export interface AidenRemoteAgentAcceptanceFixture {
+  capability: (typeof AIDEN_REMOTE_AGENT_ACCEPTANCE_CAPABILITIES)[number];
+  agentRoster: AidenRemoteChatAgentRoster;
+}
+
+function parseAgentAcceptanceFixture(value: unknown): AidenRemoteAgentAcceptanceFixture {
+  const section = requiredFixtureRecord(value, "Agent acceptance fixture", [
+    "capability",
+    "agentRoster",
+  ]);
+  if (section.capability !== AIDEN_REMOTE_AGENT_ACCEPTANCE_CAPABILITIES[0]) {
+    throw new Error("Agent acceptance fixture must name agents:acceptance-v1.");
+  }
+  const agentRoster = parseAidenRemoteChatAgentRoster(
+    section.agentRoster,
+    "Agent acceptance fixture roster",
+  );
+  if (
+    agentRoster.availability !== "ready" ||
+    !agentRoster.agents.some(
+      (agent) =>
+        agent.acceptanceStatus !== undefined &&
+        agent.milestones?.includes("verifying") === true,
+    )
+  ) {
+    throw new Error(
+      "Agent acceptance fixture roster must be ready with at least one agent carrying acceptanceStatus and verifying milestone.",
+    );
+  }
+  return {
+    capability: AIDEN_REMOTE_AGENT_ACCEPTANCE_CAPABILITIES[0],
     agentRoster,
   };
 }

@@ -76,6 +76,14 @@ export {
   subagentOutputSchemaDigest,
   validateAndFreezeSubagentOutputSchema,
 } from "../../../main/services/subagents/subagent-structured-output.js";
+export {
+  ACCEPTANCE_REVIEWER_OUTPUT_SCHEMA,
+  parseSubagentAcceptanceAttestation,
+  parseSubagentAcceptanceInput,
+  parseSubagentAcceptanceRecordV2,
+  resolveSubagentAcceptancePolicy,
+} from "../../../main/services/subagents/subagent-acceptance-core.js";
+export { evaluateSubagentAcceptanceGate } from "../../../main/services/subagents/subagent-acceptance-gate.js";
 export { BOT_SUBAGENT_LIMIT_REACHED_RESULT } from "../../../main/services/subagents/subagent-supervisor-core.js";
 
 export * from "./app-controls.ts";

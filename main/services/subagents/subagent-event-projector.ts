@@ -340,6 +340,14 @@ export class SubagentEventProjector {
     });
   }
 
+  verifying(runId: string, activity = "Verifying acceptance checks"): void {
+    const current = this.require(runId);
+    if (current.finishedAt !== undefined) return;
+    this.update(runId, {
+      activity: boundedSingleLineProjection(activity, MAX_SUBAGENT_ACTIVITY_CHARS).text || "Verifying acceptance checks",
+    });
+  }
+
   /**
    * Persist a non-terminal `needs_attention` transition (for example a live
    * `contact_supervisor` `interview_request`), normalizing the question via

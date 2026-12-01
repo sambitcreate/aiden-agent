@@ -832,3 +832,107 @@ test("aiden serve bundle executes ReDoS-safe structured output (ajv) and persist
   );
   await service.shutdown();
 });
+
+test("CLI bundle runs Slice B2 acceptance gates, persists digest-only acceptanceRecords, and purges them on deleteChat", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aiden-cli-acc-"));
+  const storageFactory = createMemoryStorageFactory();
+  const spec = api.parseSubagentAcceptanceInput(
+    {
+      mode: "checked",
+      reviewRequired: true,
+    },
+    undefined,
+    { allowAcceptanceGates: true },
+  );
+  assert.ok(spec);
+  const policy = api.resolveSubagentAcceptancePolicy({
+    role: "implementer",
+    execution: "background",
+    capabilities: { workspaceWrite: true, shell: true },
+    spec,
+    enabled: true,
+  });
+  assert.equal(policy.mode, "checked");
+  assert.equal(policy.reviewRequired, true);
+  assert.match(policy.policyDigest, /^[a-f0-9]{64}$/u);
+
+  const terminal = deferred();
+  let reviewerDispatched = false;
+  const service = api.createCliBackgroundSubagents(dir, {
+    storageFactory,
+    now: () => 6_000,
+    onTerminal: (run) => terminal.resolve(run),
+    runAcceptanceReviewer: async (input) => {
+      reviewerDispatched = true;
+      assert.equal(input.authority.capabilities.workspaceWrite, false);
+      assert.equal(input.authority.capabilities.shell, false);
+      assert.equal(input.request.acceptance?.mode, "none");
+      return {
+        role: "reviewer",
+        label: "Acceptance Reviewer",
+        status: "completed",
+        summary: "Approved",
+        structuredOutputStatus: "valid",
+        structuredOutput: {
+          verdict: "approve",
+          summary: "Looks clean",
+          blockers: [],
+        },
+      };
+    },
+    runChild: async () => ({
+      role: "implementer",
+      label: "CLI Gated Implementer",
+      status: "completed",
+      summary: "Edited file\nACCEPTANCE: passed",
+    }),
+  });
+  await service.initialize();
+  const authority = makeAuthority({
+    runId: "run-cli-acc-1",
+    capabilities: {
+      workspaceRead: true,
+      workspaceWrite: true,
+      shell: true,
+      web: false,
+      delegation: false,
+      mcp: [],
+    },
+  });
+  await service.launch({
+    prepared: {
+      authority,
+      snapshot: makeSnapshot(authority, "CLI Gated Implementer", "Edit file", "implementer"),
+      task: "Edit file",
+      groupId: "group-cli-acc",
+      acceptancePolicyDigest: policy.policyDigest,
+    },
+    execution: {
+      ...makeExecution("Edit file"),
+      request: {
+        role: "implementer",
+        label: "CLI Gated Implementer",
+        task: "Edit file",
+        acceptance: spec,
+      },
+    },
+  });
+  const done = await terminal.promise;
+  assert.equal(reviewerDispatched, true);
+  assert.equal(done.snapshot.state, "completed");
+  assert.equal(done.snapshot.acceptanceStatus, "accepted");
+  assert.ok(done.snapshot.milestones?.includes("verifying"));
+  const savedRecord = await service.getAcceptanceRecord("run-cli-acc-1");
+  assert.equal(savedRecord?.status, "accepted");
+  assert.equal(savedRecord?.policyDigest, policy.policyDigest);
+  assert.ok(
+    service.getAcceptanceSpecForRun("run-cli-acc-1", { chatId: "chat-1", workspaceId: "ws-1" }),
+  );
+  assert.equal(
+    service.getAcceptanceSpecForRun("run-cli-acc-1", { chatId: "chat-other", workspaceId: "ws-1" }),
+    undefined,
+  );
+  await service.deleteChat("chat-1");
+  assert.deepEqual(await service.listAcceptanceRecordsByChat("chat-1"), []);
+  await service.shutdown();
+});

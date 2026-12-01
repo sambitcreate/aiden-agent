@@ -15,11 +15,16 @@ import { createBackgroundSubagentRuntimeV2 } from "./background-subagent-runtime
 import { BackgroundSubagentNotices } from "./background-subagent-notices.js";
 import { subagentRuntimeRegistry } from "./child-agent-runtime.js";
 import {
+  subagentAcceptanceGatesEnabled,
   subagentChildShellEnabled,
   subagentChildWriteEnabled,
   subagentStructuredOutputEnabled,
   subagentWorktreeEnabled,
 } from "./feature-flag.js";
+import {
+  cloneSubagentContextMessages,
+  createFreshSubagentContext,
+} from "./forked-context.js";
 import { runProductionSubagentChild } from "./subagent-child-runtime.js";
 import { subagentControlMainV2 } from "./subagent-control-main.js";
 import { resolveSubagentFileMutatorBinary } from "./subagent-file-mutator-io.js";
@@ -113,7 +118,10 @@ const backgroundRetryResumeMain = createBackgroundRetryResumeAdapter({
   shellEnabled: subagentChildShellEnabled,
   worktreeEnabled: subagentWorktreeEnabled,
   structuredOutputEnabled: subagentStructuredOutputEnabled,
+  acceptanceGatesEnabled: subagentAcceptanceGatesEnabled,
   resolveOutputSchema: (runId, scope) => backgroundSubagentMain.getOutputSchemaForRun(runId, scope),
+  resolveAcceptanceSpec: (runId, scope) =>
+    backgroundSubagentMain.getAcceptanceSpecForRun(runId, scope),
 });
 
 /**
@@ -129,6 +137,40 @@ export const backgroundSubagentMain = createBackgroundSubagentRuntimeV2({
   onPostEscalationNotice: (notice) =>
     backgroundSubagentNoticesMain.postEscalationNotice(notice).then(() => undefined),
   runChild: runProductionSubagentChild,
+  runAcceptanceReviewer: async (input) => {
+    const fresh = createFreshSubagentContext({
+      chatId: input.authority.chatId,
+      generationId: input.authority.generationId,
+    });
+    return runProductionSubagentChild({
+      authority: {
+        generationId: input.authority.generationId,
+        chatId: input.authority.chatId,
+        workspaceId: input.authority.workspaceId,
+      },
+      execution: "foreground",
+      runId: input.reviewerRunId,
+      childId: `child-${input.reviewerRunId}`,
+      groupId: `accept-review-${input.reviewerRunId}`,
+      runtime: input.runtime,
+      thinkingLevel: input.thinkingLevel,
+      workspaceRoot: input.workspaceRoot,
+      permission: "none",
+      inheritedCeiling: input.inheritedCeiling,
+      v2Authority: input.authority,
+      currentV2Authority: () => input.authority,
+      context: {
+        mode: fresh.mode,
+        revisionHash: fresh.revisionHash,
+        messages: cloneSubagentContextMessages(fresh, input.runtime),
+      },
+      request: input.request,
+      signal: input.signal,
+    });
+  },
+  recordAcceptance: async (record) => {
+    await subagentRunStore.upsertAcceptanceRecord(record);
+  },
   createTranscript: createSubagentTranscriptFactory(subagentTranscriptStore, {
     onError: (error) => {
       logger.warn("subagents", "Could not save a background helper conversation.", error);

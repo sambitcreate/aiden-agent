@@ -604,6 +604,7 @@ final class AidenHostConnection {
         [.agentsBackgroundV1],
         [.agentsControlV1],
         [.agentsQuestionsV1],
+        [.agentsAcceptanceV1],
     ]
 
     /// Contract revisions 37 and 39: `bot:handoffs` and `schedule:cards` are

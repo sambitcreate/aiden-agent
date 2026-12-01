@@ -8,6 +8,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import {
   isSafeSubagentIdentifier,
+  type SubagentAcceptanceStatus,
+  type SubagentMilestoneKind,
   type SubagentWorktreeSummary,
 } from "../../../renderer/shared/subagent-runs.js";
 import type { DetachableForegroundSubagentRun } from "./subagent-background-bridge.js";
@@ -85,7 +87,19 @@ import type {
 } from "./subagent-shell.js";
 import { fenceAsData } from "../../../renderer/shared/agent-notices.js";
 import { MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS } from "../../../renderer/shared/subagent-escalations.js";
-import { subagentStructuredOutputEnabled } from "./feature-flag.js";
+import {
+  subagentAcceptanceGatesEnabled,
+  subagentStructuredOutputEnabled,
+} from "./feature-flag.js";
+import {
+  resolveSubagentAcceptancePolicy,
+  type SubagentAcceptanceRecordV2,
+} from "./subagent-acceptance-core.js";
+import {
+  evaluateSubagentAcceptanceGate,
+  type SubagentAcceptanceHostShellDependencies,
+  type SubagentAcceptanceReviewerRunner,
+} from "./subagent-acceptance-gate.js";
 import {
   createContactSupervisorTool,
   type SubagentEscalationRegistryV2,
@@ -170,6 +184,16 @@ export interface PreparedSubagentRun {
   hasAllocatedWorktree?: boolean;
   /** Initial sanitized worktree summary, when isolated. */
   worktreeSummary?: SubagentWorktreeSummary;
+  /** Host shell dependencies for `acceptance.mode === "verified"` / `gate`. */
+  acceptanceHostShell?: SubagentAcceptanceHostShellDependencies;
+  /** Record `"verifying"` milestone and monotonic `acceptanceStatus` onto foreground V2 snapshot/manifest. */
+  recordAcceptanceProgress?: (update: {
+    readonly policyDigest?: string;
+    readonly milestone?: SubagentMilestoneKind;
+    readonly acceptanceStatus?: SubagentAcceptanceStatus;
+  }) => void;
+  /** Persist digest-only `SubagentAcceptanceRecordV2` into the V2 run store. */
+  recordAcceptance?: (record: SubagentAcceptanceRecordV2) => void | Promise<void>;
   /** Hand off ownership of this run (and any allocated worktree) to background execution. */
   markDetached?(): void;
   /** Idempotently remove a run that never crossed the launch barrier. */
@@ -354,6 +378,10 @@ export interface SubagentSupervisorInput {
   defaultExecution?: SubagentExecutionMode;
   /** Allow per-task `outputSchema` structured output. Defaults to enabled on non-Bot V2 runs. */
   allowStructuredOutput?: boolean;
+  /** Allow per-task `acceptance` / `gate` acceptance gates. Defaults to enabled on non-Bot V2 runs. */
+  allowAcceptanceGates?: boolean;
+  /** Optional independent read-only `reviewer` runner for `reviewRequired: true` foreground tasks. */
+  runAcceptanceReviewer?: SubagentAcceptanceReviewerRunner;
   /** Host bridge that launches background subagent batches and returns immediately. */
   launchBackgroundBatch?: (params: {
     readonly groupId: string;
@@ -596,7 +624,12 @@ function formatStructuredSectionWithinBudget(
     `Role: ${result.role}`,
     ...modelResultLines(model),
     `Status: ${result.status}`,
-    `Structured Output: ${result.structuredOutputStatus ?? "valid"}`,
+    ...(result.acceptanceStatus !== undefined
+      ? [`Acceptance: ${result.acceptanceStatus}`]
+      : []),
+    result.structuredOutputSource === "host_gate"
+      ? `Structured Output (host_gate): ${result.structuredOutputStatus ?? "valid"}`
+      : `Structured Output: ${result.structuredOutputStatus ?? "valid"}`,
   ].join("\n");
   const warningBlock =
     result.warning && result.summary
@@ -659,8 +692,15 @@ function formatResults(
       `Role: ${result.role}`,
       ...modelResultLines(models[index]),
       `Status: ${result.status}`,
+      ...(result.acceptanceStatus !== undefined
+        ? [`Acceptance: ${result.acceptanceStatus}`]
+        : []),
       ...(result.structuredOutputStatus !== undefined
-        ? [`Structured Output: ${result.structuredOutputStatus}`]
+        ? [
+            result.structuredOutputSource === "host_gate"
+              ? `Structured Output (host_gate): ${result.structuredOutputStatus}`
+              : `Structured Output: ${result.structuredOutputStatus}`,
+          ]
         : []),
       "",
       quoteUntrustedReport(result.summary || result.warning || "[No result.]"),
@@ -938,6 +978,7 @@ export class SubagentSupervisor {
   }): Promise<string> {
     const request = parseSubagentToolRequest(input.params, {
       allowStructuredOutput: false,
+      allowAcceptanceGates: false,
     });
     if (request.context === "fork") {
       if (
@@ -1471,12 +1512,18 @@ export class SubagentSupervisor {
         : new Error("Parent generation cancelled.");
     }
     const allowStructuredOutput =
-      this.input.allowStructuredOutput ??
-      (this.timeLimit !== "bot" && subagentStructuredOutputEnabled());
+      (this.input.allowStructuredOutput ?? true) &&
+      this.timeLimit !== "bot" &&
+      subagentStructuredOutputEnabled();
+    const allowAcceptanceGates =
+      (this.input.allowAcceptanceGates ?? true) &&
+      this.timeLimit !== "bot" &&
+      subagentAcceptanceGatesEnabled();
     const request = parseSubagentToolRequest(input, {
       allowExecution: this.input.allowExecution,
       defaultExecution: this.input.defaultExecution,
       allowStructuredOutput,
+      allowAcceptanceGates,
     });
     if (this.pendingUserGuidance?.()) {
       // The user's guidance lands when this tool call returns. Launch nothing
@@ -2305,7 +2352,7 @@ export class SubagentSupervisor {
                   : childResult!;
         // A sealed child's runner may never return, so its conversation is
         // closed from this outcome; a recording already closed ignores it.
-        const finalResult =
+        const rawFinalResult =
           preparedRun?.worktreeWarning &&
           !result.warning?.includes(preparedRun.worktreeWarning)
             ? {
@@ -2315,6 +2362,105 @@ export class SubagentSupervisor {
                   : preparedRun.worktreeWarning,
               }
             : result;
+        let finalResult = rawFinalResult;
+        const effectiveCaps = effectiveSubagentTaskCapabilities(request, task);
+        const acceptancePolicy = resolveSubagentAcceptancePolicy({
+          role: task.role,
+          execution: "foreground",
+          capabilities: preparedRun?.authority?.capabilities ?? effectiveCaps,
+          spec: task.acceptance,
+          enabled: allowAcceptanceGates,
+        });
+        const shouldRunForegroundAcceptance =
+          (acceptancePolicy.mode !== "none" || acceptancePolicy.reviewRequired) &&
+          (acceptancePolicy.explicit ||
+            Boolean(preparedRun?.acceptanceHostShell || this.input.runAcceptanceReviewer));
+        if (shouldRunForegroundAcceptance) {
+          preparedRun?.recordAcceptanceProgress?.({ policyDigest: acceptancePolicy.policyDigest });
+          const fallbackAuthority: SubagentAuthorityV2 | undefined = preparedRun?.authority;
+          if (preparedRun && fallbackAuthority) {
+            const gated = await evaluateSubagentAcceptanceGate({
+              policy: acceptancePolicy,
+              authority: fallbackAuthority,
+              childId: identity.childId,
+              childLabel: task.label,
+              originalTask: task.task,
+              childResult: rawFinalResult,
+              workspaceRoot: preparedRun.workspaceRoot ?? this.input.workspaceRoot,
+              runtime: childModels[index]?.runtime ?? this.input.runtime,
+              thinkingLevel: fallbackAuthority.thinkingLevel,
+              worktreeSummary: preparedRun.worktreeSummary,
+              signal: childSignals[index]!,
+              hostShell: preparedRun.acceptanceHostShell,
+              runReviewer: this.input.runAcceptanceReviewer,
+              onMilestone: (milestone) => {
+                preparedRun.recordAcceptanceProgress?.({ milestone });
+                this.input.projector?.verifying(identity.runId);
+              },
+              onAcceptanceStatus: (status) => {
+                preparedRun.recordAcceptanceProgress?.({ acceptanceStatus: status });
+                if (status === "pending_review") {
+                  this.input.projector?.verifying(identity.runId, "Waiting for independent review");
+                }
+              },
+              recordAcceptance: preparedRun.recordAcceptance,
+              now: this.now,
+            });
+            finalResult = gated.result;
+          } else if (acceptancePolicy.explicit) {
+            // Even in lightweight unit tests without a V2 authority, explicit
+            // attestation / checked / verified / reviewRequired enforces fail-closed.
+            const gated = await evaluateSubagentAcceptanceGate({
+              policy: acceptancePolicy,
+              authority: {
+                version: 2,
+                grantId: `grant-fg-${identity.runId}`,
+                treeRootId: identity.groupId,
+                runId: identity.runId,
+                depth: 1,
+                authorityRevision: 1,
+                generationId: this.input.generationId,
+                chatId: this.input.chatId,
+                workspaceId: this.input.workspaceId,
+                workspaceRevision: "v1-fallback",
+                ownerDocumentId: "fg-owner",
+                providerFingerprint: "fg",
+                modelFingerprint: "fg",
+                contextRevision: "fresh",
+                execution: "foreground",
+                context: request.context,
+                thinkingLevel: this.input.thinkingLevel,
+                capabilities: {
+                  workspaceRead: effectiveCaps.workspaceRead,
+                  workspaceWrite: effectiveCaps.workspaceWrite,
+                  shell: effectiveCaps.shell === true,
+                  web: effectiveCaps.web,
+                  delegation: false,
+                  mcp: [],
+                  mcpMutations: [],
+                },
+                budgets: {
+                  maxTurns: 24,
+                  maxDeadlineMs: deadlineMs,
+                  maxTokens: 100_000,
+                  maxToolCalls: 64,
+                },
+                expiresAt: this.now() + deadlineMs,
+              } as unknown as SubagentAuthorityV2,
+              childId: identity.childId,
+              childLabel: task.label,
+              originalTask: task.task,
+              childResult: rawFinalResult,
+              workspaceRoot: this.input.workspaceRoot,
+              runtime: childModels[index]?.runtime ?? this.input.runtime,
+              thinkingLevel: this.input.thinkingLevel,
+              signal: childSignals[index]!,
+              runReviewer: this.input.runAcceptanceReviewer,
+              now: this.now,
+            });
+            finalResult = gated.result;
+          }
+        }
         this.liveChildren.delete(identity.runId);
         this.recordings?.settle(
           identity.runId,

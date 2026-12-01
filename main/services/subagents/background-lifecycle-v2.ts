@@ -1,8 +1,13 @@
 import {
   isSafeSubagentIdentifier,
+  isSubagentAcceptanceStatus,
+  MAX_SUBAGENT_MILESTONES,
   parseSubagentRunSnapshotV2,
   parseSubagentWorktreeSummary,
+  subagentAcceptanceStatusProgresses,
   subagentPendingQuestionActivity,
+  type SubagentAcceptanceStatus,
+  type SubagentMilestoneKind,
   type SubagentRunSnapshotV2,
   type SubagentRunStateV2,
   type SubagentWorktreeSummary,
@@ -23,6 +28,7 @@ import {
   isSubagentStructuredOutputStatus,
   type SubagentStructuredOutputStatus,
 } from "./subagent-structured-output.js";
+import { isSubagentAcceptanceDigest } from "./subagent-acceptance-core.js";
 
 export const MAX_BACKGROUND_EVENTS_V2 = 128;
 export const MAX_BACKGROUND_STEERS_V2 = 16;
@@ -119,6 +125,8 @@ export interface BackgroundSubagentRunV2 {
     authority: SubagentAuthorityV2;
     /** Canonical SHA-256 hex digest of the task's outputSchema; raw schema is never persisted. */
     outputSchemaDigest?: string;
+    /** Canonical SHA-256 hex digest of the resolved acceptance policy; raw commands/schemas are never persisted. */
+    acceptancePolicyDigest?: string;
   };
   snapshot: SubagentRunSnapshotV2;
   events: BackgroundSubagentEventV2[];
@@ -139,6 +147,8 @@ export interface BackgroundSubagentRunV2 {
   worktreeOwnerRunId?: string;
   /** Terminal structured output compliance outcome when `outputSchemaDigest` was set. */
   structuredOutputStatus?: SubagentStructuredOutputStatus;
+  /** Closed acceptance outcome persisted monotonically; zero raw commands or findings. */
+  acceptanceStatus?: SubagentAcceptanceStatus;
 }
 
 export interface BackgroundSubagentCompleteOptionsV2 {
@@ -148,6 +158,7 @@ export interface BackgroundSubagentCompleteOptionsV2 {
   noticeDelivered?: boolean;
   worktreeSummary?: SubagentWorktreeSummary;
   structuredOutputStatus?: SubagentStructuredOutputStatus;
+  acceptanceStatus?: SubagentAcceptanceStatus;
 }
 
 export interface BackgroundSubagentStoreV2 {
@@ -204,6 +215,7 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
         "resumedFromRunId",
         "worktreeOwnerRunId",
         "structuredOutputStatus",
+        "acceptanceStatus",
       ],
     ) ||
     value.version !== 2 ||
@@ -211,13 +223,14 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
     !exact(
       value.manifest,
       ["version", "execution", "context", "reusableAuthority", "acceptedAt", "task", "authority"],
-      ["outputSchemaDigest"],
+      ["outputSchemaDigest", "acceptancePolicyDigest"],
     ) ||
     value.manifest.version !== 2 || value.manifest.execution !== "background" ||
     value.manifest.context !== "fresh" || value.manifest.reusableAuthority !== false ||
     typeof value.manifest.acceptedAt !== "number" || !Number.isFinite(value.manifest.acceptedAt) || value.manifest.acceptedAt < 0 ||
     !bounded(value.manifest.task, MAX_BACKGROUND_TASK_PREVIEW_CHARS_V2) || sanitizeSubagentText(value.manifest.task) !== value.manifest.task ||
     (value.manifest.outputSchemaDigest !== undefined && !isSubagentOutputSchemaDigest(value.manifest.outputSchemaDigest)) ||
+    (value.manifest.acceptancePolicyDigest !== undefined && !isSubagentAcceptanceDigest(value.manifest.acceptancePolicyDigest)) ||
     !Array.isArray(value.events) || value.events.length < 1 || value.events.length > MAX_BACKGROUND_EVENTS_V2 ||
     !Array.isArray(value.steering) || value.steering.length > MAX_BACKGROUND_STEERS_V2 ||
     !Number.isSafeInteger(value.waitCount) || (value.waitCount as number) < 0 || (value.waitCount as number) > MAX_BACKGROUND_WAITS_V2 ||
@@ -251,8 +264,11 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
         value.worktreeOwnerRunId === snapshot.runId)) ||
     (value.structuredOutputStatus !== undefined &&
       (!isTerminal ||
-        value.manifest.outputSchemaDigest === undefined ||
-        !isSubagentStructuredOutputStatus(value.structuredOutputStatus)))
+        (value.manifest.outputSchemaDigest === undefined &&
+          value.manifest.acceptancePolicyDigest === undefined) ||
+        !isSubagentStructuredOutputStatus(value.structuredOutputStatus))) ||
+    (value.acceptanceStatus !== undefined &&
+      !isSubagentAcceptanceStatus(value.acceptanceStatus))
   ) {
     return undefined;
   }
@@ -291,6 +307,9 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
       ...(value.manifest.outputSchemaDigest === undefined
         ? {}
         : { outputSchemaDigest: value.manifest.outputSchemaDigest }),
+      ...(value.manifest.acceptancePolicyDigest === undefined
+        ? {}
+        : { acceptancePolicyDigest: value.manifest.acceptancePolicyDigest }),
     },
     snapshot,
     events,
@@ -308,6 +327,9 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
     ...(value.structuredOutputStatus === undefined
       ? {}
       : { structuredOutputStatus: value.structuredOutputStatus }),
+    ...(value.acceptanceStatus === undefined
+      ? {}
+      : { acceptanceStatus: value.acceptanceStatus }),
   };
 }
 
@@ -590,6 +612,7 @@ export class BackgroundSubagentLifecycleV2 {
     resumedFromRunId?: string;
     worktreeOwnerRunId?: string;
     outputSchemaDigest?: string;
+    acceptancePolicyDigest?: string;
   }): Promise<{
     accepted: true;
     runId: string;
@@ -610,7 +633,9 @@ export class BackgroundSubagentLifecycleV2 {
         (!isSafeSubagentIdentifier(input.worktreeOwnerRunId) ||
           input.worktreeOwnerRunId === authority.runId)) ||
       (input.outputSchemaDigest !== undefined &&
-        !isSubagentOutputSchemaDigest(input.outputSchemaDigest))
+        !isSubagentOutputSchemaDigest(input.outputSchemaDigest)) ||
+      (input.acceptancePolicyDigest !== undefined &&
+        !isSubagentAcceptanceDigest(input.acceptancePolicyDigest))
     ) {
       throw new Error("Invalid background launch metadata.");
     }
@@ -651,6 +676,9 @@ export class BackgroundSubagentLifecycleV2 {
         ...(input.outputSchemaDigest === undefined
           ? {}
           : { outputSchemaDigest: input.outputSchemaDigest }),
+        ...(input.acceptancePolicyDigest === undefined
+          ? {}
+          : { acceptancePolicyDigest: input.acceptancePolicyDigest }),
       },
       snapshot: parsedSnapshot,
       events: [],
@@ -846,6 +874,72 @@ export class BackgroundSubagentLifecycleV2 {
   }
 
   /**
+   * Durably record verification milestone (`"verifying"`) and/or monotonic
+   * `acceptanceStatus` progression while the background run is active.
+   */
+  async recordVerificationProgress(
+    value: unknown,
+    update: {
+      readonly activity?: string;
+      readonly milestone?: SubagentMilestoneKind;
+      readonly acceptanceStatus?: SubagentAcceptanceStatus;
+    },
+  ): Promise<BackgroundSubagentRunV2> {
+    const request = parseBackgroundSubagentManagementRequestV2(value);
+    if (request.action !== "status") {
+      throw new Error("A status ownership proof is required to update acceptance progress.");
+    }
+    const run = await this.owned(request);
+    if (!ACTIVE.has(run.snapshot.state)) {
+      throw new Error("Only active background subagents may update acceptance progress.");
+    }
+    const at = this.now();
+    if (!Number.isFinite(at) || at < run.snapshot.updatedAt) {
+      throw new Error("Background lifecycle clock moved backwards.");
+    }
+    if (
+      update.acceptanceStatus !== undefined &&
+      (!isSubagentAcceptanceStatus(update.acceptanceStatus) ||
+        !subagentAcceptanceStatusProgresses(run.snapshot.acceptanceStatus, update.acceptanceStatus))
+    ) {
+      throw new Error("Invalid background acceptance status transition.");
+    }
+    const currentMilestones = run.snapshot.milestones ?? [];
+    const nextMilestones =
+      update.milestone !== undefined &&
+      currentMilestones[currentMilestones.length - 1] !== update.milestone &&
+      currentMilestones.length < MAX_SUBAGENT_MILESTONES
+        ? [...currentMilestones, update.milestone]
+        : currentMilestones;
+    const nextActivity =
+      update.activity !== undefined
+        ? projectBackgroundActivityV2(
+            safeVisible(update.activity, 512, "activity"),
+            run.snapshot.activity ?? "Verifying acceptance checks.",
+          )
+        : run.snapshot.activity;
+    run.snapshot = {
+      ...run.snapshot,
+      revision: run.snapshot.revision + 1,
+      ...(nextActivity === undefined ? {} : { activity: nextActivity }),
+      ...(nextMilestones.length > 0 ? { milestones: nextMilestones } : {}),
+      ...(update.acceptanceStatus === undefined
+        ? {}
+        : { acceptanceStatus: update.acceptanceStatus }),
+      updatedAt: at,
+    };
+    if (update.acceptanceStatus !== undefined) {
+      run.acceptanceStatus = update.acceptanceStatus;
+    }
+    if (!(await this.store.put(copy(run), request.expectedRevision))) {
+      throw new Error(
+        "Background subagent revision changed before persistence.",
+      );
+    }
+    return run;
+  }
+
+  /**
    * Atomically transition an active background run to a terminal outcome and
    * persist its sanitized terminal report in a single store CAS.
    */
@@ -892,7 +986,8 @@ export class BackgroundSubagentLifecycleV2 {
     run.noticeDelivered = options.noticeDelivered === true;
     if (options.structuredOutputStatus !== undefined) {
       if (
-        run.manifest.outputSchemaDigest === undefined ||
+        (run.manifest.outputSchemaDigest === undefined &&
+          run.manifest.acceptancePolicyDigest === undefined) ||
         !isSubagentStructuredOutputStatus(options.structuredOutputStatus)
       ) {
         throw new Error("Invalid background structured output status.");
@@ -900,6 +995,19 @@ export class BackgroundSubagentLifecycleV2 {
       run.structuredOutputStatus = options.structuredOutputStatus;
     } else {
       delete run.structuredOutputStatus;
+    }
+    if (options.acceptanceStatus !== undefined) {
+      if (
+        !isSubagentAcceptanceStatus(options.acceptanceStatus) ||
+        !subagentAcceptanceStatusProgresses(run.snapshot.acceptanceStatus, options.acceptanceStatus)
+      ) {
+        throw new Error("Invalid background acceptance status.");
+      }
+      run.acceptanceStatus = options.acceptanceStatus;
+      run.snapshot = {
+        ...run.snapshot,
+        acceptanceStatus: options.acceptanceStatus,
+      };
     }
     if (options.worktreeSummary !== undefined) {
       const parsedSummary = parseSubagentWorktreeSummary(options.worktreeSummary);

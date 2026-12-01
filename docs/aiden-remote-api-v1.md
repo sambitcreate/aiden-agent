@@ -1669,6 +1669,16 @@ Contract revision 74 (`AIDEN_REMOTE_AGENT_QUESTIONS_CONTRACT_REVISION`) lets pai
 
 **Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `agentQuestions` (`capability: "agents:questions-v1"`, `answerRequest`, and a ready `agentRoster` with a `needs_attention` agent carrying `pendingQuestion`). Both iOS (`AidenRemoteChatAgentQuestion` + `AidenRemoteClient.answerAgentQuestion`) and Android (`AidenChatAgentQuestion` + `AidenRemoteClient.answerAgentQuestion`) negotiate `agents:questions-v1` alone, decode the shared fixture strictly, and validate inputs before sending.
 
+## Delegated agent acceptance status, revision 75 (`agents:acceptance-v1`)
+
+Contract revision 75 (`AIDEN_REMOTE_AGENT_ACCEPTANCE_CONTRACT_REVISION`) lets paired devices observe when a delegated helper enters host verification (`"verifying"` milestone) and its closed-enum acceptance gate outcome (`acceptanceStatus`).
+
+**Negotiation.** Desktop hosts and `aiden serve` hosts that support `agents:read` list `agents:acceptance-v1` in `serverCapabilities` for progress-capable devices and accept `POST /device/capabilities {accepts: ["agents:acceptance-v1"]}` (display-only; grants no authority of its own, never issued at pairing, no `/server` feature token). Devices ask for it alone so hosts older than revision 75 do not reject other capabilities.
+
+**Projection & rev <= 74 isolation.** `GET /chats/{chatId}/agents`, control/answer responses, and `agents_update` SSE frames emit the `"verifying"` milestone (with activity `"Verifying work"`) and optional closed-enum `acceptanceStatus` (`"pending" | "pending_review" | "accepted" | "rejected"`) **only** when the authenticated device holds both `agents:read` and `agents:acceptance-v1`. Devices without `agents:acceptance-v1` keep independent version cache keys (`:acceptance` suffix isolation) and never receive `acceptanceStatus` or `"verifying"` (preserving closed revision-<=74 decoders). Acceptance commands, diffs, reviewer transcripts, and structured outputs never cross the Remote boundary.
+
+**Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `agentAcceptance` (`capability: "agents:acceptance-v1"`, and a ready `agentRoster` with `"verifying"` in `milestones` and `acceptanceStatus: "accepted"`). Both iOS (`AidenRemoteChatAgentAcceptanceStatus` + `AidenRemoteChatAgentMilestone.verifying`) and Android (`AidenChatAgentAcceptanceStatus` + `AidenChatAgentMilestone.VERIFYING`) negotiate `agents:acceptance-v1` alone and decode the shared fixture strictly.
+
 
 
 

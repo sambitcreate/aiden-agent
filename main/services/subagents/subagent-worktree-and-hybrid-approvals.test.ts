@@ -1267,7 +1267,7 @@ test("foreground SubagentSupervisor auto-isolates 2+ concurrent writers, keeps s
           role: child.request.role,
           label: child.request.label,
           status: "completed",
-          summary: `Completed ${child.request.label}`,
+          summary: `Completed ${child.request.label}\nACCEPTANCE: passed`,
         };
       },
     });
@@ -1319,7 +1319,7 @@ test("foreground SubagentSupervisor auto-isolates 2+ concurrent writers, keeps s
           role: child.request.role,
           label: child.request.label,
           status: "completed",
-          summary: "No edits made",
+          summary: "No edits made\nACCEPTANCE: passed",
         };
       },
     });
@@ -1377,7 +1377,7 @@ test("foreground SubagentSupervisor auto-isolates 2+ concurrent writers, keeps s
           role: child.request.role,
           label: child.request.label,
           status: "completed",
-          summary: "Done in non-git",
+          summary: "Done in non-git\nACCEPTANCE: passed",
         };
       },
     });

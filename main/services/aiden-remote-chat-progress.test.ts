@@ -1512,3 +1512,114 @@ test("revision 74: pendingQuestion projects only for includeQuestions with opaqu
   assert.equal(matchedRoster.agents[0]?.state, "needs_attention");
   assert.equal(matchedRoster.agents[0]?.pendingQuestion?.summary, "Keep v1 endpoint?");
 });
+
+test("revision 75: agents:acceptance-v1 gates verifying milestone, activity, acceptanceStatus, and isolates rev <= 74 versionKey cache", async () => {
+  const events = new ChatProgressEvents();
+  const service = new AidenRemoteChatProgressService({
+    instanceId: "inst-acc-75",
+    events,
+    authorize: async (_deviceId, chatId) => ({ id: chatId, latestGenerationId: "gen-acc" }),
+    readTodo: async (chatId) => ({
+      version: 1,
+      chatId,
+      availability: "ready",
+      epoch: "e1",
+      revision: 1,
+      updatedAt: new Date(1_000).toISOString(),
+      tasks: [],
+    }),
+    readAgents: async () => [
+      {
+        version: 2,
+        runId: "run-acc-1",
+        groupId: "group-acc-1",
+        childId: "child-acc-1",
+        chatId: "chat-1",
+        workspaceId: "ws-1",
+        generationId: "gen-acc",
+        depth: 1,
+        execution: "background",
+        context: "fresh",
+        authorityRevision: 1,
+        role: "implementer",
+        label: "Verify changes",
+        taskPreview: "Edit files",
+        state: "completed",
+        activity: "Verifying work",
+        modelId: "model-1",
+        startedAt: 1_000,
+        updatedAt: 3_000,
+        finishedAt: 3_000,
+        revision: 4,
+        turns: 2,
+        tools: 3,
+        tokens: 800,
+        milestones: ["reading", "verifying"],
+        warnings: [],
+        acceptanceStatus: "accepted",
+      },
+      {
+        version: 2,
+        runId: "run-acc-only-verifying",
+        groupId: "group-acc-1",
+        childId: "child-acc-2",
+        chatId: "chat-1",
+        workspaceId: "ws-1",
+        generationId: "gen-acc",
+        depth: 1,
+        execution: "background",
+        context: "fresh",
+        authorityRevision: 1,
+        role: "implementer",
+        label: "Only verifying",
+        taskPreview: "Edit files",
+        state: "running",
+        activity: "Verifying work",
+        modelId: "model-1",
+        startedAt: 1_100,
+        updatedAt: 2_500,
+        revision: 2,
+        turns: 1,
+        tools: 1,
+        tokens: 200,
+        milestones: ["verifying"],
+        warnings: [],
+        acceptanceStatus: "pending_review",
+      },
+    ],
+  });
+
+  // Rev <= 74 reader (includeAcceptance: false) NEVER sees acceptanceStatus or "verifying".
+  const legacy = await service.agentRoster("dev-74", "chat-1", undefined, {
+    includeBackground: true,
+  });
+  const legacyCompleted = legacy.agents.find((a) => a.label === "Verify changes")!;
+  assert.equal(legacyCompleted.acceptanceStatus, undefined);
+  assert.deepEqual(legacyCompleted.milestones, ["reading"]);
+  assert.equal(legacyCompleted.activity, "Reading");
+  const legacyOnlyVerifying = legacy.agents.find((a) => a.label === "Only verifying")!;
+  assert.equal(legacyOnlyVerifying.acceptanceStatus, undefined);
+  assert.equal(legacyOnlyVerifying.milestones, undefined);
+  assert.equal(legacyOnlyVerifying.activity, undefined);
+
+  // Rev 75 reader (includeAcceptance: true) receives verifying milestone + closed acceptanceStatus.
+  const modern = await service.agentRoster("dev-75", "chat-1", undefined, {
+    includeBackground: true,
+    includeAcceptance: true,
+  });
+  assert.notEqual(modern.revision, legacy.revision);
+  const modernCompleted = modern.agents.find((a) => a.label === "Verify changes")!;
+  assert.equal(modernCompleted.acceptanceStatus, "accepted");
+  assert.deepEqual(modernCompleted.milestones, ["reading", "verifying"]);
+  assert.equal(modernCompleted.activity, "Verifying work");
+  const modernOnlyVerifying = modern.agents.find((a) => a.label === "Only verifying")!;
+  assert.equal(modernOnlyVerifying.acceptanceStatus, "pending_review");
+  assert.deepEqual(modernOnlyVerifying.milestones, ["verifying"]);
+  assert.equal(modernOnlyVerifying.activity, "Verifying work");
+
+  // Re-reading legacy roster preserves its cached revision (versionKey isolated by :acceptance).
+  const legacyAgain = await service.agentRoster("dev-74", "chat-1", undefined, {
+    includeBackground: true,
+  });
+  assert.equal(legacyAgain.revision, legacy.revision);
+});

@@ -20,6 +20,13 @@ import { subagentModelKey, type SubagentModelToolOptions } from "./subagent-mode
 import { SUBAGENT_PARENT_SECURITY_GUIDANCE } from "./role-catalog.js";
 import { GENERATION_THINKING_LEVELS } from "../../../renderer/shared/generation-thinking.js";
 import { isRecord } from "../../shared/guards.js";
+import {
+  SUBAGENT_ACCEPTANCE_COMMAND_MAX_CHARS,
+  SUBAGENT_ACCEPTANCE_MAX_TIMEOUT_MS,
+  SUBAGENT_ACCEPTANCE_MIN_TIMEOUT_MS,
+  SUBAGENT_ACCEPTANCE_MODES,
+  SUBAGENT_ACCEPTANCE_STRING_SHORTHANDS,
+} from "./subagent-acceptance-core.js";
 
 function textResult(text: string): AgentToolResult<null> {
   return { content: [{ type: "text", text }], details: null };
@@ -138,6 +145,11 @@ export interface SubagentToolDeclarationOptions {
    * structured output. Strictly static / feature-flag gated for prompt-cache stability.
    */
   structuredOutputDeclared?: boolean;
+  /**
+   * Declare per-task `acceptance` and `gate` for host-verified acceptance gates
+   * and independent `reviewer` passes. Strictly static / feature-flag gated.
+   */
+  acceptanceGatesDeclared?: boolean;
 }
 
 export interface SubagentToolExecutor {
@@ -181,6 +193,7 @@ export function createSubagentTool(
   const worktreeDeclared = declaration.worktreeDeclared === true;
   const backgroundDeclared = declaration.backgroundDeclared === true;
   const structuredOutputDeclared = declaration.structuredOutputDeclared === true;
+  const acceptanceGatesDeclared = declaration.acceptanceGatesDeclared === true;
   const capabilities = capabilitySchema(
     writeEnabled,
     mutationsDeclared,
@@ -218,10 +231,37 @@ export function createSubagentTool(
   const structuredOutputDescription = structuredOutputDeclared
     ? "A task may include an optional outputSchema (JSON Schema <= 16 KiB, no regex keywords, local #/$defs only) requiring the child to call submit_result with matching JSON. "
     : "";
+  const acceptanceGatesDescription = acceptanceGatesDeclared
+    ? 'A task may include acceptance ("auto" | "none" | "attested" | "checked" | { mode, verify, reviewRequired }) or shorthand gate (never both). Background writers default to checked + independent reviewer unless acceptance: "none" is passed; foreground writers default to checked. '
+    : "";
+  const verifyGateSchema = Type.Union([
+    Type.String({
+      minLength: 1,
+      maxLength: SUBAGENT_ACCEPTANCE_COMMAND_MAX_CHARS,
+      description: "Host-side shell command run after child completion to verify acceptance.",
+    }),
+    Type.Object(
+      {
+        command: Type.String({
+          minLength: 1,
+          maxLength: SUBAGENT_ACCEPTANCE_COMMAND_MAX_CHARS,
+        }),
+        output: Type.Optional(Type.String({ enum: ["json"] })),
+        schema: Type.Optional(Type.Object({}, { additionalProperties: true })),
+        timeoutMs: Type.Optional(
+          Type.Integer({
+            minimum: SUBAGENT_ACCEPTANCE_MIN_TIMEOUT_MS,
+            maximum: SUBAGENT_ACCEPTANCE_MAX_TIMEOUT_MS,
+          }),
+        ),
+      },
+      { additionalProperties: false },
+    ),
+  ]);
   return {
     name: "subagent",
     label: "Delegate to Subagents",
-    description: `${roleDescription} ${writeDescription}${shellDescription}${delegationDescription}Web and server-declared read-only MCP capabilities are requests, not grants; each exact egress call pauses for owner approval, and the configured server controls the actual effect. Mutating MCP is a separate positive request: every exact call pauses for one-shot owner approval, the configured server controls the effect, rollback is unavailable, and Aiden never retries automatically. When supplied, task capabilities may only narrow their matching root lane. Call with action "list" to see the requestable read-only and mutating MCP tools before requesting any. Context is fresh by default; request a bounded conversation fork only when persisted user-visible decisions or attachments are required. ${executionDescription}${structuredOutputDescription}Each task contains ${taskFields}. ${modelDescription}Use for parallel evidence gathering, comparison, planning, implementation, or fresh review. You must reconcile their ordered results and write the final synthesis. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`,
+    description: `${roleDescription} ${writeDescription}${shellDescription}${delegationDescription}Web and server-declared read-only MCP capabilities are requests, not grants; each exact egress call pauses for owner approval, and the configured server controls the actual effect. Mutating MCP is a separate positive request: every exact call pauses for one-shot owner approval, the configured server controls the effect, rollback is unavailable, and Aiden never retries automatically. When supplied, task capabilities may only narrow their matching root lane. Call with action "list" to see the requestable read-only and mutating MCP tools before requesting any. Context is fresh by default; request a bounded conversation fork only when persisted user-visible decisions or attachments are required. ${executionDescription}${structuredOutputDescription}${acceptanceGatesDescription}Each task contains ${taskFields}. ${modelDescription}Use for parallel evidence gathering, comparison, planning, implementation, or fresh review. You must reconcile their ordered results and write the final synthesis. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`,
     parameters: Type.Object(
       {
         action: Type.Optional(
@@ -352,6 +392,36 @@ export function createSubagentTool(
                         },
                       ),
                     ),
+                  }
+                : {}),
+              ...(acceptanceGatesDeclared
+                ? {
+                    acceptance: Type.Optional(
+                      Type.Union(
+                        [
+                          Type.String({
+                            enum: [...SUBAGENT_ACCEPTANCE_STRING_SHORTHANDS],
+                          }),
+                          Type.Object(
+                            {
+                              mode: Type.Optional(
+                                Type.String({
+                                  enum: [...SUBAGENT_ACCEPTANCE_MODES],
+                                }),
+                              ),
+                              verify: Type.Optional(verifyGateSchema),
+                              reviewRequired: Type.Optional(Type.Boolean()),
+                            },
+                            { additionalProperties: false },
+                          ),
+                        ],
+                        {
+                          description:
+                            'Optional acceptance gate ("auto" | "none" | "attested" | "checked" | { mode, verify, reviewRequired }). Never combine with gate.',
+                        },
+                      ),
+                    ),
+                    gate: Type.Optional(verifyGateSchema),
                   }
                 : {}),
             },

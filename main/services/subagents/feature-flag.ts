@@ -20,6 +20,8 @@ export const SUBAGENT_WORKTREE_FEATURE_FLAG =
   "AIDEN_SUBAGENT_WORKTREE_ENABLED";
 export const SUBAGENT_STRUCTURED_OUTPUT_FEATURE_FLAG =
   "AIDEN_SUBAGENT_STRUCTURED_OUTPUT_ENABLED";
+export const SUBAGENT_ACCEPTANCE_GATES_FEATURE_FLAG =
+  "AIDEN_SUBAGENT_ACCEPTANCE_GATES_ENABLED";
 export const SUBAGENT_HISTORY_DISABLED_ERROR =
   "Subagent history is unavailable while subagents are disabled.";
 
@@ -137,6 +139,16 @@ export function subagentStructuredOutputEnabled(
   return (
     subagentV2Enabled(environment) &&
     environment[SUBAGENT_STRUCTURED_OUTPUT_FEATURE_FLAG]?.trim() !== "0"
+  );
+}
+
+/** Independent default-on rollback for tiered host-verified acceptance gates & background writer review-required. */
+export function subagentAcceptanceGatesEnabled(
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return (
+    subagentV2Enabled(environment) &&
+    environment[SUBAGENT_ACCEPTANCE_GATES_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 

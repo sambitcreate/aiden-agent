@@ -1,4 +1,8 @@
-import type { SubagentRunStateV2 } from "../../../renderer/shared/subagent-runs.js";
+import type {
+  SubagentAcceptanceStatus,
+  SubagentMilestoneKind,
+  SubagentRunStateV2,
+} from "../../../renderer/shared/subagent-runs.js";
 import { reportAnalyticsEvent } from "../analytics/analytics-report.js";
 import type { SubagentAuthorityV2 } from "./authority-v2.js";
 import {
@@ -31,6 +35,8 @@ export interface PreparedBackgroundSubagentRunV2 {
   readonly worktreeOwnerRunId?: string;
   /** Canonical SHA-256 hex digest of the task's validated outputSchema; raw schema is never persisted. */
   readonly outputSchemaDigest?: string;
+  /** Canonical SHA-256 hex digest of the resolved acceptance policy; raw commands/schemas are never persisted. */
+  readonly acceptancePolicyDigest?: string;
 }
 
 export interface BackgroundSubagentChildStartV2 {
@@ -47,6 +53,7 @@ export interface BackgroundSubagentChildOutcomeV2 {
   readonly activity?: string;
   readonly worktreeSummary?: BackgroundSubagentRunV2["snapshot"]["worktreeSummary"];
   readonly structuredOutputStatus?: SubagentStructuredOutputStatus;
+  readonly acceptanceStatus?: SubagentAcceptanceStatus;
 }
 
 export interface BackgroundSubagentCoordinatorDependenciesV2<Child> {
@@ -421,6 +428,28 @@ export class BackgroundSubagentCoordinatorV2<Child> {
     });
   }
 
+  /** Durably record `"verifying"` milestone and/or monotonic `acceptanceStatus` while active. */
+  async recordVerificationProgress(
+    runId: string,
+    update: {
+      readonly activity?: string;
+      readonly milestone?: SubagentMilestoneKind;
+      readonly acceptanceStatus?: SubagentAcceptanceStatus;
+    },
+  ): Promise<BackgroundSubagentRunV2 | undefined> {
+    const entry = this.active.get(runId);
+    if (!entry) return undefined;
+    return this.enqueue(entry, async () => {
+      if (terminal(entry.run)) return undefined;
+      entry.run = await this.lifecycle.recordVerificationProgress(
+        statusProof(entry.run),
+        update,
+      );
+      this.emitSnapshot(entry.run.snapshot);
+      return structuredClone(entry.run);
+    });
+  }
+
   async manage(value: unknown): Promise<BackgroundSubagentRunV2> {
     const request = parseBackgroundSubagentManagementRequestV2(value);
     let entry: ActiveBackgroundRunV2<Child> | undefined;
@@ -578,6 +607,7 @@ export class BackgroundSubagentCoordinatorV2<Child> {
                 reportTruncated: childOutcome?.reportTruncated,
                 worktreeSummary: childOutcome?.worktreeSummary,
                 structuredOutputStatus: childOutcome?.structuredOutputStatus,
+                acceptanceStatus: childOutcome?.acceptanceStatus,
               },
             );
             this.emitTerminal(entry, entry.run);
