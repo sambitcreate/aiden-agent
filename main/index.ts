@@ -147,7 +147,6 @@ import { EmptyChatMigrationSnapshotError } from "./services/empty-chat-migration
 import { ensureUserDataDir } from "./services/data-store.js";
 import { recoverStagedArtifactsAtStartup } from "./services/staged-artifact-startup-recovery.js";
 import { cleanUpRetiredModelScoring } from "./services/retired-model-scoring-cleanup.js";
-import { revealFutureProviderModels } from "./services/model-visibility-migration.js";
 import { initializeAidenLiveService } from "./services/aiden-live-thread-recovery.js";
 import { decideRendererRecovery } from "./services/renderer-crash-recovery.js";
 import { mainWindowState } from "./services/main-window-state.js";
@@ -2687,7 +2686,15 @@ if (!ownsSingleInstanceLock) {
       // leftovers. Local, never awaited, never rejects; retried next launch.
       void cleanUpRetiredModelScoring();
       // Local: an earlier Hide all stops hiding models providers add later.
-      void revealFutureProviderModels();
+      // Loaded lazily: the provider list pulls Pi's SDK, which stays out of
+      // the startup graph.
+      void import("./services/model-visibility-migration.js")
+        .then(({ revealFutureProviderModels }) => revealFutureProviderModels())
+        .catch((error: unknown) => {
+          logger.debug("model-visibility", "Could not load the hidden-model migration; retrying next launch.", {
+            errorType: error instanceof Error ? error.name : typeof error,
+          });
+        });
       const packagedSubagentSoak = await loadSubagentPackagedSoakSession({
         isPackaged: isPackagedRuntime(),
       });
