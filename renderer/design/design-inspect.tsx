@@ -97,8 +97,8 @@ type Measure = { frameId: string; target: DesignRect; gaps: DesignGaps; contains
 type InspectAsk = { type: "inspect-at"; x: number; y: number } | { type: "inspect-root" } | { type: "inspect-step"; step: InspectStep };
 
 function notLiveText(frame: DesignFrame, live: ReadonlySet<string>): string {
-  // An app frame in the live set with no page on it is a stopped app.
-  return frame.kind === "app" && live.has(frame.id) ? NOT_RUNNING : NOT_LIVE;
+  // An app or component frame in the live set with no page on it is a stopped server.
+  return (frame.kind === "app" || frame.kind === "component") && live.has(frame.id) ? NOT_RUNNING : NOT_LIVE;
 }
 
 export type DesignInspectInput = {
@@ -127,8 +127,8 @@ function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
-function inspectable(frame: DesignFrame | undefined): frame is DesignFrame & { kind: "app" | "file" } {
-  return frame?.kind === "app" || frame?.kind === "file";
+function inspectable(frame: DesignFrame | undefined): frame is DesignFrame & { kind: "app" | "component" | "file" } {
+  return frame?.kind === "app" || frame?.kind === "component" || frame?.kind === "file";
 }
 
 export function sourceText(source: ResolvedSource | null | undefined): string | undefined {
@@ -720,7 +720,7 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
     const open = inspectorRef.current;
     const frame = open ? docRef.current.frames.find((entry) => entry.id === open.frameId) : undefined;
     const pageKey = open ? frameProbe(open.frameId)?.pageKey : undefined;
-    if (!open?.element || open.element.editable !== true || frame?.kind !== "app" || !pageKey) return;
+    if (!open?.element || open.element.editable !== true || (frame?.kind !== "app" && frame?.kind !== "component") || !pageKey) return;
     const { frameId, element } = open;
     // The chip's ticket is the press's (N3); its source is the inspector's, resolved now or when the edit ends.
     const gesture = startChip();
@@ -1267,7 +1267,7 @@ function InspectLayer({
                   <Button variant="muted" size="small" onClick={onComment}>
                     Comment
                   </Button>
-                  {onEditText && frame?.kind === "app" && element.editable === true ? (
+                  {onEditText && (frame?.kind === "app" || frame?.kind === "component") && element.editable === true ? (
                     <Button variant="muted" size="small" onClick={onEditText}>
                       Edit text
                     </Button>

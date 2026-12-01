@@ -22,10 +22,12 @@ async function tempDir(prefix: string): Promise<string> {
 function appStub(overrides: Partial<DetectedApp> = {}): DetectedApp {
   return {
     root: ".",
+    kind: "web",
+    reason: "ok",
     installRoot: ".",
     framework: "vite",
-    frameworkLabel: "Vite",
     script: "dev",
+    scripts: ["dev"],
     usesReact: true,
     installed: true,
     packageManager: { name: "npm", source: "lockfile", lockfile: "package-lock.json", lockfileLevelsUp: 0 },
@@ -125,7 +127,7 @@ test("enforces Vite 5-8, React >= 18, and Node engines.node without requiring a 
   const okNode = { resolveNode: async () => ({ ok: true as const, node: "/bin/node", version: "22.23.4" }) };
   // Even with a missing/conflicting package manager, board runtime uses Node alone (m-C)
   const pnpmApp = appStub({
-    packageManager: { name: null, source: "none", lockfile: null, lockfileLevelsUp: 0, conflict: ["npm", "pnpm"] },
+    packageManager: { name: null, source: "none", lockfileLevelsUp: 0, conflict: ["npm", "pnpm"] },
   });
 
   await writeVers("4.5.3", "19.2.7");

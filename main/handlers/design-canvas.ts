@@ -15,6 +15,7 @@ import path from "node:path";
 import * as fs from "node:fs/promises";
 import {
   COMPONENT_DEFAULT_VIEWPORT,
+  COMPONENT_FRAME_LIMITS,
   componentCardKey,
   componentCardPath,
   componentFrameBox,
@@ -1152,9 +1153,11 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       return { error: "bad-component" };
     }
     const { chat, workspaceId, live } = asked;
+    const discoverComponents = live.discoverComponents;
+    if (!discoverComponents) return { error: "unavailable" };
     const workspaceRoot = await deps.workspaceRoot(chat);
     if (!workspaceRoot) return { error: "unavailable" };
-    const discovered = await live.discoverComponents(workspaceRoot, appRoot);
+    const discovered = await discoverComponents(workspaceRoot, appRoot);
     if (!(await stillFraming(chat.id, workspaceId))) return { error: "unavailable" };
     if (discovered.status !== "ok") return { error: discovered.status === "unavailable" ? "unavailable" : "no-app" };
     const fileEntry = discovered.files.find((file) => file.file === componentFile);
@@ -1231,7 +1234,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
               width: card.width ?? COMPONENT_DEFAULT_VIEWPORT.width,
               height: card.height ?? COMPONENT_DEFAULT_VIEWPORT.height,
             };
-            const sc = fitAppScale(vp, 0.5, DESIGN_CANVAS_LIMITS.maxSize);
+            const sc = fitAppScale(vp, COMPONENT_FRAME_LIMITS.defaultScale, DESIGN_CANVAS_LIMITS.maxSize);
             const bx = componentFrameBox(vp, sc);
             if (bx.w > maxW) maxW = bx.w;
             if (bx.h > maxH) maxH = bx.h;
@@ -1242,24 +1245,31 @@ export function registerDesignCanvasHandlers<Event>(deps: {
               0,
               DESIGN_CANVAS_LIMITS.titleChars,
             );
-            groupId = makeId();
-            nextDoc = {
-              ...nextDoc,
-              frames: [
-                ...nextDoc.frames,
-                {
-                  id: groupId,
-                  kind: "group",
-                  title,
-                  x: 0,
-                  y: 0,
-                  w: 100,
-                  h: 100,
-                  pageId: view.pageId,
-                  createdBy: "aiden",
-                },
-              ],
-            };
+            const rows = Math.ceil(toCreate.length / cols);
+            const groupW = cols * maxW + Math.max(0, cols - 1) * GAP + 64;
+            const groupH = rows * maxH + Math.max(0, rows - 1) * GAP + 80;
+            const groupRes = placeFrame(
+              nextDoc,
+              {
+                kind: "group",
+                title,
+                w: groupW,
+                h: groupH,
+                pageId: view.pageId,
+                createdBy: "person",
+              },
+              canvasView(nextDoc, view),
+              makeId,
+            );
+            if ("error" in groupRes) {
+              outcome = { error: "full" };
+              throw UNCHANGED;
+            }
+            nextDoc = groupRes.doc;
+            groupId = groupRes.id;
+            const groupFrame = nextDoc.frames.find((f) => f.id === groupId)!;
+            anchorX = groupFrame.x + 32;
+            anchorY = groupFrame.y + 48;
           }
 
           for (const card of toCreate) {
@@ -1267,10 +1277,10 @@ export function registerDesignCanvasHandlers<Event>(deps: {
               width: card.width ?? COMPONENT_DEFAULT_VIEWPORT.width,
               height: card.height ?? COMPONENT_DEFAULT_VIEWPORT.height,
             };
-            const scale = fitAppScale(viewport, 0.5, DESIGN_CANVAS_LIMITS.maxSize);
+            const scale = fitAppScale(viewport, COMPONENT_FRAME_LIMITS.defaultScale, DESIGN_CANVAS_LIMITS.maxSize);
             const box = componentFrameBox(viewport, scale);
             const title = (card.title ?? card.exportName).slice(0, DESIGN_CANVAS_LIMITS.titleChars);
-            if (placedIdx === 0) {
+            if (placedIdx === 0 && !groupId) {
               const res = placeFrame(
                 nextDoc,
                 {
@@ -1282,7 +1292,6 @@ export function registerDesignCanvasHandlers<Event>(deps: {
                   viewport,
                   scale,
                   pageId: view.pageId,
-                  ...(groupId ? { groupId } : {}),
                   createdBy: "person",
                   ...box,
                 },
@@ -1299,7 +1308,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
               anchorX = firstFrame.x;
               anchorY = firstFrame.y;
             } else {
-              if (nextDoc.frames.length >= DESIGN_CANVAS_LIMITS.maxFrames) {
+              if (nextDoc.frames.length >= DESIGN_CANVAS_LIMITS.frames) {
                 break;
               }
               const col = placedIdx % cols;

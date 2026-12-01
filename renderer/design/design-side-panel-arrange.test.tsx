@@ -88,7 +88,7 @@ test("6a (m11): selecting a component card shows its Properties and loads its *.
     tab: "code",
     readSource: async (frameId) => {
       readIds.push(frameId);
-      return { text: "export function Primary() { return <button>Go</button>; }", version: 1 };
+      return { text: "export function Primary() { return <button>Go</button>; }", truncated: false };
     },
   });
   await act(async () => {

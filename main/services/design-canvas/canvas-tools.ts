@@ -177,7 +177,7 @@ const STYLES_ONE_PER_PAGE = "A Styles frame is one per app on a page; it's alrea
 const APP_DEFAULT_SCALE = 0.5;
 
 /** Default boxes, matching the canvas's Add menu and drawing tools. A text box's height follows its lines; a page's follows its design width. */
-const DEFAULT_BOX: Record<Exclude<PlacedKind, "connector" | "file" | "app" | "styles">, { w: number; h: number }> = {
+const DEFAULT_BOX: Record<Exclude<PlacedKind, "connector" | "file" | "app" | "styles" | "component">, { w: number; h: number }> = {
   image: { w: 320, h: 240 },
   note: { w: 240, h: 160 },
   group: { w: 640, h: 400 },
@@ -1553,8 +1553,8 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
     const cardsToPlace = matching.slice(0, MAX_PER_CALL);
     const duplicate = optionalBoolean(p.duplicate, "duplicate") === true;
     const given = (value: unknown) => value !== undefined && value !== null;
-    const customW = given(p.width) ? Math.min(COMPONENT_FRAME_LIMITS.maxWidth, Math.max(COMPONENT_FRAME_LIMITS.minWidth, Math.round(Number(p.width)))) : undefined;
-    const customH = given(p.height) ? Math.min(COMPONENT_FRAME_LIMITS.maxHeight, Math.max(COMPONENT_FRAME_LIMITS.minHeight, Math.round(Number(p.height)))) : undefined;
+    const customW = given(p.width) ? Math.min(COMPONENT_FRAME_LIMITS.maxViewport, Math.max(COMPONENT_FRAME_LIMITS.minWidth, Math.round(Number(p.width)))) : undefined;
+    const customH = given(p.height) ? Math.min(COMPONENT_FRAME_LIMITS.maxViewport, Math.max(COMPONENT_FRAME_LIMITS.minHeight, Math.round(Number(p.height)))) : undefined;
     if ((customW !== undefined && !Number.isFinite(customW)) || (customH !== undefined && !Number.isFinite(customH))) {
       throw new CanvasToolError("width and height must be finite numbers.");
     }
@@ -1946,7 +1946,7 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
             const look = drawnLook(kind, p);
             const shape = look.shape;
             const width = kind === "file" ? (designWidth(p.designWidth) ?? DESIGN_DEFAULT_FILE_WIDTH) : undefined;
-            const box = kind === "connector" ? { w: 1, h: 1 } : kind === "file" ? defaultFileBox(width) : DEFAULT_BOX[kind as Exclude<PlacedKind, "connector" | "file" | "app" | "styles">];
+            const box = kind === "connector" ? { w: 1, h: 1 } : kind === "file" ? defaultFileBox(width) : DEFAULT_BOX[kind as Exclude<PlacedKind, "connector" | "file" | "app" | "styles" | "component">];
             const givenW = optionalNumber(p.w, "w");
             const givenH = optionalNumber(p.h, "h");
             const w = givenW ?? box.w;

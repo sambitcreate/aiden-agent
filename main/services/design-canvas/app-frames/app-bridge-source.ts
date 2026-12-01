@@ -379,11 +379,23 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
     send("breakpoints", { widths });
   };
 
+  const reportEarlyCardError = () => {
+    try {
+      const early = window.__aidenLastCardError;
+      if (early && typeof early === "object" && !early.reportedAfterReady) {
+        early.reported = true;
+        early.reportedAfterReady = true;
+        report("error", early.message || "Error", early.stack || null);
+      }
+    } catch {}
+  };
+
   const postScroll = () => send("scroll", { x: window.scrollX || 0, y: window.scrollY || 0 });
   const onReady = () => {
     send("ready", {});
     postScroll();
     postBreakpoints();
+    reportEarlyCardError();
   };
   if (doc.readyState === "complete") onReady();
   else window.addEventListener("load", onReady, { once: true });

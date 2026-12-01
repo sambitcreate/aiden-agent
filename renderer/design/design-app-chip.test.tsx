@@ -789,7 +789,7 @@ test("6a (m6): Component cards menu section triggers start, stop, restart, retry
   cleanup();
   resetDesignAppChipForTests();
   const calls2 = installBotTestIpc({
-    "designApp:status:get": () => snapshot([status({ phase: "stopped" })]),
+    "designApp:status:get": () => snapshot([status({ phase: "stopped", problem: { problem: "consent-declined" } })]),
     "designApp:boardStatus:get": () => ({ workspaceId: "ws", boards: [boardStatus] }),
     "designApp:boardStop": () => ({ ...boardStatus, phase: "stopped", revision: 3 }),
     "designApp:boardRestart": () => ({ ...boardStatus, revision: 4 }),

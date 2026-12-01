@@ -594,6 +594,7 @@ function problemSentence(problem: DesignAppProblem): string {
         case "design-md":
           return "Aiden couldn't draft the design app's DESIGN.md, so nothing was written. Try again.";
       }
+      break;
     case "not-react":
       return "Component cards require a React app.";
     case "not-installed":

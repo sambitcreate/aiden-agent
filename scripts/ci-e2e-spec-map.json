@@ -809,6 +809,38 @@
       "renderer/lib/ipc",
       "tests/fixtures/design-live-app/",
       "tests/e2e/design-live-helpers.ts"
+    ],
+    "design-live-components.spec.ts": [
+      "renderer/shared/design-canvas/component-frame",
+      "renderer/shared/design-canvas/component-card-id",
+      "renderer/shared/design-canvas/schema",
+      "renderer/shared/design-canvas/element-chips",
+      "renderer/shared/design-app",
+      "renderer/design/design-board-client",
+      "renderer/design/component-card-picker",
+      "renderer/design/design-toolbar",
+      "renderer/design/design-app-consent",
+      "renderer/design/design-app-chip",
+      "renderer/design/design-app-logs",
+      "renderer/design/nodes/component-node",
+      "renderer/design/nodes/registry",
+      "renderer/design/design-canvas",
+      "renderer/design/design-side-panel",
+      "renderer/design/item-names",
+      "renderer/design/frame-search",
+      "renderer/design/use-design-canvas",
+      "main/services/design-canvas/components/",
+      "main/services/design-canvas/app-frames/",
+      "main/services/design-canvas/app-server/",
+      "main/services/design-canvas/canvas-tools",
+      "main/services/design-canvas/written-pages",
+      "main/services/design-canvas/store",
+      "main/services/design-canvas/skill",
+      "main/handlers/design-app",
+      "main/handlers/design-canvas",
+      "tests/fixtures/design-live-components/",
+      "tests/e2e/design-live-observer.ts",
+      "tests/e2e/design-live-helpers.ts"
     ]
   }
 }

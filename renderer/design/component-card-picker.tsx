@@ -15,9 +15,17 @@ export type ComponentCardsLoadAnswer =
   | { apps: { appRoot: string; label: string }[]; discovery: DesignComponentDiscovery }
   | { error: "unavailable" | "no-app" };
 
+export type ComponentCardsPlaceError =
+  | "unavailable"
+  | "no-app"
+  | "bad-component"
+  | "not-found"
+  | "full"
+  | "unsaved";
+
 export type ComponentCardsPlaceAnswer =
   | { placed: string[]; already: string[]; pageId: string; truncated?: boolean }
-  | { error: "unavailable" | "not-supported" | "unknown-root" | "bad-file" | "full" | "unsaved" };
+  | { error: ComponentCardsPlaceError };
 
 export type ComponentCardSource = {
   load(appRoot?: string): Promise<ComponentCardsLoadAnswer>;
@@ -29,11 +37,11 @@ export type ComponentCardSource = {
 /** The rows shown at most; past it, the person refines the filter. */
 export const COMPONENT_CARD_PICKER_ROWS = 200;
 
-const PLACE_ERRORS: Record<"unavailable" | "not-supported" | "unknown-root" | "bad-file" | "full" | "unsaved", string> = {
+const PLACE_ERRORS: Record<ComponentCardsPlaceError, string> = {
   unavailable: "Component cards can't be added right now.",
-  "not-supported": "This app doesn't support live component cards.",
-  "unknown-root": "That app isn't in this workspace any more.",
-  "bad-file": "That file isn't a readable component card file in this app.",
+  "no-app": "That app doesn't support live component cards.",
+  "bad-component": "That file isn't a valid component card file.",
+  "not-found": "That component card file or export wasn't found.",
   full: "This page is full. Remove a frame or use another page.",
   unsaved: "The canvas couldn't be saved, so the component cards weren't added. Try again in a moment.",
 };

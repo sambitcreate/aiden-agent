@@ -3603,6 +3603,7 @@ async function prepareGeneration(
     displayedHtmlArtifacts,
     placeCanvasArtifacts,
     placeWrittenRoute,
+    placeWrittenComponent,
     inspectWrittenPage,
     enteredCanvasTools,
     // On a /visualize turn and in design mode the visual tools are declared
@@ -4022,6 +4023,7 @@ export const llmClient = {
       displayedHtmlArtifacts,
       placeCanvasArtifacts,
       placeWrittenRoute,
+      placeWrittenComponent,
       inspectWrittenPage,
       enteredCanvasTools,
       preloadedOnDemandTools,

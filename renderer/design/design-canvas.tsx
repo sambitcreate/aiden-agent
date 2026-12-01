@@ -1122,7 +1122,13 @@ function LoadedDesignCanvas({
       },
       place: componentCardPlacer({
         flush,
-        place: (request) => designCanvasApi.placeComponents(chatId, request),
+        place: async (request) => {
+          const answer = await designCanvasApi.placeComponents(chatId, request);
+          if ("placed" in answer && (answer.placed.length > 0 || answer.already.length > 0)) {
+            void designAppApi.boardStart(chatId, request.appRoot).catch(() => {});
+          }
+          return answer;
+        },
         pageId: () => pageIdRef.current,
         viewSize: () => (viewSizeRef.current.w >= 1 && viewSizeRef.current.h >= 1 ? { ...viewSizeRef.current } : undefined),
       }),

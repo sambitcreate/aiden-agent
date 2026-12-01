@@ -166,7 +166,7 @@ test("every designApp handler refuses a subframe sender", async () => {
     await assert.rejects(Promise.resolve(invoke(channel, window.fromSubframe, ...args)), /Active renderer required/u, channel);
   }
   assert.equal(await invoke("designApp:consentAnswer", window.fromSubframe, "r1", "allow"), false);
-  assert.deepEqual(calls, []);
+  assert.equal(calls.length, 0);
 });
 
 test("status:get, start, stop, restart, choose and logs refuse a Bot chat, a missing chat and a chat whose workspace has no folder", async () => {
@@ -177,7 +177,7 @@ test("status:get, start, stop, restart, choose and logs refuse a Bot chat, a mis
       await assert.rejects(Promise.resolve(invoke(channel, window.fromMain, chatId, ...args.slice(1))), Error, `${channel} ${chatId}`);
     }
   }
-  assert.deepEqual(calls, []);
+  assert.equal(calls.length, 0);
 });
 
 test("start passes by person, the sender's document owner and the workspace permission", async () => {
@@ -265,7 +265,7 @@ test("malformed arguments are refused", async () => {
   for (const [channel, args] of bad) {
     await assert.rejects(Promise.resolve(invoke(channel, window.fromMain, ...args)), Error, `${channel} ${JSON.stringify(args)}`);
   }
-  assert.deepEqual(calls, []);
+  assert.equal(calls.length, 0);
 });
 
 test("Enter on Aiden's design-mode card starts the workspace's app for the answering window, only with the flag on", async () => {
@@ -296,7 +296,7 @@ test("running, connect and retry refuse a subframe, a Bot chat, a missing chat a
       await assert.rejects(Promise.resolve(invoke(channel, window.fromMain, chatId, ...args.slice(1))), Error, `${channel} ${chatId}`);
     }
   }
-  assert.deepEqual(calls, []);
+  assert.equal(calls.length, 0);
 });
 
 test("connect takes only a whole port from 1 to 65535 and a positive whole pid", async () => {
@@ -322,7 +322,7 @@ test("connect takes only a whole port from 1 to 65535 and a positive whole pid",
   for (const pick of bad) {
     await assert.rejects(Promise.resolve(invoke("designApp:connect", window.fromMain, "site-chat", pick)), Error, JSON.stringify(pick));
   }
-  assert.deepEqual(calls, []);
+  assert.equal(calls.length, 0);
   await invoke("designApp:connect", window.fromMain, "site-chat", { port: 65_535, pid: 1 });
   assert.equal(calls.length, 1);
 });
@@ -333,7 +333,7 @@ test("retry checks the app root like restart", async () => {
   for (const root of [undefined, 5, "", "../x", "/etc", "apps/../x", "apps\\web"]) {
     await assert.rejects(Promise.resolve(invoke("designApp:retry", window.fromMain, "site-chat", root)), Error, String(root));
   }
-  assert.deepEqual(calls, []);
+  assert.equal(calls.length, 0);
 });
 
 test("connect and retry pass by person, the sender's document owner and the workspace permission; running returns the scan", async () => {
@@ -397,7 +397,7 @@ test("3d: a page id that isn't on screen, or a chat not in design mode, is refus
   for (const bad of [undefined, {}, { pageId: 3 }, { pageId: "" }, { pageId: "x".repeat(201) }, "page-1"]) {
     await assert.rejects(Promise.resolve(invoke("designApp:scaffold", window.fromMain, "site-chat", bad)), Error, JSON.stringify(bad));
   }
-  assert.deepEqual(calls, []);
+  assert.equal(calls.length, 0);
 });
 
 test("3d: the service's own answers resolve, a refused offer and a declined card included", async () => {
@@ -427,7 +427,7 @@ test("6a (S413): board and component channels require live enabled and forward p
   registerDesignAppHandlers({
     enabled: () => enabled,
     handle: (ch, h) => handlers.set(ch, h),
-    owner: (event) => rendererDocumentOwner(event, () => new Error("Active renderer required.")),
+    owner: (event) => rendererDocumentOwner(event as never, () => new Error("Active renderer required.")),
     getChat: async (chatId) => CHATS[chatId] ?? null,
     workspace: async (workspaceId) => (workspaceId === "site" ? { id: "site", folderPath: "/Users/person/site", permission: "ask" } : undefined),
     servers: {} as never,
@@ -479,7 +479,7 @@ test("6a (S413): board and component channels require live enabled and forward p
   ] as const) {
     await assert.rejects(Promise.resolve(handlers.get(ch)!(window.fromMain, ...args)), /not available/u, `${ch} refused when live off`);
   }
-  assert.deepEqual(calls, []);
+  assert.equal(calls.length, 0);
 
   // Flag on forwards all 7 channels
   enabled = true;

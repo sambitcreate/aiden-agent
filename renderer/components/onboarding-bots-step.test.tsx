@@ -370,12 +370,12 @@ test("OnboardingFlow threads designLive through to the Design Mode tour tile on 
   const offTile = document.querySelector<HTMLElement>('[data-onboarding-feature="designMode"]');
   assert.ok(offTile, "Design Mode tile renders when designLive is off");
   assert.match(offTile.getAttribute("aria-label") ?? "", /notes, shapes, flows, images, and static files/u);
-  assert.doesNotMatch(offTile.getAttribute("aria-label") ?? "", /routes live|localhost only/u);
+  assert.doesNotMatch(offTile.getAttribute("aria-label") ?? "", /routes.*live|component cards|localhost only/u);
   cleanup();
 
   mountOnboarding({ bots: [], botsCapability: false, platform: "darwin", designMode: true, designLive: true });
   await screen.findByRole("heading", { name: tourHeading });
   const liveTile = document.querySelector<HTMLElement>('[data-onboarding-feature="designMode"]');
   assert.ok(liveTile, "Design Mode tile renders when designLive is on");
-  assert.match(liveTile.getAttribute("aria-label") ?? "", /routes live.*localhost only/u);
+  assert.match(liveTile.getAttribute("aria-label") ?? "", /routes and component cards live.*localhost only/u);
 });

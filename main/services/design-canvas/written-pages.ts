@@ -18,6 +18,7 @@ import { placeAppVariant, variantRootOf } from "../../../renderer/shared/design-
 import { placeFrame, refitGroups } from "../../../renderer/shared/design-canvas/placement.js";
 import {
   COMPONENT_DEFAULT_VIEWPORT,
+  COMPONENT_FRAME_LIMITS,
   componentCardKey,
   componentFrameBox,
   isComponentCanvasFile,
@@ -721,30 +722,11 @@ export function placeWrittenComponentCards(
 
   let next = doc;
   const placedIds: string[] = [];
-  let groupId: string | undefined;
-  if (pending.length > 1) {
-    const sameFile = pending.every((c) => c.componentFile === pending[0]!.componentFile && c.appRoot === pending[0]!.appRoot);
-    if (sameFile) {
-      groupId = newId();
-      const title = (pending[0]!.groupTitle ?? pending[0]!.componentFile.split("/").pop()?.replace(/\.canvas\.[tj]sx$/iu, "") ?? "Components").slice(
-        0,
-        DESIGN_CANVAS_LIMITS.titleChars,
-      );
-      next = {
-        ...next,
-        frames: [
-          ...next.frames,
-          { id: groupId, kind: "group", title, x: 0, y: 0, w: 100, h: 100, pageId, createdBy: "aiden" },
-        ],
-      };
-    }
-  }
-
   let maxW = 0;
   let maxH = 0;
   for (const card of pending) {
     const vp = { width: card.width ?? COMPONENT_DEFAULT_VIEWPORT.width, height: card.height ?? COMPONENT_DEFAULT_VIEWPORT.height };
-    const sc = fitAppScale(vp, 0.5, DESIGN_CANVAS_LIMITS.maxSize);
+    const sc = fitAppScale(vp, COMPONENT_FRAME_LIMITS.defaultScale, DESIGN_CANVAS_LIMITS.maxSize);
     const bx = componentFrameBox(vp, sc);
     if (bx.w > maxW) maxW = bx.w;
     if (bx.h > maxH) maxH = bx.h;
@@ -754,15 +736,41 @@ export function placeWrittenComponentCards(
   const GAP = 32;
   let anchorX = 0;
   let anchorY = 0;
+  let groupId: string | undefined;
+  if (pending.length > 1) {
+    const sameFile = pending.every((c) => c.componentFile === pending[0]!.componentFile && c.appRoot === pending[0]!.appRoot);
+    if (sameFile) {
+      const title = (pending[0]!.groupTitle ?? pending[0]!.componentFile.split("/").pop()?.replace(/\.canvas\.[tj]sx$/iu, "") ?? "Components").slice(
+        0,
+        DESIGN_CANVAS_LIMITS.titleChars,
+      );
+      const rows = Math.ceil(pending.length / cols);
+      const groupW = cols * maxW + Math.max(0, cols - 1) * GAP + 64;
+      const groupH = rows * maxH + Math.max(0, rows - 1) * GAP + 80;
+      const groupPlaced = placeFrame(
+        next,
+        { kind: "group", title, w: groupW, h: groupH, pageId, createdBy: "aiden" },
+        canvasView(next, view ?? { pageId, viewport: DESIGN_FRESH_VIEWPORT }),
+        newId,
+      );
+      if (!("error" in groupPlaced)) {
+        next = groupPlaced.doc;
+        groupId = groupPlaced.id;
+        const gf = next.frames.find((f) => f.id === groupId)!;
+        anchorX = gf.x + 32;
+        anchorY = gf.y + 48;
+      }
+    }
+  }
 
   for (let i = 0; i < pending.length; i += 1) {
     const card = pending[i]!;
     const vp = { width: card.width ?? COMPONENT_DEFAULT_VIEWPORT.width, height: card.height ?? COMPONENT_DEFAULT_VIEWPORT.height };
-    const sc = fitAppScale(vp, 0.5, DESIGN_CANVAS_LIMITS.maxSize);
+    const sc = fitAppScale(vp, COMPONENT_FRAME_LIMITS.defaultScale, DESIGN_CANVAS_LIMITS.maxSize);
     const bx = componentFrameBox(vp, sc);
     const title = (card.title ?? card.exportName).slice(0, DESIGN_CANVAS_LIMITS.titleChars);
 
-    if (i === 0) {
+    if (i === 0 && !groupId) {
       const placed = placeFrame(
         next,
         {
@@ -774,7 +782,6 @@ export function placeWrittenComponentCards(
           viewport: vp,
           scale: sc,
           pageId,
-          ...(groupId ? { groupId } : {}),
           createdBy: "aiden",
           ...bx,
         },
@@ -830,15 +837,15 @@ export async function placeWrittenComponentsOnCanvas(input: {
   workspaceId?: string;
   shouldSave?: () => Promise<boolean> | boolean;
   store: Pick<DesignChatCanvases, "update" | "workspaceIdOf">;
-  pages: DesignTurnPages;
+  pages: Pick<DesignTurnPages, "resolver" | "show">;
   broadcast(update: DesignCanvasUpdated): void;
   newId: () => string;
-  pendingEntry?: PendingEntries;
-  isLive?: IsChatLive;
+  pendingEntry?(): Promise<void>;
+  isLive?(chatIds: string[], workspaceId: string): Promise<Set<string>>;
 }): Promise<{ frameIds: string[]; pageId?: string; focusId?: number }> {
-  await input.pendingEntry?.wait(input.chatId);
+  await input.pendingEntry?.();
   if (input.cards.length === 0) return { frameIds: [] };
-  const shouldSave = input.shouldSave ?? (() => true);
+  const shouldSave = async (): Promise<boolean> => Boolean(await (input.shouldSave ? input.shouldSave() : true));
   if (!(await shouldSave())) return { frameIds: [] };
   const workspaceId = input.workspaceId ?? (await input.store.workspaceIdOf(input.chatId));
   if (workspaceId === null) return { frameIds: [] };

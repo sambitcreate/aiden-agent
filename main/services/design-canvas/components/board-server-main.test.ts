@@ -20,7 +20,6 @@ async function tempDir(prefix: string): Promise<string> {
 
 function makeFakeOwner() {
   return {
-    kind: "window" as const,
     id: 1,
     documentId: "doc-1",
     isDestroyed: () => false,
@@ -89,10 +88,12 @@ test("never auto-starts, checks pre-card refusals, persists board consent, track
 
   const detectedApp: DetectedApp = {
     root: ".",
+    kind: "web",
+    reason: "ok",
     installRoot: ".",
     framework: "vite",
-    frameworkLabel: "Vite",
     script: "dev",
+    scripts: ["dev"],
     usesReact: true,
     installed: true,
     packageManager: { name: "npm", source: "lockfile", lockfile: "package-lock.json", lockfileLevelsUp: 0 },
@@ -104,13 +105,15 @@ test("never auto-starts, checks pre-card refusals, persists board consent, track
         const id = `board-job-${nextJobId++}`;
         const view: DesignJobView = {
           id,
-          chatId: input.chatId,
           workspaceId: input.workspaceId,
-          command: input.command,
-          status: "running",
+          command: input.display,
+          description: input.description,
+          cwd: input.cwd,
+          state: "running",
           startedAt: now,
+          outputBytes: 0,
           exitCode: null,
-        } as DesignJobView;
+        } as unknown as DesignJobView;
         jobs.set(id, { view, tail: `AIDEN_BOARD_READY {"origin":"http://127.0.0.1:5174","port":5174}\n` });
         socketReplies.set(id, { ok: true, sockets: [{ address: "127.0.0.1", port: 5174 }] });
         return view;
@@ -118,7 +121,7 @@ test("never auto-starts, checks pre-card refusals, persists board consent, track
       async stopDesign(jobId) {
         stoppedJobs.push(jobId);
         const rec = jobs.get(jobId)!;
-        rec.view = { ...rec.view, status: "stopped" } as DesignJobView;
+        rec.view = { ...rec.view, state: "stopped" } as DesignJobView;
         return rec.view;
       },
       getDesign(jobId) {
@@ -173,8 +176,8 @@ test("never auto-starts, checks pre-card refusals, persists board consent, track
         };
       },
     },
-    workspace: async () => ({ id: "ws-1", path: ws, permission: "write" as const }),
-    gate: { admit: async () => ({ release() {}, signal: new AbortController().signal }) as never },
+    workspace: async () => ({ id: "ws-1", path: ws, permission: "full" as const }),
+    gate: { admit: () => ({ release() {}, signal: new AbortController().signal }) },
     recoveryReady: Promise.resolve(true),
     launchEnv: () => ({ env: { PATH: "/usr/bin" }, providerKeys: ["OPENAI_API_KEY"] }),
     userDataDir: () => userData,
@@ -218,7 +221,7 @@ test("never auto-starts, checks pre-card refusals, persists board consent, track
 
   // Presence drops to 0 -> stops after 60s grace (injected clock, n1)
   visibleCount = 0;
-  presenceListener?.("ws-1", 0);
+  (presenceListener as ((ws: string, count: number) => void) | null)?.("ws-1", 0);
   await advance(59_000);
   assert.equal(server.statusOf("ws-1", ".")?.phase, "running");
   await advance(1_500);

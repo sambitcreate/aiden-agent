@@ -508,8 +508,7 @@ export const designBoardServers = createDesignBoardServers({
     return () => designJobListeners.delete(listener);
   },
   detect: (workspaceRoot) => detectWebApp(workspaceRoot, { stopAt: os.homedir(), homeDir: os.homedir() }),
-  resolveRuntime: (workspaceRoot, detectedApp) =>
-    resolveBoardRuntime(workspaceRoot, detectedApp, { isPackaged: app.isPackaged, env: process.env }),
+  resolveRuntime: (workspaceRoot, detectedApp) => resolveBoardRuntime(workspaceRoot, detectedApp),
   fingerprint: readBoardSurface,
   discoverSetup: async (workspaceRoot, appRoot) => {
     const res = await designComponentDiscovery.discover(workspaceRoot, appRoot, { refresh: true });

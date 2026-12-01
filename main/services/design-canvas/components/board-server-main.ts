@@ -32,7 +32,7 @@ import {
 } from "../app-server/app-consent.js";
 import { exposedSockets, lastLines, launchEnvironment } from "../app-server/app-launch-core.js";
 import type { DesignAppRecords } from "../app-server/app-records.js";
-import type { DetectedApp, WebAppDetection } from "../app-server/app-server-core.js";
+import { FRAMEWORKS, type DetectedApp, type WebAppDetection } from "../app-server/app-server-core.js";
 import {
   DESIGN_APP_EXPOSURE_FAILURES,
   DESIGN_APP_LOG_MAX_BYTES,
@@ -129,6 +129,7 @@ export interface DesignBoardServers {
   /** Running board roots for save-watch syncing (m5). */
   runningRoots(workspaceId: string): Array<{ appRoot: string; since: number }>;
   onChange(listener: (snapshot: DesignBoardSnapshot) => void): () => void;
+  onStatus(listener: (snapshot: DesignBoardSnapshot) => void): () => void;
   forgetWorkspace(workspaceId: string): Promise<void>;
   stopAll(): Promise<void>;
   dispose(): void;
@@ -156,6 +157,11 @@ type BoardState = {
 };
 
 const keyOf = (workspaceId: string, appRoot: string) => `${workspaceId}\u0000${appRoot}`;
+
+function boardFrameworkLabel(app: Pick<DetectedApp, "framework" | "mock">): string {
+  if (app.mock) return "Design app";
+  return FRAMEWORKS.find((spec) => spec.id === app.framework)?.label ?? "Vite";
+}
 
 function parseReadyOrigin(tail: string): { origin: string; port: number } | null {
   const lines = tail.split(/\r?\n/u);
@@ -343,7 +349,7 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
   const unsubJobs = deps.onJobChange((view) => {
     const state = [...boards.values()].find((b) => b.jobId === view.id);
     if (!state) return;
-    if (view.status !== "running") {
+    if (view.state !== "running") {
       const rawTail = deps.jobs.designTail(view.id);
       const tail = lastLines(rawTail, TAIL_LINES, TAIL_CHARS);
       const parsedProblem = parseBoardError(rawTail);
@@ -402,13 +408,14 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
     if (!(await deps.recoveryReady)) return refuse({ problem: "recovery-failed" });
 
     const ws = await deps.workspace(input.workspaceId);
-    if (!ws?.path || ws.permission === "none" || ws.permission === "read") return refuse({ problem: "no-access" });
+    if (!ws?.path || ws.permission === "none" || ws.permission === "read-only") return refuse({ problem: "no-access" });
 
     const detection = await deps.detect(ws.path);
     const app = detection.apps.find((entry) => entry.root === input.appRoot);
     if (!app) return refuse({ problem: "not-web" });
+    const fwLabel = boardFrameworkLabel(app);
     state.framework = app.framework;
-    state.frameworkLabel = app.frameworkLabel;
+    state.frameworkLabel = fwLabel;
 
     // Pre-card runtime + Node + setup checks (S407, S409, S412)
     const runtime = await deps.resolveRuntime(ws.path, app);
@@ -429,8 +436,9 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
     const existingConsent = await deps.records.boardConsentOf(input.workspaceId, input.appRoot);
     const needsConsent = !existingConsent || existingConsent.fingerprint !== surface.fingerprint;
     if (needsConsent) {
+      const isRemoteOwner = input.owner?.kind === "remote";
       if (!isDesktopOwner(input.owner)) {
-        return refuse({ problem: input.owner?.kind === "remote" ? "desktop-only" : "consent-unavailable" });
+        return refuse({ problem: isRemoteOwner ? "desktop-only" : "consent-unavailable" });
       }
       setState(state, { phase: "consent", problem: undefined });
       const answer = await deps.consent.request({
@@ -444,7 +452,7 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
           workspaceId: input.workspaceId,
           appRoot: input.appRoot,
           ...(surface.packageName ? { packageName: surface.packageName } : {}),
-          frameworkLabel: app.frameworkLabel,
+          frameworkLabel: fwLabel,
           reason: existingConsent ? "changed" : "first",
           runtime: "app-vite",
           runCommand: `node design-board-runner.mjs (Vite ${runtime.viteMajor})`,
@@ -470,8 +478,12 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
 
     if (!(await dirsUnchanged(surface.dirs))) return refuse({ problem: "interrupted" });
 
-    const admission = await deps.gate.admit(input.workspaceId, "write").catch(() => null);
-    if (!admission) return refuse({ problem: "no-access" });
+    let admission: { signal: AbortSignal; release(): void };
+    try {
+      admission = deps.gate.admit(input.workspaceId);
+    } catch {
+      return refuse({ problem: "no-access" });
+    }
 
     try {
       const sticky = await deps.records.boardPortOf(input.workspaceId, input.appRoot);
@@ -503,15 +515,14 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
       let job: DesignJobView;
       try {
         job = deps.jobs.startDesign({
-          chatId: input.chatId,
           workspaceId: input.workspaceId,
-          command: `${runtime.node} ${deps.runnerPath()} --config ${configFile}`,
-          executable: runtime.node,
-          args: [deps.runnerPath(), "--config", configFile],
+          appRoot: input.appRoot,
           cwd: surface.dirs.app,
+          argv: { file: runtime.node, args: [deps.runnerPath(), "--config", configFile] },
+          display: `node design-board-runner.mjs (Vite ${runtime.viteMajor})`,
+          description: `Component board (${input.appRoot})`,
           env,
-          label: `Component board (${input.appRoot})`,
-        } as never);
+        });
       } catch (error) {
         await cleanupConfigFile(state);
         if (error instanceof BackgroundJobLimitError) return refuse({ problem: "job-limit" });
@@ -528,7 +539,7 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
         }
         const currentJob = deps.jobs.getDesign(job.id);
         const rawTail = deps.jobs.designTail(job.id);
-        if (!currentJob || currentJob.status !== "running") {
+        if (!currentJob || currentJob.state !== "running") {
           const errProb = parseBoardError(rawTail);
           return setState(state, {
             phase: "crashed",
@@ -623,6 +634,12 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
         .map((b) => ({ appRoot: b.appRoot, since: b.since }));
     },
     onChange(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    onStatus(listener) {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);

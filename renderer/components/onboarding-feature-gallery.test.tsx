@@ -141,7 +141,7 @@ test("the Design Mode tile shows live route frames and inspector art, adapts whe
     assert.ok(tile, `design mode is part of the ${osPlatform} tour`);
     const label = tile.getAttribute("aria-label") ?? "";
     assert.match(label, /^Design Mode\. Turn a chat into a design canvas/u);
-    assert.match(label, /routes live.*localhost only.*approval/u);
+    assert.match(label, /routes and component cards live.*localhost only.*approval/u);
     assert.match(label, /inspect real values and tokens/u);
     assert.match(label, /compare directions.*adopt one/u);
     assert.equal(tile.querySelectorAll("img").length, 0, "the canvas is code-drawn");

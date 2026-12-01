@@ -9,7 +9,6 @@ import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
 import test from "node:test";
-import { pathToFileURL } from "node:url";
 import {
   assertListeningLoopback,
   assertResolvedBoardConfig,
@@ -136,10 +135,15 @@ test("assertListeningLoopback refuses tls.Server and non-127.0.0.1 addresses (R3
   assert.deepEqual(assertListeningLoopback(ok as never, 5174), { host: "127.0.0.1", port: 5174 });
 });
 
+async function httpGet(url: string): Promise<{ status: number; body: string }> {
+  const res = await fetch(url, { headers: { connection: "close" } });
+  return { status: res.status, body: await res.text() };
+}
+
 test("real Vite with hostile plugins (basic-ssl, host/proxy, cacheDir, order:pre mw, post-hook unshift, load:pre) + hidden cacheDir + load refusal (M-A, M-B, R3 note 2)", async (t) => {
   const root = await tempDir("aiden-board-hostile-");
   t.after(async () => {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   });
 
   const ws = path.join(root, "ws");
@@ -229,62 +233,62 @@ export default {
     entries: ["src/Button.canvas.tsx", ".aiden/canvas/setup.tsx"],
   };
   const started = await startBoardViteServer(opts);
-  t.after(async () => {
+  try {
+    assert.equal(started.host, "127.0.0.1");
+    assert.ok(started.port > 0);
+    const origin = `http://127.0.0.1:${started.port}`;
+
+    // Card HTML endpoint
+    const cardRes = await httpGet(`${origin}/__aiden/card?file=${encodeURIComponent("src/Button.canvas.tsx")}&export=Primary`);
+    assert.equal(cardRes.status, 200);
+    const cardHtml = cardRes.body;
+    assert.match(cardHtml, /@vite\/client/u);
+    assert.match(cardHtml, /__aiden\/card-entry/u);
+
+    // Invalid export -> 400, missing file -> 404
+    assert.equal((await httpGet(`${origin}/__aiden/card?file=src/Button.canvas.tsx&export=bad`)).status, 400);
+    assert.equal((await httpGet(`${origin}/__aiden/card?file=src/Missing.canvas.tsx&export=Primary`)).status, 404);
+
+    // Guard blocks /.env, api_secret.json, .aiden/hooks.json, .aiden/canvas/.env despite ALL hostile middlewares
+    assert.equal((await httpGet(`${origin}/.env`)).status, 403);
+    assert.equal((await httpGet(`${origin}/api_secret.json`)).status, 403);
+    assert.equal((await httpGet(`${origin}/.aiden/hooks.json`)).status, 403);
+    assert.equal((await httpGet(`${origin}/.aiden/canvas/.env`)).status, 403);
+
+    // Setup & card module & hidden Linux cacheDir pre-bundled dep serve 200
+    assert.equal((await httpGet(`${origin}/.aiden/canvas/setup.tsx`)).status, 200);
+    const modRes = await httpGet(`${origin}/src/Button.canvas.tsx`);
+    assert.equal(modRes.status, 200);
+    const modBody = modRes.body;
+    const depMatch = modBody.match(/from\s+"([^"]*\/deps\/[^"]+)"/u);
+    if (depMatch) {
+      assert.equal((await httpGet(`${origin}${depMatch[1]}`)).status, 200, "hidden ~/.config cacheDir dep serves 200");
+    }
+
+    // load(id) hook with order:"pre" beats hostile-pre-load and refuses api_secret.json?raw and .env?raw
+    const wsReal = await (await import("node:fs/promises")).realpath(ws);
+    await assert.rejects(
+      started.server.transformRequest(`/@fs/${path.join(wsReal, "api_secret.json")}?raw`),
+      /refuses to load|Denied/u,
+    );
+    await assert.rejects(
+      started.server.transformRequest(`/@fs/${path.join(wsReal, ".env")}?raw`),
+      /refuses to load|Denied/u,
+    );
+
+    // Repo cache dirs were NEVER written
+    const fsSync = await import("node:fs");
+    assert.equal(fsSync.existsSync(path.join(wsReal, ".repo-vite-cache")), false);
+    assert.equal(fsSync.existsSync(path.join(wsReal, ".repo-vite-cache-2")), false);
+  } finally {
     await started.close();
-  });
-
-  assert.equal(started.host, "127.0.0.1");
-  assert.ok(started.port > 0);
-  const origin = `http://127.0.0.1:${started.port}`;
-
-  // Card HTML endpoint
-  const cardRes = await fetch(`${origin}/__aiden/card?file=${encodeURIComponent("src/Button.canvas.tsx")}&export=Primary`);
-  assert.equal(cardRes.status, 200);
-  const cardHtml = await cardRes.text();
-  assert.match(cardHtml, /@vite\/client/u);
-  assert.match(cardHtml, /__aiden\/card-entry/u);
-
-  // Invalid export -> 400, missing file -> 404
-  assert.equal((await fetch(`${origin}/__aiden/card?file=src/Button.canvas.tsx&export=bad`)).status, 400);
-  assert.equal((await fetch(`${origin}/__aiden/card?file=src/Missing.canvas.tsx&export=Primary`)).status, 404);
-
-  // Guard blocks /.env, api_secret.json, .aiden/hooks.json, .aiden/canvas/.env despite ALL hostile middlewares
-  assert.equal((await fetch(`${origin}/.env`)).status, 403);
-  assert.equal((await fetch(`${origin}/api_secret.json`)).status, 403);
-  assert.equal((await fetch(`${origin}/.aiden/hooks.json`)).status, 403);
-  assert.equal((await fetch(`${origin}/.aiden/canvas/.env`)).status, 403);
-
-  // Setup & card module & hidden Linux cacheDir pre-bundled dep serve 200
-  assert.equal((await fetch(`${origin}/.aiden/canvas/setup.tsx`)).status, 200);
-  const modRes = await fetch(`${origin}/src/Button.canvas.tsx`);
-  assert.equal(modRes.status, 200);
-  const modBody = await modRes.text();
-  const depMatch = modBody.match(/from\s+"([^"]*\/deps\/[^"]+)"/u);
-  if (depMatch) {
-    assert.equal((await fetch(`${origin}${depMatch[1]}`)).status, 200, "hidden ~/.config cacheDir dep serves 200");
   }
-
-  // load(id) hook with order:"pre" beats hostile-pre-load and refuses api_secret.json?raw and .env?raw
-  const wsReal = await (await import("node:fs/promises")).realpath(ws);
-  await assert.rejects(
-    started.server.transformRequest(`/@fs/${path.join(wsReal, "api_secret.json")}?raw`),
-    /refuses to load|Denied/u,
-  );
-  await assert.rejects(
-    started.server.transformRequest(`/@fs/${path.join(wsReal, ".env")}?raw`),
-    /refuses to load|Denied/u,
-  );
-
-  // Repo cache dirs were NEVER written
-  const fsSync = await import("node:fs");
-  assert.equal(fsSync.existsSync(path.join(wsReal, ".repo-vite-cache")), false);
-  assert.equal(fsSync.existsSync(path.join(wsReal, ".repo-vite-cache-2")), false);
 });
 
 test("post-createServer assertion catches a user configResolved { order: 'post' } tampering proxy/https (R3 note 2)", async (t) => {
   const root = await tempDir("aiden-board-tamper-");
   t.after(async () => {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   });
   const ws = path.join(root, "ws");
   const cacheDir = path.join(root, "cache");
@@ -342,7 +346,7 @@ test("post-createServer assertion catches a user configResolved { order: 'post' 
 test("Remix / React Router fixture with stripped framework plugin and NO @vitejs/plugin-react renders via built-in JSX dev transform with source mapping (R3 note 1)", async (t) => {
   const root = await tempDir("aiden-board-remix-");
   t.after(async () => {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   });
   const ws = path.join(root, "ws");
   const cacheDir = path.join(root, "cache");
@@ -384,16 +388,16 @@ test("Remix / React Router fixture with stripped framework plugin and NO @vitejs
     port: 0,
     entries: ["src/Button.canvas.tsx"],
   });
-  t.after(async () => {
+  try {
+    const origin = `http://127.0.0.1:${started.port}`;
+    const cardRes = await httpGet(`${origin}/__aiden/card?file=${encodeURIComponent("src/Button.canvas.tsx")}&export=Primary`);
+    assert.equal(cardRes.status, 200, "card HTML serves without @vitejs/plugin-react");
+
+    const transformed = await started.server.transformRequest("/src/Button.tsx");
+    assert.ok(transformed && transformed.code, "Button.tsx transformed via Vite built-in automatic JSX dev transform");
+    assert.match(transformed.code, /jsxDEV/u, "automatic dev JSX runtime used (preserves React 19 _debugStack / file:line)");
+    assert.ok(transformed.map && transformed.map.sources?.some((s: string) => s.includes("Button.tsx")), "sourcemap maps back to Button.tsx");
+  } finally {
     await started.close();
-  });
-
-  const origin = `http://127.0.0.1:${started.port}`;
-  const cardRes = await fetch(`${origin}/__aiden/card?file=${encodeURIComponent("src/Button.canvas.tsx")}&export=Primary`);
-  assert.equal(cardRes.status, 200, "card HTML serves without @vitejs/plugin-react");
-
-  const transformed = await started.server.transformRequest("/src/Button.tsx");
-  assert.ok(transformed && transformed.code, "Button.tsx transformed via Vite built-in automatic JSX dev transform");
-  assert.match(transformed.code, /jsxDEV/u, "automatic dev JSX runtime used (preserves React 19 _debugStack / file:line)");
-  assert.ok(transformed.map && transformed.map.sources?.some((s: string) => s.includes("Button.tsx")), "sourcemap maps back to Button.tsx");
+  }
 });

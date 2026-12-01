@@ -747,8 +747,10 @@ test("6a (S399, m9): design_app components is read-only with data fence, and boa
     }),
   });
 
-  const invoke = async (args: Record<string, unknown>) =>
-    JSON.parse((await tool.execute("call-1", args, undefined)).content[0]!.text as string) as Record<string, unknown>;
+  const invoke = async (args: Record<string, unknown>) => {
+    const first = (await tool.execute("call-1", args, undefined)).content[0]!;
+    return JSON.parse("text" in first ? first.text : "") as Record<string, unknown>;
+  };
 
   const comps = await invoke({ action: "components" });
   assert.equal(comps.status, "components");

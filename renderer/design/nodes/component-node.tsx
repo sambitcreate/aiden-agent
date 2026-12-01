@@ -58,7 +58,7 @@ import { APP_FRAME_ENTERED_ATTRIBUTE, holdAppFrameFocusGuard } from "../app-fram
 import { boardStatusFor, useDesignBoardSnapshot } from "../design-board-client";
 import { pageGeometry } from "../frame-geometry";
 import { deliverFrameEvent, deliverFrameReply, registerFrameProbe, type FrameProbe } from "../frame-probe";
-import { captureFrameSnapshot, useFrameSnapshot } from "../frame-snapshots";
+import { captureFrameSnapshot, designFrameSnapshots, useFrameSnapshot } from "../frame-snapshots";
 import { AppFrameCard } from "./app-node";
 import { useDesignNodeContext } from "./design-node-context";
 import { AppFrameResizers, FrameSkeleton, useRetiringFrame } from "./frame-parts";
@@ -290,55 +290,73 @@ export function ComponentNodeView({
     });
   }, [frame.id, mountToken, ctx.chatId, cardPath]);
 
-  // Listen to bridge postMessages from this iframe (ready, error, reply, event).
+  // Listen to bridge postMessages from this iframe (ready, error, hmr, replies, events).
   React.useEffect(() => {
     if (!mountedOrigin || !iframeSrc) return;
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== mountedOrigin) return;
       const win = iframeRef.current?.contentWindow;
       if (!win || event.source !== win) return;
-      const msg = parseAppBridgeMessage(event.data);
+      const msg = parseAppBridgeMessage(event.data, event.origin);
       if (!msg) return;
-      if (msg.type === "ready") {
-        pageLoadsRef.current += 1;
-        setReadySrc(iframeSrc);
-        noteFrameSignal(frame.id, "ready", performance.now());
-        if (frame.colorScheme === "dark") {
-          postToAppPage(win, mountedOrigin, { type: "set-scheme", dark: true });
+      switch (msg.type) {
+        case "ready":
+          pageLoadsRef.current += 1;
+          setReadySrc(iframeSrc);
+          noteFrameSignal(frame.id, "ready", performance.now());
+          if (frame.colorScheme === "dark") {
+            postToAppPage(win, mountedOrigin, { type: "set-scheme", dark: true });
+          }
+          deliverFrameEvent(frame.id, { type: "ready", pageKey: `${iframeSrc}#${pageLoadsRef.current}` });
+          return;
+        case "error": {
+          const err: Extract<DesignAppFrameError, { origin: "page" }> = {
+            origin: "page",
+            kind: msg.kind,
+            message: msg.message,
+            ...(msg.at ? { at: msg.at } : {}),
+            more: 0,
+          };
+          notePageError(frame.id, err, performance.now());
+          deliverFrameEvent(frame.id, { type: "error", error: err });
+          void designCanvasApi.reportAppFrameError(ctx.chatId, {
+            frameId: frame.id,
+            route: cardPath,
+            error: { origin: "page", message: msg.message, ...(msg.at ? { at: msg.at } : {}) },
+          });
+          return;
         }
-        return;
-      }
-      if (msg.type === "error") {
-        const err: Extract<DesignAppFrameError, { origin: "page" }> = {
-          origin: "page",
-          kind: msg.kind,
-          message: msg.message,
-          ...(msg.at ? { at: msg.at } : {}),
-          more: 0,
-        };
-        notePageError(frame.id, err, performance.now());
-        void designCanvasApi.reportAppFrameError(ctx.chatId, {
-          frameId: frame.id,
-          route: cardPath,
-          error: { origin: "page", message: msg.message, ...(msg.at ? { at: msg.at } : {}) },
-        });
-        return;
-      }
-      if (msg.type === "hmr") {
-        noteFrameSignal(frame.id, "hmr", performance.now());
-        return;
-      }
-      if (msg.type === "reply") {
-        deliverFrameReply(frame.id, msg);
-        return;
-      }
-      if (msg.type === "event") {
-        deliverFrameEvent(frame.id, msg);
+        case "hmr":
+          noteFrameSignal(frame.id, "hmr", performance.now());
+          deliverFrameEvent(frame.id, { type: "hmr" });
+          return;
+        case "settled":
+        case "inspected":
+        case "measured":
+        case "source":
+        case "picked":
+        case "anchors":
+        case "tokens":
+        case "scanned":
+          deliverFrameReply(frame.id, `${iframeSrc}#${pageLoadsRef.current}`, msg);
+          return;
+        case "scroll":
+          deliverFrameEvent(frame.id, { type: "scroll", x: msg.x, y: msg.y });
+          return;
+        case "edit-start":
+          deliverFrameEvent(frame.id, { type: "edit-start", pageKey: `${iframeSrc}#${pageLoadsRef.current}`, message: msg });
+          return;
+        case "edit-end":
+          deliverFrameEvent(frame.id, { type: "edit-end", pageKey: `${iframeSrc}#${pageLoadsRef.current}`, message: msg });
+          return;
+        case "escape":
+          if (entered) ctx.leave(frame.id);
+          return;
       }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [mountedOrigin, iframeSrc, frame.id, frame.colorScheme, ctx.chatId, cardPath]);
+  }, [mountedOrigin, iframeSrc, frame.id, frame.colorScheme, ctx, cardPath, entered]);
 
   // Sync colorScheme changes to mounted card iframe.
   const dark = frame.colorScheme === "dark";
@@ -378,7 +396,10 @@ export function ComponentNodeView({
   React.useEffect(() => {
     if (loadedSrc !== iframeSrc || readySrc !== iframeSrc || !iframeSrc) return;
     const timer = setTimeout(() => {
-      if (contentRef.current) void captureFrameSnapshot(frame.id, 0, contentRef.current);
+      const box = contentRef.current?.getBoundingClientRect();
+      if (box && box.width >= 1 && box.height >= 1) {
+        void captureFrameSnapshot(designFrameSnapshots, frame.id, 0, { x: box.left, y: box.top, width: box.width, height: box.height });
+      }
     }, 450);
     return () => clearTimeout(timer);
   }, [loadedSrc, readySrc, iframeSrc, frame.id]);
@@ -415,6 +436,7 @@ export function ComponentNodeView({
       chatId: ctx.chatId,
       workspaceId: ctx.workspaceId,
       chip: {
+        appRoot,
         frameId: frame.id,
         frameTitle: frame.title,
         route: cardPath,
@@ -435,8 +457,8 @@ export function ComponentNodeView({
 
   const handleCustomSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const w = Math.min(COMPONENT_FRAME_LIMITS.maxWidth, Math.max(COMPONENT_FRAME_LIMITS.minWidth, Math.round(Number(customW) || viewport.width)));
-    const h = Math.min(COMPONENT_FRAME_LIMITS.maxHeight, Math.max(COMPONENT_FRAME_LIMITS.minHeight, Math.round(Number(customH) || viewport.height)));
+    const w = Math.min(COMPONENT_FRAME_LIMITS.maxViewport, Math.max(COMPONENT_FRAME_LIMITS.minWidth, Math.round(Number(customW) || viewport.width)));
+    const h = Math.min(COMPONENT_FRAME_LIMITS.maxViewport, Math.max(COMPONENT_FRAME_LIMITS.minHeight, Math.round(Number(customH) || viewport.height)));
     ctx.setViewport(frame.id, { width: w, height: h });
     setCustomOpen(false);
   };
@@ -562,7 +584,7 @@ export function ComponentNodeView({
               type="number"
               aria-label="Viewport width"
               min={COMPONENT_FRAME_LIMITS.minWidth}
-              max={COMPONENT_FRAME_LIMITS.maxWidth}
+              max={COMPONENT_FRAME_LIMITS.maxViewport}
               value={customW}
               onChange={(e) => setCustomW(e.target.value)}
               className="w-16 rounded-md bg-input-bg px-2 py-0.5 text-primary outline-none"
@@ -572,7 +594,7 @@ export function ComponentNodeView({
               type="number"
               aria-label="Viewport height"
               min={COMPONENT_FRAME_LIMITS.minHeight}
-              max={COMPONENT_FRAME_LIMITS.maxHeight}
+              max={COMPONENT_FRAME_LIMITS.maxViewport}
               value={customH}
               onChange={(e) => setCustomH(e.target.value)}
               className="w-16 rounded-md bg-input-bg px-2 py-0.5 text-primary outline-none"
@@ -580,7 +602,7 @@ export function ComponentNodeView({
             <Button type="submit" size="small" variant="filled">
               Apply
             </Button>
-            <Button type="button" size="small" variant="ghost" onClick={() => setCustomOpen(false)}>
+            <Button type="button" size="small" variant="transparent" onClick={() => setCustomOpen(false)}>
               Cancel
             </Button>
           </form>
@@ -594,35 +616,42 @@ export function ComponentNodeView({
           className="relative h-full w-full overflow-hidden rounded-b-button"
         >
           {(iframeSrc || retiring) && mountToken ? (
-            <iframe
-              ref={iframeRef}
-              title={frame.title}
-              src={iframeSrc ?? undefined}
-              name={appFrameName(frame.id, mountToken)}
-              sandbox={APP_FRAME_SANDBOX}
-              allow={APP_FRAME_ALLOW}
-              {...(!inside ? { inert: "" as unknown as boolean } : {})}
-              {...(inside ? { [APP_FRAME_ENTERED_ATTRIBUTE]: "true" } : {})}
-              onLoad={() => {
-                if (iframeSrc) setLoadedSrc(iframeSrc);
-              }}
-              className={cn(
-                "block border-0 origin-top-left",
-                (overlay || pageCard) && "invisible",
-              )}
-              style={{
-                width: viewport.width,
-                height: viewport.height,
-                transform: `scale(${scale})`,
-              }}
-            />
+            <div
+              className={cn("absolute inset-0 overflow-hidden", inside && "nodrag nowheel")}
+              style={{ pointerEvents: inside ? undefined : "none" }}
+            >
+              <iframe
+                ref={iframeRef}
+                title={frame.title}
+                data-app-frame-id={frame.id}
+                src={iframeSrc ?? undefined}
+                name={appFrameName(frame.id, mountToken)}
+                sandbox={APP_FRAME_SANDBOX}
+                allow={APP_FRAME_ALLOW}
+                referrerPolicy="no-referrer"
+                {...(!inside ? { inert: "" as unknown as boolean } : {})}
+                {...(inside ? { [APP_FRAME_ENTERED_ATTRIBUTE]: "true" } : {})}
+                onLoad={() => {
+                  if (iframeSrc) setLoadedSrc(iframeSrc);
+                }}
+                className={cn(
+                  "block border-0 origin-top-left",
+                  (overlay || pageCard) && "invisible",
+                )}
+                style={{
+                  width: viewport.width,
+                  height: viewport.height,
+                  transform: `scale(${scale})`,
+                }}
+              />
+            </div>
           ) : null}
 
-          {iframeSrc && loadedSrc !== iframeSrc && !overlay && !pageCard ? <FrameSkeleton /> : null}
+          {iframeSrc && loadedSrc !== iframeSrc && !overlay && !pageCard ? <FrameSkeleton title={frame.title} /> : null}
 
           {pageCard && feedback.error ? (
             <div className="absolute inset-0">
-              <AppFrameCard title={frame.title} snapshot={snapshot}>
+              <AppFrameCard title={frame.title} snapshot={snapshot.snapshot}>
                 <AppFrameErrorCard
                   error={feedback.error}
                   onFix={handleFixWithAiden}
@@ -639,7 +668,7 @@ export function ComponentNodeView({
 
           {overlay ? (
             <div className="absolute inset-0">
-              <AppFrameCard title={frame.title} snapshot={snapshot}>
+              <AppFrameCard title={frame.title} snapshot={snapshot.snapshot}>
                 <span className="text-strong text-secondary">{overlay.title}</span>
                 {overlay.detail ? <p className="text-small text-secondary">{overlay.detail}</p> : null}
                 <div className="nodrag nopan mt-1 flex flex-wrap items-center justify-center gap-2">

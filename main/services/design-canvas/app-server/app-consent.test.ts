@@ -270,9 +270,9 @@ const boardCard: BoardConsentCard = {
   appRoot: ".",
   frameworkLabel: "Vite",
   reason: "first",
+  runtime: "app-vite",
   runCommand: "node design-board-runner.mjs (app's Vite 8)",
   launchFiles: ["vite.config.ts"],
-  savesChoice: true,
 };
 
 test("6a: the board card key is distinct from launch, attach, and scaffold keys, and closeAll closes it", async () => {

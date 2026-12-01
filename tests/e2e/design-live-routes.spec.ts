@@ -84,9 +84,16 @@ live.describe("with live apps on", () => {
     await expect(inside(page, "/").locator("#home-title")).toHaveText("Routes home", { timeout: 30_000 });
 
     // A. The Add menu offers a page of the app, once, beside the other kinds; with live design on, 5b's
-    // Styles frame is offered too.
+    // Styles frame and 6a's Component cards… are offered too.
     await addButton(page).click();
-    await expect(page.getByRole("menuitem")).toHaveText(["Group", "File…", "Image…", "Page from app…", "Styles frame"]);
+    await expect(page.getByRole("menuitem")).toHaveText([
+      "Group",
+      "File…",
+      "Image…",
+      "Page from app…",
+      "Component cards…",
+      "Styles frame",
+    ]);
     await expect(page.getByRole("menuitem", { name: /^Page from app/u })).toBeEnabled();
     await waitForToastsToClear(page);
     await shoot(page, testInfo, "design-live-add-menu");

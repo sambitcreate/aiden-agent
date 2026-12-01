@@ -259,6 +259,10 @@ function memoryRecords(): DesignAppRecords {
     approveAttach: async (workspaceId, appRoot, record) => {
       attaches.set(key(workspaceId, appRoot), { ...record, at: 1 });
     },
+    boardConsentOf: async () => undefined,
+    approveBoardShown: async () => true,
+    boardPortOf: async () => undefined,
+    setBoardPort: async () => {},
     forgetWorkspace: async (workspaceId) => {
       for (const map of [consents, installs, ports, attaches]) for (const name of [...map.keys()]) if (name.startsWith(`${workspaceId}\0`)) map.delete(name);
     },

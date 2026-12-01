@@ -267,8 +267,7 @@ function boardFallbackChip(
         app.phase === "starting" ||
         app.phase === "installing" ||
         app.phase === "consent" ||
-        app.phase === "crashed" ||
-        app.problem !== undefined,
+        app.phase === "crashed",
     );
   if (appActive) return model;
   const crashed = boards.find((board) => board.phase === "crashed" || board.problem !== undefined);

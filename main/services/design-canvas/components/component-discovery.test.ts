@@ -105,12 +105,14 @@ test("refuses symlinked or oversized setup.tsx", async (t) => {
   await writeFile(path.join(outside, "setup.tsx"), `export default function S({ children }: any) { return children; }\n`);
   await symlink(path.join(outside, "setup.tsx"), path.join(ws, ".aiden", "canvas", "setup.tsx"));
   const linkRes = await discoverComponents(ws, ".");
-  assert.equal(linkRes.setupFile, undefined);
+  assert.equal(linkRes.ok, true);
+  if (linkRes.ok) assert.equal(linkRes.setupFile, undefined);
 
   await rm(path.join(ws, ".aiden", "canvas", "setup.tsx"));
   await writeFile(path.join(ws, ".aiden", "canvas", "setup.tsx"), "x".repeat(520 * 1024));
   const bigRes = await discoverComponents(ws, ".");
-  assert.equal(bigRes.setupFile, undefined);
+  assert.equal(bigRes.ok, true);
+  if (bigRes.ok) assert.equal(bigRes.setupFile, undefined);
 });
 
 test("enforces file cap (100) and caches for 5s with injectable clock and explicit invalidation (n1)", async (t) => {
@@ -124,22 +126,26 @@ test("enforces file cap (100) and caches for 5s with injectable clock and explic
   let now = 10_000;
   const discovery = createComponentDiscovery({ now: () => now });
   const r1 = await discovery.discover(ws, ".");
-  assert.equal(r1.files.length, 1);
+  assert.equal(r1.ok, true);
+  if (r1.ok) assert.equal(r1.files.length, 1);
 
   // Add a second file within 5s -> cached result still shows 1
   await writeFile(path.join(ws, "src", "B.canvas.tsx"), `export function Two() { return <div />; }\n`);
   now += 4_999;
   const r2 = await discovery.discover(ws, ".");
-  assert.equal(r2.files.length, 1, "within 5s cache window");
+  assert.equal(r2.ok, true);
+  if (r2.ok) assert.equal(r2.files.length, 1, "within 5s cache window");
 
   // Advance past 5s -> fresh walk sees 2
   now += 2;
   const r3 = await discovery.discover(ws, ".");
-  assert.equal(r3.files.length, 2, "expired after 5s");
+  assert.equal(r3.ok, true);
+  if (r3.ok) assert.equal(r3.files.length, 2, "expired after 5s");
 
   // Explicit invalidation sees third file immediately without advancing clock
   await writeFile(path.join(ws, "src", "C.canvas.tsx"), `export function Three() { return <div />; }\n`);
   discovery.invalidate(ws, ".");
   const r4 = await discovery.discover(ws, ".");
-  assert.equal(r4.files.length, 3);
+  assert.equal(r4.ok, true);
+  if (r4.ok) assert.equal(r4.files.length, 3);
 });

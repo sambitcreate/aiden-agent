@@ -284,13 +284,18 @@ class CardErrorBoundary extends React.Component {
   constructor(props) { super(props); this.state = { error: null }; }
   static getDerivedStateFromError(error) { return { error }; }
   componentDidCatch(error) {
-    queueMicrotask(() => { throw error; });
+    const err = error instanceof Error ? error : new Error(String(error));
+    const entry = { message: err.message || String(error), stack: err.stack || null, reported: false, reportedAfterReady: false };
+    window.__aidenLastCardError = entry;
+    queueMicrotask(() => {
+      if (!entry.reported) throw err;
+    });
   }
   render() {
     if (this.state.error) {
       return React.createElement(
         "div",
-        { style: { padding: "12px", fontFamily: "system-ui, sans-serif", fontSize: "12px", color: "#b91c1c" } },
+        { "data-aiden-card-error": "1", style: { padding: "12px", fontFamily: "system-ui, sans-serif", fontSize: "12px", color: "#b91c1c" } },
         String(this.state.error?.message || this.state.error),
       );
     }
@@ -519,6 +524,7 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>${escapeHtml(exportName)}</title>
+    <style>html,body{margin:0;padding:0;}</style>
   </head>
   <body>
     <div id="aiden-card-root"></div>
@@ -587,10 +593,24 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
           allow: fsAllow,
         };
         delete c.preview;
-        if (options.entries && options.entries.length > 0) {
-          const opt = (c.optimizeDeps && typeof c.optimizeDeps === "object" ? c.optimizeDeps : {}) as Record<string, unknown>;
-          c.optimizeDeps = { ...opt, entries: options.entries };
-        }
+        // Pre-include the virtual card entry's React runtime deps so concurrent card iframes never hit a cold-start optimizeDeps 504 race.
+        const reqForDeps = createRequire(path.join(appReal, "package.json"));
+        const cardRuntimeDeps = ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"].filter((dep) => {
+          try {
+            reqForDeps.resolve(dep);
+            return true;
+          } catch {
+            return false;
+          }
+        });
+        const opt = (c.optimizeDeps && typeof c.optimizeDeps === "object" ? c.optimizeDeps : {}) as Record<string, unknown>;
+        const existingInclude = Array.isArray(opt.include) ? opt.include.filter((v): v is string => typeof v === "string") : [];
+        const mergedInclude = [...new Set([...existingInclude, ...cardRuntimeDeps])];
+        c.optimizeDeps = {
+          ...opt,
+          ...(options.entries && options.entries.length > 0 ? { entries: options.entries } : {}),
+          ...(mergedInclude.length > 0 ? { include: mergedInclude } : {}),
+        };
         if (useBuiltinJsxTransform) {
           if (options.viteMajor >= 8) {
             const oxc = (c.oxc && typeof c.oxc === "object" ? c.oxc : {}) as Record<string, unknown>;
@@ -669,9 +689,13 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
       host: listening.host,
       port: listening.port,
       origin: `http://${listening.host}:${listening.port}`,
-      close: () => server.close(),
+      close: async () => {
+        (server.httpServer as { closeAllConnections?: () => void } | null)?.closeAllConnections?.();
+        await server.close();
+      },
     };
   } catch (error) {
+    (server.httpServer as { closeAllConnections?: () => void } | null)?.closeAllConnections?.();
     await server.close().catch(() => undefined);
     throw error;
   }
