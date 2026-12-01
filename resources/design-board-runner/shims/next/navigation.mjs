@@ -19,7 +19,7 @@ export function usePathname() {
 }
 
 export function useSearchParams() {
-  return React.useMemo(() => new URLSearchParams(), []);
+  return React.useMemo(() => new globalThis.URLSearchParams(), []);
 }
 
 export function useParams() {
@@ -46,4 +46,4 @@ export function notFound() {
   throw new Error("Next notFound() isn't supported in component cards.");
 }
 
-export const ReadonlyURLSearchParams = URLSearchParams;
+export const ReadonlyURLSearchParams = globalThis.URLSearchParams;

@@ -78,6 +78,7 @@ test("never auto-starts, checks pre-card refusals, persists board consent, track
   let socketReplies: Map<string, { ok: true; sockets: Array<{ address: string; port: number }> }> = new Map();
   let runtimeResult: Awaited<ReturnType<DesignBoardServersDeps["resolveRuntime"]>> = {
     ok: true,
+    runtime: "app-vite",
     node: "/usr/local/bin/node",
     nodeVersion: "22.23.4",
     viteEntry: "/ws/node_modules/vite/dist/node/index.js",
@@ -656,7 +657,7 @@ test("6b M1: bundled-vite always prompts with installCommand + packages when nee
       },
       getDesign: (jobId) => jobs.get(jobId)?.view,
       designTail: (jobId) => jobs.get(jobId)?.tail ?? "",
-      designSockets: async (ids) => new Map(ids.map((id) => [id, { ok: true, sockets: [{ address: "127.0.0.1", port: 5174 }] }])),
+      designSockets: async (ids) => new Map(ids.map((id) => [id, { ok: true, sockets: [{ pid: 1234, address: "127.0.0.1", port: 5174 }] }])),
       readDesignLog: async () => ({ text: "", from: 0, next: 0, end: 0, truncated: false }),
     },
     onJobChange: () => () => {},
@@ -748,10 +749,11 @@ test("6b M1: bundled-vite always prompts with installCommand + packages when nee
   assert.equal(running.phase, "running");
   assert.equal(running.runtime, "bundled-vite");
   assert.equal(installCalls, 1);
-  assert.equal(spawnedConfigJson?.mode, "bundled-vite");
-  assert.equal(spawnedConfigJson?.shimsDir, fakeSpec.shimsDir);
-  assert.equal(spawnedConfigJson?.reactPluginEntry, "/rt/node_modules/@vitejs/plugin-react/dist/index.js");
-  assert.equal(spawnedConfigJson?.runtimeNodeModulesDir, "/rt/node_modules");
+  const cfg = spawnedConfigJson as Record<string, unknown> | null;
+  assert.equal(cfg?.mode, "bundled-vite");
+  assert.equal(cfg?.shimsDir, fakeSpec.shimsDir);
+  assert.equal(cfg?.reactPluginEntry, "/rt/node_modules/@vitejs/plugin-react/dist/index.js");
+  assert.equal(cfg?.runtimeNodeModulesDir, "/rt/node_modules");
 
   await server.stop("ws-1", ".");
 

@@ -499,6 +499,16 @@ live(
     ].join("\n");
     await writeFile(path.join(workspaceDir, "DESIGN.md"), designMd, "utf8");
 
+    // Remove the stopped `/` app frame so Styles + Button cards fit cleanly above the 25% live zoom floor.
+    await expect.poll(async () => (await savedCanvas(userDataDir)) !== undefined, { timeout: 10_000 }).toBe(true);
+    const entryDoc = await savedCanvas(userDataDir);
+    if (entryDoc?.frames.some((f) => f.kind === "app" && (f.route ?? "/") === "/")) {
+      await expect(frameGroup(page, "/")).toBeVisible({ timeout: 10_000 });
+      await frameGroup(page, "/").click();
+      await page.keyboard.press("Backspace");
+      await expect(frameGroup(page, "/")).toHaveCount(0);
+    }
+
     // Add Styles frame via Add ▸ Styles frame.
     const stylesRegion = designCanvas(page).getByRole("region", { name: /^Styles for /u });
     await designCanvas(page).getByRole("button", { name: "Add", exact: true }).click();
@@ -543,7 +553,7 @@ live(
     await waitForToastsToClear(page);
     await shootThemes(page, testInfo, "p6b-styles-links");
 
-    // Clicking Show cards places Button cards, prompts board consent, and starts the board live.
+    // Clicking Show cards places Button cards, prompts board consent, starts the board, and focuses the Button cards above the 25% live zoom floor.
     await showBtn.click();
     await expect(boardConsentCard(page)).toBeVisible({ timeout: 20_000 });
     await boardConsentCard(page).getByRole("button", { name: "Allow" }).click();
@@ -551,12 +561,13 @@ live(
       .poll(async () => (await boardSnapshot(page, chatId)).boards.find((b) => b.appRoot === ".")?.phase, { timeout: 60_000 })
       .toBe("running");
 
-    await designCanvas(page).getByRole("button", { name: "Fit to screen" }).click();
+    // Do NOT zoom out below 25%: activateComponentCards already focused the newly placed Button cards into view.
     await expect(inside(page, "Primary").getByTestId("fixture-button")).toBeVisible({ timeout: 30_000 });
 
-    // Re-enter Styles frame: Button.canvas.tsx now reads Focus cards; clicking it leaves Styles and focuses cards.
+    // Zoom to the Styles frame (Shift+2 on selection keeps zoom > 25%), re-enter, verify Focus cards, and click it.
     await stylesNode.click();
     await designCanvas(page).focus();
+    await page.keyboard.press("Shift+2");
     await page.keyboard.press("Enter");
     await expect(stylesRegion.locator(":focus")).toHaveCount(1);
     const focusBtn = stylesRegion.getByRole("button", { name: /Focus cards for .*Button\.canvas\.tsx/u });
@@ -689,14 +700,15 @@ live.describe("Scenario D (6b): Next.js bundled Vite 8.3.5 runtime & zero-networ
         )
         .toBe(true);
 
-      // Enter card and click next/link: updates React state while staying on /__aiden/card (no navigation).
-      await frameGroup(page, "HeroBanner").click();
-      await page.keyboard.press("Enter");
-      await card.getByTestId("next-link").click();
+      // Enter card (dblclick drops inert) and activate next/link: updates React state while staying on /__aiden/card (no navigation).
+      await frameGroup(page, "HeroBanner").dblclick();
+      await expect(appIframe(page, "HeroBanner")).not.toHaveAttribute("inert", /.*/u);
+      await card.getByTestId("next-link").evaluate((el) => (el as HTMLElement).click());
       await expect(card.getByTestId("link-clicks")).toHaveText("1");
       const framePath = await card.getByTestId("next-hero").evaluate(() => window.location.pathname);
       expect(framePath).toBe("/__aiden/card");
       await page.keyboard.press("Escape");
+      await expect(appIframe(page, "HeroBanner")).toHaveAttribute("inert", "");
 
       // /.env is blocked with HTTP 403 by board runner.
       const envRes = await fetch(`${runningBoard.origin}/.env`);

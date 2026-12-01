@@ -22,6 +22,8 @@ function resolveImageDim(propVal, src, key) {
   return undefined;
 }
 
+const IMAGE_OMIT_PROPS = ["loader", "quality", "placeholder", "blurDataURL", "unoptimized", "onLoadingComplete"];
+
 export default React.forwardRef(function NextImage(
   {
     src,
@@ -29,21 +31,17 @@ export default React.forwardRef(function NextImage(
     width,
     height,
     fill,
-    loader: _loader,
-    quality: _quality,
     priority,
     loading,
-    placeholder: _placeholder,
-    blurDataURL: _blurDataURL,
-    unoptimized: _unoptimized,
     overrideSrc,
-    onLoadingComplete: _onLoadingComplete,
     sizes,
     style,
     ...rest
   },
   ref,
 ) {
+  const domProps = { ...rest };
+  for (const key of IMAGE_OMIT_PROPS) delete domProps[key];
   const resolvedSrc = typeof overrideSrc === "string" && overrideSrc ? overrideSrc : resolveImageSrc(src);
   const resolvedWidth = fill ? undefined : resolveImageDim(width, src, "width");
   const resolvedHeight = fill ? undefined : resolveImageDim(height, src, "height");
@@ -52,7 +50,7 @@ export default React.forwardRef(function NextImage(
     : style;
 
   return React.createElement("img", {
-    ...rest,
+    ...domProps,
     ref,
     src: resolvedSrc,
     alt,
