@@ -1,6 +1,6 @@
 /**
  * The per-turn DESIGN.md glue for a design-mode turn (spec §6.9, R5–R7),
- * behind the live flag. llm-client builds one per turn that has the canvas
+ * on by default unless AIDEN_DESIGN_LIVE=0. llm-client builds one per turn that has the canvas
  * tools and keeps only the calls: the `design_system` tool, the sentence the
  * canvas status note carries, the `canvas_read` line and the turn's settle.
  *

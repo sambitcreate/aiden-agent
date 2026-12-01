@@ -2901,7 +2901,7 @@ export const designCanvasApi = {
    * findings and, when `ok`, its content hash, (at most 300) tokens, components
    * and guidance prose; when `missing`, the draft's target. The inspector, the
    * consistency check (Phase 5a, S228) and the Styles frame (5b, S237) read it. `unavailable`
-   * unless the live design flag is on and this is an attended chat in a
+   * unless live apps are enabled and this is an attended chat in a
    * workspace folder.
    */
   designSystem: (chatId: string, appRoot?: string) =>

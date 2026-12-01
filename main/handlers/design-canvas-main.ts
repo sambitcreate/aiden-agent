@@ -47,7 +47,7 @@ export function registerDesignCanvasIpc(): void {
   );
   // The person's answer on Aiden's "Enter design mode?" card. Enter turns
   // design mode on the way the Design toggle does, then tells every window;
-  // with the live flag on it also starts the workspace's app for this window.
+  // when live apps are enabled it also starts the workspace's app for this window.
   const cardEnter = createDesignModeCardEnter({
     // Waits for the chat's page, so Aiden's first placement after "entered" lands there.
     setDesignMode: (chatId) => chatApplicationService.setDesignMode(chatId, true, { rejectFeatureOwned: true, awaitEntry: true }),

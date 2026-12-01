@@ -145,9 +145,9 @@ export type DesignSidePanelProps = {
   step(id: string, direction: "forward" | "backward"): void;
   /** What the Tweaks tab asks of the canvas. */
   tweaks: DesignTweakOps;
-  /** The Properties tab's Arrange section (4c, live flag on only). */
+  /** The Properties tab's Arrange section (4c, when live apps are enabled). */
   arrange?: DesignArrangeActions;
-  /** 5a (S225, S262): the Checks tab's content; left out (flag off), there is no Checks tab. */
+  /** 5a (S225, S262): the Checks tab's content; left out when AIDEN_DESIGN_LIVE=0, so there is no Checks tab. */
   checks?: React.ReactNode;
 };
 

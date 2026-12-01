@@ -1,5 +1,5 @@
 // Release acceptance for DESIGN.md support (spec §6.9, §11 item 1, S41):
-// launches the packaged app with the live design flag on, makes a scratch
+// launches the packaged app with default flags, makes a scratch
 // workspace and a chat in it, writes the linter's valid fixture as the
 // workspace's DESIGN.md, and reads it back through `designCanvas:designSystem`.
 // That runs the lint worker and the linter from inside app.asar.

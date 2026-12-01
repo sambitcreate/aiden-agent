@@ -303,7 +303,7 @@ connectDesignAppJobs({
 const ownsSingleInstanceLock = app.requestSingleInstanceLock();
 
 let mainWindow: BrowserWindow | null = null;
-/** Live app frames (design mode v2 Phase 3a): set by the design wiring, with the flag on only. */
+/** Live app frames (design mode v2 Phase 3a): set by the design wiring unless AIDEN_DESIGN_LIVE=0. */
 let appFrameRegistry: AppFrameRegistry | null = null;
 let appNetwork: AppNetwork | null = null;
 const appFrameOwnPorts = (): ReadonlySet<number> => appNetwork?.ownPorts() ?? aidenLoopbackPorts.snapshot();

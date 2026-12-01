@@ -86,7 +86,7 @@ work while Aiden is in the background.
 | `⌘.` | Stop the reply (`Esc` also works from the message box) |
 | `⌘U` | Attach files |
 | `⌘F` | Find in this chat: `↩` / `⇧↩` (or `⌘G` / `⇧⌘G`) next / previous match, `Esc` closes |
-| `⌘F` (design canvas focused) | With live apps on, **Find a frame**: a list of every page's frames by title, route or file. `↑` / `↓`, `Home` and `End` move, `↩` shows the frame (on its page, fitted and selected), `Esc` closes. In a canvas text field, the composer or the rest of the chat, `⌘F` stays Find in chat. Rebindable in Settings → Keyboard shortcuts |
+| `⌘F` (design canvas focused) | **Find a frame**: a list of every page's frames by title, route or file. `↑` / `↓`, `Home` and `End` move, `↩` shows the frame (on its page, fitted and selected), `Esc` closes. In a canvas text field, the composer or the rest of the chat, `⌘F` stays Find in chat. Rebindable in Settings → Keyboard shortcuts |
 | `↑` / `↓` | In an empty message box, browse your earlier prompts with each paired reply (`↩` keeps it in the box, `Esc` restores, `⌥↩` edits a settled turn in a fork) |
 | `⌥↑` / `⌥↓` | Step to the previous / next reply and its Copy and Fork buttons |
 | `⌘↩` | Allow once, while an approval is waiting and the message box is empty |
@@ -101,15 +101,15 @@ work while Aiden is in the background.
 | `⇧⌘\` | In design mode, expand the canvas (the sidebar folds away and the chat stays on the left) or minimize it again; the same as the **Expand canvas** / **Minimize canvas** button beside Present. Not offered in a window too narrow to keep the sidebar beside the chat |
 
 On the design canvas (with the canvas focused, not a note or an entered
-page): `⌘Z` / `⇧⌘Z` undo and redo, `⌘D` duplicates the selection (with live
-apps on and exactly one live app frame selected, it copies the page's file as
+page): `⌘Z` / `⇧⌘Z` undo and redo, `⌘D` duplicates the selection (with
+exactly one live app frame selected, it copies the page's file as
 a variant instead; see [design mode](design-mode.md#app-viewports)), `⌫` or
 `Delete` removes it, `⇧1` fits everything, `⇧2` fits the selection, `⇧0`
 resets the zoom, `+` / `-` zoom, `V` / `H` pick the Select or Hand tool,
 `N` adds a note, `C` turns on the comment tool (a click on an element of a
 live page, a frame or the canvas opens a comment there; `⌥` picks the
 element's parent; in the comment box `↩` saves and `Esc` closes; `Esc` again
-leaves the tool), `X` turns on Inspect with live apps on (a click on an
+leaves the tool), `X` turns on Inspect (a click on an
 element of a live frame inspects it and `⇧`-click adds it to your message;
 with a frame selected, `↩` inspects its first element; in the inspector `↑`
 goes to the parent, `↓` to the first child and `←` / `→` to the previous and
@@ -122,7 +122,7 @@ its title; `↩` keeps the name, `Esc` cancels), `M` shows the minimap and
 text fields and pickers, putting focus back on the canvas (in its Layers list, `F2` renames a row and
 `⌥↑` / `⌥↓` bring the item forward or send it back; on a row's grip, `Space`
 picks the item up, `↑` / `↓`, `Home` and `End` move it, `Space` or `↩` drops
-it and `Esc` puts it back). With live apps on, `⇧T` tidies up the selection
+it and `Esc` puts it back). `⇧T` tidies up the selection
 (or the page with nothing selected) into a row or grid, leaving locked frames
 where they are, and `⇧⌘C` (or `⌥⇧⌘C`; `Ctrl+Shift+C` or `Ctrl+Alt+Shift+C`
 off a Mac) copies the selection as drawn, or the whole view, to the clipboard
@@ -133,6 +133,7 @@ With a Styles frame selected, `↩` enters it: `↑` `↓` `←` `→` move betw
 section's items, `⇥` moves between sections, `↩` adds the item to your
 message as a chip, and `Esc` leaves the frame; `⌘D` on it copies nothing
 (see [design mode](design-mode.md#styles-frame)).
+`X`, `⌥`/`⌥S`, `⌘F` Find a frame, `⇧T`, `⇧⌘C`/`⌥⇧⌘C`, and live-page `⌘D` are off when `AIDEN_DESIGN_LIVE=0`.
 Canvas keys are ignored while a menu or popover is open.
 The drawing tools: `T` text, `F` an artboard, `R` a rectangle, `O` an oval,
 `L` a line, `⇧L` an arrow, `P` the pencil and `⇧P` the pen (hold `⇧` while

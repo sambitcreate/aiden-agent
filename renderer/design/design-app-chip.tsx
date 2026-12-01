@@ -144,7 +144,7 @@ export function useDesignAppsSnapshot(chatId: string, enabled: boolean): DesignA
         setSnapshot(read);
       },
       () => {
-        // A chat that can't run apps (a Bot's, no folder, the flag off) shows no chip.
+        // A chat that can't run apps (a Bot's, no folder, or AIDEN_DESIGN_LIVE=0) shows no chip.
         if (live) setSnapshot(null);
       },
     );

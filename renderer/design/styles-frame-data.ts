@@ -99,7 +99,7 @@ function sendStylesWatch(chatId: string, appRoots: string[]) {
 
 /**
  * Keeps main's DESIGN.md watch on `appRoots` (the shown page's Styles
- * frames) while `shown` (the live design flag on and the canvas on screen).
+ * frames) while `shown` (live apps enabled and the canvas on screen).
  * A list that only changes sends the new list; `[]` goes when it empties,
  * the hook moves to another chat, or it unmounts.
  */

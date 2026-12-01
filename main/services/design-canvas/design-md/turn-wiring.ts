@@ -26,7 +26,7 @@ export function designOfferable(chat: {
 
 /**
  * 5b (S241): whether a drafted DESIGN.md lands as a Styles frame at the turn's
- * end. Only an attended desktop workspace turn with the live flag on, that
+ * end. Only an attended desktop workspace turn with live apps enabled, that
  * could hold the canvas tools and may place frames: the same exclusions as
  * `designCanvasToolsAllowed` and `designOfferable`.
  */
@@ -52,16 +52,16 @@ export function designStylesPlaceable(chat: {
 }
 
 /**
- * Whether this turn gets DESIGN.md at all: the live flag is on and the turn
+ * Whether this turn gets DESIGN.md at all: live apps are enabled and the turn
  * doesn't exclude `design_system`. When it's false there is no tool, no
- * status sentence or draft offer, and the prompt section is the flag-off one,
+ * status sentence or draft offer, and the prompt section is the limited one,
  * so Aiden is never told to call a tool it doesn't have.
  */
 export function designMdLive(live: boolean, excludeToolNames: ReadonlySet<string> | undefined): boolean {
   return live && !excludeToolNames?.has("design_system");
 }
 
-/** The DESIGN.md turn's options, only with the live flag on. */
+/** The DESIGN.md turn's options, when live apps are enabled. */
 export function designMdTurnDeps(input: {
   live: boolean;
   workspaceRoot: string;
@@ -85,8 +85,8 @@ export function designMdTurnDeps(input: {
 }
 
 /**
- * The sentence the canvas status note carries, and its settle. With the live
- * flag on, it's the DESIGN.md sentence (with its draft offer); with it off,
+ * The sentence the canvas status note carries, and its settle. When live apps
+ * are enabled, it's the DESIGN.md sentence (with its draft offer); when off,
  * the plain line (3d, S114: v1's tokens offer is gone in both).
  */
 export function createDesignNoteOffers(input: {

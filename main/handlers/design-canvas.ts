@@ -524,7 +524,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
   /** The window behind `event` (its `sender`), to know which chats a reset clears; null when unknown. */
   senderOf?(event: Event): object | null;
   /**
-   * 5b (S238): the DESIGN.md watcher, behind the live flag (`appFrames.enabled`).
+   * 5b (S238): the DESIGN.md watcher, gated by `appFrames.enabled` (unless AIDEN_DESIGN_LIVE=0).
    * Left out, `designCanvas:stylesWatch` answers unavailable.
    */
   stylesWatch?: Pick<DesignMdWatcher, "set" | "clearChat">;
@@ -562,8 +562,8 @@ export function registerDesignCanvasHandlers<Event>(deps: {
   /** New frame ids; tests pin them. */
   newId?: () => string;
   /**
-   * DESIGN.md reads for `designCanvas:designSystem`, behind the live flag
-   * (`enabled`). Left out, the channel answers `unavailable`.
+   * DESIGN.md reads for `designCanvas:designSystem`, gated by `enabled`
+   * (unless AIDEN_DESIGN_LIVE=0). Left out, the channel answers `unavailable`.
    */
   designMd?: {
     enabled(): boolean;
@@ -571,7 +571,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     appRoots: DesignAppRoots;
   };
   /**
-   * Live app frames (design mode v2 Phase 3a, D2, D16), behind the live flag.
+   * Live app frames (design mode v2 Phase 3a, D2, D16), unless AIDEN_DESIGN_LIVE=0.
    * Left out, or off, `designCanvas:appFrameMount` answers `live-off`.
    */
   appFrames?: {

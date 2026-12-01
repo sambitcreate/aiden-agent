@@ -78,9 +78,9 @@ without a usable FUSE mount can still use AppImage's extraction fallback:
   optional nearby Aiden On The Go listener creates its local TLS identity.
 - Tailscale only when the optional private-tailnet remote route is selected.
 - `gio` (GLib's `libglib2.0-bin` on Debian and Ubuntu, `glib2` on Fedora and
-  RHEL) only for design mode's experimental live apps, whose Move page file to
-  Trash and the undo of a Duplicate page as variant move a file to the Trash.
-  Without it, Move page file to Trash leaves the file and its frames as they
+  RHEL) only for design mode's live apps, whose Adopt, Move page file to
+  Trash, and undo of a Duplicate page as variant move a file to the Trash.
+  Without it, Adopt and Move page file to Trash leave files and frames as they
   were, and undoing a copy leaves the copy on disk.
 
 Aiden deliberately refuses to save secrets when Electron reports the Linux

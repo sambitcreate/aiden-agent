@@ -5,7 +5,7 @@
 // The main window's CSP lists the loopback sources in `frame-src` statically,
 // so this guard is what keeps every frame that existed before 3a (generative
 // UI, v1 file frames, anything else) off loopback, in both flag states. Only
-// an admitted app frame, with the flag on, may show a loopback app.
+// an admitted app frame, when live apps are enabled, may show a loopback app.
 
 import type { AppFrameRegistry } from "./app-frame-registry.js";
 import type { NamedFrameRef } from "./app-frame-ref.js";
@@ -29,7 +29,7 @@ export type V1DesignGuard = {
 
 export type GuardContext = {
   designLive: boolean;
-  /** The registry, when it is bound to this window; null before install or with the flag off. */
+  /** The registry, when it is bound to this window; null before install or when AIDEN_DESIGN_LIVE=0. */
   registry: AppFrameRegistry | null;
   v1: V1DesignGuard;
   rendererOrigin: string;

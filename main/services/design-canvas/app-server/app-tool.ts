@@ -67,7 +67,7 @@ export interface DesignAppToolDeps {
   permission: WorkspaceGatePermission;
   /** The window that owns the turn: the run-app card goes there. */
   owner(): DesignAppConsentOwner | undefined;
-  /** Design mode is still on in this chat, in the same folder, with access, and the flag is on. */
+  /** Design mode is still on in this chat, in the same folder, with access, and live apps are enabled. */
   stillAvailable(): Promise<boolean>;
   servers: DesignAppToolServers;
   /** 3d: the page a design app's `/` goes on, the turn's (S84). Without it, `scaffold` is unavailable. */

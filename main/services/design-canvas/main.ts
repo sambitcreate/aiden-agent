@@ -121,7 +121,7 @@ export const designCanvasViews = new DesignCanvasViews({
 
 /**
  * 5b (S238): watches the folders that decide an app root's DESIGN.md while a
- * Styles frame shows it, behind the live flag, and tells every window to read
+ * Styles frame shows it (unless AIDEN_DESIGN_LIVE=0), and tells every window to read
  * again on `designCanvas:designSystemChanged`. Constructing it does no I/O;
  * it opens nothing until a canvas asks.
  */
@@ -444,7 +444,7 @@ designAppServers.onStatus((snapshot) => browserService.setDesignServers(snapshot
 /**
  * 4b (S150–S152, S181): one save watch per running app, broadcast on
  * `designCanvas:appSaved`. It opens only while an app's phase is `running`
- * and the live flag is on; it reads only the workspace's own files.
+ * and live apps are enabled; it reads only the workspace's own files.
  */
 export const designAppSaveWatcher = new DesignAppSaveWatcher({
   platform: process.platform,

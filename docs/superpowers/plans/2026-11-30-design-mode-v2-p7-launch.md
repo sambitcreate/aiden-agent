@@ -620,4 +620,112 @@ Each has the answer this plan uses; the owner or reviewer may override before bu
 
 ## As built
 
-*(Left blank for the builder to fill in once Phase 7 is implemented: commit list, prompt-section byte-equality check result, deviations by task, unit/CLI test counts, sharded Space E2E + kill-switch + macOS host E2E runs and any flakes, packaged acceptance results or host-prerequisite deferrals, isolated interleaved N ≥ 5 startup-timing table from `session-started`, and one-off onboarding PR screenshots.)*
+Built locally on branch `t3/design-mode-v2-p7` (2026-11-30, unpushed during the release hold; stacked on final local `t3/design-mode-v2-p5c` at `7505e40d0`).
+
+### Commits (local on `t3/design-mode-v2-p7`)
+
+1. `db73cf4a4` — Initial Phase 7 plan.
+2. `00489ce86`, `02fa1d087`, `b3392df59` — Plan Revisions 2–4 (Opus plan reviews rounds 1–3; round 3 verdict READY).
+3. `70f45541d` — Task 0.1: Merge local `t3/design-mode-v2-p5c` (`af569de11`); resolved `docs/plans/README.md` by union.
+4. `31785431e` — Task 1 (S380): Turn `designLiveEnabled()` on by default with `DESIGN_LIVE_KILL_SWITCH = "AIDEN_DESIGN_LIVE"`; retire `AIDEN_EXPERIMENTAL_DESIGN_LIVE`.
+5. `cf061da66` — Task 2 (S381): Remove v1 HTML mockup skill & prompt paths (`HTML_METHOD`, `COMMENTS_ARRIVE`, `AIDEN_DESIGN_SKILL_LIVE`, `aidenDesignSkill`, `DESIGN_MODE_PROMPT_SECTION`, `flagOnSection`, `"v1"` mode).
+6. `82c471a38` — Task 3 (S382): Remove v1 HTML auto-placement, `WrittenPageInspector.removed`, and write-only `removedPagePaths` / `shownPagePaths` / `withRemovedPagePaths` / HTML `undone` plumbing while keeping manual `file` frames, `isDesignHtmlPath`, edit-time `writtenPageInspector`, and tolerant v3 parsing.
+7. `432c87c1c` — Merge updated local `t3/design-mode-v2-p5c` (`0895d6cfe`, 5c code review round 2).
+8. `70f0220af` — Task 4 (S383): Redraw onboarding Design Mode tile and `DesignModeArt` (`mint` tint, live route frames `/pricing` and `/pricing-v2`, `Vite · :5173`, unobstructed `PlanCard` / `Ask Aiden` popover), thread `capabilities.designLive` through `OnboardingFlow` → `visibleOnboardingFeatures`, update `scripts/ci-e2e-spec-map.json`.
+9. `0ee452a70` — Task 5 (S385): Switch all 12 live E2E specs and `scripts/design-md-packaged-acceptance.mjs` to default-on env, replace `AIDEN_E2E_DESIGN_LIVE_ALL` / `LIVE_ON` with `AIDEN_E2E_DESIGN_LIVE_OFF_ALL` / `LIVE_OFF` (converting all 9 per-feature flag-off checks), add kill-switch positive control in `design-mode.spec.ts`, delete retired v1 auto-placement test in `design-canvas.spec.ts`, add Design Mode to `guided-setup.spec.ts`'s narrow-width loop.
+10. `1b08388f8` — Merge final local `t3/design-mode-v2-p5c` (`7505e40d0`, 5c code review round 3, zero conflicts).
+11. `357d06b37` — Task 4 polish (from visual inspection of AFTER screenshots): tightened `DesignModeArt` horizontal geometry (`width: 174`, `left: 78` chip, `68`/`76` frames, `left: 80, width: 76` popover) so `Vite · :5173`, `PlanCard`, and `Ask Aiden` render completely unclipped inside the real narrow 1-column bento tile while remaining strictly clear of `/pricing` and `/pricing-v2`.
+12. *(Final commit)* — Task 7 (S384, S386): User docs, analytics docs, spec Phase 7 amendments, plan index, `.memory/design-mode.md`, production comment sweep, and this `As built` section.
+
+### Prompt-section byte-equality check (Task 0.4 / Task 2.6, S381)
+
+Verified exact byte-for-byte equality (`assert.equal`) between rebuilt Task 2 exports and the pre-Task-2 baseline dumped from `70f45541d` (matching `d68d9c161`):
+- `LIVE_DESIGN_MODE_PROMPT_SECTION`: **4,156 chars** — identical.
+- `LIMITED_DESIGN_MODE_PROMPT_SECTION`: **3,020 chars** — identical.
+- `designModePromptSection(true, "live")`: **4,524 chars** — identical.
+- `designModePromptSection(true, "limited")`: **3,388 chars** — identical.
+
+Baseline scratchpad JSON deleted after verification.
+
+### Deviations by task
+
+- **Task 4 (`DesignModeArt` horizontal crop):** Visual inspection of the first AFTER onboarding screenshots at `1200×860` showed the rendered 1-column bento card is `174 px` wide, clipping the right edge of `Vite · :5173` and `Ask Aiden` under the planned `width: 204` layout. Tightened horizontal coordinates in `357d06b37` (`width: 174`, status chip `left: 78`, `/pricing` `width: 68`, `/pricing-v2` `left: 80, width: 76`, inspector popover `left: 80, top: 64, width: 76`) so all labels sit unclipped while keeping strict clearance from both frames.
+- **Verification #3 (`npx tsc --noEmit -p main/tsconfig.json`):** As noted in Phase 5c's `As built` and `docs/plans/README.md` (B23), `main/tsconfig.json` is load-bearing for esbuild and emits pre-existing TS6059 (`renderer/shared/*` outside `rootDir: main`). Root `NODE_OPTIONS=--max-old-space-size=8192 npx tsc --noEmit -p .` (which checks all of `main/` and `renderer/`) and `npx tsc --noEmit -p tests/e2e/tsconfig.json` both passed with 0 errors.
+- **CLI tests `TMPDIR` on macOS:** The agent sandbox's `TMPDIR` path exceeds macOS's 104-byte Unix domain socket limit (`serve.sock` `ENOENT` on `chmod`); ran `TMPDIR=/tmp npm --prefix packages/cli test` to exercise all CLI suites cleanly.
+
+### Desktop-only boundary & verification results
+
+- **Desktop-only boundary:** `git diff t3/design-mode-v2-p5c -- protocol/ 'main/services/aiden-remote*' renderer/shared/visible-chat-projection.ts ios/ android/ packages/cli/src/ main/services/analytics/` → empty (0 files).
+- **Focused unit suites (Verification #1):**
+  - Core design-canvas 12 suites: **579 passed, 0 failed**.
+  - ACP / on-demand / prompt-prefix / analytics 6 suites: **185 passed, 0 failed** (3 pre-existing `todo`).
+- **Onboarding, studio-foundation, & design-mode suites (Verification #2):**
+  - `npm run test:onboarding`: **86 passed, 0 failed**.
+  - `npm run test:studio-foundation`: **97 passed, 0 failed**.
+  - `npm run test:design-mode`: **3,235 passed, 1 failed (flake), 4 skipped (Linux-only)**; rerun of `main/services/design-canvas/app-server/app-server-process.test.ts` passed **15/15**.
+- **Static checks (Verification #3):**
+  - `NODE_OPTIONS=--max-old-space-size=8192 npx tsc --noEmit -p .`: **pass (0 errors)**.
+  - `npx tsc --noEmit -p tests/e2e/tsconfig.json`: **pass (0 errors)**.
+  - `npm run lint`: **pass (0 errors/warnings)**.
+  - `npm run check:aiden-rules`: **pass** (111 allowlist entries, 8 inline allowances).
+  - `npm run test:ci-policy`: **132 passed, 0 failed**.
+- **Full `npm run test` (Verification #4, all 4 CI lanes + all 8 preserved modes across 1,764 files):**
+  - `core-git` (509 files): **7,007 passed, 0 failed, 10 skipped** (`184.7s`).
+  - `renderer-other` (665 files): **6,919 passed, 0 failed, 1 skipped** (`123.4s`).
+  - `macos` (24 files): **527 passed, 0 failed, 1 skipped** (`113.1s`).
+  - `runtime-subagents` (483 files): **7,337 passed, 2 skipped, 3 pre-existing `todo`, 5 failed** (`326.3s`): 3 from `main/services/bot-runtime/bot-execution.test.ts` (timed out under concurrent Space CPU load; clean rerun passed **100%**, all 92 tests in `10s`), plus 2 pre-existing macOS host-environment failures unrelated to design mode (`main/services/mcp-failure-diagnostics.test.ts:142` `EPIPE` race classified as `'network'` vs `'stdio-exit'`; `main/services/bot-computers/guest-driver-install.test.ts:330` `guestDriverSuspendScript` iterating `codesign -d -v` over all user PIDs exceeding its 20 s timeout on the owner's Mac). **0 design-mode failures across all 21,790+ unit tests.**
+  - All 8 preserved modes: `browser` (**311 passed, 0 failed**), `generative-ui-chromium` (**548 unit + 2 vendor + 23 Chromium passed**, `24.9s`), `terminal-coverage` (**54 passed, 100%/97.55% coverage**, `1.6s`), `ios-release-policy` (**20 Ruby + 33 Node passed**, `0.6s`), `worktree-remover-native` (**pass**, `0.6s`), `subagent-file-mutator-native` (**pass**, `0.7s`), `computer-use-rust-native` (**42 passed + fmt + clippy**, `3.4s`), `cli-package` (**376 passed, 0 failed, 3 skipped**, `146.6s`).
+- **CLI build & tests (Task 6.1):**
+  - `npm --prefix packages/cli ci && npm run cli:build`: **pass** (`Built dist/app (307 files, 28.5 MiB)`).
+  - `TMPDIR=/tmp npm --prefix packages/cli test`: **375 passed, 3 skipped, 1 failed (flake)**; single rerun of `packages/cli/tests/parity.test.mjs` (`durable CLI Bots can message each other`) passed **1/1** (`23.2 s`).
+- **Electron E2E — Cua Space `local:aiden-p7-e2e` (Tasks 5.5, 6.2, 6.3, 6.4):**
+  - Task 5.5 Batch 1 (6 live specs: `design-app-server`, `design-app-status`, `design-live-frames`, `design-live-routes`, `design-live-viewports`, `design-mock-app`): **31 passed, 1 flaky (`design-app-status.spec.ts:284`), 1 failed (`design-app-status.spec.ts:230`)** during concurrent host CPU saturation; clean single rerun of `tests/e2e/design-app-status.spec.ts` passed **9/9 (1.8m, 0 flakes)**.
+  - Task 5.5 Batch 2 (6 live specs: `design-live-inspect`, `design-live-feedback`, `design-live-board-tools`, `design-live-consistency`, `design-live-styles`, `design-live-directions`): **28 passed (12.7m, 0 failed, 0 flakes)**.
+  - Task 6.2 Fast E2E gate (10 specs: `accessibility`, `studio-foundation`, `design-mode`, `design-canvas`, `design-containment`, `inline-visuals`, `live-app-control`, `browser`, `browser-grab`, `browser-lifecycle`): **66 passed, 1 flaky (`browser-lifecycle.spec.ts:479`), 1 failed (`browser-grab.spec.ts:388`)** while concurrent host `run-ci-tests` saturated CPU (`19.9m`); clean single rerun of `tests/e2e/browser-grab.spec.ts` on an idle host passed **3/3 (24.4s, 0 flakes)**.
+  - Task 6.3 Full sharded Electron E2E (`--shard=1/4`..`4/4`, default env):
+    - Shard 1/4 (`17.6m`): **118 passed, 1 skipped (`bot-computer-tab` darwin-only), 0 flaky, 2 failed** — both failures are standalone hidden-window (`show: false`) native-Electron browser-service specs (`tests/e2e/bot-browser.spec.ts:22` and `tests/e2e/bot-sign-in.spec.ts:75`, zero design-mode imports) hitting Cua Space's Linux-arm64 Chromium `seccomp-bpf` (`sigsys_handlers.cc` syscall `0x79`/`0x7b`); artifacts in `test-results/p7-shard-1`. Both verified directly on the macOS host (`3 passed (16.6s)`). **0 failures and 0 flakes across all 118 full Aiden Electron app tests in Shard 1/4.**
+    - Shard 2/4 (`21.4m`): **95 passed, 0 skipped, 0 flaky, 2 failed** — both failures (`tests/e2e/chat-top-bar.spec.ts:155` and `:342`, managed worktree creation) hit gVisor's synthetic filesystem `fs.statfs()` `WorktreeCapacityUnavailableError` (`"Disk capacity could not be verified"`) inside the Cua Space (`runtime: "gvisor"`); artifacts in `test-results/p7-shard-2`. **0 failures and 0 flakes across all 95 other tests in Shard 2/4** (including `design-app-server`, `design-app-status` 9/9, `design-canvas` 10/10, `design-containment` 2/2).
+    - Shard 3/4 (`28.2m`): **102 passed, 7 skipped (darwin-only `environment-devices-*` / `guided-setup`), 0 flaky, 1 failed** — the sole failure (`tests/e2e/follow-through-lifecycle.spec.ts:86`, `git:createWorktree`) hit the same gVisor `fs.statfs()` `WorktreeCapacityUnavailableError` (`"Disk capacity could not be verified"`); artifacts in `test-results/p7-shard-3`. **0 failures and 0 flakes across all 102 other tests in Shard 3/4** (including every `design-live-*`, `design-mock-app`, `design-mode`, `guided-setup`, `inline-visuals`, and `inbox-sidebar` spec on attempt 1).
+    - Shard 4/4 (`15.3m`): **102 passed, 3 skipped (darwin-only `keep-going-goals-computer-use` / `settings-simulator-ssh-hosts` / `settings-unification`), 0 flaky, 1 failed** — the sole failure (`tests/e2e/worktree-folder-deleted.spec.ts:15`, managed worktree creation) hit the same gVisor `fs.statfs()` `WorktreeCapacityUnavailableError` (`"Aiden couldn't create the new worktree. Disk capacity could not be verified."`); artifacts in `test-results/p7-shard-4`. **0 failures and 0 flakes across all 102 other tests in Shard 4/4.**
+    - **Shards 1–4 total:** **417 passed, 11 skipped (darwin-only, covered by Task 6.5 on the macOS host), 0 flaky, 6 gVisor Space-only failures** (2 standalone `show: false` Chromium seccomp failures verified **3/3** on the macOS host + 4 gVisor `fs.statfs()` managed-worktree capacity failures; **0 real Aiden or design-mode regressions, 0 flakes**). Custom Space `local:aiden-p7-e2e` deleted after completion.
+  - Task 6.4 Kill-switch pass (`AIDEN_E2E_DESIGN_LIVE_OFF_ALL=1`, `CI=1`, `--fail-on-flaky-tests` on `design-mode`, `design-canvas`, `design-containment`): **15 passed (4.4m, 0 failed, 0 flakes)**, including `design-mode.spec.ts`'s positive control (`Inspect` and `Live app:` chip count `0`).
+- **Electron E2E — macOS host darwin specs (Task 6.5):**
+  - Part 1 (`guided-setup`, `design-live-board-tools`, `design-live-viewports`, `settings-unification`): **35 passed (4.9m, 0 flakes)**; re-ran `guided-setup.spec.ts` after `357d06b37` art layout polish: **12 passed (48.8s, 0 flakes)**.
+  - Part 2 (`bots-persistence`, `environment-devices-*`, `keep-going-goals-computer-use`, `settings-simulator-ssh-hosts`): **8 passed, 2 skipped (1.2m, 0 flakes)**.
+  - Optional darwin spot check (`design-live-frames.spec.ts -g "two routes run live"`): **1 passed (21.7s)**.
+- **Packaged acceptance on macOS host (Task 6.6):**
+  - `npm run package` + `npm run package:verify`: **pass** (`Verified hardened macOS package: release/development/mac-arm64/Aiden Agent.app`, vendored `cua-driver 0.36.0` and `Lume 0.6.1`, built both Swift helpers).
+  - `npm run test:design-md:packaged -- "release/development/mac-arm64/Aiden Agent.app"` (default production flags, no experimental env var): **pass** (`Verified the packaged DESIGN.md linter: 0 errors, 0 warnings, 8 sections.`).
+  - `npm run test:e2e:diagnostics:packaged -- "release/development/mac-arm64/Aiden Agent.app"`: **deferred (not passed)** — packaged app launched cleanly under `production` profile with `--enable-blink-features=BlockingFocusWithoutUserActivation` active and recorded `session-started` / `electron-ready` / `renderer-ready`, then blocked on `osascript` driving `"System Events"` to click the native `"Enable until restart"` sheet because the non-interactive agent terminal lacks macOS Automation/Accessibility permission (exact host prerequisite noted in Task 6.6).
+- **Startup-timing comparison on macOS host (Task 6.7, S387):** **pass (`TIMING_OK`)** on `release/development/mac-arm64/Aiden Agent.app` (`AIDEN_RUNTIME_PROFILE=production`, `AIDEN_ANALYTICS=0`, isolated temp `HOME`/`XDG_*`/`--user-data-dir`/`AIDEN_CONFIG_DIR`, allowlisted env, 1 discarded warm-up launch [`160 / 539 / 864 ms`], then N = 5 interleaved `A, B, A, B, …` pairs, full `ps -A -o pid=,ppid=,comm=` descendant walk before exit):
+  - **A (default, `designLive` on):**
+    - `session-started → electron-ready`: `166, 168, 152, 148, 172` ms (median **166 ms**)
+    - `session-started → renderer-ready`: `531, 522, 518, 498, 587` ms (median **522 ms**)
+    - `session-started → startup-reconciled`: `810, 784, 768, 732, 862` ms (median **784 ms**)
+    - `vite`/`node` descendants on all 5 A runs: **0** (6 Electron/helper descendants each)
+  - **B (`AIDEN_DESIGN_LIVE=0` kill switch):**
+    - `session-started → electron-ready`: `156, 154, 168, 160, 170` ms (median **160 ms**)
+    - `session-started → renderer-ready`: `515, 521, 536, 510, 553` ms (median **521 ms**)
+    - `session-started → startup-reconciled`: `768, 764, 793, 766, 798` ms (median **768 ms**)
+    - `vite`/`node` descendants on all 5 B runs: **0**
+  - **Median `renderer-ready` delta (A − B):** **+1 ms (+0.19%)**, well within `max(+50 ms, +10%)` (**52.1 ms**). Scratchpad script deleted after recording.
+
+### Recorded flakes (per `AGENTS.md`)
+
+1. `main/services/design-canvas/app-server/app-server-process.test.ts:188` — `assert.ok(listening.length > 0)` failed once during the 3,240-test parallel `npm run test:design-mode` run under load; single rerun of `app-server-process.test.ts` passed **15/15**.
+2. `packages/cli/tests/parity.test.mjs:2480` (`durable CLI Bots can message each other`) — timed out at 29.6 s under concurrent host CPU load (`Pong` already in ledger); single rerun passed **1/1** (`23.2 s`).
+3. `tests/e2e/design-app-status.spec.ts:230` (`a crashing app shows Crashed…`) and `:284` (`the Connect list leaves out Aiden's own processes…`) — timed out at 90 s (`:230`, both attempt 1 and retry #1) and `toHaveCount(1)` 2 s timeout on attempt 1 (`:284`, passed on retry #1) in `task-800` while host CPU was saturated by parallel `eslint` + CLI tests (artifacts under `test-results/cua-space-aiden-p7-e2e`). Clean single rerun of `design-app-status.spec.ts` with idle host CPU passed **9/9 (1.8m, 0 flakes)**.
+4. `tests/e2e/browser-grab.spec.ts:388` (`shortcut, unstoppable Escape, Shift+Click multi-grab, DevTools-open capture…`) and `tests/e2e/browser-lifecycle.spec.ts:479` (`current native crash during a subsequent held main-frame response still recovers after an unrelated global stop`) — failed/timed out on `guest.isDevToolsOpened()` 10 s poll / 90 s test timeout in Task 6.2 (`task-1623`) while concurrent host `run-ci-tests` saturated CPU (artifacts under `test-results/cua-space-aiden-p7-e2e`). `browser-lifecycle.spec.ts:479` passed on retry #1; clean single rerun of `tests/e2e/browser-grab.spec.ts` on an idle host passed **3/3 (24.4s, 0 flakes)**.
+5. `main/services/bot-runtime/bot-execution.test.ts` (3 tests timed out under concurrent Space CPU load during the `runtime-subagents` lane of `npm run test`) — clean single rerun on an idle host passed **92/92** (`10s`).
+
+### Onboarding Design Mode PR screenshots (before & after)
+
+Captured off-screen in `local:aiden-p7-e2e` at `1200×860` under `--force-prefers-reduced-motion=reduce` (Light, Dark, Berry preset):
+- Before (`432c87c1c`):
+  - `onboarding-design-mode-before-light.png`
+  - `onboarding-design-mode-before-dark.png`
+  - `onboarding-design-mode-before-berry.png`
+- After (`357d06b37`, visually verified — `● Vite · :5173`, `/pricing`, `/pricing-v2`, `PlanCard`, and `Ask Aiden` all unclipped, unobstructed, zero decorative coloured outlines, high contrast across all three themes):
+  - `onboarding-design-mode-after-light.png`
+  - `onboarding-design-mode-after-dark.png`
+  - `onboarding-design-mode-after-berry.png`

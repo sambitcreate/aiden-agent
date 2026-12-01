@@ -40,7 +40,7 @@ const DENIED_FEATURES = [
   "direct-sockets",
   "autoplay",
   // A page's own focus() can't take focus until the person clicks into it (S75, K1). Takes
-  // effect only with Blink's BlockingFocusWithoutUserActivation, which main turns on with the flag.
+  // effect only with Blink's BlockingFocusWithoutUserActivation, which main turns on unless AIDEN_DESIGN_LIVE=0.
   "focus-without-user-activation",
 ] as const;
 

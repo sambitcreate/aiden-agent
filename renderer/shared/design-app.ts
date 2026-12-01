@@ -182,7 +182,7 @@ export interface DesignAppsSnapshot {
   candidates: DesignAppCandidate[];
   /** Roots `.aiden/canvas.json` describes with a script. */
   chosen: string[];
-  /** 3d: with the flag on and no web app, what a design app would be (S112). Absent otherwise. */
+  /** 3d: when live apps are enabled and there is no web app, what a design app would be (S112). Absent otherwise. */
   mock?: DesignMockState;
 }
 

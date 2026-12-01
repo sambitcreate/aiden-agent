@@ -136,7 +136,7 @@ export interface DesignAppServersDeps {
   /** The base environment and the provider key names to scrub from it (D7). */
   launchEnv(): { env: NodeJS.ProcessEnv; providerKeys: Iterable<string> };
   report(event: { framework: FrameworkId; manager?: PackageManagerName; outcome: "running" | "crashed" | "failed" }): void;
-  /** False while the flag is off. */
+  /** False when AIDEN_DESIGN_LIVE=0. */
   enabled?(): boolean;
   platform?: NodeJS.Platform;
   now?(): number;

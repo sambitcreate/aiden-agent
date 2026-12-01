@@ -7,7 +7,7 @@
 // `focus-without-user-activation 'none'` policy (in APP_FRAME_ALLOW) refuse
 // such focus until the person clicks into the page. The feature does nothing
 // for a frame whose policy allows it, and the policy's default allowlist is
-// `*`, so Aiden's own pages are unaffected. It's turned on only with the flag.
+// `*`, so Aiden's own pages are unaffected. On by default unless AIDEN_DESIGN_LIVE=0.
 
 export const DESIGN_LIVE_BLINK_FEATURE = "BlockingFocusWithoutUserActivation";
 

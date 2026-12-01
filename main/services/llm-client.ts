@@ -3102,15 +3102,15 @@ async function prepareGeneration(
   // Aiden may not offer the design_mode card, since the person can switch
   // design mode on themselves.
   const designModeOn = async () => (await chatStore.getMeta(params.chatId))?.designMode === true;
-  /** DESIGN.md support (spec §6.9), behind its own flag; 2b reuses this read. */
+  /** Live apps and DESIGN.md support (spec §6.9), on by default unless AIDEN_DESIGN_LIVE=0; 2b reuses this read. */
   const designLive = designLiveEnabled();
-  // DESIGN.md (S33) only when the live flag is on and this turn doesn't exclude design_system.
+  // DESIGN.md (S33) when live apps are enabled and this turn doesn't exclude design_system.
   const designMdOn = designMdLive(designLive, options.excludeToolNames);
   /** 3b (S86): this turn offers design_app, so the design-mode section teaches the live app. */
   let liveAppsOn = false;
   /** 3d (S114), Phase 7 (S381): live when design_app is offered, else limited. */
   const designPromptMode = (): DesignPromptMode => (liveAppsOn ? "live" : "limited");
-  // With the live flag on, the note carries the DESIGN.md sentence, and its
+  // When live apps are enabled, the note carries the DESIGN.md sentence, and its
   // draft offer only where this chat could write the file; Aiden writes it
   // only once the person says yes in chat. (3d, S114: v1's tokens offer is gone.)
   const designSystemOfferable = designOfferable({
@@ -3120,7 +3120,7 @@ async function prepareGeneration(
     permission,
     writeFileExcluded: options.excludeToolNames?.has("write_file") ?? false,
   });
-  /** This turn's DESIGN.md glue, when the live flag is on and the canvas tools are built. */
+  /** This turn's DESIGN.md glue, when live apps are enabled and the canvas tools are built. */
   let designMdTurn: DesignMdTurn | undefined;
   if (folderPath && (designCanvasOffered || designModeToolOffered || canvasHoldable)) {
     const canvasRoot = folderPath;
@@ -3143,7 +3143,7 @@ async function prepareGeneration(
         report: reportAnalyticsEvent,
         log: (message, error) => logger.warn("design", message, error),
         // 5b (S240): a draft also reads the running app's root variables, by a token-only probe of its own
-        // dev server under design_inspect's slot; flag on and attended desktop workspace chats only.
+        // dev server under design_inspect's slot; live apps enabled and attended desktop workspace chats only.
         ...(designLive && followThroughAvailable && workspace && !windowless
           ? {
               liveTokens: (appRoot: string, liveSignal?: AbortSignal) =>
@@ -3480,7 +3480,7 @@ async function prepareGeneration(
     // The canvas is shared by the workspace's chats; the comment count is this chat's own.
     const own = { ...doc, comments: doc.comments.filter((comment) => comment.chatId === params.chatId) };
     const line = canvasPromptLine(own, await designPages.view(doc, workspaceId), params.designView?.selection);
-    // With the live flag on, the line carries the DESIGN.md sentence (and its draft offer).
+    // When live apps are enabled, the line carries the DESIGN.md sentence (and its draft offer).
     return designNoteOffers.statusLine(line);
   };
   const withCanvasStatus = async (context: AgentContext): Promise<AgentContext> => {

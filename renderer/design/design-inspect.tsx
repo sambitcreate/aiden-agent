@@ -979,7 +979,7 @@ function InspectLayer({
   wrapper: React.RefObject<HTMLDivElement | null>;
   capturing: boolean;
   announcement: string;
-  /** 5a (S221): the inspected frame's token set; `unavailable` for a file frame or with the flag off. */
+  /** 5a (S221): the inspected frame's token set; `unavailable` for a file frame or when AIDEN_DESIGN_LIVE=0. */
   tokens: FrameTokenState;
   onClose(): void;
   onCloseAutoFocus(from: HTMLElement | null): void;

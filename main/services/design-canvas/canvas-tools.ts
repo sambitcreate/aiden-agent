@@ -375,8 +375,8 @@ export type DesignCanvasToolDeps = {
   viewState?: DesignViewState;
   /**
    * The app's DESIGN.md in one sentence (quoted paths and counts), which
-   * canvas_read adds as `designMd`; "" or absent adds nothing. Given only
-   * with the live flag on.
+   * canvas_read adds as `designMd`; "" or absent adds nothing. Given when
+   * live apps are enabled.
    */
   designMdLine?(signal?: AbortSignal): Promise<string>;
   /**
@@ -1597,7 +1597,7 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
             );
             const designMd = deps.designMdLine ? await deps.designMdLine(signal) : "";
             const withDesignMd = designMd ? { ...described, designMd } : described;
-            // 4c (S199): the measurements the person kept on this page, flag on only. Their strings are the page's.
+            // 4c (S199): the measurements the person kept on this page (live apps enabled). Their strings are the page's.
             const measures = deps.designLive === true ? measuresOnPage(doc, described.page.id) : [];
             const answer = measures.length > 0 ? { ...withDesignMd, measures, aboutMeasures: DESIGN_MEASURES_DATA_NOTE } : withDesignMd;
             const listed = new Set([...described.inView, ...described.outsideFrames].map((frame) => frame.id));

@@ -18,7 +18,7 @@
 // This restores Aiden's DOM focus, but for a frame in another process
 // Chromium keeps that frame focused and routes a keyboard's keys to it. So
 // the primary defence is Blink's: main turns on BlockingFocusWithoutUserActivation
-// with the flag, and each app iframe's allow list sets
+// unless AIDEN_DESIGN_LIVE=0, and each app iframe's allow list sets
 // focus-without-user-activation 'none', so a page's own focus() does nothing
 // until the person activates the frame. This guard stays as defence in depth
 // (the K1 E2E is the canary; see the plan's deviation 17).

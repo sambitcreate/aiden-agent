@@ -112,7 +112,7 @@ export interface RendererChatMutationDeps {
   /**
    * Design mode's live apps (2b, D4): turning design mode on starts the
    * workspace's app for the window that turned it on, which shows the run-app
-   * card first. Only while the live flag is on, and only from that window's
+   * card first. Only while live apps are enabled, and only from that window's
    * main frame; a failure here never fails the toggle.
    */
   designApp?: {

@@ -2,7 +2,7 @@
 // controls for a chat's workspace apps (2c's chip and 3a's overlay call
 // these), and the answer to a run-app card. Every request must come from a
 // window's current main frame, for an attended desktop chat whose workspace
-// has a folder, while the live flag is on. 2c adds running (the Connect
+// has a folder, while live apps are enabled. 2c adds running (the Connect
 // sheet's scan), connect (a pick from it) and retry. 3d adds scaffold, the
 // chip's Add design app…, for a design-mode chat and the page on screen.
 // Production wiring is in design-canvas-main.ts.
@@ -188,7 +188,7 @@ export function registerDesignAppHandlers<Event>(deps: DesignAppHandlerDeps<Even
 
 /**
  * The Enter path of Aiden's "Open design mode?" card: turn design mode on the
- * way the toggle does and tell every window, then, with the live flag on,
+ * way the toggle does and tell every window, then, when live apps are enabled,
  * start the workspace's app for the window that answered (which shows the
  * run-app card first).
  */

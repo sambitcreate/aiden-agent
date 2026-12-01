@@ -1099,7 +1099,7 @@ function LoadedDesignCanvas({
   );
 
   // 5b (S235): Add ▸ Styles frame. The ticket is taken at the click; a page
-  // change, another chat or workspace, the canvas hidden, the live flag off or
+  // change, another chat or workspace, the canvas hidden, AIDEN_DESIGN_LIVE=0 or
   // an unmount since drops the late answer, and nothing is placed.
   const stylesTicket = React.useRef(0);
   React.useLayoutEffect(
