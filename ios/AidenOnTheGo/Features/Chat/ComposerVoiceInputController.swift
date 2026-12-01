@@ -422,8 +422,9 @@ private final class LiveComposerVoiceNativeRecognitionTask: ComposerVoiceNativeR
 }
 
 @MainActor
-private final class LiveComposerVoiceAudioEngineHandle: ComposerVoiceAudioEngineHandle {
+private final class LiveComposerVoiceAudioEngineHandle: ComposerVoiceAudioEngineHandle, ComposerVoiceLevelMetering {
     private let engine: AVAudioEngine
+    private var levels: AsyncStream<Float>.Continuation?
 
     init(engine: AVAudioEngine) {
         self.engine = engine
@@ -442,16 +443,20 @@ private final class LiveComposerVoiceAudioEngineHandle: ComposerVoiceAudioEngine
     func installMacTap(into accumulator: ComposerMacSpeechPCMAccumulator) {
         let inputNode = engine.inputNode
         let recordingFormat = inputNode.outputFormat(forBus: 0)
+        let levels = levels
         inputNode.installTap(onBus: 0, bufferSize: 1_024, format: recordingFormat) { buffer, _ in
             accumulator.append(buffer)
+            levels?.yield(ComposerVoiceLevel.level(of: buffer))
         }
     }
 
     func installNativeTap(forwardingTo request: any ComposerVoiceNativeRecognitionRequest) {
         let inputNode = engine.inputNode
         let recordingFormat = inputNode.outputFormat(forBus: 0)
+        let levels = levels
         inputNode.installTap(onBus: 0, bufferSize: 1_024, format: recordingFormat) { [weak request] buffer, _ in
             request?.append(buffer)
+            levels?.yield(ComposerVoiceLevel.level(of: buffer))
         }
     }
 
@@ -460,12 +465,19 @@ private final class LiveComposerVoiceAudioEngineHandle: ComposerVoiceAudioEngine
         try engine.start()
     }
 
+    func meterLevels(into continuation: AsyncStream<Float>.Continuation) {
+        levels?.finish()
+        levels = continuation
+    }
+
     func stopAndReset(removeTap: Bool) {
         if engine.isRunning { engine.stop() }
         if removeTap {
             engine.inputNode.removeTap(onBus: 0)
         }
         engine.reset()
+        levels?.finish()
+        levels = nil
     }
 }
 
@@ -552,6 +564,8 @@ final class ComposerVoiceInputController {
     var state: State { reducer.state }
     private(set) var errorMessage: String?
     private(set) var liveTranscript = ""
+    /// The microphone's recent levels, oldest first, while it records.
+    private(set) var audioLevels: [Float] = []
 
     @ObservationIgnored private let dependencies: Dependencies
     @ObservationIgnored private var audioEngine: (any ComposerVoiceAudioEngineHandle)?
@@ -563,6 +577,7 @@ final class ComposerVoiceInputController {
     @ObservationIgnored private var macTranscriber: ((Data) async throws -> String)?
     @ObservationIgnored private var macTranscriptionTask: Task<Void, Never>?
     @ObservationIgnored private var nativeFinalizationTask: Task<Void, Never>?
+    @ObservationIgnored private var levelTask: Task<Void, Never>?
 
     @ObservationIgnored var locale = Locale.current
 
@@ -597,6 +612,7 @@ final class ComposerVoiceInputController {
     deinit {
         macTranscriptionTask?.cancel()
         nativeFinalizationTask?.cancel()
+        levelTask?.cancel()
     }
 
     var isListening: Bool { state == .listening }
@@ -693,6 +709,7 @@ final class ComposerVoiceInputController {
 
         let engine = dependencies.audioEngineFactory()
         audioEngine = engine
+        meterLevels(of: engine)
         reducer.didAttachAudioEngine()
         try ComposerVoiceInputPreflight.validate(
             sampleRate: engine.inputSampleRate,
@@ -806,6 +823,7 @@ final class ComposerVoiceInputController {
 
         let engine = dependencies.audioEngineFactory()
         audioEngine = engine
+        meterLevels(of: engine)
         reducer.didAttachAudioEngine()
         try ComposerVoiceInputStartPolicy.validateAudioEngine(isRunning: engine.isRunning)
         try ComposerVoiceInputPreflight.validate(
@@ -822,6 +840,26 @@ final class ComposerVoiceInputController {
             reducer.didStartRecognitionTask()
         }
         try engine.prepareAndStart()
+    }
+
+    /// Follows the engine's levels until its capture is torn down.
+    private func meterLevels(of engine: any ComposerVoiceAudioEngineHandle) {
+        stopMeteringLevels()
+        guard let metering = engine as? any ComposerVoiceLevelMetering else { return }
+        let (stream, continuation) = AsyncStream.makeStream(of: Float.self, bufferingPolicy: .bufferingNewest(4))
+        metering.meterLevels(into: continuation)
+        levelTask = Task { [weak self] in
+            for await level in stream {
+                guard let self, !Task.isCancelled else { return }
+                self.audioLevels = ComposerVoiceLevelHistory.appending(level, to: self.audioLevels)
+            }
+        }
+    }
+
+    private func stopMeteringLevels() {
+        levelTask?.cancel()
+        levelTask = nil
+        audioLevels = []
     }
 
     private func handleRecognition(update: ComposerVoiceRecognitionUpdate, session: Int) {
@@ -862,6 +900,7 @@ final class ComposerVoiceInputController {
                     audioEngine.stopAndReset(removeTap: removeTap)
                 }
                 audioEngine = nil
+                stopMeteringLevels()
                 if deactivateAudioSession {
                     dependencies.audioSession.deactivateAfterRecording()
                 }

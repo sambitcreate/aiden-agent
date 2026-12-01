@@ -153,7 +153,9 @@ fun AidenMessageFooter(
     onCopy: (() -> Unit)?,
     onReadAloud: (() -> Unit)? = null,
     readAloudActive: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** False when the reply's folded run line already shows how long it worked. */
+    showsWorkedFor: Boolean = true
 ) {
     val isUser = message.role == AidenChatRole.USER
     val timestamp = remember(message.createdAt) { AidenMessageTimestamp.label(message.createdAt) }
@@ -170,7 +172,7 @@ fun AidenMessageFooter(
             color = palette.secondary,
             modifier = Modifier.semantics { contentDescription = timestampDescription }
         )
-        if (workedFor != null) {
+        if (workedFor != null && showsWorkedFor) {
             Text(
                 text = stringResource(R.string.chat_message_worked_for, workedFor),
                 style = MaterialTheme.typography.labelSmall,

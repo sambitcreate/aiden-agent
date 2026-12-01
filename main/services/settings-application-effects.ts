@@ -31,6 +31,9 @@ export const applySettingsEffects = createSettingsApplicationEffects({
   stopLiveSessions: async () => {
     const { geminiLiveService } = await import("./gemini-live/service-main.js");
     geminiLiveService.stopAllSessions();
+    // Calls a paired phone holds through this computer end too, not just new ones.
+    const { recheckPhoneLiveVoiceCalls } = await import("./aiden-remote-live-voice-main.js");
+    await recheckPhoneLiveVoiceCalls();
   },
   publishAppearance: (saved) =>
     ipcMain.broadcast(

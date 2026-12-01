@@ -11,7 +11,7 @@ import { buildPlan, executePlan, parseArguments } from "./run-ci-tests.mjs";
 
 // Fixture lanes run small Node scripts instead of tsx so the runner's
 // scheduling is observable without the real suites.
-function fixturePlan(directory, { failLane } = {}) {
+function fixturePlan(directory, { failLane, failPrerequisite, overlapPrerequisites = false } = {}) {
   const log = path.join(directory, "events.log");
   const script = (name, { waitFor, fail } = {}) => [
     process.execPath,
@@ -35,7 +35,14 @@ function fixturePlan(directory, { failLane } = {}) {
     log,
     plan: {
       lanes: [],
-      prerequisites: [{ id: "helper", command: script("prerequisite") }],
+      // With overlapPrerequisites, each helper build waits until the other has
+      // started, so building them one at a time exits 2.
+      prerequisites: overlapPrerequisites
+        ? [
+          { id: "helper", command: script("prerequisite helper", { waitFor: "prerequisite helper-test", fail: failPrerequisite === "helper" }) },
+          { id: "helper-test", command: script("prerequisite helper-test", { waitFor: "prerequisite helper\\n", fail: failPrerequisite === "helper-test" }) },
+        ]
+        : [{ id: "helper", command: script("prerequisite") }],
       preserved: [{ id: "browser", kind: "browser", command: script("preserved") }],
       unitCommands: [lane("alpha", "beta"), lane("beta", "alpha")],
     },
@@ -72,6 +79,41 @@ test("a failing lane fails the run without skipping its sibling or running prese
     const order = await events(log);
     assert.ok(order.includes("end beta"), "the sibling lane still finishes");
     assert.ok(!order.includes("start preserved"));
+  });
+});
+
+test("parallel mode builds prerequisites concurrently and starts no lane until all are built", async () => {
+  await withDirectory(async (directory) => {
+    const { log, plan } = fixturePlan(directory, { overlapPrerequisites: true });
+    await executePlan(plan, parseArguments(["--parallel"]));
+    const order = await events(log);
+    assert.deepEqual(order.slice(0, 2).toSorted(), ["start prerequisite helper", "start prerequisite helper-test"]);
+    assert.deepEqual(order.slice(2, 4).toSorted(), ["end prerequisite helper", "end prerequisite helper-test"]);
+    assert.ok(order.slice(4).every((event) => !event.includes("prerequisite")));
+    assert.ok(order.includes("end alpha") && order.includes("end beta"));
+  });
+});
+
+test("a failing prerequisite fails the run after its sibling finishes, before any lane starts", async () => {
+  await withDirectory(async (directory) => {
+    const { log, plan } = fixturePlan(directory, { overlapPrerequisites: true, failPrerequisite: "helper-test" });
+    await assert.rejects(
+      executePlan(plan, parseArguments(["--parallel"])),
+      (error) => /prerequisite:helper-test exited with status 1/u.test(error.message)
+        && !/prerequisite:helper exited/u.test(error.message),
+    );
+    const order = await events(log);
+    assert.ok(order.includes("end prerequisite helper"), "the sibling prerequisite still finishes");
+    assert.ok(!order.includes("start alpha") && !order.includes("start beta"));
+  });
+});
+
+test("without --parallel, prerequisites still run one at a time", async () => {
+  await withDirectory(async (directory) => {
+    const { log, plan } = fixturePlan(directory, { overlapPrerequisites: true });
+    // Each helper waits for the other to start, so a serial run fails the first one.
+    await assert.rejects(executePlan(plan, parseArguments([])), /prerequisite:helper exited with status 2/u);
+    assert.deepEqual(await events(log), ["start prerequisite helper"]);
   });
 });
 
@@ -181,4 +223,38 @@ test("the real registry schedules every build and preserved command exactly once
     ]);
     assert.deepEqual(plan.prerequisites.map((entry) => entry.id).toSorted(), [...required].toSorted(), label);
   }
+});
+
+test("renderer-other skips cli-package when packages/cli is unreachable and keeps it when reachable or forced", () => {
+  const registry = readRegistry();
+  const unreachable = buildPlan(registry, {
+    ...parseArguments(["--lane", "renderer-other"]),
+    selection: {
+      unit: { mode: "related", files: ["renderer/lib/chat-message-queue.test.ts"] },
+      cli: { run: false, reason: "unreachable" },
+    },
+  });
+  assert.ok(!unreachable.preserved.some((entry) => entry.id === "cli-package"));
+  assert.ok(unreachable.preserved.some((entry) => entry.id === "ios-release-policy"));
+
+  for (const [label, selection] of [
+    ["reachable-pr", { unit: { mode: "related", files: [] }, cli: { run: true, reason: "related" } }],
+    ["forced-full", { unit: { mode: "all", files: [] }, cli: { run: true, reason: "push" } }],
+    ["no-selection", null],
+  ]) {
+    const plan = buildPlan(registry, {
+      ...parseArguments(["--lane", "renderer-other"]),
+      selection,
+    });
+    assert.ok(plan.preserved.some((entry) => entry.id === "cli-package"), label);
+  }
+
+  const explicitPreserved = buildPlan(registry, {
+    ...parseArguments(["--lane", "renderer-other", "--preserved", "cli-package"]),
+    selection: {
+      unit: { mode: "related", files: [] },
+      cli: { run: false, reason: "unreachable" },
+    },
+  });
+  assert.deepEqual(explicitPreserved.preserved.map((entry) => entry.id), ["ios-release-policy", "cli-package"]);
 });

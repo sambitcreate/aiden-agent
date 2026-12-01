@@ -176,7 +176,7 @@ export interface BotRoutineExecutorDependencies {
 
 /**
  * `RoutineRun` after a run that finished (success or silent), `RoutineFailed`
- * after one that failed (docs/plans/aiden-hooks-plan.md §6). Observe-only and
+ * after one that failed (docs/hooks.md). Observe-only and
  * never awaited: a slow, failing or missing hook never delays the routine,
  * changes its recorded result or its delivery. Skipped and blocked runs
  * (paused, duplicate, cancelled, uncertain) fire neither.

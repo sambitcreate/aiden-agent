@@ -10,7 +10,7 @@ import type { StorageCategoryId } from "../../renderer/shared/storage.js";
 
 /** Top-level profile entries, by the category the page shows them under. */
 export const STORAGE_PROFILE_LAYOUT: Readonly<Record<string, StorageCategoryId>> = {
-  // Worktrees and their restorable snapshots.
+  // Worktrees and their local deletion-time archival snapshots (manual recovery only).
   worktrees: "worktrees",
   "worktree-snapshots": "snapshots",
 

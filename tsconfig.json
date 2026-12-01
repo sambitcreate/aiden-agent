@@ -23,9 +23,6 @@
     /* Paths */
     "baseUrl": ".",
     "paths": {
-      "@renderer/*": ["./renderer/*"],
-      "@main/*": ["./main/*"],
-      "@shared/*": ["./renderer/shared/*"],
       "*": ["./node_modules/@types/*", "./node_modules/*"]
     }
   },
