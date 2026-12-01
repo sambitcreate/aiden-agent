@@ -7,6 +7,7 @@
 import * as React from "react";
 import { Check, Loader2, X } from "lucide-react";
 import { PillCopiedNotice, type PillCopiedNoticeProps } from "./pill-copied-notice";
+import { PillErrorNotice } from "./pill-error-notice";
 import { onNotification } from "../lib/ipc-bridge";
 import { dictationApi, settingsApi, voiceApi } from "../lib/ipc-voice";
 import type { SlowModelLoadNotice } from "../lib/slow-model-load";
@@ -821,7 +822,7 @@ export function PillApp() {
                 type="button"
                 aria-label="Cancel dictation"
                 onClick={() => void dictationApi.cancel()}
-                className="flex size-5 items-center justify-center rounded-full text-tertiary transition-colors duration-150 ease-out hover:bg-control hover:text-primary"
+                className="flex size-6 shrink-0 items-center justify-center rounded-full text-tertiary transition-colors duration-150 ease-out hover:bg-control hover:text-primary"
               >
                 <X className="size-3.5" />
               </button>
@@ -834,7 +835,7 @@ export function PillApp() {
               <button
                 type="button"
                 onClick={() => recordedRetryConsent.resolve(true)}
-                className="rounded-control bg-fill-accent px-2 py-1 text-mini font-medium text-fill-accent-foreground"
+                className="rounded-control bg-fill-accent px-2.5 py-1 text-mini font-medium text-fill-accent-foreground transition-colors duration-150 ease-out hover:bg-fill-accent-hover active:bg-fill-accent-active"
               >
                 Retry
               </button>
@@ -842,7 +843,7 @@ export function PillApp() {
                 type="button"
                 aria-label="Cancel paid Gemini retry"
                 onClick={() => void dictationApi.cancel()}
-                className="flex size-5 shrink-0 items-center justify-center rounded-full text-tertiary transition-colors duration-150 ease-out hover:bg-control hover:text-primary"
+                className="flex size-6 shrink-0 items-center justify-center rounded-full text-tertiary transition-colors duration-150 ease-out hover:bg-control hover:text-primary"
               >
                 <X className="size-3.5" />
               </button>
@@ -863,7 +864,7 @@ export function PillApp() {
                 type="button"
                 aria-label="Cancel dictation"
                 onClick={() => void dictationApi.cancel()}
-                className="flex size-5 shrink-0 items-center justify-center rounded-full text-tertiary transition-colors duration-150 ease-out hover:bg-control hover:text-primary"
+                className="flex size-6 shrink-0 items-center justify-center rounded-full text-tertiary transition-colors duration-150 ease-out hover:bg-control hover:text-primary"
               >
                 <X className="size-3.5" />
               </button>
@@ -876,33 +877,13 @@ export function PillApp() {
           ) : phase === "copied" ? (
             <PillCopiedNotice {...copiedNotice} />
           ) : (
-            <>
-              <span className="flex min-w-0 max-w-60 flex-col gap-0.5">
-                <span className="text-mini leading-tight text-support-red">{errorMessage}</span>
-                {savedToHistory ? (
-                  <span className="text-mini leading-tight text-tertiary">Saved to History</span>
-                ) : null}
-              </span>
-              {retryable ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => void retryHeldAudio()}
-                    className="shrink-0 rounded-control bg-fill-accent px-2 py-1 text-mini font-medium text-fill-accent-foreground outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                  >
-                    Retry
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Dismiss"
-                    onClick={() => void dictationApi.cancel()}
-                    className="flex size-5 shrink-0 items-center justify-center rounded-full text-tertiary outline-none transition-colors duration-150 ease-out hover:bg-control hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                  >
-                    <X className="size-3.5" />
-                  </button>
-                </>
-              ) : null}
-            </>
+            <PillErrorNotice
+              message={errorMessage}
+              savedToHistory={savedToHistory}
+              retryable={retryable}
+              onRetry={() => void retryHeldAudio()}
+              onDismiss={() => void dictationApi.cancel()}
+            />
           )}
         </div>
       )}

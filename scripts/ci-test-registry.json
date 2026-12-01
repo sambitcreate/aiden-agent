@@ -1424,6 +1424,7 @@
         "renderer/main/live-chat-controller.test.ts",
         "renderer/main/studio-capability-route.test.tsx",
         "renderer/pill/pill-copied-notice.test.tsx",
+        "renderer/pill/pill-error-notice.test.tsx",
         "renderer/shared/advisor.test.ts",
         "renderer/shared/aiden-live-settings.test.ts",
         "renderer/shared/appearance.test.ts",
