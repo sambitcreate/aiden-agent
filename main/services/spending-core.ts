@@ -55,6 +55,21 @@ export interface SpendingDocument {
   botPeriods?: Record<string, BotSpend & { botId: string }>;
 }
 
+/** One Bot's spend in the current spending month (`SpendingLedger.botMonthSpends`). */
+export interface BotMonthSpend {
+  botId: string;
+  spentUsd: number;
+  /** The limit that applies to the Bot, its own or the default; null when none does. */
+  limitUsd: number | null;
+}
+
+/** The current spending month and what each Bot spent in it. */
+export interface BotMonthSpends {
+  periodStart: number;
+  periodEnd: number;
+  bots: BotMonthSpend[];
+}
+
 export type SpendingBlock =
   | { kind: "chat"; allowedUsd: number; spentUsd: number }
   | { kind: "bot-month"; allowedUsd: number; spentUsd: number }
@@ -353,6 +368,32 @@ export class SpendingLedger {
       periodStart: month.start,
       periodEnd: month.end,
     };
+  }
+
+  /**
+   * What every Bot has spent in the spending month `now` falls in, whether or
+   * not a limit applies to it: one row per Bot that spent more than $0, most
+   * spent first. `limitUsd` is the limit that applies (its own or the
+   * default), or null when none does.
+   */
+  botMonthSpends(settings: SpendingLimitsSettings, now: number): BotMonthSpends {
+    const month = spendingMonth(now, settings.monthStartDay);
+    const ids = new Set<string>();
+    for (const [id, entry] of Object.entries(this.document.bots))
+      if (entry.period === month.key) ids.add(id);
+    for (const entry of Object.values(this.document.botPeriods ?? {}))
+      if (entry.period === month.key) ids.add(entry.botId);
+    const rows: BotMonthSpend[] = [];
+    for (const botId of ids) {
+      if (!safeId(botId)) continue;
+      const { spentUsd } = this.botSpendInPeriod(botId, month.key);
+      if (!(spentUsd > 0)) continue;
+      rows.push({ botId, spentUsd, limitUsd: this.botLimit(botId, settings) ?? null });
+    }
+    rows.sort(
+      (a, b) => b.spentUsd - a.spentUsd || (a.botId < b.botId ? -1 : a.botId > b.botId ? 1 : 0),
+    );
+    return { periodStart: month.start, periodEnd: month.end, bots: rows };
   }
 
   /**

@@ -53,10 +53,10 @@ import type {
   Profile,
   Skill,
   TelegramProfileSettings,
-  UsageDateRange,
+  UsageDateRange as RendererUsageDateRange,
   UsageDaySummary,
   UsageModelSummary,
-  UsageSummary,
+  UsageSummary as RendererUsageSummary,
   UsageTokenBreakdown,
   VoiceProvider,
 } from "../../renderer/shared/ipc-settings-usage-contracts.js";
@@ -300,12 +300,21 @@ export type {
   ComputerUseStatusState,
   ComputerUseStatus,
   Profile,
-  UsageDateRange,
   UsageTokenBreakdown,
   UsageDaySummary,
   UsageModelSummary,
-  UsageSummary,
 };
+
+/**
+ * Date windows available in the private, device-local usage profile. `month`
+ * is the host-local calendar month so far (Aiden Remote contract revision 71).
+ */
+export type UsageDateRange = RendererUsageDateRange | "month";
+
+/** Privacy-safe aggregate returned to the renderer or Aiden Remote. No chat or workspace content is persisted. */
+export interface UsageSummary extends Omit<RendererUsageSummary, "range"> {
+  range: UsageDateRange;
+}
 
 /** Params for a streaming generation request. */
 export interface ChatStartParams extends ChatStartParamsBase<

@@ -397,6 +397,8 @@ export async function createCliRemote(
     hostname: lanHostnames.endpoint,
     tailscale,
     bonjour: options.discovery ?? bonjourPublisher(),
+    // Revision 71: `GET /server` names this as the headless server.
+    hostKind: "server",
     // The `/health?detail=host` descriptor names the platform, as on the desktop.
     hostPlatform: aidenRemoteHostPlatform(process.platform),
     loadTlsIdentity: () =>

@@ -298,7 +298,11 @@ export interface ScheduledTaskSettings {
   defaultTimezone: string;
   /** "Let chats check back later": a workspace chat's agent may set check-backs. */
   chatCheckBacks: boolean;
-  /** Keep this computer awake while Aiden works (on by default). Desktop-only; not sent to phones. */
+  /**
+   * Keep this computer awake while Aiden works (on by default). Not part of the
+   * phone's scheduled-settings view; phones read and set it only through
+   * `/server/keep-awake` (Aiden Remote contract revision 71).
+   */
   keepAwakeWhileWorking: boolean;
 }
 

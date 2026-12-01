@@ -103,6 +103,7 @@ import {
 } from "../../../renderer/shared/bot-activity.js";
 import { parseProducedFile } from "../../../renderer/shared/produced-file.js";
 import {
+  BOT_MEMORY_LIMITS,
   BOT_MEMORY_REVIEW_ENTRY_KIND,
   type BotMemorySource,
   type BotMemoryTarget,
@@ -317,6 +318,25 @@ function memorySaveOf(details: unknown): BotMemoryTarget[] | null {
   return memoryTargetsOf(record.targets);
 }
 
+/**
+ * What an in-turn `bot_memory` call wrote: the text of its add and replace
+ * operations, one per line, capped at one entry's length. Empty for a call
+ * that only removed something.
+ */
+function memoryTextOf(args: unknown): string {
+  if (typeof args !== "object" || args === null) return "";
+  const operations = (args as { operations?: unknown }).operations;
+  if (!Array.isArray(operations)) return "";
+  const written = operations.flatMap((operation) => {
+    if (typeof operation !== "object" || operation === null) return [];
+    const { action, content } = operation as { action?: unknown; content?: unknown };
+    if ((action !== "add" && action !== "replace") || typeof content !== "string") return [];
+    const text = content.trim();
+    return text ? [text] : [];
+  });
+  return [...written.join("\n")].slice(0, BOT_MEMORY_LIMITS.entryChars).join("").trim();
+}
+
 function proposalOf(data: unknown): BotRoutineProposalEntryData | null {
   if (typeof data !== "object" || data === null) return null;
   const record = data as Record<string, unknown>;
@@ -461,6 +481,8 @@ interface TranscriptCheckpointState extends BotTranscriptCheckpoint {
   pendingHidden: boolean;
   homeFileCalls: Set<string>;
   callStartedAt: Map<string, number>;
+  /** What each `bot_memory` call wrote, by call id, for its "Memory updated" line. */
+  memoryCallText: Map<string, string>;
   emittedRuleHandoffs: Set<string>;
   handoffRowIds: Set<string>;
 }
@@ -489,6 +511,7 @@ export function createBotTranscriptCheckpoint(): BotTranscriptCheckpoint {
     pendingHidden: false,
     homeFileCalls: new Set(),
     callStartedAt: new Map(),
+    memoryCallText: new Map(),
     emittedRuleHandoffs: new Set(),
     handoffRowIds: new Set(),
   };
@@ -521,6 +544,7 @@ function resetCheckpointState(state: TranscriptCheckpointState): void {
   state.pendingHidden = false;
   state.homeFileCalls.clear();
   state.callStartedAt.clear();
+  state.memoryCallText.clear();
   state.emittedRuleHandoffs.clear();
   state.handoffRowIds.clear();
 }
@@ -855,6 +879,10 @@ function projectRange(
   const localCallStartedAt = commitToBase && base ? base.callStartedAt : new Map<string, number>();
   const getCallStartedAt = (id: string) =>
     localCallStartedAt.get(id) ?? base?.callStartedAt.get(id);
+  const localMemoryCallText =
+    commitToBase && base ? base.memoryCallText : new Map<string, string>();
+  const getMemoryCallText = (id: string) =>
+    localMemoryCallText.get(id) ?? base?.memoryCallText.get(id);
   const localEmittedRuleHandoffs =
     commitToBase && base ? base.emittedRuleHandoffs : new Set<string>();
   const hasEmittedRuleHandoff = (key: string) =>
@@ -1161,6 +1189,8 @@ function projectRange(
       for (const call of calls) {
         if (typeof message.timestamp === "number")
           localCallStartedAt.set(call.id, message.timestamp);
+        if (call.name === MEMORY_TOOL_NAME)
+          localMemoryCallText.set(call.id, memoryTextOf(call.arguments));
       }
       const toolCalls = calls.map((call) => ({
         id: call.id,
@@ -1285,12 +1315,14 @@ function projectRange(
           ? memorySaveOf(message.details)
           : null;
       if (saved) {
+        const text = getMemoryCallText(message.toolCallId);
         mapped.push({
           entry: {
             id: `${id}:memory`,
             type: "memory_update",
             targets: saved,
             source: "turn",
+            ...(text ? { text } : {}),
             at: message.timestamp,
           },
           turn,

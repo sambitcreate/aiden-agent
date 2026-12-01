@@ -29,6 +29,7 @@ import {
   hostFeedBotSignals,
   type AidenRemoteHostFeedBotSignals,
 } from "../../../main/services/aiden-remote-host-feed.js";
+import type { AidenRemoteBotRecency } from "../../../main/services/aiden-remote-protocol.js";
 
 /** Four at a time, like the desktop: each read may open a Bot's transcript. */
 async function eachBot<T>(
@@ -105,6 +106,19 @@ export function createCliBotSignals(
         (await eachBot(botIds, (id) => live.needsYou(id).catch(() => false)))
           .filter(([, waiting]) => waiting)
           .map(([id]) => id),
+      ),
+    /** Revision 71 (`bot:last-active`): each Bot's newest activity and how its last turn ended. */
+    botRecency: async (
+      botIds: readonly string[],
+    ): Promise<ReadonlyMap<string, AidenRemoteBotRecency>> =>
+      new Map(
+        await eachBot(botIds, async (id): Promise<AidenRemoteBotRecency> => {
+          const summary = await live.summary(id).catch(() => undefined);
+          return {
+            ...(summary?.updatedAt != null ? { lastActiveAt: summary.updatedAt } : {}),
+            ...(summary?.lastTurnEnd ? { lastTurnEnd: summary.lastTurnEnd } : {}),
+          };
+        }),
       ),
     /** A Bot's row changed: a turn started or ended, a pause, or an approval. */
     onChange(listener: () => void): () => void {
@@ -252,6 +266,8 @@ export function createCliRemoteBots(
     bots,
     botFiles,
     ...(botSessions ? { botSessions } : {}),
-    ...(signals ? { botNeedsYou: signals.botNeedsYou, signals } : {}),
+    ...(signals
+      ? { botNeedsYou: signals.botNeedsYou, botRecency: signals.botRecency, signals }
+      : {}),
   };
 }

@@ -197,6 +197,19 @@ test("computes calendar streaks and honors inclusive date ranges", async () => {
   const all = await store.summary("all");
   assert.equal(all.startDate, "2025-01-02");
   assert.equal(all.totals.requests, 5);
+
+  // The calendar month so far, in the host's own time zone.
+  await store.record(
+    record({
+      timestamp: new Date(2026, 5, 30, 23).getTime(),
+      providerId: "openai",
+      modelId: "gpt-test",
+    }),
+  );
+  const month = await store.summary("month");
+  assert.equal(month.range, "month");
+  assert.deepEqual([month.startDate, month.endDate], ["2026-07-01", "2026-07-21"]);
+  assert.equal(month.totals.requests, 4, "June 30 is last month");
 });
 
 test("serializes concurrent writes and never persists extra content fields", async () => {

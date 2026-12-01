@@ -113,6 +113,12 @@ import {
   AIDEN_REMOTE_BOT_ROUTINE_MODEL_CAPABILITIES,
   AIDEN_REMOTE_BOT_PEER_CAPABILITIES,
   AIDEN_REMOTE_BOT_NEEDS_YOU_CAPABILITIES,
+  AIDEN_REMOTE_BOT_LAST_ACTIVE_CAPABILITIES,
+  AIDEN_REMOTE_BOT_MEMORY_TEXT_CAPABILITIES,
+  aidenRemoteServerHost,
+  type AidenRemoteBotRecency,
+  type AidenRemoteServerHost,
+  type AidenRemoteServerHostKind,
   AIDEN_REMOTE_BOT_ACTIVITY_FEATURE,
   AIDEN_REMOTE_BOT_ATTACHMENTS_FEATURE,
   AIDEN_REMOTE_BOT_CARD_CAPABILITIES,
@@ -131,6 +137,7 @@ import {
   AIDEN_REMOTE_STREAM_SNAPSHOT_REASON_CAPABILITIES,
   AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CAPABILITIES,
   AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
+  AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES,
   AIDEN_REMOTE_CHAT_SUMMARY_MAX_CURSOR_LENGTH,
   AIDEN_REMOTE_CHAT_SUMMARY_MAX_LIMIT,
   AIDEN_REMOTE_CHAT_TASKS_FEATURE,
@@ -189,6 +196,7 @@ import {
 } from "./aiden-remote-state.js";
 import type { AidenRemoteWorkspaceBrowserService } from "./aiden-remote-workspace-browser.js";
 import type { AidenRemoteWorkspaceService } from "./aiden-remote-workspaces.js";
+import type { AidenRemoteWorkspaceArtifactService } from "./aiden-remote-workspace-artifacts.js";
 import type {
   AidenRemoteChatClassification,
   AidenRemoteChatService,
@@ -201,6 +209,11 @@ import type { AidenRemoteGitService } from "./aiden-remote-git.js";
 import type { AidenRemoteScheduleService } from "./aiden-remote-schedules.js";
 import type { AidenRemoteMemorySettingsService } from "./aiden-remote-memory-settings.js";
 import type { AidenRemoteSpendingService } from "./aiden-remote-spending.js";
+import type { AidenRemoteLiveVoiceService } from "./aiden-remote-live-voice.js";
+import {
+  AIDEN_REMOTE_LIVE_VOICE_MAX_AUDIO_POST_BYTES,
+  AIDEN_REMOTE_LIVE_VOICE_MAX_FRAME_BYTES,
+} from "./aiden-remote-live-voice-protocol.js";
 import type { AidenRemoteBackgroundJobService } from "./aiden-remote-background-jobs.js";
 import type { AidenRemoteBotService } from "./aiden-remote-bots.js";
 import type { AidenRemoteApprovalSettingsService } from "./aiden-remote-approval-settings.js";
@@ -237,6 +250,8 @@ export interface AidenRemoteServerProjection {
   minimumClientVersion?: string;
   features: string[];
   serverTime: string;
+  /** Revision 71: which operating system and which Aiden (the app or `aiden serve`) answers. */
+  host: AidenRemoteServerHost;
   peerRoutes?: import("./peer-transport.js").PeerTrust[];
 }
 
@@ -490,7 +505,11 @@ export interface AidenRemoteRouterDependencies {
     | "mcpServers"
     | "settings"
     | "updateSettings"
-  >;
+  > &
+    /** Revision 71: `/server/keep-awake`; `not_found` unless `supportsKeepAwake`. */
+    Partial<
+      Pick<AidenRemoteScheduleService, "keepAwake" | "updateKeepAwake" | "supportsKeepAwake">
+    >;
   appControls?: typeof remoteAppControls;
   providers?: Pick<AidenRemoteProviderService, "create">;
   memorySettings?: Pick<AidenRemoteMemorySettingsService, "get" | "update">;
@@ -498,7 +517,9 @@ export interface AidenRemoteRouterDependencies {
    * Spending limits (contract revision 47). Absent: the spending routes are
    * `not_found` and phones are not told `spending-limits-v1`.
    */
-  spending?: Pick<AidenRemoteSpendingService, "chat" | "bot" | "allowMoreChat" | "allowMoreBot">;
+  spending?: Pick<AidenRemoteSpendingService, "chat" | "bot" | "allowMoreChat" | "allowMoreBot"> &
+    /** Revision 71: `GET /spending/bots`; `not_found` unless `supportsBotList`. */
+    Partial<Pick<AidenRemoteSpendingService, "bots" | "supportsBotList">>;
   /**
    * A chat's background jobs (contract revision 49). Absent: the job routes
    * are `not_found` and `chat:jobs` is neither offered nor negotiable.
@@ -506,6 +527,14 @@ export interface AidenRemoteRouterDependencies {
   backgroundJobs?: Pick<AidenRemoteBackgroundJobService, "list" | "stop">;
   usage?: { summary(range: UsageDateRange): Promise<UsageSummary> };
   readAloud?: Pick<AidenRemoteTtsService, "status" | "start" | "read" | "stop">;
+  /**
+   * Live voice calls held by the computer (contract revision 72). Absent: the
+   * `/live` routes are `not_found` and `live:voice` is neither offered nor negotiable.
+   */
+  liveVoice?: Pick<
+    AidenRemoteLiveVoiceService,
+    "status" | "start" | "sendAudio" | "sendFrame" | "stop" | "serveEvents"
+  >;
   speech?: Pick<
     AidenRemoteSpeechService,
     "status" | "select" | "startDownload" | "cancelDownload" | "deleteModel" | "transcribe"
@@ -539,6 +568,20 @@ export interface AidenRemoteRouterDependencies {
    * opt-in is never offered and `GET /bots` summaries never carry `needsYou`.
    */
   botNeedsYou?: (botIds: readonly string[]) => Promise<ReadonlySet<string>>;
+  /**
+   * Contract revision 71 (`bot:last-active`): each Bot's newest activity and
+   * how its last turn ended. Absent: the opt-in is never offered and `GET
+   * /bots` summaries never carry `lastActiveAt` or `lastTurnEnd`.
+   */
+  botRecency?: (botIds: readonly string[]) => Promise<ReadonlyMap<string, AidenRemoteBotRecency>>;
+  /**
+   * Contract revision 71: a workspace's saved pages. Absent: the artifact
+   * routes are `not_found`.
+   */
+  workspaceArtifacts?: Pick<
+    AidenRemoteWorkspaceArtifactService,
+    "list" | "document" | "supportsDocuments"
+  >;
   /**
    * Durable Bot sessions, routines, connection requests and starter presets
    * (contract revision 25). Absent: those routes are `not_found` and their
@@ -651,6 +694,10 @@ export interface AidenRemoteRouterDependencies {
   >;
   /** The host platform published by the opt-in `/health?detail=host` descriptor. */
   platform?: AidenRemoteHostPlatform;
+  /** Revision 71: `GET /server`'s `host.kind`; the desktop app unless `aiden serve` says otherwise. */
+  hostKind?: AidenRemoteServerHostKind;
+  /** The operating system `host.platform` names; this process's by default (tests set it). */
+  hostOs?: NodeJS.Platform;
   connectionMode(): AidenRemoteConnectionMode;
   now(): number;
   /** Tailscale Serve strips the public API prefix before loopback proxying. */
@@ -721,8 +768,12 @@ export type AidenRemoteRouteLabel =
   | "botFiles"
   | "botFile"
   | "botSpending"
+  | "spendingBots"
+  | "keepAwake"
   | "workspaces"
   | "workspace"
+  | "workspaceArtifacts"
+  | "workspaceArtifactDocument"
   | "workspaceBrowserRoots"
   | "workspaceBrowserChildren"
   | "workspaceBrowserSelection"
@@ -735,6 +786,7 @@ export type AidenRemoteRouteLabel =
   | "memorySettings"
   | "usage"
   | "readAloud"
+  | "liveVoice"
   | "speech"
   | "chats"
   | "chatSummaries"
@@ -870,8 +922,12 @@ export const AIDEN_REMOTE_ROUTE_TEMPLATES: Readonly<
   botFile: ["/bot-conversations/:chatId/files/:fileId"],
   botAvatar: ["/bots/:botId/avatar", "/bots/:botId/avatar/:avatarRevision"],
   botSpending: ["/bots/:botId/spending", "/bots/:botId/spending/allow-more"],
+  spendingBots: ["/spending/bots"],
+  keepAwake: ["/server/keep-awake"],
   workspaces: ["/workspaces"],
   workspace: ["/workspaces/:id"],
+  workspaceArtifacts: ["/workspaces/:id/artifacts"],
+  workspaceArtifactDocument: ["/workspaces/:id/artifacts/:artifactId/document"],
   workspaceBrowserRoots: ["/workspace-browser/roots"],
   workspaceBrowserChildren: ["/workspace-browser/children"],
   workspaceBrowserSelection: ["/workspace-browser/selections"],
@@ -898,6 +954,7 @@ export const AIDEN_REMOTE_ROUTE_TEMPLATES: Readonly<
     "/chats/:id/read-aloud/stop",
     "/chats/:id/read-aloud/audio/:jobId/:segment/:offset",
   ],
+  liveVoice: ["/live", "/live/sessions", "/live/sessions/:id", "/live/sessions/:id/:action"],
   speech: [
     "/speech",
     "/speech/transcriptions",
@@ -1846,7 +1903,7 @@ function chatSummariesQuery(query: string): { limit: number; cursor?: string } {
 function usageQuery(query: string): UsageDateRange {
   const params = new URLSearchParams(query);
   const range = params.get("range") ?? "30d";
-  if (params.size !== 1 || !["7d", "30d", "90d", "1y", "all"].includes(range)) {
+  if (params.size !== 1 || !["7d", "30d", "90d", "1y", "all", "month"].includes(range)) {
     throw new AidenRemoteServiceError("invalid_request", "The usage range is invalid.", 400);
   }
   return range as UsageDateRange;
@@ -2048,6 +2105,11 @@ function continueInNewChatWired(dependencies: AidenRemoteRouterDependencies): bo
 
 function streamSnapshotReasonsWired(dependencies: AidenRemoteRouterDependencies): boolean {
   return Boolean(dependencies.streams && dependencies.chats);
+}
+
+/** Revision 72: whether this host holds Live voice calls for phones (`live:voice`). */
+function liveVoiceWired(dependencies: AidenRemoteRouterDependencies): boolean {
+  return Boolean(dependencies.liveVoice);
 }
 
 /** Revision 70: whether a turn can save its selection as the chat's own (`chat:agent-slider`). */
@@ -2821,6 +2883,57 @@ async function withBotNeedsYou(
     waiting.has(summary.id) ? { ...summary, needsYou: true as const } : summary,
   );
 }
+/** Revision 71: recency ships only where the host can read each Bot's live summary. */
+function botLastActiveWired(dependencies: AidenRemoteRouterDependencies): boolean {
+  return typeof dependencies.botRecency === "function" && dependencies.bots !== undefined;
+}
+function holdsBotLastActive(
+  device: AidenRemoteRouterAuthenticatedDevice,
+  dependencies: AidenRemoteRouterDependencies,
+): boolean {
+  return device.capabilities.has("bot:last-active") && botLastActiveWired(dependencies);
+}
+/** Revision 71: `lastActiveAt` and `lastTurnEnd` on Bot summaries, for holders only. */
+async function withBotRecency(
+  summaries: readonly AidenRemoteBotSummary[],
+  device: AidenRemoteRouterAuthenticatedDevice,
+  dependencies: AidenRemoteRouterDependencies,
+): Promise<AidenRemoteBotSummary[]> {
+  const visible = summaries.map(({ lastActiveAt: _at, lastTurnEnd: _end, ...summary }) => summary);
+  if (!holdsBotLastActive(device, dependencies) || visible.length === 0) return visible;
+  // A failed read leaves the list as it was, without recency.
+  const recency = await dependencies.botRecency!(visible.map(({ id }) => id)).catch(
+    () => new Map<string, AidenRemoteBotRecency>(),
+  );
+  return visible.map((summary) => {
+    const entry = recency.get(summary.id);
+    if (!entry) return summary;
+    const at = entry.lastActiveAt;
+    const lastActiveAt =
+      typeof at === "number" && Number.isFinite(at) && at > 0
+        ? new Date(at).toISOString()
+        : undefined;
+    return {
+      ...summary,
+      ...(lastActiveAt ? { lastActiveAt } : {}),
+      ...(entry.lastTurnEnd ? { lastTurnEnd: entry.lastTurnEnd } : {}),
+    };
+  });
+}
+/** Revision 71: the saved text on `memory_update` entries, beside `bot:cards`. */
+function botMemoryTextWired(dependencies: AidenRemoteRouterDependencies): boolean {
+  return dependencies.botSessions !== undefined;
+}
+function holdsBotMemoryText(
+  device: AidenRemoteRouterAuthenticatedDevice,
+  dependencies: AidenRemoteRouterDependencies,
+): boolean {
+  return (
+    device.capabilities.has("bot:memory-text") &&
+    device.capabilities.has("bot:cards") &&
+    botMemoryTextWired(dependencies)
+  );
+}
 function holdsBotPeers(
   device: AidenRemoteRouterAuthenticatedDevice,
   dependencies: AidenRemoteRouterDependencies,
@@ -2929,6 +3042,13 @@ function advertisedServerCapabilities(
     ...(device.acceptsBotCapabilities === true && botNeedsYouWired(dependencies)
       ? AIDEN_REMOTE_BOT_NEEDS_YOU_CAPABILITIES
       : []),
+    // Revision 71: display opt-ins, offered only while their data is wired.
+    ...(device.acceptsBotCapabilities === true && botLastActiveWired(dependencies)
+      ? AIDEN_REMOTE_BOT_LAST_ACTIVE_CAPABILITIES
+      : []),
+    ...(device.acceptsBotCapabilities === true && botMemoryTextWired(dependencies)
+      ? AIDEN_REMOTE_BOT_MEMORY_TEXT_CAPABILITIES
+      : []),
     ...(device.acceptsBotCapabilities === true && botOpenWorkWired(dependencies)
       ? AIDEN_REMOTE_BOT_OPEN_WORK_CAPABILITIES
       : []),
@@ -2969,6 +3089,10 @@ function advertisedServerCapabilities(
       : []),
     // Revision 70: offered while turns can save the chat's own model selection.
     ...(agentSliderWired(dependencies) ? AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES : []),
+    // Revision 72: offered to phones while Live is wired on this computer.
+    ...(liveVoiceWired(dependencies) && !isDesktopDevice(device)
+      ? AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES
+      : []),
     ...(device.acceptsProgressCapabilities === true
       ? AIDEN_REMOTE_PROGRESS_CAPABILITIES.filter((capability) =>
           progressCapabilitySupported(dependencies, capability),
@@ -3360,6 +3484,10 @@ export function createAidenRemoteRequestHandler(
             mobileSimulators: Boolean(dependencies.simulators?.host("mobile")),
           }),
           serverTime: new Date(dependencies.now()).toISOString(),
+          host: aidenRemoteServerHost(
+            dependencies.hostOs ?? process.platform,
+            dependencies.hostKind ?? "desktop",
+          ),
         };
         writeJson(response, 200, projection);
         return;
@@ -3504,6 +3632,26 @@ export function createAidenRemoteRequestHandler(
               throw new AidenRemoteServiceError(
                 "not_found",
                 "Bot attention is unavailable on this Aiden installation.",
+                404,
+              );
+          } else if (
+            (AIDEN_REMOTE_BOT_LAST_ACTIVE_CAPABILITIES as readonly string[]).includes(capability)
+          ) {
+            // Revision 71: a display opt-in, offered only while recency is wired.
+            if (!botLastActiveWired(dependencies))
+              throw new AidenRemoteServiceError(
+                "not_found",
+                "Bot recency is unavailable on this Aiden installation.",
+                404,
+              );
+          } else if (
+            (AIDEN_REMOTE_BOT_MEMORY_TEXT_CAPABILITIES as readonly string[]).includes(capability)
+          ) {
+            // Revision 71: a display opt-in to the saved memory text; read only with bot:cards.
+            if (!botMemoryTextWired(dependencies))
+              throw new AidenRemoteServiceError(
+                "not_found",
+                "Bot sessions are unavailable on this Aiden installation.",
                 404,
               );
           } else if (
@@ -3654,6 +3802,24 @@ export function createAidenRemoteRequestHandler(
                 404,
               );
             }
+          } else if (
+            (AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES as readonly string[]).includes(capability)
+          ) {
+            // Revision 72: phones only, and only while Live is wired on this computer.
+            if (isDesktopDevice(device)) {
+              throw new AidenRemoteServiceError(
+                "capability_denied",
+                "Live voice calls are made from a paired phone.",
+                403,
+              );
+            }
+            if (!liveVoiceWired(dependencies)) {
+              throw new AidenRemoteServiceError(
+                "not_found",
+                "Live voice is unavailable on this Aiden installation.",
+                404,
+              );
+            }
           } else if (capability === "simulators:control") {
             // Refuse non-desktops first so they never learn whether this Mac has simulators.
             if (device.type !== "mac" && device.type !== "linux") {
@@ -3780,9 +3946,13 @@ export function createAidenRemoteRequestHandler(
         writeJson(response, 200, {
           ...list,
           ...(holdsBotMessaging(device, dependencies) && messaging ? { messaging } : {}),
-          bots: await withBotNeedsYou(
-            await Promise.all(
-              list.bots.map((summary) => botSummaryForAudience(summary, device, dependencies)),
+          bots: await withBotRecency(
+            await withBotNeedsYou(
+              await Promise.all(
+                list.bots.map((summary) => botSummaryForAudience(summary, device, dependencies)),
+              ),
+              device,
+              dependencies,
             ),
             device,
             dependencies,
@@ -4149,6 +4319,7 @@ export function createAidenRemoteRequestHandler(
           handoffNotes: holdsBotHandoffNotes(device, dependencies),
           handoffOnMac: holdsBotHandoffOnMac(device, dependencies),
           images: holdsBotImages(device, dependencies),
+          memoryText: holdsBotMemoryText(device, dependencies),
           issues: holdsBotIssues(device, dependencies),
           accessRequests: holdsBotAccessRequests(device, dependencies),
           plans: holdsBotPlans(device, dependencies),
@@ -4182,6 +4353,7 @@ export function createAidenRemoteRequestHandler(
           "approval:plain-words",
           "bot:settings-changes",
           "bot:suggestions",
+          "bot:memory-text",
         ]);
         writeJson(
           response,
@@ -4214,6 +4386,7 @@ export function createAidenRemoteRequestHandler(
             handoffNotes: holdsBotHandoffNotes(device, dependencies),
             handoffOnMac: holdsBotHandoffOnMac(device, dependencies),
             images: holdsBotImages(device, dependencies),
+            memoryText: holdsBotMemoryText(device, dependencies),
             issues: holdsBotIssues(device, dependencies),
             peers: holdsBotPeers(device, dependencies),
             accessRequests: holdsBotAccessRequests(device, dependencies),
@@ -4250,6 +4423,7 @@ export function createAidenRemoteRequestHandler(
             handoffNotes: holdsBotHandoffNotes(device, dependencies),
             handoffOnMac: holdsBotHandoffOnMac(device, dependencies),
             images: holdsBotImages(device, dependencies),
+            memoryText: holdsBotMemoryText(device, dependencies),
             issues: holdsBotIssues(device, dependencies),
             accessRequests: holdsBotAccessRequests(device, dependencies),
             plans: holdsBotPlans(device, dependencies),
@@ -4633,6 +4807,31 @@ export function createAidenRemoteRequestHandler(
             botAllowedRemoveMatch[2]!,
           ),
         );
+        return;
+      }
+      if (path === "/spending/bots" && request.method === "GET") {
+        route = "spendingBots";
+        const params = new URLSearchParams(query);
+        if (
+          [...params.keys()].some((key) => key !== "period") ||
+          params.getAll("period").length > 1 ||
+          (params.has("period") && params.get("period") !== "current")
+        ) {
+          throw new AidenRemoteServiceError(
+            "invalid_request",
+            "Only the current spending period can be listed.",
+            400,
+          );
+        }
+        const device = await authenticate(request, dependencies.devices, "bot:read");
+        deviceIdSuffix = device.id.slice(-8);
+        const spending = dependencies.spending;
+        if (!spending?.bots || spending.supportsBotList !== true || !dependencies.bots) {
+          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        }
+        // Only the Bots this device may list: a removed Bot's leftover spend never shows.
+        const listed = new Set((await dependencies.bots.list()).bots.map(({ id }) => id));
+        writeJson(response, 200, await spending.bots(listed));
         return;
       }
       const botSpendingReadMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/spending$/u.exec(path);
@@ -5766,6 +5965,60 @@ export function createAidenRemoteRequestHandler(
         writeJson(response, 200, await dependencies.workspaces.get(workspaceMatch[1]!));
         return;
       }
+      const workspaceArtifactsMatch = /^\/workspaces\/([A-Za-z0-9_-]{1,128})\/artifacts$/u.exec(
+        path,
+      );
+      if (workspaceArtifactsMatch && request.method === "GET") {
+        requireNoQuery(query);
+        route = "workspaceArtifacts";
+        const device = await authenticate(request, dependencies.devices, "workspace:read");
+        deviceIdSuffix = device.id.slice(-8);
+        if (!dependencies.workspaces || !dependencies.workspaceArtifacts) {
+          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        }
+        // The workspace must be one this device can read before its pages are named.
+        await dependencies.workspaces.get(workspaceArtifactsMatch[1]!);
+        writeJson(
+          response,
+          200,
+          await dependencies.workspaceArtifacts.list(workspaceArtifactsMatch[1]!),
+        );
+        return;
+      }
+      const workspaceArtifactDocumentMatch =
+        /^\/workspaces\/([A-Za-z0-9_-]{1,128})\/artifacts\/([A-Za-z0-9_-]{1,64})\/document$/u.exec(
+          path,
+        );
+      if (workspaceArtifactDocumentMatch && request.method === "GET") {
+        route = "workspaceArtifactDocument";
+        const device = await authenticate(request, dependencies.devices, "workspace:read");
+        deviceIdSuffix = device.id.slice(-8);
+        const artifacts = dependencies.workspaceArtifacts;
+        if (!dependencies.workspaces || !artifacts || artifacts.supportsDocuments !== true) {
+          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        }
+        let appearance: VisualViewerAppearance;
+        try {
+          appearance = parseVisualViewerQuery(new URLSearchParams(query));
+        } catch (error) {
+          throw new AidenRemoteServiceError(
+            "invalid_request",
+            error instanceof Error ? error.message : "The artifact document query is invalid.",
+            400,
+          );
+        }
+        await dependencies.workspaces.get(workspaceArtifactDocumentMatch[1]!);
+        writeVisualDocument(
+          response,
+          request,
+          await artifacts.document(
+            workspaceArtifactDocumentMatch[1]!,
+            workspaceArtifactDocumentMatch[2]!,
+            appearance,
+          ),
+        );
+        return;
+      }
       if (workspaceMatch && request.method === "PATCH") {
         requireNoQuery(query);
         route = "workspace";
@@ -6165,6 +6418,36 @@ export function createAidenRemoteRequestHandler(
         writeJson(response, 200, await dependencies.schedules.updateSettings(revision, body));
         return;
       }
+      if (
+        path === "/server/keep-awake" &&
+        (request.method === "GET" || request.method === "PATCH")
+      ) {
+        requireNoQuery(query);
+        route = "keepAwake";
+        const write = request.method === "PATCH";
+        const body = write ? await readJsonBody(request, 256) : undefined;
+        const device = await authenticate(
+          request,
+          dependencies.devices,
+          write ? "schedule:write" : "schedule:read",
+        );
+        deviceIdSuffix = device.id.slice(-8);
+        const schedules = dependencies.schedules;
+        if (
+          !schedules?.keepAwake ||
+          !schedules.updateKeepAwake ||
+          schedules.supportsKeepAwake !== true
+        ) {
+          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        }
+        if (!write) {
+          writeJson(response, 200, await schedules.keepAwake());
+          return;
+        }
+        const revision = requiredHeader(request, "if-match", /^[\x21-\x7e]{1,128}$/u);
+        writeJson(response, 200, await schedules.updateKeepAwake(revision, body));
+        return;
+      }
       const scheduledRunsMatch = /^\/scheduled-tasks\/([A-Za-z0-9._:-]{1,160})\/runs$/u.exec(path);
       if (scheduledRunsMatch && request.method === "GET") {
         requireNoQuery(query);
@@ -6426,6 +6709,100 @@ export function createAidenRemoteRequestHandler(
             "Read Aloud is set up in Aiden Agent on your computer.",
             404,
           );
+        return;
+      }
+      const liveSessionMatch =
+        /^\/live\/sessions\/(live_[A-Za-z0-9_-]{16,64})(?:\/(events|audio|frames))?$/u.exec(path);
+      if (path === "/live" || path === "/live/sessions" || liveSessionMatch) {
+        requireNoQuery(query);
+        route = "liveVoice";
+        const service = dependencies.liveVoice;
+        if (!service) {
+          // An unwired host has no Live routes at all, whatever the device holds.
+          deviceIdSuffix = (
+            await authenticate(request, dependencies.devices, "server:read")
+          ).id.slice(-8);
+          throw new AidenRemoteServiceError(
+            "not_found",
+            "Live voice is unavailable on this Aiden installation.",
+            404,
+          );
+        }
+        const device = await authenticate(request, dependencies.devices, "live:voice");
+        deviceIdSuffix = device.id.slice(-8);
+        if (isDesktopDevice(device))
+          throw new AidenRemoteServiceError(
+            "capability_denied",
+            "Live voice calls are made from a paired phone.",
+            403,
+          );
+        const authority = {
+          deviceId: device.id,
+          current: () => {
+            try {
+              dependencies.devices.acquireDeviceAuthorization(device.id, false)();
+              return true;
+            } catch {
+              return false;
+            }
+          },
+        };
+        const method = request.method;
+        const part = liveSessionMatch?.[2];
+        if (path === "/live" && method === "GET") {
+          writeJson(response, 200, await service.status());
+        } else if (path === "/live/sessions" && method === "POST") {
+          writeJson(
+            response,
+            201,
+            await service.start(authority, await readJsonBody(request, 256)),
+          );
+        } else if (liveSessionMatch && part === undefined && method === "DELETE") {
+          service.stop(authority, liveSessionMatch[1]!);
+          response.writeHead(204, responseHeaders());
+          response.end();
+        } else if (liveSessionMatch && part === "events" && method === "GET") {
+          service.serveEvents(authority, liveSessionMatch[1]!, response);
+        } else if (
+          liveSessionMatch &&
+          (part === "audio" || part === "frames") &&
+          method === "POST"
+        ) {
+          const audio = part === "audio";
+          const type = String(request.headers["content-type"] ?? "")
+            .split(";")[0]!
+            .trim()
+            .toLowerCase();
+          if (type !== (audio ? "application/octet-stream" : "image/jpeg")) {
+            throw new AidenRemoteServiceError(
+              "invalid_request",
+              audio
+                ? "Live audio is sent as application/octet-stream."
+                : "A Live camera still is sent as image/jpeg.",
+              415,
+            );
+          }
+          const body = await readRawBody(
+            request,
+            audio
+              ? AIDEN_REMOTE_LIVE_VOICE_MAX_AUDIO_POST_BYTES
+              : AIDEN_REMOTE_LIVE_VOICE_MAX_FRAME_BYTES,
+          );
+          if (!body)
+            throw new AidenRemoteServiceError(
+              "payload_too_large",
+              audio
+                ? "Post at most 400 ms of Live audio at a time."
+                : "That camera still is too large.",
+              413,
+            );
+          if (audio) service.sendAudio(authority, liveSessionMatch[1]!, body);
+          else service.sendFrame(authority, liveSessionMatch[1]!, body);
+          response.writeHead(204, responseHeaders());
+          response.end();
+        } else {
+          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        }
         return;
       }
       if (path === "/speech" && request.method === "GET") {

@@ -325,8 +325,8 @@ function isMobileSimulatorCapability(
 /**
  * Opt-ins negotiated after pairing (`bot:cards`, `bot:activity`,
  * `bot:handoffs`, `bot:plans`, `bot:allowed`, `schedule:cards`, `chat:jobs`, `chat:new-worktree`,
- * `chat:continue-in-new-chat`, `stream:snapshot-reasons`, `chat:agent-slider`): any
- * device type, and never more authority than the device's own grants already
+ * `chat:continue-in-new-chat`, `stream:snapshot-reasons`, `chat:agent-slider`,
+ * `live:voice`): any device type (the router still refuses Live to desktops), and never more authority than the device's own grants already
  * carry.
  */
 function isOptInCapability(

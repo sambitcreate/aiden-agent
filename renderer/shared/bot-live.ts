@@ -207,6 +207,8 @@ export type BotTranscriptEntry =
       type: "memory_update";
       targets: BotMemoryTarget[];
       source: BotMemorySource;
+      /** What an in-turn save wrote (its added and replaced entries), at most one entry's length. */
+      text?: string;
       at?: number;
     }
   /** A routine the Bot suggested; the person approves or dismisses it. */

@@ -5,6 +5,12 @@
 import { createHash } from "node:crypto";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
 import type { SpendingStatusView } from "../../renderer/shared/spending.js";
+import type { BotMonthSpends } from "./spending-core.js";
+import {
+  AIDEN_REMOTE_BOT_SPENDING_MAX_ROWS,
+  type AidenRemoteBotSpendRow,
+  type AidenRemoteBotSpendingList,
+} from "./aiden-remote-protocol.js";
 
 export interface AidenRemoteSpendingProjection {
   /** `chat`: the whole chat. `month`: the Bot's current month. */
@@ -29,8 +35,15 @@ export interface AidenRemoteSpendingResponse {
   spending: AidenRemoteSpendingProjection | null;
 }
 
+export type {
+  AidenRemoteBotSpendRow,
+  AidenRemoteBotSpendingList,
+} from "./aiden-remote-protocol.js";
+
 export interface AidenRemoteSpendingLedger {
   status(kind: "chat" | "bot", id: string): Promise<SpendingStatusView | undefined>;
+  /** Revision 71: every Bot's spend this month, read from the ledger. Absent: the list route is `not_found`. */
+  botMonthSpends?(): Promise<BotMonthSpends>;
   allowMoreIf(
     kind: "chat" | "bot",
     id: string,
@@ -89,6 +102,39 @@ export class AidenRemoteSpendingService {
   async bot(botId: string): Promise<AidenRemoteSpendingResponse> {
     await this.dependencies.requireBot(botId);
     return projectAidenRemoteSpending(await this.dependencies.spending.status("bot", botId));
+  }
+
+  /** Revision 71: the ledger can list every Bot's spend. */
+  get supportsBotList(): boolean {
+    return typeof this.dependencies.spending.botMonthSpends === "function";
+  }
+
+  /**
+   * Revision 71: what each of these Bots spent this spending month, from the
+   * ledger and never the usage store, whether or not a limit applies. A Bot
+   * that spent $0, or that is not in `botIds` (deleted, or not listed to this
+   * device), is left out.
+   */
+  async bots(botIds: ReadonlySet<string>): Promise<AidenRemoteBotSpendingList> {
+    const read = this.dependencies.spending.botMonthSpends;
+    if (!read) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+    const month = await read.call(this.dependencies.spending);
+    const periodStart = new Date(month.periodStart).toISOString();
+    const periodEnd = new Date(month.periodEnd).toISOString();
+    const bots: AidenRemoteBotSpendRow[] = [];
+    for (const row of month.bots) {
+      const spentUsd = cents(row.spentUsd) / 100;
+      if (!botIds.has(row.botId) || spentUsd <= 0) continue;
+      if (bots.length >= AIDEN_REMOTE_BOT_SPENDING_MAX_ROWS) break;
+      bots.push({
+        botId: row.botId,
+        spentUsd,
+        periodStart,
+        periodEnd,
+        limitUsd: row.limitUsd === null ? null : cents(row.limitUsd) / 100,
+      });
+    }
+    return { periodStart, bots };
   }
 
   async allowMoreChat(

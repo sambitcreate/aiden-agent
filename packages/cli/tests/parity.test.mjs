@@ -6642,6 +6642,7 @@ test("durable CLI Bots can message each other", async (t) => {
     if (preparingReply && botId === bots[2].id) unrelatedAvailabilityReads++;
     return readModelAuthority(botId);
   };
+  const firstTurnAt = Date.now();
   const sent = await host.durable.runtime.send(bots[0].id, {
     text: "Ask Beta for Ping",
     requestId: "ask-beta",
@@ -6840,6 +6841,60 @@ test("durable CLI Bots can message each other", async (t) => {
   } finally {
     host.durable.approvals.pending = pendingApprovals;
   }
+  // Revision 71: the server names itself, offers Bot recency and memory text, and has no keep-awake,
+  // workspace pages or spend by Bot (it keeps no spending ledger).
+  assert.equal(capabilities.data.host.kind, "server");
+  assert.ok(["darwin", "linux", "other"].includes(capabilities.data.host.platform));
+  for (const optIn of ["bot:last-active", "bot:memory-text"]) {
+    assert.ok(capabilities.data.serverCapabilities.includes(optIn), `the server offers ${optIn}`);
+  }
+  assert.equal(
+    (await request(modern, "/device/capabilities", "POST", { accepts: ["bot:last-active"] }))
+      .status,
+    200,
+  );
+  const recent = await request(modern, "/bots");
+  assert.equal(recent.status, 200);
+  for (const row of recent.data.bots) {
+    if (row.lastActiveAt !== undefined)
+      assert.ok(Number.isFinite(Date.parse(row.lastActiveAt)), row.lastActiveAt);
+  }
+  // Alpha asked Beta for Ping and Beta answered: both rows carry when that was,
+  // and neither carries a turn ending, since both turns completed.
+  for (const bot of [bots[0], bots[1]]) {
+    const row = recent.data.bots.find((item) => item.id === bot.id);
+    assert.ok(
+      row?.lastActiveAt,
+      `${bot.name} reports when it was last active: ${JSON.stringify(row)}`,
+    );
+    const activeAt = Date.parse(row.lastActiveAt);
+    assert.ok(
+      activeAt >= firstTurnAt - 1_000 && activeAt <= Date.now(),
+      `${bot.name}'s recency is its turn, not another time: ${row.lastActiveAt}`,
+    );
+    assert.equal("lastTurnEnd" in row, false, `${bot.name}'s last turn completed`);
+  }
+  assert.equal(
+    (await request(older, "/bots")).data.bots.some(
+      (row) => "lastActiveAt" in row || "lastTurnEnd" in row,
+    ),
+    false,
+    "a device that didn't ask never sees recency",
+  );
+  assert.equal((await request(modern, "/spending/bots?period=current")).status, 404);
+  const settingsPhone = await remote.state.issueDevice({
+    name: "Settings phone",
+    type: "iphone",
+    clientVersion: "test",
+    capabilities: ["server:read", "schedule:read", "workspace:read"],
+    acceptsBotCapabilities: true,
+  });
+  assert.equal((await request(settingsPhone, "/server/keep-awake")).status, 404);
+  assert.equal((await request(settingsPhone, "/workspaces/workspace-1/artifacts")).status, 404);
+  assert.equal(
+    (await request(settingsPhone, "/workspaces/workspace-1/artifacts/artifact_1/document")).status,
+    404,
+  );
   const list = await request(modern, "/bots");
   assert.equal(list.status, 200);
   assert.deepEqual(list.data.messaging, { enabled: true });

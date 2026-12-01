@@ -37,6 +37,14 @@ export function keepAwakeStatus(): KeepAwakeStatus {
   return controller?.status() ?? KEEP_AWAKE_UNSUPPORTED;
 }
 
+/**
+ * Applies a just-saved Settings switch now rather than at the next
+ * `schedule:updated` re-read, so a caller can report the hold that follows.
+ */
+export function applyKeepAwakeEnabled(enabled: boolean): void {
+  controller?.setEnabled(enabled);
+}
+
 /** Adds a later input (goals) to the running controller. */
 export function addKeepAwakeInput(input: KeepAwakeInput): () => void {
   return controller?.addInput(input) ?? (() => undefined);

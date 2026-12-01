@@ -963,11 +963,45 @@ test("memory saves show one quiet line each: in-turn saves that changed somethin
           role: "assistant",
           stopReason: "toolUse",
           timestamp: 2,
-          content: [{ type: "toolCall", id: "m1", name: "bot_memory", arguments: {} }],
+          content: [
+            {
+              type: "toolCall",
+              id: "m1",
+              name: "bot_memory",
+              arguments: {
+                operations: [
+                  { action: "add", target: "user", content: "  Has a dog named Rex.  " },
+                  { action: "remove", target: "user", match: "Has no pets." },
+                  {
+                    action: "replace",
+                    target: "memory",
+                    match: "Walks at noon",
+                    content: "Walks the dog at 7 AM.",
+                  },
+                ],
+              },
+            },
+            {
+              type: "toolCall",
+              id: "m4",
+              name: "bot_memory",
+              arguments: {
+                operations: [{ action: "add", target: "memory", content: "x".repeat(600) }],
+              },
+            },
+            {
+              type: "toolCall",
+              id: "m5",
+              name: "bot_memory",
+              arguments: { operations: [{ action: "remove", target: "user", match: "Rex" }] },
+            },
+          ],
         },
       ],
     },
     result(3, "m1", { changed: 1, targets: ["user"] }),
+    result(10, "m4", { changed: 1, targets: ["memory"] }),
+    result(11, "m5", { changed: 1, targets: ["user"] }),
     result(4, "m2", { changed: 0, targets: [] }),
     result(5, "m3", { changed: 0, targets: [] }, true),
     {
@@ -990,7 +1024,25 @@ test("memory saves show one quiet line each: in-turn saves that changed somethin
   assert.deepEqual(
     entries.filter((entry) => entry.type === "memory_update"),
     [
-      { id: "3:memory", type: "memory_update", targets: ["user"], source: "turn", at: 5 },
+      // What an in-turn save wrote rides along: its additions and replacements, never what it removed.
+      {
+        id: "3:memory",
+        type: "memory_update",
+        targets: ["user"],
+        source: "turn",
+        text: "Has a dog named Rex.\nWalks the dog at 7 AM.",
+        at: 5,
+      },
+      // Capped at one entry's length; a call that only removed something carries no text.
+      {
+        id: "10:memory",
+        type: "memory_update",
+        targets: ["memory"],
+        source: "turn",
+        text: "x".repeat(500),
+        at: 5,
+      },
+      { id: "11:memory", type: "memory_update", targets: ["user"], source: "turn", at: 5 },
       { id: "6", type: "memory_update", targets: ["user", "memory"], source: "review" },
       { id: "9", type: "memory_update", targets: ["memory"], source: "compaction" },
     ],

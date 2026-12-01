@@ -1061,7 +1061,7 @@ test("bot:activity is an opt-in any paired device may negotiate and keep", async
   );
 });
 
-test("bot:handoffs, schedule:cards, chat:jobs, chat:new-worktree, chat:continue-in-new-chat, stream:snapshot-reasons, bot:needs-you and chat:agent-slider are opt-ins pairing never issues and any paired device may negotiate and keep", async () => {
+test("bot:handoffs, schedule:cards, chat:jobs, chat:new-worktree, chat:continue-in-new-chat, stream:snapshot-reasons, bot:needs-you, chat:agent-slider and live:voice are opt-ins pairing never issues and any paired device may negotiate and keep", async () => {
   for (const optIn of [
     "bot:handoffs",
     "schedule:cards",
@@ -1071,6 +1071,7 @@ test("bot:handoffs, schedule:cards, chat:jobs, chat:new-worktree, chat:continue-
     "stream:snapshot-reasons",
     "bot:needs-you",
     "chat:agent-slider",
+    "live:voice",
   ] as const) {
     const state = fixture();
     const devices = [];

@@ -618,7 +618,7 @@ jobs:
           -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages'
           -resultBundlePath '${{ runner.temp }}/AidenOnTheGoShellUI.xcresult'
           -only-testing:AidenOnTheGoUITests/AidenShellUITests/testShellLaunchesForEveryScenario
-          -only-testing:AidenOnTheGoUITests/AidenShellUITests/testUnpairedSearchOffersPairingAndExplainsInvalidManualInput
+          -only-testing:AidenOnTheGoUITests/AidenShellUITests/testUnpairedChatsOffersPairingAndExplainsInvalidManualInput
           -only-testing:AidenOnTheGoUITests/AidenSandboxedHTMLUITests
           -only-testing:AidenOnTheGoUITests/AidenWorkspaceHTMLUITests
           -only-testing:AidenOnTheGoUITests/AidenAgentSliderUITests
@@ -749,7 +749,7 @@ jobs:
           -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages'
           -resultBundlePath '${{ runner.temp }}/AidenOnTheGoShellUI.xcresult'
           -only-testing:AidenOnTheGoUITests/AidenShellUITests/testShellLaunchesForEveryScenario
-          -only-testing:AidenOnTheGoUITests/AidenShellUITests/testUnpairedSearchOffersPairingAndExplainsInvalidManualInput
+          -only-testing:AidenOnTheGoUITests/AidenShellUITests/testUnpairedChatsOffersPairingAndExplainsInvalidManualInput
           -only-testing:AidenOnTheGoUITests/AidenSandboxedHTMLUITests
           -only-testing:AidenOnTheGoUITests/AidenWorkspaceHTMLUITests
           -only-testing:AidenOnTheGoUITests/AidenAgentSliderUITests

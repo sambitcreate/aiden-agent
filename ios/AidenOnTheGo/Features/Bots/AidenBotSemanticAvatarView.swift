@@ -126,11 +126,16 @@ private struct AidenBotAnimatedSprite: View {
     let size: CGFloat
     let state: AidenBotAvatarState
 
+    @Environment(\.aidenTabPresence) private var tabPresence
     @State private var start = Date()
 
     var body: some View {
         // Wake only on the pose's step edges: stepped motion needs no frame rate.
-        TimelineView(AidenBotSpriteSchedule(start: start, steps: AidenBotSpriteSteps(state))) { timeline in
+        // In a tab kept built but hidden it doesn't wake at all, and picks up
+        // where its clock has got to when the tab shows again.
+        TimelineView(
+            AidenBotSpriteSchedule(start: start, steps: AidenBotSpriteSteps(state), isPaused: !tabPresence.isShowing)
+        ) { timeline in
             AidenBotSpriteCanvas(
                 shape: shape,
                 color: color,

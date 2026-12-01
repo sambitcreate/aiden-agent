@@ -458,7 +458,7 @@ class AidenBotContractTest {
         assertEquals(listOf("entry_20", "entry_21", "entry_22"), decoded.entries.map { it.id })
 
         // Known types stay strict: a malformed memory update still refuses the session.
-        val malformed = JsonObject(entries[0].jsonObject + ("text" to JsonPrimitive("Saved")))
+        val malformed = JsonObject(entries[0].jsonObject + ("note" to JsonPrimitive("Saved")))
         val withMalformed = JsonObject(session + ("entries" to kotlinx.serialization.json.JsonArray(listOf(future, malformed))))
         assertThrows(Exception::class.java) {
             AidenBotWireJson.json.decodeFromString(AidenBotSession.serializer(), withMalformed.toString())

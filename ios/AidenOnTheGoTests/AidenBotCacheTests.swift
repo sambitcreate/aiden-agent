@@ -83,6 +83,38 @@ final class AidenBotCacheTests: XCTestCase {
         return (AidenBotCache(root: root), root)
     }
 
+    func testASavedBotListKeepsATurnEndingItDoesNotKnow() async throws {
+        let (cache, root) = temporaryCache("unknown-ending")
+        defer { try? FileManager.default.removeItem(at: root) }
+        func summary(_ id: String, ending: String?) throws -> AidenBotSummary {
+            var object: [String: Any] = [
+                "id": id, "name": id.capitalized, "purpose": "",
+                "avatar": ["semantic": ["version": 1, "shape": "hex", "color": "mint"]],
+                "health": "ready", "sessionState": "idle",
+                "createdAt": "2026-11-01T10:00:00.000Z", "updatedAt": "2026-11-01T10:00:00.000Z",
+                "revision": "bot_revision_\(id)", "lastActiveAt": "2026-11-29T09:00:00.000Z",
+            ]
+            object["lastTurnEnd"] = ending
+            return try AidenRemoteJSONDecoder.decode(AidenBotSummary.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+        let list = try AidenBotList(bots: [
+            try summary("newer", ending: "timed_out"),
+            try summary("failed", ending: "failed"),
+            try summary("clean", ending: nil),
+        ])
+        let activation = await cache.activate(instanceId: "instance-a", deviceId: "device-a")
+        let stored = try await cache.store(AidenBotCacheSnapshot(list: list), activation: activation)
+        XCTAssertTrue(stored)
+
+        let loaded = await cache.load(instanceId: "instance-a", deviceId: "device-a")
+        let bots = try XCTUnwrap(loaded?.list?.bots)
+        let byID = Dictionary(uniqueKeysWithValues: bots.map { ($0.id, $0) })
+        XCTAssertNil(byID["newer"]?.lastTurnEnd)
+        XCTAssertEqual(byID["newer"]?.lastTurnEndedUncleanly, true, "Read back from disk, an unknown ending still isn't a clean finish")
+        XCTAssertEqual(byID["failed"]?.lastTurnEnd, .failed)
+        XCTAssertEqual(byID["clean"]?.lastTurnEndedUncleanly, false)
+    }
+
     func testActivatingASecondMachineKeepsTheFirstCurrent() async throws {
         let (cache, root) = temporaryCache("keeps-first")
         defer { try? FileManager.default.removeItem(at: root) }

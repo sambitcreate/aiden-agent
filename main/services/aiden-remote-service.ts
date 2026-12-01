@@ -63,7 +63,6 @@ import type { AidenRemoteStreamService } from "./aiden-remote-streams.js";
 import type { AidenRemoteFileService } from "./aiden-remote-files.js";
 import type { AidenRemoteBotFileService } from "./aiden-remote-bot-files.js";
 import type { AidenRemoteGitService } from "./aiden-remote-git.js";
-import type { AidenRemoteScheduleService } from "./aiden-remote-schedules.js";
 import type { AidenRemoteMemorySettingsService } from "./aiden-remote-memory-settings.js";
 import type { AidenRemoteBotService } from "./aiden-remote-bots.js";
 import type { AidenRemoteSpeechService } from "./aiden-remote-speech.js";
@@ -170,6 +169,8 @@ export interface AidenRemoteServiceOptions {
   simulators?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["simulators"];
   /** Host platform for the opt-in `/health?detail=host` descriptor. */
   hostPlatform?: import("./aiden-remote-protocol.js").AidenRemoteHostPlatform;
+  /** Revision 71: `GET /server`'s `host.kind`; `server` for the headless `aiden serve`. */
+  hostKind?: import("./aiden-remote-protocol.js").AidenRemoteServerHostKind;
   /** Bot event routines' links (`POST /hooks/bot-routines/{token}`). */
   botRoutineWebhook?: AidenRemoteRouterDependencies["botRoutineWebhook"];
   /** Chat tasks' links (`POST /hooks/tasks/{token}`). */
@@ -231,24 +232,7 @@ export interface AidenRemoteServiceOptions {
           | "createWorktree"
           | "deleteManagedWorktree"
         >;
-        schedules?: Pick<
-          AidenRemoteScheduleService,
-          | "list"
-          | "get"
-          | "create"
-          | "update"
-          | "remove"
-          | "pause"
-          | "resume"
-          | "run"
-          | "runs"
-          | "notifications"
-          | "preview"
-          | "scripts"
-          | "mcpServers"
-          | "settings"
-          | "updateSettings"
-        >;
+        schedules?: AidenRemoteRouterDependencies["schedules"];
         appControls?: typeof remoteAppControls;
         providers?: Pick<AidenRemoteProviderService, "create">;
         memorySettings?: Pick<AidenRemoteMemorySettingsService, "get" | "update">;
@@ -256,12 +240,15 @@ export interface AidenRemoteServiceOptions {
         backgroundJobs?: AidenRemoteRouterDependencies["backgroundJobs"];
         usage?: { summary(range: UsageDateRange): Promise<UsageSummary> };
         readAloud?: AidenRemoteTtsService;
+        liveVoice?: AidenRemoteRouterDependencies["liveVoice"];
         speech?: Pick<
           AidenRemoteSpeechService,
           "status" | "select" | "startDownload" | "cancelDownload" | "deleteModel" | "transcribe"
         >;
         botSessions?: AidenRemoteRouterDependencies["botSessions"];
         botWatches?: AidenRemoteRouterDependencies["botWatches"];
+        botRecency?: AidenRemoteRouterDependencies["botRecency"];
+        workspaceArtifacts?: AidenRemoteRouterDependencies["workspaceArtifacts"];
         botOpenWork?: AidenRemoteRouterDependencies["botOpenWork"];
         botRoutineModels?: AidenRemoteRouterDependencies["botRoutineModels"];
         botPeers?: AidenRemoteRouterDependencies["botPeers"];
@@ -347,24 +334,7 @@ export interface AidenRemoteServiceOptions {
           | "createWorktree"
           | "deleteManagedWorktree"
         >;
-        schedules?: Pick<
-          AidenRemoteScheduleService,
-          | "list"
-          | "get"
-          | "create"
-          | "update"
-          | "remove"
-          | "pause"
-          | "resume"
-          | "run"
-          | "runs"
-          | "notifications"
-          | "preview"
-          | "scripts"
-          | "mcpServers"
-          | "settings"
-          | "updateSettings"
-        >;
+        schedules?: AidenRemoteRouterDependencies["schedules"];
         appControls?: typeof remoteAppControls;
         providers?: Pick<AidenRemoteProviderService, "create">;
         memorySettings?: Pick<AidenRemoteMemorySettingsService, "get" | "update">;
@@ -372,12 +342,15 @@ export interface AidenRemoteServiceOptions {
         backgroundJobs?: AidenRemoteRouterDependencies["backgroundJobs"];
         usage?: { summary(range: UsageDateRange): Promise<UsageSummary> };
         readAloud?: AidenRemoteTtsService;
+        liveVoice?: AidenRemoteRouterDependencies["liveVoice"];
         speech?: Pick<
           AidenRemoteSpeechService,
           "status" | "select" | "startDownload" | "cancelDownload" | "deleteModel" | "transcribe"
         >;
         botSessions?: AidenRemoteRouterDependencies["botSessions"];
         botWatches?: AidenRemoteRouterDependencies["botWatches"];
+        botRecency?: AidenRemoteRouterDependencies["botRecency"];
+        workspaceArtifacts?: AidenRemoteRouterDependencies["workspaceArtifacts"];
         botOpenWork?: AidenRemoteRouterDependencies["botOpenWork"];
         botRoutineModels?: AidenRemoteRouterDependencies["botRoutineModels"];
         botPeers?: AidenRemoteRouterDependencies["botPeers"];
@@ -801,6 +774,7 @@ export class AidenRemoteService {
         ...(workspaceApi ?? {}),
         ...(this.options.simulators ? { simulators: this.options.simulators } : {}),
         ...(this.options.hostPlatform ? { platform: this.options.hostPlatform } : {}),
+        ...(this.options.hostKind ? { hostKind: this.options.hostKind } : {}),
         ...(this.options.botRoutineWebhook
           ? { botRoutineWebhook: this.options.botRoutineWebhook }
           : {}),
