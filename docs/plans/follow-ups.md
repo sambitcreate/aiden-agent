@@ -1,6 +1,6 @@
 # Shipped Feature Follow-Ups
 
-Remaining narrow deltas from mostly-shipped plans that were retired so `docs/plans/` tracks only genuinely active work. Each item notes what is already live on `main` (`v0.70.0`, Remote rev 70) and the exact remaining scope.
+Remaining narrow deltas from mostly-shipped plans that were retired so `docs/plans/` tracks only genuinely active work. Each item notes what is already live on `main` (`v0.71.0`, Remote rev 72) and the exact remaining scope.
 
 ---
 
