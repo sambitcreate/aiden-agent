@@ -1,0 +1,135 @@
+# Dictation: Handy parity upgrade
+
+Status: **In progress** (branch `feat/dictation-handy-parity`, started 2026-12-01).
+
+Source: the 2026-11-30 Aiden vs Handy transcription matrix (Handy `0.10.2` at
+`e95d488`). The owner asked for six borrowings: dictation history with
+user-configurable retention, Handy-style failure handling, Linux paste, true
+streaming models, recognizer vocabulary biasing, and cloud chunking. Windows
+and the wider model catalog stay out of scope.
+
+The owner delegated every product decision ("you make the best choices"). The
+decisions below are binding for the tracks; change them only with a note here.
+
+## Decisions
+
+### D1. Engine: transcribe-cpp 0.5 on macOS arm64 and Linux
+
+- Upgrade `transcribe-cpp` from `0.4.0` to the latest `0.5.x` patch, pinned
+  exactly. Its JS API adds `Session.stream()` (committed/tentative text),
+  `vocabulary` / `prompt` options, `supports(feature)` and backend discovery.
+- Ship the Linux packages (`@transcribe-cpp/linux-{x64,arm64}-cpu-vulkan` and
+  their `koffi` native module) unpacked from asar. ggml loads its backends
+  dynamically, so a host without a Vulkan loader still runs on the CPU.
+- GGUF models run on macOS arm64 (Metal) and Linux x64/arm64 (Vulkan, else
+  CPU). The CLI catalog stays sherpa-only, as today.
+
+### D2. True streaming models
+
+- Add two curated streaming GGUF models, pinned to Handy's exact Hugging Face
+  revisions, sizes and SHA-256:
+  - **Parakeet Unified English 0.6B** (`Q8_0`, 731 MB), English.
+  - **Nemotron 3.5 ASR Streaming 0.6B** (`Q8_0`, 751 MB), 30 languages.
+- A streaming model decodes while the user speaks through one
+  `Session.stream()`; the pill shows committed and tentative words. Stopping
+  calls `finalize()` and uses the stream's text with no second full decode.
+- The existing re-decode live preview stays for Parakeet v3 Metal.
+
+### D3. Handy-style failure handling
+
+- **GPU → CPU:** if a GGUF model fails to load or decode on the GPU, reload it
+  with `backend: "cpu"` and retry once. That worker stays on the CPU for the
+  rest of its life. A cancelled decode never falls back.
+- **Stream → batch:** if a stream fails, or ends with no text while audio was
+  captured, decode the full recording in batch.
+- **Failed dictations are kept:** when history is on, a failed transcription
+  keeps its text-less entry and its audio, so it can be retried later. The pill
+  error offers **Retry**, which re-transcribes the audio it still holds.
+- **Cloud chunks:** each chunk retries once on a network error, 429 or 5xx.
+- LLM cleanup keeps falling back to the raw transcript (already shipped).
+
+### D4. Dictation history and retention
+
+- Scope: global dictation (the pill). Composer dictation already lands in the
+  chat, so it is not recorded.
+- Settings → Voice → Dictation gains a **History** group:
+  - `dictationHistoryRetention`: `off | 1d | 7d | 30d | 90d`, default `7d`.
+    `off` stops recording and deletes every stored entry and audio file.
+  - `dictationHistoryAudio`: `none | failed | all`, default `failed`. The
+    default keeps audio only for dictations that failed, so they can be
+    retried; `all` keeps every recording.
+  - A **History** page lists entries newest first: time, text (or the error),
+    model, Copy, Retry (when audio exists), Play, Star, Delete, Clear all.
+- Starred entries never expire. There is also a hard cap of 500 entries and
+  1 GB of audio (oldest unstarred audio goes first).
+- Storage: `userData/dictation-history/index.json` plus
+  `audio/<id>.wav|.webm`, directory `0700`, files `0600`, atomic writes.
+  Nothing leaves the device; analytics gains nothing.
+- Pruning runs when the store is first opened, after every insert, and when
+  the retention setting changes. It never runs on a timer.
+- Retry re-transcribes with the provider resolved now and copies the result to
+  the clipboard. It never pastes, because focus has moved on.
+
+### D5. Linux paste
+
+- After writing the clipboard, send a paste keystroke with the first working
+  tool. Tools are found by scanning `PATH` for executables; no shell is used.
+  - X11: `xdotool`, then `ydotool`.
+  - Wayland: `wtype` (not on KDE or GNOME), then `dotool`, then `ydotool`.
+  - Direct typing adds `kwtype` first on KDE Wayland.
+- `dictationLinuxPasteMethod`: `auto | ctrl-shift-v | shift-insert | type |
+  copy`, default `auto` (Ctrl+V).
+- The transcript never goes in argv. Typing sends it on stdin.
+- The previous text clipboard is restored after a successful paste, only if
+  the clipboard still holds the transcript.
+- With no usable tool, behavior stays as today: copy, and the message names a
+  tool to install.
+- Settings shows the detected tool on Linux.
+
+### D6. Recognizer vocabulary biasing
+
+- `dictationVocabulary`: up to 100 custom words or phrases, each 1–48
+  characters, trimmed and de-duplicated. Edited in Dictation settings next to
+  the replacement dictionary.
+- The effective list is the custom words first, then the dictionary's `to`
+  values, capped at 100.
+- Where it is used:
+  - transcribe-cpp models: `vocabulary` where `supports("vocabulary")`, else
+    `prompt` where `supports("context_prompt")`;
+  - OpenAI: the `prompt` form field;
+  - Gemini one-shot: the instruction.
+- sherpa-onnx models ignore it, and Settings says which models use it.
+- Words go to a cloud provider only when that provider transcribes.
+
+### D7. Cloud chunking
+
+- A cloud recording longer than 60 s is decoded in the pill to 16 kHz mono
+  PCM16 and sent to main as PCM. Main cuts it at the quietest 300 ms window
+  between 45 s and 90 s. Each chunk is encoded as WAV and transcribed with at
+  most three in flight, each with its own deadline and one retry. The texts
+  are joined in order.
+- Short recordings keep today's single WebM request.
+- The pill's cloud budget scales with the audio length.
+- Cloud dictation gets the same 30-minute cap as on-device.
+
+## Tracks
+
+| Track | Scope | Where |
+| --- | --- | --- |
+| A1 | D1 + D2 + D3 GPU→CPU and stream→batch | main worktree |
+| A2 | D6 | main worktree, after A1 |
+| B | D5 | isolated worktree, merged into the branch |
+| C1 | D4 + D3 failed-dictation retry | isolated worktree, merged into the branch |
+| C2 | D7 + D3 chunk retry | after C1 |
+
+Each track gets an adversarial review from two independent Opus reviewers, and
+findings are fixed until the review is clean. A final review by four Opus
+reviewers covers the merged branch, which ships as one PR.
+
+## Docs to update when shipped
+
+`README.md`, `PRODUCT.md`, `docs/linux.md` (paste tools), `docs/privacy.md`
+(history storage and vocabulary to cloud), `docs/keyboard.md` if dictation
+behavior text changes, `docs/plans/follow-ups.md` §11 (recognizer biasing and
+saved audio history/retry), `THIRD_PARTY_NOTICES.md` (new model licenses), and
+this plan's status row in `docs/plans/README.md`.

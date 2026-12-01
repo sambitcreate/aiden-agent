@@ -33,6 +33,7 @@ Last refreshed 2026-11-30 against `main` (`v0.70.0`, Remote API revision 72, Pi 
 | [Managed worktree lifecycle](managed-worktree-lifecycle-plan.md) | P0 (`#185`), admission hardening (`#221`), process-before-files delete (`#500`), deleted-folder restore | Owner kinds, opt-in retention policy, automatic GC, worktree setup scripts, lifecycle UI. |
 | [Subagent orchestration expansion](subagent-orchestration-expansion-plan.md) | Phases 0–6, 7A lifecycle core, 7B1 storage seam, implementer role, helper chat (`#885`) | Activating `BackgroundSubagentCoordinatorV2` in production (blocks Proactive Aiden Phase 3), P1 child-model Settings UI & mobile display. |
 | [Durable jobs & leases](durable-jobs-leases-plan.md) | PR 1 SQLite ledger (`main/services/durable-jobs/`, unwired); Bot slice superseded by Pi Durable | Decision on wiring for ordinary workspace chats (or retiring the unwired ledger). |
+| [Dictation: Handy parity upgrade](dictation-handy-parity-plan.md) | In progress (`feat/dictation-handy-parity`) | History + retention, failure handling, Linux paste, transcribe-cpp 0.5 streaming models, vocabulary biasing, cloud chunking. |
 | [Audit (39 claims): confirmed fixes](audit-39-confirmed-fixes-plan.md) | Units A–F landed (`#1013`): parallel startup, table-driven `settings:set`, shared `handleIpc`/guards, woff2-only KaTeX, CLI/renderer hot-path wins | Disposition record for deferred follow-ups (#16 `ChatRow` memoization, #21 legacy PID, #23–#25 per-turn/re-read lifecycle redesigns). |
 
 ### Narrow Follow-Ups From Shipped Features
