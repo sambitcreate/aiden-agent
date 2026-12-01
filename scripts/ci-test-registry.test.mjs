@@ -1,10 +1,20 @@
 /* global structuredClone */
 
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import {
   collectSourceTests,
+  discoverCliTestFiles,
+  discoverIosUiTests,
+  discoverSwiftPackages,
   discoverTestFiles,
+  parseIosUiTestSource,
+  parseIosUiTestSources,
+  parseSwiftPackageManifest,
+  readCliPackageManifest,
   readPackageManifest,
   readRegistry,
   readWorkflows,
@@ -224,6 +234,104 @@ test("manual allowlist entries are required for intentionally manual suites and 
 test("workflow-owned scripts count only while a workflow still invokes them", () => {
   const workflows = readWorkflows().replaceAll("npm run test:linux-native", "npm run test:linux-native-removed");
   assert.throws(() => validateRegistry({ workflows }), /not invoked by any workflow: test:linux-native/u);
+
+  // Comments, echo commands, conditional/fallback/pipeline/subshell/background/dead-code
+  // shell constructs, and non-executing Actions step/job conditions do not count as execution.
+  for (const replacement of [
+    "# npm run test:form-fill:native",
+    "echo npm run test:form-fill:native",
+    "true || npm run test:form-fill:native",
+    "npm run test:form-fill:native || true",
+    "false && npm run test:form-fill:native",
+    "npm run test:form-fill:native | true",
+    "npm run test:form-fill:native &",
+    "(npm run test:form-fill:native)",
+    "if false; then npm run test:form-fill:native; fi",
+    "exit 0; npm run test:form-fill:native",
+    "set +e; npm run test:form-fill:native",
+  ]) {
+    const spoofedWorkflows = readWorkflows().replaceAll("npm run test:form-fill:native", replacement);
+    assert.throws(
+      () => validateRegistry({ workflows: spoofedWorkflows }),
+      /not invoked by any workflow: test:form-fill:native/u,
+    );
+  }
+
+  for (const multilineRun of [
+    "          false &&\n            npm run test:form-fill:native",
+    "          { npm run test:form-fill:native; } || true",
+    "          f() {\n            npm run test:form-fill:native\n          }",
+  ]) {
+    const multilineWorkflows = readWorkflows().replaceAll(
+      "run: npm run test:form-fill:native",
+      `run: |\n${multilineRun}`,
+    );
+    assert.throws(
+      () => validateRegistry({ workflows: multilineWorkflows }),
+      /not invoked by any workflow: test:form-fill:native/u,
+    );
+  }
+
+  for (const skippedStepGuard of [
+    "if: failure()",
+    "if: false",
+    'if: "false"',
+    "if: ${{ false }}",
+    "if: ${{ !true }}",
+    "if: ${{ 0 }}",
+    "if: ${{ false && needs.changes.outputs.desktop == 'true' }}",
+    "continue-on-error: true",
+    'continue-on-error: "true"',
+    "continue-on-error: ${{ true }}",
+    "continue-on-error: ${{ github.event_name }}",
+    "continue-on-error: ${{ inputs.x }}",
+    "continue-on-error: ${{ vars.ALLOW_FAIL }}",
+    "continue-on-error: ${{ false || vars.ALLOW_FAIL }}",
+    "continue-on-error: ${{ failure() }}",
+    "continue-on-error: null",
+    `continue-on-error: "''"`,
+  ]) {
+    const skippedStepWorkflows = readWorkflows().replaceAll(
+      "run: npm run test:foreground-file-tools:electron",
+      `${skippedStepGuard}\n        run: npm run test:foreground-file-tools:electron`,
+    );
+    assert.throws(
+      () => validateRegistry({ workflows: skippedStepWorkflows }),
+      /not invoked by any workflow: test:foreground-file-tools:electron/u,
+    );
+  }
+
+  // Statically false continue-on-error values stay blocking and continue to credit the step.
+  for (const blockingGuard of [
+    "continue-on-error: false",
+    'continue-on-error: "false"',
+    "continue-on-error: ${{ false }}",
+    "continue-on-error: ${{ !true }}",
+    "continue-on-error: ${{ false && vars.ALLOW_FAIL }}",
+  ]) {
+    const blockingStepWorkflows = readWorkflows().replaceAll(
+      "run: npm run test:foreground-file-tools:electron",
+      `${blockingGuard}\n        run: npm run test:foreground-file-tools:electron`,
+    );
+    assert.doesNotThrow(() => validateRegistry({ workflows: blockingStepWorkflows }));
+  }
+
+  for (const nonBlockingJobGuard of [
+    "if: false",
+    "continue-on-error: true",
+    "continue-on-error: ${{ vars.ALLOW_FAIL }}",
+  ]) {
+    const baseWorkflows = readWorkflows();
+    const skippedJobWorkflows = baseWorkflows.replace(
+      "  verify:\n    name: Desktop build and diagnostics\n    needs: [changes, linux-build]\n    if: ${{ needs.changes.outputs.desktop == 'true' }}",
+      `  verify:\n    name: Desktop build and diagnostics\n    needs: [changes, linux-build]\n    ${nonBlockingJobGuard}`,
+    );
+    assert.notEqual(skippedJobWorkflows, baseWorkflows);
+    assert.throws(
+      () => validateRegistry({ workflows: skippedJobWorkflows }),
+      /not invoked by any workflow: test:foreground-file-tools:electron/u,
+    );
+  }
 });
 
 test("duplicate prerequisite and preserved ids are rejected", () => {
@@ -234,4 +342,533 @@ test("duplicate prerequisite and preserved ids are rejected", () => {
   const preserved = structuredClone(readRegistry());
   preserved.preserved.push(structuredClone(preserved.preserved[0]));
   assert.throws(() => validateRegistry({ registry: preserved }), new RegExp(`Duplicate preserved ids: ${preserved.preserved[0].id}`, "u"));
+});
+
+test("Swift package manifests are statically inventoried and fail closed on unwired targets or stale allowlists", () => {
+  const discoveredPackages = discoverSwiftPackages();
+  assert.deepEqual(
+    discoveredPackages.map((pkg) => pkg.packagePath),
+    ["native/apple-foundation-models", "native/cua-s1-forms"],
+  );
+  const validation = validateRegistry();
+  assert.deepEqual(validation.swiftTargets, [
+    "native/apple-foundation-models:AidenFoundationModelsCore",
+    "native/apple-foundation-models:AidenFoundationModelsCoreTests",
+    "native/apple-foundation-models:AidenFoundationModelsHelper",
+    "native/cua-s1-forms:AidenCuaS1FormsCore",
+    "native/cua-s1-forms:AidenCuaS1FormsCoreTests",
+    "native/cua-s1-forms:AidenCuaS1FormsHelper",
+  ]);
+
+  // Lexical parser strips comments, multiline strings, and raw strings while reading products/targets.
+  const fixtureManifest = parseSwiftPackageManifest(
+    `
+      // .executableTarget(name: "CommentedOut")
+      /* nested /* .testTarget(name: "NestedComment") */ still comment */
+      let ignored = """
+      .target(name: "InsideMultiline")
+      """
+      let rawIgnored = #".executableTarget(name: "InsideRaw")"#
+      let package = Package(
+        name: "FixturePkg",
+        products: [
+          .executable(name: "fixture-bin", targets: ["FixtureExec"])
+        ],
+        targets: [
+          .target(name: "FixtureLib"),
+          .executableTarget(name: "FixtureExec", dependencies: [.target(name: "FixtureLib")]),
+          .testTarget(name: "FixtureLibTests", dependencies: ["FixtureLib"])
+        ]
+      )
+    `,
+    "native/fixture-pkg",
+  );
+  assert.deepEqual(fixtureManifest.productTargets, { "fixture-bin": ["FixtureExec"] });
+  assert.deepEqual(fixtureManifest.targets, [
+    { kind: "target", name: "FixtureLib", dependencies: [] },
+    { kind: "executableTarget", name: "FixtureExec", dependencies: ["FixtureLib"] },
+    { kind: "testTarget", name: "FixtureLibTests", dependencies: ["FixtureLib"] },
+  ]);
+  assert.throws(
+    () =>
+      parseSwiftPackageManifest(
+        'let package = Package(targets: [.plugin(name: "GenPlugin")])',
+        "native/plugin-pkg",
+      ),
+    /Unsupported Swift target kind '\.plugin'/u,
+  );
+
+  // Adding an unwired Swift package or target fails closed until wired or allowlisted.
+  assert.throws(
+    () => validateRegistry({ swiftPackages: [...discoveredPackages, fixtureManifest] }),
+    /Swift package targets never run in CI: \["native\/fixture-pkg:FixtureExec","native\/fixture-pkg:FixtureLib","native\/fixture-pkg:FixtureLibTests"\]/u,
+  );
+
+  // Dropping build:native --required helper compilation orphans the Swift executable targets.
+  const optionalBuildManifest = structuredClone(readPackageManifest());
+  optionalBuildManifest.scripts["build:native"] =
+    "node scripts/build-foundation-models-helper.mjs --optional && node scripts/build-cua-s1-forms-helper.mjs --optional";
+  assert.throws(
+    () => validateRegistry({ packageManifest: optionalBuildManifest }),
+    /Swift package targets never run in CI: \["native\/apple-foundation-models:AidenFoundationModelsHelper","native\/cua-s1-forms:AidenCuaS1FormsHelper"\]/u,
+  );
+
+  // Dropping test:form-fill:native from workflows orphans AidenCuaS1FormsCore and AidenCuaS1FormsCoreTests? Note AidenCuaS1FormsHelper depends on AidenCuaS1FormsCore, so AidenCuaS1FormsCoreTests is orphaned.
+  const withoutFormFillRegistry = structuredClone(readRegistry());
+  withoutFormFillRegistry.workflowScripts = withoutFormFillRegistry.workflowScripts.filter(
+    (entry) => entry.script !== "test:form-fill:native",
+  );
+  withoutFormFillRegistry.manualScripts.push({
+    script: "test:form-fill:native",
+    reason: "temporarily unhooked in fixture",
+  });
+  const withoutFormFillWorkflows = readWorkflows().replaceAll(
+    "npm run test:form-fill:native",
+    "echo skipped",
+  );
+  assert.throws(
+    () =>
+      validateRegistry({
+        registry: withoutFormFillRegistry,
+        workflows: withoutFormFillWorkflows,
+      }),
+    /Swift package targets never run in CI: \["native\/cua-s1-forms:AidenCuaS1FormsCoreTests"\]/u,
+  );
+
+  // Leaving a wired Swift target in manualSwiftTargets fails closed as stale.
+  const staleSwiftRegistry = structuredClone(readRegistry());
+  staleSwiftRegistry.manualSwiftTargets = [
+    {
+      target: "native/cua-s1-forms:AidenCuaS1FormsCoreTests",
+      reason: "already runs via test:form-fill:native",
+    },
+  ];
+  assert.throws(
+    () => validateRegistry({ registry: staleSwiftRegistry }),
+    /Manual Swift target allowlist names targets CI already runs: \["native\/cua-s1-forms:AidenCuaS1FormsCoreTests"\]/u,
+  );
+
+  const unknownSwiftRegistry = structuredClone(readRegistry());
+  unknownSwiftRegistry.manualSwiftTargets = [
+    { target: "native/cua-s1-forms:DeletedTests", reason: "gone" },
+  ];
+  assert.throws(
+    () => validateRegistry({ registry: unknownSwiftRegistry }),
+    /Manual Swift target allowlist references an unknown target: native\/cua-s1-forms:DeletedTests/u,
+  );
+});
+
+test("iOS UI XCTest classes and methods are statically inventoried against -only-testing flags and manualIosUiTests", () => {
+  const discoveredIos = discoverIosUiTests();
+  assert.deepEqual(discoveredIos.classes, [
+    "AidenAgentSliderUITests",
+    "AidenBotLifecycleUITests",
+    "AidenBotProfileUITests",
+    "AidenBotUXUITests",
+    "AidenComputerDetailUITests",
+    "AidenDockRecentsUITests",
+    "AidenInboxPromptsUITests",
+    "AidenLiveVoiceUITests",
+    "AidenNewChatUITests",
+    "AidenSandboxedHTMLUITests",
+    "AidenShellUITests",
+    "AidenTabSwitchUITests",
+    "AidenUsageUITests",
+    "AidenWorkspaceDetailRunUITests",
+    "AidenWorkspaceHTMLUITests",
+    "AidenWorkspacesGitUITests",
+  ]);
+  const validation = validateRegistry();
+  assert.deepEqual(validation.workflowIosUiTests, [
+    "AidenAgentSliderUITests/testANewChatStaysOnTheStopItStartedOn",
+    "AidenAgentSliderUITests/testAStopChosenOnTheSliderIsTheModelTheTurnRunsOn",
+    "AidenSandboxedHTMLUITests/testATapOnAPreviewLinkAsksFirstAndAScrollNeverDoes",
+    "AidenShellUITests/testShellLaunchesForEveryScenario",
+    "AidenShellUITests/testUnpairedChatsOffersPairingAndExplainsInvalidManualInput",
+    "AidenWorkspaceHTMLUITests/testATruncatedHtmlFileStaysOnSourceWithANote",
+    "AidenWorkspaceHTMLUITests/testAnHtmlFileOpensOnPreviewSwitchesToSourceAndAsksBeforeALink",
+    "AidenWorkspaceHTMLUITests/testFileWrittenOpensTheFileInAWorkspaceChatOnly",
+  ]);
+  assert.equal(validation.manualIosUiTests.length, 121);
+  assert.ok(discoveredIos.tests.some((testId) => testId.startsWith("AidenBotUXUITests/")));
+  assert.ok(validation.manualIosUiTests.some((testId) => testId.startsWith("AidenBotUXUITests/")));
+
+  // Parser ignores non-XCTestCase classes, parameterized helpers, and comments/strings.
+  const parsedUi = parseIosUiTestSource(`
+    import XCTest
+    final class HelperObject {
+      func testNotAnXCTestCase() {}
+    }
+    // final class CommentedUITests: XCTestCase { func testIgnored() {} }
+    final class SamplePreviewUITests: XCTestCase {
+      let note = "func testInsideString() {}"
+      func helperSetUp() {}
+      func testParameterized(_ flag: Bool) {}
+      @MainActor func testRendersOfflinePreview() async throws {}
+    }
+    extension SamplePreviewUITests {
+      func testSupportsAccessibilityRotor() {}
+    }
+  `);
+  assert.deepEqual(parsedUi, {
+    classes: ["SamplePreviewUITests"],
+    tests: [
+      "SamplePreviewUITests/testRendersOfflinePreview",
+      "SamplePreviewUITests/testSupportsAccessibilityRotor",
+    ],
+  });
+
+  // XCTestCase extensions split across separate Swift files are discovered regardless of file order.
+  assert.deepEqual(
+    parseIosUiTestSources([
+      `
+        import XCTest
+        extension SplitUITests {
+          func testDefinedInEarlierSortedExtensionFile() {}
+        }
+      `,
+      `
+        import XCTest
+        final class SplitUITests: XCTestCase {
+          func testDefinedOnClass() {}
+        }
+      `,
+      `
+        import XCTest
+        extension SplitUITests {
+          func testDefinedInLaterSortedExtensionFile() {}
+        }
+      `,
+    ]),
+    {
+      classes: ["SplitUITests"],
+      tests: [
+        "SplitUITests/testDefinedInEarlierSortedExtensionFile",
+        "SplitUITests/testDefinedInLaterSortedExtensionFile",
+        "SplitUITests/testDefinedOnClass",
+      ],
+    },
+  );
+
+  const tempIosRoot = mkdtempSync(path.join(os.tmpdir(), "aiden-ios-ui-split-"));
+  try {
+    const uiDir = path.join(tempIosRoot, "ios/AidenOnTheGoUITests");
+    mkdirSync(uiDir, { recursive: true });
+    writeFileSync(
+      path.join(uiDir, "ASplitUITests+Extra.swift"),
+      "import XCTest\nextension SplitUITests { func testFromSeparateExtensionFile() {} }\n",
+    );
+    writeFileSync(
+      path.join(uiDir, "SplitUITests.swift"),
+      "import XCTest\nfinal class SplitUITests: XCTestCase { func testOnPrimaryClass() {} }\n",
+    );
+    assert.deepEqual(discoverIosUiTests(tempIosRoot), {
+      classes: ["SplitUITests"],
+      tests: [
+        "SplitUITests/testFromSeparateExtensionFile",
+        "SplitUITests/testOnPrimaryClass",
+      ],
+    });
+  } finally {
+    rmSync(tempIosRoot, { recursive: true, force: true });
+  }
+
+  // Adding a new UI test class or method without -only-testing or manualIosUiTests fails closed.
+  assert.throws(
+    () =>
+      validateRegistry({
+        discoveredIosUi: {
+          classes: [...discoveredIos.classes, "AidenNewFeatureUITests"],
+          tests: [...discoveredIos.tests, "AidenNewFeatureUITests/testOfflineBanner"],
+        },
+      }),
+    /iOS UI tests on disk never run in CI: \["AidenNewFeatureUITests\/testOfflineBanner"\]/u,
+  );
+
+  // Removing -only-testing from only one of jobs.ios / jobs.ios-27 fails closed on parity mismatch.
+  const mismatchedIosWorkflows = readWorkflows().replace(
+    "-only-testing:AidenOnTheGoUITests/AidenWorkspaceHTMLUITests",
+    "-only-testing:AidenOnTheGoUITests/AidenSandboxedHTMLUITests",
+  );
+  assert.throws(
+    () => validateRegistry({ workflows: mismatchedIosWorkflows }),
+    /Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets/u,
+  );
+
+  // Disabling the iOS UI test step, marking it with dynamic continue-on-error, or gating xcodebuild behind `false &&` fails closed.
+  for (const iosStepGuard of [
+    "if: false",
+    "continue-on-error: ${{ github.event_name }}",
+    "continue-on-error: ${{ vars.ALLOW_FAIL }}",
+  ]) {
+    const disabledIosStepWorkflows = readWorkflows().replace(
+      "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        run: >-",
+      `      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        ${iosStepGuard}\n        run: >-`,
+    );
+    assert.throws(
+      () => validateRegistry({ workflows: disabledIosStepWorkflows }),
+      /Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets/u,
+    );
+  }
+
+  // Making the blocking jobs.ios job itself continue-on-error fails closed, while statically false continue-on-error stays accepted.
+  const nonBlockingIosJobWorkflows = readWorkflows().replace(
+    "  ios:\n    name: iOS build and simulator tests",
+    "  ios:\n    name: iOS build and simulator tests\n    continue-on-error: ${{ inputs.allow_fail }}",
+  );
+  assert.throws(
+    () => validateRegistry({ workflows: nonBlockingIosJobWorkflows }),
+    /Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets/u,
+  );
+
+  const blockingIosStepWorkflows = readWorkflows().replace(
+    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        run: >-",
+    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        continue-on-error: ${{ false }}\n        run: >-",
+  );
+  assert.doesNotThrow(() => validateRegistry({ workflows: blockingIosStepWorkflows }));
+
+  const conditionalIosRunWorkflows = readWorkflows().replace(
+    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        run: >-\n          xcodebuild test-without-building",
+    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        run: >-\n          false && xcodebuild test-without-building",
+  );
+  assert.throws(
+    () => validateRegistry({ workflows: conditionalIosRunWorkflows }),
+    /Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets/u,
+  );
+
+  // Removing -only-testing for AidenWorkspaceHTMLUITests from both iOS jobs fails closed as unrun.
+  const withoutHtmlWorkflows = readWorkflows().replaceAll(
+    "-only-testing:AidenOnTheGoUITests/AidenWorkspaceHTMLUITests",
+    "-only-testing:AidenOnTheGoUITests/AidenSandboxedHTMLUITests",
+  );
+  assert.throws(
+    () => validateRegistry({ workflows: withoutHtmlWorkflows }),
+    /iOS UI tests on disk never run in CI: \["AidenWorkspaceHTMLUITests\/testATruncatedHtmlFileStaysOnSourceWithANote"/u,
+  );
+
+  // Leaving a CI-wired class or method in manualIosUiTests fails closed as stale.
+  const staleClassRegistry = structuredClone(readRegistry());
+  staleClassRegistry.manualIosUiTests.push({
+    test: "AidenWorkspaceHTMLUITests",
+    reason: "already runs in jobs.ios",
+  });
+  assert.throws(
+    () => validateRegistry({ registry: staleClassRegistry }),
+    /Manual iOS UI test allowlist names tests CI already runs: \["AidenWorkspaceHTMLUITests"\]/u,
+  );
+
+  const staleMethodRegistry = structuredClone(readRegistry());
+  staleMethodRegistry.manualIosUiTests.push({
+    test: "AidenShellUITests/testShellLaunchesForEveryScenario",
+    reason: "already runs as shell smoke",
+  });
+  assert.throws(
+    () => validateRegistry({ registry: staleMethodRegistry }),
+    /Manual iOS UI test allowlist names tests CI already runs: \["AidenShellUITests\/testShellLaunchesForEveryScenario"\]/u,
+  );
+
+  const missingIosRegistry = structuredClone(readRegistry());
+  missingIosRegistry.manualIosUiTests.push({
+    test: "AidenShellUITests/testDeletedScenario",
+    reason: "deleted",
+  });
+  assert.throws(
+    () => validateRegistry({ registry: missingIosRegistry }),
+    /Manual iOS UI test allowlist references a missing test method: AidenShellUITests\/testDeletedScenario/u,
+  );
+});
+
+test("CLI test files and server-bundle packaging workflows fail closed when CLI tests are omitted or keyed", () => {
+  const discoveredCli = discoverCliTestFiles();
+  assert.equal(discoveredCli.length, 14);
+  assert.ok(discoveredCli.includes("packages/cli/tests/bundle.test.mjs"));
+  assert.ok(discoveredCli.every((file) => !file.includes("/fixtures/")));
+
+  // New CLI test file on disk omitted from packages/cli/package.json scripts.test fails closed.
+  assert.throws(
+    () =>
+      validateRegistry({
+        discoveredCliFiles: [...discoveredCli, "packages/cli/tests/unwired-route.test.mjs"],
+      }),
+    /CLI test files on disk never run in packages\/cli test script: \["packages\/cli\/tests\/unwired-route\.test\.mjs"\]/u,
+  );
+
+  // Referencing a deleted test file in packages/cli/package.json fails closed.
+  const brokenCliManifest = structuredClone(readCliPackageManifest());
+  brokenCliManifest.scripts.test += " tests/deleted.test.mjs";
+  assert.throws(
+    () => validateRegistry({ cliManifest: brokenCliManifest }),
+    /packages\/cli test script references a missing or unsupported test file: tests\/deleted\.test\.mjs/u,
+  );
+
+  // Any workflow that packs ./packages/cli without running keyless CLI tests before cli:dist fails closed.
+  const withoutCliTestsWorkflow = readWorkflows().replace(
+    "      - name: Build and test the keyless server bundle\n        run: |\n          npm run cli:build\n          npm --prefix packages/cli test\n\n",
+    "",
+  );
+  assert.throws(
+    () => validateRegistry({ workflows: withoutCliTestsWorkflow }),
+    /Workflow "Build keyed server bundle" job "bundle" packs packages\/cli without building a keyless bundle and running CLI tests before cli:dist and npm pack/u,
+  );
+
+  // Running CLI tests with AIDEN_POSTHOG_PROJECT_KEY set fails closed because bundle/analytics tests require keyless builds.
+  const keyedCliTestsWorkflow = readWorkflows().replace(
+    "      - name: Build and test the keyless server bundle\n        run: |",
+    "      - name: Build and test the keyless server bundle\n        env:\n          AIDEN_POSTHOG_PROJECT_KEY: ${{ secrets.AIDEN_POSTHOG_PROJECT_KEY }}\n        run: |",
+  );
+  assert.throws(
+    () => validateRegistry({ workflows: keyedCliTestsWorkflow }),
+    /must run CLI tests without AIDEN_POSTHOG_PROJECT_KEY before packing packages\/cli/u,
+  );
+
+  // Running CLI tests only after cli:dist fails closed.
+  const lateCliTestsWorkflow = readWorkflows()
+    .replace(
+      "      - name: Build and test the keyless server bundle\n        run: |\n          npm run cli:build\n          npm --prefix packages/cli test\n\n",
+      "",
+    )
+    .replace(
+      "      - name: Pack the server\n",
+      "      - name: Test too late\n        run: |\n          npm run cli:build\n          npm --prefix packages/cli test\n\n      - name: Pack the server\n",
+    );
+  assert.throws(
+    () => validateRegistry({ workflows: lateCliTestsWorkflow }),
+    /packs packages\/cli without building a keyless bundle and running CLI tests before cli:dist and npm pack/u,
+  );
+
+  // Shell comments, echo commands, conditional/fallback/pipeline/dead-code branches,
+  // and statically skipped Actions steps cannot spoof the keyless CLI build/test gate.
+  for (const spoofedRun of [
+    "          # npm run cli:build\n          # npm --prefix packages/cli test",
+    "          echo npm run cli:build\n          echo npm --prefix packages/cli test",
+    "          npm run cli:build\n          true || npm --prefix packages/cli test",
+    "          npm run cli:build\n          npm --prefix packages/cli test || true",
+    "          false && npm run cli:build\n          false && npm --prefix packages/cli test\n          true",
+    "          npm run cli:build\n          false && npm --prefix packages/cli test\n          true",
+    "          false && npm run cli:build\n          npm --prefix packages/cli test",
+    "          npm run cli:build\n          exit 0\n          npm --prefix packages/cli test",
+    "          npm run cli:build\n          set +e\n          npm --prefix packages/cli test",
+  ]) {
+    const spoofedCliWorkflow = readWorkflows().replace(
+      "          npm run cli:build\n          npm --prefix packages/cli test",
+      spoofedRun,
+    );
+    assert.throws(
+      () => validateRegistry({ workflows: spoofedCliWorkflow }),
+      /packs packages\/cli without building a keyless bundle and running CLI tests before cli:dist and npm pack/u,
+    );
+  }
+
+  for (const skippedStepGuard of [
+    "if: false",
+    'if: "false"',
+    "if: ${{ false }}",
+    "if: ${{ false && github.ref == 'refs/heads/main' }}",
+    "if: failure()",
+    "continue-on-error: true",
+    "continue-on-error: ${{ github.event_name }}",
+    "continue-on-error: ${{ inputs.x }}",
+    "continue-on-error: ${{ vars.ALLOW_FAIL }}",
+  ]) {
+    const skippedCliStepWorkflow = readWorkflows().replace(
+      "      - name: Build and test the keyless server bundle\n        run: |",
+      `      - name: Build and test the keyless server bundle\n        ${skippedStepGuard}\n        run: |`,
+    );
+    assert.throws(
+      () => validateRegistry({ workflows: skippedCliStepWorkflow }),
+      /packs packages\/cli without building a keyless bundle and running CLI tests before cli:dist and npm pack/u,
+    );
+  }
+
+  for (const blockingGuard of [
+    "continue-on-error: false",
+    "continue-on-error: ${{ false }}",
+  ]) {
+    const blockingCliStepWorkflow = readWorkflows().replace(
+      "      - name: Build and test the keyless server bundle\n        run: |",
+      `      - name: Build and test the keyless server bundle\n        ${blockingGuard}\n        run: |`,
+    );
+    assert.doesNotThrow(() => validateRegistry({ workflows: blockingCliStepWorkflow }));
+  }
+
+  for (const nonBlockingJobGuard of [
+    "continue-on-error: true",
+    'continue-on-error: "true"',
+    "continue-on-error: ${{ true }}",
+    "continue-on-error: ${{ github.event_name }}",
+    "continue-on-error: ${{ inputs.x }}",
+    "continue-on-error: ${{ vars.ALLOW_FAIL }}",
+    "continue-on-error: ${{ false || vars.ALLOW_FAIL }}",
+    "continue-on-error: ${{ failure() }}",
+    "continue-on-error: null",
+  ]) {
+    const nonBlockingCliJobWorkflow = readWorkflows().replace(
+      "  bundle:\n    name: Keyed server bundle",
+      `  bundle:\n    name: Keyed server bundle\n    ${nonBlockingJobGuard}`,
+    );
+    assert.throws(
+      () => validateRegistry({ workflows: nonBlockingCliJobWorkflow }),
+      /Workflow "Build keyed server bundle" job "bundle" packs packages\/cli with non-blocking continue-on-error enabled/u,
+    );
+  }
+
+  for (const blockingJobGuard of [
+    "continue-on-error: false",
+    'continue-on-error: "false"',
+    "continue-on-error: ${{ false }}",
+    "continue-on-error: ${{ !true }}",
+    "continue-on-error: ${{ false && vars.ALLOW_FAIL }}",
+  ]) {
+    const blockingCliJobWorkflow = readWorkflows().replace(
+      "  bundle:\n    name: Keyed server bundle",
+      `  bundle:\n    name: Keyed server bundle\n    ${blockingJobGuard}`,
+    );
+    assert.doesNotThrow(() => validateRegistry({ workflows: blockingCliJobWorkflow }));
+  }
+});
+
+test("root package.json test:* scripts and build:native fail closed when unwired or left in manualScripts", () => {
+  const validation = validateRegistry();
+  assert.ok(!validation.manualScripts.includes("test:subagent-worker-smoke"));
+  assert.ok(!validation.manualScripts.includes("test:subagent-worker-smoke:run"));
+
+  // Adding a new unwired root test:* script fails closed.
+  const unwiredManifest = structuredClone(readPackageManifest());
+  unwiredManifest.scripts["test:forgotten-smoke"] = "node scripts/run-forgotten-smoke.mjs";
+  assert.throws(
+    () => validateRegistry({ packageManifest: unwiredManifest }),
+    /Package scripts never run in CI: \["test:forgotten-smoke"\]/u,
+  );
+
+  // Leaving a serial, workflow-invoked, or covered-alias script in manualScripts fails closed as stale.
+  for (const staleScript of [
+    "test:telegram",
+    "test:subagent-worker-smoke:run",
+    "test:subagent-worker-smoke",
+    "test:coverage",
+  ]) {
+    const staleRegistry = structuredClone(readRegistry());
+    staleRegistry.manualScripts.push({
+      script: staleScript,
+      reason: "stale allowlist entry",
+    });
+    assert.throws(
+      () => validateRegistry({ registry: staleRegistry }),
+      new RegExp(
+        `Manual script allowlist names scripts CI already runs: \\["${staleScript}"\\]`,
+        "u",
+      ),
+    );
+  }
+
+  // Referencing a deleted script in manualScripts fails closed.
+  const missingManualScript = structuredClone(readRegistry());
+  missingManualScript.manualScripts.push({
+    script: "test:deleted-packaged-check",
+    reason: "removed",
+  });
+  assert.throws(
+    () => validateRegistry({ registry: missingManualScript }),
+    /Manual script allowlist references a missing or unsupported package script: test:deleted-packaged-check/u,
+  );
 });

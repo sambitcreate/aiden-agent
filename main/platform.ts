@@ -30,9 +30,9 @@ import {
   createBroadcastReceivers,
   parseMediaRequestType,
   parseMediaStatusType,
-  parseOpenDialogOptions,
 } from "./native-ipc-core.js";
 import { rendererDocumentOwner } from "./services/renderer-document-owner.js";
+import { createIpcCaptureScope } from "./handlers/lazy-ipc-core.js";
 
 type LogValue = unknown;
 
@@ -127,12 +127,35 @@ function broadcast(channel: NotificationChannel, payload: unknown): void {
   });
 }
 
+export type IpcInvokeListener = Parameters<IpcMain["handle"]>[1];
+
+const handlerCaptureScope = createIpcCaptureScope<IpcInvokeListener>();
+
+/**
+ * Captures synchronous `ipcMain.handle(channel, listener)` registrations made
+ * inside `register()` into a map without registering a duplicate channel on
+ * Electron's `ipcMain`. Used by lazy IPC forwarders that already registered
+ * channel placeholders before startup IPC admission opened.
+ */
+export function captureIpcHandlers(
+  register: () => void,
+): ReadonlyMap<string, IpcInvokeListener> {
+  return handlerCaptureScope.capture(register);
+}
+
 export const ipcMain = {
-  handle: electronIpcMain.handle.bind(electronIpcMain) as IpcMain["handle"],
+  handle: ((channel: string, listener: IpcInvokeListener) => {
+    handlerCaptureScope.handle(channel, listener, (targetChannel, targetListener) => {
+      electronIpcMain.handle(targetChannel, targetListener);
+    });
+  }) as IpcMain["handle"],
   on: electronIpcMain.on.bind(electronIpcMain) as IpcMain["on"],
   removeHandler: electronIpcMain.removeHandler.bind(electronIpcMain) as IpcMain["removeHandler"],
   broadcast,
 };
+
+/** Registers an invoke handler; the shared `handle` registrar for register functions. */
+export const handleIpc: IpcMain["handle"] = (channel, listener) => ipcMain.handle(channel, listener);
 
 let nativeHandlersRegistered = false;
 const ACCESSIBILITY_SETTINGS_URL =
@@ -155,15 +178,6 @@ function requireNativeSender(event: IpcMainInvokeEvent): void {
 export function registerNativeHandlers(): void {
   if (nativeHandlersRegistered) return;
   nativeHandlersRegistered = true;
-
-  electronIpcMain.handle("aiden:dialog:open", async (event, input?: unknown) => {
-    requireNativeSender(event);
-    const options = parseOpenDialogOptions(input);
-    const parent = BrowserWindow.fromWebContents(event.sender);
-    return parent
-      ? dialog.showOpenDialog(parent, options)
-      : dialog.showOpenDialog(options);
-  });
 
   electronIpcMain.handle("aiden:theme:get", () => ({
     themeSource: nativeTheme.themeSource,

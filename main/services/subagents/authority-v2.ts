@@ -3,6 +3,7 @@ import { types as utilTypes } from "node:util";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { WorkspacePermission } from "../types.js";
 import { isSafeSubagentIdentifier } from "../../../renderer/shared/subagent-runs.js";
+import { hasExactKeys, isRecord } from "../../shared/guards.js";
 import { parseSubagentToolRequest, type SubagentTaskRequest } from "./contracts.js";
 
 export const SUBAGENT_AUTHORITY_VERSION = 2 as const;
@@ -113,11 +114,25 @@ export interface SubagentAuthorityV2 {
   readonly expiresAt: number;
 }
 
-export function subagentAuthorityDigestV2(authority: SubagentAuthorityV2): string {
+const FROZEN_AUTHORITY_DIGESTS = new WeakMap<SubagentAuthorityV2, string>();
+const IMMUTABLE_AUTHORITIES = new WeakSet<SubagentAuthorityV2>();
+
+function computeSubagentAuthorityDigestV2(authority: SubagentAuthorityV2): string {
   return createHash("sha256")
     .update("aiden-subagent-authority-v2\0", "utf8")
     .update(JSON.stringify(authority), "utf8")
     .digest("hex");
+}
+
+export function subagentAuthorityDigestV2(authority: SubagentAuthorityV2): string {
+  if (!IMMUTABLE_AUTHORITIES.has(authority)) {
+    return computeSubagentAuthorityDigestV2(authority);
+  }
+  const cached = FROZEN_AUTHORITY_DIGESTS.get(authority);
+  if (cached !== undefined) return cached;
+  const digest = computeSubagentAuthorityDigestV2(authority);
+  FROZEN_AUTHORITY_DIGESTS.set(authority, digest);
+  return digest;
 }
 
 export interface ResolveSubagentCapabilitiesV2Input {
@@ -204,10 +219,6 @@ const BUDGET_KEYS = [
   "maxNetworkOperations",
 ] as const;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 export function subagentMcpEffectProfileFingerprintV2(
   profile: Omit<SubagentMcpMutationEffectProfileV2, "fingerprint">,
 ): string {
@@ -279,11 +290,6 @@ export function parseSubagentMcpMutationEffectProfileV2(
     throw new Error("Invalid or stale subagent MCP mutation effect profile.");
   }
   return { ...profile, fingerprint: field("fingerprint") as string };
-}
-
-function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  const actual = Object.keys(value);
-  return actual.length === keys.length && actual.every((key) => keys.includes(key));
 }
 
 function boundedPositiveInteger(value: unknown, maximum: number, field: string): number {
@@ -607,7 +613,9 @@ export function createSubagentAuthorityV2(
     budgets: Object.freeze(budgets),
     expiresAt: input.expiresAt,
   };
-  return Object.freeze(authority);
+  const frozen = Object.freeze(authority);
+  IMMUTABLE_AUTHORITIES.add(frozen);
+  return frozen;
 }
 
 export function assertSubagentLaunchRolloutV2(

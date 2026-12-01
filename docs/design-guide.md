@@ -72,6 +72,10 @@ Specialized approvals
 (scheduled tasks, subagent grants, form fills, classifiers, hook proposals)
 keep their own review bodies inside the same card.
 
+When a card offers a first-use workspace permission, the line below the
+request explains why it asks and points to **Allow in this workspace** for
+future actions of that type.
+
 Cards show one at a time with "1 of N". Calls waiting in the same run share one
 card that answers all of them only when they are the same call: the same tool
 with the same arguments (and, in the browser, the same tab). Cards whose text
@@ -253,7 +257,7 @@ skeletons appear only on a true first read with nothing saved, an empty state
 only once the read has settled, and connection status stays quiet. Reads never
 show indeterminate spinners.
 
-Writes follow the instant rule ([plan](plans/instant-ui-optimistic-updates-plan.md)):
+Writes follow the instant optimistic-update rule:
 a tap changes the screen before the round trip. Rename, toggle, send, resume,
 dismiss and list edits apply to the local cache or view first and settle when
 the host answers; a failure rolls the row back and shows one toast or inline
@@ -273,7 +277,7 @@ The documented exception is a Bot's Hi-bit sprite avatar, which acts out its Bot
 
 ## Inbox rows
 
-The sidebar's Inbox view ([plan](plans/inbox-sidebar-plan.md)) uses a compact
+The sidebar's Inbox view uses a compact
 two-line row (`data-chat-row-layout="inbox"` in `renderer/components/sidebar/chat-row.tsx`)
 instead of the one-line chat row. Line 1 is quiet `text-small` meta (the
 workspace, plus the host for a paired Mac, or "Bot" led by a 14px copy of the
@@ -622,6 +626,16 @@ script can check and prints `file:line rule message` for each hit:
   file and `match`, `doesNotMatch` or `includes` against it.
 - `literal-motion`: no literal `cubic-bezier(` in renderer CSS or code outside a
   `--motion-*` or `--ease-*` token definition. Comments are skipped.
+- `no-local-structural-guard`: no local `isRecord`, `ownRecord`, `plainRecord`,
+  `isPlainObject`, `exactKeys`, `hasExactKeys` or plain-record snapshot helpers
+  in `main/` or `renderer/` outside `main/shared/guards.ts`,
+  `main/shared/plain-record.ts` and `main/services/web-search-*`.
+- `shared-ipc-contracts`: shared IPC domain contract modules
+  (`renderer/shared/ipc-*-contracts.ts`) keep type-only relative `.js` imports
+  with no runtime, Electron, Node, or package imports, and
+  `renderer/lib/types.ts` re-exports unified IPC contracts without redeclaring
+  symbols from the unified `main/services/*` modules or exporting main-only
+  `StoredProvider`.
 
 Known gaps: the checker does not see focus styles on `focus-within` wrappers,
 CSS `:focus` outlines, a `className` passed in through a variable, or a

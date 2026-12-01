@@ -16,6 +16,11 @@ import {
   type GrabbedElementCapture,
 } from "../shared/browser-element-grab.js";
 import {
+  advanceBrowserPresentationIntent,
+  canAdmitRestoreSelection,
+  type BrowserPresentationIntent,
+} from "../../main/services/browser/chat-presentation.js";
+import {
   BUILT_IN_BROWSER_PROFILES,
   DEFAULT_BROWSER_SETTINGS,
   type BrowserCommand,
@@ -268,4 +273,100 @@ test("Grab toolbar button toggles element grab, shows active status bar, deliver
     assert.ok(shortcutGrab && shortcutGrab.action === "grab");
     assert.equal(shortcutGrab.source, "shortcut");
   });
+});
+
+test("an in-flight A -> B restore cannot activate B or hide A after a rapid return to A", async () => {
+  let revision = 1;
+  let activeTabId: string | null = "tab-a";
+  let presentationIntent: BrowserPresentationIntent | undefined;
+  let releaseRestoreB: (() => void) | null = null;
+  const admittedRestores: string[] = [];
+  const tabs: BrowserTab[] = [
+    { ...tab, id: "tab-a", workspaceId: "ws-aba", title: "Page A", presentationChatId: "chat-a", selectedInChat: true },
+    { ...tab, id: "tab-b", workspaceId: "ws-aba", title: "Page B", presentationChatId: "chat-b", selectedInChat: true },
+  ];
+  const currentState = (): BrowserState => ({
+    workspaceId: "ws-aba",
+    revision,
+    tabs,
+    activeTabId,
+    selectedTabIdByChat: { "chat-a": "tab-a", "chat-b": "tab-b" },
+    profiles: structuredClone(BUILT_IN_BROWSER_PROFILES),
+    defaults: structuredClone(DEFAULT_BROWSER_SETTINGS),
+    agentAccessOverride: "inherit",
+    agentAccessAllowed: true,
+    history: [],
+    servers: [],
+  });
+
+  installBotTestIpc({
+    "browser:get-state": () => currentState(),
+    "browser:command": async (_ws: unknown, cmd: unknown, chatId?: unknown) => {
+      const command = cmd as BrowserCommand;
+      const presentationChatId = typeof chatId === "string" ? chatId : undefined;
+      if (command.action === "presentation_intent") {
+        presentationIntent = advanceBrowserPresentationIntent(
+          presentationIntent,
+          command.intent,
+          presentationChatId,
+        );
+        return { state: currentState() };
+      }
+      if (command.action === "restore_selection") {
+        if (command.tabId === "tab-b") {
+          await new Promise<void>((resolve) => {
+            releaseRestoreB = resolve;
+          });
+        }
+        const target = tabs.find((entry) => entry.id === command.tabId);
+        if (
+          target &&
+          canAdmitRestoreSelection({
+            activeTabId,
+            previousTabId: command.previousTabId,
+            targetPresentationChatId: target.presentationChatId,
+            contextPresentationChatId: presentationChatId,
+            intent: command.intent,
+            currentIntent: presentationIntent,
+          })
+        ) {
+          admittedRestores.push(command.tabId);
+          activeTabId = command.tabId;
+          revision += 1;
+        }
+        return { state: currentState() };
+      }
+      return { state: currentState() };
+    },
+  });
+
+  const view = render(<BrowserPanel workspaceId="ws-aba" presentationChatId="chat-a" active />);
+  await screen.findByRole("tab", { name: "Page A" });
+  assert.equal(presentationIntent?.chatId, "chat-a");
+
+  // Switch A -> B: B dispatches restore_selection(tab-b) and suspends in flight before main admits it.
+  await act(async () => {
+    view.rerender(<BrowserPanel workspaceId="ws-aba" presentationChatId="chat-b" active />);
+  });
+  await waitFor(() => {
+    assert.ok(releaseRestoreB, "B restore should be in flight");
+  });
+
+  // Rapidly switch B -> A while B's restore is still in flight: A's presentation intent lands immediately.
+  await act(async () => {
+    view.rerender(<BrowserPanel workspaceId="ws-aba" presentationChatId="chat-a" active />);
+  });
+  await waitFor(() => {
+    assert.equal(presentationIntent?.chatId, "chat-a");
+  });
+
+  // Release B's stale in-flight restore: main rejects it without replacing tab-a.
+  await act(async () => {
+    releaseRestoreB?.();
+  });
+  await waitFor(() => {
+    assert.ok(screen.getByRole("tab", { name: "Page A" }));
+  });
+  assert.deepEqual(admittedRestores, []);
+  assert.equal(activeTabId, "tab-a");
 });

@@ -2074,7 +2074,7 @@ final class AidenBotContractTests: XCTestCase {
         // A `bot:cards` session: a memory caption and two proposal cards.
         let cards = fixture.botSessionCards
         XCTAssertEqual(cards.entries.map(\.id), ["entry_20", "entry_21", "entry_22"])
-        guard case .memoryUpdate("entry_20", _) = cards.entries[0],
+        guard case .memoryUpdate("entry_20", _, _) = cards.entries[0],
               case let .routineProposal(pending) = cards.entries[1],
               case let .routineProposal(accepted) = cards.entries[2] else {
             return XCTFail("the cards fixture holds a memory update and two proposals")

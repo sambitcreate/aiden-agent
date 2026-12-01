@@ -258,7 +258,7 @@ struct AidenNoComputersEmptyView: View {
         case inbox
         case bots
         case workspaces
-        case search
+        case chats
 
         var description: String {
             switch self {
@@ -268,8 +268,8 @@ struct AidenNoComputersEmptyView: View {
                 String(localized: "Connect a computer running Aiden to see and chat with your Bots.")
             case .workspaces:
                 String(localized: "Connect a computer running Aiden to browse workspaces and start chats.")
-            case .search:
-                String(localized: "Connect a computer running Aiden to search your chats and Bots.")
+            case .chats:
+                String(localized: "Connect a computer running Aiden to see your chats.")
             }
         }
     }
@@ -337,8 +337,7 @@ struct AidenPairingView: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenCodeTypography) private var codeTypography
     @Environment(\.openURL) private var openURL
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.aidenReduceMotion) private var reduceMotion
 
     @StateObject private var discovery = AidenDiscoveryModel()
     @State private var path: [Route] = []
@@ -347,9 +346,16 @@ struct AidenPairingView: View {
     @State private var selectedAgentID: String?
     @State private var inlineError: String?
     @State private var inputError: AidenPairingInputError?
-    @State private var isCameraActive = false
+    @State private var camera: AidenPairingCamera = .starting
     @State private var scanComplete = false
-    @State private var showsCameraPermissionAlert = false
+    /// The last QR whose pairing failed. The camera passes over it while it
+    /// stays in frame, so a bad or used code is not retried on every frame;
+    /// a different code is read as usual.
+    @State private var failedQRPayload: String?
+    /// A field to focus once it is on screen; see `focusField(_:)`.
+    @State private var pendingFocus: Field?
+    /// The person pressed "Enter address and code".
+    @State private var openedManualEntry = false
     @State private var pairingTask: Task<Void, Never>?
     @State private var hapticScope = UUID()
     @FocusState private var focusedField: Field?
@@ -393,23 +399,17 @@ struct AidenPairingView: View {
             coordinator.haptics.deactivate(scope: hapticScope)
             pairingTask?.cancel()
             pairingTask = nil
-            isCameraActive = false
+            camera = .starting
+            scanComplete = false
+            failedQRPayload = nil
+            pendingFocus = nil
+            openedManualEntry = false
             discovery.stop()
             addressInput = ""
             codeInput = ""
             selectedAgentID = nil
             inlineError = nil
             inputError = nil
-        }
-        .alert("Camera access needed", isPresented: $showsCameraPermissionAlert) {
-            Button("Cancel", role: .cancel) {}
-            Button("Open Settings") {
-                if let url = URL(string: UIApplication.openSettingsURLString) {
-                    openURL(url)
-                }
-            }
-        } message: {
-            Text("Allow camera access in Settings to scan the pairing QR, or enter the address and setup code below.")
         }
     }
 
@@ -666,27 +666,91 @@ struct AidenPairingView: View {
 
     // MARK: - Step 3: Add Computer (Inline Frosted QR + Nearby + Manual)
 
+    private var addComputerLayout: AidenAddComputerLayout {
+        .resolve(
+            camera: camera,
+            isPairing: coordinator.isMutating || pairingTask != nil,
+            openedManualEntry: openedManualEntry,
+            pickedNearby: selectedAgentID != nil,
+            hasTypedEntry: !addressInput.isEmpty || !codeInput.isEmpty,
+            hasEntryError: inputError != nil,
+            pairingFailed: inlineError != nil
+        )
+    }
+
+    /// The address and code section, which the page scrolls to while typing.
+    private static let manualEntryAnchor = "pairing-manual-entry"
+
+    /// Add Computer: the camera first, then computers on this Wi-Fi, then
+    /// the address and code, folded behind one button until asked for.
     private func addComputerPage(isRoot: Bool) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                scanCard
+        let layout = addComputerLayout
+        return ScrollViewReader { proxy in
+            AidenLargeTitlePage("Add Computer") {
+                viewfinderSection(layout)
 
                 if !discovery.agents.isEmpty {
-                    nearbySection
+                    AidenSettingsSection("Nearby on Wi-Fi") {
+                        ForEach(discovery.agents) { agent in
+                            AidenNearbyComputerRow(agent: agent, isSelected: selectedAgentID == agent.id) {
+                                use(agent)
+                            }
+                        }
+                    }
                 }
 
-                manualEntrySection
+                if layout.showsManualEntry {
+                    manualEntrySection
+                        .id(Self.manualEntryAnchor)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
             }
-            .frame(maxWidth: 560, alignment: .leading)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, AidenSpacing.l)
-            .padding(.top, AidenSpacing.s)
-            .padding(.bottom, AidenSpacing.xxxl)
+            .task(id: pendingFocus) {
+                // The field may only now be unfolding; focus it once it is laid out.
+                guard let field = pendingFocus else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                focusedField = field
+                pendingFocus = nil
+            }
+            .task(id: focusedField) {
+                // Typing brings up the keyboard over the lower half of the page;
+                // once it is up, lift both fields and their footer above it so
+                // the second field can be reached without scrolling by hand.
+                guard focusedField != nil else { return }
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled, focusedField != nil else { return }
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+                    proxy.scrollTo(Self.manualEntryAnchor, anchor: .bottom)
+                }
+            }
         }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: layout.showsManualEntry)
         .scrollDismissesKeyboard(.interactively)
-        .background(palette.canvas.ignoresSafeArea())
-        .navigationTitle("Add Computer")
-        .navigationBarTitleDisplayMode(.inline)
+        .aidenBottomActionBar {
+            if layout.showsManualEntry {
+                Button {
+                    submitManual()
+                } label: {
+                    Text(coordinator.isMutating ? "Connecting…" : "Connect")
+                }
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+                .disabled(coordinator.isMutating || (addressInput.isEmpty && codeInput.isEmpty))
+            } else {
+                Button {
+                    openedManualEntry = true
+                    focusField(.address)
+                } label: {
+                    Text("Enter address and code")
+                        .aidenType(.rowTitle)
+                        .fontWeight(.medium)
+                        .foregroundStyle(palette.foreground)
+                        .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+            }
+        }
         .toolbar {
             if isRoot, let onClose {
                 ToolbarItem(placement: .cancellationAction) {
@@ -698,20 +762,8 @@ struct AidenPairingView: View {
                     .accessibilityLabel("Close")
                 }
             }
-            ToolbarItem(placement: .confirmationAction) {
-                Button {
-                    submitManual()
-                } label: {
-                    if coordinator.isMutating {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "checkmark")
-                    }
-                }
-                .disabled(coordinator.isMutating || (addressInput.isEmpty && codeInput.isEmpty))
-                .accessibilityLabel(coordinator.isMutating ? "Connecting" : "Add Computer")
-            }
         }
+        .task { await startCamera() }
         .onChange(of: discovery.agents) { _, agents in
             guard let selectedAgentID else { return }
             guard let selected = agents.first(where: { $0.id == selectedAgentID }),
@@ -721,199 +773,88 @@ struct AidenPairingView: View {
             }
         }
         .onDisappear {
-            isCameraActive = false
+            // Coming back asks the camera again, so a turned-on permission shows.
+            camera = .starting
         }
     }
 
-    private var scanCard: some View {
-        let isDark = colorScheme == .dark
-        let cardShape = RoundedRectangle(cornerRadius: 26, style: .continuous)
-        let active = isCameraActive && !scanComplete && !coordinator.isMutating
-
-        return Button {
-            activateCameraIfAllowed()
-        } label: {
-            ZStack {
-                RadialGradient(
-                    colors: isDark
-                        ? [Color(aidenHex: "#2B2F38"), Color(aidenHex: "#111318")]
-                        : [palette.raised, palette.sidebar],
-                    center: .center,
-                    startRadius: 10,
-                    endRadius: 210
-                )
-
-                if active {
-                    AidenInlineQRScannerView(
-                        onCode: { payload in
-                            handleScannedQRPayload(payload)
-                        },
-                        onUnavailable: {
-                            isCameraActive = false
-                            scanComplete = false
-                            inlineError = String(
-                                localized: "Camera is unavailable on this device. Enter the address and setup code below."
-                            )
-                        }
-                    )
-                    AidenFrostedCutoutView(
-                        isDark: isDark,
-                        reduceTransparency: reduceTransparency,
-                        fallbackFill: UIColor(palette.canvas)
-                    )
-                    .allowsHitTesting(false)
+    /// The square viewfinder over the live camera, and the line under it.
+    private func viewfinderSection(_ layout: AidenAddComputerLayout) -> some View {
+        VStack(spacing: AidenSpacing.l) {
+            AidenScanViewfinder(
+                isScanning: layout.viewfinderScans,
+                didRecognize: scanComplete,
+                accessibilityText: Text(viewfinderAccessibilityLabel(layout.caption))
+            ) {
+                ZStack {
+                    AidenScanViewfinderPlaceholder()
+                    if layout.viewfinderScans, !scanComplete {
+                        AidenInlineQRScannerView(
+                            ignoredPayload: failedQRPayload,
+                            onCode: { payload in handleScannedQRPayload(payload) },
+                            onUnavailable: { camera = .unavailable }
+                        )
+                    }
+                    if layout.caption == .connecting {
+                        ProgressView()
+                            .tint(palette.canvas)
+                            .controlSize(.large)
+                    }
                 }
+            }
+            .frame(maxWidth: 320)
+            .accessibilityIdentifier("pairing-viewfinder")
 
-                VStack(spacing: 14) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: AidenPairingScanWindow.cornerRadius, style: .circular)
-                            .stroke(
-                                active
-                                    ? Color.white.opacity(0.88)
-                                    : (isDark ? Color.white.opacity(0.75) : palette.foreground.opacity(0.68)),
-                                lineWidth: 2.8
-                            )
-                            .frame(width: AidenPairingScanWindow.size, height: AidenPairingScanWindow.size)
-
-                        if coordinator.isMutating {
-                            VStack(spacing: AidenSpacing.s) {
-                                ProgressView()
-                                Text("Connecting…")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(isDark ? Color.white.opacity(0.84) : palette.foreground)
-                            }
-                        } else if !active {
-                            VStack(spacing: 6) {
-                                Image(systemName: "qrcode.viewfinder")
-                                    .font(.system(size: 40, weight: .light))
-                                Text("Tap to scan")
-                                    .font(.subheadline.weight(.medium))
-                            }
-                            .foregroundStyle(isDark ? Color.white.opacity(0.78) : palette.foreground.opacity(0.76))
-                        }
-                    }
-
-                    Group {
-                        if active {
-                            Text("Point at the QR on your computer")
-                        } else {
-                            Text("Scan the code from `aiden serve` or Connections settings")
-                        }
-                    }
-                    .font(.footnote.weight(active ? .medium : .regular))
-                    .foregroundStyle(
-                        active
-                            ? (isDark ? Color.white.opacity(0.90) : palette.foreground.opacity(0.85))
-                            : (isDark ? Color.white.opacity(0.72) : palette.foreground.opacity(0.72))
-                    )
+            VStack(spacing: AidenSpacing.s) {
+                Text(caption(layout.caption))
+                    .aidenType(.footnote)
+                    .foregroundStyle(palette.secondary)
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, AidenSpacing.l)
+                    .fixedSize(horizontal: false, vertical: true)
+                if layout.offersCameraSettings {
+                    Button("Open Settings") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            openURL(url)
+                        }
+                    }
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
                 }
-                .padding(.top, AidenPairingScanWindow.top)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
-            .frame(height: 244)
-            .clipShape(cardShape)
+            .padding(.horizontal, AidenSpacing.l)
         }
-        .buttonStyle(.plain)
-        .disabled(active || coordinator.isMutating)
-        .accessibilityLabel(active ? "QR camera active" : "Scan QR code")
-        .accessibilityHint(active ? "Point your camera at the QR shown on your computer." : "Activates the camera to scan your computer’s pairing QR.")
+        .frame(maxWidth: .infinity)
     }
 
-    private var nearbySection: some View {
-        VStack(alignment: .leading, spacing: AidenSpacing.s) {
-            Text("Nearby on Wi-Fi")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(palette.secondary)
-                .padding(.horizontal, AidenSpacing.m)
+    private func caption(_ caption: AidenAddComputerLayout.Caption) -> LocalizedStringKey {
+        switch caption {
+        case .pointAtCode: "Point at the QR on your computer"
+        case .connecting: "Connecting…"
+        case .cameraOff: "Camera access is off for Aiden. Turn it on in Settings, or enter the address and code."
+        case .noCamera: "This device has no camera. Enter the address and code instead."
+        }
+    }
 
-            VStack(spacing: 0) {
-                ForEach(Array(discovery.agents.enumerated()), id: \.element.id) { index, agent in
-                    if index > 0 {
-                        Divider().padding(.leading, AidenSpacing.l)
-                    }
-                    Button {
-                        guard let endpoint = agent.endpoint else { return }
-                        selectedAgentID = agent.id
-                        addressInput = endpoint
-                        inlineError = nil
-                        focusedField = .code
-                    } label: {
-                        HStack(spacing: 10) {
-                            Circle()
-                                .fill(agent.endpoint != nil ? palette.success : palette.secondary.opacity(0.4))
-                                .frame(width: 8, height: 8)
-                                .accessibilityHidden(true)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(agent.name)
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(palette.foreground)
-                                    .lineLimit(1)
-                                if let endpoint = agent.endpoint {
-                                    Text(AidenPairingInputParser.compactDisplayAddress(endpoint))
-                                        .font(codeTypography.swiftUIFont(relativeTo: .caption))
-                                        .foregroundStyle(palette.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                } else {
-                                    Text("Resolving address…")
-                                        .font(.caption)
-                                        .foregroundStyle(palette.secondary)
-                                }
-                            }
-
-                            Spacer(minLength: AidenSpacing.s)
-
-                            if selectedAgentID == agent.id {
-                                Image(systemName: "checkmark")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(palette.accent)
-                                    .accessibilityHidden(true)
-                            } else if agent.endpoint != nil {
-                                Text("Use")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(palette.accent)
-                            }
-                        }
-                        .padding(.horizontal, AidenSpacing.l)
-                        .frame(minHeight: 54)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(agent.endpoint == nil)
-                    .accessibilityLabel(agent.endpoint.map { "\(agent.name), \(AidenPairingInputParser.compactDisplayAddress($0))" } ?? agent.name)
-                    .accessibilityValue(selectedAgentID == agent.id ? "Selected" : "Not selected")
-                    .accessibilityAddTraits(selectedAgentID == agent.id ? .isSelected : [])
-                }
-            }
-            .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
+    /// What VoiceOver reads for the viewfinder, which follows the camera's state.
+    private func viewfinderAccessibilityLabel(_ caption: AidenAddComputerLayout.Caption) -> LocalizedStringKey {
+        switch caption {
+        case .pointAtCode: "Camera viewfinder. Point it at the pairing code on your computer."
+        case .connecting: "Camera viewfinder. Connecting."
+        case .cameraOff: "Camera access is off. Turn it on in Settings, or enter the address and code instead."
+        case .noCamera: "Camera not available. Enter the address and code instead."
         }
     }
 
     private var manualEntrySection: some View {
-        let cardShape = RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous)
-
-        return VStack(alignment: .leading, spacing: AidenSpacing.s) {
-            Text("Or enter it")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(palette.secondary)
-                .padding(.horizontal, AidenSpacing.m)
-
-            VStack(spacing: 0) {
-                HStack(spacing: AidenSpacing.m) {
-                    Text("Address")
-                        .font(.body)
-                        .foregroundStyle(palette.secondary)
-                        .frame(width: 72, alignment: .leading)
-                        .accessibilityHidden(true)
-
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            AidenSettingsSection("Address and code") {
+                VStack(alignment: .leading, spacing: 0) {
                     TextField("mac.local or host.ts.net", text: $addressInput)
-                        .font(codeTypography.swiftUIFont(relativeTo: .subheadline))
+                        .font(codeTypography.swiftUIFont(relativeTo: .body))
+                        .foregroundStyle(palette.foreground)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
+                        .textContentType(.URL)
                         .submitLabel(.next)
                         .focused($focusedField, equals: .address)
                         .onSubmit { focusedField = .code }
@@ -926,25 +867,16 @@ struct AidenPairingView: View {
                                 if selectedEndpoint != value { self.selectedAgentID = nil }
                             }
                         }
+                        .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                        .frame(minHeight: AidenSettingsTokens.rowMinHeight)
+                    if let inputError, inputError.isAddressError {
+                        fieldError(inputError)
+                    }
                 }
-                .padding(.horizontal, AidenSpacing.l)
-                .frame(minHeight: 52)
-
-                if let inputError, inputError.isAddressError {
-                    fieldError(inputError)
-                }
-
-                Divider().padding(.leading, AidenSpacing.l)
-
-                HStack(spacing: AidenSpacing.m) {
-                    Text("Code")
-                        .font(.body)
-                        .foregroundStyle(palette.secondary)
-                        .frame(width: 72, alignment: .leading)
-                        .accessibilityHidden(true)
-
+                VStack(alignment: .leading, spacing: 0) {
                     TextField("Setup code or payload", text: $codeInput)
-                        .font(codeTypography.swiftUIFont(relativeTo: .subheadline))
+                        .font(codeTypography.swiftUIFont(relativeTo: .body))
+                        .foregroundStyle(palette.foreground)
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled()
                         .keyboardType(.asciiCapable)
@@ -960,67 +892,82 @@ struct AidenPairingView: View {
                                 codeInput = formatted
                             }
                         }
-                }
-                .padding(.horizontal, AidenSpacing.l)
-                .frame(minHeight: 52)
-
-                if let inputError, !inputError.isAddressError {
-                    fieldError(inputError)
+                        .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                        .frame(minHeight: AidenSettingsTokens.rowMinHeight)
+                    if let inputError, !inputError.isAddressError {
+                        fieldError(inputError)
+                    }
                 }
             }
-            .background(palette.raised, in: cardShape)
 
-            Text(
-                inlineError
-                    ?? String(localized: "For computers on your local network or Tailscale. Your provider keys stay on your computer.")
-            )
-            .font(.footnote)
+            Group {
+                if let inlineError {
+                    Text(inlineError)
+                } else {
+                    Text("From Connections in Aiden on your computer, or `aiden serve`. Your provider keys stay on your computer.")
+                }
+            }
+            .aidenType(.footnote)
             .foregroundStyle(inlineError != nil ? palette.dangerText : palette.secondary)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, AidenSpacing.m)
+            .padding(.horizontal, AidenSettingsTokens.rowHPadding)
         }
     }
-
     private func fieldError(_ error: AidenPairingInputError) -> some View {
         Text(error.message)
-            .font(.footnote)
+            .aidenType(.footnote)
             .foregroundStyle(palette.dangerText)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, AidenSpacing.l)
+            .padding(.horizontal, AidenSettingsTokens.rowHPadding)
             .padding(.bottom, AidenSpacing.s)
     }
 
     // MARK: - Actions
 
-    private func activateCameraIfAllowed() {
+    /// A nearby computer's Use: its address goes in the field and the code
+    /// field takes the keyboard.
+    private func use(_ agent: AidenDiscoveredAgent) {
+        guard let endpoint = agent.endpoint else { return }
+        selectedAgentID = agent.id
+        addressInput = endpoint
         inlineError = nil
+        focusField(.code)
+    }
+
+    /// Focuses a field that may only now be unfolding, once it is on screen.
+    /// The page's `.task(id: pendingFocus)` does the focusing, so it is
+    /// dropped if the page goes away first.
+    private func focusField(_ field: Field) {
+        pendingFocus = field
+    }
+
+    /// Starts the camera as the page opens. A device with no camera, such as
+    /// the Simulator, is told so without a permission prompt.
+    private func startCamera() async {
+        guard camera == .starting else { return }
+        guard AVCaptureDevice.default(for: .video) != nil else {
+            camera = .unavailable
+            return
+        }
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
-            scanComplete = false
-            isCameraActive = true
+            camera = .scanning
         case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .video) { granted in
-                DispatchQueue.main.async {
-                    if granted {
-                        scanComplete = false
-                        isCameraActive = true
-                    } else {
-                        showsCameraPermissionAlert = true
-                    }
-                }
-            }
+            let granted = await AVCaptureDevice.requestAccess(for: .video)
+            // The page may have closed while the prompt was up.
+            guard !Task.isCancelled, camera == .starting else { return }
+            camera = granted ? .scanning : .denied
         default:
-            showsCameraPermissionAlert = true
+            camera = .denied
         }
     }
 
     private func handleScannedQRPayload(_ payload: String) {
-        guard !scanComplete else { return }
+        guard !scanComplete, payload != failedQRPayload else { return }
         scanComplete = true
-        isCameraActive = false
         inlineError = nil
-        startPairing {
+        startPairing(qrPayload: payload) {
             await coordinator.pair(qrPayload: payload)
         }
     }
@@ -1049,7 +996,10 @@ struct AidenPairingView: View {
         }
     }
 
+    /// - Parameter qrPayload: the scanned code this attempt pairs with, which
+    ///   the camera passes over if the attempt fails.
     private func startPairing(
+        qrPayload: String? = nil,
         operation: @escaping @MainActor () async -> AidenPairingAttemptResult
     ) {
         guard pairingTask == nil else { return }
@@ -1070,6 +1020,7 @@ struct AidenPairingView: View {
                 codeInput = ""
                 selectedAgentID = nil
                 inlineError = nil
+                failedQRPayload = nil
                 onPaired?()
             } else if result == .failed {
                 coordinator.haptics.play(
@@ -1079,6 +1030,7 @@ struct AidenPairingView: View {
                 )
                 inlineError = coordinator.presentedError ?? AidenPairingAlertCopy.fallbackMessage
                 coordinator.presentedError = nil
+                if let qrPayload { failedQRPayload = qrPayload }
                 scanComplete = false
             }
             pairingTask = nil
@@ -1086,15 +1038,16 @@ struct AidenPairingView: View {
     }
 }
 
-// MARK: - Frosted Cutout & Inline QR Camera
+// MARK: - Inline QR Camera
 
+/// Where the camera accepts a code: the whole square viewfinder, inside its
+/// rounded corners, so a code the person can see is a code that is read.
 enum AidenPairingScanWindow {
-    static let top: CGFloat = 34
-    static let size: CGFloat = 144
-    static let cornerRadius: CGFloat = 28
+    static let cornerRadius: CGFloat = AidenRadius.card
 
     static func rect(in bounds: CGRect) -> CGRect {
-        CGRect(x: bounds.midX - size / 2, y: bounds.minY + top, width: size, height: size)
+        let side = min(bounds.width, bounds.height)
+        return CGRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
     }
 
     static func path(in bounds: CGRect) -> UIBezierPath {
@@ -1106,90 +1059,17 @@ enum AidenPairingScanWindow {
     }
 }
 
-/// One continuous blur with a rounded-rect hole, horizontally centered, avoiding
-/// seams from tiling separate blur views. Falls back to an opaque mask under
-/// Reduce Transparency.
-private struct AidenFrostedCutoutView: UIViewRepresentable {
-    let isDark: Bool
-    let reduceTransparency: Bool
-    let fallbackFill: UIColor
-
-    func makeUIView(context: Context) -> FrostedCutoutUIView {
-        FrostedCutoutUIView()
-    }
-
-    func updateUIView(_ uiView: FrostedCutoutUIView, context: Context) {
-        uiView.configure(
-            isDark: isDark,
-            reduceTransparency: reduceTransparency,
-            fallbackFill: fallbackFill
-        )
-    }
-
-    final class FrostedCutoutUIView: UIView {
-        private let effectView = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
-        private let opaqueOverlayView = UIView()
-        private let maskHostView = UIView()
-        private let maskLayer = CAShapeLayer()
-
-        override init(frame: CGRect) {
-            super.init(frame: frame)
-            isUserInteractionEnabled = false
-            maskLayer.fillRule = .evenOdd
-            maskHostView.layer.addSublayer(maskLayer)
-            addSubview(effectView)
-            addSubview(opaqueOverlayView)
-            opaqueOverlayView.isHidden = true
-            effectView.mask = maskHostView
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) {
-            fatalError("init(coder:) has not been implemented")
-        }
-
-        func configure(
-            isDark: Bool,
-            reduceTransparency: Bool,
-            fallbackFill: UIColor
-        ) {
-            effectView.effect = UIBlurEffect(
-                style: isDark ? .systemThinMaterialDark : .systemThinMaterialLight
-            )
-            opaqueOverlayView.backgroundColor = fallbackFill.withAlphaComponent(0.92)
-            effectView.isHidden = reduceTransparency
-            opaqueOverlayView.isHidden = !reduceTransparency
-
-            if reduceTransparency {
-                effectView.mask = nil
-                opaqueOverlayView.mask = maskHostView
-            } else {
-                opaqueOverlayView.mask = nil
-                effectView.mask = maskHostView
-            }
-            setNeedsLayout()
-        }
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            effectView.frame = bounds
-            opaqueOverlayView.frame = bounds
-            maskHostView.frame = bounds
-            maskLayer.frame = bounds
-
-            let path = UIBezierPath(rect: bounds)
-            path.append(AidenPairingScanWindow.path(in: bounds))
-            maskLayer.path = path.cgPath
-        }
-    }
-}
-
 private struct AidenInlineQRScannerView: UIViewRepresentable {
+    /// A code the scanner reads past without delivering, such as one whose
+    /// pairing just failed and is still in frame.
+    var ignoredPayload: String?
     let onCode: (String) -> Void
     let onUnavailable: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onCode: onCode, onUnavailable: onUnavailable)
+        let coordinator = Coordinator(onCode: onCode, onUnavailable: onUnavailable)
+        coordinator.ignoredPayload = ignoredPayload
+        return coordinator
     }
 
     func makeUIView(context: Context) -> PreviewUIView {
@@ -1201,6 +1081,7 @@ private struct AidenInlineQRScannerView: UIViewRepresentable {
     func updateUIView(_ uiView: PreviewUIView, context: Context) {
         context.coordinator.onCode = onCode
         context.coordinator.onUnavailable = onUnavailable
+        context.coordinator.ignoredPayload = ignoredPayload
     }
 
     static func dismantleUIView(_ uiView: PreviewUIView, coordinator: Coordinator) {
@@ -1221,6 +1102,7 @@ private struct AidenInlineQRScannerView: UIViewRepresentable {
     final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate {
         var onCode: (String) -> Void
         var onUnavailable: () -> Void
+        var ignoredPayload: String?
         private let session = AVCaptureSession()
         private let queue = DispatchQueue(label: "aiden.inline-qr-scanner")
         // Capture output is owned by the session queue. Preview geometry lives on the main queue.
@@ -1323,6 +1205,7 @@ private struct AidenInlineQRScannerView: UIViewRepresentable {
             for case let object as AVMetadataMachineReadableCodeObject in metadataObjects where object.type == .qr {
                 // A queued frame can arrive after layout changes. Check against the current cutout.
                 guard let value = object.stringValue,
+                      value != ignoredPayload,
                       let transformed = preview.previewLayer.transformedMetadataObject(for: object),
                       AidenPairingScanWindow.containsCode(
                           center: CGPoint(x: transformed.bounds.midX, y: transformed.bounds.midY),

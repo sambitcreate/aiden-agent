@@ -33,8 +33,12 @@ final class AidenUnifiedInboxStore {
     /// What's drawn around the rows to say which machine is which.
     private(set) var roster = AidenMachineRoster()
     /// The tab's badge. Kept apart from `inbox`, so whoever shows it redraws
-    /// when the count changes and not with every row.
+    /// when the count changes and not with every row. Rows answered from
+    /// their Inbox card no longer count, before their machine says so.
     private(set) var needsYouCount = 0
+    /// Rows answered from their Inbox card, sent or confirmed, each with the
+    /// version of the row the answer was for.
+    private(set) var answeredPrompts: [AidenHostObjectID: String] = [:]
     /// Whether the accessory has anything to show. Kept apart from `inbox` for the
     /// same reason as the badge: the shell reads it.
     private(set) var hasRunningChats = false
@@ -160,6 +164,27 @@ final class AidenUnifiedInboxStore {
         return AidenMachineRoster.openChatCount(in: snapshot.chats)
     }
 
+    /// Bots whose session is running on a machine. Nil for one the Inbox
+    /// can't read, so a count is never a guess.
+    func runningBotCount(on instanceId: String) -> Int? {
+        guard let snapshot = snapshots[instanceId], !snapshot.isBlocked else { return nil }
+        return snapshot.bots.filter(AidenBotAttention.isRunning).count
+    }
+
+    /// Chats running now on a machine, counted as the running accessory
+    /// counts them but whatever the Inbox shows: a machine hidden from the
+    /// Inbox, filtered out of it or outside a search still has them.
+    func runningChatCount(on instanceId: String) -> Int {
+        guard let snapshot = snapshots[instanceId] else { return 0 }
+        return AidenUnifiedInbox.make(
+            snapshots: [snapshot],
+            filter: .all,
+            hiddenMachines: [],
+            openChat: nil,
+            now: now()
+        ).running.filter { !$0.isBot }.count
+    }
+
     /// The model that reads `instanceId`, for acting on its rows.
     func homeModel(for instanceId: String) -> AidenHomeModel? {
         machines[instanceId]?.model
@@ -211,8 +236,9 @@ final class AidenUnifiedInboxStore {
 
     /// The Workspaces tab under `filter`: each listed machine's workspaces by
     /// name, less those archived on this device, in the strip's order. A machine
-    /// hidden from the Inbox is listed too.
+    /// hidden from the Inbox is listed too. Archived lists only those archived.
     func workspaceSections(
+        _ scope: AidenWorkspacesListScope = .active,
         isArchived: (_ instanceId: String, _ workspaceId: String) -> Bool
     ) -> [AidenMachineSection<AidenMachineWorkspaceRow>] {
         AidenMachineSection.grouped(
@@ -222,12 +248,34 @@ final class AidenUnifiedInboxStore {
                     instanceId: label.instanceId,
                     deviceId: connection.installation.deviceId,
                     workspaces: connection.workspaces,
+                    archived: scope == .archived,
                     isArchived: { isArchived(label.instanceId, $0) }
                 )
                 return (instanceId: label.instanceId, rows: rows)
             },
             filter: filter
         )
+    }
+
+    /// The machines the Workspaces tab draws from under `filter`, with or
+    /// without rows yet: a machine still bringing its first list has no
+    /// section under All, but it still holds the list's skeletons.
+    var workspaceMachineIDs: [String] {
+        roster.tabMachines.map(\.instanceId).filter { instanceId in
+            switch filter {
+            case .all: true
+            case .machine(let shown): instanceId == shown
+            }
+        }
+    }
+
+    /// How far each of `workspaceMachineIDs` has got with its workspace list.
+    func workspaceHostLoads() -> [AidenWorkspacesListPlaceholder.HostLoad] {
+        workspaceMachineIDs.compactMap { instanceId in
+            hosts.connection(for: instanceId).map {
+                .init(connectionState: $0.connectionState, hasLoadedWorkspaces: !$0.workspaces.isEmpty)
+            }
+        }
     }
 
     // MARK: Acting on rows
@@ -311,6 +359,33 @@ final class AidenUnifiedInboxStore {
               let connection = hosts.connection(for: id.instanceId),
               connection.installation.deviceId == id.deviceId else { return nil }
         return (machine.model, connection)
+    }
+
+    /// The machine that owns a row, for an Inbox card reading or answering its
+    /// prompt. Nil when the row is from an older pairing.
+    func promptHost(for id: AidenHostObjectID) -> AidenHostConnection? { owner(of: id)?.1 }
+
+    /// The Inbox cards' answers, sent or confirmed: those rows stop counting
+    /// as needing the person at once, until their machine lists a newer
+    /// version of them.
+    func setAnsweredPrompts(_ versions: [AidenHostObjectID: String]) {
+        guard versions != answeredPrompts else { return }
+        answeredPrompts = versions
+        countNeedsYou()
+    }
+
+    /// A card's answer landed: reads that row's machine now, so the row moves
+    /// on without waiting for the next poll. Joins a read already out.
+    func refreshMachine(of id: AidenHostObjectID) {
+        guard let poller = pollers[id.instanceId],
+              let connection = hosts.connection(for: id.instanceId),
+              connection.connectionState == .connected else { return }
+        _ = fetch(poller, id.instanceId, connection)
+    }
+
+    private func countNeedsYou() {
+        let count = inbox.needsYouCount(excluding: inbox.answeredRows(answeredPrompts))
+        if count != needsYouCount { needsYouCount = count }
     }
 
     // MARK: Reading on demand
@@ -484,7 +559,7 @@ final class AidenUnifiedInboxStore {
                 showAllEarlier: showsAllEarlier
             )
             if rebuilt != inbox { inbox = rebuilt }
-            if rebuilt.needsYouCount != needsYouCount { needsYouCount = rebuilt.needsYouCount }
+            countNeedsYou()
             let hasRunning = !rebuilt.running.isEmpty
             if hasRunning != hasRunningChats { hasRunningChats = hasRunning }
         }
