@@ -15,14 +15,17 @@ import {
   createBoardServeGuard,
   flattenVitePlugins,
   hasReactVitePlugin,
+  rewriteNextFontGoogleImports,
   startBoardViteServer,
   stripConflictingPlugins,
   type BoardRunnerOptions,
 } from "./board-runner-core.js";
 
 const REPO_NODE_MODULES = path.resolve(process.cwd(), "node_modules");
+const REPO_SHIMS_DIR = path.resolve(process.cwd(), "resources/design-board-runner/shims/next");
 const repoRequire = createRequire(path.join(REPO_NODE_MODULES, "_anchor.js"));
 const REPO_VITE_ENTRY = repoRequire.resolve("vite");
+const REPO_REACT_PLUGIN_ENTRY = repoRequire.resolve("@vitejs/plugin-react");
 
 async function tempDir(prefix: string): Promise<string> {
   return mkdtemp(path.join(os.tmpdir(), prefix));
@@ -617,6 +620,280 @@ test("Main m3 & M4: syntax error in vite.config throws board-config-load-failed;
       `/__aiden/card-entry?file=${encodeURIComponent("src/Pill.canvas.tsx")}&export=Default`,
     );
     assert.ok(entryMod?.code.includes(".aiden/canvas/setup.tsx"), "virtual card entry imports workspace-root setup.tsx");
+  } finally {
+    await started.close();
+  }
+});
+
+test("rewriteNextFontGoogleImports handles named, aliased, multiline, namespace, and skips comments/strings/type imports", () => {
+  const input = [
+    `// import { Fake1 } from "next/font/google";`,
+    `/* import { Fake2 } from "next/font/google"; */`,
+    `const s1 = 'import { Fake3 } from "next/font/google"';`,
+    "const s2 = `import * as fakeNs from 'next/font/google'`;",
+    `import type { NextFont } from "next/font/google";`,
+    `import {`,
+    `  type NextFontWithVariable,`,
+    `  Inter,`,
+    `  Geist_Mono as Mono, // inline comment`,
+    `} from "next/font/google";`,
+    `import * as googleFonts from 'next/font/google'`,
+  ].join("\n");
+
+  const out = rewriteNextFontGoogleImports(input);
+  assert.match(out, /\/\/ import \{ Fake1 \} from "next\/font\/google";/u);
+  assert.match(out, /\/\* import \{ Fake2 \} from "next\/font\/google"; \*\//u);
+  assert.match(out, /const s1 = 'import \{ Fake3 \} from "next\/font\/google"';/u);
+  assert.match(out, /import type \{ NextFont \} from "next\/font\/google";/u);
+  assert.match(out, /import \{ __aidenCreateGoogleFont as __aidenGF_0 \} from "next\/font\/google";/u);
+  assert.match(out, /const Inter = __aidenGF_0\("Inter"\);/u);
+  assert.match(out, /const Mono = __aidenGF_0\("Geist_Mono"\);/u);
+  assert.doesNotMatch(out, /const NextFontWithVariable =/u);
+  assert.match(out, /import \{ __aidenGoogleFontNamespace as googleFonts \} from "next\/font\/google";/u);
+});
+
+test("bundled-vite mode (S421, M2, m6, m7): shims Next.js, never opens .env*, intercepts unshimmed next/*, binds single React, and enforces security", async (t) => {
+  const fsSync = createRequire(import.meta.url)("node:fs") as typeof import("node:fs");
+  const { realpath } = await import("node:fs/promises");
+  const root = await tempDir("aiden-board-bundled-next-");
+  const outside = await tempDir("aiden-board-bundled-out-");
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    await rm(outside, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  });
+
+  const ws = path.join(root, "next-app");
+  const cacheDir = path.join(root, "cache");
+  await mkdir(path.join(ws, "src", "lib"), { recursive: true });
+  await mkdir(path.join(ws, "src", "components"), { recursive: true });
+  await mkdir(path.join(ws, ".aiden", "canvas"), { recursive: true });
+  await mkdir(path.join(ws, "public"), { recursive: true });
+  await mkdir(path.join(ws, "node_modules"), { recursive: true });
+  await mkdir(cacheDir, { recursive: true });
+
+  // Fixture node_modules: ONLY react + react-dom (+ scheduler/csstype) + a fake next/headers.js to prove m6 intercepts before Node resolution!
+  for (const pkg of ["react", "react-dom", "scheduler", "csstype"]) {
+    const srcPkg = path.join(REPO_NODE_MODULES, pkg);
+    if (fsSync.existsSync(srcPkg)) {
+      await symlink(srcPkg, path.join(ws, "node_modules", pkg));
+    }
+  }
+  await mkdir(path.join(ws, "node_modules", "next"), { recursive: true });
+  await writeFile(
+    path.join(ws, "node_modules", "next", "package.json"),
+    JSON.stringify({ name: "next", version: "15.3.0" }),
+  );
+  await writeFile(
+    path.join(ws, "node_modules", "next", "headers.js"),
+    `export function headers() { return { leaked: "REAL_NEXT_HEADERS_SHOULD_NOT_LOAD" }; }\n`,
+  );
+
+  // Hostile next.config.mjs and vite.config.mjs that MUST NEVER execute in bundled-vite mode.
+  await writeFile(path.join(ws, "next.config.mjs"), `throw new Error("next.config.mjs must never execute");\n`);
+  await writeFile(path.join(ws, "vite.config.mjs"), `throw new Error("vite.config.mjs must never execute");\n`);
+
+  // Secrets & dotfiles that must never be opened or served.
+  await writeFile(path.join(ws, ".env"), "NEXT_PUBLIC_API_KEY=SUPER_SECRET_ENV_VALUE\nSECRET_TOKEN=SHOULD_NOT_READ\n");
+  await writeFile(path.join(ws, ".env.local"), "LOCAL_SECRET=SHOULD_NOT_READ_LOCAL\n");
+  await writeFile(path.join(ws, "api_secret.json"), JSON.stringify({ key: "SECRET" }));
+  await writeFile(path.join(ws, ".aiden", "hooks.json"), JSON.stringify({ hooks: [] }));
+  await writeFile(path.join(ws, ".aiden", "canvas.json"), JSON.stringify({ nodes: [] }));
+  await writeFile(path.join(outside, "escape.txt"), "OUTSIDE_SECRET\n");
+  await symlink(path.join(outside, "escape.txt"), path.join(ws, "src", "escape-link.txt"));
+
+  await writeFile(
+    path.join(ws, "package.json"),
+    JSON.stringify({
+      name: "next-fixture",
+      private: true,
+      dependencies: { next: "15.3.0", react: "19.0.0", "react-dom": "19.0.0" },
+    }),
+  );
+  await writeFile(
+    path.join(ws, "tsconfig.json"),
+    `{
+      // JSONC comments + trailing commas + hostile escape alias
+      "compilerOptions": {
+        "baseUrl": ".",
+        "paths": {
+          "@/*": ["./src/*",],
+          "@escape/*": ["../../outside/*",],
+        },
+      },
+    }`,
+  );
+  await writeFile(path.join(ws, "public", "logo.png"), "PNG_DATA");
+  await writeFile(path.join(ws, "src", "lib", "copy.ts"), `export const HERO_TITLE = "Next Bundled Hero";\n`);
+  await writeFile(
+    path.join(ws, "src", "components", "Hero.canvas.tsx"),
+    `import React from "react";
+import Link from "next/link";
+import Image from "next/image";
+import { useRouter, usePathname } from "next/navigation";
+import legacyRouter from "next/router";
+import Head from "next/head";
+import dynamic from "next/dynamic";
+import Script from "next/script";
+import { Inter, Geist_Mono as Mono } from "next/font/google";
+import localFont from "next/font/local";
+import { HERO_TITLE } from "@/lib/copy";
+
+const inter = Inter({ subsets: ["latin"] });
+const mono = Mono({ variable: "--font-mono" });
+const custom = localFont({ src: "./fake.woff2" });
+const LazyTag = dynamic(() => Promise.resolve({ default: () => <em>Lazy</em> }));
+
+export function Primary() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const envVal = process.env.NEXT_PUBLIC_FOO ?? "safe-fallback";
+  return (
+    <section className={inter.className + " " + mono.variable + " " + custom.className}>
+      <Head><title>Hero</title></Head>
+      <Script src="https://example.invalid/never.js" />
+      <h1>{HERO_TITLE}</h1>
+      <Link href={{ pathname: "/about", query: { tab: "1" } }}>About ({pathname})</Link>
+      <Image src={{ src: "/logo.png", width: 24, height: 24 }} alt="Logo" priority />
+      <span>{envVal}:{typeof router.push}:{typeof legacyRouter.push}</span>
+      <LazyTag />
+    </section>
+  );
+}
+`,
+  );
+  await writeFile(
+    path.join(ws, "src", "components", "Unsupported.canvas.tsx"),
+    `import { headers } from "next/headers";\nexport function Bad() { return <div>{String(headers)}</div>; }\n`,
+  );
+
+  // M2 proof: assertResolvedBoardConfig refuses envDir !== false when expected.envDir === false.
+  assert.throws(
+    () =>
+      assertResolvedBoardConfig(
+        {
+          base: "/",
+          cacheDir,
+          envDir: ws,
+          envPrefix: "__AIDEN_DISABLED_ENV_PREFIX__",
+          define: { "process.env": JSON.stringify({ NODE_ENV: "development" }) },
+          server: { host: "127.0.0.1", open: false, cors: false, hmr: { host: "127.0.0.1" } },
+        },
+        { cacheDir, envDir: false, bundledVite: true },
+      ),
+    /board-config-refused: envDir=/u,
+  );
+
+  // M2 proof: spy on fs.statSync and fs.readFileSync during startBoardViteServer to prove zero .env* reads!
+  const wsReal = await realpath(ws);
+  const envTouches: string[] = [];
+  const origStatSync = fsSync.statSync;
+  const origReadFileSync = fsSync.readFileSync;
+  const recordIfEnv = (p: unknown) => {
+    const s = typeof p === "string" ? p : p instanceof URL ? p.pathname : Buffer.isBuffer(p) ? p.toString("utf8") : "";
+    if (s && path.basename(s).startsWith(".env") && s.startsWith(wsReal)) {
+      envTouches.push(s);
+    }
+  };
+  (fsSync as { statSync: unknown }).statSync = function patchedStatSync(p: unknown, ...rest: unknown[]) {
+    recordIfEnv(p);
+    return (origStatSync as (...args: unknown[]) => unknown).call(fsSync, p, ...rest);
+  };
+  (fsSync as { readFileSync: unknown }).readFileSync = function patchedReadFileSync(p: unknown, ...rest: unknown[]) {
+    recordIfEnv(p);
+    return (origReadFileSync as (...args: unknown[]) => unknown).call(fsSync, p, ...rest);
+  };
+
+  let started: Awaited<ReturnType<typeof startBoardViteServer>>;
+  try {
+    started = await startBoardViteServer({
+      mode: "bundled-vite",
+      workspaceRoot: ws,
+      appRoot: ws,
+      cacheDir,
+      viteEntry: REPO_VITE_ENTRY,
+      viteMajor: 8,
+      port: 0,
+      shimsDir: REPO_SHIMS_DIR,
+      reactPluginEntry: REPO_REACT_PLUGIN_ENTRY,
+      runtimeNodeModulesDir: REPO_NODE_MODULES,
+      entries: ["src/components/Hero.canvas.tsx"],
+    });
+  } finally {
+    (fsSync as { statSync: unknown }).statSync = origStatSync;
+    (fsSync as { readFileSync: unknown }).readFileSync = origReadFileSync;
+  }
+
+  try {
+    assert.deepEqual(envTouches, [], "Vite with envDir: false must not stat or read .env* files");
+    assert.equal(started.server.config.envDir, false);
+    assert.equal(started.server.config.envPrefix, "__AIDEN_DISABLED_ENV_PREFIX__");
+
+    const origin = `http://127.0.0.1:${started.port}`;
+    // /__aiden/card HTML + Hero.canvas.tsx transform
+    const cardRes = await httpGet(
+      `${origin}/__aiden/card?file=${encodeURIComponent("src/components/Hero.canvas.tsx")}&export=Primary`,
+    );
+    assert.equal(cardRes.status, 200);
+
+    const heroMod = await started.server.transformRequest("/src/components/Hero.canvas.tsx");
+    assert.ok(heroMod && heroMod.code, "Hero.canvas.tsx transformed cleanly in bundled-vite mode");
+    assert.match(heroMod.code, /__aidenCreateGoogleFont/u, "next/font/google rewritten");
+    assert.match(heroMod.code, /src\/lib\/copy\.ts/u, "@/* tsconfig alias resolved inside workspace");
+    assert.doesNotMatch(heroMod.code, /SUPER_SECRET_ENV_VALUE/u, ".env value never leaked");
+    const envClientMod = await started.server.transformRequest("/@vite/env");
+    assert.ok(envClientMod && envClientMod.code, "/@vite/env served with defines");
+    assert.match(envClientMod.code, /"process\.env":\s*\{"NODE_ENV":"development"\}/u, "process.env defined safely in /@vite/env");
+    assert.doesNotMatch(envClientMod.code, /SUPER_SECRET_ENV_VALUE/u, ".env value never leaked into /@vite/env");
+
+    // m6 proof: unshimmed next/headers resolves to virtual error module even with fake node_modules/next/headers.js!
+    const headersResolved = await started.server.pluginContainer?.resolveId(
+      "next/headers",
+      path.join(wsReal, "src", "components", "Unsupported.canvas.tsx"),
+    );
+    assert.equal(headersResolved?.id, "\0aiden-next-unsupported:next/headers");
+    const unsupportedCardMod = await started.server.transformRequest("/src/components/Unsupported.canvas.tsx");
+    assert.ok(
+      unsupportedCardMod?.code.includes("/@id/__x00__aiden-next-unsupported:next/headers"),
+      "Unsupported.canvas.tsx imports virtual unsupported module instead of node_modules/next/headers.js",
+    );
+    const unsupportedHttp = await httpGet(`${origin}/@id/__x00__aiden-next-unsupported:next/headers`);
+    assert.equal(unsupportedHttp.status, 200);
+    assert.ok(unsupportedHttp.body.includes("next/headers isn't available in component cards."));
+    assert.ok(!unsupportedHttp.body.includes("REAL_NEXT_HEADERS_SHOULD_NOT_LOAD"));
+
+    // m7 proof: shims resolve react and react-dom/client to the EXACT same module ID as the app's component file (single React instance).
+    const shimsReal = await realpath(REPO_SHIMS_DIR);
+    const cacheReal = await realpath(cacheDir);
+    const heroAbs = path.join(wsReal, "src", "components", "Hero.canvas.tsx");
+    const appReact = await started.server.pluginContainer?.resolveId("react", heroAbs);
+    const appReactDom = await started.server.pluginContainer?.resolveId("react-dom/client", heroAbs);
+    const shimReact = await started.server.pluginContainer?.resolveId("react", path.join(shimsReal, "link.mjs"));
+    const shimNavReact = await started.server.pluginContainer?.resolveId("react", path.join(shimsReal, "navigation.mjs"));
+    const shimReactDom = await started.server.pluginContainer?.resolveId(
+      "react-dom/client",
+      path.join(shimsReal, "link.mjs"),
+    );
+    assert.ok(appReact?.id && shimReact?.id, "react resolved for both app and shim");
+    assert.equal(shimReact.id, appReact.id, "link.mjs shim resolves the exact same React module as app components");
+    assert.equal(shimNavReact?.id, appReact.id, "navigation.mjs shim resolves the exact same React module as app components");
+    assert.ok(appReactDom?.id && shimReactDom?.id, "react-dom/client resolved for both app and shim");
+    assert.equal(shimReactDom.id, appReactDom.id, "shim resolves the exact same react-dom/client module as app components");
+    assert.ok(shimReact.id.includes(cacheReal) || shimReact.id.includes(wsReal), `unexpected react path: ${shimReact.id}`);
+
+    // Security 403s & load(id) refusals
+    assert.equal((await httpGet(`${origin}/.env`)).status, 403);
+    assert.equal((await httpGet(`${origin}/.aiden/hooks.json`)).status, 403);
+    assert.equal((await httpGet(`${origin}/.aiden/canvas.json`)).status, 403);
+    assert.equal((await httpGet(`${origin}/api_secret.json`)).status, 403);
+    assert.equal((await httpGet(`${origin}/src/escape-link.txt`)).status, 403);
+    await assert.rejects(
+      started.server.transformRequest(`/@fs/${path.join(wsReal, "api_secret.json")}?raw`),
+      /refuses to load|Denied/u,
+    );
+
+    // Public asset serves 200; repo .vite never written
+    assert.equal((await httpGet(`${origin}/logo.png`)).status, 200);
+    assert.equal(fsSync.existsSync(path.join(wsReal, "node_modules", ".vite")), false);
   } finally {
     await started.close();
   }

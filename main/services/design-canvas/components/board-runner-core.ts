@@ -14,6 +14,7 @@ import {
   isComponentExportName,
 } from "../../../../renderer/shared/design-canvas/component-card-id.js";
 import { isProtectedCredentialPath } from "../../model-file-policy.js";
+import { loadConfinedTsconfigPaths } from "./tsconfig-paths-core.js";
 
 /** Mandatory `server.fs.deny` patterns enforced on every board Vite server (Vite defaults + Aiden credential patterns). */
 export const BOARD_FS_DENY = [
@@ -59,6 +60,7 @@ export type VitePluginLike = {
   configureServer?: unknown;
   resolveId?: unknown;
   load?: unknown;
+  transform?: unknown;
   [key: string]: unknown;
 };
 
@@ -71,6 +73,9 @@ export type ViteServerLike = {
   httpServer: {
     address(): string | { address: string; family: string; port: number } | null;
   } | null;
+  pluginContainer?: {
+    resolveId(source: string, importer?: string, options?: unknown): Promise<{ id: string } | null>;
+  };
   listen(port?: number): Promise<unknown>;
   close(): Promise<void>;
   transformIndexHtml(url: string, html: string): Promise<string>;
@@ -78,6 +83,7 @@ export type ViteServerLike = {
 };
 
 export type BoardRunnerOptions = {
+  mode?: "app-vite" | "bundled-vite";
   workspaceRoot: string;
   appRoot: string;
   cacheDir: string;
@@ -86,6 +92,9 @@ export type BoardRunnerOptions = {
   port: number;
   setupFile?: string;
   entries?: string[];
+  shimsDir?: string;
+  reactPluginEntry?: string;
+  runtimeNodeModulesDir?: string;
 };
 
 export type StartedBoardServer = {
@@ -265,48 +274,50 @@ function isCandidateAllowed(
 function resolveSafeAliasReplacement(
   replacement: unknown,
   ctx: AliasSanitizeContext,
+  isRegex = false,
 ): { ok: true; replacement: string } | { ok: false } {
   if (typeof replacement !== "string") return { ok: false };
   const trimmed = replacement.trim();
   if (!trimmed) return { ok: true, replacement };
-  if (trimmed.startsWith("file:")) {
+  const probe = isRegex ? trimmed.replace(/\$\$/gu, "$") : trimmed;
+  if (probe.startsWith("file:")) {
     try {
-      const candidate = fileURLToPath(trimmed);
+      const candidate = fileURLToPath(probe);
       return isCandidateAllowed(candidate, ctx.fsAllow, ctx.refused) ? { ok: true, replacement } : { ok: false };
     } catch {
       return { ok: false };
     }
   }
-  if (trimmed.startsWith("/@fs/")) {
-    const candidate = path.resolve("/", trimmed.slice("/@fs/".length));
+  if (probe.startsWith("/@fs/")) {
+    const candidate = path.resolve("/", probe.slice("/@fs/".length));
     return isCandidateAllowed(candidate, ctx.fsAllow, ctx.refused) ? { ok: true, replacement } : { ok: false };
   }
-  if (trimmed.startsWith(".")) {
-    const candidate = path.resolve(ctx.appReal, trimmed);
+  if (probe.startsWith(".")) {
+    const candidate = path.resolve(ctx.appReal, probe);
     return isCandidateAllowed(candidate, ctx.fsAllow, ctx.refused) ? { ok: true, replacement } : { ok: false };
   }
-  if (path.isAbsolute(trimmed)) {
-    const direct = path.resolve(trimmed);
+  if (path.isAbsolute(probe)) {
+    const direct = path.resolve(probe);
     if (isCandidateAllowed(direct, ctx.fsAllow, ctx.refused)) {
       return { ok: true, replacement };
     }
     // M1-R2: mirror Vite's root-relative alias resolution (e.g. `{ "@": "/src" }`) by pinning
     // existing in-workspace targets to `appReal/...` while still rejecting OS-root escapes.
-    const rootRel = path.resolve(ctx.appReal, trimmed.replace(/^\/+/u, ""));
+    const rootRel = path.resolve(ctx.appReal, probe.replace(/^\/+/u, ""));
     if (
       isInside(ctx.workspaceReal, rootRel) &&
       fs.existsSync(rootRel) &&
       isCandidateAllowed(rootRel, [ctx.workspaceReal], ctx.refused)
     ) {
-      return { ok: true, replacement: trimmed.endsWith("/") ? `${rootRel}${path.sep}` : rootRel };
+      return { ok: true, replacement: probe.endsWith("/") ? `${rootRel}${path.sep}` : rootRel };
     }
     return { ok: false };
   }
   return { ok: true, replacement };
 }
 
-function isAliasReplacementSafe(replacement: unknown, ctx: AliasSanitizeContext): boolean {
-  return resolveSafeAliasReplacement(replacement, ctx).ok;
+function isAliasReplacementSafe(replacement: unknown, ctx: AliasSanitizeContext, isRegex = false): boolean {
+  return resolveSafeAliasReplacement(replacement, ctx, isRegex).ok;
 }
 
 function sanitizeResolveAlias(rawAlias: unknown, ctx: AliasSanitizeContext): unknown {
@@ -316,7 +327,7 @@ function sanitizeResolveAlias(rawAlias: unknown, ctx: AliasSanitizeContext): unk
     for (const entry of rawAlias) {
       if (!entry || typeof entry !== "object") continue;
       const rec = entry as Record<string, unknown>;
-      const checked = resolveSafeAliasReplacement(rec.replacement, ctx);
+      const checked = resolveSafeAliasReplacement(rec.replacement, ctx, rec.find instanceof RegExp);
       if (checked.ok) {
         out.push(checked.replacement === rec.replacement ? rec : { ...rec, replacement: checked.replacement });
       } else {
@@ -340,6 +351,9 @@ function sanitizeResolveAlias(rawAlias: unknown, ctx: AliasSanitizeContext): unk
   return undefined;
 }
 
+const DISABLED_ENV_PREFIX = "__AIDEN_DISABLED_ENV_PREFIX__";
+const BUNDLED_PROCESS_ENV_DEFINE = JSON.stringify({ NODE_ENV: "development" });
+
 /**
  * Verifies resolved Vite config matches all required board safety invariants.
  * Throws `Error("board-config-refused: ...")` on any mismatch (M-A, R3 note 2, M1, M2, m7).
@@ -351,6 +365,8 @@ export function assertResolvedBoardConfig(
     appReal?: string;
     workspaceReal?: string;
     publicDir?: string | false;
+    envDir?: string | false;
+    bundledVite?: boolean;
     fsAllow?: readonly string[];
     refused?: (file: string) => boolean;
   },
@@ -369,9 +385,23 @@ export function assertResolvedBoardConfig(
       throw new Error(`board-config-refused: publicDir=${String(pub)}`);
     }
   }
-  if (expected.appReal !== undefined) {
-    if (typeof cfg.envDir !== "string" || path.resolve(cfg.envDir) !== path.resolve(expected.appReal)) {
+  const expectedEnvDir = expected.envDir !== undefined ? expected.envDir : expected.appReal;
+  if (expectedEnvDir === false) {
+    if (cfg.envDir !== false) {
       throw new Error(`board-config-refused: envDir=${String(cfg.envDir)}`);
+    }
+  } else if (expectedEnvDir !== undefined) {
+    if (typeof cfg.envDir !== "string" || path.resolve(cfg.envDir) !== path.resolve(expectedEnvDir)) {
+      throw new Error(`board-config-refused: envDir=${String(cfg.envDir)}`);
+    }
+  }
+  if (expected.bundledVite === true) {
+    const defineObj = cfg.define && typeof cfg.define === "object" ? (cfg.define as Record<string, unknown>) : null;
+    if (!defineObj || defineObj["process.env"] !== BUNDLED_PROCESS_ENV_DEFINE) {
+      throw new Error(`board-config-refused: define.process.env=${String(defineObj?.["process.env"])}`);
+    }
+    if (cfg.envPrefix !== DISABLED_ENV_PREFIX) {
+      throw new Error(`board-config-refused: envPrefix=${String(cfg.envPrefix)}`);
     }
   }
   if (server.host !== "127.0.0.1") throw new Error(`board-config-refused: host=${String(server.host)}`);
@@ -439,7 +469,7 @@ export function assertResolvedBoardConfig(
       for (const entry of rawAlias) {
         if (!entry || typeof entry !== "object") continue;
         const rec = entry as Record<string, unknown>;
-        if (!isAliasReplacementSafe(rec.replacement, ctx)) {
+        if (!isAliasReplacementSafe(rec.replacement, ctx, rec.find instanceof RegExp)) {
           throw new Error(`board-config-refused: resolve.alias=${String(rec.replacement)}`);
         }
       }
@@ -578,12 +608,317 @@ async function tryResolveAppReactPlugin(
   return null;
 }
 
+const SHIMMED_NEXT_MAP: Readonly<Record<string, string>> = {
+  "next/link": "link.mjs",
+  "next/image": "image.mjs",
+  "next/navigation": "navigation.mjs",
+  "next/router": "router.mjs",
+  "next/head": "head.mjs",
+  "next/dynamic": "dynamic.mjs",
+  "next/script": "script.mjs",
+  "next/font/local": "font.mjs",
+  "next/font/google": "font.mjs",
+};
+
+const VIRTUAL_NEXT_UNSUPPORTED_PREFIX = "\0aiden-next-unsupported:";
+
+function isIdentStart(ch: string): boolean {
+  const c = ch.charCodeAt(0);
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+}
+
+function isIdentPart(ch: string): boolean {
+  const c = ch.charCodeAt(0);
+  return isIdentStart(ch) || (c >= 48 && c <= 57);
+}
+
+function isWs(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === "\f" || ch === "\v";
+}
+
+function skipWsAndComments(code: string, start: number): number {
+  let i = start;
+  while (i < code.length) {
+    const ch = code[i]!;
+    if (isWs(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && code[i + 1] === "/") {
+      i += 2;
+      while (i < code.length && code[i] !== "\n" && code[i] !== "\r") i += 1;
+      continue;
+    }
+    if (ch === "/" && code[i + 1] === "*") {
+      i += 2;
+      while (i < code.length && !(code[i] === "*" && code[i + 1] === "/")) i += 1;
+      if (i < code.length) i += 2;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+function readIdent(code: string, start: number): { value: string; end: number } | null {
+  if (start >= code.length || !isIdentStart(code[start]!)) return null;
+  let i = start + 1;
+  while (i < code.length && isIdentPart(code[i]!)) i += 1;
+  return { value: code.slice(start, i), end: i };
+}
+
+function readQuotedString(code: string, start: number): { value: string; end: number } | null {
+  const quote = code[start];
+  if (quote !== '"' && quote !== "'") return null;
+  let i = start + 1;
+  let value = "";
+  while (i < code.length) {
+    const ch = code[i]!;
+    if (ch === "\\") {
+      if (i + 1 < code.length) {
+        value += code[i + 1]!;
+        i += 2;
+      } else {
+        return null;
+      }
+      continue;
+    }
+    if (ch === quote) {
+      return { value, end: i + 1 };
+    }
+    if (ch === "\n" || ch === "\r") return null;
+    value += ch;
+    i += 1;
+  }
+  return null;
+}
+
 /**
- * Loads the app's Vite config, applies sanitization + hostile-plugin backstops +
- * 3d-style `servedFileGuard` + Remix/React-Router JSX fallback, starts Vite on
- * `127.0.0.1:<port>`, and verifies `server.config`, `stack[0]`, and `httpServer.address()`.
+ * Strictly O(n) single-pass rewriter for `next/font/google` imports (S421).
+ * Skips comments, string literals, and template literals, and rewrites named,
+ * aliased, multiline, and namespace imports into deterministic local font stubs.
+ */
+export function rewriteNextFontGoogleImports(code: string): string {
+  if (!code.includes("next/font/google")) return code;
+
+  const out: string[] = [];
+  let changed = false;
+  let helperCounter = 0;
+  let i = 0;
+
+  while (i < code.length) {
+    const ch = code[i]!;
+
+    // Line comment
+    if (ch === "/" && code[i + 1] === "/") {
+      const start = i;
+      i += 2;
+      while (i < code.length && code[i] !== "\n" && code[i] !== "\r") i += 1;
+      out.push(code.slice(start, i));
+      continue;
+    }
+
+    // Block comment
+    if (ch === "/" && code[i + 1] === "*") {
+      const start = i;
+      i += 2;
+      while (i < code.length && !(code[i] === "*" && code[i + 1] === "/")) i += 1;
+      if (i < code.length) i += 2;
+      out.push(code.slice(start, i));
+      continue;
+    }
+
+    // Single or double quoted string literal
+    if (ch === '"' || ch === "'") {
+      const start = i;
+      const quote = ch;
+      i += 1;
+      while (i < code.length) {
+        const c = code[i]!;
+        if (c === "\\") {
+          i += Math.min(2, code.length - i);
+          continue;
+        }
+        i += 1;
+        if (c === quote) break;
+      }
+      out.push(code.slice(start, i));
+      continue;
+    }
+
+    // Template literal
+    if (ch === "`") {
+      const start = i;
+      i += 1;
+      while (i < code.length) {
+        const c = code[i]!;
+        if (c === "\\") {
+          i += Math.min(2, code.length - i);
+          continue;
+        }
+        i += 1;
+        if (c === "`") break;
+      }
+      out.push(code.slice(start, i));
+      continue;
+    }
+
+    // Candidate `import` keyword
+    if (
+      ch === "i" &&
+      code.startsWith("import", i) &&
+      (i === 0 || (!isIdentPart(code[i - 1]!) && code[i - 1] !== ".")) &&
+      (i + 6 >= code.length || !isIdentPart(code[i + 6]!))
+    ) {
+      const stmtStart = i;
+      let pos = skipWsAndComments(code, i + 6);
+
+      // Skip `import type ...`
+      const maybeType = readIdent(code, pos);
+      if (maybeType && maybeType.value === "type") {
+        const afterType = skipWsAndComments(code, maybeType.end);
+        if (code[afterType] === "{" || code[afterType] === "*") {
+          out.push(code.slice(stmtStart, maybeType.end));
+          i = maybeType.end;
+          continue;
+        }
+      }
+
+      // Case A: `import { ... } from "next/font/google"`
+      if (code[pos] === "{") {
+        pos += 1;
+        const specifiers: Array<{ imported: string; local: string }> = [];
+        let ok = true;
+        while (pos < code.length) {
+          pos = skipWsAndComments(code, pos);
+          if (code[pos] === "}") {
+            pos += 1;
+            break;
+          }
+          const first = readIdent(code, pos);
+          if (!first) {
+            ok = false;
+            break;
+          }
+          pos = skipWsAndComments(code, first.end);
+          let isTypeSpec = false;
+          let imported = first.value;
+          if (first.value === "type" && pos < code.length && isIdentStart(code[pos]!)) {
+            const actual = readIdent(code, pos);
+            if (actual && actual.value !== "as") {
+              isTypeSpec = true;
+              imported = actual.value;
+              pos = skipWsAndComments(code, actual.end);
+            }
+          }
+          let local = imported;
+          const maybeAs = readIdent(code, pos);
+          if (maybeAs && maybeAs.value === "as") {
+            pos = skipWsAndComments(code, maybeAs.end);
+            const alias = readIdent(code, pos);
+            if (!alias) {
+              ok = false;
+              break;
+            }
+            local = alias.value;
+            pos = skipWsAndComments(code, alias.end);
+          }
+          if (!isTypeSpec) {
+            specifiers.push({ imported, local });
+          }
+          if (code[pos] === ",") {
+            pos += 1;
+            continue;
+          }
+          if (code[pos] === "}") {
+            pos += 1;
+            break;
+          }
+          ok = false;
+          break;
+        }
+
+        if (ok && specifiers.length > 0) {
+          pos = skipWsAndComments(code, pos);
+          const fromKw = readIdent(code, pos);
+          if (fromKw && fromKw.value === "from") {
+            pos = skipWsAndComments(code, fromKw.end);
+            const modStr = readQuotedString(code, pos);
+            if (modStr && (modStr.value === "next/font/google" || modStr.value === "next/font/google.js")) {
+              pos = modStr.end;
+              const afterSemi = skipWsAndComments(code, pos);
+              if (code[afterSemi] === ";") pos = afterSemi + 1;
+              const fnAlias = `__aidenGF_${helperCounter}`;
+              helperCounter += 1;
+              const decls = specifiers
+                .map((s) => `const ${s.local} = ${fnAlias}(${JSON.stringify(s.imported)});`)
+                .join(" ");
+              out.push(`import { __aidenCreateGoogleFont as ${fnAlias} } from "next/font/google"; ${decls}`);
+              changed = true;
+              i = pos;
+              continue;
+            }
+          }
+        }
+
+        out.push(code.slice(stmtStart, Math.max(stmtStart + 6, pos)));
+        i = Math.max(stmtStart + 6, pos);
+        continue;
+      }
+
+      // Case B: `import * as fonts from "next/font/google"`
+      if (code[pos] === "*") {
+        pos = skipWsAndComments(code, pos + 1);
+        const asKw = readIdent(code, pos);
+        if (asKw && asKw.value === "as") {
+          pos = skipWsAndComments(code, asKw.end);
+          const nsIdent = readIdent(code, pos);
+          if (nsIdent) {
+            pos = skipWsAndComments(code, nsIdent.end);
+            const fromKw = readIdent(code, pos);
+            if (fromKw && fromKw.value === "from") {
+              pos = skipWsAndComments(code, fromKw.end);
+              const modStr = readQuotedString(code, pos);
+              if (modStr && (modStr.value === "next/font/google" || modStr.value === "next/font/google.js")) {
+                pos = modStr.end;
+                const afterSemi = skipWsAndComments(code, pos);
+                if (code[afterSemi] === ";") pos = afterSemi + 1;
+                out.push(`import { __aidenGoogleFontNamespace as ${nsIdent.value} } from "next/font/google";`);
+                changed = true;
+                i = pos;
+                continue;
+              }
+            }
+          }
+        }
+
+        out.push(code.slice(stmtStart, Math.max(stmtStart + 6, pos)));
+        i = Math.max(stmtStart + 6, pos);
+        continue;
+      }
+
+      out.push("import");
+      i += 6;
+      continue;
+    }
+
+    out.push(ch);
+    i += 1;
+  }
+
+  return changed ? out.join("") : code;
+}
+
+/**
+ * Loads the app's Vite config (or starts Aiden's bundled Vite runner for Next.js),
+ * applies sanitization + hostile-plugin backstops + 3d-style `servedFileGuard` +
+ * Next.js shims / Remix/React-Router JSX fallback, starts Vite on `127.0.0.1:<port>`,
+ * and verifies `server.config`, `stack[0]`, and `httpServer.address()`.
  */
 export async function startBoardViteServer(options: BoardRunnerOptions): Promise<StartedBoardServer> {
+  const mode = options.mode ?? "app-vite";
+  const isBundledVite = mode === "bundled-vite";
+
   const workspaceReal = fs.realpathSync(options.workspaceRoot);
   const appReal = fs.realpathSync(options.appRoot);
   const cacheReal = fs.realpathSync(options.cacheDir);
@@ -599,14 +934,33 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
   }
   const viteClientReal = path.join(vitePkgDir, "dist", "client");
 
+  let shimsReal: string | undefined;
+  let reactPluginReal: string | undefined;
+  let runtimeNodeModulesReal: string | undefined;
+  if (isBundledVite) {
+    if (!options.shimsDir || !options.reactPluginEntry || !options.runtimeNodeModulesDir) {
+      throw new Error("board-config-refused: missing bundled-vite runtime paths");
+    }
+    shimsReal = fs.realpathSync(options.shimsDir);
+    runtimeNodeModulesReal = fs.realpathSync(options.runtimeNodeModulesDir);
+    reactPluginReal = fs.realpathSync(options.reactPluginEntry);
+    if (!isInside(runtimeNodeModulesReal, reactPluginReal)) {
+      throw new Error("board-config-refused: reactPluginEntry outside runtimeNodeModulesDir");
+    }
+  }
+
   const { lexical: nmLex, reals: nmReals } = collectWorkspaceNodeModules(workspaceReal, appReal);
   const canvasExemptDirs = [path.join(appReal, ".aiden", "canvas")];
   if (appReal !== workspaceReal) canvasExemptDirs.push(path.join(workspaceReal, ".aiden", "canvas"));
 
+  const unruled = [cacheReal, ...nmLex, ...nmReals, viteClientReal];
+  if (shimsReal) unruled.push(shimsReal);
+  if (runtimeNodeModulesReal) unruled.push(runtimeNodeModulesReal);
+
   const refused = createBoardServeGuard({
     workspaces: [workspaceReal],
     served: [workspaceReal],
-    unruled: [cacheReal, ...nmLex, ...nmReals, viteClientReal],
+    unruled,
     canvasExemptDirs,
   });
 
@@ -622,7 +976,16 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
     }
   }
 
-  const fsAllow = [...new Set([workspaceReal, cacheReal, viteClientReal, ...nmReals])];
+  const fsAllow = [
+    ...new Set([
+      workspaceReal,
+      cacheReal,
+      viteClientReal,
+      ...nmReals,
+      ...(shimsReal ? [shimsReal] : []),
+      ...(runtimeNodeModulesReal ? [runtimeNodeModulesReal] : []),
+    ]),
+  ];
 
   // Main M1: pin publicDir to appReal/public ONLY if it exists inside workspaceReal (never outside).
   const candidatePublicDir = path.join(appReal, "public");
@@ -644,6 +1007,8 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
     appReal,
     workspaceReal,
     publicDir: safePublicDir,
+    envDir: isBundledVite ? false : appReal,
+    bundledVite: isBundledVite,
     fsAllow,
     refused,
   };
@@ -658,28 +1023,51 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
   };
 
   let loadedConfig: Record<string, unknown> = {};
-  try {
-    const loaded = await viteMod.loadConfigFromFile({ command: "serve", mode: "development" }, undefined, appReal);
-    if (loaded?.config && typeof loaded.config === "object") {
-      loadedConfig = loaded.config;
-    }
-  } catch (error) {
-    // Main m3: distinguish config syntax/import failures from hostile plugin tampering
-    throw new Error(`board-config-load-failed: ${String((error as Error)?.message ?? error)}`);
-  }
-
-  const rawPlugins = await flattenVitePlugins(loadedConfig.plugins);
-  let userPlugins = stripConflictingPlugins(rawPlugins);
+  let userPlugins: VitePluginLike[] = [];
   let useBuiltinJsxTransform = false;
+  let bundledTsconfigAliases: Array<{ find: RegExp; replacement: string }> = [];
 
-  if (!hasReactVitePlugin(userPlugins)) {
-    const resolvedReact = await tryResolveAppReactPlugin(workspaceReal, appReal);
-    if (resolvedReact && resolvedReact.length > 0) {
-      userPlugins = [...userPlugins, ...resolvedReact];
-    } else {
-      // R3 note 1: Remix-Vite & React Router v7 apps have no @vitejs/plugin-react;
-      // fall back cleanly to Vite's built-in automatic JSX dev transform.
-      useBuiltinJsxTransform = true;
+  if (isBundledVite) {
+    // S421: bundled-vite never loads vite.config.* or next.config.*.
+    let reactMod: { default?: () => unknown };
+    try {
+      reactMod = (await import(pathToFileURL(reactPluginReal!).href)) as { default?: () => unknown };
+    } catch (error) {
+      throw new Error(`board-config-load-failed: ${String((error as Error)?.message ?? error)}`);
+    }
+    if (typeof reactMod.default !== "function") {
+      throw new Error("board-config-load-failed: bundled @vitejs/plugin-react missing default export");
+    }
+    userPlugins = await flattenVitePlugins(reactMod.default());
+
+    const tsconfigRes = loadConfinedTsconfigPaths(workspaceReal, appReal, refused);
+    for (const droppedPattern of tsconfigRes.dropped) {
+      process.stderr.write(`AIDEN_BOARD_WARN alias-dropped ${droppedPattern}\n`);
+    }
+    bundledTsconfigAliases = tsconfigRes.aliases;
+  } else {
+    try {
+      const loaded = await viteMod.loadConfigFromFile({ command: "serve", mode: "development" }, undefined, appReal);
+      if (loaded?.config && typeof loaded.config === "object") {
+        loadedConfig = loaded.config;
+      }
+    } catch (error) {
+      // Main m3: distinguish config syntax/import failures from hostile plugin tampering
+      throw new Error(`board-config-load-failed: ${String((error as Error)?.message ?? error)}`);
+    }
+
+    const rawPlugins = await flattenVitePlugins(loadedConfig.plugins);
+    userPlugins = stripConflictingPlugins(rawPlugins);
+
+    if (!hasReactVitePlugin(userPlugins)) {
+      const resolvedReact = await tryResolveAppReactPlugin(workspaceReal, appReal);
+      if (resolvedReact && resolvedReact.length > 0) {
+        userPlugins = [...userPlugins, ...resolvedReact];
+      } else {
+        // R3 note 1: Remix-Vite & React Router v7 apps have no @vitejs/plugin-react;
+        // fall back cleanly to Vite's built-in automatic JSX dev transform.
+        useBuiltinJsxTransform = true;
+      }
     }
   }
 
@@ -821,6 +1209,65 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
     },
   };
 
+  const aidenNextShimsPlugin: VitePluginLike | null = isBundledVite
+    ? {
+        name: "aiden-next-shims",
+        enforce: "pre",
+        async resolveId(
+          this: {
+            resolve?: (source: string, importer?: string, options?: { skipSelf?: boolean }) => Promise<unknown>;
+          },
+          source: string,
+          importer?: string,
+        ) {
+          const clean = source.endsWith(".js") ? source.slice(0, -3) : source;
+          const shimFile = SHIMMED_NEXT_MAP[clean];
+          if (shimFile) {
+            return path.join(shimsReal!, shimFile);
+          }
+          if (source === "next" || source.startsWith("next/")) {
+            return `${VIRTUAL_NEXT_UNSUPPORTED_PREFIX}${source}`;
+          }
+          if (
+            importer &&
+            (source === "react" ||
+              source.startsWith("react/") ||
+              source === "react-dom" ||
+              source.startsWith("react-dom/"))
+          ) {
+            let importerClean = importer.split("?")[0] ?? "";
+            if (importerClean.startsWith("/@fs/")) {
+              importerClean = path.resolve("/", importerClean.slice("/@fs/".length));
+            }
+            if (
+              path.isAbsolute(importerClean) &&
+              isInside(shimsReal!, importerClean) &&
+              typeof this.resolve === "function"
+            ) {
+              return await this.resolve(source, path.join(appReal, "package.json"), { skipSelf: true });
+            }
+          }
+          return null;
+        },
+        load(id: string) {
+          if (!id.startsWith(VIRTUAL_NEXT_UNSUPPORTED_PREFIX)) return null;
+          const spec = id.slice(VIRTUAL_NEXT_UNSUPPORTED_PREFIX.length);
+          return `throw new Error(${JSON.stringify(`${spec} isn't available in component cards.`)});\n`;
+        },
+        transform(code: string, id: string) {
+          if (id.startsWith("\0") || !code.includes("next/font/google")) return null;
+          let cleanId = id.split("?")[0] ?? "";
+          if (cleanId.startsWith("/@fs/")) {
+            cleanId = path.resolve("/", cleanId.slice("/@fs/".length));
+          }
+          if (path.isAbsolute(cleanId) && isInside(shimsReal!, cleanId)) return null;
+          const rewritten = rewriteNextFontGoogleImports(code);
+          if (rewritten === code) return null;
+          return { code: rewritten, map: null };
+        },
+      }
+    : null;
+
   const aidenEnforcePlugin: VitePluginLike = {
     name: "aiden-board-enforce",
     enforce: "post",
@@ -830,8 +1277,23 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
         c.base = "/";
         c.cacheDir = cacheReal;
         c.publicDir = safePublicDir;
-        c.envDir = appReal;
+        c.envDir = isBundledVite ? false : appReal;
         c.clearScreen = false;
+        if (isBundledVite) {
+          c.envPrefix = DISABLED_ENV_PREFIX;
+          const existingDefine =
+            c.define && typeof c.define === "object" ? (c.define as Record<string, unknown>) : {};
+          c.define = {
+            ...existingDefine,
+            "process.env": BUNDLED_PROCESS_ENV_DEFINE,
+          };
+          const resObj =
+            c.resolve && typeof c.resolve === "object" ? (c.resolve as Record<string, unknown>) : {};
+          c.resolve = {
+            ...resObj,
+            dedupe: ["react", "react-dom"],
+          };
+        }
         if (c.resolve && typeof c.resolve === "object") {
           const resObj = c.resolve as Record<string, unknown>;
           if (resObj.alias !== undefined) {
@@ -875,10 +1337,14 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
         const opt = (c.optimizeDeps && typeof c.optimizeDeps === "object" ? c.optimizeDeps : {}) as Record<string, unknown>;
         const existingInclude = Array.isArray(opt.include) ? opt.include.filter((v): v is string => typeof v === "string") : [];
         const mergedInclude = [...new Set([...existingInclude, ...cardRuntimeDeps])];
+        const existingExclude = Array.isArray(opt.exclude) ? opt.exclude.filter((v): v is string => typeof v === "string") : [];
+        const bundledExclude = isBundledVite ? ["next", ...Object.keys(SHIMMED_NEXT_MAP)] : [];
+        const mergedExclude = [...new Set([...existingExclude, ...bundledExclude])];
         c.optimizeDeps = {
           ...opt,
           ...(options.entries && options.entries.length > 0 ? { entries: options.entries } : {}),
           ...(mergedInclude.length > 0 ? { include: mergedInclude } : {}),
+          ...(mergedExclude.length > 0 ? { exclude: mergedExclude } : {}),
         };
         if (useBuiltinJsxTransform) {
           if (options.viteMajor >= 8) {
@@ -909,8 +1375,12 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
     server: rawServer,
     ...restLoaded
   } = loadedConfig;
-  const cleanedResolve =
-    rawResolve && typeof rawResolve === "object"
+  const cleanedResolve = isBundledVite
+    ? {
+        alias: bundledTsconfigAliases,
+        dedupe: ["react", "react-dom"],
+      }
+    : rawResolve && typeof rawResolve === "object"
       ? {
           ...(rawResolve as Record<string, unknown>),
           ...((rawResolve as Record<string, unknown>).alias !== undefined
@@ -940,7 +1410,13 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
     base: "/",
     cacheDir: cacheReal,
     publicDir: safePublicDir,
-    envDir: appReal,
+    envDir: isBundledVite ? false : appReal,
+    ...(isBundledVite
+      ? {
+          envPrefix: DISABLED_ENV_PREFIX,
+          define: { "process.env": BUNDLED_PROCESS_ENV_DEFINE },
+        }
+      : {}),
     clearScreen: false,
     logLevel: "error",
     server: {
@@ -955,7 +1431,9 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
       ...(options.viteMajor >= 8 ? { ws: { ...inlineLoopbackWs } } : {}),
       fs: { strict: true, allow: [...fsAllow], deny: [...BOARD_FS_DENY] },
     },
-    plugins: [aidenGuardPlugin, aidenCardPlugin, ...userPlugins, aidenEnforcePlugin],
+    plugins: isBundledVite
+      ? [aidenGuardPlugin, aidenCardPlugin, aidenNextShimsPlugin!, ...userPlugins, aidenEnforcePlugin]
+      : [aidenGuardPlugin, aidenCardPlugin, ...userPlugins, aidenEnforcePlugin],
   };
 
   const server = await viteMod.createServer(inlineConfig);
