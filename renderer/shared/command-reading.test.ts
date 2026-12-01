@@ -222,6 +222,8 @@ test("env -S's own escapes and module search paths cannot hide what runs", () =>
     "PERL5LIB=./evil perl x.pl",
     "JAVA_TOOL_OPTIONS=-javaagent:x.jar java -jar app.jar",
     "git --config-env=core.sshCommand=CMD fetch",
+    "MAKEFILES=/tmp/evil.mk make all",
+    "MAKEFLAGS=--eval=x make all",
   ]) {
     assert.ok(labels(commandTags(command, where), "risk").includes("Aiden can’t read all of this command"), command);
   }

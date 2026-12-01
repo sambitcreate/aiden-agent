@@ -147,6 +147,13 @@ test("a grab thumbnail masks the page's and the protocol's credential fields fro
     undefined,
   );
   assert.ok(captures > 0);
+  // The page was resized after the grab measured it: the crop would be mapped through a stale viewport.
+  const capturesBefore = captures;
+  assert.equal(
+    await captureMaskedGrabThumbnail({ ...base, scan: scanned(0), fence: async () => { throw new Error("viewport changed"); } }),
+    undefined,
+  );
+  assert.equal(captures, capturesBefore, "nothing is captured once the first fence fails");
 });
 
 test("a credential field the page hides during the first scan and shows for the capture is still painted over", async () => {

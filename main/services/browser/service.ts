@@ -2672,11 +2672,16 @@ export class BrowserService {
           return sensitiveFieldBoxes(this.cdpPort(tab), viewport, remembered);
         },
         fence: async () => {
-          const measured = await wc.executeJavaScript(
-            "JSON.stringify([innerWidth,innerHeight,globalThis.visualViewport?visualViewport.scale:1,scrollX,scrollY])",
+          const measured = (await wc.executeJavaScript(
+            "[Math.round(innerWidth),Math.round(innerHeight),globalThis.visualViewport?visualViewport.scale:1,scrollX,scrollY]",
             true,
-          );
-          return `${tab.navigationSequence}:${tab.committedNavigation}:${String(measured)}`;
+          )) as unknown;
+          // The crop and the field boxes are mapped through `viewport`: a page
+          // resized since the grab was measured would put them in the wrong place.
+          if (!Array.isArray(measured) || measured[0] !== viewport.width || measured[1] !== viewport.height) {
+            throw new Error("The page's viewport changed since the grab.");
+          }
+          return `${tab.navigationSequence}:${tab.committedNavigation}:${JSON.stringify(measured)}`;
         },
         capture: () => browserDeadline(wc.capturePage(plan.captureRect), 1_200),
       });
