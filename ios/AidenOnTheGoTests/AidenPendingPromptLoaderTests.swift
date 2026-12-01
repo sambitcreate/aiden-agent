@@ -18,6 +18,8 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         private(set) var replies: [(AidenHostObjectID, AidenPendingQuestionReply)] = []
         /// Rows whose answer the loader reported as taken, in order.
         private(set) var refreshed: [AidenHostObjectID] = []
+        /// What each settled answer told the row's Live Activity, in order.
+        private(set) var settlements: [AidenPendingPromptSettlement] = []
         private var pending: [CheckedContinuation<Void, Error>] = []
 
         init(access: AidenPendingPromptAccess) { self.access = access }
@@ -65,7 +67,8 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
                     recordReply(id, reply)
                     try await waitForAnswer()
                 },
-                answered: { [unowned self] id in refreshed.append(id) }
+                answered: { [unowned self] id in refreshed.append(id) },
+                settled: { [unowned self] _, settlement in settlements.append(settlement) }
             )
         }
     }
@@ -315,6 +318,9 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         XCTAssertNil(loader.failures[row])
         XCTAssertEqual(loader.answeredIDs, [row])
         XCTAssertEqual(machine.refreshed, [row], "The row's machine wasn't read again once the answer landed")
+        await eventually("the Live Activity update") { !machine.settlements.isEmpty }
+        XCTAssertEqual(machine.settlements, [.approval(approvalID: "approval-1", decision: .allow)],
+                       "The Live Activity kept asking after the card answered")
     }
 
     func testAnAnswerCountsForTheVersionItsPromptWasReadForAndANewPromptReplacesIt() async throws {
@@ -361,6 +367,7 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         XCTAssertNotNil(loader.failures[row], "The card came back without saying why")
         XCTAssertTrue(loader.answeredIDs.isEmpty, "A refused answer still counted as handled")
         XCTAssertTrue(machine.refreshed.isEmpty)
+        XCTAssertTrue(machine.settlements.isEmpty, "A refused answer cleared the Live Activity")
 
         // Trying again clears the old failure while it's out.
         loader.answer(row, choice: once)
@@ -386,6 +393,9 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         }
         XCTAssertNotEqual(loader.entry(for: row), .answered("Allowed once"), "It claimed this phone's answer won")
         XCTAssertNil(loader.failures[row])
+        await eventually("the Live Activity update") { !machine.settlements.isEmpty }
+        XCTAssertEqual(machine.settlements, [.approval(approvalID: "approval-1", decision: .deny)],
+                       "The Live Activity didn't show the winning answer")
     }
 
     func testAQuickReplySendsThatOptionAndShowsItAsTheAnswer() async throws {
@@ -408,6 +418,8 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
             if case .answered = loader.entry(for: row) { return true }
             return false
         }
+        await eventually("the Live Activity update") { !machine.settlements.isEmpty }
+        XCTAssertEqual(machine.settlements, [.question(landed: true)])
     }
 
     func testAnAnswerForAChoiceTheCardNeverOfferedSendsNothing() async throws {
