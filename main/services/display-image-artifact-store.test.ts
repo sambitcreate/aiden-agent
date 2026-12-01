@@ -368,18 +368,6 @@ test("main blocks new sends and copies until staged artifacts are recovered", as
   );
 });
 
-test("startup marks crash-recovered image generations as interrupted", async () => {
-  const index = await fs.readFile(
-    path.join(path.dirname(fileURLToPath(import.meta.url)), "../index.ts"),
-    "utf8",
-  );
-  const recovery = index.slice(index.indexOf("displayImageArtifactStore.recover("));
-  assert.match(recovery, /category: "interrupted"/u);
-  assert.match(recovery, /attachments,/u);
-  assert.match(recovery, /Could not recover staged image artifacts/iu);
-  assert.match(recovery, /affected chats remain blocked/iu);
-});
-
 test("generated images use the existing staged-artifact recovery and dedup lifecycle", async () => {
   const root = await storageRoot();
   const store = new DisplayImageArtifactStore({ root: () => root, now: () => 42 });

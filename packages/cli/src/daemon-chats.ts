@@ -87,7 +87,7 @@ import {
   captureCanonicalDirectoryIdentity,
   createCliChatSessionInstructions,
 } from "./cli-agents-instructions.ts";
-import { recordUsage } from "./usage-ledger.ts";
+import { recordUsage, recordUsages } from "./usage-ledger.ts";
 import { messageText } from "./sessions.ts";
 import { GenerationTimelineProjector } from "../../../main/services/generation-timeline.js";
 import type { GenerationCancellationOrigin } from "../../../renderer/shared/generation-timeline.js";
@@ -1292,8 +1292,7 @@ export function createDaemonChats(agentDir: string) {
             .catch(() => {});
       }
       await Promise.allSettled(closers.map((close) => close()));
-      for (const message of produced)
-        await recordUsage(agentDir, options.usageSource, message).catch(() => {});
+      await recordUsages(agentDir, options.usageSource, produced).catch(() => {});
     }
   }
   return {

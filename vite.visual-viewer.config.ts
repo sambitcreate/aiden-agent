@@ -6,8 +6,11 @@ import { resolve } from "node:path";
 import type { Plugin } from "vite";
 
 /**
- * KaTeX lists each font as woff2, woff and ttf. Both phone web views read
- * woff2, so the inlined fallbacks only triple the document's size.
+ * KaTeX lists each font as woff2, woff and ttf. The viewer bundles KaTeX's
+ * stylesheet from node_modules (through the shared Markdown renderer), not the
+ * vendored `resources/generative-ui/katex.min.css` that is already woff2-only.
+ * Both phone web views read woff2, so the inlined fallbacks would only triple
+ * the document's size.
  */
 function woff2OnlyFonts(): Plugin {
   return {
@@ -45,12 +48,6 @@ export default defineConfig({
   define: {
     __APP_DISPLAY_NAME__: JSON.stringify("Aiden Agent"),
     "process.env.NODE_ENV": JSON.stringify("production"),
-  },
-  resolve: {
-    alias: {
-      "@renderer": resolve(import.meta.dirname, "renderer"),
-      "@main": resolve(import.meta.dirname, "main"),
-    },
   },
   build: {
     outDir: "build/renderer/visual-viewer",

@@ -16,8 +16,8 @@
   then simulator) and `test-without-building`. DerivedData caching deferred.
 - Android gradlew calls pass `--build-cache`.
 - `release-consumers.yml` concurrency never cancels main runs.
-- `npm test` = `node scripts/run-ci-tests.mjs --parallel` (prereqs, four lanes
-  concurrently, preserved commands). The old chain is `pretest:serial` /
+- `npm test` = `node scripts/run-ci-tests.mjs --parallel` (prereqs concurrently,
+  then four lanes concurrently, then preserved commands). The old chain is `pretest:serial` /
   `test:serial`; registry `sourceScripts` point at those. Root
   `pretest`/`posttest` hooks are rejected by `validateRegistry`.
 - Duplicate proof: before 718 file runs (613 unique, 75 duplicated), after 613.

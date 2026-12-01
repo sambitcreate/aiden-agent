@@ -167,9 +167,9 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
     `manualIosUiTests`) fails closed on stale entries whenever CI begins executing
     a previously manual target. Prerequisite and preserved ids must be unique, so
     the runner schedules each build once.
-- `npm test` runs `scripts/run-ci-tests.mjs --parallel`: prerequisites first, the
-  four lanes concurrently with prefixed output (sharing one machine-sized pool
-  of Node test workers), then the preserved commands.
+- `npm test` runs `scripts/run-ci-tests.mjs --parallel`: the prerequisites
+  concurrently, then the four lanes concurrently with prefixed output (sharing
+  one machine-sized pool of Node test workers), then the preserved commands.
   Each registered file runs once. `npm run test:serial` keeps the original chain,
   which runs some files more than once, for comparison.
 - When a lane fails, the runner lists its failed tests again after all of its

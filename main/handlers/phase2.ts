@@ -5,7 +5,7 @@ import { buildMcpPresetStates } from "./mcp-preset-states.js";
 import { hasMcpProviderAuthGrant, setMcpProviderAuthGrant } from "../services/mcp-provider-auth.js";
 // Phase-2 IPC handlers: Skills, MCP servers, Exa web search, and voice transcription.
 
-import { app, ipcMain } from "../platform.js";
+import { app, handleIpc, ipcMain } from "../platform.js";
 import { registerComposioWatchInspection } from "./composio-watch-inspection.js";
 import {
   createComposioSettingsInspection,
@@ -75,7 +75,7 @@ import { skillRegistry } from "../services/skill-registry-main.js";
 import { workspaceSkillChoices } from "../services/skill-registry.js";
 import { transcribeCloud } from "../services/transcription.js";
 import { geminiLiveTranscription } from "../services/gemini-live-transcription.js";
-import { asString } from "./voice-codec.js";
+import { asString } from "../shared/guards.js";
 import { parseSkill, parseMcpServer } from "./phase2-parse.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import type { RendererDocumentOwner } from "../services/renderer-document-owner.js";
@@ -546,7 +546,7 @@ export function registerPhase2Handlers(): void {
     );
   });
   registerMcpProviderAuthHandler<Electron.IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     owner: (event) =>
       rendererDocumentOwner(
         event,
@@ -597,7 +597,7 @@ export function registerPhase2Handlers(): void {
       saveComposioSettingsInspection(app.getPath("userData"), result, current),
   });
   registerComposioWatchInspection<Electron.IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     owner: (event) =>
       rendererDocumentOwner(
         event,
@@ -615,7 +615,7 @@ export function registerPhase2Handlers(): void {
     }),
   });
   registerMcpControlHandlers<Electron.IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     owner: (event) =>
       rendererDocumentOwner(
         event,
@@ -816,7 +816,7 @@ export function registerPhase2Handlers(): void {
     return readWebSearchSnapshot();
   });
   registerWebSearchKeyPoolHandlers<Electron.IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     credentials: webSearchCredentials,
     tracker: webSearchKeyPoolTracker,
     providerConfig: async (providerId) =>
@@ -832,7 +832,7 @@ export function registerPhase2Handlers(): void {
 
   // Reading web pages (`web_fetch`) and extract mode; keys use the pool above.
   registerWebFetchHandlers<Electron.IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     owner: webSearchMutationOwner,
     snapshot: () => webFetchService.snapshot(),
     update: (mutation, isCurrent) => configStore.updateWebFetchSettings(mutation, isCurrent),

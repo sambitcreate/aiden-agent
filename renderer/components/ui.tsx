@@ -532,11 +532,6 @@ export function useSplitViewCollapsedHeaderInset(): number | undefined {
     : undefined;
 }
 
-/** Whether the leading sidebar is collapsed, for full-height chrome that must clear the window controls. */
-export function useSplitViewCollapsed(): boolean {
-  return React.useContext(SplitContext)?.collapsed === true;
-}
-
 /**
  * The leading sidebar's collapsed state and a setter that persists like the
  * toggle does, for layouts that collapse it for room. Null outside a SplitView.

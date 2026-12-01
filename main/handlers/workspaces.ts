@@ -2,7 +2,9 @@
 
 import * as fs from "node:fs/promises";
 import type { IpcMainInvokeEvent, OpenDialogOptions } from "electron";
-import { BrowserWindow, dialog, ipcMain, shell } from "../platform.js";
+import { BrowserWindow, dialog, handleIpc, ipcMain, shell } from "../platform.js";
+import { asString } from "../shared/guards.js";
+import type { createWorkspaceMemoryFacts } from "../services/workspace-memory-facts.js";
 import { listExternalEditors, openFolderInExternalEditor } from "../services/external-editors.js";
 import {
   gitBranches,
@@ -52,13 +54,6 @@ import { workspaceIntakeService } from "../services/workspace-intake-main.js";
 import { workspaceEnvironmentApplicationService } from "../services/workspace-environment-application-service-main.js";
 import type { WorkspaceEnvironmentDirectory } from "../services/workspace-environment-application-service.js";
 import { workspaceWorktreeApplicationService } from "../services/workspace-worktree-application-service-main.js";
-
-function asString(value: unknown, name: string): string {
-  if (typeof value !== "string" || value.length === 0) {
-    throw new Error(`Expected non-empty string for "${name}".`);
-  }
-  return value;
-}
 
 function asText(value: unknown, name: string): string {
   if (typeof value !== "string") throw new Error(`Expected text for "${name}".`);
@@ -169,20 +164,31 @@ function observeGitRepository(resolved: WorkspaceEnvironmentDirectory | undefine
   void gitRepoWatcher.observe(resolved.workspace.id, resolved.folderPath);
 }
 
+type WorkspaceMemoryFacts = ReturnType<typeof createWorkspaceMemoryFacts>;
+
 export function registerWorkspaceHandlers(): void {
   ipcMain.handle("workspaces:list", async () => workspaceApplicationService.list());
 
   // Settings → Memory: what Aiden remembers in a workspace, and deleting a fact.
-  const memoryFacts = async () => {
-    const [{ createWorkspaceMemoryFacts }, { memoryStore }, { configStore }] = await Promise.all([
-      import("../services/workspace-memory-facts.js"),
-      import("../services/memory-store-main.js"),
-      import("../services/config-store.js"),
-    ]);
-    return createWorkspaceMemoryFacts({
-      getWorkspace: (id) => configStore.getWorkspace(id),
-      store: memoryStore,
+  // The facts service holds no state of its own, so it is built once. A failed
+  // import clears the cache so the next call tries again.
+  let memoryFactsService: Promise<WorkspaceMemoryFacts> | undefined;
+  const memoryFacts = (): Promise<WorkspaceMemoryFacts> => {
+    memoryFactsService ??= (async () => {
+      const [{ createWorkspaceMemoryFacts }, { memoryStore }, { configStore }] = await Promise.all([
+        import("../services/workspace-memory-facts.js"),
+        import("../services/memory-store-main.js"),
+        import("../services/config-store.js"),
+      ]);
+      return createWorkspaceMemoryFacts({
+        getWorkspace: (id) => configStore.getWorkspace(id),
+        store: memoryStore,
+      });
+    })().catch((error: unknown) => {
+      memoryFactsService = undefined;
+      throw error;
     });
+    return memoryFactsService;
   };
   ipcMain.handle("workspaces:memoryFacts", async (_event, workspaceId: unknown) =>
     (await memoryFacts()).list(workspaceId),
@@ -215,7 +221,7 @@ export function registerWorkspaceHandlers(): void {
 
   // Workspace menu: typed paths and repository clones.
   registerWorkspaceIntakeHandlers<IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     owner: (event) => {
       const owner = rendererDocumentOwner(
         event,

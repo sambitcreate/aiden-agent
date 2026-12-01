@@ -153,8 +153,13 @@ export class BatchedPullRequestReader implements PullRequestEntryReader {
     const release = await this.acquireDocument();
     // Reads that differ only in version or freshness ask GitHub the same question.
     const entryKeys = reads.map((read) => pullRequestEntryKey(host, read.entry));
-    const unique = [...new Set(entryKeys)];
-    const entries = unique.map((entryKey) => reads[entryKeys.indexOf(entryKey)]!.entry);
+    const firstRead = new Map<string, number>();
+    entryKeys.forEach((entryKey, index) => {
+      if (!firstRead.has(entryKey)) firstRead.set(entryKey, index);
+    });
+    const unique = [...firstRead.keys()];
+    const uniqueIndex = new Map(unique.map((entryKey, index) => [entryKey, index]));
+    const entries = unique.map((entryKey) => reads[firstRead.get(entryKey)!]!.entry);
     let results: PullRequestEntryResult[];
     let splitFailedBatch = false;
     try {
@@ -169,7 +174,7 @@ export class BatchedPullRequestReader implements PullRequestEntryReader {
       // one bad read cannot fail its neighbours.
       splitFailedBatch = result.kind === "failed" && result.status === 200 && entries.length > 1;
       const answers = splitFailedBatch ? [] : pullRequestEntryResults(host, entries, result);
-      results = entryKeys.map((entryKey) => answers[unique.indexOf(entryKey)]!);
+      results = entryKeys.map((entryKey) => answers[uniqueIndex.get(entryKey)!]!);
     } catch {
       results = reads.map(() => ({
         kind: "failed",

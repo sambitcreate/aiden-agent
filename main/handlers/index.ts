@@ -7,7 +7,7 @@
  */
 
 import type { IpcMainInvokeEvent } from "electron";
-import { ipcMain, logger } from "../platform.js";
+import { handleIpc, ipcMain, logger } from "../platform.js";
 import { analyticsService } from "../services/analytics/analytics-main.js";
 import {
   hostPlatformCapabilities,
@@ -686,7 +686,7 @@ export function registerHandlers(
       if (!isMainWindow(event)) throw inactive();
       return rendererDocumentOwner(event, inactive);
     },
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     analytics: analyticsService(),
   });
 
@@ -748,7 +748,7 @@ export function registerHandlers(
       ]);
       return () =>
         registerWorkspaceArtifactHandlers({
-          handle: (channel, handler) => ipcMain.handle(channel, handler),
+          handle: handleIpc,
           store: workspaceArtifactStore,
           workspaceExists: async (id) => Boolean(await configStore.getWorkspace(id)),
           notify: notifyWorkspaceArtifactsChanged,
@@ -796,7 +796,7 @@ export function registerHandlers(
       ]);
       return () =>
         registerTranscriptImageHandlers({
-          handle: (channel, handler) => ipcMain.handle(channel, handler),
+          handle: handleIpc,
           owner: (event) =>
             rendererDocumentOwner(
               event as IpcMainInvokeEvent,
@@ -848,7 +848,7 @@ export function registerHandlers(
       ]);
       return () =>
         registerUsageLimitHandlers({
-          handle: (channel, handler) => ipcMain.handle(channel, handler),
+          handle: handleIpc,
           limits: usageLimits,
         });
     }),
@@ -859,7 +859,7 @@ export function registerHandlers(
       ]);
       return () =>
         registerSpendingHandlers({
-          handle: (channel, handler) => ipcMain.handle(channel, handler),
+          handle: handleIpc,
           spending,
         });
     }),
@@ -877,7 +877,7 @@ export function registerHandlers(
       ]);
       return () =>
         registerHookHandlers({
-          handle: (channel, handler) => ipcMain.handle(channel, handler),
+          handle: handleIpc,
           service: getHookService,
           workspaces: async () =>
             (await workspaceApplicationService.list()).flatMap((workspace) =>
@@ -907,7 +907,7 @@ export function registerHandlers(
       ]);
       return () => {
         registerApprovalRuleHandlers({
-          handle: (channel, handler) => ipcMain.handle(channel, handler),
+          handle: handleIpc,
           page: approvalRulesPage(),
           onChange: (listener) => {
             const stops = [
@@ -982,7 +982,7 @@ export function registerHandlers(
             if (!isMainWindow(event)) throw inactive();
             return rendererDocumentOwner(event, inactive);
           },
-          handle: (channel, handler) => ipcMain.handle(channel, handler),
+          handle: handleIpc,
           service: {
             status: aidenMcpServerStatus,
             setEnabled: setAidenMcpServerEnabled,
@@ -1033,7 +1033,7 @@ export function registerHandlers(
           registerBotBubbleHandlers<IpcMainInvokeEvent>({
             // An overlay may close, open, move or bring back only its own heads.
             handle: guardBotBubbleOverlayHandlers<IpcMainInvokeEvent>(
-              (channel, handler) => ipcMain.handle(channel, handler),
+              handleIpc,
               botBubbleOverlayAccess(),
             ),
             isMainWindow,
@@ -1091,7 +1091,7 @@ export function registerHandlers(
       return () => {
         startGoalLoop();
         registerGoalHandlers({
-          handle: (channel, handler) => ipcMain.handle(channel, handler),
+          handle: handleIpc,
           loop: goalLoop,
           proposals: goalProposals,
           activeDocument: (event) => {

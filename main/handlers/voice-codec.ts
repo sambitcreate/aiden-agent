@@ -3,13 +3,6 @@
 
 import { MAX_PCM_SAMPLES } from "../services/local-speech-protocol.js";
 
-export function asString(value: unknown, name: string): string {
-  if (typeof value !== "string" || value.length === 0) {
-    throw new Error(`Expected non-empty string for "${name}".`);
-  }
-  return value;
-}
-
 /**
  * Renderer PCM16 audio for `voice:transcribeLocal`: an ArrayBuffer (or a
  * Uint8Array, if a hop re-wraps it) of native-endian Int16 samples. Always

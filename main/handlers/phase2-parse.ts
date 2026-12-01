@@ -7,7 +7,7 @@ import { normalizeMcpExposureFields } from "../../renderer/shared/mcp-exposure.j
 // extracted so they can be unit-tested without importing Electron.
 // See handlers/phase2.ts.
 
-import { asString } from "./voice-codec.js";
+import { asString } from "../shared/guards.js";
 import {
   MAX_CONFIG_ID_LENGTH,
   type McpServer,

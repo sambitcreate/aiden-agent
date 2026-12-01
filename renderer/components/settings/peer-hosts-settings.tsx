@@ -21,6 +21,7 @@ import {
 } from "../ui";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { peerHostsApi } from "../../lib/ipc";
+import { useNow } from "../../lib/use-now";
 import { hostQueryKeys } from "../../lib/hosts/host-query-keys";
 import {
   mergePeerHostStatus,
@@ -88,18 +89,6 @@ function usePeerConnections() {
   });
 
   return { list, statuses: statuses.data ?? [] };
-}
-
-/** Re-render once a second while a retry countdown is shown. */
-function useNow(active: boolean): number {
-  const [now, setNow] = React.useState(() => Date.now());
-  React.useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
-    return () => window.clearInterval(timer);
-  }, [active]);
-  return now;
 }
 
 export interface PeerHostRowProps {

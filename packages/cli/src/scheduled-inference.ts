@@ -19,7 +19,7 @@ import { createPromptCacheBreakpointsInlineExtension } from "./extensions/prompt
 import { createCliModelRuntime } from "./providers.ts";
 import { createCliMcpPool } from "./mcp.ts";
 import { createCliWebSearch } from "./extensions/web-search.ts";
-import { recordUsage } from "./usage-ledger.ts";
+import { recordUsages } from "./usage-ledger.ts";
 import { messageText } from "./sessions.ts";
 import { cliWorkspaceCodingTools } from "./workspace-coding-tools.ts";
 import { createGenerationWatchdog } from "./generation-watchdog.ts";
@@ -239,7 +239,6 @@ export async function runScheduledInference(
     removeEvents();
     session?.dispose();
     await pool.close();
-    for (const message of produced)
-      await recordUsage(agentDir, "scheduled", message).catch(() => {});
+    await recordUsages(agentDir, "scheduled", produced).catch(() => {});
   }
 }

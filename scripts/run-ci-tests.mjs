@@ -29,8 +29,9 @@ Unit lanes:
   --lane <name>       Run one unit lane (repeatable); core/runtime/renderer are aliases
 
 Execution:
-  --parallel          Run the selected unit lanes concurrently after their
-                      prerequisites, then the preserved commands one at a time
+  --parallel          Run the selected prerequisites concurrently, then the
+                      unit lanes concurrently, then the preserved commands one
+                      at a time
 
 Preserved modes:
   --preserved         Run all preserved commands (lane selection includes its assigned modes)
@@ -368,6 +369,24 @@ async function timedRun(command, options, timings, runOptions) {
   }
 }
 
+/**
+ * Runs a group of independent commands: concurrently with each output line
+ * prefixed when `--parallel` is set, one at a time otherwise. A concurrent
+ * group lets every command finish before reporting all of its failures.
+ */
+async function runGroup(commands, options, timings, prefix) {
+  if (!options.parallel) {
+    for (const command of commands) await timedRun(command, options, timings);
+    return;
+  }
+  const results = await Promise.allSettled(
+    commands.map((command) => timedRun(command, options, timings, { prefix: prefix(command) })),
+  );
+  const failures = results.filter((result) => result.status === "rejected");
+  if (failures.length > 0)
+    throw new Error(failures.map((failure) => failure.reason.message).join("; "));
+}
+
 export async function executePlan(plan, options) {
   for (const lane of plan.lanes ?? []) {
     if (lane.files.length === 0) {
@@ -388,21 +407,12 @@ export async function executePlan(plan, options) {
     command: resolveCommand(entry.command),
   }));
   try {
-    for (const command of prerequisites) await timedRun(command, options, timings);
-    if (options.parallel) {
-      // Lanes share no build step, so they can overlap. Preserved commands
-      // (browsers, coverage thresholds, Rust, the CLI package) stay serial.
-      const results = await Promise.allSettled(
-        plan.unitCommands.map((command) =>
-          timedRun(command, options, timings, { prefix: `[${command.lane}]` }),
-        ),
-      );
-      const failures = results.filter((result) => result.status === "rejected");
-      if (failures.length > 0)
-        throw new Error(failures.map((failure) => failure.reason.message).join("; "));
-    } else {
-      for (const command of plan.unitCommands) await timedRun(command, options, timings);
-    }
+    // Each prerequisite builds its own helper into its own output (and stamp)
+    // with no shared temp directory or npm pre-hook, so they can overlap.
+    await runGroup(prerequisites, options, timings, (command) => `[${command.id}]`);
+    // Lanes share no build step, so they can overlap too. Preserved commands
+    // (browsers, coverage thresholds, Rust, the CLI package) stay serial.
+    await runGroup(plan.unitCommands, options, timings, (command) => `[${command.lane}]`);
     for (const command of preserved) await timedRun(command, options, timings);
   } finally {
     if (!options.dryRun) printFailureDigests(plan.unitCommands);

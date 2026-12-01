@@ -1,20 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { asString, pcm16FromIpc } from "./voice-codec.js";
-
-test("asString returns the string when non-empty", () => {
-  assert.equal(asString("hello", "x"), "hello");
-  assert.equal(asString("0", "x"), "0"); // "0" is non-empty
-});
-
-test("asString rejects empty and non-string input but preserves whitespace-only strings", () => {
-  assert.throws(() => asString("", "name"), /Expected non-empty string for "name"/);
-  assert.throws(() => asString(123, "name"), /Expected non-empty string for "name"/);
-  assert.throws(() => asString(null, "name"), /Expected non-empty string for "name"/);
-  assert.throws(() => asString(undefined, "name"), /Expected non-empty string for "name"/);
-  // Note: the validation is "length === 0", so whitespace-only IS accepted.
-  assert.equal(asString("   ", "x"), "   ");
-});
+import { pcm16FromIpc } from "./voice-codec.js";
 
 test("pcm16FromIpc reads ArrayBuffer and Uint8Array audio as Int16 samples", () => {
   const source = new Int16Array([-32_768, -1, 0, 1, 32_767]);

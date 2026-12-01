@@ -236,6 +236,12 @@ const digest = (value: unknown) =>
   createHash("sha256")
     .update(JSON.stringify(value) ?? "null")
     .digest("hex");
+/** Orders values by their digest, digesting each value once rather than on every comparison. */
+const sortedByDigest = <T>(values: T[]): T[] =>
+  values
+    .map((value) => ({ value, key: digest(value) }))
+    .sort((left, right) => left.key.localeCompare(right.key))
+    .map((entry) => entry.value);
 const clone = <T>(value: T): T => structuredClone(value);
 function freezeDeep<T>(value: T): T {
   if (value && typeof value === "object" && !Object.isFrozen(value)) {
@@ -1157,11 +1163,12 @@ export function createBotRoutineModelService(options: BotRoutineModelServiceOpti
   }
   function financialRoot(state: State, claim: BotExecutionClaim): FinancialRoot {
     const root = botExecutionRootBudget(claim),
+      rootDigest = digest(root),
       owner = state.claims.find(
         (row) =>
           row.botId === root.botId &&
           row.requestId === root.requestId &&
-          digest(botExecutionRootBudget(row)) === digest(root),
+          digest(botExecutionRootBudget(row)) === rootDigest,
       );
     if (!owner) throw new Error("The provider reservation has no protected original root.");
     return { root, botIncarnation: owner.botIncarnation };
@@ -1276,9 +1283,10 @@ export function createBotRoutineModelService(options: BotRoutineModelServiceOpti
           state = await load(),
           claim = await responseOwner(state, facts);
         assertResponseDispatch(claim, facts, dispatch);
-        const existing = state.responseEvidence.find(
-          (row) => digest(responseSlot(row.facts)) === digest(responseSlot(facts)),
-        );
+        const slotDigest = digest(responseSlot(facts)),
+          existing = state.responseEvidence.find(
+            (row) => digest(responseSlot(row.facts)) === slotDigest,
+          );
         if (existing) {
           if (digest(existing.dispatch) !== digest(dispatch) || existing.retired)
             throw new Error("This response reservation belongs to another dispatch.");
@@ -1318,9 +1326,10 @@ export function createBotRoutineModelService(options: BotRoutineModelServiceOpti
         const facts = parseResponseFacts(raw),
           dispatch = normalizeSpendingDispatch(input),
           state = await load();
-        const existing = state.responseEvidence.find(
-          (row) => digest(responseSlot(row.facts)) === digest(responseSlot(facts)),
-        );
+        const slotDigest = digest(responseSlot(facts)),
+          existing = state.responseEvidence.find(
+            (row) => digest(responseSlot(row.facts)) === slotDigest,
+          );
         if (!existing || digest(existing.dispatch) !== digest(dispatch))
           throw new Error(
             "This provider response has no matching protected pre-dispatch owner and model reservation.",
@@ -1347,8 +1356,9 @@ export function createBotRoutineModelService(options: BotRoutineModelServiceOpti
     ): Promise<SpendingDispatchInput | undefined> {
       const facts = parseResponseFacts(raw),
         state = await load(),
+        factsDigest = digest(facts),
         evidence = state.responseEvidence.find(
-          (row) => row.observed && digest(row.facts) === digest(facts),
+          (row) => row.observed && digest(row.facts) === factsDigest,
         );
       if (!evidence) return undefined;
       await financialEvidenceOwner(state, evidence);
@@ -1392,11 +1402,12 @@ export function createBotRoutineModelService(options: BotRoutineModelServiceOpti
       )
         throw new Error("The financial recovery owner changed.");
       const state = await load(),
+        dispatchDigest = digest(dispatch),
         rows = state.responseEvidence.filter(
           (row) =>
             row.observed &&
             row.reportedCostUsd !== undefined &&
-            digest(row.dispatch) === digest(dispatch) &&
+            digest(row.dispatch) === dispatchDigest &&
             (dispatch.owner.id === live.botId
               ? !row.retired && row.botIncarnation === live.botIncarnation
               : row.retired &&
@@ -1423,21 +1434,22 @@ export function createBotRoutineModelService(options: BotRoutineModelServiceOpti
         throw new Error("The financial recovery owner changed.");
       if (dispatch.owner.kind !== "bot" || dispatch.owner.id !== live.botId) return undefined;
       const state = await load(),
+        dispatchDigest = digest(dispatch),
         rows = state.responseEvidence.filter(
           (row) =>
             !row.retired &&
             row.botIncarnation === live.botIncarnation &&
-            digest(row.dispatch) === digest(dispatch),
+            digest(row.dispatch) === dispatchDigest,
         );
       if (!rows.length) return undefined;
       return digest(
-        rows
-          .map((row) => ({
+        sortedByDigest(
+          rows.map((row) => ({
             botIncarnation: row.botIncarnation,
             facts: responseSlot(row.facts),
             dispatch: row.dispatch,
-          }))
-          .sort((left, right) => digest(left).localeCompare(digest(right))),
+          })),
+        ),
       );
     },
     /** Exact retired child obligation reviewed by its original root Bot, even after the old task is gone. */
@@ -1460,23 +1472,24 @@ export function createBotRoutineModelService(options: BotRoutineModelServiceOpti
       )
         return undefined;
       const state = await load(),
+        dispatchDigest = digest(dispatch),
         rows = state.responseEvidence.filter(
           (row) =>
             row.retired &&
             row.financialRoot?.botIncarnation === live.botIncarnation &&
             row.financialRoot.root.botId === live.botId &&
-            digest(row.dispatch) === digest(dispatch),
+            digest(row.dispatch) === dispatchDigest,
         );
       if (!rows.length) return undefined;
       return digest(
-        rows
-          .map((row) => ({
+        sortedByDigest(
+          rows.map((row) => ({
             botIncarnation: row.botIncarnation,
             facts: responseSlot(row.facts),
             dispatch: row.dispatch,
             financialRoot: row.financialRoot,
-          }))
-          .sort((left, right) => digest(left).localeCompare(digest(right))),
+          })),
+        ),
       );
     },
     async approveCost(raw: BotCostApprovalFacts): Promise<string> {
@@ -1484,8 +1497,9 @@ export function createBotRoutineModelService(options: BotRoutineModelServiceOpti
         const facts = parseCostApprovalFacts(raw),
           state = await load(),
           botIncarnation = await approvalOwners(state, facts),
+          factsDigest = digest(facts),
           existing = state.costApprovals.find(
-            (row) => row.botIncarnation === botIncarnation && digest(row.facts) === digest(facts),
+            (row) => row.botIncarnation === botIncarnation && digest(row.facts) === factsDigest,
           );
         if (existing) return existing.id;
         if (state.costApprovals.length >= 4096)
@@ -1502,8 +1516,9 @@ export function createBotRoutineModelService(options: BotRoutineModelServiceOpti
     async verifyCostApproval(id: string, raw: BotCostApprovalFacts): Promise<boolean> {
       const facts = parseCostApprovalFacts(raw),
         state = await load(),
+        factsDigest = digest(facts),
         approval = state.costApprovals.find(
-          (row) => row.id === id && digest(row.facts) === digest(facts),
+          (row) => row.id === id && digest(row.facts) === factsDigest,
         );
       if (!approval) return false;
       return approval.botIncarnation === (await approvalOwners(state, facts));
