@@ -1,9 +1,10 @@
-// The DESIGN.md watcher (design mode v2 Phase 5b, S238). While a Styles frame
-// is mounted on a shown canvas, main watches the folders that decide which
-// DESIGN.md an app root reads, and tells every window to read again when one
-// changes. It opens folders only, never a file, and reads nothing: every read
-// goes through DM's pinned reader, so a swapped folder can at worst cause one
-// extra read.
+// The DESIGN.md watcher (design mode v2 Phase 5b & 6b, S238, S397). While a Styles
+// frame is mounted on a shown canvas, main watches the folders that decide which
+// DESIGN.md an app root reads (plus best-effort watches on referenced `*.canvas.tsx`
+// folders provided via the injected `refTargets` callback backed by `DesignMdReader`),
+// and tells every window to read again when one changes. The watcher itself opens
+// folders only, never a file, and reads nothing directly: every file read goes
+// through DM's pinned reader, so a swapped folder can at worst cause one extra read.
 //
 // For one (workspace, app root), each with a non-recursive watch filtered by
 // file name:
@@ -33,7 +34,13 @@ import { DESIGN_MD_NAME, foldersUp, locateDesignMd, type DesignMdSource } from "
 export const DESIGN_SYSTEM_CHANGED_CHANNEL = "designCanvas:designSystemChanged";
 export type DesignSystemChanged = { workspaceId: string; appRoot: string; watchFailed?: true };
 
-export const DESIGN_MD_WATCH_LIMITS = { debounceMs: 150, lookupFolders: 8, appRootsPerChat: 8, folders: 64 } as const;
+export const DESIGN_MD_WATCH_LIMITS = {
+  debounceMs: 150,
+  lookupFolders: 8,
+  appRootsPerChat: 8,
+  folders: 64,
+  refFoldersPerRoot: 8,
+} as const;
 
 /** A folder's identity: a folder replaced at the same path is another one. */
 export type FolderIdentity = { dev: number; ino: number };
@@ -77,6 +84,15 @@ export type DesignMdWatcherDeps = {
   workspaceRoot(workspaceId: string): Promise<string | null>;
   /** Where the app root's DESIGN.md is and what to wait on; `designMdWatchLocation` unless a test passes one. */
   locate?: (workspaceRoot: string, appRoot: string) => Promise<DesignMdWatchLocation>;
+  /**
+   * 6b (M6, m-r2-2): optional callback backed by pinned `DesignMdReader` returning
+   * workspace-relative `{ folder, name }` targets for referenced `*.canvas.tsx` files.
+   */
+  refTargets?: (
+    workspaceReal: string,
+    appRoot: string,
+    where: DesignMdWatchLocation,
+  ) => Promise<Array<{ folder: string; name: string }>>;
   onChanged(event: DesignSystemChanged): void;
   /** One short code, never a path. */
   log(code: string): void;
@@ -185,6 +201,7 @@ type FolderWatch = {
   id: FolderIdentity | null;
   self: string | null;
   stale: boolean;
+  isRef: boolean;
 };
 type AppWatch = {
   key: string;
@@ -351,6 +368,19 @@ export class DesignMdWatcher {
     return count;
   }
 
+  /** m-r2-1: drops one best-effort ref-only folder watch so primary DESIGN.md watches never hit "cap" because of ref watches. */
+  private evictOneRefFolder(): boolean {
+    for (const app of this.apps.values()) {
+      for (const [relative, folder] of app.folders) {
+        if (!folder.isRef) continue;
+        closeHandle(folder.handle);
+        app.folders.delete(relative);
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Locates, confines and pins the app root's folders, closing what it no longer needs; a failure's code, else null. */
   private async apply(app: AppWatch): Promise<string | null> {
     const root = await this.deps.workspaceRoot(app.workspaceId);
@@ -391,10 +421,66 @@ export class DesignMdWatcher {
       confined.set(relative, { absolute: answer.absolute, names });
     }
 
-    // A folder is kept only while it is the one pinned: one removed and made again, or swapped by a rename,
-    // at the same path is pinned again (Linux's watch follows the old inode; S315).
+    // Reconcile primary DESIGN.md folders (leaving existing ref-only folders for the best-effort pass below).
     for (const [relative, folder] of [...app.folders]) {
+      if (folder.isRef && !confined.has(relative)) continue;
       const next = confined.get(relative);
+      const same = next !== undefined && next.absolute === folder.absolute && !folder.stale && (await this.stillPinned(folder));
+      if (app.closed) return null;
+      if (app.folders.get(relative) !== folder) continue;
+      if (same) {
+        folder.names = next.names;
+        folder.isRef = false;
+        continue;
+      }
+      closeHandle(folder.handle);
+      app.folders.delete(relative);
+    }
+    for (const [relative, next] of confined) {
+      if (app.folders.has(relative)) continue;
+      while (this.folderCount() >= DESIGN_MD_WATCH_LIMITS.folders && this.evictOneRefFolder()) {
+        // Reclaim ref-only watch slots before failing a primary DESIGN.md watch (m-r2-1).
+      }
+      if (this.folderCount() >= DESIGN_MD_WATCH_LIMITS.folders) return "cap";
+      const code = await this.watchFolder(app, relative, next.absolute, next.names, false);
+      if (code !== null || app.closed) return code;
+    }
+
+    // Best-effort component-ref folder watches (M6, m-r2-1, m-r2-2): never fail the root watch.
+    const refWanted = new Map<string, Set<string>>();
+    if (this.deps.refTargets && where.file !== undefined) {
+      const targets = await this.deps.refTargets(workspaceReal, app.appRoot, where).catch(() => []);
+      if (app.closed) return null;
+      for (const target of targets) {
+        const primary = confined.get(target.folder);
+        if (primary) {
+          primary.names.add(target.name);
+          const watchedPrimary = app.folders.get(target.folder);
+          if (watchedPrimary && !watchedPrimary.isRef) {
+            watchedPrimary.names = primary.names;
+          }
+          continue;
+        }
+        if (!refWanted.has(target.folder) && refWanted.size >= DESIGN_MD_WATCH_LIMITS.refFoldersPerRoot) {
+          continue;
+        }
+        const names = refWanted.get(target.folder) ?? new Set<string>();
+        names.add(target.name);
+        refWanted.set(target.folder, names);
+      }
+    }
+
+    const refConfined = new Map<string, { absolute: string; names: Set<string> }>();
+    for (const [relative, names] of refWanted) {
+      const answer = await this.confine(workspaceReal, relative);
+      if (app.closed) return null;
+      if ("refused" in answer) continue;
+      refConfined.set(relative, { absolute: answer.absolute, names });
+    }
+
+    for (const [relative, folder] of [...app.folders]) {
+      if (!folder.isRef) continue;
+      const next = refConfined.get(relative);
       const same = next !== undefined && next.absolute === folder.absolute && !folder.stale && (await this.stillPinned(folder));
       if (app.closed) return null;
       if (app.folders.get(relative) !== folder) continue;
@@ -405,12 +491,17 @@ export class DesignMdWatcher {
       closeHandle(folder.handle);
       app.folders.delete(relative);
     }
-    for (const [relative, next] of confined) {
+
+    for (const [relative, next] of refConfined) {
       if (app.folders.has(relative)) continue;
-      if (this.folderCount() >= DESIGN_MD_WATCH_LIMITS.folders) return "cap";
-      const code = await this.watchFolder(app, relative, next.absolute, next.names);
-      if (code !== null || app.closed) return code;
+      if (this.folderCount() >= DESIGN_MD_WATCH_LIMITS.folders) break;
+      const code = await this.watchFolder(app, relative, next.absolute, next.names, true);
+      if (app.closed) return null;
+      if (code !== null && code !== "cap") {
+        this.deps.log(code);
+      }
     }
+
     return null;
   }
 
@@ -421,7 +512,13 @@ export class DesignMdWatcher {
   }
 
   /** S238's five steps: pin, check its real path, watch, verify after, close the pin. */
-  private async watchFolder(app: AppWatch, relative: string, absolute: string, names: Set<string>): Promise<string | null> {
+  private async watchFolder(
+    app: AppWatch,
+    relative: string,
+    absolute: string,
+    names: Set<string>,
+    isRef: boolean,
+  ): Promise<string | null> {
     if (!this.pinFolder) return "platform";
     let pin: WatchedFolderPinAnswer;
     try {
@@ -438,6 +535,11 @@ export class DesignMdWatcher {
       if (app.closed) return null;
       // Checked again after the pin's awaits, with none before the folder is counted, so app roots
       // opening at once can't pass the cap together (S238).
+      if (!isRef) {
+        while (this.folderCount() >= DESIGN_MD_WATCH_LIMITS.folders && this.evictOneRefFolder()) {
+          // Reclaim ref-only watch slots before failing a primary DESIGN.md watch (m-r2-1).
+        }
+      }
       if (this.folderCount() >= DESIGN_MD_WATCH_LIMITS.folders) return "cap";
       const entry: FolderWatch = {
         relative,
@@ -447,13 +549,22 @@ export class DesignMdWatcher {
         id,
         self: this.deps.platform === "linux" ? path.basename(pin.watchPath) : null,
         stale: false,
+        isRef,
       };
       try {
         entry.handle = this.watchFn(pin.watchPath, { recursive: false, persistent: false }, (_event, name) => this.event(app, entry, name));
       } catch (error) {
         return codeOf(error);
       }
-      entry.handle.on?.("error", (error) => this.fail(app, codeOf(error)));
+      entry.handle.on?.("error", (error) => {
+        if (entry.isRef) {
+          closeHandle(entry.handle);
+          if (app.folders.get(relative) === entry) app.folders.delete(relative);
+          this.deps.log(codeOf(error));
+          return;
+        }
+        this.fail(app, codeOf(error));
+      });
       // Counted while it is checked, so the folder cap holds across app roots opening at once.
       app.folders.set(relative, entry);
       if (pin.verifyAfter && !(await pin.verifyAfter())) {

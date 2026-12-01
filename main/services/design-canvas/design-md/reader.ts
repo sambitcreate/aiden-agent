@@ -30,6 +30,12 @@ import {
 } from "./lint-client.js";
 import type { DesignMdSource, LocatedDesignMd } from "./locate.js";
 import { isCredentialTarget } from "./credential-paths.js";
+import {
+  extractDesignMdComponentRefs,
+  resolveDesignMdComponentRefStatus,
+  type DesignMdComponentRef,
+  type ParsedDesignMdComponentRef,
+} from "./component-refs.js";
 import { proseSections, type DesignMdProse } from "./prose.js";
 import { canonicalSection } from "./sections.js";
 
@@ -75,6 +81,8 @@ export type DesignMdOkState = FileFields & {
   /** 5b (S237): components from the worker, capped again here, and the guidance prose of the same bytes. */
   components: DesignMdComponent[];
   prose: DesignMdProse;
+  /** 6b (S397): opt-in live confined component card links (`@*.canvas.tsx`). */
+  componentRefs?: DesignMdComponentRef[];
 };
 export type DesignMdState =
   | DesignMdOkState
@@ -82,7 +90,7 @@ export type DesignMdState =
   | { status: "invalid"; reason: "outside-workspace" | "unsafe-path" }
   | (FileFields & { status: "too-large"; size: number })
   | (FileFields & { status: "unreadable" })
-  | (FileFields & { status: LintFailureStatus });
+  | (FileFields & { status: LintFailureStatus; componentRefs?: DesignMdComponentRef[] });
 
 /** A lint of text that isn't a file yet: no path, no cache, no event. */
 export type DesignMdContentState =
@@ -290,6 +298,7 @@ export class DesignMdReader {
   /** Set once the linter failed to load in time: no more workers start this run. */
   private unavailable = false;
   private readonly cache = new Map<string, CacheEntry>();
+  private readonly parsedRefsCache = new Map<string, ParsedDesignMdComponentRef[]>();
   private readonly exports = new Map<string, { state: ContentExportOutcome; retryAt?: number }>();
   /** Lints and exports in flight, so reads of the same content that overlap share one worker. */
   private readonly inFlight = new Map<string, Promise<unknown>>();
@@ -350,6 +359,43 @@ export class DesignMdReader {
     while (this.cache.size > this.maxEntries) this.cache.delete(this.cache.keys().next().value!);
   }
 
+  private getParsedRefs(
+    realPath: string,
+    hash: string,
+    appRoot: string,
+    designMdPath: string,
+    content: string,
+  ): ParsedDesignMdComponentRef[] {
+    const key = `${realPath}\0${hash}\0${appRoot}\0${designMdPath}`;
+    const cached = this.parsedRefsCache.get(key);
+    if (cached) {
+      this.parsedRefsCache.delete(key);
+      this.parsedRefsCache.set(key, cached);
+      return cached;
+    }
+    const parsed = extractDesignMdComponentRefs(content, designMdPath, appRoot);
+    this.parsedRefsCache.set(key, parsed);
+    while (this.parsedRefsCache.size > 32) {
+      this.parsedRefsCache.delete(this.parsedRefsCache.keys().next().value!);
+    }
+    return parsed;
+  }
+
+  /**
+   * 6b (m-r2-2): reads pinned DESIGN.md bytes and extracts component refs
+   * without running the linter worker, for the DESIGN.md watcher's ref targets.
+   */
+  async readComponentRefs(
+    workspaceRoot: string,
+    located: LocatedDesignMd,
+    appRoot: string,
+  ): Promise<DesignMdComponentRef[]> {
+    const loaded = await this.load(workspaceRoot, located);
+    if (!loaded.ok) return [];
+    const parsed = this.getParsedRefs(loaded.realPath, loaded.hash, appRoot, loaded.file.path, loaded.content);
+    return resolveDesignMdComponentRefStatus(workspaceRoot, appRoot, parsed);
+  }
+
   /** Runs the worker unless the linter already failed to load in time this run. */
   private async runWorker<R extends Parameters<typeof runDesignMdWorker>[0]>(request: R, signal?: AbortSignal) {
     if (this.unavailable) return { ok: false as const, status: "linter-unavailable" as const };
@@ -384,7 +430,7 @@ export class DesignMdReader {
   async read(
     workspaceRoot: string,
     located: LocatedDesignMd,
-    options: { report?: boolean; signal?: AbortSignal } = {},
+    options: { report?: boolean; signal?: AbortSignal; componentRefs?: { appRoot: string } } = {},
   ): Promise<DesignMdState> {
     const loaded = await this.load(workspaceRoot, located);
     if (!loaded.ok) return loaded.state;
@@ -411,15 +457,20 @@ export class DesignMdReader {
     } else {
       this.remember(realPath, entry);
     }
-    const state = { ...entry.state, ...file } as DesignMdState;
-    if (options.report !== false && state.status === "ok" && !entry.reported) {
+    const baseState = { ...entry.state, ...file } as DesignMdState;
+    if (options.report !== false && baseState.status === "ok" && !entry.reported) {
       entry.reported = true;
       this.report("design_md_linted", {
-        errors_bucket: countBucket(state.summary.errors),
-        warnings_bucket: countBucket(state.summary.warnings),
+        errors_bucket: countBucket(baseState.summary.errors),
+        warnings_bucket: countBucket(baseState.summary.warnings),
       });
     }
-    return state;
+    if (options.componentRefs) {
+      const parsed = this.getParsedRefs(realPath, hash, options.componentRefs.appRoot, file.path, content);
+      const refs = await resolveDesignMdComponentRefStatus(workspaceRoot, options.componentRefs.appRoot, parsed);
+      return { ...baseState, componentRefs: refs } as DesignMdState;
+    }
+    return baseState;
   }
 
   /** Lints text as given, under the same cap and deadline; never cached or reported. */

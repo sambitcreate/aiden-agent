@@ -44,6 +44,7 @@ import { defaultSocketReaderDeps, type ProcessRow } from "../follow-through/list
 import { agentShellCommandEnvironment } from "../agent-command-environment.js";
 import { workspaceMutationGate } from "../workspace-mutation-gate.js";
 import { designLiveEnabled } from "../studio/feature-flags.js";
+import { resolveComponentRefWatchTargets } from "./design-md/component-refs.js";
 import { runDesignMdWorker } from "./design-md/lint-client.js";
 import { createDesignAppRoots } from "./design-md/locate.js";
 import { DesignMdOffers } from "./design-md/offers.js";
@@ -142,6 +143,15 @@ export const designCanvasViews = new DesignCanvasViews({
 export const designMdWatcher = new DesignMdWatcher({
   platform: process.platform,
   workspaceRoot: async (workspaceId) => (await configStore.getWorkspace(workspaceId))?.folderPath ?? null,
+  refTargets: async (workspaceReal, appRoot, where) => {
+    if (!where.file || !where.source) return [];
+    const refs = await designMdReader.readComponentRefs(
+      workspaceReal,
+      { path: where.file, source: where.source, ...(where.targetFile ? { targetFile: where.targetFile } : {}) },
+      appRoot,
+    );
+    return resolveComponentRefWatchTargets(workspaceReal, appRoot, refs);
+  },
   onChanged: (event) => {
     try {
       ipcMain.broadcast(DESIGN_SYSTEM_CHANGED_CHANNEL, event);

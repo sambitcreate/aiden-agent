@@ -829,3 +829,80 @@ test("designMdWatchLocation maps locate's answer: lookup for a walk, none for an
   await fs.rm(path.join(ws, "DESIGN.md"));
   assert.deepEqual(await designMdWatchLocation(ws, "apps/web"), { lookup: ["apps/web", "apps", "."] });
 });
+
+test("6b M6, m-r2-1, m-r2-2: refTargets watches emit designSystemChanged on canvas file events, skip refused folders, and yield budget to another root's primary DESIGN.md watch", async (t) => {
+  const files: Record<string, string> = {
+    "apps/a/DESIGN.md": DOC,
+    "apps/b/DESIGN.md": DOC,
+    "apps/a/src/components/Button.canvas.tsx": "export function Primary() { return null; }\n",
+  };
+  for (let i = 0; i < 60; i += 1) {
+    files[`apps/b/f${i}/keep`] = "";
+  }
+  const ws = await workspace(t, files);
+
+  // 1) Ref watch fires designSystemChanged when Button.canvas.tsx changes, and refused ref folder does NOT fail root watch.
+  const h = harness(t, ws, {
+    refTargets: async (_wsReal, appRoot) =>
+      appRoot === "apps/a"
+        ? [
+            { folder: "apps/a/src/components", name: "Button.canvas.tsx" },
+            { folder: "../outside-escape", name: "Evil.canvas.tsx" },
+          ]
+        : [],
+  });
+  assert.deepEqual(await h.watcher.set("chat-1", "ws-1", 1, ["apps/a"]), { failed: [] });
+  const refRec = h.fake.open().find((rec) => rec.real.endsWith(`${path.sep}components`));
+  assert.ok(refRec, "component ref folder is watched");
+  refRec.listener("rename", "Button.canvas.tsx");
+  t.mock.timers.tick(DESIGN_MD_WATCH_LIMITS.debounceMs + 10);
+  await settle();
+  assert.deepEqual(h.events, [{ workspaceId: "ws-1", appRoot: "apps/a" }]);
+  h.watcher.closeAll();
+
+  // 2) m-r2-1 two-root budget test: app A opens ref watches up to the 64-folder cap;
+  // opening app B's primary DESIGN.md watches evicts app A's ref watches instead of failing app B with "cap"!
+  const refDirs: Record<string, string> = {
+    "apps/a/DESIGN.md": DOC,
+    "apps/b/DESIGN.md": DOC,
+  };
+  for (let i = 0; i < 8; i += 1) {
+    refDirs[`apps/a/r${i}/x`] = "";
+  }
+  for (let i = 0; i < 58; i += 1) {
+    refDirs[`apps/p${i}/DESIGN.md`] = DOC;
+  }
+  const wsCap = await workspace(t, refDirs);
+  const fillerLocates = Array.from({ length: 55 }, (_, i) => `apps/p${i}`);
+  let nextSlot = 0;
+  const hCap = harness(t, wsCap, {
+    locate: async (_root, appRoot) => {
+      if (appRoot === "apps/a") {
+        return { file: "apps/a/DESIGN.md", source: "app", lookup: [] };
+      }
+      if (appRoot === "apps/b") {
+        // Needs 4 primary folders (apps/b + . + .aiden if present + 2 lookup folders)
+        return { file: "apps/b/DESIGN.md", source: "app", lookup: ["apps/p50", "apps/p51"] };
+      }
+      const batch = fillerLocates.slice(nextSlot, nextSlot + 8);
+      nextSlot += 8;
+      return { file: `${batch[0]}/DESIGN.md`, source: "app", lookup: batch.slice(1) };
+    },
+    refTargets: async (_root, appRoot) =>
+      appRoot === "apps/a"
+        ? Array.from({ length: 8 }, (_, i) => ({ folder: `apps/a/r${i}`, name: `C${i}.canvas.tsx` }))
+        : [],
+  });
+
+  // Open 6 filler roots (6 × 9 = 54 primary folders) + app A (2 primary + 8 ref = 64 total, hitting the cap exactly!)
+  const roots1 = ["f1", "f2", "f3", "f4", "f5", "f6", "apps/a"];
+  const res1 = await hCap.watcher.set("chat-fill", "ws-1", 1, roots1);
+  assert.deepEqual(res1, { failed: [] });
+  assert.equal(hCap.fake.open().length, DESIGN_MD_WATCH_LIMITS.folders, "cap of 64 is filled using app A's ref watches");
+
+  // Now open app B on another chat: it MUST succeed by evicting app A's ref watches rather than hitting "cap"!
+  const res2 = await hCap.watcher.set("chat-b", "ws-1", 1, ["apps/b"]);
+  assert.deepEqual(res2, { failed: [] }, "app A's ref watches must never cause cap failure for app B's primary DESIGN.md watch");
+  assert.equal(hCap.fake.open().length, DESIGN_MD_WATCH_LIMITS.folders);
+  hCap.watcher.closeAll();
+});

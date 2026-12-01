@@ -153,6 +153,7 @@ test("a reply with no spacing tokens gives an empty spacing list, not a missing 
     rounded: [],
     spacing: [],
     components: [],
+    componentRefs: [],
     prose: { overview: [], dosAndDonts: [] },
     findings: [],
   });
@@ -329,4 +330,31 @@ test("components and prose over the bounds are cut again, and fields that aren't
 test("a reply with no prose gives empty Overview and Do's and Don'ts lists", () => {
   const model = stylesModel(reply({ prose: { overview: [{ type: "p", text: "Calm and precise." }] } }));
   assert.deepEqual(model.prose, { overview: [{ type: "p", text: "Calm and precise." }], dosAndDonts: [] });
+});
+
+test("6b componentRefs are re-bounded to 40 valid canvas files, valid exports, 3-state status, and deduped", () => {
+  const hostile = reply({
+    componentRefs: [
+      { file: "src/Button.canvas.tsx", exportName: "Primary", componentName: "button", status: "ok" },
+      { file: "src/Button.canvas.tsx", exportName: "Primary", componentName: "dup", status: "missing" },
+      { file: "../escape.canvas.tsx", status: "ok" },
+      { file: "src/NotCanvas.tsx", status: "ok" },
+      { file: "src/BadExport.canvas.tsx", exportName: "not valid!", status: "ok" },
+      { file: "src/BadStatus.canvas.tsx", status: "broken" as never },
+      ...Array.from({ length: 45 }, (_, i) => ({
+        file: `src/C${i}.canvas.tsx`,
+        componentName: "x".repeat(300),
+        status: (i % 3 === 0 ? "ok" : i % 3 === 1 ? "missing" : "unreadable") as "ok" | "missing" | "unreadable",
+      })),
+    ],
+  });
+  const model = stylesModel(hostile);
+  assert.equal(model.componentRefs.length, 40);
+  assert.deepEqual(model.componentRefs[0], {
+    file: "src/Button.canvas.tsx",
+    exportName: "Primary",
+    componentName: "button",
+    status: "ok",
+  });
+  assert.equal(model.componentRefs[1]!.componentName?.length, 200);
 });

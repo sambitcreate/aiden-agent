@@ -639,3 +639,54 @@ test("a lint result over the caps is cut to 40 × 20 × 200 by the reader too", 
     assert.deepEqual(ok(await older.read(ws, at("DESIGN.md"))).components, []);
   });
 });
+
+test("6b componentRefs is opt-in, updates live on canvas file create/delete without editing DESIGN.md, and returns on lint-failed/timed-out (m9)", async () => {
+  await withWorkspace(async (ws) => {
+    const md = `---\nname: Demo\n---\n\n## Components\n\n### button\n@src/Button.canvas.tsx#Primary\n`;
+    await writeFile(path.join(ws, "DESIGN.md"), md);
+    let lintMode: "ok" | "lint-failed" | "timed-out" = "ok";
+    const reader = new DesignMdReader({
+      run: (async () => {
+        if (lintMode === "ok") return { ok: true, result: emptyResult() };
+        return { ok: false, status: lintMode };
+      }) as unknown as typeof runDesignMdWorker,
+    });
+
+    // Without options.componentRefs: omitted cleanly (no extra ref work)
+    const plain = ok(await reader.read(ws, at("DESIGN.md")));
+    assert.equal(plain.componentRefs, undefined);
+
+    // With options.componentRefs: initially missing
+    const r1 = ok(await reader.read(ws, at("DESIGN.md"), { componentRefs: { appRoot: "." } }));
+    assert.deepEqual(r1.componentRefs, [
+      { file: "src/Button.canvas.tsx", exportName: "Primary", componentName: "button", status: "missing" },
+    ]);
+
+    // Creating Button.canvas.tsx without editing DESIGN.md flips status live to "ok"!
+    await mkdir(path.join(ws, "src"), { recursive: true });
+    await writeFile(path.join(ws, "src", "Button.canvas.tsx"), "export function Primary() { return null; }\n");
+    const r2 = ok(await reader.read(ws, at("DESIGN.md"), { componentRefs: { appRoot: "." } }));
+    assert.deepEqual(r2.componentRefs, [
+      { file: "src/Button.canvas.tsx", exportName: "Primary", componentName: "button", status: "ok" },
+    ]);
+
+    // Deleting Button.canvas.tsx flips status back to "missing"
+    await rm(path.join(ws, "src", "Button.canvas.tsx"));
+    const r3 = ok(await reader.read(ws, at("DESIGN.md"), { componentRefs: { appRoot: "." } }));
+    assert.deepEqual(r3.componentRefs, [
+      { file: "src/Button.canvas.tsx", exportName: "Primary", componentName: "button", status: "missing" },
+    ]);
+
+    // m9: componentRefs is still returned when lint returns lint-failed or timed-out!
+    lintMode = "lint-failed";
+    const failingReader = new DesignMdReader({
+      run: (async () => ({ ok: false, status: lintMode })) as unknown as typeof runDesignMdWorker,
+    });
+    const failed = await failingReader.read(ws, at("DESIGN.md"), { componentRefs: { appRoot: "." } });
+    assert.equal(failed.status, "lint-failed");
+    assert.ok("componentRefs" in failed);
+    assert.deepEqual(failed.componentRefs, [
+      { file: "src/Button.canvas.tsx", exportName: "Primary", componentName: "button", status: "missing" },
+    ]);
+  });
+});

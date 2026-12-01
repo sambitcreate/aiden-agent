@@ -2877,6 +2877,8 @@ export type DesignSystemReply =
       components?: { name: string; properties: { name: string; kind: string; value: string }[] }[];
       /** Phase 5b (S237), on `ok` only: the Overview and Do's and Don'ts prose, as plain text blocks. */
       prose?: { overview?: { type: "p" | "li"; text: string }[]; dosAndDonts?: { type: "p" | "li"; text: string }[] };
+      /** Phase 6b (S397), on `ok` and lint-failure states: live confined component card links (`@*.canvas.tsx`). */
+      componentRefs?: { file: string; exportName?: string; componentName?: string; status: "ok" | "missing" | "unreadable" }[];
       /** Phase 5b (S242), on `missing` only: where a draft would be written, from main. */
       target?: string;
       summary?: { errors: number; warnings: number; infos: number };

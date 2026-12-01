@@ -8,6 +8,7 @@
 // A font family reaches CSS only through `safeStylesFontFamily`, which
 // refuses the whole value on any character outside a plain family name.
 
+import { isComponentCanvasFile, isComponentExportName } from "./component-card-id.js";
 import {
   classifyCssVars,
   tokenColorToHex,
@@ -23,6 +24,13 @@ import {
 export type StylesProseBlock = { type: "p" | "li"; text: string };
 /** A structural copy of main's `DesignMdComponent`; `kind` is "unresolved" for a reference that didn't resolve. */
 export type DesignMdComponentWire = { name: string; properties: { name: string; kind: string; value: string }[] };
+/** A structural copy of main's `DesignMdComponentRef` (6b, S397, n4). */
+export type DesignMdComponentRefWire = {
+  file: string;
+  exportName?: string;
+  componentName?: string;
+  status: "ok" | "missing" | "unreadable";
+};
 
 /**
  * The ok/status arm of `designCanvas:designSystem`'s reply, as this model
@@ -41,6 +49,7 @@ export type StylesDesignSystemReply = {
   findings?: { severity: string; rule?: string; path?: string; message: string }[];
   components?: DesignMdComponentWire[];
   prose?: { overview?: StylesProseBlock[]; dosAndDonts?: StylesProseBlock[] };
+  componentRefs?: DesignMdComponentRefWire[];
   target?: string;
 };
 
@@ -58,6 +67,12 @@ export type StylesTypeLevel = {
 /** A component property; `hex` only for a colour value that parses. */
 export type StylesComponentProperty = { name: string; kind: string; value: string; hex?: string };
 export type StylesComponent = { name: string; properties: StylesComponentProperty[] };
+export type StylesComponentRef = {
+  file: string;
+  exportName?: string;
+  componentName?: string;
+  status: "ok" | "missing" | "unreadable";
+};
 export type StylesFindingSeverity = "error" | "warning" | "info";
 export type StylesModel = {
   colors: { base: StylesColor[]; schemes: { name: string; light?: StylesColor; dark?: StylesColor }[] };
@@ -65,6 +80,7 @@ export type StylesModel = {
   rounded: { token: string; px: number | null; text: string }[];
   spacing: { token: string; px: number | null; text: string }[];
   components: StylesComponent[];
+  componentRefs: StylesComponentRef[];
   prose: { overview: StylesProseBlock[]; dosAndDonts: StylesProseBlock[] };
   findings: { severity: StylesFindingSeverity; rule?: string; path?: string; message: string }[];
 };
@@ -268,6 +284,36 @@ function findingsOf(value: unknown): StylesModel["findings"] {
   return out;
 }
 
+/** Re-bounds `componentRefs` from a DESIGN.md reply (S397, m9, n4). Usable on both `ok` and lint-failure replies. */
+export function stylesComponentRefs(value: unknown): StylesComponentRef[] {
+  const out: StylesComponentRef[] = [];
+  const seen = new Set<string>();
+  for (const entry of listOf(value)) {
+    if (out.length >= STYLES_MODEL_LIMITS.components) break;
+    const rawFile = field(entry, "file");
+    if (!isComponentCanvasFile(rawFile)) continue;
+    const rawExport = field(entry, "exportName");
+    let exportName: string | undefined;
+    if (rawExport !== undefined) {
+      if (!isComponentExportName(rawExport)) continue;
+      exportName = rawExport;
+    }
+    const rawStatus = field(entry, "status");
+    if (rawStatus !== "ok" && rawStatus !== "missing" && rawStatus !== "unreadable") continue;
+    const componentName = text(field(entry, "componentName"))?.trim() || undefined;
+    const key = `${rawFile}\0${exportName ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      file: rawFile,
+      ...(exportName ? { exportName } : {}),
+      ...(componentName ? { componentName } : {}),
+      status: rawStatus,
+    });
+  }
+  return out;
+}
+
 /** What the Styles frame draws from a DESIGN.md reply (S236). Sections with nothing to show are empty lists. */
 export function stylesModel(reply: StylesDesignSystemReply): StylesModel {
   const model: StylesModel = {
@@ -276,6 +322,7 @@ export function stylesModel(reply: StylesDesignSystemReply): StylesModel {
     rounded: [],
     spacing: [],
     components: componentsOf(reply.components),
+    componentRefs: stylesComponentRefs(reply.componentRefs),
     prose: { overview: proseOf(reply.prose?.overview), dosAndDonts: proseOf(reply.prose?.dosAndDonts) },
     findings: findingsOf(reply.findings),
   };

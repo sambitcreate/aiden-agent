@@ -324,6 +324,8 @@ export type DesignCanvasDesignSystemResult =
       /** Phase 5b (S237): components (at most 40 × 20) and the guidance prose, on `ok` only. */
       components?: DesignMdComponent[];
       prose?: DesignMdProse;
+      /** Phase 6b (S397): live confined component card links (`@*.canvas.tsx`), on `ok` and lint-failure states. */
+      componentRefs?: Array<{ file: string; exportName?: string; componentName?: string; status: "ok" | "missing" | "unreadable" }>;
       /** Phase 5b (S242): where `design_system draft` would aim, on `missing` only. */
       target?: string;
       summary?: DesignMdSummary;
@@ -2251,13 +2253,19 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     } catch {
       return unavailable;
     }
-    const state = await designMd.reader.read(root, await locateDesignMd(root, app, config), { report: false });
+    const state = await designMd.reader.read(root, await locateDesignMd(root, app, config), {
+      report: false,
+      componentRefs: { appRoot: app },
+    });
+    const componentRefsField =
+      "componentRefs" in state && Array.isArray(state.componentRefs) ? { componentRefs: state.componentRefs } : {};
     if (state.status !== "ok") {
       return {
         status: state.status,
         appRoot: app,
         ...("path" in state ? { path: state.path } : {}),
         ...(state.status === "missing" ? { target: draftTarget(config, app) } : {}),
+        ...componentRefsField,
       };
     }
     return {
@@ -2268,6 +2276,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       tokens: state.tokens,
       components: state.components,
       prose: state.prose,
+      ...componentRefsField,
       summary: state.summary,
       sections: state.sections,
       findings: state.findings.slice(0, DESIGN_SYSTEM_MAX_FINDINGS).map((finding) => ({

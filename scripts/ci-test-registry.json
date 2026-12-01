@@ -518,6 +518,7 @@
         "renderer/shared/design-canvas/element-chips.test.ts",
         "renderer/shared/design-canvas/styles-frame.test.ts",
         "main/services/design-canvas/design-md/prose.test.ts",
+        "main/services/design-canvas/design-md/component-refs.test.ts",
         "main/services/design-canvas/design-md/live-tokens.test.ts",
         "main/services/design-canvas/styles-frames.test.ts",
         "main/services/design-canvas/app-labels.test.ts",
