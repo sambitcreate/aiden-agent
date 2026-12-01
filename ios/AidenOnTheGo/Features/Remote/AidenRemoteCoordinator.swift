@@ -1289,7 +1289,10 @@ final class AidenRemoteCoordinator {
         workspaceArchiveStore.purge(instanceID: installationId)
         AidenProductNavigationStore.shared.purge(instanceID: installationId)
         AidenAppNavigationStore().purge(instanceID: installationId)
+        AidenDrawerPinsStore.shared.purge(instanceID: installationId)
         AidenChatForkPrefillHandoff.purge(instanceId: installationId)
+        // Home's "From your Bots" card never shows a forgotten machine's feed.
+        AidenBotRoutineFeedReader.shared.forget(instanceId: installationId)
         await AidenBotCache.shared.purge(instanceId: installationId)
         await AidenChatDraftStore.shared.purge(instanceId: installationId)
         AidenBotWatchDraftStore.shared.purge(instanceID: installationId)
@@ -1301,7 +1304,7 @@ final class AidenRemoteCoordinator {
         await AidenBotOutboxStore.shared.purge(instanceId: installationId)
         AidenModelPreferenceStore.shared.purge(instanceID: installationId)
         // A machine that is still paired, such as one pairing again with a new device ID, keeps
-        // the name, symbol and colour the person gave it.
+        // the name, device and finish the person gave it.
         if !installationStore.installations.contains(where: { $0.id == installationId }) {
             machinePreferences.remove(installationId)
         }

@@ -802,6 +802,50 @@ class AidenRemoteClient(
             json.decodeFromString(String(bytes, Charsets.UTF_8))
         }
 
+    // --- Revision 71: keep-awake, spend by Bot, workspace artifacts ---
+
+    /** `GET /server/keep-awake` (`schedule:read`). */
+    suspend fun keepAwake(): AidenKeepAwakeStatus =
+        executeRequest("/server/keep-awake") { bytes ->
+            json.decodeFromString(String(bytes, Charsets.UTF_8))
+        }
+
+    /** `PATCH /server/keep-awake` (`schedule:write`), guarded by the switch's own [revision]. */
+    suspend fun updateKeepAwake(revision: String, enabled: Boolean): AidenKeepAwakeStatus {
+        if (revision.isEmpty() || revision.length > AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH) {
+            throw AidenRemoteClientException.InvalidResponse()
+        }
+        return executeRequest(
+            "/server/keep-awake",
+            method = "PATCH",
+            ifMatchRevision = revision,
+            bodyJson = json.encodeToString(AidenKeepAwakeMutation(enabled = enabled))
+        ) { bytes ->
+            json.decodeFromString(String(bytes, Charsets.UTF_8))
+        }
+    }
+
+    /** `GET /spending/bots?period=current` (`bot:read`): each Bot that spent this period. */
+    suspend fun botSpending(): AidenBotSpendingList =
+        executeRequest("/spending/bots?period=current") { bytes ->
+            val text = String(bytes, Charsets.UTF_8)
+            val root = json.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject
+            val rows = root?.get("bots") as? kotlinx.serialization.json.JsonArray
+            // `limitUsd` is always sent; `null` means no limit applies.
+            if (rows == null || rows.any { (it as? kotlinx.serialization.json.JsonObject)?.containsKey("limitUsd") != true }) {
+                throw AidenRemoteClientException.InvalidResponse()
+            }
+            json.decodeFromString<AidenBotSpendingList>(text)
+        }
+
+    /** `GET /workspaces/{workspaceId}/artifacts` (`workspace:read`), newest first. `aiden serve` answers 404. */
+    suspend fun workspaceArtifacts(workspaceId: String): AidenWorkspaceArtifactList {
+        if (!AidenVisualDocumentRequest.isValidIdentifier(workspaceId)) throw AidenRemoteClientException.InvalidResponse()
+        return executeRequest("/workspaces/$workspaceId/artifacts") { bytes ->
+            json.decodeFromString(String(bytes, Charsets.UTF_8))
+        }
+    }
+
     suspend fun removeWorkspace(id: String, revision: String) =
         executeRequest<Unit>(
             "/workspaces/$id",
@@ -1358,13 +1402,43 @@ class AidenRemoteClient(
         ) {
             throw AidenRemoteClientException.InvalidResponse("Invalid visual document request.")
         }
+        // Ids are limited to unreserved path characters above; the query values are fixed tokens.
+        sandboxedHtmlDocument("/chats/$chatId/visuals/$visualId/document?scheme=${scheme.wire}&theme=$theme")
+    } catch (error: CancellationException) {
+        AidenDiagnostics.record(AidenDiagnosticArea.CONNECTION, AidenDiagnosticEvent.REQUEST_FAILED, AidenDiagnosticOutcome.CANCELLED, AidenDiagnosticCode.NETWORK)
+        throw error
+    }
+
+    /**
+     * Revision 71: one saved workspace page as a read-only snapshot, in the same self-contained
+     * sandboxed viewer document as chat visuals. `aiden serve` answers 404.
+     */
+    suspend fun workspaceArtifactDocument(
+        workspaceId: String,
+        artifactId: String,
+        scheme: AidenVisualDocumentScheme,
+        theme: String
+    ): String = try {
+        if (!AidenVisualDocumentRequest.isValidIdentifier(workspaceId) ||
+            !AidenWorkspaceArtifactSummary.isArtifactId(artifactId) ||
+            !AidenVisualDocumentRequest.isValidTheme(theme)
+        ) {
+            throw AidenRemoteClientException.InvalidResponse("Invalid artifact document request.")
+        }
+        sandboxedHtmlDocument("/workspaces/$workspaceId/artifacts/$artifactId/document?scheme=${scheme.wire}&theme=$theme")
+    } catch (error: CancellationException) {
+        AidenDiagnostics.record(AidenDiagnosticArea.CONNECTION, AidenDiagnosticEvent.REQUEST_FAILED, AidenDiagnosticOutcome.CANCELLED, AidenDiagnosticCode.NETWORK)
+        throw error
+    }
+
+    /** A `text/html; charset=utf-8` viewer document at [path], at most [AidenVisualDocumentRequest.MAXIMUM_BYTES]. */
+    private suspend fun sandboxedHtmlDocument(path: String): String =
         withContext(Dispatchers.IO) {
         if (credential.isNullOrEmpty()) {
             AidenDiagnostics.record(AidenDiagnosticArea.AUTHENTICATION, AidenDiagnosticEvent.REQUEST_FAILED, AidenDiagnosticOutcome.FAILED, AidenDiagnosticCode.UNAUTHORIZED)
             throw AidenRemoteClientException.MissingCredential
         }
-        // Ids are limited to unreserved path characters above; the query values are fixed tokens.
-        val url = "$endpoint/chats/$chatId/visuals/$visualId/document?scheme=${scheme.wire}&theme=$theme"
+        val url = "$endpoint$path"
         val request = Request.Builder()
             .url(url)
             .addHeader("Aiden-Protocol-Version", "1")
@@ -1415,10 +1489,6 @@ class AidenRemoteClient(
             String(bytes, Charsets.UTF_8)
         }
         }
-    } catch (error: CancellationException) {
-        AidenDiagnostics.record(AidenDiagnosticArea.CONNECTION, AidenDiagnosticEvent.REQUEST_FAILED, AidenDiagnosticOutcome.CANCELLED, AidenDiagnosticCode.NETWORK)
-        throw error
-    }
 
     /**
      * Revision 46 (`chat-browser-recordings-v1`): the video a completed
@@ -3367,7 +3437,8 @@ class AidenRemoteClient(
     }
 
     suspend fun usage(range: String = "30d"): AidenUsageSummary {
-        if (!listOf("7d", "30d", "90d", "1y", "all").contains(range)) {
+        // Revision 71 adds `month`, the calendar month so far.
+        if (!listOf("7d", "30d", "90d", "1y", "all", "month").contains(range)) {
             throw AidenRemoteClientException.InvalidResponse()
         }
         return executeRequest("/usage?range=$range") { bytes ->

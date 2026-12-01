@@ -462,10 +462,21 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
   const discoveredIos = discoverIosUiTests();
   assert.deepEqual(discoveredIos.classes, [
     "AidenAgentSliderUITests",
+    "AidenBotLifecycleUITests",
+    "AidenBotProfileUITests",
     "AidenBotUXUITests",
+    "AidenComputerDetailUITests",
+    "AidenDockRecentsUITests",
+    "AidenInboxPromptsUITests",
+    "AidenLiveVoiceUITests",
+    "AidenNewChatUITests",
     "AidenSandboxedHTMLUITests",
     "AidenShellUITests",
+    "AidenTabSwitchUITests",
+    "AidenUsageUITests",
+    "AidenWorkspaceDetailRunUITests",
     "AidenWorkspaceHTMLUITests",
+    "AidenWorkspacesGitUITests",
   ]);
   const validation = validateRegistry();
   assert.deepEqual(validation.workflowIosUiTests, [
@@ -473,12 +484,12 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
     "AidenAgentSliderUITests/testAStopChosenOnTheSliderIsTheModelTheTurnRunsOn",
     "AidenSandboxedHTMLUITests/testATapOnAPreviewLinkAsksFirstAndAScrollNeverDoes",
     "AidenShellUITests/testShellLaunchesForEveryScenario",
-    "AidenShellUITests/testUnpairedSearchOffersPairingAndExplainsInvalidManualInput",
+    "AidenShellUITests/testUnpairedChatsOffersPairingAndExplainsInvalidManualInput",
     "AidenWorkspaceHTMLUITests/testATruncatedHtmlFileStaysOnSourceWithANote",
     "AidenWorkspaceHTMLUITests/testAnHtmlFileOpensOnPreviewSwitchesToSourceAndAsksBeforeALink",
     "AidenWorkspaceHTMLUITests/testFileWrittenOpensTheFileInAWorkspaceChatOnly",
   ]);
-  assert.equal(validation.manualIosUiTests.length, 61);
+  assert.equal(validation.manualIosUiTests.length, 121);
   assert.ok(discoveredIos.tests.some((testId) => testId.startsWith("AidenBotUXUITests/")));
   assert.ok(validation.manualIosUiTests.some((testId) => testId.startsWith("AidenBotUXUITests/")));
 

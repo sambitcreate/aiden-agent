@@ -2,6 +2,125 @@
 
 ## Unreleased
 
+- **2026-11-29 — Usage leads with tokens; run lines and the changes card match the design.**
+  - Usage's large figure is always the token count, in the same hero the cost used, as on the desktop and the server. This month's hosted cost is a row under it when there is one.
+  - A settled run's folded "Worked … · …" line stays on one line and ends in "…" when it runs long; it used to wrap to two.
+  - A run's changes card sits on the raised card fill, its Review button is the soft gray beside the solid Commit, and its line counts are the palette's own green and red, set semibold.
+
+- **2026-11-29 — Pixel-art computers in iMac and MacBook finishes.**
+  - A computer's look is now one of seven pixel-art devices Aiden draws itself (iMac, MacBook, Mac mini, Mac Studio, Linux Mini PC, Linux Workstation, Linux Desktop) in one of eleven finishes from the iMac and MacBook lineups (Green, Yellow, Orange, Pink, Purple, Blue, Silver, Blush, Citrus, Indigo, Space Black). They replace the system symbols and six colours on machine chips, Machines rows, Run on, the new-chat and Usage pickers and Bot hatching. The device sits straight on the page with no tinted tile behind it. `aiden serve` keeps its server glyph on Run on.
+  - The Edit sheet picks the device from a grid of drawings and the finish from a swatch row. Both are read by name and marked selected for VoiceOver, hold together at accessibility text sizes and follow Reduce Motion.
+  - Saved looks carry over: a desktop symbol becomes an iMac, a studio a Mac Studio, a laptop a MacBook, a mini a Mac mini, a rack a Linux Workstation, anything else an iMac, and the old colours their nearest finish. Names and hidden computers are kept.
+  - New computers start as an iMac in a finish no other computer is wearing yet, Blue first, then Orange, Green and Purple.
+
+- **2026-11-29 — Drawer polish.**
+  - Recents and the search entry use the same body text size as the Chats list; they were a step smaller.
+  - Scheduled, Usage and Computers are a row of buttons that stays in view above the bar, so nothing needs a scroll to reach them. At accessibility text sizes they stack.
+
+- **2026-11-29 — Revision 71 on Bots and Usage.**
+  - Bot tiles read Done for a day after a clean turn and Failed after a failed one; an older Mac's quiet Bots stay Idle.
+  - The Bot chat's memory line names what was saved ("Saved to memory: no mushrooms") when the Mac sends it.
+  - The Bot profile says when the Bot was last active.
+  - Usage reads this month when every computer can give it, with the hosted cost as the large figure (never "$0.00"), and falls back to 30 days for all of them when one can't. A By Bot section lists each Bot's spend this spending month (its footer names the start when the computer's month does not begin on the 1st), most spent first, with its limit, following the computer dropdown.
+
+- **2026-11-29 — Revision 71 on screen: Run on, keep-awake and workspace pages.**
+  - Run on names a computer's platform when it reports itself: "Linux" on Linux, "Mac" for `aiden serve` on a Mac, and `aiden serve` draws the server glyph and is read as "Aiden Server". A Mac running the app, or a computer older than revision 71, shows its status alone.
+  - A computer's page has a **Keep awake while Aiden works** switch where the computer can keep itself awake. It moves at once and saves over the computer's revision, and leaving the page doesn't cancel the save. A refusal puts it back and says so; a change made on the computer wins and the page says it changed there. `aiden serve` answers 404, so its page has no switch.
+  - A workspace's **Artifacts** tile lists the pages Aiden saved there, newest first, behind skeleton rows. A page opens in the sandboxed visual viewer, drawn for the phone's look and theme, and shows its last copy for that look if the computer drops off. An older computer, `aiden serve` or a 404 says this computer keeps no pages.
+  - A settings row's switch now takes a tap on its knob; before, only the row's label did.
+
+- **2026-11-27 — Remote revision 71 decoding (phone direction).** Decoding and client calls only; no new screens.
+  - On a Mac that lists them, the app asks for `bot:last-active` and `bot:memory-text`, each in a call of its own.
+  - `GET /bots` summaries then carry `lastActiveAt` and `lastTurnEnd` (`failed` or `stopped`; an unknown ending reads as none).
+  - `memory_update` entries carry the saved `text`, which is at most 500 characters.
+  - `GET /server` names its `host` (`darwin`, `linux` or other; `desktop` or `server`). A host the app can't read is ignored rather than failing the read.
+  - New client calls:
+    - keep-awake read and set (`GET`/`PATCH /server/keep-awake` with its own revision)
+    - spend by Bot for the current period (`GET /spending/bots?period=current`)
+    - a workspace's saved pages and one page's sandboxed document
+    - `range=month` usage
+  - `aiden serve` answers 404 for the workspace pages.
+  - Contract-test revision assertions now expect 71.
+
+- **2026-11-27 — Live calls through your computer (Remote revision 72, provisional).**
+  - While the computer picked on Home is connected and offers `live:voice`, Home's composer shows a waveform **Live** button in Send's place while the field is empty, as in the design; typing turns it back into Send. The app asks for the opt-in in a call of its own, only when the computer lists it.
+  - Tapping the button opens a full-screen call. The call is with Aiden, not a Bot: Aiden's avatar rings follow the speech level, and the last two caption lines show what you and Aiden said. A long caption scrolls inside its card, so the controls stay on screen at every text size. **Camera** sends one still when the computer allows it, and **Mute** and **End** are there too. When the computer ends the call, the screen says why and offers **Call again**.
+  - The microphone opens only for a call you started, and audio goes to your computer in 40 ms chunks, at most ten per post with one post in flight. Before the computer is ready the phone keeps only the last 200 ms, and the computer keeps at most 240 ms waiting, so the call stays close to live. The reply plays with voice processing, and speaking over it stops the playback.
+  - A phone call or Siri pauses the call, and leaving the app ends it. A muted or paused call sends silence, so the computer doesn't end it as idle, and VoiceOver announces when the call pauses, resumes or ends. The microphone and camera prompts now mention Live calls.
+  - With `-AidenDemoLiveVoice`, the demo Macs offer calls with simulated levels and captions, and the microphone stays closed.
+
+- **2026-11-27 — A workspace's page and a run's summary.** Client-only; no Remote wire or revision change.
+  - A workspace opens on Files, Git and Artifacts tiles (Artifacts opens a coming-soon page), one None / Ask / Full access switch and the workspace's chats, each with the working spinner or a soft "Needs you" chip, and a branch icon on forks. Rows have a context menu, not swipe actions. A new access level asks to confirm, shows at once while it saves, and goes back if the Mac refuses it; a change made on the Mac moves the switch.
+  - A settled workspace reply folds its reads, edits and commands into one "Worked 2m 14s · Explored 3 files, edited 2 files, ran 2 commands" line above the answer; a tap shows the steps. The footer no longer repeats "Worked for" under it. A step still waiting for your OK, a question, a visual or an image is never folded away.
+  - Inside the chat's latest reply, above its footer, a card lists the files that run edited with the lines each gained and lost, with **Review**, and **Commit** when the phone may write Git. Commit opens the Git review and puts the caret in its message field once a fresh review can be committed; it never commits by itself. The card goes once the tree is clean.
+  - While a run works, a status line above the composer names the task it is on and how far through the list it is, with Details for the task sheet, and Send turns into Stop in place.
+
+- **2026-11-27 — Run on sheet and the Search page.** Client-only; no Remote wire or revision change.
+  - The drawer's Computers row, and the Inbox's computers status item, open a **Run on** sheet listing every paired computer with whether it's up and what's running on it. Tapping one makes it where new chats and Bots start, with the check moving at once. A computer that's down stays chosen while it's tried, and the sheet says if it didn't answer. **Add a computer** pairs another from the sheet, and **Manage computers** opens the Computers page.
+  - The drawer's search field is now an entry that opens a **Search** page over the drawer, with All, Chats and Bots scopes. Each result shows when it last changed and, with more than one computer, which computer it's on, adding "offline" when that computer can't be reached. Back returns to the drawer with your query kept, and VoiceOver lands on the search entry. Results no longer replace the drawer's sections.
+
+- **2026-11-27 — Settings regrouped, and Appearance is its own page.** Client-only; no Remote wire or revision change.
+  - Settings has a large "Settings" title. The Agent Slider row comes first, showing the home stop's name (a soft bar while the computer answers). One card follows with Computers ("2 of 2 online"), Appearance, Providers, Memory and Voice input. Its footnote says what Memory off does and where voice audio goes in the chosen mode. Below it, Your computers holds the default computer, new workspace permission (its choice shows under the title, so it never cuts off) and Approvals. Read Aloud has a card of its own: a tap checks the computer again, and its footnote says how to turn it on, what the computer sends to Google and that audio is kept only for the session. This iPhone holds Notifications, Show tool activity and haptics. Privacy policy, Support, License and Version come last. Memory's switch moves at once and turns back only if the computer refuses: leaving Settings mid-save doesn't cancel it, and switching the default computer shows that computer's Memory.
+  - Appearance is pushed over Settings with Back instead of opening as a sheet. It has a pill control for System, Light and Dark, and the ten themes in a labelled grid: each swatch is the theme's accent with a dot of its canvas in the look the mode gives, and the chosen theme shows a check. A Lock Screen excerpts switch sets whether the Live Activity shows the end of a reply; it is the same setting as Notifications → Show reply text on Lock Screen. The ambient background and the name Home greets you by follow below.
+
+- **2026-11-27 — Usage across every computer.** Client-only; no Remote wire or revision change.
+  - Usage opens on **All computers**, which adds up what each paired computer reports about itself. A menu at the top picks one computer instead. The phone does the adding up, so no computer sees another's figures.
+  - The page shows one large figure (tokens in the last 30 days), a 30-day heatmap and the three most used models. Under All computers, a row for each computer opens its own figures.
+  - A computer that is offline or didn't answer keeps its last figures for as long as the app runs, marked as saved. One with no figures is left out and named under the card, never counted as zero.
+  - Outlines show while the first figures load. Pull to refresh asks every computer again.
+  - The old dashboard's streak, cost and breakdown cards are gone until the monthly view arrives.
+
+- **2026-11-28 — New chat sheet and hold to talk on Home.** Client-only; no Remote wire or revision change.
+  - Compose and the dock's New chat and New workspace chat open one New chat sheet: the computer, then where the chat runs (Just chat, the computer's latest workspaces, All workspaces, New workspace with a name field, Scratch), the agent and permission chips, and **Start chat**. The sheet fits its contents and grows to full height when they don't fit. New workspace chat starts on the latest workspace, or on naming one when there is none. The permission chip is a menu for a new or scratch workspace and shows that it opens choices.
+  - Just chat on a computer without a No workspace home says so instead of doing nothing.
+  - Home's composer reads "Ask anything or hold to talk". The mic beside the voice button dictates into the field with a tap; a tap on the voice button starts a voice chat, and holding it dictates, with a level meter, until you let go. The words stay in the field, and they go to the computer the chip shows. The keyboard stays up while you hold.
+  - A hold ends, keeping its words, when the composer goes away, the app leaves the foreground, or the recording stops by itself, so the next hold starts again.
+  - VoiceOver reads the voice button as "New voice chat", says that holding dictates, and offers Dictate as an action.
+
+- **2026-11-27 — Three tabs, and the drawer slides out from the edge.** Client-only; no Remote wire or revision change.
+  - The tabs are Chats, Bots and Workspaces. The Inbox is now a filter of Chats: an **All / Inbox** switch at the top of the list, with a dot on Inbox while chats need you. Chats remembers the filter you left it on, and the dock's Chats tab carries the dot and VoiceOver's count. Links, Catch Up, widgets and saved places that opened the Inbox open Chats on its Inbox filter. On an iPad the filter sits in the list's bar.
+  - On an iPhone and a closed iPhone Duo the Inbox shares Home's header, so the computers count is no longer in its bar there; Computers stays in the drawer, and offline computers still show in the list.
+  - Opening the drawer slides the screen aside with its corners rounded to the display's, a hairline edge and the drawer's colour behind them, in place of the straight shadowed edge.
+
+- **2026-11-27 — Search only in the drawer.** Client-only; no Remote wire or revision change.
+  - Bots and Workspaces no longer have their own search button at the bottom, matching the design. Search lives in the drawer on every tab. Archived workspaces keep their search.
+
+- **2026-11-26 — Faster dock tab switches.** Client-only; no Remote wire or revision change.
+  - On an iPhone and a closed iPhone Duo, Chats, Bots, Workspaces and Inbox stay built once visited, so choosing a tab uncovers it instead of rebuilding it. Tabs not yet visited are built ahead while the page is still, so a first visit is as quick as a return.
+  - The chosen tab fades in over 0.16 s and the dock's pill springs over more quickly; Reduce Motion cuts.
+  - Hidden tabs pause their animations and refreshes, stay out of VoiceOver, and ignore the status-bar scroll-to-top tap. A tab refreshes its list when it is chosen and shows what it had in the meantime.
+
+- **2026-11-25 — Home's own header and the dock.** Client-only; no Remote wire or revision change.
+  - Home has no system title bar. Round **Open menu** and compose buttons sit above the greeting, focus returns to the menu when the drawer closes, and VoiceOver reads the greeting as the screen's heading. Every other screen keeps its usual bar.
+  - On an iPhone and a closed iPhone Duo the tabs are a dock along the bottom: icons on a glass capsule, the chosen tab in a pill with its name, and a dot on Inbox while chats need you. Tapping the chosen tab again goes back to its top. A Plus or Pro Max turned sideways keeps the dock instead of switching to the sidebar layout.
+  - Lists end above the dock and scroll under it, the ambient light stays behind it, and running chats show just above it. It steps aside in a chat and while the on-screen keyboard is up (a floating keyboard or a hardware keyboard's shortcut bar leaves it), and it no longer shrinks as you scroll. Dragging Home's list puts the Home field's keyboard away and brings the dock back. Running chats show above it on iOS 26.0 too.
+  - VoiceOver reads the dock as a tab bar and says which tab is chosen; the Inbox says how many chats need you. Voice Control answers to each tab's name, and a long press at large text sizes shows the tab's name large. The icons stop growing at the dock's largest size, so every tab stays on screen at the accessibility text sizes.
+  - An iPad and an unfolded iPhone Duo keep the sidebar.
+
+- **2026-11-25 — Chats tab and the side drawer (new direction, Phase 1).** No Remote wire or revision change.
+  - The tabs are Chats, Bots, Workspaces and Inbox, and the app opens on Chats, a list of every chat across your computers. Search moved into the drawer.
+  - The menu button at the top of each list, or a swipe in from the screen's leading edge at a list, opens a drawer with search, pinned Bots and workspaces, recent chats, Usage, Computers and Settings. A pinned Bot shows its avatar and a dot when it needs you.
+  - The drawer stays open while chats update in the background and closes when you pick something, tap outside it, or press Escape; focus returns to the menu button.
+  - While the drawer is open, VoiceOver reads only the drawer. The swipe that opens it starts at the very edge of the screen, so a row's own swipe just inside the edge still reaches the row, and it doesn't open under a sheet.
+  - Search shows a placeholder until the query you typed has answered, never "No results" or the previous query's hits. Dragging the results puts the keyboard away. Deleting a Bot also removes its drawer pin.
+  - An error raised while the drawer is open shows over the drawer, Add Computer from the drawer opens pairing once the drawer has gone, and new-chat haptics keep working after the drawer closes.
+  - Reopening the drawer keeps your last search results on screen and refreshes them quietly.
+  - Chats and the drawer stay as current as the Inbox while they are on screen.
+  - Show all chats keeps the chat that is open beside the list on an iPad or an unfolded iPhone Duo.
+
+- **2026-11-24 — Home and the ambient background.** Client-only; no Remote wire or revision change.
+  - The Chats root opens with Home: a greeting, your Bots as sprites, a "From your Bots" card and a composer.
+    - The card ranks needs you, failed, working, then news, at most three rows. A Bot whose issue is resolved drops out of Needs you. News covers the last 24 hours, and "Your Bots worked while you were away" shows when there is news since your last visit. See all shows only above three rows and opens Catch Up, or the Bots tab when nothing waits.
+    - The card says "Nothing new" only after Home has read every shown computer's whole feed itself. While a connected computer is still being read it shows skeletons. If some computers answered and others failed or are offline, it says so and asks for a pull to refresh. If none answered, it says the read failed or that the computer is offline. With no Bots it offers "Make your first Bot".
+    - Send starts a chat on the computer the chip shows (the one you last used, until you pick another; a pick stays) and sends the message at once. Text typed after Send stays. The draft, including words still on their way to a new chat, survives folding a Duo and relaunching. Once the chat exists on the Mac, Home's saved draft drops those words at once, and the new chat sends them exactly once without putting them back in its field. If the chat can't start, the words come back to Home's composer with the reason, which stays until you type.
+    - Home opens the new chat only if you are still on Home and it is your latest Send. Otherwise it says "Chat started. Tap to open it."
+    - The feed refreshes every minute while Home shows and with pull to refresh. Unpairing a computer or narrowing its access drops its rows at once. The voice button says "New voice chat".
+  - Settings → Appearance → Home sets the name Home greets you by. It stays on this iPhone; empty gives a plain greeting.
+  - Settings → Appearance → Ambient background (Off, Subtle, Vivid; Subtle by default) draws a soft light behind Home's lower 400 pt that shows when work runs, finishes or needs you. Follow activity off keeps it at rest.
+  - Done shows only after a run you were not watching really finishes. Archiving or deleting a chat, pausing a Bot, a Bot going unavailable, a computer going offline and a reconnect's first read never show it.
+  - The light never blurs live and slows to 15 frames a second for slow states. It is still with Reduce Motion, Reduce Transparency or VoiceOver, capped at half of Subtle with Increase Contrast or Reduce Transparency, and off in Low Power Mode.
+  - Its opacity is capped per theme so body and secondary text stay legible over every colour it draws. Monochrome's working light is grey.
+
 - **2026-11-27 — A `/server` answer from another computer stops the connection after grant negotiation too.** When the phone re-reads `/server` after asking for progress grants, or for a grant asked for alone (such as `bot:handoffs`), and the answer names another instance, the connection now goes offline and asks for nothing more, as Android does and as the first check on connect already did. The pairing stays and none of the new grants are saved. No Remote wire or revision change.
 
 - **2026-11-27 — Pair again when the computer forgot this phone; the New Bot ask and refused messages stay.** A decoded 401 `authentication_required` (the Mac or `aiden serve` no longer knows this device) now keeps the pairing and shows "Pairing required" with **Pair again**, which opens pairing directly, instead of offering Retry connection forever. Switch connection is hidden there, so VoiceOver hears one way back rather than two buttons that do the same thing. A 401 whose body can't be read still reads "Computer unavailable" and can be retried. A New Bot create refused with `capability_denied`, or another 401/403 that isn't `credential_revoked`, now keeps its answers for Try again, as on Android; only a revoked or missing credential discards them. A Bot chat message refused with a 401/403 whose body can't be read keeps its idempotency key and is tried again on it, following the cached-rejection-ledger rule; a decoded refusal such as `capability_denied` still reads "Couldn’t send · Try again" on a new key. No Remote wire or revision change.

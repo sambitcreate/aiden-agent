@@ -10,6 +10,8 @@ struct AidenBotCreateInput: Codable, Equatable, Sendable {
     /// Revision 61 (`bot:templates`): New Bot was one field, so the request
     /// leaves instructions out and the Mac's starter ones apply.
     var oneField: Bool? = nil
+    /// The look picked in Meet your Bot; nil (and every ask kept before it) uses the default one.
+    var avatar: AidenBotAvatarRecipe? = nil
 }
 
 /// A New Bot on its way, kept on disk per pairing (in `AidenBotOutboxStore`, with the
@@ -510,7 +512,7 @@ final class AidenBotCreateFlow {
                     name: name,
                     purpose: purpose,
                     instructions: AidenBotEditorDraft.seededInstructions(helpWith: purpose),
-                    avatar: .recipe(AidenBotEditorDraft.defaultAvatar),
+                    avatar: .recipe(input.avatar ?? AidenBotEditorDraft.defaultAvatar),
                     access: nil
                 )
                 return (request, nil)
@@ -520,6 +522,7 @@ final class AidenBotCreateFlow {
         draft.name = name
         draft.purpose = purpose
         draft.instructions = AidenBotEditorDraft.seededInstructions(helpWith: purpose)
+        if let avatar = input.avatar { draft.avatar = avatar }
         return (try draft.createRequest(catalog: catalog), draft)
     }
 
@@ -529,7 +532,7 @@ final class AidenBotCreateFlow {
     private static func isSameAsk(_ attempt: Attempt, _ input: AidenBotCreateInput) -> Bool {
         if attempt.input == input { return true }
         guard attempt.input.name == input.name, attempt.input.purpose == input.purpose,
-              attempt.input.draft == nil, let made = attempt.frozen.draft, let draft = input.draft else { return false }
+              attempt.input.avatar == input.avatar, attempt.input.draft == nil, let made = attempt.frozen.draft, let draft = input.draft else { return false }
         return made.customAccess.providerID == draft.customAccess.providerID
             && made.customAccess.modelID == draft.customAccess.modelID
             && made.visionProviderID == draft.visionProviderID
@@ -564,6 +567,8 @@ struct AidenBotCreateView: View {
     @State private var draft: AidenBotEditorDraft?
     @State private var name = ""
     @State private var purpose = ""
+    /// The look picked in Meet your Bot: a different one each time it opens.
+    @State private var avatar = AidenBotLookPicker.defaultLooks.randomElement() ?? AidenBotEditorDraft.defaultAvatar
     @State private var didPrefill = false
     @State private var loadError: String?
     /// A durable-session host lets a Bot start without an AI model; it then
@@ -573,6 +578,10 @@ struct AidenBotCreateView: View {
     @State private var picker: AidenNewWorkPicker
     /// The machine the models on screen came from.
     @State private var catalogTarget: AidenNewWorkTarget?
+    /// Meet your Bot or the older form, settled by the first computer the
+    /// sheet opens on once it has finished saying what it offers, so picking
+    /// another one never swaps the flow mid-way.
+    @State private var showsHatchDecision: Bool?
     @FocusState private var nameIsFocused: Bool
 
     /// `pinnedTo` is a failed Bot's machine: its Try Again goes nowhere else.
@@ -619,9 +628,26 @@ struct AidenBotCreateView: View {
         installation?.hasNegotiatedAccess(to: .botTemplates) == true
     }
 
+    private var showsHatch: Bool { showsHatchDecision ?? isOneField }
+
+    /// Whether the picked computer takes a one-field Bot, once that is
+    /// certain: at once when it does, or when it has finished connecting
+    /// without granting Bot templates (they are asked for after the rest).
+    private var settledOneField: Bool? {
+        if isOneField { return true }
+        guard let pickedConnection, pickedConnection.connectionState == .connected,
+              !pickedConnection.isConnectInFlight else { return nil }
+        return false
+    }
+
+    /// Meet your Bot offers only computers that take a one-field Bot.
+    private func canHostHatch(_ instanceId: String) -> Bool {
+        coordinator.hosts.connection(for: instanceId)?.installation.hasNegotiatedAccess(to: .botTemplates) == true
+    }
+
     private var input: AidenBotCreateInput {
         if isOneField {
-            return AidenBotCreateInput(name: name, purpose: "", draft: nil, oneField: true)
+            return AidenBotCreateInput(name: name, purpose: "", draft: nil, oneField: true, avatar: avatar)
         }
         var picked = draft
         picked?.name = name
@@ -641,6 +667,8 @@ struct AidenBotCreateView: View {
                   access: nil
               )) != nil else { return false }
         if isOneField { return true }
+        // Meet your Bot sends a one-field Bot, which this computer can't take.
+        if showsHatch { return false }
         if let catalog, let draft {
             var named = draft
             named.name = name
@@ -652,6 +680,51 @@ struct AidenBotCreateView: View {
     }
 
     var body: some View {
+        Group {
+            if showsHatch {
+                AidenBotHatchView(
+                    name: $name,
+                    avatar: $avatar,
+                    picker: picker,
+                    canHost: canHostHatch,
+                    catalog: catalog,
+                    catalogError: loadError,
+                    needsModel: allowsModellessCreate,
+                    canCreate: canCreate,
+                    onRetryCatalog: { Task { await load() } },
+                    onCreate: {
+                        onCreate(input, picker.target)
+                        dismiss()
+                    },
+                    onClose: { dismiss() }
+                )
+            } else {
+                legacyForm
+            }
+        }
+        .task(id: loadID) {
+            if catalogTarget != picker.target {
+                // Each machine has its own models, so the last one's pick can't come along.
+                catalogTarget = picker.target
+                catalog = nil
+                draft = nil
+                loadError = nil
+                allowsModellessCreate = false
+            }
+            prefill()
+            await load()
+        }
+        .onChange(of: settledOneField, initial: true) { _, settled in
+            // Settled once the first computer has said what it offers, and never again.
+            if showsHatchDecision == nil, let settled { showsHatchDecision = settled }
+        }
+        .onChange(of: isConnected) { _, connected in
+            if connected, catalog == nil || loadError != nil { Task { await load() } }
+        }
+    }
+
+    /// New Bot before revision 61: the name, what it helps with and its model.
+    private var legacyForm: some View {
         NavigationStack {
             form
                 .navigationTitle("New Bot")
@@ -668,21 +741,6 @@ struct AidenBotCreateView: View {
                         .disabled(!canCreate)
                     }
                 }
-        }
-        .task(id: loadID) {
-            if catalogTarget != picker.target {
-                // Each machine has its own models, so the last one's pick can't come along.
-                catalogTarget = picker.target
-                catalog = nil
-                draft = nil
-                loadError = nil
-                allowsModellessCreate = false
-            }
-            prefill()
-            await load()
-        }
-        .onChange(of: isConnected) { _, connected in
-            if connected, catalog == nil || loadError != nil { Task { await load() } }
         }
     }
 
@@ -807,6 +865,7 @@ struct AidenBotCreateView: View {
         name = initial.name
         purpose = initial.purpose
         draft = initial.draft
+        if let picked = initial.avatar ?? initial.draft?.avatar { avatar = picked }
     }
 
     /// The Mac's models, from the cache at once and then fresh. A picked model stays.
