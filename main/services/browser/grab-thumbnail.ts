@@ -3,11 +3,38 @@ import {
   type GrabbedElementBoundingBox,
   type GrabbedElementThumbnail,
 } from "../../../renderer/shared/browser-element-grab.js";
-import type { CssRect } from "./credential-fields.js";
+import type { CssRect, SensitiveFieldBoxes } from "./credential-fields.js";
 import { cssRectsToImageRects, paintRects, type RawBitmap } from "./credential-mask.js";
 
 export const GRAB_THUMBNAIL_PADDING_CSS = 8;
 export const GRAB_THUMBNAIL_MAX_EDGE_PX = 640;
+
+export interface GrabThumbnailMaskSources {
+  /** The page's own report of its credential fields: untrusted, so never enough by itself. */
+  pageRects: readonly CssRect[];
+  /** DevTools holds the tab's debugger, so the protocol scan can't run. */
+  devToolsOpen: boolean;
+  /** The protocol scan for credential fields and unreadable frames. */
+  scan: () => Promise<SensitiveFieldBoxes>;
+}
+
+/**
+ * Every area a grab thumbnail must paint over, or `undefined` when the
+ * thumbnail must be left out: the same fail-closed rule as the agent's page
+ * screenshots. Without a protocol scan, or with a visible frame whose fields
+ * can't be placed, only the page's word says where its credentials are.
+ */
+export async function grabThumbnailMaskRects(sources: GrabThumbnailMaskSources): Promise<CssRect[] | undefined> {
+  if (sources.devToolsOpen) return undefined;
+  let scan: SensitiveFieldBoxes;
+  try {
+    scan = await sources.scan();
+  } catch {
+    return undefined;
+  }
+  if (scan.opaqueFrames > 0) return undefined;
+  return [...sources.pageRects, ...scan.fields.map((field) => field.box)];
+}
 
 export interface GrabCropPlan {
   /** Clamped CSS rect in top-level viewport coordinates. */

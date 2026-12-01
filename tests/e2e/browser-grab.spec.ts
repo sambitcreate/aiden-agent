@@ -238,9 +238,16 @@ test("grabbing a React element attaches an inspectable chip, masks secrets, and 
           const guest = webContents
             .getAllWebContents()
             .find((contents) => contents.getURL().startsWith(guestUrl));
-          return guest?.executeJavaScript(
-            "typeof globalThis.__aidenGrabStart === 'function' && Boolean(document.querySelector('[data-aiden-grab-host=\"true\"]'))",
-          );
+          // The grab runtime lives in Aiden's isolated world (1039); the page's own world never sees it.
+          const [isolated, pageWorld] = await Promise.all([
+            guest?.executeJavaScriptInIsolatedWorld(1039, [
+              {
+                code: "typeof globalThis.__aidenGrabStart === 'function' && Boolean(document.querySelector('[data-aiden-grab-host=\"true\"]'))",
+              },
+            ]),
+            guest?.executeJavaScript("typeof globalThis.__aidenGrabStart"),
+          ]);
+          return isolated === true && pageWorld === "undefined";
         }, fixture.url),
       )
       .toBe(true);
