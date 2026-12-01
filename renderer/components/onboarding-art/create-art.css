@@ -273,7 +273,7 @@
 .oa-design-toolbar {
   position: absolute;
   display: flex;
-  gap: 2px;
+  gap: 1px;
   padding: 2px;
   border-radius: var(--radius-pill);
   background: var(--surface-popover);
@@ -282,8 +282,8 @@
 .oa-design-tool {
   display: grid;
   place-items: center;
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   border-radius: var(--radius-pill);
   color: var(--text-secondary);
 }
@@ -292,14 +292,14 @@
   position: absolute;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  height: 18px;
-  padding: 0 5px;
+  gap: 2.5px;
+  height: 16px;
+  padding: 0 4px;
   border-radius: var(--radius-pill);
   background: var(--surface-popover);
   box-shadow: var(--elevation-control);
   color: var(--text-secondary);
-  font-size: 6.5px;
+  font-size: 7px;
   line-height: 1;
   white-space: nowrap;
 }
@@ -321,7 +321,7 @@
   position: absolute;
   top: -10px;
   left: 2px;
-  font-size: 6.5px;
+  font-size: 7px;
   line-height: 9px;
   color: var(--text-secondary);
 }
@@ -366,13 +366,11 @@
 .oa-design-col .oa-bar { height: 3.5px; }
 .oa-design-inspector {
   border-radius: 8px;
-  background: var(--surface-popover);
-  box-shadow: var(--elevation-popover);
 }
 .oa-design-inspector-body {
   display: grid;
   gap: 3px;
-  padding: 4px 6px 5px;
+  padding: 4px 5px 5px;
 }
 .oa-design-inspector-name {
   font-size: 7px;
@@ -399,6 +397,6 @@
 }
 .oa-design-inspector-footer .oa-button {
   height: 13px;
-  padding: 0 6px;
-  font-size: 6.5px;
+  padding: 0 5px;
+  font-size: 7px;
 }

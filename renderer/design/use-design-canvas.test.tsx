@@ -1747,7 +1747,7 @@ function redoneState() {
   return state;
 }
 
-test("5c reducer: a conflict, a move and a refetch prune redonePages the way they prune undonePages", () => {
+test("5c reducer: a conflict, a move and a refetch prune redonePages the way they prune undoneRoutes", () => {
   // Conflict: a stored canvas showing the route again forgets it; one that doesn't keeps it.
   const saving = reduceDesignCanvasSync(redoneState(), { type: "debounce_fired" });
   const started = saving.effects.find((effect) => effect.type === "start_save");

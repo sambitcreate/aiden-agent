@@ -139,17 +139,16 @@ export interface DesignCanvasSyncState {
   readonly timer: DesignCanvasTimer | null;
   readonly history: CanvasHistory;
   /**
-   * Pages, and app routes (`appRouteKey`, 3b), an undo took off the canvas. The
-   * save says so, and the store does not remember them as removed by the
-   * person, so Aiden writing or placing one again shows it. A later edit or
-   * redo that takes one off makes it the person's removal again. A route key
-   * holds a NUL, which no page path can, so one set holds both.
+   * App routes (`appRouteKey`, 3b) an undo took off the canvas. The save says
+   * so, and the store does not remember them as removed by the person, so
+   * Aiden writing or placing one again shows it. A later edit or redo that
+   * takes one off makes it the person's removal again.
    */
-  readonly undonePages: ReadonlySet<string>;
+  readonly undoneRoutes: ReadonlySet<string>;
   /**
    * 5c (S330): app route keys (`appRouteKey`) a redo took off, so main can
    * tell a redo of a main-side step (Adopt) from the person's own removal.
-   * Follows `undonePages`' rules with the roles swapped: any other edit that
+   * Follows `undoneRoutes`' rules with the roles swapped: any other edit that
    * takes a key off, or a canvas that shows it again, forgets it.
    */
   readonly redonePages: ReadonlySet<string>;
@@ -250,7 +249,7 @@ export function createInitialDesignCanvasSyncState(): DesignCanvasSyncState {
     savePhase: { kind: "idle" },
     timer: null,
     history: EMPTY_HISTORY,
-    undonePages: new Set(),
+    undoneRoutes: new Set(),
     redonePages: new Set(),
     personSteps: new Map(),
     failed: false,
@@ -455,22 +454,14 @@ function forgetOldRevisions(
   return kept;
 }
 
-/** The app routes a canvas shows: what an undo can take off and the store remembers as removed. */
-function shownUndoKeys(doc: DesignCanvas): Set<string> {
-  return shownAppRoutes(doc);
-}
-
-/** What each step's keys are: app routes for both undo and redo (S330, S382). */
-type ShownKeys = (doc: DesignCanvas) => Set<string>;
-
 /**
- * A key a step took off that is shown again (a redo, an undo, Aiden, another
- * window) is no longer that step's: if it is taken off later, that removal is
- * someone's own.
+ * A route key a step took off that is shown again (a redo, an undo, Aiden,
+ * another window) is no longer that step's: if it is taken off later, that
+ * removal is someone's own.
  */
-function pruneShownStepKeys(keys: ReadonlySet<string>, local: DesignCanvas | null, shownOf: ShownKeys): ReadonlySet<string> {
+function pruneShownStepKeys(keys: ReadonlySet<string>, local: DesignCanvas | null): ReadonlySet<string> {
   if (keys.size === 0 || !local) return keys;
-  const shown = shownOf(local);
+  const shown = shownAppRoutes(local);
   let changed = false;
   for (const key of keys) {
     if (shown.has(key)) {
@@ -486,17 +477,16 @@ function pruneShownStepKeys(keys: ReadonlySet<string>, local: DesignCanvas | nul
   return next;
 }
 
-/** Tracks the keys an edit takes off: the step that `adds` notes them, any other edit forgets them. */
+/** Tracks the route keys an edit takes off: the step that `adds` notes them, any other edit forgets them. */
 function updateStepKeysForEdit(
   keys: ReadonlySet<string>,
   before: DesignCanvas,
   after: DesignCanvas,
   adds: boolean,
-  shownOf: ShownKeys,
 ): ReadonlySet<string> {
-  const shown = shownOf(after);
+  const shown = shownAppRoutes(after);
   let next: Set<string> | null = null;
-  for (const key of shownOf(before)) {
+  for (const key of shownAppRoutes(before)) {
     if (shown.has(key)) continue;
     if (adds) {
       if (!keys.has(key)) {
@@ -508,16 +498,16 @@ function updateStepKeysForEdit(
       next.delete(key);
     }
   }
-  return pruneShownStepKeys(next ?? keys, after, shownOf);
+  return pruneShownStepKeys(next ?? keys, after);
 }
 
-type StepKeys = Pick<DesignCanvasSyncState, "undonePages" | "redonePages">;
+type StepKeys = Pick<DesignCanvasSyncState, "undoneRoutes" | "redonePages">;
 
-/** Both step key sets pruned against `local`: the transitions `undonePages` takes, `redonePages` takes too (S330). */
+/** Both step key sets pruned against `local`: the transitions `undoneRoutes` takes, `redonePages` takes too (S330). */
 function pruneStepKeys(state: StepKeys, local: DesignCanvas | null): StepKeys {
   return {
-    undonePages: pruneShownStepKeys(state.undonePages, local, shownUndoKeys),
-    redonePages: pruneShownStepKeys(state.redonePages, local, shownAppRoutes),
+    undoneRoutes: pruneShownStepKeys(state.undoneRoutes, local),
+    redonePages: pruneShownStepKeys(state.redonePages, local),
   };
 }
 
@@ -565,8 +555,8 @@ function startSaveTransition(
   const batch = state.unsent;
   const doc = state.local;
   const baseRevision = state.server.revision;
-  const shown = shownUndoKeys(doc);
-  const undone = [...state.undonePages].filter((page) => !shown.has(page));
+  const shown = shownAppRoutes(doc);
+  const undone = [...state.undoneRoutes].filter((key) => !shown.has(key));
   const redone = [...state.redonePages].filter((key) => isAppRouteKey(key) && !shown.has(key));
   let timer = state.timer;
   if (timer !== null) {
@@ -655,8 +645,8 @@ function applyLocalEdit(
     if (unsettled) unsettled = appendUnsettledChange(unsettled, { unrecorded: mutate });
   }
 
-  const undonePages = updateStepKeysForEdit(state.undonePages, before, next, made === "undo", shownUndoKeys);
-  const redonePages = updateStepKeysForEdit(state.redonePages, before, next, made === "redo", shownAppRoutes);
+  const undoneRoutes = updateStepKeysForEdit(state.undoneRoutes, before, next, made === "undo");
+  const redonePages = updateStepKeysForEdit(state.redonePages, before, next, made === "redo");
   const timer: DesignCanvasTimer = { kind: "debounce", delayMs: DESIGN_CANVAS_SAVE_DELAY_MS };
   return {
     state: {
@@ -666,7 +656,7 @@ function applyLocalEdit(
       history,
       personSteps,
       unsettled,
-      undonePages,
+      undoneRoutes,
       redonePages,
       timer,
       debounceElapsedWhileSaving: false,
@@ -779,8 +769,8 @@ export function reduceDesignCanvasSync(
     case "save_succeeded": {
       if (state.savePhase.kind !== "saving") return { state, effects: [] };
       const { save } = state.savePhase;
-      const nextUndone = new Set(state.undonePages);
-      for (const page of save.undone) nextUndone.delete(page);
+      const nextUndone = new Set(state.undoneRoutes);
+      for (const route of save.undone) nextUndone.delete(route);
       const nextRedone = new Set(state.redonePages);
       for (const key of save.redone) nextRedone.delete(key);
       let nextServer: DesignCanvas = { ...save.doc, revision: event.revision };
@@ -809,7 +799,7 @@ export function reduceDesignCanvasSync(
         history,
         personSteps,
         unsettled,
-        ...pruneStepKeys({ undonePages: nextUndone, redonePages: nextRedone }, nextLocal),
+        ...pruneStepKeys({ undoneRoutes: nextUndone, redonePages: nextRedone }, nextLocal),
         failed: false,
         savePhase: { kind: "idle" },
       };
@@ -942,7 +932,7 @@ export function reduceDesignCanvasSync(
           timer: null,
           history: EMPTY_HISTORY,
           personSteps: new Map(),
-          undonePages: new Set(),
+          undoneRoutes: new Set(),
           redonePages: new Set(),
           unsettled: null,
         },

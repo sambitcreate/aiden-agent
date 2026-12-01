@@ -149,7 +149,7 @@ export function decideFrameNavigation(navigation: GuardNavigation, context: Guar
 
 export type RedirectVerdict = { action: "proceed" | "prevent" | "prevent-and-open"; blocked?: string; refusedUrl?: string };
 
-/** `will-redirect` for the main window (S1). With the flag off, today's: prevent and open externally. */
+/** `will-redirect` for the main window (S1). When `AIDEN_DESIGN_LIVE=0`, prevent and open externally. */
 export function decideRedirect(
   redirect: { url: string; isMainFrame: boolean; frame: NamedFrameRef | null },
   context: GuardContext,

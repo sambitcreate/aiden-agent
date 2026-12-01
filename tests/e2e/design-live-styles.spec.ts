@@ -816,8 +816,8 @@ live(
       expect(read, `canvas_read still lists ${frame.title}`).toContain(frame.id);
     }
 
-    // On again: the frame is back. Passing `{}` is truthy in fixtures.ts:1260,
-    // so it replaces LIVE_OFF and restores default-on live apps.
+    // On again: the frame is back. `relaunch`'s env replaces the previous one
+    // whenever it is given, so `{}` drops LIVE_OFF and restores default-on live apps.
     page = await aiden.relaunch(undefined, {});
     await setDisplayWidth(aiden.app, 1440);
     await setWindowWidth(aiden.app, page, 1440);

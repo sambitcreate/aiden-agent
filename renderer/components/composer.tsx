@@ -975,8 +975,9 @@ export function Composer({
   // /design is offered only where this chat's design mode can be switched.
   const designControls = useDesignModeControls(chatId);
   // The elements the person pointed at (S123). They count, show and send only
-  // while the flag is on and this chat's design mode is on, so an off still
-  // in flight hides them, and a failed off shows them again (S145).
+  // while live apps are enabled (not `AIDEN_DESIGN_LIVE=0`) and this chat's
+  // design mode is on, so an off still in flight hides them, and a failed off
+  // shows them again (S145).
   const storedElementChips = useDesignElementChips(chatId);
   const elementChipsLive = designLive && designControls?.on === true;
   const elementChips = elementChipsLive ? storedElementChips : NO_ELEMENT_CHIPS;

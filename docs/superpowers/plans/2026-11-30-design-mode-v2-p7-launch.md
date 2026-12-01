@@ -635,7 +635,8 @@ Built locally on branch `t3/design-mode-v2-p7` (2026-11-30, unpushed during the 
 9. `0ee452a70` — Task 5 (S385): Switch all 12 live E2E specs and `scripts/design-md-packaged-acceptance.mjs` to default-on env, replace `AIDEN_E2E_DESIGN_LIVE_ALL` / `LIVE_ON` with `AIDEN_E2E_DESIGN_LIVE_OFF_ALL` / `LIVE_OFF` (converting all 9 per-feature flag-off checks), add kill-switch positive control in `design-mode.spec.ts`, delete retired v1 auto-placement test in `design-canvas.spec.ts`, add Design Mode to `guided-setup.spec.ts`'s narrow-width loop.
 10. `1b08388f8` — Merge final local `t3/design-mode-v2-p5c` (`7505e40d0`, 5c code review round 3, zero conflicts).
 11. `357d06b37` — Task 4 polish (from visual inspection of AFTER screenshots): tightened `DesignModeArt` horizontal geometry (`width: 174`, `left: 78` chip, `68`/`76` frames, `left: 80, width: 76` popover) so `Vite · :5173`, `PlanCard`, and `Ask Aiden` render completely unclipped inside the real narrow 1-column bento tile while remaining strictly clear of `/pricing` and `/pricing-v2`.
-12. *(Final commit)* — Task 7 (S384, S386): User docs, analytics docs, spec Phase 7 amendments, plan index, `.memory/design-mode.md`, production comment sweep, and this `As built` section.
+12. `ccfa43aa9` — Task 7 (S384, S386): User docs, analytics docs, spec Phase 7 amendments, plan index, `.memory/design-mode.md`, production comment sweep, and initial `As built`.
+13. *(Round-1 review polish commit)* — Addressed all minors and nits from both round-1 code reviews (main `0B/0M/2m/4n`, UI `0B/0M/1m/4n`): tightened `DesignModeArt` to fit even the `761–800 px` 3-column band (`cardWidth` 136.3 px at 761 px, right edges ≤ 133 px), raised 6.5 px labels to 7 px, dropped duplicate inspector background/shadow (inherited from `ArtWindow raised`), matched canvas height `250` to sibling tiles, added `780 px` + art right-edge bounds check to `guided-setup.spec.ts`, fixed S381 spec wording (`AIDEN_DESIGN_SKILL` / `designModePromptSection`), swept leftover flag comments (`composer.tsx`, `design-app.ts`, `app-frame-guard.ts`), replaced `fixtures.ts` line number in `design-live-styles.spec.ts`, inlined `shownUndoKeys` and renamed `undonePages` → `undoneRoutes` in `use-design-canvas.ts`, restored `(Ctrl+Shift+C off a Mac)` in `PRODUCT.md`, and recorded `test:e2e:diagnostics:packaged` as an open pre-merge item.
 
 ### Prompt-section byte-equality check (Task 0.4 / Task 2.6, S381)
 
@@ -649,7 +650,7 @@ Baseline scratchpad JSON deleted after verification.
 
 ### Deviations by task
 
-- **Task 4 (`DesignModeArt` horizontal crop):** Visual inspection of the first AFTER onboarding screenshots at `1200×860` showed the rendered 1-column bento card is `174 px` wide, clipping the right edge of `Vite · :5173` and `Ask Aiden` under the planned `width: 204` layout. Tightened horizontal coordinates in `357d06b37` (`width: 174`, status chip `left: 78`, `/pricing` `width: 68`, `/pricing-v2` `left: 80, width: 76`, inspector popover `left: 80, top: 64, width: 76`) so all labels sit unclipped while keeping strict clearance from both frames.
+- **Task 4 (`DesignModeArt` horizontal crop & height):** Visual inspection of the first AFTER onboarding screenshots at `1200×860` showed the rendered 1-column bento card is `174 px` wide (`357d06b37`), and round-1 UI review flagged the `761–800 px` 3-column band (`cardWidth` 136.3–142.7 px) and bottom-edge mask. Tightened horizontal coordinates so all labelled content sits inside `x ≤ 133 px` (`left: 4`, status chip `left: 62`, `/pricing` `left: 4, width: 57`, `/pricing-v2` `left: 65, width: 64`, inspector `left: 65, width: 64`), raised all 6.5 px labels to the 7 px kit minimum, set canvas `height: 250` to match sibling tiles under the fade mask, and added `780 px` + art right-edge bounds assertions to `guided-setup.spec.ts`.
 - **Verification #3 (`npx tsc --noEmit -p main/tsconfig.json`):** As noted in Phase 5c's `As built` and `docs/plans/README.md` (B23), `main/tsconfig.json` is load-bearing for esbuild and emits pre-existing TS6059 (`renderer/shared/*` outside `rootDir: main`). Root `NODE_OPTIONS=--max-old-space-size=8192 npx tsc --noEmit -p .` (which checks all of `main/` and `renderer/`) and `npx tsc --noEmit -p tests/e2e/tsconfig.json` both passed with 0 errors.
 - **CLI tests `TMPDIR` on macOS:** The agent sandbox's `TMPDIR` path exceeds macOS's 104-byte Unix domain socket limit (`serve.sock` `ENOENT` on `chmod`); ran `TMPDIR=/tmp npm --prefix packages/cli test` to exercise all CLI suites cleanly.
 
@@ -696,7 +697,7 @@ Baseline scratchpad JSON deleted after verification.
 - **Packaged acceptance on macOS host (Task 6.6):**
   - `npm run package` + `npm run package:verify`: **pass** (`Verified hardened macOS package: release/development/mac-arm64/Aiden Agent.app`, vendored `cua-driver 0.36.0` and `Lume 0.6.1`, built both Swift helpers).
   - `npm run test:design-md:packaged -- "release/development/mac-arm64/Aiden Agent.app"` (default production flags, no experimental env var): **pass** (`Verified the packaged DESIGN.md linter: 0 errors, 0 warnings, 8 sections.`).
-  - `npm run test:e2e:diagnostics:packaged -- "release/development/mac-arm64/Aiden Agent.app"`: **deferred (not passed)** — packaged app launched cleanly under `production` profile with `--enable-blink-features=BlockingFocusWithoutUserActivation` active and recorded `session-started` / `electron-ready` / `renderer-ready`, then blocked on `osascript` driving `"System Events"` to click the native `"Enable until restart"` sheet because the non-interactive agent terminal lacks macOS Automation/Accessibility permission (exact host prerequisite noted in Task 6.6).
+  - `npm run test:e2e:diagnostics:packaged -- "release/development/mac-arm64/Aiden Agent.app"`: **OPEN PRE-MERGE ITEM (deferred, not passed)** — packaged app launched cleanly under `production` profile with `--enable-blink-features=BlockingFocusWithoutUserActivation` active and recorded `session-started` / `electron-ready` / `renderer-ready`, then blocked on `osascript` driving `"System Events"` to click the native `"Enable until restart"` sheet because the non-interactive agent terminal lacks macOS Automation/Accessibility permission (exact host prerequisite noted in Task 6.6). **Action before merge:** run `npm run test:e2e:diagnostics:packaged -- "release/development/mac-arm64/Aiden Agent.app"` from an Automation/Accessibility-authorized macOS terminal and list it as an open checklist item in the PR description until it passes.
 - **Startup-timing comparison on macOS host (Task 6.7, S387):** **pass (`TIMING_OK`)** on `release/development/mac-arm64/Aiden Agent.app` (`AIDEN_RUNTIME_PROFILE=production`, `AIDEN_ANALYTICS=0`, isolated temp `HOME`/`XDG_*`/`--user-data-dir`/`AIDEN_CONFIG_DIR`, allowlisted env, 1 discarded warm-up launch [`160 / 539 / 864 ms`], then N = 5 interleaved `A, B, A, B, …` pairs, full `ps -A -o pid=,ppid=,comm=` descendant walk before exit):
   - **A (default, `designLive` on):**
     - `session-started → electron-ready`: `166, 168, 152, 148, 172` ms (median **166 ms**)
@@ -720,12 +721,13 @@ Baseline scratchpad JSON deleted after verification.
 
 ### Onboarding Design Mode PR screenshots (before & after)
 
-Captured off-screen in `local:aiden-p7-e2e` at `1200×860` under `--force-prefers-reduced-motion=reduce` (Light, Dark, Berry preset):
-- Before (`432c87c1c`):
+Captured under reduced motion (Light, Dark, Berry preset):
+- Before (`432c87c1c`, off-screen in `local:aiden-p7-e2e` at `1200×860` under `--force-prefers-reduced-motion=reduce`):
   - `onboarding-design-mode-before-light.png`
   - `onboarding-design-mode-before-dark.png`
   - `onboarding-design-mode-before-berry.png`
-- After (`357d06b37`, visually verified — `● Vite · :5173`, `/pricing`, `/pricing-v2`, `PlanCard`, and `Ask Aiden` all unclipped, unobstructed, zero decorative coloured outlines, high contrast across all three themes):
+- After (round-1 polish, captured on macOS host Electron app at `1200×860` and `780×800` under `reducedMotion: "reduce"` — `● Vite · :5173`, `/pricing`, `/pricing-v2`, `PlanCard`, and `Ask Aiden` all unclipped at `7 px`, canvas `height: 250` fading seamlessly under the mask, unobstructed, zero decorative coloured outlines, high contrast across all three themes):
   - `onboarding-design-mode-after-light.png`
   - `onboarding-design-mode-after-dark.png`
   - `onboarding-design-mode-after-berry.png`
+  - `onboarding-design-mode-after-780-light.png` (narrow 3-column check)

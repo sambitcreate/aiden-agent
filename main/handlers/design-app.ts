@@ -27,7 +27,7 @@ export interface DesignAppChat {
 }
 
 export interface DesignAppHandlerDeps<Event> {
-  /** The live flag. */
+  /** Live apps enabled (off when `AIDEN_DESIGN_LIVE=0`). */
   enabled(): boolean;
   handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
   /** The sender's current main-frame document; throws for a subframe or a stale document. */
