@@ -2646,12 +2646,13 @@ async function judgedCheck(options: {
   botMessage?: true;
   ownerRequest?: string | undefined;
   contextToolNames?: () => Promise<string[]>;
-  mode?: "ask" | "auto";
+  mode?: ApprovalMode;
+  rules?: () => readonly BotRule[];
 }): Promise<string> {
   const state = { ...assemblyState(testAuthority({ mode: "full", home: botHome(), ...FULL_GRANTS, other: [...FULL_GRANTS.other, "computer"] })), hasComputer: true };
   const deps = assemblyDeps(state, {
     candidates: () => [{ tool: countingTool(options.toolName), ...(options.toolName === SEND_EMAIL_TOOL ? { mcp: true } : {}) }],
-    rules: () => defaultBotRules(),
+    rules: options.rules ?? (() => defaultBotRules()),
     approvalMode: () => options.mode ?? "auto",
     ...(options.judge ? { judge: options.judge } : {}),
     approvalFor: async () => ({ approval: { summary: "Do the thing" }, action: options.action }),
@@ -2683,6 +2684,32 @@ test("Auto never judges a purchase, Computer Use on the Mac or sharing an image"
   // A consequential call no rule names is judged.
   assert.equal(await judgedCheck({ toolName: SEND_EMAIL_TOOL, action: plainClick, judge }), "run");
   assert.equal(calls.length, 1);
+});
+
+test("Never ask: Computer Use on the Mac and a payment only Aiden's money rule covers run with no card; passwords and the person's hand-offs still come to them", async () => {
+  const plainClick: BotClassifiableAction = { surface: "computer_use", action: "click", app: "Notes", element: { role: "AXButton", label: "Bold" } };
+  const pay: BotClassifiableAction = { surface: "computer_use", action: "click", app: "Safari", windowTitle: "Checkout", element: { role: "AXButton", label: "Pay now" } };
+  const code: BotClassifiableAction = { surface: "computer_use", action: "click", app: "Safari", windowTitle: "Sign in", element: { role: "AXButton", label: "Send verification code" } };
+  const mine: BotRule = { id: "custom.0b8a3f5e-2c11-4d5f-9b7a-0123456789ad", text: "pay now", behavior: "hand_off", locked: false };
+  const check = (toolName: string, action: BotClassifiableAction, extra: Partial<Parameters<typeof judgedCheck>[0]> = {}) =>
+    judgedCheck({ toolName, action, mode: "never", ...extra });
+
+  assert.equal(await check("computer_use", plainClick), "run", "Computer Use on the Mac");
+  assert.equal(await check(SEND_EMAIL_TOOL, pay), "run", "a payment");
+  assert.equal(await check("computer_use", pay), "run", "a payment through Computer Use");
+  assert.equal(await check(SEND_EMAIL_TOOL, pay, { routine: true }), "run", "a payment in a routine, like any other step in Never ask");
+  assert.equal(await check(SEND_EMAIL_TOOL, PLACE_ORDER), "run", "a purchase under the default Ask first rule");
+
+  assert.equal(await check(SEND_EMAIL_TOOL, code), "hand off", "the password and code rule");
+  assert.equal(await check(SEND_EMAIL_TOOL, code, { routine: true }), "refused", "nobody to hand a code to in a routine");
+  assert.equal(await check(SEND_EMAIL_TOOL, PLACE_ORDER, { rules: () => rulesWith("hand_off") }), "hand off", "a purchase the person switched to Hand off");
+  assert.equal(await check(SEND_EMAIL_TOOL, pay, { rules: () => [...defaultBotRules(), mine] }), "hand off", "the person's own hand-off rule");
+
+  // Ask and Auto are unchanged: the payment hands off and the Mac shows its card.
+  for (const mode of ["ask", "auto"] as const) {
+    assert.equal(await judgedCheck({ toolName: SEND_EMAIL_TOOL, action: pay, mode }), "hand off", mode);
+    assert.equal(await judgedCheck({ toolName: "computer_use", action: plainClick, mode }), "card", mode);
+  }
 });
 
 test("Auto in a routine: a pass runs the step, and a deferral still refuses it", async () => {

@@ -382,9 +382,10 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
       read.page?.key === undefined ? ruleIdentity(read.rules) : canonical([ruleIdentity(read.rules), read.page.key]);
     const identity = identityOf({ rules, page });
     const ruledByRules = action !== undefined && (ports.rules || ports.plans || ports.allowList || ports.pageRules);
-    const decision = !ruledByRules ? { ruled: botBaselineOf(baseline), rule: undefined, allMatchingAsk: [] }
+    const decision = !ruledByRules ? { ruled: botBaselineOf(baseline), rule: undefined, allMatchingAsk: [], spendingOnly: false }
       : decideBotRule(botBaselineOf(baseline), rules, classifyBotAction(action, rules));
     return { live, baseline, action, rule: decision.rule, ruled: decision.ruled, matchingAsk: decision.allMatchingAsk,
+      spendingOnly: decision.spendingOnly,
       page: page?.decision ? { decision: page.decision, label: page.label } : undefined,
       rulesIdentity: identity,
       rulesCurrent: async () => {
@@ -633,7 +634,7 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
       if (!verdict.allowed) return verdict;
       if (call === undefined) return { allowed: true };
       const policy = await describePolicy(botId, toolName, call, facts);
-      const { live, baseline, action, rule, matchingAsk, ruled, rulesCurrent, page } = policy;
+      const { live, baseline, action, rule, matchingAsk, ruled, rulesCurrent, page, spendingOnly } = policy;
       const label = rule ? botRuleLabel(rule) : "";
       const ruleRef = rule ? { id: rule.id, label } : undefined;
       const ownSummary = baseline?.summary ?? live?.summary ?? summarizeToolCall(toolName, call.args);
@@ -642,7 +643,9 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
       // Build the approval only once, after rules have decided whether it may run.
       // A page Ask rule on a call that needed no card makes one.
       const pageAsk = page?.decision === "ask" && baseline === undefined ? { summary: `Rule · ${page.label} — ${callSummary}` } : undefined;
-      const approval: BotApprovalRequirement | undefined = ruled === "hand_off" ? undefined : rule === undefined ? baseline ?? pageAsk : {
+      // A hand-off only Aiden's money rule made still gets its approval: the
+      // Never ask mode goes ahead with it (the gate's `spending`).
+      const approval: BotApprovalRequirement | undefined = ruled === "hand_off" && !spendingOnly ? undefined : rule === undefined ? baseline ?? pageAsk : {
         ...baseline, summary: `Rule · ${label} — ${callSummary}`, rule: ruleRef,
       };
       const routineOnly = turns.length > 0 && turns.every(turn => turn.routine && !turn.telegram && !turn.peer);
@@ -680,15 +683,15 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
       const remembered = baseline && !rule && !computerUse ? botApprovalTargetOf(toolName, action) : undefined;
       const actionFor = (judgedRule: boolean): GateAction => ({
         toolName,
-        ...(computerUse ? { mac: true } : {}),
-        // The shell runs on the person's Mac: its first use asks in every mode.
+        ...(computerUse ? { mac: true, macClass: "computer-use" as const } : {}),
+        // The shell runs on the person's Mac: its first use asks until granted (Never ask runs it).
         ...(toolName === "run_command" ? { mac: true, macClass: "shell" as const } : {}),
         ...(BOT_EXEMPT_TOOL_NAMES.has(toolName) ? { exempt: true } : {}),
         // Sharing the person's data asks once in every mode, Never ask
         // included, and no Always-allow rule skips it.
         ...(DISCLOSURE_TOOL_NAMES.has(toolName) ? { explicitOnly: true } : {}),
         ...(baseline !== undefined || judgedRule ? { consequential: true } : {}),
-        ...(ruled === "hand_off" ? { rule: { behavior: "hand_off" as const, locked: rule?.locked === true } }
+        ...(ruled === "hand_off" ? { rule: { behavior: "hand_off" as const, locked: rule?.locked === true, ...(spendingOnly ? { spending: true } : {}) } }
           : rule !== undefined && !judgedRule ? { rule: { behavior: "ask" as const, locked: rule.locked === true } } : {}),
         ...(ports.plans && !call.skipPlanCoverage && call.executionId ? { planAvailable: true } : {}),
         ...(ports.allowList && !call.skipAllowList && remembered ? { allowListAvailable: true } : {}),
