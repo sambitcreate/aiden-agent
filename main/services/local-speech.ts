@@ -2,6 +2,7 @@
 // process so decode work cannot stall Electron main; the parent supervises it
 // with per-request deadlines and one retry in a fresh worker after a crash.
 
+import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { UtilityProcess } from "electron";
@@ -14,6 +15,7 @@ import type { SpeechModelFamily, SpeechModelSpec } from "./local-speech-catalog.
 import { speechEngine } from "./local-speech-engine.js";
 import { LocalSpeechIdleUnloader } from "./local-speech-idle-unload.js";
 import { LocalSpeechLane } from "./local-speech-lane.js";
+import type { LiveStreamDriver } from "./local-speech-live-core.js";
 import { deleteModel, isModelInstalled, listModels, modelDir, specFor } from "./local-speech-models.js";
 import {
   LocalSpeechWorkerError,
@@ -151,7 +153,7 @@ type EngineStatus = { ready: boolean; error: string | null };
 // Whether a native engine loads is fixed for the life of the app, so the
 // first answer from each engine is reused. Settings polls this, and asking
 // again would fork the speech worker (and hold a model lease) every time.
-const knownEngineStatus = new Map<"metal" | "sherpa", EngineStatus>();
+const knownEngineStatus = new Map<"gguf" | "sherpa", EngineStatus>();
 
 /** The family of `modelId`, or of the model dictation would use now. */
 async function statusFamily(modelId: string | undefined): Promise<SpeechModelFamily | undefined> {
@@ -164,20 +166,21 @@ async function statusFamily(modelId: string | undefined): Promise<SpeechModelFam
 
 /**
  * Whether the engine that runs `modelId` can load; without one, the engine
- * for the model dictation would use now. Parakeet on Metal and the sherpa-onnx
- * models load different native libraries, so one can fail while the other works.
+ * for the model dictation would use now. The GGUF models (transcribe.cpp) and
+ * the sherpa-onnx models load different native libraries, so one can fail
+ * while the other works.
  */
 export async function engineStatus(modelId?: string): Promise<EngineStatus> {
   const family = await statusFamily(modelId);
-  const metal = family === "parakeet-gguf";
-  const key = metal ? "metal" : "sherpa";
+  const gguf = family === "parakeet-gguf";
+  const key = gguf ? "gguf" : "sherpa";
   const known = knownEngineStatus.get(key);
   if (known) return known;
   return withModelLease(async () => {
     try {
       const reused = host.current();
       const worker = await host.acquire();
-      const status = await worker.status(metal ? family : undefined);
+      const status = await worker.status(gguf ? family : undefined);
       knownEngineStatus.set(key, status);
       // A worker forked only for this probe holds no model. Retire it (through
       // the lane, so it cannot kill a request that adopted it) instead of
@@ -190,8 +193,8 @@ export async function engineStatus(modelId?: string): Promise<EngineStatus> {
       return status;
     } catch (error) {
       if (isolationUnavailable(error)) {
-        const status = metal
-          ? { ready: false, error: "The Metal voice engine runs only in the speech worker." }
+        const status = gguf
+          ? { ready: false, error: "The transcribe.cpp voice engine runs only in the speech worker." }
           : speechEngine.status();
         knownEngineStatus.set(key, status);
         return status;
@@ -341,6 +344,81 @@ async function transcribeAudio(audio: LocalSpeechAudio, modelId: string, signal?
       },
     },
   );
+}
+
+/**
+ * A live stream on the streaming model `modelId`, decoded in the speech worker
+ * as the user speaks. Every step runs in the speech lane. The stream holds a
+ * model lease from start until it is finalized or cancelled, so the idle
+ * unload cannot retire its worker mid-dictation. Anything that replaces the
+ * worker (another model, a crash, a hang, a delete) ends the stream, and the
+ * next step rejects, so the dictation is decoded in batch instead.
+ */
+export function openLocalSpeechStream(modelId: string): LiveStreamDriver {
+  const streamId = randomUUID();
+  let client: LocalSpeechProcessClient | null = null;
+  let endLease: (() => void) | null = null;
+  let closed = false;
+  const release = () => {
+    endLease?.();
+    endLease = null;
+  };
+  const current = (): LocalSpeechProcessClient => {
+    if (closed || !client || host.current() !== client) throw new Error("The live transcription stream ended early.");
+    return client;
+  };
+  return {
+    async start() {
+      const model = installedModel(modelId);
+      if (!model?.spec.streaming) throw new Error(MODEL_MISSING_MESSAGE);
+      endLease = idleUnloader.begin();
+      try {
+        const { configStore } = await import("./config-store.js");
+        const language = effectiveLanguage(model.spec, (await configStore.getSettings()).voiceLanguage).language;
+        await lane.run(async () => {
+          if (closed) throw new Error("The live transcription stream was cancelled.");
+          const load = modelState.request(modelId);
+          try {
+            const worker = await host.prepare({ modelId, family: model.spec.family, language });
+            load.announceLoad();
+            await worker.streamStart({ streamId, modelId, modelDirectory: model.directory, spec: model.spec, language });
+            client = worker;
+            load.succeed();
+          } catch (error) {
+            load.fail(error, { aborted: closed });
+            throw error;
+          }
+        });
+        if (closed) throw new Error("The live transcription stream was cancelled.");
+      } catch (error) {
+        release();
+        throw error;
+      }
+    },
+    feed: (pcm) => lane.run(() => current().streamFeed(streamId, pcm)),
+    finalize: () =>
+      lane
+        .run(async () => (await current().streamFinalize(streamId)).text)
+        .finally(() => {
+          closed = true;
+          client = null;
+          release();
+        }),
+    cancel() {
+      if (closed) return;
+      closed = true;
+      const held = client;
+      client = null;
+      void lane
+        .run(async () => {
+          if (held && host.current() === held) await held.streamCancel(streamId);
+        })
+        .catch(() => {
+          // The worker is gone or busy elsewhere; its stream ended with it.
+        })
+        .finally(release);
+    },
+  };
 }
 
 export function transcribeLocalPcm16(pcm: Int16Array, modelId: string, signal?: AbortSignal): Promise<string> {

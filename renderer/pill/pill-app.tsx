@@ -288,7 +288,9 @@ export function PillApp() {
           };
         }
         recorder.onstop = () => {
-          active.localPreview?.stop();
+          // A streaming model's session becomes the final transcription; a cancel ends it.
+          if (active.cancelled) active.localPreview?.stop();
+          else active.localPreview?.handOff();
           const pcm = recorder instanceof PcmRecorder ? recorder.takePcm() : null;
           const blob = new Blob(active.chunks, {
             type: recorder instanceof PcmRecorder ? "" : recorder.mimeType || "audio/webm",

@@ -274,3 +274,24 @@ test("a model that can keep up shows live words in the pill, and only the final 
     [["op-6", "Hello there, friend."]],
   );
 });
+
+test("a streaming model's stream is handed to the final transcription, and its text is pasted", async () => {
+  const voice = { kind: "ready", provider: "local", modelId: "parakeet-unified-en-0.6b", automatic: true } as const;
+  const { calls } = mount(voice, async () => "Streamed to the end.", {
+    "voice:localLiveStart": () => ({ sessionId: "live-8", streaming: true }),
+    "voice:localLivePush": () => undefined,
+    "voice:localLiveStop": () => undefined,
+  });
+  await waitFor(() => assert.ok(calls.some((call) => call.channel === "dictation:ready")));
+  act(() => emitBotTestNotification("dictation:state", { state: "recording", operationId: "op-8", voice }));
+  await screen.findByRole("button", { name: "Cancel dictation" });
+  await waitFor(() => assert.ok(calls.some((call) => call.channel === "voice:localLiveStart")));
+  act(() => {
+    for (let post = 0; post < 3; post += 1) FakeAudioWorkletNode.latest!.speak();
+  });
+  await waitFor(() => assert.ok(calls.some((call) => call.channel === "voice:localLivePush")));
+  act(() => emitBotTestNotification("dictation:state", { state: "stopping", operationId: "op-8" }));
+  await waitFor(() => assert.ok(calls.some((call) => call.channel === "dictation:result")));
+  assert.equal(calls.some((call) => call.channel === "voice:localLiveStop"), false, "main finishes the stream");
+  assert.deepEqual(calls.find((call) => call.channel === "dictation:result")?.args, ["op-8", "Streamed to the end."]);
+});

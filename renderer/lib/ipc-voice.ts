@@ -82,7 +82,9 @@ export const voiceApi = {
   cancelLocalTranscription: (operationId: string) =>
     invoke<void>("voice:transcribeLocalCancel", operationId),
   /** Live text for an on-device model fast enough to decode while you speak; null otherwise. */
-  localLiveStart: (modelId: string) => invoke<{ sessionId: string } | null>("voice:localLiveStart", modelId),
+  /** `streaming`: the session decodes the dictation itself, so hand it off at stop instead of stopping it. */
+  localLiveStart: (modelId: string) =>
+    invoke<{ sessionId: string; streaming?: boolean } | null>("voice:localLiveStart", modelId),
   /** Native-order PCM16 samples captured since the last push. */
   localLivePush: (sessionId: string, pcm: ArrayBuffer) => invoke<void>("voice:localLivePush", sessionId, pcm),
   localLiveStop: (sessionId: string) => invoke<void>("voice:localLiveStop", sessionId),
