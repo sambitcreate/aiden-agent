@@ -30,6 +30,44 @@ final class AidenDemoRevision71Tests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(first["days"] as? [[String: Any]]).compactMap { $0["date"] as? String }, ["2026-03-01"])
     }
 
+    /// Even on the first day of a month, when `range=month` holds only a single
+    /// day's hosted cost, every demo host's `/spending/bots` payload decodes
+    /// with positive Bot spend that stays within the host's monthly hosted cost.
+    func testBotSpendingDecodesOnFirstAndLateDayOfMonth() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let dates = [
+            try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 1))),
+            try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 3, day: 1, hour: 9))),
+            try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 11, day: 27, hour: 12))),
+        ]
+        for date in dates {
+            let studioSpending = try AidenRemoteJSONDecoder.decode(
+                AidenBotSpendingList.self,
+                from: AidenDemoRevision71.botSpending(host: .studio, now: date)
+            )
+            let laptopSpending = try AidenRemoteJSONDecoder.decode(
+                AidenBotSpendingList.self,
+                from: AidenDemoRevision71.botSpending(host: .laptop, now: date)
+            )
+            for (host, spending) in [(AidenDemoFull.Host.studio, studioSpending), (.laptop, laptopSpending)] {
+                let totals = try XCTUnwrap(AidenDemoFull.usage(range: "month", now: date, scale: host.scale)["totals"] as? [String: Any])
+                let monthCost = try XCTUnwrap(totals["hostedCostUsd"] as? Double)
+                let running = try XCTUnwrap(spending.row(forBot: host.botId))
+                let scout = try XCTUnwrap(spending.row(forBot: AidenDemoFull.scoutBotId))
+                XCTAssertGreaterThan(running.spentUsd, 0)
+                XCTAssertGreaterThan(scout.spentUsd, 0)
+                XCTAssertGreaterThan(running.spentUsd, scout.spentUsd)
+                XCTAssertNotNil(running.limitUsd)
+                XCTAssertNil(scout.limitUsd)
+                XCTAssertLessThanOrEqual(running.spentUsd + scout.spentUsd, monthCost + 1e-9)
+            }
+            let studioRunning = try XCTUnwrap(studioSpending.row(forBot: AidenDemoFull.Host.studio.botId))
+            let laptopRunning = try XCTUnwrap(laptopSpending.row(forBot: AidenDemoFull.Host.laptop.botId))
+            XCTAssertGreaterThan(studioRunning.spentUsd, laptopRunning.spentUsd)
+        }
+    }
+
     func testFullScenarioServesHostBotRecencyAndSpendByBot() async throws {
         let responder = AidenDemoResponder()
         for client in clients(responder) {

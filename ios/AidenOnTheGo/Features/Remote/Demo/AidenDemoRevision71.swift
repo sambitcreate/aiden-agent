@@ -84,13 +84,14 @@ enum AidenDemoRevision71 {
     /// cost for the month so By Bot never adds up to more than the Usage
     /// hero: the running Bot spends most and sits near its limit, the other
     /// spends less without one.
-    private static func botSpending(host: AidenDemoFull.Host, now: Date) -> Data {
+    static func botSpending(host: AidenDemoFull.Host, now: Date) -> Data {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
         let start = calendar.dateInterval(of: .month, for: now)?.start ?? now
         let end = calendar.date(byAdding: .month, value: 1, to: start) ?? now.addingTimeInterval(30 * 86_400)
-        func row(_ botId: String, spent: Double, limit: Double?) -> [String: Any] {
-            [
+        func row(_ botId: String, spent: Double, limit: Double?) -> [String: Any]? {
+            guard spent > 0 else { return nil }
+            return [
                 "botId": botId, "spentUsd": spent,
                 "periodStart": timestamp(start), "periodEnd": timestamp(end),
                 "limitUsd": limit.map { $0 as Any } ?? NSNull(),
@@ -98,14 +99,23 @@ enum AidenDemoRevision71 {
         }
         let totals = AidenDemoFull.usage(range: "month", now: now, scale: host.scale)["totals"] as? [String: Any]
         let monthCost = totals?["hostedCostUsd"] as? Double ?? 0
-        func cents(_ value: Double) -> Double { (value * 100).rounded(.down) / 100 }
-        let running = cents(monthCost * 0.6)
+        // Floor to whole cents once the month has enough spend; on the first
+        // day of a month, keep the sub-cent share so neither Bot rounds down
+        // to zero (which `AidenBotSpendRow` rejects as invalid).
+        func share(_ fraction: Double) -> Double {
+            let raw = monthCost * fraction
+            let wholeCents = (raw * 100).rounded(.down) / 100
+            return wholeCents > 0 ? wholeCents : raw
+        }
+        let running = share(0.6)
+        let scout = share(0.25)
+        let bots = [
+            row(host.botId, spent: running, limit: max(1, (running / 0.8).rounded(.up))),
+            row(AidenDemoFull.scoutBotId, spent: scout, limit: nil),
+        ].compactMap { $0 }
         return data([
             "periodStart": timestamp(start),
-            "bots": [
-                row(host.botId, spent: running, limit: max(1, (running / 0.8).rounded(.up))),
-                row(AidenDemoFull.scoutBotId, spent: cents(monthCost * 0.25), limit: nil),
-            ],
+            "bots": bots,
         ])
     }
 
