@@ -129,7 +129,7 @@ During a desktop chat turn, the last transcript row can show current reasoning o
 
 ## Bot avatar states (Hi-bit sprites)
 
-A Bot without a profile photo is drawn as a Hi-bit pixel sprite, and its avatar acts out the Bot's live activity. This is the one documented exception to "show activity with an activity mark": the sprite is the Bot's own face, so it carries the state itself rather than sitting next to a mark. Geometry, tones and the still poses live in [`plans/hibit-sprite-avatars-plan.md`](plans/hibit-sprite-avatars-plan.md) and the `botAvatarSprite` section of `protocol/aiden-remote/v1/fixtures/contract.json`. On desktop the code is `renderer/shared/bot-sprite.ts`, `renderer/components/bot-avatar.tsx` and the `.bot-sprite` rules in `renderer/styles.css`.
+A Bot without a profile photo is drawn as a Hi-bit pixel sprite, and its avatar acts out the Bot's live activity. This is the one documented exception to "show activity with an activity mark": the sprite is the Bot's own face, so it carries the state itself rather than sitting next to a mark. Geometry, tones and the still poses live in the `botAvatarSprite` section of `protocol/aiden-remote/v1/fixtures/contract.json`. On desktop the code is `renderer/shared/bot-sprite.ts`, `renderer/components/bot-avatar.tsx` and the `.bot-sprite` rules in `renderer/styles.css`.
 
 The nine states are idle, thinking, reading, tool, writing, editing, waiting, done and error. The first seven are open-eyed poses; done shows happy `^` eyes and error shows wince `>` `<` eyes.
 

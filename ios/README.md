@@ -35,7 +35,7 @@ Bot messages use the existing labelled transcript rows, including a saved answer
 The product and protocol sources of truth are:
 
 - [`PROJECT_SPEC.md`](PROJECT_SPEC.md)
-- [`../docs/plans/aiden-on-the-go-plan.md`](../docs/plans/aiden-on-the-go-plan.md)
+- [`../docs/aiden-on-the-go-remote-access.md`](../docs/aiden-on-the-go-remote-access.md)
 - [`../docs/aiden-remote-api-v1.md`](../docs/aiden-remote-api-v1.md)
 - [`../protocol/aiden-remote/v1/openapi.json`](../protocol/aiden-remote/v1/openapi.json)
 
@@ -67,15 +67,22 @@ Hosts that offer Remote revision 56's `bot:plans` are asked for it in a separate
 
 Hosts offering Remote revision 57’s `bot:allowed` are asked for that capability alone. When it is held, Bot profiles show **Allowed without asking**, with a count from the complete paginated rule-and-folder list. Remove keeps the row disabled until the host returns a fresh list; failures retain the row and show an error. Stale or foreign cursors restart from the first page. Rule rows show usage; folder rows show only their added date. Host-offered approval counts enable **Always allow for <Bot>**. B folder counts require both `bot:access-requests` and `bot:allowed`. Unknown outcomes retain the exact wait, decision and scope key/body; another scope or decision uses another key. **Always allow requested.** acknowledges the choice, while the host confirms saved access. Earlier hosts retain their existing UI.
 
-A Mac offering provisional Remote revision 61 is asked for `approval:cards`, `approvals:settings`, `bot:settings-changes`, `bot:suggestions` and `bot:templates`, one call each; the phone keeps today's screens for any it does not hold. With `approval:cards`, chat, run and Bot approvals render the Mac's typed card (title, arguments, body and what it replaces, rows, notes, then the buttons with Deny first) and send only the decision and scope of the tapped button; a Deny-only card says to allow it on the Mac, and a scheduled task still offers Deny on a device without schedule write access. The answered line ("Allowed once", or "Denied" with a cross) shows at once and goes if the answer doesn't land; the card returns while the Mac still waits. Bot chats show held settings changes with the full instructions and a diff (Apply / Dismiss), applied changes as receipts with Undo, and skill, lesson and memory tidy-up cards answered through their own routes; a truncated skill offers Not now only, and a 404 removes the card. `bot:templates` adds **Templates** with each version and **Open** for a template that already made a Bot (a 409 reloads the list), lists the same presets under **Start from a template** at the foot of the Bots gallery, and New Bot becomes the single **Name your Bot** field. `approvals:settings` (with `approval:respond`) adds **Settings → Approvals**: the Mac's mode, with Auto disabled until the Mac has an approval model, and its rules grouped as on the Mac, each with Allow / Ask / Block and Remove, plus **Add Rule** from the Mac's picker. Mode and rule changes are optimistic and roll back on failure. On the same Mac, hand-offs take two steps (**Take Control**, then **I’m Done**, Skip or Open Again), Advanced offers **Disable a Tool**, and Bot chats show tool steps only with the per-device **Show tool activity** switch in Settings.
+A Mac offering Remote revision 61 is asked for `approval:cards`, `approvals:settings`, `bot:settings-changes`, `bot:suggestions` and `bot:templates`, one call each; the phone keeps today's screens for any it does not hold. With `approval:cards`, chat, run and Bot approvals render the Mac's typed card (title, arguments, body and what it replaces, rows, notes, then the buttons with Deny first) and send only the decision and scope of the tapped button; a Deny-only card says to allow it on the Mac, and a scheduled task still offers Deny on a device without schedule write access. The answered line ("Allowed once", or "Denied" with a cross) shows at once and goes if the answer doesn't land; the card returns while the Mac still waits. Bot chats show held settings changes with the full instructions and a diff (Apply / Dismiss), applied changes as receipts with Undo, and skill, lesson and memory tidy-up cards answered through their own routes; a truncated skill offers Not now only, and a 404 removes the card. `bot:templates` adds **Templates** with each version and **Open** for a template that already made a Bot (a 409 reloads the list), lists the same presets under **Start from a template** at the foot of the Bots gallery, and New Bot becomes the single **Name your Bot** field (or **Meet your Bot** on iPhone). `approvals:settings` (with `approval:respond`) adds **Settings → Approvals**: the Mac's mode, with Auto disabled until the Mac has an approval model, and its rules grouped as on the Mac, each with Allow / Ask / Block and Remove, plus **Add Rule** from the Mac's picker. Mode and rule changes are optimistic and roll back on failure. On the same Mac, hand-offs take two steps (**Take Control**, then **I’m Done**, Skip or Open Again), Advanced offers **Disable a Tool**, and Bot chats show tool steps only with the per-device **Show tool activity** switch in Settings.
+
+On hosts at Remote revisions 68–72, iOS additionally negotiates:
+- `bot:needs-you` (rev 68): Bots waiting on you show **Waiting for you** on the Bots list and surface under **Needs you** in the unified Inbox.
+- `approval:plain-words` (rev 69): shell approval cards open on the plain-words explanation and risk/calm tags with a flip button to view the exact command.
+- `chat:agent-slider` (rev 70): the composer model chip opens the desktop's configured Agent Slider stops and per-chat `thinkingLevel`, persisting explicit picks on send (`saveSelection: true`).
+- `bot:last-active` & `bot:memory-text` (rev 71, provisional): Bot recency (`lastActiveAt`, `lastTurnEnd`), saved memory entry text, `server.host` platform/kind, keep-awake (`GET`/`PATCH /server/keep-awake`), per-Bot monthly spend (`GET /spending/bots?period=current`), calendar-month usage (`range=month`), and read-only workspace pages (`GET /workspaces/{id}/artifacts`).
+- `live:voice` (rev 72, provisional): Home composer **Live** calls relayed through a paired desktop holding its own Google API key.
 
 For focused allowed-list, approval and protocol regression tests from the repository root, use an explicitly selected simulator and a new result path for each run:
 
 ```sh
-DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer xcodebuild test \
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild test \
   -project ios/AidenOnTheGo.xcodeproj -scheme AidenOnTheGo \
-  -destination 'platform=iOS Simulator,id=2FBB28DB-0E20-495C-B964-5A678C417E89' \
-  -derivedDataPath /tmp/aiden-bot-messaging-ios-derived \
+  -destination 'platform=iOS Simulator,id=<simulator-udid>' \
+  -derivedDataPath /tmp/aiden-ios-derived \
   -resultBundlePath "/tmp/aiden-bot-allowed-$(date +%s).xcresult" \
   -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
   -collect-test-diagnostics never \

@@ -1,6 +1,6 @@
 # t4a: Settings and design foundation (Track 4, part A)
 
-Repo read: `/Users/sambitbiswas/projects/aiden-agent/.claude/worktrees/ios-new-direction` (claude/ios-new-direction = origin/main). All paths are relative to it. Read-only work: no simulator and no xcodebuild were run.
+Repo read: `ios-new-direction` worktree (`claude/ios-new-direction` = `origin/main`). All paths are relative to the repo root. Read-only work: no simulator and no xcodebuild were run.
 
 Scope covered here:
 - Concept 19 Settings and idea-settings.

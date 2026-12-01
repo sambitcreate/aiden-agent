@@ -26,7 +26,7 @@ What PR #925 adds:
   - `ios/AidenOnTheGoTests/AidenBotSpriteTests.swift`.
 - `AidenBotSprite.kt` on Android.
 - A `botAvatarSprite` section in `protocol/aiden-remote/v1/fixtures/contract.json`.
-- The plan `docs/plans/hibit-sprite-avatars-plan.md`.
+- Shared Hi-bit sprite definitions (`renderer/shared/bot-sprite.ts` and `ios/AidenOnTheGo/Features/Bots/AidenBotSprite.swift`).
 - It needs **no protocol revision**. The avatar stays `{version:1, shape, color}`, with 8 shapes and 12 colors (`Models/AidenBot.swift:197-215`).
 
 Rules in the PR #925 plan that these concepts must follow:
@@ -59,7 +59,7 @@ Rules in the PR #925 plan that these concepts must follow:
 2. `AidenBotTranscriptRow.rows`.
 3. The partial (streaming) row.
 4. Queued messages, then outgoing messages.
-5. Open issues → `AidenBotIssueCardView` (:619-630, revision 42 `bot:issues`, cited from `.memory/bot-proactivity.md`).
+5. Open issues → `AidenBotIssueCardView` (:619-630, revision 42 `bot:issues`, cited from `.memory/bots.md`).
 6. The approval card, or `AidenApprovalAnsweredLine` once answered (:631-635).
 7. `AidenBotStatusLineView` (:1750).
 
@@ -126,7 +126,7 @@ Rules in the PR #925 plan that these concepts must follow:
 |---|---|---|---|---|
 | 4.1 | Header | Large centered sprite (~64 pt), name pill, subtitle "Runs on Studio Mac · Remembers what you tell it", timestamp "Today 9:41 AM", drawer button on the left (no back chevron), ••• on the right | 26 pt inline avatar and name, back chevron | A large "speaks-first" header at the **top of the transcript**, so it scrolls away. The nav bar keeps a compact avatar and name that appear after scrolling (the iMessage pattern). Machine name comes from `installation`. Show the "Remembers…" clause only when memory is on for the Bot. The drawer versus back button belongs to the shell track. The sprite animates in the header and can show the done moment (plan :89, :96). |
 | 4.2 | Assistant bubble | Gray filled bubble | Unfilled markdown, full width | This is a **cross-screen chat style decision** (the main chat uses the same unfilled style). Defer to the T1B composer and chat track. A Bot-only fill would split the transcript language. |
-| 4.3 | Routine card | Calendar-clock icon, "Sunday routine", "Every Sunday at 5 PM", one full-width "Turn on" | Icon, "Add a routine?", body, prompt, Add routine and Not now | Use the routine **name** as the title and `label` as the subtitle. "Turn on" is fine as the primary copy. **The concept has no dismiss path, which contradicts the pending/accepted/dismissed model** (`AidenBotRoutineProposalCard.status`). Keep "Not now" as a secondary button, or put it in a trailing ••• menu. Keep the answered and read-only states. Do not show the prompt (or show it collapsed), to match the concept's density. Note that `label` ends in "· Zone" (`.memory/bot-proactivity.md`). Keep it, or shorten it only when the zone equals the device zone (open question). |
+| 4.3 | Routine card | Calendar-clock icon, "Sunday routine", "Every Sunday at 5 PM", one full-width "Turn on" | Icon, "Add a routine?", body, prompt, Add routine and Not now | Use the routine **name** as the title and `label` as the subtitle. "Turn on" is fine as the primary copy. **The concept has no dismiss path, which contradicts the pending/accepted/dismissed model** (`AidenBotRoutineProposalCard.status`). Keep "Not now" as a secondary button, or put it in a trailing ••• menu. Keep the answered and read-only states. Do not show the prompt (or show it collapsed), to match the concept's density. Note that `label` ends in "· Zone" (`.memory/bots.md`). Keep it, or shorten it only when the zone equals the device zone (open question). |
 | 4.4 | Memory receipt | "Saved to memory: no mushrooms" with an SD-card icon | "Memory updated" with `sdcard` | The icon already matches. **The text needs new data**: neither the wire entry nor the host's live entry (`bot-live.ts:184`) records what was saved. See gap 4.4. In the meantime, keep "Saved to memory" as the copy and open Memory on tap (already wired). |
 | 4.5 | Memory tidy icon | — | `memorychip` (`AidenBotSuggestionCards.swift:308`) | Swap to `AidenBotMemorySymbol.name` (`sdcard`). This is a small AGENTS fix. |
 | 4.6 | Lesson card | (not in the concept frame; in scope per brief) | Proposal card and receipt | Restyle only. Put the lightbulb in a soft-fill circle like the routine card, and keep "Not now" / "Add". The receipt keeps Undo. |
@@ -221,12 +221,11 @@ Also relevant:
 - A paged preset carousel. Each card has an 84 pt semantic avatar, name, subtitle, connection chips, a routine label and a version.
 - Buttons "Start Chat" / "Open" and "Create My Own".
 - It uses `POST /bots/from-preset` (`AidenRemoteClient.swift:3139`) and `GET /bot-presets` (:3134).
-- `.memory/bots-rework-ui.md` notes this Title Case copy is stale against the desktop.
+- `.memory/bots.md` notes this Title Case copy is stale against the desktop.
 
 **Desktop reference:**
-- `docs/plans/bot-ux-simplification.md:216` says: "New bot is one field: a large avatar preview, the input 'Name your Bot', a colour and shape picker with a random default … **There is no model picker, help field or connections step.**"
-- The desktop has `BotLookPicker` (`.memory/bot-creation-and-settings.md:7,14`).
-- The desktop also creates a silent first Bot "Chief" during onboarding (`bot-ux-simplification.md:210,435`).
+- Desktop Bot creation uses one field: a large avatar preview, the input "Name your Bot", and `BotLookPicker` (a colour and shape picker with a random default) — **no model picker, help field, or connections step** (see `docs/bot-rules.md` and `renderer/main/bots/bot-create-menu.tsx`).
+- The desktop also creates a silent first Bot "Chief" during onboarding.
 
 **States:**
 - The model catalog has loading and error states with Try Again (:770-775).

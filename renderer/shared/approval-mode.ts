@@ -1,4 +1,4 @@
-// The global approval mode (docs/plans/bot-ux-simplification.md §3.1, §7).
+// The global approval mode (docs/bot-rules.md).
 //
 // One mode for the whole Mac: Ask, Auto or Never ask. Every Bot follows it. A
 // workspace follows it too, unless the person chose Customize in Workspace
