@@ -119,6 +119,19 @@ belong to C1 and C2.
 - With no usable tool, behavior stays as today: copy, and the message names a
   tool to install.
 - Settings shows the detected tool on Linux.
+- Implementation notes (track B):
+  - **No `kwtype`.** It accepts the text only as a command-line argument (no
+    stdin mode), which breaks the "never in argv" rule, so typing on KDE
+    Wayland uses `dotool`, then `ydotool`. The typing order otherwise matches
+    the paste order.
+  - **A timed-out tool stops the chain.** It may already have sent the keys,
+    so trying the next tool could paste twice. The transcript stays on the
+    clipboard ("Check the field — transcript copied.") and nothing is restored.
+  - Only text is restored, after 500 ms (Handy's Linux default). An empty
+    previous clipboard (an image, or nothing) leaves the transcript there.
+    Shift+Insert also writes and restores the primary selection.
+  - When tools are installed but all fail, the message names the tools that
+    failed and the paste keys; the install hint is used when none is installed.
 
 ### D6. Recognizer vocabulary biasing
 

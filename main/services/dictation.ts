@@ -21,7 +21,7 @@ import {
 } from "./dictation-paste.js";
 import { DictationCoordinator } from "./dictation-coordinator.js";
 import { applyDictationDictionary, parseDictationDictionary } from "../../renderer/shared/dictation-dictionary.js";
-import { resolveDictationActivationMode } from "../../renderer/shared/dictation-preferences.js";
+import { resolveDictationActivationMode, resolveDictationLinuxPasteMethod } from "../../renderer/shared/dictation-preferences.js";
 import { createPressVoiceCheck } from "./dictation-voice-check.js";
 
 import { activeLinuxDictationHoldShortcut, initLinuxDictationSessionLost, subscribeLinuxDictationRelease } from "./shortcut.js";
@@ -63,6 +63,10 @@ function livePasteDeps(): PasteDeps {
 }
 
 async function deliverTranscript(text: string) {
+  if (dictationPlatformBehavior().linuxPaste) {
+    const method = resolveDictationLinuxPasteMethod((await configStore.getSettings()).dictationLinuxPasteMethod);
+    return (await import("./dictation-paste-linux.js")).linuxPaster().deliver(text, method);
+  }
   if (!dictationPlatformBehavior().accessibilityPaste) {
     clipboard.writeText(text);
     return {
@@ -170,6 +174,12 @@ export async function stopDictationRecording(): Promise<void> {
  */
 export async function handlePillReady(): Promise<void> {
   await coordinator.ready();
+}
+
+/** Settings → Voice: the Linux session, the paste tools found and the one tried first. Null off Linux. */
+export async function linuxPasteStatus() {
+  if (!dictationPlatformBehavior().linuxPaste) return null;
+  return (await import("./dictation-paste-linux.js")).linuxPaster().status();
 }
 
 /** Load the hidden pill after launch, so the first press does not wait for a window. */

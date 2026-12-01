@@ -127,4 +127,9 @@ export const dictationApi = {
   ready: () => invoke<void>("dictation:ready"),
   /** Silence detector or UI asked to end capture without cancelling. */
   stopRecording: () => invoke<void>("dictation:stop"),
+  /**
+   * Settings: the Linux session and paste tools dictation will use, or null
+   * off Linux. Untrusted shape: read it with `parseLinuxPasteStatus`.
+   */
+  linuxPasteStatus: () => invoke<unknown>("dictation:linuxPasteStatus"),
 };

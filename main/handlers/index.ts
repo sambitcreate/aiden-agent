@@ -382,6 +382,7 @@ const DICTATION_CHANNELS = [
   "dictation:cancel",
   "dictation:ready",
   "dictation:stop",
+  "dictation:linuxPasteStatus",
 ] as const;
 
 const QUICK_CHAT_CHANNELS = [

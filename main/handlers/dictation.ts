@@ -9,6 +9,7 @@ import {
   handleDictationProgress,
   handleDictationResult,
   handlePillReady,
+  linuxPasteStatus,
   stopDictationRecording,
 } from "../services/dictation.js";
 
@@ -39,5 +40,10 @@ export function registerDictationHandlers(): void {
   ipcMain.handle("dictation:stop", (event) => {
     if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation stop sender.");
     return stopDictationRecording();
+  });
+  // Settings reads which Linux paste tool dictation will use. Null off Linux.
+  ipcMain.handle("dictation:linuxPasteStatus", (_event, ...args: unknown[]) => {
+    if (args.length > 0) throw new Error("dictation:linuxPasteStatus takes no arguments.");
+    return linuxPasteStatus();
   });
 }
