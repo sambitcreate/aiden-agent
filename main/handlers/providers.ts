@@ -150,8 +150,9 @@ export function registerProviderHandlers(): void {
 
   ipcMain.handle("providers:list", async () => {
     const providers = await listProviders();
-    // An earlier Hide all stops hiding models providers add later (once a launch).
-    revealFutureProviderModelsOnce();
+    // An earlier Hide all stops hiding models providers add later (once a
+    // launch). Awaited so the window that asked reads the migrated settings.
+    await revealFutureProviderModelsOnce(providers);
     return providers;
   });
 
