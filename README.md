@@ -45,7 +45,7 @@ The installer selects the native package for your machine, checks its published 
 ### First run
 
 1. **Enter your name** and pick how you want to connect AI: **I have an account**, **I have an API key**, or **I run a local model** (Ollama or LM Studio). You can also choose **Set up later** and configure models in **Settings → Providers**.
-2. **Finish setup**—Aiden creates your first Bot (**Chief**) with **Full access** (accepted when you click **Start using Aiden**, and narrowable anytime in Chief's **Advanced** tab), lets you choose your anonymous usage-data setting, and offers a quick feature tour.
+2. **Finish setup**—Aiden creates your first Bot (**Chief**) with **Full access** (accepted when you click **Start using Aiden**, and narrowable anytime in Chief's **Settings** tab), lets you choose your anonymous usage-data setting, and offers a quick feature tour.
 3. **Open a chat or workspace**—start in **Chief**'s chat, open a project folder, or adjust approval modes (`Auto`, `Ask`, `Never ask`) and rules anytime in **Settings → Approvals**.
 
 In **Never ask**, Aiden writes and edits workspace files without a first-use prompt. Commands still need workspace permission. Block rules and hooks that require approval still apply.

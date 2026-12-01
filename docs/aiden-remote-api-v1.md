@@ -984,7 +984,7 @@ A Bot's host code raises a **Bot issue** when the person is needed and no tool c
 | `createdAt` | RFC 3339 UTC date-time |
 | `resolved` | `true` on a settled card; a settled card carries no actions |
 
-`open_settings` is the desktop's own surface (the Bot's Advanced tab or the app's Providers settings) and never crosses the wire. A card that offered only that arrives with `actions: []`, and clients read it as "Open on your Mac". A card that offers no action a phone may take keeps its title and body.
+`open_settings` is the desktop's own surface (the Bot's Settings tab or the app's Providers settings) and never crosses the wire. A card that offered only that arrives with `actions: []`, and clients read it as "Open on your Mac". A card that offers no action a phone may take keeps its title and body.
 
 **Stream.** The host folds the issue list into the projector like queued messages: a `session` frame (`payload` `{ session }`) carries it on a fresh read, and an `issues` frame with payload `{ issues }` replaces the list when a card is raised, settled or superseded. Both travel only to a device holding `bot:issues`; every other device gets a `state` frame at that seq instead, so its sequence still advances. Because the host fixes a stream's audience when the stream opens, a device that negotiates `bot:issues` after opening a Bot chat reopens the stream once its grants change, as it does for the other Bot opt-ins.
 
