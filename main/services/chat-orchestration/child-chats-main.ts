@@ -130,6 +130,23 @@ export async function botStopped(botId: string): Promise<void> {
   for (const leadChatId of await botLeadChats(botId)) await leadChatStopped(leadChatId);
 }
 
+/** Every chat this Bot started, newest first, for its Profile. */
+export async function botStartedChats(botId: string) {
+  const views = (await Promise.all((await botLeadChats(botId)).map((leadChatId) => childChats.list(leadChatId)))).flat();
+  const created = new Map(chatLinks.all().map((link) => [link.childChatId, link.createdAt]));
+  return views.sort((a, b) => (created.get(b.chatId) ?? 0) - (created.get(a.chatId) ?? 0));
+}
+
+/** The person's Stop on one chat a Bot started. */
+export async function stopBotStartedChat(botId: string, chatId: string) {
+  await chatLinks.restore();
+  const link = chatLinks.get(chatId);
+  if (link?.leadBotId !== botId) throw new Error("This Bot didn't start that chat.");
+  const outcome = await childChats.stop(link.leadChatId, chatId);
+  childChatsChanged(link.leadChatId);
+  return outcome;
+}
+
 /**
  * A deleted Bot's chats stop; the chats stay. Their links stay too, so each
  * keeps the approval ceiling it started with (a lost link would drop it to

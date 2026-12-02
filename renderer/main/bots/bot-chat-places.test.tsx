@@ -14,7 +14,7 @@ const WORKSPACES = [
 ];
 
 /** Main's side: the list, filtered to known workspaces, answered with the view. */
-function placesIpc(initial: BotChatPlace[] = [], options: { enabled?: boolean; failSaves?: boolean } = {}) {
+function placesIpc(initial: BotChatPlace[] = [], options: { enabled?: boolean; failSaves?: boolean; started?: unknown[]; failStartedLoads?: number } = {}) {
   let places = initial;
   const saves: BotChatPlace[][] = [];
   const view = (): BotChatPlacesView => ({
@@ -25,7 +25,22 @@ function placesIpc(initial: BotChatPlace[] = [], options: { enabled?: boolean; f
     available: WORKSPACES.filter((each) => !places.some((place) => place.workspaceId === each.workspaceId)),
     enabled: options.enabled ?? true,
   });
+  const stops: unknown[] = [];
+  let started = options.started ?? [];
+  let failStartedLoads = options.failStartedLoads ?? 0;
   installBotTestIpc({
+    "bots:startedChats": () => {
+      if (failStartedLoads > 0) {
+        failStartedLoads -= 1;
+        throw new Error("unavailable");
+      }
+      return started;
+    },
+    "bots:stopStartedChat": (input) => {
+      stops.push(input);
+      started = started.map((chat) => ({ ...(chat as object), state: "done", outcome: "stopped" }));
+      return { stopped: true };
+    },
     "bots:chatPlaces": () => view(),
     "bots:setChatPlaces": (input) => {
       if (options.failSaves) throw new Error("disk full");
@@ -34,7 +49,7 @@ function placesIpc(initial: BotChatPlace[] = [], options: { enabled?: boolean; f
       return view();
     },
   });
-  return { saves };
+  return { saves, stops };
 }
 
 async function open() {
@@ -86,4 +101,30 @@ test("the Permissions row sums up the list", () => {
   assert.equal(botChatPlacesSummary({ places: [place("Website")], available: [], enabled: true }), "Website");
   assert.equal(botChatPlacesSummary({ places: [place("a"), place("b")], available: [], enabled: true }), "2 workspaces");
   assert.match(botChatPlacesSummary({ places: [place("a")], available: [], enabled: false }), /^Off/u);
+});
+
+test("the chats a Bot started are listed with their state; a working one can be stopped", async () => {
+  const { stops } = placesIpc([], {
+    started: [
+      { chatId: "c-1", title: "Fix the footer", state: "running", branch: "bot/footer" },
+      { chatId: "c-2", title: "Update docs", state: "done", outcome: "completed" },
+    ],
+  });
+  const dialog = await open();
+  await within(dialog).findByText("Chats it started");
+  const list = dialog;
+  assert.ok(await within(list).findByText("Working · bot/footer"));
+  assert.ok(within(list).getByText("Done"));
+  assert.equal(within(list).queryByRole("button", { name: "Stop Update docs" }), null, "a finished chat has nothing to stop");
+  fireEvent.click(within(list).getByRole("button", { name: "Stop Fix the footer" }));
+  await waitFor(() => assert.deepEqual(stops, [{ botId: "bot-1", chatId: "c-1" }]));
+  assert.ok(await within(list).findByText("Stopped · bot/footer"));
+  assert.ok(within(list).getByRole("button", { name: "Open Fix the footer" }));
+});
+
+test("when the chats it started can't be read, the dialog says so and can try again", async () => {
+  placesIpc([], { failStartedLoads: 1, started: [{ chatId: "chat-1", title: "Fix the footer", state: "done", outcome: "completed" }] });
+  const dialog = await open();
+  fireEvent.click(await within(dialog).findByRole("button", { name: "Try again" }));
+  await within(dialog).findByText("Fix the footer");
 });

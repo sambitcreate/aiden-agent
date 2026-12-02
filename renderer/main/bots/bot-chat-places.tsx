@@ -4,12 +4,15 @@
 
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { Button, Dialog, Field, FieldSet, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Text } from "../../components/ui";
 import { botsApi } from "../../lib/ipc";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import type { BotChatPlace, BotChatPlaceApproval, BotChatPlacesView } from "../../shared/bot-workspace-chats";
+import { startedChatStatus, startedChatWorking, type StartedChatView } from "../../shared/child-chats";
 
 export const botChatPlacesKey = (botId: string) => ["bot-chat-places", botId] as const;
+export const botStartedChatsKey = (botId: string) => ["bot-started-chats", botId] as const;
 
 const APPROVAL_LABELS: Readonly<Record<BotChatPlaceApproval, string>> = {
   ask: "Ask each time",
@@ -19,6 +22,8 @@ const APPROVAL_LABELS: Readonly<Record<BotChatPlaceApproval, string>> = {
 export interface BotChatPlacesApi {
   chatPlaces(botId: string): Promise<BotChatPlacesView>;
   setChatPlaces(botId: string, places: BotChatPlace[]): Promise<BotChatPlacesView>;
+  startedChats(botId: string): Promise<StartedChatView[]>;
+  stopStartedChat(botId: string, chatId: string): Promise<unknown>;
 }
 
 /** How the Permissions row describes the list. */
@@ -47,6 +52,25 @@ export function BotChatPlacesDialog({
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const data = view.data;
+  const started = useQuery({
+    queryKey: botStartedChatsKey(botId),
+    queryFn: () => api.startedChats(botId),
+    refetchInterval: (query) => (query.state.data?.some((chat) => startedChatWorking(chat)) ? 15_000 : false),
+  });
+  const navigate = useNavigate();
+  const [stopping, setStopping] = React.useState<string | null>(null);
+  const stop = async (chatId: string) => {
+    setStopping(chatId);
+    setError(null);
+    try {
+      await api.stopStartedChat(botId, chatId);
+      await qc.invalidateQueries({ queryKey: botStartedChatsKey(botId) });
+    } catch (failure) {
+      setError(userFacingErrorMessage(failure, "Aiden couldn’t stop that chat."));
+    } finally {
+      setStopping(null);
+    }
+  };
 
   const save = async (places: BotChatPlace[]) => {
     setSaving(true);
@@ -137,6 +161,35 @@ export function BotChatPlacesDialog({
           </Field>
         </FieldSet>
       )}
+      {started.isError && !started.data ? (
+        <Field label="Couldn’t load the chats it started">
+          <Button size="small" onClick={() => void started.refetch()}>Try again</Button>
+        </Field>
+      ) : null}
+      {started.data && started.data.length > 0 ? (
+        <FieldSet title="Chats it started">
+          {started.data.map((chat) => (
+            <Field key={chat.chatId} label={chat.title} description={startedChatStatus(chat)}>
+              <Button
+                size="small"
+                variant="transparent"
+                aria-label={`Open ${chat.title}`}
+                onClick={() => {
+                  onClose();
+                  void navigate({ to: "/chat/$chatId", params: { chatId: chat.chatId } });
+                }}
+              >
+                Open
+              </Button>
+              {startedChatWorking(chat) && !chat.tookOver ? (
+                <Button size="small" variant="transparent" disabled={stopping !== null} aria-label={`Stop ${chat.title}`} onClick={() => void stop(chat.chatId)}>
+                  Stop
+                </Button>
+              ) : null}
+            </Field>
+          ))}
+        </FieldSet>
+      ) : null}
     </Dialog>
   );
 }

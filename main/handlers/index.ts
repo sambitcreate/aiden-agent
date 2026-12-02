@@ -560,6 +560,8 @@ const CHILD_CHAT_CHANNELS = [
 const BOT_WORKSPACE_CHAT_CHANNELS = [
   "bots:chatPlaces",
   "bots:setChatPlaces",
+  "bots:startedChats",
+  "bots:stopStartedChat",
 ] as const;
 
 const TTS_CHANNELS = [

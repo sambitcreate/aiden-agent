@@ -28,4 +28,10 @@ Plan: `docs/plans/bots-start-chats-plan.md`. Owner wants a Bot tool that starts 
 
 - Endings → Bot via `ChildChatCompletions` `toBot` port (wired in child-chats-main to `botSessionRuntime().send` with `label`, `ifNotInterrupted`). Request id `routine:chatdone:<sha256(sorted chatId:runId)[:32]>` (`BOT_CHAT_ENDING_REQUEST_PREFIX`) so all routine-prefix checks (memory, owner words, quiet submissions, unattended) apply for free.
 - Bot flush tells every owed ending for that lead (held ones ride along). Quiet (after Stop/Pause) → marked told without a turn; cleared when the Bot starts another chat (`started` dep → `leadChatResumed`).
-- Stop: `botTurnIntents.onIntent("stopping")` in bot-session-main → `botStopped`; Pause: afterBotPaused step; Delete: `forgetBotLinks` delete effect.
+- Stop: `botTurnIntents.onIntent("stopping")` in bot-session-main → `botStopped`; Pause: afterBotPaused step; Delete: `stopDeletedBotChats` delete effect (stops chats, keeps links so the approval ceiling survives). Review fixes: place ids must match exactly (no trim); `send` follows the list and Ask rule; Ask each time is `explicitOnly` in every mode; ending turns (`routine:chatdone:`) get no routine notepad, task id or go-ahead; Profile list refetches while any chat works.
+
+## PR 4 (branch feature/bots-start-chats-4-desktop-ui)
+
+- Lineage labels `startedByLabel`/`fromLeadLabel` (chat-lineage.ts) used by chat-pane header (button → botChatPath) and chat-sidebar (useBots enabled only when a bot-started chat exists).
+- Profile dialog lists Chats it started via `bots:startedChats` / `bots:stopStartedChat` (child-chats-main `botStartedChats`, `stopBotStartedChat`); root-view invalidates `["bot-started-chats"]` on `chats:child-chats-changed`.
+- No Playwright spec; native clients don't read startedBy.
