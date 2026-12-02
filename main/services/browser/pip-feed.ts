@@ -123,3 +123,76 @@ export class PipFeed {
       });
   }
 }
+
+export interface PipSchedulingLeaseOptions {
+  /** Whether the Picture in Picture window is visible and not minimized. */
+  isViewing(): boolean;
+  /** Disables background throttling on the source tab and returns its release callback. */
+  acquireTab(): () => void;
+  /** Keeps a hidden source tab attached to its host window and returns its release callback. */
+  acquireHost(): () => void;
+  /** Updates background throttling on the Picture in Picture window itself. */
+  setWindowBackgroundThrottling(allowed: boolean): void;
+  /** Resumes painting queued frames once the preview becomes visible again. */
+  onResume?(): void;
+}
+
+/**
+ * Holds the source tab's throttling exception and host attachment only while
+ * the Picture in Picture window is visible and not minimized. Minimizing or
+ * hiding the preview releases both so Chromium can resume host-window
+ * compositor throttling until the preview is restored.
+ */
+export class PipSchedulingLease {
+  private active = false;
+  private synced = false;
+  private disposed = false;
+  private releaseTab: (() => void) | undefined;
+  private releaseHost: (() => void) | undefined;
+
+  constructor(private readonly options: PipSchedulingLeaseOptions) {}
+
+  get isActive(): boolean {
+    return this.active;
+  }
+
+  sync(): void {
+    if (this.disposed) return;
+    const viewing = this.options.isViewing();
+    if (viewing && !this.active) {
+      this.active = true;
+      try {
+        this.releaseTab = this.options.acquireTab();
+        this.releaseHost = this.options.acquireHost();
+        this.options.setWindowBackgroundThrottling(false);
+        this.synced = true;
+      } catch (error) {
+        this.active = false;
+        this.release();
+        throw error;
+      }
+      this.options.onResume?.();
+    } else if (!viewing && (this.active || !this.synced)) {
+      this.synced = true;
+      this.active = false;
+      this.release();
+      this.options.setWindowBackgroundThrottling(true);
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.active = false;
+    this.release();
+  }
+
+  private release(): void {
+    const tabRelease = this.releaseTab;
+    this.releaseTab = undefined;
+    tabRelease?.();
+    const hostRelease = this.releaseHost;
+    this.releaseHost = undefined;
+    hostRelease?.();
+  }
+}

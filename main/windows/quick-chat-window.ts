@@ -16,7 +16,7 @@ import type {
 import { configStore } from "../services/config-store.js";
 import { captureAnalyticsReporter } from "../services/analytics/analytics-report.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
-import { markAuxiliaryWindow } from "./auxiliary-windows.js";
+import { markAuxiliaryWindow, setAuxiliaryBackgroundThrottling } from "./auxiliary-windows.js";
 import { canPositionFloatingWindow } from "./pill-window-platform.js";
 import { getQuickChatPreloadPath, getWindowUrl } from "./window-paths.js";
 import {
@@ -110,8 +110,8 @@ async function createQuickChatWindow(): Promise<BrowserWindow> {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      // Keep active streams, approvals, and voice capture responsive while floating.
-      backgroundThrottling: false,
+      // Throttle while pre-warmed/hidden; disabled dynamically when shown.
+      backgroundThrottling: true,
     },
   });
 
@@ -136,6 +136,9 @@ async function createQuickChatWindow(): Promise<BrowserWindow> {
   window.setAlwaysOnTop(true, process.platform === "darwin" ? "floating" : "normal");
 
   loadingWindow = window;
+  window.on("hide", () => {
+    setAuxiliaryBackgroundThrottling(window, true);
+  });
   window.on("close", (event) => {
     if (!destroying) {
       event.preventDefault();
@@ -253,6 +256,7 @@ export async function showQuickChat(source: QuickChatOpenSource = "hotkey"): Pro
     const size = QUICK_CHAT_STAGE_SIZES[currentMode];
     window.setSize(size.width, size.height, false);
   }
+  setAuxiliaryBackgroundThrottling(window, false);
   window.show();
   window.focus();
   notifyQuickChatOpened(source);
@@ -269,6 +273,7 @@ export function hideQuickChat(): void {
   if (wasVisible && quickChatWindow) {
     quickChatWindow.hide();
   }
+  setAuxiliaryBackgroundThrottling(quickChatWindow, true);
   if (wasVisible || previousMode !== currentMode) {
     notifyQuickChatHidden();
   }

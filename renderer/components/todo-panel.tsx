@@ -1,5 +1,6 @@
 import { Check, Circle, ListChecks, LoaderCircle, LockKeyhole } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
+import { pauseWhenUnseen } from "../lib/offscreen-pause";
 import {
   distanceFromScrollBottom,
   isAtScrollBottom,
@@ -14,6 +15,7 @@ function taskIcon(task: TodoTaskViewV1) {
   if (task.status === "in_progress") {
     return (
       <LoaderCircle
+        ref={pauseWhenUnseen}
         className="size-3.5 animate-spin motion-reduce:animate-none"
         aria-hidden="true"
       />
@@ -233,6 +235,7 @@ export function TodoPanel({
           >
             {current ? (
               <LoaderCircle
+                ref={pauseWhenUnseen}
                 className="size-4 shrink-0 animate-spin text-accent-text motion-reduce:animate-none"
                 aria-hidden="true"
               />

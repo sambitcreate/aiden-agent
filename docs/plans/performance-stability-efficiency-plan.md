@@ -60,7 +60,7 @@ The first implementation milestone should therefore be **data safety and bounded
 | P2       | Terminal output and LLM deltas cross IPC at source cadence; terminal buffers repeatedly copy large strings                    | `main/services/terminal.ts`, `main/services/llm-client.ts`                                                       | Excess wakeups, IPC allocations, and resize churn                                                  |
 | P2       | Several realistic lists are unwindowed                                                                                        | files, review, chat/model palettes, transcript                                                                   | Large workspaces and histories degrade nonlinearly                                                 |
 
-The following remain **measurement gaps**, not validated regressions: the GPU/energy cost of the transparent vibrant window, the hidden dictation pill's disabled background throttling, real packaged startup time, KaTeX font subset value, updater cost on battery, and title-generation contention. Phase 0 decides these from traces.
+The following remain **measurement gaps** for packaged energy/Instruments verification: packaged before/after energy and WindowServer GPU traces for the `followWindow` vibrancy, dynamic auxiliary-window throttling (`pill`, `quick-chat`, `bot-bubbles`), and `ComposerContextBar` blur mitigations, real packaged startup time, KaTeX font subset value, updater cost on battery, and title-generation contention. Phase 0 decides remaining tradeoffs from packaged traces.
 
 ## Delivery principles
 
@@ -257,7 +257,7 @@ Exit gate:
 - Introduce a central lifecycle/power signal: visible, focused, minimized, locked, suspended, on battery, and low-power mode.
 - Each background owner declares behavior for every state: updater, scheduler, MCP, recognizer cache, terminal, Git/workspace watcher, Foundation Models probe, title generation, and optional Assistant work.
 - Respect the Foundation Models cache on activation; force only explicit retry or stale resume recovery.
-- Measure transparency/vibrancy, blur, dictation-pill `backgroundThrottling`, and animations as controlled A/B variants. Change them only when the energy/frame result is material and the visual/accessibility tradeoff is accepted.
+- Measure remaining transparency/vibrancy (`visualEffectState: "followWindow"` vs opaque), blur, and animation tradeoffs as controlled packaged A/B variants; keep visual/accessibility regressions gated on material energy/frame wins.
 - Run 30–60 minute AC/battery soaks for foreground, blurred, minimized, background, streaming, voice, terminals, MCP, and sleep/wake.
 - Add crash, disk-full, offline, hung-helper, process-exit, and quit-under-load chaos scenarios to release verification.
 

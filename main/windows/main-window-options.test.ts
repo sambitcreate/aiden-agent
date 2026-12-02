@@ -9,6 +9,7 @@ test("macOS keeps Aiden's inset transparent window treatment", () => {
   assert.equal(options.titleBarStyle, "hiddenInset");
   assert.equal(options.transparent, true);
   assert.equal(options.vibrancy, "sidebar");
+  assert.equal(options.visualEffectState, "followWindow");
   assert.deepEqual(options.trafficLightPosition, { x: 14, y: 20 });
   assert.equal(windowChromeFromArgv(options.webPreferences?.additionalArguments ?? []), "mac");
 });

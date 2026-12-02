@@ -169,28 +169,43 @@ function cacheLifetime(ms: number): string {
 export function PromptCacheTimer({
   cache,
   initialNow,
+  active = true,
 }: {
   cache: PromptCacheWindowV1;
   initialNow?: number;
+  /** False while the context card or tab is hidden so the 1 s clock stays idle. */
+  active?: boolean;
 }) {
   const expiresAt = cache.lastRequestAt + cache.ttlMs;
   const [clock, setClock] = React.useState(() => Date.now());
+  const [documentVisible, setDocumentVisible] = React.useState(
+    () => typeof document === "undefined" || document.visibilityState !== "hidden",
+  );
+  React.useEffect(() => {
+    if (initialNow !== undefined || !active || typeof document === "undefined") return;
+    const syncVisibility = () => setDocumentVisible(document.visibilityState !== "hidden");
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => document.removeEventListener("visibilitychange", syncVisibility);
+  }, [active, initialNow]);
   const now = initialNow ?? clock;
   const remaining = Math.max(0, Math.min(cache.ttlMs, expiresAt - now));
+  const running = initialNow === undefined && active && documentVisible;
   React.useEffect(() => {
     // Ticks against the wall clock until the cache lapses; nothing else drives
-    // this. A new window re-reads the clock first, so one that arrives already
-    // lapsed never shows the time left from an earlier render.
-    if (initialNow !== undefined) return;
-    setClock(Date.now());
-    if (expiresAt <= Date.now()) return;
+    // this. A new window or resumed surface re-reads the clock first, so one
+    // that arrives already lapsed never shows the time left from an earlier render.
+    if (!running) return;
+    const currentNow = Date.now();
+    setClock(currentNow);
+    if (expiresAt <= currentNow) return;
     const timer = window.setInterval(() => {
       const current = Date.now();
       setClock(current);
       if (current >= expiresAt) window.clearInterval(timer);
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [expiresAt, initialNow]);
+  }, [expiresAt, running]);
   const lapsed = remaining === 0;
   const low = !lapsed && remaining <= 60_000;
   return (
@@ -271,6 +286,7 @@ export function ContextBreakdown({
   compacting = false,
   layout = "card",
   now,
+  active = true,
 }: {
   pressure: ChatContextPressureV1;
   /** A compaction is running for this chat right now. */
@@ -279,6 +295,8 @@ export function ContextBreakdown({
   layout?: "card" | "panel";
   /** Clock seed for the prompt cache countdown; defaults to the current time. */
   now?: number;
+  /** False while the surface is collapsed or hidden; pauses the prompt cache timer. */
+  active?: boolean;
 }): React.JSX.Element {
   const percent = contextPressurePercent(pressure);
   const approaching = contextApproaching(pressure, compacting);
@@ -374,7 +392,7 @@ export function ContextBreakdown({
       ))}
 
       {pressure.promptCache ? (
-        <PromptCacheTimer cache={pressure.promptCache} initialNow={now} />
+        <PromptCacheTimer cache={pressure.promptCache} initialNow={now} active={active} />
       ) : null}
 
       <ContextStatus role="note" warning={approaching} className="mt-3">

@@ -318,6 +318,16 @@ void app
         pipWindow.minimize();
         await minimizedPip;
         await new Promise((resolve) => setTimeout(resolve, 300));
+        assert.equal(
+          wc.getBackgroundThrottling(),
+          true,
+          "minimized preview releases the hidden tab",
+        );
+        assert.equal(
+          owner.contentView.children.includes(tab.view),
+          false,
+          "minimized preview detaches the hidden tab",
+        );
         const paintedWhileMinimized = await paintsOver(1_000);
         assert.equal(paintedWhileMinimized, 0, "a minimized preview paints nothing");
         const restoredPip = new Promise<void>((resolve) =>
@@ -328,8 +338,38 @@ void app
         console.error("[throttling] recording beside picture in picture");
         await native.startRecording(tab, 10);
         const paintedWhileRecording = await paintsOver(1_000);
+        const minimizedPipWhileRecording = new Promise<void>((resolve) =>
+          pipWindow.once("minimize", () => resolve()),
+        );
+        pipWindow.minimize();
+        await minimizedPipWhileRecording;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        assert.equal(
+          wc.getBackgroundThrottling(),
+          false,
+          "minimized preview keeps recording throttling active",
+        );
+        assert.ok(
+          owner.contentView.children.includes(tab.view),
+          "minimized preview keeps hidden tab attached while recording",
+        );
         const pipVideo = await native.stopRecording(tab);
         assert.ok(pipVideo.sizeBytes > 16, "a recording beside the preview still produces video");
+        assert.equal(
+          wc.getBackgroundThrottling(),
+          true,
+          "stopping recording while preview is minimized restores throttling",
+        );
+        assert.equal(
+          owner.contentView.children.includes(tab.view),
+          false,
+          "stopping recording while preview is minimized detaches hidden tab",
+        );
+        const restoredAfterRecording = new Promise<void>((resolve) =>
+          pipWindow.once("restore", () => resolve()),
+        );
+        pipWindow.restore();
+        await restoredAfterRecording;
         const paintedAfterRecording = await paintsOver(1_000);
         assert.ok(
           paintedWhileRecording >= 1 && paintedAfterRecording >= 1,

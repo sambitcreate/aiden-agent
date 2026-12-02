@@ -9,6 +9,7 @@ import {
 } from "../shared/chat-copy-contract";
 import { Button, Callout, Dialog, Text, Textarea } from "./ui";
 import { Markdown } from "./markdown";
+import { pauseWhenUnseen } from "../lib/offscreen-pause";
 import { cn } from "../lib/ui-utils";
 
 export interface ForkSummaryCardProps {
@@ -40,6 +41,7 @@ export function ForkSummaryCard({
         <div className="flex items-center justify-between gap-3">
           <span className="flex min-w-0 items-center gap-2">
             <Loader2
+              ref={pauseWhenUnseen}
               aria-hidden="true"
               className="size-3.5 shrink-0 animate-[spin_1.5s_linear_infinite] text-tertiary motion-reduce:animate-none"
             />

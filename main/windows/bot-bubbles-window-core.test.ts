@@ -16,6 +16,7 @@ import {
   growTargetRect,
   overlayIgnoresMouse,
   releaseOverlayFocus,
+  shouldDisableOverlayBackgroundThrottling,
   windowRectToOverlay,
 } from "./bot-bubbles-window-core.js";
 
@@ -47,6 +48,7 @@ test("the overlay page is isolated, can't take focus from other apps, and covers
   assert.equal(options.webPreferences.nodeIntegration, false);
   // Heads never take keyboard focus from the app the person is in.
   assert.equal(options.focusable, false);
+  assert.equal(options.webPreferences.backgroundThrottling, true);
   // Click-through needs a see-through window over exactly the work area.
   assert.equal(options.transparent, true);
   assert.deepEqual(
@@ -245,4 +247,52 @@ test("zoom shortcuts are recognised, typing is not", () => {
   assert.equal(isZoomShortcut(key("0")), true);
   assert.equal(isZoomShortcut(key("=", false)), false);
   assert.equal(isZoomShortcut(key("a")), false);
+});
+
+test("overlay background throttling is disabled only during open chat, interaction, drag, or transitions", () => {
+  assert.equal(
+    shouldDisableOverlayBackgroundThrottling({
+      hasOpenChat: false,
+      interactive: false,
+      dragging: false,
+      transitionActive: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldDisableOverlayBackgroundThrottling({
+      hasOpenChat: true,
+      interactive: false,
+      dragging: false,
+      transitionActive: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldDisableOverlayBackgroundThrottling({
+      hasOpenChat: false,
+      interactive: true,
+      dragging: false,
+      transitionActive: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldDisableOverlayBackgroundThrottling({
+      hasOpenChat: false,
+      interactive: false,
+      dragging: true,
+      transitionActive: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldDisableOverlayBackgroundThrottling({
+      hasOpenChat: false,
+      interactive: false,
+      dragging: false,
+      transitionActive: true,
+    }),
+    true,
+  );
 });

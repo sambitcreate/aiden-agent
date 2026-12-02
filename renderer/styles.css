@@ -862,6 +862,10 @@
 :root[data-reduce-motion="true"] .device-record-indicator[data-recording] .device-record-dot {
   animation: none;
 }
+:root[data-document-hidden] .device-record-indicator[data-recording] .device-record-dot,
+.device-record-indicator[data-offscreen] .device-record-dot {
+  animation-play-state: paused !important;
+}
 :root[data-reduce-motion="true"] .device-event-log-chevron {
   transition: none;
 }
@@ -1259,6 +1263,10 @@
 :root[data-reduce-motion="true"] .browser-chrome[data-loading="true"]::after {
   animation: none;
   opacity: 0.55;
+}
+:root[data-document-hidden] .browser-chrome[data-loading="true"]::after,
+.browser-chrome[data-offscreen][data-loading="true"]::after {
+  animation-play-state: paused !important;
 }
 
 @theme inline {
@@ -1669,6 +1677,11 @@ body {
 .composer-context-collapse[data-collapsed="true"] > .composer-context-content {
   opacity: 0;
   transform: translateY(8px);
+}
+
+.composer-context-collapse[data-collapsed="true"] .composer-context-content * {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 :root[data-reduce-motion="true"] .composer-context-collapse,
@@ -5100,4 +5113,35 @@ textarea {
 }
 :root[data-reduce-motion="true"] .live-outline {
   animation: none !important;
+}
+
+:root[data-document-hidden] .live-outline,
+:root[data-document-hidden] .live-outline-glow {
+  animation-play-state: paused !important;
+}
+
+:root[data-document-hidden]
+  :is(
+    .animate-spin,
+    .animate-pulse,
+    .motion-safe\:animate-spin,
+    .motion-safe\:animate-pulse,
+    .animate-\[spin_1\.5s_linear_infinite\]
+  ),
+:is(
+  .animate-spin,
+  .animate-pulse,
+  .motion-safe\:animate-spin,
+  .motion-safe\:animate-pulse,
+  .animate-\[spin_1\.5s_linear_infinite\]
+)[data-offscreen],
+[data-offscreen]
+  :is(
+    .animate-spin,
+    .animate-pulse,
+    .motion-safe\:animate-spin,
+    .motion-safe\:animate-pulse,
+    .animate-\[spin_1\.5s_linear_infinite\]
+  ) {
+  animation-play-state: paused !important;
 }

@@ -2162,7 +2162,12 @@ function EnvironmentPanelSurface({
         onUrl={openBrowserUrl}
       />
     ),
-    context: () => <ChatContextPanel details={panel.contextDetails} />,
+    context: () => (
+      <ChatContextPanel
+        details={panel.contextDetails}
+        active={presented && panel.tab === "context"}
+      />
+    ),
     artifacts: () =>
       mountedLazyTabsRef.current.has("artifacts") ? (
         <React.Suspense fallback={null}>
@@ -2562,7 +2567,13 @@ export function QuickViewCards({ workspace, live }: { workspace: Workspace; live
         onSelect: () => panel.showTools("context"),
         disabled: toolsBlocked,
       },
-      children: pressure ? <ContextBreakdown pressure={pressure} compacting={compacting} /> : null,
+      children: pressure ? (
+        <ContextBreakdown
+          pressure={pressure}
+          compacting={compacting}
+          active={live && Boolean(layout.expanded.context)}
+        />
+      ) : null,
     },
     subagents: {
       summary: subagentSummary.secondary,

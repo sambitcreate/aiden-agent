@@ -112,6 +112,11 @@
   animation: bot-bubble-ring-turn 1.1s linear infinite;
 }
 
+.bot-bubble-ring[data-offscreen],
+:root[data-document-hidden] .bot-bubble-ring {
+  animation-play-state: paused !important;
+}
+
 @keyframes bot-bubble-ring-turn {
   to {
     rotate: 1turn;

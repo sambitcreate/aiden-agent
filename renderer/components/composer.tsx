@@ -3232,7 +3232,8 @@ export function Composer({
             <ComposerContextBar mode={contextChips.barMode} inputRef={inputRef}>
               <div
                 className={cn(
-                  "relative z-0 mx-3 flex min-w-0 items-center gap-0.5 rounded-t-xl bg-context-bar px-1.5 backdrop-blur-md transition-[padding,min-height] duration-200 ease-out",
+                  "relative z-0 mx-3 flex min-w-0 items-center gap-0.5 rounded-t-xl bg-context-bar px-1.5 transition-[padding,min-height] duration-200 ease-out",
+                  contextChips.barMode !== "hidden" && "backdrop-blur-md",
                   contextChips.barMode === "summary"
                     ? "min-h-7 pb-1.5 pt-0.5"
                     : "min-h-8 pb-2 pt-1",
@@ -3350,7 +3351,12 @@ export function Composer({
               mode={autoHideContext && hasMessages ? "hidden" : "full"}
               inputRef={inputRef}
             >
-              <div className="relative z-0 mx-3 flex min-h-8 min-w-0 items-center gap-0.5 rounded-t-xl bg-context-bar px-1.5 pb-2 pt-1 backdrop-blur-md">
+              <div
+                className={cn(
+                  "relative z-0 mx-3 flex min-h-8 min-w-0 items-center gap-0.5 rounded-t-xl bg-context-bar px-1.5 pb-2 pt-1",
+                  !(autoHideContext && hasMessages) && "backdrop-blur-md",
+                )}
+              >
                 {remoteContext}
               </div>
             </ComposerContextBar>
