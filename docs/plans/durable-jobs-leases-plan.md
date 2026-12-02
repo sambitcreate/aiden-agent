@@ -1,23 +1,25 @@
-# Durable Bot and chat runs — OpenMuse adoption
+# Durable chat runs & leases — OpenMuse adoption
 
-Status: PR 1 foundation merged in [PR #243](https://github.com/sambitcreate/aiden-agent/pull/243) on 2026-09-26 and shipped in 0.50.0; production Bot runtime, desktop controls and Remote/native rollout remain pending. Implementation authorized in the follow-up request.
-Verified: 2026-09-23. Priority: P0.
+Status: PR 1 SQLite ledger foundation merged in [PR #243](https://github.com/sambitcreate/aiden-agent/pull/243) on 2026-09-26 (`v0.50.0`, `main/services/durable-jobs/`, unwired in production). **Bot slice superseded:** Bots subsequently moved onto Pi Durable (`@earendil-works/pi-durable` in `main/services/bot-runtime/`; see `.memory/bots.md` and `docs/cli-durable-bots.md`), with remaining suspendable Bot approvals/hooks/hand-offs tracked in [`upstream-week-2026-11-11-plan.md`](upstream-week-2026-11-11-plan.md) (W3). **Remaining undecided scope:** whether to wire this unwired SQLite ledger for **ordinary workspace chats** (or retire `main/services/durable-jobs/`).
+Originally verified: 2026-09-23 (reconciled with `docs/plans/README.md` on 2026-11-30).
 
-Adopt OpenMuse's SQL ownership leases and durable controls for **Mac-owned Bot/chat runs**, using SQLite around Aiden's existing Pi runtime. Start with accepted Bot chat turns, then regular workspace chats. Do not add Comfy, image-generation workflows, or Design integration in this scope.
+Original design goal (preserved for reference on the unwired ledger and any future workspace-chat wiring): adopt OpenMuse's SQL ownership leases and durable controls for **Mac-owned chat runs**, using SQLite around Aiden's existing Pi runtime, without adding Comfy, image-generation workflows, or Design integration.
 
 A run is one accepted user request, potentially spanning several model/tool steps. It is not the whole conversation, a scheduled-task definition, a subagent, or an SSE connection. Keep `jobId`, user-message ID, logical turn ID, execution-attempt ID, Pi operation IDs and delivery stream IDs distinct and durably linked.
 
 **Main finding:** Aiden already has durable sessions, remote request/delivery receipts, generation ownership, effect evidence and conservative no-replay recovery. The missing layer is a SQL claim for accepted work, durable lifecycle/control state and an explicit recovery decision. This should wrap existing runtime authority, not replace it.
 
-## Evidence and scope
+## Evidence and scope (historical 2026-09-23 research baseline)
 
 - Aiden local HEAD and remote default HEAD both resolved to [`7a4d9d0bde09d9dbe81b38d2611ac29dc848ee62`](https://github.com/sambitcreate/aiden-agent/tree/7a4d9d0bde09d9dbe81b38d2611ac29dc848ee62).
 - OpenMuse default tip is [`8c09be01b4114e76ec9fbc5df337e85f5e010b7d`](https://github.com/CopilotKit/openmuse/tree/8c09be01b4114e76ec9fbc5df337e85f5e010b7d), unchanged from the [prior Notion research](https://app.notion.com/p/3e480314a1c48117bb64fdf5bf4027d3). Read that memo first and verified the relevant code against tip. The suggested local mirror was not found in the searched project/Codex directories.
-- User scope correction: focus on Bots and chats now. Comfy/Design/image workflow integration is excluded, not a prerequisite or a follow-up deliverable in this plan.
+- Historical 2026-09-23 scope note: originally focused on Bots and chats while excluding Comfy/Design/image workflow integration. The Bot slice was subsequently superseded by Pi Durable (`@earendil-works/pi-durable`; see **Current status and remaining scope** below).
 - Research was source-only. Follow-up implementation adds the isolated ledger/service/worker and fake-runtime tests, including SIGKILL after a committed dispatch marker. No production bootstrap, real provider/tool execution or native device testing. Optional OpenCode/Hermex audits were unnecessary for this lease decision.
 - Source keys below resolve to immutable URLs at the end. New paths/APIs are proposals.
 
-## Gap analysis
+## Gap analysis (historical 2026-09-23 baseline)
+
+Preserved for historical context on the unwired PR 1 ledger; Bot-specific items below are superseded by Pi Durable and do not apply to future workspace-chat wiring.
 
 | OpenMuse mechanism | Aiden today, verified at tip | Proposed Aiden shape / file/API hints |
 | --- | --- | --- |
@@ -40,25 +42,22 @@ OpenMuse nuances: the three selected runs are awaited as one tick batch, not a c
 - SQLite admission/control receipts, one unresolved run per chat, distinct execution attempts, bounded events, private files, CAS claims and explicit expired-owner fencing. Pi effects remain behind a trusted runtime evidence port, with no duplicate effect store.
 - The lease clock retains a durable high-water mark even when a stale mutation is rejected. Control revocation invalidates old callbacks; a live predecessor must settle through the runtime port before takeover. Failed settlement retains the unresolved reservation.
 - Local validation: 71 focused tests passed, including two-connection contention, corruption/write-failure preservation, control/Stop recovery, unknown parent/child effects, resumed-head mismatch and real SIGKILL/reopen. Type-check, lint, 16 CI registry/routing tests and diff whitespace validation passed.
-- Registered in `test:durable-jobs`, full `npm test` and the CI core-git lane. Existing changed-area routing runs all affected platform checks. No Remote DTO/event or transcript UI changes; native feature integration and physical acceptance are explicitly pending.
+- Registered in `test:durable-jobs`, full `npm test` and the CI core-git lane. Existing changed-area routing runs all affected platform checks. No Remote DTO/event or transcript UI changes; any Remote/native feature integration and physical acceptance were out of scope for PR 1.
 - Review corrections: shutdown/lease-loss preserves authoritative recovery; checkpoint hashes use canonical field order; admission/control capacity counts unresolved work while terminal receipts remain retained for deduplication. Disk/history compaction is deferred and must preserve receipts before any production retention feature.
 - Pre-dispatch checkpoint recovery requires an exact stored session/head match. Missing SQL checkpoint evidence remains needs-attention; production recovery must prove the original input/head binding before extending this path.
-- Foundation tests do not establish real managed Pi continuation. Real Bot ingress (including Telegram), durable Stop/approval hooks, production-store lifecycle, packaged restart and native control gates remain PR 2/3 work.
+- Foundation tests do not establish real managed Pi continuation. Any future production wiring for workspace chats still requires real managed-runtime continuation, durable Stop/approval hooks, production-store lifecycle, and packaged restart gates — plus Remote/native control gates only if the optional Remote/native follow-up is chosen.
 
-## Recommended first product slice
+## Current status and remaining scope
 
-**Durable accepted Bot chat turns, through the existing Mac chat runtime.** Reuse the canonical Bot chat, provider/model binding and Full/Custom policy. Do not add a second Bot chat, a new agent loop, or a new workflow editor. Ordinary workspace chats follow after the same ownership invariants pass. Their current behavior stays unchanged in the first slice.
+The original plan proposed starting with accepted Bot chat turns (PR 2 Bot runtime integration and desktop controls, PR 3 Remote and native Bot controls) before extending the same ownership invariants to ordinary workspace chats. **That Bot-first rollout has been superseded:** durable Bot execution, restarts, and Remote/CLI projection now run on `@earendil-works/pi-durable` (`main/services/bot-runtime/`), and the remaining suspendable Bot approvals/hooks/hand-offs are tracked in [`upstream-week-2026-11-11-plan.md`](upstream-week-2026-11-11-plan.md) (W3).
 
-The product promise is concrete: once the Mac acknowledges a Bot request, its run record and input survive; the user can see whether it is queued, running, paused, interrupted, finished or needs review. Pre-dispatch work can recover automatically. Work already executing resumes only from verified durable evidence, and never after an explicit Stop without an explicit user action.
+What remains undecided in this plan is **ordinary workspace-chat durability**:
 
-Initial scope is one outstanding run per Bot chat, no durable multi-message queue. A paused/interrupted/unknown run retains the chat reservation until resumed or explicitly closed/cancelled; the UI directs the user to that run instead of silently starting another turn. A completed or cancelled run releases admission after runtime settlement. This avoids resuming an old run against a newer conversation head. Existing Bot tools remain governed by existing policy; resumability is conditional, not a promise that every tool can be suspended.
+1. **Completed (unwired) — PR 1 ledger and recovery decision contract.** SQLite store/service/worker (`main/services/durable-jobs/{contract,store,service,worker}.ts`, `renderer/shared/durable-jobs.ts`) with a fake managed-runtime port; accepted-input/run mapping, claims/fences, controls, and deterministic crash tests. Merged in PR #243; no production bootstrap, public API, UI, or changed send behavior.
+2. **Superseded — Bot runtime & Remote Bot integration (originally PRs 2–3).** Replaced by Pi Durable (`@earendil-works/pi-durable`). Do not wire `main/services/durable-jobs/` into Bots.
+3. **Undecided — Ordinary workspace-chat wiring (or ledger retirement).** Decide whether to wire `main/services/durable-jobs/` into ordinary workspace chats (desktop controls + optional Remote/native snapshots/controls, using the invariants, recovery classifier, and acceptance criteria below) or retire the unwired ledger if workspace chats adopt another durability layer. Cron and subagent ownership migrations remain excluded.
 
-Stage the work as small PRs:
-
-1. **PR 1 — ledger and recovery decision contract.** SQLite store/service/worker with a fake managed-runtime port; accepted-input/run mapping, claims/fences, controls and deterministic crash tests. No production startup, public API, UI or changed send behavior. Implementer prompt below.
-2. **PR 2 — Bot runtime integration and desktop controls.** Route eligible Bot admissions through the ledger, create a Mac run owner, bridge input/transcript/Pi receipts, and add pause/interrupt/recovery hooks to the existing managed runtime. Add the compact Bot/chat run detail and honest unavailable-resume reasons. Gate release on actual restart and tool-effect tests; a fake worker is not product acceptance.
-3. **PR 3 — Remote + native controls.** Update Remote v1 capabilities/DTOs/events and both Swift/Kotlin clients. Existing mobile Bot sends must join the same admission owner, not a parallel path. Until native controls land, do not advertise complete On The Go durable-run support. Preserve older-client stream Stop behavior throughout.
-4. **Later, within this feature family:** ordinary workspace-chat admission using its existing scope/permissions, only after Bot gates pass. Cron and subagent ownership migrations remain excluded.
+If workspace-chat wiring proceeds, the concrete product promise and invariants remain: once the host acknowledges a chat request, its run record and input survive; the user can see whether it is queued, running, paused, interrupted, finished, or needs review. Pre-dispatch work can recover automatically; work already executing resumes only from verified durable evidence, and never after an explicit Stop without an explicit user action. Initial scope stays one outstanding run per chat (no durable multi-message queue), preserving existing workspace scope/permissions and releasing admission only after runtime settlement.
 
 ## SQLite and Mac ownership
 
@@ -68,7 +67,7 @@ Use WAL, foreign keys, `synchronous=FULL`, short `BEGIN IMMEDIATE` transactions,
 
 | Table | Minimum contract |
 | --- | --- |
-| `jobs` | Version, job ID, profile/host scope, Bot/workspace/chat IDs, stable accepted input/message/turn IDs, provider/model binding references, state/phase/reason, desired control, public revision, timestamps, lease ID/owner/until and monotonic fence. |
+| `jobs` | Version, job ID, profile/host scope, workspace/chat IDs (the merged unwired PR 1 `DurableJobInput` still carries a legacy `botId` field from before the Bot slice was superseded by Pi Durable; workspace-chat wiring should remove or make it optional rather than using it for Bots), stable accepted input/message/turn IDs, provider/model binding references, state/phase/reason, desired control, public revision, timestamps, lease ID/owner/until and monotonic fence. |
 | `job_attempts` | Execution-attempt ID, job ID, linked stream and Pi operation IDs, start/end/outcome. Lease reacquisition/reconciliation is not itself a fresh model attempt. |
 | `job_checkpoints` | Exact Pi session/head revision, transcript/input receipt, referenced effect operations, child-run references and checkpoint kind/version. No copied provider credentials or second transcript. |
 | `job_controls` | Actor/resource/action, idempotency key + request digest, expected revision and durable response. Control admission and job state change commit together. |
@@ -76,7 +75,7 @@ Use WAL, foreign keys, `synchronous=FULL`, short `BEGIN IMMEDIATE` transactions,
 
 Pi effect storage remains authoritative for tool effects. **Do not introduce a second independently writable SQL effect ledger for the same tool call.** The job holds references and conservative recovery classification. Preserve required referenced evidence until the run has been resolved; if effect/session evidence is missing, fail closed. A future migration would need its own atomic ownership handoff and is not proposed here.
 
-Claim eligible work with SQL CAS and increment the fence. Heartbeat, checkpoint and completion require exact lease/fence and unexpired ownership. Public revisions change on lifecycle/control changes, not heartbeats. The same per-chat reservation must constrain desktop, Remote and any other ingress to that Bot chat, including Telegram; unsupported ingress fails busy rather than bypassing ownership. Do not make Telegram's existing memory queue durable incidentally.
+Claim eligible work with SQL CAS and increment the fence. Heartbeat, checkpoint and completion require exact lease/fence and unexpired ownership. Public revisions change on lifecycle/control changes, not heartbeats. The same per-chat reservation must constrain desktop, Remote, and any other ingress to that ordinary workspace chat; unsupported ingress fails busy rather than bypassing ownership. (Historical note: Bot chats and Telegram ingress were originally scoped here, but Bots now run on Pi Durable — see [`upstream-week-2026-11-11-plan.md`](upstream-week-2026-11-11-plan.md) W3 — and must not be wired to this ledger.)
 
 Both durable lease and existing runtime/turn admission must agree. During a live-process stall, lease expiry must not launch a second runtime while the predecessor can still mutate tools or the Pi journal: revoke, abort and settle/quarantine the old owner first. A DB fencing token does not fence the existing JSONL/effect stores or external tools by itself. In production retain one main-process execution authority; use two DB connections to prove claims, not to imply multi-process Pi execution support.
 
@@ -86,7 +85,7 @@ Closing a chat, renderer or phone connection does not cancel accepted work. Desk
 
 SQLite and the chat/Pi stores cannot share one transaction. Define a recoverable commit sequence before wiring Send:
 
-1. Main authenticates the caller, resolves Bot/chat/provider policy, checks the current chat revision and stages bounded input/attachments under existing private storage rules.
+1. Main authenticates the caller, resolves workspace/chat/provider policy, checks the current chat revision and stages bounded input/attachments under existing private storage rules.
 2. Persist `admitting` run with stable job/message/turn IDs and request idempotency record. Do not call the provider yet. Any accepted receipt names this stable run, even if response delivery fails.
 3. Reuse `chat-append-commit.ts` reconciliation to append exactly that message ID. After a crash, inspect the durable chat for that ID rather than appending a new copy. Retain attachment references until admission resolves.
 4. Record the append receipt and move to queued. Worker claims and revalidates policy/session ownership before invoking the existing managed generation path. Persist execution-start intent before provider dispatch.
@@ -115,9 +114,9 @@ Initial states: `admitting`, `queued`, `running`, `pause_requested`, `paused`, `
 
 | Control | Required semantics |
 | --- | --- |
-| Composer **Stop response** | Existing exact-stream/turn interrupt API and authorization. If that turn belongs to a durable run, runtime settlement records interrupted/user_stop. It does not cancel the Bot, all chat runs, schedules or unrelated work. No automatic retry or reclaim restarts the stopped turn. |
+| Composer **Stop response** | Existing exact-stream/turn interrupt API and authorization. If that turn belongs to a durable run, runtime settlement records interrupted/user_stop. It does not cancel all chat runs, schedules, or unrelated workspace work. No automatic retry or reclaim restarts the stopped turn. |
 | **Pause run** | Durable run intent. Before dispatch, pause immediately; while active, stop before the next provider/tool admission and settle at a verified durable boundary. Show pause requested until safe. An in-flight mutating tool may finish; never label it suspended just because its signal was aborted. |
-| **Resume run** | Only safe paused/interrupted boundaries; current run revision, chat head, Bot policy, audience, provider/model and tool configuration must revalidate. New delivery stream/attempt may be needed; keep the same job and user input. No duplicated user message or original-prompt replay. |
+| **Resume run** | Only safe paused/interrupted boundaries; current run revision, chat head, workspace/chat policy, audience, provider/model and tool configuration must revalidate. New delivery stream/attempt may be needed; keep the same job and user input. No duplicated user message or original-prompt replay. |
 | **Cancel run** | Terminal intent to stop continuation, separate from interrupting one attempt. Abort the linked active attempt through current runtime authority, settle its effects, and preserve history/results. Unknown tool outcomes remain needs-attention even if future execution is cancelled. |
 | **Retry failed run** | Explicit new attempt only with proof that repeating the failed step is safe. Never resets unknown effects. Explain potential new inference cost; no silent model-request retries after ambiguous failure. |
 | Tool/approval/input wait | Persist the wait identity; hold no unnecessary execution slot/lease while parked. Approval/input routes retain existing authority and idempotency. On reply, reacquire and revalidate. Pause/Stop/cancel invalidates stale continuation grants without granting or losing an already executed effect. |
@@ -126,9 +125,9 @@ A lease reaper must honor persisted user intent. Resume and cancel use expected 
 
 Pause/Stop also need a durable interruption receipt before the system treats the interrupt as fully acknowledged; add it at the owning runtime boundary, not by converting the composer into a generic job-control caller. A crash after acknowledged Stop must not requeue the linked turn. Keep existing immediate abort responsiveness while failing closed if the receipt cannot be persisted.
 
-## Remote and native shape
+## Remote and native shape (optional workspace-chat follow-up)
 
-New negotiated feature `durable-chat-runs-v1`, with proposed `jobs:read` / `jobs:control` capabilities; preserve pairing/TLS/SPKI and existing workspace/Bot ACLs. Do not silently upgrade a paired read-only device. Remote creation stays through the existing authenticated Bot-turn submission, augmented with an additive durable `jobId` receipt for capable clients. No generic arbitrary-job creation endpoint.
+If Remote and native controls are added for ordinary workspace chats, introduce a negotiated feature `durable-chat-runs-v1`, with proposed `jobs:read` / `jobs:control` capabilities; preserve pairing/TLS/SPKI and existing workspace/chat ACLs. Do not silently upgrade a paired read-only device. Remote creation stays through the existing authenticated workspace-chat turn submission, augmented with an additive durable `jobId` receipt for capable clients. No generic arbitrary-job creation endpoint, and do not extend this path to Bot turns (which run on Pi Durable).
 
 | API under `/api/aiden/v1` | Contract |
 | --- | --- |
@@ -139,30 +138,32 @@ New negotiated feature `durable-chat-runs-v1`, with proposed `jobs:read` / `jobs
 
 Do not reuse `/chats/:id/tasks`: it is read-only todo progress. Do not keep an old terminal chat stream open to represent a resumed job; map a fresh stream/attempt to the same durable run. Existing `/streams/:id/cancel` still interrupts the exact current turn, including on older clients. Reauthorize reads, controls, awaited continuations and SSE publications against revocation.
 
-Swift: extend `Networking/AidenRemoteClient.swift`, add `Models/AidenDurableJob.swift` and a compact detail in the existing Bot/chat feature. Kotlin: corresponding `networking/AidenRemoteClient.kt`, model and shared chat detail. Keep the existing transcript/composer; no forked Bot chat implementation. Task/agent progress views remain separate.
+Swift: extend `Networking/AidenRemoteClient.swift`, add `Models/AidenDurableJob.swift` and a compact detail in the existing workspace chat feature. Kotlin: corresponding `networking/AidenRemoteClient.kt`, model and shared workspace chat detail. Keep the existing transcript/composer without forking the chat implementation. Task/agent progress views remain separate, and Bot chat UI remains backed by Pi Durable.
 
 Phones cache last-known status and stable control-request identity for reconciliation only. Offline controls show Mac unavailable; no command outbox and no automatically minted replacement mutation on reconnect. Last-known job state and host availability are separate facts. The phone never owns a lease, provider loop or tool executor.
 
-For desktop, use an inline run-status entry plus detail/history in the existing chat/Environment surface. Read the mandated design references before implementation; use semantic tokens/squircle actions and accessible motion/focus. Update concise onboarding and the shipped feature-tour asset/test only when the durable capability actually ships. Do not advertise the substrate-only PR.
+For desktop, use an inline run-status entry plus detail/history in the existing workspace chat/Environment surface. Read the mandated design references before implementation; use semantic tokens/squircle actions and accessible motion/focus. Update concise onboarding and the shipped feature-tour asset/test only when the durable capability actually ships. Do not advertise the substrate-only PR.
 
-Chat/Bot/workspace deletion must use existing lifecycle services, cancel/settle or explicitly block active runs, and retain unresolved effect evidence; archive/navigation is not deletion or cancellation. Paused runs must stay reachable. Bind a run to the original ownership scope, never a reused chat/Bot ID.
+Chat and workspace deletion must use existing lifecycle services, cancel/settle or explicitly block active runs, and retain unresolved effect evidence; archive/navigation is not deletion or cancellation. Paused runs must stay reachable. Bind a run to the original workspace/chat ownership scope, never a reused chat ID.
 
-## Acceptance criteria
+## Acceptance criteria (for any future ordinary workspace-chat wiring)
 
 1. Two real SQLite connections race: exactly one claim wins. Expired owner cannot heartbeat/checkpoint/complete/append lifecycle events. Pause/cancel/reclaim races preserve the current owner and user intent.
 2. Kill/reopen before input append, after append, before/after dispatch intent, after tool-plan flush, after tool result, and after final transcript publication. One accepted input and one final result; no duplicate generation at a completed boundary.
 3. Fake external tool performs its mutation then loses its response. Restart, lease expiry, Retry and a fresh control key cause **zero repeat mutations**; run requires review. Missing effect evidence fails closed. Test pending child effects too.
 4. Durable pause before execution prevents dispatch; pause during a safe read-only run reaches an actual managed checkpoint; explicit resume uses that checkpoint without repeating the user message or completed calls. Mutating/incomplete boundaries accurately refuse resume until resolved.
 5. Stop remains exact-turn interrupt and is durably honored across crash/restart. Cancel-run cannot affect an unrelated chat/turn/schedule. Closing renderer, changing chats, disconnecting SSE or backgrounding the phone never cancels an accepted run.
-6. One runtime owns each chat. Expired SQL claim cannot start a replacement until a still-live prior runtime and non-abortable persistence settle or are quarantined. All Bot-chat ingress obeys the same reservation; no new durable multi-message queue.
-7. Provider/model/tool/permission changes, device revocation, altered session head and Bot/workspace deletion reject stale resume/control. Waiting approval/input cannot be bypassed by lease reclaim, pause or reconnect.
+6. One runtime owns each workspace chat. Expired SQL claim cannot start a replacement until a still-live prior runtime and non-abortable persistence settle or are quarantined. All ingress to that workspace chat (desktop, Remote, or other) obeys the same reservation; no new durable multi-message queue.
+7. Provider/model/tool/permission changes, device revocation, altered session head, and chat/workspace deletion reject stale resume/control. Waiting approval/input cannot be bypassed by lease reclaim, pause or reconnect.
 8. Disk full, failed dispatch/Stop receipt, DB corruption, unsupported schema and clock jumps preserve accepted work and block unsafe dispatch. Database/file permissions, production/development isolation, bounded retention and rollback/reopen are covered.
-9. Remote duplicate control, stale revision, wrong owner, denied capability, response loss and SSE-retention gaps are covered in server + Swift + Kotlin fixtures. Older clients preserve stream Stop and tolerate feature absence. Phones issue no automatic new submit after disconnect.
-10. Packaged Mac demo: accept a Bot turn, navigate away/reconnect, crash/relaunch, recover visibility, resume one proven safe boundary and reconcile a completed response. Verify interrupted/unknown states remain honest. Exercise both native controls on supported devices; compiled tests alone do not establish physical acceptance.
+9. If Remote/native controls are added: duplicate control, stale revision, wrong owner, denied capability, response loss and SSE-retention gaps are covered in server + Swift + Kotlin fixtures. Older clients preserve stream Stop and tolerate feature absence. Phones issue no automatic new submit after disconnect.
+10. Packaged Mac demo (if workspace-chat wiring proceeds): accept a workspace-chat turn, navigate away/reconnect, crash/relaunch, recover visibility, resume one proven safe boundary and reconcile a completed response. Verify interrupted/unknown states remain honest. Exercise both native controls on supported devices if Remote/native controls are added; compiled tests alone do not establish physical acceptance.
 
-Register new tests in `package.json` and applicable CI changed-area routing. PR 1: proposed `test:durable-jobs`, type-check and lint; use temporary real SQLite databases and a fake managed-runtime port. PR 2: relevant Bot/chat/effect/compaction/attachment/subagent regression suites, renderer/IPC checks and `test:onboarding` when copy changes; packaged restart validation. PR 3: `test:aiden-remote`, canonical OpenAPI/fixtures, Android `:app:testDebugUnitTest` plus applicable instrumentation and iOS `AidenOnTheGoTests` on an explicitly selected supported device per `ios/README.md`. `test:ios-release` is policy validation, not native UI acceptance. Report local, hosted and physical evidence separately.
+Register new tests in `package.json` and applicable CI changed-area routing. PR 1 (merged): `test:durable-jobs`, type-check and lint using temporary real SQLite databases and a fake managed-runtime port. Any future workspace-chat wiring PRs: relevant chat/effect/compaction/attachment/subagent regression suites, renderer/IPC checks and `test:onboarding` when copy changes; packaged restart validation; and if Remote/native controls are added, `test:aiden-remote`, canonical OpenAPI/fixtures, Android `:app:testDebugUnitTest` plus applicable instrumentation, and iOS `AidenOnTheGoTests` on an explicitly selected supported device per `ios/README.md` (`test:ios-release` is policy validation, not native UI acceptance). Report local, hosted and physical evidence separately.
 
-## Pasteable implementer prompt — scoped PR 1
+## Historical implementer prompt — scoped PR 1 (merged in PR #243)
+
+Kept verbatim for historical provenance of the unwired PR 1 ledger contract (predates moving Bots to Pi Durable; do not follow its Bot-integration references for future wiring):
 
 ```text
 Implement only PR 1 from docs/plans/durable-jobs-leases-plan.md: a Mac-owned
@@ -209,6 +210,7 @@ concrete changes and validation; do not merge/release or advertise shipped jobs.
 
 ## Explicit non-goals
 
+- Wiring `main/services/durable-jobs/` into Bots, Bot turns, or Telegram ingress (superseded by Pi Durable in `main/services/bot-runtime/`; remaining suspendable Bot work is tracked in [`upstream-week-2026-11-11-plan.md`](upstream-week-2026-11-11-plan.md) W3).
 - Comfy workflows, image-generation adapters and Design Studio integration.
 - Hermes gateway/tickets/WebUI compatibility, bot mesh or broad gateway work.
 - Expo rewrite, CopilotKit/AG-UI/Intelligence dependency or phone execution.

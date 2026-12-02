@@ -5625,7 +5625,7 @@ export const llmClient = {
             args: context.args,
             ...(calledMcp ? { connectorId: calledMcp.serverId } : {}),
           };
-          // PreToolUse hooks (docs/plans/aiden-hooks-plan.md §5): deny blocks,
+          // PreToolUse hooks (docs/hooks.md): deny blocks,
           // ask forces a card without a remember offer, and allow may only skip
           // a card a remembered approval scope could already skip.
           let hookAsk: string | undefined;

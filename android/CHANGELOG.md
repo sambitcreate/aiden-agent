@@ -4,6 +4,23 @@ Aiden On The Go for Android. Earlier Android changes are recorded in the pull re
 
 ## Unreleased
 
+- **2026-11-27 — Remote revision 71 decoding (phone direction).** Decoding and client calls only; no new screens.
+  - On a Mac that lists them, the app asks for `bot:last-active` and `bot:memory-text`, each in a call of its own after `approval:plain-words`.
+  - `GET /bots` summaries then carry `lastActiveAt` and `lastTurnEnd` (`failed` or `stopped`; an unknown ending reads as null).
+  - `memory_update` entries carry the saved `text`, which is at most 500 characters.
+  - `GET /server` names its `host`. A host the app can't read is null rather than failing the read.
+  - New client calls:
+    - keep-awake read and set (`GET`/`PATCH /server/keep-awake`)
+    - spend by Bot for the current period (`GET /spending/bots?period=current`, where a missing `limitUsd` key refuses the list)
+    - a workspace's saved pages and one page's sandboxed document
+    - `range=month` usage
+  - Run `--tests '*AidenRemotePhoneDirectionContractTest'`.
+  - Contract-test revision assertions now expect 71.
+
+- **2026-11-27 — Live voice decoding (Remote revision 72).** The app decodes the `live:voice` shapes strictly (`GET /live`, `POST /live/sessions` and its event frames) against the shared fixture, refusing any field that names a model or another audio format. It has no call screen yet, so it never asks for `live:voice`, and the Mac doesn't offer it to a phone that hasn't. Contract-test revision assertions now expect 72. Run `--tests '*AidenLiveVoiceContractTest'`.
+
+- **2026-11-27 — A run's summary.** Client-only; no Remote wire or revision change. A settled workspace reply folds its reads, edits and commands into one "Worked 2m 14s · …" line above the answer (a tap shows the steps), and the footer no longer repeats "Worked for" under it. A step waiting for approval, a question, a visual or an image stays in view. Under the chat's latest reply, a card lists the files that run edited with the lines each gained and lost, with **Review**, and **Commit** when the Mac offers `git:write`; Commit opens the Git screen's commit sheet once its review is fresh and never commits by itself. While a run streams, a status line above the composer names the task it is on and how far through the list it is, with Details for the task sheet. Run `--tests '*AidenRunSummaryTest'`.
+
 - **2026-11-27 — `bot:cards` is asked for only when offered.** The app now asks for `bot:cards` only when the host's `serverCapabilities` lists it, as iOS does, rather than whenever it announces `bot-memory-v1` or `bot-proactive-v1`. A host that refuses a `bot:*` opt-in it doesn't offer no longer fails the whole progress-grant call, so tasks, agents, questions, skills, runs and the other progress grants still arrive (`--tests '*AidenBotActivityContractTest'`). `bot:activity`, the other Bot opt-in in that call, was already gated this way. No Remote wire or revision change.
 
 - **2026-11-27 — Pair again when the server forgot this phone; refusals keep their key.** A decoded 401 `authentication_required` (the desktop or `aiden serve` no longer knows this device) now keeps the pairing and shows "Pairing required" with **Pair again**, which opens the pairing screen directly, instead of an endless Retry. A 401 whose body can't be read still reads "Computer unavailable" and can be retried. Creating a Bot that the Mac refuses with `capability_denied` keeps the ask for Try again; only a revoked or missing credential, or a changed installation, discards it. A Bot chat message refused with a 401/403 whose body can't be read keeps its idempotency key for the retry, following the cached-rejection-ledger rule; a decoded refusal such as `capability_denied` still marks it "Couldn't send" and Try again uses a new key. An unreadable 401/403 on a Bot chat's read or live feed no longer shows the no-access line, as on iOS: the chat says it is reconnecting and reopens the feed once every 1.5 seconds until the Mac answers (`--tests '*AidenBotSessionControllerTest'`). No Remote wire or revision change.

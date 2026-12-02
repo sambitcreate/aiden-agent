@@ -1,7 +1,7 @@
 // Which tools a workspace chat declares, and which calls a given turn refuses.
 //
 // A chat declares the same tools on every turn so the cached prefix holds
-// (docs/plans/prompt-cache-hit-rate.md, phase 2). What differs from turn to
+// (.memory/pi-runtime-and-prompt-cache.md). What differs from turn to
 // turn is who is there: an unattended follow-up has nobody to approve or
 // watch, a paired device cannot show some results, and inline visuals On
 // request draw only after /visualize. Those turns keep the declaration and

@@ -3,7 +3,7 @@
 Any Bot chat can shrink into a round head that stays on screen while you work
 elsewhere. Click the head and a small chat opens beside it, so you can read a
 reply, answer a question or approve an action without going back to Aiden's
-main window. Plan and decisions: [docs/plans/bot-bubbles.md](plans/bot-bubbles.md).
+main window.
 
 ## Bubbling a Bot
 

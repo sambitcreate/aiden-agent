@@ -694,6 +694,17 @@ export async function firstAidenWindow(app: ElectronApplication): Promise<Page> 
   }
   await page.waitForLoadState("domcontentloaded");
   await expect(page.locator("body")).toBeVisible();
+  // Wait for main-process startup reconciliation (openProcessStartupIpcAdmission)
+  // via a zero-side-effect IPC read so tests never mutate workspaces or invoke
+  // ElectronApplication.evaluate while main is still dynamically importing
+  // startup ESM chunks (which triggers V8's "Promise was collected" inspector
+  // failure on macOS).
+  await page.evaluate(async () => {
+    const api = (window as { aidenAPI?: { nativeTheme?: { getInfo?: () => Promise<unknown> } } }).aidenAPI;
+    if (api?.nativeTheme?.getInfo) {
+      await api.nativeTheme.getInfo();
+    }
+  });
   return page;
 }
 

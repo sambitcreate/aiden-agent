@@ -1,5 +1,5 @@
-// Transcript connect card appended by the Bot's `suggest_connection` tool
-// (docs/plans/bot-ux-simplification.md §4.7): the app's logo, its name and
+// Transcript connect card appended by the Bot's `suggest_connection` tool:
+// the app's logo, its name and
 // why, then Connect, which settles to "Connected". One shape for every case:
 // an app connected in Aiden that a Custom-access Bot leaves out still reads
 // Connect, and pressing it adds the app to this Bot (the stored grant is

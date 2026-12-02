@@ -54,7 +54,7 @@ test("changed-area classification is conservative and table-driven", () => {
     ["LICENSE", allTrue],
     ["NOTES.md", allTrue],
     [".papercuts/troubleshooting.md", allFalse],
-    [".memory/ci-efficiency.md", allFalse],
+    [".memory/ci-and-e2e.md", allFalse],
     [".memory/notes/history.md", allFalse],
     [".memory/state.json", allTrue],
     ["android/app/src/main/MainActivity.kt", select("android")],

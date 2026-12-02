@@ -23,7 +23,7 @@ function initialize(overrides: Partial<InitializeResponse> = {}): InitializeResp
     protocolVersion: 1,
     agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} }, auth: { logout: {} } },
     authMethods: [{ id: "oauth-personal", name: "Log in with Google" }],
-    // As the pinned 1.4.3 server reports it (docs/plans/antigravity-acp-spike.md).
+    // As the pinned 1.4.3 server reports it (see .memory/antigravity-runtime-pin.md).
     agentInfo: { name: "antigravity-acp", title: "Google Antigravity", version: "1.4.3" },
     ...overrides,
   };

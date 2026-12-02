@@ -75,8 +75,16 @@ enum AidenDemoBotUX {
                 "text": "Times in 24-hour format.", "status": "active", "createdAt": at,
             ],
             ["type": "memory_tidy", "id": "entry_demo_ux_6", "changeId": "learning_demo_1", "createdAt": at],
+            ["type": "memory_update", "id": "entry_demo_ux_7", "createdAt": at],
+            [
+                "type": "routine_proposal", "id": "entry_demo_ux_8", "proposalId": routineProposalId,
+                "name": "Weekly meal plan", "prompt": "Plan this week's meals and the shopping list.",
+                "label": "Every Sunday at 9:00 AM", "status": "pending", "createdAt": at,
+            ],
         ]
     }
+
+    static let routineProposalId = "4f6c2a1e-8b3d-4c5f-9a7e-0b1c2d3e4f5a"
 
     /// The card a Bot approval carries: Deny, Allow once, Always allow this tool.
     static func botApproval() -> [String: Any] {
@@ -176,21 +184,46 @@ enum AidenDemoBotUX {
             ["target": ["kind": "connector", "serverId": "calendar"], "label": "Calendar", "group": "Connected apps",
              "description": "Every tool of this app"],
         ]]))
+        func chip(_ plugin: String, _ name: String) -> [String: Any] { ["pluginId": plugin, "name": name, "iconId": plugin] }
+        // The Mac's four built-in presets (`renderer/shared/bot-presets.ts`);
+        // the Bot open in the demo was made from Chief of Staff, so its row opens it.
         responder.reply(instanceId: id, path: "/bot-presets", status: 200, json: data(["presets": [
             [
-                "id": "meal-planner", "name": "Meal planner", "subtitle": "Plans the week's meals",
-                "avatar": ["version": 1, "shape": "hex", "color": "periwinkle"], "suggestedConnections": [],
-                "suggestedRoutine": ["name": "Weekly meal plan", "label": "Every Sunday at 9:00 AM"],
-                "version": 2, "instructions": "Plan the week's meals around what I like.",
-                "sample": ["What should we eat this week?", "Here's a plan for seven dinners."],
+                "id": "chief-of-staff", "name": "Chief of Staff", "subtitle": "Keeps your week on track",
+                "avatar": ["version": 1, "shape": "hex", "color": "periwinkle"],
+                "suggestedConnections": [chip("gmail", "Gmail"), chip("google-calendar", "Google Calendar"), chip("notion", "Notion")],
+                "suggestedRoutine": ["name": "Morning brief", "label": "Weekdays at 8:00 AM"],
+                "version": 1, "instructions": "You help me stay on top of my week.",
+                "sample": ["Today: design review at 10, Priya’s draft is due at 3."], "existingBotId": botId,
             ],
             [
-                "id": "week-planner", "name": "Week planner", "subtitle": "Keeps your week in order",
-                "avatar": ["version": 1, "shape": "orb", "color": "mint"], "suggestedConnections": [],
-                "version": 3, "instructions": "Plan my week.",
-                "sample": ["What's on this week?"], "existingBotId": botId,
+                "id": "meal-planner", "name": "Meal Planner", "subtitle": "Plans meals and shopping lists",
+                "avatar": ["version": 1, "shape": "drop", "color": "peach"], "suggestedConnections": [chip("notion", "Notion")],
+                "suggestedRoutine": ["name": "Weekly meal plan", "label": "Every Sunday at 9:00 AM"],
+                "version": 2, "instructions": "You plan meals for me for the week.",
+                "sample": ["Mon: lemon chicken with rice. Tue: leftovers in wraps."],
+            ],
+            [
+                "id": "inbox-helper", "name": "Inbox Helper", "subtitle": "Sorts email and drafts replies",
+                "avatar": ["version": 1, "shape": "cloud", "color": "sky"],
+                "suggestedConnections": [chip("gmail", "Gmail"), chip("outlook-email", "Outlook")],
+                "suggestedRoutine": ["name": "Inbox wrap-up", "label": "Weekdays at 5:00 PM"],
+                "version": 1, "instructions": "You help me get through my email.",
+                "sample": ["Needs a reply (3): the landlord, Sam, the dentist."],
+            ],
+            [
+                "id": "researcher", "name": "Researcher", "subtitle": "Digs into topics and sums them up",
+                "avatar": ["version": 1, "shape": "orb", "color": "mint"], "suggestedConnections": [chip("notion", "Notion"), chip("composio", "Composio")],
+                "version": 1, "instructions": "You research topics for me.",
+                "sample": ["Short answer: yes, heat pumps save money in mild winters."],
             ],
         ]]))
+        // The suggested routine's Turn on.
+        responder.reply(
+            instanceId: id, method: "POST",
+            path: "/bots/\(botId)/routine-proposals/\(routineProposalId)/respond", status: 200,
+            json: data(["status": "accepted", "routineId": "routine_demo_meal_plan"])
+        )
     }
 }
 #endif

@@ -8,7 +8,7 @@ import { inboxTriageHold, type InboxSignals } from "./sidebar-inbox";
 import { LOCAL_SIDEBAR_HOST_ID, parseProjectOrderKey } from "./sidebar-organization";
 
 /**
- * The Inbox's triage actions (docs/plans/inbox-sidebar-plan.md, Phase 2a):
+ * The Inbox's triage actions:
  * the pure rules the sidebar's row menus, its optimistic overlay and its Undo
  * toast share. The hook that sends them is `use-inbox-triage.ts`.
  */
