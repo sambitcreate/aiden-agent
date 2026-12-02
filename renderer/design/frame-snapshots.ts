@@ -58,6 +58,8 @@ export class FrameSnapshotCache {
   private totalBytes = 0;
   /** Counts captures starting, pictures kept and pictures forgotten, in the order they happen. */
   private sequence = 0;
+  /** Bumped when the canvas hides so in-flight screen captures cannot commit occluded pixels. */
+  private captureEpoch = 0;
   /**
    * Per frame, when its picture was last kept (for a capture, when that
    * capture started) or forgotten. A capture that started before then is
@@ -150,6 +152,16 @@ export class FrameSnapshotCache {
     for (const listener of this.listeners) listener();
   }
 
+  /** Current screen-capture epoch; bumped whenever the canvas hides. */
+  currentCaptureEpoch(): number {
+    return this.captureEpoch;
+  }
+
+  /** Invalidates every in-flight screen capture so hiding the canvas cannot cache occluded pixels. */
+  invalidateInFlight(): void {
+    this.captureEpoch += 1;
+  }
+
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -160,8 +172,8 @@ export const designFrameSnapshots = new FrameSnapshotCache();
 
 /**
  * Captures `rect` of this window and keeps it as the frame's picture for
- * `version`, unless the frame's picture was forgotten, or another kept (by
- * hand, or by a capture that started later), while the capture ran.
+ * `version`, unless the frame's picture was forgotten, the canvas hid while
+ * the capture ran, or another picture was kept in the meantime.
  */
 export async function captureFrameSnapshot(
   cache: FrameSnapshotCache,
@@ -170,6 +182,7 @@ export async function captureFrameSnapshot(
   rect: Rect,
 ): Promise<string | undefined> {
   const stamp = cache.stamp(frameId);
+  const epoch = cache.currentCaptureEpoch();
   try {
     const result = await designCanvasApi.captureDesignFrame({
       x: rect.x,
@@ -178,6 +191,8 @@ export async function captureFrameSnapshot(
       height: rect.height,
     });
     if (!("dataUrl" in result)) return undefined;
+    // The canvas hid while the capture ran: its pixels may belong to the pane covering it.
+    if (cache.currentCaptureEpoch() !== epoch) return undefined;
     // The page changed under a capture that took a while: its picture is of before.
     if (!cache.set(frameId, version, result.dataUrl, stamp, "screen")) return undefined;
     return result.dataUrl;

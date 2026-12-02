@@ -440,8 +440,13 @@ function LoadedDesignCanvas({
   // Aiden's canvas_read {snapshot: true}: a picture of the canvas region, or
   // null when it is not on screen (the Chat tab of the stacked view, say).
   const visibleRef = React.useRef(visible);
+  const visibleEpochRef = React.useRef(0);
   React.useLayoutEffect(() => {
     visibleRef.current = visible;
+    if (!visible) {
+      visibleEpochRef.current += 1;
+      designFrameSnapshots.invalidateInFlight();
+    }
   }, [visible]);
   React.useEffect(
     () =>
@@ -454,9 +459,17 @@ function LoadedDesignCanvas({
           answer(null);
           return;
         }
+        const epoch = visibleEpochRef.current;
         void designCanvasApi
           .captureDesignFrame({ x: rect.x, y: rect.y, width: rect.width, height: rect.height })
-          .then((shot) => answer("dataUrl" in shot ? shot.dataUrl : null), () => answer(null));
+          .then(
+            (shot) => {
+              const stillVisible =
+                visibleRef.current && visibleEpochRef.current === epoch && document.visibilityState !== "hidden";
+              answer(stillVisible && "dataUrl" in shot ? shot.dataUrl : null);
+            },
+            () => answer(null),
+          );
       }),
     [chatId],
   );

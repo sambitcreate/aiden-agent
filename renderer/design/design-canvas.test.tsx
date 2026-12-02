@@ -12,7 +12,7 @@ import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import { useComposerTypeFocus } from "../lib/use-composer-type-focus";
 import { emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
 import { DesignCanvasRegion } from "./design-canvas-region";
-import { designFrameSnapshots } from "./frame-snapshots";
+import { captureFrameSnapshot, designFrameSnapshots } from "./frame-snapshots";
 import { designCommentTray, type DesignCommentSend } from "./comment-tray-store";
 import { useCanvasFocusRequests } from "./canvas-focus-requests";
 import { DESIGN_CANVAS_SAVE_DELAY_MS } from "./use-design-canvas";
@@ -2627,4 +2627,50 @@ test("hiding the stacked design canvas suspends live iframes without capturing o
     </QueryClientProvider>,
   );
   await waitFor(() => assert.equal(view.container.querySelectorAll("iframe").length, 1), SAVE_WAIT);
+});
+
+test("hiding the stacked design canvas while captures are in flight discards frame pixels and answers null for whole-canvas snapshots", async () => {
+  measureCanvasAt1000x800();
+  designFrameSnapshots.forget("f1");
+  const pendingCaptures: Array<(result: { dataUrl: string }) => void> = [];
+  const hero: DesignFrame = { id: "f1", kind: "file", title: "Hero", x: 0, y: 0, w: 640, h: 436, path: "design/hero.html", designWidth: 1280, pageId: "page-1", createdBy: "aiden" };
+  const { calls } = setup(canvasWith(hero), {
+    "designCanvas:capture": () =>
+      new Promise<{ dataUrl: string }>((resolve) => {
+        pendingCaptures.push(resolve);
+      }),
+    "designCanvas:snapshotAnswer": () => true,
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={600} placement="stacked" hidden={false} />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => assert.ok(view.container.querySelector("iframe")), SAVE_WAIT);
+
+  // Start both an in-flight frame screen capture and an in-flight whole-canvas snapshot while visible.
+  const frameCapture = captureFrameSnapshot(designFrameSnapshots, "f1", 0, { x: 0, y: 0, width: 640, height: 436 });
+  act(() => emitBotTestNotification("designCanvas:snapshot", { requestId: "snap-inflight", chatId: "chat-1" }));
+  await waitFor(() => assert.equal(pendingCaptures.length, 2), SAVE_WAIT);
+
+  // Hide the stacked canvas before either capture resolves (and even if it shows again before resolution, the epoch changed).
+  view.rerender(
+    <QueryClientProvider client={client}>
+      <DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={600} placement="stacked" hidden />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => assert.equal(view.container.querySelectorAll("iframe").length, 0), SAVE_WAIT);
+
+  for (const resolve of pendingCaptures) {
+    resolve({ dataUrl: "data:image/png;base64,OCCLUDED" });
+  }
+  assert.equal(await frameCapture, undefined, "in-flight frame capture must be discarded after canvas hides");
+  assert.equal(designFrameSnapshots.peek("f1", 0), undefined, "no occluded frame pixels may enter the cache");
+  await waitFor(() =>
+    assert.deepEqual(
+      calls.filter((call) => call.channel === "designCanvas:snapshotAnswer").map((call) => call.args),
+      [["snap-inflight", null]],
+    ),
+  );
 });
