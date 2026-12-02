@@ -862,3 +862,30 @@ test("Adopt dismisses any lingering app-saved toast for the workspace before sho
   await new Promise((resolve) => setTimeout(resolve, 350));
   assert.equal(screen.queryByText("2 files saved · 1 frame updated"), null);
 });
+
+test("a late Adopt reply after a workspace switch dismisses only the originating workspace's app-saved toast", async () => {
+  const view = await mount();
+  await openReady();
+  const reply = deferred<unknown>();
+  adoptReplies.push(() => reply.promise);
+  act(() => hook.confirmAdopt());
+  await settle();
+
+  act(() => {
+    toast("ws-1 saved · 1 frame updated", { id: appSavedToastId("workspace-1") });
+    toast("ws-2 saved · 1 frame updated", { id: appSavedToastId("workspace-2") });
+  });
+  assert.ok(await screen.findByText("ws-1 saved · 1 frame updated"));
+  assert.ok(await screen.findByText("ws-2 saved · 1 frame updated"));
+
+  // Switch to workspace-2 before workspace-1's Adopt finishes.
+  view.rerender(<Probe chatId="chat-2" workspaceId="workspace-2" />);
+  await settle();
+
+  await act(async () => reply.resolve(adopted(5)));
+  await settle();
+  assert.ok(await screen.findByText(ADOPTED_TEXT));
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.equal(screen.queryByText("ws-1 saved · 1 frame updated"), null, "originating workspace's save toast is dismissed");
+  assert.ok(screen.queryByText("ws-2 saved · 1 frame updated"), "replacement workspace's unrelated save toast is preserved");
+});

@@ -137,7 +137,7 @@ function refusalAt(reply: object): DesignAdoptRefusalAt | undefined {
 type Dialog = { openSeq: number; setId: string; frameId: string; appRoot: string; route: string };
 /** A success's toast in its three forms: with Undo, with the ⌘Z hint, and after its scope ended. */
 type AdoptToastText = { undo: string; hint: string; dead: string };
-type Pending = { text: AdoptToastText; timer: ReturnType<typeof setTimeout> };
+type Pending = { text: AdoptToastText; workspaceId: string; timer: ReturnType<typeof setTimeout> };
 
 function undoKey(): string {
   return isMacPlatform() ? "⌘Z" : "Ctrl+Z";
@@ -205,9 +205,9 @@ export function useAppAdopt(input: {
   }, [setAdoptState]);
 
   /** The toast for work main did; Undo only through `entry`, this session's own history entry for the step (S353). */
-  const showToast = React.useCallback((text: string, entry: object | null) => {
-    // Clear any lingering app-saved toast for this workspace so it never stacks with Adopt's Undo toast.
-    toast.dismiss(appSavedToastId(scope.current.workspaceId));
+  const showToast = React.useCallback((text: string, entry: object | null, originatingWorkspaceId: string) => {
+    // Clear any lingering app-saved toast for the originating workspace so it never stacks with Adopt's toast.
+    toast.dismiss(appSavedToastId(originatingWorkspaceId));
     if (!entry) {
       toast(text);
       return;
@@ -226,7 +226,7 @@ export function useAppAdopt(input: {
     for (const entry of pending.current.values()) {
       clearTimeout(entry.timer);
       // Another chat or workspace is on screen now: no Undo, and no ⌘Z hint for this canvas.
-      showToast(entry.text.dead, null);
+      showToast(entry.text.dead, null, entry.workspaceId);
     }
     pending.current.clear();
   }, [showToast]);
@@ -260,8 +260,8 @@ export function useAppAdopt(input: {
       if (!held) continue;
       clearTimeout(entry.timer);
       pending.current.delete(step);
-      if (held === historyTop) showToast(entry.text.undo, held);
-      else showToast(entry.text.hint, null);
+      if (held === historyTop) showToast(entry.text.undo, held, entry.workspaceId);
+      else showToast(entry.text.hint, null, entry.workspaceId);
     }
   }, [revision, historyTop, waits, showToast]);
 
@@ -390,7 +390,7 @@ export function useAppAdopt(input: {
             const text = texts(reply);
             // The frame's existence isn't checked: main's step removed it before the invoke answered (S346).
             if (!dialogCurrent(ticket)) {
-              showToast(scopeCurrent(ticket) ? text.hint : text.dead, null);
+              showToast(scopeCurrent(ticket) ? text.hint : text.dead, null, ticket.workspaceId);
               return;
             }
             onConfirmed?.();
@@ -401,9 +401,9 @@ export function useAppAdopt(input: {
               const waiting = pending.current.get(reply.revision);
               if (waiting?.timer !== timer) return;
               pending.current.delete(reply.revision);
-              showToast(text.hint, null);
+              showToast(text.hint, null, ticket.workspaceId);
             }, TRASH_UNDO_WAIT_MS);
-            pending.current.set(reply.revision, { text, timer });
+            pending.current.set(reply.revision, { text, workspaceId: ticket.workspaceId, timer });
             setWaits((count) => count + 1);
             return;
           }
