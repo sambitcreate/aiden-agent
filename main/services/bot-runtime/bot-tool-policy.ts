@@ -1,3 +1,7 @@
+import {
+  BOT_CHAT_ENDING_REQUEST_PREFIX,
+  BOT_WORKSPACE_CHATS_TOOL_NAME,
+} from "../../../renderer/shared/bot-workspace-chats.js";
 import { calendarWatchCallAllowed } from "../bot-routine-events/connector-calendar-policy.js";
 import {
   BOT_MESSAGE_TOOL_NAME,
@@ -201,9 +205,15 @@ export function botIngressAllowsTool(
   // A routine's notepad belongs to routine runs alone: a person's turn, or a
   // run a person's message joined, never sees it.
   if (name === ROUTINE_NOTES_TOOL) {
+    // A turn reporting that started chats ended is no routine's, though it runs like one.
     return (
       requestIds.length > 0 &&
-      requestIds.every((requestId) => botTurnOf(requestId).routine && !botTurnOf(requestId).peer)
+      requestIds.every(
+        (requestId) =>
+          botTurnOf(requestId).routine &&
+          !botTurnOf(requestId).peer &&
+          !requestId?.startsWith(BOT_CHAT_ENDING_REQUEST_PREFIX),
+      )
     );
   }
   // A wake-up is the Bot's answer to a person: no routine, event, catch-up or
@@ -299,6 +309,17 @@ export async function botToolVerdict(
   const { authority } = facts;
   if (name === BOT_PEER_TOOL)
     return verdict(!turn.botMessage, "Approved-peer messaging is off for a Bot-message turn."); // The dedicated host service rechecks the exact named pair/source at every call.
+  // Chats in workspaces (docs/bots-start-chats.md): never for a peer's or Telegram's words, and
+  // another Bot's message (or a started chat's ending) may follow chats but not start them.
+  if (name === BOT_WORKSPACE_CHATS_TOOL_NAME) {
+    if (turn.telegram || turn.peer || (!turn.offer && botPeerIngress())) {
+      return { allowed: false, reason: "Chats in workspaces are off on Telegram and peer turns." };
+    }
+    return verdict(
+      !(turn.botMessage && (args as { action?: unknown } | undefined)?.action === "start"),
+      "A Bot-message turn can't start chats.",
+    );
+  }
   if (
     (turn.peer || (!turn.offer && botPeerIngress())) &&
     (UNATTENDED_WITHHELD.has(name) ||

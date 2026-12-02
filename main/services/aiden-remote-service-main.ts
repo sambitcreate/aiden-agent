@@ -769,6 +769,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             (await state.snapshot()).devices.some(
               (candidate) => candidate.id === deviceId && candidate.type === "agent",
             ),
+          botOfChat: async (chatId) => (await chatStore.getMeta(chatId))?.botId,
           workspaceFolderRefusal: async (workspaceId) => {
             const workspace = await configStore.getWorkspace(workspaceId);
             return workspace ? workspaceFolderRemoteRefusal(workspace) : undefined;

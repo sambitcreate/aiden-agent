@@ -608,6 +608,8 @@ function RootContent() {
       void queryClient.invalidateQueries({
         queryKey: leadChatId ? queryKeys.startedChats(leadChatId) : ["started-chats"],
       });
+      // A Bot's Profile lists its chats by Bot, not by lead chat (docs/bots-start-chats.md).
+      void queryClient.invalidateQueries({ queryKey: ["bot-started-chats"] });
     });
   }, [queryClient]);
 

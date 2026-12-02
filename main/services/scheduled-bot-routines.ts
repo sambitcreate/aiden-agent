@@ -1,3 +1,4 @@
+import { BOT_CHAT_ENDING_REQUEST_PREFIX } from "../../renderer/shared/bot-workspace-chats.js";
 import { analyticsRunTrigger } from "./analytics/analytics-ids.js";
 import { reportAnalyticsEvent } from "./analytics/analytics-report.js";
 import { eventTriggerBlock, type EventTriggerSource } from "./event-trigger-block.js";
@@ -58,6 +59,8 @@ export function botRoutineRequestId(taskId: string, trigger: ScheduledRunTrigger
 
 /** The routine task id a routine request id belongs to, if it is one. */
 export function botRoutineTaskIdOf(requestId: string | undefined): string | undefined {
+  // A turn reporting that a Bot's started chats ended runs like a routine but belongs to none.
+  if (requestId?.startsWith(BOT_CHAT_ENDING_REQUEST_PREFIX)) return undefined;
   const match = /^routine:([^:]+):/u.exec(requestId ?? "");
   return match?.[1];
 }

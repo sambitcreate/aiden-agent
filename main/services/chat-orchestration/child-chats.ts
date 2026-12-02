@@ -50,11 +50,23 @@ export interface ChildChatServices {
 }
 
 export interface ChildChatLead {
-  /** The lead's workspace: started chats run in the same one. */
-  workspaceId: string;
-  /** The lead's title, named in each started chat's first message. */
+  /**
+   * Where a start that names no workspace runs: a lead chat's own. A Bot's
+   * conversation has none (its home is private), so each of its starts names
+   * one (docs/plans/bots-start-chats-plan.md).
+   */
+  workspaceId?: string;
+  /** The lead's title (or the Bot's name), named in each started chat's first message. */
   title: string;
   /** The lead's approval policy now: the most its started chats may do. */
+  ceiling: ApprovalCeiling;
+  /** Set when the lead is a Bot's own conversation. */
+  botId?: string;
+}
+
+/** Where one started chat runs, and the most it may do there. */
+export interface ChildChatPlace {
+  workspaceId: string;
   ceiling: ApprovalCeiling;
 }
 
@@ -62,6 +74,12 @@ export interface ChildChatsDependencies {
   services(): Promise<ChildChatServices>;
   links: Pick<ChatLinkStore, "restore" | "get" | "byKey" | "childrenOf" | "add" | "update">;
   lead(leadChatId: string): Promise<ChildChatLead>;
+  /**
+   * Checks a workspace a Bot lead named for a start and returns it with the
+   * ceiling a chat there runs under. Rejects with a sentence the Bot reads
+   * when it may not start chats there. Without it, a Bot lead starts nothing.
+   */
+  place?(lead: ChildChatLead, workspaceId: string): Promise<ChildChatPlace>;
   /** Where the person answers a started chat's approval, for example "Aiden on Studio". */
   answerIn(): Promise<string>;
   /** A turn the lead started in a chat ended (not an approval or question wait: those never end a turn). */
@@ -110,6 +128,11 @@ export interface ChildChatStartRequest {
   title: string;
   task: string;
   model?: string;
+  /**
+   * The workspace (or existing managed worktree) to start in. Only a Bot lead
+   * names one; a lead chat's started chats run in its own workspace.
+   */
+  place?: string;
   /** Run in a new worktree of the lead's workspace (or, for a lead in a worktree, stacked on its branch). */
   workspace?: "same" | "new_worktree";
   baseRef?: string;
@@ -227,25 +250,27 @@ export class ChildChats {
       const title = request.title.trim().slice(0, CHILD_CHATS_LIMITS.titleChars) || "Started chat";
       try {
         let link = this.dependencies.links.byKey(leadChatId, key);
-        if (!link)
+        if (!link) {
+          const place = await this.placeFor(lead, request);
           link = await this.create(
             services,
             audience,
             lead,
+            place,
             leadChatId,
             key,
             title,
             request,
             options,
           );
-        else if (options.tainted && !link.leadTainted) link = await this.markLeadTainted(link);
+        } else if (options.tainted && !link.leadTainted) link = await this.markLeadTainted(link);
         const runId =
           link.runId ??
           (await this.startTurn(
             services,
             link,
             `${key}:turn`,
-            firstMessage(lead.title, request.task, link.resultSchema),
+            firstMessage(lead, request.task, link.resultSchema),
           ));
         outcomes.push({
           chatId: link.childChatId,
@@ -262,6 +287,30 @@ export class ChildChats {
   }
 
   /**
+   * Where one start runs. A lead chat's chats run in its own workspace and
+   * can't name another; a Bot's name one, which `place` must allow.
+   */
+  private async placeFor(
+    lead: ChildChatLead,
+    request: ChildChatStartRequest,
+  ): Promise<ChildChatPlace> {
+    if (lead.botId === undefined) {
+      if (request.place !== undefined && request.place !== lead.workspaceId) {
+        throw new ChildChatRefusal(
+          "A chat starts other chats only in its own workspace or a new worktree of it.",
+        );
+      }
+      if (lead.workspaceId === undefined)
+        throw new ChildChatRefusal("This chat has no workspace to start chats in.");
+      return { workspaceId: lead.workspaceId, ceiling: lead.ceiling };
+    }
+    if (request.place === undefined)
+      throw new ChildChatRefusal("Name the workspace to start this chat in.");
+    if (!this.dependencies.place) throw new ChildChatRefusal("Bots can't start chats here.");
+    return this.dependencies.place(lead, request.place);
+  }
+
+  /**
    * Makes one started chat (and its worktree) and links it to the lead. If a
    * step fails before the link is saved, what was made is removed again, so a
    * failed start leaves no chat or worktree behind.
@@ -270,6 +319,7 @@ export class ChildChats {
     services: ChildChatServices,
     audience: string,
     lead: ChildChatLead,
+    place: ChildChatPlace,
     leadChatId: string,
     key: string,
     title: string,
@@ -277,7 +327,7 @@ export class ChildChats {
     options: ChildChatSendOptions,
   ): Promise<ChatLink> {
     const created = await services.chats.create(audience, key, {
-      workspaceId: lead.workspaceId,
+      workspaceId: place.workspaceId,
       ...(request.model ? { modelId: request.model } : {}),
     });
     let revision = created.revision;
@@ -311,17 +361,18 @@ export class ChildChats {
       return await this.dependencies.links.add({
         childChatId: created.id,
         leadChatId,
+        ...(lead.botId !== undefined ? { leadBotId: lead.botId } : {}),
         key,
         title,
         createdAt: this.now(),
-        ceiling: lead.ceiling,
+        ceiling: place.ceiling,
         ...(options.tainted ? { leadTainted: true as const } : {}),
         ...(branch ? { branch } : {}),
         ...(request.resultSchema ? { resultSchema: request.resultSchema } : {}),
       });
     } catch (error) {
       await services.chats.remove(created.id, revision).catch(() => undefined);
-      if (worktreeId && worktreeId !== lead.workspaceId)
+      if (worktreeId && worktreeId !== place.workspaceId)
         await this.dependencies.discardWorktree?.(worktreeId).catch(() => undefined);
       throw error;
     }
@@ -513,19 +564,23 @@ export class ChildChats {
 
   /**
    * Stops every lead turn still running in its started chats, except chats the
-   * person took over. For the lead's Stop.
+   * person took over. For the lead's Stop. With `strict`, a stop that failed
+   * rejects once every other chat was tried, so a caller that must not finish
+   * while a chat may still run (deleting a Bot) can try again.
    */
-  async stopAll(leadChatId: string): Promise<string[]> {
+  async stopAll(leadChatId: string, options: { strict?: boolean } = {}): Promise<string[]> {
     await this.dependencies.links.restore();
     const stopped: string[] = [];
+    let failure: unknown;
     for (const link of this.dependencies.links.childrenOf(leadChatId)) {
       if (personTookOver(link)) continue;
-      const outcome = await this.stop(leadChatId, link.childChatId).catch(() => ({
-        chatId: link.childChatId,
-        stopped: false,
-      }));
+      const outcome = await this.stop(leadChatId, link.childChatId).catch((error: unknown) => {
+        failure ??= error;
+        return { chatId: link.childChatId, stopped: false };
+      });
       if (outcome.stopped) stopped.push(link.childChatId);
     }
+    if (options.strict && failure !== undefined) throw failure;
     return stopped;
   }
 
@@ -746,14 +801,15 @@ export class ChildChats {
 }
 
 function firstMessage(
-  leadTitle: string,
+  lead: Pick<ChildChatLead, "title" | "botId">,
   task: string,
   resultSchema?: Record<string, unknown>,
 ): string {
   const ask = resultSchema
     ? `Do this task, then call submit_result with your result as JSON matching this schema (call it again to replace it), and end with a short summary.\n\nSchema:\n\`\`\`json\n${JSON.stringify(resultSchema, null, 2)}\n\`\`\``
     : "Do this task, then end with a short summary of the result.";
-  return `The chat “${leadTitle}” started this chat and will read your last reply. ${ask}\n\n${task}`;
+  const starter = lead.botId !== undefined ? `The Bot “${lead.title}”` : `The chat “${lead.title}”`;
+  return `${starter} started this chat and will read your last reply. ${ask}\n\n${task}`;
 }
 
 function errorText(error: unknown): string {

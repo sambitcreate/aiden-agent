@@ -82,7 +82,7 @@ test("the Bots tile introduces the first Bot's set-up chat and still explains bo
   assert.equal(container.querySelectorAll('[data-onboarding-feature="bots"]').length, 1);
   assert.ok(
     within(tile).getByText(
-      "Your first Bot asks what you need and sets itself up. Bots remember, ask each other for help, run routines, hand steps back to you, and shrink into floating bubbles. Approve a whole plan in Aiden Agent or on your phone, follow its checklist, or stop it. Approval covers only listed actions within the Bot's access and limits, for this run and up to 60 minutes.",
+      "Your first Bot asks what you need and sets itself up. Bots remember, ask each other for help, start chats in the workspaces you allow, run routines, hand steps back to you, and shrink into floating bubbles. Approve a whole plan in Aiden Agent or on your phone, follow its checklist, or stop it. Approval covers only listed actions within the Bot's access and limits, for this run and up to 60 minutes.",
     ),
   );
   assert.match(

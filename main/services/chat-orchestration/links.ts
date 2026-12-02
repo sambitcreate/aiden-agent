@@ -23,7 +23,13 @@ export type ChatLinkRunEnd = "done" | "stopped" | "failed" | "interrupted";
 
 export interface ChatLink {
   childChatId: string;
+  /** The lead: a chat, or a Bot's own conversation when `leadBotId` is set. */
   leadChatId: string;
+  /**
+   * The Bot whose conversation leads this chat (docs/plans/bots-start-chats-plan.md).
+   * Set once at start, like `leadChatId`; absent for a chat a chat started.
+   */
+  leadBotId?: string;
   /** The key the lead started this chat with (`agent-chat:<lead>:<key>:<index>`). */
   key: string;
   title: string;
@@ -82,6 +88,7 @@ export const CHAT_LINK_RESULTS_KEPT = 64;
 const TITLE_CHARS = 200;
 const ID = /^[A-Za-z0-9._-]{1,128}$/u;
 const KEY = /^[A-Za-z0-9._:-]{1,300}$/u;
+const BOT_ID = /^[A-Za-z0-9._:-]{1,160}$/u;
 const RUN_ENDS: readonly ChatLinkRunEnd[] = ["done", "stopped", "failed", "interrupted"];
 
 export function emptyChatLinkDocument(): ChatLinkDocument {
@@ -127,7 +134,9 @@ export function parseChatLink(value: unknown): ChatLink | undefined {
     typeof record.title !== "string" ||
     [...record.title].length > TITLE_CHARS ||
     createdAt === undefined ||
-    !ceiling
+    !ceiling ||
+    (record.leadBotId !== undefined &&
+      (typeof record.leadBotId !== "string" || !BOT_ID.test(record.leadBotId)))
   ) {
     return undefined;
   }
@@ -139,6 +148,7 @@ export function parseChatLink(value: unknown): ChatLink | undefined {
     createdAt,
     ceiling,
   };
+  if (typeof record.leadBotId === "string") link.leadBotId = record.leadBotId;
   const leadSentAt = time(record.leadSentAt);
   if (leadSentAt !== undefined) link.leadSentAt = leadSentAt;
   if (record.leadTainted === true) link.leadTainted = true;
@@ -345,7 +355,12 @@ export class ChatLinkStore {
     change(draft);
     if (draft.delivered) draft.delivered = draft.delivered.slice(-DELIVERED_LIMIT);
     const parsed = parseChatLink(draft);
-    if (!parsed || parsed.childChatId !== childChatId || parsed.leadChatId !== current.leadChatId) {
+    if (
+      !parsed ||
+      parsed.childChatId !== childChatId ||
+      parsed.leadChatId !== current.leadChatId ||
+      parsed.leadBotId !== current.leadBotId
+    ) {
       return Promise.reject(new Error("Invalid started-chat link."));
     }
     this.links.set(childChatId, parsed);
@@ -356,11 +371,14 @@ export class ChatLinkStore {
    * A deleted chat: its own link goes, and so do the links of chats it
    * started. Those chats keep `startedBy`, so they run under the lost-link
    * ceiling (Ask, no Mac grants) and never get `child_chats` themselves.
+   * Chats a Bot started keep their links when its conversation goes (as it
+   * does when the Bot is deleted): they keep the ceiling they started with,
+   * and only the Bot, never the deleted chat, could lead them.
    */
   deleteChat(chatId: string): Promise<void> {
     let changed = this.links.delete(chatId);
     for (const [child, link] of this.links) {
-      if (link.leadChatId !== chatId) continue;
+      if (link.leadChatId !== chatId || link.leadBotId !== undefined) continue;
       this.links.delete(child);
       changed = true;
     }

@@ -102,6 +102,7 @@ import { attachmentRepresentationBytes, safeStoredAttachments } from "./attachme
 import { imageBytesMatchMime, MAX_IMAGE_BYTES } from "./attachments.js";
 import type { Attachment, Chat, ChatMessage, ChatStartParams } from "./types.js";
 import type { ChatMeta } from "./types.js";
+import type { ChatStartedByV1 } from "../../renderer/shared/chat-started-by.js";
 import type { BotStore } from "./bot-store-core.js";
 import type { BotMutationGate } from "./bot-mutation-gate.js";
 import {
@@ -1649,6 +1650,12 @@ export class AidenRemoteChatService {
        */
       deviceIsOutsideApp?: (deviceId: string) => Promise<boolean>;
       /**
+       * The Bot whose own conversation `chatId` is, or undefined for any other
+       * chat. A chat started under a Bot conversation's `chat:` audience
+       * records that Bot as what started it (docs/plans/bots-start-chats-plan.md).
+       */
+      botOfChat?: (chatId: string) => Promise<string | undefined>;
+      /**
        * Why a workspace's turns are refused when its folder (or its managed
        * worktree's checkout) was moved or deleted, so a paired device hears
        * why before its message is stored. Undefined, or absent: not refused.
@@ -2490,11 +2497,14 @@ export class AidenRemoteChatService {
               const reportAnalytics =
                 !isChatAudience(deviceId) &&
                 (await this.options.deviceReportsAnalytics?.(deviceId)) !== false;
-              // A chat a lead chat starts records its lead, once, at creation.
+              // A chat a lead chat (or a Bot's conversation) starts records its lead, once, at creation.
               const lead = chatAudienceLead(deviceId);
-              const startedBy = lead
-                ? { version: 1 as const, kind: "chat" as const, chatId: lead, at: Date.now() }
-                : undefined;
+              const leadBot = lead ? await this.options.botOfChat?.(lead) : undefined;
+              const startedBy: ChatStartedByV1 | undefined = !lead
+                ? undefined
+                : leadBot
+                  ? { version: 1, kind: "bot", botId: leadBot, chatId: lead, at: Date.now() }
+                  : { version: 1, kind: "chat", chatId: lead, at: Date.now() };
               return await this.options.application.create(
                 {
                   workspaceId,

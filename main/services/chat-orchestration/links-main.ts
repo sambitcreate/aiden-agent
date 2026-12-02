@@ -55,7 +55,16 @@ export async function startedChatApprovalCeiling(
           import("../config-store.js"),
           import("../approval-gate/run-approval.js"),
         ]);
-      const workspaceId = (await chatStore.getMeta(leadChatId))?.workspaceId;
+      const meta = await chatStore.getMeta(leadChatId);
+      // A Bot's conversation: its approval mode now, never its private home's policy.
+      if (meta?.botId) {
+        const [{ botLeadCeiling }, { effectiveApprovalMode }] = await Promise.all([
+          import("./bot-lead.js"),
+          import("../../../renderer/shared/approval-mode.js"),
+        ]);
+        return botLeadCeiling(effectiveApprovalMode(await configStore.getSettings(), true));
+      }
+      const workspaceId = meta?.workspaceId;
       const policy = workspaceId
         ? await currentWorkspaceApproval(configStore, workspaceId)
         : undefined;

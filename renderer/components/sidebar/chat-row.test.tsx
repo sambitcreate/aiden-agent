@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { ChatRow, type ChatRowInbox, type ChatRowMenu, type ChatRowProps } from "./chat-row.js";
 import { TooltipProvider } from "../ui.js";
-import { startedByChatLabel } from "../../lib/chat-lineage.js";
+import { fromLeadLabel, startedByChatLabel, startedByLabel } from "../../lib/chat-lineage.js";
 import { RowGroup } from "./row-group.js";
 import { SectionHeader } from "./section-header.js";
 import { remoteChatRowMenu } from "./remote-chat-row-menu.js";
@@ -541,4 +541,32 @@ test("a chat another chat started names that chat on its row and in its descript
   assert.match(markup, />Fix the build</u, "the title still shows");
   assert.match(row({ startedByChat: startedByChatLabel(undefined) }), /Started by a deleted chat/u);
   assert.doesNotMatch(row(), /Started by/u);
+});
+
+test("a chat a Bot started names the Bot, not a chat, and still reads when the Bot is gone", () => {
+  const lineage = {
+    version: 1 as const,
+    kind: "bot" as const,
+    botId: "bot-cos",
+    chatId: "bot-chat-cos",
+    at: 1,
+  };
+  const names = {
+    chatTitle: () => "Should not be used",
+    botName: (id: string) => (id === "bot-cos" ? "COS" : undefined),
+  };
+  const markup = row({ startedByChat: startedByLabel(lineage, names) });
+  assert.match(markup, /aria-description="Started by COS"/u);
+  assert.equal(fromLeadLabel(lineage, names), "From COS");
+  const gone = { chatTitle: () => undefined, botName: () => undefined };
+  assert.equal(startedByLabel(lineage, gone), "Started by a deleted Bot");
+  assert.equal(fromLeadLabel(lineage, gone), "From the Bot that started this one");
+  // A chat lead is still named by its title.
+  assert.equal(
+    startedByLabel(
+      { version: 1, kind: "chat", chatId: "lead", at: 1 },
+      { chatTitle: () => "Release prep", botName: () => "COS" },
+    ),
+    "Started by “Release prep”",
+  );
 });
