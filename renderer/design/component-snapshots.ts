@@ -202,10 +202,12 @@ export function selectOffLiveComponentTargets(input: {
     });
     const isForced = input.forced?.get(frame.id) === key;
     if (!isForced) {
+      const cached = input.cache.peek(frame.id, key);
       // M1 & m9: skip only exact-key offscreen snapshots; screen captures upgrade in place.
-      if (input.cache.peek(frame.id, key)?.source === "offscreen") return;
-      // R1-M1: once an exact key succeeded, never re-target it on LRU eviction until the key changes.
-      if (input.capturedKeys?.get(frame.id) === key) return;
+      if (cached?.source === "offscreen") return;
+      // R1-M1 / R2-m1: once an exact key succeeded, never re-target it on LRU eviction until the key changes,
+      // but still allow a lower-res retiring "screen" capture at the same key to upgrade back to offscreen (S446).
+      if (!cached && input.capturedKeys?.get(frame.id) === key) return;
     }
     if (input.skipped.get(frame.id) === key) return;
 
@@ -481,8 +483,9 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
           }
           const isForcedRecheck = forceRecaptureRef.current.get(target.frameId) === target.key;
           if (!isForcedRecheck) {
-            if (cacheRef.current.peek(target.frameId, target.key)?.source === "offscreen") continue;
-            if (capturedKeyRef.current.get(target.frameId) === target.key) continue;
+            const cached = cacheRef.current.peek(target.frameId, target.key);
+            if (cached?.source === "offscreen") continue;
+            if (!cached && capturedKeyRef.current.get(target.frameId) === target.key) continue;
           } else {
             forceRecaptureRef.current.delete(target.frameId);
           }

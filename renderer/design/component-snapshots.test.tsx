@@ -126,6 +126,32 @@ test("selectOffLiveComponentTargets respects zoom floor, area sort, M1 screen up
   assert.equal(cache.peek("screen-card", keyFor(260, 140)), undefined, "oldest entry evicted because peek did not touch LRU");
   assert.equal(cache.peek("done-card", keyFor(260, 140))?.dataUrl, "data:offscreen");
 
+  // R2-m1: previously captured offscreen card whose cache entry was replaced by a lower-res "screen" capture
+  // must STILL be targeted for offscreen upgrade, whereas an evicted entry (!cached) stays skipped.
+  const r2Cache = new FrameSnapshotCache(2);
+  r2Cache.set("screen-replaced", keyFor(260, 140), "data:screen-blur", undefined, "screen");
+  const r2Captured = new Map([
+    ["screen-replaced", keyFor(260, 140)],
+    ["evicted-card", keyFor(260, 140)],
+  ]);
+  const r2Targets = selectOffLiveComponentTargets({
+    ...common,
+    frames: [
+      card("screen-replaced", { x: 10, y: 10, w: 260, h: 176 }),
+      card("evicted-card", { x: 300, y: 10, w: 260, h: 176 }),
+    ],
+    live: new Set(),
+    skipped: new Map(),
+    cache: r2Cache,
+    capturedKeys: r2Captured,
+    viewport: { x: 0, y: 0, zoom: 1 },
+  });
+  assert.deepEqual(
+    r2Targets.map((t) => t.frameId),
+    ["screen-replaced"],
+    "screen capture at previously captured key upgrades back to offscreen, while evicted entry stays skipped",
+  );
+
   // Batch cap (24)
   const many = Array.from({ length: 30 }, (_, i) => card(`c-${i}`, { x: i * 10, y: 0, w: 100, h: 100 }));
   const capped = selectOffLiveComponentTargets({
