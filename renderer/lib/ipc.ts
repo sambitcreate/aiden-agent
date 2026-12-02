@@ -2333,6 +2333,75 @@ export const subagentAgentsApi = {
   },
 };
 
+export const subagentMemoryApi = {
+  get: async (
+    request: import("../shared/subagent-agents").SubagentMemoryGetRequest,
+  ): Promise<import("../shared/subagent-agents").SubagentMemoryView> => {
+    const raw = await invoke<unknown>("subagents:memory:get", request);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("Aiden could not read subagent memory.");
+    }
+    return raw as import("../shared/subagent-agents").SubagentMemoryView;
+  },
+  edit: async (
+    request: import("../shared/subagent-agents").SubagentMemoryEditRequest,
+  ): Promise<import("../shared/subagent-agents").SubagentMemoryEditResponse> => {
+    const raw = await invoke<unknown>("subagents:memory:edit", request);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("Aiden could not update subagent memory.");
+    }
+    return raw as import("../shared/subagent-agents").SubagentMemoryEditResponse;
+  },
+};
+
+export const subagentRefinementsApi = {
+  get: async (
+    request: import("../shared/subagent-agents").SubagentRefinementGetRequest,
+  ): Promise<import("../shared/subagent-agents").SubagentRefinementView> => {
+    const raw = await invoke<unknown>("subagents:refinements:get", request);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("Aiden could not read subagent refinements.");
+    }
+    return raw as import("../shared/subagent-agents").SubagentRefinementView;
+  },
+  suggest: async (
+    request: import("../shared/subagent-agents").SubagentRefinementSuggestRequest,
+  ): Promise<import("../shared/subagent-agents").SubagentRefinementProposal> => {
+    const raw = await invoke<unknown>("subagents:refinements:suggest", request);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("Aiden could not generate a refinement suggestion.");
+    }
+    return raw as import("../shared/subagent-agents").SubagentRefinementProposal;
+  },
+  apply: async (
+    request: import("../shared/subagent-agents").SubagentRefinementApplyRequest,
+  ): Promise<import("../shared/subagent-agents").SubagentRefinementMutationResponse> => {
+    const raw = await invoke<unknown>("subagents:refinements:apply", request);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("Aiden could not apply the refinement overlay.");
+    }
+    return raw as import("../shared/subagent-agents").SubagentRefinementMutationResponse;
+  },
+  rollback: async (
+    request: import("../shared/subagent-agents").SubagentRefinementRollbackRequest,
+  ): Promise<import("../shared/subagent-agents").SubagentRefinementMutationResponse> => {
+    const raw = await invoke<unknown>("subagents:refinements:rollback", request);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("Aiden could not roll back the refinement overlay.");
+    }
+    return raw as import("../shared/subagent-agents").SubagentRefinementMutationResponse;
+  },
+  clear: async (
+    request: import("../shared/subagent-agents").SubagentRefinementClearRequest,
+  ): Promise<import("../shared/subagent-agents").SubagentRefinementMutationResponse> => {
+    const raw = await invoke<unknown>("subagents:refinements:clear", request);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("Aiden could not clear the refinement overlay.");
+    }
+    return raw as import("../shared/subagent-agents").SubagentRefinementMutationResponse;
+  },
+};
+
 export const subagentWatchdogApi = {
   list: async (): Promise<
     import("../shared/subagent-watchdog").SubagentWatchdogGuidanceListResponse

@@ -416,6 +416,7 @@ import {
 } from "./subagents/background-subagent-main.js";
 import { createSubagentBackgroundBridge } from "./subagents/subagent-background-bridge.js";
 import { getSubagentAgentsService } from "./subagents/subagent-agents-service-main.js";
+import { resolveDesktopSubagentAgentProfileContext } from "./subagents/subagent-memory-refinements-main.js";
 import { resolveEffectiveSubagentWatchdogConfig } from "./subagents/watchdog/subagent-watchdog-core.js";
 import { createSubagentWatchdogController } from "./subagents/watchdog/subagent-watchdog-runner.js";
 import { getSubagentWatchdogService } from "./subagents/watchdog/subagent-watchdog-service-main.js";
@@ -1907,6 +1908,29 @@ async function prepareGeneration(
   const subagentAgentsService = subagentCustomAgentsAvailable
     ? getSubagentAgentsService()
     : undefined;
+  const resolveSubagentAgentProfileContext =
+    !botContext &&
+    !chat.botId &&
+    options.unattended !== true &&
+    !assistantMode &&
+    subagentRunStore.selection === "v2"
+      ? (profileParams: {
+          readonly agentName: string;
+          readonly source: "builtin" | "user" | "project";
+          readonly customAgentMemoryEnabled: boolean;
+          readonly workspaceWriteAuthorized: boolean;
+          readonly depth: number;
+        }) =>
+          resolveDesktopSubagentAgentProfileContext({
+            chatId: params.chatId,
+            canonicalWorkspaceRoot: folderPath,
+            agentName: profileParams.agentName,
+            source: profileParams.source,
+            customAgentMemoryEnabled: profileParams.customAgentMemoryEnabled,
+            workspaceWriteAuthorized: profileParams.workspaceWriteAuthorized,
+            depth: profileParams.depth,
+          })
+      : undefined;
   let subagentProjector: SubagentEventProjector | undefined;
   const subagentPersistence =
     allowSubagents && workspace && folderPath
@@ -2195,6 +2219,9 @@ async function prepareGeneration(
           ...(createWatchdogControllerForRun
             ? { createWatchdogController: createWatchdogControllerForRun }
             : {}),
+          ...(resolveSubagentAgentProfileContext
+            ? { resolveAgentProfileContext: resolveSubagentAgentProfileContext }
+            : {}),
           requestApproval: (descriptor, approvalSignal, approvalOwnerDocumentId) => {
             notifySubagentApproval?.();
             return approvals
@@ -2361,6 +2388,9 @@ async function prepareGeneration(
           lspPrepassEnabled: subagentWatchdogConfig.lspPrepass,
           ...(createWatchdogControllerForRun
             ? { createWatchdogController: createWatchdogControllerForRun }
+            : {}),
+          ...(resolveSubagentAgentProfileContext
+            ? { resolveAgentProfileContext: resolveSubagentAgentProfileContext }
             : {}),
           modelOptions: subagentModelOptions,
           healthMetrics: subagentHealthMetrics,

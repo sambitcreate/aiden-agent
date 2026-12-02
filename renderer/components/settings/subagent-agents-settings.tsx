@@ -19,6 +19,8 @@ import {
   toast,
 } from "../ui";
 import { ApprovalCodeWell } from "../approval-code-well";
+import { MemoryCardIcon } from "../memory-card-icon";
+import { SubagentAgentDetailSheet } from "./subagent-agent-detail-sheet";
 import { subagentAgentsApi } from "../../lib/ipc";
 import type {
   SubagentAgentListingItem,
@@ -76,11 +78,13 @@ function AgentRow({
   busy,
   onReview,
   onRevoke,
+  onInspect,
 }: {
   item: SubagentAgentListingItem;
   busy: boolean;
   onReview: (item: SubagentAgentListingItem) => void;
   onRevoke: (item: SubagentAgentListingItem) => void;
+  onInspect: (item: SubagentAgentListingItem) => void;
 }) {
   const badge = statusBadge(item);
   const needsApproval =
@@ -91,12 +95,15 @@ function AgentRow({
     item.source !== "builtin" &&
     item.status === "approved" &&
     (item.source === "project" || item.shadowsBuiltin);
+  const canInspectMemory =
+    item.source === "builtin" || item.status === "approved";
 
   const metaParts = [
     `Base role: ${item.baseRole}`,
     ...(item.relativePath ? [item.relativePath] : []),
     ...(item.maxTurns !== undefined ? [`Max turns: ${item.maxTurns}`] : []),
     ...(item.model ? [`Model: ${item.model}`] : []),
+    ...(item.memoryEnabled ? ["Memory tool enabled"] : []),
   ];
 
   const description = item.error
@@ -115,6 +122,17 @@ function AgentRow({
       description={description}
     >
       <div className="flex items-center gap-2">
+        {canInspectMemory ? (
+          <Button
+            size="small"
+            variant="transparent"
+            disabled={busy}
+            onClick={() => onInspect(item)}
+          >
+            <MemoryCardIcon className="mr-1.5 size-3.5" />
+            Memory &amp; refinements
+          </Button>
+        ) : null}
         {needsApproval ? (
           <Button
             size="small"
@@ -143,6 +161,7 @@ function AgentRow({
 export function SubagentAgentsSettings(): React.ReactElement {
   const queryClient = useQueryClient();
   const [reviewing, setReviewing] = React.useState<SubagentAgentListingItem | null>(null);
+  const [inspecting, setInspecting] = React.useState<SubagentAgentListingItem | null>(null);
   const [busyId, setBusyId] = React.useState<string | null>(null);
 
   const query = useQuery<SubagentAgentsListResponse>({
@@ -239,6 +258,7 @@ export function SubagentAgentsSettings(): React.ReactElement {
             busy={busyId === item.id}
             onReview={setReviewing}
             onRevoke={handleRevoke}
+            onInspect={setInspecting}
           />
         ))}
       </FieldSet>
@@ -257,6 +277,7 @@ export function SubagentAgentsSettings(): React.ReactElement {
               busy={busyId === item.id}
               onReview={setReviewing}
               onRevoke={handleRevoke}
+              onInspect={setInspecting}
             />
           ))
         )}
@@ -282,11 +303,17 @@ export function SubagentAgentsSettings(): React.ReactElement {
                 busy={busyId === item.id}
                 onReview={setReviewing}
                 onRevoke={handleRevoke}
+                onInspect={setInspecting}
               />
             ))}
           </FieldSet>
         ))
       )}
+
+      <SubagentAgentDetailSheet
+        agent={inspecting}
+        onClose={() => setInspecting(null)}
+      />
 
       <Dialog
         open={reviewing !== null}

@@ -157,6 +157,9 @@ export interface DetachableForegroundSubagentRun {
     readonly promptBody: string;
     readonly digest: string;
   };
+  /** Validated refinement overlay and memory prompt preserved across foreground -> background detach (Slice C2). */
+  readonly agentRefinement?: import("./subagent-child-runner.js").RunSubagentChildInput["agentRefinement"];
+  readonly agentMemoryPrompt?: import("./subagent-child-runner.js").RunSubagentChildInput["agentMemoryPrompt"];
   /** Live foreground Watchdog controller shared across foreground -> background detach so tracker state persists. */
   readonly watchdogController?: import("./watchdog/subagent-watchdog-runner.js").SubagentWatchdogController;
   /** True when Ask mode writer already holds upfront run grants for all active writer lanes. */
@@ -214,6 +217,20 @@ export interface SubagentBackgroundBridgeInput {
     agentName: string,
     workspaceRoot: string,
   ) => Promise<ResolvedApprovedCustomSubagent>;
+  readonly resolveAgentProfileContext?: (params: {
+    readonly agentName: string;
+    readonly source: "builtin" | "user" | "project";
+    readonly customAgentMemoryEnabled: boolean;
+    readonly workspaceWriteAuthorized: boolean;
+    readonly depth: number;
+  }) => Promise<
+    | {
+        readonly agentRefinement?: import("./subagent-child-runner.js").RunSubagentChildInput["agentRefinement"];
+        readonly agentMemoryPrompt?: import("./subagent-child-runner.js").RunSubagentChildInput["agentMemoryPrompt"];
+        readonly createAgentMemoryTool?: import("./subagent-child-runner.js").RunSubagentChildInput["createAgentMemoryTool"];
+      }
+    | undefined
+  >;
   readonly readPriorTranscript?: (runId: string) => Promise<string | undefined>;
   readonly stopRun?: (
     scope: { chatId: string; workspaceId: string },
@@ -793,6 +810,19 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           }
         };
 
+        const agentProfileContext = input.resolveAgentProfileContext
+          ? await input
+              .resolveAgentProfileContext({
+                agentName: entry.customAgent?.resolved.definition.name ?? entry.task.role,
+                source: entry.customAgent?.resolved.source ?? "builtin",
+                customAgentMemoryEnabled:
+                  entry.customAgent?.resolved.definition.memory?.enabled === true,
+                workspaceWriteAuthorized: entry.authority.capabilities.workspaceWrite === true,
+                depth: entry.authority.depth,
+              })
+              .catch(() => undefined)
+          : undefined;
+
         await input.backgroundRuntime.launch({
           prepared: {
             authority: entry.authority,
@@ -832,6 +862,15 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
                       }
                     : {}),
                 }
+              : {}),
+            ...(agentProfileContext?.agentRefinement
+              ? { agentRefinement: agentProfileContext.agentRefinement }
+              : {}),
+            ...(agentProfileContext?.agentMemoryPrompt
+              ? { agentMemoryPrompt: agentProfileContext.agentMemoryPrompt }
+              : {}),
+            ...(agentProfileContext?.createAgentMemoryTool
+              ? { createAgentMemoryTool: agentProfileContext.createAgentMemoryTool }
               : {}),
             compactionEngine: input.compactionEngine,
             compactionModelOverrides: input.compactionModelOverrides,
@@ -1281,6 +1320,8 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
                 },
               }
             : {}),
+          ...(target.agentRefinement ? { agentRefinement: target.agentRefinement } : {}),
+          ...(target.agentMemoryPrompt ? { agentMemoryPrompt: target.agentMemoryPrompt } : {}),
           hasAllocatedWorktree: target.hasAllocatedWorktree,
           ...(input.lspPrepassEnabled !== undefined
             ? { lspPrepassEnabled: input.lspPrepassEnabled }

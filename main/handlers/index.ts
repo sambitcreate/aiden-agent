@@ -43,6 +43,8 @@ import { registerSpendingHandlers } from "./spending.js";
 import { registerHookHandlers } from "./hooks.js";
 import { registerSubagentAgentHandlers } from "./subagent-agents.js";
 import { getSubagentAgentsService } from "../services/subagents/subagent-agents-service-main.js";
+import { registerSubagentMemoryRefinementHandlers } from "./subagent-memory-refinements.js";
+import { getSubagentMemoryRefinementsService } from "../services/subagents/subagent-memory-refinements-main.js";
 import { registerSubagentWatchdogHandlers } from "./subagent-watchdog.js";
 import { getSubagentWatchdogService } from "../services/subagents/watchdog/subagent-watchdog-service-main.js";
 import { registerApprovalRuleHandlers } from "./approval-rules.js";
@@ -195,6 +197,15 @@ export function registerHandlers(
   registerSubagentAgentHandlers({
     handle: (channel, handler) => ipcMain.handle(channel, handler),
     service: getSubagentAgentsService,
+    requireSender: (event) => {
+      const inactive = () => new Error("Subagent settings need the active window.");
+      if (!isMainWindow(event as IpcMainInvokeEvent)) throw inactive();
+      rendererDocumentOwner(event as IpcMainInvokeEvent, inactive);
+    },
+  });
+  registerSubagentMemoryRefinementHandlers({
+    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    service: getSubagentMemoryRefinementsService,
     requireSender: (event) => {
       const inactive = () => new Error("Subagent settings need the active window.");
       if (!isMainWindow(event as IpcMainInvokeEvent)) throw inactive();

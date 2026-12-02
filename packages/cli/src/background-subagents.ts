@@ -52,6 +52,10 @@ import {
   createSubagentAgentsService,
   type SubagentAgentsWorkspaceRef,
 } from "../../../main/services/subagents/subagent-agents-service.js";
+import {
+  createSubagentMemoryRefinementsService,
+  resolveSubagentAgentProfileRuntimeContext,
+} from "../../../main/services/subagents/agent-refinement-service.js";
 import { createSubagentWatchdogService } from "../../../main/services/subagents/watchdog/subagent-watchdog-trust.js";
 import { runCliSubagent } from "./subagent-process.ts";
 
@@ -219,6 +223,11 @@ export function createCliBackgroundSubagents(
     now,
   });
   const watchdogService = createSubagentWatchdogService({
+    profileRoot: () => agentDir,
+    listWorkspaces: options.listWorkspaces,
+    now,
+  });
+  const memoryRefinementsService = createSubagentMemoryRefinementsService({
     profileRoot: () => agentDir,
     listWorkspaces: options.listWorkspaces,
     now,
@@ -607,6 +616,27 @@ export function createCliBackgroundSubagents(
     },
     agentsService,
     watchdogService,
+    memoryRefinementsService,
+    resolveAgentProfileContext: (params: {
+      readonly chatId: string;
+      readonly canonicalWorkspaceRoot?: string;
+      readonly agentName: string;
+      readonly source: "builtin" | "user" | "project";
+      readonly customAgentMemoryEnabled: boolean;
+      readonly workspaceWriteAuthorized: boolean;
+      readonly depth: number;
+    }) =>
+      resolveSubagentAgentProfileRuntimeContext({
+        service: memoryRefinementsService,
+        profileRoot: agentDir,
+        chatId: params.chatId,
+        canonicalWorkspaceRoot: params.canonicalWorkspaceRoot,
+        agentName: params.agentName,
+        source: params.source,
+        customAgentMemoryEnabled: params.customAgentMemoryEnabled,
+        workspaceWriteAuthorized: params.workspaceWriteAuthorized,
+        depth: params.depth,
+      }),
   };
 }
 

@@ -132,6 +132,34 @@ export {
 } from "../../../main/services/subagents/agent-discovery.js";
 export { createSubagentAgentsService } from "../../../main/services/subagents/subagent-agents-service.js";
 export {
+  createSubagentMemoryStore,
+  renderSubagentMemoryPromptBlock,
+  resolveCanonicalMainRepoRoot,
+  SUBAGENT_MEMORY_MAX_BYTES,
+  SUBAGENT_MEMORY_MAX_ENTRIES,
+  SUBAGENT_MEMORY_MAX_LINES,
+  subagentScopeKeyForWorkspace,
+} from "../../../main/services/subagents/agent-memory-store.js";
+export {
+  AGENT_MEMORY_TOOL_NAME,
+  createSubagentMemoryTool,
+} from "../../../main/services/subagents/agent-memory-tool.js";
+export {
+  escapeRefinementPromptText,
+  MAX_SUBAGENT_REFINEMENT_CHARS,
+  validateSubagentRefinementText,
+} from "../../../main/services/subagents/agent-refinement-validator.js";
+export {
+  createSubagentRefinementStore,
+  MAX_SUBAGENT_REFINEMENT_REVISIONS,
+} from "../../../main/services/subagents/agent-refinement-store.js";
+export {
+  collectRefinementEvidenceFromSnapshots,
+  createSubagentMemoryRefinementsService,
+  parseRefinementProposalJson,
+  resolveSubagentAgentProfileRuntimeContext,
+} from "../../../main/services/subagents/agent-refinement-service.js";
+export {
   parseSubagentModelResponseAliasesStrict,
   SubagentModelVerificationError,
   verifySubagentResponseModel,

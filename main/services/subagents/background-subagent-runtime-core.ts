@@ -118,6 +118,12 @@ export interface BackgroundSubagentExecutionContextV2 {
     readonly promptBody: string;
     readonly digest: string;
   };
+  /** Validated refinement overlay for depth-1 non-Bot runs (Slice C2). */
+  readonly agentRefinement?: RunSubagentChildInput["agentRefinement"];
+  /** HMAC-nonced XML-fenced per-agent MEMORY.md prompt block (Slice C2). */
+  readonly agentMemoryPrompt?: RunSubagentChildInput["agentMemoryPrompt"];
+  /** Bounded `agent_memory` tool factory for write-authorized custom agents with `memory.enabled: true` (Slice C2). */
+  readonly createAgentMemoryTool?: RunSubagentChildInput["createAgentMemoryTool"];
   /** Narrow-only write-tool subset declared by an approved custom agent. */
   readonly customAgentAllowedWriteTools?: readonly ("write_file" | "edit_file")[];
   /** Optional strict response-model ID verification configuration (Slice C3). */
@@ -485,6 +491,15 @@ export function createBackgroundSubagentRuntimeV2(
                           promptBody: execution.customAgent.promptBody,
                         },
                       }
+                    : {}),
+                  ...(execution.agentRefinement
+                    ? { agentRefinement: execution.agentRefinement }
+                    : {}),
+                  ...(execution.agentMemoryPrompt
+                    ? { agentMemoryPrompt: execution.agentMemoryPrompt }
+                    : {}),
+                  ...(execution.createAgentMemoryTool
+                    ? { createAgentMemoryTool: execution.createAgentMemoryTool }
                     : {}),
                   ...(execution.customAgentAllowedWriteTools
                     ? { customAgentAllowedWriteTools: execution.customAgentAllowedWriteTools }

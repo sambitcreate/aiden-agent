@@ -389,6 +389,21 @@ export interface SubagentSupervisorInput {
     readonly childThinkingLevel: ThinkingLevel;
     readonly depth: number;
   }) => import("./watchdog/subagent-watchdog-runner.js").SubagentWatchdogController;
+  /** Optional per-agent memory & refinement context resolver (Slice C2; never wired for Bots or depth-2). */
+  resolveAgentProfileContext?: (params: {
+    readonly agentName: string;
+    readonly source: "builtin" | "user" | "project";
+    readonly customAgentMemoryEnabled: boolean;
+    readonly workspaceWriteAuthorized: boolean;
+    readonly depth: number;
+  }) => Promise<
+    | {
+        readonly agentRefinement?: RunSubagentChildInput["agentRefinement"];
+        readonly agentMemoryPrompt?: RunSubagentChildInput["agentMemoryPrompt"];
+        readonly createAgentMemoryTool?: RunSubagentChildInput["createAgentMemoryTool"];
+      }
+    | undefined
+  >;
   /** Requestable models and efforts advertised on nested subagent tools. */
   modelOptions?: SubagentModelToolOptions;
   projector?: SubagentEventProjector;
@@ -2058,6 +2073,22 @@ export class SubagentSupervisor {
                 depth: preparedRun?.authority?.depth ?? 1,
               })
             : undefined;
+        const agentProfileContext =
+          this.timeLimit !== "bot" &&
+          (preparedRun?.authority?.depth ?? 1) === 1 &&
+          this.input.resolveAgentProfileContext
+            ? await this.input
+                .resolveAgentProfileContext({
+                  agentName: resolvedCustomAgents.get(index)?.resolved.definition.name ?? task.role,
+                  source: resolvedCustomAgents.get(index)?.resolved.source ?? "builtin",
+                  customAgentMemoryEnabled:
+                    resolvedCustomAgents.get(index)?.resolved.definition.memory?.enabled === true,
+                  workspaceWriteAuthorized:
+                    preparedRun?.authority?.capabilities.workspaceWrite === true,
+                  depth: preparedRun?.authority?.depth ?? 1,
+                })
+                .catch(() => undefined)
+            : undefined;
         const shouldRunForegroundAcceptance =
           ((acceptancePolicy.mode !== "none" || acceptancePolicy.reviewRequired) &&
             (acceptancePolicy.explicit ||
@@ -2145,6 +2176,15 @@ export class SubagentSupervisor {
                         }
                       : {}),
                   }
+                : {}),
+              ...(agentProfileContext?.agentRefinement
+                ? { agentRefinement: agentProfileContext.agentRefinement }
+                : {}),
+              ...(agentProfileContext?.agentMemoryPrompt
+                ? { agentMemoryPrompt: agentProfileContext.agentMemoryPrompt }
+                : {}),
+              ...(agentProfileContext?.createAgentMemoryTool
+                ? { createAgentMemoryTool: agentProfileContext.createAgentMemoryTool }
                 : {}),
               v2Authority: preparedRun?.authority,
               currentV2Authority: preparedRun?.currentAuthority,
@@ -2463,6 +2503,12 @@ export class SubagentSupervisor {
                     digest: resolvedCustomAgents.get(index)!.resolved.definition.digest,
                   },
                 }
+              : {}),
+            ...(agentProfileContext?.agentRefinement
+              ? { agentRefinement: agentProfileContext.agentRefinement }
+              : {}),
+            ...(agentProfileContext?.agentMemoryPrompt
+              ? { agentMemoryPrompt: agentProfileContext.agentMemoryPrompt }
               : {}),
             ...(watchdogController ? { watchdogController } : {}),
             hasUpfrontBackgroundGrants: false,

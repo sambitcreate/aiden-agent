@@ -1538,3 +1538,85 @@ test("CLI bundle enforces WATCHDOG.md O_NOFOLLOW TOCTOU digest trust, additive p
   assert.equal(outcome.ok, true);
   assert.deepEqual(seenTools, []);
 });
+
+test("Slice C2 CLI parity: per-agent MEMORY.md & refinements register protected roots and resolve overlays without Electron", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "aiden-cli-c2-"));
+  t.after(() => {
+    api.setProtectedAgentConfigRoots([]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const agentDir = join(dir, "agent-dir");
+  const ws = join(dir, "repo");
+  await mkdir(agentDir, { recursive: true });
+  await mkdir(ws, { recursive: true });
+
+  const bg = api.createCliBackgroundSubagents(agentDir, {
+    listWorkspaces: async () => [{ id: "ws-1", name: "Repo", folderPath: ws }],
+  });
+
+  // Additive protected config roots fence both subagent-memory and subagent-refinements.
+  assert.equal(
+    api.isProtectedAgentConfigPath(join(agentDir, "subagent-memory", "user", "scout", "MEMORY.md")),
+    true,
+  );
+  assert.equal(
+    api.isProtectedAgentConfigPath(join(agentDir, "subagent-refinements", "user", "scout", "current.md")),
+    true,
+  );
+
+  // Add bounded memory note & apply refinement overlay for project scope, then resolve runtime context.
+  const memEdit = await bg.memoryRefinementsService.editMemory({
+    agentName: "scout",
+    scope: { kind: "workspace", workspaceId: "ws-1" },
+    action: "add",
+    content: "CLI repo uses Node test runner.",
+  });
+  assert.equal(memEdit.ok, true);
+
+  const refApplied = await bg.memoryRefinementsService.applyRefinement(
+    "scout",
+    { kind: "workspace", workspaceId: "ws-1" },
+    "- Always cite exact file paths.",
+    "Cite paths",
+  );
+  assert.equal(refApplied.view.activeText, "- Always cite exact file paths.");
+
+  const resolvedProject = await bg.resolveAgentProfileContext({
+    chatId: "chat-cli-1",
+    canonicalWorkspaceRoot: ws,
+    agentName: "scout",
+    source: "project",
+    customAgentMemoryEnabled: false,
+    workspaceWriteAuthorized: false,
+    depth: 1,
+  });
+  assert.ok(resolvedProject?.agentMemoryPrompt?.includes("CLI repo uses Node test runner."));
+  assert.equal(resolvedProject?.agentRefinement?.text, "- Always cite exact file paths.");
+  assert.equal(resolvedProject?.createAgentMemoryTool, undefined);
+
+  // Project agent fails closed when workspace root cannot be resolved.
+  const missingWsProject = await bg.resolveAgentProfileContext({
+    chatId: "chat-cli-1",
+    canonicalWorkspaceRoot: join(dir, "missing-repo"),
+    agentName: "scout",
+    source: "project",
+    customAgentMemoryEnabled: true,
+    workspaceWriteAuthorized: true,
+    depth: 1,
+  });
+  assert.equal(missingWsProject, undefined);
+
+  // Depth-2 child stays excluded.
+  const depth2 = await bg.resolveAgentProfileContext({
+    chatId: "chat-cli-1",
+    canonicalWorkspaceRoot: ws,
+    agentName: "scout",
+    source: "project",
+    customAgentMemoryEnabled: true,
+    workspaceWriteAuthorized: true,
+    depth: 2,
+  });
+  assert.equal(depth2, undefined);
+
+  await bg.shutdown(1_000);
+});

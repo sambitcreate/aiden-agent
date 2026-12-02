@@ -75,8 +75,17 @@ protected path fencing, XML-escaped redacted prompts, strict JSON verdict parser
 change-signature dedupe, 4-review cap & 2-consecutive-blocker stalemate breaker, B3 case-insensitive
 segment & blocker-eviction polish, `Settings → Subagents → Watchdog & Verification` tab under
 `<LiveGuard guard="you">`, `AIDEN_SUBAGENT_WATCHDOG_ENABLED` rollback, Desktop badge, and Remote
-Contract Revision 78 `agents:watchdog-v1` across Desktop, `aiden serve`, iOS, and Android) are
-complete. The 2026-08-18 worker-startup diagnostic hardening
+Contract Revision 78 `agents:watchdog-v1` across Desktop, `aiden serve`, iOS, and Android), and
+Track C Slice C2 (bounded per-agent profile-side `MEMORY.md` via `agent-memory-{store,tool}.ts`
+with bidirectional worktree-to-main-repo `scopeKey`, `bot-memory/scan.ts` read/write scanning,
+16 KiB/200-line/80-entry caps, fail-closed corrupt/symlink reads, `assertCurrent` atomic `0o600`
+writes, HMAC-nonced XML prompt fencing, `agent_memory` tool for depth-1 write-authorized custom
+agents with `memory.enabled: true`, user-initiated evidence-backed refinement overlays via
+`agent-refinement-{validator,store,service}.ts` with 10-snapshot rollback, strictly tool-free
+`oneOffCallOptions` non-ACP suggestions, additive protected-root fencing on Desktop & CLI,
+`Settings → Subagents → Agents` detail sheet using `MemoryCardIcon` + `AlertDialog` + diff + Undo
+toast, `AIDEN_SUBAGENT_AGENT_MEMORY_ENABLED` / `AIDEN_SUBAGENT_REFINEMENTS_ENABLED` rollbacks,
+and Electron-free `aiden serve` forwarding with Remote staying at Rev 78) are complete. The 2026-08-18 worker-startup diagnostic hardening
 and the 2026-08-25 Pi semantic, foreground presentation/recovery, and parent-only
 mobile projection repairs are complete. The 2026-09-01 foreground failure
 remediation is also complete. The 2026-09-01 V1-to-V2 checkpoint repair makes

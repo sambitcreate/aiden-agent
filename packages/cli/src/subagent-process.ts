@@ -7,7 +7,13 @@ import { validateToolArguments, type AssistantMessage } from "@earendil-works/pi
 import { projectSubagentPartialFindings, type RunSubagentChildInput } from "../../../main/services/subagents/subagent-child-runner.js";
 import { subagentRoleSystemPrompt } from "../../../main/services/subagents/role-catalog.js";
 import { MAX_SUBAGENT_SUMMARY_CHARS } from "../../../main/services/subagents/contracts.js";
-import { subagentResponseModelVerifyEnabled, subagentStructuredOutputEnabled } from "../../../main/services/subagents/feature-flag.js";
+import {
+  subagentAgentMemoryEnabled,
+  subagentRefinementsEnabled,
+  subagentResponseModelVerifyEnabled,
+  subagentStructuredOutputEnabled,
+} from "../../../main/services/subagents/feature-flag.js";
+import { AGENT_MEMORY_TOOL_NAME } from "../../../main/services/subagents/agent-memory-tool.js";
 import {
   SubagentModelVerificationError,
   verifySubagentResponseModel,
@@ -58,9 +64,45 @@ export async function runCliSubagent(
     }
     structuredOutputCollector = createSubagentStructuredOutputCollector(input.request.outputSchema);
     effectiveTools = [
-      ...tools,
+      ...effectiveTools,
       createSubagentSubmitResultTool(structuredOutputCollector, {
         isReportingTurn: () => false,
+      }),
+    ];
+  }
+  if (
+    input.createAgentMemoryTool &&
+    subagentAgentMemoryEnabled() &&
+    input.policy?.timeLimit !== "bot" &&
+    input.v2Authority?.depth === 1 &&
+    input.v2Authority.parentRunId === undefined &&
+    input.v2Authority.capabilities.workspaceWrite === true
+  ) {
+    if (effectiveTools.some((tool) => tool.name === AGENT_MEMORY_TOOL_NAME)) {
+      throw new Error("Subagent agent_memory tool name collision.");
+    }
+    const boundAuthority = input.v2Authority;
+    effectiveTools = [
+      ...effectiveTools,
+      input.createAgentMemoryTool({
+        isReportingTurn: () => false,
+        assertCurrent: async () => {
+          input.signal?.throwIfAborted();
+          const live = input.currentV2Authority?.();
+          if (
+            !live ||
+            live.grantId !== boundAuthority.grantId ||
+            live.chatId !== boundAuthority.chatId ||
+            live.workspaceId !== boundAuthority.workspaceId ||
+            live.runId !== boundAuthority.runId ||
+            live.authorityRevision !== boundAuthority.authorityRevision ||
+            live.expiresAt <= Date.now()
+          ) {
+            throw new Error(
+              "Subagent authority is no longer current; agent_memory write aborted.",
+            );
+          }
+        },
       }),
     ];
   }
@@ -263,7 +305,7 @@ export async function runCliSubagent(
       child.once("error", reject);
       child.once("close", (code) => { if (failure) reject(failure); else if (code !== 0 || !done) { if (stderr) diagnostic?.(new Error(stderr)); reject(new Error("Subagent exited before completing.")); } else resolve(); });
       child.send({ type: "start", agentDir, cwd: input.workspaceRoot, provider: input.runtime.model.provider, model: input.runtime.model.id,
-        thinkingLevel: input.thinkingLevel, prompt: input.request.task, systemPrompt: subagentRoleSystemPrompt(input.request.role, { contextMode: input.context.mode, workspaceRead: input.v2Authority?.capabilities.workspaceRead ?? tools.length > 0, workspaceWrite: input.v2Authority?.capabilities.workspaceWrite, shell: input.v2Authority?.capabilities.shell, delegation: Boolean(input.executeNested), permission: input.permission, ...(structuredOutputCollector ? { structuredOutputRequired: true } : {}), ...(input.acceptanceAttestationRequired ? { acceptanceAttestationRequired: true } : {}), ...(input.customAgent ? { customAgent: input.customAgent } : {}), mcpRead: input.v2Authority?.capabilities.mcp.some((scope) => scope.tools.some((tool) => tool.effect === "read")), mcpMutation: input.v2Authority?.capabilities.mcp.some((scope) => scope.tools.some((tool) => tool.effect === "mutating")) }),
+        thinkingLevel: input.thinkingLevel, prompt: input.request.task, systemPrompt: subagentRoleSystemPrompt(input.request.role, { contextMode: input.context.mode, workspaceRead: input.v2Authority?.capabilities.workspaceRead ?? tools.length > 0, workspaceWrite: input.v2Authority?.capabilities.workspaceWrite, shell: input.v2Authority?.capabilities.shell, delegation: Boolean(input.executeNested), permission: input.permission, ...(structuredOutputCollector ? { structuredOutputRequired: true } : {}), ...(input.acceptanceAttestationRequired ? { acceptanceAttestationRequired: true } : {}), ...(input.customAgent ? { customAgent: input.customAgent } : {}), ...(input.agentRefinement && subagentRefinementsEnabled() && input.policy?.timeLimit !== "bot" && (input.v2Authority?.depth ?? 1) === 1 ? { agentRefinement: input.agentRefinement } : {}), ...(input.agentMemoryPrompt && subagentAgentMemoryEnabled() && input.policy?.timeLimit !== "bot" && (input.v2Authority?.depth ?? 1) === 1 ? { agentMemoryPrompt: input.agentMemoryPrompt } : {}), mcpRead: input.v2Authority?.capabilities.mcp.some((scope) => scope.tools.some((tool) => tool.effect === "read")), mcpMutation: input.v2Authority?.capabilities.mcp.some((scope) => scope.tools.some((tool) => tool.effect === "mutating")) }),
         messages: input.context.messages, tools: effectiveTools.map(({ name, description, parameters }) => ({ name, description, parameters })),
       });
       input.telemetry?.running(); if (input.signal?.aborted) abort();

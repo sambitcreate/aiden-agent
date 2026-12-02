@@ -818,6 +818,8 @@
         "main/services/subagents/watchdog/lsp-prepass-io.test.ts",
         "main/services/subagents/subagent-custom-agents.test.ts",
         "renderer/components/settings/subagent-agents-settings.test.tsx",
+        "main/services/subagents/subagent-memory-refinements.test.ts",
+        "renderer/components/settings/subagent-agent-detail-sheet.test.tsx",
         "main/services/subagents/subagent-model-verification.test.ts",
         "renderer/components/settings/subagent-models-settings.test.tsx",
         "main/services/subagents/watchdog/subagent-watchdog.test.ts",

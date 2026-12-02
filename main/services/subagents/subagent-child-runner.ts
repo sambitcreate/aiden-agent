@@ -63,10 +63,13 @@ import type {
 } from "./subagent-mcp-mutation.js";
 import type { SubagentShellGateV2, SubagentShellToolBindingV2 } from "./subagent-shell.js";
 import {
+  subagentAgentMemoryEnabled,
   subagentLspPrepassEnabled,
+  subagentRefinementsEnabled,
   subagentResponseModelVerifyEnabled,
   subagentStructuredOutputEnabled,
 } from "./feature-flag.js";
+import { AGENT_MEMORY_TOOL_NAME } from "./agent-memory-tool.js";
 import {
   accumulateSubagentRunUsage,
   type SubagentRunUsageSummaryV2,
@@ -220,6 +223,21 @@ export interface RunSubagentChildInput {
     readonly name: string;
     readonly promptBody: string;
   };
+  /** Validated refinement overlay injected inside `<aiden_agent_refinement>` (Slice C2). */
+  agentRefinement?: {
+    readonly agentName: string;
+    readonly text: string;
+  };
+  /** HMAC-nonced, XML-escaped per-agent MEMORY.md prompt block (Slice C2). */
+  agentMemoryPrompt?: string;
+  /**
+   * Opt-in factory for the Slice C2 bounded `agent_memory` tool. Mounted ONLY for
+   * depth-1 non-Bot write-authorized custom agents with `memory.enabled: true`.
+   */
+  createAgentMemoryTool?: (hooks: {
+    readonly isReportingTurn: () => boolean;
+    readonly assertCurrent: () => Promise<void>;
+  }) => AgentTool;
   /** Narrow-only write-tool subset declared by an approved custom agent. */
   customAgentAllowedWriteTools?: readonly ("write_file" | "edit_file")[];
   /** Strict provider response-model ID verification policy (Slice C3). */
@@ -904,6 +922,41 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       }
       childTools.push(submitResultTool);
     }
+    if (
+      input.createAgentMemoryTool &&
+      subagentAgentMemoryEnabled() &&
+      policy.timeLimit !== "bot" &&
+      input.v2Authority?.depth === 1 &&
+      input.v2Authority.parentRunId === undefined &&
+      input.v2Authority.capabilities.workspaceWrite === true
+    ) {
+      if (childTools.some((tool) => tool.name === AGENT_MEMORY_TOOL_NAME)) {
+        throw new Error("Subagent agent_memory tool name collision.");
+      }
+      const boundAuthority = input.v2Authority;
+      childTools.push(
+        input.createAgentMemoryTool({
+          isReportingTurn: () => reportingWarning !== undefined,
+          assertCurrent: async () => {
+            throwIfParentAborted(input.signal);
+            const live = input.currentV2Authority?.();
+            if (
+              !live ||
+              live.grantId !== boundAuthority.grantId ||
+              live.chatId !== boundAuthority.chatId ||
+              live.workspaceId !== boundAuthority.workspaceId ||
+              live.runId !== boundAuthority.runId ||
+              live.authorityRevision !== boundAuthority.authorityRevision ||
+              live.expiresAt <= Date.now()
+            ) {
+              throw new Error(
+                "Subagent authority is no longer current; agent_memory write aborted.",
+              );
+            }
+          },
+        }),
+      );
+    }
     let turns = 0;
     let toolCalls = 0;
     let modelVerificationFailure: SubagentModelVerificationError | null = null;
@@ -1003,6 +1056,18 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
           ? { acceptanceAttestationRequired: true }
           : {}),
         ...(input.customAgent ? { customAgent: input.customAgent } : {}),
+        ...(input.agentRefinement &&
+        subagentRefinementsEnabled() &&
+        policy.timeLimit !== "bot" &&
+        (input.v2Authority?.depth ?? 1) === 1
+          ? { agentRefinement: input.agentRefinement }
+          : {}),
+        ...(input.agentMemoryPrompt &&
+        subagentAgentMemoryEnabled() &&
+        policy.timeLimit !== "bot" &&
+        (input.v2Authority?.depth ?? 1) === 1
+          ? { agentMemoryPrompt: input.agentMemoryPrompt }
+          : {}),
         permission: input.permission,
       }),
       tools: childTools,
