@@ -14,8 +14,10 @@ import { normalizeSubagentModelText } from "./model-text.js";
 import { snapshotExactPlainRecord } from "../../shared/plain-record.js";
 import {
   subagentAcceptanceGatesEnabled,
+  subagentCustomAgentsEnabled,
   subagentStructuredOutputEnabled,
 } from "./feature-flag.js";
+import { isValidCustomAgentName } from "./agent-definition-core.js";
 import {
   validateAndFreezeSubagentOutputSchema,
   type SubagentStructuredOutputStatus,
@@ -106,6 +108,8 @@ export interface SubagentTaskRequest {
   outputSchema?: Readonly<Record<string, unknown>>;
   /** Optional tiered acceptance gate specification (`acceptance` or normalized `gate`). */
   acceptance?: SubagentAcceptanceSpec;
+  /** Optional approved Aiden-native custom Markdown agent name from `action: "list"`. */
+  agent?: string;
 }
 
 export interface SubagentToolRequest {
@@ -126,6 +130,8 @@ export interface ParseSubagentToolRequestOptions {
   readonly allowStructuredOutput?: boolean;
   /** Permit per-task `acceptance` / `gate`. Defaults to `subagentAcceptanceGatesEnabled()`. */
   readonly allowAcceptanceGates?: boolean;
+  /** Permit per-task `agent` custom Markdown agent selection. Defaults to `subagentCustomAgentsEnabled()`. */
+  readonly allowCustomAgents?: boolean;
 }
 
 export type SubagentTaskStatus = "completed" | "failed" | "timed_out" | "interrupted";
@@ -517,6 +523,8 @@ export function parseSubagentToolRequest(
     (options?.allowStructuredOutput ?? true) && subagentStructuredOutputEnabled();
   const allowAcceptanceGates =
     (options?.allowAcceptanceGates ?? true) && subagentAcceptanceGatesEnabled();
+  const allowCustomAgents =
+    (options?.allowCustomAgents ?? true) && subagentCustomAgentsEnabled();
   const optionalKeys = allowExecution
     ? (["action", "context", "capabilities", "execution"] as const)
     : (["action", "context", "capabilities"] as const);
@@ -557,11 +565,22 @@ export function parseSubagentToolRequest(
         "outputSchema",
         "acceptance",
         "gate",
+        "agent",
       ],
     );
     if (!task) throw new Error("Invalid subagent task fields.");
     if (typeof task.role !== "string" || !isSubagentRole(task.role)) {
       throw new Error("Unknown subagent role.");
+    }
+    let agent: string | undefined;
+    if (Object.prototype.hasOwnProperty.call(task, "agent") && task.agent !== undefined) {
+      if (!allowCustomAgents) {
+        throw new Error("Custom subagents are unavailable for this run.");
+      }
+      if (!isValidCustomAgentName(task.agent)) {
+        throw new Error('Invalid subagent agent name. Use an approved agent name from action "list".');
+      }
+      agent = task.agent;
     }
     if (task.model !== undefined && !isSubagentModelKey(task.model)) {
       throw new Error('Invalid subagent model. Use a model value from action "list".');
@@ -599,6 +618,7 @@ export function parseSubagentToolRequest(
         task.worktree === undefined ? undefined : parseSubagentWorktreeRequest(task.worktree),
       outputSchema,
       acceptance,
+      agent,
     };
   });
   const inferredCapabilities = suppliedCapabilities
@@ -639,6 +659,7 @@ export function parseSubagentToolRequest(
         ...(task.worktree === undefined ? {} : { worktree: task.worktree }),
         ...(task.outputSchema === undefined ? {} : { outputSchema: task.outputSchema }),
         ...(task.acceptance === undefined ? {} : { acceptance: task.acceptance }),
+        ...(task.agent === undefined ? {} : { agent: task.agent }),
       };
     }),
   };

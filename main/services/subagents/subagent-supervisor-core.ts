@@ -89,8 +89,17 @@ import { fenceAsData } from "../../../renderer/shared/agent-notices.js";
 import { MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS } from "../../../renderer/shared/subagent-escalations.js";
 import {
   subagentAcceptanceGatesEnabled,
+  subagentCustomAgentsEnabled,
   subagentStructuredOutputEnabled,
 } from "./feature-flag.js";
+import {
+  applyCustomAgentNarrowing,
+  type CustomAgentNarrowedExecution,
+} from "./agent-definition-core.js";
+import type {
+  ApprovedCustomAgentInventoryItem,
+  ResolvedApprovedCustomSubagent,
+} from "./agent-discovery.js";
 import {
   resolveSubagentAcceptancePolicy,
   type SubagentAcceptanceRecordV2,
@@ -349,6 +358,12 @@ export interface SubagentSupervisorInput {
     childModel?: SubagentChildModelBinding;
     /** Count of concurrent writer tasks in this depth-1 batch for D4 worktree auto-isolation. */
     batchConcurrentWriters?: number;
+    /** Approved custom Markdown agent slug & digest (never prompt body). */
+    customAgentName?: string;
+    customAgentDigest?: string;
+    /** Preserves implicit implementer graceful degradation when a custom implementer omits capabilities. */
+    implicitImplementerWrite?: boolean;
+    implicitImplementerShell?: boolean;
   }) => Promise<PreparedSubagentRun>;
   /**
    * Host-owned per-child model resolver. Absent means every child runs on the
@@ -380,6 +395,15 @@ export interface SubagentSupervisorInput {
   allowStructuredOutput?: boolean;
   /** Allow per-task `acceptance` / `gate` acceptance gates. Defaults to enabled on non-Bot V2 runs. */
   allowAcceptanceGates?: boolean;
+  /** Allow per-task custom Markdown `agent` selection. Defaults to enabled on non-Bot V2 runs. */
+  allowCustomAgents?: boolean;
+  /** TOCTOU disk resolver for approved custom Markdown agents (`agent-discovery.ts`). */
+  resolveCustomAgent?: (
+    agentName: string,
+    workspaceRoot: string,
+  ) => Promise<ResolvedApprovedCustomSubagent>;
+  /** Live inventory of approved custom agents returned ONLY by `subagent({ action: "list" })`. */
+  listCustomAgents?: () => Promise<readonly ApprovedCustomAgentInventoryItem[]>;
   /** Optional independent read-only `reviewer` runner for `reviewRequired: true` foreground tasks. */
   runAcceptanceReviewer?: SubagentAcceptanceReviewerRunner;
   /** Host bridge that launches background subagent batches and returns immediately. */
@@ -982,6 +1006,7 @@ export class SubagentSupervisor {
     const request = parseSubagentToolRequest(input.params, {
       allowStructuredOutput: false,
       allowAcceptanceGates: false,
+      allowCustomAgents: false,
     });
     if (request.context === "fork") {
       if (
@@ -1505,6 +1530,18 @@ export class SubagentSupervisor {
     }
   }
 
+  async listCustomAgents(): Promise<readonly ApprovedCustomAgentInventoryItem[]> {
+    if (
+      this.timeLimit === "bot" ||
+      this.input.allowCustomAgents === false ||
+      !subagentCustomAgentsEnabled() ||
+      !this.input.listCustomAgents
+    ) {
+      return [];
+    }
+    return this.input.listCustomAgents();
+  }
+
   async execute(
     input: SubagentToolRequest | unknown,
     signal?: AbortSignal,
@@ -1522,12 +1559,67 @@ export class SubagentSupervisor {
       (this.input.allowAcceptanceGates ?? true) &&
       this.timeLimit !== "bot" &&
       subagentAcceptanceGatesEnabled();
-    const request = parseSubagentToolRequest(input, {
+    const allowCustomAgents =
+      (this.input.allowCustomAgents ?? true) &&
+      this.timeLimit !== "bot" &&
+      subagentCustomAgentsEnabled();
+    const parsedRequest = parseSubagentToolRequest(input, {
       allowExecution: this.input.allowExecution,
       defaultExecution: this.input.defaultExecution,
       allowStructuredOutput,
       allowAcceptanceGates,
+      allowCustomAgents,
     });
+    const resolvedCustomAgents = new Map<
+      number,
+      {
+        readonly resolved: ResolvedApprovedCustomSubagent;
+        readonly narrowed: CustomAgentNarrowedExecution;
+        readonly callerOmittedCapabilities: boolean;
+      }
+    >();
+    const normalizedTasks: SubagentTaskRequest[] = [];
+    for (let index = 0; index < parsedRequest.tasks.length; index += 1) {
+      const task = parsedRequest.tasks[index]!;
+      if (task.agent !== undefined) {
+        if (!allowCustomAgents || !this.input.resolveCustomAgent) {
+          throw new Error("Custom subagents are unavailable for this run.");
+        }
+        const callerOmittedCapabilities = task.capabilities === undefined;
+        const resolved = await this.input.resolveCustomAgent(
+          task.agent,
+          this.input.workspaceRoot,
+        );
+        const narrowed = applyCustomAgentNarrowing({
+          definition: resolved.definition,
+          requestedRole: task.role,
+          requestedCapabilities: effectiveSubagentTaskCapabilities(parsedRequest, task),
+          inheritedReadCeiling: this.input.inheritedCeiling,
+          requestedMaxTurns: task.maxTurns,
+          defaultMaxTurns: MAX_SUBAGENT_CHILD_TURNS,
+          requestedModel: task.model,
+          requestedEffort: task.effort,
+        });
+        resolvedCustomAgents.set(index, { resolved, narrowed, callerOmittedCapabilities });
+        normalizedTasks.push({
+          ...task,
+          role: narrowed.role,
+          capabilities: narrowed.capabilities,
+          ...(task.maxTurns !== undefined || resolved.definition.maxTurns !== undefined
+            ? { maxTurns: narrowed.maxTurns }
+            : {}),
+          ...(narrowed.model !== undefined ? { model: narrowed.model } : {}),
+          ...(narrowed.effort !== undefined ? { effort: narrowed.effort } : {}),
+          agent: resolved.definition.name,
+        });
+      } else {
+        normalizedTasks.push(task);
+      }
+    }
+    const request: SubagentToolRequest = {
+      ...parsedRequest,
+      tasks: normalizedTasks,
+    };
     if (this.pendingUserGuidance?.()) {
       // The user's guidance lands when this tool call returns. Launch nothing
       // and charge no budget, so a retry after reading it can still run.
@@ -1566,7 +1658,7 @@ export class SubagentSupervisor {
       }
       const output = await this.input.launchBackgroundBatch({
         groupId,
-        request,
+        request: parsedRequest,
         identities,
         signal,
       });
@@ -1815,6 +1907,23 @@ export class SubagentSupervisor {
               deadlineMs,
               signal: childSignals[index]!,
               batchConcurrentWriters,
+              ...(resolvedCustomAgents.get(index)
+                ? {
+                    customAgentName: resolvedCustomAgents.get(index)!.resolved.definition.name,
+                    customAgentDigest: resolvedCustomAgents.get(index)!.resolved.definition.digest,
+                    ...(resolvedCustomAgents.get(index)!.callerOmittedCapabilities &&
+                    task.role === "implementer"
+                      ? {
+                          implicitImplementerWrite:
+                            resolvedCustomAgents.get(index)!.resolved.definition.capabilities
+                              ?.workspaceWrite !== true,
+                          implicitImplementerShell:
+                            resolvedCustomAgents.get(index)!.resolved.definition.capabilities
+                              ?.shell !== true,
+                        }
+                      : {}),
+                  }
+                : {}),
               ...childModelBinding(childModels[index]),
               stop: (reason = new Error("Subagent run stopped.")) => {
                 const controller = childControllers[index]!;
@@ -1969,7 +2078,23 @@ export class SubagentSupervisor {
               workspaceRoot:
                 preparedRun?.workspaceRoot ?? this.input.workspaceRoot,
               permission: this.input.permission,
-              inheritedCeiling: this.input.inheritedCeiling,
+              inheritedCeiling:
+                resolvedCustomAgents.get(index)?.narrowed.readToolCeiling ??
+                this.input.inheritedCeiling,
+              ...(resolvedCustomAgents.get(index)
+                ? {
+                    customAgent: {
+                      name: resolvedCustomAgents.get(index)!.resolved.definition.name,
+                      promptBody: resolvedCustomAgents.get(index)!.resolved.definition.promptBody,
+                    },
+                    ...(resolvedCustomAgents.get(index)!.narrowed.allowedWriteTools
+                      ? {
+                          customAgentAllowedWriteTools:
+                            resolvedCustomAgents.get(index)!.narrowed.allowedWriteTools,
+                        }
+                      : {}),
+                  }
+                : {}),
               v2Authority: preparedRun?.authority,
               currentV2Authority: preparedRun?.currentAuthority,
               consumeNetworkOperation: preparedRun?.consumeNetworkOperation
@@ -2275,6 +2400,15 @@ export class SubagentSupervisor {
             hasAllocatedWorktree: Boolean(preparedRun.hasAllocatedWorktree),
             ...(preparedRun.worktreeSummary
               ? { worktreeSummary: preparedRun.worktreeSummary }
+              : {}),
+            ...(resolvedCustomAgents.get(index)
+              ? {
+                  customAgent: {
+                    name: resolvedCustomAgents.get(index)!.resolved.definition.name,
+                    promptBody: resolvedCustomAgents.get(index)!.resolved.definition.promptBody,
+                    digest: resolvedCustomAgents.get(index)!.resolved.definition.digest,
+                  },
+                }
               : {}),
             hasUpfrontBackgroundGrants: false,
             waitForResult: async (bgSignal: AbortSignal) => {

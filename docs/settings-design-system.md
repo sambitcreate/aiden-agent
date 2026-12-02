@@ -222,3 +222,7 @@ for that run; the next idle transition restores the saved default. Unsupported
 Steer uses the Queue affordance. Shift+Enter and idle sends are unchanged. These
 preferences apply to desktop viewers/composers; native phones and the CLI keep
 their existing local behavior, with no Remote wire change.
+
+## Subagents
+
+Settings → Models & Context → Subagents (section `subagents`, `renderer/components/settings/subagent-agents-settings.tsx`, wrapped in `<LiveGuard guard="you">`) displays Built-in roles, User agents (`~/.aiden/agents/*.md`), and per-workspace Project agents (`<workspace>/.aiden/agents/*.md`) in grouped `FieldSet`/`Field` cards using soft-fill `Badge` states (`Built-in`, `Approved`, `Waiting for approval`, `Changed`, `Invalid`, and `Shadows built-in` with no colored borders). Pressing **Review & approve** or **Re-approve** opens a `Dialog` with `ApprovalCodeWell` blocks showing the parsed frontmatter, exact canonical SHA-256 digest, and prompt body; confirming submits that exact `expectedDigest` to `subagents:agents:approve` for disk-backed TOCTOU verification. Approved project agents and built-in shadows offer **Revoke** (`subagents:agents:revoke`). The page makes zero `models.dev` calls and uses zero brain icons (`Users` sidebar icon).

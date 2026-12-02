@@ -10567,7 +10567,8 @@
                 "agents:background-v1",
                 "agents:control-v1",
                 "agents:questions-v1",
-                "agents:acceptance-v1"
+                "agents:acceptance-v1",
+                "agents:custom-v1"
               ]
             },
             "uniqueItems": true
@@ -10636,7 +10637,8 @@
                 "agents:background-v1",
                 "agents:control-v1",
                 "agents:questions-v1",
-                "agents:acceptance-v1"
+                "agents:acceptance-v1",
+                "agents:custom-v1"
               ]
             },
             "uniqueItems": true
@@ -10808,7 +10810,8 @@
                 "agents:background-v1",
                 "agents:control-v1",
                 "agents:questions-v1",
-                "agents:acceptance-v1"
+                "agents:acceptance-v1",
+                "agents:custom-v1"
               ]
             },
             "uniqueItems": true
@@ -10886,7 +10889,8 @@
                 "agents:background-v1",
                 "agents:control-v1",
                 "agents:questions-v1",
-                "agents:acceptance-v1"
+                "agents:acceptance-v1",
+                "agents:custom-v1"
               ]
             },
             "uniqueItems": true
@@ -15011,6 +15015,13 @@
               "rejected"
             ],
             "description": "Contract revision 75 (agents:acceptance-v1): closed-enum host acceptance gate status. Emitted only when the device holds both agents:read and agents:acceptance-v1."
+          },
+          "agentName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "description": "Contract revision 76 (agents:custom-v1): sanitized custom Markdown agent slug. Emitted only when the device holds both agents:read and agents:custom-v1; never contains host paths or prompt bodies."
           }
         },
         "allOf": [

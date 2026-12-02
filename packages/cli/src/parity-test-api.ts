@@ -94,6 +94,27 @@ export {
   runWorkspaceLspPrepass,
   snapshotWorkspaceLspBaselineFile,
 } from "../../../main/services/subagents/watchdog/lsp-prepass-io.js";
+export {
+  applyCustomAgentNarrowing,
+  isValidCustomAgentName,
+  parseCustomSubagentMarkdown,
+} from "../../../main/services/subagents/agent-definition-core.js";
+export {
+  DigestTrustStore,
+  SubagentAgentTrustStore,
+} from "../../../main/services/subagents/agent-trust-store.js";
+export {
+  approveCustomSubagentOnDisk,
+  discoverSubagentAgents,
+  listApprovedCustomSubagentsForWorkspace,
+  resolveApprovedCustomSubagentForLaunch,
+} from "../../../main/services/subagents/agent-discovery.js";
+export { createSubagentAgentsService } from "../../../main/services/subagents/subagent-agents-service.js";
+export {
+  addProtectedAgentConfigRoots,
+  isProtectedAgentConfigPath,
+  setProtectedAgentConfigRoots,
+} from "../../../main/services/protected-agent-config-paths.js";
 export { BOT_SUBAGENT_LIMIT_REACHED_RESULT } from "../../../main/services/subagents/subagent-supervisor-core.js";
 
 export * from "./app-controls.ts";

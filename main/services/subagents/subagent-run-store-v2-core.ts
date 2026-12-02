@@ -99,6 +99,10 @@ export interface NativeSubagentPrivateRunManifestV2 {
   acceptancePolicyDigest?: string;
   /** Closed acceptance outcome; updated monotonically. */
   acceptanceStatus?: SubagentAcceptanceStatus;
+  /** Approved custom Markdown agent slug (never prompt body or host path). */
+  customAgentName?: string;
+  /** Canonical SHA-256 hex digest of the approved custom Markdown agent definition. */
+  customAgentDigest?: string;
 }
 
 export type MutableSubagentPrivateRunManifestV2 =
@@ -269,7 +273,14 @@ function parseNativeManifest(value: Record<string, unknown>): NativeSubagentPriv
         "reusableAuthority",
         "authority",
       ],
-      ["outputSchemaDigest", "structuredOutputStatus", "acceptancePolicyDigest", "acceptanceStatus"],
+      [
+        "outputSchemaDigest",
+        "structuredOutputStatus",
+        "acceptancePolicyDigest",
+        "acceptanceStatus",
+        "customAgentName",
+        "customAgentDigest",
+      ],
     ) ||
     value.version !== STORE_VERSION ||
     value.provenance !== "v2_native" ||
@@ -284,7 +295,12 @@ function parseNativeManifest(value: Record<string, unknown>): NativeSubagentPriv
       (!isSubagentStructuredOutputStatus(value.structuredOutputStatus) ||
         (value.outputSchemaDigest === undefined && value.acceptancePolicyDigest === undefined))) ||
     (value.acceptancePolicyDigest !== undefined && !isSubagentAcceptanceDigest(value.acceptancePolicyDigest)) ||
-    (value.acceptanceStatus !== undefined && !isSubagentAcceptanceStatus(value.acceptanceStatus))
+    (value.acceptanceStatus !== undefined && !isSubagentAcceptanceStatus(value.acceptanceStatus)) ||
+    (value.customAgentName !== undefined &&
+      (typeof value.customAgentName !== "string" ||
+        !/^[a-z0-9][a-z0-9_-]{0,63}$/u.test(value.customAgentName))) ||
+    (value.customAgentDigest !== undefined && !isSubagentAcceptanceDigest(value.customAgentDigest)) ||
+    ((value.customAgentName === undefined) !== (value.customAgentDigest === undefined))
   ) {
     return undefined;
   }
@@ -313,6 +329,12 @@ function parseNativeManifest(value: Record<string, unknown>): NativeSubagentPriv
     ...(value.acceptanceStatus === undefined
       ? {}
       : { acceptanceStatus: value.acceptanceStatus }),
+    ...(value.customAgentName === undefined
+      ? {}
+      : { customAgentName: value.customAgentName }),
+    ...(value.customAgentDigest === undefined
+      ? {}
+      : { customAgentDigest: value.customAgentDigest }),
   };
 }
 
@@ -1054,6 +1076,12 @@ export function createSubagentRunStoreV2(
       ...(run.acceptanceStatus === undefined
         ? {}
         : { acceptanceStatus: run.acceptanceStatus }),
+      ...(run.manifest.customAgentName === undefined
+        ? {}
+        : { customAgentName: run.manifest.customAgentName }),
+      ...(run.manifest.customAgentDigest === undefined
+        ? {}
+        : { customAgentDigest: run.manifest.customAgentDigest }),
     };
   }
 

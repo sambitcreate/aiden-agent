@@ -52,7 +52,14 @@ symlink containment + fixed standard PATH lookup, scrubbed minimal env + ephemer
 `<= 200 KiB` reads, bounded JSON-RPC 2.0 framing, pre-edit baseline diffing via
 `SubagentDiagnosticLedger`, sanitized blocker rejection on both `"checked"` and `"verified"`
 acceptance gates, and `AIDEN_SUBAGENT_LSP_PREPASS_ENABLED` rollback with no Remote revision
-bump) are complete. The
+bump), and Track C Slice C1 (Aiden-native custom Markdown subagents under `~/.aiden/agents/*.md`
+and `<workspace>/.aiden/agents/*.md`, zero-dep fail-closed YAML parser, 8-way narrow-only
+authority intersection, immutable security-envelope wrapping, reusable `DigestTrustStore`
+(`0o600`, fail-closed), TOCTOU disk re-read + re-hash on approval/launch/retry, additive
+protected config fencing, byte-invariant `subagent` tool schema + `action: "list"`,
+`Settings → Subagents` UI under `<LiveGuard guard="you">`, `AIDEN_SUBAGENT_CUSTOM_AGENTS_ENABLED`
+rollback, Electron-free `aiden serve` wiring, and Remote Contract Revision 76 `agents:custom-v1`
+across Desktop, `aiden serve`, iOS, and Android) are complete. The
 2026-08-18 worker-startup diagnostic hardening
 and the 2026-08-25 Pi semantic, foreground presentation/recovery, and parent-only
 mobile projection repairs are complete. The 2026-09-01 foreground failure

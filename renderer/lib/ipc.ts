@@ -2305,6 +2305,34 @@ export interface SubagentWorktreeDiffResult {
   truncated: boolean;
 }
 
+export const subagentAgentsApi = {
+  list: async (): Promise<import("../shared/subagent-agents").SubagentAgentsListResponse> => {
+    const raw = await invoke<unknown>("subagents:agents:list");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("Aiden could not read custom subagents.");
+    }
+    return raw as import("../shared/subagent-agents").SubagentAgentsListResponse;
+  },
+  approve: async (
+    request: import("../shared/subagent-agents").SubagentAgentApproveRequest,
+  ): Promise<import("../shared/subagent-agents").SubagentAgentsListResponse> => {
+    const raw = await invoke<unknown>("subagents:agents:approve", request);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("Aiden could not approve the custom subagent.");
+    }
+    return raw as import("../shared/subagent-agents").SubagentAgentsListResponse;
+  },
+  revoke: async (
+    request: import("../shared/subagent-agents").SubagentAgentRevokeRequest,
+  ): Promise<import("../shared/subagent-agents").SubagentAgentsListResponse> => {
+    const raw = await invoke<unknown>("subagents:agents:revoke", request);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("Aiden could not revoke the custom subagent.");
+    }
+    return raw as import("../shared/subagent-agents").SubagentAgentsListResponse;
+  },
+};
+
 export const subagentsApi = {
   get: async (chatId: string, runId: string): Promise<SubagentHistoryDetailWithTranscriptV1 | null> =>
     parseSubagentHistoryDetailWithTranscript(await invoke<unknown>("subagents:get", chatId, runId)) ?? null,

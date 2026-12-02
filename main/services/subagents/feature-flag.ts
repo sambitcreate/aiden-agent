@@ -24,6 +24,8 @@ export const SUBAGENT_ACCEPTANCE_GATES_FEATURE_FLAG =
   "AIDEN_SUBAGENT_ACCEPTANCE_GATES_ENABLED";
 export const SUBAGENT_LSP_PREPASS_FEATURE_FLAG =
   "AIDEN_SUBAGENT_LSP_PREPASS_ENABLED";
+export const SUBAGENT_CUSTOM_AGENTS_FEATURE_FLAG =
+  "AIDEN_SUBAGENT_CUSTOM_AGENTS_ENABLED";
 export const SUBAGENT_HISTORY_DISABLED_ERROR =
   "Subagent history is unavailable while subagents are disabled.";
 
@@ -161,6 +163,16 @@ export function subagentLspPrepassEnabled(
   return (
     subagentV2Enabled(environment) &&
     environment[SUBAGENT_LSP_PREPASS_FEATURE_FLAG]?.trim() !== "0"
+  );
+}
+
+/** Independent default-on rollback for Aiden-native custom Markdown subagents (Slice C1). */
+export function subagentCustomAgentsEnabled(
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return (
+    subagentV2Enabled(environment) &&
+    environment[SUBAGENT_CUSTOM_AGENTS_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 

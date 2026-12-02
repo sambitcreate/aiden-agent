@@ -37,6 +37,10 @@ export interface PreparedBackgroundSubagentRunV2 {
   readonly outputSchemaDigest?: string;
   /** Canonical SHA-256 hex digest of the resolved acceptance policy; raw commands/schemas are never persisted. */
   readonly acceptancePolicyDigest?: string;
+  /** Approved custom Markdown agent slug (never prompt body or host path). */
+  readonly customAgentName?: string;
+  /** Canonical SHA-256 hex digest of the approved custom Markdown agent definition. */
+  readonly customAgentDigest?: string;
 }
 
 export interface BackgroundSubagentChildStartV2 {

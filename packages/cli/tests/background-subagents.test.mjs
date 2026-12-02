@@ -1034,3 +1034,135 @@ process.stdin.on("data", (chunk) => {
   assert.equal(gated.record.rejectionCode, "lsp_blockers");
   assert.ok(gated.result.acceptanceBlockers?.[0]?.includes("src/cli-edit.ts:1:1"));
 });
+
+test("Slice C1 CLI bundle: zero-dep custom Markdown agent parser, TOCTOU approval, and additive protected roots", async (t) => {
+  const root = temporary(t);
+  const profileDir = join(root, "profile");
+  const homeDir = join(root, "home");
+  const ws = join(root, "workspace");
+  await mkdir(join(ws, ".aiden", "agents"), { recursive: true });
+
+  const md = [
+    "---",
+    "name: cli-auditor",
+    "description: Audits CLI subagent boundaries.",
+    "baseRole: reviewer",
+    "maxTurns: 4",
+    "tools: [read_file, grep]",
+    "---",
+    "",
+    "Verify every CLI path enforces narrow-only authority.",
+    "",
+  ].join("\n");
+  const agentFile = join(ws, ".aiden", "agents", "cli-auditor.md");
+  await writeFile(agentFile, md, "utf8");
+
+  const parsed = api.parseCustomSubagentMarkdown(md);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.definition.name, "cli-auditor");
+  assert.match(parsed.definition.digest, /^[0-9a-f]{64}$/u);
+
+  // Additive protected roots: register hooks root, then create custom agents service; both stay protected.
+  const hooksRoot = join(profileDir, "hooks");
+  api.setProtectedAgentConfigRoots([]);
+  api.addProtectedAgentConfigRoots([hooksRoot]);
+
+  const service = api.createSubagentAgentsService({
+    profileRoot: () => profileDir,
+    homeDir: () => homeDir,
+    listWorkspaces: async () => [{ id: "ws-cli", name: "CLI Repo", folderPath: ws }],
+  });
+  await service.load();
+  assert.equal(api.isProtectedAgentConfigPath(join(hooksRoot, "hooks.json")), true);
+  assert.equal(api.isProtectedAgentConfigPath(join(ws, ".aiden", "agents", "cli-auditor.md")), true);
+
+  // Project agent starts untrusted and fails closed on launch.
+  await assert.rejects(() => service.resolveForLaunch("cli-auditor", ws), /waiting-for-approval/u);
+
+  // Approve exact digest, verify launch succeeds, then mutate file and verify TOCTOU drift blocks launch.
+  await service.approve({
+    source: "project",
+    workspaceId: "ws-cli",
+    relativePath: "cli-auditor.md",
+    expectedDigest: parsed.definition.digest,
+  });
+  const launched = await service.resolveForLaunch("cli-auditor", ws);
+  assert.equal(launched.definition.digest, parsed.definition.digest);
+
+  await writeFile(agentFile, md.replace("Verify every CLI path", "Tampered prompt body"), "utf8");
+  await assert.rejects(() => service.resolveForLaunch("cli-auditor", ws), /changed/u);
+});
+
+test("Slice C1 CLI bundle: runCliSubagent forwards customAgent, acceptanceAttestationRequired, and permission into child systemPrompt (#158-5)", async (t) => {
+  const root = temporary(t);
+  const ws = join(root, "ws");
+  const entryDir = join(root, "bin");
+  await mkdir(ws, { recursive: true });
+  await mkdir(entryDir, { recursive: true });
+
+  const capturedFile = join(root, "captured-start.json");
+  await writeFile(
+    join(entryDir, "subagent-worker.js"),
+    `const fs = require("node:fs");
+process.on("message", (msg) => {
+  if (msg && msg.type === "start") {
+    fs.writeFileSync(${JSON.stringify(capturedFile)}, JSON.stringify(msg), "utf8");
+    process.send({
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "Verified.\\nACCEPTANCE: passed" }],
+        stopReason: "stop",
+      },
+    });
+    process.send({ type: "done" });
+    process.exit(0);
+  }
+});
+`,
+    "utf8",
+  );
+
+  const prevEntry = process.env.AIDEN_CLI_ENTRY;
+  process.env.AIDEN_CLI_ENTRY = join(entryDir, "cli.js");
+  t.after(() => {
+    if (prevEntry === undefined) delete process.env.AIDEN_CLI_ENTRY;
+    else process.env.AIDEN_CLI_ENTRY = prevEntry;
+  });
+
+  const authority = makeAuthority({
+    runId: "run-cli-custom-prompt",
+    capabilities: { workspaceRead: true, workspaceWrite: true, shell: false, web: false, delegation: false, mcp: [] },
+  });
+  const result = await api.runCliSubagent(
+    root,
+    {
+      authority: { generationId: "gen-1", chatId: "chat-1", workspaceId: "ws-1" },
+      v2Authority: authority,
+      runId: "run-cli-custom-prompt",
+      childId: "child-cli-custom-prompt",
+      groupId: "group-cli-custom-prompt",
+      runtime: { model: { id: "gpt-4.1-mini", provider: "openai", contextWindow: 128_000 }, providerId: "openai", apiKey: "k" },
+      thinkingLevel: "off",
+      workspaceRoot: ws,
+      permission: "full",
+      inheritedCeiling: ["read_file"],
+      context: { mode: "fresh", messages: [], revisionHash: "a".repeat(64) },
+      request: { role: "implementer", label: "cli-auditor", task: "Audit files" },
+      acceptanceAttestationRequired: true,
+      customAgent: {
+        name: "cli-auditor",
+        promptBody: "Always verify CLI custom agent instructions arrive.",
+      },
+    },
+    [],
+    async () => undefined,
+  );
+  assert.equal(result.status, "completed");
+
+  const captured = JSON.parse(await readFile(capturedFile, "utf8"));
+  assert.ok(captured.systemPrompt.includes('<aiden_custom_agent_instructions name="cli-auditor">'));
+  assert.ok(captured.systemPrompt.includes("Always verify CLI custom agent instructions arrive."));
+  assert.ok(captured.systemPrompt.includes("ACCEPTANCE: passed"));
+  assert.ok(captured.systemPrompt.includes("The parent granted Full workspace permission."));
+});

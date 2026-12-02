@@ -1623,3 +1623,72 @@ test("revision 75: agents:acceptance-v1 gates verifying milestone, activity, acc
   });
   assert.equal(legacyAgain.revision, legacy.revision);
 });
+
+test("revision 76: agents:custom-v1 gates sanitized agentName and isolates rev <= 75 versionKey cache", async () => {
+  const events = new ChatProgressEvents();
+  const service = new AidenRemoteChatProgressService({
+    instanceId: "inst-custom-76",
+    events,
+    authorize: async (_deviceId, chatId) => ({ id: chatId, latestGenerationId: "gen-1" }),
+    readTodo: async (chatId) => ({
+      version: 1,
+      chatId,
+      availability: "ready",
+      epoch: "e1",
+      revision: 1,
+      updatedAt: new Date(1_000).toISOString(),
+      tasks: [],
+    }),
+    readAgents: async () => [
+      {
+        version: 2,
+        runId: "run-custom-1",
+        groupId: "group-1",
+        generationId: "gen-1",
+        childId: "child-1",
+        chatId: "chat-1",
+        workspaceId: "ws-1",
+        depth: 1,
+        execution: "background",
+        context: "fresh",
+        authorityRevision: 1,
+        role: "reviewer",
+        label: "Audit auth boundaries",
+        taskPreview: "Review auth",
+        state: "running",
+        modelId: "claude-sonnet-4-6",
+        startedAt: 1_000,
+        updatedAt: 2_000,
+        revision: 2,
+        turns: 1,
+        tools: 2,
+        tokens: 300,
+        milestones: ["reading"],
+        warnings: [],
+        agentName: "security-auditor",
+      },
+    ],
+  });
+
+  // Rev <= 75 reader (includeCustomAgents: false) NEVER sees agentName.
+  const legacy = await service.agentRoster("dev-75", "chat-1", undefined, {
+    includeBackground: true,
+    includeAcceptance: true,
+  });
+  assert.equal(legacy.agents[0]?.agentName, undefined);
+
+  // Rev 76 reader (includeCustomAgents: true) receives sanitized agentName with isolated cache key.
+  const modern = await service.agentRoster("dev-76", "chat-1", undefined, {
+    includeBackground: true,
+    includeAcceptance: true,
+    includeCustomAgents: true,
+  });
+  assert.notEqual(modern.revision, legacy.revision);
+  assert.equal(modern.agents[0]?.agentName, "security-auditor");
+
+  const legacyAgain = await service.agentRoster("dev-75", "chat-1", undefined, {
+    includeBackground: true,
+    includeAcceptance: true,
+  });
+  assert.equal(legacyAgain.revision, legacy.revision);
+});

@@ -103,6 +103,7 @@ import { scheduleService } from "./services/schedule-service.js";
 import { startScheduledTaskTriggers, stopScheduledTaskTriggers } from "./services/scheduled-task-triggers-main.js";
 import { analyticsService, installAnalyticsCrashCapture } from "./services/analytics/analytics-main.js";
 import { initializeHookService } from "./services/hooks/hook-service-main.js";
+import { initializeSubagentAgentsService } from "./services/subagents/subagent-agents-service-main.js";
 import { telegramService } from "./services/telegram/telegram-service.js";
 import { registerAppPathOpener } from "./services/app-navigation.js";
 import {
@@ -2528,6 +2529,7 @@ if (!ownsSingleInstanceLock) {
       }
       try {
         await initializeHookService();
+        await initializeSubagentAgentsService();
       } catch (error) {
         logger.warn(
           "hooks",

@@ -184,7 +184,8 @@ data class AidenChatAgent(
     val worktree: AidenChatAgentWorktree? = null,
     val execution: AidenChatAgentExecution? = null,
     val pendingQuestion: AidenChatAgentQuestion? = null,
-    val acceptanceStatus: AidenChatAgentAcceptanceStatus? = null
+    val acceptanceStatus: AidenChatAgentAcceptanceStatus? = null,
+    val agentName: String? = null
 ) {
     val isTerminal: Boolean
         get() = state in setOf(
@@ -557,7 +558,7 @@ object AidenChatProgressCodec {
 
     private fun parseAgent(element: JsonElement, label: String): AidenChatAgent {
         val obj = element.asObject(label)
-        assertExactKeys(obj, setOf("agentId", "parentAgentId", "depth", "revision", "role", "label", "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt", "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings", "worktree", "execution", "pendingQuestion", "acceptanceStatus"), label)
+        assertExactKeys(obj, setOf("agentId", "parentAgentId", "depth", "revision", "role", "label", "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt", "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings", "worktree", "execution", "pendingQuestion", "acceptanceStatus", "agentName"), label)
         val agentId = obj.requiredIdentifier("agentId", label, identifierPattern, AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
         val parentAgentId = obj.optionalIdentifier("parentAgentId", label)
         val depth = obj.requiredInt("depth", label)
@@ -623,6 +624,9 @@ object AidenChatProgressCodec {
                 else -> invalid("$label acceptanceStatus")
             }
         }
+        val agentName = obj.optionalString("agentName", label, 64)?.also {
+            if (!Regex("^[a-z0-9][a-z0-9_-]{0,63}$").matches(it)) invalid("$label agentName")
+        }
         return AidenChatAgent(
             agentId = agentId,
             parentAgentId = parentAgentId,
@@ -663,7 +667,8 @@ object AidenChatProgressCodec {
             worktree = worktree,
             execution = execution,
             pendingQuestion = pendingQuestion,
-            acceptanceStatus = acceptanceStatus
+            acceptanceStatus = acceptanceStatus,
+            agentName = agentName
         )
     }
 

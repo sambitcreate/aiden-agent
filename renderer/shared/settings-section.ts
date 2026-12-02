@@ -2,6 +2,7 @@ export const SETTINGS_SECTIONS = [
   "providers",
   "agentSlider",
   "limits",
+  "subagents",
   "skills",
   "mcp",
   "hooks",
@@ -76,6 +77,23 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
       "context",
       "cache",
       "warm",
+    ],
+  },
+  {
+    id: "subagents",
+    title: "Subagents",
+    keywords: [
+      "subagents",
+      "helpers",
+      "custom agents",
+      "agents",
+      "markdown agents",
+      "roles",
+      "scout",
+      "planner",
+      "reviewer",
+      "implementer",
+      "approval",
     ],
   },
   { id: "skills", title: "Skills", keywords: ["instructions", "tools"] },
@@ -313,6 +331,7 @@ export type SettingsPageId =
   | "providers"
   | "agentSlider"
   | "limits"
+  | "subagents"
   | "skills"
   | "mcp"
   | "hooks"
@@ -346,6 +365,7 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
   { id: "providers", title: "Providers", group: "Models & Context", tabs: ["providers"] },
   { id: "agentSlider", title: "Agent Slider", group: "Models & Context", tabs: ["agentSlider"] },
   { id: "limits", title: "Context & Limits", group: "Models & Context", tabs: ["limits"] },
+  { id: "subagents", title: "Subagents", group: "Models & Context", tabs: ["subagents"] },
   { id: "skills", title: "Skills", group: "Capabilities", tabs: ["skills"] },
   { id: "mcp", title: "Connectors", group: "Capabilities", tabs: ["mcp"] },
   { id: "hooks", title: "Hooks", group: "Capabilities", tabs: ["hooks"] },

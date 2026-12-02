@@ -41,6 +41,8 @@ import { registerImageGenerationHandlers } from "./image-generation.js";
 import { registerUsageLimitHandlers } from "./usage-limits.js";
 import { registerSpendingHandlers } from "./spending.js";
 import { registerHookHandlers } from "./hooks.js";
+import { registerSubagentAgentHandlers } from "./subagent-agents.js";
+import { getSubagentAgentsService } from "../services/subagents/subagent-agents-service-main.js";
 import { registerApprovalRuleHandlers } from "./approval-rules.js";
 import { approvalRulesPage } from "../services/approval-rules/rules-page-main.js";
 import { approvalRules } from "../services/approval-rules/store-main.js";
@@ -184,6 +186,15 @@ export function registerHandlers(
     broadcast: (change) => ipcMain.broadcast(HOOKS_CHANGED_CHANNEL, change),
     requireSender: (event) => {
       const inactive = () => new Error("Hooks settings need the active window.");
+      if (!isMainWindow(event as IpcMainInvokeEvent)) throw inactive();
+      rendererDocumentOwner(event as IpcMainInvokeEvent, inactive);
+    },
+  });
+  registerSubagentAgentHandlers({
+    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    service: getSubagentAgentsService,
+    requireSender: (event) => {
+      const inactive = () => new Error("Subagent settings need the active window.");
       if (!isMainWindow(event as IpcMainInvokeEvent)) throw inactive();
       rendererDocumentOwner(event as IpcMainInvokeEvent, inactive);
     },

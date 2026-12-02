@@ -10,6 +10,7 @@ import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsBackgroundV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsControlV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsQuestionsV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsAcceptanceV1
+import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsCustomV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsWorktrees
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestBotAllowed
 import okhttp3.OkHttpClient
@@ -237,6 +238,19 @@ class AidenBotAllowedTest {
             assertEquals("/api/aiden/v1/server", server.takeRequest().path)
             assertNull(aidenRequestAgentsAcceptanceV1(client, agentMac(accGranted), agentInstall.copy(deviceCapabilities=accGranted, serverCapabilities=accGranted)))
             assertNull(aidenRequestAgentsAcceptanceV1(client, agentMac(accGranted), agentInstall, stillCurrent={false}))
+            // Revision 76: agents:custom-v1 negotiates alone only when offered in serverCapabilities.
+            val beforeCustomRequests = server.requestCount
+            assertNull(aidenRequestAgentsCustomV1(client, agentMac(agentBase), agentInstall))
+            assertEquals(beforeCustomRequests, server.requestCount)
+            val customGranted = agentBase + AidenRemoteCapability.AGENTS_CUSTOM_V1
+            server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"agents:custom-v1\"]}"))
+            server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(customGranted).copy(capabilities=customGranted))))
+            val customResult = aidenRequestAgentsCustomV1(client, agentMac(customGranted), agentInstall)
+            assertTrue(requireNotNull(customResult).granted!!.contains(AidenRemoteCapability.AGENTS_CUSTOM_V1))
+            assertEquals("{\"accepts\":[\"agents:custom-v1\"]}", server.takeRequest().body.readUtf8())
+            assertEquals("/api/aiden/v1/server", server.takeRequest().path)
+            assertNull(aidenRequestAgentsCustomV1(client, agentMac(customGranted), agentInstall.copy(deviceCapabilities=customGranted, serverCapabilities=customGranted)))
+            assertNull(aidenRequestAgentsCustomV1(client, agentMac(customGranted), agentInstall, stillCurrent={false}))
         } finally { server.shutdown() }
     }
 }

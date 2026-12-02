@@ -760,6 +760,18 @@ export type SubagentRunStateV2 = SubagentRunState | "needs_attention" | "stopped
 export type SubagentExecutionModeV2 = "foreground" | "background";
 export type SubagentContextModeV2 = "fresh" | "fork";
 
+export const MAX_CUSTOM_SUBAGENT_NAME_CHARS = 64;
+const SAFE_CUSTOM_SUBAGENT_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
+
+export function isSafeCustomSubagentName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length >= 1 &&
+    value.length <= MAX_CUSTOM_SUBAGENT_NAME_CHARS &&
+    SAFE_CUSTOM_SUBAGENT_NAME.test(value)
+  );
+}
+
 export interface SubagentRunSnapshotV2 extends Omit<SubagentRunSnapshotV1, "version" | "state"> {
   version: typeof SUBAGENT_RUN_SNAPSHOT_VERSION_V2;
   state: SubagentRunStateV2;
@@ -771,6 +783,8 @@ export interface SubagentRunSnapshotV2 extends Omit<SubagentRunSnapshotV1, "vers
   authorityRevision: number;
   worktreeSummary?: SubagentWorktreeSummary;
   acceptanceStatus?: SubagentAcceptanceStatus;
+  /** Sanitized custom Markdown agent slug when launched via an approved custom agent. */
+  agentName?: string;
 }
 
 export type SubagentRunSnapshot = SubagentRunSnapshotV1 | SubagentRunSnapshotV2;
@@ -788,6 +802,7 @@ const V2_OPTIONAL_SNAPSHOT_KEYS = new Set([
   "retryOfRunId",
   "worktreeSummary",
   "acceptanceStatus",
+  "agentName",
 ]);
 export const SUBAGENT_V2_ACTIVE_STATES: ReadonlySet<SubagentRunStateV2> = new Set([
   ...SUBAGENT_ACTIVE_STATES,
@@ -884,6 +899,7 @@ function parseSubagentRunSnapshotV2Parts(
     retryOfRunId,
     worktreeSummary: rawWorktreeSummary,
     acceptanceStatus: rawAcceptanceStatus,
+    agentName: rawAgentName,
     milestones: rawMilestones,
   } = value;
   const worktreeSummary =
@@ -893,6 +909,7 @@ function parseSubagentRunSnapshotV2Parts(
   if (
     (rawWorktreeSummary !== undefined && !worktreeSummary) ||
     (rawAcceptanceStatus !== undefined && !isSubagentAcceptanceStatus(rawAcceptanceStatus)) ||
+    (rawAgentName !== undefined && !isSafeCustomSubagentName(rawAgentName)) ||
     (rawMilestones !== undefined &&
       (!Array.isArray(rawMilestones) ||
         rawMilestones.length > MAX_SUBAGENT_MILESTONES ||
@@ -953,6 +970,7 @@ function parseSubagentRunSnapshotV2Parts(
       ...(rawAcceptanceStatus === undefined
         ? {}
         : { acceptanceStatus: rawAcceptanceStatus as SubagentAcceptanceStatus }),
+      ...(rawAgentName === undefined ? {} : { agentName: rawAgentName as string }),
     },
   };
 }
@@ -1006,6 +1024,7 @@ export function sameSubagentRunSnapshotIdentity(
         current.depth === next.depth &&
         current.execution === next.execution &&
         current.context === next.context &&
+        current.agentName === next.agentName &&
         sameOptionalIdentifier(current.parentRunId, next.parentRunId) &&
         sameOptionalIdentifier(current.retryOfRunId, next.retryOfRunId)))
   );

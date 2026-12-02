@@ -111,6 +111,14 @@ export interface BackgroundSubagentExecutionContextV2 {
   readonly acceptanceHostShell?: SubagentAcceptanceHostShellDependencies;
   /** Optional per-run override for independent acceptance `reviewer` dispatch. */
   readonly runAcceptanceReviewer?: SubagentAcceptanceReviewerRunner;
+  /** Approved custom Markdown agent instructions & verified digest (Slice C1). */
+  readonly customAgent?: {
+    readonly name: string;
+    readonly promptBody: string;
+    readonly digest: string;
+  };
+  /** Narrow-only write-tool subset declared by an approved custom agent. */
+  readonly customAgentAllowedWriteTools?: readonly ("write_file" | "edit_file")[];
   /**
    * Present only when adopting an already-running foreground child via `detach`.
    * Reuses the live child execution instead of starting a new `runChild` invocation.
@@ -432,6 +440,17 @@ export function createBackgroundSubagentRuntimeV2(
                   },
                   signal,
                   transcript: recorder,
+                  ...(execution.customAgent
+                    ? {
+                        customAgent: {
+                          name: execution.customAgent.name,
+                          promptBody: execution.customAgent.promptBody,
+                        },
+                      }
+                    : {}),
+                  ...(execution.customAgentAllowedWriteTools
+                    ? { customAgentAllowedWriteTools: execution.customAgentAllowedWriteTools }
+                    : {}),
                   policy: {
                     deadlineMs: authority.budgets.deadlineMs,
                     maxTurns: authority.budgets.maxTurns,
@@ -755,6 +774,34 @@ export function createBackgroundSubagentRuntimeV2(
             : { spec: input.execution.request.acceptance }),
           policyDigest: resolvedAcceptance.policyDigest,
         });
+      }
+      if (execution.customAgent !== undefined) {
+        if (
+          (prepared.customAgentName !== undefined &&
+            prepared.customAgentName !== execution.customAgent.name) ||
+          (prepared.customAgentDigest !== undefined &&
+            prepared.customAgentDigest !== execution.customAgent.digest)
+        ) {
+          throw new Error(
+            "Prepared background subagent customAgent metadata does not match verified custom agent.",
+          );
+        }
+        prepared = {
+          ...prepared,
+          customAgentName: execution.customAgent.name,
+          customAgentDigest: execution.customAgent.digest,
+          snapshot: {
+            ...prepared.snapshot,
+            agentName: execution.customAgent.name,
+          },
+        };
+      } else if (
+        prepared.customAgentName !== undefined ||
+        prepared.customAgentDigest !== undefined
+      ) {
+        throw new Error(
+          "Prepared background subagent declared customAgent metadata without verified custom agent.",
+        );
       }
       pendingExecution.set(runId, execution);
       try {

@@ -1679,6 +1679,16 @@ Contract revision 75 (`AIDEN_REMOTE_AGENT_ACCEPTANCE_CONTRACT_REVISION`) lets pa
 
 **Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `agentAcceptance` (`capability: "agents:acceptance-v1"`, and a ready `agentRoster` with `"verifying"` in `milestones` and `acceptanceStatus: "accepted"`). Both iOS (`AidenRemoteChatAgentAcceptanceStatus` + `AidenRemoteChatAgentMilestone.verifying`) and Android (`AidenChatAgentAcceptanceStatus` + `AidenChatAgentMilestone.VERIFYING`) negotiate `agents:acceptance-v1` alone and decode the shared fixture strictly.
 
+## Delegated custom agent names, revision 76 (`agents:custom-v1`)
+
+Contract revision 76 (`AIDEN_REMOTE_AGENT_CUSTOM_CONTRACT_REVISION`) lets paired devices display the sanitized slug (`agentName`) of an approved Aiden-native custom Markdown subagent alongside its base role.
+
+**Negotiation.** Desktop hosts and `aiden serve` hosts that support `agents:read` list `agents:custom-v1` in `serverCapabilities` for progress-capable devices and accept `POST /device/capabilities {accepts: ["agents:custom-v1"]}` (display-only; grants no authority of its own, never issued at pairing, no `/server` feature token). Devices ask for it alone so hosts older than revision 76 do not reject other capabilities.
+
+**Projection & rev <= 75 isolation.** `GET /chats/{chatId}/agents`, control/answer responses, and `agents_update` SSE frames include an optional `agentName` string (`/^[a-z0-9][a-z0-9_-]{0,63}$/`, 1–64 characters) **only** when the authenticated device holds both `agents:read` and `agents:custom-v1`. Devices without `agents:custom-v1` keep independent version cache keys (`:custom-agents` suffix isolation) and never receive `agentName` (preserving closed revision-<=75 decoders). Host filesystem paths, YAML frontmatter, SHA-256 digests, and custom prompt bodies never cross the Remote boundary.
+
+**Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `agentCustom` (`capability: "agents:custom-v1"`, and a ready `agentRoster` carrying `agentName: "security-auditor"`). Both iOS (`AidenRemoteChatAgent.agentName`) and Android (`AidenChatAgent.agentName`) negotiate `agents:custom-v1` alone and decode the shared fixture strictly.
+
 
 
 

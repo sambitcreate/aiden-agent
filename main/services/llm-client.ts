@@ -388,6 +388,7 @@ import {
 import {
   subagentBackgroundEnabled,
   subagentAcceptanceGatesEnabled,
+  subagentCustomAgentsEnabled,
   subagentStructuredOutputEnabled,
   subagentChildMcpEnabled,
   subagentChildMcpMutationsEnabled,
@@ -413,6 +414,7 @@ import {
   subagentWorktreeManagerMain,
 } from "./subagents/background-subagent-main.js";
 import { createSubagentBackgroundBridge } from "./subagents/subagent-background-bridge.js";
+import { getSubagentAgentsService } from "./subagents/subagent-agents-service-main.js";
 import { resolveProductionSubagentMcpInventory } from "./subagents/subagent-mcp-inventory-production.js";
 import {
   projectRequestableSubagentMcpInventoryV2,
@@ -1893,6 +1895,14 @@ async function prepareGeneration(
     !chat.botId &&
     subagentRunStore.selection === "v2" &&
     subagentAcceptanceGatesEnabled();
+  const subagentCustomAgentsAvailable =
+    !botContext &&
+    !chat.botId &&
+    subagentRunStore.selection === "v2" &&
+    subagentCustomAgentsEnabled();
+  const subagentAgentsService = subagentCustomAgentsAvailable
+    ? getSubagentAgentsService()
+    : undefined;
   let subagentProjector: SubagentEventProjector | undefined;
   const subagentPersistence =
     allowSubagents && workspace && folderPath
@@ -2080,6 +2090,12 @@ async function prepareGeneration(
           notices: backgroundSubagentNoticesMain,
           isBackgroundEnabled: subagentBackgroundEnabled,
           isWorktreeEnabled: subagentWorktreeEnabled,
+          ...(subagentAgentsService
+            ? {
+                resolveCustomAgent: (agentName: string, workspaceRoot: string) =>
+                  subagentAgentsService.resolveForLaunch(agentName, workspaceRoot),
+              }
+            : {}),
           readPriorTranscript: async (runId) => {
             const transcript = await subagentTranscriptStore.read(params.chatId, runId);
             if (!transcript) return undefined;
@@ -2132,6 +2148,15 @@ async function prepareGeneration(
           defaultExecution: subagentBackgroundAvailable ? "background" : "foreground",
           allowStructuredOutput: subagentStructuredOutputAvailable,
           allowAcceptanceGates: subagentAcceptanceGatesAvailable,
+          allowCustomAgents: subagentCustomAgentsAvailable,
+          ...(subagentAgentsService
+            ? {
+                resolveCustomAgent: (agentName: string, workspaceRoot: string) =>
+                  subagentAgentsService.resolveForLaunch(agentName, workspaceRoot),
+                listCustomAgents: () =>
+                  subagentAgentsService.listApprovedForWorkspace(folderPath),
+              }
+            : {}),
           ...(subagentAcceptanceGatesAvailable
             ? {
                 runAcceptanceReviewer: async (reviewInput) => {
@@ -2605,6 +2630,7 @@ async function prepareGeneration(
                 backgroundDeclared: subagentBackgroundAvailable,
                 structuredOutputDeclared: subagentStructuredOutputAvailable,
                 acceptanceGatesDeclared: subagentAcceptanceGatesAvailable,
+                customAgentsDeclared: subagentCustomAgentsAvailable,
               },
             )
         : undefined,

@@ -127,6 +127,10 @@ export interface BackgroundSubagentRunV2 {
     outputSchemaDigest?: string;
     /** Canonical SHA-256 hex digest of the resolved acceptance policy; raw commands/schemas are never persisted. */
     acceptancePolicyDigest?: string;
+    /** Approved custom Markdown agent slug (never prompt body or host path). */
+    customAgentName?: string;
+    /** Canonical SHA-256 hex digest of the approved custom Markdown agent definition. */
+    customAgentDigest?: string;
   };
   snapshot: SubagentRunSnapshotV2;
   events: BackgroundSubagentEventV2[];
@@ -223,7 +227,7 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
     !exact(
       value.manifest,
       ["version", "execution", "context", "reusableAuthority", "acceptedAt", "task", "authority"],
-      ["outputSchemaDigest", "acceptancePolicyDigest"],
+      ["outputSchemaDigest", "acceptancePolicyDigest", "customAgentName", "customAgentDigest"],
     ) ||
     value.manifest.version !== 2 || value.manifest.execution !== "background" ||
     value.manifest.context !== "fresh" || value.manifest.reusableAuthority !== false ||
@@ -231,6 +235,11 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
     !bounded(value.manifest.task, MAX_BACKGROUND_TASK_PREVIEW_CHARS_V2) || sanitizeSubagentText(value.manifest.task) !== value.manifest.task ||
     (value.manifest.outputSchemaDigest !== undefined && !isSubagentOutputSchemaDigest(value.manifest.outputSchemaDigest)) ||
     (value.manifest.acceptancePolicyDigest !== undefined && !isSubagentAcceptanceDigest(value.manifest.acceptancePolicyDigest)) ||
+    (value.manifest.customAgentName !== undefined &&
+      (typeof value.manifest.customAgentName !== "string" ||
+        !/^[a-z0-9][a-z0-9_-]{0,63}$/u.test(value.manifest.customAgentName))) ||
+    (value.manifest.customAgentDigest !== undefined && !isSubagentAcceptanceDigest(value.manifest.customAgentDigest)) ||
+    ((value.manifest.customAgentName === undefined) !== (value.manifest.customAgentDigest === undefined)) ||
     !Array.isArray(value.events) || value.events.length < 1 || value.events.length > MAX_BACKGROUND_EVENTS_V2 ||
     !Array.isArray(value.steering) || value.steering.length > MAX_BACKGROUND_STEERS_V2 ||
     !Number.isSafeInteger(value.waitCount) || (value.waitCount as number) < 0 || (value.waitCount as number) > MAX_BACKGROUND_WAITS_V2 ||
@@ -310,6 +319,12 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
       ...(value.manifest.acceptancePolicyDigest === undefined
         ? {}
         : { acceptancePolicyDigest: value.manifest.acceptancePolicyDigest }),
+      ...(value.manifest.customAgentName === undefined
+        ? {}
+        : { customAgentName: value.manifest.customAgentName }),
+      ...(value.manifest.customAgentDigest === undefined
+        ? {}
+        : { customAgentDigest: value.manifest.customAgentDigest }),
     },
     snapshot,
     events,
@@ -613,6 +628,8 @@ export class BackgroundSubagentLifecycleV2 {
     worktreeOwnerRunId?: string;
     outputSchemaDigest?: string;
     acceptancePolicyDigest?: string;
+    customAgentName?: string;
+    customAgentDigest?: string;
   }): Promise<{
     accepted: true;
     runId: string;
@@ -635,7 +652,12 @@ export class BackgroundSubagentLifecycleV2 {
       (input.outputSchemaDigest !== undefined &&
         !isSubagentOutputSchemaDigest(input.outputSchemaDigest)) ||
       (input.acceptancePolicyDigest !== undefined &&
-        !isSubagentAcceptanceDigest(input.acceptancePolicyDigest))
+        !isSubagentAcceptanceDigest(input.acceptancePolicyDigest)) ||
+      (input.customAgentName !== undefined &&
+        !/^[a-z0-9][a-z0-9_-]{0,63}$/u.test(input.customAgentName)) ||
+      (input.customAgentDigest !== undefined &&
+        !isSubagentAcceptanceDigest(input.customAgentDigest)) ||
+      ((input.customAgentName === undefined) !== (input.customAgentDigest === undefined))
     ) {
       throw new Error("Invalid background launch metadata.");
     }
@@ -679,6 +701,12 @@ export class BackgroundSubagentLifecycleV2 {
         ...(input.acceptancePolicyDigest === undefined
           ? {}
           : { acceptancePolicyDigest: input.acceptancePolicyDigest }),
+        ...(input.customAgentName === undefined
+          ? {}
+          : { customAgentName: input.customAgentName }),
+        ...(input.customAgentDigest === undefined
+          ? {}
+          : { customAgentDigest: input.customAgentDigest }),
       },
       snapshot: parsedSnapshot,
       events: [],

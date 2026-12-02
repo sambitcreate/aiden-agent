@@ -258,6 +258,12 @@ export function createBackgroundRetryResumeAdapter(
       priorAcceptanceSpec = resolvedAcceptance.spec;
     }
 
+    if (prior.manifest.customAgentName !== undefined || prior.snapshot.agentName !== undefined) {
+      throw new Error(
+        "Cannot retry or resume a custom-agent helper through the legacy control adapter; re-launch with the approved custom agent instead.",
+      );
+    }
+
     const allowWrite = wantsWrite && (dependencies.writeEnabled?.() ?? true);
     const allowShell = wantsShell && (dependencies.shellEnabled?.() ?? false);
     if (wantsWrite && !allowWrite) {

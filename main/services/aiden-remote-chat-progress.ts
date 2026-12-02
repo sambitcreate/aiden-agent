@@ -3,6 +3,7 @@ import type { ServerResponse } from "node:http";
 import type { TodoSnapshotViewV1 } from "../../renderer/shared/todo.js";
 import {
   consumeTrustedSubagentRunSnapshotList,
+  isSafeCustomSubagentName,
   parseSubagentRunSnapshot,
   type SubagentRunSnapshot,
 } from "../../renderer/shared/subagent-runs.js";
@@ -33,6 +34,7 @@ export interface AgentRosterProjectionOptions {
   includeBackground?: boolean;
   includeQuestions?: boolean;
   includeAcceptance?: boolean;
+  includeCustomAgents?: boolean;
 }
 
 interface ProgressChat {
@@ -248,7 +250,8 @@ export class AidenRemoteChatProgressService {
     const includeBackground = options?.includeBackground === true;
     const includeQuestions = options?.includeQuestions === true;
     const includeAcceptance = options?.includeAcceptance === true;
-    const versionSuffix = `${includeWorktrees ? ":worktrees" : ""}${includeBackground ? ":background" : ""}${includeQuestions ? ":questions" : ""}${includeAcceptance ? ":acceptance" : ""}`;
+    const includeCustomAgents = options?.includeCustomAgents === true;
+    const versionSuffix = `${includeWorktrees ? ":worktrees" : ""}${includeBackground ? ":background" : ""}${includeQuestions ? ":questions" : ""}${includeAcceptance ? ":acceptance" : ""}${includeCustomAgents ? ":custom-agents" : ""}`;
     const versionKey = `agents:${chatId}:${turnId ?? "current"}${versionSuffix}`;
     const ticket = this.ports.events.revision(chatId);
     const chat = await this.ports.authorize(deviceId, chatId, "agents:read");
@@ -438,6 +441,10 @@ export class AidenRemoteChatProgressService {
         // Revision 75 (`agents:acceptance-v1`): closed-enum acceptance status only.
         ...(includeAcceptance && run.version === 2 && run.acceptanceStatus
           ? { acceptanceStatus: run.acceptanceStatus }
+          : {}),
+        // Revision 76 (`agents:custom-v1`): bounded sanitized custom agent slug (zero host paths/prompts).
+        ...(includeCustomAgents && run.version === 2 && isSafeCustomSubagentName(run.agentName)
+          ? { agentName: run.agentName }
           : {}),
       };
     });
@@ -971,6 +978,7 @@ export class AidenRemoteChatProgressService {
                 includeBackground: grants.has("agents:background-v1"),
                 includeQuestions: grants.has("agents:questions-v1"),
                 includeAcceptance: grants.has("agents:acceptance-v1"),
+                includeCustomAgents: grants.has("agents:custom-v1"),
               }),
             );
           if (observesControls) await this.authorizeControls(deviceId, chatId);

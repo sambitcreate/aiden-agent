@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { createHookService, type HookService } from "../../../main/services/hooks/hook-service.js";
 import { setHookDispatcher, type HookListing, type HookScope } from "../../../main/services/hooks/index.js";
 import { hostPlatformCapabilities } from "../../../main/services/host-platform-capabilities.js";
-import { setProtectedAgentConfigRoots } from "../../../main/services/protected-agent-config-paths.js";
+import { addProtectedAgentConfigRoots } from "../../../main/services/protected-agent-config-paths.js";
 import { remoteDaemonCommand } from "./daemon-control.ts";
 import { acquireLease } from "./state.ts";
 import { workspaceStore } from "./workspaces.ts";
@@ -37,7 +37,7 @@ export function createCliHookService(agentDir: string): HookService {
  * each event tries loading it again.
  */
 export async function startCliHooks(agentDir: string): Promise<HookService | undefined> {
-  setProtectedAgentConfigRoots([cliHooksRoot(agentDir)]);
+  addProtectedAgentConfigRoots([cliHooksRoot(agentDir)]);
   if (!hostPlatformCapabilities().hooks) return undefined;
   const service = createCliHookService(agentDir);
   setHookDispatcher(service.dispatcher);

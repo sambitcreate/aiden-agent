@@ -33,6 +33,8 @@ export interface ProductionSubagentToolAssemblyInput {
   consumeNetworkOperation?: (authority: SubagentAuthorityV2) => boolean;
   mcpMutationsEnabled?: boolean;
   shellEnabled?: boolean;
+  /** Optional narrow-only write-tool subset declared by an approved custom agent. */
+  allowedWriteTools?: readonly ("write_file" | "edit_file")[];
   /**
    * Opt-in `contact_supervisor` tool for eligible depth-1 workspace chats
    * (desktop and `aiden serve`). Never supplied for Bots, unattended turns,
@@ -183,8 +185,15 @@ export async function buildProductionSubagentChildTools(
       throw new Error("Subagent workspace-write permission is unavailable.");
     }
     const write = createSubagentWorkspaceWriteTools(input.role === "implementer");
-    tools.push(...write.tools);
-    workspaceWriteApprovalBindings.push(...write.bindings);
+    const allowedWrite = input.allowedWriteTools ? new Set<string>(input.allowedWriteTools) : undefined;
+    tools.push(
+      ...(allowedWrite ? write.tools.filter((tool) => allowedWrite.has(tool.name)) : write.tools),
+    );
+    workspaceWriteApprovalBindings.push(
+      ...(allowedWrite
+        ? write.bindings.filter((binding) => allowedWrite.has(binding.toolName))
+        : write.bindings),
+    );
   }
   if (authority.capabilities.shell) {
     if (!input.shellEnabled || input.permission === "none") {

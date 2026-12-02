@@ -136,6 +136,7 @@ export interface SubagentChildRunnerDependencies {
     authority?: SubagentAuthorityV2;
     currentAuthority?: () => SubagentAuthorityV2 | undefined;
     consumeNetworkOperation?: (authority: SubagentAuthorityV2) => boolean;
+    allowedWriteTools?: readonly ("write_file" | "edit_file")[];
     contactSupervisorTool?: AgentTool;
     signal?: AbortSignal;
   }) => Promise<AgentTool[] | SubagentChildToolAssembly>;
@@ -201,6 +202,13 @@ export interface RunSubagentChildInput {
   request: SubagentTaskRequest;
   /** Instructs the child to append an explicit `ACCEPTANCE:` attestation line. */
   acceptanceAttestationRequired?: boolean;
+  /** Approved custom Markdown agent instructions wrapped inside Aiden's security envelope. */
+  customAgent?: {
+    readonly name: string;
+    readonly promptBody: string;
+  };
+  /** Narrow-only write-tool subset declared by an approved custom agent. */
+  customAgentAllowedWriteTools?: readonly ("write_file" | "edit_file")[];
   signal?: AbortSignal;
   /**
    * Saves this helper's conversation for the chat. The supervisor creates it
@@ -598,6 +606,9 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
           authority: input.v2Authority,
           currentAuthority: input.currentV2Authority,
           consumeNetworkOperation: input.consumeNetworkOperation,
+          ...(input.customAgentAllowedWriteTools
+            ? { allowedWriteTools: input.customAgentAllowedWriteTools }
+            : {}),
           ...(contactSupervisorTool ? { contactSupervisorTool } : {}),
           signal: constructionSignal,
         }),
@@ -816,6 +827,8 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
             execute: (params: unknown, signal?: AbortSignal) => {
               const request = parseSubagentToolRequest(params, {
                 allowStructuredOutput: false,
+                allowAcceptanceGates: false,
+                allowCustomAgents: false,
               });
               const yieldInference = child?.withoutInferenceLease;
               if (!yieldInference) {
@@ -878,6 +891,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
         input.request.acceptance?.mode === "checked"
           ? { acceptanceAttestationRequired: true }
           : {}),
+        ...(input.customAgent ? { customAgent: input.customAgent } : {}),
         permission: input.permission,
       }),
       tools: childTools,

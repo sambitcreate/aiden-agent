@@ -224,6 +224,11 @@ export function createSubagentRetryPreparationAdapterV2(
         "Cannot retry this helper because its original acceptance gate specification is no longer available. Launch a new subagent with the gate instead.",
       );
     }
+    if (source.agentName !== undefined) {
+      throw new Error(
+        "Cannot retry a custom-agent helper through the legacy foreground retry adapter; re-launch with the approved custom agent instead.",
+      );
+    }
 
     const chat = await deps.getChat(source.chatId);
     if (

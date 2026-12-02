@@ -636,4 +636,32 @@ class AidenChatProgressTest {
             AidenChatProgressCodec.parseAgentRoster(badRoster)
         }
     }
+
+    @Test
+    fun agentCustomDecodesSharedFixtureAndRejectsUnsafeAgentName() {
+        val section = fixtureRoot().getValue("agentCustom").jsonObject
+        assertEquals("agents:custom-v1", section.getValue("capability").jsonPrimitive.content)
+        val roster = AidenChatProgressCodec.parseAgentRoster(section.getValue("agentRoster"))
+        val agent = roster.agents.single()
+        assertEquals("security-auditor", agent.agentName)
+
+        val badRoster = buildJsonObject {
+            section.getValue("agentRoster").jsonObject.forEach { (key, value) ->
+                if (key == "agents") {
+                    put(key, buildJsonArray {
+                        val first = value.jsonArray.first().jsonObject
+                        add(buildJsonObject {
+                            first.forEach { (k, v) -> put(k, v) }
+                            put("agentName", "../Bad Name")
+                        })
+                    })
+                } else {
+                    put(key, value)
+                }
+            }
+        }
+        assertThrows(AidenRemoteContractException.UnsafePayloadField::class.java) {
+            AidenChatProgressCodec.parseAgentRoster(badRoster)
+        }
+    }
 }

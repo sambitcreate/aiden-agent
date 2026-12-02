@@ -210,6 +210,7 @@ export function createForegroundSubagentPersistenceV2(
   const structuredOutputStatuses = new Map<string, SubagentStructuredOutputStatus>();
   const acceptancePolicyDigests = new Map<string, string>();
   const acceptanceStatuses = new Map<string, SubagentAcceptanceStatus>();
+  const customAgentMetaByRunId = new Map<string, { readonly name: string; readonly digest: string }>();
   const verifyingMilestoneRuns = new Set<string>();
   const implementerShellGrants = new Map<string, SubagentRunGrantV2>();
   const approvals = new SubagentApprovalLedgerV2(now);
@@ -419,6 +420,7 @@ export function createForegroundSubagentPersistenceV2(
         ? structuredOutputStatuses.get(canonical.runId)
         : undefined;
     const acceptanceStatus = acceptanceStatuses.get(canonical.runId);
+    const customAgentMeta = customAgentMetaByRunId.get(canonical.runId);
     return {
       version: 2,
       provenance: "v2_native",
@@ -434,6 +436,12 @@ export function createForegroundSubagentPersistenceV2(
       ...(structuredOutputStatus === undefined ? {} : { structuredOutputStatus }),
       ...(acceptancePolicyDigest === undefined ? {} : { acceptancePolicyDigest }),
       ...(acceptanceStatus === undefined ? {} : { acceptanceStatus }),
+      ...(customAgentMeta
+        ? {
+            customAgentName: customAgentMeta.name,
+            customAgentDigest: customAgentMeta.digest,
+          }
+        : {}),
     };
   }
 
@@ -448,6 +456,7 @@ export function createForegroundSubagentPersistenceV2(
     }
     const worktreeSummary = worktreeSummaries.get(snapshot.runId);
     const acceptanceStatus = acceptanceStatuses.get(snapshot.runId);
+    const customAgentMeta = customAgentMetaByRunId.get(snapshot.runId);
     const baseMilestones = snapshot.milestones ?? [];
     const milestones =
       verifyingMilestoneRuns.has(snapshot.runId) &&
@@ -466,6 +475,7 @@ export function createForegroundSubagentPersistenceV2(
       authorityRevision: authority.authorityRevision,
       ...(worktreeSummary ? { worktreeSummary } : {}),
       ...(acceptanceStatus ? { acceptanceStatus } : {}),
+      ...(customAgentMeta ? { agentName: customAgentMeta.name } : {}),
     });
     if (!canonical) {
       throw new Error(
@@ -502,6 +512,10 @@ export function createForegroundSubagentPersistenceV2(
       parentAuthority?: SubagentAuthorityV2;
       childModel?: SubagentChildModelBinding;
       batchConcurrentWriters?: number;
+      customAgentName?: string;
+      customAgentDigest?: string;
+      implicitImplementerWrite?: boolean;
+      implicitImplementerShell?: boolean;
       signal?: AbortSignal;
       stop(reason?: Error): void;
       steer?(instruction: string): Promise<void> | void;
@@ -544,6 +558,10 @@ export function createForegroundSubagentPersistenceV2(
         requestedCapabilities.mcp.length === 0 &&
         (requestedCapabilities.mcpMutations?.length ?? 0) === 0 &&
         requestedCapabilities.delegate !== true;
+      const implicitImplementerWrite =
+        implicitImplementer || value.implicitImplementerWrite === true;
+      const implicitImplementerShell =
+        implicitImplementer || value.implicitImplementerShell === true;
       if (
         input.store.selection === "v1" &&
         (!requestedCapabilities.workspaceRead ||
@@ -559,7 +577,7 @@ export function createForegroundSubagentPersistenceV2(
         );
       }
       if (
-        requestedCapabilities.workspaceWrite && !implicitImplementer &&
+        requestedCapabilities.workspaceWrite && !implicitImplementerWrite &&
         (input.writeEnabled !== true ||
           (input.generationPermission !== undefined && input.generationPermission !== "ask" && input.generationPermission !== "full") ||
           (input.permission !== "ask" && input.permission !== "full") ||
@@ -572,7 +590,7 @@ export function createForegroundSubagentPersistenceV2(
         );
       }
       if (
-        requestedCapabilities.shell === true && !implicitImplementer &&
+        requestedCapabilities.shell === true && !implicitImplementerShell &&
         (input.shellEnabled !== true ||
           (input.generationPermission !== undefined && input.generationPermission !== "ask" && input.generationPermission !== "full") ||
           !input.shellBinary ||
@@ -719,6 +737,12 @@ export function createForegroundSubagentPersistenceV2(
               value.identity.runId,
               subagentOutputSchemaDigest(value.task.outputSchema),
             );
+          }
+          if (value.customAgentName && value.customAgentDigest) {
+            customAgentMetaByRunId.set(value.identity.runId, {
+              name: value.customAgentName,
+              digest: value.customAgentDigest,
+            });
           }
           const plannedRoot =
             activeWorktreeForAuthority?.worktreeRoot ?? input.workspace.folderPath;
@@ -1128,6 +1152,7 @@ export function createForegroundSubagentPersistenceV2(
           structuredOutputStatuses.delete(value.identity.runId);
           acceptancePolicyDigests.delete(value.identity.runId);
           acceptanceStatuses.delete(value.identity.runId);
+          customAgentMetaByRunId.delete(value.identity.runId);
           verifyingMilestoneRuns.delete(value.identity.runId);
           implementerShellGrants.delete(value.identity.runId);
           if (allocatedWorktrees.delete(value.identity.runId) && input.worktreeManager) {

@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runWorktreeSetupHooksWithResult } from "../../../main/services/agent-surface-hooks.js";
@@ -47,6 +48,10 @@ import {
   cloneSubagentContextMessages,
   createFreshSubagentContext,
 } from "../../../main/services/subagents/forked-context.js";
+import {
+  createSubagentAgentsService,
+  type SubagentAgentsWorkspaceRef,
+} from "../../../main/services/subagents/subagent-agents-service.js";
 import { runCliSubagent } from "./subagent-process.ts";
 
 export interface CliBackgroundSubagentsOptions {
@@ -69,6 +74,8 @@ export interface CliBackgroundSubagentsOptions {
   retryBackgroundRun?: Parameters<typeof createBackgroundSubagentRuntimeV2>[0]["retryBackgroundRun"];
   resumeBackgroundRun?: Parameters<typeof createBackgroundSubagentRuntimeV2>[0]["resumeBackgroundRun"];
   runAcceptanceReviewer?: SubagentAcceptanceReviewerRunner;
+  homeDir?: () => string;
+  listWorkspaces?: () => Promise<readonly SubagentAgentsWorkspaceRef[]>;
 }
 
 function resolveCliNativeBinary(binaryName: string): string | undefined {
@@ -204,6 +211,12 @@ export function createCliBackgroundSubagents(
     deleteChatTranscripts: (chatId) => transcriptStore.deleteChat(chatId),
   });
   const now = options.now ?? Date.now;
+  const agentsService = createSubagentAgentsService({
+    profileRoot: () => agentDir,
+    homeDir: options.homeDir ?? homedir,
+    listWorkspaces: options.listWorkspaces,
+    now,
+  });
   const git = createCliSubagentGitService();
   const worktreeManager =
     options.worktreeManager ??
@@ -578,12 +591,14 @@ export function createCliBackgroundSubagents(
 
     async shutdown(graceMs = 3_000): Promise<boolean> {
       notices?.dispose();
+      await agentsService.flush().catch(() => undefined);
       if (!initialized) return true;
       const settled = await runtime.shutdown(graceMs);
       await store.flush().catch(() => undefined);
       await store.close().catch(() => undefined);
       return settled;
     },
+    agentsService,
   };
 }
 

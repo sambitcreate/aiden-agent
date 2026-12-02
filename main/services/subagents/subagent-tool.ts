@@ -27,6 +27,8 @@ import {
   SUBAGENT_ACCEPTANCE_MODES,
   SUBAGENT_ACCEPTANCE_STRING_SHORTHANDS,
 } from "./subagent-acceptance-core.js";
+import type { ApprovedCustomAgentInventoryItem } from "./agent-discovery.js";
+import { MAX_CUSTOM_AGENT_NAME_CHARS } from "./agent-definition-core.js";
 
 function textResult(text: string): AgentToolResult<null> {
   return { content: [{ type: "text", text }], details: null };
@@ -150,11 +152,19 @@ export interface SubagentToolDeclarationOptions {
    * and independent `reviewer` passes. Strictly static / feature-flag gated.
    */
   acceptanceGatesDeclared?: boolean;
+  /**
+   * Declare optional per-task `agent` for approved custom Markdown subagents.
+   * Strictly static / feature-flag gated so cached prompt prefixes never drift
+   * when custom agent files change; live approved agents come from `action: "list"`.
+   */
+  customAgentsDeclared?: boolean;
 }
 
 export interface SubagentToolExecutor {
   execute: SubagentSupervisor["execute"];
   manage?: (action: SubagentManagementToolAction, signal?: AbortSignal) => Promise<string>;
+  /** Live approved custom agents returned ONLY by `action: "list"`. */
+  listCustomAgents?: () => Promise<readonly ApprovedCustomAgentInventoryItem[]>;
 }
 
 /** What the `list` action returns: the live inventories the description no longer carries. */
@@ -162,6 +172,7 @@ export function subagentToolInventory(
   mcpInventory: readonly SubagentRequestableMcpInventoryV2[],
   mcpMutationInventory: readonly SubagentRequestableMcpInventoryV2[],
   modelOptions: SubagentModelToolOptions | undefined,
+  customAgents?: readonly ApprovedCustomAgentInventoryItem[],
 ) {
   const models = modelOptions?.models ?? [];
   return {
@@ -175,6 +186,16 @@ export function subagentToolInventory(
       provider: model.providerLabel,
     })),
     efforts: modelOptions ? [...modelOptions.efforts] : [],
+    ...(customAgents !== undefined
+      ? {
+          agents: customAgents.map((agent) => ({
+            name: agent.name,
+            baseRole: agent.baseRole,
+            description: agent.description,
+            source: agent.source,
+          })),
+        }
+      : {}),
   };
 }
 
@@ -194,6 +215,7 @@ export function createSubagentTool(
   const backgroundDeclared = declaration.backgroundDeclared === true;
   const structuredOutputDeclared = declaration.structuredOutputDeclared === true;
   const acceptanceGatesDeclared = declaration.acceptanceGatesDeclared === true;
+  const customAgentsDeclared = declaration.customAgentsDeclared === true;
   const capabilities = capabilitySchema(
     writeEnabled,
     mutationsDeclared,
@@ -234,6 +256,9 @@ export function createSubagentTool(
   const acceptanceGatesDescription = acceptanceGatesDeclared
     ? 'A task may include acceptance ("auto" | "none" | "attested" | "checked" | { mode, verify, reviewRequired }) or shorthand gate (never both). Background writers default to checked + independent reviewer unless acceptance: "none" is passed; foreground writers default to checked. '
     : "";
+  const customAgentsDescription = customAgentsDeclared
+    ? 'A task may optionally specify an approved custom agent name via agent (discoverable via action "list"); custom agents can only narrow their baseRole and never widen capabilities or bypass approvals. '
+    : "";
   const verifyGateSchema = Type.Union([
     Type.String({
       minLength: 1,
@@ -261,7 +286,7 @@ export function createSubagentTool(
   return {
     name: "subagent",
     label: "Delegate to Subagents",
-    description: `${roleDescription} ${writeDescription}${shellDescription}${delegationDescription}Web and server-declared read-only MCP capabilities are requests, not grants; each exact egress call pauses for owner approval, and the configured server controls the actual effect. Mutating MCP is a separate positive request: every exact call pauses for one-shot owner approval, the configured server controls the effect, rollback is unavailable, and Aiden never retries automatically. When supplied, task capabilities may only narrow their matching root lane. Call with action "list" to see the requestable read-only and mutating MCP tools before requesting any. Context is fresh by default; request a bounded conversation fork only when persisted user-visible decisions or attachments are required. ${executionDescription}${structuredOutputDescription}${acceptanceGatesDescription}Each task contains ${taskFields}. ${modelDescription}Use for parallel evidence gathering, comparison, planning, implementation, or fresh review. You must reconcile their ordered results and write the final synthesis. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`,
+    description: `${roleDescription} ${writeDescription}${shellDescription}${delegationDescription}Web and server-declared read-only MCP capabilities are requests, not grants; each exact egress call pauses for owner approval, and the configured server controls the actual effect. Mutating MCP is a separate positive request: every exact call pauses for one-shot owner approval, the configured server controls the effect, rollback is unavailable, and Aiden never retries automatically. When supplied, task capabilities may only narrow their matching root lane. Call with action "list" to see the requestable read-only and mutating MCP tools before requesting any. Context is fresh by default; request a bounded conversation fork only when persisted user-visible decisions or attachments are required. ${executionDescription}${structuredOutputDescription}${acceptanceGatesDescription}${customAgentsDescription}Each task contains ${taskFields}. ${modelDescription}Use for parallel evidence gathering, comparison, planning, implementation, or fresh review. You must reconcile their ordered results and write the final synthesis. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`,
     parameters: Type.Object(
       {
         action: Type.Optional(
@@ -424,6 +449,18 @@ export function createSubagentTool(
                     gate: Type.Optional(verifyGateSchema),
                   }
                 : {}),
+              ...(customAgentsDeclared
+                ? {
+                    agent: Type.Optional(
+                      Type.String({
+                        minLength: 1,
+                        maxLength: MAX_CUSTOM_AGENT_NAME_CHARS,
+                        description:
+                          'Optional approved custom Markdown agent name returned by action "list".',
+                      }),
+                    ),
+                  }
+                : {}),
             },
             { additionalProperties: false },
           ),
@@ -440,8 +477,13 @@ export function createSubagentTool(
     execute: async (_toolCallId, params, signal) => {
       if (isRecord(params) && params.action === "list") {
         // Reads host inventories only; nothing launches.
+        const customAgents = customAgentsDeclared
+          ? await supervisor.listCustomAgents?.().catch(() => [])
+          : undefined;
         return textResult(
-          JSON.stringify(subagentToolInventory(mcpInventory, mcpMutationInventory, modelOptions)),
+          JSON.stringify(
+            subagentToolInventory(mcpInventory, mcpMutationInventory, modelOptions, customAgents),
+          ),
         );
       }
       if (isRecord(params) && isSubagentManagementToolActionName(params.action)) {

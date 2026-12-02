@@ -85,8 +85,14 @@ import {
 } from "./subagent-worktree-manager.js";
 import {
   subagentAcceptanceGatesEnabled,
+  subagentCustomAgentsEnabled,
   subagentStructuredOutputEnabled,
 } from "./feature-flag.js";
+import {
+  applyCustomAgentNarrowing,
+  type CustomAgentNarrowedExecution,
+} from "./agent-definition-core.js";
+import type { ResolvedApprovedCustomSubagent } from "./agent-discovery.js";
 import { subagentOutputSchemaDigest } from "./subagent-structured-output.js";
 import type { SubagentAcceptanceSpec } from "./subagent-acceptance-core.js";
 import { createHash } from "node:crypto";
@@ -144,6 +150,12 @@ export interface DetachableForegroundSubagentRun {
   readonly workspaceRoot: string;
   readonly hasAllocatedWorktree: boolean;
   readonly worktreeSummary?: SubagentWorktreeSummary;
+  /** Approved custom Markdown agent metadata preserved across foreground -> background detach. */
+  readonly customAgent?: {
+    readonly name: string;
+    readonly promptBody: string;
+    readonly digest: string;
+  };
   /** True when Ask mode writer already holds upfront run grants for all active writer lanes. */
   readonly hasUpfrontBackgroundGrants: boolean;
   readonly waitForResult: (signal: AbortSignal) => Promise<SubagentTaskResult>;
@@ -192,6 +204,10 @@ export interface SubagentBackgroundBridgeInput {
   readonly notices?: BackgroundSubagentNotices;
   readonly isBackgroundEnabled?: () => boolean;
   readonly isWorktreeEnabled?: () => boolean;
+  readonly resolveCustomAgent?: (
+    agentName: string,
+    workspaceRoot: string,
+  ) => Promise<ResolvedApprovedCustomSubagent>;
   readonly readPriorTranscript?: (runId: string) => Promise<string | undefined>;
   readonly stopRun?: (
     scope: { chatId: string; workspaceId: string },
@@ -318,6 +334,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
     readonly identities: readonly SubagentRunIdentity[];
     readonly retryOfRunId?: string;
     readonly resumedFromRunId?: string;
+    readonly expectedCustomAgentDigest?: string;
     readonly signal?: AbortSignal;
   }): Promise<{
     readonly launched: Array<{
@@ -375,6 +392,10 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
       readonly effectiveWorkspace: Workspace;
       readonly effectiveRoot: string;
       readonly runGrants: Awaited<ReturnType<typeof prepareHybridBackgroundRunGrants>>;
+      readonly customAgent?: {
+        readonly resolved: ResolvedApprovedCustomSubagent;
+        readonly narrowed: CustomAgentNarrowedExecution;
+      };
     }> = [];
 
     const freshContext = createFreshSubagentContext({
@@ -405,8 +426,57 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           : false;
 
       for (let index = 0; index < params.tasks.length; index += 1) {
-        const task = params.tasks[index]!;
+        let task = params.tasks[index]!;
         const identity = params.identities[index]!;
+        const callerOmittedCapabilities = task.capabilities === undefined;
+        let resolvedCustom:
+          | {
+              readonly resolved: ResolvedApprovedCustomSubagent;
+              readonly narrowed: CustomAgentNarrowedExecution;
+            }
+          | undefined;
+        if (task.agent !== undefined) {
+          if (!subagentCustomAgentsEnabled() || !input.resolveCustomAgent) {
+            throw new Error("Custom subagents are unavailable for this run.");
+          }
+          const resolved = await input.resolveCustomAgent(
+            task.agent,
+            liveWorkspace.folderPath ?? input.workspace.folderPath ?? "",
+          );
+          if (
+            params.expectedCustomAgentDigest !== undefined &&
+            resolved.definition.digest !== params.expectedCustomAgentDigest
+          ) {
+            throw new Error(
+              `Cannot re-run custom agent "${task.agent}" because its definition changed on disk. Launch a fresh run after reviewing the updated agent.`,
+            );
+          }
+          const narrowed = applyCustomAgentNarrowing({
+            definition: resolved.definition,
+            requestedRole: task.role,
+            requestedCapabilities: effectiveSubagentTaskCapabilities(
+              { capabilities: params.requestCapabilities },
+              task,
+            ),
+            inheritedReadCeiling: input.inheritedCeiling,
+            requestedMaxTurns: task.maxTurns,
+            defaultMaxTurns: 24,
+            requestedModel: task.model,
+            requestedEffort: task.effort,
+          });
+          resolvedCustom = { resolved, narrowed };
+          task = {
+            ...task,
+            role: narrowed.role,
+            capabilities: narrowed.capabilities,
+            ...(task.maxTurns !== undefined || resolved.definition.maxTurns !== undefined
+              ? { maxTurns: narrowed.maxTurns }
+              : {}),
+            ...(narrowed.model !== undefined ? { model: narrowed.model } : {}),
+            ...(narrowed.effort !== undefined ? { effort: narrowed.effort } : {}),
+            agent: resolved.definition.name,
+          };
+        }
         const requestedCaps = effectiveSubagentTaskCapabilities(
           { capabilities: params.requestCapabilities },
           task,
@@ -417,10 +487,19 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           );
         }
 
-        const implicitImplementer =
+        const implicitImplementerBase =
           task.role === "implementer" &&
-          task.capabilities === undefined &&
-          params.requestCapabilities === undefined;
+          callerOmittedCapabilities &&
+          requestedCaps.workspaceRead &&
+          !requestedCaps.web &&
+          requestedCaps.mcp.length === 0 &&
+          (requestedCaps.mcpMutations?.length ?? 0) === 0;
+        const implicitImplementerWrite =
+          implicitImplementerBase &&
+          resolvedCustom?.resolved.definition.capabilities?.workspaceWrite !== true;
+        const implicitImplementerShell =
+          implicitImplementerBase &&
+          resolvedCustom?.resolved.definition.capabilities?.shell !== true;
         const writeAllowed =
           !readOnlyGeneration &&
           input.writeEnabled === true &&
@@ -434,10 +513,10 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           ...requestedCaps,
           workspaceWrite:
             requestedCaps.workspaceWrite === true &&
-            (!implicitImplementer || writeAllowed),
+            (!implicitImplementerWrite || writeAllowed),
           shell:
             requestedCaps.shell === true &&
-            (!implicitImplementer || shellAllowed),
+            (!implicitImplementerShell || shellAllowed),
         };
         if (effectiveRequestedCaps.workspaceWrite && !writeAllowed) {
           throw new Error("Requested subagent workspace-write capability is unavailable.");
@@ -617,6 +696,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           tokens: 0,
           warnings: [],
           ...(allocated ? { worktreeSummary: allocated.summary } : {}),
+          ...(resolvedCustom ? { agentName: resolvedCustom.resolved.definition.name } : {}),
         };
 
         preparedLaunches.push({
@@ -631,6 +711,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           effectiveWorkspace,
           effectiveRoot,
           runGrants,
+          ...(resolvedCustom ? { customAgent: resolvedCustom } : {}),
         });
       }
 
@@ -708,14 +789,36 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             ...(entry.task.outputSchema !== undefined
               ? { outputSchemaDigest: subagentOutputSchemaDigest(entry.task.outputSchema) }
               : {}),
+            ...(entry.customAgent
+              ? {
+                  customAgentName: entry.customAgent.resolved.definition.name,
+                  customAgentDigest: entry.customAgent.resolved.definition.digest,
+                }
+              : {}),
           },
           execution: {
             runtime: entry.childRuntime,
             thinkingLevel: entry.childThinking,
             workspaceRoot: entry.effectiveRoot,
             permission: effectivePermission,
-            inheritedCeiling: input.inheritedCeiling,
+            inheritedCeiling:
+              entry.customAgent?.narrowed.readToolCeiling ?? input.inheritedCeiling,
             request: entry.task,
+            ...(entry.customAgent
+              ? {
+                  customAgent: {
+                    name: entry.customAgent.resolved.definition.name,
+                    promptBody: entry.customAgent.resolved.definition.promptBody,
+                    digest: entry.customAgent.resolved.definition.digest,
+                  },
+                  ...(entry.customAgent.narrowed.allowedWriteTools
+                    ? {
+                        customAgentAllowedWriteTools:
+                          entry.customAgent.narrowed.allowedWriteTools,
+                      }
+                    : {}),
+                }
+              : {}),
             compactionEngine: input.compactionEngine,
             compactionModelOverrides: input.compactionModelOverrides,
             transformRuntime: input.transformRuntime,
@@ -993,6 +1096,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
       context: "fresh",
       authorityRevision: auth.authorityRevision,
       role: target.task.role,
+      ...(target.customAgent ? { agentName: target.customAgent.name } : {}),
       label: safeLabel,
       taskPreview,
       state: "running",
@@ -1020,6 +1124,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
       context: "fresh",
       authorityRevision: detachedAuthority.authorityRevision,
       role: target.task.role,
+      ...(target.customAgent ? { agentName: target.customAgent.name } : {}),
       label: safeLabel,
       taskPreview,
       state: "queued",
@@ -1122,6 +1227,12 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           ...(target.task.outputSchema !== undefined
             ? { outputSchemaDigest: subagentOutputSchemaDigest(target.task.outputSchema) }
             : {}),
+          ...(target.customAgent
+            ? {
+                customAgentName: target.customAgent.name,
+                customAgentDigest: target.customAgent.digest,
+              }
+            : {}),
         },
         execution: {
           runtime: target.runtime,
@@ -1130,6 +1241,15 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           permission: effectivePermission,
           inheritedCeiling: input.inheritedCeiling,
           request: target.task,
+          ...(target.customAgent
+            ? {
+                customAgent: {
+                  name: target.customAgent.name,
+                  promptBody: target.customAgent.promptBody,
+                  digest: target.customAgent.digest,
+                },
+              }
+            : {}),
           hasAllocatedWorktree: target.hasAllocatedWorktree,
           bindNeedsAttentionHooks: (hooks) => {
             detachedNeedsAttentionHooks = hooks;
@@ -1399,6 +1519,27 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             }
             priorAcceptance = resolvedAcceptance.spec;
           }
+          let retryCustomAgentName: string | undefined;
+          let retryExpectedCustomAgentDigest: string | undefined;
+          if (prior.manifest.customAgentName !== undefined || prior.snapshot.agentName !== undefined) {
+            if (
+              prior.manifest.customAgentName === undefined ||
+              prior.manifest.customAgentDigest === undefined ||
+              (prior.snapshot.agentName !== undefined &&
+                prior.snapshot.agentName !== prior.manifest.customAgentName)
+            ) {
+              throw new Error(
+                "Cannot retry this custom-agent helper because its original custom agent identity or digest is incomplete. Launch a fresh run with the approved custom agent instead.",
+              );
+            }
+            if (!subagentCustomAgentsEnabled() || !input.resolveCustomAgent) {
+              throw new Error(
+                "Cannot retry a custom-agent helper while custom agents are disabled or unavailable.",
+              );
+            }
+            retryCustomAgentName = prior.manifest.customAgentName;
+            retryExpectedCustomAgentDigest = prior.manifest.customAgentDigest;
+          }
           const newRunId = safeId("run");
           const newChildId = safeId("child");
           const newGroupId = safeId("group");
@@ -1407,6 +1548,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             role: prior.snapshot.role,
             label: prior.snapshot.label,
             task: prior.manifest.task,
+            ...(retryCustomAgentName !== undefined ? { agent: retryCustomAgentName } : {}),
             ...(priorOutputSchema ? { outputSchema: priorOutputSchema } : {}),
             ...(priorAcceptance ? { acceptance: priorAcceptance } : {}),
             capabilities: {
@@ -1435,6 +1577,9 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             requestCapabilities: retryTask.capabilities,
             identities: [{ runId: newRunId, groupId: newGroupId, childId: newChildId }],
             retryOfRunId: action.runId,
+            ...(retryExpectedCustomAgentDigest !== undefined
+              ? { expectedCustomAgentDigest: retryExpectedCustomAgentDigest }
+              : {}),
             signal,
           });
           return `Retried helper \`${action.runId}\` as fresh background run \`${newRunId}\` in group \`${newGroupId}\` (fresh authority resolved).`;
@@ -1494,6 +1639,27 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             }
             priorAcceptance = resolvedAcceptance.spec;
           }
+          let resumeCustomAgentName: string | undefined;
+          let resumeExpectedCustomAgentDigest: string | undefined;
+          if (prior.manifest.customAgentName !== undefined || prior.snapshot.agentName !== undefined) {
+            if (
+              prior.manifest.customAgentName === undefined ||
+              prior.manifest.customAgentDigest === undefined ||
+              (prior.snapshot.agentName !== undefined &&
+                prior.snapshot.agentName !== prior.manifest.customAgentName)
+            ) {
+              throw new Error(
+                "Cannot resume this custom-agent helper because its original custom agent identity or digest is incomplete. Launch a fresh run with the approved custom agent instead.",
+              );
+            }
+            if (!subagentCustomAgentsEnabled() || !input.resolveCustomAgent) {
+              throw new Error(
+                "Cannot resume a custom-agent helper while custom agents are disabled or unavailable.",
+              );
+            }
+            resumeCustomAgentName = prior.manifest.customAgentName;
+            resumeExpectedCustomAgentDigest = prior.manifest.customAgentDigest;
+          }
           let rawSeed =
             (await input.readPriorTranscript?.(action.runId).catch(() => undefined)) ??
             prior.terminalReport ??
@@ -1524,6 +1690,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             role: prior.snapshot.role,
             label: prior.snapshot.label,
             task: combinedTask,
+            ...(resumeCustomAgentName !== undefined ? { agent: resumeCustomAgentName } : {}),
             ...(priorOutputSchema ? { outputSchema: priorOutputSchema } : {}),
             ...(priorAcceptance ? { acceptance: priorAcceptance } : {}),
             capabilities: {
@@ -1552,6 +1719,9 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             requestCapabilities: resumeTask.capabilities,
             identities: [{ runId: newRunId, groupId: newGroupId, childId: newChildId }],
             resumedFromRunId: action.runId,
+            ...(resumeExpectedCustomAgentDigest !== undefined
+              ? { expectedCustomAgentDigest: resumeExpectedCustomAgentDigest }
+              : {}),
             signal,
           });
           return `Resumed helper \`${action.runId}\` as fresh background run \`${newRunId}\` in group \`${newGroupId}\` (fresh authority resolved).`;
