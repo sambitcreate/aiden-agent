@@ -59,11 +59,9 @@ acceptance. Keep screen sharing off for this run.
    ```
 
 5. In the isolated Aiden window, connect Google through Settings using the
-   user-provided API key. Use a current Google AI Studio authorization key.
-   Google rejects unrestricted standard keys; a legacy standard key must be
-   explicitly restricted to the Gemini API and will stop being supported in
-   September 2026. Do not provide the key to the terminal or an environment
-   variable.
+   user-provided API key. Use a current Google AI Studio authorization key
+   (unrestricted legacy standard keys are rejected by Google). Do not provide
+   the key to the terminal or an environment variable.
 6. Follow the fixed terminal gates. Start Live with screen sharing off, observe
    the ready/listening state, make one benign voice exchange, and attest only
    that a response occurred. Never enter its content.

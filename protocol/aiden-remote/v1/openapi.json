@@ -348,7 +348,7 @@
       "post": {
         "operationId": "updateDeviceCapabilities",
         "x-aiden-capability": "server:read",
-        "description": "Additive post-pairing negotiation. Any device may request tasks:read and agents:read; only a paired mac or linux device may request simulators:control, which is never advertised to phones or tablets. Bot and legacy grants remain pairing-bound. The response returns the authenticated device's complete updated grant list. Compatibility: an older Aiden cannot load a device record holding simulators:control, so downgrading the serving Mac after a desktop negotiates it requires re-pairing that desktop.",
+        "description": "Additive post-pairing negotiation. accepts may name only members of the negotiable vocabulary (AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES): the progress grants, simulators:control and simulators:mobile, host:events and runs:*, and the display and route opt-ins such as the bot:* opt-ins, schedule:cards, chat:jobs and attachments:raw. An empty list, duplicates, unknown names, bot:read, bot:write and the other legacy grants fail closed with 400 invalid_request; those grants remain pairing-bound. Each name must also be served by this host: an unwired feature or route answers 404 not_found, a bot:* opt-in is granted only where serverCapabilities lists it for this device (paired with acceptsBotCapabilities), a name the device type may not hold answers 403 capability_denied (only a paired mac or linux device may request simulators:control or host:events; only a phone or tablet may request simulators:mobile), and app-controls:* answers 403 until paired-device chat controls are allowed. Nothing is granted unless every name passes. The response is the device's updated grant list, projected like GET /server: for a device sent serverCapabilities, any grant the host no longer advertises to it is left out (and kept on the device), so it stays within serverCapabilities. Compatibility: an older Aiden cannot load a device record holding simulators:control, so downgrading the serving Mac after a desktop negotiates it requires re-pairing that desktop.",
         "requestBody": {
           "required": true,
           "content": {
@@ -361,7 +361,7 @@
         },
         "responses": {
           "200": {
-            "description": "Complete updated capability grants",
+            "description": "Updated capability grants, filtered to what this host serves this device",
             "content": {
               "application/json": {
                 "schema": {
@@ -5019,9 +5019,11 @@
                 "30d",
                 "90d",
                 "1y",
+                "month",
                 "all"
               ]
-            }
+            },
+            "description": "Contract revision 71 adds month: the host's local calendar month so far."
           }
         ],
         "responses": {
@@ -9812,6 +9814,396 @@
           }
         }
       }
+    },
+    "/spending/bots": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "get": {
+        "operationId": "listBotSpending",
+        "x-aiden-capability": "bot:read",
+        "description": "Contract revision 71. This spending period's spend for each Bot the device can see, read from the spending ledger (never the usage store). 404 on hosts without a spending ledger.",
+        "parameters": [
+          {
+            "name": "period",
+            "in": "query",
+            "required": false,
+            "description": "Optional. Left out, it means current.",
+            "schema": {
+              "enum": [
+                "current"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Spend by Bot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotSpendingList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/server/keep-awake": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "get": {
+        "operationId": "getKeepAwake",
+        "x-aiden-capability": "schedule:read",
+        "description": "Contract revision 71. The keep-awake setting from scheduled task settings. 404 on hosts that don't offer it (aiden serve).",
+        "responses": {
+          "200": {
+            "description": "Keep-awake status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeepAwakeStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateKeepAwake",
+        "x-aiden-capability": "schedule:write",
+        "description": "Contract revision 71. Turns keep-awake on or off. Refused with 400 where the computer can't keep itself awake.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeepAwakeUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated keep-awake status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeepAwakeStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/workspaces/{workspaceId}/artifacts": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "get": {
+        "operationId": "listWorkspaceArtifacts",
+        "x-aiden-capability": "workspace:read",
+        "description": "Contract revision 71. The workspace's saved pages by name. 404 for a workspace the device can't see and on hosts without workspace artifacts (aiden serve).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/WorkspaceId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Workspace artifacts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceArtifactList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/workspaces/{workspaceId}/artifacts/{artifactId}/document": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "get": {
+        "operationId": "getWorkspaceArtifactDocument",
+        "x-aiden-capability": "workspace:read",
+        "description": "Contract revision 71. One saved page as a read-only snapshot: a self-contained HTML document drawn with each source's last good data, sandboxed like GET /chats/{chatId}/visuals/{visualId}/document (same CSP, native message channel, no-store, strong ETag, gzip). Nothing runs a source, an action or a refresh.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/WorkspaceId"
+          },
+          {
+            "name": "artifactId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            }
+          },
+          {
+            "name": "scheme",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "light",
+                "dark"
+              ],
+              "default": "light"
+            }
+          },
+          {
+            "name": "theme",
+            "in": "query",
+            "required": false,
+            "description": "A preset id from aiden-appearance-v1.json. An id this host does not know falls back to aiden.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$",
+              "default": "aiden"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The viewer document",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 12582912
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The document matches If-None-Match"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/live": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "get": {
+        "operationId": "getLiveVoiceStatus",
+        "x-aiden-capability": "live:voice",
+        "description": "Revision 72. Requires the negotiated live:voice opt-in, which a host offers only to phones and only while Live is wired on the computer. The computer holds the Live session with its own Google credential; the phone never receives the key and cannot choose a model or voice. Nothing is stored: audio, stills and captions exist only for the call. Reads only local settings and the local credential store; contacts no provider.",
+        "responses": {
+          "200": {
+            "description": "LiveVoiceStatus",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveVoiceStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/live/sessions": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "post": {
+        "operationId": "startLiveVoiceSession",
+        "x-aiden-capability": "live:voice",
+        "description": "Revision 72. Requires the negotiated live:voice opt-in, which a host offers only to phones and only while Live is wired on the computer. The computer holds the Live session with its own Google credential; the phone never receives the key and cannot choose a model or voice. Nothing is stored: audio, stills and captions exist only for the call. Starts a call only on an explicit tap. A phone holds one call; starting another ends the earlier one with reason replaced. The host holds a bounded number of calls (rate_limited when full). The answer returns at once; ready or ended follows on the event stream.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LiveVoiceStartRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "LiveVoiceSession",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveVoiceSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/live/sessions/{liveSessionId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        },
+        {
+          "$ref": "#/components/parameters/LiveSessionId"
+        }
+      ],
+      "delete": {
+        "operationId": "stopLiveVoiceSession",
+        "x-aiden-capability": "live:voice",
+        "description": "Ends the call. Ending a call that already ended, or one this device does not hold, is not an error.",
+        "responses": {
+          "204": {
+            "description": "Ended"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/live/sessions/{liveSessionId}/events": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        },
+        {
+          "$ref": "#/components/parameters/LiveSessionId"
+        }
+      ],
+      "get": {
+        "operationId": "liveVoiceSessionEvents",
+        "x-aiden-capability": "live:voice",
+        "description": "The call's single event stream; a newer reader takes over and the older one ends. Each data frame is one LiveVoiceEvent. Heartbeats are SSE comment frames. The stream finishes after the ended event, and the call is then forgotten (stream_gone afterwards). There is no replay: a reader that reconnects gets only what is still queued.",
+        "responses": {
+          "200": {
+            "description": "Live voice event stream of LiveVoiceEvent frames.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/live/sessions/{liveSessionId}/audio": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        },
+        {
+          "$ref": "#/components/parameters/LiveSessionId"
+        }
+      ],
+      "post": {
+        "operationId": "sendLiveVoiceAudio",
+        "x-aiden-capability": "live:voice",
+        "description": "Microphone audio: mono 16-bit little-endian PCM at 16 kHz, in whole 40 ms (1,280-byte) chunks, at most 12,800 bytes a post. The host paces chunks to the provider and keeps only about the newest second when a phone sends faster. A call with no audio for a minute ends with reason idle.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "maxLength": 12800
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Queued"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/live/sessions/{liveSessionId}/frames": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        },
+        {
+          "$ref": "#/components/parameters/LiveSessionId"
+        }
+      ],
+      "post": {
+        "operationId": "sendLiveVoiceFrame",
+        "x-aiden-capability": "live:voice",
+        "description": "One camera still as a JPEG of at most 1,000,000 bytes, only when LiveVoiceSession.camera is true and the person turned the camera on. At most one still a second reaches the provider; faster stills replace each other.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "maxLength": 1000000
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Accepted"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -10019,6 +10411,15 @@
           "minLength": 1,
           "maxLength": 160,
           "pattern": "^[A-Za-z0-9._:-]+$"
+        }
+      },
+      "LiveSessionId": {
+        "name": "liveSessionId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^live_[A-Za-z0-9_-]{16,64}$"
         }
       }
     },
@@ -10604,6 +11005,8 @@
                 "bot:routine-models",
                 "bot:peers",
                 "bot:needs-you",
+                "bot:last-active",
+                "bot:memory-text",
                 "schedule:cards",
                 "chat:jobs",
                 "attachments:raw",
@@ -10617,6 +11020,7 @@
                 "stream:snapshot-reasons",
                 "approval:plain-words",
                 "chat:agent-slider",
+                "live:voice",
                 "agents:worktrees",
                 "agents:background-v1",
                 "agents:control-v1",
@@ -10678,6 +11082,8 @@
                 "bot:routine-models",
                 "bot:peers",
                 "bot:needs-you",
+                "bot:last-active",
+                "bot:memory-text",
                 "schedule:cards",
                 "chat:jobs",
                 "attachments:raw",
@@ -10691,6 +11097,7 @@
                 "stream:snapshot-reasons",
                 "approval:plain-words",
                 "chat:agent-slider",
+                "live:voice",
                 "agents:worktrees",
                 "agents:background-v1",
                 "agents:control-v1",
@@ -10738,6 +11145,9 @@
           "serverTime": {
             "type": "string",
             "format": "date-time"
+          },
+          "host": {
+            "$ref": "#/components/schemas/ServerHost"
           }
         },
         "allOf": [
@@ -10855,6 +11265,8 @@
                 "bot:routine-models",
                 "bot:peers",
                 "bot:needs-you",
+                "bot:last-active",
+                "bot:memory-text",
                 "schedule:cards",
                 "chat:jobs",
                 "attachments:raw",
@@ -10868,6 +11280,7 @@
                 "stream:snapshot-reasons",
                 "approval:plain-words",
                 "chat:agent-slider",
+                "live:voice",
                 "agents:worktrees",
                 "agents:background-v1",
                 "agents:control-v1",
@@ -10938,6 +11351,8 @@
                 "bot:routine-models",
                 "bot:peers",
                 "bot:needs-you",
+                "bot:last-active",
+                "bot:memory-text",
                 "schedule:cards",
                 "chat:jobs",
                 "attachments:raw",
@@ -10951,6 +11366,7 @@
                 "stream:snapshot-reasons",
                 "approval:plain-words",
                 "chat:agent-slider",
+                "live:voice",
                 "agents:worktrees",
                 "agents:background-v1",
                 "agents:control-v1",
@@ -11481,6 +11897,7 @@
               "30d",
               "90d",
               "1y",
+              "month",
               "all"
             ]
           },
@@ -13285,6 +13702,18 @@
           "needsYou": {
             "const": true,
             "description": "Contract revision 68, only on GET /bots for devices holding bot:needs-you: an approval, a question, a hand-off or an open issue waits on the person. Sent only as true."
+          },
+          "lastActiveAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Contract revision 71, only on GET /bots for devices holding bot:last-active: when the Bot last did something."
+          },
+          "lastTurnEnd": {
+            "enum": [
+              "failed",
+              "stopped"
+            ],
+            "description": "Contract revision 71, only on GET /bots for devices holding bot:last-active: how the Bot's last turn ended when it did not finish cleanly."
           }
         },
         "additionalProperties": false
@@ -20253,6 +20682,12 @@
               "createdAt": {
                 "type": "string",
                 "format": "date-time"
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "description": "Contract revision 71, only for devices holding bot:cards and bot:memory-text: what the Bot wrote to its memory in that save."
               }
             },
             "additionalProperties": false
@@ -26347,6 +26782,462 @@
           }
         },
         "additionalProperties": false
+      },
+      "ServerHost": {
+        "type": "object",
+        "description": "Contract revision 71: what kind of computer answers. desktop is the Aiden app; server is the headless aiden serve. Clients treat an unknown platform as other.",
+        "required": [
+          "platform",
+          "kind"
+        ],
+        "properties": {
+          "platform": {
+            "enum": [
+              "darwin",
+              "linux",
+              "other"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "desktop",
+              "server"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "KeepAwakeStatus": {
+        "type": "object",
+        "description": "Contract revision 71: whether this computer stays awake while Aiden works on scheduled tasks and Bots. enabled is always false where supported is false.",
+        "required": [
+          "revision",
+          "supported",
+          "enabled"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "supported": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "active": {
+            "type": "boolean",
+            "description": "Present only on supported hosts that can tell: whether the computer is being held awake now."
+          }
+        },
+        "additionalProperties": false,
+        "if": {
+          "properties": {
+            "supported": {
+              "const": false
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "enabled": {
+              "const": false
+            }
+          },
+          "not": {
+            "required": [
+              "active"
+            ]
+          }
+        }
+      },
+      "KeepAwakeUpdate": {
+        "type": "object",
+        "description": "Contract revision 71. confirmedForeground says the person turned the switch in the foreground; a request without it is refused with permission_confirmation_required.",
+        "required": [
+          "enabled",
+          "confirmedForeground"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "confirmedForeground": {
+            "const": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "BotSpendingList": {
+        "type": "object",
+        "description": "Contract revision 71: this spending period's spend for each Bot, from the spending ledger, whether or not a limit applies. Bots with no spend are left out.",
+        "required": [
+          "bots"
+        ],
+        "properties": {
+          "periodStart": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "bots": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "type": "object",
+              "required": [
+                "botId",
+                "spentUsd",
+                "periodStart",
+                "periodEnd",
+                "limitUsd"
+              ],
+              "properties": {
+                "botId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "spentUsd": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1000000000
+                },
+                "periodStart": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "periodEnd": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "limitUsd": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1000000000
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkspaceArtifactList": {
+        "type": "object",
+        "description": "Contract revision 71: a workspace's saved pages, newest first. Never a path.",
+        "required": [
+          "artifacts"
+        ],
+        "properties": {
+          "artifacts": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "title",
+                "kind",
+                "updatedAt"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "kind": {
+                  "enum": [
+                    "page"
+                  ],
+                  "description": "Clients tolerate kinds they do not know."
+                },
+                "updatedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "truncated": {
+            "const": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "LiveVoiceStatus": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "available",
+              "camera",
+              "maxDurationSeconds"
+            ],
+            "properties": {
+              "available": {
+                "const": true
+              },
+              "camera": {
+                "type": "boolean",
+                "description": "Whether camera stills may join a call on this computer."
+              },
+              "maxDurationSeconds": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "available",
+              "reason",
+              "message"
+            ],
+            "properties": {
+              "available": {
+                "const": false
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "disabled",
+                  "missing_google_credential",
+                  "google_oauth_unsupported",
+                  "google_api_key_invalid",
+                  "unavailable"
+                ]
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              }
+            }
+          }
+        ]
+      },
+      "LiveVoiceStartRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "description": "Always empty: the computer picks the model, voice and limits."
+      },
+      "LiveVoiceSession": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sessionId",
+          "input",
+          "output",
+          "camera",
+          "maxDurationSeconds"
+        ],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "pattern": "^live_[A-Za-z0-9_-]{16,64}$"
+          },
+          "input": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "encoding",
+              "sampleRate",
+              "channels",
+              "chunkMs",
+              "maxBytesPerPost"
+            ],
+            "properties": {
+              "encoding": {
+                "const": "pcm_s16le"
+              },
+              "sampleRate": {
+                "const": 16000
+              },
+              "channels": {
+                "const": 1
+              },
+              "chunkMs": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "maxBytesPerPost": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          "output": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "encoding",
+              "sampleRate",
+              "channels"
+            ],
+            "properties": {
+              "encoding": {
+                "const": "pcm_s16le"
+              },
+              "sampleRate": {
+                "const": 24000
+              },
+              "channels": {
+                "const": 1
+              }
+            }
+          },
+          "camera": {
+            "type": "boolean"
+          },
+          "maxDurationSeconds": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "LiveVoiceEvent": {
+        "description": "Captions arrive as whole lines: line counts from 1 within the call, and a later caption with the same line replaces its text; final means the line will not change again. interrupted means the person spoke over the reply: drop reply audio not yet played.",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "ready"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "data"
+            ],
+            "properties": {
+              "type": {
+                "const": "audio"
+              },
+              "data": {
+                "type": "string",
+                "contentEncoding": "base64",
+                "maxLength": 128000,
+                "description": "Reply audio: mono 16-bit little-endian PCM at 24 kHz."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "line",
+              "role",
+              "text",
+              "final"
+            ],
+            "properties": {
+              "type": {
+                "const": "caption"
+              },
+              "line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "user",
+                  "model"
+                ]
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              },
+              "final": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "interrupted"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "turn_complete"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "reason"
+            ],
+            "properties": {
+              "type": {
+                "const": "ended"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "user",
+                  "replaced",
+                  "time_limit",
+                  "idle",
+                  "revoked",
+                  "host_stopped",
+                  "failed"
+                ]
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              }
+            }
+          }
+        ]
       }
     }
   }

@@ -116,7 +116,7 @@ Every item previously left open in this slice has now been audited in source and
 
 ## Cross-lane shutdown and restart trace (P1–P5)
 
-Traced end-to-end across `main/index.ts` (`requestApplicationQuit`, `runShutdownAndQuit`, `cleanupApplication`, and `app.whenReady` startup reconciliation) and the landed P1–P4 owners (`retained-p1-owners.md`, `docs/audits/state-machine-worksheets-lane-b.md`, `.memory/remote-durable-operations.md`):
+Traced end-to-end across `main/index.ts` (`requestApplicationQuit`, `runShutdownAndQuit`, `cleanupApplication`, and `app.whenReady` startup reconciliation) and the landed P1–P4 owners (`remote-durable-operations.md`, `.memory/remote-and-cli.md`, `.memory/desktop-lifecycle-and-teardown.md`):
 
 ### Shutdown order (`runShutdownAndQuit`)
 
@@ -126,6 +126,7 @@ Traced end-to-end across `main/index.ts` (`requestApplicationQuit`, `runShutdown
    - `prepareComputerUseForQuit()` persists Computer Use state within `PRE_SHUTDOWN_BUDGET_MS.computerUseSettings` (5 s). Failure rolls back `shutdownStarted`, withdraws `updateInstall`, clears `quitInProgress`, and leaves Aiden open.
    - `armShutdownCeiling()` arms the hard ceiling (`SHUTDOWN_HARD_CEILING_MS`, exiting with code `1` if any step escapes its per-step budget).
 2. **Serial drain of active producers (P1 → P5 → P2/P3):**
+   - `closeLazyIpcGroups()` fences all lazy IPC groups (refusing new invokes on untouched, in-flight, and already-loaded groups without importing untouched modules), and any already-in-flight lazy IPC module imports settle within `SHUTDOWN_BUDGET_MS.lazyIpcLoads` (2 s) without running their registrars or dispatching invokes, ensuring module-level subsystem registrations complete before teardown peeks.
    - `stopKeepAwake()` and `shutdownGoalLoop()` halt new goal rounds synchronously.
    - `storageUsageService.shutdown()` (6 s) stops storage sweeps before chats/worktrees tear down.
    - `geminiLiveService.shutdown()` (3 s, Rank 13) closes Live sessions and flushes thread finalization.

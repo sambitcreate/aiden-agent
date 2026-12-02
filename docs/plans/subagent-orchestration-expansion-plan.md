@@ -9,14 +9,14 @@ provisioning, `(dev, ino)` pinning, leaf `.git` pointer protection, clean
 auto-remove / dirty+committed retention / confirmed Discard / chat-deletion
 tombstones, D3 Hybrid background approvals with 30-minute `needs_attention`
 deadline pause + inference lease yield, Desktop detail badge, and Remote
-Contract Revision 71 `agents:worktrees` parity across Desktop, `aiden serve`,
+Contract Revision 73 `agents:worktrees` parity across Desktop, `aiden serve`,
 iOS, and Android), and Slice A2b (background-by-default `execution: "background"`
 for desktop & `aiden serve` workspace chats while Bots stay foreground read-only,
 10 s coalesced `AgentNoticeV1` `source: "subagent"` completion notices & wakeups
 with `fenceAsData`, outside-content taint propagation, `noticeDelivered` CAS
 idempotency, startup `wake: false` recovery, management actions
 `status|wait|stop|steer|retry|resume|detach`, args-aware wakeup-loop refusal in
-`TURN_ARGS_REFUSAL_RULES`, analytics events, and Remote Contract Revision 72
+`TURN_ARGS_REFUSAL_RULES`, analytics events, and Remote Contract Revision 73
 `agents:background-v1` across Desktop, `aiden serve`, iOS, and Android), and Slice A3
 (Desktop cross-turn `chat:subagents` hydration & live controls, latched composer pill
 **Hide background subagents** / **Stop all**, post-turn **Working in the background**
@@ -29,7 +29,7 @@ via `contact_supervisor` with D5 split routing, pausable child/tree deadlines
 and `authority.expiresAt` headroom, `local: 1` inference lease yield, single-winner
 human/parent-steer settlement, 3-per-run atomic cap, Desktop inline question cards
 and Inbox/Sidebar `Needs you` surfacing, Electron-free `aiden serve` registry, and
-Remote Contract Revision 74 `agents:questions-v1` across Desktop, `aiden serve`,
+Remote Contract Revision 73 `agents:questions-v1` across Desktop, `aiden serve`,
 iOS, and Android), and Track B Slice B1 (ReDoS-safe structured output via per-task
 `outputSchema` + internal read-only `submit_result` tool reusing `result-schema.ts`,
 adversarial JS arg hardening, recursive credential/bidi redaction + post-redaction
@@ -44,7 +44,7 @@ read-only `reviewer` isolation & zero recursion, pinned host `verify` execution 
 approvals + `DurableSubagentEffectV2` + `cleanupConfirmed === false` fail-closed + unforgeable
 redacted `host_gate` JSON `<= 64 KiB`, private V2 `acceptanceRecords` persistence + `deleteChat`
 purge, `AIDEN_SUBAGENT_ACCEPTANCE_GATES_ENABLED` rollback, Desktop verifying/acceptance badges,
-and Remote Contract Revision 75 `agents:acceptance-v1` across Desktop, `aiden serve`, iOS, and
+and Remote Contract Revision 73 `agents:acceptance-v1` across Desktop, `aiden serve`, iOS, and
 Android), and Track B Slice B3 (deterministic Electron-free workspace LSP pre-pass via
 `watchdog/lsp-prepass-{core,io}.ts` with zero `npx`/auto-install/network, `node_modules/`
 symlink containment + fixed standard PATH lookup, scrubbed minimal env + ephemeral `0700`
@@ -58,14 +58,14 @@ authority intersection, immutable security-envelope wrapping, reusable `DigestTr
 (`0o600`, fail-closed), TOCTOU disk re-read + re-hash on approval/launch/retry, additive
 protected config fencing, byte-invariant `subagent` tool schema + `action: "list"`,
 `Settings → Subagents` UI under `<LiveGuard guard="you">`, `AIDEN_SUBAGENT_CUSTOM_AGENTS_ENABLED`
-rollback, Electron-free `aiden serve` wiring, and Remote Contract Revision 76 `agents:custom-v1`
+rollback, Electron-free `aiden serve` wiring, and Remote Contract Revision 73 `agents:custom-v1`
 across Desktop, `aiden serve`, iOS, and Android), and Track C Slice C3 (`Settings → Subagents →
 Models & Scope` multi-tab UI under `<LiveGuard guard="you">`, strict `settings:setSubagentModels`
 IPC with Undo toast and zero `models.dev` calls, linear-time `*`-only `modelScope` with `"inherit"`,
 `"slider"`, and `strict: true` non-bypass, `customAgents` role overrides, zero-race synchronous
 response-model ID verification with exact case-sensitive `modelResponseAliases` and
 `AIDEN_SUBAGENT_RESPONSE_MODEL_VERIFY` rollback across Desktop and `aiden serve`, monotonic per-run
-`SubagentRunUsageSummaryV2` token/cache/cost display, and Remote Contract Revision 77
+`SubagentRunUsageSummaryV2` token/cache/cost display, and Remote Contract Revision 73
 `agents:usage-v1` across Desktop, `aiden serve`, iOS, and Android), and Track B Slice B4 (completing
 Track B: opt-in second-model subagent watchdog via `watchdog/subagent-watchdog-{core,trust,runner}.ts`,
 tool-free `ElectronSubagentInferenceIsolation` UtilityProcess dispatch, non-ACP enforcement, spending
@@ -75,7 +75,7 @@ protected path fencing, XML-escaped redacted prompts, strict JSON verdict parser
 change-signature dedupe, 4-review cap & 2-consecutive-blocker stalemate breaker, B3 case-insensitive
 segment & blocker-eviction polish, `Settings → Subagents → Watchdog & Verification` tab under
 `<LiveGuard guard="you">`, `AIDEN_SUBAGENT_WATCHDOG_ENABLED` rollback, Desktop badge, and Remote
-Contract Revision 78 `agents:watchdog-v1` across Desktop, `aiden serve`, iOS, and Android), and
+Contract Revision 73 `agents:watchdog-v1` across Desktop, `aiden serve`, iOS, and Android), and
 Track C Slice C2 (bounded per-agent profile-side `MEMORY.md` via `agent-memory-{store,tool}.ts`
 with bidirectional worktree-to-main-repo `scopeKey`, `bot-memory/scan.ts` read/write scanning,
 16 KiB/200-line/80-entry caps, fail-closed corrupt/symlink reads, `assertCurrent` atomic `0o600`
@@ -85,7 +85,7 @@ agents with `memory.enabled: true`, user-initiated evidence-backed refinement ov
 `oneOffCallOptions` non-ACP suggestions, additive protected-root fencing on Desktop & CLI,
 `Settings → Subagents → Agents` detail sheet using `MemoryCardIcon` + `AlertDialog` + diff + Undo
 toast, `AIDEN_SUBAGENT_AGENT_MEMORY_ENABLED` / `AIDEN_SUBAGENT_REFINEMENTS_ENABLED` rollbacks,
-and Electron-free `aiden serve` forwarding with Remote staying at Rev 78), and Track C Slice C4
+and Electron-free `aiden serve` forwarding with Remote staying at Rev 73), and Track C Slice C4
 (completing Track C: smart `forkMode: "auto" | "full" | "pruned"` on `context: "fork"`, cache-preserving
 `"full"` fork via `SideCallPrefixLedger` + `forked-context-cached.ts` with all 7 preconditions including
 workspace-revision and approved-memory-fact binding, byte-identical `tools`+`system`+`messages` wire
@@ -95,7 +95,7 @@ parent `execute` closures with synchronous `beforeToolCall` blocking on disallow
 redacted `"pruned"` projection with compact tool-activity summaries via `forked-context-pruned.ts`
 spilling to `0o600` `O_NOFOLLOW` `<profileRoot>/subagent-forks/<runId>/overflow.json`, additive
 protected-root fencing and `subagentRunStore.deleteChat` tombstone purge across Desktop & `aiden serve`,
-`AIDEN_SUBAGENT_FORK_MODE_V2_ENABLED` rollback, and Remote staying at Rev 78), and Track D Slice D1 (declarative multi-stage lane pipelines via Electron-free `workflow-lanes-{core,executor}.ts`: `MAX_WORKFLOW_LANES = 8`, `MAX_STAGES_PER_LANE = 8`, `MAX_TOTAL_WORKFLOW_STAGES = 32`, `MAX_PIPELINE_SPEC_BYTES = 65_536`, `MAX_STAGE_HANDOFF_CHARS = 8_000`, stage-0 fan-out concurrency `1..4` on one shared `SubagentTreeSchedulerV2` & `SubagentTreeBudgetLedgerV2`, per-stage fresh positive `SubagentAuthorityV2`, `isolation: "lane-worktree"` single worktree per lane keeping `reviewer` read-only and preserving dirty worktrees, XML-hardened redacted `<aiden_stage_handoff>`, lane-local failure/verdict isolation & `failFast`, static `action: "run_pipeline"` behind `AIDEN_SUBAGENT_PIPELINES_ENABLED`, Desktop `WorkflowNode → LaneNode[] → StageNode[]` tree & soft semantic lane rows, V1 rollback stripping of `workflow` & 4 workflow milestones, `aiden serve` parity, and Remote Contract Revision 79 `agents:workflows-v1` across Desktop, `aiden serve`, iOS, and Android), and Track D Slice D2 (sandboxed scripted workflows, signed built-in resources `parallel`/`review-loop`/`verify-and-fix`, and digest-approved `.aiden/workflows/*.mjs` via Electron-free `workflow-script-{ast,worker,process,orchestrator}.ts` & `workflow-resources.ts`: 6-layer sandbox with Acorn AST gate, Worker resourceLimits, dual null-prototype `node:vm` realms with `codeGeneration: { strings: false, wasm: false }` + JSON-only primitive bridge + 5 s pre-/post-await CPU timeouts, `v8.promiseHooks` `WORKFLOW_UNAWAITED_LAUNCH` leak cancellation, Electron 43 fuse-safe `utilityProcess.fork` / Node 22 `--permission --allow-worker` host with PID-reuse-safe `hasExited()`, zero-trust main broker with shared `SubagentTreeBudgetLedgerV2`/`SubagentTreeSchedulerV2`, unconditional `WORKFLOW_HOST_FORBIDDEN_IN_ADHOC_SCRIPT`, `0o600` `workflow-resources-trust.json` TOCTOU SHA-256 pinning, protected `.aiden/workflows/` & trust store paths, `SubagentShellGateV2` Ask/Full/Deny routing for `runs.host`, static `run_workflow`/`validate_workflow` actions behind `AIDEN_SUBAGENT_WORKFLOW_SCRIPTS_ENABLED`, Desktop & `aiden serve` `workflow-script-host.cjs` bundling, and Remote staying at Rev 79), and Track D Slice D3 (completing Track D and full `pi-subagents` v0.90 parity: Electron-free `workflow-reuse-core.ts` & `workflow-resume-service.ts`, additive backward-compatible V2 store `workflows: WorkflowRunRecordV2[]` capped at 64 workflows / 64 steps / `resumeChainDepth` 0..16 / `<= 16 KiB` redacted XML/bidi-neutralized replay summary & JSON / `reusableAuthority: false` with startup `running -> interrupted` reconciliation, stale claim clearing, exclusive atomic CAS claims, and atomic `deleteChat` purge; identical 5-step pre-resume security gate across 24h interactive attended desktop auto-resume, Desktop squircle **Resume** button via `subagents:manage` `"resume_workflow"`, Remote Resume, and LLM `reuseFrom` / `action: "resume_workflow"` enforcing cross-scope isolation, observed OS `hasExited()` proof, atomic claim CAS, fresh live `SubagentAuthorityV2` re-resolution, strict step cache-hit & `WORKTREE_DRIFT_DETECTED` verification, and visible `needs_attention` pause on fresh `Ask` approval; `Settings → Subagents → Models & Scope → Advanced → Auto-resume interrupted workflows on reopen` toggle defaulting to `true` under `<LiveGuard guard="you">`; `AIDEN_SUBAGENT_WORKFLOW_RESUME_ENABLED` rollback & V1 snapshot stripping of `"stage_reused"` and `canResumeWorkflow`; `aiden serve` parity; and Remote Contract Revision 80 `agents:workflow-resume-v1` with `POST /chats/{chatId}/workflows/{workflowId}/resume` across Desktop, `aiden serve`, iOS, and Android) are complete. The 2026-08-18 worker-startup diagnostic hardening
+`AIDEN_SUBAGENT_FORK_MODE_V2_ENABLED` rollback, and Remote staying at Rev 73), and Track D Slice D1 (declarative multi-stage lane pipelines via Electron-free `workflow-lanes-{core,executor}.ts`: `MAX_WORKFLOW_LANES = 8`, `MAX_STAGES_PER_LANE = 8`, `MAX_TOTAL_WORKFLOW_STAGES = 32`, `MAX_PIPELINE_SPEC_BYTES = 65_536`, `MAX_STAGE_HANDOFF_CHARS = 8_000`, stage-0 fan-out concurrency `1..4` on one shared `SubagentTreeSchedulerV2` & `SubagentTreeBudgetLedgerV2`, per-stage fresh positive `SubagentAuthorityV2`, `isolation: "lane-worktree"` single worktree per lane keeping `reviewer` read-only and preserving dirty worktrees, XML-hardened redacted `<aiden_stage_handoff>`, lane-local failure/verdict isolation & `failFast`, static `action: "run_pipeline"` behind `AIDEN_SUBAGENT_PIPELINES_ENABLED`, Desktop `WorkflowNode → LaneNode[] → StageNode[]` tree & soft semantic lane rows, V1 rollback stripping of `workflow` & 4 workflow milestones, `aiden serve` parity, and Remote Contract Revision 73 `agents:workflows-v1` across Desktop, `aiden serve`, iOS, and Android), and Track D Slice D2 (sandboxed scripted workflows, signed built-in resources `parallel`/`review-loop`/`verify-and-fix`, and digest-approved `.aiden/workflows/*.mjs` via Electron-free `workflow-script-{ast,worker,process,orchestrator}.ts` & `workflow-resources.ts`: 6-layer sandbox with Acorn AST gate, Worker resourceLimits, dual null-prototype `node:vm` realms with `codeGeneration: { strings: false, wasm: false }` + JSON-only primitive bridge + 5 s pre-/post-await CPU timeouts, `v8.promiseHooks` `WORKFLOW_UNAWAITED_LAUNCH` leak cancellation, Electron 43 fuse-safe `utilityProcess.fork` / Node 22 `--permission --allow-worker` host with PID-reuse-safe `hasExited()`, zero-trust main broker with shared `SubagentTreeBudgetLedgerV2`/`SubagentTreeSchedulerV2`, unconditional `WORKFLOW_HOST_FORBIDDEN_IN_ADHOC_SCRIPT`, `0o600` `workflow-resources-trust.json` TOCTOU SHA-256 pinning, protected `.aiden/workflows/` & trust store paths, `SubagentShellGateV2` Ask/Full/Deny routing for `runs.host`, static `run_workflow`/`validate_workflow` actions behind `AIDEN_SUBAGENT_WORKFLOW_SCRIPTS_ENABLED`, Desktop & `aiden serve` `workflow-script-host.cjs` bundling, and Remote staying at Rev 73), and Track D Slice D3 (completing Track D and full `pi-subagents` v0.90 parity: Electron-free `workflow-reuse-core.ts` & `workflow-resume-service.ts`, additive backward-compatible V2 store `workflows: WorkflowRunRecordV2[]` capped at 64 workflows / 64 steps / `resumeChainDepth` 0..16 / `<= 16 KiB` redacted XML/bidi-neutralized replay summary & JSON / `reusableAuthority: false` with startup `running -> interrupted` reconciliation, stale claim clearing, exclusive atomic CAS claims, and atomic `deleteChat` purge; identical 5-step pre-resume security gate across 24h interactive attended desktop auto-resume, Desktop squircle **Resume** button via `subagents:manage` `"resume_workflow"`, Remote Resume, and LLM `reuseFrom` / `action: "resume_workflow"` enforcing cross-scope isolation, observed OS `hasExited()` proof, atomic claim CAS, fresh live `SubagentAuthorityV2` re-resolution, strict step cache-hit & `WORKTREE_DRIFT_DETECTED` verification, and visible `needs_attention` pause on fresh `Ask` approval; `Settings → Subagents → Models & Scope → Advanced → Auto-resume interrupted workflows on reopen` toggle defaulting to `true` under `<LiveGuard guard="you">`; `AIDEN_SUBAGENT_WORKFLOW_RESUME_ENABLED` rollback & V1 snapshot stripping of `"stage_reused"` and `canResumeWorkflow`; `aiden serve` parity; and Remote Contract Revision 73 `agents:workflow-resume-v1` with `POST /chats/{chatId}/workflows/{workflowId}/resume` across Desktop, `aiden serve`, iOS, and Android) are complete. The 2026-08-18 worker-startup diagnostic hardening
 and the 2026-08-25 Pi semantic, foreground presentation/recovery, and parent-only
 mobile projection repairs are complete. The 2026-09-01 foreground failure
 remediation is also complete. The 2026-09-01 V1-to-V2 checkpoint repair makes
@@ -359,7 +359,7 @@ privacy validation is recursive and normalized, but visible parent text stays
 opaque and exact. Aggregate desktop gates, Android 104/104 unit tests, and a
 physical-iPhone Phase 0 run (26 pass, 2 expected skips) are green.
 
-Mobile progress follow-on (2026-09-14): [Mobile Task Progress and Subagents](mobile-task-progress-and-subagents-plan.md) introduces a separately negotiated, read-only public roster with opaque public identities and bounded display facts. Ordinary parent transcripts and turn streams retain the historical parent-only contract; private child histories, raw prompts/results, and child mutation authority remain excluded. Follow-on validation does not replace the historical evidence above or activate background controls.
+Mobile progress follow-on (2026-09-14): Mobile Task Progress and Subagents (shipped) introduced a separately negotiated, read-only public roster with opaque public identities and bounded display facts. Ordinary parent transcripts and turn streams retain the historical parent-only contract; private child histories, raw prompts/results, and child mutation authority remain excluded. Follow-on validation does not replace the historical evidence above or activate background controls.
 
 Foreground failure remediation (2026-09-01): installed-production evidence
 showed three independent failures in one attended turn. `share_image` was being
@@ -892,7 +892,7 @@ Focused coordinator tests passed 3/3 with TypeScript clean.
 The original August 5 design baseline remains historical. The latest comparison
 is `nicobailon/pi-subagents@940406c0d48890060d1f5f5280925c8f5a5c7389`
 (v0.67.0 plus 23 commits); see
-[the integrated-upstream audit](../testing/integrated-upstream-audit-2026-09-12.md).
+the September 12, 2026 integrated-upstream audit (in git history).
 This refresh does not activate the coordinator or change the Pi runtime pin.
 
 Production activation must demonstrate all of the following in crash-point

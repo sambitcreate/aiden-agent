@@ -28,6 +28,7 @@ import sbtbiswas.AidenOnTheGo.persistence.AidenUsageCache
 import sbtbiswas.AidenOnTheGo.persistence.AidenWorkspaceArchiveStore
 import sbtbiswas.AidenOnTheGo.persistence.AidenWorkspaceEnvironmentCache
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteContractException
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteProtocol
 import kotlinx.serialization.builtins.ListSerializer
@@ -35,13 +36,27 @@ import okhttp3.OkHttpClient
 import java.io.File
 import java.util.UUID
 
-data class AidenConnectionIssue(val title: String, val message: String, val canRetry: Boolean) {
+/**
+ * Why the active computer can't be reached. [pairAgain] offers the pairing screen: the pairing is
+ * kept, but only a new one can reach this computer again.
+ */
+data class AidenConnectionIssue(val title: String, val message: String, val canRetry: Boolean, val pairAgain: Boolean = false) {
     companion object {
-        fun classify(error: Throwable): AidenConnectionIssue = when (error) {
-            is javax.net.ssl.SSLException, AidenRemoteClientException.MissingTrustConfiguration ->
+        private val pairingRequired =
+            AidenConnectionIssue("Pairing required", "Open Connections on the computer and pair this device again.", canRetry = false, pairAgain = true)
+
+        fun classify(error: Throwable): AidenConnectionIssue = when {
+            error is javax.net.ssl.SSLException || error === AidenRemoteClientException.MissingTrustConfiguration ->
                 AidenConnectionIssue("Verify this computer", "The computer's secure identity could not be verified. Check it on the desktop and pair again if its identity changed.", false)
-            AidenRemoteClientException.MissingCredential ->
-                AidenConnectionIssue("Pairing required", "Open Connections on the computer and pair this device again.", false)
+            error === AidenRemoteClientException.MissingCredential -> pairingRequired
+            // The computer no longer knows this device (its records were reset or pruned). Retrying
+            // can't help, and only a decoded answer says so: an unreadable 401 stays retryable.
+            error is AidenRemoteClientException.Server && error.statusCode == 401 && error.isDecodedEnvelope &&
+                error.body.code == sbtbiswas.AidenOnTheGo.protocol.AidenRemoteErrorCode.AUTHENTICATION_REQUIRED -> pairingRequired
+            else -> classifyTransport(error)
+        }
+
+        private fun classifyTransport(error: Throwable): AidenConnectionIssue = when (error) {
             is sbtbiswas.AidenOnTheGo.protocol.AidenRemoteContractException ->
                 AidenConnectionIssue("Update required", "The computer returned data this app cannot use. Update Aiden on both devices, then retry.", true)
             is java.net.SocketTimeoutException ->
@@ -179,7 +194,23 @@ internal suspend fun aidenRequestApprovalPlainWords(
 )
 
 /**
- * Revision 71: `agents:worktrees`, asked for alone when the host offers it so delegated agent
+ * Revision 71: `bot:last-active` or `bot:memory-text`, asked for alone after `approval:plain-words`
+ * when the Mac lists it and [installation] doesn't hold it. A Mac that refuses it (400 or 404)
+ * leaves the pairing as it was; its Bot list and memory cards then come as before.
+ */
+internal suspend fun aidenRequestRevision71Capability(
+    capability: AidenRemoteCapability,
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (capability in AidenRemoteCapability.PHONE_REVISION_71 &&
+        aidenShouldRequestSoloCapability(capability, server, installation)
+    ) listOf(capability) else emptyList(),
+    client, stillCurrent
+)
+
+/**
+ * Revision 73: `agents:worktrees`, asked for alone when the host offers it so delegated agent
  * roster entries carry sanitized, host-path-free worktree summaries beside `agents:read`.
  */
 internal suspend fun aidenRequestAgentsWorktrees(
@@ -193,7 +224,7 @@ internal suspend fun aidenRequestAgentsWorktrees(
 )
 
 /**
- * Revision 72: `agents:background-v1`, asked for alone when the host offers it so delegated agent
+ * Revision 73: `agents:background-v1`, asked for alone when the host offers it so delegated agent
  * roster entries carry live background agents and optional `execution` beside `agents:read`.
  */
 internal suspend fun aidenRequestAgentsBackgroundV1(
@@ -221,7 +252,7 @@ internal suspend fun aidenRequestAgentsControlV1(
 )
 
 /**
- * Revision 74: `agents:questions-v1`, asked for alone when the host offers it so paired phones can
+ * Revision 73: `agents:questions-v1`, asked for alone when the host offers it so paired phones can
  * observe `pendingQuestion` on blocked delegated agents and reply via `/questions/{questionId}/answer`.
  */
 internal suspend fun aidenRequestAgentsQuestionsV1(
@@ -235,7 +266,7 @@ internal suspend fun aidenRequestAgentsQuestionsV1(
 )
 
 /**
- * Revision 75: `agents:acceptance-v1`, asked for alone when the host offers it so paired phones can
+ * Revision 73: `agents:acceptance-v1`, asked for alone when the host offers it so paired phones can
  * observe the `verifying` milestone and closed-enum `acceptanceStatus` on delegated agents.
  */
 internal suspend fun aidenRequestAgentsAcceptanceV1(
@@ -249,7 +280,7 @@ internal suspend fun aidenRequestAgentsAcceptanceV1(
 )
 
 /**
- * Revision 76: `agents:custom-v1`, asked for alone when the host offers it so paired phones can
+ * Revision 73: `agents:custom-v1`, asked for alone when the host offers it so paired phones can
  * display sanitized custom agent slugs (`agentName`) on delegated agents.
  */
 internal suspend fun aidenRequestAgentsCustomV1(
@@ -263,7 +294,7 @@ internal suspend fun aidenRequestAgentsCustomV1(
 )
 
 /**
- * Revision 77: `agents:usage-v1`, asked for alone when the host offers it so paired phones can
+ * Revision 73: `agents:usage-v1`, asked for alone when the host offers it so paired phones can
  * display sanitized model label, effort, and cumulative numeric usage on delegated agents.
  */
 internal suspend fun aidenRequestAgentsUsageV1(
@@ -277,7 +308,7 @@ internal suspend fun aidenRequestAgentsUsageV1(
 )
 
 /**
- * Revision 78: `agents:watchdog-v1`, asked for alone when the host offers it so paired phones can
+ * Revision 73: `agents:watchdog-v1`, asked for alone when the host offers it so paired phones can
  * display the closed `watchdogStatus` enum on delegated agents.
  */
 internal suspend fun aidenRequestAgentsWatchdogV1(
@@ -291,7 +322,7 @@ internal suspend fun aidenRequestAgentsWatchdogV1(
 )
 
 /**
- * Revision 79: `agents:workflows-v1`, asked for alone when the host offers it so paired phones can
+ * Revision 73: `agents:workflows-v1`, asked for alone when the host offers it so paired phones can
  * display declarative workflow lane/stage progress and workflow milestones on delegated agents.
  */
 internal suspend fun aidenRequestAgentsWorkflowsV1(
@@ -305,7 +336,7 @@ internal suspend fun aidenRequestAgentsWorkflowsV1(
 )
 
 /**
- * Revision 80: `agents:workflow-resume-v1`, asked for alone when the host offers it so paired phones
+ * Revision 73: `agents:workflow-resume-v1`, asked for alone when the host offers it so paired phones
  * can display `"stage_reused"` milestones, `canResumeWorkflow`, and call `/workflows/{workflowId}/resume`.
  */
 internal suspend fun aidenRequestAgentsWorkflowResumeV1(
@@ -719,7 +750,7 @@ class AidenRemoteCoordinator(
     private var activationGeneration: Long = 0
     private var pinnedHttp: Pair<PinnedHttpKey, OkHttpClient>? = null
 
-    private data class PinnedHttpKey(val serverSpkiSha256: String, val trust: AidenPairingTrust?)
+    private data class PinnedHttpKey(val serverSpkiSha256: String, val trust: AidenPairingTrust?, val endpoint: String)
 
     /**
      * One OkHttp client per pinned trust anchor. Retrying or re-activating the
@@ -727,9 +758,9 @@ class AidenRemoteCoordinator(
      * sessions instead of building a fresh client each time.
      */
     private fun pinnedHttpClient(installation: AidenInstallation): OkHttpClient {
-        val key = PinnedHttpKey(installation.serverSpkiSha256, installation.pairingTrust)
+        val key = PinnedHttpKey(installation.serverSpkiSha256, installation.pairingTrust, installation.endpoint)
         pinnedHttp?.let { (cachedKey, cached) -> if (cachedKey == key) return cached }
-        return AidenRemoteClient.createOkHttpClient(key.serverSpkiSha256, key.trust)
+        return AidenRemoteClient.createOkHttpClient(key.serverSpkiSha256, key.trust, key.endpoint)
             .also { pinnedHttp = key to it }
     }
 
@@ -904,7 +935,7 @@ class AidenRemoteCoordinator(
 
         scope.launch {
             try {
-                val server = newClient.server()
+                val server = newClient.server().requireInstance(installation)
                 if (!isCurrent(generation, installation.id, newClient)) return@launch
                 _connectionState.value = AidenConnectionState.CONNECTED
                 val serverCapabilities = server.serverCapabilities ?: server.capabilities
@@ -1043,9 +1074,14 @@ class AidenRemoteCoordinator(
                 }
                 // Revision 69: the command's plain words, alone, after the card itself.
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestApprovalPlainWords)
-                // Revision 71: sanitized subagent worktree summaries on delegated agent rosters.
+                // Revision 71: Bot recency and memory text, each alone.
+                for (capability in AidenRemoteCapability.PHONE_REVISION_71) {
+                    negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer) { c, s, i, current ->
+                        aidenRequestRevision71Capability(capability, c, s, i, current)
+                    }
+                }
+                // Revision 73: subagent parity opt-in capabilities, each alone.
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsWorktrees)
-                // Revision 72: live background subagents and execution metadata on delegated agent rosters.
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsBackgroundV1)
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsControlV1)
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsQuestionsV1)
@@ -1102,7 +1138,7 @@ class AidenRemoteCoordinator(
         return try {
             val completeCapabilities = client.updateDeviceCapabilities(requested)
             if (!isCurrent(generation, installation.id, client)) return server
-            val refreshed = client.server()
+            val refreshed = client.server().requireInstance(installation)
             if (!isCurrent(generation, installation.id, client)) return server
             // The legacy aggregate can keep Bot/chat clients working, but it
             // is not proof that the new progress grant was accepted. Require
@@ -1132,6 +1168,9 @@ class AidenRemoteCoordinator(
                 throw error
             }
             server
+        } catch (error: AidenRemoteContractException.InvalidPairingExchange) {
+            // `/server` answered for another desktop instance: stop, never carry on with it.
+            throw error
         } catch (_: Exception) {
             server
         }
@@ -1152,8 +1191,8 @@ class AidenRemoteCoordinator(
         val outcome = request(client, server, installation) {
             isCurrent(generation, installation.id, client)
         } ?: return server
-        val granted = outcome.granted ?: return outcome.server
-        val refreshed = outcome.server
+        val refreshed = outcome.server.requireInstance(installation)
+        val granted = outcome.granted ?: return refreshed
         installationStore.updateServerCapabilities(
             instanceId = installation.instanceId,
             serverCapabilities = refreshed.serverCapabilities ?: refreshed.capabilities,
@@ -1265,6 +1304,15 @@ class AidenRemoteCoordinator(
 
     private fun cachedWorkspaces(instanceId: String): List<AidenWorkspace> =
         readSnapshotCache.load(instanceId, AidenReadSnapshotKeys.WORKSPACES, workspaceListSerializer).orEmpty()
+
+    /**
+     * A `/server` answer from another desktop instance never stands in for this pairing's, even
+     * over the same pin: the connection stops, as on iOS (`AidenHostConnection.load`).
+     */
+    private fun AidenServer.requireInstance(installation: AidenInstallation): AidenServer {
+        if (instanceId != installation.instanceId) throw AidenRemoteContractException.InvalidPairingExchange
+        return this
+    }
 
     private fun isCurrent(generation: Long, installationId: String, client: AidenRemoteClient): Boolean =
         activationGeneration == generation &&

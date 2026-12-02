@@ -268,6 +268,10 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
   });
   const query = search.trim().toLocaleLowerCase();
   const section = resolveSettingsSection(initialSection, capabilities);
+  const anchor = React.useMemo(
+    () => (isSettingsAnchor(section) && anchorRequest !== null ? { section, request: anchorRequest } : null),
+    [section, anchorRequest],
+  );
   const pages = availableSettingsPages(capabilities);
   const activePage = pages.find((page) => page.id === pageFor(section).id)!;
   const rows = pages.flatMap((page) => {
@@ -388,7 +392,7 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
             description={descriptions[section]}
           >
             <SettingsPageTabs page={activePage} section={section} onSelect={open}>
-              <SettingsAnchorContext.Provider value={isSettingsAnchor(section) && anchorRequest !== null ? { section, request: anchorRequest } : null}>
+              <SettingsAnchorContext.Provider value={anchor}>
                 <SettingsLiveGuard section={section}>
                   <ActiveSection />
                 </SettingsLiveGuard>

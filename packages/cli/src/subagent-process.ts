@@ -33,7 +33,7 @@ import { MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS } from "../../../renderer/shared
 import { terminalAssistantActivityAnchors, terminalAssistantText } from "../../../main/services/generation-runtime.js";
 import { safeToolIssueDetails } from "../../../main/services/generation-timeline.js";
 import type { SubagentTranscriptRecorder } from "../../../main/services/subagents/subagent-transcript-recorder.js";
-import { recordUsage } from "./usage-ledger.ts";
+import { recordUsages } from "./usage-ledger.ts";
 
 /** Inference is isolated; exact tools and approvals remain owned by the parent. */
 export async function runCliSubagent(
@@ -374,6 +374,6 @@ export async function runCliSubagent(
     deadlineSettled = true;
     toolAbort.abort(); kill("SIGKILL"); if (timer) clearTimeout(timer); if (escalation) clearTimeout(escalation); input.signal?.removeEventListener("abort", abort);
     await Promise.allSettled(activeTools);
-    for (const message of messages) await recordUsage(agentDir, "subagent", message).catch(() => {});
+    await recordUsages(agentDir, "subagent", messages).catch(() => {});
   }
 }

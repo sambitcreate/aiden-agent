@@ -728,7 +728,27 @@ data class AidenRemoteCapability(val rawValue: String) {
         val CHAT_AGENT_SLIDER = AidenRemoteCapability("chat:agent-slider")
 
         /**
-         * Revision 71: delegated agent roster entries carry sanitized, host-path-free `worktree`
+         * Revision 71: `GET /bots` summaries carry `lastActiveAt` and, when the last turn did not
+         * finish cleanly, `lastTurnEnd`. It grants no authority. Asked for alone.
+         */
+        val BOT_LAST_ACTIVE = AidenRemoteCapability("bot:last-active")
+
+        /**
+         * Revision 71: `memory_update` session entries carry the saved `text`. It takes effect only
+         * beside `bot:cards` and grants no authority. Asked for alone.
+         */
+        val BOT_MEMORY_TEXT = AidenRemoteCapability("bot:memory-text")
+
+        /**
+         * Revision 72: a phone holding it can ask the computer to hold a Live voice call with the
+         * computer's own Google key (`/live`, `/live/sessions/...`). The Mac lists it in
+         * `serverCapabilities` only for phones, and only while Live is wired. This phone decodes
+         * the call shapes but has no call screen yet, so it doesn't ask for it.
+         */
+        val LIVE_VOICE = AidenRemoteCapability("live:voice")
+
+        /**
+         * Revision 73: delegated agent roster entries carry sanitized, host-path-free `worktree`
          * metadata (`branch`, `disposition`, counts, relative `changedFiles`). Display-only,
          * pairs with `agents:read`, and asked for alone so older hosts do not reject negotiation.
          */
@@ -736,19 +756,19 @@ data class AidenRemoteCapability(val rawValue: String) {
         val AGENTS_BACKGROUND_V1 = AidenRemoteCapability("agents:background-v1")
         /** Revision 73: live delegated agent controls (`steer`, `retry`, `detach`, `discard-worktree`). */
         val AGENTS_CONTROL_V1 = AidenRemoteCapability("agents:control-v1")
-        /** Revision 74: delegated agent pending questions & answers (`pendingQuestion`, `/questions/{questionId}/answer`). */
+        /** Revision 73: delegated agent pending questions & answers (`pendingQuestion`, `/questions/{questionId}/answer`). */
         val AGENTS_QUESTIONS_V1 = AidenRemoteCapability("agents:questions-v1")
-        /** Revision 75: display-only verifying milestone and closed-enum `acceptanceStatus`. */
+        /** Revision 73: display-only verifying milestone and closed-enum `acceptanceStatus`. */
         val AGENTS_ACCEPTANCE_V1 = AidenRemoteCapability("agents:acceptance-v1")
-        /** Revision 76: display-only sanitized custom agent slug (`agentName`). */
+        /** Revision 73: display-only sanitized custom agent slug (`agentName`). */
         val AGENTS_CUSTOM_V1 = AidenRemoteCapability("agents:custom-v1")
-        /** Revision 77: display-only `modelLabel`, `effort`, and numeric `usage`. */
+        /** Revision 73: display-only `modelLabel`, `effort`, and numeric `usage`. */
         val AGENTS_USAGE_V1 = AidenRemoteCapability("agents:usage-v1")
-        /** Revision 78: display-only closed `watchdogStatus`. */
+        /** Revision 73: display-only closed `watchdogStatus`. */
         val AGENTS_WATCHDOG_V1 = AidenRemoteCapability("agents:watchdog-v1")
-        /** Revision 79: display-only closed `workflow` summary & workflow milestones. */
+        /** Revision 73: display-only closed `workflow` summary & workflow milestones. */
         val AGENTS_WORKFLOWS_V1 = AidenRemoteCapability("agents:workflows-v1")
-        /** Revision 80: workflow resume route, `stage_reused` milestone, and `canResumeWorkflow`. */
+        /** Revision 73: workflow resume route, `stage_reused` milestone, and `canResumeWorkflow`. */
         val AGENTS_WORKFLOW_RESUME_V1 = AidenRemoteCapability("agents:workflow-resume-v1")
 
         val V1_KNOWN = listOf(
@@ -808,34 +828,37 @@ data class AidenRemoteCapability(val rawValue: String) {
         /** Revision 69: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
         val PHONE_APPROVAL_PLAIN_WORDS = listOf(APPROVAL_PLAIN_WORDS)
 
-        /** Revision 71: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 71: each negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        val PHONE_REVISION_71 = listOf(BOT_LAST_ACTIVE, BOT_MEMORY_TEXT)
+
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
         val PHONE_AGENTS_WORKTREES = listOf(AGENTS_WORKTREES)
 
-        /** Revision 72: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
         val PHONE_AGENTS_BACKGROUND_V1 = listOf(AGENTS_BACKGROUND_V1)
 
         /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
         val PHONE_AGENTS_CONTROL_V1 = listOf(AGENTS_CONTROL_V1)
 
-        /** Revision 74: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
         val PHONE_AGENTS_QUESTIONS_V1 = listOf(AGENTS_QUESTIONS_V1)
 
-        /** Revision 75: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
         val PHONE_AGENTS_ACCEPTANCE_V1 = listOf(AGENTS_ACCEPTANCE_V1)
 
-        /** Revision 76: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
         val PHONE_AGENTS_CUSTOM_V1 = listOf(AGENTS_CUSTOM_V1)
 
-        /** Revision 77: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
         val PHONE_AGENTS_USAGE_V1 = listOf(AGENTS_USAGE_V1)
 
-        /** Revision 78: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
         val PHONE_AGENTS_WATCHDOG_V1 = listOf(AGENTS_WATCHDOG_V1)
 
-        /** Revision 79: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
         val PHONE_AGENTS_WORKFLOWS_V1 = listOf(AGENTS_WORKFLOWS_V1)
 
-        /** Revision 80: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
         val PHONE_AGENTS_WORKFLOW_RESUME_V1 = listOf(AGENTS_WORKFLOW_RESUME_V1)
 
         /** Every grant `POST /device/capabilities` may add. */
@@ -844,7 +867,7 @@ data class AidenRemoteCapability(val rawValue: String) {
             PHONE_ATTACHMENTS_RAW + PHONE_CHAT_NEW_WORKTREE + PHONE_CHAT_CONTINUE_IN_NEW_CHAT +
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
-            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1 + PHONE_AGENTS_WORKFLOW_RESUME_V1
+            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1 + PHONE_AGENTS_WORKFLOW_RESUME_V1
 
         /** The pairing vocabulary plus the negotiable phone-scoped subsets. */
         val PHONE_KNOWN = V1_KNOWN + PHONE_RUNS + PHONE_SIMULATORS + PHONE_BOT_CARDS + PHONE_BOT_ACTIVITY +
@@ -852,7 +875,7 @@ data class AidenRemoteCapability(val rawValue: String) {
             PHONE_ATTACHMENTS_RAW + PHONE_CHAT_NEW_WORKTREE + PHONE_CHAT_CONTINUE_IN_NEW_CHAT +
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
-            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1 + PHONE_AGENTS_WORKFLOW_RESUME_V1
+            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1 + PHONE_AGENTS_WORKFLOW_RESUME_V1
     }
 }
 

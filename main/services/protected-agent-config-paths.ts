@@ -21,7 +21,7 @@ import * as path from "node:path";
  * absolute path (so a workspace opened inside `~/.claude` is covered too).
  */
 const PROTECTED_CONFIG_CHILDREN: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  // Aiden hooks (docs/plans/aiden-hooks-plan.md §8.4), scripts, custom Markdown agents (Slice C1),
+  // Aiden hooks (docs/hooks.md), scripts, custom Markdown agents (Slice C1),
   // trusted WATCHDOG.md guidance (Slice B4), and project workflow scripts (Slice D2).
   [".aiden", new Set(["hooks.json", "hooks", "agents", "watchdog.md", "workflows"])],
   // Claude Code hooks, permissions and plugin hooks. `.claude/skills`,

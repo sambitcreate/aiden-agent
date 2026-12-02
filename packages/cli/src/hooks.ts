@@ -1,4 +1,4 @@
-// Aiden hooks on the CLI server (docs/plans/aiden-hooks-plan.md §7, phase 3).
+// Aiden hooks on the CLI server (docs/hooks.md).
 // The daemon owns one hook service over `<agentDir>/hooks/`, the same module
 // the desktop app runs; `aiden hooks …` talks to it over the daemon socket,
 // or opens the store itself (under the serve lease) when no daemon runs.

@@ -688,6 +688,7 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     /// Contract revision 64 adds `chat:continue-in-new-chat`, asked for alone.
     /// Contract revision 68 adds `bot:needs-you`, asked for alone.
     /// Contract revision 70 adds `chat:agent-slider`, asked for alone.
+    /// Contract revision 71 adds `bot:last-active` and `bot:memory-text`, each alone.
 
     /// Contract revision 61 adds `approval:cards`, `approvals:settings`,
     /// `bot:settings-changes`, `bot:suggestions` and `bot:templates`, each alone.
@@ -708,11 +709,14 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "stream:snapshot-reasons"),
         Self(rawValue: "bot:needs-you"),
         Self(rawValue: "chat:agent-slider"),
+        Self(rawValue: "bot:last-active"),
+        Self(rawValue: "bot:memory-text"),
         Self(rawValue: "bot:watches"),
         Self(rawValue: "bot:open-work"),
         Self(rawValue: "bot:routine-models"),
         Self(rawValue: "bot:peers"),
         Self(rawValue: "approval:plain-words"),
+        Self(rawValue: "live:voice"),
         Self(rawValue: "agents:worktrees"),
         Self(rawValue: "agents:background-v1"),
         Self(rawValue: "agents:control-v1"),
@@ -814,28 +818,38 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     /// alone so older hosts do not reject the progress batch.
     static let chatAgentSlider = Self(rawValue: "chat:agent-slider")
 
-    /// Revision 71: delegated agent roster entries carry sanitized, host-path-free
+    /// Revision 71: `GET /bots` summaries carry `lastActiveAt` and, when the
+    /// Bot's last turn did not finish cleanly, `lastTurnEnd`. It grants no
+    /// authority. Asked for alone so older hosts do not reject the batch.
+    static let botLastActive = Self(rawValue: "bot:last-active")
+
+    /// Revision 71: `memory_update` Bot session entries carry the saved
+    /// `text`, alongside `bot:cards`. It grants no authority. Asked for alone
+    /// so older hosts do not reject the batch.
+    static let botMemoryText = Self(rawValue: "bot:memory-text")
+
+    /// Revision 73: delegated agent roster entries carry sanitized, host-path-free
     /// `worktree` summaries (`branch`, `disposition`, counts, relative `changedFiles`).
     /// Display-only, pairs with `agents:read`, and asked for alone so older hosts do
     /// not reject the progress batch.
     static let agentsWorktrees = Self(rawValue: "agents:worktrees")
-    /// Revision 72: live background delegated agents and optional `execution` on agent rosters.
+    /// Revision 73: live background delegated agents and optional `execution` on agent rosters.
     static let agentsBackgroundV1 = Self(rawValue: "agents:background-v1")
     /// Revision 73: live delegated agent controls (`steer`, `retry`, `detach`, `discard-worktree`), negotiated alone.
     static let agentsControlV1 = Self(rawValue: "agents:control-v1")
-    /// Revision 74: delegated agent pending questions & answers (`pendingQuestion`, `/questions/{questionId}/answer`), negotiated alone.
+    /// Revision 73: delegated agent pending questions & answers (`pendingQuestion`, `/questions/{questionId}/answer`), negotiated alone.
     static let agentsQuestionsV1 = Self(rawValue: "agents:questions-v1")
-    /// Revision 75: display-only verifying milestone and closed-enum `acceptanceStatus`, negotiated alone.
+    /// Revision 73: display-only verifying milestone and closed-enum `acceptanceStatus`, negotiated alone.
     static let agentsAcceptanceV1 = Self(rawValue: "agents:acceptance-v1")
-    /// Revision 76: display-only sanitized custom agent slug (`agentName`), negotiated alone.
+    /// Revision 73: display-only sanitized custom agent slug (`agentName`), negotiated alone.
     static let agentsCustomV1 = Self(rawValue: "agents:custom-v1")
-    /// Revision 77: display-only `modelLabel`, `effort`, and numeric `usage`, negotiated alone.
+    /// Revision 73: display-only `modelLabel`, `effort`, and numeric `usage`, negotiated alone.
     static let agentsUsageV1 = Self(rawValue: "agents:usage-v1")
-    /// Revision 78: display-only closed `watchdogStatus`, negotiated alone.
+    /// Revision 73: display-only closed `watchdogStatus`, negotiated alone.
     static let agentsWatchdogV1 = Self(rawValue: "agents:watchdog-v1")
-    /// Revision 79: display-only closed `workflow` summary & workflow milestones, negotiated alone.
+    /// Revision 73: display-only closed `workflow` summary & workflow milestones, negotiated alone.
     static let agentsWorkflowsV1 = Self(rawValue: "agents:workflows-v1")
-    /// Revision 80: workflow resume route, `stage_reused` milestone, and `canResumeWorkflow`, negotiated alone.
+    /// Revision 73: workflow resume route, `stage_reused` milestone, and `canResumeWorkflow`, negotiated alone.
     static let agentsWorkflowResumeV1 = Self(rawValue: "agents:workflow-resume-v1")
 
     /// Revision 42: the device receives the Bot session `issues` list and

@@ -1,5 +1,5 @@
 {
-  "contractRevision": 80,
+  "contractRevision": 73,
   "peerRouteAdvertisement": {
     "feature": "peer-routes-v1",
     "routes": [
@@ -157,7 +157,11 @@
     ],
     "connectionMode": "both",
     "minimumClientVersion": "1.0.0",
-    "serverTime": "2026-08-18T19:00:00.000Z"
+    "serverTime": "2026-08-18T19:00:00.000Z",
+    "host": {
+      "platform": "darwin",
+      "kind": "desktop"
+    }
   },
   "chatSummaries": {
     "summaries": [
@@ -2299,7 +2303,7 @@
     "instanceId": "instance_fixture_01",
     "displayName": "Fixture Aiden",
     "platform": "mac",
-    "contractRevision": 80,
+    "contractRevision": 73,
     "pairingRequests": true
   },
   "hostFeedEvents": [
@@ -7877,6 +7881,171 @@
       "updatedAt": "2026-11-24T12:00:00.000Z",
       "revision": "chat_revision_slider_1"
     }
+  },
+  "phoneDirection": {
+    "capabilities": [
+      "bot:last-active",
+      "bot:memory-text"
+    ],
+    "botSummary": {
+      "id": "bot_fixture_01",
+      "name": "Scout",
+      "purpose": "Finds the signal in a busy week",
+      "avatar": {
+        "semantic": {
+          "version": 1,
+          "shape": "orb",
+          "color": "rose"
+        },
+        "asset": {
+          "assetRevision": "avatar_revision_3",
+          "mimeType": "image/png",
+          "width": 512,
+          "height": 512,
+          "byteSize": 1024
+        }
+      },
+      "health": "ready",
+      "sessionState": "interrupted",
+      "createdAt": "2026-08-18T17:00:00.000Z",
+      "updatedAt": "2026-08-18T18:45:00.000Z",
+      "revision": "bot_revision_7",
+      "lastActiveAt": "2026-08-18T18:44:00.000Z",
+      "lastTurnEnd": "failed"
+    },
+    "memoryUpdate": {
+      "type": "memory_update",
+      "id": "entry_20",
+      "createdAt": "2026-08-19T15:02:00.000Z",
+      "text": "Prefers the weekly digest on Monday mornings."
+    },
+    "keepAwake": {
+      "revision": "keep_awake_revision_2",
+      "supported": true,
+      "enabled": true,
+      "active": false
+    },
+    "keepAwakeUpdate": {
+      "enabled": false,
+      "confirmedForeground": true
+    },
+    "keepAwakeUnsupported": {
+      "revision": "keep_awake_revision_1",
+      "supported": false,
+      "enabled": false
+    },
+    "botSpending": {
+      "periodStart": "2026-10-15T00:00:00.000Z",
+      "bots": [
+        {
+          "botId": "bot_fixture_01",
+          "spentUsd": 20.4,
+          "periodStart": "2026-10-15T00:00:00.000Z",
+          "periodEnd": "2026-11-15T00:00:00.000Z",
+          "limitUsd": 20
+        },
+        {
+          "botId": "bot_fixture_02",
+          "spentUsd": 1.25,
+          "periodStart": "2026-10-15T00:00:00.000Z",
+          "periodEnd": "2026-11-15T00:00:00.000Z",
+          "limitUsd": null
+        }
+      ]
+    },
+    "workspaceArtifacts": {
+      "artifacts": [
+        {
+          "id": "artifact_fixture_02",
+          "title": "Release checklist",
+          "kind": "page",
+          "updatedAt": "2026-08-19T14:00:00.000Z"
+        },
+        {
+          "id": "artifact_fixture_01",
+          "title": "Weekly metrics",
+          "kind": "page",
+          "updatedAt": "2026-08-18T18:20:00.000Z"
+        }
+      ]
+    }
+  },
+  "liveVoice": {
+    "capability": "live:voice",
+    "status": {
+      "available": true,
+      "camera": true,
+      "maxDurationSeconds": 900
+    },
+    "statusUnavailable": {
+      "available": false,
+      "reason": "google_oauth_unsupported",
+      "message": "Live needs a Google API key on your computer; a Google sign-in cannot start Live."
+    },
+    "start": {
+      "sessionId": "live_fixture_session_000001",
+      "input": {
+        "encoding": "pcm_s16le",
+        "sampleRate": 16000,
+        "channels": 1,
+        "chunkMs": 40,
+        "maxBytesPerPost": 12800
+      },
+      "output": {
+        "encoding": "pcm_s16le",
+        "sampleRate": 24000,
+        "channels": 1
+      },
+      "camera": true,
+      "maxDurationSeconds": 900
+    },
+    "events": [
+      {
+        "type": "ready"
+      },
+      {
+        "type": "caption",
+        "line": 1,
+        "role": "user",
+        "text": "What's on my calendar",
+        "final": false
+      },
+      {
+        "type": "caption",
+        "line": 1,
+        "role": "user",
+        "text": "What's on my calendar today?",
+        "final": true
+      },
+      {
+        "type": "audio",
+        "data": "AAAAAAAAAAA="
+      },
+      {
+        "type": "caption",
+        "line": 2,
+        "role": "model",
+        "text": "You have two meetings this afternoon.",
+        "final": false
+      },
+      {
+        "type": "interrupted"
+      },
+      {
+        "type": "caption",
+        "line": 2,
+        "role": "model",
+        "text": "You have two meetings this afternoon.",
+        "final": true
+      },
+      {
+        "type": "turn_complete"
+      },
+      {
+        "type": "ended",
+        "reason": "user"
+      }
+    ]
   },
   "agentWorktrees": {
     "capability": "agents:worktrees",

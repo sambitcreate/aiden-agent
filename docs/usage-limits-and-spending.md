@@ -37,7 +37,7 @@ A limit can cover one model (a 429 or an overload) or the whole sign-in or key (
 
 ### Automatic retries
 
-A workspace chat retries a failed request up to five times, waiting 2 to 32 seconds (see the [agent loop resilience plan](plans/agent-loop-resilience-plan.md)), and a Bot does the same through Pi Durable's retry setting. Aiden's wait sits underneath those retries, in the stream function, so a usage limit is waited out before they see it.
+A workspace chat retries a failed request up to five times, waiting 2 to 32 seconds, and a Bot does the same through Pi Durable's retry setting. Aiden's wait sits underneath those retries, in the stream function, so a usage limit is waited out before they see it.
 
 - A chat never retries a usage limit Aiden gave up on, one that outlasts the longest wait, or one turned away by the give-up rule above. The error carries a marker the chat's retry check reads, so the reply fails once with the reset time instead of showing "Trying again".
 - A Bot's stuck-run watchdog does not count a usage-limit wait against a run: it doesn't stop a routine while the request is held back. The test request that goes out when the limit clears counts as usual, so a hung one is still caught.
@@ -95,6 +95,8 @@ Unknown Resume requests keep the same UUID and body across page changes and rest
 ### On a phone (Remote revision 47)
 
 Aiden On The Go for iPhone and Android shows the same 80% line and reached notice in a workspace chat and a Bot chat, with **Allow $X more**, when the Mac announces `spending-limits-v1`. The phone reads the status when the chat opens, after a reply settles and after a refused send. Allow more uses the status's revision, so a tap that crossed one on another device (or on the Mac) adds nothing and the phone shows what the Mac has now. Changing the limits themselves happens on the Mac. Older phones need nothing new: a send over the limit is refused with the same line. See [Spending limits, revision 47](aiden-remote-api-v1.md#spending-limits-revision-47-spending-limits-v1-provisional).
+
+Since Remote revision 71 a paired device can also read what each Bot spent this month, from the same ledger and whether or not a limit applies, with `GET /spending/bots`. iPhone **Usage** lists that spend **By Bot** from each Aiden desktop computer that answers, most spent first and with each Bot's limit; Android decodes it but doesn't show it yet. `aiden serve` keeps no ledger and doesn't offer it. See [Phone direction batch, revision 71](aiden-remote-api-v1.md#phone-direction-batch-revision-71-provisional).
 
 ## Code map
 

@@ -1,4 +1,4 @@
-import { ipcMain, logger } from "../platform.js";
+import { handleIpc, logger } from "../platform.js";
 import { hostRunRegistry } from "../services/host-runs-main.js";
 import { llmClient } from "../services/llm-client.js";
 import { LocalRunObservers } from "../services/local-run-observers.js";
@@ -18,7 +18,7 @@ function localRunObservers(): LocalRunObservers {
 
 export function registerLocalRunIpc(): void {
   registerLocalRunHandlers<Electron.IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     owner: (event) => {
       const owner = rendererDocumentOwner(
         event,
