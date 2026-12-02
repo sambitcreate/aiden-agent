@@ -10,7 +10,7 @@ import {
 } from "electron";
 import { BrowserPrivateSession } from "./private-session.js";
 import { BrowserBackgroundThrottling } from "./background-throttling.js";
-import { PIP_FRAME_INTERVAL_MS, PIP_SCREENCAST, PipFeed } from "./pip-feed.js";
+import { PIP_FRAME_INTERVAL_MS, PIP_SCREENCAST, PipFeed, PipSchedulingLease } from "./pip-feed.js";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -192,6 +192,7 @@ interface RecordingSession {
   id: string;
   started: number;
   recorder: BrowserWindow;
+  release: () => void;
   stopTimer: ReturnType<typeof setTimeout>;
   pending: Promise<unknown>;
   failed?: string;
@@ -214,9 +215,8 @@ interface LiveTab {
   /** Only while the screencast is unavailable (DevTools is open). */
   pipTimer?: ReturnType<typeof setInterval>;
   pipFeed?: PipFeed;
-  /** The throttling lease and window hosting that keep the page rendering for the preview. */
+  /** The throttling lease and window hosting that keep the page rendering while the preview is visible. */
   pipLease?: () => void;
-  pipUnhost?: () => void;
   recording?: RecordingSession;
   /**
    * A recording the five-minute limit stopped. The next stop returns it (or its
@@ -1472,6 +1472,7 @@ export class BrowserService {
     if (tab.recording) {
       clearTimeout(tab.recording.stopTimer);
       if (!tab.recording.recorder.isDestroyed()) tab.recording.recorder.destroy();
+      tab.recording.release();
     }
     if (tab.pendingRecorder && !tab.pendingRecorder.isDestroyed()) tab.pendingRecorder.destroy();
     const wc = tab.view.webContents;
@@ -2164,8 +2165,6 @@ export class BrowserService {
     feed?.dispose();
     tab.pipLease?.();
     tab.pipLease = undefined;
-    tab.pipUnhost?.();
-    tab.pipUnhost = undefined;
     // A recording keeps its own screencast running.
     if (feed && !tab.recording && !tab.closing)
       void this.send(tab, "Page.stopScreencast").catch(() => {});
@@ -2221,6 +2220,8 @@ export class BrowserService {
     if (!pip || pip.isDestroyed() || !feed || tab.closing) return;
     tab.pipFeed = undefined;
     feed.dispose();
+    tab.pipLease?.();
+    tab.pipLease = undefined;
     this.pipCaptureLoop(tab, pip, (source) =>
       pip.webContents.executeJavaScript(`document.querySelector('img').src=${JSON.stringify(source)}`),
     );
@@ -2275,16 +2276,25 @@ export class BrowserService {
       /* A cold page shows its first screencast frame instead. */
     }
     if (!current()) return;
+    const setPipWindowThrottling = (allowed: boolean) => {
+      if (!pip.isDestroyed() && !pip.webContents.isDestroyed()) {
+        pip.webContents.setBackgroundThrottling(allowed);
+      }
+    };
+    const syncPipWindowThrottling = () => {
+      setPipWindowThrottling(!(current() && pip.isVisible() && !pip.isMinimized()));
+    };
     // Linux hosts every tab invisibly for capture; its screencast behind a
     // hidden host window is unverified, so it keeps the capture loop.
     if (process.platform === "linux") {
+      pip.on("show", syncPipWindowThrottling);
+      pip.on("restore", syncPipWindowThrottling);
+      pip.on("hide", syncPipWindowThrottling);
+      pip.on("minimize", syncPipWindowThrottling);
+      syncPipWindowThrottling();
       this.pipCaptureLoop(tab, pip, paint);
       return;
     }
-    // Keep the page rendering for the preview's lifetime, even as a hidden tab
-    // or behind a minimized window: without both, Chromium stops the screencast.
-    tab.pipLease = tab.backgroundThrottling.acquire();
-    tab.pipUnhost = this.hostWhileActive(tab);
     // Chromium encodes changed frames off the main thread; this only paints them.
     const feed = new PipFeed({
       paint: async (data) => {
@@ -2293,9 +2303,26 @@ export class BrowserService {
       ack: (sessionId) => this.ackScreencastFrame(tab, sessionId),
       viewing: () => current() && pip.isVisible() && !pip.isMinimized(),
     });
+    // Keep the page rendering only while the preview is visible and not minimized:
+    // releasing both when minimized/hidden lets Electron restore host throttling.
+    const lease = new PipSchedulingLease({
+      isViewing: () => current() && pip.isVisible() && !pip.isMinimized(),
+      acquireTab: () => tab.backgroundThrottling.acquire(),
+      acquireHost: () => this.hostWhileActive(tab),
+      setWindowBackgroundThrottling: setPipWindowThrottling,
+      onResume: () => feed.resume(),
+    });
     tab.pipFeed = feed;
-    pip.on("show", () => feed.resume());
-    pip.on("restore", () => feed.resume());
+    tab.pipLease = () => lease.dispose();
+    lease.sync();
+    const syncViewing = () => {
+      if (tab.pipFeed === feed) lease.sync();
+      else syncPipWindowThrottling();
+    };
+    pip.on("show", syncViewing);
+    pip.on("restore", syncViewing);
+    pip.on("hide", syncViewing);
+    pip.on("minimize", syncViewing);
     // A recording's screencast already feeds the preview.
     if (tab.recording) return;
     try {
@@ -2320,8 +2347,13 @@ export class BrowserService {
         backgroundThrottling: false,
       },
     });
-    // Recording outlives its start command; the recorder owns this lease.
-    const release = tab.backgroundThrottling.acquire();
+    // Recording outlives its start command; the recorder owns both leases.
+    const releaseThrottling = tab.backgroundThrottling.acquire();
+    const releaseHost = this.hostWhileActive(tab);
+    const release = () => {
+      releaseHost();
+      releaseThrottling();
+    };
     recorder.once("closed", release);
     tab.pendingRecorder = recorder;
     try {
@@ -2407,6 +2439,7 @@ export class BrowserService {
         id: `recording-${randomUUID()}`,
         started: Date.now(),
         recorder,
+        release,
         pending: Promise.resolve(),
         stopTimer: setTimeout(() => {
           const stopped = this.stopRecording(tab);
@@ -2430,6 +2463,7 @@ export class BrowserService {
         tab.recording = undefined;
         tab.state.recording = false;
         if (!recorder.isDestroyed()) recorder.destroy();
+        release();
         throw error;
       }
       tab.pendingRecorder = undefined;
@@ -2437,6 +2471,7 @@ export class BrowserService {
     } catch (error) {
       tab.pendingRecorder = undefined;
       if (!recorder.isDestroyed()) recorder.destroy();
+      release();
       throw error;
     }
   }
@@ -2513,6 +2548,7 @@ export class BrowserService {
       return result;
     } finally {
       if (!recording.recorder.isDestroyed()) recording.recorder.destroy();
+      recording.release();
       this.emit(tab.state.workspaceId);
     }
   }

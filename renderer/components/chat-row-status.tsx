@@ -1,4 +1,5 @@
 import { CircleAlert, Loader2, MessageCircleQuestion, ShieldAlert } from "lucide-react";
+import { pauseWhenUnseen } from "../lib/offscreen-pause";
 import {
   CHAT_ROW_FAILED_LABEL,
   CHAT_ROW_STATE_LABELS,
@@ -48,6 +49,7 @@ export function ChatRowStatus({
         </span>
       ) : state === "working" ? (
         <span
+          ref={pauseWhenUnseen}
           role="img"
           aria-label={CHAT_ROW_STATE_LABELS.working}
           title={CHAT_ROW_STATE_LABELS.working}

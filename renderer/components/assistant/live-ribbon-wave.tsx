@@ -158,30 +158,53 @@ export function LiveRibbonWave({
     const started = performance.now();
     // Thinking drifts slowly; voices move at full pace.
     const pace = motion === "thinking" || motion === "waiting" ? 0.35 : 1.6;
+    const stopScheduled = () => {
+      if (frame) {
+        window.cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      if (recheck) {
+        clearTimeout(recheck);
+        recheck = null;
+      }
+    };
     const draw = (now: number) => {
       frame = 0;
+      if (document.visibilityState === "hidden") return;
       if (prefersReducedMotion()) {
         still();
         // Reduce Motion can be switched off mid-session; look again later.
         recheck = setTimeout(() => {
           recheck = null;
-          frame = window.requestAnimationFrame(draw);
+          if (document.visibilityState !== "hidden") {
+            frame = window.requestAnimationFrame(draw);
+          }
         }, 1_000);
         return;
       }
-      if (document.visibilityState !== "hidden") {
-        const target = levelRef.current();
-        smoothed += (target - smoothed) * (target > smoothed ? 0.35 : 0.12);
-        drawRibbon(context, width, height, liveRibbonAmplitude(motion, smoothed), ((now - started) / 1_000) * pace, palette, dim);
-      }
+      const target = levelRef.current();
+      smoothed += (target - smoothed) * (target > smoothed ? 0.35 : 0.12);
+      drawRibbon(context, width, height, liveRibbonAmplitude(motion, smoothed), ((now - started) / 1_000) * pace, palette, dim);
       frame = window.requestAnimationFrame(draw);
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        stopScheduled();
+        return;
+      }
+      if (!frame && !recheck) {
+        frame = window.requestAnimationFrame(draw);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     if (prefersReducedMotion()) still();
-    frame = window.requestAnimationFrame(draw);
+    if (document.visibilityState !== "hidden") {
+      frame = window.requestAnimationFrame(draw);
+    }
     return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener(APPEARANCE_CHANGE_EVENT, onAppearance);
-      window.cancelAnimationFrame(frame);
-      if (recheck) clearTimeout(recheck);
+      stopScheduled();
     };
   }, [colors, height, motion, width]);
 

@@ -22,6 +22,7 @@ import { RemoteHostMarker } from "../sidebar-remote";
 import { Tooltip } from "../ui-primitives";
 import { SidebarOverflowMenu } from "./sidebar-overflow-menu";
 import { openContextMenuFromKeyboard } from "../../lib/keyboard-context-menu";
+import { pauseWhenUnseen } from "../../lib/offscreen-pause";
 import { cn } from "../../lib/ui-utils";
 import type { ChatRowState } from "../../shared/chat-row-state";
 
@@ -311,7 +312,7 @@ function InboxStatusIcon({ status }: { status: ChatRowInbox["status"] }) {
   const className = "size-3 shrink-0";
   if (status.tone === "working") {
     // Only the icon dims; the text keeps its contrast.
-    return <Loader2 aria-hidden="true" className={cn(className, "animate-[spin_1.5s_linear_infinite] opacity-60")} />;
+    return <Loader2 ref={pauseWhenUnseen} aria-hidden="true" className={cn(className, "animate-[spin_1.5s_linear_infinite] opacity-60")} />;
   }
   switch (status.needsYou) {
     case "approval":
