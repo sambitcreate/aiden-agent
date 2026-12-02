@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/aiden-agent-app.png" width="100%" alt="Aiden Agent on a Mac with a playable holiday cup designer in the chat, the Gemini model picker and an opening-day run of show in Artifacts, next to Aiden On The Go on an iPhone showing the same chats and the run still in progress">
+  <img src="docs/assets/aiden-agent-app.png" width="100%" alt="Aiden Agent on a Mac with a playable holiday cup designer in the chat, the Gemini model picker and an opening-day run of show in Artifacts, next to Aiden On The Go on two iPhones: Home with the same chats and the run still in progress, and the Bots tab with Chief, Inventory Scout, Social Editor and Shift Planner">
 </p>
 
 Aiden runs on the [Pi](https://github.com/earendil-works/pi) agent runtime and gives it a restrained desktop workspace for macOS and Linux—with folder-scoped permissions, built-in Git and review, Design mode, voice sessions, autonomous Bots, and paired iPhone, iPad, and Android apps.
