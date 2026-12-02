@@ -30,3 +30,24 @@ export function encodeMonoPcm16Wav(samples: Float32Array, sampleRate: number): U
   }
   return bytes;
 }
+
+/** WAV around samples already in PCM16 (the on-device recorder's output); no float round trip. */
+export function encodeMonoInt16Wav(samples: Int16Array, sampleRate: number): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(44 + samples.length * 2);
+  const view = new DataView(bytes.buffer);
+  const header = encodeMonoPcm16Wav(new Float32Array(0), sampleRate);
+  bytes.set(header.subarray(0, 44));
+  view.setUint32(4, 36 + samples.length * 2, true);
+  view.setUint32(40, samples.length * 2, true);
+  if (LITTLE_ENDIAN) {
+    // WAV is little-endian like the host: one copy, so a 30-minute recording is cheap.
+    bytes.set(new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength), 44);
+    return bytes;
+  }
+  for (let index = 0; index < samples.length; index += 1) {
+    view.setInt16(44 + index * 2, samples[index], true);
+  }
+  return bytes;
+}
+
+const LITTLE_ENDIAN = new Uint8Array(Uint16Array.of(1).buffer)[0] === 1;

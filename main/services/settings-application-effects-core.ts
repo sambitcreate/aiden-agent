@@ -6,6 +6,8 @@ export interface SettingsEffects {
   revokeBotSkills(): void;
   refreshCommands(): Promise<void>;
   reconfigureIdleUnload(): Promise<void>;
+  /** Apply a new dictation History window or audio policy now; `off` deletes everything. Never awaited. */
+  applyDictationHistory(): void;
   /** Load the on-device model the new settings would dictate with. Best effort, never awaited. */
   preloadLocalVoice(): void;
   stopCacheWarmers(): void;
@@ -23,6 +25,9 @@ export function createSettingsApplicationEffects(effects: SettingsEffects) {
     if (patch.computerUseAlwaysAllow === false) await effects.revokeComputerUseGrants();
     if (patch.aidenLiveEnabled === false) await effects.stopLiveSessions();
     if (patch.localVoiceIdleUnloadMinutes !== undefined) await effects.reconfigureIdleUnload();
+    if (patch.dictationHistoryRetention !== undefined || patch.dictationHistoryAudio !== undefined) {
+      effects.applyDictationHistory();
+    }
     if (localVoicePreloadRelevant(patch)) effects.preloadLocalVoice();
     // Turning Skills off stops later skill loads: every skill tool re-checks
     // the setting when called. Replies already running, including the one that

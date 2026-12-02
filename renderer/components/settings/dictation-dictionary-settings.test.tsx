@@ -41,7 +41,7 @@ function findAll(node: React.ReactNode, match: (element: Element) => boolean): E
 
 test("an empty dictionary explains itself and cannot add a blank word", () => {
   const html = renderToStaticMarkup(<DictationDictionaryView {...props()} />);
-  assert.match(html, /No custom words yet\./);
+  assert.match(html, /No replacements yet\./);
   assert.match(html, /aria-label="Heard as"/);
   assert.match(html, /aria-label="Replace with"/);
   assert.match(html, /<button[^>]*type="submit"[^>]*disabled=""/);
