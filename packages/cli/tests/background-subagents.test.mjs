@@ -936,3 +936,101 @@ test("CLI bundle runs Slice B2 acceptance gates, persists digest-only acceptance
   assert.deepEqual(await service.listAcceptanceRecordsByChat("chat-1"), []);
   await service.shutdown();
 });
+
+test("CLI bundle runs Electron-free Slice B3 LSP pre-pass and rejects new blockers in acceptance gate", async (t) => {
+  const { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } = await import("node:fs");
+  const ws = realpathSync(temporary(t));
+  mkdirSync(join(ws, "src"), { recursive: true });
+  mkdirSync(join(ws, "node_modules", "fake-lsp"), { recursive: true });
+  mkdirSync(join(ws, "node_modules", ".bin"), { recursive: true });
+
+  const serverPath = join(ws, "node_modules", "fake-lsp", "server.mjs");
+  writeFileSync(
+    serverPath,
+    `#!${process.execPath}
+let buf = Buffer.alloc(0);
+const send = (obj) => {
+  const body = Buffer.from(JSON.stringify(obj), "utf8");
+  process.stdout.write("Content-Length: " + body.length + "\\r\\n\\r\\n");
+  process.stdout.write(body);
+};
+const analyze = (text) =>
+  text.includes("BAD_CODE")
+    ? [{ range: { start: { line: 0, character: 0 } }, severity: 1, code: 2304, source: "ts", message: "CLI bundle blocker" }]
+    : [];
+process.stdin.on("data", (chunk) => {
+  buf = Buffer.concat([buf, chunk]);
+  while (true) {
+    const idx = buf.indexOf("\\r\\n\\r\\n");
+    if (idx === -1) break;
+    const m = /Content-Length:\\s*(\\d+)/i.exec(buf.subarray(0, idx).toString("ascii"));
+    const len = Number.parseInt(m[1], 10);
+    if (buf.length < idx + 4 + len) break;
+    const msg = JSON.parse(buf.subarray(idx + 4, idx + 4 + len).toString("utf8"));
+    buf = buf.subarray(idx + 4 + len);
+    if (msg.method === "initialize") send({ jsonrpc: "2.0", id: msg.id, result: { capabilities: {} } });
+    else if (msg.method === "textDocument/didOpen") {
+      send({ jsonrpc: "2.0", method: "textDocument/publishDiagnostics", params: { uri: msg.params.textDocument.uri, version: msg.params.textDocument.version, diagnostics: analyze(msg.params.textDocument.text) } });
+    } else if (msg.method === "textDocument/didChange") {
+      send({ jsonrpc: "2.0", method: "textDocument/publishDiagnostics", params: { uri: msg.params.textDocument.uri, version: msg.params.textDocument.version, diagnostics: analyze(msg.params.contentChanges[0].text) } });
+    } else if (msg.method === "shutdown") send({ jsonrpc: "2.0", id: msg.id, result: null });
+    else if (msg.method === "exit") process.exit(0);
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+  chmodSync(serverPath, 0o755);
+  symlinkSync("../fake-lsp/server.mjs", join(ws, "node_modules", ".bin", "typescript-language-server"));
+
+  const filePath = join(ws, "src", "cli-edit.ts");
+  writeFileSync(filePath, "export const ok = 1;\n", "utf8");
+  const baseline = new Map([
+    ["src/cli-edit.ts", await api.snapshotWorkspaceLspBaselineFile(ws, "src/cli-edit.ts")],
+  ]);
+  writeFileSync(filePath, "export const broken = BAD_CODE;\n", "utf8");
+
+  const prepass = await api.runWorkspaceLspPrepass({
+    workspaceRoot: ws,
+    changedFiles: ["src/cli-edit.ts"],
+    baselineSnapshots: baseline,
+    settleMs: 20,
+    standardPathDirs: [],
+  });
+  assert.equal(prepass.available, true);
+  assert.equal(prepass.blockers.length, 1);
+  assert.match(prepass.blockerLines[0], /^src\/cli-edit\.ts:1:1 \[ts 2304\] CLI bundle blocker$/u);
+
+  const policy = api.resolveSubagentAcceptancePolicy({
+    role: "implementer",
+    execution: "foreground",
+    capabilities: { workspaceWrite: true, shell: true },
+    enabled: true,
+  });
+  const authority = makeAuthority({
+    runId: "run-cli-lsp-1",
+    capabilities: { workspaceRead: true, workspaceWrite: true, shell: true, web: false, delegation: false, mcp: [] },
+  });
+  const gated = await api.evaluateSubagentAcceptanceGate({
+    policy,
+    authority,
+    childId: "child-cli-lsp-1",
+    childLabel: "CLI LSP Implementer",
+    originalTask: "Edit cli-edit.ts",
+    childResult: {
+      role: "implementer",
+      label: "CLI LSP Implementer",
+      status: "completed",
+      summary: "Edited\nACCEPTANCE: passed",
+      lspBlockerCount: prepass.blockers.length,
+      lspBlockers: prepass.blockerLines,
+    },
+    workspaceRoot: ws,
+    runtime: { model: { id: "m", provider: "p", contextWindow: 128_000 }, providerId: "p", apiKey: "k" },
+    thinkingLevel: "off",
+    signal: new AbortController().signal,
+  });
+  assert.equal(gated.status, "rejected");
+  assert.equal(gated.record.rejectionCode, "lsp_blockers");
+  assert.ok(gated.result.acceptanceBlockers?.[0]?.includes("src/cli-edit.ts:1:1"));
+});

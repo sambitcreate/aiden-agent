@@ -22,6 +22,8 @@ export const SUBAGENT_STRUCTURED_OUTPUT_FEATURE_FLAG =
   "AIDEN_SUBAGENT_STRUCTURED_OUTPUT_ENABLED";
 export const SUBAGENT_ACCEPTANCE_GATES_FEATURE_FLAG =
   "AIDEN_SUBAGENT_ACCEPTANCE_GATES_ENABLED";
+export const SUBAGENT_LSP_PREPASS_FEATURE_FLAG =
+  "AIDEN_SUBAGENT_LSP_PREPASS_ENABLED";
 export const SUBAGENT_HISTORY_DISABLED_ERROR =
   "Subagent history is unavailable while subagents are disabled.";
 
@@ -149,6 +151,16 @@ export function subagentAcceptanceGatesEnabled(
   return (
     subagentV2Enabled(environment) &&
     environment[SUBAGENT_ACCEPTANCE_GATES_FEATURE_FLAG]?.trim() !== "0"
+  );
+}
+
+/** Independent default-on rollback for deterministic workspace LSP pre-pass diagnostics (Slice B3). */
+export function subagentLspPrepassEnabled(
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return (
+    subagentV2Enabled(environment) &&
+    environment[SUBAGENT_LSP_PREPASS_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 

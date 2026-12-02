@@ -524,6 +524,8 @@ export function createBackgroundSubagentRuntimeV2(
                 runtime: execution.runtime,
                 thinkingLevel: execution.thinkingLevel,
                 worktreeSummary: preFinalizeWorktree,
+                lspBlockerCount: rawResult.lspBlockerCount,
+                lspBlockers: rawResult.lspBlockers,
                 signal,
                 hostShell: liveAcceptanceHostShell,
                 runReviewer: acceptanceRunner,

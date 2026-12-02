@@ -62,7 +62,20 @@ import type {
   SubagentMcpMutationGateV2,
 } from "./subagent-mcp-mutation.js";
 import type { SubagentShellGateV2, SubagentShellToolBindingV2 } from "./subagent-shell.js";
-import { subagentStructuredOutputEnabled } from "./feature-flag.js";
+import {
+  subagentLspPrepassEnabled,
+  subagentStructuredOutputEnabled,
+} from "./feature-flag.js";
+import {
+  canonicalLspRelativePath,
+  LSP_PREPASS_TIMEOUT_MS,
+  MAX_LSP_FILES,
+} from "./watchdog/lsp-prepass-core.js";
+import {
+  runWorkspaceLspPrepass,
+  snapshotWorkspaceLspBaselineFile,
+  type LspBaselineSnapshot,
+} from "./watchdog/lsp-prepass-io.js";
 import {
   createSubagentStructuredOutputCollector,
   createSubagentSubmitResultTool,
@@ -127,6 +140,7 @@ export interface SubagentChildRunnerDependencies {
     signal?: AbortSignal;
   }) => Promise<AgentTool[] | SubagentChildToolAssembly>;
   recordUsage?: (message: AssistantMessage, runtime: ResolvedModelRuntime) => Promise<void>;
+  runLspPrepass?: typeof runWorkspaceLspPrepass;
 }
 
 export interface SubagentChildToolAssembly {
@@ -676,6 +690,15 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
     }
     // Side effects a stopped helper reports to its parent with its partial work.
     const changedFiles = new Set<string>();
+    const baselineSnapshots = new Map<string, LspBaselineSnapshot>();
+    const lspPrepassEligible =
+      subagentLspPrepassEnabled() &&
+      policy.timeLimit !== "bot" &&
+      input.permission !== "none" &&
+      Boolean(input.workspaceRoot) &&
+      input.request.acceptance?.mode !== "none" &&
+      input.request.acceptance?.mode !== "attested" &&
+      workspaceWriteToolNames.size > 0;
     let untrackedChangedFiles = 0;
     let ranCommands = false;
     const childTools = assembly.tools.map((tool) => {
@@ -683,14 +706,38 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
         return {
           ...tool,
           execute: async (toolCallId: string, args: unknown, signal?: AbortSignal) => {
-            const result = await workspaceWriteApproval!.execute({
-              toolCallId,
-              toolName: tool.name,
-              arguments: args,
-              signal,
-            });
+            const candidatePath = subagentWorkspaceWriteTargetPath(tool.name, args);
+            let addedBaselineCanonical: string | undefined;
+            if (lspPrepassEligible && candidatePath) {
+              const canonical = canonicalLspRelativePath(candidatePath);
+              if (
+                canonical &&
+                !baselineSnapshots.has(canonical) &&
+                baselineSnapshots.size < MAX_LSP_FILES * 2
+              ) {
+                baselineSnapshots.set(
+                  canonical,
+                  await snapshotWorkspaceLspBaselineFile(input.workspaceRoot, canonical),
+                );
+                addedBaselineCanonical = canonical;
+              }
+            }
+            let result;
+            try {
+              result = await workspaceWriteApproval!.execute({
+                toolCallId,
+                toolName: tool.name,
+                arguments: args,
+                signal,
+              });
+            } catch (error) {
+              if (addedBaselineCanonical && !changedFiles.has(candidatePath ?? "")) {
+                baselineSnapshots.delete(addedBaselineCanonical);
+              }
+              throw error;
+            }
             // The gate resolves only once the change is committed.
-            const path = subagentWorkspaceWriteTargetPath(tool.name, args);
+            const path = candidatePath ?? subagentWorkspaceWriteTargetPath(tool.name, args);
             if (path && !changedFiles.has(path)) {
               if (changedFiles.size < MAX_PARTIAL_CHANGED_FILES_TRACKED) changedFiles.add(path);
               else untrackedChangedFiles += 1;
@@ -1162,6 +1209,49 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       }
       return withStructuredMeta(withPartial(safeFailure(input.request, reportingWarning)));
     }
+    const runPostEditLspPrepass = async (): Promise<
+      Pick<SubagentTaskResult, "lspBlockerCount" | "lspBlockers">
+    > => {
+      if (
+        !lspPrepassEligible ||
+        input.signal?.aborted ||
+        terminalAborted ||
+        Boolean(limitWarning) ||
+        Boolean(reportingWarning) ||
+        deadlineElapsed()
+      ) {
+        return {};
+      }
+      const supportedChangedFiles: string[] = [];
+      for (const changed of changedFiles) {
+        const canonical = canonicalLspRelativePath(changed);
+        if (canonical && !supportedChangedFiles.includes(canonical)) {
+          supportedChangedFiles.push(canonical);
+          if (supportedChangedFiles.length >= MAX_LSP_FILES) break;
+        }
+      }
+      if (supportedChangedFiles.length === 0) return {};
+      const currentTime = now();
+      const remainingMs = Number.isFinite(currentTime) ? Math.max(0, deadlineAt - currentTime) : 0;
+      const budgetMs = Math.min(LSP_PREPASS_TIMEOUT_MS, remainingMs);
+      if (budgetMs <= 0) return {};
+      const runner = input.dependencies?.runLspPrepass ?? runWorkspaceLspPrepass;
+      const prepass = await runner({
+        workspaceRoot: input.workspaceRoot,
+        changedFiles: supportedChangedFiles,
+        baselineSnapshots,
+        signal: input.signal,
+        timeoutMs: budgetMs,
+      }).catch(() => undefined);
+      if (!prepass || !prepass.available || prepass.blockers.length === 0) {
+        return {};
+      }
+      return {
+        lspBlockerCount: prepass.blockers.length,
+        ...(prepass.blockerLines.length > 0 ? { lspBlockers: prepass.blockerLines } : {}),
+      };
+    };
+
     if (structuredOutputCollector) {
       if (structuredOutputCollector.status !== "valid") {
         const schemaWarning =
@@ -1176,6 +1266,12 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
           "The child completed without a terminal assistant turn.",
         )));
       }
+      const lspFields = await runPostEditLspPrepass();
+      if (input.signal?.aborted) {
+        const partial = partialWork();
+        if (partial) return withStructuredMeta(withPartial(interruptedResult(), partial));
+        throwIfParentAborted(input.signal);
+      }
       return {
         role: input.request.role,
         label: input.request.label,
@@ -1184,6 +1280,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
         structuredOutput: structuredOutputCollector.value,
         structuredOutputStatus: "valid",
         outputSchemaDigest: structuredOutputCollector.digest,
+        ...lspFields,
       };
     }
     if (!observedTerminalAssistant || !terminalOutput.trim()) {
@@ -1192,11 +1289,18 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
         "The child completed without a textual assistant result.",
       ));
     }
+    const lspFields = await runPostEditLspPrepass();
+    if (input.signal?.aborted) {
+      const partial = partialWork();
+      if (partial) return withStructuredMeta(withPartial(interruptedResult(), partial));
+      throwIfParentAborted(input.signal);
+    }
     return {
       role: input.request.role,
       label: input.request.label,
       status: "completed",
       ...projectSubagentCompletedSummary(terminalOutput.trim() || "[No textual result.]"),
+      ...lspFields,
     };
   } finally {
     deadlineSettled = true;

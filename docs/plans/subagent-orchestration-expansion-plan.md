@@ -45,7 +45,14 @@ approvals + `DurableSubagentEffectV2` + `cleanupConfirmed === false` fail-closed
 redacted `host_gate` JSON `<= 64 KiB`, private V2 `acceptanceRecords` persistence + `deleteChat`
 purge, `AIDEN_SUBAGENT_ACCEPTANCE_GATES_ENABLED` rollback, Desktop verifying/acceptance badges,
 and Remote Contract Revision 75 `agents:acceptance-v1` across Desktop, `aiden serve`, iOS, and
-Android) are complete. The
+Android), and Track B Slice B3 (deterministic Electron-free workspace LSP pre-pass via
+`watchdog/lsp-prepass-{core,io}.ts` with zero `npx`/auto-install/network, `node_modules/`
+symlink containment + fixed standard PATH lookup, scrubbed minimal env + ephemeral `0700`
+`HOME` + POSIX process-group `SIGTERM`→`SIGKILL` cleanup, `O_NOFOLLOW` `<= 32` files /
+`<= 200 KiB` reads, bounded JSON-RPC 2.0 framing, pre-edit baseline diffing via
+`SubagentDiagnosticLedger`, sanitized blocker rejection on both `"checked"` and `"verified"`
+acceptance gates, and `AIDEN_SUBAGENT_LSP_PREPASS_ENABLED` rollback with no Remote revision
+bump) are complete. The
 2026-08-18 worker-startup diagnostic hardening
 and the 2026-08-25 Pi semantic, foreground presentation/recovery, and parent-only
 mobile projection repairs are complete. The 2026-09-01 foreground failure

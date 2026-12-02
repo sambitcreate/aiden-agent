@@ -150,6 +150,10 @@ export interface SubagentTaskResult {
   acceptanceStatus?: SubagentAcceptanceStatus;
   /** Bounded redacted blockers reported when an acceptance gate or reviewer rejects. */
   acceptanceBlockers?: readonly string[];
+  /** Count of newly introduced workspace LSP blocker diagnostics (Slice B3). */
+  lspBlockerCount?: number;
+  /** Bounded redacted workspace LSP blocker lines (never persisted to snapshots or Remote). */
+  lspBlockers?: readonly string[];
 }
 
 function hasDisallowedLabelCharacter(value: string): boolean {

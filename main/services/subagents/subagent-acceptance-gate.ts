@@ -44,6 +44,7 @@ import type { SubagentTaskRequest, SubagentTaskResult } from "./contracts.js";
 import {
   subagentAcceptanceGatesEnabled,
   subagentChildShellEnabled,
+  subagentLspPrepassEnabled,
 } from "./feature-flag.js";
 import { normalizeSubagentModelText } from "./model-text.js";
 import { sameSubagentAuthorityBindingV2 } from "./outbound-approval-v2.js";
@@ -168,6 +169,8 @@ export interface EvaluateSubagentAcceptanceInput {
   readonly worktreeSummary?: SubagentWorktreeSummary;
   /** Optional diagnostic blocker count provided by Slice B3 LSP pre-pass. */
   readonly lspBlockerCount?: number;
+  /** Optional redacted diagnostic blocker lines provided by Slice B3 LSP pre-pass. */
+  readonly lspBlockers?: readonly string[];
   readonly signal: AbortSignal;
   readonly hostShell?: SubagentAcceptanceHostShellDependencies;
   readonly runReviewer?: SubagentAcceptanceReviewerRunner;
@@ -176,6 +179,7 @@ export interface EvaluateSubagentAcceptanceInput {
   readonly recordAcceptance?: (record: SubagentAcceptanceRecordV2) => void | Promise<void>;
   readonly isEnabled?: () => boolean;
   readonly isShellEnabled?: () => boolean;
+  readonly isLspPrepassEnabled?: () => boolean;
   readonly now?: () => number;
   readonly randomUUID?: () => string;
 }
@@ -914,6 +918,8 @@ export async function evaluateSubagentAcceptanceGate(
       structuredOutput: _dropStructuredOutput,
       structuredOutputStatus: _dropStructuredOutputStatus,
       structuredOutputSource: _dropStructuredOutputSource,
+      lspBlockerCount: _dropLspBlockerCount,
+      lspBlockers: _dropLspBlockers,
       ...baseChildResult
     } = input.childResult;
     return {
@@ -930,16 +936,32 @@ export async function evaluateSubagentAcceptanceGate(
     };
   };
 
+  const {
+    lspBlockerCount: childLspBlockerCount,
+    lspBlockers: childLspBlockers,
+    ...cleanChildResult
+  } = input.childResult;
   let workingResult: SubagentTaskResult = {
-    ...input.childResult,
+    ...cleanChildResult,
     // Child-supplied structured output can never claim host_gate provenance.
-    ...(input.childResult.structuredOutput !== undefined
+    ...(cleanChildResult.structuredOutput !== undefined
       ? { structuredOutputSource: "child_submit_result" as const }
       : {}),
   };
   let verifyEffectId: string | undefined;
   let verifyExitCode: number | undefined;
   let hostVerifyPassed = false;
+
+  const lspEnabled = (input.isLspPrepassEnabled ?? subagentLspPrepassEnabled)();
+  const lspBlockers = lspEnabled
+    ? (input.lspBlockers ?? childLspBlockers ?? [])
+    : [];
+  const rawLspCount =
+    input.lspBlockerCount ?? childLspBlockerCount ?? lspBlockers.length;
+  const lspBlockerCount =
+    lspEnabled && Number.isFinite(rawLspCount) && rawLspCount > 0
+      ? Math.floor(rawLspCount)
+      : 0;
 
   // Step 1: Attestation & checked diagnostic checks (`attested` / `checked`).
   if (policy.mode === "attested" || policy.mode === "checked") {
@@ -958,17 +980,26 @@ export async function evaluateSubagentAcceptanceGate(
           : `Child reported acceptance ${attestation.status}.`,
       );
     }
-    if (policy.mode === "checked" && (input.lspBlockerCount ?? 0) > 0) {
+    if (policy.mode === "checked" && lspBlockerCount > 0) {
       return reject(
         "lsp_blockers",
-        `Workspace diagnostic check reported ${input.lspBlockerCount} unresolved blocker error(s).`,
-        { blockerCount: Math.min(input.lspBlockerCount ?? 0, MAX_SUBAGENT_ACCEPTANCE_BLOCKERS) },
+        `Workspace diagnostic check reported ${lspBlockerCount} unresolved blocker error(s).`,
+        { blockerCount: Math.min(lspBlockerCount, MAX_SUBAGENT_ACCEPTANCE_BLOCKERS) },
+        lspBlockers,
       );
     }
   }
 
   // Step 2: Host-side verification command (`verified` / `gate`).
   if (policy.mode === "verified") {
+    if (lspBlockerCount > 0) {
+      return reject(
+        "lsp_blockers",
+        `Workspace diagnostic check reported ${lspBlockerCount} unresolved blocker error(s).`,
+        { blockerCount: Math.min(lspBlockerCount, MAX_SUBAGENT_ACCEPTANCE_BLOCKERS) },
+        lspBlockers,
+      );
+    }
     if (!policy.verify || !input.hostShell) {
       return reject(
         "verify_unavailable",

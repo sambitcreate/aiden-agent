@@ -84,6 +84,16 @@ export {
   resolveSubagentAcceptancePolicy,
 } from "../../../main/services/subagents/subagent-acceptance-core.js";
 export { evaluateSubagentAcceptanceGate } from "../../../main/services/subagents/subagent-acceptance-gate.js";
+export {
+  canonicalLspRelativePath,
+  formatSubagentLspFindingLine,
+  SubagentDiagnosticLedger,
+} from "../../../main/services/subagents/watchdog/lsp-prepass-core.js";
+export {
+  resolveWorkspaceLspBinary,
+  runWorkspaceLspPrepass,
+  snapshotWorkspaceLspBaselineFile,
+} from "../../../main/services/subagents/watchdog/lsp-prepass-io.js";
 export { BOT_SUBAGENT_LIMIT_REACHED_RESULT } from "../../../main/services/subagents/subagent-supervisor-core.js";
 
 export * from "./app-controls.ts";
