@@ -34,6 +34,8 @@ export const SUBAGENT_AGENT_MEMORY_FEATURE_FLAG =
   "AIDEN_SUBAGENT_AGENT_MEMORY_ENABLED";
 export const SUBAGENT_REFINEMENTS_FEATURE_FLAG =
   "AIDEN_SUBAGENT_REFINEMENTS_ENABLED";
+export const SUBAGENT_FORK_MODE_V2_FEATURE_FLAG =
+  "AIDEN_SUBAGENT_FORK_MODE_V2_ENABLED";
 export const SUBAGENT_HISTORY_DISABLED_ERROR =
   "Subagent history is unavailable while subagents are disabled.";
 
@@ -224,6 +226,16 @@ export function subagentRefinementsEnabled(
   return (
     subagentV2Enabled(environment) &&
     environment[SUBAGENT_REFINEMENTS_FEATURE_FLAG]?.trim() !== "0"
+  );
+}
+
+/** Independent default-on rollback for smart cached `"full"` -> 64 KiB `"pruned"` fork mode (Slice C4). */
+export function subagentForkModeV2Enabled(
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return (
+    subagentV2Enabled(environment) &&
+    environment[SUBAGENT_FORK_MODE_V2_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 

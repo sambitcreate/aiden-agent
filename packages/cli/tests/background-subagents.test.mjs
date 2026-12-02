@@ -1620,3 +1620,77 @@ test("Slice C2 CLI parity: per-agent MEMORY.md & refinements register protected 
 
   await bg.shutdown(1_000);
 });
+
+test("CLI bundle runs Electron-free Slice C4 pruned 64 KiB fork, 0o600 overflow sidecar + deleteChat purge, protected root, and cached full-fork guards", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "aiden-cli-c4-fork-"));
+  t.after(() => {
+    api.setProtectedAgentConfigRoots([]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const storageFactory = createMemoryStorageFactory();
+  const extraHooksRoot = join(dir, "hooks");
+  api.setProtectedAgentConfigRoots([]);
+  api.addProtectedAgentConfigRoots([extraHooksRoot]);
+
+  const bg = api.createCliBackgroundSubagents(dir, { storageFactory });
+  // Eager additive registration of <agentDir>/subagent-forks preserves existing roots.
+  assert.equal(
+    api.isProtectedAgentConfigPath(join(dir, api.SUBAGENT_FORKS_DIRECTORY, "run-1", "overflow.json")),
+    true,
+  );
+  assert.equal(api.isProtectedAgentConfigPath(join(extraHooksRoot, "pre.sh")), true);
+
+  // Pruned 64 KiB capture + redacted 0o600 overflow sidecar + deleteChat cleanup.
+  const captureA = api.capturePrunedSubagentContext({
+    id: "chat-cli-c4-a",
+    updatedAt: 100,
+    messages: [
+      {
+        id: "u1",
+        role: "user",
+        content: "CLI fork " + "x".repeat(70_000) + " sk-proj-abcdefghijklmnopqrstuvwxyz123456",
+        createdAt: 10,
+      },
+    ],
+  });
+  assert.ok(captureA.inlineBytes <= api.MAX_PRUNED_FORK_BYTES);
+  assert.ok(captureA.spilledEntries.length > 0);
+  await api.writePrunedForkOverflowSidecar({
+    profileRoot: dir,
+    chatId: "chat-cli-c4-a",
+    runId: "run-cli-c4-a",
+    entries: captureA.spilledEntries,
+  });
+  await api.writePrunedForkOverflowSidecar({
+    profileRoot: dir,
+    chatId: "chat-cli-c4-b",
+    runId: "run-cli-c4-b",
+    entries: captureA.spilledEntries,
+  });
+
+  const beforeDelete = await api.readPrunedForkOverflowSidecar(dir, "run-cli-c4-a");
+  assert.ok(beforeDelete);
+  assert.doesNotMatch(JSON.stringify(beforeDelete), /sk-proj-/u);
+
+  // deleteChat purges ONLY chat-cli-c4-a's overflow sidecar and keeps chat-cli-c4-b intact.
+  await bg.deleteChat("chat-cli-c4-a");
+  assert.equal(await api.readPrunedForkOverflowSidecar(dir, "run-cli-c4-a"), null);
+  assert.ok(await api.readPrunedForkOverflowSidecar(dir, "run-cli-c4-b"));
+
+  // Electron-free cached full-fork precondition check fails closed when not attended or no prefix.
+  const ineligible = await api.evaluateCachedForkPreconditions({
+    chatId: "chat-cli-c4-b",
+    depth: 1,
+    isAttendedWorkspaceChat: false,
+    childRuntime: {
+      provider: { id: "anthropic" },
+      model: { id: "claude-sonnet-4-6", provider: "anthropic", api: "anthropic-messages" },
+    },
+    childThinkingLevel: "off",
+    expectedWorkspaceRevision: "rev-1",
+  });
+  assert.equal(ineligible.eligible, false);
+  assert.equal(ineligible.reason, "not_attended_workspace_chat");
+
+  await bg.shutdown(1_000);
+});

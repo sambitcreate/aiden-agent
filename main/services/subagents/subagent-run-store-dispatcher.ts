@@ -32,6 +32,11 @@ export interface SubagentRunStoreDispatcherOptions {
    * between leaves the tombstone for the startup retry.
    */
   deleteChatTranscripts?: (chatId: string) => Promise<void>;
+  /**
+   * Removes the chat's pruned-fork overflow sidecars (`subagent-forks/`).
+   * Tried alongside `deleteChatTranscripts` and required before tombstone clear.
+   */
+  deleteChatForkOverflows?: (chatId: string) => Promise<void>;
   v1: Pick<
     SubagentRunStore,
     | "initialize"
@@ -113,6 +118,7 @@ export function createSubagentRunStoreDispatcher(
   // repeats this and must succeed. Removing early just frees the space now.
   async function removeTranscriptsEarly(chatId: string): Promise<void> {
     await options.deleteChatTranscripts?.(chatId).catch(() => undefined);
+    await options.deleteChatForkOverflows?.(chatId).catch(() => undefined);
   }
 
   const background: BackgroundSubagentStoreV2 | undefined =
@@ -296,9 +302,10 @@ export function createSubagentRunStoreDispatcher(
 
     async completeChatDeletion(chatId: string): Promise<void> {
       requireInitialized();
-      // Helper conversations go before any tombstone is cleared; a failure
-      // keeps the tombstone so startup tries again.
+      // Helper conversations and fork overflow sidecars go before any tombstone
+      // is cleared; a failure keeps the tombstone so startup tries again.
       await options.deleteChatTranscripts?.(chatId);
+      await options.deleteChatForkOverflows?.(chatId);
       if (options.selection === "v1") {
         await options.v1.completeChatDeletion(chatId);
         return;

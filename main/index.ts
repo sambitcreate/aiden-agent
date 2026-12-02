@@ -156,6 +156,7 @@ import { registerStudioAssetProtocol } from "./services/studio-assets/protocol.j
 import { installStudioAssetProtocol, startStudioAssets } from "./services/studio-assets/startup-core.js";
 import { studioAssetGrants, studioAssetStore } from "./services/studio-assets/main.js";
 import { subagentRunStore } from "./services/subagents/subagent-run-store.js";
+import { registerProtectedSubagentForksRoot } from "./services/subagents/forked-context-pruned.js";
 import {
   backgroundSubagentMain,
   backgroundSubagentNoticesMain,
@@ -2600,6 +2601,7 @@ if (!ownsSingleInstanceLock) {
           new Error(generativeUiArtifactAvailability.reason),
         );
       }
+      registerProtectedSubagentForksRoot(app.getPath("userData"));
       await subagentRunStore.initialize();
       installBackgroundSubagentMainControls();
       await backgroundSubagentMain.reconcileStartup();

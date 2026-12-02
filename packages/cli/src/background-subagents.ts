@@ -49,6 +49,11 @@ import {
   createFreshSubagentContext,
 } from "../../../main/services/subagents/forked-context.js";
 import {
+  deleteChatForkOverflows,
+  registerProtectedSubagentForksRoot,
+  SUBAGENT_FORKS_DIRECTORY,
+} from "../../../main/services/subagents/forked-context-pruned.js";
+import {
   createSubagentAgentsService,
   type SubagentAgentsWorkspaceRef,
 } from "../../../main/services/subagents/subagent-agents-service.js";
@@ -205,6 +210,7 @@ export function createCliBackgroundSubagents(
   const transcriptStore = createSubagentTranscriptStore(async () =>
     join(agentDir, SUBAGENT_RUNS_V2_DIRECTORY),
   );
+  registerProtectedSubagentForksRoot(agentDir);
   const store = createProductionSubagentRunStore({
     environment: options.environment,
     resolveUserDataDirectory: async () => {
@@ -214,6 +220,7 @@ export function createCliBackgroundSubagents(
     storageFactory,
     now: options.now,
     deleteChatTranscripts: (chatId) => transcriptStore.deleteChat(chatId),
+    deleteChatForkOverflows: (chatId) => deleteChatForkOverflows(agentDir, chatId),
   });
   const now = options.now ?? Date.now;
   const agentsService = createSubagentAgentsService({
@@ -593,7 +600,8 @@ export function createCliBackgroundSubagents(
         !initialized &&
         !existsSync(join(agentDir, SUBAGENT_RUNS_V2_DIRECTORY)) &&
         !existsSync(join(agentDir, "subagent-runs")) &&
-        !existsSync(join(agentDir, "subagent-worktrees-meta"))
+        !existsSync(join(agentDir, "subagent-worktrees-meta")) &&
+        !existsSync(join(agentDir, SUBAGENT_FORKS_DIRECTORY))
       ) {
         return;
       }

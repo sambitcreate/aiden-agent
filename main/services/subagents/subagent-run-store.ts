@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import { createProductionSubagentRunStore, SUBAGENT_RUNS_V2_DIRECTORY } from "./subagent-run-store-production.js";
 import { createSubagentTranscriptStore } from "./subagent-transcript-store.js";
+import { deleteChatForkOverflows } from "./forked-context-pruned.js";
 
 async function userDataDirectory(): Promise<string> {
   return (await import("../../platform.js")).app.getPath("userData");
@@ -14,4 +15,5 @@ export const subagentTranscriptStore = createSubagentTranscriptStore(async () =>
 export const subagentRunStore = createProductionSubagentRunStore({
   resolveUserDataDirectory: userDataDirectory,
   deleteChatTranscripts: (chatId) => subagentTranscriptStore.deleteChat(chatId),
+  deleteChatForkOverflows: async (chatId) => deleteChatForkOverflows(await userDataDirectory(), chatId),
 });

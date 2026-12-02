@@ -11,7 +11,10 @@ import type {
   BeforeToolCallResult,
   ThinkingLevel,
 } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import {
+  getCurrentSystemPrompt,
+  type AssistantMessage,
+} from "@earendil-works/pi-ai";
 import { writeDevLog } from "../dev-log.js";
 import { buildAgentRuntimeOptions } from "../generation-runtime.js";
 import { isAcpHarnessProvider } from "../../../renderer/shared/acp-harness.js";
@@ -33,7 +36,13 @@ import {
 import { sanitizeSubagentText } from "./safe-text.js";
 import type { SubagentHealthMetricsSink } from "./subagent-health-metrics-core.js";
 import { createPiCompactionModels } from "../pi-compaction-core.js";
-import { createSideCallPrefixLedger, withSideCallPrefixLedger, type SideCallPrefixLedger } from "../side-call-prefix.js";
+import {
+  createSideCallPrefixLedger,
+  withSideCallPrefixLedger,
+  type SideCallPrefix,
+  type SideCallPrefixLedger,
+} from "../side-call-prefix.js";
+import { cachedForkStreamOptions } from "./forked-context-cached.js";
 import {
   PiAgentRuntimeHarness,
   type PiRuntimeSessionBinding,
@@ -72,6 +81,14 @@ export interface SubagentChildSpec {
   tools: AgentTool[];
   /** Already-sanitized, child-owned fork transcript. */
   initialMessages?: AgentMessage[];
+  /**
+   * Warm parent prefix for cache-preserving `"full"` fork (Slice C4).
+   * When present, every provider request replays the parent's prefix-shaping
+   * options with forced `cacheRetention: "short"` and `disableContinuation: true`,
+   * and child tool declarations stay byte-identical to `spec.tools` (no extra
+   * `vcc_recall` tool appended).
+   */
+  cachedForkPrefix?: SideCallPrefix;
   beforeToolCall?: (
     context: BeforeToolCallContext,
     signal?: AbortSignal,
@@ -251,6 +268,12 @@ export class SubagentRuntimeRegistry {
       return spending.refusal(owner);
     } : undefined;
     let streamFn = options.streamFn;
+    if (spec.cachedForkPrefix) {
+      const forkPrefix = spec.cachedForkPrefix;
+      const baseStream = streamFn;
+      streamFn = (model, context, requestOptions) =>
+        baseStream(model, context, cachedForkStreamOptions(forkPrefix, requestOptions));
+    }
     if (this.usageLimits) {
       const limits = this.usageLimits(owner, spec.runtime.provider.label, {
         observeFetch: childRuntime === spec.runtime,
@@ -319,10 +342,21 @@ export class SubagentRuntimeRegistry {
       this.childStreamOptions(sessionId, childRuntime, spec, prefixes);
     const budget = resolveCompactionModelBudget(spec.compactionModelOverrides, childRuntime.model, spec.compactionEngine);
     const inputReserveTokens = configuredCompactionReserveTokens(spec.compactionModelOverrides, childRuntime.model, spec.compactionEngine);
+    const fallbackCachedSystemPrompt =
+      spec.cachedForkPrefix &&
+      typeof (spec.cachedForkPrefix.context as { systemPrompt?: unknown }).systemPrompt === "string"
+        ? ((spec.cachedForkPrefix.context as { systemPrompt?: string }).systemPrompt ?? "")
+        : "";
+    const effectiveSystemPrompt =
+      spec.cachedForkPrefix && spec.initialMessages
+        ? getCurrentSystemPrompt(spec.initialMessages as Parameters<typeof getCurrentSystemPrompt>[0]) ||
+          fallbackCachedSystemPrompt ||
+          spec.systemPrompt
+        : spec.systemPrompt;
     const contextOptions = {
       compactionReserveTokens: inputReserveTokens,
       contextWindow: childRuntime.model.contextWindow,
-      systemPrompt: spec.systemPrompt,
+      systemPrompt: effectiveSystemPrompt,
       tools: spec.tools,
       supportsImages: childRuntime.model.input.includes("image"),
       providerId: childRuntime.model.provider,
@@ -344,7 +378,11 @@ export class SubagentRuntimeRegistry {
       consumeHostFailure: childRuntime.consumeIsolatedHostFailure,
       ...(keepsPrefix ? { cachedPrefix: () => prefixes.latest(sessionId) } : {}),
     };
-    const childTools = [...spec.tools, createVccRecallTool(() => sessionPromise)];
+    // Preserve exact parent tool declarations for cache-preserving `"full"` forks
+    // so Pi's `declareToolChanges` emits zero tool diffs on the wire.
+    const childTools = spec.cachedForkPrefix
+      ? [...spec.tools]
+      : [...spec.tools, createVccRecallTool(() => sessionPromise)];
     contextOptions.tools = childTools;
     assertGenerationContextCapacity(contextOptions);
     const agent = new PiAgentRuntimeHarness({
@@ -388,7 +426,7 @@ export class SubagentRuntimeRegistry {
       prepareNextTurnWithContext: spec.prepareNextTurnWithContext,
       finishTurn: spec.finishTurn,
       initialState: {
-        systemPrompt: spec.systemPrompt,
+        systemPrompt: effectiveSystemPrompt,
         model: childRuntime.model,
         thinkingLevel: spec.thinkingLevel,
         tools: childTools,

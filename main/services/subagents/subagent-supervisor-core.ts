@@ -50,6 +50,19 @@ import {
   type SubagentContextCapture,
   type SubagentContextMode,
 } from "./forked-context.js";
+import {
+  capturePrunedSubagentContext,
+  deleteForkOverflowRun,
+  writePrunedForkOverflowSidecar,
+  type PrunedSubagentContextCapture,
+} from "./forked-context-pruned.js";
+import { subagentMcpAgentToolNameForBinding } from "./subagent-mcp-read.js";
+import {
+  buildCachedForkInitialMessages,
+  evaluateCachedForkPreconditions,
+} from "./forked-context-cached.js";
+import type { SideCallPrefix } from "../side-call-prefix.js";
+import type { Tool } from "@earendil-works/pi-ai";
 import { normalizeSubagentModelText } from "./model-text.js";
 import {
   SubagentEventProjector,
@@ -90,6 +103,7 @@ import { MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS } from "../../../renderer/shared
 import {
   subagentAcceptanceGatesEnabled,
   subagentCustomAgentsEnabled,
+  subagentForkModeV2Enabled,
   subagentLspPrepassEnabled,
   subagentStructuredOutputEnabled,
 } from "./feature-flag.js";
@@ -340,6 +354,21 @@ export interface SubagentSupervisorInput {
   inheritedCeiling: readonly SubagentReadToolName[];
   /** Main-owned persisted read. Called exactly once for each forked batch. */
   loadPersistedChatForFork?: (signal?: AbortSignal) => Promise<unknown>;
+  /** Allow optional `forkMode` (`"auto" | "full" | "pruned"`) on `context: "fork"`. Defaults to enabled on non-Bot V2 runs. */
+  allowForkMode?: boolean;
+  /** True only for attended depth-1 workspace chats eligible for cache-preserving `"full"` fork. */
+  isAttendedWorkspaceChat?: boolean;
+  /** Read-only handle to the parent chat's `SideCallPrefixLedger.latest(chatId)`. */
+  readParentSideCallPrefix?: () => Promise<SideCallPrefix | undefined>;
+  /** Static workspace/permission revision fallback when `resolveWorkspaceRevision` is not supplied. */
+  workspaceRevision?: string;
+  /**
+   * Live workspace/permission revision resolver evaluated at fork admission time
+   * so mid-turn permission downgrades or root changes invalidate stale cached prefixes.
+   */
+  resolveWorkspaceRevision?: () => Promise<string | undefined>;
+  /** Absolute profile root for writing `0o600` pruned-fork overflow sidecars (`<profileRoot>/subagent-forks/<runId>/overflow.json`). */
+  forkOverflowProfileRoot?: string;
   /**
    * Main-owned authority/persistence/control barrier. Every child is prepared
    * before any renderer projection, tool construction, or provider operation.
@@ -1042,6 +1071,7 @@ export class SubagentSupervisor {
       allowStructuredOutput: false,
       allowAcceptanceGates: false,
       allowCustomAgents: false,
+      allowForkMode: false,
     });
     if (request.context === "fork") {
       if (
@@ -1601,12 +1631,17 @@ export class SubagentSupervisor {
       (this.input.allowCustomAgents ?? true) &&
       this.timeLimit !== "bot" &&
       subagentCustomAgentsEnabled();
+    const allowForkMode =
+      (this.input.allowForkMode ?? true) &&
+      this.timeLimit !== "bot" &&
+      subagentForkModeV2Enabled();
     const parsedRequest = parseSubagentToolRequest(input, {
       allowExecution: this.input.allowExecution,
       defaultExecution: this.input.defaultExecution,
       allowStructuredOutput,
       allowAcceptanceGates,
       allowCustomAgents,
+      allowForkMode,
     });
     const resolvedCustomAgents = new Map<
       number,
@@ -1882,42 +1917,236 @@ export class SubagentSupervisor {
 
     const preparedRuns = new Map<string, PreparedSubagentRun>();
     const projectedRunIds = new Set<string>();
+    const writtenOverflowRunIds: string[] = [];
     let childModels: (SubagentChildModel<ResolvedModelRuntime> | undefined)[] = [];
     let results: SubagentTaskResult[];
     try {
-      const contextCapture =
-        request.context === "fork"
-          ? await Promise.race([
-              (async () => {
-                const load = this.input.loadPersistedChatForFork;
-                if (!load) {
-                  throw new Error(
-                    "Forked subagent context is unavailable for this generation.",
-                  );
-                }
-                const persisted = await load(executionController.signal);
-                const captured = capturePersistedSubagentContext(persisted);
-                if (captured.chatId !== this.input.chatId) {
-                  throw new Error(
-                    "Forked subagent context does not belong to this chat.",
-                  );
-                }
-                return captured;
-              })(),
-              executionCancelled,
-            ])
-          : createFreshSubagentContext({
-              chatId: this.input.chatId,
-              generationId: this.input.generationId,
+      type ResolvedTaskFork =
+        | {
+            readonly kind: "full";
+            readonly prefix: SideCallPrefix;
+            readonly parentToolDeclarations: readonly Tool[];
+            readonly revisionHash: string;
+          }
+        | {
+            readonly kind: "pruned";
+            readonly capture: PrunedSubagentContextCapture;
+            readonly revisionHash: string;
+          }
+        | {
+            readonly kind: "legacy";
+            readonly capture: SubagentContextCapture;
+            readonly revisionHash: string;
+          };
+
+      let batchContextMode: SubagentContextMode = "fresh";
+      let batchContextRevision = "";
+      let freshOrLegacyCapture: SubagentContextCapture | undefined;
+      let prunedCapture: PrunedSubagentContextCapture | undefined;
+      const resolvedTaskForks: Array<ResolvedTaskFork | undefined> = [];
+
+      if (request.context === "fork") {
+        batchContextMode = "fork";
+        childModels = await Promise.race([
+          this.resolveChildModels(request.tasks, executionController.signal),
+          executionCancelled,
+        ]);
+        childModels.forEach((model, index) => {
+          if (model) this.childModels.set(identities[index]!.runId, model);
+        });
+
+        const loadPersistedOnce = async (): Promise<unknown> => {
+          const load = this.input.loadPersistedChatForFork;
+          if (!load) {
+            throw new Error(
+              "Forked subagent context is unavailable for this generation.",
+            );
+          }
+          return Promise.race([load(executionController.signal), executionCancelled]);
+        };
+
+        if (!allowForkMode) {
+          const persisted = await loadPersistedOnce();
+          const captured = capturePersistedSubagentContext(persisted);
+          if (captured.chatId !== this.input.chatId) {
+            throw new Error(
+              "Forked subagent context does not belong to this chat.",
+            );
+          }
+          freshOrLegacyCapture = captured;
+          batchContextRevision = captured.revisionHash;
+          for (let i = 0; i < request.tasks.length; i += 1) {
+            resolvedTaskForks.push({
+              kind: "legacy",
+              capture: captured,
+              revisionHash: captured.revisionHash,
             });
+          }
+        } else {
+          const effectiveForkMode = request.forkMode ?? "auto";
+          const ensurePrunedCapture = async (): Promise<PrunedSubagentContextCapture> => {
+            if (prunedCapture) return prunedCapture;
+            const persisted = await loadPersistedOnce();
+            const captured = capturePrunedSubagentContext(persisted);
+            if (captured.chatId !== this.input.chatId) {
+              throw new Error(
+                "Forked subagent context does not belong to this chat.",
+              );
+            }
+            prunedCapture = captured;
+            return captured;
+          };
+
+          if (effectiveForkMode === "pruned") {
+            const captured = await ensurePrunedCapture();
+            batchContextRevision = captured.revisionHash;
+            for (let i = 0; i < request.tasks.length; i += 1) {
+              resolvedTaskForks.push({
+                kind: "pruned",
+                capture: captured,
+                revisionHash: captured.revisionHash,
+              });
+            }
+          } else {
+            // `allowForkMode` is already false when `this.timeLimit === "bot"`.
+            const attendedWorkspaceChat = this.input.isAttendedWorkspaceChat === true;
+            const parentPrefix =
+              attendedWorkspaceChat && this.input.readParentSideCallPrefix
+                ? await Promise.race([
+                    this.input.readParentSideCallPrefix(),
+                    executionCancelled,
+                  ])
+                : undefined;
+            const liveWorkspaceRevision = this.input.resolveWorkspaceRevision
+              ? await Promise.race([
+                  this.input.resolveWorkspaceRevision(),
+                  executionCancelled,
+                ])
+              : this.input.workspaceRevision;
+
+            const requiredToolsForTask = (
+              task: SubagentTaskRequest,
+              index: number,
+            ): string[] => {
+              const required = new Set<string>();
+              const effectiveCaps = effectiveSubagentTaskCapabilities(request, task);
+              const customEntry = resolvedCustomAgents.get(index);
+              if (task.outputSchema !== undefined) required.add("submit_result");
+              if (
+                customEntry?.resolved.definition.memory?.enabled === true &&
+                effectiveCaps.workspaceWrite
+              ) {
+                required.add("agent_memory");
+              }
+              if (effectiveCaps.workspaceRead && this.input.permission !== "none") {
+                const ceiling = customEntry?.narrowed.readToolCeiling ?? this.input.inheritedCeiling;
+                for (const toolName of ceiling) required.add(toolName);
+              }
+              if (effectiveCaps.workspaceWrite) {
+                const writeTools = customEntry?.narrowed.allowedWriteTools ?? [
+                  "write_file",
+                  "edit_file",
+                ];
+                for (const toolName of writeTools) required.add(toolName);
+              }
+              if (effectiveCaps.shell === true) required.add("run_command");
+              if (effectiveCaps.web) required.add("web_search");
+              if (effectiveCaps.delegate === true) required.add("subagent");
+              const peerServerIds = [
+                ...new Set([
+                  ...effectiveCaps.mcp.map((scope) => scope.serverId),
+                  ...(effectiveCaps.mcpMutations ?? []).map((scope) => scope.serverId),
+                ]),
+              ];
+              for (const scope of [...effectiveCaps.mcp, ...(effectiveCaps.mcpMutations ?? [])]) {
+                for (const toolName of scope.tools) {
+                  required.add(
+                    subagentMcpAgentToolNameForBinding(
+                      { serverId: scope.serverId },
+                      { toolName },
+                      peerServerIds,
+                    ),
+                  );
+                }
+              }
+              return [...required];
+            };
+
+            for (let index = 0; index < request.tasks.length; index += 1) {
+              const task = request.tasks[index]!;
+              const effectiveCaps = effectiveSubagentTaskCapabilities(request, task);
+              const childRuntime = childModels[index]?.runtime ?? this.input.runtime;
+              const childThinkingLevel =
+                childModels[index]?.selection.effort ?? this.input.thinkingLevel;
+              const eligibility = await evaluateCachedForkPreconditions({
+                chatId: this.input.chatId,
+                depth: 1,
+                isAttendedWorkspaceChat: attendedWorkspaceChat,
+                childRuntime,
+                childThinkingLevel,
+                expectedWorkspaceRevision: liveWorkspaceRevision,
+                prefix: parentPrefix,
+                requiredChildToolNames: requiredToolsForTask(task, index),
+                shellRequested: effectiveCaps.shell === true,
+                childToolAllowedProperties: {
+                  run_command: ["command"],
+                },
+                now: () => Date.now(),
+              });
+              if (eligibility.eligible) {
+                resolvedTaskForks.push({
+                  kind: "full",
+                  prefix: eligibility.prefix,
+                  parentToolDeclarations: eligibility.parentToolDeclarations,
+                  revisionHash: eligibility.revisionHash,
+                });
+              } else if (effectiveForkMode === "full") {
+                throw new Error(eligibility.message);
+              } else {
+                const captured = await ensurePrunedCapture();
+                resolvedTaskForks.push({
+                  kind: "pruned",
+                  capture: captured,
+                  revisionHash: captured.revisionHash,
+                });
+              }
+            }
+
+            const uniqueHashes = new Set(
+              resolvedTaskForks.map((entry) => entry!.revisionHash),
+            );
+            batchContextRevision =
+              uniqueHashes.size === 1
+                ? resolvedTaskForks[0]!.revisionHash
+                : createHash("sha256")
+                    .update(
+                      JSON.stringify({
+                        batchForkRevisions: resolvedTaskForks.map(
+                          (entry) => entry!.revisionHash,
+                        ),
+                      }),
+                    )
+                    .digest("hex");
+          }
+        }
+      } else {
+        const fresh = createFreshSubagentContext({
+          chatId: this.input.chatId,
+          generationId: this.input.generationId,
+        });
+        freshOrLegacyCapture = fresh;
+        batchContextMode = fresh.mode;
+        batchContextRevision = fresh.revisionHash;
+        if (executionController.signal.aborted) await executionCancelled;
+        childModels = await Promise.race([
+          this.resolveChildModels(request.tasks, executionController.signal),
+          executionCancelled,
+        ]);
+        childModels.forEach((model, index) => {
+          if (model) this.childModels.set(identities[index]!.runId, model);
+        });
+      }
       if (executionController.signal.aborted) await executionCancelled;
-      childModels = await Promise.race([
-        this.resolveChildModels(request.tasks, executionController.signal),
-        executionCancelled,
-      ]);
-      childModels.forEach((model, index) => {
-        if (model) this.childModels.set(identities[index]!.runId, model);
-      });
 
       if (this.input.prepareRun) {
         const batchConcurrentWriters = request.tasks.reduce((count, task) => {
@@ -1940,8 +2169,8 @@ export class SubagentSupervisor {
                 request,
                 task,
               ),
-              contextMode: contextCapture.mode,
-              contextRevision: contextCapture.revisionHash,
+              contextMode: batchContextMode,
+              contextRevision: batchContextRevision,
               deadlineMs,
               signal: childSignals[index]!,
               batchConcurrentWriters,
@@ -2006,6 +2235,25 @@ export class SubagentSupervisor {
       if (executionController.signal.aborted) await executionCancelled;
       if (childControllers.some((controller) => controller.signal.aborted)) {
         throw new Error("A prepared subagent run was stopped before launch.");
+      }
+
+      // Persist credential-redacted pruned-fork overflow sidecars atomically (0o600)
+      // before projecting or launching any child; fail closed on write error.
+      if (this.input.forkOverflowProfileRoot) {
+        for (let index = 0; index < resolvedTaskForks.length; index += 1) {
+          const entry = resolvedTaskForks[index];
+          if (entry?.kind === "pruned" && entry.capture.spilledEntries.length > 0) {
+            const runId = identities[index]!.runId;
+            await writePrunedForkOverflowSidecar({
+              profileRoot: this.input.forkOverflowProfileRoot,
+              chatId: this.input.chatId,
+              runId,
+              entries: entry.capture.spilledEntries,
+              now: () => Date.now(),
+            });
+            writtenOverflowRunIds.push(runId);
+          }
+        }
       }
 
       // Project only after every authority/persistence/control preparation has
@@ -2242,14 +2490,34 @@ export class SubagentSupervisor {
                       })
                   : undefined,
               nestedModelOptions: this.input.modelOptions,
-              context: {
-                mode: contextCapture.mode,
-                revisionHash: contextCapture.revisionHash,
-                messages: cloneSubagentContextMessages(
-                  contextCapture,
-                  childModels[index]?.runtime ?? this.input.runtime,
-                ),
-              },
+              context: (() => {
+                const taskFork = resolvedTaskForks[index];
+                if (taskFork?.kind === "full") {
+                  return {
+                    mode: "fork" as const,
+                    revisionHash: batchContextRevision,
+                    messages: buildCachedForkInitialMessages(taskFork.prefix),
+                    cachedFork: {
+                      prefix: taskFork.prefix,
+                      parentToolDeclarations: taskFork.parentToolDeclarations,
+                    },
+                  };
+                }
+                const capture =
+                  taskFork?.kind === "pruned"
+                    ? taskFork.capture
+                    : taskFork?.kind === "legacy"
+                      ? taskFork.capture
+                      : freshOrLegacyCapture!;
+                return {
+                  mode: capture.mode,
+                  revisionHash: batchContextRevision,
+                  messages: cloneSubagentContextMessages(
+                    capture,
+                    childModels[index]?.runtime ?? this.input.runtime,
+                  ),
+                };
+              })(),
               request: task,
               ...(acceptanceAttestationRequired ? { acceptanceAttestationRequired: true } : {}),
               signal: childSignals[index],
@@ -2953,6 +3221,14 @@ export class SubagentSupervisor {
           .filter(([runId]) => !projectedRunIds.has(runId))
           .map(([, prepared]) => prepared.abortPreparation(reason)),
       );
+      if (this.input.forkOverflowProfileRoot && writtenOverflowRunIds.length > 0) {
+        const overflowRoot = this.input.forkOverflowProfileRoot;
+        await Promise.allSettled(
+          writtenOverflowRunIds
+            .filter((runId) => !projectedRunIds.has(runId))
+            .map((runId) => deleteForkOverflowRun(overflowRoot, runId)),
+        );
+      }
       throw error;
     } finally {
       this.liveBatchStops.delete(stopLiveForGuidance);

@@ -85,7 +85,17 @@ agents with `memory.enabled: true`, user-initiated evidence-backed refinement ov
 `oneOffCallOptions` non-ACP suggestions, additive protected-root fencing on Desktop & CLI,
 `Settings → Subagents → Agents` detail sheet using `MemoryCardIcon` + `AlertDialog` + diff + Undo
 toast, `AIDEN_SUBAGENT_AGENT_MEMORY_ENABLED` / `AIDEN_SUBAGENT_REFINEMENTS_ENABLED` rollbacks,
-and Electron-free `aiden serve` forwarding with Remote staying at Rev 78) are complete. The 2026-08-18 worker-startup diagnostic hardening
+and Electron-free `aiden serve` forwarding with Remote staying at Rev 78), and Track C Slice C4
+(completing Track C: smart `forkMode: "auto" | "full" | "pruned"` on `context: "fork"`, cache-preserving
+`"full"` fork via `SideCallPrefixLedger` + `forked-context-cached.ts` with all 7 preconditions including
+workspace-revision and approved-memory-fact binding, byte-identical `tools`+`system`+`messages` wire
+prefix on Anthropic Messages & OpenAI Responses, synthetic mid-turn `toolResult` pairing, XML-hardened
+`<aiden_subagent_fork_frame>`, forced `cacheRetention: "short"` & `disableContinuation: true`, zero
+parent `execute` closures with synchronous `beforeToolCall` blocking on disallowed tools, 64 KiB
+redacted `"pruned"` projection with compact tool-activity summaries via `forked-context-pruned.ts`
+spilling to `0o600` `O_NOFOLLOW` `<profileRoot>/subagent-forks/<runId>/overflow.json`, additive
+protected-root fencing and `subagentRunStore.deleteChat` tombstone purge across Desktop & `aiden serve`,
+`AIDEN_SUBAGENT_FORK_MODE_V2_ENABLED` rollback, and Remote staying at Rev 78) are complete. The 2026-08-18 worker-startup diagnostic hardening
 and the 2026-08-25 Pi semantic, foreground presentation/recovery, and parent-only
 mobile projection repairs are complete. The 2026-09-01 foreground failure
 remediation is also complete. The 2026-09-01 V1-to-V2 checkpoint repair makes

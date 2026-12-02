@@ -389,6 +389,7 @@ import {
   subagentBackgroundEnabled,
   subagentAcceptanceGatesEnabled,
   subagentCustomAgentsEnabled,
+  subagentForkModeV2Enabled,
   subagentResponseModelVerifyEnabled,
   subagentStructuredOutputEnabled,
   subagentChildMcpEnabled,
@@ -399,6 +400,7 @@ import {
   subagentChildWebEnabled,
   subagentWorktreeEnabled,
 } from "./subagents/feature-flag.js";
+import { subagentWorkspaceRevisionV2 } from "./subagents/subagent-workspace-write.js";
 import { inheritedSubagentReadToolCeiling } from "./subagents/capability-profile.js";
 import { SubagentEventProjector } from "./subagents/subagent-event-projector.js";
 import { subagentRunStore, subagentTranscriptStore } from "./subagents/subagent-run-store.js";
@@ -1905,6 +1907,11 @@ async function prepareGeneration(
     !chat.botId &&
     subagentRunStore.selection === "v2" &&
     subagentCustomAgentsEnabled();
+  const subagentForkModeAvailable =
+    !botContext &&
+    !chat.botId &&
+    subagentRunStore.selection === "v2" &&
+    subagentForkModeV2Enabled();
   const subagentAgentsService = subagentCustomAgentsAvailable
     ? getSubagentAgentsService()
     : undefined;
@@ -2296,6 +2303,21 @@ async function prepareGeneration(
           allowStructuredOutput: subagentStructuredOutputAvailable,
           allowAcceptanceGates: subagentAcceptanceGatesAvailable,
           allowCustomAgents: subagentCustomAgentsAvailable,
+          allowForkMode: subagentForkModeAvailable,
+          isAttendedWorkspaceChat:
+            !botContext &&
+            !chat.botId &&
+            !assistantMode &&
+            options.unattended !== true &&
+            !isAcpHarnessProvider(runtime.provider.id),
+          readParentSideCallPrefix: () => chatSideCallPrefixes.latest(params.chatId),
+          workspaceRevision: subagentWorkspaceRevisionV2(workspace),
+          resolveWorkspaceRevision: async () => {
+            const liveWorkspace = await configStore.getWorkspace(workspace.id);
+            if (!liveWorkspace || liveWorkspace.permission === "none") return undefined;
+            return subagentWorkspaceRevisionV2(liveWorkspace);
+          },
+          forkOverflowProfileRoot: app.getPath("userData"),
           ...(subagentAgentsService
             ? {
                 resolveCustomAgent: (agentName: string, workspaceRoot: string) =>
@@ -2787,6 +2809,7 @@ async function prepareGeneration(
                 structuredOutputDeclared: subagentStructuredOutputAvailable,
                 acceptanceGatesDeclared: subagentAcceptanceGatesAvailable,
                 customAgentsDeclared: subagentCustomAgentsAvailable,
+                forkModeDeclared: subagentForkModeAvailable,
               },
             )
         : undefined,
@@ -3744,6 +3767,7 @@ async function prepareGeneration(
     formFill,
     skillSnapshot,
     workspaceId: workspace?.id,
+    workspaceRevision: workspace ? subagentWorkspaceRevisionV2(workspace) : undefined,
     /** The folder is the hidden one behind a No workspace chat. */
     noWorkspace: workspace?.noWorkspace === true,
     subagentSupervisor,
@@ -4161,6 +4185,7 @@ export const llmClient = {
       formFill,
       skillSnapshot: setupSkillSnapshot,
       workspaceId,
+      workspaceRevision,
       noWorkspace,
       subagentSupervisor,
       subagentBackgroundBridge,
@@ -5518,6 +5543,7 @@ export const llmClient = {
             ledger: chatSideCallPrefixes,
             chatKey: params.chatId,
             approvedMemoryFacts: approvedChatMemoryFacts,
+            ...(workspaceRevision ? { workspaceRevision } : {}),
           })
         : measuredStream;
       const warmedStream = cacheWarmer ? withPiCacheWarming(prefixedStream, cacheWarmer) : prefixedStream;

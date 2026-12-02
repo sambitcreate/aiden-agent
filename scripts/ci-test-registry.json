@@ -827,6 +827,8 @@
         "main/services/subagents/capability-profile.test.ts",
         "main/services/subagents/forked-context-supervisor.test.ts",
         "main/services/subagents/forked-context.test.ts",
+        "main/services/subagents/forked-context-pruned.test.ts",
+        "main/services/subagents/forked-context-cached.test.ts",
         "main/services/subagents/management-v2.test.ts",
         "main/services/subagents/network-budget-v2.test.ts",
         "main/services/subagents/outbound-approval-v2.test.ts",

@@ -16,6 +16,7 @@ import { snapshotExactPlainRecord } from "../../shared/plain-record.js";
 import {
   subagentAcceptanceGatesEnabled,
   subagentCustomAgentsEnabled,
+  subagentForkModeV2Enabled,
   subagentStructuredOutputEnabled,
 } from "./feature-flag.js";
 import { isValidCustomAgentName } from "./agent-definition-core.js";
@@ -44,6 +45,9 @@ export const SUBAGENT_SAFE_LABEL_PATTERN =
   "^(?!\\s)(?![\\s\\S]*\\s$)(?![\\s\\S]*[\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200e\\u200f\\u2028-\\u202e\\u2066-\\u2069])[\\s\\S]+$";
 
 export type SubagentExecutionMode = "foreground" | "background";
+
+export type SubagentForkMode = "auto" | "full" | "pruned";
+export const SUBAGENT_FORK_MODES = ["auto", "full", "pruned"] as const;
 
 export type SubagentManagementToolAction =
   | { readonly action: "status"; readonly runId?: string; readonly groupId?: string }
@@ -115,6 +119,8 @@ export interface SubagentTaskRequest {
 
 export interface SubagentToolRequest {
   context: SubagentContextMode;
+  /** Optional smart fork strategy (valid only when `context === "fork"`). Defaults to `"auto"` when V2 fork mode is enabled. */
+  forkMode?: SubagentForkMode;
   /** Optional execution mode when host declares background execution (`"background"` default in workspace chats). */
   execution?: SubagentExecutionMode;
   /** Omission uses the union of role-owned task defaults. */
@@ -133,6 +139,8 @@ export interface ParseSubagentToolRequestOptions {
   readonly allowAcceptanceGates?: boolean;
   /** Permit per-task `agent` custom Markdown agent selection. Defaults to `subagentCustomAgentsEnabled()`. */
   readonly allowCustomAgents?: boolean;
+  /** Permit optional `forkMode` (`"auto" | "full" | "pruned"`) on `context: "fork"`. Defaults to `subagentForkModeV2Enabled()`. */
+  readonly allowForkMode?: boolean;
 }
 
 export type SubagentTaskStatus = "completed" | "failed" | "timed_out" | "interrupted";
@@ -532,9 +540,15 @@ export function parseSubagentToolRequest(
     (options?.allowAcceptanceGates ?? true) && subagentAcceptanceGatesEnabled();
   const allowCustomAgents =
     (options?.allowCustomAgents ?? true) && subagentCustomAgentsEnabled();
-  const optionalKeys = allowExecution
-    ? (["action", "context", "capabilities", "execution"] as const)
-    : (["action", "context", "capabilities"] as const);
+  const allowForkMode =
+    (options?.allowForkMode ?? true) && subagentForkModeV2Enabled();
+  const optionalKeys = [
+    "action",
+    "context",
+    "capabilities",
+    ...(allowExecution ? (["execution"] as const) : []),
+    ...(allowForkMode ? (["forkMode"] as const) : []),
+  ] as const;
   // `action: "run"` is the declared default; "list" and management actions never reach here.
   const request = snapshotExactPlainRecord(input, ["tasks"], optionalKeys);
   if (
@@ -548,6 +562,25 @@ export function parseSubagentToolRequest(
       request.execution !== "background")
   ) {
     throw new Error("Invalid subagent request.");
+  }
+  const resolvedContext: SubagentContextMode = request.context === "fork" ? "fork" : "fresh";
+  let resolvedForkMode: SubagentForkMode | undefined;
+  if (allowForkMode) {
+    if (request.forkMode !== undefined) {
+      if (
+        request.forkMode !== "auto" &&
+        request.forkMode !== "full" &&
+        request.forkMode !== "pruned"
+      ) {
+        throw new Error('Invalid subagent forkMode. Use "auto", "full", or "pruned".');
+      }
+      if (resolvedContext !== "fork") {
+        throw new Error('Subagent forkMode is only valid when context is "fork".');
+      }
+      resolvedForkMode = request.forkMode;
+    } else if (resolvedContext === "fork") {
+      resolvedForkMode = "auto";
+    }
   }
   const resolvedExecution: SubagentExecutionMode | undefined = allowExecution
     ? ((request.execution as SubagentExecutionMode | undefined) ?? options?.defaultExecution)
@@ -634,7 +667,8 @@ export function parseSubagentToolRequest(
   const rootCapabilities =
     suppliedCapabilities ?? inferredCapabilities ?? LEGACY_SUBAGENT_CAPABILITIES;
   return {
-    context: request.context === "fork" ? "fork" : "fresh",
+    context: resolvedContext,
+    ...(resolvedForkMode !== undefined ? { forkMode: resolvedForkMode } : {}),
     ...(resolvedExecution !== undefined ? { execution: resolvedExecution } : {}),
     ...(suppliedCapabilities || inferredCapabilities
       ? { capabilities: suppliedCapabilities ?? inferredCapabilities }

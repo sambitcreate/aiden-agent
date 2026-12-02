@@ -1,6 +1,6 @@
 import type { CompactionEngine, CompactionModelOverrides } from "../../../renderer/shared/compaction.js";
 import { MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS } from "../../../renderer/shared/subagent-escalations.js";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Tool } from "@earendil-works/pi-ai";
 import type {
   AgentEvent,
   AgentMessage,
@@ -39,6 +39,11 @@ import {
   type SubagentContextCapture,
   type SubagentContextMode,
 } from "./forked-context.js";
+import {
+  buildCachedForkFramePrompt,
+  buildCachedForkTools,
+} from "./forked-context-cached.js";
+import type { SideCallPrefix } from "../side-call-prefix.js";
 import { normalizeSubagentModelText } from "./model-text.js";
 import { sanitizePartialFindingsForParent } from "./subagent-work-text-filter.js";
 import type { SubagentTranscriptRecorder } from "./subagent-transcript-recorder.js";
@@ -136,6 +141,7 @@ export interface SubagentChildRunnerDependencies {
     systemPrompt: string;
     tools: AgentTool[];
     initialMessages: AgentMessage[];
+    cachedForkPrefix?: SideCallPrefix;
     beforeToolCall?: (
       context: BeforeToolCallContext,
       signal?: AbortSignal,
@@ -214,6 +220,11 @@ export interface RunSubagentChildInput {
     mode: SubagentContextMode;
     revisionHash: string;
     messages: AgentMessage[];
+    /** Present only for cache-preserving `"full"` fork runs (Slice C4). */
+    cachedFork?: {
+      readonly prefix: SideCallPrefix;
+      readonly parentToolDeclarations: readonly Tool[];
+    };
   };
   request: SubagentTaskRequest;
   /** Instructs the child to append an explicit `ACCEPTANCE:` attestation line. */
@@ -618,7 +629,9 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       outputSchemaDigest: structuredOutputCollector.digest,
     };
   };
+  const cachedFork = input.context.cachedFork;
   const contactSupervisorTool =
+    !cachedFork &&
     input.contactSupervisor &&
     input.v2Authority &&
     input.v2Authority.depth === 1 &&
@@ -993,6 +1006,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
                 allowStructuredOutput: false,
                 allowAcceptanceGates: false,
                 allowCustomAgents: false,
+                allowForkMode: false,
               });
               const yieldInference = child?.withoutInferenceLease;
               if (!yieldInference) {
@@ -1018,9 +1032,85 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
           authority.capabilities.shell,
           false,
           input.nestedModelOptions,
-          { structuredOutputDeclared: false },
+          { structuredOutputDeclared: false, forkModeDeclared: false },
         ),
       );
+    }
+    const eligibleAgentRefinement =
+      input.agentRefinement &&
+      subagentRefinementsEnabled() &&
+      policy.timeLimit !== "bot" &&
+      (input.v2Authority?.depth ?? 1) === 1
+        ? input.agentRefinement
+        : undefined;
+    const eligibleAgentMemoryPrompt =
+      input.agentMemoryPrompt &&
+      subagentAgentMemoryEnabled() &&
+      policy.timeLimit !== "bot" &&
+      (input.v2Authority?.depth ?? 1) === 1
+        ? input.agentMemoryPrompt
+        : undefined;
+    const rolePromptAuthority = {
+      contextMode: input.context.mode,
+      workspaceRead: childTools.some((tool) =>
+        (SUBAGENT_READ_TOOL_NAMES as readonly string[]).includes(tool.name),
+      ),
+      workspaceWrite: input.v2Authority?.capabilities.workspaceWrite === true,
+      shell: input.v2Authority?.capabilities.shell === true,
+      mcpRead:
+        input.v2Authority?.capabilities.mcp.some((scope) =>
+          scope.tools.some((tool) => tool.effect === "read"),
+        ) === true,
+      mcpMutation:
+        input.v2Authority?.capabilities.mcp.some((scope) =>
+          scope.tools.some((tool) => tool.effect === "mutating"),
+        ) === true,
+      delegation: input.executeNested !== undefined,
+      ...(structuredOutputCollector ? { structuredOutputRequired: true } : {}),
+      ...(input.acceptanceAttestationRequired === true ||
+      input.request.acceptance?.mode === "attested" ||
+      input.request.acceptance?.mode === "checked"
+        ? { acceptanceAttestationRequired: true }
+        : {}),
+      permission: input.permission,
+    };
+    let effectiveTools = childTools;
+    let disallowedDeclaredToolNames: ReadonlySet<string> | undefined;
+    let validateCachedPermittedToolCall:
+      | ((toolCall: BeforeToolCallContext["toolCall"]) => string | undefined)
+      | undefined;
+    let initialPromptText: string;
+    let childSystemPrompt: string;
+    if (cachedFork) {
+      const parentDeclaredNames = new Set(cachedFork.parentToolDeclarations.map((t) => t.name));
+      for (const tool of childTools) {
+        if (!parentDeclaredNames.has(tool.name)) {
+          throw new Error(
+            `Required child tool "${tool.name}" is not present in the parent's cached tool declarations.`,
+          );
+        }
+      }
+      const built = buildCachedForkTools(cachedFork.parentToolDeclarations, childTools);
+      effectiveTools = built.tools;
+      disallowedDeclaredToolNames = built.disallowedDeclaredToolNames;
+      validateCachedPermittedToolCall = built.validatePermittedToolCall;
+      childSystemPrompt = "";
+      initialPromptText = buildCachedForkFramePrompt({
+        roleInstructions: subagentRoleSystemPrompt(input.request.role, rolePromptAuthority),
+        permittedToolNames: built.permittedToolNames,
+        task: input.request.task,
+        ...(input.customAgent ? { customAgent: input.customAgent } : {}),
+        ...(eligibleAgentRefinement ? { agentRefinement: eligibleAgentRefinement } : {}),
+        ...(eligibleAgentMemoryPrompt ? { agentMemoryPrompt: eligibleAgentMemoryPrompt } : {}),
+      });
+    } else {
+      childSystemPrompt = subagentRoleSystemPrompt(input.request.role, {
+        ...rolePromptAuthority,
+        ...(input.customAgent ? { customAgent: input.customAgent } : {}),
+        ...(eligibleAgentRefinement ? { agentRefinement: eligibleAgentRefinement } : {}),
+        ...(eligibleAgentMemoryPrompt ? { agentMemoryPrompt: eligibleAgentMemoryPrompt } : {}),
+      });
+      initialPromptText = subagentTaskPrompt(input.request.task);
     }
     child = createChild({
       authority: input.authority,
@@ -1033,44 +1123,9 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       thinkingLevel: input.thinkingLevel,
       compactionEngine: input.compactionEngine,
       compactionModelOverrides: input.compactionModelOverrides,
-      systemPrompt: subagentRoleSystemPrompt(input.request.role, {
-        contextMode: input.context.mode,
-        workspaceRead: childTools.some((tool) =>
-          (SUBAGENT_READ_TOOL_NAMES as readonly string[]).includes(tool.name),
-        ),
-        workspaceWrite: input.v2Authority?.capabilities.workspaceWrite === true,
-        shell: input.v2Authority?.capabilities.shell === true,
-        mcpRead:
-          input.v2Authority?.capabilities.mcp.some((scope) =>
-            scope.tools.some((tool) => tool.effect === "read"),
-          ) === true,
-        mcpMutation:
-          input.v2Authority?.capabilities.mcp.some((scope) =>
-            scope.tools.some((tool) => tool.effect === "mutating"),
-          ) === true,
-        delegation: input.executeNested !== undefined,
-        ...(structuredOutputCollector ? { structuredOutputRequired: true } : {}),
-        ...(input.acceptanceAttestationRequired === true ||
-        input.request.acceptance?.mode === "attested" ||
-        input.request.acceptance?.mode === "checked"
-          ? { acceptanceAttestationRequired: true }
-          : {}),
-        ...(input.customAgent ? { customAgent: input.customAgent } : {}),
-        ...(input.agentRefinement &&
-        subagentRefinementsEnabled() &&
-        policy.timeLimit !== "bot" &&
-        (input.v2Authority?.depth ?? 1) === 1
-          ? { agentRefinement: input.agentRefinement }
-          : {}),
-        ...(input.agentMemoryPrompt &&
-        subagentAgentMemoryEnabled() &&
-        policy.timeLimit !== "bot" &&
-        (input.v2Authority?.depth ?? 1) === 1
-          ? { agentMemoryPrompt: input.agentMemoryPrompt }
-          : {}),
-        permission: input.permission,
-      }),
-      tools: childTools,
+      systemPrompt: childSystemPrompt,
+      tools: effectiveTools,
+      ...(cachedFork ? { cachedForkPrefix: cachedFork.prefix } : {}),
       prepareNextTurnWithContext: async ({ context }) => {
         throwIfParentAborted(input.signal);
         await input.onSafeBoundary?.();
@@ -1100,7 +1155,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
           return {
             context: {
               ...context,
-              tools: [],
+              tools: cachedFork ? context.tools : [],
               messages: [...context.messages, {
                 role: "user",
                 content: [{ type: "text", text: CHILD_REPORT_INSTRUCTION }],
@@ -1115,6 +1170,27 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       // one report response, and deny it before any approval or effect dispatch.
       finishTurn: () => reportingWarning ? { action: "end" } : undefined,
       beforeToolCall: async (context, signal) => {
+        // Declared-but-disallowed parent tools in a `"full"` cached fork MUST be
+        // blocked synchronously on every turn before any approval or dispatch.
+        if (disallowedDeclaredToolNames?.has(context.toolCall.name)) {
+          input.transcript?.toolBlocked(context.toolCall.id);
+          return {
+            block: true,
+            ...(reportingWarning ? { terminate: true } : {}),
+            reason: `Tool "${context.toolCall.name}" is outside this forked subagent's delegated capability profile.`,
+          };
+        }
+        // Validate permitted tool arguments against the child's own narrower
+        // schema before any approval broker runs (parent declarations may be wider).
+        const permittedValidationError = validateCachedPermittedToolCall?.(context.toolCall);
+        if (permittedValidationError !== undefined) {
+          input.transcript?.toolBlocked(context.toolCall.id);
+          return {
+            block: true,
+            ...(reportingWarning ? { terminate: true } : {}),
+            reason: permittedValidationError,
+          };
+        }
         if (modelVerificationFailure) {
           input.transcript?.toolBlocked(context.toolCall.id);
           return {
@@ -1392,7 +1468,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
 
     const activeChild = child;
     const prompt = Promise.resolve()
-      .then(() => activeChild.prompt(subagentTaskPrompt(input.request.task)))
+      .then(() => activeChild.prompt(initialPromptText))
       .then(
         (runtimeOutcome) => ({ kind: "settled" as const, runtimeOutcome }),
         (error: unknown) => ({ kind: "failed" as const, error }),

@@ -1,6 +1,6 @@
 import { BrowserWindow, Notification } from "electron";
 import { isSubagentRunStateTerminal } from "../../../renderer/shared/subagent-runs.js";
-import { ipcMain, logger } from "../../platform.js";
+import { app, ipcMain, logger } from "../../platform.js";
 import { requestAppPath } from "../app-navigation.js";
 import { chatActivityRegistry } from "../chat-activity.js";
 import { chatProgressEvents } from "../chat-progress-events.js";
@@ -331,6 +331,7 @@ export function installBackgroundSubagentMainControls(): void {
       resolveLspPrepassEnabled: resolveLiveLspPrepassEnabled,
       writeEnabled: subagentChildWriteEnabled,
       fileMutatorBinary: resolveSubagentFileMutatorBinary(),
+      forkOverflowProfileRoot: app.getPath("userData"),
       createTranscript: createSubagentTranscriptFactory(subagentTranscriptStore, {
         onError: (error) => {
           logger.warn("subagents", "Could not save a retried helper conversation.", error);

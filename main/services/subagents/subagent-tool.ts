@@ -11,6 +11,7 @@ import {
   MAX_SUBAGENT_TASKS_PER_CALL,
   MAX_SUBAGENT_WAIT_TIMEOUT_MS,
   parseSubagentManagementToolAction,
+  SUBAGENT_FORK_MODES,
   SUBAGENT_SAFE_LABEL_PATTERN,
   type SubagentManagementToolAction,
 } from "./contracts.js";
@@ -158,6 +159,11 @@ export interface SubagentToolDeclarationOptions {
    * when custom agent files change; live approved agents come from `action: "list"`.
    */
   customAgentsDeclared?: boolean;
+  /**
+   * Declare optional `forkMode` (`"auto" | "full" | "pruned"`) valid only with `context: "fork"`.
+   * Strictly static / feature-flag gated (`AIDEN_SUBAGENT_FORK_MODE_V2_ENABLED`).
+   */
+  forkModeDeclared?: boolean;
 }
 
 export interface SubagentToolExecutor {
@@ -216,6 +222,7 @@ export function createSubagentTool(
   const structuredOutputDeclared = declaration.structuredOutputDeclared === true;
   const acceptanceGatesDeclared = declaration.acceptanceGatesDeclared === true;
   const customAgentsDeclared = declaration.customAgentsDeclared === true;
+  const forkModeDeclared = declaration.forkModeDeclared === true;
   const capabilities = capabilitySchema(
     writeEnabled,
     mutationsDeclared,
@@ -259,6 +266,9 @@ export function createSubagentTool(
   const customAgentsDescription = customAgentsDeclared
     ? 'A task may optionally specify an approved custom agent name via agent (discoverable via action "list"); custom agents can only narrow their baseRole and never widen capabilities or bypass approvals. '
     : "";
+  const forkModeDescription = forkModeDeclared
+    ? 'When context is "fork", optional forkMode ("auto" default, "full", or "pruned") controls whether Aiden reuses the warm parent prompt cache ("full") or falls back to a bounded 64 KiB redacted projection ("pruned"). '
+    : "";
   const verifyGateSchema = Type.Union([
     Type.String({
       minLength: 1,
@@ -286,7 +296,7 @@ export function createSubagentTool(
   return {
     name: "subagent",
     label: "Delegate to Subagents",
-    description: `${roleDescription} ${writeDescription}${shellDescription}${delegationDescription}Web and server-declared read-only MCP capabilities are requests, not grants; each exact egress call pauses for owner approval, and the configured server controls the actual effect. Mutating MCP is a separate positive request: every exact call pauses for one-shot owner approval, the configured server controls the effect, rollback is unavailable, and Aiden never retries automatically. When supplied, task capabilities may only narrow their matching root lane. Call with action "list" to see the requestable read-only and mutating MCP tools before requesting any. Context is fresh by default; request a bounded conversation fork only when persisted user-visible decisions or attachments are required. ${executionDescription}${structuredOutputDescription}${acceptanceGatesDescription}${customAgentsDescription}Each task contains ${taskFields}. ${modelDescription}Use for parallel evidence gathering, comparison, planning, implementation, or fresh review. You must reconcile their ordered results and write the final synthesis. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`,
+    description: `${roleDescription} ${writeDescription}${shellDescription}${delegationDescription}Web and server-declared read-only MCP capabilities are requests, not grants; each exact egress call pauses for owner approval, and the configured server controls the actual effect. Mutating MCP is a separate positive request: every exact call pauses for one-shot owner approval, the configured server controls the effect, rollback is unavailable, and Aiden never retries automatically. When supplied, task capabilities may only narrow their matching root lane. Call with action "list" to see the requestable read-only and mutating MCP tools before requesting any. Context is fresh by default; request a bounded conversation fork only when persisted user-visible decisions or attachments are required. ${forkModeDescription}${executionDescription}${structuredOutputDescription}${acceptanceGatesDescription}${customAgentsDescription}Each task contains ${taskFields}. ${modelDescription}Use for parallel evidence gathering, comparison, planning, implementation, or fresh review. You must reconcile their ordered results and write the final synthesis. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`,
     parameters: Type.Object(
       {
         action: Type.Optional(
@@ -344,6 +354,17 @@ export function createSubagentTool(
               "Use fresh by default. Use fork only when the task depends on decisions or user-visible attachments in this persisted conversation.",
           }),
         ),
+        ...(forkModeDeclared
+          ? {
+              forkMode: Type.Optional(
+                Type.String({
+                  enum: [...SUBAGENT_FORK_MODES],
+                  description:
+                    'Valid only when context is "fork". "auto" (default) reuses the warm parent prompt cache ("full") when all preconditions match and falls back to bounded 64 KiB "pruned"; "full" requires a warm cache match; "pruned" always uses the bounded 64 KiB projection.',
+                }),
+              ),
+            }
+          : {}),
         capabilities: Type.Optional(capabilities),
         tasks: Type.Optional(Type.Array(
           Type.Object(

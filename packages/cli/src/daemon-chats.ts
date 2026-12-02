@@ -390,7 +390,33 @@ export function createDaemonChats(agentDir: string) {
           // A replay applies the breakpoints itself, and is never tied to this turn's abort signal.
           const { onPayload: _payload, transformHeaders: _headers, signal, ...replayable } = (requestOptions ?? {}) as Parameters<typeof inner>[2] & object;
           if (!botAdmission) {
-            try { recorded = signal?.aborted ? undefined : sessionPrefixes.begin(chat.id, requestModel, context, replayable); }
+            try {
+              const workspaceRevision = hasWorkspaceAccess
+                ? createHash("sha256")
+                    .update(
+                      JSON.stringify({
+                        id: workspace.id,
+                        folderPath: workspace.folderPath ?? null,
+                        permission: accessForWorkspace(agentDir, workspace.id),
+                      }),
+                    )
+                    .digest("hex")
+                : undefined;
+              const approvedFacts = async () =>
+                memory && "approvedFactLines" in memory && memory.approvedFactLines
+                  ? memory.approvedFactLines()
+                  : [];
+              recorded = signal?.aborted
+                ? undefined
+                : sessionPrefixes.begin(
+                    chat.id,
+                    requestModel,
+                    context,
+                    replayable,
+                    approvedFacts,
+                    workspaceRevision ? { workspaceRevision } : undefined,
+                  );
+            }
             catch { sessionPrefixes.forget(chat.id); }
           }
           if (warmer && !warmer.isDisposed) {
@@ -729,6 +755,8 @@ export function createDaemonChats(agentDir: string) {
       }
   }
   return { chatStore, llmClient, activity, runs, admission, deletion, sessionPath, backgroundSubagents,
+    /** Read-only access to the chat's latest warm parent prompt-cache prefix (for `"full"` fork). */
+    getSessionPrefix(chatId: string) { return sessionPrefixes.latest(chatId); },
     /** A deleted chat's journal is gone, and so is what its memory prompt told it, and its cache is no longer kept warm. */
     forgetMemoryFactsTold(chatId: string) { memoryFactsTold.delete(chatId); idleWarmers.get(chatId)?.dispose(); sessionPrefixes.forget(chatId); },
     /** A revoked device no longer attends the chats its turns left warming. */

@@ -34,6 +34,13 @@ import {
   createFreshSubagentContext,
 } from "./forked-context.js";
 import {
+  capturePrunedSubagentContext,
+  deleteForkOverflowRun,
+  writePrunedForkOverflowSidecar,
+  type PrunedSubagentContextCapture,
+} from "./forked-context-pruned.js";
+import { subagentForkModeV2Enabled } from "./feature-flag.js";
+import {
   DEFAULT_SUBAGENT_CHILD_DEADLINE_MS,
   MAX_SUBAGENT_CHILD_OUTPUT_CHARS,
   MAX_SUBAGENT_CHILD_TOOL_CALLS,
@@ -109,6 +116,8 @@ export interface SubagentRetryPreparationDependenciesV2 {
   ) => Promise<boolean>;
   createTranscript?: SubagentTranscriptFactory;
   onSnapshot?: (snapshot: SubagentRunSnapshotV2) => void;
+  /** Absolute profile root for persisting `0o600` pruned-fork overflow sidecars on forked retries. */
+  forkOverflowProfileRoot?: string;
   now?: () => number;
   randomUUID?: () => string;
 }
@@ -283,9 +292,14 @@ export function createSubagentRetryPreparationAdapterV2(
       chat.thinkingLevel ??
       "off";
 
+    // Retries never reuse a stale cached parent prefix (reusableAuthority: false);
+    // capture fresh bounded persisted context (64 KiB pruned when V2 fork mode is on).
+    let prunedForkCapture: PrunedSubagentContextCapture | undefined;
     const contextCapture =
       source.context === "fork"
-        ? capturePersistedSubagentContext(chat)
+        ? subagentForkModeV2Enabled()
+          ? (prunedForkCapture = capturePrunedSubagentContext(chat))
+          : capturePersistedSubagentContext(chat)
         : createFreshSubagentContext({
             chatId: chat.id,
             generationId: source.generationId,
@@ -420,11 +434,31 @@ export function createSubagentRetryPreparationAdapterV2(
       if (initialPersisted) return;
       await deps.store.reserveRun(request.runId);
       reserved = true;
+      let overflowWritten = false;
       try {
+        if (
+          prunedForkCapture &&
+          prunedForkCapture.spilledEntries.length > 0 &&
+          deps.forkOverflowProfileRoot
+        ) {
+          await writePrunedForkOverflowSidecar({
+            profileRoot: deps.forkOverflowProfileRoot,
+            chatId: chat.id,
+            runId: request.runId,
+            entries: prunedForkCapture.spilledEntries,
+            now,
+          });
+          overflowWritten = true;
+        }
         await deps.store.upsert(queuedSnapshot, manifest);
         initialPersisted = true;
         deps.onSnapshot?.(structuredClone(queuedSnapshot));
       } catch (error) {
+        if (overflowWritten && deps.forkOverflowProfileRoot) {
+          await deleteForkOverflowRun(deps.forkOverflowProfileRoot, request.runId).catch(
+            () => undefined,
+          );
+        }
         if (reserved) {
           reserved = false;
           deps.store.releaseRunReservation(request.runId);
