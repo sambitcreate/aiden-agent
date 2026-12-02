@@ -270,7 +270,7 @@ export function ContextBreakdown({
   pressure: ChatContextPressureV1;
   /** A compaction is running for this chat right now. */
   compacting?: boolean;
-  /** `card`: Quick View's narrow column. `panel`: the Context tool, with the square grid beside the bars. */
+  /** `card`: Quick View's inset body. `panel`: the Context tool's padded card, with the larger hero figure. */
   layout?: "card" | "panel";
   /** Clock seed for the prompt cache countdown; defaults to the current time. */
   now?: number;
@@ -340,27 +340,12 @@ export function ContextBreakdown({
 
   return (
     <div className={cn(panel ? "" : "px-2.5 pt-0.5 pb-2")}>
-      {panel ? (
-        <div className="flex flex-wrap items-start gap-x-6 gap-y-4">
-          <div className="flex w-full max-w-44 shrink-0 flex-col gap-1.5">
-            <ContextTiles pressure={pressure} columns={10} />
-            {caption}
-          </div>
-          <div className="min-w-52 flex-1">
-            {headline}
-            <div className="mt-4">{legend}</div>
-          </div>
-        </div>
-      ) : (
-        <>
-          {headline}
-          <div className="mt-3 mb-1.5">
-            <ContextTiles pressure={pressure} columns={20} />
-          </div>
-          <div className="mb-3">{caption}</div>
-          {legend}
-        </>
-      )}
+      {headline}
+      <div className="mt-3 mb-1.5">
+        <ContextTiles pressure={pressure} columns={20} />
+      </div>
+      <div className="mb-3">{caption}</div>
+      {legend}
 
       {deferred.map((entry) => (
         <DeferredFold key={`fold-${entry.id}`} deferred={entry} />
