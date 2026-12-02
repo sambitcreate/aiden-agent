@@ -1,14 +1,14 @@
-import { ipcMain } from "../platform.js";
 import { stopAllPiCacheWarmers } from "./pi-cache-warming.js";
 import { publishAppControlsChanged } from "./app-controls-events-main.js";
-import { AppearancePreviewState } from "./appearance-preview-core.js";
+import { appearanceEvents, appearancePreview } from "./appearance-events-main.js";
 import { normalizeAppearanceConfig } from "../../renderer/shared/appearance.js";
 import { skillRegistry } from "./skill-registry-main.js";
 import { invalidateBotRuntimeInventoryAuthority } from "./bot-runtime-inventory-lease.js";
 import { createSettingsApplicationEffects } from "./settings-application-effects-core.js";
 
+export { appearanceEvents, appearancePreview };
+
 /** Same preview ordering and side effects for Settings, chat and paired-device writes. */
-export const appearancePreview = new AppearancePreviewState();
 export const applySettingsEffects = createSettingsApplicationEffects({
   invalidateSkills: () => skillRegistry.invalidate(),
   revokeBotSkills: () => invalidateBotRuntimeInventoryAuthority("skill_configuration"),
@@ -41,9 +41,6 @@ export const applySettingsEffects = createSettingsApplicationEffects({
     await recheckPhoneLiveVoiceCalls();
   },
   publishAppearance: (saved) =>
-    ipcMain.broadcast(
-      "settings:appearance-changed",
-      appearancePreview.persisted(normalizeAppearanceConfig(saved.appearance)),
-    ),
+    appearanceEvents.persisted(normalizeAppearanceConfig(saved.appearance)),
   publishControls: publishAppControlsChanged,
 });

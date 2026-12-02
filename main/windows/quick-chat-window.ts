@@ -203,11 +203,6 @@ async function ensureQuickChat(): Promise<{ window: BrowserWindow; created: bool
   return { window: quickChatWindow, created: true };
 }
 
-/** Pre-warm the hidden Quick Chat window after app startup so the first hotkey feels instant. */
-export async function prepareQuickChat(): Promise<boolean> {
-  return (await ensureQuickChat()).created;
-}
-
 export function isQuickChatVisible(): boolean {
   return Boolean(quickChatWindow && !quickChatWindow.isDestroyed() && quickChatWindow.isVisible());
 }

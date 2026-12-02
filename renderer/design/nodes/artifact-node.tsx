@@ -38,6 +38,7 @@ export function ArtifactNode({ id, data, selected }: NodeProps<DesignNode>) {
     frameId: id,
     version,
     live,
+    canvasVisible: canvas.visible,
     showing: src !== null,
     content: contentRef,
   });

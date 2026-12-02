@@ -30,6 +30,7 @@ function live(
     selected?: string[];
     entered?: string | null;
     previous?: Iterable<string>;
+    visible?: boolean;
   } = {},
 ) {
   return selectLiveFrames({
@@ -39,6 +40,7 @@ function live(
     selected: new Set(options.selected ?? []),
     entered: options.entered ?? null,
     previous: new Set(options.previous ?? none),
+    visible: options.visible,
   });
 }
 
@@ -197,4 +199,9 @@ test("zoom scales the on-screen area and the view in canvas coordinates", () => 
   // At zoom 0.5 the 1000 x 800 view shows canvas 0..2000 x 0..1600.
   const frames = [file("in", 1700, 1300), file("out", 2100, 0)];
   assert.deepEqual(sorted(live(frames, { viewport: { x: 0, y: 0, zoom: 0.5 } })), ["in"]);
+});
+
+test("while hidden, no frame stays live — not even selected or entered frames", () => {
+  const frames = [file("a", 0, 0), file("b", 300, 0)];
+  assert.deepEqual(sorted(live(frames, { selected: ["a"], entered: "b", visible: false })), []);
 });

@@ -48,7 +48,7 @@ export function DesignCanvasRegion({
     >
       <React.Suspense fallback={<DesignCanvasLoading />}>
         {/* Each chat has its own canvas, so its tool and viewport never carry over. */}
-        <DesignCanvas key={chatId} chatId={chatId} />
+        <DesignCanvas key={chatId} chatId={chatId} visible={!hidden} />
       </React.Suspense>
     </section>
   );

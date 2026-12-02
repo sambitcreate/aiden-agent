@@ -429,3 +429,28 @@ test("the preview cache keeps the visuals used most recently and fetches an evic
   render(<HtmlArtifactFrame chatId="chat-lru" artifact={unseen} />);
   assert.equal(fetches(), before + 1);
 });
+
+test("settled inline visual enables offscreen containment with its measured height and disables it when expanded", async () => {
+  const visual = artifact("Contained");
+  const view = render(<HtmlArtifactFrame chatId="chat-1" artifact={visual} />);
+  const box = () => view.container.querySelector<HTMLElement>("[data-inline-visual-frame]")!;
+  assert.equal(box().hasAttribute("data-offscreen-contain"), false);
+
+  const guest = attachGuest(await waitForFrame(view.container));
+  postFrom(guest, { type: GENERATIVE_UI_RESIZE_MESSAGE, height: 420 });
+
+  assert.equal(box().getAttribute("data-offscreen-contain"), "true");
+  assert.equal(box().style.height, "420px");
+  assert.equal(box().style.getPropertyValue("--inline-visual-intrinsic-height"), "420px");
+
+  const section = view.container.querySelector("section") as HTMLElement & {
+    showPopover?: () => void;
+    hidePopover?: () => void;
+  };
+  section.showPopover = () => {};
+  section.hidePopover = () => {};
+  await act(async () => {
+    screen.getByRole("button", { name: `Expand ${visual.title}` }).click();
+  });
+  assert.equal(box().hasAttribute("data-offscreen-contain"), false);
+});

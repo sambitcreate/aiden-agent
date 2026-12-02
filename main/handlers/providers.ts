@@ -36,6 +36,7 @@ import {
   forwardCodexProviderStatusChanges,
 } from "../services/provider-list-core.js";
 import {
+  appearanceEvents,
   appearancePreview,
   applySettingsEffects,
 } from "../services/settings-application-effects.js";
@@ -290,9 +291,7 @@ export function registerProviderHandlers(): void {
     return appearancePreview.snapshot(normalizeAppearanceConfig(settings.appearance));
   });
   ipcMain.handle("settings:previewAppearance", async (_event, value: unknown) => {
-    const appearance = appearancePreview.preview(parseAppearanceConfig(value));
-    ipcMain.broadcast("settings:appearance-changed", appearance);
-    return appearance;
+    return appearanceEvents.preview(parseAppearanceConfig(value));
   });
   ipcMain.handle(
     "settings:setGoogleThinking",
