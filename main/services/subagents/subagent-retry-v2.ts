@@ -81,6 +81,7 @@ export interface SubagentRetryPreparationDependenciesV2 {
       snapshot: SubagentRunSnapshotV2,
       manifest: NativeSubagentPrivateRunManifestV2,
     ): Promise<unknown>;
+    getAcceptanceRecord?(runId: string): Promise<unknown>;
   };
   control: Pick<SubagentControlMainV2, "update">;
   getChat(chatId: string): Promise<SubagentRetryChatRecord | null>;
@@ -214,6 +215,14 @@ export function createSubagentRetryPreparationAdapterV2(
     const { source } = request;
     if (source.execution !== "foreground" || source.depth !== 1) {
       throw new Error("Subagent retry is only available for depth-1 foreground runs.");
+    }
+    if (
+      source.acceptanceStatus !== undefined ||
+      (await deps.store.getAcceptanceRecord?.(source.runId)) != null
+    ) {
+      throw new Error(
+        "Cannot retry this helper because its original acceptance gate specification is no longer available. Launch a new subagent with the gate instead.",
+      );
     }
 
     const chat = await deps.getChat(source.chatId);

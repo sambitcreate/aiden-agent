@@ -686,7 +686,10 @@ function formatResults(
 ): string {
   const sections = results.map((result, index) => {
     const hasValidStructured =
-      result.structuredOutputStatus === "valid" && result.structuredOutput !== undefined;
+      result.status === "completed" &&
+      result.acceptanceStatus !== "rejected" &&
+      result.structuredOutputStatus === "valid" &&
+      result.structuredOutput !== undefined;
     const baseLines = [
       `## ${index + 1}. ${normalizeSubagentModelText(result.label)}`,
       `Role: ${result.role}`,
@@ -1897,6 +1900,21 @@ export class SubagentSupervisor {
       ): Promise<SubagentTaskResult> => {
         const identity = identities[index]!;
         const preparedRun = preparedRuns.get(identity.runId);
+        const effectiveCaps = effectiveSubagentTaskCapabilities(request, task);
+        const acceptancePolicy = resolveSubagentAcceptancePolicy({
+          role: task.role,
+          execution: "foreground",
+          capabilities: preparedRun?.authority?.capabilities ?? effectiveCaps,
+          spec: task.acceptance,
+          enabled: allowAcceptanceGates,
+        });
+        const shouldRunForegroundAcceptance =
+          (acceptancePolicy.mode !== "none" || acceptancePolicy.reviewRequired) &&
+          (acceptancePolicy.explicit ||
+            Boolean(preparedRun?.acceptanceHostShell || this.input.runAcceptanceReviewer));
+        const acceptanceAttestationRequired =
+          shouldRunForegroundAcceptance &&
+          (acceptancePolicy.mode === "attested" || acceptancePolicy.mode === "checked");
         // Set when the child's own completed report arrived before any stop
         // other than user guidance reached it.
         let completedBeforeStop = false;
@@ -2017,6 +2035,7 @@ export class SubagentSupervisor {
                 ),
               },
               request: task,
+              ...(acceptanceAttestationRequired ? { acceptanceAttestationRequired: true } : {}),
               signal: childSignals[index],
               policy: {
                 deadlineMs: dispatchDeadlineMs,
@@ -2363,18 +2382,6 @@ export class SubagentSupervisor {
               }
             : result;
         let finalResult = rawFinalResult;
-        const effectiveCaps = effectiveSubagentTaskCapabilities(request, task);
-        const acceptancePolicy = resolveSubagentAcceptancePolicy({
-          role: task.role,
-          execution: "foreground",
-          capabilities: preparedRun?.authority?.capabilities ?? effectiveCaps,
-          spec: task.acceptance,
-          enabled: allowAcceptanceGates,
-        });
-        const shouldRunForegroundAcceptance =
-          (acceptancePolicy.mode !== "none" || acceptancePolicy.reviewRequired) &&
-          (acceptancePolicy.explicit ||
-            Boolean(preparedRun?.acceptanceHostShell || this.input.runAcceptanceReviewer));
         if (shouldRunForegroundAcceptance) {
           preparedRun?.recordAcceptanceProgress?.({ policyDigest: acceptancePolicy.policyDigest });
           const fallbackAuthority: SubagentAuthorityV2 | undefined = preparedRun?.authority;

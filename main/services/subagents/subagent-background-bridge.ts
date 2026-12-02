@@ -823,23 +823,28 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
                             randomUUID: allocateUuid,
                           });
                         },
-                        acceptanceHostShell: {
-                          workspace: entry.effectiveWorkspace,
-                          parentPermission: effectivePermission,
-                          ledger,
-                          journal: input.store!,
-                          currentAuthority: () => entry.authority,
-                          currentWorkspace: liveWorkspaceForRun,
-                          validateWorkspace: validateWorkspaceForRun,
-                          requestApproval: wrappedRequestApproval,
-                          preGrantedShellRunGrant: entry.runGrants.shellRunGrant,
-                          binary: input.shellBinary,
-                          registry: input.workspaceOperationRegistry,
-                          now,
-                          randomUUID: allocateUuid,
-                        },
                       }
                     : {}),
+                }
+              : {}),
+            ...(input.shellBinary && input.store?.selection === "v2"
+              ? {
+                  acceptanceHostShell: {
+                    workspace: entry.effectiveWorkspace,
+                    parentPermission: effectivePermission,
+                    ledger,
+                    journal: input.store,
+                    currentAuthority: () => entry.authority,
+                    currentWorkspace: liveWorkspaceForRun,
+                    validateWorkspace: validateWorkspaceForRun,
+                    requestApproval:
+                      wrappedRequestApproval ?? (async () => false),
+                    preGrantedShellRunGrant: entry.runGrants.shellRunGrant,
+                    binary: input.shellBinary,
+                    registry: input.workspaceOperationRegistry,
+                    now,
+                    randomUUID: allocateUuid,
+                  },
                 }
               : {}),
           },
@@ -1030,6 +1035,81 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
       ...(target.worktreeSummary ? { worktreeSummary: target.worktreeSummary } : {}),
     };
 
+    const detachedWorktreeRecord =
+      target.hasAllocatedWorktree && input.worktreeManager
+        ? await input.worktreeManager.getRecord(runId)
+        : undefined;
+    const validDetachedWorktree =
+      detachedWorktreeRecord &&
+      detachedWorktreeRecord.managedWorktree.worktreePath === target.workspaceRoot
+        ? detachedWorktreeRecord
+        : undefined;
+    // Never spoof folderPath when no matching managed worktree record exists:
+    // keep liveWorkspace / currentParent unchanged so runHostVerifyCommand fails
+    // closed if workspace.folderPath !== target.workspaceRoot.
+    const detachedEffectiveWorkspace: Workspace = validDetachedWorktree
+      ? {
+          ...liveWorkspace,
+          folderPath: validDetachedWorktree.managedWorktree.worktreePath,
+          managedWorktree: { ...validDetachedWorktree.managedWorktree },
+        }
+      : liveWorkspace;
+    const detachedLedger = new SubagentApprovalLedgerV2(now);
+    let detachedNeedsAttentionHooks: BackgroundSubagentNeedsAttentionHooksV2 | undefined;
+    const detachedRequestApproval = input.requestApproval
+      ? wrapBackgroundNeedsAttentionApproval({
+          requestApproval: input.requestApproval,
+          onNeedsAttention: async (activity) => {
+            await detachedNeedsAttentionHooks?.markNeedsAttention(activity);
+          },
+          onResumed: async () => {
+            await detachedNeedsAttentionHooks?.resumeFromNeedsAttention();
+          },
+          withoutInferenceLease: async <T>(operation: () => Promise<T>): Promise<T> =>
+            detachedNeedsAttentionHooks
+              ? detachedNeedsAttentionHooks.withoutInferenceLease(operation)
+              : operation(),
+          pauseDeadline: () => {
+            detachedNeedsAttentionHooks?.pauseDeadline();
+          },
+          resumeDeadline: () => {
+            detachedNeedsAttentionHooks?.resumeDeadline();
+          },
+          timeoutMs: SUBAGENT_BACKGROUND_APPROVAL_WINDOW_MS,
+        })
+      : undefined;
+    const detachedLiveWorkspaceForRun = async (
+      workspaceId: string,
+    ): Promise<Workspace | undefined> => {
+      if (!input.currentWorkspace) return detachedEffectiveWorkspace;
+      const currentParent = await input.currentWorkspace(workspaceId);
+      if (!currentParent) return undefined;
+      if (validDetachedWorktree) {
+        return {
+          ...currentParent,
+          folderPath: validDetachedWorktree.managedWorktree.worktreePath,
+          managedWorktree: { ...validDetachedWorktree.managedWorktree },
+        };
+      }
+      return currentParent;
+    };
+    const detachedValidateWorkspaceForRun = async (candidate: Workspace): Promise<void> => {
+      if (validDetachedWorktree && input.worktreeManager) {
+        await input.worktreeManager.validateAllocatedWorktree(candidate);
+        if (input.validateWorkspace && input.currentWorkspace) {
+          const currentParent = await input.currentWorkspace(candidate.id);
+          if (!currentParent) {
+            throw new Error("Subagent parent workspace is no longer available.");
+          }
+          await input.validateWorkspace(currentParent);
+        }
+        return;
+      }
+      if (input.validateWorkspace) {
+        await input.validateWorkspace(candidate);
+      }
+    };
+
     try {
       await input.backgroundRuntime.launch({
         prepared: {
@@ -1051,6 +1131,27 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           inheritedCeiling: input.inheritedCeiling,
           request: target.task,
           hasAllocatedWorktree: target.hasAllocatedWorktree,
+          bindNeedsAttentionHooks: (hooks) => {
+            detachedNeedsAttentionHooks = hooks;
+          },
+          ...(input.shellBinary && input.store?.selection === "v2"
+            ? {
+                acceptanceHostShell: {
+                  workspace: detachedEffectiveWorkspace,
+                  parentPermission: effectivePermission,
+                  ledger: detachedLedger,
+                  journal: input.store,
+                  currentAuthority: () => detachedAuthority,
+                  currentWorkspace: detachedLiveWorkspaceForRun,
+                  validateWorkspace: detachedValidateWorkspaceForRun,
+                  requestApproval: detachedRequestApproval ?? (async () => false),
+                  binary: input.shellBinary,
+                  registry: input.workspaceOperationRegistry,
+                  now,
+                  randomUUID: allocateUuid,
+                },
+              }
+            : {}),
           detachedRunner: {
             waitForResult: target.waitForResult,
             steer: target.steer,

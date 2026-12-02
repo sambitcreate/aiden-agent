@@ -138,6 +138,12 @@ export const backgroundSubagentMain = createBackgroundSubagentRuntimeV2({
     backgroundSubagentNoticesMain.postEscalationNotice(notice).then(() => undefined),
   runChild: runProductionSubagentChild,
   runAcceptanceReviewer: async (input) => {
+    const liveWorkspace = await configStore.getWorkspace(input.authority.workspaceId);
+    if (!liveWorkspace || liveWorkspace.permission === "none") {
+      throw new Error(
+        "Workspace access has been revoked; acceptance reviewer cannot inspect files.",
+      );
+    }
     const fresh = createFreshSubagentContext({
       chatId: input.authority.chatId,
       generationId: input.authority.generationId,
@@ -155,10 +161,12 @@ export const backgroundSubagentMain = createBackgroundSubagentRuntimeV2({
       runtime: input.runtime,
       thinkingLevel: input.thinkingLevel,
       workspaceRoot: input.workspaceRoot,
-      permission: "none",
+      // Reviewer role + read-only V2 authority lock writes/shell/web/MCP/delegation off;
+      // "ask" exposes only the read tools in inheritedCeiling while respecting live access.
+      permission: "ask",
       inheritedCeiling: input.inheritedCeiling,
       v2Authority: input.authority,
-      currentV2Authority: () => input.authority,
+      currentV2Authority: () => (input.signal.aborted ? undefined : input.authority),
       context: {
         mode: fresh.mode,
         revisionHash: fresh.revisionHash,

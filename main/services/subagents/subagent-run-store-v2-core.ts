@@ -344,7 +344,8 @@ function manifestProgressesValidly(
   return (
     existingStatus === undefined &&
     nextStatus !== undefined &&
-    existing.outputSchemaDigest !== undefined &&
+    (existing.outputSchemaDigest !== undefined ||
+      existing.acceptancePolicyDigest !== undefined) &&
     nextIsTerminal
   );
 }

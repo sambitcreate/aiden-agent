@@ -24,6 +24,7 @@ import { createSubagentTool } from "./subagent-tool.js";
 import { SubagentApprovalLedgerV2, SubagentRunGrantV2 } from "./approval-v2.js";
 import { createSubagentAuthorityV2, type SubagentAuthorityV2 } from "./authority-v2.js";
 import { createSubagentRunStoreV2 } from "./subagent-run-store-v2-core.js";
+import { createSubagentRunStoreDispatcher } from "./subagent-run-store-dispatcher.js";
 import type { SubagentRunStoreStorage } from "./subagent-run-store-io.js";
 import {
   type BackgroundSubagentRunV2,
@@ -32,6 +33,13 @@ import {
 import { createBackgroundSubagentRuntimeV2 } from "./background-subagent-runtime-core.js";
 import { createBackgroundRetryResumeAdapter } from "./background-retry-resume-v2.js";
 import { buildSubagentNoticeText } from "./background-subagent-notices.js";
+import { createSubagentBackgroundBridge } from "./subagent-background-bridge.js";
+import { createForegroundSubagentPersistenceV2 } from "./subagent-foreground-persistence-v2.js";
+import { SubagentEventProjector } from "./subagent-event-projector.js";
+import { createSubagentRetryPreparationAdapterV2 } from "./subagent-retry-v2.js";
+import { buildProductionSubagentChildTools } from "./subagent-tool-assembly.js";
+import { SUBAGENT_READ_TOOL_NAMES } from "./capability-profile.js";
+import { subagentRoleSystemPrompt } from "./role-catalog.js";
 import { SubagentSupervisor } from "./subagent-supervisor-core.js";
 import { subagentWorkspaceRevisionV2 } from "./subagent-workspace-write.js";
 import type { ResolvedModelRuntime } from "../model-runtime-core.js";
@@ -1203,6 +1211,810 @@ test("foreground supervisor enforces checked attestation and tool schema stays p
         }),
       /unavailable/iu,
     );
+  } finally {
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test("Round 2 security fixes: reviewer read-only tools, live runtime revocation mid-approval, detached/Full bridge host shell, and workspace folderPath mismatch", async () => {
+  const wsDir = makeTempDir("aiden-acc-sec2-");
+  const otherDir = makeTempDir("aiden-acc-sec2-other-");
+  const runtimeModel = makeTestRuntime();
+  try {
+    const ws = makeWorkspace(wsDir, "full");
+
+    // Security #1: buildProductionSubagentChildTools with reviewer authority + permission: "ask"
+    // exposes ONLY the 4 read tools (zero write/shell/web/MCP/delegation), while "none" exposes [].
+    let capturedReviewerAuthority: SubagentAuthorityV2 | undefined;
+    const revPolicy = resolveSubagentAcceptancePolicy({
+      role: "implementer",
+      execution: "background",
+      capabilities: { workspaceWrite: true, shell: true },
+      enabled: true,
+    });
+    await evaluateSubagentAcceptanceGate({
+      policy: revPolicy,
+      authority: makeAuthority(ws, { runId: "run-sec1-tools" }),
+      childId: "child-sec1",
+      childLabel: "Edit",
+      originalTask: "Edit",
+      childResult: makeChildResult(),
+      workspaceRoot: wsDir,
+      runtime: runtimeModel,
+      thinkingLevel: "low",
+      signal: new AbortController().signal,
+      runReviewer: async (dispatch) => {
+        capturedReviewerAuthority = dispatch.authority;
+        return makeChildResult({
+          role: "reviewer",
+          status: "completed",
+          structuredOutputStatus: "valid",
+          structuredOutput: { verdict: "approve", summary: "OK", blockers: [] },
+        });
+      },
+      isEnabled: () => true,
+    });
+    assert.ok(capturedReviewerAuthority);
+    const dummyHosts = {
+      webHost: {
+        search: async () => {
+          throw new Error("web should not be exposed to reviewer");
+        },
+      },
+      mcpHost: {
+        callTool: async () => {
+          throw new Error("mcp should not be exposed to reviewer");
+        },
+      },
+    } as unknown as Parameters<typeof buildProductionSubagentChildTools>[1];
+    const assembledAsk = await buildProductionSubagentChildTools(
+      {
+        role: "reviewer",
+        workspaceRoot: wsDir,
+        permission: "ask",
+        inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,
+        authority: capturedReviewerAuthority,
+        currentAuthority: () => capturedReviewerAuthority,
+      },
+      dummyHosts,
+    );
+    assert.deepEqual(
+      assembledAsk.tools.map((t) => t.name).sort(),
+      ["glob", "grep", "list_dir", "read_file"],
+    );
+    assert.equal(assembledAsk.workspaceWriteApprovalBindings.length, 0);
+    assert.equal(assembledAsk.shellApprovalBindings.length, 0);
+    assert.equal(assembledAsk.outboundApprovalBindings.length, 0);
+    assert.equal(assembledAsk.mcpMutationApprovalBindings.length, 0);
+    const assembledNone = await buildProductionSubagentChildTools(
+      {
+        role: "reviewer",
+        workspaceRoot: wsDir,
+        permission: "none",
+        inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,
+        authority: capturedReviewerAuthority,
+        currentAuthority: () => capturedReviewerAuthority,
+      },
+      dummyHosts,
+    );
+    assert.deepEqual(assembledNone.tools, []);
+
+    // Security #4: workspace.folderPath !== workspaceRoot fails closed before approval/dispatch.
+    const mismatchedWs = makeWorkspace(otherDir, "ask");
+    const mismatchAuth = makeAuthority(mismatchedWs, { runId: "run-sec4-mismatch", execution: "foreground" });
+    let mismatchRan = false;
+    const mismatchShell = makeHostShell({
+      workspace: mismatchedWs,
+      authority: mismatchAuth,
+      approveShell: true,
+      runShell: async () => {
+        mismatchRan = true;
+        return { outcome: "exited", exitCode: 0, stdout: "", stderr: "", cleanupConfirmed: true };
+      },
+    });
+    const gateSpec = parseSubagentAcceptanceInput(undefined, "echo ok", {
+      allowAcceptanceGates: true,
+    })!;
+    const gatePolicy = resolveSubagentAcceptancePolicy({
+      role: "implementer",
+      execution: "foreground",
+      capabilities: { workspaceWrite: true, shell: true },
+      spec: gateSpec,
+      enabled: true,
+    });
+    const mismatchOutcome = await evaluateSubagentAcceptanceGate({
+      policy: gatePolicy,
+      authority: mismatchAuth,
+      childId: "child-sec4",
+      childLabel: "Mismatch",
+      originalTask: "Edit",
+      childResult: makeChildResult(),
+      workspaceRoot: wsDir, // deliberately differs from mismatchedWs.folderPath (otherDir)
+      runtime: runtimeModel,
+      thinkingLevel: "low",
+      signal: new AbortController().signal,
+      hostShell: mismatchShell.deps,
+      isEnabled: () => true,
+      isShellEnabled: () => true,
+    });
+    assert.equal(mismatchOutcome.status, "rejected");
+    assert.equal(mismatchShell.approvalRequests.length, 0);
+    assert.equal(mismatchRan, false);
+
+    // Security #2: Background runtime wraps acceptanceHostShell.currentAuthority with live
+    // activeAuthorities revocation so stopping mid-approval blocks shell dispatch even when
+    // the underlying closure returns the stale authority.
+    const askWs = makeWorkspace(wsDir, "ask");
+    const revokeAuth = makeAuthority(askWs, { runId: "run-sec2-revoke" });
+    let resolvePendingApproval: ((allowed: boolean) => void) | undefined;
+    let approvalOpenedResolve: (() => void) | undefined;
+    const approvalOpened = new Promise<void>((resolve) => {
+      approvalOpenedResolve = resolve;
+    });
+    let shellDispatchedAfterRevoke = false;
+    const revokeHostShell = makeHostShell({
+      workspace: askWs,
+      authority: revokeAuth,
+      runShell: async () => {
+        shellDispatchedAfterRevoke = true;
+        return { outcome: "exited", exitCode: 0, stdout: "", stderr: "", cleanupConfirmed: true };
+      },
+    });
+    const revokeHostShellDeps: SubagentAcceptanceHostShellDependencies = {
+      ...revokeHostShell.deps,
+      requestApproval: async () => {
+        approvalOpenedResolve?.();
+        return new Promise<boolean>((resolve) => {
+          resolvePendingApproval = resolve;
+        });
+      },
+    };
+    let revokeSettledResolve: ((run: BackgroundSubagentRunV2) => void) | undefined;
+    const revokeSettled = new Promise<BackgroundSubagentRunV2>((resolve) => {
+      revokeSettledResolve = resolve;
+    });
+    const revokeRuntime = createBackgroundSubagentRuntimeV2({
+      store: { selection: "v2", background: new MemoryBackgroundStore() },
+      onTerminal: (run) => revokeSettledResolve?.(run),
+      runChild: async () => makeChildResult(),
+    });
+    const gateNoReview = parseSubagentAcceptanceInput(
+      { mode: "verified", verify: { command: "echo ok", timeoutMs: 5_000 }, reviewRequired: false },
+      undefined,
+      { allowAcceptanceGates: true },
+    )!;
+    await revokeRuntime.launch({
+      prepared: {
+        authority: revokeAuth,
+        snapshot: makeSnapshotV2({
+          runId: "run-sec2-revoke",
+          state: "queued",
+          revision: 1,
+          milestones: [],
+        }),
+        task: "Edit gated",
+        groupId: "group-sec2",
+      },
+      execution: {
+        runtime: runtimeModel,
+        thinkingLevel: "low",
+        workspaceRoot: wsDir,
+        permission: "ask",
+        inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,
+        request: {
+          role: "implementer",
+          label: "Revoke mid-approval",
+          task: "Edit gated",
+          acceptance: gateNoReview,
+        },
+        acceptanceHostShell: revokeHostShellDeps,
+      },
+    });
+    await approvalOpened;
+    // Stop/revoke while approval is pending, then resolve approval as true.
+    await revokeRuntime.stopForChat({ chatId: "chat-acc", workspaceId: askWs.id }, "run-sec2-revoke");
+    resolvePendingApproval?.(true);
+    const revokedRun = await revokeSettled;
+    assert.equal(shellDispatchedAfterRevoke, false);
+    assert.notEqual(revokedRun.snapshot.state, "completed");
+    await revokeRuntime.shutdown();
+
+    // Security #3: Detaching a foreground `gate` run into background wires acceptanceHostShell
+    // even in Full-mode without requestApproval, AND normal Full-mode bridge launches wire it too.
+    const storage = new MemoryFileStorage();
+    storage.seed({
+      version: 2,
+      storeRevision: 1,
+      migration: {
+        status: "committed",
+        adapterVersion: 1,
+        source: "missing",
+        sourceGeneration: "missing",
+        sourceSha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        migratedAt: 1,
+      },
+      snapshots: [],
+      manifests: [],
+      approvals: [],
+      effects: [],
+      backgroundRuns: [],
+      acceptanceRecords: [],
+      pendingChatDeletions: [],
+      deletionTransactions: [],
+    });
+    const v2Store = createSubagentRunStoreV2(async () => wsDir, {
+      storageFactory: () => storage,
+    });
+    await v2Store.initialize();
+    const dispatcher = createSubagentRunStoreDispatcher({
+      selection: "v2",
+      prepareV2: async () => {},
+      checkpointV1Mutation: async () => {},
+      v1: {} as never,
+      v2: v2Store,
+    });
+    await dispatcher.initialize();
+    let capturedDetachedHostShell: SubagentAcceptanceHostShellDependencies | undefined;
+    let capturedLaunchedHostShell: SubagentAcceptanceHostShellDependencies | undefined;
+    const fakeBgRuntime = {
+      launch: async (launchInput: { execution: { acceptanceHostShell?: SubagentAcceptanceHostShellDependencies; detachedRunner?: unknown }; prepared: { snapshot: SubagentRunSnapshotV2 } }) => {
+        if (launchInput.execution.detachedRunner) {
+          capturedDetachedHostShell = launchInput.execution.acceptanceHostShell;
+        } else {
+          capturedLaunchedHostShell = launchInput.execution.acceptanceHostShell;
+        }
+        return {
+          accepted: true as const,
+          runId: launchInput.prepared.snapshot.runId,
+          revision: 1,
+          state: "queued" as const,
+        };
+      },
+      listRunsForChat: async () => [],
+      getRun: async () => null,
+      waitForRuns: async () => ({ settled: [], pending: [], timedOut: false }),
+    } as unknown as Parameters<typeof createSubagentBackgroundBridge>[0]["backgroundRuntime"];
+
+    const fullBridge = createSubagentBackgroundBridge({
+      store: dispatcher,
+      generationId: "gen-sec3",
+      chatId: "chat-acc",
+      workspace: ws,
+      runtime: runtimeModel,
+      thinkingLevel: "low",
+      ownerDocumentId: "doc-sec3",
+      permission: "full",
+      writeEnabled: true,
+      shellEnabled: true,
+      shellBinary: "/bin/sh",
+      // Deliberately omit requestApproval to verify Full-mode bridge still wires acceptanceHostShell.
+      inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,
+      currentWorkspace: async () => ws,
+      chatExists: async () => true,
+      backgroundRuntime: fakeBgRuntime,
+      detachForegroundRun: (runId) =>
+        runId === "run-fg-gate"
+          ? {
+              runId: "run-fg-gate",
+              groupId: "group-fg-gate",
+              authority: makeAuthority(ws, { runId: "run-fg-gate", execution: "foreground" }),
+              task: {
+                role: "implementer",
+                label: "Detached Gate",
+                task: "Edit and verify",
+                acceptance: gateNoReview,
+              },
+              runtime: runtimeModel,
+              thinkingLevel: "low",
+              workspaceRoot: wsDir,
+              hasAllocatedWorktree: false,
+              hasUpfrontBackgroundGrants: true,
+              waitForResult: async () => makeChildResult(),
+              cancel: () => {},
+              markDetached: () => {},
+            }
+          : undefined,
+    });
+    await fullBridge.detachRun("run-fg-gate");
+    assert.ok(capturedDetachedHostShell, "detached foreground gate run must receive acceptanceHostShell");
+    assert.equal(capturedDetachedHostShell.workspace.folderPath, wsDir);
+
+    // Detached run without a worktree record must NOT spoof folderPath when target.workspaceRoot drifts.
+    let capturedDriftedHostShell: SubagentAcceptanceHostShellDependencies | undefined;
+    const driftedBridge = createSubagentBackgroundBridge({
+      store: dispatcher,
+      generationId: "gen-sec3-drift",
+      chatId: "chat-acc",
+      workspace: ws,
+      runtime: runtimeModel,
+      thinkingLevel: "low",
+      ownerDocumentId: "doc-sec3",
+      permission: "full",
+      writeEnabled: true,
+      shellEnabled: true,
+      shellBinary: "/bin/sh",
+      inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,
+      currentWorkspace: async () => ws,
+      chatExists: async () => true,
+      backgroundRuntime: {
+        ...fakeBgRuntime,
+        launch: async (launchInput: { execution: { acceptanceHostShell?: SubagentAcceptanceHostShellDependencies }; prepared: { snapshot: SubagentRunSnapshotV2 } }) => {
+          capturedDriftedHostShell = launchInput.execution.acceptanceHostShell;
+          return {
+            accepted: true as const,
+            runId: launchInput.prepared.snapshot.runId,
+            revision: 1,
+            state: "queued" as const,
+          };
+        },
+      } as unknown as Parameters<typeof createSubagentBackgroundBridge>[0]["backgroundRuntime"],
+      detachForegroundRun: (runId) =>
+        runId === "run-fg-drift"
+          ? {
+              runId: "run-fg-drift",
+              groupId: "group-fg-drift",
+              authority: makeAuthority(ws, { runId: "run-fg-drift", execution: "foreground" }),
+              task: {
+                role: "implementer",
+                label: "Drifted Detach",
+                task: "Edit",
+                acceptance: gateNoReview,
+              },
+              runtime: runtimeModel,
+              thinkingLevel: "low",
+              workspaceRoot: otherDir, // differs from ws.folderPath (wsDir) with no worktree record
+              hasAllocatedWorktree: false,
+              hasUpfrontBackgroundGrants: true,
+              waitForResult: async () => makeChildResult(),
+              cancel: () => {},
+              markDetached: () => {},
+            }
+          : undefined,
+    });
+    await driftedBridge.detachRun("run-fg-drift");
+    assert.ok(capturedDriftedHostShell);
+    // folderPath stays wsDir (unspoofed), so runHostVerifyCommand fails closed against workspaceRoot=otherDir.
+    assert.equal(capturedDriftedHostShell.workspace.folderPath, wsDir);
+    assert.equal((await capturedDriftedHostShell.currentWorkspace(ws.id))?.folderPath, wsDir);
+
+    await fullBridge.launchBackgroundBatch({
+      groupId: "group-full-bg",
+      request: {
+        execution: "background",
+        context: "fresh",
+        tasks: [
+          {
+            role: "implementer",
+            label: "Full BG Gate",
+            task: "Edit and verify",
+            acceptance: gateNoReview,
+          },
+        ],
+      },
+      identities: [{ runId: "run-full-bg-1", childId: "child-full-bg-1", groupId: "group-full-bg" }],
+    });
+    assert.ok(capturedLaunchedHostShell, "Full-mode background launch without requestApproval must receive acceptanceHostShell");
+  } finally {
+    fs.rmSync(wsDir, { recursive: true, force: true });
+    fs.rmSync(otherDir, { recursive: true, force: true });
+  }
+});
+
+test("Round 2 blast-radius fixes: foreground/background SubagentRunStoreV2 manifest persistence with JSON host_gate, foreground attestation prompt, rejected outputSchema suppression, and foreground retry fail-closed", async () => {
+  const wsDir = makeTempDir("aiden-acc-blast2-");
+  const runtimeModel = makeTestRuntime();
+  try {
+    const ws = makeWorkspace(wsDir, "full");
+    const storage = new MemoryFileStorage();
+    storage.seed({
+      version: 2,
+      storeRevision: 1,
+      migration: {
+        status: "committed",
+        adapterVersion: 1,
+        source: "missing",
+        sourceGeneration: "missing",
+        sourceSha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        migratedAt: 1,
+      },
+      snapshots: [],
+      manifests: [],
+      approvals: [],
+      effects: [],
+      backgroundRuns: [],
+      acceptanceRecords: [],
+      pendingChatDeletions: [],
+      deletionTransactions: [],
+    });
+    const v2Store = createSubagentRunStoreV2(async () => wsDir, {
+      storageFactory: () => storage,
+    });
+    await v2Store.initialize();
+    const dispatcher = createSubagentRunStoreDispatcher({
+      selection: "v2",
+      prepareV2: async () => {},
+      checkpointV1Mutation: async () => {},
+      v1: {} as never,
+      v2: v2Store,
+    });
+    await dispatcher.initialize();
+
+    // Blast #1 + #2 (Foreground): Drive SubagentSupervisor + createForegroundSubagentPersistenceV2 +
+    // SubagentEventProjector + real SubagentRunStoreV2 across queued -> running -> verifying -> completed
+    // with gate: { output: "json", schema } and NO task.outputSchema.
+    const persistence = createForegroundSubagentPersistenceV2({
+      store: dispatcher,
+      generationId: "gen-blast-fg",
+      chatId: "chat-blast",
+      workspace: ws,
+      runtime: runtimeModel,
+      thinkingLevel: "low",
+      ownerDocumentId: "doc-blast",
+      permission: "full",
+      writeEnabled: true,
+      shellEnabled: true,
+      shellBinary: "/bin/sh",
+      requestApproval: async () => true,
+      currentWorkspace: async () => ws,
+      validateWorkspace: async () => {},
+    });
+    let upsertError: unknown;
+    const projector = new SubagentEventProjector({
+      generationId: "gen-blast-fg",
+      chatId: "chat-blast",
+      workspaceId: ws.id,
+      modelId: runtimeModel.model.id,
+      onSnapshot: async (snapshot) => {
+        try {
+          await persistence.upsert(snapshot);
+        } catch (err) {
+          upsertError = err;
+          throw err;
+        }
+      },
+    });
+    const fgSupervisor = new SubagentSupervisor({
+      generationId: "gen-blast-fg",
+      chatId: "chat-blast",
+      workspaceId: ws.id,
+      runtime: runtimeModel,
+      thinkingLevel: "low",
+      workspaceRoot: wsDir,
+      permission: "full",
+      inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,
+      projector,
+      allowAcceptanceGates: true,
+      prepareRun: async (prepInput) => {
+        const prepared = await persistence.prepareRun(prepInput);
+        // Stub runShell so test does not depend on shell binary while keeping full store/manifest pipeline real.
+        return {
+          ...prepared,
+          acceptanceHostShell: prepared.acceptanceHostShell
+            ? {
+                ...prepared.acceptanceHostShell,
+                runShell: async () => ({
+                  outcome: "exited",
+                  exitCode: 0,
+                  stdout: JSON.stringify({ ok: true }),
+                  stderr: "",
+                  cleanupConfirmed: true,
+                }),
+              }
+            : undefined,
+        };
+      },
+      runChild: async () => makeChildResult({ summary: "Edited cleanly" }),
+    });
+    const fgFormatted = await fgSupervisor.execute({
+      tasks: [
+        {
+          role: "implementer",
+          label: "FG JSON Gate",
+          task: "Run JSON gate without outputSchema",
+          gate: {
+            command: "node -e 'process.stdout.write(JSON.stringify({ok:true}))'",
+            timeoutMs: 10_000,
+            output: "json",
+            schema: {
+              type: "object",
+              required: ["ok"],
+              additionalProperties: false,
+              properties: { ok: { type: "boolean" } },
+            },
+          },
+        },
+      ],
+    });
+    await projector.flush();
+    assert.equal(upsertError, undefined, `SubagentRunStoreV2 upsert must not reject: ${String(upsertError)}`);
+    assert.match(fgFormatted, /Acceptance: accepted/u);
+    assert.match(fgFormatted, /Structured Output \(host_gate\): valid/u);
+    const persistedSnapshots = await v2Store.listByChat("chat-blast");
+    assert.equal(persistedSnapshots.length, 1);
+    const fgSnap = persistedSnapshots[0]!;
+    assert.equal(fgSnap.state, "completed");
+    assert.equal(fgSnap.acceptanceStatus, "accepted");
+    assert.ok(fgSnap.milestones?.includes("verifying"));
+    const rawStored = await storage.read();
+    assert.equal(rawStored.status, "data");
+    const rawDb = JSON.parse(rawStored.contents!.toString("utf8")) as {
+      manifests: Array<{
+        runId: string;
+        provenance: string;
+        outputSchemaDigest?: string;
+        acceptancePolicyDigest?: string;
+        structuredOutputStatus?: string;
+        acceptanceStatus?: string;
+      }>;
+    };
+    const fgManifest = rawDb.manifests.find((m) => m.runId === fgSnap.runId);
+    assert.ok(fgManifest && fgManifest.provenance === "v2_native");
+    assert.equal(fgManifest.outputSchemaDigest, undefined);
+    assert.ok(fgManifest.acceptancePolicyDigest);
+    assert.equal(fgManifest.structuredOutputStatus, "valid");
+    assert.equal(fgManifest.acceptanceStatus, "accepted");
+
+    // Blast #2 (Background): Persist background gate: { output: "json" } without task.outputSchema
+    // through real SubagentRunStoreV2 (asserting manifestProgressesValidly accepts structuredOutputStatus).
+    const bgAuth = makeAuthority(ws, { runId: "run-blast-bg-json", chatId: "chat-blast" });
+    const bgGateSpec = parseSubagentAcceptanceInput(
+      {
+        mode: "verified",
+        verify: {
+          command: "echo json",
+          timeoutMs: 5_000,
+          output: "json",
+          schema: {
+            type: "object",
+            required: ["ok"],
+            additionalProperties: false,
+            properties: { ok: { type: "boolean" } },
+          },
+        },
+        reviewRequired: false,
+      },
+      undefined,
+      { allowAcceptanceGates: true },
+    )!;
+    const bgHostShell = makeHostShell({
+      workspace: ws,
+      authority: bgAuth,
+      runShell: async () => ({
+        outcome: "exited",
+        exitCode: 0,
+        stdout: JSON.stringify({ ok: true }),
+        stderr: "",
+        cleanupConfirmed: true,
+      }),
+    });
+    let bgDoneResolve: ((run: BackgroundSubagentRunV2) => void) | undefined;
+    const bgDone = new Promise<BackgroundSubagentRunV2>((resolve) => {
+      bgDoneResolve = resolve;
+    });
+    const bgRuntime = createBackgroundSubagentRuntimeV2({
+      store: { selection: "v2", background: v2Store.background },
+      onTerminal: (run) => bgDoneResolve?.(run),
+      recordAcceptance: async (record) => {
+        await v2Store.upsertAcceptanceRecord(record);
+      },
+      runChild: async () => makeChildResult({ summary: "BG done" }),
+    });
+    await bgRuntime.launch({
+      prepared: {
+        authority: bgAuth,
+        snapshot: makeSnapshotV2({
+          runId: "run-blast-bg-json",
+          chatId: "chat-blast",
+          workspaceId: ws.id,
+          state: "queued",
+          revision: 1,
+          milestones: [],
+        }),
+        task: "BG JSON gate",
+        groupId: "group-blast-bg",
+      },
+      execution: {
+        runtime: runtimeModel,
+        thinkingLevel: "low",
+        workspaceRoot: wsDir,
+        permission: "full",
+        inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,
+        request: {
+          role: "implementer",
+          label: "BG JSON Gate",
+          task: "BG JSON gate",
+          acceptance: bgGateSpec,
+        },
+        acceptanceHostShell: bgHostShell.deps,
+      },
+    });
+    const bgCompleted = await bgDone;
+    assert.equal(bgCompleted.snapshot.state, "completed");
+    assert.equal(bgCompleted.snapshot.acceptanceStatus, "accepted");
+    assert.equal(bgCompleted.structuredOutputStatus, "valid");
+    assert.equal(bgCompleted.manifest.outputSchemaDigest, undefined);
+    assert.ok(bgCompleted.manifest.acceptancePolicyDigest);
+    await bgRuntime.shutdown();
+
+    // Blast #3: Foreground SubagentSupervisor passes acceptanceAttestationRequired: true for
+    // omitted acceptance and acceptance: "auto" on writers when foreground acceptance is active,
+    // and subagentRoleSystemPrompt includes ACCEPTANCE: guidance when enabled.
+    const seenAttestationFlags: boolean[] = [];
+    const attSupervisor = new SubagentSupervisor({
+      generationId: "gen-blast-att",
+      chatId: "chat-blast",
+      workspaceId: ws.id,
+      runtime: runtimeModel,
+      thinkingLevel: "low",
+      workspaceRoot: wsDir,
+      permission: "full",
+      inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,
+      allowAcceptanceGates: true,
+      prepareRun: (prepInput) => persistence.prepareRun(prepInput),
+      runChild: async (childInput) => {
+        seenAttestationFlags.push(childInput.acceptanceAttestationRequired === true);
+        return makeChildResult();
+      },
+    });
+    await attSupervisor.execute({
+      tasks: [
+        { role: "implementer", label: "Omitted Default", task: "Edit A" },
+        { role: "implementer", label: "Explicit Auto", task: "Edit B", acceptance: "auto" },
+      ],
+    });
+    assert.deepEqual(seenAttestationFlags, [true, true]);
+    const promptWithAttestation = subagentRoleSystemPrompt("implementer", {
+      workspaceRead: true,
+      workspaceWrite: true,
+      shell: true,
+      permission: "full",
+      acceptanceAttestationRequired: true,
+    });
+    assert.match(promptWithAttestation, /ACCEPTANCE:\s*passed/u);
+
+    // Blast #4: Rejected acceptance gate with outputSchema clears structuredOutput and NEVER
+    // leaks "Verified structured output (JSON)" or "Structured Output: valid".
+    const rejectedOutputSupervisor = new SubagentSupervisor({
+      generationId: "gen-blast-rej-so",
+      chatId: "chat-blast",
+      workspaceId: ws.id,
+      runtime: runtimeModel,
+      thinkingLevel: "low",
+      workspaceRoot: wsDir,
+      permission: "full",
+      inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,
+      allowAcceptanceGates: true,
+      runChild: async () =>
+        makeChildResult({
+          summary: "Edited without attestation line.",
+          structuredOutput: { ok: true },
+          structuredOutputStatus: "valid",
+        }),
+    });
+    const rejectedOutputText = await rejectedOutputSupervisor.execute({
+      tasks: [
+        {
+          role: "implementer",
+          label: "Schema + Rejected Gate",
+          task: "Edit with schema",
+          outputSchema: {
+            type: "object",
+            required: ["ok"],
+            additionalProperties: false,
+            properties: { ok: { type: "boolean" } },
+          },
+          acceptance: "checked",
+        },
+      ],
+    });
+    assert.match(rejectedOutputText, /Status: failed/u);
+    assert.match(rejectedOutputText, /Acceptance: rejected/u);
+    assert.doesNotMatch(rejectedOutputText, /Verified structured output \(JSON\)/u);
+    assert.doesNotMatch(rejectedOutputText, /Structured Output: valid/u);
+
+    // Blast #5b: Foreground retry preparation fails closed when source has acceptanceStatus or record.
+    const retryAdapter = createSubagentRetryPreparationAdapterV2({
+      store: dispatcher,
+      control: { update: () => {} } as unknown as Parameters<
+        typeof createSubagentRetryPreparationAdapterV2
+      >[0]["control"],
+      getChat: async () => ({
+        id: "chat-blast",
+        workspaceId: ws.id,
+        providerId: "openai",
+        model: "gpt-4.1-mini",
+      }),
+      getWorkspace: async () => ws,
+      validateWorkspace: async () => {},
+      resolveRuntime: async () => runtimeModel,
+      runChild: async () => makeChildResult(),
+      writeEnabled: () => true,
+      requestApproval: async () => true,
+    });
+    await assert.rejects(
+      async () =>
+        await retryAdapter({
+          source: fgSnap,
+          retryOfRunId: fgSnap.runId,
+          runId: "run-retry-blocked-1",
+          childId: "child-retry-blocked-1",
+          groupId: "group-retry-blocked-1",
+          owner: {
+            chatId: "chat-blast",
+            workspaceId: ws.id,
+            ownerDocumentId: "doc-blast",
+            authorityRevision: 1,
+          },
+        }),
+      /acceptance gate specification is no longer available/iu,
+    );
+
+    // Round 2 parity: shellEnabled: false + acceptanceGatesEnabled: true + acceptanceReviewerAvailable: true
+    // pre-populates acceptancePolicyDigest in prepareRun so SubagentEventProjector + SubagentRunStoreV2
+    // persist default foreground writer runs without manifestProgressesValidly rejection.
+    const noShellPersistence = createForegroundSubagentPersistenceV2({
+      store: dispatcher,
+      generationId: "gen-blast-noshell",
+      chatId: "chat-blast-noshell",
+      workspace: ws,
+      runtime: runtimeModel,
+      thinkingLevel: "low",
+      ownerDocumentId: "doc-blast-noshell",
+      permission: "full",
+      writeEnabled: true,
+      shellEnabled: false,
+      acceptanceGatesEnabled: true,
+      acceptanceReviewerAvailable: true,
+      requestApproval: async () => true,
+      currentWorkspace: async () => ws,
+      validateWorkspace: async () => {},
+    });
+    let noShellUpsertError: unknown;
+    const noShellProjector = new SubagentEventProjector({
+      generationId: "gen-blast-noshell",
+      chatId: "chat-blast-noshell",
+      workspaceId: ws.id,
+      modelId: runtimeModel.model.id,
+      onSnapshot: async (snapshot) => {
+        try {
+          await noShellPersistence.upsert(snapshot);
+        } catch (err) {
+          noShellUpsertError = err;
+          throw err;
+        }
+      },
+    });
+    const noShellSupervisor = new SubagentSupervisor({
+      generationId: "gen-blast-noshell",
+      chatId: "chat-blast-noshell",
+      workspaceId: ws.id,
+      runtime: runtimeModel,
+      thinkingLevel: "low",
+      workspaceRoot: wsDir,
+      permission: "full",
+      inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,
+      projector: noShellProjector,
+      allowAcceptanceGates: true,
+      runAcceptanceReviewer: async () =>
+        makeChildResult({
+          role: "reviewer",
+          status: "completed",
+          structuredOutputStatus: "valid",
+          structuredOutput: { verdict: "approve", summary: "OK", blockers: [] },
+        }),
+      prepareRun: (prepInput) => noShellPersistence.prepareRun(prepInput),
+      runChild: async () => makeChildResult(),
+    });
+    const noShellFormatted = await noShellSupervisor.execute({
+      tasks: [{ role: "implementer", label: "No-Shell Writer", task: "Edit file" }],
+    });
+    await noShellProjector.flush();
+    assert.equal(noShellUpsertError, undefined, `No-shell upsert failed: ${String(noShellUpsertError)}`);
+    assert.match(noShellFormatted, /Acceptance: accepted/u);
+    const noShellSnaps = await v2Store.listByChat("chat-blast-noshell");
+    assert.equal(noShellSnaps.length, 1);
+    assert.equal(noShellSnaps[0]?.acceptanceStatus, "accepted");
+    assert.ok(noShellSnaps[0]?.milestones?.includes("verifying"));
   } finally {
     fs.rmSync(wsDir, { recursive: true, force: true });
   }

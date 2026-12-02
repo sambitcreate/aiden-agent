@@ -240,6 +240,7 @@ async function runHostVerifyCommand(input: {
     if (
       !workspace ||
       workspace.permission === "none" ||
+      workspace.folderPath !== input.workspaceRoot ||
       subagentWorkspaceRevisionV2(workspace) !== authority.workspaceRevision
     ) {
       throw new Error("Subagent acceptance workspace changed or was revoked.");
@@ -909,9 +910,15 @@ export async function evaluateSubagentAcceptanceGate(
     });
     await input.onAcceptanceStatus?.("rejected");
     await input.recordAcceptance?.(record);
+    const {
+      structuredOutput: _dropStructuredOutput,
+      structuredOutputStatus: _dropStructuredOutputStatus,
+      structuredOutputSource: _dropStructuredOutputSource,
+      ...baseChildResult
+    } = input.childResult;
     return {
       result: {
-        ...input.childResult,
+        ...baseChildResult,
         status: "failed",
         summary: appendRejectionSummary(input.childResult.summary, reason, safeBlockers),
         warning: boundedRedactedDiagnostic(reason, 240),

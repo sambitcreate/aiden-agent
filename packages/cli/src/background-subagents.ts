@@ -335,10 +335,11 @@ export function createCliBackgroundSubagents(
                   runtime: reviewInput.runtime,
                   thinkingLevel: reviewInput.thinkingLevel,
                   workspaceRoot: reviewInput.workspaceRoot,
-                  permission: "none",
+                  permission: "ask",
                   inheritedCeiling: reviewInput.inheritedCeiling,
                   v2Authority: reviewInput.authority,
-                  currentV2Authority: () => reviewInput.authority,
+                  currentV2Authority: () =>
+                    reviewInput.signal.aborted ? undefined : reviewInput.authority,
                   context: {
                     mode: fresh.mode,
                     revisionHash: fresh.revisionHash,

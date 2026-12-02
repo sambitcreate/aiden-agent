@@ -503,6 +503,16 @@ export function createBackgroundSubagentRuntimeV2(
                       .then((diff) => diff?.summary)
                       .catch(() => undefined)
                   : undefined;
+              const liveAcceptanceHostShell = execution.acceptanceHostShell
+                ? {
+                    ...execution.acceptanceHostShell,
+                    currentAuthority: (id: string) =>
+                      activeAuthorities.has(id)
+                        ? execution.acceptanceHostShell?.currentAuthority(id) ??
+                          activeAuthorities.get(id)
+                        : undefined,
+                  }
+                : undefined;
               const gated = await evaluateSubagentAcceptanceGate({
                 policy: acceptancePolicy,
                 authority,
@@ -515,7 +525,7 @@ export function createBackgroundSubagentRuntimeV2(
                 thinkingLevel: execution.thinkingLevel,
                 worktreeSummary: preFinalizeWorktree,
                 signal,
-                hostShell: execution.acceptanceHostShell,
+                hostShell: liveAcceptanceHostShell,
                 runReviewer: acceptanceRunner,
                 onMilestone: async (milestone) => {
                   await coordinator?.recordVerificationProgress(handle.runId, {

@@ -1918,6 +1918,8 @@ async function prepareGeneration(
           worktreeManager: !botContext ? subagentWorktreeManagerMain : undefined,
           worktreeEnabled: !botContext && subagentWorktreeEnabled(),
           escalationsEligible: subagentEscalationsEligible,
+          acceptanceGatesEnabled: subagentAcceptanceGatesAvailable,
+          acceptanceReviewerAvailable: subagentAcceptanceGatesAvailable,
           requestApproval: (descriptor, approvalSignal, approvalOwnerDocumentId) => {
             notifySubagentApproval?.();
             return approvals
@@ -2133,6 +2135,14 @@ async function prepareGeneration(
           ...(subagentAcceptanceGatesAvailable
             ? {
                 runAcceptanceReviewer: async (reviewInput) => {
+                  const liveWorkspace = await configStore.getWorkspace(
+                    reviewInput.authority.workspaceId,
+                  );
+                  if (!liveWorkspace || liveWorkspace.permission === "none") {
+                    throw new Error(
+                      "Workspace access has been revoked; acceptance reviewer cannot inspect files.",
+                    );
+                  }
                   const { runProductionSubagentChild } = await import(
                     "./subagents/subagent-child-runtime.js"
                   );
@@ -2156,10 +2166,13 @@ async function prepareGeneration(
                     runtime: reviewInput.runtime,
                     thinkingLevel: reviewInput.thinkingLevel,
                     workspaceRoot: reviewInput.workspaceRoot,
-                    permission: "none",
+                    // Reviewer role + read-only V2 authority lock writes/shell/web/MCP/delegation off;
+                    // "ask" exposes only the read tools in inheritedCeiling while respecting live access.
+                    permission: "ask",
                     inheritedCeiling: reviewInput.inheritedCeiling,
                     v2Authority: reviewInput.authority,
-                    currentV2Authority: () => reviewInput.authority,
+                    currentV2Authority: () =>
+                      reviewInput.signal.aborted ? undefined : reviewInput.authority,
                     context: {
                       mode: fresh.mode,
                       revisionHash: fresh.revisionHash,

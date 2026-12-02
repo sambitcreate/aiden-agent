@@ -39,7 +39,11 @@ import type { SubagentRunIdentity } from "./subagent-event-projector.js";
 import type { ProductionSubagentRunStore } from "./subagent-run-store-production.js";
 import type { NativeSubagentPrivateRunManifestV2 } from "./subagent-run-store-v2-core.js";
 import { SubagentApprovalLedgerV2, SubagentRunGrantV2 } from "./approval-v2.js";
-import type { SubagentAcceptanceRecordV2 } from "./subagent-acceptance-core.js";
+import {
+  resolveSubagentAcceptancePolicy,
+  type SubagentAcceptanceRecordV2,
+} from "./subagent-acceptance-core.js";
+import { subagentAcceptanceGatesEnabled } from "./feature-flag.js";
 import { MAX_QUEUED_SUBAGENT_CHILDREN } from "./concurrency-gate.js";
 import type { SubagentControlMainV2 } from "./subagent-control-main.js";
 import type { ToolApprovalPrompt } from "../tool-approval.js";
@@ -137,6 +141,10 @@ export interface ForegroundSubagentPersistenceV2Input {
   worktreeEnabled?: boolean;
   /** True when depth-1 foreground children may block on `contact_supervisor` (extends `expiresAt` by cumulative pause headroom while keeping `budgets.deadlineMs` unchanged). */
   escalationsEligible?: boolean;
+  /** False for Bot/unsupported turns so `prepareRun` matches `SubagentSupervisor.allowAcceptanceGates`. */
+  acceptanceGatesEnabled?: boolean;
+  /** True when `SubagentSupervisor` has `runAcceptanceReviewer` wired (even if `shellEnabled` is false). */
+  acceptanceReviewerAvailable?: boolean;
   requestApproval?: (
     descriptor: Omit<ToolApprovalPrompt, "approvalId">,
     signal: AbortSignal | undefined,
@@ -691,7 +699,7 @@ export function createForegroundSubagentPersistenceV2(
           throw error;
         }
         try {
-          prepareAuthority(
+          const authority = prepareAuthority(
             value.identity,
             value.contextMode,
             value.contextRevision,
@@ -711,6 +719,41 @@ export function createForegroundSubagentPersistenceV2(
               value.identity.runId,
               subagentOutputSchemaDigest(value.task.outputSchema),
             );
+          }
+          const plannedRoot =
+            activeWorktreeForAuthority?.worktreeRoot ?? input.workspace.folderPath;
+          const willWireAcceptanceHostShell = Boolean(
+            input.shellEnabled === true &&
+              input.shellBinary &&
+              input.requestApproval &&
+              input.currentWorkspace &&
+              input.validateWorkspace &&
+              input.store.selection === "v2" &&
+              plannedRoot,
+          );
+          if (
+            !value.parentAuthority &&
+            (input.acceptanceGatesEnabled ?? true) &&
+            subagentAcceptanceGatesEnabled()
+          ) {
+            const acceptancePolicy = resolveSubagentAcceptancePolicy({
+              role: value.task.role,
+              execution: "foreground",
+              capabilities: authority.capabilities,
+              spec: value.task.acceptance,
+              enabled: true,
+            });
+            if (
+              (acceptancePolicy.mode !== "none" || acceptancePolicy.reviewRequired) &&
+              (acceptancePolicy.explicit ||
+                willWireAcceptanceHostShell ||
+                input.acceptanceReviewerAvailable === true)
+            ) {
+              acceptancePolicyDigests.set(
+                value.identity.runId,
+                acceptancePolicy.policyDigest,
+              );
+            }
           }
         } catch (error) {
           input.store.releaseRunReservation(value.identity.runId);
@@ -1055,9 +1098,7 @@ export function createForegroundSubagentPersistenceV2(
           readonly milestone?: SubagentMilestoneKind;
           readonly acceptanceStatus?: SubagentAcceptanceStatus;
         }) => {
-          if (update.policyDigest) {
-            acceptancePolicyDigests.set(value.identity.runId, update.policyDigest);
-          }
+          // Never mutate immutable acceptancePolicyDigest after prepareRun/initial manifest write.
           if (update.milestone === "verifying") {
             verifyingMilestoneRuns.add(value.identity.runId);
           }
@@ -1066,7 +1107,6 @@ export function createForegroundSubagentPersistenceV2(
           }
         },
         recordAcceptance: async (record: SubagentAcceptanceRecordV2) => {
-          acceptancePolicyDigests.set(record.runId, record.policyDigest);
           acceptanceStatuses.set(record.runId, record.status);
           if (input.store.selection === "v2") {
             await input.store.upsertAcceptanceRecord?.(record);
@@ -1086,6 +1126,10 @@ export function createForegroundSubagentPersistenceV2(
           authorities.delete(value.identity.runId);
           outputSchemaDigests.delete(value.identity.runId);
           structuredOutputStatuses.delete(value.identity.runId);
+          acceptancePolicyDigests.delete(value.identity.runId);
+          acceptanceStatuses.delete(value.identity.runId);
+          verifyingMilestoneRuns.delete(value.identity.runId);
+          implementerShellGrants.delete(value.identity.runId);
           if (allocatedWorktrees.delete(value.identity.runId) && input.worktreeManager) {
             worktreeSummaries.delete(value.identity.runId);
             await input.worktreeManager
