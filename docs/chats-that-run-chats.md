@@ -223,11 +223,24 @@ no device record, can't be reached over HTTP, and sends no device analytics.
 Workspace permissions, model resolution, spending limits and idempotency
 behave as they do for a phone turn.
 
+A Bot's own conversation can also be a lead (the core for
+[Bots that start chats](plans/bots-start-chats-plan.md); no Bot is offered a
+tool for it yet). Its chats record `startedBy` with `kind: "bot"` and the
+Bot's id, its links carry `leadBotId`, and each start names the project
+workspace (or existing managed worktree) to run in, which must be one the
+person allowed that Bot; a lead chat's starts can't name another workspace.
+Such a chat runs under the stricter of that workspace's policy at the start
+and the Bot's approval mode, which narrows it again on every turn. Its
+endings are recorded as owed but never posted as a chat notice into the
+Bot's conversation.
+
 Links live in `chat-orchestration.json` in Aiden's user data folder (mode
-0600): each started chat's lead, title, ceiling, the person-took-over marker,
+0600): each started chat's lead (and, for a Bot's, the Bot), title, ceiling, the person-took-over marker,
 whether a tainted lead wrote in it, an owed notice and which finished turns the lead has already been told about. Deleting a
-started chat drops its link; deleting a lead drops its started chats' links,
-and those chats keep running under the lost-link ceiling.
+started chat drops its link; deleting a lead chat drops its started chats'
+links, and those chats keep running under the lost-link ceiling. Chats a Bot
+started are the exception: deleting the Bot's conversation (as deleting the
+Bot does) keeps their links, so they keep the ceiling they started with.
 
 After a quit, endings that were still waiting to be told (inside the
 10-second group, before an idle lead woke, or after a notice failed because

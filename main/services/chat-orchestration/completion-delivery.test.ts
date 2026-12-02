@@ -347,3 +347,25 @@ test("recovery adds older owed endings to a lead's group that is already waiting
     assert.deepEqual(links.get(chatId)!.delivered, [`run-${chatId}`]);
   }
 });
+
+test("a chat a Bot started records its ending as owed but never posts a chat notice into the Bot's conversation", async () => {
+  const { lead, links, completions, timers } = await setup(false, []);
+  await links.add({
+    childChatId: "b1",
+    leadChatId: "bot-chat-1",
+    leadBotId: "bot-cos",
+    key: "agent-chat:bot-chat-1:call:0",
+    title: "Fix it",
+    createdAt: 1,
+    ceiling: { mode: "ask", macGrants: [], chatOnly: false },
+    runId: "run-b1",
+  } satisfies ChatLink);
+  await completions.runEnded({ leadChatId: "bot-chat-1", chatId: "b1", runId: "run-b1", end: "done" });
+  assert.equal(timers.length, 0, "no notice group gathers for a Bot");
+  assert.deepEqual(links.get("b1")?.owed, { runId: "run-b1", end: "done", at: 2_000 });
+
+  // Nor at the next start.
+  await completions.recoverOwed();
+  assert.deepEqual([...lead.queued, ...lead.woke, ...lead.recorded], []);
+  assert.equal(links.get("b1")?.owed?.runId, "run-b1", "still owed for the Bot to be told");
+});
