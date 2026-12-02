@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import * as React from "react";
-import { Toaster } from "../components/ui";
+import { toast, Toaster } from "../components/ui";
 import type { DesignAdoptPlan, DesignAdoptResult } from "../lib/ipc";
 import { emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
 import { clearDesignElementChips, peekDesignElementChips } from "./element-chip-store";
@@ -18,6 +18,7 @@ import { ADOPT_STILL_FINISHING, adoptMessage, useAppAdopt, type AdoptState, type
 import { pageActionWrote, resetFrameFeedbackForTests } from "./app-frame-feedback";
 import { TRASH_UNDO_WAIT_MS, UNSAVED } from "./app-page-actions";
 import { useDesignCanvas } from "./use-design-canvas";
+import { appSavedToastId } from "./use-app-save-feedback";
 
 function app(id: string, route: string, extra: Partial<DesignFrame> = {}): DesignFrame {
   return {
@@ -845,4 +846,19 @@ test("adoptMessage words every refusal, moved and changed included", () => {
   for (const error of ["layout", "no-file", "several-files", "dynamic", "not-regular", "too-many", "truncated"] as const) {
     assert.doesNotMatch(adoptMessage(error), /this page's|left alone|copies/u, error);
   }
+});
+
+test("Adopt dismisses any lingering app-saved toast for the workspace before showing its Undo toast", async () => {
+  await mount();
+  act(() => {
+    toast("2 files saved · 1 frame updated", { id: appSavedToastId("workspace-1") });
+  });
+  assert.ok(await screen.findByText("2 files saved · 1 frame updated"));
+  await openReady();
+  act(() => hook.confirmAdopt());
+  await settle();
+  await landStep(5);
+  assert.ok(await screen.findByText(ADOPTED_TEXT));
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.equal(screen.queryByText("2 files saved · 1 frame updated"), null);
 });

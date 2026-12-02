@@ -94,6 +94,9 @@ function showSaveWatchOff(off: DesignAppSaveWatchOff): void {
   });
 }
 
+/** Toast id for a workspace's app-save feedback notice, so page actions (e.g. Adopt) can clear a stale one before showing Undo. */
+export const appSavedToastId = (workspaceId: string): string => `design-app-saved:${workspaceId}`;
+
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
 function SavedToast({ saved, frames }: { saved: DesignAppSaved; frames: number }) {
@@ -156,7 +159,7 @@ export function useAppSaveFeedback(input: {
         pageActionWrote(save.saved.workspaceId, save.saved.appRoot, clock());
       if (suppressed) return;
       toast(<SavedToast saved={save.saved} frames={counted.length} />, {
-        id: `design-app-saved:${save.saved.workspaceId}`,
+        id: appSavedToastId(save.saved.workspaceId),
         action: { label: "Show", onClick: () => latest.current.fit(counted) },
       });
     };

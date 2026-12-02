@@ -29,6 +29,7 @@ import { directionOf, setDirections } from "../shared/design-canvas/app-directio
 import type { DesignCanvas } from "../shared/design-canvas/schema";
 import { addAdoptChip } from "./direction-chips";
 import { adoptUnrestoredMessage, pageActionMessage, quietPageActionWrites, TRASH_UNDO_WAIT_MS, UNSAVED, type PageActionError } from "./app-page-actions";
+import { appSavedToastId } from "./use-app-save-feedback";
 
 /** One Adopt gesture's ticket (S350). */
 export type AdoptTicket = {
@@ -205,6 +206,8 @@ export function useAppAdopt(input: {
 
   /** The toast for work main did; Undo only through `entry`, this session's own history entry for the step (S353). */
   const showToast = React.useCallback((text: string, entry: object | null) => {
+    // Clear any lingering app-saved toast for this workspace so it never stacks with Adopt's Undo toast.
+    toast.dismiss(appSavedToastId(scope.current.workspaceId));
     if (!entry) {
       toast(text);
       return;
