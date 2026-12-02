@@ -1,25 +1,26 @@
 #!/usr/bin/env node
 /* global process, console */
-// Composes the README hero from the two staged screenshots:
-//   node scripts/compose-readme-hero.mjs <desktop-window.png> <phone.png> [out.png]
-// The desktop image is the page capture from `npm run readme:hero`; the phone image
-// is a raw simulator screenshot. The window frame and phone bezel are drawn here in CSS.
+// Composes the README hero from the staged screenshots:
+//   node scripts/compose-readme-hero.mjs <desktop-window.png> <phone.png> <phone-bots.png> [out.png]
+// The desktop image is the page capture from `npm run readme:hero`; the phone images
+// are raw simulator screenshots of Home and the Bots tab. The window frame and phone
+// bezels are drawn here in CSS.
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "@playwright/test";
 
-const [desktopPath, phonePath, outPath = "docs/assets/aiden-agent-app.png"] = process.argv.slice(2);
-if (!desktopPath || !phonePath) {
-  console.error("Usage: node scripts/compose-readme-hero.mjs <desktop-window.png> <phone.png> [out.png]");
+const [desktopPath, phonePath, botsPhonePath, outPath = "docs/assets/aiden-agent-app.png"] = process.argv.slice(2);
+if (!desktopPath || !phonePath || !botsPhonePath) {
+  console.error("Usage: node scripts/compose-readme-hero.mjs <desktop-window.png> <phone.png> <phone-bots.png> [out.png]");
   process.exit(2);
 }
 
 const dataUrl = async (file) => `data:image/png;base64,${(await readFile(file)).toString("base64")}`;
-const [desktop, phone] = await Promise.all([dataUrl(desktopPath), dataUrl(phonePath)]);
+const [desktop, phone, botsPhone] = await Promise.all([dataUrl(desktopPath), dataUrl(phonePath), dataUrl(botsPhonePath)]);
 
 // Canvas in CSS pixels; rendered at 2x. The desktop capture is the page at
 // 1512×945 CSS pixels; the window frame and traffic lights are drawn here.
-const WIDTH = 1780;
+const WIDTH = 2180;
 const HEIGHT = 1000;
 const html = `<!doctype html><html><head><style>
   html,body{margin:0;width:${WIDTH}px;height:${HEIGHT}px;overflow:hidden}
@@ -30,17 +31,20 @@ const html = `<!doctype html><html><head><style>
   .mac img{width:100%;height:100%;display:block}
   .lights{position:absolute;left:20px;top:20px;display:flex;gap:8px}
   .lights i{width:12px;height:12px;border-radius:50%;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.18)}
-  .phone{position:absolute;right:40px;bottom:56px;width:352px;padding:11px;border-radius:64px;
+  .phone{position:absolute;width:352px;padding:11px;border-radius:64px;
     background:linear-gradient(145deg,#3a3d42,#121315);
     box-shadow:0 0 0 1.5px #6b6f76 inset,0 40px 80px -20px rgba(15,23,42,.45),0 18px 36px -18px rgba(15,23,42,.35)}
   .screen{position:relative;border-radius:54px;overflow:hidden;background:#000}
   .screen img{width:100%;display:block}
+  .phone.bots{left:1404px;top:64px}
+  .phone.home{right:40px;bottom:48px}
   .island{position:absolute;left:50%;top:11px;width:31%;height:3.6%;transform:translateX(-50%);background:#000;border-radius:999px}
 </style></head><body>
   <div class="mac"><img src="${desktop}">
     <div class="lights"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
   </div>
-  <div class="phone"><div class="screen"><img src="${phone}"><div class="island"></div></div></div>
+  <div class="phone bots"><div class="screen"><img src="${botsPhone}"><div class="island"></div></div></div>
+  <div class="phone home"><div class="screen"><img src="${phone}"><div class="island"></div></div></div>
 </body></html>`;
 
 const browser = await chromium.launch();

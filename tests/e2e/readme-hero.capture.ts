@@ -3,8 +3,9 @@ import path from "node:path";
 import type { Page } from "@playwright/test";
 import { chooseWorkspace, setDisplayWidth } from "./design-mode-helpers";
 import {
+  connectOnboardingLmStudio,
+  E2E_PROFILE_NAME,
   expect,
-  finishLmStudioOnboarding,
   test,
   waitForToastsToClear,
 } from "./fixtures";
@@ -12,11 +13,12 @@ import {
 /**
  * Stages the desktop half of the README hero image with demo data only: a
  * disposable profile, demo workspaces, the deterministic local model, scripted
- * replies, and a placeholder Gemini API key that is stored but never used (the
+ * replies, demo Bots with scripted introductions, and a placeholder Gemini API key that is stored but never used (the
  * Gemini model is chosen only after the last reply, and nothing sends after it).
  * Run with `npm run readme:hero` on a Mac. With `AIDEN_README_HERO_PAIR=1` it
  * also turns on Remote Access, writes the pairing details, and waits for a
- * phone to pair before the final screenshot. Not part of any test suite.
+ * phone to pair before the final screenshot. The real Bot store needs the
+ * isolated keychain fixture, so this runs only on a Mac. Not part of any test suite.
  */
 
 const OUTPUT_DIR = process.env.AIDEN_README_HERO_DIR?.trim() || path.resolve("test-results", "readme-hero");
@@ -166,7 +168,18 @@ const HERO_CHAT: Scripted = {
   calls: [{ name: "render_artifact", arguments: { title: "Holiday cup studio", layout: "wide", html: CUP_STUDIO } }],
 };
 
-test.use({ workspaceSeed: [WORKSPACE, "Personal"], lmStudioCatalog: ["Qwen3 Coder 30B"] });
+// Onboarding makes Chief by itself; the others come from New bot. Each Bot's
+// hidden first-meeting turn is answered in creation order.
+const BOT_INTRO_PROMPT = "Introduce yourself to me for the first time";
+const BOTS = [
+  { name: "Chief", intro: "Hi, I'm Chief. I keep Northwind's week on track and pass work to the right Bot." },
+  { name: "Inventory Scout", intro: "Oat milk at Alberta St runs out Thursday. Want me to add two cases to Friday's order?" },
+  { name: "Social Editor", intro: "I drafted three posts for the holiday cup reveal. The Evergreen one is my favorite." },
+  { name: "Shift Planner", intro: "Saturday's opening needs one more barista from 7 to 11. Jordan and Ana are free." },
+] as const;
+
+test.use({ workspaceSeed: [WORKSPACE, "Personal"], lmStudioCatalog: ["Qwen3 Coder 30B"], isolatedKeychain: true });
+test.skip(process.platform !== "darwin", "The isolated keychain fixture is macOS-only.");
 test.setTimeout(PAIR ? 1_500_000 : 240_000);
 
 async function newChat(page: Page, workspace: "northwind" | "notes"): Promise<void> {
@@ -181,9 +194,35 @@ async function send(page: Page, prompt: string): Promise<void> {
 
 test("README hero: desktop window", async ({ aiden }) => {
   await mkdir(OUTPUT_DIR, { recursive: true });
-  await finishLmStudioOnboarding(aiden.page);
-
   const { page, app, lmStudio, workspaceDir } = aiden;
+  // The introduction is an agent turn, so answer it with one scripted part per Bot, in order.
+  lmStudio.cutOffCompletions!(BOT_INTRO_PROMPT, BOTS.map(({ intro }) => ({ text: intro, end: "stop" as const })));
+
+  // With an empty Bot store, onboarding makes Chief and opens its chat.
+  const onboarding = page.locator('section[aria-label="Set up Aiden"]');
+  await expect(onboarding).toBeVisible();
+  await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
+  await onboarding.getByRole("button", { name: /^Next/u }).click();
+  await connectOnboardingLmStudio(onboarding);
+  await expect(onboarding.getByRole("region", { name: "Your first Bot" }).getByRole("status")).toHaveText("Chief is ready");
+  await onboarding.getByRole("button", { name: "Start using Aiden" }).click();
+  await expect(onboarding).toBeHidden();
+  await expect(page.getByText(BOTS[0].intro, { exact: true }).first()).toBeVisible({ timeout: 60_000 });
+
+  // The rest of the team, each introducing itself.
+  for (const bot of BOTS.slice(1)) {
+    await page.getByRole("button", { name: "Create", exact: true }).first().click();
+    await page.getByRole("menuitem", { name: "New bot" }).click();
+    const dialog = page.getByRole("dialog", { name: "New bot" });
+    await dialog.getByRole("textbox", { name: "Name your Bot" }).fill(bot.name);
+    await dialog.getByRole("button", { name: "Create", exact: true }).click();
+    await expect(page.getByPlaceholder(`Ask ${bot.name}`)).toBeVisible();
+    await expect(page.getByText(bot.intro, { exact: true }).first()).toBeVisible({ timeout: 60_000 });
+    await waitForToastsToClear(page);
+  }
+  // Onboarding left Aiden in the Bots space; go back to chats.
+  await page.getByRole("button", { name: "Back to Aiden", exact: true }).click();
+
   await mkdir(path.join(workspaceDir, "quotes"), { recursive: true });
   await writeFile(path.join(workspaceDir, "README.md"), "# Northwind Coffee\n");
   await setDisplayWidth(app, WIDTH);
@@ -196,6 +235,9 @@ test("README hero: desktop window", async ({ aiden }) => {
 
   // Connect the Gemini API with a placeholder key. Saving a Google key does not validate it.
   await page.getByRole("button", { name: "Settings", exact: true }).click();
+  // The hero is always light, whatever the host's appearance.
+  await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Appearance", exact: true }).click();
+  await page.getByRole("radiogroup", { name: "Theme mode" }).getByRole("radio", { name: "Light" }).click();
   await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Providers", exact: true }).click();
   await page.getByRole("button", { name: "Connect another AI" }).click();
   await page.getByRole("button", { name: /I have an API key/u }).click();
