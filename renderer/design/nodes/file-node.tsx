@@ -50,6 +50,8 @@ export type FileFrameProps = {
   titleSlot?: React.ReactNode;
   /** Buttons at the end of the title row. */
   actions?: React.ReactNode;
+  /** False while the enclosing design canvas region is hidden. */
+  canvasVisible?: boolean;
   /** Editing words inside the entered page; without it, a double-click there edits nothing. */
   onEditMessage?(message: Extract<DesignBridgeMessage, { type: "edit-start" | "edit-end" }>): void;
 };
@@ -59,6 +61,7 @@ export function FileFrame({
   grant,
   selected = false,
   live,
+  canvasVisible = true,
   entered,
   version,
   onEnter,
@@ -101,7 +104,14 @@ export function FileFrame({
   }, [onMissing]);
 
   const canShow = src !== null && !missing;
-  const retiring = useRetiringFrame({ frameId: frame.id, version, live, showing: canShow, content: contentRef });
+  const retiring = useRetiringFrame({
+    frameId: frame.id,
+    version,
+    live,
+    canvasVisible,
+    showing: canShow,
+    content: contentRef,
+  });
   const showIframe = canShow && (live || retiring);
   const { snapshot } = useFrameSnapshot(frame.id, version);
 
@@ -271,6 +281,7 @@ export function FileNode({ id, data, selected }: NodeProps<DesignNode>) {
         grant={canvas.grant}
         selected={selected}
         live={canvas.live.has(id)}
+        canvasVisible={canvas.visible}
         entered={canvas.entered === id}
         version={version}
         onEnter={() => canvas.enter(id)}

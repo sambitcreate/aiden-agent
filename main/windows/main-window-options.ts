@@ -1,11 +1,57 @@
 import type { BrowserWindowConstructorOptions } from "electron";
+import type { AppearanceConfig } from "../../renderer/shared/appearance.js";
 import { WINDOW_CHROME_ARGUMENT, type WindowChrome } from "../../renderer/shared/window-chrome.js";
+
+export type MainWindowVibrancy = "sidebar" | null;
+
+export interface MainWindowVibrancyTarget {
+  isDestroyed(): boolean;
+  setVibrancy(type: MainWindowVibrancy): void;
+}
+
+/** Resolve whether the active theme variant enables macOS sidebar vibrancy. */
+export function resolveMainWindowTranslucentSidebar(
+  appearance: Pick<AppearanceConfig, "mode" | "light" | "dark">,
+  systemPrefersDark: boolean,
+): boolean {
+  const isDark =
+    appearance.mode === "dark" ||
+    (appearance.mode === "system" && systemPrefersDark);
+  return isDark ? appearance.dark.translucentSidebar : appearance.light.translucentSidebar;
+}
+
+/** Resolve the Electron BrowserWindow vibrancy setting for the active appearance. */
+export function resolveMainWindowVibrancy(
+  appearance: Pick<AppearanceConfig, "mode" | "light" | "dark">,
+  systemPrefersDark: boolean,
+  platform: NodeJS.Platform = process.platform,
+): MainWindowVibrancy {
+  if (platform !== "darwin") return null;
+  return resolveMainWindowTranslucentSidebar(appearance, systemPrefersDark) ? "sidebar" : null;
+}
+
+/** Sync macOS sidebar vibrancy on a live main window when vibrancy actually changes. */
+export function syncMainWindowVibrancy(
+  window: MainWindowVibrancyTarget | null | undefined,
+  appearance: Pick<AppearanceConfig, "mode" | "light" | "dark">,
+  systemPrefersDark: boolean,
+  platform: NodeJS.Platform = process.platform,
+  previousVibrancy?: MainWindowVibrancy,
+): MainWindowVibrancy | undefined {
+  if (platform !== "darwin" || !window || window.isDestroyed()) return undefined;
+  const next = resolveMainWindowVibrancy(appearance, systemPrefersDark, platform);
+  if (next !== previousVibrancy) {
+    window.setVibrancy(next);
+  }
+  return next;
+}
 
 export function mainWindowOptions(
   preload: string,
   platform: NodeJS.Platform = process.platform,
   dark = false,
   chrome: WindowChrome = platform === "darwin" ? "mac" : "system",
+  translucentSidebar = true,
 ): BrowserWindowConstructorOptions {
   const shared: BrowserWindowConstructorOptions = {
     width: 1000,
@@ -42,7 +88,7 @@ export function mainWindowOptions(
     trafficLightPosition: { x: 14, y: 20 },
     backgroundColor: "#00000000",
     transparent: true,
-    vibrancy: "sidebar",
-    visualEffectState: "followWindow",
+    vibrancy: translucentSidebar ? "sidebar" : undefined,
+    ...(translucentSidebar ? { visualEffectState: "followWindow" as const } : {}),
   };
 }

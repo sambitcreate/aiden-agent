@@ -256,6 +256,7 @@ function LoadedDesignCanvas({
   view: DesignViewHandle;
   hidden: boolean;
 }) {
+  const visible = !hidden;
   const pageId = view.pageId;
   const latestPage = React.useRef(pageId);
   latestPage.current = pageId;
@@ -438,6 +439,10 @@ function LoadedDesignCanvas({
 
   // Aiden's canvas_read {snapshot: true}: a picture of the canvas region, or
   // null when it is not on screen (the Chat tab of the stacked view, say).
+  const visibleRef = React.useRef(visible);
+  React.useLayoutEffect(() => {
+    visibleRef.current = visible;
+  }, [visible]);
   React.useEffect(
     () =>
       designCanvasApi.onDesignCanvasSnapshot((request) => {
@@ -445,7 +450,7 @@ function LoadedDesignCanvas({
         const answer = (dataUrl: string | null) =>
           void designCanvasApi.answerDesignCanvasSnapshot(request.requestId, dataUrl).catch(() => undefined);
         const rect = wrapper.current?.getBoundingClientRect();
-        if (!rect || rect.width < 1 || rect.height < 1 || document.visibilityState === "hidden") {
+        if (!visibleRef.current || !rect || rect.width < 1 || rect.height < 1 || document.visibilityState === "hidden") {
           answer(null);
           return;
         }
@@ -529,14 +534,19 @@ function LoadedDesignCanvas({
   }, [pageId]);
 
   // At most six frames run a real page; the rest show their snapshots.
+  // When stacked under the chat column, suspend live iframes so none burn VRAM while hidden.
   React.useEffect(() => {
+    if (!visible) {
+      setLive((previous) => (previous.size === 0 ? previous : new Set()));
+      return;
+    }
     // A hidden frame is not drawn, so it never runs its page.
     const frames = framesOnPage(doc, pageId).filter((frame) => !frame.hidden && missing.get(frame.id) !== frameVersionOf(frame));
     setLive((previous) => {
-      const next = selectLiveFrames({ frames, viewport, view: viewSize, selected: selection, entered, previous });
+      const next = selectLiveFrames({ frames, viewport, view: viewSize, selected: selection, entered, previous, visible });
       return sameSet(previous, next) ? previous : next;
     });
-  }, [doc, pageId, missing, frameVersionOf, viewport, viewSize, selection, entered]);
+  }, [doc, pageId, missing, frameVersionOf, viewport, viewSize, selection, entered, visible]);
 
   const nodes = React.useMemo(() => nodesFromCanvas(doc, pageId, selection), [doc, pageId, selection]);
   const comments = useDesignComments({
@@ -1925,6 +1935,7 @@ function LoadedDesignCanvas({
       activateComponentCards,
       grant,
       live,
+      visible,
       entered,
       versionOf,
       frameVersionOf,
@@ -1989,6 +2000,7 @@ function LoadedDesignCanvas({
       workspaceId,
       grant,
       live,
+      visible,
       entered,
       versionOf,
       frameVersionOf,

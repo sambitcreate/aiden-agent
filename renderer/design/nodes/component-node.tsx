@@ -430,6 +430,7 @@ export function ComponentNodeView({
     frameId: frame.id,
     version: snapshotKey ?? "",
     live,
+    canvasVisible: ctx.visible,
     showing: loadedSrc !== null && loadedSrc === iframeSrc && readySrc === iframeSrc && feedback.error === null,
     content: contentRef,
   });
@@ -440,7 +441,7 @@ export function ComponentNodeView({
   const snapshotKeyRef = React.useRef(snapshotKey);
   snapshotKeyRef.current = snapshotKey;
   React.useEffect(() => {
-    if (loadedSrc !== iframeSrc || readySrc !== iframeSrc || !iframeSrc) return;
+    if (!ctx.visible || loadedSrc !== iframeSrc || readySrc !== iframeSrc || !iframeSrc) return;
     const timer = setTimeout(() => {
       const key = snapshotKeyRef.current;
       const box = contentRef.current?.getBoundingClientRect();
@@ -454,7 +455,7 @@ export function ComponentNodeView({
       }
     }, 450);
     return () => clearTimeout(timer);
-  }, [loadedSrc, readySrc, iframeSrc, frame.id]);
+  }, [ctx.visible, loadedSrc, readySrc, iframeSrc, frame.id]);
 
   const overlay = componentNodeOverlay({
     designLive,

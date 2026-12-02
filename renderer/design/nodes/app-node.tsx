@@ -548,6 +548,8 @@ export type AppFrameProps = {
   selected?: boolean;
   /** One of the canvas's live frames (the six-live limit). */
   live: boolean;
+  /** False while the enclosing design canvas region is hidden. */
+  canvasVisible?: boolean;
   entered: boolean;
   onEnter(): void;
   /** The page's Esc asked to leave (only acted on while entered). */
@@ -571,6 +573,7 @@ export function AppFrame({
   chatId,
   selected = false,
   live,
+  canvasVisible = true,
   entered,
   onEnter,
   onLeave,
@@ -687,6 +690,7 @@ export function AppFrame({
     frameId: frame.id,
     version: 0,
     live,
+    canvasVisible,
     // Retiring takes a picture: never of an error card, a stuck frame or a document that didn't load (N1).
     showing:
       loadedKey !== null && loadedKey === currentKey && readyDocument === currentKey && error === null && stuckKey !== currentKey,
@@ -1331,6 +1335,7 @@ export function AppNode({ id, data, selected }: NodeProps<DesignNode>) {
         chatId={canvas.chatId}
         selected={selected}
         live={canvas.live.has(id)}
+        canvasVisible={canvas.visible}
         entered={canvas.entered === id}
         onEnter={() => canvas.enter(id)}
         onLeave={() => canvas.leave(id)}

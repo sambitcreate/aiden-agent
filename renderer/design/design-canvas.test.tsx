@@ -2585,3 +2585,46 @@ test("6c (UI n1): receiveFocus preserves local own and select when a companion d
     { timeout: 5000 },
   );
 });
+
+test("hiding the stacked design canvas suspends live iframes without capturing occluded screenshots and restores them when shown", async () => {
+  measureCanvasAt1000x800();
+  const hero: DesignFrame = { id: "f1", kind: "file", title: "Hero", x: 0, y: 0, w: 640, h: 436, path: "design/hero.html", designWidth: 1280, pageId: "page-1", createdBy: "aiden" };
+  const { calls } = setup(canvasWith(hero), {
+    "designCanvas:capture": () => ({ dataUrl: "data:image/png;base64,iVBORw0KGgo=" }),
+    "designCanvas:snapshotAnswer": () => true,
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={600} placement="stacked" hidden={false} />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => assert.ok(view.container.querySelector("iframe")), SAVE_WAIT);
+
+  const capturesBefore = calls.filter((call) => call.channel === "designCanvas:capture").length;
+  view.rerender(
+    <QueryClientProvider client={client}>
+      <DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={600} placement="stacked" hidden />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => assert.equal(view.container.querySelectorAll("iframe").length, 0), SAVE_WAIT);
+  act(() => emitBotTestNotification("designCanvas:snapshot", { requestId: "snap-hidden", chatId: "chat-1" }));
+  await waitFor(() =>
+    assert.deepEqual(
+      calls.filter((call) => call.channel === "designCanvas:snapshotAnswer").map((call) => call.args),
+      [["snap-hidden", null]],
+    ),
+  );
+  assert.equal(
+    calls.filter((call) => call.channel === "designCanvas:capture").length,
+    capturesBefore,
+    "hiding the stacked canvas must not capture occluded chat content as a frame or canvas snapshot",
+  );
+
+  view.rerender(
+    <QueryClientProvider client={client}>
+      <DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={600} placement="stacked" hidden={false} />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => assert.equal(view.container.querySelectorAll("iframe").length, 1), SAVE_WAIT);
+});

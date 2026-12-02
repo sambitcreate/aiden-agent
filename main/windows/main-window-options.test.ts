@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { createDefaultAppearanceConfig } from "../../renderer/shared/appearance.js";
 import { windowChromeFromArgv } from "../../renderer/shared/window-chrome.js";
-import { mainWindowOptions } from "./main-window-options.js";
+import {
+  mainWindowOptions,
+  resolveMainWindowTranslucentSidebar,
+  resolveMainWindowVibrancy,
+  syncMainWindowVibrancy,
+  type MainWindowVibrancy,
+} from "./main-window-options.js";
 
 test("macOS keeps Aiden's inset transparent window treatment", () => {
   const options = mainWindowOptions("/tmp/preload.cjs", "darwin");
@@ -34,4 +41,80 @@ test("Linux with Aiden's title bar hides the desktop frame and tells the rendere
   assert.equal(options.backgroundColor, "#181b21");
   assert.equal(options.webPreferences?.sandbox, true);
   assert.equal(windowChromeFromArgv(options.webPreferences?.additionalArguments ?? []), "aiden");
+});
+
+test("macOS disables vibrancy when translucentSidebar is false while keeping transparent window", () => {
+  const options = mainWindowOptions("/tmp/preload.cjs", "darwin", false, "mac", false);
+  assert.equal(options.titleBarStyle, "hiddenInset");
+  assert.equal(options.transparent, true);
+  assert.equal(options.backgroundColor, "#00000000");
+  assert.equal(options.vibrancy, undefined);
+  assert.equal(options.visualEffectState, undefined);
+});
+
+test("resolves sidebar vibrancy from appearance mode and system theme", () => {
+  const base = createDefaultAppearanceConfig();
+  const split = {
+    ...base,
+    mode: "system" as const,
+    light: { ...base.light, translucentSidebar: true },
+    dark: { ...base.dark, translucentSidebar: false },
+  };
+
+  assert.equal(resolveMainWindowTranslucentSidebar(split, false), true);
+  assert.equal(resolveMainWindowTranslucentSidebar(split, true), false);
+  assert.equal(resolveMainWindowVibrancy(split, false, "darwin"), "sidebar");
+  assert.equal(resolveMainWindowVibrancy(split, true, "darwin"), null);
+  assert.equal(resolveMainWindowVibrancy(split, false, "linux"), null);
+
+  assert.equal(resolveMainWindowVibrancy({ ...split, mode: "light" }, true, "darwin"), "sidebar");
+  assert.equal(resolveMainWindowVibrancy({ ...split, mode: "dark" }, false, "darwin"), null);
+});
+
+test("syncMainWindowVibrancy updates live macOS windows and skips destroyed or non-macOS windows", () => {
+  const base = createDefaultAppearanceConfig();
+  const darkSolid = {
+    ...base,
+    mode: "dark" as const,
+    dark: { ...base.dark, translucentSidebar: false },
+  };
+  const calls: MainWindowVibrancy[] = [];
+  const liveWindow = {
+    isDestroyed: () => false,
+    setVibrancy: (type: MainWindowVibrancy) => {
+      calls.push(type);
+    },
+  };
+
+  let applied = syncMainWindowVibrancy(liveWindow, base, false, "darwin");
+  assert.equal(applied, "sidebar");
+  // Same vibrancy ("sidebar") does not re-invoke setVibrancy.
+  applied = syncMainWindowVibrancy(liveWindow, base, true, "darwin", applied);
+  assert.equal(applied, "sidebar");
+  // Actual transition ("sidebar" -> null -> "sidebar") updates once per change.
+  applied = syncMainWindowVibrancy(liveWindow, darkSolid, false, "darwin", applied);
+  assert.equal(applied, null);
+  applied = syncMainWindowVibrancy(liveWindow, darkSolid, true, "darwin", applied);
+  assert.equal(applied, null);
+  applied = syncMainWindowVibrancy(liveWindow, base, false, "darwin", applied);
+  assert.equal(applied, "sidebar");
+  assert.deepEqual(calls, ["sidebar", null, "sidebar"]);
+
+  assert.equal(syncMainWindowVibrancy(liveWindow, base, false, "linux", applied), undefined);
+  assert.equal(
+    syncMainWindowVibrancy(
+      {
+        isDestroyed: () => true,
+        setVibrancy: (type) => {
+          calls.push(type);
+        },
+      },
+      base,
+      false,
+      "darwin",
+    ),
+    undefined,
+  );
+  assert.equal(syncMainWindowVibrancy(null, base, false, "darwin", applied), undefined);
+  assert.deepEqual(calls, ["sidebar", null, "sidebar"]);
 });

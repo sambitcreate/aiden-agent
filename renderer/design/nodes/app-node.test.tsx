@@ -945,6 +945,7 @@ function nodeContext(update: DesignNodeContextValue["update"]): DesignNodeContex
     firstLiveAppFrame: () => null,
     grant: null,
     live: new Set(),
+    visible: true,
     entered: null,
     versionOf: () => 0,
     frameVersionOf: () => 0,

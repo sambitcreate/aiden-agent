@@ -63,6 +63,7 @@ function stubContext(overrides: Partial<DesignNodeContextValue> = {}): DesignNod
     firstLiveAppFrame: () => null,
     grant: null,
     live: new Set(["card-1"]),
+    visible: true,
     entered: null,
     versionOf: () => 0,
     frameVersionOf: () => 0,

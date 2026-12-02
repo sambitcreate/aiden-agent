@@ -519,6 +519,7 @@ function nodeContext(overrides: Partial<DesignNodeContextValue> = {}): DesignNod
     workspaceId: "workspace-1",
     grant: null,
     live: new Set(),
+    visible: true,
     entered: null,
     versionOf: () => 0,
     frameVersionOf: () => 0,

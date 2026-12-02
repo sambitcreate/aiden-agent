@@ -41,3 +41,39 @@ export class AppearancePreviewState {
     return this.pending ?? config;
   }
 }
+
+export type AppearanceChangeListener = (appearance: AppearanceConfig) => void;
+
+/**
+ * Broadcasts previewed and persisted appearance updates to renderers and notifies
+ * main-process listeners (such as main window vibrancy sync).
+ */
+export function createAppearanceChangePublisher(
+  previewState: AppearancePreviewState,
+  broadcastAppearance: (appearance: AppearanceConfig) => void,
+) {
+  const listeners = new Set<AppearanceChangeListener>();
+
+  function emit(appearance: AppearanceConfig): AppearanceConfig {
+    broadcastAppearance(appearance);
+    for (const listener of listeners) {
+      listener(appearance);
+    }
+    return appearance;
+  }
+
+  return {
+    onChange(listener: AppearanceChangeListener): () => void {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    preview(config: AppearanceConfig): AppearanceConfig {
+      return emit(previewState.preview(config));
+    },
+    persisted(config: AppearanceConfig): AppearanceConfig {
+      return emit(previewState.persisted(config));
+    },
+  };
+}

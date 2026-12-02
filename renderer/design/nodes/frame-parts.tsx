@@ -167,27 +167,34 @@ function visibleWithin(rect: DOMRect, bounds: { left: number; top: number; right
   );
 }
 
+function isElementOrRegionHidden(element: HTMLElement): boolean {
+  if (element.closest("[inert], [aria-hidden='true']")) return true;
+  return typeof getComputedStyle === "function" && getComputedStyle(element).visibility === "hidden";
+}
+
 /**
  * True while a frame that just left the live set still shows its iframe, so
  * its snapshot can be taken first and the frame never flashes a skeleton. A
- * frame partly outside the canvas is not captured (the picture would hold
- * whatever covers the rest); it keeps the snapshot it had.
+ * frame partly outside the canvas or on a hidden stacked canvas is not captured
+ * (the picture would hold whatever covers it); it keeps the snapshot it had.
  */
 export function useRetiringFrame(input: {
   frameId: string;
   version: FrameSnapshotKey;
   live: boolean;
+  /** False while the canvas region itself is hidden, so retiring never screenshots occluded panes. */
+  canvasVisible?: boolean;
   /** The iframe is on screen right now. */
   showing: boolean;
   content: React.RefObject<HTMLElement | null>;
 }): boolean {
-  const { frameId, version, live, showing, content } = input;
+  const { frameId, version, live, canvasVisible = true, showing, content } = input;
   const [previousLive, setPreviousLive] = React.useState(live);
   const [retiring, setRetiring] = React.useState(false);
   // Decided while rendering, so the render that drops the frame from the live set still draws the iframe.
   if (previousLive !== live) {
     setPreviousLive(live);
-    setRetiring(!live && showing && version !== "");
+    setRetiring(!live && showing && version !== "" && canvasVisible);
   }
 
   React.useEffect(() => {
@@ -210,7 +217,7 @@ export function useRetiringFrame(input: {
       right: window.innerWidth,
       bottom: window.innerHeight,
     };
-    if (!rect || !visibleWithin(rect, canvas)) {
+    if (!canvasVisible || !element || isElementOrRegionHidden(element) || !rect || !visibleWithin(rect, canvas)) {
       finish();
       return;
     }
@@ -220,7 +227,7 @@ export function useRetiringFrame(input: {
       clearTimeout(fallback);
       done = true;
     };
-  }, [retiring, frameId, version, content]);
+  }, [retiring, frameId, version, content, canvasVisible]);
 
-  return retiring && !live;
+  return retiring && !live && canvasVisible;
 }

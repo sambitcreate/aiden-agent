@@ -19,6 +19,7 @@ function live(
     selected?: string[];
     entered?: string | null;
     previous?: Iterable<string>;
+    visible?: boolean;
   } = {},
 ) {
   return selectLiveFrames({
@@ -28,6 +29,7 @@ function live(
     selected: new Set(options.selected ?? []),
     entered: options.entered ?? null,
     previous: new Set(options.previous ?? none),
+    visible: options.visible,
   });
 }
 
@@ -160,4 +162,9 @@ test("6a (n4): component card frames share the 6-live slot cap and promote when 
   const promoted = live(eight, { selected: ["c7"], previous: [...initial] });
   assert.equal(promoted.size, DESIGN_LIVE_LIMIT);
   assert.equal(promoted.has("c7"), true);
+});
+
+test("while hidden, no frame stays live — not even selected or entered frames", () => {
+  const frames = [file("a", 0, 0), file("b", 300, 0)];
+  assert.deepEqual(sorted(live(frames, { selected: ["a"], entered: "b", visible: false })), []);
 });
