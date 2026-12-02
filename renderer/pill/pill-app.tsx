@@ -8,6 +8,7 @@ import * as React from "react";
 import { Check, Loader2, X } from "lucide-react";
 import { PillCopiedNotice, type PillCopiedNoticeProps } from "./pill-copied-notice";
 import { onNotification } from "../lib/ipc-bridge";
+import { pauseWhenUnseen } from "../lib/offscreen-pause";
 import { dictationApi, settingsApi, voiceApi } from "../lib/ipc-voice";
 import type { SlowModelLoadNotice } from "../lib/slow-model-load";
 import { useSlowModelLoad } from "../lib/use-slow-model-load";
@@ -597,7 +598,7 @@ export function PillApp() {
         <div className="aiden-pill flex min-h-10 max-w-[272px] items-center gap-2.5 rounded-pill bg-popover px-3.5 py-2 shadow-popover">
           {phase === "recording" ? (
             <>
-              <span className="size-2 shrink-0 animate-pulse rounded-full bg-support-red" />
+              <span ref={pauseWhenUnseen} className="size-2 shrink-0 animate-pulse rounded-full bg-support-red" />
               {recordingHint ? (
                 <span className="max-w-48 text-mini leading-tight text-secondary">
                   {recordingHint}
@@ -653,7 +654,7 @@ export function PillApp() {
             </>
           ) : phase === "finalizing" || phase === "fallback" || phase === "delivering" ? (
             <>
-              <Loader2 className="size-4 animate-spin text-secondary" />
+              <Loader2 ref={pauseWhenUnseen} className="size-4 animate-spin text-secondary" />
               <span className="text-small text-secondary">
                 {loadingModel && phase !== "delivering"
                   ? "Loading model…"

@@ -19,6 +19,7 @@ import { BrowserAnnotationPreviewQueue } from "../lib/browser-annotation-preview
 import { isEscapeKey } from "../lib/dismiss-key";
 import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import { useLayer } from "../lib/layer-stack";
+import { pauseWhenUnseen } from "../lib/offscreen-pause";
 import { cn } from "../lib/ui-utils";
 
 /* Browser is an extension of the Environment work surface. Compact tab and
@@ -444,7 +445,7 @@ export function BrowserPanel({ workspaceId, presentationChatId, active, onDock, 
           null, { label: "Browser settings…", select: () => setSettingsOpen(true) },
         ]}>{visibleState?.profiles.find((profile) => profile.id === defaultProfile)?.name ?? "Default"}</BrowserMenuButton>}
     </div>
-    <div className="browser-chrome" data-loading={tab?.loading ?? false}>
+    <div ref={pauseWhenUnseen} className="browser-chrome" data-loading={tab?.loading ?? false}>
       <div className="browser-control-group" role="group" aria-label="Browser navigation">
         <Button variant="transparent" size="small" iconOnly aria-label="Back" disabled={!tab?.canGoBack} onClick={() => tab && void run({ action: "back", tabId: tab.id })}><ArrowLeft /></Button>
         <Button variant="transparent" size="small" iconOnly aria-label="Forward" disabled={!tab?.canGoForward} onClick={() => tab && void run({ action: "forward", tabId: tab.id })}><ArrowRight /></Button>

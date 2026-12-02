@@ -43,6 +43,6 @@ export function mainWindowOptions(
     backgroundColor: "#00000000",
     transparent: true,
     vibrancy: "sidebar",
-    visualEffectState: "active",
+    visualEffectState: "followWindow",
   };
 }
