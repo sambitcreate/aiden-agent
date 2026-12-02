@@ -6,7 +6,24 @@
 // in between makes the add stale: it then adds, says and counts nothing.
 
 import { toast } from "../components/ui";
-import { designCanvasApi, readLastLogLines } from "../lib/ipc";
+import { designAppApi, designCanvasApi } from "../lib/ipc";
+import { DESIGN_APP_LOG_LINES, lastLogLines } from "../shared/design-app";
+
+/**
+ * A crashed app's last output lines for an error card or chip (Phase 4b,
+ * S160, S188), over `designApp:logs` as it is: one read from the run's start,
+ * and only when that didn't reach the end, one more of the last 16 KiB. The
+ * lines are cleaned and redacted by `lastLogLines`.
+ */
+export async function readLastLogLines(chatId: string, appRoot: string): Promise<string[]> {
+  const first = await designAppApi.logs(chatId, appRoot, { after: 0 });
+  if (first.next >= first.end) return lastLogLines(first.text, { fromMiddle: first.truncated || first.from > 0 });
+  const second = await designAppApi.logs(chatId, appRoot, {
+    after: Math.max(0, first.end - DESIGN_APP_LOG_LINES.totalBytes),
+    ...(first.run !== undefined ? { run: first.run } : {}),
+  });
+  return lastLogLines(second.text, { fromMiddle: second.truncated || second.from > 0 });
+}
 import type { DesignErrorChip } from "../shared/design-canvas/element-chips";
 import { addDesignElementChip, designElementChipRoom, designElementChipTicket } from "./element-chip-store";
 

@@ -11,6 +11,7 @@
 // 0.01 px, not by ΔE (S220). A live value that doesn't parse (`calc()`, an
 // unresolved `var()` chain) is never reported.
 
+import { driftKey } from "./chip-keys.js";
 import {
   tokenColorToHex,
   tokenFamilyKey,
@@ -208,6 +209,4 @@ export function mergeDrifts(lists: readonly CodeDrift[][]): CodeDrift[] {
 }
 
 /** A drift's identity (S280): token, variable and both values, so a row or chip names one live value. */
-export function driftKey(drift: Pick<CodeDrift, "token" | "cssVar" | "designValue" | "liveValue">): string {
-  return [drift.token, drift.cssVar, drift.designValue, drift.liveValue].join("\u0000");
-}
+export { driftKey };

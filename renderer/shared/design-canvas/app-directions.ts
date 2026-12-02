@@ -4,6 +4,7 @@
 // renderer's menus, so both agree on what a direction is. Everything here is
 // decided by the stored document's frames and routes, never by the page.
 
+import { pagePath } from "./chip-keys.js";
 import { variantRootOf } from "./app-variants.js";
 import { commentsWithoutFrames } from "./comments.js";
 import { syncConnectors } from "./connectors.js";
@@ -11,12 +12,7 @@ import { fitGroupToMembers, refitGroups } from "./placement.js";
 import type { DesignCanvas, DesignFrame } from "./schema.js";
 
 /** A frame's route split into the page's path (no trailing `/`, except `/` itself) and its query and hash, kept for the copy. */
-export function pagePath(route: string): { path: string; query: string } {
-  const cut = route.search(/[?#]/u);
-  let page = cut < 0 ? route : route.slice(0, cut);
-  while (page.length > 1 && page.endsWith("/")) page = page.slice(0, -1);
-  return { path: page, query: cut < 0 ? "" : route.slice(cut) };
-}
+export { pagePath };
 
 const VARIANT_SUFFIX = /-v[2-9]$/u;
 

@@ -13,6 +13,7 @@
 // the canvas document.
 
 import * as React from "react";
+import { registerDesignChatCacheClearer } from "./design-cache-reset";
 import type { DesignSystemReply, designCanvasApi } from "../lib/ipc";
 import { codeDrifts, mergeDrifts, type CodeDrift } from "../shared/design-canvas/code-drift";
 import {
@@ -75,6 +76,7 @@ export function clearConsistencyResults(chatId: string): void {
   invalidateConsistencyChecks(chatId);
   if (results.delete(chatId)) notify();
 }
+registerDesignChatCacheClearer(clearConsistencyResults);
 
 /**
  * A chat's canvas showing `workspaceId` (N2). The canvas remounts for each

@@ -21,9 +21,8 @@
 // from the canvas document, and an adopt chip's reason from main's plan
 // reply, never from a page; they are still bounded and squashed to one line.
 
-import { pagePath } from "./app-directions.js";
+import { driftKey, pagePath } from "./chip-keys.js";
 import type { DesignTextChange } from "./text-edit.js";
-import { driftKey } from "./code-drift.js";
 import type { ConsistencyResults, OffScaleGroup } from "./consistency.js";
 import type { ScanProperty, TokenSource } from "./design-tokens.js";
 import { pageText } from "./page-text.js";

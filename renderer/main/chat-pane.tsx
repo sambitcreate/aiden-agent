@@ -142,7 +142,11 @@ import { useReadAloud } from "../lib/tts-client";
 import type { ReadAloudActionProps } from "../components/read-aloud-button";
 import { Composer, type ComposerApprovalsPatch } from "../components/composer";
 import { AskUserQuestionComposer } from "../components/ask-user-question-composer";
-import { DesignAppConsentCards, useDesignAppConsents } from "../design/design-app-consent";
+import { useDesignAppConsents } from "../design/design-app-consent-store";
+
+const DesignAppConsentCards = React.lazy(() =>
+  import("../design/design-app-consent").then((m) => ({ default: m.DesignAppConsentCards })),
+);
 import { DesignModeConsentCard, useDesignModeConsent } from "../design/design-mode-consent";
 import { useCanvasFocusRequests } from "../design/canvas-focus-requests";
 import { designCanvasViewFor } from "../lib/design-mode";
@@ -4776,7 +4780,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
             {designModeConsent && !questionnaire ? (
               <DesignModeConsentCard key={designModeConsent.requestId} request={designModeConsent} />
             ) : null}
-            {designAppConsents.length > 0 && !questionnaire ? <DesignAppConsentCards requests={designAppConsents} /> : null}
+            {designAppConsents.length > 0 && !questionnaire ? (
+              <React.Suspense fallback={null}>
+                <DesignAppConsentCards requests={designAppConsents} />
+              </React.Suspense>
+            ) : null}
             {missingWorkspaceFolder && !questionnaire ? (
               <WorkspaceFolderMissingNotice
                 workspaceName={missingWorkspaceFolder.name}

@@ -8,8 +8,11 @@ import { initLogging } from "../lib/ui-utils";
 import { installRendererDiagnostics, reportRendererDiagnostic } from "../lib/dev-log";
 import { subscribeCodexProviderState } from "../lib/queries";
 import { migrateGoogleProviderPreferences } from "../lib/google-provider-migration";
-import { DesignAppProblemToasts } from "../design/design-app-consent";
 import { appApi, providersApi, type AppInfo } from "../lib/ipc";
+
+const DesignAppProblemToasts = React.lazy(() =>
+  import("../design/design-app-consent").then((m) => ({ default: m.DesignAppProblemToasts })),
+);
 import type { Provider } from "../lib/types";
 import { queryKeys } from "../lib/queries";
 import {
@@ -100,7 +103,9 @@ export async function startApp(startup: StartupReads): Promise<void> {
           </TooltipProvider>
         </AppCapabilitiesProvider>
         <Toaster />
-        <DesignAppProblemToasts />
+        <React.Suspense fallback={null}>
+          <DesignAppProblemToasts />
+        </React.Suspense>
       </QueryClientProvider>
     </React.StrictMode>,
   );

@@ -22,6 +22,7 @@
 // has every active hook for it ask `designSystem` again and re-read.
 
 import * as React from "react";
+import { registerDesignGlobalCacheClearer } from "./design-cache-reset";
 import { designCanvasApi, type DesignSystemReply } from "../lib/ipc";
 import type { AppScanReply, AppTokensReply } from "../shared/design-canvas/app-scan-messages";
 import { buildTokenSet, type AppCssVar, type DesignMdTokenWire, type ScanGroup, type TokenSet } from "../shared/design-canvas/design-tokens";
@@ -87,6 +88,7 @@ export function clearFrameTokenCache(): void {
   sets.clear();
   scans.clear();
 }
+registerDesignGlobalCacheClearer(clearFrameTokenCache);
 
 /** The DESIGN.md tokens that count: only an `ok` file's (S216). */
 export function designMdTokensOf(reply: DesignSystemReply | null | undefined): DesignMdTokenWire[] {

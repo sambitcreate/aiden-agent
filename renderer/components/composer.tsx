@@ -49,7 +49,6 @@ import {
   useDesignCommentTray,
   type DesignCommentSend,
 } from "../design/comment-tray-store";
-import { DesignCommentTray } from "../design/design-comment-tray";
 import {
   designElementAttachments,
   noteDesignElementChipsWorkspace,
@@ -57,8 +56,14 @@ import {
   takeDesignElementChips,
   useDesignElementChips,
 } from "../design/element-chip-store";
-import { DesignElementChips } from "../design/design-element-chips";
 import { emptyDesignChipsSentence, type DesignChip } from "../shared/design-canvas/element-chips";
+
+const DesignCommentTray = React.lazy(() =>
+  import("../design/design-comment-tray").then((m) => ({ default: m.DesignCommentTray })),
+);
+const DesignElementChips = React.lazy(() =>
+  import("../design/design-element-chips").then((m) => ({ default: m.DesignElementChips })),
+);
 import { useComposerContextChips } from "./use-composer-context-chips";
 import { FollowThroughChips } from "./follow-through-chips";
 import { StartedChatsChip } from "./started-chats-chip";
@@ -3145,7 +3150,9 @@ export function Composer({
           </ComposerHistoryPopoverPresence>
           {queuedMessages}
           {commentTray ? (
-            <DesignCommentTray tray={commentTray} disabled={sending || !submissionAllowed} onSend={() => void submit()} />
+            <React.Suspense fallback={null}>
+              <DesignCommentTray tray={commentTray} disabled={sending || !submissionAllowed} onSend={() => void submit()} />
+            </React.Suspense>
           ) : null}
           {/* Workspace context: folder (opens in the system file manager) · local execution · git branch. */}
           {surfaces.localContext ? (
@@ -3375,12 +3382,14 @@ export function Composer({
                 requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }));
               }}
             />
-            {elementChipsLive ? (
-              <DesignElementChips
-                chatId={chatId}
-                disabled={composerInputLocked}
-                onFocusComposer={() => requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }))}
-              />
+            {elementChipsLive && elementChips.length > 0 ? (
+              <React.Suspense fallback={null}>
+                <DesignElementChips
+                  chatId={chatId}
+                  disabled={composerInputLocked}
+                  onFocusComposer={() => requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }))}
+                />
+              </React.Suspense>
             ) : null}
             {visibleAttachments.length > 0 ? (
               <div className="mb-1.5 flex flex-wrap gap-2 px-1.5">

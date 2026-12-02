@@ -1,6 +1,5 @@
 import * as React from "react";
-import { clearFrameTokenCache } from "../design/app-tokens";
-import { clearConsistencyResults } from "../design/consistency-check";
+import { clearLoadedDesignChatCaches, clearLoadedDesignGlobalCaches } from "../design/design-cache-reset";
 import { clearDesignElementChips } from "../design/element-chip-store";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "../components/ui";
@@ -131,9 +130,9 @@ function designModeSettled(chatId: string, on: boolean): void {
   if (!on) {
     clearDesignElementChips(chatId);
     // 5a (N2): the chat's consistency results, and any check still running, go with it.
-    clearConsistencyResults(chatId);
+    clearLoadedDesignChatCaches(chatId);
     // The cached token sets and scans are freed too (S275); the next load reads them again.
-    clearFrameTokenCache();
+    clearLoadedDesignGlobalCaches();
   }
 }
 
