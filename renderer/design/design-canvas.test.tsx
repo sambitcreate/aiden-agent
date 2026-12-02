@@ -2674,3 +2674,43 @@ test("hiding the stacked design canvas while captures are in flight discards fra
     ),
   );
 });
+
+test("unmounting a visible design canvas while captures are in flight discards frame pixels and answers null for whole-canvas snapshots", async () => {
+  measureCanvasAt1000x800();
+  designFrameSnapshots.forget("f1");
+  const pendingCaptures: Array<(result: { dataUrl: string }) => void> = [];
+  const hero: DesignFrame = { id: "f1", kind: "file", title: "Hero", x: 0, y: 0, w: 640, h: 436, path: "design/hero.html", designWidth: 1280, pageId: "page-1", createdBy: "aiden" };
+  const { calls } = setup(canvasWith(hero), {
+    "designCanvas:capture": () =>
+      new Promise<{ dataUrl: string }>((resolve) => {
+        pendingCaptures.push(resolve);
+      }),
+    "designCanvas:snapshotAnswer": () => true,
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={600} placement="split" hidden={false} />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => assert.ok(view.container.querySelector("iframe")), SAVE_WAIT);
+
+  const frameCapture = captureFrameSnapshot(designFrameSnapshots, "f1", 0, { x: 0, y: 0, width: 640, height: 436 });
+  act(() => emitBotTestNotification("designCanvas:snapshot", { requestId: "snap-unmount", chatId: "chat-1" }));
+  await waitFor(() => assert.equal(pendingCaptures.length, 2), SAVE_WAIT);
+
+  // Unmount the still-visible canvas (e.g. closing Design Mode or switching chats) before either capture resolves.
+  view.unmount();
+
+  for (const resolve of pendingCaptures) {
+    resolve({ dataUrl: "data:image/png;base64,REPLACEMENT" });
+  }
+  assert.equal(await frameCapture, undefined, "in-flight frame capture must be discarded after canvas unmounts");
+  assert.equal(designFrameSnapshots.peek("f1", 0), undefined, "no replacement-pane frame pixels may enter the cache");
+  await waitFor(() =>
+    assert.deepEqual(
+      calls.filter((call) => call.channel === "designCanvas:snapshotAnswer").map((call) => call.args),
+      [["snap-unmount", null]],
+    ),
+  );
+});

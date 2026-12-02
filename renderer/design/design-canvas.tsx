@@ -448,6 +448,14 @@ function LoadedDesignCanvas({
       designFrameSnapshots.invalidateInFlight();
     }
   }, [visible]);
+  React.useLayoutEffect(
+    () => () => {
+      visibleRef.current = false;
+      visibleEpochRef.current += 1;
+      designFrameSnapshots.invalidateInFlight();
+    },
+    [],
+  );
   React.useEffect(
     () =>
       designCanvasApi.onDesignCanvasSnapshot((request) => {
