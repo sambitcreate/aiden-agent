@@ -7,6 +7,11 @@ export interface HostPlatformCapabilities {
   appleFoundationModels: boolean;
   accessibilityPaste: boolean;
   dictationHoldToTalk: boolean;
+  /**
+   * Dictation pastes on Linux by sending the paste keys with a keystroke tool
+   * found on PATH (xdotool, wtype, dotool, ydotool), copying when none works.
+   */
+  linuxPaste: boolean;
   dockIcon: boolean;
   /**
    * A count on the app icon: the Dock tile on macOS, the launcher entry on
@@ -65,6 +70,7 @@ export function hostPlatformCapabilities(
     appleFoundationModels: darwin,
     accessibilityPaste: darwin,
     dictationHoldToTalk: darwin,
+    linuxPaste: platform === "linux",
     dockIcon: darwin,
     badgeCount: darwin || platform === "linux",
     nativeShare: darwin,

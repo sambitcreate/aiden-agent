@@ -9,17 +9,31 @@ import {
   handleDictationProgress,
   handleDictationResult,
   handlePillReady,
+  linuxPasteStatus,
+  retryDictation,
   stopDictationRecording,
 } from "../services/dictation.js";
 
 export function registerDictationHandlers(): void {
-  ipcMain.handle("dictation:result", (event, operationId: unknown, text: unknown) => {
-    if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation result sender.");
-    return handleDictationResult(text, operationId);
-  });
-  ipcMain.handle("dictation:error", (event, operationId: unknown, message: unknown) => {
-    if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation error sender.");
-    return handleDictationError(message, operationId);
+  // `capture` (duration, model, and audio when History keeps it) is validated
+  // and size-bounded by the coordinator before anything is stored.
+  ipcMain.handle(
+    "dictation:result",
+    (event, operationId: unknown, text: unknown, capture: unknown) => {
+      if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation result sender.");
+      return handleDictationResult(text, operationId, capture);
+    },
+  );
+  ipcMain.handle(
+    "dictation:error",
+    (event, operationId: unknown, message: unknown, capture: unknown) => {
+      if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation error sender.");
+      return handleDictationError(message, operationId, capture);
+    },
+  );
+  ipcMain.handle("dictation:retry", (event, operationId: unknown) => {
+    if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation retry sender.");
+    return retryDictation(operationId);
   });
   ipcMain.handle(
     "dictation:progress",
@@ -39,5 +53,10 @@ export function registerDictationHandlers(): void {
   ipcMain.handle("dictation:stop", (event) => {
     if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation stop sender.");
     return stopDictationRecording();
+  });
+  // Settings reads which Linux paste tool dictation will use. Null off Linux.
+  ipcMain.handle("dictation:linuxPasteStatus", (_event, ...args: unknown[]) => {
+    if (args.length > 0) throw new Error("dictation:linuxPasteStatus takes no arguments.");
+    return linuxPasteStatus();
   });
 }

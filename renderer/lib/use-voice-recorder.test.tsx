@@ -190,6 +190,51 @@ test("a model that can keep up shows live words while recording, and the final d
   assert.ok((final.args[0] as ArrayBuffer).byteLength > 6_400);
 });
 
+test("a streaming model's session is handed to the final transcription instead of stopped", async () => {
+  const calls = installBotTestIpc({
+    "voice:resolveProvider": () => ({
+      kind: "ready",
+      provider: "local",
+      modelId: "parakeet-unified-en-0.6b",
+      automatic: true,
+    }),
+    "localVoice:warm": () => undefined,
+    "voice:localLiveStart": () => ({ sessionId: "live-2", streaming: true }),
+    "voice:localLivePush": () => undefined,
+    "voice:localLiveStop": () => undefined,
+    "voice:transcribeLocal": () => "Streamed words.",
+  });
+  installCapture();
+  const heard: string[] = [];
+  const { result } = renderHook(() => useVoiceRecorder((text) => heard.push(text), {}));
+  await act(() => result.current.start());
+  await waitFor(() => assert.ok(calls.some((call) => call.channel === "voice:localLiveStart")));
+  act(() => {
+    for (let post = 0; post < 3; post += 1) FakeAudioWorkletNode.latest!.speak();
+  });
+  await waitFor(() => assert.ok(calls.some((call) => call.channel === "voice:localLivePush")));
+  act(() => result.current.stop());
+  await waitFor(() => assert.deepEqual(heard, ["Streamed words."]));
+
+  // Main finishes the stream with the whole recording, so the renderer never stops it.
+  assert.equal(
+    calls.some((call) => call.channel === "voice:localLiveStop"),
+    false,
+  );
+  const pushed = new Uint8Array(
+    calls.find((call) => call.channel === "voice:localLivePush")!.args[1] as ArrayBuffer,
+  );
+  const final = new Uint8Array(
+    calls.find((call) => call.channel === "voice:transcribeLocal")!.args[0] as ArrayBuffer,
+  );
+  assert.ok(final.byteLength >= pushed.byteLength);
+  assert.deepEqual(
+    final.subarray(0, pushed.byteLength),
+    pushed,
+    "the stream saw the start of the very recording main finishes it with",
+  );
+});
+
 test("a composer recording that reaches the on-device limit stops and transcribes what was kept, once", async () => {
   const calls = installBotTestIpc({
     "voice:resolveProvider": () => ({

@@ -7,6 +7,7 @@
 import * as React from "react";
 import { Check, Loader2, X } from "lucide-react";
 import { PillCopiedNotice, type PillCopiedNoticeProps } from "./pill-copied-notice";
+import { PillErrorNotice } from "./pill-error-notice";
 import { onNotification } from "../lib/ipc-bridge";
 import { dictationApi, settingsApi, voiceApi } from "../lib/ipc-voice";
 import type { SlowModelLoadNotice } from "../lib/slow-model-load";
@@ -36,11 +37,19 @@ import {
 } from "../lib/media-recorder-stop";
 import { startPillAppearanceSync } from "../lib/pill-appearance";
 import { createVoiceRecorder, PcmRecorder, recorderStopTailMs } from "../lib/pcm-recorder";
+import { CLOUD_MAX_RECORDING_MS } from "../lib/cloud-transcription-chunks";
 import { GeminiLiveCapture, type LiveTranscriptSnapshot } from "../lib/live-pcm-capture";
 import { LocalLivePreview } from "../lib/local-live-preview";
 import { LiveTranscriptTail } from "./live-transcript-tail";
-import { shouldUseGeminiLiveTranscription } from "../shared/voice-models";
+import { resolveCloudVoiceModel, shouldUseGeminiLiveTranscription } from "../shared/voice-models";
 import { GeminiRecordedRetryConsent, needsGeminiRecordedRetry } from "../lib/gemini-recorded-retry";
+import {
+  DICTATION_HISTORY_MAX_AUDIO_UPLOAD_BYTES,
+  shouldSendDictationAudio,
+  type DictationCaptureReport,
+  type DictationHistoryAudioPolicy,
+} from "../shared/dictation-history";
+import { encodeMonoInt16Wav } from "../lib/wav-audio";
 
 type Phase =
   | "idle"
@@ -75,6 +84,58 @@ interface ActiveRecording {
   startedAt: number;
   /** Shows "Loading model…" when an on-device load outlasts the grace period. */
   slowLoad?: SlowModelLoadNotice;
+  /** Stops a cloud recording at the same 30-minute limit as on-device capture. */
+  limitTimer?: ReturnType<typeof setTimeout>;
+  /** History is on and keeps these recordings (from the coordinator's "recording"). */
+  historyCapture?: DictationHistoryAudioPolicy;
+}
+
+/** A finished recording the pill keeps until the next press, so a failure can be retried. */
+interface HeldAudio {
+  operationId: string;
+  voice: ReadyVoiceProvider;
+  /** On-device capture; cloud capture keeps the MediaRecorder file instead. */
+  pcm: Int16Array<ArrayBuffer> | null;
+  blob: Blob;
+  /** The raw Settings choice the first attempt transcribed with. */
+  voiceModel: string | undefined;
+  audioSeconds: number;
+  historyCapture?: DictationHistoryAudioPolicy;
+}
+
+interface RetryAttempt {
+  operationId: string;
+  batchOperationId: string;
+  provider: ReadyVoiceProvider["provider"];
+  controller: AbortController;
+}
+
+/**
+ * The capture report sent with a result or an error: the recording length, the
+ * cloud model, and the recording itself when History keeps it (PCM as WAV,
+ * cloud audio as recorded).
+ */
+async function captureReport(
+  held: HeldAudio,
+  outcome: "result" | "error",
+): Promise<DictationCaptureReport> {
+  const report: DictationCaptureReport = { durationSeconds: held.audioSeconds };
+  if (held.voice.provider !== "local") {
+    report.modelId = resolveCloudVoiceModel(held.voice.provider, held.voiceModel);
+  }
+  if (!shouldSendDictationAudio(held.historyCapture, outcome)) return report;
+  try {
+    if (held.pcm) {
+      report.audio = encodeMonoInt16Wav(held.pcm, 16_000).buffer;
+      report.mimeType = "audio/wav";
+    } else if (held.blob.size > 0 && held.blob.size <= DICTATION_HISTORY_MAX_AUDIO_UPLOAD_BYTES) {
+      report.audio = await held.blob.arrayBuffer();
+      report.mimeType = held.blob.type || "audio/webm";
+    }
+  } catch {
+    // History keeps the entry without its recording.
+  }
+  return report;
 }
 
 function formatElapsed(totalSeconds: number): string {
@@ -88,6 +149,10 @@ export function PillApp() {
   const [errorMessage, setErrorMessage] = React.useState("");
   const [recordingHint, setRecordingHint] = React.useState("");
   const [copiedNotice, setCopiedNotice] = React.useState<PillCopiedNoticeProps>({});
+  const [retryable, setRetryable] = React.useState(false);
+  const [savedToHistory, setSavedToHistory] = React.useState(false);
+  const heldAudioRef = React.useRef<HeldAudio | null>(null);
+  const retryRef = React.useRef<RetryAttempt | null>(null);
   const [elapsed, setElapsed] = React.useState(0);
   const { loadingModel, begin: beginSlowLoad, end: endSlowLoadWait } = useSlowModelLoad();
   const [liveTranscript, setLiveTranscript] = React.useState<LiveTranscriptSnapshot>({
@@ -147,6 +212,8 @@ export function PillApp() {
   const releaseRecording = React.useCallback(
     (active: ActiveRecording) => {
       stopWaveform();
+      if (active.limitTimer) clearTimeout(active.limitTimer);
+      active.limitTimer = undefined;
       active.localPreview?.stop();
       if (active.recorder instanceof PcmRecorder) active.recorder.dispose();
       active.stream.getTracks().forEach((track) => track.stop());
@@ -189,10 +256,18 @@ export function PillApp() {
   }, []);
 
   const startRecording = React.useCallback(
-    async (operationId: string, resolvedVoice?: ReadyVoiceProvider) => {
+    async (
+      operationId: string,
+      resolvedVoice?: ReadyVoiceProvider,
+      historyCapture?: DictationHistoryAudioPolicy,
+    ) => {
       if (recordingRef.current) return;
       const token = operationGateRef.current.beginStart();
       if (token === null) return;
+      // A new press supersedes any failure the pill was holding for Retry.
+      heldAudioRef.current = null;
+      setRetryable(false);
+      setSavedToHistory(false);
       setPhase("idle");
       setRecordingHint("");
       operationIdRef.current = operationId;
@@ -256,6 +331,7 @@ export function PillApp() {
           cancelled: false,
           transcriptionController: new AbortController(),
           startedAt: performance.now(),
+          historyCapture,
         };
         const publishLiveTranscript = (snapshot: LiveTranscriptSnapshot) => {
           liveTranscriptRef.current = snapshot;
@@ -284,9 +360,14 @@ export function PillApp() {
           recorder.ondataavailable = (event) => {
             if (event.data.size > 0) active.chunks.push(event.data);
           };
+          active.limitTimer = setTimeout(() => {
+            void dictationApi.stopRecording();
+          }, CLOUD_MAX_RECORDING_MS);
         }
         recorder.onstop = () => {
-          active.localPreview?.stop();
+          // A streaming model's session becomes the final transcription; a cancel ends it.
+          if (active.cancelled) active.localPreview?.stop();
+          else active.localPreview?.handOff();
           const pcm = recorder instanceof PcmRecorder ? recorder.takePcm() : null;
           const blob = new Blob(active.chunks, {
             type: recorder instanceof PcmRecorder ? "" : recorder.mimeType || "audio/webm",
@@ -304,6 +385,17 @@ export function PillApp() {
           transcriptionRef.current = active;
           setPhase("finalizing");
           const audioSeconds = Math.max(0, (performance.now() - active.startedAt) / 1_000);
+          const held: HeldAudio | null = hasAudio
+            ? {
+                operationId,
+                voice,
+                pcm,
+                blob,
+                voiceModel: settings.voiceModel,
+                audioSeconds,
+                historyCapture: active.historyCapture,
+              }
+            : null;
           if (voice.provider === "local") active.slowLoad = beginSlowLoad(voice.modelId);
           void (async () => {
             const deadline = new DictationDeadline(
@@ -348,19 +440,13 @@ export function PillApp() {
                 await dictationApi.reportResult(operationId, "");
                 return;
               }
-              // Only the on-device budget scales with the recording; a cloud fence keeps its floor.
-              const progressAudioSeconds = voice.provider === "local" ? audioSeconds : undefined;
               if (!text) {
                 if (active.liveStart) {
                   setPhase("fallback");
-                  await dictationApi.reportProgress(operationId, "fallback", progressAudioSeconds);
+                  await dictationApi.reportProgress(operationId, "fallback", audioSeconds);
                 } else {
                   // Batch transcription is the first attempt, not a retry.
-                  await dictationApi.reportProgress(
-                    operationId,
-                    "finalizing",
-                    progressAudioSeconds,
-                  );
+                  await dictationApi.reportProgress(operationId, "finalizing", audioSeconds);
                 }
                 active.batchOperationId = `${operationId}-batch`;
                 active.batchProvider = voice.provider;
@@ -382,13 +468,26 @@ export function PillApp() {
                       });
               }
               if (!operationGateRef.current.isCurrent(token)) return;
-              await dictationApi.reportResult(operationId, text);
+              // History is on: the result carries its capture report (and the
+              // recording when History keeps every one).
+              const report =
+                held && active.historyCapture !== undefined && text.trim()
+                  ? await captureReport(held, "result")
+                  : undefined;
+              await dictationApi.reportResult(operationId, text, report);
             } catch (error) {
               if (!operationGateRef.current.isCurrent(token)) return;
               const message = voiceErrorMessage(error);
+              heldAudioRef.current = held;
               setErrorMessage(message);
               setPhase("error");
-              await dictationApi.reportError(operationId, message).catch(() => {});
+              await dictationApi
+                .reportError(
+                  operationId,
+                  message,
+                  held ? await captureReport(held, "error") : undefined,
+                )
+                .catch(() => {});
             } finally {
               endSlowLoad(active);
               active.batchOperationId = undefined;
@@ -468,9 +567,85 @@ export function PillApp() {
     );
   }, [clearStopTimer]);
 
+  const abortRetry = React.useCallback(() => {
+    const attempt = retryRef.current;
+    if (!attempt) return;
+    retryRef.current = null;
+    attempt.controller.abort();
+    void cancelTranscription(attempt.provider, attempt.batchOperationId).catch(() => {});
+  }, []);
+
+  /**
+   * Re-transcribe the recording this pill still holds after a failure, as a
+   * new coordinator operation, so a success is pasted like any dictation.
+   */
+  const retryHeldAudio = React.useCallback(async () => {
+    const held = heldAudioRef.current;
+    if (!held || retryRef.current) return;
+    setRetryable(false);
+    setSavedToHistory(false);
+    let operationId: string | null = null;
+    try {
+      operationId = await dictationApi.retry(held.operationId);
+    } catch {
+      operationId = null;
+    }
+    // Main no longer has that failure (a new press, or it was dismissed).
+    if (!operationId || heldAudioRef.current !== held) return;
+    held.operationId = operationId;
+    operationIdRef.current = operationId;
+    const attempt: RetryAttempt = {
+      operationId,
+      batchOperationId: `${operationId}-batch`,
+      provider: held.voice.provider,
+      controller: new AbortController(),
+    };
+    retryRef.current = attempt;
+    setPhase("finalizing");
+    const voice = held.voice;
+    try {
+      const text =
+        held.pcm && voice.provider === "local"
+          ? await transcribePcm16(held.pcm, {
+              localModel: voice.modelId,
+              operationId: attempt.batchOperationId,
+              signal: attempt.controller.signal,
+              audioSeconds: held.audioSeconds,
+            })
+          : await transcribeBlob(held.blob, {
+              provider: voice.provider,
+              localModel: voice.provider === "local" ? voice.modelId : undefined,
+              model: held.voiceModel,
+              operationId: attempt.batchOperationId,
+              signal: attempt.controller.signal,
+              audioSeconds: held.audioSeconds,
+            });
+      if (retryRef.current !== attempt) return;
+      const report =
+        held.historyCapture !== undefined && text.trim()
+          ? await captureReport(held, "result")
+          : undefined;
+      await dictationApi.reportResult(operationId, text, report);
+    } catch (error) {
+      if (retryRef.current !== attempt) return;
+      const message = voiceErrorMessage(error);
+      setErrorMessage(message);
+      setPhase("error");
+      await dictationApi
+        .reportError(operationId, message, await captureReport(held, "error"))
+        .catch(() => {});
+    } finally {
+      if (retryRef.current === attempt) retryRef.current = null;
+    }
+  }, []);
+
   const discardRecording = React.useCallback(() => {
     operationGateRef.current.cancel();
     recordedRetryConsent.resolve(false);
+    abortRetry();
+    heldAudioRef.current = null;
+    setRetryable(false);
+    setSavedToHistory(false);
     clearStopTimer();
     const active = recordingRef.current;
     if (active) {
@@ -498,7 +673,14 @@ export function PillApp() {
     operationIdRef.current = null;
     stopWaveform();
     setPhase("idle");
-  }, [clearStopTimer, endSlowLoad, recordedRetryConsent, releaseRecording, stopWaveform]);
+  }, [
+    abortRetry,
+    clearStopTimer,
+    endSlowLoad,
+    recordedRetryConsent,
+    releaseRecording,
+    stopWaveform,
+  ]);
 
   React.useEffect(() => {
     let active = true;
@@ -507,7 +689,7 @@ export function PillApp() {
         case "recording":
           if (payload.message) setRecordingHint(payload.message);
           if (payload.operationId && payload.operationId !== operationIdRef.current) {
-            void startRecording(payload.operationId, payload.voice);
+            void startRecording(payload.operationId, payload.voice, payload.historyCapture);
           }
           break;
         case "stopping":
@@ -527,21 +709,44 @@ export function PillApp() {
           setPhase("delivering");
           break;
         case "pasted":
+          heldAudioRef.current = null;
           if (soundsEnabledRef.current) void playDictationCue("success");
           setPhase("pasted");
           break;
         case "copied":
+          heldAudioRef.current = null;
           if (soundsEnabledRef.current) void playDictationCue("success");
           setCopiedNotice({ reason: payload.reason, message: payload.message });
           setPhase("copied");
           break;
-        case "error":
+        case "error": {
           recordedRetryConsent.resolve(false);
+          // Main may give up first (its watchdog): stop any transcription still
+          // running for this pill, so nothing keeps working with no consumer.
+          // Aborting work that already finished is a no-op; held audio stays.
+          abortRetry();
+          const inflight = transcriptionRef.current;
+          if (inflight) {
+            inflight.transcriptionController.abort();
+            if (inflight.batchOperationId && inflight.batchProvider) {
+              void cancelTranscription(inflight.batchProvider, inflight.batchOperationId).catch(
+                () => {},
+              );
+            }
+          }
           stopWaveform();
           if (soundsEnabledRef.current) void playDictationCue("error");
           setErrorMessage(payload.message ?? "Dictation failed.");
+          // Retry only re-runs audio this pill still holds for that same operation.
+          setRetryable(
+            payload.retryable === true &&
+              payload.operationId !== undefined &&
+              heldAudioRef.current?.operationId === payload.operationId,
+          );
+          setSavedToHistory(payload.savedToHistory === true);
           setPhase("error");
           break;
+        }
         case "cancelled":
           discardRecording();
           break;
@@ -559,12 +764,37 @@ export function PillApp() {
       active = false;
       unsubscribe();
     };
-  }, [discardRecording, recordedRetryConsent, startRecording, stopRecording, stopWaveform]);
+  }, [
+    abortRetry,
+    discardRecording,
+    recordedRetryConsent,
+    startRecording,
+    stopRecording,
+    stopWaveform,
+  ]);
+
+  // Keyboard: Enter retries and Escape dismisses a retryable failure.
+  React.useEffect(() => {
+    if (phase !== "error" || !retryable) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        void dictationApi.cancel();
+      } else if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) {
+        event.preventDefault();
+        void retryHeldAudio();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [phase, retryable, retryHeldAudio]);
 
   React.useEffect(
     () => () => {
       operationGateRef.current.cancel();
       recordedRetryConsent.resolve(false);
+      abortRetry();
       if (stopTimerRef.current) clearTimeout(stopTimerRef.current);
       const active = recordingRef.current;
       if (active) {
@@ -586,7 +816,7 @@ export function PillApp() {
         }
       }
     },
-    [recordedRetryConsent, releaseRecording],
+    [abortRetry, recordedRetryConsent, releaseRecording],
   );
 
   return (
@@ -627,7 +857,7 @@ export function PillApp() {
                 type="button"
                 aria-label="Cancel dictation"
                 onClick={() => void dictationApi.cancel()}
-                className="flex size-5 items-center justify-center rounded-full text-tertiary transition-colors duration-150 ease-out hover:bg-control hover:text-primary"
+                className="flex size-6 shrink-0 items-center justify-center rounded-full text-tertiary transition-colors duration-150 ease-out hover:bg-control hover:text-primary"
               >
                 <X className="size-3.5" />
               </button>
@@ -640,7 +870,7 @@ export function PillApp() {
               <button
                 type="button"
                 onClick={() => recordedRetryConsent.resolve(true)}
-                className="rounded-control bg-fill-accent px-2 py-1 text-mini font-medium text-fill-accent-foreground"
+                className="rounded-control bg-fill-accent px-2.5 py-1 text-mini font-medium text-fill-accent-foreground transition-colors duration-150 ease-out hover:bg-fill-accent-hover active:bg-fill-accent-active"
               >
                 Retry
               </button>
@@ -648,7 +878,7 @@ export function PillApp() {
                 type="button"
                 aria-label="Cancel paid Gemini retry"
                 onClick={() => void dictationApi.cancel()}
-                className="flex size-5 shrink-0 items-center justify-center rounded-full text-tertiary transition-colors duration-150 ease-out hover:bg-control hover:text-primary"
+                className="flex size-6 shrink-0 items-center justify-center rounded-full text-tertiary transition-colors duration-150 ease-out hover:bg-control hover:text-primary"
               >
                 <X className="size-3.5" />
               </button>
@@ -669,7 +899,7 @@ export function PillApp() {
                 type="button"
                 aria-label="Cancel dictation"
                 onClick={() => void dictationApi.cancel()}
-                className="flex size-5 shrink-0 items-center justify-center rounded-full text-tertiary transition-colors duration-150 ease-out hover:bg-control hover:text-primary"
+                className="flex size-6 shrink-0 items-center justify-center rounded-full text-tertiary transition-colors duration-150 ease-out hover:bg-control hover:text-primary"
               >
                 <X className="size-3.5" />
               </button>
@@ -682,9 +912,13 @@ export function PillApp() {
           ) : phase === "copied" ? (
             <PillCopiedNotice {...copiedNotice} />
           ) : (
-            <span className="max-w-60 text-mini leading-tight text-support-red">
-              {errorMessage}
-            </span>
+            <PillErrorNotice
+              message={errorMessage}
+              savedToHistory={savedToHistory}
+              retryable={retryable}
+              onRetry={() => void retryHeldAudio()}
+              onDismiss={() => void dictationApi.cancel()}
+            />
           )}
         </div>
       )}

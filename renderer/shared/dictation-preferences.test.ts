@@ -5,6 +5,7 @@ import {
   localVoiceIdleUnloadMs,
   parseDictationPreferencePatch,
   resolveDictationActivationMode,
+  resolveDictationLinuxPasteMethod,
 } from "./dictation-preferences.js";
 
 test("older hold-to-talk settings keep their behavior without an activation mode", () => {
@@ -59,4 +60,18 @@ test("invalid activation or idle values are rejected rather than dropped", () =>
   assert.deepEqual(parseDictationPreferencePatch({ localVoiceIdleUnloadMinutes: 0 }), {
     localVoiceIdleUnloadMinutes: 0,
   });
+});
+
+test("the Linux paste method defaults to Ctrl+V and rejects unknown methods", () => {
+  assert.equal(resolveDictationLinuxPasteMethod(undefined), "auto");
+  assert.equal(resolveDictationLinuxPasteMethod("xdotool"), "auto");
+  assert.equal(resolveDictationLinuxPasteMethod("type"), "type");
+  assert.deepEqual(parseDictationPreferencePatch({ dictationLinuxPasteMethod: "shift-insert" }), {
+    dictationLinuxPasteMethod: "shift-insert",
+  });
+  assert.throws(
+    () => parseDictationPreferencePatch({ dictationLinuxPasteMethod: "middle-click" }),
+    /Linux paste method/,
+  );
+  assert.throws(() => parseDictationPreferencePatch({ dictationLinuxPasteMethod: null }));
 });

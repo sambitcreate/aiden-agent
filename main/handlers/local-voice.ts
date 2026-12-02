@@ -25,7 +25,10 @@ import { asString } from "../shared/guards.js";
 import { pcm16FromIpc } from "./voice-codec.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { localLivePreviews } from "../services/local-speech-live.js";
-import { MAX_LIVE_PREVIEW_PUSH_SAMPLES } from "../services/local-speech-live-core.js";
+import {
+  finishStreamOrBatch,
+  MAX_LIVE_PREVIEW_PUSH_SAMPLES,
+} from "../services/local-speech-live-core.js";
 
 const activeLocalTranscriptions = new Map<
   string,
@@ -96,8 +99,10 @@ export function registerLocalVoiceHandlers(): void {
       const key = localOperationKey(owner.id, owner.documentId, operationId);
       const parsedModelId = asString(modelId, "modelId");
       const samples = pcm16FromIpc(pcm);
-      // The final decode supersedes the live preview; no preview decode may queue behind it.
-      localLivePreviews.stopOwner(owner);
+      // A streaming model's live stream becomes the final text (fed the audio it
+      // has not seen yet). Any other live preview stops, so no preview decode
+      // queues behind the final one.
+      const stream = localLivePreviews.takeStream(owner, parsedModelId);
       const previous = activeLocalTranscriptions.get(key);
       previous?.controller.abort();
       previous?.removeOwnerInvalidation();
@@ -124,7 +129,19 @@ export function registerLocalVoiceHandlers(): void {
           );
       };
       try {
-        const transcript = await transcribeLocalPcm16(samples, parsedModelId, controller.signal);
+        const transcript = await finishStreamOrBatch(
+          stream,
+          samples,
+          () => transcribeLocalPcm16(samples, parsedModelId, controller.signal),
+          {
+            signal: controller.signal,
+            onFallback: () =>
+              logger.info(
+                "local-speech",
+                "The live stream had no result; decoding the dictation in batch.",
+              ),
+          },
+        );
         recordUsage("completed");
         return transcript;
       } catch (error) {

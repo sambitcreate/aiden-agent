@@ -257,12 +257,9 @@ test("every Settings destination renders and a one-model local inventory stays u
     await expect(page.getByText("Accessibility access", { exact: true })).toHaveCount(0);
     await page.getByRole("combobox").first().click();
     await page.getByRole("option", { name: "On this computer · Private", exact: true }).click();
-    await expect(
-      page.getByText(
-        "Completed transcripts are copied to the clipboard so you can paste them into any app.",
-        { exact: true },
-      ),
-    ).toBeVisible();
+    // Linux dictation pastes through a detected key tool, with a method the person can change.
+    await expect(page.getByRole("combobox", { name: "Dictation paste method" })).toBeVisible();
+    await expect(page.getByText("Paste tool", { exact: true })).toBeVisible();
 
     // The development fixture disables global shortcuts; setup must honor that policy.
     await expect(page.getByRole("combobox", { name: "Dictation shortcut behavior" })).toHaveCount(

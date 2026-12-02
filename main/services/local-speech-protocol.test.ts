@@ -6,6 +6,7 @@ import {
   isLocalSpeechWorkerMessage,
   LOCAL_SPEECH_PROTOCOL_VERSION,
   MAX_PCM_SAMPLES,
+  MAX_STREAM_FEED_SAMPLES,
 } from "./local-speech-protocol.js";
 
 const spec = speechModel("parakeet-v3")!;
@@ -214,4 +215,86 @@ test("worker results and failures are validated", () => {
     }),
     false,
   );
+});
+
+const unified = speechModel("parakeet-unified-en-0.6b")!;
+const frame = (fields: Record<string, unknown>) => ({
+  version: LOCAL_SPEECH_PROTOCOL_VERSION,
+  requestId: "r1",
+  ...fields,
+});
+
+test("stream frames name a safe stream id, and feeds carry bounded PCM16", () => {
+  const start = frame({
+    kind: "streamStart",
+    streamId: "4f1c-9",
+    modelId: unified.id,
+    modelDirectory: "/m",
+    spec: unified,
+    language: null,
+  });
+  assert.equal(isLocalSpeechParentMessage(start), true);
+  assert.equal(isLocalSpeechParentMessage({ ...start, streamId: "../x" }), false);
+  assert.equal(
+    isLocalSpeechParentMessage({ ...start, language: "en-US" }),
+    false,
+    "the worker maps base codes to locales itself",
+  );
+
+  assert.equal(
+    isLocalSpeechParentMessage(
+      frame({ kind: "streamFeed", streamId: "s1", pcm: new Int16Array(1_600) }),
+    ),
+    true,
+  );
+  assert.equal(
+    isLocalSpeechParentMessage(
+      frame({ kind: "streamFeed", streamId: "s1", pcm: new Int16Array(0) }),
+    ),
+    false,
+  );
+  assert.equal(
+    isLocalSpeechParentMessage(
+      frame({
+        kind: "streamFeed",
+        streamId: "s1",
+        pcm: new Int16Array(MAX_STREAM_FEED_SAMPLES + 1),
+      }),
+    ),
+    false,
+  );
+  const buffered = frame({
+    kind: "streamFeed",
+    streamId: "s1",
+    pcm: Buffer.from(new Int16Array([7, -7]).buffer),
+  });
+  assert.equal(isLocalSpeechParentMessage(buffered), true);
+  assert.ok((buffered as { pcm?: unknown }).pcm instanceof Int16Array);
+
+  assert.equal(isLocalSpeechParentMessage(frame({ kind: "streamFinalize", streamId: "s1" })), true);
+  assert.equal(isLocalSpeechParentMessage(frame({ kind: "streamCancel" })), false);
+});
+
+test("bias words are optional, bounded in count and length", () => {
+  assert.equal(
+    isLocalSpeechParentMessage(transcribe({ vocabulary: ["Aiden", "Kubernetes"] })),
+    true,
+  );
+  assert.equal(isLocalSpeechParentMessage(transcribe({ vocabulary: [""] })), false);
+  assert.equal(isLocalSpeechParentMessage(transcribe({ vocabulary: ["x".repeat(49)] })), false);
+  assert.equal(
+    isLocalSpeechParentMessage(
+      transcribe({ vocabulary: Array.from({ length: 101 }, (_, i) => `w${i}`) }),
+    ),
+    false,
+  );
+  assert.equal(isLocalSpeechParentMessage(transcribe({ vocabulary: "Aiden" })), false);
+});
+
+test("a stream feed's reply carries its committed and tentative text", () => {
+  assert.equal(
+    isLocalSpeechWorkerMessage(frame({ kind: "result", committed: "hello", tentative: "wor" })),
+    true,
+  );
+  assert.equal(isLocalSpeechWorkerMessage(frame({ kind: "result", committed: 1 })), false);
 });

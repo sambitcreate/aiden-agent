@@ -384,3 +384,89 @@ test("a transcribe.cpp engine that fails to load reports unavailable for Metal m
   });
   assert.equal(sherpaStatus.kind === "result" && sherpaStatus.ready, true);
 });
+
+test("stream frames reach the transcribe.cpp engine as float samples, and only streaming models stream", async () => {
+  const unified = speechModel("parakeet-unified-en-0.6b")!;
+  const sherpa = fakeEngine();
+  const gguf = fakeEngine();
+  const started: string[] = [];
+  const fed: number[][] = [];
+  gguf.engine.streamStart = async (request) => {
+    started.push(`${request.streamId}:${request.spec.id}:${request.language}`);
+  };
+  gguf.engine.streamFeed = async (_streamId, samples) => {
+    fed.push(Array.from(samples));
+    return { committed: "hello", tentative: "there" };
+  };
+  gguf.engine.streamFinalize = async () => ({ text: "hello there", language: null, decodeMs: 4 });
+  const handle = createLocalSpeechMessageHandler(
+    createRoutedSpeechEngine(sherpa.engine, gguf.engine),
+  );
+  const base = { version: LOCAL_SPEECH_PROTOCOL_VERSION, requestId: "q" } as const;
+
+  const start = await handle({
+    ...base,
+    kind: "streamStart",
+    streamId: "s1",
+    modelId: unified.id,
+    modelDirectory: "/m",
+    spec: unified,
+    language: "en",
+  });
+  assert.equal(start.kind, "result");
+  assert.deepEqual(started, ["s1:parakeet-unified-en-0.6b:en"]);
+  assert.equal(sherpa.releases(), 1, "streaming frees the sherpa recognizer like any GGUF load");
+
+  const feed = await handle({
+    ...base,
+    kind: "streamFeed",
+    streamId: "s1",
+    pcm: new Int16Array([16_384, -32_768]),
+  });
+  assert.deepEqual(feed.kind === "result" && [feed.committed, feed.tentative], ["hello", "there"]);
+  assert.deepEqual(fed, [[0.5, -1]]);
+  const final = await handle({ ...base, kind: "streamFinalize", streamId: "s1" });
+  assert.equal(final.kind === "result" && final.text, "hello there");
+
+  // Parakeet v3 on Metal re-decodes instead; it has no stream.
+  const refused = await handle({
+    ...base,
+    kind: "streamStart",
+    streamId: "s2",
+    modelId: metal.id,
+    modelDirectory: "/m",
+    spec: metal,
+    language: null,
+  });
+  assert.equal(refused.kind === "failure" && refused.code, "invalid-request");
+});
+
+test("a stream that fails in the worker is a decode failure, which the parent answers with a batch decode", async () => {
+  const unified = speechModel("parakeet-unified-en-0.6b")!;
+  const gguf = fakeEngine({
+    streamStart: async () => {},
+    streamFeed: async () => {
+      throw new Error("vk::DeviceLostError");
+    },
+  });
+  const handle = createLocalSpeechMessageHandler(
+    createRoutedSpeechEngine(fakeEngine().engine, gguf.engine),
+  );
+  const base = { version: LOCAL_SPEECH_PROTOCOL_VERSION, requestId: "q" } as const;
+  await handle({
+    ...base,
+    kind: "streamStart",
+    streamId: "s1",
+    modelId: unified.id,
+    modelDirectory: "/m",
+    spec: unified,
+    language: null,
+  });
+  const reply = await handle({
+    ...base,
+    kind: "streamFeed",
+    streamId: "s1",
+    pcm: new Int16Array(4),
+  });
+  assert.equal(reply.kind === "failure" && reply.code, "decode-failed");
+});

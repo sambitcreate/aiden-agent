@@ -20,6 +20,12 @@ import {
 } from "./local-speech-protocol.js";
 
 export { LOAD_DEADLINE_MS, transcribeDeadlineMs };
+/**
+ * A stream feed (at most 30 s of audio), finalize or cancel. Streaming models
+ * decode many times faster than real time, so a stream step that takes this
+ * long is a hang: the worker is retired and the dictation is decoded in batch.
+ */
+export const STREAM_STEP_DEADLINE_MS = 30_000;
 const STDERR_TAIL_LINES = 64;
 const SAMPLE_RATE = 16_000;
 /** Rough Opus bytes per second of speech, used only to size a deadline. */
@@ -68,7 +74,12 @@ export interface LocalSpeechProcessClientOptions {
   /** A request outlived its deadline; the owner should terminate the worker. */
   onHang?: () => void;
   /** Test seam for deadlines. */
-  deadlines?: { status: number; load: number; transcribe: (audioSeconds: number) => number };
+  deadlines?: {
+    status: number;
+    load: number;
+    transcribe: (audioSeconds: number) => number;
+    stream?: number;
+  };
 }
 
 export interface LocalSpeechTranscribeInput {
@@ -80,6 +91,17 @@ export interface LocalSpeechTranscribeInput {
   translate: boolean;
   trimSilence: boolean;
   vadModelPath: string;
+  /** Words to bias recognition toward; only transcribe.cpp models use them. */
+  vocabulary?: string[];
+}
+
+export interface LocalSpeechStreamStartInput {
+  streamId: string;
+  modelId: string;
+  modelDirectory: string;
+  spec: SpeechModelSpec;
+  language: string | null;
+  vocabulary?: string[];
 }
 
 type Outgoing = LocalSpeechParentMessage extends infer M
@@ -212,6 +234,45 @@ export class LocalSpeechProcessClient {
       language: result.language ?? null,
       decodeMs: result.decodeMs ?? 0,
     };
+  }
+
+  async streamStart(input: LocalSpeechStreamStartInput): Promise<void> {
+    LocalSpeechProcessClient.unwrap(
+      await this.request({ kind: "streamStart", ...input }, this.deadlines.load),
+    );
+  }
+
+  async streamFeed(
+    streamId: string,
+    pcm: Int16Array,
+  ): Promise<{ committed: string; tentative: string }> {
+    const result = LocalSpeechProcessClient.unwrap(
+      await this.request({ kind: "streamFeed", streamId, pcm }, this.streamDeadline()),
+    );
+    return { committed: result.committed ?? "", tentative: result.tentative ?? "" };
+  }
+
+  async streamFinalize(
+    streamId: string,
+  ): Promise<{ text: string; language: string | null; decodeMs: number }> {
+    const result = LocalSpeechProcessClient.unwrap(
+      await this.request({ kind: "streamFinalize", streamId }, this.streamDeadline()),
+    );
+    return {
+      text: result.text ?? "",
+      language: result.language ?? null,
+      decodeMs: result.decodeMs ?? 0,
+    };
+  }
+
+  async streamCancel(streamId: string): Promise<void> {
+    LocalSpeechProcessClient.unwrap(
+      await this.request({ kind: "streamCancel", streamId }, this.streamDeadline()),
+    );
+  }
+
+  private streamDeadline(): number {
+    return this.deadlines.stream ?? STREAM_STEP_DEADLINE_MS;
   }
 
   async release(): Promise<void> {

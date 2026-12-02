@@ -334,7 +334,7 @@ export function LocalVoiceSettings() {
 
   return (
     <div className="flex flex-col gap-6">
-      <FieldSet title="On-Device Engine">
+      <FieldSet title="On-device engine">
         <EngineStatus />
         <ActiveModel onManage={() => setManaging(true)} />
         <LoadInAdvance />

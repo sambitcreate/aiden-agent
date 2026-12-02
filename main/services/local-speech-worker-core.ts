@@ -9,7 +9,11 @@ import {
 } from "./local-speech-engine.js";
 import type { SpeechModelFamily, SpeechModelSpec } from "./local-speech-catalog.js";
 import { decodeOggOpusToPcm16k, OggOpusTooLongError } from "./local-speech-opus.js";
-import { EngineUnavailableError } from "./local-speech-transcribe-cpp.js";
+import {
+  EngineUnavailableError,
+  type EngineStreamRequest,
+  type EngineStreamSnapshot,
+} from "./local-speech-transcribe-cpp.js";
 import {
   isLocalSpeechParentMessage,
   LOCAL_SPEECH_PROTOCOL_VERSION,
@@ -32,6 +36,16 @@ export interface LocalSpeechWorkerEngine {
   ): MaybePromise<{ loadMs: number }>;
   transcribe(request: EngineTranscribeRequest): MaybePromise<EngineTranscribeResult>;
   release(): void;
+  /** Live streams, on engines with streaming models (transcribe.cpp). */
+  streamStart?(request: EngineStreamRequest): Promise<void>;
+  streamFeed?(streamId: string, samples: Float32Array): Promise<EngineStreamSnapshot>;
+  streamFinalize?(streamId: string): Promise<EngineTranscribeResult>;
+  streamCancel?(streamId: string): void;
+}
+
+/** A live stream was asked of an engine or model that cannot stream. */
+class StreamingUnsupportedError extends Error {
+  override name = "StreamingUnsupportedError";
 }
 
 /**
@@ -43,23 +57,21 @@ export function createRoutedSpeechEngine(
   sherpa: LocalSpeechWorkerEngine,
   gguf: LocalSpeechWorkerEngine | null,
 ): LocalSpeechWorkerEngine {
-  const missingMetal = (name: string) =>
-    `${name} needs the Metal voice engine, which this build doesn't include.`;
+  const missingGguf = (name: string) =>
+    `${name} needs the transcribe.cpp voice engine, which this build doesn't include.`;
   const pick = (spec: SpeechModelSpec): LocalSpeechWorkerEngine => {
     if (spec.family !== "parakeet-gguf") {
       gguf?.release();
       return sherpa;
     }
-    if (!gguf) throw new EngineUnavailableError(missingMetal(spec.name));
+    if (!gguf) throw new EngineUnavailableError(missingGguf(spec.name));
     sherpa.release();
     return gguf;
   };
   return {
     status: (family) => {
       if (family !== "parakeet-gguf") return sherpa.status();
-      return gguf
-        ? gguf.status(family)
-        : { ready: false, error: missingMetal("Parakeet on Metal") };
+      return gguf ? gguf.status(family) : { ready: false, error: missingGguf("This model") };
     },
     load: (spec, dir, language) => pick(spec).load(spec, dir, language),
     transcribe: (request) => pick(request.spec).transcribe(request),
@@ -67,6 +79,22 @@ export function createRoutedSpeechEngine(
       sherpa.release();
       gguf?.release();
     },
+    streamStart: async (request) => {
+      const engine = pick(request.spec);
+      if (!request.spec.streaming || !engine.streamStart) {
+        throw new StreamingUnsupportedError(`${request.spec.name} can't stream.`);
+      }
+      await engine.streamStart(request);
+    },
+    streamFeed: async (streamId, samples) => {
+      if (!gguf?.streamFeed) throw new StreamingUnsupportedError("This build can't stream.");
+      return gguf.streamFeed(streamId, samples);
+    },
+    streamFinalize: async (streamId) => {
+      if (!gguf?.streamFinalize) throw new StreamingUnsupportedError("This build can't stream.");
+      return gguf.streamFinalize(streamId);
+    },
+    streamCancel: (streamId) => gguf?.streamCancel?.(streamId),
   };
 }
 
@@ -119,8 +147,10 @@ async function failureCode(
   if (error instanceof UnsupportedAudioError) return "unsupported-audio";
   if (error instanceof Error && error.name === "EngineUnavailableError")
     return "engine-unavailable";
+  if (error instanceof Error && error.name === "StreamingUnsupportedError")
+    return "invalid-request";
   if (!(await engine.status(family)).ready) return "engine-unavailable";
-  return kind === "transcribe" ? "decode-failed" : undefined;
+  return kind === "transcribe" || kind.startsWith("stream") ? "decode-failed" : undefined;
 }
 
 export function createLocalSpeechMessageHandler(
@@ -154,6 +184,7 @@ export function createLocalSpeechMessageHandler(
             task: effectiveTask(message.spec, message.translate, message.language),
             trimSilence: message.trimSilence,
             vadModelPath: message.vadModelPath,
+            ...(message.vocabulary ? { vocabulary: message.vocabulary } : {}),
           });
           return {
             ...base,
@@ -163,10 +194,50 @@ export function createLocalSpeechMessageHandler(
             decodeMs: result.decodeMs,
           };
         }
+        case "streamStart":
+          if (!engine.streamStart)
+            throw new StreamingUnsupportedError(`${message.spec.name} can't stream here.`);
+          await engine.streamStart({
+            streamId: message.streamId,
+            spec: message.spec,
+            modelDirectory: message.modelDirectory,
+            language: message.language,
+            ...(message.vocabulary ? { vocabulary: message.vocabulary } : {}),
+          });
+          return { ...base, kind: "result" };
+        case "streamFeed": {
+          if (!engine.streamFeed) throw new StreamingUnsupportedError("This engine can't stream.");
+          const snapshot = await engine.streamFeed(message.streamId, pcm16ToFloat32(message.pcm));
+          return {
+            ...base,
+            kind: "result",
+            committed: snapshot.committed,
+            tentative: snapshot.tentative,
+          };
+        }
+        case "streamFinalize": {
+          if (!engine.streamFinalize)
+            throw new StreamingUnsupportedError("This engine can't stream.");
+          const result = await engine.streamFinalize(message.streamId);
+          return {
+            ...base,
+            kind: "result",
+            text: result.text,
+            language: result.language,
+            decodeMs: result.decodeMs,
+          };
+        }
+        case "streamCancel":
+          engine.streamCancel?.(message.streamId);
+          return { ...base, kind: "result" };
       }
     } catch (error) {
       const family =
-        message.kind === "load" || message.kind === "transcribe" ? message.spec.family : undefined;
+        message.kind === "load" || message.kind === "transcribe" || message.kind === "streamStart"
+          ? message.spec.family
+          : message.kind.startsWith("stream")
+            ? "parakeet-gguf"
+            : undefined;
       const code = await failureCode(error, engine, message.kind, family);
       return {
         ...base,

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
+  engineLanguageCode,
   PORTABLE_SPEECH_MODELS,
   SPEECH_MODELS,
   SILERO_VAD,
@@ -23,36 +24,103 @@ test("Apple silicon Macs are recommended the Metal Parakeet v3; every other host
     recommendedSpeechModelId(speechModelsForHost({ platform: "darwin", arch: "x64" })),
     "parakeet-v3",
   );
+  // The streaming models are English-only or less accurate, so Linux keeps multilingual Parakeet v3.
   assert.equal(
     recommendedSpeechModelId(speechModelsForHost({ platform: "linux", arch: "x64" })),
+    "parakeet-v3",
+  );
+  assert.equal(
+    recommendedSpeechModelId(speechModelsForHost({ platform: "linux", arch: "arm64" })),
     "parakeet-v3",
   );
   assert.equal(recommendedSpeechModelId(PORTABLE_SPEECH_MODELS), "parakeet-v3");
 });
 
-test("host-limited models are offered on their host only, and never to the portable (CLI) catalog", () => {
+test("host-limited models are offered on their hosts only, and never to the portable (CLI) catalog", () => {
   const ids = (models: readonly { id: string }[]) => models.map((model) => model.id);
+  const streaming = ["parakeet-unified-en-0.6b", "nemotron-3.5-asr-streaming-0.6b"];
+  // Parakeet v3 on Metal is Apple silicon only.
   assert.ok(
     ids(speechModelsForHost({ platform: "darwin", arch: "arm64" })).includes("parakeet-v3-metal"),
   );
   for (const host of [
     { platform: "darwin", arch: "x64" },
     { platform: "linux", arch: "arm64" },
+    { platform: "linux", arch: "x64" },
   ] as const) {
     assert.ok(
       !ids(speechModelsForHost(host)).includes("parakeet-v3-metal"),
       `${host.platform}-${host.arch}`,
     );
   }
-  assert.ok(!ids(PORTABLE_SPEECH_MODELS).includes("parakeet-v3-metal"));
-  assert.ok(PORTABLE_SPEECH_MODELS.every((model) => model.family !== "parakeet-gguf"));
+  // The streaming models run wherever transcribe.cpp ships.
+  for (const host of [
+    { platform: "darwin", arch: "arm64" },
+    { platform: "linux", arch: "x64" },
+    { platform: "linux", arch: "arm64" },
+  ] as const) {
+    for (const id of streaming)
+      assert.ok(
+        ids(speechModelsForHost(host)).includes(id),
+        `${id} on ${host.platform}-${host.arch}`,
+      );
+  }
+  for (const host of [
+    { platform: "darwin", arch: "x64" },
+    { platform: "win32", arch: "x64" },
+    { platform: "linux", arch: "ia32" },
+  ] as const) {
+    for (const id of streaming)
+      assert.ok(
+        !ids(speechModelsForHost(host)).includes(id),
+        `${id} on ${host.platform}-${host.arch}`,
+      );
+  }
+  assert.ok(
+    PORTABLE_SPEECH_MODELS.every((model) => model.family !== "parakeet-gguf" && !model.streaming),
+  );
+  // Only Apple silicon's models may say "Metal".
+  for (const model of speechModelsForHost({ platform: "linux", arch: "x64" })) {
+    assert.doesNotMatch(`${model.name} ${model.description}`, /Metal/u, model.id);
+  }
+});
+
+test("streaming models are pinned to their upstream files, and Nemotron hears its locales through Aiden's language codes", () => {
+  const unified = speechModel("parakeet-unified-en-0.6b")!;
+  assert.equal(unified.archive.bytes, 731_357_568);
+  assert.equal(
+    unified.archive.sha256,
+    "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795",
+  );
+  assert.ok(unified.archive.url.includes("/resolve/7e948f21b7bdbac698d3318db9d350f1096f3b6c/"));
+  const nemotron = speechModel("nemotron-3.5-asr-streaming-0.6b")!;
+  assert.equal(nemotron.archive.bytes, 751_094_240);
+  assert.equal(
+    nemotron.archive.sha256,
+    "b94545b313b3223fda7b2857a52681da813935c2127643d1e9ff0c23d988089c",
+  );
+  assert.ok(nemotron.archive.url.includes("/resolve/6d44e540bc31b0de1dbe174a3cea87f53a7f22fb/"));
+  assert.ok(
+    unified.streaming && nemotron.streaming && !speechModel("parakeet-v3-metal")!.streaming,
+  );
+
+  // Every language Settings can offer maps to a locale the model takes.
+  for (const language of nemotron.languages) {
+    assert.match(language, /^[a-z]{2,3}$/u);
+    assert.match(engineLanguageCode(nemotron, language), /^[a-z]{2}-[A-Z]{2}$/u, language);
+  }
+  assert.equal(engineLanguageCode(nemotron, "en"), "en-US");
+  assert.equal(engineLanguageCode(nemotron, "no"), "nb-NO");
+  assert.equal(engineLanguageCode(unified, "en"), "en");
 });
 
 test("ids are unique, path-safe and resolvable", () => {
   const ids = SPEECH_MODELS.map((m) => m.id);
   assert.equal(new Set(ids).size, ids.length);
   for (const id of ids) {
-    assert.match(id, /^[a-z0-9-]{1,64}$/);
+    // A model's directory name, and an Aiden Remote path segment (`^[A-Za-z0-9._-]{1,64}$`).
+    assert.match(id, /^[a-z0-9][a-z0-9.-]{0,63}$/);
+    assert.ok(!id.includes(".."), id);
     assert.equal(speechModel(id)?.id, id);
   }
   assert.equal(speechModel("nope"), undefined);

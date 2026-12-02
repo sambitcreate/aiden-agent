@@ -90,6 +90,23 @@ the app will not silently downgrade credentials to reversible local storage.
 Keyless local connections such as LM Studio and Ollama do not use secret
 storage and remain available when no keyring session is running.
 
+## On-device dictation
+
+Settings → Voice & Speech lists the sherpa-onnx models (Parakeet TDT 0.6B v3
+and v2, Canary, Whisper, SenseVoice and Moonshine) and, on x64 and arm64, the two streaming
+GGUF models: **Parakeet Unified English 0.6B** and **Nemotron 3.5 Streaming
+0.6B**. A model downloads only when you choose Download. The streaming models run
+through transcribe.cpp, which ships unpacked in every Linux package
+(`@transcribe-cpp/linux-<arch>-cpu-vulkan`, about 64 MB on x64 and 52 MB on
+arm64, plus `koffi`).
+
+transcribe.cpp uses the GPU through Vulkan when the system has a Vulkan loader
+(`libvulkan.so.1`) and a working driver. ggml loads the Vulkan backend at run
+time, so a host without the loader runs the same models on the CPU instead. If
+a model fails to load or decode on the GPU, Aiden reloads it on the CPU and
+keeps the speech worker there until it restarts. The libraries need glibc 2.27
+or newer, below the app's own baseline.
+
 ## Tailscale remote access
 
 Tailscale installs its CLI at `/usr/bin/tailscale` on mainstream Linux
@@ -185,8 +202,9 @@ profile's Computer section, the Bot panel's Computer tab and the onboarding
 tour's Bot computers tile do not appear, and no Lume code runs. Connectors
 served by a Mac app (iMCP) are not offered: Settings → Connectors leaves out
 their cards, and a saved one carried over from a Mac never runs. Global dictation remains available when the desktop can register its
-shortcut, but the transcript is copied to the clipboard instead of using the
-macOS Accessibility auto-paste transaction. To use hold-to-dictate, choose Hold
+shortcut. It pastes into the focused app with a keystroke tool instead of the
+macOS Accessibility transaction (see [Dictation paste](#dictation-paste)), and
+copies the transcript when no tool works. To use hold-to-dictate, choose Hold
 in Settings → Voice & Speech and assign a shortcut in your desktop’s Global Shortcuts
 portal. Hold setup requires the package's desktop entry to be installed under a
 system or user applications directory; development runs and non-integrated
@@ -205,6 +223,60 @@ Provider inventories may refresh only from the provider services the user has
 configured. Descriptive model metadata uses the bundled release snapshot or a validated
 device-local display cache. The explicit **Update model catalogs** action in
 Settings → Providers → Advanced may refresh that cache; startup and ordinary reads stay offline.
+
+### Dictation paste
+
+After a dictation, Aiden puts the transcript on the clipboard and sends the
+paste keys with the first keystroke tool that works. It looks for the tools in
+the directories on `PATH` (never through a shell) and tries them in this order:
+
+| Session                                 | Tools, in order                        | Install                       |
+| --------------------------------------- | -------------------------------------- | ----------------------------- |
+| X11                                     | `xdotool`, then `ydotool`              | `sudo apt install xdotool`    |
+| Wayland (Sway, Hyprland, other wlroots) | `wtype`, then `dotool`, then `ydotool` | `sudo apt install wtype`      |
+| GNOME or KDE on Wayland                 | `dotool`, then `ydotool`               | `dotool` or `ydotool` (below) |
+
+GNOME (Mutter) and KDE (KWin) on Wayland do not offer the virtual-keyboard
+protocol `wtype` needs, so only the tools that type through the kernel's
+`uinput` device work there:
+
+- **dotool** needs your user in the `input` group:
+  `sudo usermod -aG input $USER`, then log out and back in.
+- **ydotool** needs its daemon, `ydotoold`, running (for example
+  `systemctl --user enable --now ydotoold` where the package ships that unit).
+  Aiden finds the daemon's socket through `YDOTOOL_SOCKET`, or in
+  `$XDG_RUNTIME_DIR/.ydotool_socket`, `/tmp/.ydotool_socket` or
+  `/run/ydotoold/socket` when that variable is unset; it uses a socket only if
+  root or you own it. Aiden reads `ydotool key --help` to tell the 1.x raw
+  keycode syntax from the older `ctrl+v` syntax.
+
+If a tool is installed but fails (no daemon, no `uinput` access, a compositor
+without the protocol), Aiden tries the next one. If none works, the transcript
+stays on the clipboard and the dictation pill names a tool to install. A tool
+that does not finish within a few seconds is stopped; Aiden then leaves the
+transcript on the clipboard and does not try another tool, because the paste
+may already have happened. Settings → Voice & Speech → Voice shows the tool
+Aiden found under **Paste tool**.
+
+**Paste method** in the same place chooses how the transcript arrives:
+
+- **Ctrl+V** (default) pastes it, then puts your previous clipboard text back
+  after half a second, but only if the clipboard still holds the transcript.
+  Linux apps read pasted text only when they handle the keys, so restoring
+  sooner would paste the old text. A paste that fails never restores.
+- **Ctrl+Shift+V** is the same for terminals that paste with those keys.
+- **Shift+Insert** also puts the transcript on the primary selection, which
+  many terminals paste from, and restores that too.
+- **Type the text** types the transcript key by key with the same tools and
+  leaves the clipboard alone. It is slower, and some characters may not type.
+  `kwtype` is not used, because it accepts the text only as a command-line
+  argument.
+- **Copy only** never sends keys.
+
+The transcript is never passed as a command-line argument, where other
+programs could read it from the process list. Typing sends it on the tool's
+standard input. `xdotool` clears modifiers a hold-to-dictate shortcut may still
+hold, and Aiden waits 60 ms before sending the paste keys.
 
 ## Updates and troubleshooting
 

@@ -17,6 +17,7 @@ function subject() {
     revokeBotSkills: record("revokeBotSkills"),
     refreshCommands: recordAsync("refreshCommands"),
     reconfigureIdleUnload: recordAsync("reconfigureIdleUnload"),
+    applyDictationHistory: record("applyDictationHistory"),
     preloadLocalVoice: record("preloadLocalVoice"),
     stopCacheWarmers: record("stopCacheWarmers"),
     revokeComputerUseGrants: recordAsync("revokeComputerUseGrants"),
@@ -62,4 +63,18 @@ test("a new idle period restarts the unload countdown", async () => {
   const { apply, calls } = subject();
   await apply({ localVoiceIdleUnloadMinutes: 60 });
   assert.ok(calls.includes("reconfigureIdleUnload"));
+});
+
+test("changing dictation History settings prunes it at once; other changes leave it alone", async () => {
+  for (const patch of [
+    { dictationHistoryRetention: "off" as const },
+    { dictationHistoryAudio: "none" as const },
+  ]) {
+    const { apply, calls } = subject();
+    await apply(patch);
+    assert.ok(calls.includes("applyDictationHistory"), JSON.stringify(patch));
+  }
+  const { apply, calls } = subject();
+  await apply({ dictationSounds: true });
+  assert.equal(calls.includes("applyDictationHistory"), false);
 });

@@ -20,6 +20,11 @@ export const applySettingsEffects = createSettingsApplicationEffects({
     const { reconfigureLocalSpeechIdleUnload } = await import("./local-speech.js");
     void reconfigureLocalSpeechIdleUnload();
   },
+  applyDictationHistory: () => {
+    void import("./dictation-history.js").then(({ applyDictationHistorySettings }) =>
+      applyDictationHistorySettings(),
+    );
+  },
   preloadLocalVoice: () => {
     void import("./local-voice-preload.js").then(({ preloadLocalVoice }) => preloadLocalVoice());
   },

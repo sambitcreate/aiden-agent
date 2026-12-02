@@ -297,7 +297,8 @@ test("remote speech status lists the pinned catalog with capabilities and passes
   assert.equal(validate(status), true, JSON.stringify(validate.errors));
   assert.equal(validate(fixture.speechStatus), true, JSON.stringify(validate.errors));
 
-  // On Apple silicon the desktop also lists Parakeet on Metal, and recommends it instead.
+  // On Apple silicon the desktop also lists Parakeet on Metal and the two
+  // streaming models, and recommends Parakeet on Metal instead.
   const { speechModelsForHost } = await import("./local-speech-catalog.js");
   const appleSilicon = createSpeechModelManager({
     root: () => root,
@@ -323,7 +324,7 @@ test("remote speech status lists the pinned catalog with capabilities and passes
     appleStatus.models.filter((model) => model.recommended).map((model) => [model.id, model.quant]),
     [["parakeet-v3-metal", "Q8_0"]],
   );
-  assert.equal(appleStatus.models.length, status.models.length + 1);
+  assert.equal(appleStatus.models.length, status.models.length + 3);
   assert.equal(validate(appleStatus), true, JSON.stringify(validate.errors));
 });
 

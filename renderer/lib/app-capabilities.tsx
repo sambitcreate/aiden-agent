@@ -24,6 +24,8 @@ export interface AppCapabilities {
   dictationHoldToTalk: boolean;
   dictationHoldSetup: boolean;
   dictationHoldTrigger: string | null;
+  /** Dictation pastes with a Linux keystroke tool (xdotool, wtype, dotool, ydotool). */
+  linuxPaste: boolean;
   nativeShare: boolean;
   /** Connectors served by a separate Mac app, such as iMCP. */
   macAppConnectors: boolean;
@@ -52,6 +54,7 @@ export const DISABLED_APP_CAPABILITIES: AppCapabilities = Object.freeze({
   dictationHoldToTalk: false,
   dictationHoldSetup: false,
   dictationHoldTrigger: null,
+  linuxPaste: false,
   nativeShare: false,
   macAppConnectors: false,
   appleFoundationModels: false,
@@ -85,6 +88,7 @@ export function parseAppCapabilities(value: unknown): AppCapabilities {
       typeof record.dictationHoldTrigger === "string"
         ? record.dictationHoldTrigger.slice(0, 128)
         : null,
+    linuxPaste: record.linuxPaste === true,
     nativeShare: record.nativeShare === true,
     macAppConnectors: record.macAppConnectors === true,
     appleFoundationModels: record.appleFoundationModels === true,

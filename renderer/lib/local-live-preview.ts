@@ -1,8 +1,11 @@
 // Live dictation text for on-device models that can decode while the user
-// speaks (Parakeet on Metal). The PCM recorder hands each 100 ms chunk here;
-// chunks go to main in small ordered batches and main answers with
-// `voice:stream-text`. The preview is a courtesy: when it cannot start or keep
-// up it simply stops, and the final transcription is unaffected.
+// speaks (Parakeet on Metal re-decodes; streaming models stream). The PCM
+// recorder hands each 100 ms chunk here; chunks go to main in small ordered
+// batches and main answers with `voice:stream-text`. The preview is a
+// courtesy: when it cannot start or keep up it simply stops, and the final
+// transcription is unaffected. A streaming session is handed off rather than
+// stopped when the recording ends: main finishes it with the full recording,
+// so the stream's text becomes the dictation without a second decode.
 
 import { voiceApi } from "./ipc-voice";
 import type { LiveTranscriptSnapshot } from "./live-pcm-capture";
@@ -15,6 +18,7 @@ const MAX_UNSENT_CHUNKS = 100;
 
 export class LocalLivePreview {
   private sessionId: string | null = null;
+  private streaming = false;
   private ended = false;
   private sending = false;
   private queued: Uint8Array[] = [];
@@ -45,6 +49,22 @@ export class LocalLivePreview {
     this.flush();
   }
 
+  /**
+   * The recording ended and its final transcription follows. A streaming
+   * session stays open in main for that transcription, which feeds it the
+   * audio not sent yet; any other preview stops.
+   */
+  handOff(): void {
+    if (this.ended || !this.streaming) {
+      this.stop();
+      return;
+    }
+    this.ended = true;
+    this.queued = [];
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+  }
+
   /** Ends the preview. Its last words stay wherever the caller shows them. */
   stop(): void {
     if (this.ended) return;
@@ -55,7 +75,7 @@ export class LocalLivePreview {
     if (this.sessionId) void voiceApi.localLiveStop(this.sessionId).catch(() => {});
   }
 
-  private begin(started: { sessionId: string } | null): void {
+  private begin(started: { sessionId: string; streaming?: boolean } | null): void {
     if (!started) {
       // This model is not fast enough to preview; dictation still works.
       this.ended = true;
@@ -67,6 +87,7 @@ export class LocalLivePreview {
       return;
     }
     this.sessionId = started.sessionId;
+    this.streaming = started.streaming === true;
     this.unsubscribe = voiceApi.onStreamText((payload) => {
       if (this.ended || payload.sessionId !== started.sessionId) return;
       this.onSnapshot({ committed: payload.committed, tentative: payload.tentative });

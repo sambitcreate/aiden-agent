@@ -29,6 +29,7 @@ async function mount(
   settings: Record<string, unknown> = {},
   saveGate?: Promise<void>,
   saveFails = false,
+  linuxPasteStatus: unknown = null,
 ) {
   let stored = { ...settings };
   const calls = installBotTestIpc({
@@ -44,6 +45,7 @@ async function mount(
       return stored;
     },
     "shortcut:get": () => ({ effective: {}, global: [] }),
+    "dictation:linuxPasteStatus": () => linuxPasteStatus,
   });
   const root = createRootRoute({
     component: () => (
@@ -175,4 +177,88 @@ test("a failed behavior change explains that hold shortcuts may be unsupported",
   fireEvent.keyDown(trigger, { key: "ArrowDown" });
   fireEvent.click(await screen.findByRole("option", { name: "Tap or hold" }));
   await screen.findByText(/Your desktop may not support hold shortcuts/u);
+});
+
+const pasteMethod = () => screen.queryByRole("combobox", { name: "Dictation paste method" });
+
+test("Linux shows the paste method and the tool main found instead of the copy-only note", async () => {
+  await mount({ platform: "linux", linuxPaste: true }, {}, undefined, false, {
+    session: "x11",
+    desktop: "other",
+    installed: ["xdotool", "ydotool"],
+    tool: "xdotool",
+    installHint: null,
+  });
+  await waitFor(() => assert.equal(pasteMethod()?.textContent?.includes("Ctrl+V"), true));
+  await screen.findByText("xdotool");
+  assert.notEqual(
+    screen.queryByText(
+      "Found xdotool, ydotool for this X11 session. If a tool fails, Aiden tries the next, then copies the transcript.",
+    ),
+    null,
+  );
+  assert.equal(
+    screen.queryByText(
+      "Completed transcripts are copied to the clipboard so you can paste them into any app.",
+    ),
+    null,
+  );
+});
+
+test("with no tool for a GNOME Wayland session Settings names one to install", async () => {
+  await mount({ platform: "linux", linuxPaste: true }, {}, undefined, false, {
+    session: "wayland",
+    desktop: "gnome",
+    installed: ["wtype"],
+    tool: null,
+    installHint: "dotool",
+  });
+  await screen.findByText("None found");
+  assert.notEqual(
+    screen.queryByText(
+      "Install dotool to paste automatically on this Wayland session; until then transcripts are copied. GNOME and KDE on Wayland need dotool or ydotool (with ydotoold running).",
+    ),
+    null,
+  );
+});
+
+test("choosing Copy only saves it and hides the tool row", async () => {
+  const calls = await mount({ platform: "linux", linuxPaste: true }, {}, undefined, false, {
+    session: "x11",
+    desktop: "other",
+    installed: ["xdotool"],
+    tool: "xdotool",
+    installHint: null,
+  });
+  await screen.findByText("xdotool");
+  const trigger = await screen.findByRole("combobox", { name: "Dictation paste method" });
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("option", { name: "Copy only" }));
+  await waitFor(() =>
+    assert.deepEqual(calls.find((call) => call.channel === "settings:set")?.args[0], {
+      dictationLinuxPasteMethod: "copy",
+    }),
+  );
+  await screen.findByText("Only copies the transcript. Paste it yourself with Ctrl+V.");
+  assert.equal(screen.queryByText("Paste tool"), null);
+});
+
+test("a host without Linux paste shows no method and never asks for the tool status", async () => {
+  const calls = await mount({ platform: "other" });
+  assert.equal(pasteMethod(), null);
+  assert.equal(
+    calls.some((call) => call.channel === "dictation:linuxPasteStatus"),
+    false,
+  );
+});
+
+test("a malformed tool status reads as unchecked rather than claiming a tool", async () => {
+  await mount({ platform: "linux", linuxPaste: true }, {}, undefined, false, {
+    session: "mir",
+    tool: "xdotool",
+  });
+  await screen.findByText(
+    "Aiden couldn’t check for keystroke tools. Transcripts are copied when pasting fails.",
+  );
+  await screen.findByText("None found");
 });

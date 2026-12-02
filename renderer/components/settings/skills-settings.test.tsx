@@ -165,6 +165,9 @@ test("the settings boundary revokes cached skill authority before publishing the
     preloadLocalVoice: () => {
       events.push("preload-voice");
     },
+    applyDictationHistory: () => {
+      events.push("dictation-history");
+    },
     publishAppearance: () => {
       events.push("appearance");
     },

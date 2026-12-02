@@ -52,6 +52,12 @@ export interface EngineTranscribeRequest {
   task: "transcribe" | "translate";
   trimSilence: boolean;
   vadModelPath: string;
+  /**
+   * Words and phrases to bias recognition toward, in priority order. Only
+   * transcribe.cpp models use them (as vocabulary or a context prompt, where
+   * the model supports either); sherpa-onnx ignores them.
+   */
+  vocabulary?: readonly string[];
 }
 export interface EngineTranscribeResult {
   text: string;

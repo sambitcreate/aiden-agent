@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import { MAX_PCM_SAMPLES } from "../../main/services/local-speech-protocol.js";
 import { pcm16FromIpc } from "../../main/handlers/voice-codec.js";
-import { PCM_MAX_RECORDING_SAMPLES, PcmRecorder } from "./pcm-recorder.js";
+import { PCM_MAX_RECORDING_SAMPLES, PcmRecorder, pcm16FromChunks } from "./pcm-recorder.js";
 
 type PortMessage = Float32Array | { type: string };
 
@@ -165,6 +165,28 @@ test("a recording that reaches the on-device limit keeps exactly the limit and a
   assert.equal(pcm.length, 4_000);
   assert.equal(pcm[3_999], 16_384);
   assert.equal(limits, 1);
+});
+
+test("audio captured before start reaches the live listener first, so it sees the recording from its start", async () => {
+  FakeWorkletNode.tail = null;
+  const recorder = await PcmRecorder.create({} as MediaStream);
+  const worklet = FakeWorkletNode.latest!;
+  const live: Uint8Array[] = [];
+  recorder.onchunk = (chunk) => live.push(chunk);
+  // The resampler holds one sample back, so two posts make one whole chunk.
+  worklet.emit(new Float32Array(1_600).fill(0.25));
+  worklet.emit(new Float32Array(1_600).fill(0.25));
+  assert.equal(live.length, 0, "nothing is live before the recording starts");
+  recorder.start();
+  worklet.emit(new Float32Array(1_600).fill(0.5));
+  const heard = pcm16FromChunks(live);
+  const kept = recorder.takePcm();
+  assert.equal(heard.length, 3_200);
+  assert.deepEqual(Array.from(heard), Array.from(kept));
+  assert.equal(heard[0], 8_192);
+  recorder.start();
+  assert.equal(live.length, 2, "starting again replays nothing");
+  recorder.dispose();
 });
 
 test("the renderer's recording limit never exceeds what main accepts for on-device transcription", () => {
