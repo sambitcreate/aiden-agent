@@ -77,8 +77,14 @@ export function registerDesignCanvasIpc(): void {
     servers: designAppServers,
     boards: designBoardServers,
     discoverComponents: discoverWorkspaceComponents,
-    // 3d (S112): the page on screen must be one of this chat's canvas pages.
+    // 3d (S112): the page on screen must be this chat's authoritative current page
+    // (when DesignCanvasViews has one) and must exist in the chat's canvas document.
     pageOnScreen: async (chatId, pageId) => {
+      const chat = await chatStore.getMeta(chatId);
+      if (chat?.workspaceId) {
+        const kept = await designCanvasViews.get(chatId, chat.workspaceId);
+        if (kept?.pageId && kept.pageId !== pageId) return false;
+      }
       const { doc } = await designCanvasStore.get(chatId);
       return doc.pages.some((page) => page.id === pageId);
     },

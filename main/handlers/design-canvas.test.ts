@@ -4385,3 +4385,138 @@ test("6c: designCanvas:captureComponentSnapshot & cancelComponentSnapshots enfor
   });
   assert.equal(await fx.invokeFrom({ sender: senderA }, "designCanvas:cancelComponentSnapshots", "chat-1"), false);
 });
+
+test("6c: cancelComponentSnapshots from an old renderer document never cancels a replacement document's snapshot after navigation", async (t) => {
+  const { createComponentSnapshotQueue } = await import("../services/design-canvas/components/component-snapshot-queue.ts");
+  const BOARD_ORIGIN = "http://127.0.0.1:5174";
+  const resetCallbacks = new Map<object, Map<string, () => void>>();
+  const sender = { id: "sender-nav" };
+
+  let releaseOldGetChat: (() => void) | null = null;
+  let blockNextGetChat = false;
+  let onRenderStart: (() => void) | null = null;
+  let releaseRender: (() => void) | null = null;
+
+  const queue = createComponentSnapshotQueue({
+    render: async (req) => {
+      onRenderStart?.();
+      onRenderStart = null;
+      await new Promise<void>((resolve) => {
+        releaseRender = resolve;
+      });
+      return { ok: true, dataUrl: "data:image/png;base64,NEWDOC", width: req.width, height: req.height, bytes: 6 };
+    },
+  });
+
+  const fx = await fixture(t, {
+    chats: { "chat-1": { id: "chat-1", workspaceId: "workspace-1", designMode: true } },
+    extraDeps: {
+      getChat: async (chatId: string) => {
+        if (blockNextGetChat) {
+          blockNextGetChat = false;
+          await new Promise<void>((resolve) => {
+            releaseOldGetChat = resolve;
+          });
+        }
+        return fx.chats[chatId] ?? null;
+      },
+      senderOf: (event: unknown) => (event as { sender?: object })?.sender ?? null,
+      whenSenderResets: (event: unknown, key: string, reset: () => void) => {
+        const s = (event as { sender?: object })?.sender;
+        if (!s) return;
+        let map = resetCallbacks.get(s);
+        if (!map) {
+          map = new Map();
+          resetCallbacks.set(s, map);
+        }
+        map.set(key, reset);
+      },
+      appFrames: {
+        enabled: () => true,
+        registry: () => ({ expectPlacement: () => "ok" as const }),
+        apps: {
+          snapshot: async (wsId: string) => ({
+            workspaceId: wsId,
+            target: "single" as const,
+            candidates: [],
+            chosen: [],
+            apps: [],
+          }),
+          appForOrigin: () => undefined,
+        },
+        boards: {
+          snapshot: async (wsId: string) => ({
+            workspaceId: wsId,
+            boards: [
+              {
+                workspaceId: wsId,
+                appRoot: ".",
+                frameworkLabel: "Vite",
+                phase: "running" as const,
+                since: 7,
+                origin: BOARD_ORIGIN,
+                port: 5174,
+                runtime: "app-vite" as const,
+                revision: 1,
+              },
+            ],
+          }),
+          boardForOrigin: (origin: string) =>
+            origin === BOARD_ORIGIN ? { workspaceId: "workspace-1", appRoot: ".", server: "board" as const } : undefined,
+        },
+        componentSnapshots: queue,
+        effectiveAppScheme: async () => "light",
+      },
+    },
+  });
+
+  const canvas = await fx.store.get("chat-1");
+  const page = canvas.doc.pages[0]!;
+  await fx.store.save("chat-1", {
+    ...canvas.doc,
+    frames: [
+      {
+        id: "comp-1",
+        kind: "component",
+        title: "Primary",
+        x: 0,
+        y: 0,
+        w: 260,
+        h: 176,
+        appRoot: ".",
+        componentFile: "src/Button.canvas.tsx",
+        exportName: "Primary",
+        viewport: { width: 260, height: 140 },
+        scale: 1,
+        pageId: page.id,
+        createdBy: "person",
+      },
+    ],
+  }, canvas.doc.revision);
+
+  // 1. Old document starts cancelComponentSnapshots; pause inside liveChat/getChat.
+  blockNextGetChat = true;
+  const oldCancel = fx.invokeFrom({ sender }, "designCanvas:cancelComponentSnapshots", "chat-1", ["comp-1"]);
+  for (let i = 0; i < 100 && !releaseOldGetChat; i += 1) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(releaseOldGetChat, "old cancel paused inside getChat");
+
+  // 2. Renderer navigates/resets, firing the registered reset callback.
+  const reset = resetCallbacks.get(sender)?.get("componentSnapshots");
+  assert.ok(reset, "reset callback registered before getChat await");
+  reset();
+
+  // 3. Replacement document on the same WebContents queues a matching capture for comp-1.
+  const started = new Promise<void>((resolve) => {
+    onRenderStart = resolve;
+  });
+  const replacementCapture = fx.invokeFrom({ sender }, "designCanvas:captureComponentSnapshot", "chat-1", "comp-1");
+  await started;
+
+  // 4. Old document's cancel resumes — must see the reset epoch changed, return false, and leave replacementCapture running.
+  releaseOldGetChat!();
+  assert.equal(await oldCancel, false);
+
+  releaseRender!();
+  const res = (await replacementCapture) as { dataUrl?: string };
+  assert.equal(res.dataUrl, "data:image/png;base64,NEWDOC");
+});

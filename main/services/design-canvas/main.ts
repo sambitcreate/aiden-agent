@@ -445,7 +445,12 @@ function designAppScaffoldDeps(): NonNullable<ConstructorParameters<typeof Desig
             pages:
               "pages" in input.page
                 ? input.page.pages
-                : designTurnPages({ views: designCanvasViews, chatId: input.chatId, message: { selection: [], pageId: input.page.pageId } }),
+                : designTurnPages({
+                    views: designCanvasViews,
+                    chatId: input.chatId,
+                    message: { selection: [], pageId: input.page.pageId },
+                    preferKeptView: true,
+                  }),
           },
           {
             store: designCanvasStore,

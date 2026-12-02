@@ -496,6 +496,12 @@ export function designTurnPages(options: {
   views?: Pick<DesignCanvasViews, "get" | "viewports" | "showPage">;
   chatId: string;
   message?: DesignViewState;
+  /**
+   * When true (person-initiated async flows like scaffold consent where the
+   * user may switch pages while waiting), the chat's authoritative kept view
+   * takes precedence over the originally requested `message.pageId`.
+   */
+  preferKeptView?: boolean;
 }): DesignTurnPages {
   let shown: string | undefined;
   const resolver: DesignTurnPages["resolver"] = async (workspaceId) => {
@@ -507,7 +513,10 @@ export function designTurnPages(options: {
       const claim = Object.prototype.hasOwnProperty.call(doc.chatPages, options.chatId)
         ? doc.chatPages[options.chatId]
         : undefined;
-      const pageId = [shown, options.message?.pageId, kept?.pageId, claim].find(exists) ?? doc.pages[0]!.id;
+      const order = options.preferKeptView
+        ? [shown, kept?.pageId, options.message?.pageId, claim]
+        : [shown, options.message?.pageId, kept?.pageId, claim];
+      const pageId = order.find(exists) ?? doc.pages[0]!.id;
       const size = options.message?.viewSize ?? kept?.size;
       return {
         pageId,

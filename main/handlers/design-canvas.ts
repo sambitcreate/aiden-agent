@@ -2963,9 +2963,9 @@ export function registerDesignCanvasHandlers<Event>(deps: {
         ids = new Set(frameIds);
       }
       if (!deps.appFrames?.enabled() || !deps.appFrames.componentSnapshots) return false;
-      const { senderId } = registerSnapshotSender(event);
+      const { senderId, sameWindow } = registerSnapshotSender(event);
       const asked = await liveChat(chatId);
-      if (!asked || !asked.live.componentSnapshots) return false;
+      if (!sameWindow() || !asked || !asked.live.componentSnapshots) return false;
       asked.live.componentSnapshots.cancelFrames(asked.workspaceId, senderId, ids);
       return true;
     },

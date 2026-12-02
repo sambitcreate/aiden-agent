@@ -1047,3 +1047,32 @@ test("trackDesignCanvasViewHandlers drains every v2 view/canvas-mutating channel
   assert.equal(await readLoader.flushForShutdown({ drainBudgetMs: 1_000 }), true);
   assert.deepEqual(readTimeline, ["final-flush"]);
 });
+
+test("designTurnPages with preferKeptView places scaffolded content on the chat's current page when view switches during consent", async (t) => {
+  const root = await tempRoot(t);
+  const views = new DesignCanvasViews({ root: () => path.join(root, "views") });
+  const doc = {
+    pages: [
+      { id: "p1", name: "Page 1", frames: [], notes: [], groups: [], connectors: [], comments: [] },
+      { id: "p2", name: "Page 2", frames: [], notes: [], groups: [], connectors: [], comments: [] },
+    ],
+    chatPages: { "chat-1": "p1" },
+  };
+
+  // Person starts scaffold while on p1.
+  await views.report("chat-1", "ws-1", view("p1", 0), 0);
+  const pages = designTurnPages({
+    views,
+    chatId: "chat-1",
+    message: { selection: [], pageId: "p1" },
+    preferKeptView: true,
+  });
+
+  // While the scaffold consent card is open, the person switches to p2.
+  await views.report("chat-1", "ws-1", view("p2", 40), 0);
+
+  // At commit time, preferKeptView resolves p2 (the authoritative current page) rather than stale p1.
+  const resolved = await pages.view(doc, "ws-1");
+  assert.equal(resolved.pageId, "p2");
+  assert.equal(resolved.viewport.x, 40);
+});
