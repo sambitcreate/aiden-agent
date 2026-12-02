@@ -258,3 +258,55 @@ test("PipSchedulingLease throttles immediately if initial sync starts hidden/min
   assert.equal(hostActive, 1);
   assert.deepEqual(windowThrottling, [true, false]);
 });
+
+test("PipSchedulingLease and concurrent recording share refcounted host attachment and throttling cleanly", () => {
+  let pipViewing = true;
+  let tabRefs = 0;
+  let hostRefs = 0;
+  const acquireRefcountedTab = () => {
+    tabRefs += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      tabRefs -= 1;
+    };
+  };
+  const acquireRefcountedHost = () => {
+    hostRefs += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      hostRefs -= 1;
+    };
+  };
+
+  const pipLease = new PipSchedulingLease({
+    isViewing: () => pipViewing,
+    acquireTab: acquireRefcountedTab,
+    acquireHost: acquireRefcountedHost,
+    setWindowBackgroundThrottling: () => {},
+  });
+
+  // PiP starts visible, then recording starts concurrently.
+  pipLease.sync();
+  const releaseRecTab = acquireRefcountedTab();
+  const releaseRecHost = acquireRefcountedHost();
+  assert.equal(tabRefs, 2);
+  assert.equal(hostRefs, 2);
+
+  // Minimizing PiP releases PiP's leases, leaving recording's tab + host leases intact.
+  pipViewing = false;
+  pipLease.sync();
+  assert.equal(tabRefs, 1);
+  assert.equal(hostRefs, 1);
+
+  // Stopping recording while PiP is still minimized drops both refcounts to 0.
+  releaseRecHost();
+  releaseRecTab();
+  assert.equal(tabRefs, 0);
+  assert.equal(hostRefs, 0);
+
+  pipLease.dispose();
+});

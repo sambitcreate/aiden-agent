@@ -192,6 +192,7 @@ interface RecordingSession {
   id: string;
   started: number;
   recorder: BrowserWindow;
+  release: () => void;
   stopTimer: ReturnType<typeof setTimeout>;
   pending: Promise<unknown>;
   failed?: string;
@@ -1471,6 +1472,7 @@ export class BrowserService {
     if (tab.recording) {
       clearTimeout(tab.recording.stopTimer);
       if (!tab.recording.recorder.isDestroyed()) tab.recording.recorder.destroy();
+      tab.recording.release();
     }
     if (tab.pendingRecorder && !tab.pendingRecorder.isDestroyed()) tab.pendingRecorder.destroy();
     const wc = tab.view.webContents;
@@ -2345,8 +2347,13 @@ export class BrowserService {
         backgroundThrottling: false,
       },
     });
-    // Recording outlives its start command; the recorder owns this lease.
-    const release = tab.backgroundThrottling.acquire();
+    // Recording outlives its start command; the recorder owns both leases.
+    const releaseThrottling = tab.backgroundThrottling.acquire();
+    const releaseHost = this.hostWhileActive(tab);
+    const release = () => {
+      releaseHost();
+      releaseThrottling();
+    };
     recorder.once("closed", release);
     tab.pendingRecorder = recorder;
     try {
@@ -2432,6 +2439,7 @@ export class BrowserService {
         id: `recording-${randomUUID()}`,
         started: Date.now(),
         recorder,
+        release,
         pending: Promise.resolve(),
         stopTimer: setTimeout(() => {
           const stopped = this.stopRecording(tab);
@@ -2455,6 +2463,7 @@ export class BrowserService {
         tab.recording = undefined;
         tab.state.recording = false;
         if (!recorder.isDestroyed()) recorder.destroy();
+        release();
         throw error;
       }
       tab.pendingRecorder = undefined;
@@ -2462,6 +2471,7 @@ export class BrowserService {
     } catch (error) {
       tab.pendingRecorder = undefined;
       if (!recorder.isDestroyed()) recorder.destroy();
+      release();
       throw error;
     }
   }
@@ -2538,6 +2548,7 @@ export class BrowserService {
       return result;
     } finally {
       if (!recording.recorder.isDestroyed()) recording.recorder.destroy();
+      recording.release();
       this.emit(tab.state.workspaceId);
     }
   }
