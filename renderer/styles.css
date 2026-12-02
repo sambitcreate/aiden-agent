@@ -1017,6 +1017,11 @@ textarea {
   transition: height var(--motion-duration) var(--motion-easing);
 }
 
+.aiden-inline-visual-frame[data-offscreen-contain="true"] {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto var(--inline-visual-intrinsic-height, 160px);
+}
+
 /* The iframe never matches :focus-visible itself; the host marks the box
    while keyboard focus is inside the guest. Drawn inside the clipped box. */
 .aiden-inline-visual-frame[data-guest-focused],
@@ -3427,12 +3432,9 @@ textarea {
 /* Live outline: a soft glow around the window edges while Aiden Live moves
    through Aiden. It never takes input; the ribbon carries Take over. Spectrum
    follows the ribbon's default colours, "accent" follows the theme accent.
-   Reduce Motion leaves the complete ring still. */
-@property --live-outline-angle {
-  syntax: "<angle>";
-  inherits: true;
-  initial-value: 0deg;
-}
+   Reduce Motion leaves the complete ring still. Each masked perimeter clips a
+   rotating conic-gradient square so rotation stays on the GPU compositor
+   without per-frame CSS gradient repaint or full-viewport blur passes. */
 .live-outline {
   --live-outline-colors: var(--live-spectrum-1), var(--live-spectrum-2), var(--live-spectrum-3),
     var(--live-spectrum-4), var(--live-spectrum-5), var(--live-spectrum-1);
@@ -3440,42 +3442,52 @@ textarea {
   inset: 0;
   z-index: 2147483000;
   pointer-events: none;
-  animation:
-    live-outline-in var(--motion-duration) var(--motion-easing) both,
-    live-outline-turn 8s linear infinite;
+  overflow: hidden;
+  animation: live-outline-in var(--motion-duration) var(--motion-easing) both;
 }
 .live-outline[data-live-outline="accent"] {
   --live-outline-colors: var(--accent), color-mix(in srgb, var(--accent) 30%, transparent), var(--accent),
     color-mix(in srgb, var(--accent) 30%, transparent), var(--accent);
 }
-.live-outline::before,
-.live-outline-glow::before {
-  content: "";
+.live-outline-ring,
+.live-outline-glow {
   position: absolute;
   inset: 0;
-  background: conic-gradient(from var(--live-outline-angle), var(--live-outline-colors));
+  overflow: hidden;
+}
+.live-outline-ring {
+  padding: 2px;
+  opacity: 0.9;
   -webkit-mask:
     linear-gradient(#000 0 0) content-box,
     linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
 }
-.live-outline::before {
-  padding: 2px;
-  opacity: 0.9;
-}
 .live-outline-glow {
-  position: absolute;
-  inset: 0;
-  filter: blur(14px);
-  opacity: 0.6;
+  opacity: 0.55;
+  -webkit-mask-image:
+    linear-gradient(to right, rgb(0 0 0 / 0.85), rgb(0 0 0 / 0.32) 8px, transparent 24px, transparent calc(100% - 24px), rgb(0 0 0 / 0.32) calc(100% - 8px), rgb(0 0 0 / 0.85)),
+    linear-gradient(to bottom, rgb(0 0 0 / 0.85), rgb(0 0 0 / 0.32) 8px, transparent 24px, transparent calc(100% - 24px), rgb(0 0 0 / 0.32) calc(100% - 8px), rgb(0 0 0 / 0.85));
+  mask-image:
+    linear-gradient(to right, rgb(0 0 0 / 0.85), rgb(0 0 0 / 0.32) 8px, transparent 24px, transparent calc(100% - 24px), rgb(0 0 0 / 0.32) calc(100% - 8px), rgb(0 0 0 / 0.85)),
+    linear-gradient(to bottom, rgb(0 0 0 / 0.85), rgb(0 0 0 / 0.32) 8px, transparent 24px, transparent calc(100% - 24px), rgb(0 0 0 / 0.32) calc(100% - 8px), rgb(0 0 0 / 0.85));
 }
+.live-outline-ring::before,
 .live-outline-glow::before {
-  padding: 12px;
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 150vmax;
+  height: 150vmax;
+  background: conic-gradient(from 0deg, var(--live-outline-colors));
+  transform: translate(-50%, -50%) rotate(0deg);
+  animation: live-outline-turn 8s linear infinite;
 }
 @keyframes live-outline-turn {
   to {
-    --live-outline-angle: 360deg;
+    transform: translate(-50%, -50%) rotate(360deg);
   }
 }
 @keyframes live-outline-in {
@@ -3483,12 +3495,15 @@ textarea {
     opacity: 0;
   }
 }
-:root[data-reduce-motion="true"] .live-outline {
+:root[data-reduce-motion="true"] .live-outline,
+:root[data-reduce-motion="true"] .live-outline-ring::before,
+:root[data-reduce-motion="true"] .live-outline-glow::before {
   animation: none !important;
 }
 
 :root[data-document-hidden] .live-outline,
-:root[data-document-hidden] .live-outline-glow {
+:root[data-document-hidden] .live-outline-ring::before,
+:root[data-document-hidden] .live-outline-glow::before {
   animation-play-state: paused !important;
 }
 

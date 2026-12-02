@@ -28,6 +28,7 @@ test("hybrid applies only when the shortcut can report releases", () => {
 });
 
 test("idle unload uses the default period, honors 'never', and rejects bad values", () => {
+  assert.equal(DEFAULT_LOCAL_VOICE_IDLE_UNLOAD_MINUTES, 10);
   assert.equal(localVoiceIdleUnloadMs(undefined), DEFAULT_LOCAL_VOICE_IDLE_UNLOAD_MINUTES * 60_000);
   assert.equal(localVoiceIdleUnloadMs(0), null);
   assert.equal(localVoiceIdleUnloadMs(2), 120_000);
