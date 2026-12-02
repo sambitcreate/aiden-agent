@@ -5,8 +5,10 @@ import {
   consumeTrustedSubagentRunSnapshotList,
   isSafeCustomSubagentName,
   isSubagentWatchdogStatus,
+  isSubagentWorkflowMilestoneKind,
   parseSubagentRunSnapshot,
   parseSubagentRunUsageSummaryV2,
+  parseSubagentWorkflowMetaV1,
   type SubagentRunSnapshot,
 } from "../../renderer/shared/subagent-runs.js";
 import { isGenerationThinkingLevel } from "../../renderer/shared/generation-thinking.js";
@@ -40,6 +42,7 @@ export interface AgentRosterProjectionOptions {
   includeCustomAgents?: boolean;
   includeUsage?: boolean;
   includeWatchdog?: boolean;
+  includeWorkflows?: boolean;
 }
 
 interface ProgressChat {
@@ -114,6 +117,10 @@ const ACTIVITY = {
   inspecting: "Inspecting",
   composing: "Composing",
   verifying: "Verifying work",
+  workflow_started: "Workflow started",
+  stage_completed: "Stage completed",
+  lane_blocked: "Lane blocked",
+  stage_skipped: "Stage skipped",
 } as const;
 const ROLES = {
   scout: "Scout",
@@ -258,7 +265,8 @@ export class AidenRemoteChatProgressService {
     const includeCustomAgents = options?.includeCustomAgents === true;
     const includeUsage = options?.includeUsage === true;
     const includeWatchdog = options?.includeWatchdog === true;
-    const versionSuffix = `${includeWorktrees ? ":worktrees" : ""}${includeBackground ? ":background" : ""}${includeQuestions ? ":questions" : ""}${includeAcceptance ? ":acceptance" : ""}${includeCustomAgents ? ":custom-agents" : ""}${includeUsage ? ":usage" : ""}${includeWatchdog ? ":watchdog" : ""}`;
+    const includeWorkflows = options?.includeWorkflows === true;
+    const versionSuffix = `${includeWorktrees ? ":worktrees" : ""}${includeBackground ? ":background" : ""}${includeQuestions ? ":questions" : ""}${includeAcceptance ? ":acceptance" : ""}${includeCustomAgents ? ":custom-agents" : ""}${includeUsage ? ":usage" : ""}${includeWatchdog ? ":watchdog" : ""}${includeWorkflows ? ":workflows" : ""}`;
     const versionKey = `agents:${chatId}:${turnId ?? "current"}${versionSuffix}`;
     const ticket = this.ports.events.revision(chatId);
     const chat = await this.ports.authorize(deviceId, chatId, "agents:read");
@@ -375,9 +383,15 @@ export class AidenRemoteChatProgressService {
           : undefined;
       const state = pendingQuestion ? "needs_attention" : baseState;
       const visibleMilestones = run.milestones
-        ? includeAcceptance
-          ? [...new Set(run.milestones)]
-          : [...new Set(run.milestones.filter((entry) => entry !== "verifying"))]
+        ? [
+            ...new Set(
+              run.milestones.filter((entry) => {
+                if (entry === "verifying") return includeAcceptance;
+                if (isSubagentWorkflowMilestoneKind(entry)) return includeWorkflows;
+                return true;
+              }),
+            ),
+          ]
         : undefined;
       const milestone = visibleMilestones?.[visibleMilestones.length - 1];
       return {
@@ -477,6 +491,36 @@ export class AidenRemoteChatProgressService {
         // Revision 78 (`agents:watchdog-v1`): closed watchdog status enum only (never text/paths/findings).
         ...(includeWatchdog && run.version === 2 && isSubagentWatchdogStatus(run.watchdogStatus)
           ? { watchdogStatus: run.watchdogStatus }
+          : {}),
+        // Revision 79 (`agents:workflows-v1`): closed workflow lane/stage summary only (never handoffs/prompts/skipReason/paths).
+        ...(includeWorkflows && run.version === 2 && run.workflow
+          ? (() => {
+              const parsedWorkflow = parseSubagentWorkflowMetaV1(run.workflow);
+              if (!parsedWorkflow) return {};
+              return {
+                workflow: {
+                  workflowId: this.publicId("workflow", chatId, parsedWorkflow.workflowId),
+                  ...(parsedWorkflow.workflowLabel !== undefined
+                    ? { workflowLabel: parsedWorkflow.workflowLabel }
+                    : {}),
+                  laneId: parsedWorkflow.laneId,
+                  ...(parsedWorkflow.laneLabel !== undefined
+                    ? { laneLabel: parsedWorkflow.laneLabel }
+                    : {}),
+                  laneIndex: parsedWorkflow.laneIndex,
+                  stageKey: parsedWorkflow.stageKey,
+                  stageIndex: parsedWorkflow.stageIndex,
+                  stageCount: parsedWorkflow.stageCount,
+                  laneStatus: parsedWorkflow.laneStatus,
+                  ...(parsedWorkflow.blockedByStageKey !== undefined
+                    ? { blockedByStageKey: parsedWorkflow.blockedByStageKey }
+                    : {}),
+                  ...(parsedWorkflow.isolation !== undefined
+                    ? { isolation: parsedWorkflow.isolation }
+                    : {}),
+                },
+              };
+            })()
           : {}),
       };
     });
@@ -1013,6 +1057,7 @@ export class AidenRemoteChatProgressService {
                 includeCustomAgents: grants.has("agents:custom-v1"),
                 includeUsage: grants.has("agents:usage-v1"),
                 includeWatchdog: grants.has("agents:watchdog-v1"),
+                includeWorkflows: grants.has("agents:workflows-v1"),
               }),
             );
           if (observesControls) await this.authorizeControls(deviceId, chatId);

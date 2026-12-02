@@ -8325,7 +8325,7 @@ test("revision 75: agents:acceptance-v1 advertises on /server and negotiates via
     const server = await (await fetch(`${withAcceptance.base}/server`, { headers })).json();
     assert.equal(server.serverCapabilities.includes("agents:acceptance-v1"), true);
     const hostHealth = await (await fetch(`${withAcceptance.base}/health?detail=host`, { headers })).json();
-    assert.equal(hostHealth.contractRevision, 78);
+    assert.equal(hostHealth.contractRevision, 79);
   } finally {
     await withAcceptance.close();
   }
@@ -8350,7 +8350,7 @@ test("revision 76: agents:custom-v1 advertises on /server and negotiates via /de
     const server = await (await fetch(`${withCustom.base}/server`, { headers })).json();
     assert.equal(server.serverCapabilities.includes("agents:custom-v1"), true);
     const hostHealth = await (await fetch(`${withCustom.base}/health?detail=host`, { headers })).json();
-    assert.equal(hostHealth.contractRevision, 78);
+    assert.equal(hostHealth.contractRevision, 79);
   } finally {
     await withCustom.close();
   }
@@ -8375,7 +8375,7 @@ test("revision 77: agents:usage-v1 advertises on /server and negotiates via /dev
     const server = await (await fetch(`${withUsage.base}/server`, { headers })).json();
     assert.equal(server.serverCapabilities.includes("agents:usage-v1"), true);
     const hostHealth = await (await fetch(`${withUsage.base}/health?detail=host`, { headers })).json();
-    assert.equal(hostHealth.contractRevision, 78);
+    assert.equal(hostHealth.contractRevision, 79);
   } finally {
     await withUsage.close();
   }
@@ -8400,8 +8400,33 @@ test("revision 78: agents:watchdog-v1 advertises on /server and negotiates via /
     const server = await (await fetch(`${withWatchdog.base}/server`, { headers })).json();
     assert.equal(server.serverCapabilities.includes("agents:watchdog-v1"), true);
     const hostHealth = await (await fetch(`${withWatchdog.base}/health?detail=host`, { headers })).json();
-    assert.equal(hostHealth.contractRevision, 78);
+    assert.equal(hostHealth.contractRevision, 79);
   } finally {
     await withWatchdog.close();
+  }
+});
+
+test("revision 79: agents:workflows-v1 advertises on /server and negotiates via /device/capabilities", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+  const withWorkflows = await fixture({
+    capabilities: [
+      "server:read",
+      "chat:read",
+      "agents:read",
+      "agents:workflows-v1",
+    ],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const server = await (await fetch(`${withWorkflows.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:workflows-v1"), true);
+    const hostHealth = await (await fetch(`${withWorkflows.base}/health?detail=host`, { headers })).json();
+    assert.equal(hostHealth.contractRevision, 79);
+  } finally {
+    await withWorkflows.close();
   }
 });

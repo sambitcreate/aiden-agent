@@ -2,13 +2,17 @@ import * as React from "react";
 import { ChevronRight, CircleGauge } from "lucide-react";
 import {
   buildSubagentTree,
+  buildSubagentWorkflowTrees,
   subagentTreeIsExpanded,
   subagentTreeKeyResult,
   visibleSubagentTreeNodes,
   type SubagentTreeGroups,
   type SubagentTreeKey,
   type SubagentTreeNode,
+  type SubagentWorkflowLaneNode,
+  type SubagentWorkflowTreeNode,
 } from "../lib/subagent-tree";
+import type { SubagentWorkflowLaneStatus } from "../shared/subagent-runs";
 import { cn } from "../lib/ui-utils";
 import type { SubagentContextUsageByRunId } from "../lib/subagent-context-usage-store";
 import {
@@ -289,6 +293,201 @@ export interface SubagentRosterProps {
   className?: string;
 }
 
+const WORKFLOW_LANE_STATUS_PILL: Record<
+  SubagentWorkflowLaneStatus,
+  { readonly label: string; readonly className: string }
+> = {
+  running: {
+    label: "Running",
+    className: "bg-surface-secondary text-secondary",
+  },
+  blocked: {
+    label: "Blocked",
+    className: "bg-support-warning-surface text-support-warning",
+  },
+  failed: {
+    label: "Failed",
+    className: "bg-support-danger-surface text-support-danger",
+  },
+  skipped: {
+    label: "Skipped",
+    className: "bg-surface-secondary text-tertiary",
+  },
+  completed: {
+    label: "Done",
+    className: "bg-support-positive-surface text-support-positive",
+  },
+};
+
+function WorkflowLaneRow({
+  lane,
+  expanded,
+  selectedRunId,
+  onToggleLane,
+  onSelect,
+}: {
+  lane: SubagentWorkflowLaneNode;
+  expanded: boolean;
+  selectedRunId: string | null;
+  onToggleLane: () => void;
+  onSelect: (runId: string, trigger: HTMLButtonElement) => void;
+}) {
+  const pill = WORKFLOW_LANE_STATUS_PILL[lane.status];
+  return (
+    <div
+      data-subagent-workflow-lane={lane.laneId}
+      data-subagent-workflow-lane-status={lane.status}
+      className="rounded-control"
+    >
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={onToggleLane}
+        className="flex w-full min-w-0 items-center gap-2 rounded-control px-2 py-1.5 text-left outline-none transition-colors duration-150 ease-out hover:bg-list-hover focus-visible:bg-list-selection motion-reduce:transition-none"
+      >
+        <ChevronRight
+          aria-hidden="true"
+          className={cn(
+            "size-3.5 shrink-0 text-tertiary transition-transform duration-150 ease-out motion-reduce:transition-none",
+            expanded && "rotate-90",
+          )}
+        />
+        <span className="min-w-0 flex-1">
+          <Text as="span" variant="small-strong" truncate className="block">
+            {lane.label}
+          </Text>
+          {lane.blockedByStageKey ? (
+            <Text as="span" variant="small" color="tertiary" truncate className="block">
+              Blocked at {lane.blockedByStageKey}
+            </Text>
+          ) : null}
+        </span>
+        <Text
+          as="span"
+          variant="small"
+          color="tertiary"
+          className="shrink-0 tabular-nums"
+          data-subagent-workflow-stepper={`${lane.currentStageNumber}/${lane.stageCount}`}
+        >
+          {lane.currentStageNumber}/{lane.stageCount}
+        </Text>
+        <span
+          data-subagent-workflow-pill={lane.status}
+          className={cn(
+            "inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-xs font-medium",
+            pill.className,
+          )}
+        >
+          {pill.label}
+        </span>
+      </button>
+      {expanded ? (
+        <div
+          role="group"
+          aria-label={`Stages in ${lane.label}`}
+          className="flex flex-col gap-0.5 pl-5"
+        >
+          {lane.stages.map((stage) => {
+            const stagePill = WORKFLOW_LANE_STATUS_PILL[stage.status];
+            const selected = stage.run.runId === selectedRunId;
+            return (
+              <button
+                key={stage.run.runId}
+                type="button"
+                data-subagent-workflow-stage={stage.stageKey}
+                data-subagent-run-id={stage.run.runId}
+                aria-current={selected ? "true" : undefined}
+                onClick={(event) => onSelect(stage.run.runId, event.currentTarget)}
+                className={cn(
+                  "flex min-w-0 items-center gap-2 rounded-control px-2 py-1.5 text-left outline-none transition-colors duration-150 ease-out hover:bg-list-hover focus-visible:bg-list-selection motion-reduce:transition-none",
+                  selected && "bg-list-selection",
+                )}
+              >
+                <SubagentMark
+                  role={stage.run.role}
+                  state={stage.run.state}
+                  activity={stage.run.snapshot?.activity}
+                  size={16}
+                />
+                <span className="min-w-0 flex-1">
+                  <Text as="span" variant="small" truncate className="block text-primary">
+                    {stage.run.label}
+                  </Text>
+                  <Text as="span" variant="small" color="tertiary" truncate className="block">
+                    {stage.stageIndex + 1}/{stage.stageCount} · {stage.run.role}
+                    {stage.status === "skipped" && stage.blockedByStageKey
+                      ? ` · Skipped (${stage.blockedByStageKey})`
+                      : ""}
+                  </Text>
+                </span>
+                <span
+                  className={cn(
+                    "inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-xs font-medium",
+                    stagePill.className,
+                  )}
+                >
+                  {stagePill.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function WorkflowSection({
+  workflow,
+  laneExpansion,
+  selectedRunId,
+  onToggleLane,
+  onSelect,
+}: {
+  workflow: SubagentWorkflowTreeNode;
+  laneExpansion: Readonly<Record<string, boolean>>;
+  selectedRunId: string | null;
+  onToggleLane: (laneKey: string, expanded: boolean) => void;
+  onSelect: (runId: string, trigger: HTMLButtonElement) => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={`Pipeline ${workflow.label}`}
+      data-subagent-workflow={workflow.workflowId}
+      className="mb-2 flex flex-col gap-1 px-1.5"
+    >
+      <div className="flex items-center justify-between gap-2 px-1.5 pb-0.5 pt-2">
+        <Text as="span" variant="small-strong" color="tertiary" truncate>
+          {workflow.label} · {workflow.lanes.length} lane{workflow.lanes.length === 1 ? "" : "s"}
+        </Text>
+        <Text as="span" variant="small" color="tertiary" className="shrink-0 tabular-nums">
+          {workflow.completedStages}/{workflow.totalStages}
+        </Text>
+      </div>
+      {workflow.lanes.map((lane) => {
+        const laneKey = `${workflow.workflowId}:${lane.laneId}`;
+        const expanded =
+          laneExpansion[laneKey] ??
+          (lane.status === "running" ||
+            lane.status === "blocked" ||
+            lane.status === "failed" ||
+            lane.stages.some((stage) => stage.run.runId === selectedRunId));
+        return (
+          <WorkflowLaneRow
+            key={laneKey}
+            lane={lane}
+            expanded={expanded}
+            selectedRunId={selectedRunId}
+            onToggleLane={() => onToggleLane(laneKey, !expanded)}
+            onSelect={onSelect}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
 export function SubagentRoster({
   runs,
   selectedRunId,
@@ -298,8 +497,16 @@ export function SubagentRoster({
   className,
 }: SubagentRosterProps) {
   const treeRef = React.useRef<HTMLDivElement | null>(null);
-  const groups = React.useMemo<SubagentTreeGroups>(() => buildSubagentTree(runs), [runs]);
+  const { workflows, standaloneRuns } = React.useMemo(
+    () => buildSubagentWorkflowTrees(runs),
+    [runs],
+  );
+  const groups = React.useMemo<SubagentTreeGroups>(
+    () => buildSubagentTree(standaloneRuns),
+    [standaloneRuns],
+  );
   const [expansion, setExpansion] = React.useState<Readonly<Record<string, boolean>>>({});
+  const [laneExpansion, setLaneExpansion] = React.useState<Readonly<Record<string, boolean>>>({});
   const visible = React.useMemo(
     () => visibleSubagentTreeNodes(groups, expansion),
     [groups, expansion],
@@ -357,15 +564,29 @@ export function SubagentRoster({
   };
   return (
     <nav aria-label="Subagents" className={cn("min-h-0 overflow-y-auto pb-3", className)}>
-      <div
-        ref={treeRef}
-        role="tree"
-        aria-label="Subagent run hierarchy"
-        className="flex flex-col gap-0.5 px-1.5"
-      >
-        <RosterGroup label="Active" nodes={groups.active} {...shared} />
-        <RosterGroup label="Done" nodes={groups.done} {...shared} />
-      </div>
+      {workflows.map((workflow) => (
+        <WorkflowSection
+          key={workflow.workflowId}
+          workflow={workflow}
+          laneExpansion={laneExpansion}
+          selectedRunId={selectedRunId}
+          onToggleLane={(laneKey, expanded) =>
+            setLaneExpansion((current) => ({ ...current, [laneKey]: expanded }))
+          }
+          onSelect={onSelect}
+        />
+      ))}
+      {groups.active.length > 0 || groups.done.length > 0 ? (
+        <div
+          ref={treeRef}
+          role="tree"
+          aria-label="Subagent run hierarchy"
+          className="flex flex-col gap-0.5 px-1.5"
+        >
+          <RosterGroup label="Active" nodes={groups.active} {...shared} />
+          <RosterGroup label="Done" nodes={groups.done} {...shared} />
+        </div>
+      ) : null}
     </nav>
   );
 }

@@ -225,6 +225,17 @@ function boundedIdentifier(value: unknown, field: string): string {
   return value;
 }
 
+export function parseSubagentRequestedCapabilities(value: unknown): SubagentRequestedCapabilities {
+  return parseRequestedCapabilities(value);
+}
+
+export function assertSubagentCapabilitiesNarrowRoot(
+  root: SubagentRequestedCapabilities,
+  task: SubagentRequestedCapabilities,
+): void {
+  assertTaskCapabilitiesNarrowRoot(root, task);
+}
+
 function parseRequestedCapabilities(value: unknown): SubagentRequestedCapabilities {
   const input = snapshotExactPlainRecord(
     value,

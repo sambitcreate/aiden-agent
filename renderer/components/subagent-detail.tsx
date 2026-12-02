@@ -17,6 +17,7 @@ import {
   type SubagentMilestoneKind,
   type SubagentRunSnapshot,
   type SubagentWatchdogStatus,
+  type SubagentWorkflowLaneStatus,
 } from "../shared/subagent-runs";
 import {
   subagentContextIsApproachingLimit,
@@ -47,6 +48,36 @@ const SUBAGENT_MILESTONE_LABELS: Record<SubagentMilestoneKind, string> = {
   inspecting: "Used a tool",
   composing: "Wrote its report",
   verifying: "Verified the work",
+  workflow_started: "Started workflow lane",
+  stage_completed: "Completed stage",
+  lane_blocked: "Blocked lane",
+  stage_skipped: "Skipped stage",
+};
+
+const SUBAGENT_WORKFLOW_BADGE: Record<
+  SubagentWorkflowLaneStatus,
+  { readonly label: string; readonly className: string }
+> = {
+  running: {
+    label: "Running",
+    className: "bg-surface-secondary text-secondary",
+  },
+  completed: {
+    label: "Done",
+    className: "bg-support-positive-surface text-support-positive",
+  },
+  blocked: {
+    label: "Blocked",
+    className: "bg-support-warning-surface text-support-warning",
+  },
+  failed: {
+    label: "Failed",
+    className: "bg-support-danger-surface text-support-danger",
+  },
+  skipped: {
+    label: "Skipped",
+    className: "bg-surface-secondary text-tertiary",
+  },
 };
 
 const SUBAGENT_ACCEPTANCE_BADGE: Record<
@@ -330,6 +361,19 @@ export function SubagentDetail({
                       )}
                     >
                       {SUBAGENT_WATCHDOG_BADGE[run.watchdogStatus].label}
+                    </span>
+                  ) : null}
+                  {run.version === 2 && run.workflow ? (
+                    <span
+                      data-subagent-workflow-status={run.workflow.laneStatus}
+                      className={cn(
+                        "ml-2 inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium tabular-nums",
+                        SUBAGENT_WORKFLOW_BADGE[run.workflow.laneStatus].className,
+                      )}
+                    >
+                      {run.workflow.laneLabel ?? run.workflow.laneId} · {run.workflow.stageIndex + 1}/
+                      {run.workflow.stageCount} ·{" "}
+                      {SUBAGENT_WORKFLOW_BADGE[run.workflow.laneStatus].label}
                     </span>
                   ) : null}
                 </Text>

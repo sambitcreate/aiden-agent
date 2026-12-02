@@ -1,5 +1,5 @@
 {
-  "contractRevision": 78,
+  "contractRevision": 79,
   "peerRouteAdvertisement": {
     "feature": "peer-routes-v1",
     "routes": [
@@ -2299,7 +2299,7 @@
     "instanceId": "instance_fixture_01",
     "displayName": "Fixture Aiden",
     "platform": "mac",
-    "contractRevision": 78,
+    "contractRevision": 79,
     "pairingRequests": true
   },
   "hostFeedEvents": [
@@ -8186,6 +8186,89 @@
           "execution": "background",
           "acceptanceStatus": "accepted",
           "watchdogStatus": "passed"
+        }
+      ]
+    }
+  },
+  "agentWorkflows": {
+    "capability": "agents:workflows-v1",
+    "agentRoster": {
+      "version": 1,
+      "chatId": "chat_fixture_01",
+      "turnId": "turn_fixture_01",
+      "availability": "ready",
+      "epoch": "epoch_fixture_01",
+      "revision": 10,
+      "updatedAt": "2026-06-15T12:08:00.000Z",
+      "agents": [
+        {
+          "agentId": "agt_fixture_workflow_01",
+          "depth": 1,
+          "revision": 4,
+          "role": "implementer",
+          "label": "Build API lane",
+          "taskPreview": "Implementer task",
+          "state": "completed",
+          "activity": "Stage completed",
+          "startedAt": "2026-06-15T12:06:00.000Z",
+          "updatedAt": "2026-06-15T12:07:00.000Z",
+          "finishedAt": "2026-06-15T12:07:00.000Z",
+          "modelId": "claude-sonnet-4-6",
+          "turns": 2,
+          "tools": 3,
+          "tokens": 6400,
+          "milestones": [
+            "workflow_started",
+            "reading",
+            "stage_completed"
+          ],
+          "execution": "foreground",
+          "workflow": {
+            "workflowId": "wf_fixture_01",
+            "workflowLabel": "Release Checks",
+            "laneId": "lane-api",
+            "laneLabel": "API lane",
+            "laneIndex": 0,
+            "stageKey": "implement",
+            "stageIndex": 0,
+            "stageCount": 2,
+            "laneStatus": "completed",
+            "isolation": "lane-worktree"
+          }
+        },
+        {
+          "agentId": "agt_fixture_workflow_02",
+          "depth": 1,
+          "revision": 1,
+          "role": "reviewer",
+          "label": "Review API lane",
+          "taskPreview": "Reviewer task",
+          "state": "stopped",
+          "activity": "Stage skipped",
+          "startedAt": "2026-06-15T12:07:30.000Z",
+          "updatedAt": "2026-06-15T12:07:30.000Z",
+          "finishedAt": "2026-06-15T12:07:30.000Z",
+          "modelId": "claude-sonnet-4-6",
+          "turns": 0,
+          "tools": 0,
+          "tokens": 0,
+          "milestones": [
+            "stage_skipped"
+          ],
+          "execution": "foreground",
+          "workflow": {
+            "workflowId": "wf_fixture_01",
+            "workflowLabel": "Release Checks",
+            "laneId": "lane-api",
+            "laneLabel": "API lane",
+            "laneIndex": 0,
+            "stageKey": "review",
+            "stageIndex": 1,
+            "stageCount": 2,
+            "laneStatus": "skipped",
+            "blockedByStageKey": "implement",
+            "isolation": "lane-worktree"
+          }
         }
       ]
     }

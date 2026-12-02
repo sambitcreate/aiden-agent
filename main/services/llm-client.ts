@@ -390,6 +390,7 @@ import {
   subagentAcceptanceGatesEnabled,
   subagentCustomAgentsEnabled,
   subagentForkModeV2Enabled,
+  subagentPipelinesEnabled,
   subagentResponseModelVerifyEnabled,
   subagentStructuredOutputEnabled,
   subagentChildMcpEnabled,
@@ -1912,6 +1913,14 @@ async function prepareGeneration(
     !chat.botId &&
     subagentRunStore.selection === "v2" &&
     subagentForkModeV2Enabled();
+  const subagentPipelinesAvailable =
+    !botContext &&
+    !chat.botId &&
+    !assistantMode &&
+    options.unattended !== true &&
+    options.usageSource === "chat" &&
+    subagentRunStore.selection === "v2" &&
+    subagentPipelinesEnabled();
   const subagentAgentsService = subagentCustomAgentsAvailable
     ? getSubagentAgentsService()
     : undefined;
@@ -2304,6 +2313,34 @@ async function prepareGeneration(
           allowAcceptanceGates: subagentAcceptanceGatesAvailable,
           allowCustomAgents: subagentCustomAgentsAvailable,
           allowForkMode: subagentForkModeAvailable,
+          allowPipelines: subagentPipelinesAvailable,
+          workspace,
+          worktreeManager: subagentWorktreeManagerMain,
+          persistSkippedWorkflowStage: subagentPersistence
+            ? async (skippedStage) => {
+                const persisted = await subagentPersistence.persistSkippedWorkflowStage(skippedStage);
+                if (persisted) {
+                  sendGeneration(streamId, "chat:subagents", {
+                    streamId,
+                    snapshot: persisted,
+                  });
+                }
+              }
+            : undefined,
+          finalizeLaneWorktreeSummary: subagentPersistence
+            ? async (ownerRunId, summary) => {
+                const updated = await subagentPersistence.finalizeLaneWorktreeSummary(
+                  ownerRunId,
+                  summary,
+                );
+                if (updated) {
+                  sendGeneration(streamId, "chat:subagents", {
+                    streamId,
+                    snapshot: updated,
+                  });
+                }
+              }
+            : undefined,
           isAttendedWorkspaceChat:
             !botContext &&
             !chat.botId &&
@@ -2810,6 +2847,7 @@ async function prepareGeneration(
                 acceptanceGatesDeclared: subagentAcceptanceGatesAvailable,
                 customAgentsDeclared: subagentCustomAgentsAvailable,
                 forkModeDeclared: subagentForkModeAvailable,
+                pipelinesDeclared: subagentPipelinesAvailable,
               },
             )
         : undefined,

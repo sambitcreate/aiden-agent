@@ -10,6 +10,8 @@ import sbtbiswas.AidenOnTheGo.models.AidenChatAgent
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentAcceptanceStatus
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentEffort
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentWatchdogStatus
+import sbtbiswas.AidenOnTheGo.models.AidenChatAgentWorkflowIsolation
+import sbtbiswas.AidenOnTheGo.models.AidenChatAgentWorkflowLaneStatus
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentExecution
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteProtocol
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentMilestone
@@ -732,6 +734,60 @@ class AidenChatProgressTest {
                         add(buildJsonObject {
                             first.forEach { (k, v) -> put(k, v) }
                             put("watchdogStatus", "approved")
+                        })
+                    })
+                } else {
+                    put(key, value)
+                }
+            }
+        }
+        assertThrows(AidenRemoteContractException.UnsafePayloadField::class.java) {
+            AidenChatProgressCodec.parseAgentRoster(badRoster)
+        }
+    }
+
+    @Test
+    fun agentWorkflowsDecodesSharedFixtureAndRejectsInvalidStatus() {
+        val section = fixtureRoot().getValue("agentWorkflows").jsonObject
+        assertEquals("agents:workflows-v1", section.getValue("capability").jsonPrimitive.content)
+        for (key in listOf("skipReason", "stageHandoff", "handoffText", "workflowHandoff")) {
+            assertTrue(AidenRemoteProtocol.FORBIDDEN_WIRE_KEYS.contains(key))
+        }
+        val roster = AidenChatProgressCodec.parseAgentRoster(section.getValue("agentRoster"))
+        assertEquals(2, roster.agents.size)
+        val first = roster.agents[0]
+        assertEquals("lane-api", first.workflow?.laneId)
+        assertEquals(AidenChatAgentWorkflowIsolation.LANE_WORKTREE, first.workflow?.isolation)
+        assertEquals(
+            listOf(
+                AidenChatAgentMilestone.WORKFLOW_STARTED,
+                AidenChatAgentMilestone.READING,
+                AidenChatAgentMilestone.STAGE_COMPLETED
+            ),
+            first.milestones
+        )
+        val second = roster.agents[1]
+        assertEquals(AidenChatAgentWorkflowLaneStatus.SKIPPED, second.workflow?.laneStatus)
+        assertEquals("implement", second.workflow?.blockedByStageKey)
+        assertEquals(listOf(AidenChatAgentMilestone.STAGE_SKIPPED), second.milestones)
+
+        val badRoster = buildJsonObject {
+            section.getValue("agentRoster").jsonObject.forEach { (key, value) ->
+                if (key == "agents") {
+                    put(key, buildJsonArray {
+                        val agent0 = value.jsonArray.first().jsonObject
+                        val wf0 = agent0.getValue("workflow").jsonObject
+                        add(buildJsonObject {
+                            agent0.forEach { (k, v) ->
+                                if (k == "workflow") {
+                                    put(k, buildJsonObject {
+                                        wf0.forEach { (wk, wv) -> put(wk, wv) }
+                                        put("laneStatus", "paused")
+                                    })
+                                } else {
+                                    put(k, v)
+                                }
+                            }
                         })
                     })
                 } else {

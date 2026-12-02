@@ -31,11 +31,75 @@ export const SUBAGENT_V1_MILESTONE_KINDS = [
 ] as const;
 export type SubagentMilestoneKindV1 = (typeof SUBAGENT_V1_MILESTONE_KINDS)[number];
 
+export const SUBAGENT_WORKFLOW_MILESTONE_KINDS = [
+  "workflow_started",
+  "stage_completed",
+  "lane_blocked",
+  "stage_skipped",
+] as const;
+export type SubagentWorkflowMilestoneKind = (typeof SUBAGENT_WORKFLOW_MILESTONE_KINDS)[number];
+
 export const SUBAGENT_MILESTONE_KINDS = [
   ...SUBAGENT_V1_MILESTONE_KINDS,
   "verifying",
+  ...SUBAGENT_WORKFLOW_MILESTONE_KINDS,
 ] as const;
 export type SubagentMilestoneKind = (typeof SUBAGENT_MILESTONE_KINDS)[number];
+
+export const SUBAGENT_WORKFLOW_LANE_STATUSES = [
+  "running",
+  "completed",
+  "blocked",
+  "failed",
+  "skipped",
+] as const;
+export type SubagentWorkflowLaneStatus = (typeof SUBAGENT_WORKFLOW_LANE_STATUSES)[number];
+const WORKFLOW_LANE_STATUSES = new Set<string>(SUBAGENT_WORKFLOW_LANE_STATUSES);
+
+export const SUBAGENT_WORKFLOW_ISOLATIONS = ["shared", "lane-worktree"] as const;
+export type SubagentWorkflowIsolation = (typeof SUBAGENT_WORKFLOW_ISOLATIONS)[number];
+const WORKFLOW_ISOLATIONS = new Set<string>(SUBAGENT_WORKFLOW_ISOLATIONS);
+
+export const MAX_SUBAGENT_WORKFLOW_LANES = 8;
+export const MAX_SUBAGENT_WORKFLOW_STAGES_PER_LANE = 8;
+export const MAX_SUBAGENT_WORKFLOW_ID_CHARS = 64;
+export const MAX_SUBAGENT_WORKFLOW_LABEL_CHARS = 120;
+export const MAX_SUBAGENT_WORKFLOW_SKIP_REASON_CHARS = 240;
+
+/** Closed renderer-safe declarative workflow/lane stage metadata (Slice D1); stripped on V1 rollback. */
+export interface SubagentWorkflowMetaV1 {
+  workflowId: string;
+  workflowLabel?: string;
+  laneId: string;
+  laneLabel?: string;
+  laneIndex: number;
+  stageKey: string;
+  stageIndex: number;
+  stageCount: number;
+  laneStatus: SubagentWorkflowLaneStatus;
+  blockedByStageKey?: string;
+  skipReason?: string;
+  isolation?: SubagentWorkflowIsolation;
+}
+
+export function isSubagentWorkflowLaneStatus(value: unknown): value is SubagentWorkflowLaneStatus {
+  return typeof value === "string" && WORKFLOW_LANE_STATUSES.has(value);
+}
+
+export function isSubagentWorkflowIsolation(value: unknown): value is SubagentWorkflowIsolation {
+  return typeof value === "string" && WORKFLOW_ISOLATIONS.has(value);
+}
+
+export function isSubagentWorkflowMilestoneKind(
+  value: unknown,
+): value is SubagentWorkflowMilestoneKind {
+  return (
+    value === "workflow_started" ||
+    value === "stage_completed" ||
+    value === "lane_blocked" ||
+    value === "stage_skipped"
+  );
+}
 
 /** Closed renderer-safe acceptance outcome for V2 runs (Track B, Slice B2). */
 export const SUBAGENT_ACCEPTANCE_STATUSES = [
@@ -1022,6 +1086,161 @@ function sameParsedUsageSummary(
   );
 }
 
+const WORKFLOW_META_REQUIRED_KEYS = [
+  "workflowId",
+  "laneId",
+  "laneIndex",
+  "stageKey",
+  "stageIndex",
+  "stageCount",
+  "laneStatus",
+] as const;
+const WORKFLOW_META_OPTIONAL_KEYS = [
+  "workflowLabel",
+  "laneLabel",
+  "blockedByStageKey",
+  "skipReason",
+  "isolation",
+] as const;
+
+function isSafeWorkflowIdentifier(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length >= 1 &&
+    value.length <= MAX_SUBAGENT_WORKFLOW_ID_CHARS &&
+    isSafeSubagentIdentifier(value)
+  );
+}
+
+function isSafeWorkflowSingleLineText(value: unknown, maxChars: number): value is string {
+  return (
+    typeof value === "string" &&
+    value.length >= 1 &&
+    value.length <= maxChars &&
+    value.trim() === value &&
+    !/[\r\n]/u.test(value) &&
+    sanitizeSubagentSnapshotText(value) === value
+  );
+}
+
+export function parseSubagentWorkflowMetaV1(
+  value: unknown,
+): SubagentWorkflowMetaV1 | undefined {
+  const record = snapshotPlainDataRecord(value);
+  if (
+    !record ||
+    !hasExactKeys(record, WORKFLOW_META_REQUIRED_KEYS, WORKFLOW_META_OPTIONAL_KEYS)
+  ) {
+    return undefined;
+  }
+  const {
+    workflowId,
+    workflowLabel,
+    laneId,
+    laneLabel,
+    laneIndex,
+    stageKey,
+    stageIndex,
+    stageCount,
+    laneStatus,
+    blockedByStageKey,
+    skipReason,
+    isolation,
+  } = record;
+  if (
+    !isSafeWorkflowIdentifier(workflowId) ||
+    !isSafeWorkflowIdentifier(laneId) ||
+    !isSafeWorkflowIdentifier(stageKey) ||
+    !nonNegativeInteger(laneIndex) ||
+    laneIndex >= MAX_SUBAGENT_WORKFLOW_LANES ||
+    !nonNegativeInteger(stageCount) ||
+    stageCount < 1 ||
+    stageCount > MAX_SUBAGENT_WORKFLOW_STAGES_PER_LANE ||
+    !nonNegativeInteger(stageIndex) ||
+    stageIndex >= stageCount ||
+    !isSubagentWorkflowLaneStatus(laneStatus) ||
+    (workflowLabel !== undefined &&
+      !isSafeWorkflowSingleLineText(workflowLabel, MAX_SUBAGENT_WORKFLOW_LABEL_CHARS)) ||
+    (laneLabel !== undefined &&
+      !isSafeWorkflowSingleLineText(laneLabel, MAX_SUBAGENT_WORKFLOW_LABEL_CHARS)) ||
+    (blockedByStageKey !== undefined && !isSafeWorkflowIdentifier(blockedByStageKey)) ||
+    (skipReason !== undefined &&
+      !isSafeWorkflowSingleLineText(skipReason, MAX_SUBAGENT_WORKFLOW_SKIP_REASON_CHARS)) ||
+    (isolation !== undefined && !isSubagentWorkflowIsolation(isolation))
+  ) {
+    return undefined;
+  }
+  return {
+    workflowId,
+    ...(workflowLabel !== undefined ? { workflowLabel } : {}),
+    laneId,
+    ...(laneLabel !== undefined ? { laneLabel } : {}),
+    laneIndex,
+    stageKey,
+    stageIndex,
+    stageCount,
+    laneStatus,
+    ...(blockedByStageKey !== undefined ? { blockedByStageKey } : {}),
+    ...(skipReason !== undefined ? { skipReason } : {}),
+    ...(isolation !== undefined ? { isolation } : {}),
+  };
+}
+
+export function sameSubagentWorkflowIdentity(
+  left: SubagentWorkflowMetaV1 | undefined,
+  right: SubagentWorkflowMetaV1 | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.workflowId === right.workflowId &&
+    left.workflowLabel === right.workflowLabel &&
+    left.laneId === right.laneId &&
+    left.laneLabel === right.laneLabel &&
+    left.laneIndex === right.laneIndex &&
+    left.stageKey === right.stageKey &&
+    left.stageIndex === right.stageIndex &&
+    left.stageCount === right.stageCount &&
+    left.isolation === right.isolation
+  );
+}
+
+export function subagentWorkflowMetaProgresses(
+  current: SubagentWorkflowMetaV1 | undefined,
+  next: SubagentWorkflowMetaV1 | undefined,
+): boolean {
+  if (!current && !next) return true;
+  if (!current || !next) return false;
+  if (!sameSubagentWorkflowIdentity(current, next)) return false;
+  if (current.laneStatus !== "running" && next.laneStatus !== current.laneStatus) {
+    return false;
+  }
+  if (
+    current.blockedByStageKey !== undefined &&
+    next.blockedByStageKey !== current.blockedByStageKey
+  ) {
+    return false;
+  }
+  if (current.skipReason !== undefined && next.skipReason !== current.skipReason) {
+    return false;
+  }
+  return true;
+}
+
+function sameParsedWorkflowMeta(
+  left: SubagentWorkflowMetaV1 | undefined,
+  right: SubagentWorkflowMetaV1 | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    sameSubagentWorkflowIdentity(left, right) &&
+    left.laneStatus === right.laneStatus &&
+    left.blockedByStageKey === right.blockedByStageKey &&
+    left.skipReason === right.skipReason
+  );
+}
+
 export interface SubagentRunSnapshotV2 extends Omit<SubagentRunSnapshotV1, "version" | "state"> {
   version: typeof SUBAGENT_RUN_SNAPSHOT_VERSION_V2;
   state: SubagentRunStateV2;
@@ -1039,6 +1258,8 @@ export interface SubagentRunSnapshotV2 extends Omit<SubagentRunSnapshotV1, "vers
   agentName?: string;
   /** Bounded numeric-only token, cache, turn, and cost breakdown (Slice C3). */
   usage?: SubagentRunUsageSummaryV2;
+  /** Closed declarative workflow/lane stage metadata (Slice D1); stripped on V1 rollback. */
+  workflow?: SubagentWorkflowMetaV1;
 }
 
 export type SubagentRunSnapshot = SubagentRunSnapshotV1 | SubagentRunSnapshotV2;
@@ -1059,6 +1280,7 @@ const V2_OPTIONAL_SNAPSHOT_KEYS = new Set([
   "watchdogStatus",
   "agentName",
   "usage",
+  "workflow",
 ]);
 export const SUBAGENT_V2_ACTIVE_STATES: ReadonlySet<SubagentRunStateV2> = new Set([
   ...SUBAGENT_ACTIVE_STATES,
@@ -1158,6 +1380,7 @@ function parseSubagentRunSnapshotV2Parts(
     watchdogStatus: rawWatchdogStatus,
     agentName: rawAgentName,
     usage: rawUsage,
+    workflow: rawWorkflow,
     milestones: rawMilestones,
   } = value;
   const worktreeSummary =
@@ -1166,9 +1389,12 @@ function parseSubagentRunSnapshotV2Parts(
       : parseSubagentWorktreeSummary(rawWorktreeSummary);
   const usageSummary =
     rawUsage === undefined ? undefined : parseSubagentRunUsageSummaryV2(rawUsage);
+  const workflowMeta =
+    rawWorkflow === undefined ? undefined : parseSubagentWorkflowMetaV1(rawWorkflow);
   if (
     (rawWorktreeSummary !== undefined && !worktreeSummary) ||
     (rawUsage !== undefined && !usageSummary) ||
+    (rawWorkflow !== undefined && !workflowMeta) ||
     (rawAcceptanceStatus !== undefined && !isSubagentAcceptanceStatus(rawAcceptanceStatus)) ||
     (rawWatchdogStatus !== undefined && !isSubagentWatchdogStatus(rawWatchdogStatus)) ||
     (rawAgentName !== undefined && !isSafeCustomSubagentName(rawAgentName)) ||
@@ -1237,6 +1463,7 @@ function parseSubagentRunSnapshotV2Parts(
         : { watchdogStatus: rawWatchdogStatus as SubagentWatchdogStatus }),
       ...(rawAgentName === undefined ? {} : { agentName: rawAgentName as string }),
       ...(usageSummary === undefined ? {} : { usage: usageSummary }),
+      ...(workflowMeta === undefined ? {} : { workflow: workflowMeta }),
     },
   };
 }
@@ -1291,6 +1518,7 @@ export function sameSubagentRunSnapshotIdentity(
         current.execution === next.execution &&
         current.context === next.context &&
         current.agentName === next.agentName &&
+        sameSubagentWorkflowIdentity(current.workflow, next.workflow) &&
         sameOptionalIdentifier(current.parentRunId, next.parentRunId) &&
         sameOptionalIdentifier(current.retryOfRunId, next.retryOfRunId)))
   );
@@ -1323,6 +1551,61 @@ export function subagentRunStateProgresses(
   return next !== "queued" && next !== "starting";
 }
 
+function subagentWorktreeDispositionAdvances(
+  current: SubagentWorktreeDisposition,
+  next: SubagentWorktreeDisposition,
+): boolean {
+  if (current === "active") {
+    return (
+      next === "cleaned" ||
+      next === "retained_dirty" ||
+      next === "retained_commits" ||
+      next === "discarded"
+    );
+  }
+  if (current === "retained_dirty" || current === "retained_commits") {
+    return next === "discarded";
+  }
+  return false;
+}
+
+function subagentTerminalWorktreeSummaryAdvances(
+  current: SubagentRunSnapshotV2,
+  next: SubagentRunSnapshotV2,
+): boolean {
+  if (
+    SUBAGENT_V2_ACTIVE_STATES.has(current.state) ||
+    current.state !== next.state ||
+    !current.worktreeSummary ||
+    !next.worktreeSummary ||
+    current.worktreeSummary.branch !== next.worktreeSummary.branch ||
+    !subagentWorktreeDispositionAdvances(
+      current.worktreeSummary.disposition,
+      next.worktreeSummary.disposition,
+    )
+  ) {
+    return false;
+  }
+  return (
+    next.updatedAt === current.updatedAt &&
+    current.activity === next.activity &&
+    current.finishedAt === next.finishedAt &&
+    current.turns === next.turns &&
+    current.tools === next.tools &&
+    current.tokens === next.tokens &&
+    current.latestText === next.latestText &&
+    current.terminalMarkdown === next.terminalMarkdown &&
+    current.error === next.error &&
+    sameParsedSnapshotArrays(current.milestones, next.milestones) &&
+    sameParsedSnapshotArrays(current.projectionNotices, next.projectionNotices) &&
+    sameParsedSnapshotArrays(current.warnings, next.warnings) &&
+    current.acceptanceStatus === next.acceptanceStatus &&
+    current.watchdogStatus === next.watchdogStatus &&
+    sameParsedUsageSummary(current.usage, next.usage) &&
+    sameParsedWorkflowMeta(current.workflow, next.workflow)
+  );
+}
+
 /**
  * Shared monotonic field and state progression check for parsed snapshots of
  * the same version. Callers that distinguish revision regressions from
@@ -1334,6 +1617,13 @@ export function subagentRunSnapshotProgresses(
   options: SubagentRunStateProgressionOptions = {},
 ): boolean {
   if (current.version !== next.version) return false;
+  if (
+    current.version === 2 &&
+    next.version === 2 &&
+    !SUBAGENT_V2_ACTIVE_STATES.has(current.state)
+  ) {
+    return subagentTerminalWorktreeSummaryAdvances(current, next);
+  }
   const currentMilestones = current.milestones ?? [];
   const nextMilestones = next.milestones ?? [];
   return (
@@ -1352,7 +1642,8 @@ export function subagentRunSnapshotProgresses(
       (next.version === 2 &&
         subagentAcceptanceStatusProgresses(current.acceptanceStatus, next.acceptanceStatus) &&
         subagentWatchdogStatusProgresses(current.watchdogStatus, next.watchdogStatus) &&
-        subagentRunUsageProgresses(current.usage, next.usage))) &&
+        subagentRunUsageProgresses(current.usage, next.usage) &&
+        subagentWorkflowMetaProgresses(current.workflow, next.workflow))) &&
     subagentRunStateProgresses(current.state, next.state, options)
   );
 }
@@ -1408,6 +1699,7 @@ function sameParsedSubagentRunSnapshot(
         current.acceptanceStatus === next.acceptanceStatus &&
         current.watchdogStatus === next.watchdogStatus &&
         sameParsedUsageSummary(current.usage, next.usage) &&
+        sameParsedWorkflowMeta(current.workflow, next.workflow) &&
         sameParsedWorktreeSummary(current.worktreeSummary, next.worktreeSummary)))
   );
 }

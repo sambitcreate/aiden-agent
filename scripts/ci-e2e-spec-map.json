@@ -481,6 +481,18 @@
       "renderer/components/todo-panel",
       "renderer/lib/subagent-group-visibility"
     ],
+    "subagent-workflows.spec.ts": [
+      "main/services/subagents/workflow-lanes-core",
+      "main/services/subagents/workflow-lanes-executor",
+      "main/services/subagents/subagent-tool",
+      "main/services/subagents/subagent-supervisor-core",
+      "main/services/subagents/subagent-foreground-persistence-v2",
+      "renderer/components/subagent-roster",
+      "renderer/components/subagent-detail",
+      "renderer/components/subagents-panel",
+      "renderer/lib/subagent-tree",
+      "renderer/shared/subagent-runs"
+    ],
     "svg-code-preview.spec.ts": [
       "renderer/components/code-block",
       "renderer/components/copy-button",

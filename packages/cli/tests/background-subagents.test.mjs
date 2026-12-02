@@ -1694,3 +1694,202 @@ test("CLI bundle runs Electron-free Slice C4 pruned 64 KiB fork, 0o600 overflow 
 
   await bg.shutdown(1_000);
 });
+
+test("CLI bundle executes Electron-free Slice D1 declarative pipelines, lane-worktree sharing with read-only reviewer, and V1 rollback stripping", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "aiden-cli-d1-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bg = api.createCliBackgroundSubagents(dir);
+  await bg.initialize();
+
+  const pipeline = api.parseSubagentPipelineRequest(
+    {
+      label: "CLI Pipeline",
+      concurrency: 2,
+      isolation: "lane-worktree",
+      lanes: [
+        {
+          laneId: "lane-a",
+          stages: [
+            { key: "impl", role: "implementer", task: "Implement feature" },
+            { key: "review", role: "reviewer", task: "Review feature", handoff: "previous_summary" },
+            { key: "fix", role: "implementer", task: "Fix feature", handoff: "previous_summary" },
+          ],
+        },
+        {
+          laneId: "lane-b",
+          stages: [{ key: "scout", role: "scout", task: "Check docs" }],
+        },
+      ],
+    },
+    { allowPipelines: true },
+  );
+
+  const ledger = new api.SubagentTreeBudgetLedgerV2("tree-cli-d1", {
+    maxDepth: 1,
+    maxLaunches: 32,
+    maxActive: 4,
+    maxQueued: 32,
+    maxTokens: 100_000,
+    maxToolCalls: 100,
+    maxTurns: 100,
+    maxNetworkOperations: 100,
+    maxWallTimeMs: 60_000,
+    maxOutputChars: 100_000,
+  });
+
+  const fixedCeiling = Object.freeze({
+    workspace: Object.freeze({
+      generationId: "gen-cli-d1",
+      chatId: "chat-cli-d1",
+      workspaceId: "ws-cli-d1",
+      workspaceRevision: "ws-cli-d1:full",
+      ownerDocumentId: "doc-cli-d1",
+    }),
+    runtime: Object.freeze({
+      providerFingerprint: "anthropic:anthropic-messages",
+      modelFingerprint: "anthropic/claude-sonnet-4-6",
+      execution: "foreground",
+      thinkingLevel: "off",
+    }),
+    context: Object.freeze({
+      mode: "fresh",
+      revision: "fresh-cli-d1",
+      maxInputTokens: 200_000,
+    }),
+  });
+
+  const skipped = [];
+  const res = await bg.runWorkflowPipeline({
+    workflowId: "wf-cli-d1",
+    chatId: "chat-cli-d1",
+    workspace: {
+      id: "ws-cli-d1",
+      name: "CLI Repo",
+      folderPath: dir,
+      permission: "full",
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    pipeline,
+    fixedCeiling,
+    ledger,
+    onStageSkipped: ({ lane, stage, blockedByStageKey }) => {
+      skipped.push({ laneId: lane.laneId, stageKey: stage.key, blockedByStageKey });
+    },
+    prepareStage: async (ctx) => {
+      const isWriter = ctx.stage.role === "implementer";
+      return {
+        runId: ctx.runId,
+        authority: api.createSubagentAuthorityV2({
+          runId: ctx.runId,
+          grantId: `grant-${ctx.runId}`,
+          treeRootId: "tree-cli-d1",
+          generationId: "gen-cli-d1",
+          chatId: "chat-cli-d1",
+          workspaceId: "ws-cli-d1",
+          workspaceRevision: "ws-cli-d1:full",
+          ownerDocumentId: "doc-cli-d1",
+          providerFingerprint: "anthropic:anthropic-messages",
+          modelFingerprint: "anthropic/claude-sonnet-4-6",
+          thinkingLevel: "off",
+          depth: 1,
+          execution: "foreground",
+          context: "fresh",
+          contextRevision: "fresh-cli-d1",
+          authorityRevision: 1,
+          expiresAt: 60_000,
+          capabilities: {
+            workspaceRead: true,
+            workspaceWrite: isWriter,
+            shell: isWriter,
+            web: false,
+            delegation: false,
+            mcp: [],
+          },
+          budgets: {
+            maxDepth: 1,
+            maxTurns: 24,
+            maxToolCalls: 64,
+            maxOutputChars: 100_000,
+            maxTokens: 200_000,
+            maxNetworkOperations: 64,
+            deadlineMs: 60_000,
+            maxLaunches: 32,
+            maxActive: 4,
+            maxQueued: 32,
+          },
+        }),
+        toolNames: isWriter ? ["read_file", "write_file"] : ["read_file"],
+        deployment: "hosted",
+        execute: async () => {
+          if (ctx.lane.laneId === "lane-a" && ctx.stage.key === "review") {
+            return {
+              result: {
+                role: "reviewer",
+                label: "Review",
+                status: "completed",
+                summary: "Blocked on missing test",
+                structuredOutputStatus: "valid",
+                structuredOutput: { verdict: "blocked" },
+              },
+            };
+          }
+          return {
+            result: {
+              role: ctx.stage.role,
+              label: ctx.stage.label,
+              status: "completed",
+              summary: "Stage ok",
+            },
+          };
+        },
+      };
+    },
+  });
+
+  assert.equal(res.status, "partial");
+  assert.deepEqual(skipped, [{ laneId: "lane-a", stageKey: "fix", blockedByStageKey: "review" }]);
+  assert.equal(res.lanes.find((l) => l.laneId === "lane-b")?.status, "completed");
+
+  const v1 = api.adaptSubagentRunSnapshotV2ToV1({
+    version: 2,
+    runId: "run-cli-wf-v1",
+    groupId: "grp-1",
+    generationId: "gen-1",
+    childId: "child-1",
+    chatId: "chat-1",
+    workspaceId: "ws-1",
+    revision: 1,
+    role: "scout",
+    label: "Stage",
+    taskPreview: "Stage",
+    state: "completed",
+    startedAt: 1,
+    updatedAt: 2,
+    finishedAt: 2,
+    modelId: "claude-sonnet-4-6",
+    turns: 1,
+    tools: 0,
+    tokens: 10,
+    milestones: ["workflow_started", "reading", "stage_completed"],
+    warnings: [],
+    depth: 1,
+    execution: "foreground",
+    context: "fresh",
+    authorityRevision: 1,
+    workflow: api.parseSubagentWorkflowMetaV1({
+      workflowId: "wf-1",
+      laneId: "lane-a",
+      laneIndex: 0,
+      stageKey: "s0",
+      stageIndex: 0,
+      stageCount: 1,
+      laneStatus: "completed",
+    }),
+  });
+  assert.ok(v1);
+  assert.equal("workflow" in v1, false);
+  assert.deepEqual(v1.milestones, ["reading"]);
+
+  await bg.shutdown(1_000);
+});

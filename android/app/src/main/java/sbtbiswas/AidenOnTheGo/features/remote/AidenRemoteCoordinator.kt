@@ -290,6 +290,20 @@ internal suspend fun aidenRequestAgentsWatchdogV1(
     client, stillCurrent
 )
 
+/**
+ * Revision 79: `agents:workflows-v1`, asked for alone when the host offers it so paired phones can
+ * display declarative workflow lane/stage progress and workflow milestones on delegated agents.
+ */
+internal suspend fun aidenRequestAgentsWorkflowsV1(
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_WORKFLOWS_V1, server, installation)) {
+        listOf(AidenRemoteCapability.AGENTS_WORKFLOWS_V1)
+    } else emptyList(),
+    client, stillCurrent
+)
+
 internal fun aidenShouldRequestBotAccessRequests(server: AidenServer, installation: AidenInstallation): Boolean =
     aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_ACCESS_REQUESTS, server, installation)
 
@@ -1025,6 +1039,7 @@ class AidenRemoteCoordinator(
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsCustomV1)
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsUsageV1)
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsWatchdogV1)
+                negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsWorkflowsV1)
                 if (!isCurrent(generation, installation.id, newClient)) return@launch
                 installationStore.updateServerCapabilities(
                     instanceId = installation.instanceId,

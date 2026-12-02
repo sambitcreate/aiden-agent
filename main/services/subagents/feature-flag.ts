@@ -36,6 +36,8 @@ export const SUBAGENT_REFINEMENTS_FEATURE_FLAG =
   "AIDEN_SUBAGENT_REFINEMENTS_ENABLED";
 export const SUBAGENT_FORK_MODE_V2_FEATURE_FLAG =
   "AIDEN_SUBAGENT_FORK_MODE_V2_ENABLED";
+export const SUBAGENT_PIPELINES_FEATURE_FLAG =
+  "AIDEN_SUBAGENT_PIPELINES_ENABLED";
 export const SUBAGENT_HISTORY_DISABLED_ERROR =
   "Subagent history is unavailable while subagents are disabled.";
 
@@ -236,6 +238,16 @@ export function subagentForkModeV2Enabled(
   return (
     subagentV2Enabled(environment) &&
     environment[SUBAGENT_FORK_MODE_V2_FEATURE_FLAG]?.trim() !== "0"
+  );
+}
+
+/** Independent default-on rollback for declarative multi-stage lane pipelines (Slice D1). */
+export function subagentPipelinesEnabled(
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return (
+    subagentV2Enabled(environment) &&
+    environment[SUBAGENT_PIPELINES_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 

@@ -129,7 +129,8 @@ object AidenRemoteProtocol {
         "providerApiKey", "mcpApiKey", "connectionApiKey", "credentialMaterial",
         "assetFilename", "avatarAssetFilename", "temporaryAssetURL", "temporaryURL",
         "modelResponseAliases", "modelScope",
-        "watchdogGuidance", "watchdogFindings", "watchdogDigest", "watchdogPrompt", "watchdogReason"
+        "watchdogGuidance", "watchdogFindings", "watchdogDigest", "watchdogPrompt", "watchdogReason",
+        "skipReason", "stageHandoff", "handoffText", "workflowHandoff"
     )
 
     fun isCanonicalAidenEndpoint(rawEndpoint: String): Boolean {
@@ -743,6 +744,8 @@ data class AidenRemoteCapability(val rawValue: String) {
         val AGENTS_USAGE_V1 = AidenRemoteCapability("agents:usage-v1")
         /** Revision 78: display-only closed `watchdogStatus`. */
         val AGENTS_WATCHDOG_V1 = AidenRemoteCapability("agents:watchdog-v1")
+        /** Revision 79: display-only closed `workflow` summary & workflow milestones. */
+        val AGENTS_WORKFLOWS_V1 = AidenRemoteCapability("agents:workflows-v1")
 
         val V1_KNOWN = listOf(
             SERVER_READ, CHAT_READ, CHAT_WRITE, APPROVAL_RESPOND,
@@ -825,13 +828,16 @@ data class AidenRemoteCapability(val rawValue: String) {
         /** Revision 78: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
         val PHONE_AGENTS_WATCHDOG_V1 = listOf(AGENTS_WATCHDOG_V1)
 
+        /** Revision 79: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        val PHONE_AGENTS_WORKFLOWS_V1 = listOf(AGENTS_WORKFLOWS_V1)
+
         /** Every grant `POST /device/capabilities` may add. */
         val NEGOTIABLE = PROGRESS + PHONE_RUNS + PHONE_SIMULATORS + PHONE_BOT_CARDS + PHONE_BOT_ACTIVITY +
             PHONE_BOT_HANDOFFS + PHONE_SCHEDULE_CARDS + PHONE_BOT_IMAGES + PHONE_BOT_ISSUES + PHONE_CHAT_JOBS +
             PHONE_ATTACHMENTS_RAW + PHONE_CHAT_NEW_WORKTREE + PHONE_CHAT_CONTINUE_IN_NEW_CHAT +
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
-            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1
+            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1
 
         /** The pairing vocabulary plus the negotiable phone-scoped subsets. */
         val PHONE_KNOWN = V1_KNOWN + PHONE_RUNS + PHONE_SIMULATORS + PHONE_BOT_CARDS + PHONE_BOT_ACTIVITY +
@@ -839,7 +845,7 @@ data class AidenRemoteCapability(val rawValue: String) {
             PHONE_ATTACHMENTS_RAW + PHONE_CHAT_NEW_WORKTREE + PHONE_CHAT_CONTINUE_IN_NEW_CHAT +
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
-            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1
+            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1
     }
 }
 

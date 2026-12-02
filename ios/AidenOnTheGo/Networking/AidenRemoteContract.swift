@@ -51,6 +51,7 @@ enum AidenRemoteProtocol {
         "assetFilename", "avatarAssetFilename", "temporaryAssetURL", "temporaryURL",
         "modelResponseAliases", "modelScope",
         "watchdogGuidance", "watchdogFindings", "watchdogDigest", "watchdogPrompt", "watchdogReason",
+        "skipReason", "stageHandoff", "handoffText", "workflowHandoff",
     ]
 }
 
@@ -718,6 +719,7 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "agents:custom-v1"),
         Self(rawValue: "agents:usage-v1"),
         Self(rawValue: "agents:watchdog-v1"),
+        Self(rawValue: "agents:workflows-v1"),
     ] + botUX
 
     /// Revision 27: the device renders `memory_update` and `routine_proposal`
@@ -828,6 +830,8 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     static let agentsUsageV1 = Self(rawValue: "agents:usage-v1")
     /// Revision 78: display-only closed `watchdogStatus`, negotiated alone.
     static let agentsWatchdogV1 = Self(rawValue: "agents:watchdog-v1")
+    /// Revision 79: display-only closed `workflow` summary & workflow milestones, negotiated alone.
+    static let agentsWorkflowsV1 = Self(rawValue: "agents:workflows-v1")
 
     /// Revision 42: the device receives the Bot session `issues` list and
     /// `issues` frames, a summary `issueCount`, and issue items in the routine
@@ -1969,6 +1973,10 @@ enum AidenRemoteChatAgentMilestone: String, Codable, Sendable {
     case inspecting
     case composing
     case verifying
+    case workflowStarted = "workflow_started"
+    case stageCompleted = "stage_completed"
+    case laneBlocked = "lane_blocked"
+    case stageSkipped = "stage_skipped"
 }
 
 enum AidenRemoteChatAgentAcceptanceStatus: String, Codable, Sendable {
@@ -2242,6 +2250,118 @@ enum AidenRemoteChatAgentWatchdogStatus: String, Decodable, Equatable, Sendable 
     case unavailable
 }
 
+enum AidenRemoteChatAgentWorkflowLaneStatus: String, Decodable, Equatable, Sendable {
+    case running
+    case completed
+    case blocked
+    case failed
+    case skipped
+}
+
+enum AidenRemoteChatAgentWorkflowIsolation: String, Decodable, Equatable, Sendable {
+    case shared
+    case laneWorktree = "lane-worktree"
+}
+
+struct AidenRemoteChatAgentWorkflow: Decodable, Equatable, Sendable {
+    let workflowId: String
+    let workflowLabel: String?
+    let laneId: String
+    let laneLabel: String?
+    let laneIndex: Int
+    let stageKey: String
+    let stageIndex: Int
+    let stageCount: Int
+    let laneStatus: AidenRemoteChatAgentWorkflowLaneStatus
+    let blockedByStageKey: String?
+    let isolation: AidenRemoteChatAgentWorkflowIsolation?
+
+    init(from decoder: Decoder) throws {
+        let dynamic = try decoder.container(keyedBy: AidenDynamicCodingKey.self)
+        try assertKnownKeys(
+            dynamic,
+            allowed: Set([
+                "workflowId", "workflowLabel", "laneId", "laneLabel", "laneIndex",
+                "stageKey", "stageIndex", "stageCount", "laneStatus", "blockedByStageKey", "isolation",
+            ])
+        )
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        workflowId = try boundedProgressIdentifier(
+            values,
+            forKey: .workflowId,
+            maxLength: 64,
+            field: "agent.workflow.workflowId",
+            required: true
+        )!
+        if let rawWorkflowLabel = try boundedString(
+            values,
+            forKey: .workflowLabel,
+            maxLength: 120,
+            field: "agent.workflow.workflowLabel"
+        ) {
+            guard !rawWorkflowLabel.contains("\n"), !rawWorkflowLabel.contains("\r") else {
+                throw AidenRemoteContractError.unsafePayloadField("agent.workflow.workflowLabel")
+            }
+            workflowLabel = rawWorkflowLabel
+        } else {
+            workflowLabel = nil
+        }
+        laneId = try boundedProgressIdentifier(
+            values,
+            forKey: .laneId,
+            maxLength: 64,
+            field: "agent.workflow.laneId",
+            required: true
+        )!
+        if let rawLaneLabel = try boundedString(
+            values,
+            forKey: .laneLabel,
+            maxLength: 120,
+            field: "agent.workflow.laneLabel"
+        ) {
+            guard !rawLaneLabel.contains("\n"), !rawLaneLabel.contains("\r") else {
+                throw AidenRemoteContractError.unsafePayloadField("agent.workflow.laneLabel")
+            }
+            laneLabel = rawLaneLabel
+        } else {
+            laneLabel = nil
+        }
+        laneIndex = try values.decode(Int.self, forKey: .laneIndex)
+        guard laneIndex >= 0 && laneIndex < 8 else {
+            throw AidenRemoteContractError.unsafePayloadField("agent.workflow.laneIndex")
+        }
+        stageKey = try boundedProgressIdentifier(
+            values,
+            forKey: .stageKey,
+            maxLength: 64,
+            field: "agent.workflow.stageKey",
+            required: true
+        )!
+        stageCount = try values.decode(Int.self, forKey: .stageCount)
+        guard stageCount >= 1 && stageCount <= 8 else {
+            throw AidenRemoteContractError.unsafePayloadField("agent.workflow.stageCount")
+        }
+        stageIndex = try values.decode(Int.self, forKey: .stageIndex)
+        guard stageIndex >= 0 && stageIndex < stageCount else {
+            throw AidenRemoteContractError.unsafePayloadField("agent.workflow.stageIndex")
+        }
+        laneStatus = try values.decode(AidenRemoteChatAgentWorkflowLaneStatus.self, forKey: .laneStatus)
+        blockedByStageKey = try boundedProgressIdentifier(
+            values,
+            forKey: .blockedByStageKey,
+            maxLength: 64,
+            field: "agent.workflow.blockedByStageKey",
+            required: false
+        )
+        isolation = try decodeOptionalNonNull(values, AidenRemoteChatAgentWorkflowIsolation.self, forKey: .isolation)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case workflowId, workflowLabel, laneId, laneLabel, laneIndex
+        case stageKey, stageIndex, stageCount, laneStatus, blockedByStageKey, isolation
+    }
+}
+
 struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
     let agentId: String
     let parentAgentId: String?
@@ -2272,6 +2392,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
     let effort: AidenRemoteChatAgentEffort?
     let usage: AidenRemoteChatAgentUsage?
     let watchdogStatus: AidenRemoteChatAgentWatchdogStatus?
+    let workflow: AidenRemoteChatAgentWorkflow?
 
     var id: String { agentId }
 
@@ -2284,7 +2405,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
                 "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt",
                 "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings",
                 "worktree", "execution", "pendingQuestion", "acceptanceStatus", "agentName",
-                "modelLabel", "effort", "usage", "watchdogStatus",
+                "modelLabel", "effort", "usage", "watchdogStatus", "workflow",
             ])
         )
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -2427,6 +2548,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
         effort = try decodeOptionalNonNull(values, AidenRemoteChatAgentEffort.self, forKey: .effort)
         usage = try decodeOptionalNonNull(values, AidenRemoteChatAgentUsage.self, forKey: .usage)
         watchdogStatus = try decodeOptionalNonNull(values, AidenRemoteChatAgentWatchdogStatus.self, forKey: .watchdogStatus)
+        workflow = try decodeOptionalNonNull(values, AidenRemoteChatAgentWorkflow.self, forKey: .workflow)
     }
 
     private static func nonNegativeInt(
@@ -2459,7 +2581,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
         case agentId, parentAgentId, depth, revision, role, label, taskPreview, state, activity
         case startedAt, updatedAt, finishedAt, modelId, turns, tools, tokens, milestones, notices
         case error, warnings, worktree, execution, pendingQuestion, acceptanceStatus, agentName
-        case modelLabel, effort, usage, watchdogStatus
+        case modelLabel, effort, usage, watchdogStatus, workflow
     }
 }
 

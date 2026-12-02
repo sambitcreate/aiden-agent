@@ -62,6 +62,10 @@ import {
   resolveSubagentAgentProfileRuntimeContext,
 } from "../../../main/services/subagents/agent-refinement-service.js";
 import { createSubagentWatchdogService } from "../../../main/services/subagents/watchdog/subagent-watchdog-trust.js";
+import {
+  executeWorkflowLanes,
+  type WorkflowLanesExecutorInput,
+} from "../../../main/services/subagents/workflow-lanes-executor.js";
 import { runCliSubagent } from "./subagent-process.ts";
 
 export interface CliBackgroundSubagentsOptions {
@@ -625,6 +629,15 @@ export function createCliBackgroundSubagents(
     agentsService,
     watchdogService,
     memoryRefinementsService,
+    runWorkflowPipeline: (
+      input: Omit<WorkflowLanesExecutorInput, "worktreeManager"> & {
+        readonly worktreeManager?: WorkflowLanesExecutorInput["worktreeManager"];
+      },
+    ) =>
+      executeWorkflowLanes({
+        ...input,
+        worktreeManager: input.worktreeManager ?? worktreeManager,
+      }),
     resolveAgentProfileContext: (params: {
       readonly chatId: string;
       readonly canonicalWorkspaceRoot?: string;

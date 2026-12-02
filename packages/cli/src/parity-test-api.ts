@@ -217,6 +217,31 @@ export {
   cachedForkStreamOptions,
   evaluateCachedForkPreconditions,
 } from "../../../main/services/subagents/forked-context-cached.js";
+export {
+  buildStageHandoffPrompt,
+  DEFAULT_BLOCK_ON_VERDICTS,
+  evaluateStageOutcome,
+  MAX_PIPELINE_SPEC_BYTES,
+  MAX_STAGE_HANDOFF_CHARS,
+  MAX_STAGES_PER_LANE,
+  MAX_TOTAL_WORKFLOW_STAGES,
+  MAX_WORKFLOW_LANES,
+  parseSubagentPipelineRequest,
+  sanitizeWorkflowHandoffText,
+} from "../../../main/services/subagents/workflow-lanes-core.js";
+export {
+  executeWorkflowLanes,
+  formatWorkflowPipelineToolResult,
+} from "../../../main/services/subagents/workflow-lanes-executor.js";
+export {
+  SubagentTreeBudgetLedgerV2,
+  SubagentTreeSchedulerV2,
+} from "../../../main/services/subagents/subagent-nesting-core.js";
+export {
+  adaptSubagentRunSnapshotV2ToV1,
+  parseSubagentWorkflowMetaV1,
+  subagentWorkflowMetaProgresses,
+} from "../../../renderer/shared/subagent-runs.js";
 export { createAdvisorInlineExtension } from "./extensions/advisor.ts";
 export { LAUNCHD_LABEL, chooseNetwork, installService, launchdPlist, parseInstallFlags, reachableNetwork, releaseTailscaleRoute, runsUnderServiceManager, savedNetwork, serviceCommand, serviceFile, serviceStatus, systemdUnit, uninstallService } from "./service.ts";
 export { looksLikeCloudServer, networkQuestion, probeAidenHealth, readSystemTailscaleFacts, readTailscaleFacts, recommendNetwork, remoteCheckCommand, serverChecklist, tailscaleChecklist, tailscaleReady, waitForTailscaleAddress } from "./reachability.ts";

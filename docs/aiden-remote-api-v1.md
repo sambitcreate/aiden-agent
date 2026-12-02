@@ -1709,6 +1709,16 @@ Contract revision 78 (`AIDEN_REMOTE_AGENT_WATCHDOG_CONTRACT_REVISION`) lets pair
 
 **Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `agentWatchdog` (`capability: "agents:watchdog-v1"`, and a ready `agentRoster` carrying `watchdogStatus`). Both iOS (`AidenRemoteChatAgent.watchdogStatus`) and Android (`AidenChatAgent.watchdogStatus`) negotiate `agents:watchdog-v1` alone and decode the shared fixture strictly.
 
+## Delegated agent declarative workflows, revision 79 (`agents:workflows-v1`)
+
+Contract revision 79 (`AIDEN_REMOTE_AGENT_WORKFLOWS_CONTRACT_REVISION`) lets paired devices display declarative multi-stage lane progress (`workflow`) and the 4 closed workflow milestones (`workflow_started`, `stage_completed`, `lane_blocked`, `stage_skipped`) on delegated agents.
+
+**Negotiation.** Desktop hosts and `aiden serve` hosts that support `agents:read` list `agents:workflows-v1` in `serverCapabilities` for progress-capable devices and accept `POST /device/capabilities {accepts: ["agents:workflows-v1"]}` (display-only; grants no authority of its own, never issued at pairing, no `/server` feature token). Devices ask for it alone so hosts older than revision 79 do not reject other capabilities.
+
+**Projection & rev <= 78 isolation.** `GET /chats/{chatId}/agents`, control/answer responses, and `agents_update` SSE frames include optional `workflow` (`{workflowId, workflowLabel?, laneId, laneLabel?, laneIndex, stageKey, stageIndex, stageCount, laneStatus, blockedByStageKey?, isolation?}`) and the 4 closed workflow milestones **only** when the authenticated device holds both `agents:read` and `agents:workflows-v1`. Devices without `agents:workflows-v1` keep independent version cache keys (`:workflows` suffix isolation) and never receive `workflow` or any of the 4 workflow milestones (preserving closed revision-<=78 decoders). Raw stage handoffs, prompts, `outputSchema`, paths, and `skipReason` free-text (`skipReason`, `stageHandoff`, `handoffText`, `workflowHandoff`) are forbidden wire keys and never cross the Remote boundary.
+
+**Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `agentWorkflows` (`capability: "agents:workflows-v1"`, and a ready `agentRoster` carrying `workflow` metadata and workflow milestones). Both iOS (`AidenRemoteChatAgent.workflow`) and Android (`AidenChatAgent.workflow`) negotiate `agents:workflows-v1` alone and decode the shared fixture strictly.
+
 
 
 

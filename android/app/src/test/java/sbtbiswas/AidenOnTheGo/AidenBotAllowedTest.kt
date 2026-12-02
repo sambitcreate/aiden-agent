@@ -13,6 +13,7 @@ import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsAcceptanceV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsCustomV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsUsageV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsWatchdogV1
+import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsWorkflowsV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsWorktrees
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestBotAllowed
 import okhttp3.OkHttpClient
@@ -279,6 +280,19 @@ class AidenBotAllowedTest {
             assertEquals("/api/aiden/v1/server", server.takeRequest().path)
             assertNull(aidenRequestAgentsWatchdogV1(client, agentMac(watchdogGranted), agentInstall.copy(deviceCapabilities=watchdogGranted, serverCapabilities=watchdogGranted)))
             assertNull(aidenRequestAgentsWatchdogV1(client, agentMac(watchdogGranted), agentInstall, stillCurrent={false}))
+            // Revision 79: agents:workflows-v1 negotiates alone only when offered in serverCapabilities.
+            val beforeWorkflowsRequests = server.requestCount
+            assertNull(aidenRequestAgentsWorkflowsV1(client, agentMac(agentBase), agentInstall))
+            assertEquals(beforeWorkflowsRequests, server.requestCount)
+            val workflowsGranted = agentBase + AidenRemoteCapability.AGENTS_WORKFLOWS_V1
+            server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"agents:workflows-v1\"]}"))
+            server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(workflowsGranted).copy(capabilities=workflowsGranted))))
+            val workflowsResult = aidenRequestAgentsWorkflowsV1(client, agentMac(workflowsGranted), agentInstall)
+            assertTrue(requireNotNull(workflowsResult).granted!!.contains(AidenRemoteCapability.AGENTS_WORKFLOWS_V1))
+            assertEquals("{\"accepts\":[\"agents:workflows-v1\"]}", server.takeRequest().body.readUtf8())
+            assertEquals("/api/aiden/v1/server", server.takeRequest().path)
+            assertNull(aidenRequestAgentsWorkflowsV1(client, agentMac(workflowsGranted), agentInstall.copy(deviceCapabilities=workflowsGranted, serverCapabilities=workflowsGranted)))
+            assertNull(aidenRequestAgentsWorkflowsV1(client, agentMac(workflowsGranted), agentInstall, stillCurrent={false}))
         } finally { server.shutdown() }
     }
 }

@@ -99,6 +99,7 @@ export const FILE_SECONDS = Object.freeze({
   "subagent-background.spec.ts": 18,
   "subagent-helper-chat.spec.ts": 14,
   "subagent-pill.spec.ts": 14,
+  "subagent-workflows.spec.ts": 22,
   "svg-code-preview.spec.ts": 14,
   "terminal.spec.ts": 11,
   "transcript-image-consent.spec.ts": 30,

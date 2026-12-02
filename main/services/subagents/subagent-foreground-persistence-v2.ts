@@ -6,7 +6,9 @@ import {
   MAX_SUBAGENT_MILESTONES,
   parseSubagentRunSnapshotV2,
   parseSubagentRunUsageSummaryV2,
+  parseSubagentWorkflowMetaV1,
   SUBAGENT_V2_ACTIVE_STATES,
+  subagentRunSnapshotProgresses,
   type SubagentAcceptanceStatus,
   type SubagentMilestoneKind,
   type SubagentRunSnapshotV1,
@@ -14,7 +16,13 @@ import {
   type SubagentRunSnapshot,
   type SubagentRunUsageSummaryV2,
   type SubagentWatchdogStatus,
+  type SubagentWorkflowMetaV1,
 } from "../../../renderer/shared/subagent-runs.js";
+import {
+  collapseSubagentTextToSingleLine,
+  sanitizeSubagentSnapshotText,
+} from "../../../renderer/shared/subagent-safe-text.js";
+import { boundedUnicodePrefix } from "../../../renderer/shared/unicode-prefix.js";
 import type { ResolvedModelRuntime } from "../model-runtime-core.js";
 import { scheduledProviderFingerprint } from "../schedule-provider-binding.js";
 import type { Workspace, WorkspacePermission } from "../types.js";
@@ -218,11 +226,15 @@ export function createForegroundSubagentPersistenceV2(
   const watchdogStatuses = new Map<string, SubagentWatchdogStatus>();
   const customAgentMetaByRunId = new Map<string, { readonly name: string; readonly digest: string }>();
   const usageByRunId = new Map<string, SubagentRunUsageSummaryV2>();
+  const workflowMetaByRunId = new Map<string, SubagentWorkflowMetaV1>();
+  const workflowStartedRuns = new Set<string>();
+  const workflowTerminalMilestoneByRunId = new Map<string, "stage_completed" | "lane_blocked">();
   const verifyingMilestoneRuns = new Set<string>();
   const implementerShellGrants = new Map<string, SubagentRunGrantV2>();
   const approvals = new SubagentApprovalLedgerV2(now);
   const revokedRuns = new Set<string>();
   const networkBudgets = new SubagentNetworkBudgetV2();
+  const lastCanonicalSnapshots = new Map<string, SubagentRunSnapshotV2>();
   const preparedRuns = new Map<
     string,
     {
@@ -251,6 +263,7 @@ export function createForegroundSubagentPersistenceV2(
     parentAuthority?: SubagentAuthorityV2,
     childModel?: SubagentChildModelBinding,
     overrideWorkspaceRevision?: string,
+    forceReadOnlyRole = false,
   ): SubagentAuthorityV2 {
     const existing = authorities.get(identity.runId);
     if (existing) return existing;
@@ -324,11 +337,18 @@ export function createForegroundSubagentPersistenceV2(
       delegation: input.delegationEnabled === true,
       mcp: availableMcpInventory,
     };
+    const roleCapabilities: SubagentCapabilitySetV2 = forceReadOnlyRole
+      ? {
+          ...availableCapabilities,
+          workspaceWrite: false,
+          shell: false,
+        }
+      : availableCapabilities;
     const capabilities = resolveSubagentCapabilitiesV2({
       requested: exactRequested,
       root: parentAuthority?.capabilities ?? availableCapabilities,
       parent: parentAuthority?.capabilities ?? availableCapabilities,
-      role: availableCapabilities,
+      role: roleCapabilities,
       rollout: {
         background: false,
         fork: contextMode === "fork",
@@ -470,13 +490,40 @@ export function createForegroundSubagentPersistenceV2(
     if (parsedUsage) {
       usageByRunId.set(snapshot.runId, parsedUsage);
     }
+    const workflowMeta = workflowMetaByRunId.get(snapshot.runId);
+    const hasWorkflowStart = workflowStartedRuns.has(snapshot.runId);
+    const workflowTerminalMilestone = workflowTerminalMilestoneByRunId.get(snapshot.runId);
     const baseMilestones = snapshot.milestones ?? [];
-    const milestones =
+    const maxLiveMilestones =
+      workflowMeta !== undefined
+        ? Math.max(0, MAX_SUBAGENT_MILESTONES - (hasWorkflowStart ? 3 : 2))
+        : MAX_SUBAGENT_MILESTONES;
+    const boundedLive = baseMilestones.slice(0, maxLiveMilestones);
+    const assembledMilestones: SubagentMilestoneKind[] = [];
+    if (hasWorkflowStart) assembledMilestones.push("workflow_started");
+    for (const entry of boundedLive) {
+      if (assembledMilestones.length < MAX_SUBAGENT_MILESTONES) {
+        assembledMilestones.push(entry);
+      }
+    }
+    if (
       verifyingMilestoneRuns.has(snapshot.runId) &&
-      baseMilestones[baseMilestones.length - 1] !== "verifying" &&
-      baseMilestones.length < MAX_SUBAGENT_MILESTONES
-        ? [...baseMilestones, "verifying" as const]
-        : snapshot.milestones;
+      assembledMilestones[assembledMilestones.length - 1] !== "verifying" &&
+      assembledMilestones.length < MAX_SUBAGENT_MILESTONES
+    ) {
+      assembledMilestones.push("verifying");
+    }
+    if (
+      workflowTerminalMilestone &&
+      assembledMilestones[assembledMilestones.length - 1] !== workflowTerminalMilestone &&
+      assembledMilestones.length < MAX_SUBAGENT_MILESTONES
+    ) {
+      assembledMilestones.push(workflowTerminalMilestone);
+    }
+    const milestones =
+      snapshot.milestones === undefined && assembledMilestones.length === 0
+        ? undefined
+        : assembledMilestones;
     const canonical = parseSubagentRunSnapshotV2({
       ...snapshot,
       ...(milestones === undefined ? {} : { milestones }),
@@ -491,6 +538,7 @@ export function createForegroundSubagentPersistenceV2(
       ...(watchdogStatus ? { watchdogStatus } : {}),
       ...(customAgentMeta ? { agentName: customAgentMeta.name } : {}),
       ...(parsedUsage ? { usage: parsedUsage } : {}),
+      ...(workflowMeta ? { workflow: workflowMeta } : {}),
     });
     if (!canonical) {
       throw new Error(
@@ -505,7 +553,12 @@ export function createForegroundSubagentPersistenceV2(
     manifest: NativeSubagentPrivateRunManifestV2,
   ): void {
     const operation = () =>
-      input.store.upsert(canonical, manifest).then(() => undefined);
+      input.store.upsert(canonical, manifest).then(() => {
+        const previous = lastCanonicalSnapshots.get(canonical.runId);
+        if (!previous || canonical.revision >= previous.revision) {
+          lastCanonicalSnapshots.set(canonical.runId, canonical);
+        }
+      });
     const result = controlPersistenceTail.then(operation, operation);
     controlPersistenceTail = result.then(
       () => undefined,
@@ -531,6 +584,11 @@ export function createForegroundSubagentPersistenceV2(
       customAgentDigest?: string;
       implicitImplementerWrite?: boolean;
       implicitImplementerShell?: boolean;
+      workflowMeta?: SubagentWorkflowMetaV1;
+      externalLaneWorkspace?: {
+        readonly workspace: Workspace;
+        readonly summary?: SubagentWorktreeSummary;
+      };
       signal?: AbortSignal;
       stop(reason?: Error): void;
       steer?(instruction: string): Promise<void> | void;
@@ -544,6 +602,15 @@ export function createForegroundSubagentPersistenceV2(
         mcp: [],
         delegate: false,
       };
+      if (
+        value.workflowMeta !== undefined &&
+        value.task.role !== "implementer" &&
+        (requestedCapabilities.workspaceWrite || requestedCapabilities.shell === true)
+      ) {
+        throw new Error(
+          `Pipeline stage role "${value.task.role}" cannot request workspaceWrite or shell capabilities.`,
+        );
+      }
       if (value.task.role === "implementer" && requestedCapabilities.delegate === true) {
         throw new Error("An implementer cannot request delegation.");
       }
@@ -680,7 +747,7 @@ export function createForegroundSubagentPersistenceV2(
             await input.validateWorkspace(currentWorkspace);
           }
         }
-        if (!value.parentAuthority && input.worktreeManager) {
+        if (!value.parentAuthority && !value.externalLaneWorkspace && input.worktreeManager) {
           const isWriter =
             requestedCapabilities.workspaceWrite === true ||
             requestedCapabilities.shell === true ||
@@ -718,10 +785,28 @@ export function createForegroundSubagentPersistenceV2(
             worktreeSummaries.set(value.identity.runId, allocatedWorktree.summary);
           }
         }
+        if (value.externalLaneWorkspace?.summary) {
+          worktreeSummaries.set(value.identity.runId, value.externalLaneWorkspace.summary);
+        }
+        if (value.workflowMeta) {
+          const parsedWorkflow = parseSubagentWorkflowMetaV1(value.workflowMeta);
+          if (!parsedWorkflow) {
+            throw new Error("Invalid workflow metadata on subagent stage preparation.");
+          }
+          workflowMetaByRunId.set(value.identity.runId, parsedWorkflow);
+          if (parsedWorkflow.stageIndex === 0) {
+            workflowStartedRuns.add(value.identity.runId);
+          }
+        }
         const activeWorktreeForAuthority = allocatedWorktree ?? inheritedWorktree;
+        const authorityWorkspaceOverride =
+          value.externalLaneWorkspace?.workspace ??
+          activeWorktreeForAuthority?.effectiveWorkspace;
         try {
           await input.store.reserveRun(value.identity.runId);
         } catch (error) {
+          workflowMetaByRunId.delete(value.identity.runId);
+          workflowStartedRuns.delete(value.identity.runId);
           if (allocatedWorktree && input.worktreeManager) {
             allocatedWorktrees.delete(value.identity.runId);
             worktreeSummaries.delete(value.identity.runId);
@@ -741,11 +826,10 @@ export function createForegroundSubagentPersistenceV2(
             requestedCapabilities,
             value.parentAuthority,
             value.childModel,
-            activeWorktreeForAuthority
-              ? subagentWorkspaceRevisionV2(
-                  activeWorktreeForAuthority.effectiveWorkspace,
-                )
+            authorityWorkspaceOverride
+              ? subagentWorkspaceRevisionV2(authorityWorkspaceOverride)
               : undefined,
+            Boolean(value.workflowMeta && value.task.role !== "implementer"),
           );
           if (value.task.outputSchema !== undefined) {
             outputSchemaDigests.set(
@@ -807,12 +891,27 @@ export function createForegroundSubagentPersistenceV2(
         }
       }
       const activeWorktree = allocatedWorktree ?? inheritedWorktree;
-      const effectiveWorkspace = activeWorktree?.effectiveWorkspace ?? input.workspace;
-      const effectiveWorkspaceRoot = activeWorktree?.worktreeRoot ?? input.workspace.folderPath;
+      const effectiveWorkspace =
+        value.externalLaneWorkspace?.workspace ??
+        activeWorktree?.effectiveWorkspace ??
+        input.workspace;
+      const effectiveWorkspaceRoot =
+        value.externalLaneWorkspace?.workspace.folderPath ??
+        activeWorktree?.worktreeRoot ??
+        input.workspace.folderPath;
       const liveWorkspaceForRun = async (workspaceId: string): Promise<Workspace | undefined> => {
         if (!input.currentWorkspace) return undefined;
         const currentParent = await input.currentWorkspace(workspaceId);
         if (!currentParent) return undefined;
+        if (value.externalLaneWorkspace) {
+          return {
+            ...currentParent,
+            folderPath: value.externalLaneWorkspace.workspace.folderPath,
+            ...(value.externalLaneWorkspace.workspace.managedWorktree
+              ? { managedWorktree: { ...value.externalLaneWorkspace.workspace.managedWorktree } }
+              : {}),
+          };
+        }
         if (!activeWorktree) return currentParent;
         return {
           ...currentParent,
@@ -821,7 +920,10 @@ export function createForegroundSubagentPersistenceV2(
         };
       };
       const validateWorkspaceForRun = async (candidate: Workspace): Promise<void> => {
-        if (activeWorktree && input.worktreeManager) {
+        if (
+          (activeWorktree || value.externalLaneWorkspace?.workspace.managedWorktree) &&
+          input.worktreeManager
+        ) {
           await input.worktreeManager.validateAllocatedWorktree(candidate);
           if (input.validateWorkspace && input.currentWorkspace) {
             const currentParent = await input.currentWorkspace(candidate.id);
@@ -1149,6 +1251,24 @@ export function createForegroundSubagentPersistenceV2(
             watchdogStatuses.set(value.identity.runId, update.watchdogStatus);
           }
         },
+        updateWorkflowProgress: (update: {
+          readonly workflowMeta?: SubagentWorkflowMetaV1;
+          readonly milestone?: "stage_completed" | "lane_blocked";
+          readonly worktreeSummary?: SubagentWorktreeSummary;
+        }) => {
+          if (update.workflowMeta) {
+            const parsedWorkflow = parseSubagentWorkflowMetaV1(update.workflowMeta);
+            if (parsedWorkflow) {
+              workflowMetaByRunId.set(value.identity.runId, parsedWorkflow);
+            }
+          }
+          if (update.milestone) {
+            workflowTerminalMilestoneByRunId.set(value.identity.runId, update.milestone);
+          }
+          if (update.worktreeSummary) {
+            worktreeSummaries.set(value.identity.runId, update.worktreeSummary);
+          }
+        },
         recordAcceptance: async (record: SubagentAcceptanceRecordV2) => {
           acceptanceStatuses.set(record.runId, record.status);
           if (input.store.selection === "v2") {
@@ -1174,6 +1294,9 @@ export function createForegroundSubagentPersistenceV2(
           watchdogStatuses.delete(value.identity.runId);
           customAgentMetaByRunId.delete(value.identity.runId);
           usageByRunId.delete(value.identity.runId);
+          workflowMetaByRunId.delete(value.identity.runId);
+          workflowStartedRuns.delete(value.identity.runId);
+          workflowTerminalMilestoneByRunId.delete(value.identity.runId);
           verifyingMilestoneRuns.delete(value.identity.runId);
           implementerShellGrants.delete(value.identity.runId);
           if (allocatedWorktrees.delete(value.identity.runId) && input.worktreeManager) {
@@ -1290,6 +1413,10 @@ export function createForegroundSubagentPersistenceV2(
       }
       const canonical = canonicalSnapshot(snapshot);
       await input.store.upsert(canonical, manifestFor(canonical));
+      const previous = lastCanonicalSnapshots.get(canonical.runId);
+      if (!previous || canonical.revision >= previous.revision) {
+        lastCanonicalSnapshots.set(canonical.runId, canonical);
+      }
       const prepared = preparedRuns.get(snapshot.runId);
       if (prepared?.controlRegistered && snapshot.revision > 1) {
         input.control?.update(snapshot.runId, canonical);
@@ -1328,6 +1455,166 @@ export function createForegroundSubagentPersistenceV2(
     async flushControlPersistence(): Promise<void> {
       await controlPersistenceTail;
       if (controlPersistenceError) throw controlPersistenceError;
+    },
+
+    /**
+     * Persist a terminal skipped downstream workflow stage directly to the V2
+     * store without allocating child runtime, tools, or live authority.
+     */
+    async persistSkippedWorkflowStage(stage: {
+      readonly runId: string;
+      readonly groupId: string;
+      readonly childId: string;
+      readonly role: SubagentTaskRequest["role"];
+      readonly label: string;
+      readonly taskPreview: string;
+      readonly activity: string;
+      readonly workflowMeta: SubagentWorkflowMetaV1;
+    }): Promise<SubagentRunSnapshotV2 | undefined> {
+      if (input.store.selection !== "v2") return undefined;
+      const parsedWorkflow = parseSubagentWorkflowMetaV1(stage.workflowMeta);
+      if (!parsedWorkflow) {
+        throw new Error("Invalid workflow metadata for skipped stage.");
+      }
+      const at = now();
+      const safeLabel =
+        boundedUnicodePrefix(
+          sanitizeSubagentSnapshotText(collapseSubagentTextToSingleLine(stage.label)).trim(),
+          120,
+        ) || "Skipped stage";
+      const safeTaskPreview =
+        boundedUnicodePrefix(
+          sanitizeSubagentSnapshotText(collapseSubagentTextToSingleLine(stage.taskPreview)).trim(),
+          240,
+        ) || safeLabel;
+      const safeActivity =
+        boundedUnicodePrefix(
+          sanitizeSubagentSnapshotText(collapseSubagentTextToSingleLine(stage.activity)).trim(),
+          160,
+        ) || "Skipped";
+      const canonical = parseSubagentRunSnapshotV2({
+        version: 2,
+        runId: stage.runId,
+        groupId: stage.groupId,
+        generationId: input.generationId,
+        childId: stage.childId,
+        chatId: input.chatId,
+        workspaceId: input.workspace.id,
+        revision: 1,
+        role: stage.role,
+        label: safeLabel,
+        taskPreview: safeTaskPreview,
+        state: "stopped",
+        activity: safeActivity,
+        startedAt: at,
+        updatedAt: at,
+        finishedAt: at,
+        modelId: input.runtime.model.id,
+        providerId: input.runtime.provider.id,
+        thinkingLevel: input.thinkingLevel,
+        modelSelection: "inherited",
+        turns: 0,
+        tools: 0,
+        tokens: 0,
+        milestones: ["stage_skipped"],
+        warnings: [],
+        depth: 1,
+        execution: "foreground",
+        context: "fresh",
+        authorityRevision: 1,
+        workflow: parsedWorkflow,
+      });
+      if (!canonical) {
+        throw new Error("Skipped workflow stage snapshot failed validation.");
+      }
+      // Inert, immediately-expired zero-capability manifest authority (reusableAuthority: false).
+      const inertAuthority = createSubagentAuthorityV2({
+        runId: stage.runId,
+        grantId: safeGrantId(),
+        treeRootId: safeTreeId(),
+        generationId: input.generationId,
+        chatId: input.chatId,
+        workspaceId: input.workspace.id,
+        workspaceRevision: workspaceBinding,
+        ownerDocumentId: input.getOwnerDocumentId?.() ?? input.ownerDocumentId,
+        providerFingerprint: providerBinding,
+        modelFingerprint: modelBinding,
+        thinkingLevel: input.thinkingLevel,
+        depth: 1,
+        execution: "foreground",
+        context: "fresh",
+        contextRevision: "skipped-stage",
+        authorityRevision: 1,
+        expiresAt: Math.max(1, at + 1),
+        capabilities: {
+          workspaceRead: false,
+          workspaceWrite: false,
+          shell: false,
+          web: false,
+          delegation: false,
+          mcp: [],
+        },
+        budgets: {
+          maxDepth: 1,
+          maxTurns: 1,
+          maxToolCalls: 1,
+          maxOutputChars: 1_000,
+          maxTokens: 1_000,
+          maxNetworkOperations: 1,
+          deadlineMs: 1_000,
+          maxLaunches: 1,
+          maxActive: 1,
+          maxQueued: 1,
+        },
+      });
+      await input.store.reserveRun(stage.runId);
+      try {
+        await input.store.upsert(canonical, {
+          version: 2,
+          provenance: "v2_native",
+          runId: canonical.runId,
+          generationId: canonical.generationId,
+          childId: canonical.childId,
+          chatId: canonical.chatId,
+          workspaceId: canonical.workspaceId,
+          task: canonical.taskPreview,
+          reusableAuthority: false,
+          authority: inertAuthority,
+        });
+      } catch (error) {
+        input.store.releaseRunReservation(stage.runId);
+        throw error;
+      }
+      return canonical;
+    },
+
+    /**
+     * Advance a settled lane-worktree owner's persisted terminal V2 snapshot
+     * from `worktreeSummary.disposition: "active"` to its finalized disposition
+     * (`cleaned` / `retained_dirty` / `retained_commits` / `discarded`) once the
+     * multi-stage lane completes, so Helper Chat and Remote (`agents:worktrees`)
+     * show real diff stats and View diff / Discard actions.
+     */
+    async finalizeLaneWorktreeSummary(
+      ownerRunId: string,
+      worktreeSummary: SubagentWorktreeSummary,
+    ): Promise<SubagentRunSnapshotV2 | undefined> {
+      if (input.store.selection !== "v2") return undefined;
+      await controlPersistenceTail;
+      const previous = lastCanonicalSnapshots.get(ownerRunId);
+      if (!previous) return undefined;
+      const updated = parseSubagentRunSnapshotV2({
+        ...previous,
+        revision: previous.revision + 1,
+        worktreeSummary,
+      });
+      if (!updated || !subagentRunSnapshotProgresses(previous, updated)) {
+        return undefined;
+      }
+      worktreeSummaries.set(ownerRunId, worktreeSummary);
+      await input.store.upsert(updated, manifestFor(updated));
+      lastCanonicalSnapshots.set(ownerRunId, updated);
+      return updated;
     },
   };
 }

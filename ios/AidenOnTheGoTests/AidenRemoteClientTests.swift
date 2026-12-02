@@ -1678,6 +1678,23 @@ final class AidenRemoteClientTests: XCTestCase {
         XCTAssertTrue(grants.contains(.agentsWatchdogV1))
     }
 
+    /// Revision 79: `agents:workflows-v1` is negotiated alone and surfaces closed
+    /// `workflow` metadata & workflow milestones on delegated agents without exposing handoffs or skipReason.
+    func testAgentsWorkflowsV1CapabilityNegotiatesAlone() async throws {
+        XCTAssertEqual(AidenRemoteCapability(rawValue: "agents:workflows-v1"), .agentsWorkflowsV1)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.agentsWorkflowsV1))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsWorkflowsV1))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.agentsWorkflowsV1]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], ["agents:workflows-v1"])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["server:read","agents:read","agents:workflows-v1"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.agentsWorkflowsV1])
+        XCTAssertTrue(grants.contains(.agentsWorkflowsV1))
+    }
+
     /// Revision 64: Continue in a new chat posts only the destination workspace
     /// to the fork route, with the chat's revision and a key, and accepts only a
     /// new chat in that workspace that records this chat as its source.

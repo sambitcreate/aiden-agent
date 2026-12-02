@@ -10570,7 +10570,8 @@
                 "agents:acceptance-v1",
                 "agents:custom-v1",
                 "agents:usage-v1",
-                "agents:watchdog-v1"
+                "agents:watchdog-v1",
+                "agents:workflows-v1"
               ]
             },
             "uniqueItems": true
@@ -10642,7 +10643,8 @@
                 "agents:acceptance-v1",
                 "agents:custom-v1",
                 "agents:usage-v1",
-                "agents:watchdog-v1"
+                "agents:watchdog-v1",
+                "agents:workflows-v1"
               ]
             },
             "uniqueItems": true
@@ -10817,7 +10819,8 @@
                 "agents:acceptance-v1",
                 "agents:custom-v1",
                 "agents:usage-v1",
-                "agents:watchdog-v1"
+                "agents:watchdog-v1",
+                "agents:workflows-v1"
               ]
             },
             "uniqueItems": true
@@ -10898,7 +10901,8 @@
                 "agents:acceptance-v1",
                 "agents:custom-v1",
                 "agents:usage-v1",
-                "agents:watchdog-v1"
+                "agents:watchdog-v1",
+                "agents:workflows-v1"
               ]
             },
             "uniqueItems": true
@@ -14971,7 +14975,11 @@
                 "searching",
                 "inspecting",
                 "composing",
-                "verifying"
+                "verifying",
+                "workflow_started",
+                "stage_completed",
+                "lane_blocked",
+                "stage_skipped"
               ]
             },
             "uniqueItems": true
@@ -15096,6 +15104,84 @@
               "unavailable"
             ],
             "description": "Contract revision 78 (agents:watchdog-v1): closed opt-in second-model watchdog status for the delegated agent. Emitted only when the device holds both agents:read and agents:watchdog-v1. Never carries WATCHDOG.md text, digests, finding details, or file paths."
+          },
+          "workflow": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "workflowId",
+              "laneId",
+              "laneIndex",
+              "stageKey",
+              "stageIndex",
+              "stageCount",
+              "laneStatus"
+            ],
+            "properties": {
+              "workflowId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "workflowLabel": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "laneId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "laneLabel": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "laneIndex": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 7
+              },
+              "stageKey": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "stageIndex": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 7
+              },
+              "stageCount": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8
+              },
+              "laneStatus": {
+                "type": "string",
+                "enum": [
+                  "running",
+                  "completed",
+                  "blocked",
+                  "failed",
+                  "skipped"
+                ]
+              },
+              "blockedByStageKey": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "isolation": {
+                "type": "string",
+                "enum": [
+                  "shared",
+                  "lane-worktree"
+                ]
+              }
+            },
+            "description": "Contract revision 79 (agents:workflows-v1): closed declarative workflow lane/stage progress metadata for the delegated agent. Emitted only when the device holds both agents:read and agents:workflows-v1. Never carries handoff text, prompts, outputSchema, file paths, or skipReason free text."
           }
         },
         "allOf": [

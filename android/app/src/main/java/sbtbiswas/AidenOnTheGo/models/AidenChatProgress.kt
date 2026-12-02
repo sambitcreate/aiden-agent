@@ -90,7 +90,11 @@ enum class AidenChatAgentMilestone {
     @SerialName("searching") SEARCHING,
     @SerialName("inspecting") INSPECTING,
     @SerialName("composing") COMPOSING,
-    @SerialName("verifying") VERIFYING
+    @SerialName("verifying") VERIFYING,
+    @SerialName("workflow_started") WORKFLOW_STARTED,
+    @SerialName("stage_completed") STAGE_COMPLETED,
+    @SerialName("lane_blocked") LANE_BLOCKED,
+    @SerialName("stage_skipped") STAGE_SKIPPED
 }
 
 @Serializable
@@ -188,6 +192,36 @@ enum class AidenChatAgentWatchdogStatus {
 }
 
 @Serializable
+enum class AidenChatAgentWorkflowLaneStatus {
+    @SerialName("running") RUNNING,
+    @SerialName("completed") COMPLETED,
+    @SerialName("blocked") BLOCKED,
+    @SerialName("failed") FAILED,
+    @SerialName("skipped") SKIPPED
+}
+
+@Serializable
+enum class AidenChatAgentWorkflowIsolation {
+    @SerialName("shared") SHARED,
+    @SerialName("lane-worktree") LANE_WORKTREE
+}
+
+@Serializable
+data class AidenChatAgentWorkflow(
+    val workflowId: String,
+    val workflowLabel: String? = null,
+    val laneId: String,
+    val laneLabel: String? = null,
+    val laneIndex: Int,
+    val stageKey: String,
+    val stageIndex: Int,
+    val stageCount: Int,
+    val laneStatus: AidenChatAgentWorkflowLaneStatus,
+    val blockedByStageKey: String? = null,
+    val isolation: AidenChatAgentWorkflowIsolation? = null
+)
+
+@Serializable
 data class AidenChatAgent(
     val agentId: String,
     val parentAgentId: String? = null,
@@ -217,7 +251,8 @@ data class AidenChatAgent(
     val modelLabel: String? = null,
     val effort: AidenChatAgentEffort? = null,
     val usage: AidenChatAgentUsage? = null,
-    val watchdogStatus: AidenChatAgentWatchdogStatus? = null
+    val watchdogStatus: AidenChatAgentWatchdogStatus? = null,
+    val workflow: AidenChatAgentWorkflow? = null
 ) {
     val isTerminal: Boolean
         get() = state in setOf(
@@ -353,7 +388,10 @@ object AidenChatProgressCodec {
         "queued", "starting", "running", "needs_attention", "completed", "failed",
         "timed_out", "interrupted", "stopped", "unknown"
     )
-    private val milestones = setOf("reading", "listing", "matching", "searching", "inspecting", "composing", "verifying")
+    private val milestones = setOf(
+        "reading", "listing", "matching", "searching", "inspecting", "composing", "verifying",
+        "workflow_started", "stage_completed", "lane_blocked", "stage_skipped"
+    )
     private val notices = setOf("task_truncated", "report_truncated", "display_filtered")
     private val worktreeDispositions = setOf("active", "cleaned", "retained_dirty", "retained_commits", "discarded")
     private val terminalStates = setOf("completed", "failed", "timed_out", "interrupted", "stopped", "unknown")
@@ -619,7 +657,7 @@ object AidenChatProgressCodec {
 
     private fun parseAgent(element: JsonElement, label: String): AidenChatAgent {
         val obj = element.asObject(label)
-        assertExactKeys(obj, setOf("agentId", "parentAgentId", "depth", "revision", "role", "label", "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt", "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings", "worktree", "execution", "pendingQuestion", "acceptanceStatus", "agentName", "modelLabel", "effort", "usage", "watchdogStatus"), label)
+        assertExactKeys(obj, setOf("agentId", "parentAgentId", "depth", "revision", "role", "label", "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt", "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings", "worktree", "execution", "pendingQuestion", "acceptanceStatus", "agentName", "modelLabel", "effort", "usage", "watchdogStatus", "workflow"), label)
         val agentId = obj.requiredIdentifier("agentId", label, identifierPattern, AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
         val parentAgentId = obj.optionalIdentifier("parentAgentId", label)
         val depth = obj.requiredInt("depth", label)
@@ -650,7 +688,11 @@ object AidenChatProgressCodec {
                 "searching" -> AidenChatAgentMilestone.SEARCHING
                 "inspecting" -> AidenChatAgentMilestone.INSPECTING
                 "composing" -> AidenChatAgentMilestone.COMPOSING
-                else -> AidenChatAgentMilestone.VERIFYING
+                "verifying" -> AidenChatAgentMilestone.VERIFYING
+                "workflow_started" -> AidenChatAgentMilestone.WORKFLOW_STARTED
+                "stage_completed" -> AidenChatAgentMilestone.STAGE_COMPLETED
+                "lane_blocked" -> AidenChatAgentMilestone.LANE_BLOCKED
+                else -> AidenChatAgentMilestone.STAGE_SKIPPED
             }
         }
         val parsedNotices = obj.optionalEnumArray("notices", label, notices, AidenRemoteProtocol.MAX_CHAT_AGENT_NOTICES)?.map {
@@ -712,6 +754,7 @@ object AidenChatProgressCodec {
                 else -> invalid("$label watchdogStatus")
             }
         }
+        val workflow = obj["workflow"]?.let { parseAgentWorkflow(it, "$label.workflow") }
         return AidenChatAgent(
             agentId = agentId,
             parentAgentId = parentAgentId,
@@ -757,7 +800,61 @@ object AidenChatProgressCodec {
             modelLabel = modelLabel,
             effort = effort,
             usage = usage,
-            watchdogStatus = watchdogStatus
+            watchdogStatus = watchdogStatus,
+            workflow = workflow
+        )
+    }
+
+    private fun parseAgentWorkflow(element: JsonElement, label: String): AidenChatAgentWorkflow {
+        val obj = element.asObject(label)
+        assertExactKeys(
+            obj,
+            setOf(
+                "workflowId", "workflowLabel", "laneId", "laneLabel", "laneIndex",
+                "stageKey", "stageIndex", "stageCount", "laneStatus", "blockedByStageKey", "isolation"
+            ),
+            label
+        )
+        val workflowId = obj.requiredIdentifier("workflowId", label, identifierPattern, 64)
+        val workflowLabel = obj.optionalString("workflowLabel", label, 120)
+        val laneId = obj.requiredIdentifier("laneId", label, identifierPattern, 64)
+        val laneLabel = obj.optionalString("laneLabel", label, 120)
+        val laneIndex = obj.requiredInt("laneIndex", label)
+        if (laneIndex < 0 || laneIndex >= 8) invalid("$label laneIndex")
+        val stageKey = obj.requiredIdentifier("stageKey", label, identifierPattern, 64)
+        val stageCount = obj.requiredInt("stageCount", label)
+        if (stageCount < 1 || stageCount > 8) invalid("$label stageCount")
+        val stageIndex = obj.requiredInt("stageIndex", label)
+        if (stageIndex < 0 || stageIndex >= stageCount) invalid("$label stageIndex")
+        val laneStatus = when (obj.requiredString("laneStatus", label, 16)) {
+            "running" -> AidenChatAgentWorkflowLaneStatus.RUNNING
+            "completed" -> AidenChatAgentWorkflowLaneStatus.COMPLETED
+            "blocked" -> AidenChatAgentWorkflowLaneStatus.BLOCKED
+            "failed" -> AidenChatAgentWorkflowLaneStatus.FAILED
+            "skipped" -> AidenChatAgentWorkflowLaneStatus.SKIPPED
+            else -> invalid("$label laneStatus")
+        }
+        val blockedByStageKey = obj.optionalIdentifier("blockedByStageKey", label)
+        if (blockedByStageKey != null && blockedByStageKey.length > 64) invalid("$label blockedByStageKey")
+        val isolation = obj.optionalString("isolation", label, 16)?.let {
+            when (it) {
+                "shared" -> AidenChatAgentWorkflowIsolation.SHARED
+                "lane-worktree" -> AidenChatAgentWorkflowIsolation.LANE_WORKTREE
+                else -> invalid("$label isolation")
+            }
+        }
+        return AidenChatAgentWorkflow(
+            workflowId = workflowId,
+            workflowLabel = workflowLabel,
+            laneId = laneId,
+            laneLabel = laneLabel,
+            laneIndex = laneIndex,
+            stageKey = stageKey,
+            stageIndex = stageIndex,
+            stageCount = stageCount,
+            laneStatus = laneStatus,
+            blockedByStageKey = blockedByStageKey,
+            isolation = isolation
         )
     }
 

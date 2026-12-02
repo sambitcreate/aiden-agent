@@ -1853,3 +1853,145 @@ test("revision 78: agents:watchdog-v1 gates closed watchdogStatus and isolates r
   assert.equal(legacyAgain.revision, legacy.revision);
   assert.equal(legacyAgain.agents[0]?.watchdogStatus, undefined);
 });
+
+test("revision 79: agents:workflows-v1 gates closed workflow summary and 4 workflow milestones while isolating rev <= 78 cache", async () => {
+  const events = new ChatProgressEvents();
+  const service = new AidenRemoteChatProgressService({
+    instanceId: "inst-workflows-79",
+    events,
+    authorize: async (_deviceId, chatId) => ({ id: chatId, latestGenerationId: "gen-1" }),
+    readTodo: async (chatId) => ({
+      version: 1,
+      chatId,
+      availability: "ready",
+      epoch: "e1",
+      revision: 1,
+      updatedAt: new Date(1_000).toISOString(),
+      tasks: [],
+    }),
+    readAgents: async () => [
+      {
+        version: 2,
+        runId: "run-wf-stage-0",
+        groupId: "group-wf-1",
+        generationId: "gen-1",
+        childId: "child-wf-0",
+        chatId: "chat-1",
+        workspaceId: "ws-1",
+        depth: 1,
+        execution: "foreground",
+        context: "fresh",
+        authorityRevision: 1,
+        role: "implementer",
+        label: "Build API",
+        taskPreview: "Implementer task",
+        state: "completed",
+        modelId: "claude-sonnet-4-6",
+        startedAt: 1_000,
+        updatedAt: 2_000,
+        finishedAt: 2_000,
+        revision: 3,
+        turns: 2,
+        tools: 3,
+        tokens: 5_000,
+        milestones: ["workflow_started", "reading", "stage_completed"],
+        warnings: [],
+        workflow: {
+          workflowId: "wf-internal-secret-id",
+          workflowLabel: "Release Pipeline",
+          laneId: "lane-api",
+          laneLabel: "API Lane",
+          laneIndex: 0,
+          stageKey: "implement",
+          stageIndex: 0,
+          stageCount: 2,
+          laneStatus: "completed",
+          isolation: "lane-worktree",
+        },
+      },
+      {
+        version: 2,
+        runId: "run-wf-stage-1",
+        groupId: "group-wf-1",
+        generationId: "gen-1",
+        childId: "child-wf-1",
+        chatId: "chat-1",
+        workspaceId: "ws-1",
+        depth: 1,
+        execution: "foreground",
+        context: "fresh",
+        authorityRevision: 0,
+        role: "reviewer",
+        label: "Review API",
+        taskPreview: "Reviewer task",
+        state: "stopped",
+        activity: "Skipped: blocked",
+        modelId: "claude-sonnet-4-6",
+        startedAt: 2_000,
+        updatedAt: 2_000,
+        finishedAt: 2_000,
+        revision: 1,
+        turns: 0,
+        tools: 0,
+        tokens: 0,
+        milestones: ["stage_skipped"],
+        warnings: [],
+        workflow: {
+          workflowId: "wf-internal-secret-id",
+          workflowLabel: "Release Pipeline",
+          laneId: "lane-api",
+          laneLabel: "API Lane",
+          laneIndex: 0,
+          stageKey: "review",
+          stageIndex: 1,
+          stageCount: 2,
+          laneStatus: "skipped",
+          blockedByStageKey: "implement",
+          skipReason: "Private local error text that must never cross Remote",
+          isolation: "lane-worktree",
+        },
+      },
+    ],
+  });
+
+  // Rev <= 78 reader (includeWorkflows: false) NEVER receives `workflow` or any of the 4 workflow milestones.
+  const legacy = await service.agentRoster("dev-78", "chat-1", undefined, {
+    includeBackground: true,
+    includeAcceptance: true,
+    includeUsage: true,
+    includeWatchdog: true,
+  });
+  assert.equal(legacy.agents[0]?.workflow, undefined);
+  assert.deepEqual(legacy.agents[0]?.milestones, ["reading"]);
+  assert.equal(legacy.agents[1]?.workflow, undefined);
+  assert.equal(legacy.agents[1]?.milestones, undefined);
+
+  // Rev 79 reader (includeWorkflows: true) receives opaque workflowId, closed workflow metadata (without skipReason), and workflow milestones.
+  const modern = await service.agentRoster("dev-79", "chat-1", undefined, {
+    includeBackground: true,
+    includeAcceptance: true,
+    includeUsage: true,
+    includeWatchdog: true,
+    includeWorkflows: true,
+  });
+  assert.notEqual(modern.revision, legacy.revision);
+  assert.ok(modern.agents[0]?.workflow);
+  assert.notEqual(modern.agents[0]?.workflow?.workflowId, "wf-internal-secret-id");
+  assert.equal(modern.agents[0]?.workflow?.workflowId, modern.agents[1]?.workflow?.workflowId);
+  assert.deepEqual(modern.agents[0]?.milestones, ["workflow_started", "reading", "stage_completed"]);
+  assert.equal(modern.agents[1]?.workflow?.laneStatus, "skipped");
+  assert.equal(modern.agents[1]?.workflow?.blockedByStageKey, "implement");
+  assert.equal("skipReason" in (modern.agents[1]?.workflow ?? {}), false);
+  assert.deepEqual(modern.agents[1]?.milestones, ["stage_skipped"]);
+
+  // Cache isolation: rev <= 78 reader still sees its clean legacy revision with zero leakage.
+  const legacyAgain = await service.agentRoster("dev-78", "chat-1", undefined, {
+    includeBackground: true,
+    includeAcceptance: true,
+    includeUsage: true,
+    includeWatchdog: true,
+  });
+  assert.equal(legacyAgain.revision, legacy.revision);
+  assert.equal(legacyAgain.agents[0]?.workflow, undefined);
+  assert.deepEqual(legacyAgain.agents[0]?.milestones, ["reading"]);
+});

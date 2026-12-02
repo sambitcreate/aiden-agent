@@ -30,6 +30,18 @@ import {
 } from "./subagent-acceptance-core.js";
 import type { ApprovedCustomAgentInventoryItem } from "./agent-discovery.js";
 import { MAX_CUSTOM_AGENT_NAME_CHARS } from "./agent-definition-core.js";
+import { snapshotExactPlainRecord } from "../../shared/plain-record.js";
+import {
+  MAX_STAGES_PER_LANE,
+  MAX_WORKFLOW_BLOCK_ON_VERDICTS,
+  MAX_WORKFLOW_LANES,
+  MAX_WORKFLOW_STAGE0_CONCURRENCY,
+  MIN_WORKFLOW_STAGE0_CONCURRENCY,
+  parseSubagentPipelineRequest,
+  WORKFLOW_HANDOFF_MODES,
+  WORKFLOW_ISOLATION_MODES,
+  type SubagentPipelineRequest,
+} from "./workflow-lanes-core.js";
 
 function textResult(text: string): AgentToolResult<null> {
   return { content: [{ type: "text", text }], details: null };
@@ -164,11 +176,20 @@ export interface SubagentToolDeclarationOptions {
    * Strictly static / feature-flag gated (`AIDEN_SUBAGENT_FORK_MODE_V2_ENABLED`).
    */
   forkModeDeclared?: boolean;
+  /**
+   * Declare action `"run_pipeline"` and static `pipeline` schema for declarative
+   * multi-stage lane pipelines (Slice D1). Strictly static / feature-flag gated
+   * (`AIDEN_SUBAGENT_PIPELINES_ENABLED`), excluded from Bots, depth-2 children,
+   * and unattended/goal turns.
+   */
+  pipelinesDeclared?: boolean;
 }
 
 export interface SubagentToolExecutor {
   execute: SubagentSupervisor["execute"];
   manage?: (action: SubagentManagementToolAction, signal?: AbortSignal) => Promise<string>;
+  /** Execute a validated declarative multi-stage lane pipeline (`action: "run_pipeline"`). */
+  runPipeline?: (pipeline: SubagentPipelineRequest, signal?: AbortSignal) => Promise<string>;
   /** Live approved custom agents returned ONLY by `action: "list"`. */
   listCustomAgents?: () => Promise<readonly ApprovedCustomAgentInventoryItem[]>;
 }
@@ -223,6 +244,7 @@ export function createSubagentTool(
   const acceptanceGatesDeclared = declaration.acceptanceGatesDeclared === true;
   const customAgentsDeclared = declaration.customAgentsDeclared === true;
   const forkModeDeclared = declaration.forkModeDeclared === true;
+  const pipelinesDeclared = declaration.pipelinesDeclared === true;
   const capabilities = capabilitySchema(
     writeEnabled,
     mutationsDeclared,
@@ -269,6 +291,17 @@ export function createSubagentTool(
   const forkModeDescription = forkModeDeclared
     ? 'When context is "fork", optional forkMode ("auto" default, "full", or "pruned") controls whether Aiden reuses the warm parent prompt cache ("full") or falls back to a bounded 64 KiB redacted projection ("pruned"). '
     : "";
+  const pipelinesDescription = pipelinesDeclared
+    ? 'Use action "run_pipeline" with a declarative pipeline ({ lanes, concurrency, failFast, isolation }) to run up to 8 parallel lanes of sequential stages (up to 8 stages/lane, 32 total) in-process without parent round-trips; "lane-worktree" shares one Git worktree per lane while keeping reviewer stages read-only. '
+    : "";
+  const actionEnum = [
+    "run",
+    "list",
+    ...(backgroundDeclared
+      ? ["status", "wait", "stop", "steer", "retry", "resume", "detach"]
+      : []),
+    ...(pipelinesDeclared ? ["run_pipeline"] : []),
+  ];
   const verifyGateSchema = Type.Union([
     Type.String({
       minLength: 1,
@@ -296,17 +329,19 @@ export function createSubagentTool(
   return {
     name: "subagent",
     label: "Delegate to Subagents",
-    description: `${roleDescription} ${writeDescription}${shellDescription}${delegationDescription}Web and server-declared read-only MCP capabilities are requests, not grants; each exact egress call pauses for owner approval, and the configured server controls the actual effect. Mutating MCP is a separate positive request: every exact call pauses for one-shot owner approval, the configured server controls the effect, rollback is unavailable, and Aiden never retries automatically. When supplied, task capabilities may only narrow their matching root lane. Call with action "list" to see the requestable read-only and mutating MCP tools before requesting any. Context is fresh by default; request a bounded conversation fork only when persisted user-visible decisions or attachments are required. ${forkModeDescription}${executionDescription}${structuredOutputDescription}${acceptanceGatesDescription}${customAgentsDescription}Each task contains ${taskFields}. ${modelDescription}Use for parallel evidence gathering, comparison, planning, implementation, or fresh review. You must reconcile their ordered results and write the final synthesis. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`,
+    description: `${roleDescription} ${writeDescription}${shellDescription}${delegationDescription}Web and server-declared read-only MCP capabilities are requests, not grants; each exact egress call pauses for owner approval, and the configured server controls the actual effect. Mutating MCP is a separate positive request: every exact call pauses for one-shot owner approval, the configured server controls the effect, rollback is unavailable, and Aiden never retries automatically. When supplied, task capabilities may only narrow their matching root lane. Call with action "list" to see the requestable read-only and mutating MCP tools before requesting any. Context is fresh by default; request a bounded conversation fork only when persisted user-visible decisions or attachments are required. ${forkModeDescription}${pipelinesDescription}${executionDescription}${structuredOutputDescription}${acceptanceGatesDescription}${customAgentsDescription}Each task contains ${taskFields}. ${modelDescription}Use for parallel evidence gathering, comparison, planning, implementation, or fresh review. You must reconcile their ordered results and write the final synthesis. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`,
     parameters: Type.Object(
       {
         action: Type.Optional(
           Type.String({
-            enum: backgroundDeclared
-              ? ["run", "list", "status", "wait", "stop", "steer", "retry", "resume", "detach"]
-              : ["run", "list"],
+            enum: actionEnum,
             description: backgroundDeclared
-              ? '"run" (default) launches tasks; "list" returns requestable MCP tools, models and efforts; "status", "wait", "stop", "steer", "retry", "resume", and "detach" manage existing subagent runs.'
-              : '"list" returns the requestable MCP tools, models and efforts and launches nothing; "run" (the default) launches the tasks.',
+              ? pipelinesDeclared
+                ? '"run" (default) launches tasks; "list" returns requestable MCP tools, models and efforts; "run_pipeline" executes a declarative multi-stage lane pipeline; "status", "wait", "stop", "steer", "retry", "resume", and "detach" manage existing subagent runs.'
+                : '"run" (default) launches tasks; "list" returns requestable MCP tools, models and efforts; "status", "wait", "stop", "steer", "retry", "resume", and "detach" manage existing subagent runs.'
+              : pipelinesDeclared
+                ? '"list" returns the requestable MCP tools, models and efforts and launches nothing; "run_pipeline" executes a declarative multi-stage lane pipeline; "run" (the default) launches the tasks.'
+                : '"list" returns the requestable MCP tools, models and efforts and launches nothing; "run" (the default) launches the tasks.',
           }),
         ),
         ...(backgroundDeclared
@@ -491,6 +526,165 @@ export function createSubagentTool(
             description: "Required to delegate; omit with action \"list\".",
           },
         )),
+        ...(pipelinesDeclared
+          ? {
+              pipeline: Type.Optional(
+                Type.Object(
+                  {
+                    label: Type.Optional(
+                      Type.String({
+                        minLength: 1,
+                        maxLength: MAX_SUBAGENT_LABEL_CHARS,
+                        pattern: SUBAGENT_SAFE_LABEL_PATTERN,
+                        description: "Short user-facing label for this pipeline.",
+                      }),
+                    ),
+                    context: Type.Optional(Type.String({ enum: ["fresh", "fork"] })),
+                    ...(forkModeDeclared
+                      ? {
+                          forkMode: Type.Optional(
+                            Type.String({ enum: ["auto", "pruned"] }),
+                          ),
+                        }
+                      : {}),
+                    execution: Type.Optional(
+                      Type.String({ enum: ["foreground"] }),
+                    ),
+                    concurrency: Type.Optional(
+                      Type.Integer({
+                        minimum: MIN_WORKFLOW_STAGE0_CONCURRENCY,
+                        maximum: MAX_WORKFLOW_STAGE0_CONCURRENCY,
+                        description: `Stage-0 lane fan-out concurrency (${MIN_WORKFLOW_STAGE0_CONCURRENCY}..${MAX_WORKFLOW_STAGE0_CONCURRENCY}).`,
+                      }),
+                    ),
+                    failFast: Type.Optional(
+                      Type.Boolean({
+                        description:
+                          "When true, a blocked or failed lane cancels sibling lanes; default false isolates failures per lane.",
+                      }),
+                    ),
+                    isolation: Type.Optional(
+                      Type.String({
+                        enum: [...WORKFLOW_ISOLATION_MODES],
+                        description:
+                          'Default lane isolation: "shared" or "lane-worktree" (one Git worktree per lane shared across sequential stages).',
+                      }),
+                    ),
+                    capabilities: Type.Optional(capabilities),
+                    lanes: Type.Array(
+                      Type.Object(
+                        {
+                          laneId: Type.String({ minLength: 1, maxLength: 64 }),
+                          label: Type.Optional(
+                            Type.String({
+                              minLength: 1,
+                              maxLength: MAX_SUBAGENT_LABEL_CHARS,
+                              pattern: SUBAGENT_SAFE_LABEL_PATTERN,
+                            }),
+                          ),
+                          isolation: Type.Optional(
+                            Type.String({ enum: [...WORKFLOW_ISOLATION_MODES] }),
+                          ),
+                          stages: Type.Array(
+                            Type.Object(
+                              {
+                                key: Type.String({ minLength: 1, maxLength: 64 }),
+                                role: Type.String({ enum: roles }),
+                                label: Type.Optional(
+                                  Type.String({
+                                    minLength: 1,
+                                    maxLength: MAX_SUBAGENT_LABEL_CHARS,
+                                    pattern: SUBAGENT_SAFE_LABEL_PATTERN,
+                                  }),
+                                ),
+                                task: Type.String({
+                                  minLength: 1,
+                                  maxLength: MAX_SUBAGENT_TASK_CHARS,
+                                }),
+                                maxTurns: Type.Optional(
+                                  Type.Integer({
+                                    minimum: 1,
+                                    maximum: MAX_SUBAGENT_REQUESTED_TURNS,
+                                  }),
+                                ),
+                                capabilities: Type.Optional(capabilities),
+                                ...(modelChoiceDeclared
+                                  ? {
+                                      model: Type.Optional(Type.String({ minLength: 1 })),
+                                      effort: Type.Optional(
+                                        Type.String({ enum: [...GENERATION_THINKING_LEVELS] }),
+                                      ),
+                                    }
+                                  : {}),
+                                ...(structuredOutputDeclared
+                                  ? {
+                                      outputSchema: Type.Optional(
+                                        Type.Object({}, { additionalProperties: true }),
+                                      ),
+                                    }
+                                  : {}),
+                                ...(acceptanceGatesDeclared
+                                  ? {
+                                      acceptance: Type.Optional(
+                                        Type.Union([
+                                          Type.String({
+                                            enum: [...SUBAGENT_ACCEPTANCE_STRING_SHORTHANDS],
+                                          }),
+                                          Type.Object(
+                                            {
+                                              mode: Type.Optional(
+                                                Type.String({
+                                                  enum: [...SUBAGENT_ACCEPTANCE_MODES],
+                                                }),
+                                              ),
+                                              verify: Type.Optional(verifyGateSchema),
+                                              reviewRequired: Type.Optional(Type.Boolean()),
+                                            },
+                                            { additionalProperties: false },
+                                          ),
+                                        ]),
+                                      ),
+                                      gate: Type.Optional(verifyGateSchema),
+                                    }
+                                  : {}),
+                                ...(customAgentsDeclared
+                                  ? {
+                                      agent: Type.Optional(
+                                        Type.String({
+                                          minLength: 1,
+                                          maxLength: MAX_CUSTOM_AGENT_NAME_CHARS,
+                                        }),
+                                      ),
+                                    }
+                                  : {}),
+                                handoff: Type.Optional(
+                                  Type.String({ enum: [...WORKFLOW_HANDOFF_MODES] }),
+                                ),
+                                blockOnVerdicts: Type.Optional(
+                                  Type.Array(Type.String({ minLength: 1, maxLength: 32 }), {
+                                    minItems: 1,
+                                    maxItems: MAX_WORKFLOW_BLOCK_ON_VERDICTS,
+                                  }),
+                                ),
+                              },
+                              { additionalProperties: false },
+                            ),
+                            { minItems: 1, maxItems: MAX_STAGES_PER_LANE },
+                          ),
+                        },
+                        { additionalProperties: false },
+                      ),
+                      { minItems: 1, maxItems: MAX_WORKFLOW_LANES },
+                    ),
+                  },
+                  {
+                    additionalProperties: false,
+                    description: 'Required when action is "run_pipeline".',
+                  },
+                ),
+              ),
+            }
+          : {}),
       },
       { additionalProperties: false },
     ),
@@ -506,6 +700,29 @@ export function createSubagentTool(
             subagentToolInventory(mcpInventory, mcpMutationInventory, modelOptions, customAgents),
           ),
         );
+      }
+      if (isRecord(params) && params.action === "run_pipeline") {
+        if (!pipelinesDeclared || !supervisor.runPipeline) {
+          throw new Error(
+            'Subagent action "run_pipeline" is unavailable in this context.',
+          );
+        }
+        const callRecord = snapshotExactPlainRecord(params, ["action", "pipeline"]);
+        if (!callRecord) {
+          throw new Error(
+            'Subagent action "run_pipeline" accepts only exact fields "action" and "pipeline".',
+          );
+        }
+        const parsedPipeline = parseSubagentPipelineRequest(callRecord.pipeline, {
+          allowPipelines: pipelinesDeclared,
+          allowExecution: false,
+          defaultExecution: "foreground",
+          allowStructuredOutput: structuredOutputDeclared,
+          allowAcceptanceGates: acceptanceGatesDeclared,
+          allowCustomAgents: customAgentsDeclared,
+          allowForkMode: forkModeDeclared,
+        });
+        return textResult(await supervisor.runPipeline(parsedPipeline, signal));
       }
       if (isRecord(params) && isSubagentManagementToolActionName(params.action)) {
         if (!backgroundDeclared || !supervisor.manage) {
