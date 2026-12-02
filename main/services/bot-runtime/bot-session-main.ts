@@ -833,6 +833,8 @@ async function stopLegacyChatWork(botId: string): Promise<void> {
 const afterBotPaused = runBotPauseSteps(
   [
     { run: stopLegacyChatWork },
+    // The chats it started in the person's workspaces stop with it (docs/bots-start-chats.md).
+    { run: async (botId) => (await import("../chat-orchestration/child-chats-main.js")).botStopped(botId) },
     // The Bot's computer starts stopping now, after its run, and a start still
     // waiting for a slot gives up. A graceful stop can take half a minute, so
     // the pause answers without waiting for it.
@@ -1009,6 +1011,14 @@ const stopBotAttention = wireBotAttention({
 // back to the work, and "Picking up where it left off". Remote projectors
 // listen to the same emitter (`aiden-remote-service-main.ts`).
 wireBotLiveTurnIntents({ intents: botTurnIntents, projection: botLiveProjection });
+// The person's Stop, from any surface, stops the chats the Bot started too (docs/bots-start-chats.md).
+// The watchdog's stop of a stalled run announces nothing, so it leaves them running.
+botTurnIntents.onIntent((botId, intent) => {
+  if (intent !== "stopping") return;
+  void import("../chat-orchestration/child-chats-main.js")
+    .then(({ botStopped }) => botStopped(botId))
+    .catch((error: unknown) => logger.warn("bots", `Bot ${botId}'s started chats could not be stopped.`, error));
+});
 
 // Stuck-run watchdog (spec §5 S4). Progress is any live event for the running
 // turn (a new entry, streamed text, an activity change); the run's start counts
@@ -1218,8 +1228,9 @@ export function botSessionRuntime(): Promise<BotSessionRuntime> {
       // Its computer stops and its VM is deleted before its home (the shared folder) goes.
       async (botId) => (await import("../bot-computers/bot-computers-main.js")).deleteBotComputer(botId),
       (botId) => dismissals.forgetBot(botId),
-      // The workspaces it could start chats in (docs/bots-start-chats.md).
+      // The workspaces it could start chats in, and the chats it started, which stop and stay (docs/bots-start-chats.md).
       async (botId) => (await import("../bot-workspace-chats/places-main.js")).botChatPlaces.forget(botId),
+      async (botId) => (await import("../chat-orchestration/child-chats-main.js")).stopDeletedBotChats(botId),
       unbindTelegram,
       eraseBotData,
     ],

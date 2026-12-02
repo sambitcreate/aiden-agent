@@ -4,6 +4,13 @@
 
 export const BOT_WORKSPACE_CHATS_TOOL_NAME = "workspace_chats";
 
+/**
+ * The request id of a turn telling a Bot that chats it started ended. Under
+ * `routine:`, so it runs as an unattended turn everywhere a routine does (no
+ * questions or memory writes, never the owner's words); it can't start chats.
+ */
+export const BOT_CHAT_ENDING_REQUEST_PREFIX = "routine:chatdone:";
+
 /** Ask each time shows a card before each start; Always allow starts without one, routines included. */
 export const BOT_CHAT_PLACE_APPROVALS = ["ask", "always"] as const;
 export type BotChatPlaceApproval = (typeof BOT_CHAT_PLACE_APPROVALS)[number];

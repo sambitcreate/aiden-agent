@@ -53,7 +53,7 @@ changing it never changes a Bot's tool list.
   only on chats this Bot started. `send` is new work, so it follows the list
   like a start: it refuses a chat whose workspace was removed, and one in an
   Ask each time workspace on a turn nobody can answer (it needs no card while
-  you are there).
+  you are there). A Bot is also told when each ends (below).
 
 A malformed entry refuses the whole call before anything starts. Otherwise
 each chat succeeds or fails on its own, with a sentence the Bot can pass on:
@@ -84,6 +84,40 @@ chat's last reply. It records its lineage (`startedBy` with `kind: "bot"`, the B
 its conversation's chat id). Once you write in it, it is yours: the Bot's
 `send` refuses.
 
-Until hearing back lands, a started chat's ending is recorded for the Bot but
-not yet delivered into its conversation; the Bot follows its chats with
-`wait`, `read` and `list`.
+## Hearing back
+
+When a turn the Bot started in a chat ends (finished, stopped, failed or
+interrupted), the Bot is told with a turn of its own in its conversation,
+labelled like "“Fix the footer” finished". Endings within 10 seconds of each
+other share one turn, which carries each chat's id, its submitted result if
+it has a schema, and its last reply (up to 4,000 characters), fenced as data.
+A run the Bot already got back from `wait`, or stopped itself, is not told
+again. Waiting for an approval or an answer never ends a turn, so it never
+reports.
+
+That turn runs like a routine: nobody is on the other end, so it asks no
+questions, saves no memory, isn't read as the person's words, and can't start
+more chats (it can `send` to, `read` or `stop` them, under the same rules as
+any unattended turn). It belongs to no routine: it gets no routine notepad,
+the legacy "Routines go ahead without asking" switch never covers it, and its
+per-routine-run spending limit doesn't apply to it: its cost counts toward the
+Bot's monthly limit, and the six-an-hour cap below bounds how often it runs.
+Its request id is
+derived from the endings it reports, so telling the same endings twice starts
+one turn. While the Bot is busy the turn waits for the running one. A Bot's
+conversation gets at most six of these turns an hour, so a Bot that answers
+each ending by sending more work can't loop on its own; endings past that
+stay owed and are told together once the hour has room again. A Bot that
+is paused, interrupted, out of budget or without a model keeps the ending
+owed; it goes with the Bot's next ending, or at Aiden's next start.
+
+## Stop, Pause and Delete
+
+The person's **Stop** on the Bot (on the Mac, a phone or Telegram) and
+**Pause** stop the chats it started too, except ones the person took over, and
+their endings aren't reported to it; once the Bot starts or sends to a chat
+again, endings reach it again. A Bot's own stop of a stalled run leaves its
+chats running. Deleting a Bot stops its chats; the chats stay in their
+workspaces, read "Started by a deleted Bot", keep the approval they started
+with (their links survive the Bot's conversation being erased), and nothing
+leads them any more.

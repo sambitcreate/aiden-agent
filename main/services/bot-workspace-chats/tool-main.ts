@@ -68,6 +68,7 @@ export async function botWorkspaceChatsOffer(botId: string, leadChatId: string):
       const workspaceId = (await chatStore.getMeta(chatId))?.workspaceId;
       return workspaceId ? approvalOf(botId, workspaceId) : undefined;
     },
+    started: (chatId) => void import("../chat-orchestration/child-chats-main.js").then(({ leadChatResumed }) => leadChatResumed(chatId)),
     cards: cardsFor(botId),
   };
   return botWorkspaceChatsCandidate(deps);

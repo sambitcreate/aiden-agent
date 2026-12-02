@@ -230,8 +230,9 @@ workspace (or existing managed worktree) to run in, which must be one the
 person allowed that Bot in its Profile; a lead chat's starts can't name another workspace.
 Such a chat runs under the stricter of that workspace's policy at the start
 and the Bot's approval mode, which narrows it again on every turn. Its
-endings are recorded as owed but never posted as a chat notice into the
-Bot's conversation.
+endings are never posted as a chat notice: the Bot is told with an
+unattended `routine:chatdone:` turn of its own (see
+[Bots that start chats](bots-start-chats.md#hearing-back)).
 
 Links live in `chat-orchestration.json` in Aiden's user data folder (mode
 0600): each started chat's lead (and, for a Bot's, the Bot), title, ceiling, the person-took-over marker,

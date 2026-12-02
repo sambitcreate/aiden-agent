@@ -480,16 +480,23 @@ export class ChildChats {
 
   /**
    * Stops every lead turn still running in its started chats, except chats the
-   * person took over. For the lead's Stop.
+   * person took over. For the lead's Stop. With `strict`, a stop that failed
+   * rejects once every other chat was tried, so a caller that must not finish
+   * while a chat may still run (deleting a Bot) can try again.
    */
-  async stopAll(leadChatId: string): Promise<string[]> {
+  async stopAll(leadChatId: string, options: { strict?: boolean } = {}): Promise<string[]> {
     await this.dependencies.links.restore();
     const stopped: string[] = [];
+    let failure: unknown;
     for (const link of this.dependencies.links.childrenOf(leadChatId)) {
       if (personTookOver(link)) continue;
-      const outcome = await this.stop(leadChatId, link.childChatId).catch(() => ({ chatId: link.childChatId, stopped: false }));
+      const outcome = await this.stop(leadChatId, link.childChatId).catch((error: unknown) => {
+        failure ??= error;
+        return { chatId: link.childChatId, stopped: false };
+      });
       if (outcome.stopped) stopped.push(link.childChatId);
     }
+    if (options.strict && failure !== undefined) throw failure;
     return stopped;
   }
 

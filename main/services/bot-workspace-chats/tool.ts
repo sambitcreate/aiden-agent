@@ -15,6 +15,7 @@ import { Type } from "typebox";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { CHILD_CHATS_LIMITS, CHILD_CHATS_SEND_MODES } from "../../../renderer/shared/child-chats.js";
 import {
+  BOT_CHAT_ENDING_REQUEST_PREFIX,
   BOT_WORKSPACE_CHATS_LIMITS,
   BOT_WORKSPACE_CHATS_TOOL_NAME,
   type BotChatPlaceApproval,
@@ -49,6 +50,8 @@ export interface BotWorkspaceChatsDeps {
    * `start`: what it sends is new work there.
    */
   approvalOfChat(chatId: string): Promise<BotChatPlaceApproval | undefined>;
+  /** A start or send means the Bot is at work again: endings are reported to it after a Stop. */
+  started?(leadChatId: string): void;
   /** The Ask each time workspaces each call's card named, shared with the card. */
   cards: BotChatStartCards;
 }
@@ -204,6 +207,10 @@ export function createBotWorkspaceChatsTool(
       if (params.action === "send") {
         const refusal = await sendRefusal((rawParams as { chat_id?: unknown }).chat_id);
         if (refusal) return refuse(refusal);
+        const sent = await followUp.execute(toolCallId, rawParams, signal, onUpdate);
+        // Only a send the core took clears the after-Stop hold.
+        if (sent.isError !== true) deps.started?.(deps.leadChatId);
+        return sent;
       }
       if (params.action !== "start") return followUp.execute(toolCallId, rawParams, signal, onUpdate);
       if (!Array.isArray(params.chats) || params.chats.length === 0 || params.chats.length > CHILD_CHATS_LIMITS.startChats) {
@@ -216,7 +223,12 @@ export function createBotWorkspaceChatsTool(
         requests.push(request);
       }
       try {
-        const attended = botTurnAttended(await requestIdsOf());
+        const requestIds = await requestIdsOf();
+        // Told that chats ended, a Bot may follow them up but not start more: no chain of starts runs on its own.
+        if (requestIds.some((id) => id?.startsWith(BOT_CHAT_ENDING_REQUEST_PREFIX))) {
+          return refuse("A turn reporting that your chats ended can't start more. Tell the person what they found, or follow up with send.");
+        }
+        const attended = botTurnAttended(requestIds);
         const working = (await deps.childChats.list(deps.leadChatId)).filter((view) => WORKING.has(view.state) && view.tookOver !== true).length;
         let slots = Math.max(0, BOT_WORKSPACE_CHATS_LIMITS.running - working);
         // Decided per chat before anything starts; the started-chat core still checks each place.
@@ -247,6 +259,8 @@ export function createBotWorkspaceChatsTool(
           const started = await deps.childChats.start(deps.leadChatId, call?.callId ?? toolCallId, requests.map((request, index) =>
             allowed.some((each) => each.index === index) ? request : { ...request, place: undefined }), { tainted: true });
           for (const { index } of allowed) outcomes[index] = started[index]!;
+          // Only a start that made a chat clears the after-Stop hold.
+          if (allowed.some(({ index }) => "chatId" in outcomes[index]!)) deps.started?.(deps.leadChatId);
         }
         return result({
           ok: outcomes.some((outcome) => "chatId" in outcome),

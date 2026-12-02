@@ -23,6 +23,18 @@ export const childChatCompletions = new ChildChatCompletions({
     const window = await chats.messagesWindow(chatId, { limit: 5 });
     return [...window.messages].reverse().find((message) => message.role === "assistant")?.text;
   },
+  // A Bot is told with a turn of its own (docs/bots-start-chats.md); a queued turn waits for the one running.
+  toBot: async ({ botId, requestId, label, text }) => {
+    if (!(await botStore.get(botId))) return { kind: "dropped", reason: "bot-gone", gone: true };
+    const { botSessionRuntime } = await import("../bot-runtime/bot-session-main.js");
+    try {
+      const { submissionId } = await (await botSessionRuntime()).send(botId, { text, requestId, label, ifNotInterrupted: true });
+      return { kind: "queued", messageId: submissionId };
+    } catch (error) {
+      // Paused, interrupted, out of budget or without a model: it stays owed and goes with the next ending or start.
+      return { kind: "dropped", reason: (error as { reason?: string }).reason ?? "unavailable" };
+    }
+  },
   setTimer: (run, ms) => {
     const timer = setTimeout(run, ms);
     timer.unref?.();
@@ -102,6 +114,39 @@ export async function leadChatStopped(chatId: string): Promise<void> {
 /** The person sent in a chat: endings of the chats it started may wake it again. */
 export function leadChatResumed(chatId: string): void {
   childChatCompletions.resumeLead(chatId);
+}
+
+/** The Bot's own conversations that lead chats it started. */
+async function botLeadChats(botId: string): Promise<string[]> {
+  await chatLinks.restore();
+  return [...new Set(chatLinks.all().filter((link) => link.leadBotId === botId).map((link) => link.leadChatId))];
+}
+
+/**
+ * The person stopped or paused a Bot: the chats it started stop too (except
+ * ones the person took over), and their endings aren't reported to it.
+ */
+export async function botStopped(botId: string): Promise<void> {
+  for (const leadChatId of await botLeadChats(botId)) await leadChatStopped(leadChatId);
+}
+
+/**
+ * A deleted Bot's chats stop; the chats stay. Their links stay too, so each
+ * keeps the approval ceiling it started with (a lost link would drop it to
+ * Ask with no Mac grants), and nothing can lead them any more: the Bot's
+ * conversation is gone, and an ending owed to it is let go.
+ */
+export async function stopDeletedBotChats(botId: string): Promise<void> {
+  let failure: unknown;
+  for (const leadChatId of await botLeadChats(botId)) {
+    // A stop that fails fails the delete step, so the pending delete stays and
+    // is retried rather than finishing while a chat may still run.
+    await childChats.stopAll(leadChatId, { strict: true }).catch((error: unknown) => {
+      failure ??= error;
+    });
+    childChatsChanged(leadChatId);
+  }
+  if (failure !== undefined) throw failure;
 }
 
 /** A deleted chat's links go with it. */

@@ -3,7 +3,8 @@
 Status: In progress (2026-11-29). The owner approved the plan with the
 recommended answers to all three decisions. PR 1 (the hidden core) is built on
 `feature/bots-start-threads-aiden-6766a5` and PR 2 (the tool) on
-`feature/bots-start-chats-2-tool`, stacked; PRs 3–4 follow; PR 5 is later.
+`feature/bots-start-chats-2-tool` and PR 3 (hearing back) on
+`feature/bots-start-chats-3-hearing-back`, stacked; PR 4 follows; PR 5 is later.
 
 ## Why
 
@@ -148,8 +149,9 @@ seconds as today, then delivers one message into the Bot's conversation with
 state, and last reply or submitted result fenced as data (4,000 characters).
 That ingress is unattended and may `read`, `send`, `wait`, `list` and `stop`,
 but not `start`, so endings cannot chain into new chats. It respects the Bot's
-quiet hours and pause; a held ending is recorded and delivered later. An ending
-`wait` already returned is not delivered again.
+pause (quiet hours don't apply, since the turn notifies nobody by itself), and
+a conversation gets at most six ending turns an hour; a held ending stays owed
+and is told when the hour has room. An ending `wait` already returned is not delivered again.
 
 ### Lineage and UI
 
@@ -202,7 +204,21 @@ Stacked PRs, each with its docs.
    chats, card Once/Always/Not now, Remove revokes. New
    `docs/bots-start-chats.md`; README, PRODUCT, `docs/chats-that-run-chats.md`.
    Size L. Screenshots.
-3. **Hearing back, Pause and Stop.** Completion delivery into the Bot,
+3. **Hearing back, Pause and Stop. Built.** As built: `ChildChatCompletions`
+   takes a `toBot` port that sends one unattended turn per group under a
+   `routine:chatdone:<hash of the endings>` request id (so the routine
+   restrictions apply and a resend dedupes), labelled with the notice title;
+   a held ending goes with the Bot's next one or at the next start. The
+   person's Stop (via the `stopping` turn intent, so a stall stop doesn't
+   count) and Pause stop the Bot's chats and quiet their endings until the
+   Bot starts or sends again; deleting a Bot stops its chats and keeps
+   their links (so their ceiling holds instead of the lost-link Ask).
+   Ending turns are excluded from routine notes, routine task ids and the
+   legacy routine go-ahead.
+   An ending turn can't start chats, and a Bot conversation gets at most six
+   ending turns an hour, so sending more work after each ending can't loop
+   unattended. Quiet hours don't apply: the turn
+   notifies nobody by itself. Original scope: Completion delivery into the Bot,
    grouping, `wait` dedupe, quiet hours, pause hold, recovery of owed endings
    at startup, the running-chats cap. Tests in `test:chat-orchestration` and
    `test:bot-proactive`. Size M.
