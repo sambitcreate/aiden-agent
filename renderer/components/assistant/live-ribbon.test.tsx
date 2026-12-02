@@ -651,3 +651,72 @@ test("a Theme accent ribbon redraws in the new accent when the appearance change
     delete root.dataset.reduceMotion;
   }
 });
+
+test("LiveRibbonWave stops scheduling requestAnimationFrame while the document is hidden and resumes when visible", async () => {
+  const { LiveRibbonWave } = await import("./live-ribbon-wave");
+  const gradient = { addColorStop: () => {} };
+  const context = new Proxy({} as Record<string, unknown>, {
+    get: (target, key) => (key in target ? target[key as string] : key === "createLinearGradient" ? () => gradient : () => undefined),
+    set: (target, key, value) => ((target[key as string] = value), true),
+  });
+  const canvasPrototype = Object.getPrototypeOf(document.createElement("canvas")) as HTMLCanvasElement;
+  const originalGetContext = canvasPrototype.getContext;
+  const originalRaf = window.requestAnimationFrame;
+  const originalCancel = window.cancelAnimationFrame;
+  const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
+
+  let visibility: DocumentVisibilityState = "visible";
+  let nextId = 1;
+  const queued = new Map<number, FrameRequestCallback>();
+  let rafCalls = 0;
+
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+  canvasPrototype.getContext = (() => context) as unknown as typeof originalGetContext;
+  window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    rafCalls += 1;
+    const id = nextId++;
+    queued.set(id, cb);
+    return id;
+  }) as typeof window.requestAnimationFrame;
+  window.cancelAnimationFrame = ((id: number) => {
+    queued.delete(id);
+  }) as typeof window.cancelAnimationFrame;
+
+  const root = document.documentElement;
+  root.dataset.reduceMotion = "false";
+  try {
+    const view = render(<LiveRibbonWave motion="listening" level={() => 0.2} colors="accent" width={160} height={40} />);
+    assert.equal(queued.size, 1, "schedules initial animation frame when visible");
+
+    visibility = "hidden";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    assert.equal(queued.size, 0, "cancels pending frame when document hides");
+    const callsWhileHidden = rafCalls;
+
+    // Even if a previously queued callback runs while hidden, no new frame is scheduled.
+    visibility = "visible";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    assert.equal(queued.size, 1, "resumes scheduling frames when document becomes visible");
+    assert.ok(rafCalls > callsWhileHidden);
+
+    const [id, cb] = [...queued.entries()][0]!;
+    queued.delete(id);
+    visibility = "hidden";
+    act(() => {
+      cb(100);
+    });
+    assert.equal(queued.size, 0, "does not re-schedule rAF while hidden");
+    view.unmount();
+  } finally {
+    canvasPrototype.getContext = originalGetContext;
+    window.requestAnimationFrame = originalRaf;
+    window.cancelAnimationFrame = originalCancel;
+    if (visibilityDescriptor) Object.defineProperty(document, "visibilityState", visibilityDescriptor);
+    else delete (document as { visibilityState?: unknown }).visibilityState;
+    delete root.dataset.reduceMotion;
+  }
+});

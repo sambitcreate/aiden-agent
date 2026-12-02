@@ -11,12 +11,14 @@ import { TooltipProvider, Toaster } from "../components/ui";
 import { applyCachedAppearance } from "../lib/appearance-runtime";
 import { startSecondaryWindowAppearanceSync } from "../lib/pill-appearance";
 import { installInputModality } from "../lib/input-modality";
+import { watchDocumentVisibility } from "../lib/offscreen-pause";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES, parseAppCapabilities } from "../lib/app-capabilities";
 import { appApi } from "../lib/ipc";
 import { BotBubbleOverlayApp } from "./overlay-app";
 
 applyCachedAppearance();
 installInputModality();
+watchDocumentVisibility();
 startSecondaryWindowAppearanceSync();
 document.documentElement.dataset.botBubbleOverlay = "";
 

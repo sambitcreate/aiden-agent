@@ -21,8 +21,9 @@ import {
 } from "./dictation-paste.js";
 import { DictationCoordinator } from "./dictation-coordinator.js";
 import { applyDictationDictionary, parseDictationDictionary } from "../../renderer/shared/dictation-dictionary.js";
-import { resolveDictationActivationMode } from "../../renderer/shared/dictation-preferences.js";
+import { resolveDictationActivationMode, resolveDictationLinuxPasteMethod } from "../../renderer/shared/dictation-preferences.js";
 import { createPressVoiceCheck } from "./dictation-voice-check.js";
+import { resolveDictationHistoryPolicy } from "../../renderer/shared/dictation-history.js";
 
 import { activeLinuxDictationHoldShortcut, initLinuxDictationSessionLost, subscribeLinuxDictationRelease } from "./shortcut.js";
 
@@ -63,6 +64,10 @@ function livePasteDeps(): PasteDeps {
 }
 
 async function deliverTranscript(text: string) {
+  if (dictationPlatformBehavior().linuxPaste) {
+    const method = resolveDictationLinuxPasteMethod((await configStore.getSettings()).dictationLinuxPasteMethod);
+    return (await import("./dictation-paste-linux.js")).linuxPaster().deliver(text, method);
+  }
   if (!dictationPlatformBehavior().accessibilityPaste) {
     clipboard.writeText(text);
     return {
@@ -121,6 +126,9 @@ const coordinator = new DictationCoordinator({
     dictationPlatformBehavior().holdToTalk
       ? watchMacKeyUntilUp(keyCode, onRelease, { onFailed })
       : null,
+  getHistoryPolicy: async () => resolveDictationHistoryPolicy(await configStore.getSettings()),
+  // Loaded on first use so the store never costs anything at startup.
+  recordHistory: async (record) => (await import("./dictation-history.js")).recordDictationHistory(record),
 });
 
 // A portal can disappear before the queued press has installed its release watcher.
@@ -136,13 +144,18 @@ export function toggleDictation(): void {
 }
 
 /** Pill finished transcribing. */
-export async function handleDictationResult(text: unknown, operationId: unknown): Promise<void> {
-  await coordinator.result(text, operationId);
+export async function handleDictationResult(text: unknown, operationId: unknown, capture?: unknown): Promise<void> {
+  await coordinator.result(text, operationId, capture);
 }
 
 /** Pill reports a capture/transcription failure. */
-export async function handleDictationError(message: unknown, operationId: unknown): Promise<void> {
-  await coordinator.error(message, operationId);
+export async function handleDictationError(message: unknown, operationId: unknown, capture?: unknown): Promise<void> {
+  await coordinator.error(message, operationId, capture);
+}
+
+/** Pill Retry after a failure: resolves the new operation id, or null when it can't be retried. */
+export function retryDictation(previousOperationId: unknown): Promise<string | null> {
+  return coordinator.retry(previousOperationId);
 }
 
 /** Pill reports a non-terminal transcription phase. */
@@ -170,6 +183,12 @@ export async function stopDictationRecording(): Promise<void> {
  */
 export async function handlePillReady(): Promise<void> {
   await coordinator.ready();
+}
+
+/** Settings → Voice: the Linux session, the paste tools found and the one tried first. Null off Linux. */
+export async function linuxPasteStatus() {
+  if (!dictationPlatformBehavior().linuxPaste) return null;
+  return (await import("./dictation-paste-linux.js")).linuxPaster().status();
 }
 
 /** Load the hidden pill after launch, so the first press does not wait for a window. */

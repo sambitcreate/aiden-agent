@@ -968,6 +968,9 @@ test("hand-edited dictation preferences reach consumers only in supported shapes
   const settings = (file.settings ?? file) as Record<string, unknown>;
   Object.assign(settings, {
     dictationActivationMode: "double-tap",
+    dictationLinuxPasteMethod: "middle-click",
+    dictationHistoryRetention: "forever",
+    dictationHistoryAudio: 7,
     localVoiceIdleUnloadMinutes: -5,
     voiceLanguage: "klingon!",
     voiceTranslateToEnglish: "yes",
@@ -979,6 +982,7 @@ test("hand-edited dictation preferences reach consumers only in supported shapes
       { from: "AIDEN", to: "duplicate" },
       { from: "pie", to: "Pi" },
     ],
+    dictationVocabulary: ["  Kubernetes ", 7, "kubernetes", "x".repeat(49), "Aiden"],
   });
   await fs.writeFile(h.settingsFile, JSON.stringify(file, null, 2), "utf-8");
 
@@ -991,6 +995,9 @@ test("hand-edited dictation preferences reach consumers only in supported shapes
   );
   const runtime = await restarted.getSettings();
   assert.equal(runtime.dictationActivationMode, undefined);
+  assert.equal(runtime.dictationLinuxPasteMethod, undefined);
+  assert.equal(runtime.dictationHistoryRetention, undefined);
+  assert.equal(runtime.dictationHistoryAudio, undefined);
   assert.equal(runtime.localVoiceIdleUnloadMinutes, undefined);
   assert.equal(runtime.voiceLanguage, undefined);
   assert.equal(runtime.voiceTranslateToEnglish, undefined);
@@ -1000,6 +1007,7 @@ test("hand-edited dictation preferences reach consumers only in supported shapes
     { from: "aiden", to: "Aiden" },
     { from: "pie", to: "Pi" },
   ]);
+  assert.deepEqual(runtime.dictationVocabulary, ["Kubernetes", "Aiden"]);
 });
 
 test("saved voice language and decode preferences survive a restart", async (t) => {
@@ -1009,6 +1017,7 @@ test("saved voice language and decode preferences survive a restart", async (t) 
     voiceTranslateToEnglish: true,
     voiceTrimSilence: false,
     localVoicePreload: false,
+    dictationLinuxPasteMethod: "type",
   });
   const restarted = createConfigStore(
     createPortableConfigStores(
@@ -1022,6 +1031,7 @@ test("saved voice language and decode preferences survive a restart", async (t) 
   assert.equal(runtime.voiceTranslateToEnglish, true);
   assert.equal(runtime.voiceTrimSilence, false);
   assert.equal(runtime.localVoicePreload, false);
+  assert.equal(runtime.dictationLinuxPasteMethod, "type");
 });
 
 test("clearing the voice provider returns to Automatic after a restart", async (t) => {

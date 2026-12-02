@@ -178,6 +178,8 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "git:changed",
   "imageWorkflows:run-changed",
   "dictation:state",
+  /** Saved dictations changed (Settings → Voice → History refreshes). */
+  "dictation:history-changed",
   "formFill:progress",
   "localModels:progress",
   "localVoice:state",

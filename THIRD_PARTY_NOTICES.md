@@ -860,13 +860,14 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## transcribe.cpp, ggml and koffi (on-device dictation on Apple silicon)
+## transcribe.cpp, ggml and koffi (on-device dictation on Apple silicon and Linux)
 
-On Apple silicon Macs, on-device dictation runs Parakeet on the GPU through
-`transcribe-cpp` 0.4.0 and its `@transcribe-cpp/darwin-arm64-metal` prebuilt
-libraries, which bundle ggml and miniz. The binding loads them with `koffi`
-3.3.3. The native libraries ship unpacked in the macOS app and are left out of
-Linux packages.
+On Apple silicon Macs and on Linux x64 and arm64, on-device dictation runs GGUF
+speech models through `transcribe-cpp` 0.5.2 and its prebuilt libraries
+(`@transcribe-cpp/darwin-arm64-metal`, `@transcribe-cpp/linux-x64-cpu-vulkan`
+and `@transcribe-cpp/linux-arm64-cpu-vulkan`), which bundle ggml and miniz. The
+binding loads them with `koffi` 3.3.3. The native libraries ship unpacked in the
+macOS app and in the Linux packages.
 
 transcribe.cpp: Copyright (c) 2026 The transcribe.cpp authors  
 ggml: Copyright (c) 2023-2026 The ggml authors  
@@ -876,6 +877,19 @@ koffi: Copyright (C) 2026 Niels Martignène
 MIT License. The package's `licenses/` folder carries each license; see
 https://github.com/handy-computer/transcribe.cpp and
 https://github.com/Koromix/koffi
+
+## Streaming speech models (downloaded on request)
+
+These models are not bundled. Aiden downloads them from Hugging Face, pinned to
+an exact revision and SHA-256, only when the person chooses Download in
+Settings → Voice & Speech.
+
+- **Parakeet Unified English 0.6B** (`handy-computer/parakeet-unified-en-0.6b-gguf`,
+  Q8_0): converted from NVIDIA's `parakeet-unified-en-0.6b`. Licensed under
+  CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Attribution: NVIDIA.
+- **Nemotron 3.5 Streaming 0.6B** (`handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf`,
+  Q8_0): converted from NVIDIA's Nemotron 3.5 ASR Streaming 0.6B. Licensed
+  under the OpenMDW License 1.1 (https://openmdw.ai/license/1-1/).
 
 ## pi-web-access (web page extract mode)
 

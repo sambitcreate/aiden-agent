@@ -382,6 +382,18 @@ const DICTATION_CHANNELS = [
   "dictation:cancel",
   "dictation:ready",
   "dictation:stop",
+  "dictation:linuxPasteStatus",
+  "dictation:retry",
+] as const;
+
+// Settings → Voice → Dictation → History (main window only).
+const DICTATION_HISTORY_CHANNELS = [
+  "dictation:historyList",
+  "dictation:historyAudio",
+  "dictation:historyRetry",
+  "dictation:historyStar",
+  "dictation:historyDelete",
+  "dictation:historyClear",
 ] as const;
 
 const QUICK_CHAT_CHANNELS = [
@@ -987,6 +999,21 @@ export function registerHandlers(
     registerLazyIpcGroup("dictation", DICTATION_CHANNELS, async () => {
       const { registerDictationHandlers } = await import("./dictation.js");
       return () => registerDictationHandlers();
+    }),
+    registerLazyIpcGroup("dictation-history", DICTATION_HISTORY_CHANNELS, async () => {
+      const [{ registerDictationHistoryHandlers }, { dictationHistory, retryDictationHistoryEntry }] =
+        await Promise.all([import("./dictation-history.js"), import("../services/dictation-history.js")]);
+      return () =>
+        registerDictationHistoryHandlers<IpcMainInvokeEvent>({
+          handle: handleIpc,
+          requireMainWindow: (event) => {
+            const inactive = () => new Error("Dictation history needs the active window.");
+            if (!isMainWindow(event)) throw inactive();
+            rendererDocumentOwner(event, inactive);
+          },
+          store: dictationHistory,
+          retry: retryDictationHistoryEntry,
+        });
     }),
     registerLazyIpcGroup("quick-chat", QUICK_CHAT_CHANNELS, async () => {
       const { registerQuickChatHandlers } = await import("./quick-chat.js");
