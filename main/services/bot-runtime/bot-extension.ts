@@ -339,6 +339,8 @@ export interface BotToolCallCheck {
   assertCurrent?(): Promise<void>;
   owner?: BotApprovalOwner;
   executionId?: string;
+  /** The host-owned durable task of this tool call; the bound tool sees the same id. */
+  taskId?: string;
   /** Stable host-owned input identities for plan binding; ingress still uses requestIds. */
   authorizationIds?: readonly string[];
   /** Stale permits fall back to ordinary policy without reserving again. */
@@ -1009,6 +1011,7 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
     if (call.name === LOAD_TOOLS_TOOL_NAME && onDemandNames.size > 0) return undefined;
     const check: BotToolCallCheck = {
       executionId,
+      taskId: String(api.taskId),
       owner,
       assertCurrent: () => assertLive(api, context, owner),
       ...(planAdmissionAvailable ? { authorizationIds: await runInputIds(api, context) } : {}),

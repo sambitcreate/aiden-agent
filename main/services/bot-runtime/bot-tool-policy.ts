@@ -1,3 +1,4 @@
+import { BOT_WORKSPACE_CHATS_TOOL_NAME } from "../../../renderer/shared/bot-workspace-chats.js";
 import { calendarWatchCallAllowed } from "../bot-routine-events/connector-calendar-policy.js";
 import { BOT_MESSAGE_TOOL_NAME, botMessageChainOf, botMessageTurnOf, isBotMessageRequestId } from "../../../renderer/shared/bot-messages.js";
 import { BOT_PLAN_STEP_TOOL_NAME, BOT_PROPOSE_PLAN_TOOL_NAME } from "../../../renderer/shared/bot-plans.js";
@@ -230,6 +231,14 @@ export async function botToolVerdict(
 ): Promise<BotToolVerdict> {
   const { authority } = facts;
   if (name === BOT_PEER_TOOL) return verdict(!turn.botMessage, "Approved-peer messaging is off for a Bot-message turn."); // The dedicated host service rechecks the exact named pair/source at every call.
+  // Chats in workspaces (docs/bots-start-chats.md): never for a peer's or Telegram's words, and
+  // another Bot's message (or a started chat's ending) may follow chats but not start them.
+  if (name === BOT_WORKSPACE_CHATS_TOOL_NAME) {
+    if (turn.telegram || turn.peer || (!turn.offer && botPeerIngress())) {
+      return { allowed: false, reason: "Chats in workspaces are off on Telegram and peer turns." };
+    }
+    return verdict(!(turn.botMessage && (args as { action?: unknown } | undefined)?.action === "start"), "A Bot-message turn can't start chats.");
+  }
   if ((turn.peer || (!turn.offer && botPeerIngress())) && (UNATTENDED_WITHHELD.has(name) || [BOT_MESSAGE_TOOL_NAME, BOT_REQUEST_ACCESS_TOOL_NAME, BOT_PROPOSE_PLAN_TOOL_NAME, BOT_PLAN_STEP_TOOL_NAME, WAKE_UP_TOOL, ROUTINE_NOTES_TOOL, "bot_memory", SUGGEST_CONNECTION_TOOL_NAME].includes(name))) return { allowed: false, reason: "Peer work cannot request person approval, change routines or person memory, sign in, create wake-ups or spawn subagents." };
   if (name === BOT_PROPOSE_PLAN_TOOL_NAME || name === BOT_PLAN_STEP_TOOL_NAME) return verdict(turn.telegram !== true && turn.routine !== true, "Plans are off for this Bot turn.");
   if (name === BOT_REQUEST_ACCESS_TOOL_NAME) {

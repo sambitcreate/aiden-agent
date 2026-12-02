@@ -16,3 +16,10 @@ Plan: `docs/plans/bots-start-chats-plan.md`. Owner wants a Bot tool that starts 
 ## Open for later PRs
 - PR 2: per-Bot workspace list (Ask each time / Always allow) replacing the `false` allow port; Bot tool candidate; ingress rules; allow-list target kind.
 - Bot deletion doesn't drop its links yet (stored ceiling holds; leadCeiling undefined once the chat is gone). Handle with PR 3's Pause/Stop work.
+
+## PR 2 (branch feature/bots-start-chats-2-tool, stacked on PR 1)
+
+- Tool `workspace_chats` in `main/services/bot-workspace-chats/` (tool.ts, candidate.ts, tool-main.ts); list store places.ts / places-main.ts (`bot-chat-places.json`); IPC `bots:chatPlaces` / `bots:setChatPlaces` in `main/handlers/bot-workspace-chats.ts`; Profile dialog `renderer/main/bots/bot-chat-places.tsx`.
+- Unattended turns: tool refuses Ask places itself (no card left waiting). Cap 5 working chats. Refused chats keep their index with `place: undefined` so `childChatKey` stays stable.
+- Verdict: off on Telegram/peer; botMessage turns may follow but not start.
+- Tests: `npm run test:bot-workspace-chats` (registered in test:serial and scripts/ci-test-registry.json). Worktree needs `npm run build:lease-flock` etc. before bot-delete tests pass locally.

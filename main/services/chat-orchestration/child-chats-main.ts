@@ -58,9 +58,9 @@ export const childChats = new ChildChats({
       {
         getWorkspace: (id) => configStore.getWorkspace(id),
         workspacePolicy: (id) => currentWorkspaceApproval(configStore, id),
-        // Nothing lets a Bot start chats yet: its per-Bot list of workspaces
-        // comes with the tool (docs/plans/bots-start-chats-plan.md, PR 2).
-        allowed: async () => false,
+        // The person's list for this Bot, in its Profile (docs/bots-start-chats.md).
+        allowed: async (botId, workspace) =>
+          (await import("../bot-workspace-chats/tool-main.js")).botMayStartChatsIn(botId, workspace),
       },
       lead,
       workspaceId,
