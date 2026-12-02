@@ -263,6 +263,19 @@ test("the grid lays the window out as 100 tiles: used first, then free, then the
   assert.ok(screen.getByText("Each tile is 10K tokens, 1% of the 1M window"));
 });
 
+test("the panel layout stacks the 20-column full-width tile strip between the headline and category list", () => {
+  render(<ContextBreakdown pressure={pressure()} layout="panel" />);
+  const headline = screen.getByText(
+    (_, element) => element?.tagName === "SPAN" && element.textContent === "31% used",
+  );
+  const grid = screen.getByRole("img");
+  const legend = screen.getByRole("list", { name: "Context by category" });
+  assert.equal(grid.style.gridTemplateColumns, "repeat(20, minmax(0, 1fr))");
+  assert.equal(grid.querySelectorAll("[data-tile]").length, CONTEXT_TILE_COUNT);
+  assert.ok(headline.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.ok(grid.compareDocumentPosition(legend) & Node.DOCUMENT_POSITION_FOLLOWING);
+});
+
 test("used tiles split by category always add up to the used share", () => {
   const tiles = contextTiles(pressure());
   const perCategory = new Map<string, number>();
