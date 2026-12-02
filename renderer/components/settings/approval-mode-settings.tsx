@@ -5,8 +5,8 @@ import {
   Callout,
   Field,
   FieldSet,
+  RadioChoiceCard,
   RadioGroup,
-  RadioGroupItem,
   Select,
   SelectContent,
   SelectItem,
@@ -149,22 +149,13 @@ export function ApprovalModeSettings({ children }: { /** The rules page, under t
           className="gap-1 p-2"
         >
           {modes.map((value) => (
-            <label
+            <RadioChoiceCard
               key={value}
-              className={`flex cursor-pointer items-start gap-3 rounded-lg p-3 transition-colors hover:bg-control-hover ${mode === value ? "bg-control" : ""}`}
-            >
-              <RadioGroupItem
-                value={value}
-                aria-label={APPROVAL_MODE_LABELS[value]}
-                className="mt-0.5 shrink-0 focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover"
-              />
-              <span className="flex flex-col gap-1">
-                <Text>{APPROVAL_MODE_LABELS[value]}</Text>
-                <Text as="span" variant="small" color="secondary">
-                  {approvalModeHelp(value, computer)}
-                </Text>
-              </span>
-            </label>
+              value={value}
+              title={APPROVAL_MODE_LABELS[value]}
+              description={approvalModeHelp(value, computer)}
+              radioProps={{ "aria-label": APPROVAL_MODE_LABELS[value] }}
+            />
           ))}
         </RadioGroup>
         {!usableModel && !providers.isLoading ? (
@@ -192,7 +183,7 @@ export function ApprovalModeSettings({ children }: { /** The rules page, under t
               void save({ approvalModel: { providerId: providerId!, model: rest.join("::") } }, "Couldn't change the approval model.");
             }}
           >
-            <SelectTrigger aria-label="Approval model">
+            <SelectTrigger size="small" aria-label="Approval model">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

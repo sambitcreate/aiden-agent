@@ -124,7 +124,8 @@ export function FormatBar({
 
   const mark = (label: string, key: string, command: RichTextCommand, on: boolean, Icon: typeof Bold) => (
     <Button
-      variant={on ? "muted" : "transparent"}
+      variant="bar"
+      size="small"
       iconOnly
       aria-label={label}
       aria-pressed={on}
@@ -149,7 +150,7 @@ export function FormatBar({
         role="toolbar"
         aria-label={`${kind} formatting`}
         {...{ [FORMAT_BAR_ATTRIBUTE]: "" }}
-        className="flex items-center gap-0.5 rounded-button bg-popover p-1 shadow-control"
+        className="glass-surface squircle-control flex items-center gap-0.5 rounded-button p-1 shadow-control"
         onBlur={(event) => {
           const next = event.relatedTarget;
           if (focusInFormatBar(next)) return;
@@ -161,7 +162,7 @@ export function FormatBar({
       >
         <DropdownMenu onOpenChange={(open) => open && keepSelection()}>
           <DropdownMenuTrigger asChild>
-            <Button variant="transparent" size="small" aria-label={`Text size: ${size}`} title="Text size" className="gap-0.5 px-1.5">
+            <Button variant="bar" size="small" aria-label={`Text size: ${size}`} title="Text size" className="gap-0.5 px-1.5">
               <ALargeSmall />
               <ChevronDown aria-hidden className="size-3 text-secondary" />
             </Button>
@@ -198,7 +199,7 @@ export function FormatBar({
             />
           }
         />
-        <div aria-hidden className="mx-1 h-5 w-px shrink-0 bg-separator" />
+        <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
         {mark("Bold", "B", "bold", state.bold, Bold)}
         {mark("Italic", "I", "italic", state.italic, Italic)}
         {mark("Underline", "U", "underline", state.underline, Underline)}
@@ -210,12 +211,12 @@ export function FormatBar({
           onOpenChange={onLinkOpenChange}
           onApply={(href) => run({ link: href })}
         />
-        <div aria-hidden className="mx-1 h-5 w-px shrink-0 bg-separator" />
+        <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
         {mark("Bulleted list", "", "bullets", state.bullets, List)}
         {mark("Numbered list", "", "numbers", state.numbers, ListOrdered)}
         {isNote ? (
           <>
-            <div aria-hidden className="mx-1 h-5 w-px shrink-0 bg-separator" />
+            <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
             <ColorMenu
               label="Note colour"
               value={frame.fill ?? "none"}
@@ -229,9 +230,10 @@ export function FormatBar({
             />
           </>
         ) : null}
-        <div aria-hidden className="mx-1 h-5 w-px shrink-0 bg-separator" />
+        <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
         <Button
-          variant="transparent"
+          variant="bar"
+          size="small"
           iconOnly
           aria-label={`Comment on this ${kind.toLowerCase()}`}
           title="Comment"
@@ -270,7 +272,7 @@ function ColorMenu({
   return (
     <DropdownMenu onOpenChange={(open) => open && onOpen()}>
       <DropdownMenuTrigger asChild>
-        <Button variant="transparent" size="small" aria-label={`${label}: ${shown}`} title={label} className="gap-0.5 px-1.5">
+        <Button variant="bar" size="small" aria-label={`${label}: ${shown}`} title={label} className="gap-0.5 px-1.5">
           {trigger}
           <ChevronDown aria-hidden className="size-3 text-secondary" />
         </Button>
@@ -340,7 +342,8 @@ function LinkButton({
     >
       <PopoverTrigger asChild>
         <Button
-          variant={current ? "muted" : "transparent"}
+          variant="bar"
+          size="small"
           iconOnly
           aria-label="Link"
           aria-pressed={current !== null}
@@ -387,7 +390,7 @@ function LinkButton({
               setInvalid(false);
             }}
           />
-          {invalid ? <p className="px-1 text-secondary">Use a web or email address.</p> : null}
+          {invalid ? <p className="px-1 text-small text-status-red">Use a web or email address.</p> : null}
           <div className="flex justify-end gap-1">
             {current ? (
               <Button type="button" variant="transparent" size="small" onClick={() => close(null)}>

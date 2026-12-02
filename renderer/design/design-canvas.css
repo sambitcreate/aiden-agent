@@ -5,8 +5,8 @@
   height: 9px;
   border: 0;
   border-radius: 2px;
-  background: var(--color-background);
-  box-shadow: var(--shadow-control);
+  background: var(--surface-background);
+  box-shadow: inset 0 0 0 1px var(--text-secondary), var(--elevation-control);
 }
 
 .studio-canvas .react-flow__resize-control.design-resize-line {
@@ -27,7 +27,7 @@
 /* Marks drawn on a comment: the accent colour, a constant width on screen. */
 .studio-canvas .design-mark {
   fill: none;
-  stroke: var(--color-fill-accent);
+  stroke: var(--fill-accent);
   stroke-width: 3px;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -50,14 +50,14 @@
 
 .studio-canvas .design-line-halo {
   fill: none;
-  stroke: var(--color-list-selection);
+  stroke: var(--surface-list-selection);
   stroke-linecap: round;
   stroke-linejoin: round;
 }
 
 .studio-canvas .design-line-end {
-  fill: var(--color-background);
-  stroke: var(--color-secondary);
+  fill: var(--surface-background);
+  stroke: var(--text-secondary);
   stroke-width: 1.5px;
   pointer-events: all;
   cursor: grab;
@@ -82,15 +82,15 @@
 
 /* What a drawing tool is about to make, while the pointer is down. */
 .studio-canvas .design-draft {
-  fill: color-mix(in srgb, var(--color-fill-accent) 10%, transparent);
-  stroke: var(--color-fill-accent);
+  fill: color-mix(in srgb, var(--fill-accent) 10%, transparent);
+  stroke: var(--fill-accent);
   stroke-width: 1.5px;
   vector-effect: non-scaling-stroke;
 }
 
 .studio-canvas .design-draft-line {
   fill: none;
-  stroke: var(--color-fill-accent);
+  stroke: var(--fill-accent);
   stroke-width: 2px;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -98,8 +98,8 @@
 }
 
 .studio-canvas .design-draft-point {
-  fill: var(--color-background);
-  stroke: var(--color-fill-accent);
+  fill: var(--surface-background);
+  stroke: var(--fill-accent);
   stroke-width: 1.5px;
   vector-effect: non-scaling-stroke;
 }
@@ -126,10 +126,11 @@
 }
 
 /* Present and Open full window fill the window. The main column is a layer of
-   its own (z-0), so it rises above the sidebar and the Live control meanwhile;
-   Aiden's own window buttons (z-80) stay on top. */
+   its own (z-0), so it rises above the sidebar (z-30) and the Live dock (z-40)
+   meanwhile, while staying below z-50 portals (CommandPalette, dialogs, menus,
+   popovers, tooltips) and Aiden's own window buttons (z-80). */
 main:has(.design-presenting) {
-  z-index: 75;
+  z-index: 45;
 }
 
 /* A presented page, artifact or image shows only itself: its title row keeps

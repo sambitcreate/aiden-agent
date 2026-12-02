@@ -14,10 +14,12 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Text,
   toast,
 } from "../ui";
 import { Check, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
 import { ProviderIcon } from "../provider-icon";
 import { InfoHint } from "../ui-info-hint";
 import { ProviderEditor } from "./provider-editor";
@@ -91,7 +93,7 @@ function BuiltinProviderRows({
 }) {
   return providers.map((provider, index) => (
     <React.Fragment key={provider.id}>
-      {index > 0 ? <Separator /> : null}
+      {index > 0 ? <Separator className="mx-4 w-auto" /> : null}
       <ProviderSetupRow
         icon={
           <ProviderIcon
@@ -353,11 +355,11 @@ export function ProvidersSettings() {
           </Text>
         </div>
       </div>
-      {providers.isLoading || codex.isLoading ? <Text role="status" variant="small">Loading connections…</Text>
+      {providers.isLoading || codex.isLoading ? <BotPageSkeleton label="Loading connections" groups={[2, 2]} />
         : providers.isError || codex.isError ? <div role="alert" className="settings-card p-4">
           Couldn’t read all connections. <Button size="small" onClick={() => { void providers.refetch(); void codex.refetch(); }}>Try again</Button>
         </div> : null}
-      {hasConnections && <Text as="h2" variant="small-strong">Your connections</Text>}
+      {hasConnections && <h2 className="settings-group-title text-large-strong text-primary">Your connections</h2>}
       {(hasCodex || showCodex || codex.isError) && <CodexProviderSettings />}
       {configured.length > 0 && <div className="settings-card">
         <BuiltinProviderRows providers={configured} onSetUp={p => { editingFocusTarget.current.capture(document.activeElement as HTMLElement | null); setRouteMethod(undefined); openBuiltinSetup(p); }} settings={settings.data} />
@@ -367,9 +369,9 @@ export function ProvidersSettings() {
           <div className="settings-card rounded-card">
             {customProviders.map((p, i) => (
               <React.Fragment key={p.id}>
-                {i > 0 ? <Separator /> : null}
+                {i > 0 ? <Separator className="mx-4 w-auto" /> : null}
                 <div className="flex items-center gap-3 px-4 py-3">
-                  <div className="flex size-8 shrink-0 items-center justify-center rounded-control bg-well text-secondary">
+                  <div className="flex size-8 shrink-0 items-center justify-center rounded-control bg-control text-secondary">
                     <ProviderIcon
                       providerId={p.id}
                       providerLabel={p.label}
@@ -378,8 +380,8 @@ export function ProvidersSettings() {
                     />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <Text variant="strong" truncate>
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                      <Text variant="strong" truncate title={p.label} className="min-w-0">
                         {p.label}
                       </Text>
                       {statusBadge(p)}
@@ -421,56 +423,57 @@ export function ProvidersSettings() {
           <Text as="h2" variant="strong">Give Aiden a way to reply</Text>
           <Text as="p" variant="small" color="secondary">Connect an account, use an API key or run a model on your {localComputerNoun(capabilities.platform)}.</Text>
         </div>}
-        <Button ref={addProviderTriggerRef} variant={hasConnections ? "filled" : "accent"} aria-expanded={chooserOpen}
+        <Button ref={addProviderTriggerRef} size="small" variant={hasConnections ? "filled" : "accent"} aria-expanded={chooserOpen}
           onClick={() => setChooserOpen(!chooserOpen)}><Plus />{hasConnections ? "Connect another AI" : "Connect AI"}</Button>
         {chooserOpen && <div className="w-full"><GuidedProviderChooser providers={builtins} showEndpoints={false} onChoose={chooseConnection} /></div>}
       </div>
-      <details className="settings-card">
-        <summary className="cursor-pointer px-4 py-3 text-small-strong">Advanced</summary>
-        <div className="grid min-w-0 gap-5 px-4 pb-4">
-          <div className="flex flex-wrap gap-2"><Button variant="filled" size="small" onClick={() => addCustom("custom")}>Add custom endpoint</Button>
-            <Button variant="filled" size="small" onClick={() => addCustom("tailnet")}>Connect Tailscale server</Button></div>
-      {capabilities.appleFoundationModels && foundationModels.data ? (
-        <div
-          className="settings-card rounded-card"
-          aria-busy={refreshingFoundationModels}
-        >
-          <div className="flex items-start gap-3 px-4 py-3">
-            <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-control bg-well text-secondary">
-              <ProviderIcon
-                providerId="apple-foundation-models"
-                providerLabel="Apple Foundation Models"
-                className="size-4"
-              />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <Text variant="strong">Apple Foundation Models</Text>
-                <InfoHint topic="Apple Foundation Models in Aiden">
-                  This on-device connection is used only for background chat titles. It never
-                  appears in the chat model picker.
-                </InfoHint>
-                <Badge color="blue">On-device</Badge>
-                {foundationModelsBadge(foundationModels.data)}
-              </div>
-              <div aria-live="polite">
-                <Text variant="small" color="tertiary" className="mt-1 block">
-                  {foundationModels.data.detail}
-                </Text>
-              </div>
-            </div>
-            <Button
-              variant="transparent"
-              size="small"
-              iconOnly
-              aria-label="Refresh Apple Foundation Models status"
-              disabled={refreshingFoundationModels}
-              onClick={() => void refreshFoundationModels()}
-            >
-              <RefreshCw className={`size-4 ${refreshingFoundationModels ? "animate-spin" : ""}`} />
-            </Button>
+      <SettingsDisclosure title="Advanced" summary="Custom endpoints, chat titles, and model catalogs">
+        <Field label="Custom endpoints" description="Connect a self-hosted or private OpenAI- or Anthropic-compatible server.">
+          <div className="flex flex-wrap gap-2">
+            <Button variant="filled" size="small" onClick={() => addCustom("custom")}>Add custom endpoint</Button>
+            <Button variant="filled" size="small" onClick={() => addCustom("tailnet")}>Connect Tailscale server</Button>
           </div>
-          <div className="border-t border-separator">
+        </Field>
+        {capabilities.appleFoundationModels && foundationModels.data ? (
+          <>
+            <div
+              className="relative flex items-start gap-3 px-4 py-3 after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator"
+              aria-busy={refreshingFoundationModels}
+            >
+              <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-control bg-control text-secondary">
+                <ProviderIcon
+                  providerId="apple-foundation-models"
+                  providerLabel="Apple Foundation Models"
+                  className="size-4"
+                />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Text variant="strong">Apple Foundation Models</Text>
+                  <InfoHint topic="Apple Foundation Models in Aiden">
+                    This on-device connection is used only for background chat titles. It never
+                    appears in the chat model picker.
+                  </InfoHint>
+                  <Badge color="blue">On-device</Badge>
+                  {foundationModelsBadge(foundationModels.data)}
+                </div>
+                <div aria-live="polite">
+                  <Text variant="small" color="tertiary" className="mt-1 block">
+                    {foundationModels.data.detail}
+                  </Text>
+                </div>
+              </div>
+              <Button
+                variant="transparent"
+                size="small"
+                iconOnly
+                aria-label="Refresh Apple Foundation Models status"
+                disabled={refreshingFoundationModels}
+                onClick={() => void refreshFoundationModels()}
+              >
+                <RefreshCw className={`size-4 ${refreshingFoundationModels ? "motion-safe:animate-spin" : ""}`} />
+              </Button>
+            </div>
             <Field
               label="Chat title generation"
               hint={
@@ -487,7 +490,7 @@ export function ProvidersSettings() {
               >
                 <SelectTrigger
                   size="small"
-                  className="w-full shrink-0 sm:w-48"
+                  className="w-full shrink-0 @[540px]:w-48"
                   aria-label="Chat title provider"
                 >
                   <SelectValue />
@@ -499,21 +502,16 @@ export function ProvidersSettings() {
                 </SelectContent>
               </Select>
             </Field>
-          </div>
-        </div>
-      ) : !capabilities.appleFoundationModels ? (
-        <div className="rounded-card bg-well px-3.5 py-3">
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0">
-              <Text variant="small-strong" as="p">
-                Chat title provider
-              </Text>
-              <Text variant="small" color="tertiary" as="p" className="mt-0.5">
-                {titleProviderId === "apple-foundation-models"
-                  ? `On-device titles are unavailable on this ${localComputerNoun(capabilities.platform)}. Choose Automatic or Selected chat model to allow your selected model to generate titles.`
-                  : "Automatic uses your selected chat model. Choose Selected chat model to make that preference explicit."}
-              </Text>
-            </div>
+          </>
+        ) : !capabilities.appleFoundationModels ? (
+          <Field
+            label="Chat title provider"
+            description={
+              titleProviderId === "apple-foundation-models"
+                ? `On-device titles are unavailable on this ${localComputerNoun(capabilities.platform)}. Choose Automatic or Selected chat model to allow your selected model to generate titles.`
+                : "Automatic uses your selected chat model. Choose Selected chat model to make that preference explicit."
+            }
+          >
             <Select
               value={titleProviderId}
               disabled={savingTitleProvider}
@@ -521,7 +519,7 @@ export function ProvidersSettings() {
             >
               <SelectTrigger
                 size="small"
-                className="w-full shrink-0 sm:w-48"
+                className="w-full shrink-0 @[540px]:w-48"
                 aria-label="Chat title provider"
               >
                 <SelectValue />
@@ -534,11 +532,9 @@ export function ProvidersSettings() {
                 <SelectItem value="chat-model">Selected chat model</SelectItem>
               </SelectContent>
             </Select>
-          </div>
-        </div>
-      ) : null}
+          </Field>
+        ) : null}
 
-      <div className="settings-card rounded-card">
         <Field
           label="Model catalog"
           hint={
@@ -575,15 +571,12 @@ export function ProvidersSettings() {
             onClick={() => void refreshProviders()}
           >
             <RefreshCw
-              className={`size-4 ${refreshingProviders ? "animate-spin motion-reduce:animate-none" : ""}`}
+              className={`size-4 ${refreshingProviders ? "motion-safe:animate-spin" : ""}`}
             />
             {refreshingProviders ? "Updating…" : "Update model catalogs"}
           </Button>
         </Field>
-      </div>
-
-        </div>
-      </details>
+      </SettingsDisclosure>
       {hostedKey && <ProviderKeyDialog returnFocus={returnFocus} id={hostedKey} onClose={() => setHostedKey(null)} onSaved={savedConnection} />}
       {runtime && <LocalProviderDialog returnFocus={returnFocus} runtime={runtime} onSaved={savedConnection} onClose={() => setRuntime(null)}
         onEdit={() => { addCustom(runtime); setRuntime(null); }} />}
@@ -645,7 +638,7 @@ export function ProvidersSettings() {
             <>
               <span>“{removing.label}” and its saved key will be removed.</span>
               {removeError ? (
-                <Text as="p" variant="small" className="mt-2 text-red" role="alert">
+                <Text as="p" variant="small" color="status-red" className="mt-2" role="alert">
                   {removeError}
                 </Text>
               ) : null}

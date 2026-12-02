@@ -5,7 +5,7 @@ import { parseAssistantTurnStatsV1 } from "../shared/assistant-turn-stats";
 import { ContextBreakdown } from "./context-breakdown";
 import { ProviderIcon } from "./provider-icon";
 import type { ProviderArtwork } from "../shared/provider-artwork";
-import { Text } from "./ui";
+import { Badge, Text } from "./ui";
 
 export interface ChatContextDetails {
   chat: Chat;
@@ -66,10 +66,9 @@ function formatUsageTokens(value: number): string {
 
 function Chip({ children, icon }: React.PropsWithChildren<{ icon?: React.ReactNode }>) {
   return (
-    <span className="inline-flex max-w-full items-center gap-1.5 rounded-control bg-control px-2.5 py-0.5 text-small text-secondary">
-      {icon}
+    <Badge color="gray" icon={icon} className="max-w-full font-normal text-secondary">
       <span className="truncate">{children}</span>
-    </span>
+    </Badge>
   );
 }
 
@@ -116,15 +115,12 @@ function UsageSection({
           </span>
           <span className="text-regular text-secondary">tokens</span>
           {cachePercent !== null ? (
-            <span
-              className={
-                cachePercent > 0
-                  ? "ml-auto rounded-control bg-status-green-surface px-2.5 py-0.5 text-small text-status-green"
-                  : "ml-auto rounded-control bg-control px-2.5 py-0.5 text-small text-secondary"
-              }
+            <Badge
+              color={cachePercent > 0 ? "green" : "gray"}
+              className={cachePercent > 0 ? "ml-auto font-normal" : "ml-auto font-normal text-secondary"}
             >
               {`${cachePercent}% from cache`}
-            </span>
+            </Badge>
           ) : null}
         </div>
       ) : null}
@@ -140,7 +136,7 @@ function UsageSection({
           {USAGE_PARTS.filter((part) => usage[part.key] > 0).map((part) => (
             <span
               key={part.key}
-              className="h-full min-w-1 rounded-full"
+              className="h-full min-w-1 rounded-pill"
               style={{ flexGrow: usage[part.key], background: part.fill }}
             />
           ))}
@@ -157,7 +153,7 @@ function UsageSection({
           {USAGE_PARTS.map((part) => (
             <div className="flex items-center justify-between gap-4" key={part.key}>
               <dt className="flex items-center gap-2 text-secondary">
-                <span aria-hidden="true" className="size-2 rounded-full" style={{ background: part.fill }} />
+                <span aria-hidden="true" className="size-2 rounded-pill" style={{ background: part.fill }} />
                 {part.label}
               </dt>
               <dd className="tabular-nums">{token(usage[part.key])}</dd>

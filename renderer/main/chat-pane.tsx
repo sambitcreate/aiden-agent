@@ -118,7 +118,6 @@ import {
   EmptyState,
   ScrollArea,
   ScrollAreaFooterStack,
-  Text,
   toast,
 } from "../components/ui";
 import {
@@ -4110,7 +4109,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
     if (pending) return;
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && approvalCardRef.current?.contains(focused)) {
-      composerRef.current?.focus({ preventScroll: true });
+      returnFocus([composerRef.current]);
     }
   }, [pending]);
 
@@ -4467,7 +4466,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                   {leadChat ? (
                     <button
                       type="button"
-                      className="min-w-0 truncate rounded-control text-left outline-none hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                      className="no-squircle min-w-0 truncate rounded-control text-left outline-none hover:text-primary"
                       onClick={() => void navigate({ to: "/chat/$chatId", params: { chatId: leadChat.id } })}
                     >
                       {startedByChat}
@@ -4483,7 +4482,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                   {forkSource ? (
                     <button
                       type="button"
-                      className="min-w-0 truncate rounded-control text-left outline-none hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                      className="no-squircle min-w-0 truncate rounded-control text-left outline-none hover:text-primary"
                       onClick={() =>
                         void navigate({ to: "/chat/$chatId", params: { chatId: forkSource.id } })
                       }
@@ -5079,10 +5078,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
         }
       >
         {chat.isLoading || providers.isLoading ? (
-          <div role="status" className="flex min-h-full items-center justify-center">
-            <Text variant="small" color="secondary">
-              Loading conversation…
-            </Text>
+          <div role="status" aria-label="Loading conversation" className="aiden-dock-inset chat-content-column flex min-h-full flex-col justify-center gap-4 py-8">
+            <div className="ml-auto h-9 w-48 rounded-card bg-well motion-safe:animate-pulse" />
+            <div className="h-16 w-72 max-w-full rounded-card bg-well motion-safe:animate-pulse" />
+            <div className="ml-auto h-9 w-36 rounded-card bg-well motion-safe:animate-pulse" />
+            <span className="sr-only">Loading conversation…</span>
           </div>
         ) : chat.isError && messages.length === 0 ? (
           <div className="flex min-h-full items-center justify-center">

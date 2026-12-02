@@ -500,11 +500,11 @@ test("the shared focus treatment separates text entry from non-text keyboard foc
   const ui = readFileSync(new URL("../components/ui.tsx", import.meta.url), "utf8");
   assert.match(
     styles,
-    /:root :where\(input, textarea\):focus-visible\s*\{\s*outline: none !important;\s*\}/u,
+    /:root :where\(input:not\(\[type="range"\]\):not\(\[type="color"\]\):not\(\[type="checkbox"\]\):not\(\[type="radio"\]\), textarea\):focus-visible\s*\{\s*outline: none !important;\s*\}/u,
   );
   assert.match(
     styles,
-    /:root :where\(button,[^}]+\):focus-visible\s*\{\s*outline: 2px solid var\(--focus-ring\) !important;\s*outline-offset: var\(--keyboard-focus-offset, 2px\) !important;/u,
+    /:root :where\(button,[^}]*input\[type="range"\], input\[type="color"\], input\[type="checkbox"\], input\[type="radio"\][^}]*\):focus-visible\s*\{\s*outline: 2px solid var\(--focus-ring\) !important;\s*outline-offset: var\(--keyboard-focus-offset, 2px\) !important;/u,
   );
   assert.doesNotMatch(styles, /:root :where\(\*\):focus/u);
   assert.match(
@@ -525,7 +525,7 @@ test("the shared focus treatment separates text entry from non-text keyboard foc
   );
   assert.match(
     ui,
-    /SwitchPrimitive\.Root[\s\S]*inline-flex h-6 w-10 shrink-0 items-center overflow-visible[\s\S]*SwitchPrimitive\.Thumb className="[^"]*pointer-events-none[^"]*bg-white[^"]*data-\[state=checked\]:bg-fill-accent-foreground[^"]*"/u,
+    /SwitchPrimitive\.Root[\s\S]*inline-flex h-6 w-10 shrink-0 items-center overflow-visible[\s\S]*SwitchPrimitive\.Thumb className="[^"]*pointer-events-none[^"]*bg-popover[^"]*data-\[state=checked\]:bg-fill-accent-foreground[^"]*"/u,
   );
 });
 
@@ -573,7 +573,7 @@ test("audited UI components retain semantic typography, radii, colors, and radio
   assert.match(geminiVoice, /<RadioGroupItem/u);
   assert.match(geminiVoice, /selected \? "bg-list-selection"/u);
   assert.doesNotMatch(geminiVoice, /border-accent|has-\[:focus-visible\]/u);
-  assert.match(modelManager, /rounded-card bg-popover[\s\S]*?active && "bg-list-selection"/u);
+  assert.match(modelManager, /settings-card[\s\S]*?active && "bg-list-selection"/u);
   assert.doesNotMatch(modelManager, /active \? "border-accent"/u);
 });
 

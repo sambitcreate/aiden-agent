@@ -239,6 +239,32 @@ const CLIPBOARD_IMAGE_MIME_TYPES = new Set([
 ]);
 const MAX_CLIPBOARD_IMAGE_BYTES = 8 * 1024 * 1024;
 
+type WindowPointerPoint = { x: number; y: number };
+let latestWindowPointer: WindowPointerPoint | null = null;
+const windowPointerSubscribers = new Set<(point: WindowPointerPoint) => void>();
+
+function handleSharedWindowPointer(event: PointerEvent): void {
+  const point: WindowPointerPoint = { x: event.clientX, y: event.clientY };
+  latestWindowPointer = point;
+  for (const subscriber of windowPointerSubscribers) subscriber(point);
+}
+
+function subscribeWindowPointer(subscriber: (point: WindowPointerPoint) => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  if (windowPointerSubscribers.size === 0) {
+    window.addEventListener("pointermove", handleSharedWindowPointer, { passive: true });
+    window.addEventListener("pointerdown", handleSharedWindowPointer, { passive: true });
+  }
+  windowPointerSubscribers.add(subscriber);
+  return () => {
+    windowPointerSubscribers.delete(subscriber);
+    if (windowPointerSubscribers.size === 0) {
+      window.removeEventListener("pointermove", handleSharedWindowPointer);
+      window.removeEventListener("pointerdown", handleSharedWindowPointer);
+    }
+  };
+}
+
 
 /** Palette commands that run the / command of the same name, so both stay one action. */
 const PALETTE_SLASH_COMMANDS: Partial<Record<CommandId, string>> = {
@@ -960,6 +986,25 @@ export function Composer({
   const workspaceSettingsId = workspace && !isNoWorkspace(workspace) ? workspace.id : undefined;
   // A choice that hides the chip (Use Settings) also closes its menu.
   const permissionMenuOpen = permissionMenuState && approvalsChipShown;
+  const lastPointerRef = React.useRef<WindowPointerPoint | null>(latestWindowPointer);
+  const permissionPointerInsideRef = React.useRef(false);
+  const permissionHoverSuppressedRef = React.useRef(false);
+  const permissionFocusRafRef = React.useRef<number | null>(null);
+  const cancelPermissionFocusRaf = React.useCallback(() => {
+    if (permissionFocusRafRef.current !== null) {
+      cancelAnimationFrame(permissionFocusRafRef.current);
+      permissionFocusRafRef.current = null;
+    }
+  }, []);
+  React.useEffect(() => {
+    const unsubscribe = subscribeWindowPointer((point) => {
+      lastPointerRef.current = point;
+    });
+    return () => {
+      unsubscribe();
+      cancelPermissionFocusRaf();
+    };
+  }, [cancelPermissionFocusRaf]);
   // Design comments waiting to go to Aiden; they go with the next send.
   const commentTray = useDesignCommentTray(chatId);
   // Read at transcript time so dictionary edits apply to an in-flight recording.
@@ -3088,7 +3133,7 @@ export function Composer({
           <ComposerContextBar mode={contextChips.barMode} inputRef={inputRef}>
           <div
             className={cn(
-              "relative z-0 mx-3 flex min-w-0 items-center gap-0.5 rounded-t-xl bg-context-bar px-1.5 backdrop-blur-md transition-[padding,min-height] duration-200 ease-out",
+              "relative z-0 mx-3 flex min-w-0 items-center gap-0.5 rounded-t-card bg-context-bar px-1.5 backdrop-blur-md",
               contextChips.barMode === "summary" ? "min-h-7 pb-1.5 pt-0.5" : "min-h-8 pb-2 pt-1",
             )}
           >
@@ -3114,6 +3159,7 @@ export function Composer({
                     variant="transparent"
                     size="small"
                     className="composer-workspace-trigger h-7 min-w-0 max-w-[16rem] flex-1 shrink gap-1.5 px-2 text-secondary max-[520px]:max-w-[9rem]"
+                    title={workspace?.folderPath ? `${workspaceChipLabel} — ${workspace.folderPath}` : workspaceChipLabel}
                     disabled={
                       isGenerating ||
                       sending ||
@@ -3127,7 +3173,7 @@ export function Composer({
                     }
                   >
                     <WorkspaceChipIcon className="size-4 shrink-0" />
-                    <span className="max-w-[16rem] truncate">{workspaceChipLabel}</span>
+                    <span className="min-w-0 max-w-[16rem] truncate">{workspaceChipLabel}</span>
                   </Button>
                 }
               />
@@ -3136,6 +3182,7 @@ export function Composer({
                 variant="transparent"
                 size="small"
                 className="composer-workspace-trigger h-7 min-w-0 max-w-[16rem] flex-1 shrink gap-1.5 px-2 text-secondary max-[520px]:max-w-[9rem]"
+                title={workspace?.folderPath ? `${workspaceChipLabel} — ${workspace.folderPath}` : workspaceChipLabel}
                 onClick={onOpenFolder}
                 disabled={!workspace?.folderPath}
                 aria-label={
@@ -3145,7 +3192,7 @@ export function Composer({
                 }
               >
                 <WorkspaceChipIcon className="size-4 shrink-0" />
-                <span className="max-w-[16rem] truncate">{workspaceChipLabel}</span>
+                <span className="min-w-0 max-w-[16rem] truncate">{workspaceChipLabel}</span>
               </Button>
             )}
             {/* Execution location: shown only when a paired Mac could run this new chat. */}
@@ -3199,7 +3246,7 @@ export function Composer({
           </ComposerContextBar>
           ) : remoteContext ? (
             <ComposerContextBar mode={autoHideContext && hasMessages ? "hidden" : "full"} inputRef={inputRef}>
-              <div className="relative z-0 mx-3 flex min-h-8 min-w-0 items-center gap-0.5 rounded-t-xl bg-context-bar px-1.5 pb-2 pt-1 backdrop-blur-md">
+              <div className="relative z-0 mx-3 flex min-h-8 min-w-0 items-center gap-0.5 rounded-t-card bg-context-bar px-1.5 pb-2 pt-1 backdrop-blur-md">
                 {remoteContext}
               </div>
             </ComposerContextBar>
@@ -3233,7 +3280,7 @@ export function Composer({
               <div className="mb-1.5 flex items-center px-1.5">
                 <div
                   className={cn(
-                    "flex min-w-0 max-w-full items-center gap-1.5 rounded-lg px-2 py-1 text-small",
+                    "flex min-w-0 max-w-full items-center gap-1.5 rounded-control px-2 py-1 text-small",
                     selectedSkillState?.state === "valid"
                       ? "bg-status-accent-surface text-primary"
                       : selectedSkillState?.state === "checking"
@@ -3247,7 +3294,7 @@ export function Composer({
                   }
                 >
                   {selectedSkillState?.state === "checking" ? (
-                    <Loader2 aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+                    <Loader2 aria-hidden="true" className="size-3.5 shrink-0 motion-safe:animate-spin motion-reduce:animate-none" />
                   ) : (
                     <AidenIcon aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />
                   )}
@@ -3271,7 +3318,7 @@ export function Composer({
                       );
                     }}
                     aria-label={`Remove ${selectedSkill.invocation.displayName} skill from message`}
-                    className="grid size-10 shrink-0 place-items-center rounded-control text-tertiary transition-colors hover:bg-list-hover hover:text-primary focus-visible:bg-list-selection focus-visible:text-primary"
+                    className="grid size-10 shrink-0 place-items-center rounded-control text-tertiary transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary focus-visible:bg-list-selection focus-visible:text-primary"
                   >
                     <X aria-hidden="true" className="size-3.5" />
                   </button>
@@ -3327,9 +3374,9 @@ export function Composer({
                       disabled={composerInputLocked}
                       onClick={() => removeAttachment(a.id)}
                       aria-label={`Remove ${a.name}`}
-                      className="grid size-10 shrink-0 place-items-center rounded-control text-tertiary outline-none transition-[background-color,box-shadow,color] duration-150 ease-out hover:bg-list-hover hover:text-primary active:bg-list-selection focus-visible:bg-list-selection focus-visible:outline-none"
+                      className="grid size-10 shrink-0 place-items-center rounded-control text-tertiary outline-none transition-[background-color,box-shadow,color] duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary active:bg-list-selection focus-visible:bg-list-selection"
                     >
-                      <X className="size-3.5" />
+                      <X aria-hidden="true" className="size-3.5" />
                     </button>
                   </div>
                 ))}
@@ -3448,7 +3495,7 @@ export function Composer({
                       chatId,
                     })
               }
-              className="max-h-48 border-0 bg-transparent px-1.5 outline-none hover:border-transparent focus:border-transparent focus:bg-transparent"
+              className="max-h-48 border-0 bg-transparent px-1.5 outline-none focus:bg-transparent"
               rows={1}
             />
             {sessionCommandStatus || compactionActive ? (
@@ -3536,7 +3583,6 @@ export function Composer({
                   variant="transparent"
                   size="small"
                   iconOnly
-                  className="rounded-full"
                   onClick={handleAttach}
                   disabled={attachDisabled}
                   aria-label={
@@ -3546,7 +3592,7 @@ export function Composer({
                   title={attachBinding ? `Attach files or images (${prettyAccelerator(attachBinding)})` : undefined}
                   aria-busy={attaching || undefined}
                 >
-                  {attaching ? <Loader2 className="animate-spin" /> : <Plus />}
+                  {attaching ? <Loader2 className="motion-safe:animate-spin motion-reduce:animate-none" /> : <Plus />}
                 </Button>
                 <span className="sr-only" role="status" aria-live="polite">
                   {attachmentStatus}
@@ -3557,23 +3603,31 @@ export function Composer({
                 <div
                   // Approvals are the user's to change: Aiden Live never opens or picks them.
                   data-live-guard="you"
-                  className="composer-permission-control group/access relative h-8 w-34 shrink-0"
+                  className="composer-permission-control group/access relative min-h-8 w-auto max-w-52 shrink-0"
                   data-open={permissionMenuOpen || undefined}
                   onPointerEnter={() => {
-                    dismissSlash();
-                    setPermissionMenuOpen(true);
+                    permissionPointerInsideRef.current = true;
+                    permissionHoverSuppressedRef.current = false;
                   }}
                   onPointerLeave={(event) => {
-                    if (!event.currentTarget.contains(document.activeElement)) setPermissionMenuOpen(false);
+                    permissionPointerInsideRef.current = false;
+                    permissionHoverSuppressedRef.current = false;
+                    if (!event.currentTarget.contains(document.activeElement)) {
+                      cancelPermissionFocusRaf();
+                      setPermissionMenuOpen(false);
+                    }
                   }}
                   onBlur={(event) => {
                     if (!event.currentTarget.contains(event.relatedTarget)) {
+                      cancelPermissionFocusRaf();
                       setPermissionMenuOpen(false);
                     }
                   }}
                   onKeyDown={(event) => {
                     if (!isEscapeKey(event)) return;
                     event.preventDefault();
+                    cancelPermissionFocusRaf();
+                    permissionHoverSuppressedRef.current = permissionPointerInsideRef.current;
                     setPermissionMenuOpen(false);
                     inputRef?.current?.focus();
                   }}
@@ -3584,27 +3638,48 @@ export function Composer({
                     aria-expanded={permissionMenuOpen}
                     aria-controls={permissionOptionsId}
                     title={approvalsHelp}
+                    onPointerMove={(event) => {
+                      if (event.pointerType === "touch" || permissionHoverSuppressedRef.current || permissionMenuOpen) {
+                        return;
+                      }
+                      // Ignore synthetic post-reload/mount hover events where the pointer has not actually moved.
+                      const previous = lastPointerRef.current;
+                      const moved =
+                        event.movementX !== 0 ||
+                        event.movementY !== 0 ||
+                        (previous !== null && (previous.x !== event.clientX || previous.y !== event.clientY));
+                      if (!moved) return;
+                      dismissSlash();
+                      setPermissionMenuOpen(true);
+                    }}
                     onFocus={() => setPermissionMenuOpen(true)}
-                    onClick={() => setPermissionMenuOpen(true)}
+                    onClick={() => {
+                      permissionHoverSuppressedRef.current = false;
+                      setPermissionMenuOpen(true);
+                    }}
                     onKeyDown={(event) => {
                       if (!["ArrowUp", "ArrowDown", "Enter", " "].includes(event.key)) return;
                       event.preventDefault();
                       setPermissionMenuOpen(true);
-                      requestAnimationFrame(() => permissionControlRef.current?.focus());
+                      cancelPermissionFocusRaf();
+                      permissionFocusRafRef.current = requestAnimationFrame(() => {
+                        permissionFocusRafRef.current = null;
+                        permissionControlRef.current?.focus();
+                      });
                     }}
-                    className="composer-permission-trigger absolute inset-0 flex items-center gap-2 overflow-hidden whitespace-nowrap rounded-pill bg-transparent px-3 text-regular outline-none transition-opacity duration-100 ease-out"
+                    className="composer-permission-trigger relative flex min-h-8 w-full items-center gap-2 overflow-hidden whitespace-nowrap rounded-control bg-transparent px-3 py-1 text-regular outline-none transition-opacity duration-(--motion-duration) ease-standard"
                   >
                     <ApprovalsIcon
                       className={cn("size-4 shrink-0", APPROVAL_CHOICE_ICONS[chipChoice].className)}
                     />
-                    <span className="composer-permission-label truncate">
+                    <span className="composer-permission-label min-w-0 truncate">
                       {permissionSaving ? "Updating…" : approvalsLabel}
                     </span>
                   </button>
                   {approvalChoices.length === 0 ? (
                     <div
                       id={permissionOptionsId}
-                      className="invisible pointer-events-none absolute bottom-full left-0 z-20 flex min-w-34 translate-y-1 flex-col items-stretch overflow-hidden rounded-dialog bg-popover p-1 opacity-0 shadow-control-hover transition-[opacity,transform,visibility] duration-100 ease-out group-data-[open=true]/access:visible group-data-[open=true]/access:pointer-events-auto group-data-[open=true]/access:translate-y-0 group-data-[open=true]/access:opacity-100"
+                      className="invisible pointer-events-none absolute bottom-full left-0 z-20 flex min-w-34 translate-y-1 flex-col items-stretch overflow-hidden rounded-popover bg-popover p-1 opacity-0 shadow-popover transition-[opacity,transform,visibility] duration-(--motion-duration) ease-standard group-data-[open=true]/access:visible group-data-[open=true]/access:pointer-events-auto group-data-[open=true]/access:translate-y-0 group-data-[open=true]/access:opacity-100"
                     >
                       {/* Chat only is a workspace setting, changed where it was set. */}
                       <button
@@ -3614,7 +3689,7 @@ export function Composer({
                           setPermissionMenuOpen(false);
                           if (workspaceSettingsId) openWorkspaceSettings(workspaceSettingsId, "general");
                         }}
-                        className="flex h-8 w-full items-center gap-2 overflow-hidden whitespace-nowrap rounded-control px-3 text-regular outline-none transition-[background-color,box-shadow,color] duration-100 ease-out hover:bg-list-hover focus-visible:bg-list-selection focus-visible:outline-none active:bg-list-selection"
+                        className="flex min-h-8 w-full items-center gap-2 overflow-hidden whitespace-nowrap rounded-control px-3 py-1 text-regular outline-none transition-[background-color,box-shadow,color] duration-(--motion-duration) ease-standard hover:bg-list-hover focus-visible:bg-list-selection active:bg-list-selection"
                       >
                         <SlidersHorizontal className="size-4 shrink-0 text-secondary" />
                         <span className="truncate">Workspace settings…</span>
@@ -3634,7 +3709,7 @@ export function Composer({
                       Boolean(workspaceChangeBlockedReason) ||
                       undefined
                     }
-                    className="invisible pointer-events-none absolute bottom-full left-0 z-20 flex min-w-34 translate-y-1 flex-col items-stretch overflow-hidden rounded-dialog bg-popover p-1 opacity-0 shadow-control-hover transition-[opacity,transform,visibility] duration-100 ease-out group-data-[open=true]/access:visible group-data-[open=true]/access:pointer-events-auto group-data-[open=true]/access:translate-y-0 group-data-[open=true]/access:opacity-100"
+                    className="invisible pointer-events-none absolute bottom-full left-0 z-20 flex min-w-34 translate-y-1 flex-col items-stretch overflow-hidden rounded-popover bg-popover p-1 opacity-0 shadow-popover transition-[opacity,transform,visibility] duration-(--motion-duration) ease-standard group-data-[open=true]/access:visible group-data-[open=true]/access:pointer-events-auto group-data-[open=true]/access:translate-y-0 group-data-[open=true]/access:opacity-100"
                   >
                     {approvalChoices.map((value, index) => {
                       const meta = APPROVAL_CHOICE_ICONS[value];
@@ -3699,7 +3774,7 @@ export function Composer({
                             radios?.[nextIndex]?.focus();
                           }}
                           className={cn(
-                            "flex h-8 w-full items-center gap-2 overflow-hidden whitespace-nowrap rounded-control px-3 text-regular outline-none transition-[background-color,box-shadow,color] duration-100 ease-out focus-visible:outline-none aria-disabled:cursor-default",
+                            "flex min-h-8 w-full items-center gap-2 overflow-hidden whitespace-nowrap rounded-control px-3 py-1 text-regular outline-none transition-[background-color,box-shadow,color] duration-(--motion-duration) ease-standard aria-disabled:cursor-default",
                             selected
                               ? "bg-popover shadow-control"
                               : "hover:bg-list-hover active:bg-list-selection focus-visible:bg-list-selection",
@@ -3745,9 +3820,9 @@ export function Composer({
                   aria-label={voice.recording ? "Stop recording" : "Start voice input"}
                 >
                   {voice.transcribing ? (
-                    <Loader2 className="animate-spin" />
+                    <Loader2 className="motion-safe:animate-spin motion-reduce:animate-none" />
                   ) : (
-                    <Mic className={cn(voice.recording && "animate-pulse")} />
+                    <Mic className={cn(voice.recording && "motion-safe:animate-pulse motion-reduce:animate-none")} />
                   )}
                 </Button>
                 {onQueue && isGenerating ? (

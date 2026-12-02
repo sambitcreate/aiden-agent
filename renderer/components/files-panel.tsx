@@ -13,10 +13,10 @@ import {
   Link2,
   RefreshCw,
   Save,
-  Search,
   WrapText,
 } from "lucide-react";
-import { AlertDialog, Button, EmptyState, Input, Text, toast } from "./ui";
+import { AlertDialog, Button, Callout, EmptyState, Text, toast } from "./ui";
+import { ListSearchField } from "./list-search-field";
 import { browserApi, onNotification, workspacesApi } from "../lib/ipc";
 import { queryKeys } from "../lib/queries";
 import { cn } from "../lib/ui-utils";
@@ -136,8 +136,8 @@ function FileIndexSkeleton() {
     <div className="space-y-1 p-2" aria-label="Loading workspace files">
       {[62, 78, 54, 84, 68, 58].map((width, index) => (
         <div key={index} className="flex h-7 items-center gap-2 px-2" style={{ paddingLeft: 8 + (index % 3) * 12 }}>
-          <span className="size-3.5 animate-pulse rounded bg-control" />
-          <span className="h-2 animate-pulse rounded-pill bg-control" style={{ width: `${width}%` }} />
+          <span className="size-3.5 rounded-xs bg-control motion-safe:animate-pulse motion-reduce:animate-none" />
+          <span className="h-2 rounded-pill bg-control motion-safe:animate-pulse motion-reduce:animate-none" style={{ width: `${width}%` }} />
         </div>
       ))}
     </div>
@@ -149,8 +149,8 @@ function EditorSkeleton() {
     <div className="space-y-2 p-4" aria-label="Loading file">
       {[88, 66, 94, 58, 74, 82, 52, 90].map((width, index) => (
         <div key={index} className="flex items-center gap-3">
-          <span className="h-2 w-5 animate-pulse rounded-pill bg-control" />
-          <span className="h-2 animate-pulse rounded-pill bg-control" style={{ width: `${width}%` }} />
+          <span className="h-2 w-5 rounded-pill bg-control motion-safe:animate-pulse motion-reduce:animate-none" />
+          <span className="h-2 rounded-pill bg-control motion-safe:animate-pulse motion-reduce:animate-none" style={{ width: `${width}%` }} />
         </div>
       ))}
     </div>
@@ -612,17 +612,15 @@ export function FilesPanel({
         )}
       >
         <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-separator px-2">
-          <div className="relative min-w-0 flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-tertiary" />
-            <Input
-              ref={searchRef}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              aria-label="Search workspace files"
-              placeholder="Search files"
-              className="h-7 border-transparent bg-input pl-8 pr-2 text-small shadow-none"
-            />
-          </div>
+          <ListSearchField
+            noun="workspace files"
+            value={query}
+            onChange={setQuery}
+            placeholder="Search files"
+            fullWidth
+            inputRef={searchRef}
+            className="h-7 min-w-0 flex-1"
+          />
           <Button
             variant="transparent"
             size="small"
@@ -632,7 +630,7 @@ export function FilesPanel({
             aria-label="Refresh files"
             title="Refresh files"
           >
-            <RefreshCw className={cn(index.loading && "animate-spin")} />
+            <RefreshCw className={cn(index.loading && "opacity-60")} />
           </Button>
         </div>
 
@@ -641,7 +639,7 @@ export function FilesPanel({
             <FileIndexSkeleton />
           ) : index.error && !index.data ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center">
-              <AlertCircle className="size-5 text-red" />
+              <AlertCircle className="size-5 text-status-red" />
               <Text variant="small" color="secondary" as="p">{index.error}</Text>
               <Button size="small" onClick={() => void index.refresh()}>Try again</Button>
             </div>
@@ -675,7 +673,7 @@ export function FilesPanel({
                   aria-current={selected ? "true" : undefined}
                   title={interactionBlockedReason ?? entry.path}
                   className={cn(
-                    "flex h-7 w-full items-center gap-1 rounded-lg pr-1.5 text-left text-small outline-none transition-colors duration-150 focus-visible:bg-list-selection focus-visible:outline-none disabled:opacity-45",
+                    "flex h-7 w-full items-center gap-1 rounded-control pr-1.5 text-left text-small outline-none transition-colors duration-(--motion-duration) ease-standard focus-visible:bg-list-selection disabled:opacity-45",
                     selected ? "bg-list-selection text-primary" : "text-secondary hover:bg-list-hover hover:text-primary active:bg-list-selection",
                   )}
                   style={{ paddingLeft: 4 + (normalizedQuery ? 0 : entry.depth * 12) }}
@@ -789,8 +787,8 @@ export function FilesPanel({
             </div>
 
             {saveError ? (
-              <div className="flex shrink-0 items-start gap-2 bg-status-red-surface px-3 py-2">
-                <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-status-red" />
+              <Callout color="red" role="alert" className="shrink-0 flex-row items-start gap-2 rounded-none px-3 py-2">
+                <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-status-red" aria-hidden="true" />
                 <Text variant="small" color="status-red" as="p" className="min-w-0 flex-1 select-text">
                   {saveError.message}
                 </Text>
@@ -808,7 +806,7 @@ export function FilesPanel({
                 >
                   {saveError.code === "changed_on_disk" ? "Reload" : "Retry"}
                 </Button>
-              </div>
+              </Callout>
             ) : null}
 
             <div className="min-h-0 flex-1">

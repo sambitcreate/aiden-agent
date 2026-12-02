@@ -1,5 +1,6 @@
 import * as React from "react";
-import { BellDot, Check, CheckCheck, CircleAlert, GitFork, Loader2, MessageCircleQuestion, MessagesSquare, ShieldAlert, Unplug, type LucideIcon } from "lucide-react";
+import { BellDot, Check, CheckCheck, CircleAlert, GitFork, MessageCircleQuestion, MessagesSquare, ShieldAlert, Unplug, type LucideIcon } from "lucide-react";
+import { AidenActivityMark } from "../aiden-activity-mark";
 import {
   Button,
   ContextMenu,
@@ -248,7 +249,7 @@ export function ChatRow({
             <kbd
               aria-hidden="true"
               data-chat-shortcut-hint="true"
-              className="inline-flex h-5 min-w-8 items-center justify-center rounded-pill bg-control px-1.5 font-sans text-mini font-medium tabular-nums text-tertiary"
+              className="inline-flex min-h-5 min-w-8 items-center justify-center rounded-pill bg-control px-1.5 font-sans text-mini font-medium tabular-nums text-tertiary"
             >
               {shortcutHint}
             </kbd>
@@ -310,8 +311,8 @@ export const CHAT_ROW_INBOX_ACTIONS: Readonly<
 function InboxStatusIcon({ status }: { status: ChatRowInbox["status"] }) {
   const className = "size-3 shrink-0";
   if (status.tone === "working") {
-    // Only the icon dims; the text keeps its contrast.
-    return <Loader2 aria-hidden="true" className={cn(className, "animate-[spin_1.5s_linear_infinite] opacity-60")} />;
+    // Only the mark dims; the text keeps its contrast.
+    return <AidenActivityMark mark="quad-shuffle" size={12} className="shrink-0 opacity-75" />;
   }
   switch (status.needsYou) {
     case "approval":

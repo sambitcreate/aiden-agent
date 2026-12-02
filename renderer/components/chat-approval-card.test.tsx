@@ -902,6 +902,6 @@ test("the next approval updates the same status line and starts with fresh choic
   // so the next approval changes the text of the one already on screen.
   assert.equal(screen.getByRole("status"), status);
   assert.doesNotMatch(status.textContent ?? "", /1 of/u);
-  assert.ok(screen.getAllByRole("checkbox").every((box) => (box as HTMLInputElement).checked), "no field carries over unticked");
+  assert.ok(screen.getAllByRole("checkbox").every((box) => box.getAttribute("aria-checked") === "true"), "no field carries over unticked");
   assert.ok(screen.getByRole("button", { name: "Fill 2 fields" }));
 });

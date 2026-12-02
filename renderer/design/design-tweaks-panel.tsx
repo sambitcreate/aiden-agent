@@ -4,7 +4,8 @@
 // them, sends them to Aiden, copies them, makes them the page's defaults or
 // resets them. Changes stay on the frame until Make default.
 
-import { ChevronRight, Copy, Dices, LayoutGrid, MessageSquarePlus, Plus, RotateCcw, Stamp, X } from "lucide-react";
+import { ChevronRight, Copy, Dices, ImageOff, LayoutGrid, MessageSquarePlus, Plus, RotateCcw, Stamp, X } from "lucide-react";
+import { Slider as SliderPrimitive } from "radix-ui";
 import * as React from "react";
 import { Button, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, toast } from "../components/ui";
 import { Segmented } from "../components/ui-primitives";
@@ -256,7 +257,7 @@ function TweakFolder({ path, name, children }: { path: string; name: string; chi
         type="button"
         aria-expanded={open}
         aria-controls={id}
-        className="-mx-1 flex h-7 items-center gap-1 rounded-button px-1 text-small-strong text-secondary outline-none hover:bg-list-hover hover:text-primary focus-visible:ring-2 focus-visible:ring-focus-ring"
+        className="-mx-1 flex h-7 items-center gap-1 rounded-button px-1 text-small-strong text-secondary hover:bg-list-hover hover:text-primary [--keyboard-focus-offset:-2px]"
         onClick={() => {
           setOpen(!open);
           rememberFolder(path, name, !open);
@@ -367,10 +368,12 @@ function VersionChip({
   onRemove?(): void;
 }) {
   const picture = useDesignTweakVersionPicture(frameId, versionId, stamp);
+  const [imgFailed, setImgFailed] = React.useState(false);
+  React.useEffect(() => setImgFailed(false), [picture]);
   return (
     <div
       className={cn(
-        "group/version flex items-center rounded-button transition-colors duration-(--motion-duration) ease-standard",
+        "group/version squircle-control flex items-center rounded-button transition-colors duration-(--motion-duration) ease-standard",
         active ? "bg-list-selection" : "bg-control/50 hover:bg-control",
       )}
     >
@@ -378,11 +381,21 @@ function VersionChip({
         type="button"
         aria-pressed={active}
         title={title ?? `Show ${name}`}
-        className="flex h-7 items-center gap-1.5 rounded-button pl-1 pr-2 text-small outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+        className="squircle-control flex h-7 items-center gap-1.5 rounded-button pl-1 pr-2 text-small [--keyboard-focus-offset:-2px]"
         onClick={onShow}
       >
-        {picture ? (
-          <img src={picture} alt="" className="h-5 w-8 rounded-sm bg-well object-cover object-top" draggable={false} />
+        {picture && !imgFailed ? (
+          <img
+            src={picture}
+            alt=""
+            className="h-5 w-8 rounded-menu bg-well object-cover object-top"
+            draggable={false}
+            onError={() => setImgFailed(true)}
+          />
+        ) : picture ? (
+          <span aria-hidden className="grid h-5 w-8 place-items-center rounded-menu bg-well text-tertiary">
+            <ImageOff className="size-3" />
+          </span>
         ) : (
           <span aria-hidden className="w-0.5" />
         )}
@@ -393,7 +406,7 @@ function VersionChip({
           type="button"
           aria-label={`Delete ${name}`}
           title={`Delete ${name}`}
-          className="-ml-1 mr-0.5 flex size-5 items-center justify-center rounded-full text-secondary opacity-0 outline-none hover:bg-list-hover hover:text-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-focus-ring group-hover/version:opacity-100"
+          className="squircle-control -ml-1 mr-0.5 flex size-5 items-center justify-center rounded-button text-secondary opacity-0 hover:bg-list-hover hover:text-primary focus-visible:opacity-100 group-hover/version:opacity-100 [--keyboard-focus-offset:-2px]"
           onClick={onRemove}
         >
           <X aria-hidden className="size-3" />
@@ -562,28 +575,33 @@ function TweakNumber({
 }) {
   const [draft, setDraft] = React.useState(value);
   React.useEffect(() => setDraft(value), [value]);
-  const commit = () => {
-    if (draft !== value) onCommit(draft);
-  };
   return (
     <div className="flex flex-col gap-1">
       <span className="flex items-center gap-2 text-small">
         <span className="min-w-0 flex-1 truncate">{label}</span>
         <NumberEntry label={label} axis={axis} value={draft} onCommit={onCommit} />
       </span>
-      <input
-        type="range"
-        aria-label={label}
+      <SliderPrimitive.Root
+        value={[draft]}
         min={axis.min}
         max={axis.max}
         step={axis.step}
-        value={draft}
-        className="w-full accent-fill-accent"
-        onChange={(event) => setDraft(Number(event.target.value))}
-        onPointerUp={commit}
-        onKeyUp={commit}
-        onBlur={commit}
-      />
+        onValueChange={([next]) => {
+          if (typeof next === "number") setDraft(next);
+        }}
+        onValueCommit={([next]) => {
+          if (typeof next === "number" && next !== value) onCommit(next);
+        }}
+        className="relative flex h-5 w-full touch-none select-none items-center"
+      >
+        <SliderPrimitive.Track className="relative h-1 grow overflow-hidden rounded-pill bg-control">
+          <SliderPrimitive.Range className="absolute h-full rounded-pill bg-accent" />
+        </SliderPrimitive.Track>
+        <SliderPrimitive.Thumb
+          aria-label={label}
+          className="block size-4 rounded-full bg-popover shadow-control transition-transform duration-(--motion-duration) ease-standard active:scale-95"
+        />
+      </SliderPrimitive.Root>
     </div>
   );
 }
@@ -604,14 +622,14 @@ function TweakColor({ label, value, onCommit }: { label: string; value: string; 
   }, []);
   return (
     <TweakRow label={label}>
-      <span className="font-mono text-small text-secondary">{value}</span>
+      <span className="font-mono text-small text-secondary tabular-nums">{value}</span>
       <input
         ref={listen}
         type="color"
         aria-label={label}
         defaultValue={value}
         key={value}
-        className="h-7 w-9 cursor-pointer rounded-button bg-control p-0.5"
+        className="h-7 w-9 rounded-control bg-control p-0.5"
       />
     </TweakRow>
   );
@@ -689,7 +707,7 @@ function TweakPad({
       <span className="truncate text-small">{control.label}</span>
       <div
         ref={padRef}
-        className="relative h-28 w-full touch-none select-none rounded-lg bg-well"
+        className="relative h-28 w-full touch-none select-none rounded-control bg-well"
         onPointerDown={(event) => {
           if (event.button !== 0) return;
           event.preventDefault();
@@ -724,7 +742,7 @@ function TweakPad({
           aria-valuenow={draft.x}
           aria-valuetext={description}
           aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"
-          className="absolute size-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-fill-accent shadow-control outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-well"
+          className="absolute size-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-fill-accent shadow-control"
           style={{ left: `${fraction(xAxis, draft.x) * 100}%`, top: `${fraction(yAxis, draft.y) * 100}%` }}
           onKeyDown={(event) => {
             const steps = event.shiftKey ? 10 : 1;
@@ -808,7 +826,7 @@ export const DesignTweaksFloat = React.memo(function DesignTweaksFloat({
   return (
     <section
       aria-label="Tweaks"
-      className="design-tweaks-float absolute right-3 top-16 z-10 flex max-h-[calc(100%-8.5rem)] w-76 flex-col overflow-hidden rounded-menu bg-popover shadow-popover"
+      className="design-tweaks-float absolute right-3 top-16 z-10 flex max-h-[calc(100%-8.5rem)] w-76 max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-popover bg-popover shadow-popover"
       // Its keys are its own, so the canvas's single-key shortcuts don't fire
       // from it; Escape still leaves the page, and Undo and Redo still reach
       // the canvas from anything but a text box.
@@ -821,7 +839,7 @@ export const DesignTweaksFloat = React.memo(function DesignTweaksFloat({
         type="button"
         aria-expanded={open}
         aria-controls={bodyId}
-        className="flex h-9 shrink-0 items-center gap-1.5 px-3 text-small-strong text-primary outline-none hover:bg-list-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring"
+        className="flex h-9 shrink-0 items-center gap-1.5 px-3 text-small-strong text-primary hover:bg-list-hover [--keyboard-focus-offset:-2px]"
         onClick={() => {
           setOpen(!open);
           writeFloatOpen(!open);

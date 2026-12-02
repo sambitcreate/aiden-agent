@@ -46,8 +46,8 @@ export function FrameSkeleton({ title }: { title: string }) {
 export function MissingFrame({ path, onRemove }: { path: string | undefined; onRemove(): void }) {
   return (
     <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-4 text-center">
-      <span className="text-strong text-primary">File not found</span>
-      {path ? <span className="max-w-full truncate text-secondary">{path}</span> : null}
+      <span className="font-medium text-strong text-primary">File not found</span>
+      {path ? <span className="max-w-full truncate text-small text-secondary">{path}</span> : null}
       <Button variant="muted" size="small" className="nodrag" onClick={onRemove}>
         Remove frame
       </Button>

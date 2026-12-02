@@ -13,7 +13,7 @@ const useCommittedLayoutEffect =
 /** The small pill action shared by code-block header buttons (Copy, Preview). */
 export const inlineActionButtonClassName = cn(
   "inline-flex items-center gap-1 rounded-pill px-1.5 py-1 text-tertiary outline-none",
-  "transition-[background-color,box-shadow,color] duration-150 ease-out hover:bg-list-hover hover:text-secondary active:bg-list-selection focus-visible:bg-list-selection focus-visible:outline-none",
+  "transition-[background-color,box-shadow,color] duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-secondary active:bg-list-selection focus-visible:bg-list-selection",
 );
 
 interface CopyButtonProps {
@@ -111,9 +111,9 @@ export function CopyButton({ text, label = "Copy", className }: CopyButtonProps)
         className={cn(inlineActionButtonClassName, className)}
       >
         {status === "copied" ? (
-          <Check aria-hidden="true" className="size-3.5 text-green" />
+          <Check aria-hidden="true" className="size-3.5 text-status-green" />
         ) : status === "error" ? (
-          <CircleAlert aria-hidden="true" className="size-3.5 text-red" />
+          <CircleAlert aria-hidden="true" className="size-3.5 text-status-red" />
         ) : (
           <Copy aria-hidden="true" className="size-3.5" />
         )}

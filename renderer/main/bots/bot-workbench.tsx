@@ -231,7 +231,10 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
           // The log has no controls of its own, so its scroller takes a tab stop to scroll by
           // keyboard. The tab panel around it already carries the "Activity" name.
           {...(id === "activity" ? { tabIndex: 0 } : {})}
-          className="h-full min-h-0 overflow-y-auto px-3 py-4 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
+          className={cn(
+            "h-full min-h-0 overflow-y-auto px-3 py-4 outline-none [--keyboard-focus-offset:-2px]",
+            (id === "memory" || id === "routines" || id === "advanced") && "settings-responsive settings-page",
+          )}
         >
           {body(id, presented && selected)}
         </div>
@@ -253,7 +256,7 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
       <div
         aria-hidden="true"
         className={cn(
-          "h-full shrink-0 transition-[width] duration-300 ease-out motion-reduce:transition-none",
+          "h-full shrink-0 transition-[width] duration-(--motion-duration) ease-standard motion-reduce:transition-none",
           panelWidth.resizing && "transition-none",
         )}
         style={{ width: open && inline ? width : 0 }}

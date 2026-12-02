@@ -72,7 +72,8 @@ export function PageTextBar({
   const shown = STYLES.find((entry) => entry.value === style)?.label ?? "Text";
   const mark = (label: string, key: string, command: DesignTextCommand, Icon: LucideIcon) => (
     <Button
-      variant="transparent"
+      variant="bar"
+      size="small"
       iconOnly
       aria-label={label}
       title={key ? `${label} (${MOD}${key})` : label}
@@ -84,10 +85,10 @@ export function PageTextBar({
   );
   return (
     <NodeToolbar isVisible position={Position.Top} align="start" offset={10} className="nodrag nopan nowheel">
-      <div role="toolbar" aria-label="Page text formatting" className="flex items-center gap-0.5 rounded-button bg-popover p-1 shadow-control">
+      <div role="toolbar" aria-label="Page text formatting" className="glass-surface squircle-control flex items-center gap-0.5 rounded-button p-1 shadow-control">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="transparent" size="small" aria-label={`Text style: ${shown}`} title="Text style" className="gap-0.5 px-1.5" onMouseDown={keepFocus}>
+            <Button variant="bar" size="small" aria-label={`Text style: ${shown}`} title="Text style" className="gap-0.5 px-1.5" onMouseDown={keepFocus}>
               {shown}
               <ChevronDown aria-hidden className="size-3 text-secondary" />
             </Button>
@@ -108,7 +109,7 @@ export function PageTextBar({
             </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
-        <div aria-hidden className="mx-1 h-5 w-px shrink-0 bg-separator" />
+        <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
         {mark("Bold", "B", "bold", Bold)}
         {mark("Italic", "I", "italic", Italic)}
         {mark("Underline", "U", "underline", Underline)}
@@ -123,7 +124,7 @@ export function PageTextBar({
           }}
         >
           <PopoverTrigger asChild>
-            <Button variant="transparent" iconOnly aria-label="Link" title="Link" onMouseDown={keepFocus}>
+            <Button variant="bar" size="small" iconOnly aria-label="Link" title="Link" onMouseDown={keepFocus}>
               <Link />
             </Button>
           </PopoverTrigger>
@@ -152,7 +153,7 @@ export function PageTextBar({
                   setInvalid(false);
                 }}
               />
-              {invalid ? <p className="px-1 text-secondary">Use a web or email address.</p> : null}
+              {invalid ? <p className="px-1 text-small text-status-red">Use a web or email address.</p> : null}
               <div className="flex justify-end gap-1">
                 <Button
                   type="button"
@@ -173,17 +174,17 @@ export function PageTextBar({
           </PopoverContent>
         </Popover>
         {mark("Bulleted list", "", "insertUnorderedList", List)}
-        <div aria-hidden className="mx-1 h-5 w-px shrink-0 bg-separator" />
+        <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
         {ALIGNS.map(({ value, label, Icon }) => (
-          <Button key={value} variant="transparent" iconOnly aria-label={label} title={label} onMouseDown={keepFocus} onClick={() => onCommand("align", value)}>
+          <Button key={value} variant="bar" size="small" iconOnly aria-label={label} title={label} onMouseDown={keepFocus} onClick={() => onCommand("align", value)}>
             <Icon />
           </Button>
         ))}
-        <div aria-hidden className="mx-1 h-5 w-px shrink-0 bg-separator" />
-        <Button variant="transparent" iconOnly aria-label="Comment on this text" title="Comment" onMouseDown={keepFocus} onClick={onComment}>
+        <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
+        <Button variant="bar" size="small" iconOnly aria-label="Comment on this text" title="Comment" onMouseDown={keepFocus} onClick={onComment}>
           <MessageCircle />
         </Button>
-        <Button variant="transparent" size="small" className="gap-1 px-1.5" title="Done (Return)" onMouseDown={keepFocus} onClick={onDone}>
+        <Button variant="bar" size="small" className="gap-1 px-1.5" title="Done (Return)" onMouseDown={keepFocus} onClick={onDone}>
           <Check aria-hidden />
           Done
         </Button>

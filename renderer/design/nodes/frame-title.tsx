@@ -13,8 +13,8 @@ export function FrameTitle({ frame, className }: { frame: DesignFrame; className
   if (!editing) {
     return (
       <span
-        className={cn("min-w-0 flex-1 truncate text-strong text-primary", className)}
-        title="Double-click to rename"
+        className={cn("min-w-0 flex-1 truncate font-medium text-strong text-primary", className)}
+        title={`${frame.title} — Double-click to rename`}
         onDoubleClick={(event) => {
           event.stopPropagation();
           canvas.rename(frame.id);
@@ -63,7 +63,7 @@ function FrameTitleField({ frame, className }: { frame: DesignFrame; className?:
       }}
       onDoubleClick={(event) => event.stopPropagation()}
       className={cn(
-        "nodrag nopan h-7 min-w-0 flex-1 rounded-control border border-field bg-input px-1.5 text-strong text-primary outline-none focus:bg-control",
+        "nodrag nopan h-7 min-w-0 flex-1 rounded-control border border-field bg-input px-1.5 font-medium text-strong text-primary outline-none transition-[background-color,border-color,box-shadow,opacity] duration-(--motion-duration) ease-standard hover:border-primary/30 focus:bg-control",
         className,
       )}
     />

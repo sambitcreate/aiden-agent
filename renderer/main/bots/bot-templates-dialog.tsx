@@ -75,12 +75,12 @@ function AddsRow({ title, children }: { title: string; children?: React.ReactNod
         aria-expanded={open}
         aria-controls={bodyId}
         onClick={() => setOpen((value) => !value)}
-        className="flex w-full items-center justify-between gap-3 rounded-control px-3 py-2.5 text-left outline-none hover:bg-list-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+        className="no-squircle flex w-full items-center justify-between gap-3 rounded-control px-3 py-2.5 text-left outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover motion-reduce:transition-none"
       >
         <Text as="span" variant="small">
           {title}
         </Text>
-        <ChevronDown aria-hidden="true" className={cn("size-4 shrink-0 text-tertiary transition-transform motion-reduce:transition-none", open && "rotate-180")} />
+        <ChevronDown aria-hidden="true" className={cn("size-4 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none", open && "rotate-180")} />
       </button>
       {open ? (
         <div id={bodyId} className="px-3 pb-3">
@@ -280,7 +280,7 @@ export function BotTemplatesDialog({
                   type="button"
                   aria-label={`${candidate.name}: ${candidate.subtitle}`}
                   onClick={() => setChosen(candidate.id)}
-                  className="flex h-full w-full flex-col gap-3 rounded-card bg-well p-4 text-left outline-none transition-colors hover:bg-list-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+                  className="no-squircle flex h-full w-full flex-col gap-3 rounded-card bg-well p-4 text-left outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover motion-reduce:transition-none"
                 >
                   <div className="flex items-center gap-3">
                     <BotAvatar avatar={presetAvatar(candidate)} name={candidate.name} size="medium" />

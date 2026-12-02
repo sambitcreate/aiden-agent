@@ -182,7 +182,7 @@ export function FileFrame({
           referrerPolicy="no-referrer"
           tabIndex={entered ? 0 : -1}
           onLoad={onLoad}
-          className="block border-0 bg-background"
+          className={cn("block border-0", !frame.dark && "bg-background")}
           style={{
             width: `${designWidth}px`,
             height: `${scale > 0 ? contentHeight / scale : 0}px`,

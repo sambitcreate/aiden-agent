@@ -1,13 +1,14 @@
 import { chatBrowserState } from "../shared/browser";
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, ArrowRight, ExternalLink, Globe, History, Link2, Loader2, MessageCirclePlus, MoreVertical, MousePointer2, PictureInPicture2, Plus, RadioTower, RotateCw, Square, Unlink2, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ExternalLink, Globe, History, Link2, MessageCirclePlus, MoreVertical, MousePointer2, PictureInPicture2, Plus, RadioTower, RotateCw, Square, Unlink2, Volume2, VolumeX, X } from "lucide-react";
 import type { BrowserAnnotation, BrowserCommand, BrowserCommandResult, BrowserGrabSource, BrowserImage, BrowserSnapshot, BrowserState, BrowserStylePreview, BrowserTab, BrowserViewport } from "../shared/browser";
 import { resolveGrabAccent, type GrabbedElementAccent } from "../shared/browser-element-grab";
 import { browserApi } from "../lib/ipc";
 import { acceptBrowserState, BROWSER_DEVICE_PRESETS, browserBoundsFromRect, enqueueBrowserPresentation, nextBrowserPresentationIntent, resizeBrowserViewport, savedBrowserScreenshotPath, validBrowserViewport, visibleBrowserNativeOccluders, browserNativeViewObstructed, browserOcclusionMutated, browserOcclusionScrolled } from "../lib/browser-ui-state";
-import { Button, Input, Text, TooltipProvider, toast } from "./ui";
-import { Kbd, Tooltip } from "./ui-primitives";
+import { Button, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Text, toast } from "./ui";
+import { Kbd, Progress, Tooltip } from "./ui-primitives";
+import { AidenActivityMark } from "./aiden-activity-mark";
 import { BrowserMenuButton, type BrowserMenuOption } from "./browser-menu-button";
 import { BrowserSettings } from "./browser-settings";
 import { BrowserFloatingFrame } from "./browser-floating-frame";
@@ -429,9 +430,9 @@ export function BrowserPanel({ workspaceId, presentationChatId, active, onDock, 
             const tabs = visibleState.tabs;
             const next = event.key === "Home" ? tabs[0] : event.key === "End" ? tabs[tabs.length - 1] : tabs[(index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
             void run({ action: "select", tabId: next.id }).then(() => panelRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
-          }}>{item.loading ? <Loader2 className="animate-spin" /> : <BrowserFavicon src={item.favicon} />}<span>{item.title || "New tab"}</span></button>
-          {item.audible || item.muted ? <button type="button" className="browser-tab-close" aria-label={item.muted ? "Unmute tab" : "Mute tab"} onClick={() => void run({ action: "mute", tabId: item.id, muted: !item.muted })}>{item.muted ? <VolumeX /> : <Volume2 />}</button> : null}
-          <button type="button" className="browser-tab-close" aria-label={`Close ${item.title || "new tab"}`} onClick={() => void run({ action: "close", tabId: item.id })}><X /></button>
+          }}><BrowserFavicon src={item.favicon} /><span>{item.title || "New tab"}</span></button>
+          {item.audible || item.muted ? <Button variant="transparent" size="small" iconOnly className="browser-tab-close" aria-label={item.muted ? "Unmute tab" : "Mute tab"} onClick={() => void run({ action: "mute", tabId: item.id, muted: !item.muted })}>{item.muted ? <VolumeX /> : <Volume2 />}</Button> : null}
+          <Button variant="transparent" size="small" iconOnly className="browser-tab-close" aria-label={`Close ${item.title || "new tab"}`} onClick={() => void run({ action: "close", tabId: item.id })}><X /></Button>
         </div>)}
       </div>
       <Button variant="transparent" size="small" iconOnly aria-label="New browser tab" title="New browser tab" onClick={() => void run({ action: "create" }).then(() => addressRef.current?.focus())}><Plus /></Button>
@@ -454,41 +455,40 @@ export function BrowserPanel({ workspaceId, presentationChatId, active, onDock, 
         <Input ref={addressRef} aria-label="Search or enter URL" placeholder="Search or enter URL" spellCheck={false} autoComplete="off" value={addressFocused ? address : tab?.url === "about:blank" ? "" : tab?.url ?? ""} onChange={(event) => setAddress(event.target.value)} onFocus={() => { setAddress(tab?.url === "about:blank" ? "" : tab?.url ?? ""); setAddressFocused(true); queueMicrotask(() => addressRef.current?.select()); }} onBlur={() => setAddressFocused(false)} onKeyDown={(event) => { if (isEscapeKey(event)) { event.stopPropagation(); setAddressFocused(false); event.currentTarget.blur(); } }} />
       </form>
       {bot ? null : (
-        <TooltipProvider>
-          <Tooltip
-            content={
-              grabActive ? (
-                <span className="inline-flex items-center gap-1.5">
-                  Stop grabbing <Kbd>Esc</Kbd>
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5">
-                  Grab element <Kbd>{grabShortcutLabel}</Kbd>
-                </span>
-              )
-            }
+        <Tooltip
+          content={
+            grabActive ? (
+              <span className="inline-flex items-center gap-1.5">
+                Stop grabbing <Kbd>Esc</Kbd>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5">
+                Grab element <Kbd>{grabShortcutLabel}</Kbd>
+              </span>
+            )
+          }
+        >
+          <Button
+            ref={grabButtonRef}
+            variant="transparent"
+            size="small"
+            iconOnly
+            className={cn(grabActive && "bg-list-selection text-accent-text hover:bg-list-selection")}
+            aria-label={grabActive ? "Stop grabbing" : "Grab element"}
+            aria-pressed={grabActive}
+            aria-keyshortcuts={grabAriaShortcut}
+            disabled={!ready}
+            onClick={() => void toggleGrab("toolbar")}
           >
-            <Button
-              ref={grabButtonRef}
-              variant="transparent"
-              size="small"
-              iconOnly
-              className={cn(grabActive && "bg-list-selection text-accent-text hover:bg-list-selection")}
-              aria-label={grabActive ? "Stop grabbing" : "Grab element"}
-              aria-pressed={grabActive}
-              aria-keyshortcuts={grabAriaShortcut}
-              disabled={!ready}
-              onClick={() => void toggleGrab("toolbar")}
-            >
-              <MousePointer2 className="size-4" fill={grabActive ? "currentColor" : "none"} />
-            </Button>
-          </Tooltip>
-        </TooltipProvider>
+            <MousePointer2 className="size-4" fill={grabActive ? "currentColor" : "none"} />
+          </Button>
+        </Tooltip>
       )}
       {bot ? null : <Button ref={annotateButtonRef} variant={pickerActive || annotation ? "muted" : "transparent"} size="small" iconOnly aria-label={pickerActive || annotation ? "Cancel annotation" : "Annotate"} aria-pressed={pickerActive || Boolean(annotation)} aria-keyshortcuts="Meta+." title="Annotate ⌘." disabled={!ready} onClick={() => void annotate()}><MessageCirclePlus /></Button>}
       {integratedTabs && tab && (tab.audible || tab.muted) ? <Button variant="transparent" size="small" iconOnly aria-label={tab.muted ? "Unmute tab" : "Mute tab"} onClick={() => void run({ action: "mute", tabId: tab.id, muted: !tab.muted })}>{tab.muted ? <VolumeX /> : <Volume2 />}</Button> : null}
       <BrowserMoreMenu scope={menuOwner} bot={bot} tab={tab} state={visibleState} run={run} onCapture={capture} onSettings={() => setSettingsOpen(true)} onDock={onDock} />
     </div>
+    {tab?.loading ? <Progress indeterminate label="Loading page" className="h-0.5 rounded-none" /> : null}
     {tab?.viewport.mode === "responsive" ? <BrowserDeviceToolbar tab={tab} run={run} /> : null}
     {grabActive ? (
       <div className="browser-picker-status flex items-center justify-between gap-2" role="status">
@@ -530,7 +530,7 @@ function BrowserFavicon({ src }: { src?: string }) {
 export function BrowserEmptyState({ state, loadFailed = false, onRetryLoad, onOpen, run, bot = false, agentName }: { state: BrowserState | null; loadFailed?: boolean; onRetryLoad?: () => void; onOpen: (url: string) => void; run: RunCommand; bot?: boolean; agentName?: string }) {
   // The error itself is announced by the panel's alert strip; this replaces the endless spinner with a way out.
   if (!state && loadFailed) return <div className="browser-empty"><Globe aria-hidden="true" /><Text variant="strong">Couldn’t open the browser</Text>{onRetryLoad ? <Button size="small" onClick={onRetryLoad}>Try again</Button> : null}</div>;
-  if (!state) return <div className="browser-empty"><Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /><Text color="secondary" role="status">Opening browser…</Text></div>;
+  if (!state) return <div className="browser-empty"><AidenActivityMark mark="helix-twist" size={18} active /><Text color="secondary" role="status">Opening browser…</Text></div>;
   // A Bot's browser keeps its own sign-ins: the person's history and local servers don't belong here.
   if (bot) return <div className="browser-empty"><Globe aria-hidden="true" /><Text variant="strong">No page open</Text><p>{agentName ?? "The Bot"} opens pages here, with its own sign-ins. You can also enter a URL above.</p></div>;
   const history = state.history.slice(0, 10);
@@ -601,12 +601,20 @@ export function BrowserDeviceToolbar({ tab, run }: { tab: BrowserTab; run: RunCo
     if (viewport) apply(viewport);
   };
   return <div className="browser-device-toolbar" role="group" aria-label="Browser device toolbar">
-    <select className="browser-select" aria-label="Browser device preset" value={tab.viewport.deviceName ?? "responsive"} onChange={(event) => {
-      const preset = BROWSER_DEVICE_PRESETS.find(([label]) => label === event.target.value);
+    <Select value={tab.viewport.deviceName ?? "responsive"} onValueChange={(value) => {
+      const preset = BROWSER_DEVICE_PRESETS.find(([label]) => label === value);
       apply(preset ? { mode: "responsive", deviceName: preset[0], width: preset[1], height: preset[2], ratioLocked: tab.viewport.ratioLocked } : { ...tab.viewport, deviceName: undefined });
-    }}><option value="responsive">Responsive</option>{BROWSER_DEVICE_PRESETS.map(([label, presetWidth, presetHeight]) => <option key={label} value={label}>{label} ({presetWidth} × {presetHeight})</option>)}</select>
-    <input aria-label="Viewport width" type="number" min={240} max={3840} value={width} aria-invalid={!valid} onChange={(event) => setWidth(event.target.value)} onBlur={() => commitSize("width")} onKeyDown={(event) => { if (event.key === "Enter") commitSize("width"); }} /><span>×</span>
-    <input aria-label="Viewport height" type="number" min={240} max={3840} value={height} aria-invalid={!valid} onChange={(event) => setHeight(event.target.value)} onBlur={() => commitSize("height")} onKeyDown={(event) => { if (event.key === "Enter") commitSize("height"); }} />
+    }}>
+      <SelectTrigger aria-label="Browser device preset" className="h-7 w-44">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="responsive">Responsive</SelectItem>
+        {BROWSER_DEVICE_PRESETS.map(([label, presetWidth, presetHeight]) => <SelectItem key={label} value={label}>{label} ({presetWidth} × {presetHeight})</SelectItem>)}
+      </SelectContent>
+    </Select>
+    <Input aria-label="Viewport width" type="number" min={240} max={3840} value={width} aria-invalid={!valid} className="h-7 w-18 px-2" onChange={(event) => setWidth(event.target.value)} onBlur={() => commitSize("width")} onKeyDown={(event) => { if (event.key === "Enter") commitSize("width"); }} /><span>×</span>
+    <Input aria-label="Viewport height" type="number" min={240} max={3840} value={height} aria-invalid={!valid} className="h-7 w-18 px-2" onChange={(event) => setHeight(event.target.value)} onBlur={() => commitSize("height")} onKeyDown={(event) => { if (event.key === "Enter") commitSize("height"); }} />
     <Button variant="transparent" size="small" iconOnly aria-label={tab.viewport.ratioLocked ? "Unlock viewport aspect ratio" : "Lock viewport aspect ratio"} aria-pressed={tab.viewport.ratioLocked ?? false} onClick={() => apply({ ...tab.viewport, ratioLocked: !tab.viewport.ratioLocked })}>{tab.viewport.ratioLocked ? <Link2 /> : <Unlink2 />}</Button>
     <Button variant="transparent" size="small" iconOnly aria-label="Rotate viewport" onClick={() => apply({ ...tab.viewport, width: tab.viewport.height, height: tab.viewport.width })}><RotateCw /></Button>
     <Button variant="transparent" size="small" iconOnly aria-label="Close device toolbar" onClick={() => apply({ ...tab.viewport, mode: "fill" })}><X /></Button>

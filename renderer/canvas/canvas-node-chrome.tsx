@@ -32,13 +32,20 @@ export function CanvasNodeChrome({
       className={cn(
         "flex min-w-40 flex-col overflow-visible rounded-button bg-popover shadow-control",
         flush && "h-full w-full min-w-0 overflow-hidden",
-        selected && !tint && "bg-list-selection",
       )}
-      style={tint ? { background: tint } : undefined}
+      style={
+        tint || selected
+          ? {
+              background: selected
+                ? `linear-gradient(var(--surface-list-selection), var(--surface-list-selection)), ${tint ?? "var(--surface-popover)"}`
+                : tint,
+            }
+          : undefined
+      }
     >
       <div data-canvas-chrome-header className="flex min-h-9 items-center gap-2 px-3">
-        {titleSlot ?? <span className="min-w-0 flex-1 truncate text-strong text-primary">{title}</span>}
-        {status ? <span className="shrink-0 text-secondary">{status}</span> : null}
+        {titleSlot ?? <span className="min-w-0 flex-1 truncate font-medium text-strong text-primary">{title}</span>}
+        {status ? <span className="shrink-0 text-small text-secondary tabular-nums">{status}</span> : null}
         {toolbar ? <div className="nodrag flex shrink-0 items-center gap-1">{toolbar}</div> : null}
       </div>
       <div className={cn("min-h-0 flex-1", !flush && "px-3 pb-3")}>{children}</div>

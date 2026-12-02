@@ -80,11 +80,11 @@ function languageFallbackCaption(model: LocalVoiceModel, intent: string): string
 
 export function VoiceSettings() {
   return (
-    <div className="flex flex-col gap-6">
+    <>
       <VoiceInputSettings />
       <DictationShortcutSettings />
       <DictationDictionarySettings />
-    </div>
+    </>
   );
 }
 
@@ -244,7 +244,7 @@ export function VoiceInputSettings() {
   };
 
   return (
-    <div className="flex flex-col gap-6">
+    <>
       <FieldSet title="Use your voice">
         <Field
           label="Where should your voice be processed?"
@@ -393,6 +393,6 @@ export function VoiceInputSettings() {
           }}
         />
       ) : null}
-    </div>
+    </>
   );
 }

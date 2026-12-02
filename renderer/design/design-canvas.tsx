@@ -96,7 +96,7 @@ export default function DesignCanvas({ chatId }: { chatId: string }) {
           />
         ) : (
           <div role="status" aria-label="Loading canvas">
-            <div aria-hidden className="h-24 w-40 animate-pulse rounded-button bg-control motion-reduce:animate-none" />
+            <div aria-hidden className="h-24 w-40 rounded-button bg-control motion-safe:animate-pulse" />
           </div>
         )}
       </div>
@@ -1150,7 +1150,7 @@ function LoadedDesignCanvas({
         data-presenting={presentation ? (presentation.single ? "frame" : "page") : undefined}
         className={
           presentation
-            ? "design-presenting fixed inset-0 z-[70] bg-background"
+            ? "design-presenting fixed inset-0 z-[45] bg-background"
             : comments.active
               ? "design-commenting h-full min-w-0 flex-1"
               : drawTool
@@ -1214,7 +1214,7 @@ function LoadedDesignCanvas({
               <div
                 role="toolbar"
                 aria-label="Canvas view"
-                className="glass-surface flex items-center gap-0.5 rounded-button p-1 shadow-control"
+                className="glass-surface squircle-control flex items-center gap-0.5 rounded-button p-1 shadow-control"
               >
                 <DesignPresentButton onPresent={() => present(null)} />
                 <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />

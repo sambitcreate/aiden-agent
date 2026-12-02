@@ -75,19 +75,38 @@ function drawRibbon(
   const core = context.createLinearGradient(0, 0, width, 0);
   palette.forEach((color, index) => core.addColorStop(index / Math.max(1, palette.length - 1), color));
   for (const strand of STRANDS) {
+    const baseAlpha = strand.alpha * (dim ? 0.5 : 1);
+    const strokeStyle = strand.color < 0 ? core : (palette[strand.color % palette.length] ?? palette[0]!);
+    const traceStrand = () => {
+      context.beginPath();
+      for (let x = 0; x <= width; x += 4) {
+        const y = strandY(strand, x, width, mid, amplitude, time);
+        if (x === 0) context.moveTo(x, y);
+        else context.lineTo(x, y);
+      }
+      context.stroke();
+    };
     context.save();
-    context.globalAlpha = strand.alpha * (dim ? 0.5 : 1);
-    context.filter = strand.blur > 0 ? `blur(${strand.blur}px)` : "none";
-    context.strokeStyle = strand.color < 0 ? core : (palette[strand.color % palette.length] ?? palette[0]!);
-    context.lineWidth = strand.width;
+    context.strokeStyle = strokeStyle;
     context.lineCap = "round";
-    context.beginPath();
-    for (let x = 0; x <= width; x += 4) {
-      const y = strandY(strand, x, width, mid, amplitude, time);
-      if (x === 0) context.moveTo(x, y);
-      else context.lineTo(x, y);
+    // Approximate soft glow with layered low-alpha strokes instead of per-frame
+    // canvas `context.filter = "blur(...)"`, which triggers a full CPU readback
+    // and Gaussian blur every animation frame.
+    if (strand.blur > 0) {
+      context.globalAlpha = baseAlpha * 0.2;
+      context.lineWidth = strand.width + strand.blur * 2.2;
+      traceStrand();
+      context.globalAlpha = baseAlpha * 0.38;
+      context.lineWidth = strand.width + strand.blur;
+      traceStrand();
+      context.globalAlpha = baseAlpha * 0.82;
+      context.lineWidth = strand.width;
+      traceStrand();
+    } else {
+      context.globalAlpha = baseAlpha;
+      context.lineWidth = strand.width;
+      traceStrand();
     }
-    context.stroke();
     context.restore();
   }
   // Fade both ends into the pill.
@@ -142,46 +161,66 @@ export function LiveRibbonWave({
     canvas.height = Math.round(height * scale);
     context.setTransform(scale, 0, 0, scale, 0, 0);
     let palette = ribbonPalette(canvas, colors);
-    // A theme or accent change swaps the CSS tokens without changing props.
-    const onAppearance = () => {
-      palette = ribbonPalette(canvas, colors);
-      if (prefersReducedMotion()) still();
-    };
-    window.addEventListener(APPEARANCE_CHANGE_EVENT, onAppearance);
     const dim = motion === "thinking" || motion === "waiting";
     const still = () =>
       // One complete still pose; only the words around it change.
       drawRibbon(context, width, height, liveRibbonAmplitude(motion, 0.4), 0, palette, dim);
     let frame = 0;
-    let recheck: ReturnType<typeof setTimeout> | null = null;
     let smoothed = 0;
     const started = performance.now();
     // Thinking drifts slowly; voices move at full pace.
     const pace = motion === "thinking" || motion === "waiting" ? 0.35 : 1.6;
+    const cancelLoop = () => {
+      if (frame) {
+        window.cancelAnimationFrame(frame);
+        frame = 0;
+      }
+    };
     const draw = (now: number) => {
       frame = 0;
       if (prefersReducedMotion()) {
         still();
-        // Reduce Motion can be switched off mid-session; look again later.
-        recheck = setTimeout(() => {
-          recheck = null;
-          frame = window.requestAnimationFrame(draw);
-        }, 1_000);
         return;
       }
-      if (document.visibilityState !== "hidden") {
-        const target = levelRef.current();
-        smoothed += (target - smoothed) * (target > smoothed ? 0.35 : 0.12);
-        drawRibbon(context, width, height, liveRibbonAmplitude(motion, smoothed), ((now - started) / 1_000) * pace, palette, dim);
-      }
+      if (document.visibilityState === "hidden") return;
+      const target = levelRef.current();
+      smoothed += (target - smoothed) * (target > smoothed ? 0.35 : 0.12);
+      drawRibbon(context, width, height, liveRibbonAmplitude(motion, smoothed), ((now - started) / 1_000) * pace, palette, dim);
       frame = window.requestAnimationFrame(draw);
     };
-    if (prefersReducedMotion()) still();
-    frame = window.requestAnimationFrame(draw);
+    const syncLoop = () => {
+      if (prefersReducedMotion()) {
+        cancelLoop();
+        still();
+        return;
+      }
+      if (document.visibilityState === "hidden") {
+        cancelLoop();
+        return;
+      }
+      if (!frame) frame = window.requestAnimationFrame(draw);
+    };
+    // A theme, accent, or Reduce Motion change swaps tokens or pauses motion without polling.
+    const onAppearance = () => {
+      palette = ribbonPalette(canvas, colors);
+      syncLoop();
+    };
+    window.addEventListener(APPEARANCE_CHANGE_EVENT, onAppearance);
+    document.addEventListener("visibilitychange", syncLoop);
+    let observer: MutationObserver | null = null;
+    if (typeof MutationObserver !== "undefined") {
+      observer = new MutationObserver(syncLoop);
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-reduce-motion"],
+      });
+    }
+    syncLoop();
     return () => {
       window.removeEventListener(APPEARANCE_CHANGE_EVENT, onAppearance);
-      window.cancelAnimationFrame(frame);
-      if (recheck) clearTimeout(recheck);
+      document.removeEventListener("visibilitychange", syncLoop);
+      observer?.disconnect();
+      cancelLoop();
     };
   }, [colors, height, motion, width]);
 

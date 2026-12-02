@@ -22,6 +22,7 @@ import {
 } from "../components/ui";
 import { applyBotBubbleChange, botBubblesApi } from "../lib/bot-bubbles-api";
 import { useBotCanonicalPhoto } from "../lib/bot-canonical-photo-cache";
+import { hasOpenLayer } from "../lib/layer-stack";
 import { pauseWhenUnseen } from "../lib/offscreen-pause";
 import { userFacingErrorMessage } from "../lib/ipc-error";
 import { DEFAULT_BOT_AVATAR } from "../shared/bots";
@@ -201,7 +202,7 @@ export function BotBubbleHeads({
   React.useEffect(() => {
     const onMove = (event: MouseEvent) => {
       pointer.current = { x: event.clientX, y: event.clientY };
-      if (gesture.current?.moved || document.querySelector('[role="menu"]'))
+      if (gesture.current?.moved || hasOpenLayer((layer) => layer.kind === "menu"))
         return setInteractive(true);
       const target = event.target instanceof Element ? event.target : null;
       setInteractive(Boolean(target?.closest(BOT_BUBBLE_HIT_SELECTOR)));
@@ -481,7 +482,7 @@ export function BotBubbleHeads({
     const at = pointer.current;
     if (!at || gesture.current || typeof document.elementFromPoint !== "function")
       return;
-    if (document.querySelector('[role="menu"]')) return;
+    if (hasOpenLayer((layer) => layer.kind === "menu")) return;
     const under = document.elementFromPoint(at.x, at.y);
     setInteractive(Boolean(under?.closest(BOT_BUBBLE_HIT_SELECTOR)));
   }, [openBotId, leavingBotId, setInteractive]);

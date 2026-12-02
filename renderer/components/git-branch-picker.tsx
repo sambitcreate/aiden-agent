@@ -7,7 +7,9 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  Badge,
   Button,
+  Callout,
   Command,
   CommandEmpty,
   CommandInput,
@@ -305,12 +307,12 @@ export function GitBranchPicker({
             disabled={disabled}
             aria-label={`Branch ${current}${currentSummary ? `, ${currentSummary}` : ""}`}
             title={disabledReason ?? (currentSummary ? `${current} · ${currentSummary}` : current)}
-            className="grid min-h-9 w-full grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-control px-2.5 text-left outline-none transition-colors duration-150 ease-out hover:bg-list-hover active:bg-list-selection focus-visible:bg-list-selection focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45"
+            className="grid min-h-9 w-full grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-control px-2.5 text-left outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover active:bg-list-selection focus-visible:bg-list-selection disabled:pointer-events-none disabled:opacity-45"
           >
             <GitBranch className="size-4.5 text-secondary" aria-hidden="true" />
             <span className="min-w-0 truncate text-regular text-primary">{current}</span>
             <span className="flex min-w-0 items-center gap-1.5 text-small text-tertiary">
-              {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : null}
+              {busy ? <Loader2 className="size-3.5 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
               {currentSummary ? <span className="max-w-52 truncate">{currentSummary}</span> : null}
               <ChevronDown className="size-4 shrink-0" aria-hidden="true" />
             </span>
@@ -345,13 +347,15 @@ export function GitBranchPicker({
             )}
             <span className="min-w-0 truncate text-small">{chip.label}</span>
             {chip.changes > 0 ? (
-              <span
+              <Badge
+                color="warning"
+                size="compact"
                 data-changes-badge
                 aria-hidden="true"
-                className="inline-flex h-4 shrink-0 items-center rounded-full bg-status-warning-surface px-1.5 text-mini font-medium tabular-nums text-status-warning"
+                className="min-h-4 py-0 tabular-nums"
               >
                 {chip.changes}
-              </span>
+              </Badge>
             ) : null}
           </Button>
         )}
@@ -424,7 +428,7 @@ export function GitBranchPicker({
                 disabled={busy || !newName.trim() || unborn}
                 aria-busy={busy}
               >
-                {busy ? <Loader2 className="size-4 animate-spin" /> : null}
+                {busy ? <Loader2 className="size-4 motion-safe:animate-spin motion-reduce:animate-none" /> : null}
                 {busy ? creatingLabel : createMode === "worktree" ? "Create workspace" : "Create"}
               </Button>
             </div>
@@ -447,8 +451,9 @@ export function GitBranchPicker({
               </Text>
             </div>
             {draftDirty ? (
-              <div
-                className="mx-2 mt-2 flex flex-col items-start gap-1.5 rounded-control bg-status-warning-surface px-2.5 py-2 text-small text-status-warning"
+              <Callout
+                color="warning"
+                className="mx-2 mt-2 items-start gap-1.5 rounded-control px-2.5 py-2 text-small"
                 data-dirty-checkout-note
               >
                 <span>
@@ -465,11 +470,12 @@ export function GitBranchPicker({
                     Use a new worktree instead
                   </Button>
                 ) : null}
-              </div>
+              </Callout>
             ) : null}
             {branches.error ? (
-              <div
-                className="mx-2 mt-2 flex items-center justify-between gap-2 rounded-control bg-status-red-surface px-2 py-1.5 text-small text-status-red"
+              <Callout
+                color="red"
+                className="mx-2 mt-2 flex-row items-center justify-between gap-2 rounded-control px-2 py-1.5 text-small"
                 role="status"
               >
                 <span className="min-w-0">
@@ -477,14 +483,16 @@ export function GitBranchPicker({
                     ? "Refresh failed. Showing known branches."
                     : "Branches are unavailable."}
                 </span>
-                <button
+                <Button
                   type="button"
+                  variant="transparent"
+                  size="small"
                   onClick={() => void branches.refetch()}
-                  className="shrink-0 rounded-control px-1.5 py-0.5 text-small-strong outline-none hover:bg-status-red-surface focus-visible:bg-list-selection focus-visible:outline-none"
+                  className="shrink-0 text-status-red"
                 >
                   Try again
-                </button>
-              </div>
+                </Button>
+              </Callout>
             ) : null}
             <CommandList>
               <CommandEmpty>

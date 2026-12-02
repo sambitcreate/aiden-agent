@@ -71,7 +71,7 @@ export function ContextStatus({
         className,
       )}
     >
-      <span aria-hidden="true" className="mt-[0.45em] size-1.5 shrink-0 rounded-full bg-current" />
+      <span aria-hidden="true" className="mt-[0.45em] size-1.5 shrink-0 rounded-pill bg-current" />
       <span className="min-w-0">{children}</span>
     </p>
   );
@@ -95,7 +95,7 @@ function CategoryRow({
   return (
     <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 text-regular text-primary">
       <span className="flex min-w-0 items-center gap-2">
-        <span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ background: fill }} />
+        <span aria-hidden="true" className="size-2 shrink-0 rounded-pill" style={{ background: fill }} />
         <span data-legend-label="" className="min-w-0 truncate">
           {label}
         </span>
@@ -104,9 +104,9 @@ function CategoryRow({
         {formatContextTokenCount(tokens)}
         <span className="ml-2 inline-block min-w-[3.2em] text-right text-secondary">{ofWindow}</span>
       </span>
-      <span aria-hidden="true" className="col-span-2 h-1 overflow-hidden rounded-full bg-control">
+      <span aria-hidden="true" className="col-span-2 h-1 overflow-hidden rounded-pill bg-control">
         <span
-          className="block h-full rounded-full transition-[width] duration-(--motion-large-duration) ease-standard motion-reduce:transition-none"
+          className="block h-full rounded-pill transition-[width] duration-(--motion-large-duration) ease-standard motion-reduce:transition-none"
           style={{ width: `${Math.max(1.5, share * 100)}%`, background: fill }}
         />
       </span>
@@ -127,7 +127,7 @@ function QuietRow({
 }) {
   return (
     <li className="flex items-center gap-2 text-small text-tertiary">
-      <span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={swatch} />
+      <span aria-hidden="true" className="size-2 shrink-0 rounded-pill" style={swatch} />
       <span data-legend-label="" className="min-w-0 truncate">
         {label}
       </span>
@@ -182,9 +182,9 @@ export function PromptCacheTimer({ cache, initialNow }: { cache: PromptCacheWind
           {lapsed ? "Likely expired" : `${cacheTimeLeft(remaining)} left`}
         </span>
       </div>
-      <span aria-hidden="true" className="h-1 overflow-hidden rounded-full bg-control">
+      <span aria-hidden="true" className="h-1 overflow-hidden rounded-pill bg-control">
         <span
-          className={cn("block h-full rounded-full", low ? "bg-support-warning" : "bg-accent")}
+          className={cn("block h-full rounded-pill", low ? "bg-support-warning" : "bg-fill-accent")}
           style={{ width: `${(remaining / cache.ttlMs) * 100}%` }}
         />
       </span>
@@ -208,7 +208,7 @@ function DeferredFold({ deferred }: { deferred: DeferredContextCategory }) {
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
         onClick={() => setOpen((value) => !value)}
-        className="-mx-2.5 mt-1.5 flex min-h-8 w-[calc(100%+1.25rem)] items-center gap-2 rounded-control px-2.5 text-left text-regular text-secondary outline-none transition-colors duration-150 ease-out hover:bg-list-hover hover:text-primary focus-visible:bg-list-selection focus-visible:text-primary motion-reduce:transition-none"
+        className="-mx-2.5 mt-1.5 flex min-h-8 w-[calc(100%+1.25rem)] items-center gap-2 rounded-control px-2.5 text-left text-regular text-secondary outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary focus-visible:bg-list-selection focus-visible:text-primary motion-reduce:transition-none"
       >
         <ChevronRight
           aria-hidden="true"

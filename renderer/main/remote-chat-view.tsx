@@ -1,7 +1,7 @@
 import * as React from "react";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { GitFork, Info, Loader2, MessageCircleQuestion, MoreHorizontal, TriangleAlert } from "lucide-react";
+import { GitFork, Info, MessageCircleQuestion, MoreHorizontal, TriangleAlert } from "lucide-react";
 import { AskUserQuestionComposer } from "../components/ask-user-question-composer";
 import { ApprovalIcon, ChatApprovalCard, approvalHeadline, type ChatApprovalDecisionOptions } from "../components/chat-approval-card";
 import { Composer, type ComposerSkillCatalog } from "../components/composer";
@@ -15,6 +15,7 @@ import { RemoteHostChip, RemoteHostStatusRow } from "../components/sidebar-remot
 import {
   AlertDialog,
   Button,
+  Callout,
   Dialog,
   DropdownMenu,
   DropdownMenuContent,
@@ -251,10 +252,10 @@ function ReadOnlyQuestionCard({ prompt, reason }: { prompt: AskUserQuestionPromp
     <section
       aria-labelledby={titleId}
       data-remote-question={prompt.promptId}
-      className="rounded-card bg-popover p-3 shadow-popover"
+      className="composer-shell bg-popover p-4 shadow-composer"
     >
-      <div className="flex items-start gap-2.5">
-        <span className="grid size-8 shrink-0 place-items-center rounded-full bg-status-warning-surface text-status-warning">
+      <div className="flex items-start gap-3">
+        <span className="approval-icon-tile grid size-9 shrink-0 place-items-center bg-status-warning-surface text-status-warning">
           <MessageCircleQuestion className="size-4" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
@@ -288,13 +289,10 @@ function ControlNotice({
 } & React.HTMLAttributes<HTMLDivElement>) {
   const Icon = tone === "warning" ? TriangleAlert : Info;
   return (
-    <div
+    <Callout
       {...rest}
-      className={
-        tone === "warning"
-          ? "flex items-start gap-2.5 rounded-card bg-status-warning-surface p-3"
-          : "flex items-start gap-2.5 rounded-card bg-popover p-3 shadow-popover"
-      }
+      color={tone === "warning" ? "warning" : "gray"}
+      className="flex-row items-start gap-2.5"
     >
       <Icon
         className={tone === "warning" ? "mt-0.5 size-4 shrink-0 text-status-warning" : "mt-0.5 size-4 shrink-0 text-secondary"}
@@ -302,7 +300,7 @@ function ControlNotice({
       />
       <div className="min-w-0 flex-1">{children}</div>
       {actions ? <div className="flex shrink-0 items-center gap-1.5">{actions}</div> : null}
-    </div>
+    </Callout>
   );
 }
 
@@ -710,7 +708,7 @@ export function RemoteChatPane({
                 {lineage.sourceTitle !== undefined && onOpenChat ? (
                   <button
                     type="button"
-                    className="min-w-0 truncate rounded-control text-left outline-none hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                    className="no-squircle min-w-0 truncate rounded-control text-left outline-none hover:text-primary"
                     onClick={() => onOpenChat(lineage.forkedFrom.chatId)}
                   >
                     {forkedFromLabel(lineage.sourceTitle)}
@@ -858,7 +856,6 @@ export function RemoteChatPane({
                         disabled={!unresolved.retryAllowed || unresolved.retrying || refusal(unresolved.kind === "submitInput" ? "steer" : unresolved.kind) !== null}
                         onClick={retry}
                       >
-                        {unresolved.retrying ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : null}
                         Retry
                       </Button>
                     </>
@@ -989,10 +986,11 @@ export function RemoteChatPane({
         }
       >
         {loading ? (
-          <div className="flex min-h-full items-center justify-center" aria-label="Loading conversation">
-            <Text variant="small" color="secondary">
-              Loading…
-            </Text>
+          <div role="status" className="aiden-dock-inset chat-content-column flex min-h-full flex-col justify-center gap-4 py-8" aria-label="Loading conversation">
+            <div className="ml-auto h-9 w-48 rounded-card bg-well motion-safe:animate-pulse" />
+            <div className="h-16 w-72 max-w-full rounded-card bg-well motion-safe:animate-pulse" />
+            <div className="ml-auto h-9 w-36 rounded-card bg-well motion-safe:animate-pulse" />
+            <span className="sr-only">Loading…</span>
           </div>
         ) : !snapshot.loaded && !hasLiveContent ? (
           <div className="flex min-h-full items-center justify-center">
@@ -1013,7 +1011,6 @@ export function RemoteChatPane({
                   onClick={onLoadOlder}
                   data-remote-load-older="true"
                 >
-                  {snapshot.loadingOlder ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : null}
                   Load older messages
                 </Button>
               </div>
@@ -1355,10 +1352,10 @@ export function RemoteChatRoute({ hostId, chatId, onManage, onRemoved, onOpenCha
   // A direct open or refresh mounts before the sidebar has read the paired hosts.
   if (list.isPending) {
     return (
-      <div className="flex h-full min-h-0 items-center justify-center" aria-label="Loading conversation">
-        <Text variant="small" color="secondary">
-          Loading…
-        </Text>
+      <div role="status" className="aiden-dock-inset chat-content-column flex h-full min-h-0 flex-col justify-center gap-4 py-8" aria-label="Loading conversation">
+        <div className="ml-auto h-9 w-48 rounded-card bg-well motion-safe:animate-pulse" />
+        <div className="h-16 w-72 max-w-full rounded-card bg-well motion-safe:animate-pulse" />
+        <span className="sr-only">Loading…</span>
       </div>
     );
   }

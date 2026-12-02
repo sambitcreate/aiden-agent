@@ -109,7 +109,7 @@ function RosterNode({
             <ChevronRight
               aria-hidden="true"
               className={cn(
-                "size-3.5 transition-transform duration-150 ease-out motion-reduce:transition-none",
+                "size-3.5 transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none",
                 expanded && "rotate-90",
               )}
             />
@@ -134,7 +134,7 @@ function RosterNode({
           onKeyDown={(event) => onKeyDown(event, run.runId)}
           onClick={(event) => onSelect(run.runId, event.currentTarget)}
           className={cn(
-            "mr-1 flex min-w-0 flex-1 items-center gap-2 rounded-control px-2 py-2 text-left outline-none transition-colors duration-150 ease-out hover:bg-list-hover focus-visible:bg-list-selection active:bg-list-selection motion-reduce:transition-none",
+            "mr-1 flex min-w-0 flex-1 items-center gap-2 rounded-control px-2 py-2 text-left outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover focus-visible:bg-list-selection active:bg-list-selection motion-reduce:transition-none",
             selected && "bg-list-selection",
           )}
         >

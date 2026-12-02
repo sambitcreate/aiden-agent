@@ -4,7 +4,8 @@
 // generating/playing turns the button into stop/cancel, and a second click
 // always stops rather than cycling through hidden modes.
 
-import { Loader2, Pause, Play, Square, Volume2 } from "lucide-react";
+import { Pause, Play, Square, Volume2 } from "lucide-react";
+import { AidenActivityMark } from "./aiden-activity-mark";
 import { cn } from "../lib/ui-utils";
 
 export interface ReadAloudActionProps {
@@ -40,12 +41,7 @@ export function ReadAloudButton({
         }
       : phase === "busy"
         ? {
-            icon: (
-              <Loader2
-                aria-hidden="true"
-                className="size-3.5 animate-spin motion-reduce:animate-none"
-              />
-            ),
+            icon: <AidenActivityMark mark="quad-shuffle" size={14} className="shrink-0" />,
             label: "Cancel speech generation",
             action: onStop,
           }
@@ -87,7 +83,7 @@ export function ReadAloudButton({
         data-read-aloud-phase={phase}
         className={cn(
           "inline-flex items-center gap-1 squircle-control px-1.5 py-1 text-tertiary",
-          "transition-[background-color,box-shadow,color] duration-150 ease-out hover:bg-list-hover hover:text-secondary active:bg-list-selection focus-visible:bg-list-selection focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none",
+          "transition-[background-color,box-shadow,color] duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-secondary active:bg-list-selection focus-visible:bg-list-selection focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none",
           active && "text-secondary",
           className,
         )}
@@ -106,7 +102,7 @@ export function ReadAloudButton({
           data-active={active}
           className={cn(
             "inline-flex items-center gap-1 squircle-control px-1.5 py-1 text-tertiary",
-            "transition-[background-color,box-shadow,color] duration-150 ease-out hover:bg-list-hover hover:text-secondary active:bg-list-selection focus-visible:bg-list-selection focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none",
+            "transition-[background-color,box-shadow,color] duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-secondary active:bg-list-selection focus-visible:bg-list-selection focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none",
             className,
           )}
         >
@@ -121,7 +117,7 @@ export function ReadAloudButton({
           title="Stop reading aloud"
           data-active={active}
           className={cn(
-            "squircle-control px-1.5 py-1 text-tertiary hover:bg-list-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+            "squircle-control px-1.5 py-1 text-tertiary transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-secondary active:bg-list-selection focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
             className,
           )}
         >
@@ -130,7 +126,7 @@ export function ReadAloudButton({
       ) : null}
       {omissionNotice ? <span className="text-mini text-tertiary">{omissionNotice}</span> : null}
       {error ? (
-        <span className="text-mini text-secondary" role="alert">
+        <span className="text-mini text-status-red" role="alert">
           {error}
         </span>
       ) : null}

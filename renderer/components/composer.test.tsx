@@ -129,7 +129,7 @@ test("composer focus tints the whole shell, not only the textarea", () => {
   assert.match(composer, /composer-shell/u);
   assert.match(
     composer,
-    /className="max-h-48 border-0 bg-transparent px-1\.5 outline-none hover:border-transparent focus:border-transparent focus:bg-transparent"/u,
+    /className="max-h-48 border-0 bg-transparent px-1\.5 outline-none focus:bg-transparent"/u,
   );
   assert.match(
     styles,
@@ -137,7 +137,7 @@ test("composer focus tints the whole shell, not only the textarea", () => {
   );
   assert.match(
     styles,
-    /:root :where\(input, textarea\):focus-visible\s*\{\s*outline: none !important;\s*\}/u,
+    /:root :where\(input:not\(\[type="range"\]\):not\(\[type="color"\]\):not\(\[type="checkbox"\]\):not\(\[type="radio"\]\), textarea\):focus-visible\s*\{\s*outline: none !important;\s*\}/u,
   );
   assert.match(
     styles,
@@ -509,4 +509,33 @@ test("arrow keys move between approval choices without changing them; Enter choo
   assert.deepEqual(patches, []);
   fireEvent.keyDown(document.activeElement!, { key: "Enter" });
   assert.deepEqual(patches, [{ approvalMode: null }]);
+});
+
+test("approvals menu ignores stationary post-mount pointer events and opens only on real hover movement", async () => {
+  mountApprovals({ approvalMode: "ask" });
+  await settled();
+  const trigger = await screen.findByRole("button", { name: "Approvals: Ask. Show options." });
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+
+  // Stationary synthetic pointerenter / zero-movement pointermove after reload must not pop open the menu.
+  fireEvent.pointerEnter(trigger.parentElement!);
+  fireEvent.pointerMove(trigger, { clientX: 520, clientY: 750, movementX: 0, movementY: 0 });
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+
+  // Moving the pointer to a new coordinate opens the menu, and leaving closes it.
+  fireEvent.pointerMove(trigger, { clientX: 524, clientY: 750, movementX: 4, movementY: 0 });
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+
+  fireEvent.pointerLeave(trigger.parentElement!);
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+
+  // Keyboard Focus -> Escape while the pointer is outside must not block a subsequent hover.
+  fireEvent.focus(trigger);
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+  fireEvent.keyDown(trigger, { key: "Escape" });
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+
+  fireEvent.pointerEnter(trigger.parentElement!);
+  fireEvent.pointerMove(trigger, { clientX: 526, clientY: 750, movementX: 2, movementY: 0 });
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
 });

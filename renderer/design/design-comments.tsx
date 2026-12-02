@@ -42,6 +42,8 @@ import { commentNumbers, marksFromCanvas, marksOnCanvas, pinPlace, type FrameScr
 import { forgetCommentCrops, publishDesignCommentTray, rememberCommentCrop } from "./comment-tray-store";
 import { DESIGN_DEFAULT_WIDTH } from "./nodes/design-node-context";
 import { isEscapeKey } from "../lib/dismiss-key";
+import { returnFocus } from "../lib/focus-return";
+import { useLayer } from "../lib/layer-stack";
 
 /** How long a page has to answer a pick. */
 const PICK_TIMEOUT_MS = 1500;
@@ -827,7 +829,7 @@ function CommentPin({
         onClick?.();
       }}
       className={cn(
-        "nodrag nopan pointer-events-auto absolute bottom-0 left-0 grid size-7 place-items-center rounded-full rounded-bl-none text-small-strong shadow-control outline-none transition-[transform,opacity] duration-(--motion-duration) ease-standard focus-visible:ring-2 focus-visible:ring-focus-ring",
+        "nodrag nopan pointer-events-auto absolute bottom-0 left-0 grid size-7 place-items-center rounded-full rounded-bl-none text-small-strong shadow-control transition-[transform,opacity] duration-(--motion-duration) ease-standard",
         state === "open" && "bg-fill-accent text-fill-accent-foreground",
         state === "sent" && "bg-control text-primary",
         state === "resolved" && "bg-control text-tertiary",
@@ -870,7 +872,35 @@ function CommentBox({
   const [note, setNote] = React.useState(comment?.note ?? "");
   const [queued, setQueued] = React.useState(comment ? Boolean(comment.queued) : true);
   const editable = !comment || comment.state === "open";
+  const boxRef = React.useRef<HTMLDivElement | null>(null);
   const input = React.useRef<HTMLTextAreaElement | null>(null);
+  const previousFocus = React.useRef<HTMLElement | null>(
+    typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  );
+  const restoreOnUnmount = React.useRef(false);
+  React.useEffect(() => {
+    // Reopening transitions the box into editable mode in place rather than closing it.
+    if (editable) restoreOnUnmount.current = false;
+  }, [editable]);
+  React.useEffect(() => {
+    const target = previousFocus.current;
+    return () => {
+      if (!restoreOnUnmount.current) return;
+      const closing = boxRef.current;
+      requestAnimationFrame(() => returnFocus([target], { closing, preventScroll: true }));
+    };
+  }, []);
+  const close = React.useCallback(() => {
+    restoreOnUnmount.current = true;
+    onClose();
+  }, [onClose]);
+  useLayer(!hidden, "popover", {
+    name: "design-comment",
+    onEscape: (event) => {
+      event.preventDefault();
+      close();
+    },
+  });
   const update = (next: string) => {
     setNote(next);
     onNote?.(next);
@@ -878,15 +908,29 @@ function CommentBox({
   const save = () => {
     const clean = note.trim();
     if (!clean) return;
+    restoreOnUnmount.current = true;
     onSave(clean, queued);
+  };
+  const handleDelete = () => {
+    restoreOnUnmount.current = true;
+    onDelete?.();
+  };
+  const handleResolve = () => {
+    restoreOnUnmount.current = true;
+    onResolve?.();
+  };
+  const handleReopen = () => {
+    restoreOnUnmount.current = true;
+    onReopen?.();
   };
 
   return (
     <div
+      ref={boxRef}
       role="dialog"
       aria-label={comment ? "Comment" : "New comment"}
       className={cn(
-        "nodrag nopan nowheel pointer-events-auto absolute w-72 select-text rounded-button bg-popover p-2 text-primary shadow-composer",
+        "nodrag nopan nowheel pointer-events-auto absolute w-72 select-text rounded-popover bg-popover p-2 text-primary shadow-popover",
         side.left ? "right-2" : "left-9",
         side.up ? "bottom-9" : "top-[-1.75rem]",
         hidden && "invisible",
@@ -898,7 +942,7 @@ function CommentBox({
         if (isEscapeKey(event)) {
           event.preventDefault();
           event.stopPropagation();
-          onClose();
+          close();
         }
       }}
     >
@@ -908,7 +952,7 @@ function CommentBox({
         </span>
         {comment?.state === "sent" ? <span className="shrink-0 text-small text-secondary">Sent to Aiden</span> : null}
         {comment?.state === "resolved" ? <span className="shrink-0 text-small text-secondary">Resolved</span> : null}
-        <Button variant="transparent" size="small" iconOnly aria-label="Close comment" onClick={onClose}>
+        <Button variant="transparent" size="small" iconOnly aria-label="Close comment" onClick={close}>
           <X />
         </Button>
       </div>
@@ -973,7 +1017,7 @@ function CommentBox({
           </>
         ) : null}
         {comment && onDelete ? (
-          <Button variant="transparent" size="small" iconOnly aria-label="Delete comment" onClick={onDelete}>
+          <Button variant="transparent" size="small" iconOnly aria-label="Delete comment" onClick={handleDelete}>
             <Trash2 />
           </Button>
         ) : null}
@@ -986,11 +1030,11 @@ function CommentBox({
             </Button>
           </>
         ) : comment?.state === "sent" ? (
-          <Button variant="filled" size="small" onClick={onResolve}>
+          <Button variant="filled" size="small" onClick={handleResolve}>
             Resolve
           </Button>
         ) : (
-          <Button variant="filled" size="small" onClick={onReopen}>
+          <Button variant="filled" size="small" onClick={handleReopen}>
             Reopen
           </Button>
         )}
@@ -1019,7 +1063,7 @@ function CommentMic({ onText }: { onText(text: string): void }) {
         else if (!busy) void voice.start();
       }}
     >
-      <Mic className={cn(voice.recording && "animate-pulse motion-reduce:animate-none")} />
+      <Mic className={cn(voice.recording && "motion-safe:animate-pulse")} />
     </Button>
   );
 }

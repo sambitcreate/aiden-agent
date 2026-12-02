@@ -655,6 +655,103 @@ function sharedIpcContracts(file, text, filesByPath) {
   return hits;
 }
 
+// Helper: walk string/template literal chunks in renderer source, skipping imports/exports.
+function forEachRendererStringChunk(file, text, visit) {
+  if (!isRendererSource(file)) return;
+  const sourceFile = parse(file, text);
+  walk(sourceFile, (node) => {
+    if (
+      (ts.isStringLiteral(node) ||
+        ts.isNoSubstitutionTemplateLiteral(node) ||
+        ts.isTemplateHead(node) ||
+        ts.isTemplateMiddle(node) ||
+        ts.isTemplateTail(node)) &&
+      !isModuleSpecifier(node)
+    ) {
+      visit(sourceFile, node, node.text);
+    }
+  });
+}
+
+// no-decorative-status-border — AGENTS.md & DESIGN.md: keep status colors in soft semantic fills,
+// labels, and icons; never add decorative colored status borders to badges, alerts, cards, or controls.
+const DECORATIVE_STATUS_BORDER =
+  /^border-(?:[trblxyse]-)?(?:red|status|support|amber|emerald|green|yellow|orange|rose|blue)(?:-|$|\/)/u;
+
+function noDecorativeStatusBorder(file, text) {
+  if (!isRendererSource(file) || !/border-/u.test(text)) return [];
+  const hits = [];
+  forEachRendererStringChunk(file, text, (sourceFile, node, chunk) => {
+    const bad = chunk.split(/\s+/u).find((token) => {
+      if (!token) return false;
+      const parts = splitVariants(token);
+      const utility = parts.pop().replace(/^!|!$/gu, "");
+      return DECORATIVE_STATUS_BORDER.test(utility);
+    });
+    if (bad) {
+      hits.push({
+        line: lineOf(sourceFile, node),
+        message: `uses decorative status border "${bad}"; communicate status with soft semantic fills, labels, or icons instead`,
+      });
+    }
+  });
+  return hits;
+}
+
+// no-stacked-focus-ring — DESIGN.md & styles.css:865: non-text controls inherit one global
+// neutral `2px solid var(--focus-ring)` outline; stacking `focus-visible:ring-*` draws double rings.
+const STACKED_FOCUS_RING_UTILITY = /^ring(?:-(?!0$|none$|transparent$).*|$)/u;
+const isFocusVisibleVariant = (part) =>
+  part === "focus-visible" || part.endsWith("-focus-visible") || part.includes(":focus-visible");
+
+function noStackedFocusRing(file, text) {
+  if (!isRendererSource(file) || !/focus-visible/u.test(text)) return [];
+  const hits = [];
+  forEachRendererStringChunk(file, text, (sourceFile, node, chunk) => {
+    const bad = chunk.split(/\s+/u).find((token) => {
+      if (!token) return false;
+      const parts = splitVariants(token);
+      const utility = parts.pop().replace(/^!|!$/gu, "");
+      return parts.some(isFocusVisibleVariant) && STACKED_FOCUS_RING_UTILITY.test(utility);
+    });
+    if (bad) {
+      hits.push({
+        line: lineOf(sourceFile, node),
+        message: `stacks "${bad}" over the global --focus-ring outline; rely on the shared neutral focus-visible outline instead`,
+      });
+    }
+  });
+  return hits;
+}
+
+// no-raw-color-literal — AGENTS.md & DESIGN.md: use semantic design tokens instead of raw
+// Tailwind color palettes (`bg-white`, `bg-black`, `bg-zinc-*`, `text-gray-*`, `bg-[#...]`, etc.).
+const RAW_COLOR_UTILITY =
+  /^(?:bg|text|border|border-[trblxyse]|ring|ring-offset|outline|divide|fill|stroke|from|via|to|decoration|accent|caret|placeholder)-(?:(?:white|black)(?:$|\/)|(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-(?:50|100|200|300|400|500|600|700|800|900|950)(?:$|\/)|\[(?:#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?|oklch)\([^\]]+\))\])/u;
+
+function noRawColorLiteral(file, text) {
+  if (!isRendererSource(file)) return [];
+  if (!/(?:white|black|slate-|gray-|zinc-|neutral-|stone-|red-|orange-|amber-|yellow-|lime-|green-|emerald-|teal-|cyan-|sky-|blue-|indigo-|violet-|purple-|fuchsia-|pink-|rose-|-\[#|-\[(?:rgba?|hsla?|oklch)\()/u.test(text)) {
+    return [];
+  }
+  const hits = [];
+  forEachRendererStringChunk(file, text, (sourceFile, node, chunk) => {
+    const bad = chunk.split(/\s+/u).find((token) => {
+      if (!token) return false;
+      const parts = splitVariants(token);
+      const utility = parts.pop().replace(/^!|!$/gu, "");
+      return RAW_COLOR_UTILITY.test(utility);
+    });
+    if (bad) {
+      hits.push({
+        line: lineOf(sourceFile, node),
+        message: `uses raw color utility "${bad}"; use Aiden semantic surface, text, or status tokens from renderer/styles.css instead`,
+      });
+    }
+  });
+  return hits;
+}
+
 export const RULES = {
   "no-brain-icon": noBrainIcon,
   "text-input-focus-ring": textInputFocusRing,
@@ -664,6 +761,9 @@ export const RULES = {
   "literal-motion": literalMotion,
   "no-local-structural-guard": noLocalStructuralGuard,
   "shared-ipc-contracts": sharedIpcContracts,
+  "no-decorative-status-border": noDecorativeStatusBorder,
+  "no-stacked-focus-ring": noStackedFocusRing,
+  "no-raw-color-literal": noRawColorLiteral,
 };
 
 // Ends as a line comment, a CSS comment, or a JSX `{/* ... */}` comment.

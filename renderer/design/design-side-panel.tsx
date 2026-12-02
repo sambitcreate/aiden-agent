@@ -259,7 +259,7 @@ function PropertiesTab({
   return (
     <div className="flex flex-col">
       <div className="flex items-center gap-2 py-2">
-        <span className="min-w-0 flex-1 truncate text-strong text-primary">{designItemName(frame)}</span>
+        <span className="min-w-0 flex-1 truncate font-medium text-strong text-primary">{designItemName(frame)}</span>
         {designItemName(frame).toLowerCase() !== designKindName(frame).toLowerCase() ? (
           <span className="shrink-0 text-small text-secondary">{designKindName(frame)}</span>
         ) : null}
@@ -590,11 +590,11 @@ function LayersTab({ doc, selection, onSelect, update, reorder, step }: DesignSi
             pointer.onPointerDown(frame.id, event);
           }}
           className={cn(
-            "group/layer relative flex h-8 items-center gap-1 rounded-control pr-1 text-regular data-dragging:opacity-50",
+            "group/layer relative flex min-h-8 items-center gap-1 rounded-control pr-1 text-regular data-dragging:opacity-50",
             active ? "bg-list-selection" : "hover:bg-list-hover",
             frame.hidden && "text-secondary",
           )}
-          style={{ paddingLeft: 4 + depth * 16 }}
+          style={{ paddingLeft: 4 + Math.min(depth, 6) * 12 }}
         >
           {drop?.id === frame.id ? (
             <span
@@ -617,8 +617,8 @@ function LayersTab({ doc, selection, onSelect, update, reorder, step }: DesignSi
               data-layer-name
               aria-pressed={active}
               aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-              title="Double-click to rename. Drag, or ⌥↑ and ⌥↓, to bring forward or send back."
-              className="min-w-0 flex-1 cursor-default truncate rounded-control px-1 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              title={`${name} — Double-click to rename. Drag, or ⌥↑ and ⌥↓, to bring forward or send back.`}
+              className="min-w-0 flex-1 cursor-default truncate rounded-control px-1 py-1 text-left [--keyboard-focus-offset:-2px]"
               onClick={(event) => {
                 if (event.shiftKey || event.metaKey || event.ctrlKey) {
                   const next = new Set(selection);
@@ -648,7 +648,7 @@ function LayersTab({ doc, selection, onSelect, update, reorder, step }: DesignSi
             aria-label={`${frame.hidden ? "Show" : "Hide"} ${name}`}
             aria-pressed={frame.hidden === true}
             title={frame.hidden ? "Show" : "Hide"}
-            className={cn(!frame.hidden && "opacity-0 group-hover/layer:opacity-100 focus-visible:opacity-100")}
+            className={cn(!frame.hidden && "hidden group-hover/layer:flex group-focus-within/layer:flex")}
             onClick={() => update(frame.id, { hidden: frame.hidden ? undefined : true }, { record: true })}
           >
             {frame.hidden ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
@@ -660,7 +660,7 @@ function LayersTab({ doc, selection, onSelect, update, reorder, step }: DesignSi
             aria-label={`${frame.locked ? "Unlock" : "Lock"} ${name}`}
             aria-pressed={frame.locked === true}
             title={frame.locked ? "Unlock" : "Lock"}
-            className={cn(!frame.locked && "opacity-0 group-hover/layer:opacity-100 focus-visible:opacity-100")}
+            className={cn(!frame.locked && "hidden group-hover/layer:flex group-focus-within/layer:flex")}
             onClick={() => update(frame.id, { locked: frame.locked ? undefined : true }, { record: true })}
           >
             {frame.locked ? <Lock aria-hidden /> : <LockOpen aria-hidden />}
@@ -673,7 +673,7 @@ function LayersTab({ doc, selection, onSelect, update, reorder, step }: DesignSi
             aria-label={`Move ${name}`}
             aria-keyshortcuts="Space ArrowUp ArrowDown Home End Escape"
             title="Drag, or press Space and the arrow keys, to reorder"
-            className="cursor-grab opacity-0 group-hover/layer:opacity-100 focus-visible:opacity-100 data-reorder-held:bg-list-selection data-reorder-held:opacity-100"
+            className="hidden cursor-grab group-hover/layer:flex group-focus-within/layer:flex data-reorder-held:flex data-reorder-held:bg-list-selection"
             {...keyboard.handleProps(frame.id)}
           >
             <GripVertical aria-hidden />
@@ -776,11 +776,11 @@ function HighlightedCode({ code, language }: { code: string; language: string })
   }, [language]);
   const html = React.useMemo(() => highlightCode(code, language), [code, language, grammars]);
   return (
-    <pre aria-label="Code" tabIndex={0} className="overflow-x-auto rounded-lg bg-well p-3 leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+    <pre aria-label="Code" tabIndex={0} className="code-font-sized overflow-x-auto rounded-card bg-well p-3 leading-relaxed [--keyboard-focus-offset:-2px]">
       {html ? (
-        <code className="hljs font-mono text-small" dangerouslySetInnerHTML={{ __html: html }} />
+        <code className="hljs font-mono" dangerouslySetInnerHTML={{ __html: html }} />
       ) : (
-        <code className="hljs font-mono text-small">{code}</code>
+        <code className="hljs font-mono">{code}</code>
       )}
     </pre>
   );

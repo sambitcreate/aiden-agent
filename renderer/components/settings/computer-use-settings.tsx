@@ -20,26 +20,26 @@ import type {
 
 function statusPresentation(status: ComputerUseStatus | undefined, failed: boolean) {
   if (failed) {
-    return { label: "Check failed", color: "red", icon: TriangleAlert, iconClass: "text-red" };
+    return { label: "Check failed", color: "red", icon: TriangleAlert, iconClass: "text-status-red" };
   }
   if (!status) {
-    return { label: "Checking…", color: undefined, icon: Loader2, iconClass: "animate-spin" };
+    return { label: "Checking…", color: undefined, icon: Loader2, iconClass: "motion-safe:animate-spin" };
   }
   if (status.state === "ready") {
-    return { label: "Ready", color: "green", icon: CheckCircle2, iconClass: "text-green" };
+    return { label: "Ready", color: "green", icon: CheckCircle2, iconClass: "text-status-green" };
   }
   if (status.state === "permission_required") {
     return {
       label: "Permission needed",
       color: undefined,
       icon: ShieldAlert,
-      iconClass: "text-support-warning",
+      iconClass: "text-status-warning",
     };
   }
   if (status.state === "disabled") {
     return { label: "Off", color: undefined, icon: ShieldAlert, iconClass: "text-tertiary" };
   }
-  return { label: "Unavailable", color: "red", icon: TriangleAlert, iconClass: "text-red" };
+  return { label: "Unavailable", color: "red", icon: TriangleAlert, iconClass: "text-status-red" };
 }
 
 function AlwaysAllowField() {
@@ -166,7 +166,7 @@ export function ComputerUseSettings() {
   const enabled = pendingEnabled ?? persistedEnabled;
   const statusFailed = statusQuery.isError || refreshError !== null;
   const presentation = refreshing
-    ? { label: "Checking…", color: undefined, icon: Loader2, iconClass: "animate-spin" }
+    ? { label: "Checking…", color: undefined, icon: Loader2, iconClass: "motion-safe:animate-spin" }
     : statusPresentation(status, statusFailed);
   const StatusIcon = presentation.icon;
 
@@ -295,7 +295,7 @@ export function ComputerUseSettings() {
                   title="Check again"
                 >
                   <RefreshCw
-                    className={refreshing || statusQuery.isFetching ? "animate-spin" : undefined}
+                    className={refreshing || statusQuery.isFetching ? "motion-safe:animate-spin" : undefined}
                   />
                 </Button>
               ) : null}
@@ -307,7 +307,7 @@ export function ComputerUseSettings() {
                   onClick={() => void requestPermissions()}
                   disabled={requesting}
                 >
-                  {requesting ? <Loader2 className="animate-spin" /> : <ShieldAlert />}
+                  {requesting ? <Loader2 className="motion-safe:animate-spin" /> : <ShieldAlert />}
                   {requesting ? "Requesting…" : "Open Mac permissions"}
                 </Button>
               </div>

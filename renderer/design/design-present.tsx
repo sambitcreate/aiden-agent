@@ -78,12 +78,13 @@ export function DesignPresentBar({
       <div
         role="toolbar"
         aria-label={single ? "Full window" : "Presentation"}
-        className="glass-surface pointer-events-auto flex max-w-full items-center gap-1 rounded-button p-1 shadow-control"
+        className="glass-surface squircle-control pointer-events-auto flex max-w-full items-center gap-1 rounded-button p-1 shadow-control"
       >
         {single ? null : (
           <Button
             iconOnly
-            variant="transparent"
+            variant="bar"
+            size="small"
             aria-label="Previous frame"
             title="Previous (←)"
             disabled={index === 0}
@@ -92,14 +93,15 @@ export function DesignPresentBar({
             <ChevronLeft aria-hidden />
           </Button>
         )}
-        <span aria-live="polite" className="min-w-0 truncate px-2 text-secondary">
+        <span aria-live="polite" className="min-w-0 truncate px-2 text-small text-secondary tabular-nums">
           {single ? title : `${index + 1} of ${ids.length}`}
           {!single && title ? <span className="text-primary"> · {title}</span> : null}
         </span>
         {single ? null : (
           <Button
             iconOnly
-            variant="transparent"
+            variant="bar"
+            size="small"
             aria-label="Next frame"
             title="Next (→)"
             disabled={index === ids.length - 1}
@@ -108,9 +110,10 @@ export function DesignPresentBar({
             <ChevronRight aria-hidden />
           </Button>
         )}
-        <div aria-hidden className="mx-1 h-5 w-px shrink-0 bg-separator" />
+        <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
         <Button
-          variant="transparent"
+          variant="bar"
+          size="small"
           aria-label={single ? "Close full window" : "Stop presenting"}
           title={single ? "Close (Esc)" : "Stop presenting (Esc)"}
           onClick={onExit}

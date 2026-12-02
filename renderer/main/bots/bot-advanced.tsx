@@ -15,6 +15,7 @@ import { ChevronRight, Link2, RotateCcw, Unlink } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { BotAvatar } from "../../components/bot-avatar";
+import { MatchText } from "../../components/match-text";
 import { MemoryCardIcon } from "../../components/memory-card-icon";
 import {
   Button,
@@ -28,6 +29,7 @@ import {
   Dialog,
   EmptyState,
   Field,
+  FieldRowButton,
   FieldSet,
   Input,
   Popover,
@@ -43,6 +45,8 @@ import {
   toast,
 } from "../../components/ui";
 import { invalidateBotCanonicalPhotos } from "../../lib/bot-canonical-photo-cache";
+import { returnFocus } from "../../lib/focus-return";
+import { rankMatches } from "../../lib/text-match";
 import { botsApi, type BotAccessState } from "../../lib/ipc";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import {
@@ -287,20 +291,34 @@ function DisableToolDialog({ open, onOpenChange, tools, onPick }: {
   tools: readonly BotTool[];
   onPick(tool: BotTool): void;
 }) {
-  const groups = new Map<string, BotTool[]>();
-  for (const tool of tools) groups.set(tool.group, [...(groups.get(tool.group) ?? []), tool]);
+  const [query, setQuery] = React.useState("");
+  React.useEffect(() => {
+    if (!open) setQuery("");
+  }, [open]);
+  const ranked = React.useMemo(
+    () =>
+      rankMatches(tools, query, (tool) => ({
+        title: tool.label,
+        keywords: [tool.group, `${tool.key}:${tool.id}`, ...(tool.description ? [tool.description] : [])],
+      })),
+    [tools, query],
+  );
+  const groups = new Map<string, typeof ranked>();
+  for (const entry of ranked) {
+    groups.set(entry.item.group, [...(groups.get(entry.item.group) ?? []), entry]);
+  }
   return (
     <Dialog open={open} onOpenChange={onOpenChange} title="Disable a tool" description="This Bot won’t use it until you turn it back on." confirmHidden cancelLabel="Cancel">
-      <Command label="Tools" className="rounded-card bg-well">
-        <CommandInput placeholder="Search tools" aria-label="Search tools" />
+      <Command label="Tools" shouldFilter={false} className="rounded-card bg-well">
+        <CommandInput placeholder="Search tools" aria-label="Search tools" value={query} onValueChange={setQuery} />
         <CommandList className="h-[min(260px,calc(100vh-16rem))]">
-          <CommandEmpty>No tool matches.</CommandEmpty>
+          {ranked.length === 0 ? <CommandEmpty>No tool matches.</CommandEmpty> : null}
           {[...groups].map(([group, items]) => (
             <CommandGroup key={group} heading={group}>
-              {items.map((tool) => (
+              {items.map(({ item: tool, ranges }) => (
                 <CommandItem key={`${tool.key}:${tool.id}`} value={`${tool.label} ${tool.group} ${tool.key}:${tool.id}`} onSelect={() => onPick(tool)}>
                   <span className="flex min-w-0 flex-col">
-                    <span className="truncate">{tool.label}</span>
+                    <span className="truncate"><MatchText text={tool.label} ranges={ranges} /></span>
                     {tool.description ? <span className="truncate text-small text-secondary">{tool.description}</span> : null}
                   </span>
                 </CommandItem>
@@ -554,9 +572,6 @@ export function forgetUnsavedBotSettings(): void {
   unsavedDrafts.clear();
 }
 
-const ROW_CLASS =
-  "settings-field relative flex w-full min-w-0 items-center gap-3 p-4 text-left outline-none transition-colors duration-150 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden hover:bg-list-hover focus-visible:bg-list-hover focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none";
-
 /** A row that opens something: a label, an optional quiet value, and a chevron. */
 function ChevronRow({
   label,
@@ -573,16 +588,15 @@ function ChevronRow({
 }) {
   const describedId = React.useId();
   return (
-    <button
-      type="button"
+    <FieldRowButton
       aria-label={label}
       aria-describedby={description || value ? describedId : undefined}
-      className={ROW_CLASS}
+      className="settings-field p-4"
       onClick={onClick}
     >
       {icon}
       <span className="min-w-0 flex-1">
-        <span className="block text-strong text-primary">{label}</span>
+        <span className="block text-strong font-medium text-primary">{label}</span>
         {description ? (
           <span id={value ? undefined : describedId} className="mt-0.5 block truncate text-small text-secondary">
             {description}
@@ -595,7 +609,7 @@ function ChevronRow({
         </span>
       ) : null}
       <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
-    </button>
+    </FieldRowButton>
   );
 }
 
@@ -624,7 +638,9 @@ function IdentityHeader({
   const nameButton = React.useRef<HTMLButtonElement | null>(null);
   const finishEditing = () => {
     setEditing(false);
-    requestAnimationFrame(() => nameButton.current?.focus());
+    requestAnimationFrame(() => {
+      returnFocus([nameButton.current]);
+    });
   };
   const saveLook = (avatar: BotDefinition["avatar"]) =>
     void updateBotIdentity(qc, bot.id, { avatar }).catch((error: unknown) =>
@@ -665,7 +681,7 @@ function IdentityHeader({
           <button
             type="button"
             aria-label={`Change ${bot.name}’s look`}
-            className="shrink-0 rounded-card outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+            className="no-squircle shrink-0 rounded-card outline-none"
           >
             <BotAvatar botId={bot.id} avatar={bot.avatar} name={shownName} photoLoading="immediate" size="large" />
           </button>
@@ -732,7 +748,7 @@ function IdentityHeader({
             type="button"
             aria-label={`Rename ${shownName}`}
             title="Rename"
-            className="block max-w-full truncate rounded-control px-1 text-left text-large-strong text-primary outline-none hover:bg-list-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+            className="no-squircle block max-w-full truncate rounded-control px-1 text-left text-large-strong font-medium text-primary outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover"
             onClick={() => setEditing(true)}
           >
             {shownName}
@@ -797,7 +813,9 @@ function QuietHoursDialog({ bot, open, onOpenChange }: { bot: BotDefinition; ope
       confirmHidden
       cancelLabel="Done"
     >
-      <BotInterruptionsFields value={resolveBotInterruptions(bot.interruptions)} onChange={change} />
+      <div className="settings-responsive settings-page">
+        <BotInterruptionsFields value={resolveBotInterruptions(bot.interruptions)} onChange={change} />
+      </div>
     </Dialog>
   );
 }
@@ -980,7 +998,7 @@ export function BotAdvancedTab({ bot, sectionRequest = null }: { bot: BotDefinit
     else {
       const frame = requestAnimationFrame(() => {
         modelRef.current?.scrollIntoView({ block: "start" });
-        modelRef.current?.querySelector<HTMLElement>("button:not([disabled])")?.focus();
+        returnFocus([() => modelRef.current?.querySelector<HTMLElement>("button:not([disabled])") ?? null]);
       });
       return () => cancelAnimationFrame(frame);
     }
@@ -1035,7 +1053,7 @@ export function BotAdvancedTab({ bot, sectionRequest = null }: { bot: BotDefinit
   const preview = instructionsPreview(bot.instructions);
   const failed = catalogQuery.isError || accessQuery.isError;
   return (
-    <div className="flex min-h-full flex-col" data-bot-advanced={bot.id}>
+    <div className="settings-responsive settings-page flex min-h-full flex-col" data-bot-advanced={bot.id}>
       <IdentityHeader
         bot={bot}
         name={nameEdit ?? bot.name}

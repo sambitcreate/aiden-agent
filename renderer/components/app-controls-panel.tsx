@@ -216,7 +216,7 @@ export function AppControlsPanel({ panel, chatId }: { panel: AppControlPanel; ch
     <section
       ref={ref}
       aria-label={`${panel.topic} controls`}
-      className="my-2 min-w-0 rounded-2xl bg-control"
+      className="my-2 min-w-0 rounded-card bg-well"
     >
       <div className="flex items-center gap-2 px-4 pt-4">
         {panel.topic === "memory" ? <MemoryCardIcon aria-hidden="true" className="size-4" /> : null}

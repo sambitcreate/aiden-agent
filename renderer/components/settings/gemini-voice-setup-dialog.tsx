@@ -1,6 +1,6 @@
 import { AudioLines, KeyRound, Mic2, ShieldCheck } from "lucide-react";
 
-import { Button, Dialog, RadioGroup, RadioGroupItem, Text, type DialogLayer } from "../ui";
+import { Badge, Button, Dialog, RadioGroup, RadioGroupItem, Text, type DialogLayer } from "../ui";
 import type { GeminiUsageScope } from "../../lib/types";
 import type { Provider } from "../../lib/types";
 import { ProviderModelVisibility } from "./provider-model-visibility";
@@ -90,7 +90,7 @@ export function GeminiVoiceSetupDialog({
             return (
               <label
                 key={choice.scope}
-                className={`relative flex min-h-16 cursor-default items-start gap-3 rounded-card bg-well px-3 py-3 text-left transition-colors duration-150 hover:bg-list-hover ${
+                className={`relative flex min-h-16 cursor-default items-start gap-3 rounded-card bg-well px-3 py-3 text-left transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover ${
                   selected ? "bg-list-selection" : ""
                 } ${busy ? "opacity-50" : ""}`}
               >
@@ -99,7 +99,7 @@ export function GeminiVoiceSetupDialog({
                   disabled={busy}
                   className="mt-2 shrink-0"
                 />
-                <span className="grid size-8 shrink-0 place-items-center rounded-control bg-popover text-secondary shadow-control">
+                <span className="grid size-8 shrink-0 place-items-center rounded-control bg-control text-secondary">
                   <Icon className="size-4" aria-hidden="true" />
                 </span>
                 <span className="min-w-0 flex-1">
@@ -108,9 +108,9 @@ export function GeminiVoiceSetupDialog({
                       {choice.title}
                     </Text>
                     {choice.recommended ? (
-                      <span className="rounded-full bg-control px-2 py-0.5 text-mini font-medium text-secondary">
+                      <Badge size="compact" color="blue">
                         Recommended
-                      </span>
+                      </Badge>
                     ) : null}
                   </span>
                   <Text

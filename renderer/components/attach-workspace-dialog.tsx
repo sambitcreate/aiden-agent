@@ -241,7 +241,7 @@ export function AttachWorkspaceDialog({
                     type="button"
                     disabled={busy}
                     onClick={() => void pickWorkspace(workspace)}
-                    className="flex w-full items-center gap-2.5 px-2.5 py-2 text-left text-regular text-primary transition-colors hover:bg-list-hover disabled:opacity-50"
+                    className="flex w-full items-center gap-2.5 rounded-control px-2.5 py-2 text-left text-regular text-primary transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover disabled:opacity-45"
                   >
                     <Folder aria-hidden="true" className="size-4 shrink-0 text-toolbar-icon" />
                     <span className="flex min-w-0 flex-1 flex-col">

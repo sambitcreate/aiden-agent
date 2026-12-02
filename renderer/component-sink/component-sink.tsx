@@ -1,10 +1,12 @@
 // Component sink: every shared primitive in its states on one page, with a
-// toolbar for the theme preset and light or dark. Development only: the Vite
-// dev server serves it at /component-sink.html, and the production build has
-// no entry for that page, so nothing in the packaged app can reach it.
+// toolbar for the theme preset, light/dark, contrast, reduce motion, UI font
+// size, and a dev-only "Demo data / Worst case" break-ui stress toggle.
+// Development only: the Vite dev server serves it at /component-sink.html, and
+// the production build has no entry for that page, so nothing in the packaged
+// app can reach it.
 
 import * as React from "react";
-import { Bell, Copy, LoaderCircle, Palette, Plus, Trash2 } from "lucide-react";
+import { Bell, ChevronDown, ChevronRight, Contrast, Copy, FlaskConical, LoaderCircle, Palette, Plus, Sparkles, Trash2 } from "lucide-react";
 import {
   AidenIcon,
   AlertDialog,
@@ -42,6 +44,7 @@ import {
   EmptyState,
   ErrorBoundaryView,
   Field,
+  FieldRowButton,
   FieldSet,
   HoverCard,
   HoverCardContent,
@@ -52,6 +55,7 @@ import {
   Popover,
   PopoverContent,
   PopoverTrigger,
+  RadioChoiceCard,
   RadioGroup,
   RadioGroupItem,
   Select,
@@ -85,8 +89,13 @@ import {
   Tabs,
   Tooltip,
 } from "../components/ui-primitives";
+import { AidenActivityMark } from "../components/aiden-activity-mark";
+import { ListSearchField } from "../components/list-search-field";
+import { MemoryCardIcon } from "../components/memory-card-icon";
+import { ProviderIcon } from "../components/provider-icon";
 import { InfoHint } from "../components/ui-info-hint";
 import { SettingsPage, SettingsPageTabs } from "../components/settings/settings-page";
+import { ResilientImage } from "../images/resilient-image";
 import {
   APPEARANCE_STORAGE_KEY,
   applyAppearanceConfig,
@@ -94,6 +103,7 @@ import {
   readCachedAppearance,
 } from "../lib/appearance-runtime";
 import { SETTINGS_PAGES, type SettingsSection } from "../lib/settings-section";
+import { cn } from "../lib/ui-utils";
 import {
   createDefaultAppearanceConfig,
   getPresetVariant,
@@ -101,6 +111,16 @@ import {
   type AppearanceScheme,
   type ThemePresetId,
 } from "../shared/appearance";
+
+type SinkDataMode = "demo" | "worst";
+
+interface SinkAppearanceState {
+  preset: ThemePresetId;
+  scheme: AppearanceScheme;
+  highContrast: boolean;
+  reduceMotion: boolean;
+  uiFontSize: number;
+}
 
 const BUTTON_VARIANTS = [
   "filled",
@@ -114,13 +134,24 @@ const BUTTON_VARIANTS = [
   "destructive",
 ] as const;
 const BADGE_COLORS: readonly BadgeColor[] = ["gray", "green", "red", "blue", "warning"];
+const UI_FONT_SIZES = [12, 14, 16, 18] as const;
+const ACTIVITY_MARKS = ["tri-step", "quad-shuffle", "compose", "scan-grid", "glance", "bounce", "helix-duplex"] as const;
+
+const WORST = {
+  longName: "plugin:northwind-enterprise-monorepo-compliance-reviewer-v2-extended",
+  longModel: "openrouter/anthropic/claude-opus-4-1-20250805:extended-thinking",
+  longPath: "/Users/aleksandra-wisniewska/Documents/client-work/northwind-enterprise-monorepo/packages/billing-reconciliation-v2",
+  multilingual: "👩🏽‍💻 Priya — Daily Ops & Escalation Triage · 東京/العربية · José Muñoz III",
+  hugeCount: "1,284,910",
+  hugeCost: "$4,829.50",
+} as const;
 
 /**
- * Applies a preset and scheme through the app's own `applyAppearanceConfig`.
+ * Applies appearance overrides through the app's own `applyAppearanceConfig`.
  * That call also caches what it applies, so the cached value is put back
  * afterwards and the sink never changes this origin's saved appearance.
  */
-function applySinkAppearance(preset: ThemePresetId, scheme: AppearanceScheme): void {
+function applySinkAppearance(state: SinkAppearanceState): void {
   let cached: string | null = null;
   try {
     cached = localStorage.getItem(APPEARANCE_STORAGE_KEY);
@@ -128,7 +159,21 @@ function applySinkAppearance(preset: ThemePresetId, scheme: AppearanceScheme): v
     // Storage is unavailable: nothing to put back.
   }
   const base = readCachedAppearance() ?? createDefaultAppearanceConfig();
-  applyAppearanceConfig({ ...base, mode: scheme, [scheme]: getPresetVariant(preset, scheme) });
+  const variant = getPresetVariant(state.preset, state.scheme);
+  applyAppearanceConfig(
+    {
+      ...base,
+      mode: state.scheme,
+      reduceMotion: state.reduceMotion ? "on" : "off",
+      uiFontSize: state.uiFontSize,
+      [state.scheme]: {
+        ...variant,
+        contrast: state.highContrast ? 100 : variant.contrast,
+      },
+    },
+    state.scheme === "dark",
+    state.highContrast,
+  );
   try {
     if (cached === null) localStorage.removeItem(APPEARANCE_STORAGE_KEY);
     else localStorage.setItem(APPEARANCE_STORAGE_KEY, cached);
@@ -137,20 +182,35 @@ function applySinkAppearance(preset: ThemePresetId, scheme: AppearanceScheme): v
   }
 }
 
-function initialAppearance(): { preset: ThemePresetId; scheme: AppearanceScheme } {
+function initialAppearance(): SinkAppearanceState {
   const config = readCachedAppearance() ?? createDefaultAppearanceConfig();
   const scheme = effectiveAppearanceScheme(config);
   const preset = config[scheme].preset;
-  return { scheme, preset: preset === "custom" ? "aiden" : preset };
+  return {
+    scheme,
+    preset: preset === "custom" ? "aiden" : preset,
+    highContrast: false,
+    reduceMotion: config.reduceMotion === "on",
+    uiFontSize: config.uiFontSize,
+  };
+}
+
+function initialDataMode(): SinkDataMode {
+  if (typeof window === "undefined") return "demo";
+  try {
+    return new URLSearchParams(window.location.search).get("data") === "worst" ? "worst" : "demo";
+  } catch {
+    return "demo";
+  }
 }
 
 /** One labelled group of cases. */
 function SinkSection({ title, children }: React.PropsWithChildren<{ title: string }>) {
   return (
     <section aria-labelledby={`sink-${title}`} className="flex flex-col gap-4">
-      <h2 id={`sink-${title}`} className="text-heading2 font-semibold text-primary">
+      <Text as="h2" id={`sink-${title}`} variant="heading2">
         {title}
-      </h2>
+      </Text>
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">{children}</div>
     </section>
   );
@@ -158,9 +218,10 @@ function SinkSection({ title, children }: React.PropsWithChildren<{ title: strin
 
 /**
  * One case. `covers` lists the shared exports it shows, space-separated, in
- * `data-sink`; the sink test checks it against the modules' real exports.
+ * `data-sink`; the sink test checks it against the core modules' real exports.
+ * Supplemental cases outside those four modules omit `covers`.
  */
-function SinkCase({ covers, title, children }: React.PropsWithChildren<{ covers: string; title: string }>) {
+function SinkCase({ covers, title, children }: React.PropsWithChildren<{ covers?: string; title: string }>) {
   return (
     <div data-sink={covers} className="flex min-w-0 flex-col gap-3 rounded-card bg-well p-4">
       <Text variant="small-strong" color="secondary">
@@ -172,23 +233,32 @@ function SinkCase({ covers, title, children }: React.PropsWithChildren<{ covers:
 }
 
 function Toolbar({
-  preset,
-  scheme,
-  onPreset,
-  onScheme,
+  appearance,
+  dataMode,
+  onAppearance,
+  onDataMode,
 }: {
-  preset: ThemePresetId;
-  scheme: AppearanceScheme;
-  onPreset: (preset: ThemePresetId) => void;
-  onScheme: (scheme: AppearanceScheme) => void;
+  appearance: SinkAppearanceState;
+  dataMode: SinkDataMode;
+  onAppearance: (patch: Partial<SinkAppearanceState>) => void;
+  onDataMode: (mode: SinkDataMode) => void;
 }) {
-  const label = THEME_PRESETS.find((entry) => entry.id === preset)?.label ?? preset;
+  const label = THEME_PRESETS.find((entry) => entry.id === appearance.preset)?.label ?? appearance.preset;
   return (
-    <header className="sticky top-0 z-10 flex flex-wrap items-center gap-3 bg-background px-6 py-3 shadow-control">
+    <header className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-separator bg-background px-6 py-3">
       <AidenIcon />
       <Text variant="strong">Component sink</Text>
       <InlineMetadata>Development only</InlineMetadata>
       <div className="ml-auto flex flex-wrap items-center gap-2">
+        <Segmented
+          aria-label="Fixture data"
+          value={dataMode}
+          onValueChange={onDataMode}
+          options={[
+            { value: "demo", label: "Demo data" },
+            { value: "worst", label: "Worst case" },
+          ]}
+        />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="filled" size="small" aria-label={`Theme preset: ${label}`}>
@@ -198,7 +268,10 @@ function Toolbar({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuLabel>Theme preset</DropdownMenuLabel>
-            <DropdownMenuRadioGroup value={preset} onValueChange={(next) => onPreset(next as ThemePresetId)}>
+            <DropdownMenuRadioGroup
+              value={appearance.preset}
+              onValueChange={(next) => onAppearance({ preset: next as ThemePresetId })}
+            >
               {THEME_PRESETS.map((entry) => (
                 <DropdownMenuRadioItem key={entry.id} value={entry.id}>
                   {entry.label}
@@ -209,13 +282,46 @@ function Toolbar({
         </DropdownMenu>
         <Segmented
           aria-label="Scheme"
-          value={scheme}
-          onValueChange={onScheme}
+          value={appearance.scheme}
+          onValueChange={(scheme) => onAppearance({ scheme })}
           options={[
             { value: "light", label: "Light" },
             { value: "dark", label: "Dark" },
           ]}
         />
+        <Select
+          value={String(appearance.uiFontSize)}
+          onValueChange={(value) => onAppearance({ uiFontSize: Number(value) })}
+        >
+          <SelectTrigger size="small" aria-label="UI font size" className="w-20 tabular-nums">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {UI_FONT_SIZES.map((size) => (
+              <SelectItem key={size} value={String(size)}>
+                {`${size}px`}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Button
+          variant="bar"
+          size="small"
+          aria-pressed={appearance.highContrast}
+          onClick={() => onAppearance({ highContrast: !appearance.highContrast })}
+        >
+          <Contrast aria-hidden="true" />
+          Contrast
+        </Button>
+        <Button
+          variant="bar"
+          size="small"
+          aria-pressed={appearance.reduceMotion}
+          onClick={() => onAppearance({ reduceMotion: !appearance.reduceMotion })}
+        >
+          <Sparkles aria-hidden="true" />
+          Reduce motion
+        </Button>
       </div>
     </header>
   );
@@ -225,7 +331,7 @@ function ButtonCases() {
   return (
     <>
       <SinkCase covers="Button" title="Variants: rest, disabled, loading">
-        <div className="grid w-full grid-cols-[auto_repeat(3,max-content)] items-center gap-x-3 gap-y-2">
+        <div className="grid w-full grid-cols-[auto_repeat(3,max-content)] items-center gap-x-3 gap-y-2 overflow-x-auto">
           {BUTTON_VARIANTS.map((variant) => (
             <React.Fragment key={variant}>
               <InlineMetadata>{variant}</InlineMetadata>
@@ -234,14 +340,14 @@ function ButtonCases() {
                 Save
               </Button>
               <Button variant={variant} disabled aria-busy="true">
-                <LoaderCircle className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                <LoaderCircle className="motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" />
                 Saving…
               </Button>
             </React.Fragment>
           ))}
         </div>
       </SinkCase>
-      <SinkCase covers="Button" title="Sizes, icon-only, link">
+      <SinkCase covers="Button" title="Sizes, icon-only, link, joined squircle group">
         <Button size="small">Small</Button>
         <Button size="medium">Medium</Button>
         <Button size="large">Large</Button>
@@ -257,28 +363,37 @@ function ButtonCases() {
         <Button asChild variant="transparent">
           <a href="#sink-Buttons">Button link</a>
         </Button>
+        <div className="squircle-control squircle-action-group inline-flex overflow-visible">
+          <Button variant="accent" size="small">
+            Allow once
+          </Button>
+          <Button variant="accent" size="small" iconOnly aria-label="More allow scopes">
+            <ChevronDown aria-hidden="true" />
+          </Button>
+        </div>
       </SinkCase>
     </>
   );
 }
 
-function InputCases() {
+function InputCases({ worst }: { worst: boolean }) {
   const [select, setSelect] = React.useState("balanced");
+  const [query, setQuery] = React.useState(worst ? WORST.longModel : "");
   return (
     <>
       <SinkCase covers="Input Label" title="Input: empty, filled, disabled, invalid">
         <div className="grid w-full grid-cols-1 gap-2">
           <Label htmlFor="sink-input-empty">Empty</Label>
-          <Input id="sink-input-empty" placeholder="Search chats" />
+          <Input id="sink-input-empty" placeholder={worst ? WORST.longPath : "Search chats"} />
           <Input aria-label="Filled" defaultValue="Weekly report" />
-          <Input aria-label="Disabled" defaultValue="Read only" disabled />
+          <Input aria-label="Disabled" defaultValue={worst ? WORST.longPath : "Read only"} disabled />
           <Input aria-label="Invalid" defaultValue="not a url" aria-invalid="true" />
         </div>
       </SinkCase>
       <SinkCase covers="Textarea" title="Textarea: empty, filled, compact, disabled, invalid">
         <div className="grid w-full grid-cols-1 gap-2">
           <Textarea aria-label="Empty textarea" placeholder="Add instructions" />
-          <Textarea aria-label="Filled textarea" defaultValue={"Line one\nLine two"} />
+          <Textarea aria-label="Filled textarea" defaultValue={worst ? `${WORST.multilingual}\n${WORST.longPath}` : "Line one\nLine two"} />
           <Textarea aria-label="Compact textarea" density="compact" placeholder="Compact" />
           <Textarea aria-label="Disabled textarea" defaultValue="Read only" disabled />
           <Textarea aria-label="Invalid textarea" defaultValue="Too long" aria-invalid="true" />
@@ -292,7 +407,7 @@ function InputCases() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="fast">Fast</SelectItem>
-              <SelectItem value="balanced">Balanced</SelectItem>
+              <SelectItem value="balanced">{worst ? WORST.longModel : "Balanced"}</SelectItem>
               <SelectItem value="deep">Deep</SelectItem>
               <SelectItem value="off" disabled>
                 Off (unavailable)
@@ -318,14 +433,28 @@ function InputCases() {
           </Select>
         </div>
       </SinkCase>
+      <SinkCase title="ListSearchField: compact & fullWidth clearable">
+        <div className="flex w-full min-w-0 flex-col gap-2">
+          <ListSearchField noun="models" value={query} onChange={setQuery} clearable />
+          <ListSearchField
+            noun="settings"
+            value={query}
+            onChange={setQuery}
+            placeholder={worst ? `Filter ${WORST.longName}` : "Search settings"}
+            fullWidth
+            clearable
+          />
+        </div>
+      </SinkCase>
     </>
   );
 }
 
-function ChoiceCases() {
+function ChoiceCases({ worst }: { worst: boolean }) {
   const [checked, setChecked] = React.useState(true);
   const [segment, setSegment] = React.useState<"all" | "active" | "paused">("all");
   const [tab, setTab] = React.useState<"general" | "advanced">("general");
+  const [choiceCard, setChoiceCard] = React.useState("ask");
   const [slider, setSlider] = React.useState(40);
   return (
     <>
@@ -337,7 +466,7 @@ function ChoiceCases() {
       </SinkCase>
       <SinkCase covers="Checkbox" title="Checkbox: off, on, disabled">
         <Checkbox label="Unchecked" checked={false} onCheckedChange={() => undefined} />
-        <Checkbox label="Toggle me" checked={checked} onCheckedChange={setChecked} />
+        <Checkbox label={worst ? WORST.multilingual : "Toggle me"} checked={checked} onCheckedChange={setChecked} />
         <Checkbox label="Disabled" checked disabled onCheckedChange={() => undefined} />
       </SinkCase>
       <SinkCase covers="RadioGroup RadioGroupItem" title="Radio: vertical, disabled item">
@@ -352,6 +481,34 @@ function ChoiceCases() {
               {item.label}
             </Label>
           ))}
+        </RadioGroup>
+      </SinkCase>
+      <SinkCase covers="RadioChoiceCard" title="RadioChoiceCard: borderless selection cards">
+        <RadioGroup
+          value={choiceCard}
+          onValueChange={setChoiceCard}
+          orientation="vertical"
+          aria-label="Approval policy"
+          className="w-full gap-2"
+        >
+          <RadioChoiceCard
+            value="ask"
+            title={worst ? WORST.longName : "Ask before running"}
+            description={worst ? WORST.longPath : "Review commands and edits before Aiden applies them."}
+            badge={<Badge size="compact" color="blue">Recommended</Badge>}
+          />
+          <RadioChoiceCard
+            value="full"
+            title="Full access"
+            description="Run workspace commands without pausing for approval."
+            badge={<Badge size="compact" color="warning">Elevated</Badge>}
+          />
+          <RadioChoiceCard
+            value="locked"
+            title="Managed by organization"
+            description="Unavailable in this profile."
+            disabled
+          />
         </RadioGroup>
       </SinkCase>
       <SinkCase covers="Segmented Tabs" title="Segmented, Tabs">
@@ -388,7 +545,7 @@ function ChoiceCases() {
   );
 }
 
-function StatusCases() {
+function StatusCases({ worst }: { worst: boolean }) {
   return (
     <>
       <SinkCase covers="Badge" title="Badge: every color, with and without icon">
@@ -403,6 +560,16 @@ function StatusCases() {
           </Badge>
         ))}
       </SinkCase>
+      <SinkCase title="Badge: compact size">
+        {BADGE_COLORS.map((color) => (
+          <Badge key={`compact-${color}`} size="compact" color={color}>
+            {color === "warning" ? "Needs you" : color === "blue" ? "Beta" : color}
+          </Badge>
+        ))}
+        <Badge size="compact" color="blue" icon={<Bell />}>
+          {worst ? WORST.hugeCount : "12"}
+        </Badge>
+      </SinkCase>
       <SinkCase covers="Status" title="Status: default, error">
         <Status>Connected</Status>
         <Status variant="error">Failed</Status>
@@ -415,7 +582,7 @@ function StatusCases() {
                 {color ?? "neutral"}
               </Text>
               <Text variant="small" className="text-current">
-                A short explanation of what happened.
+                {worst ? WORST.longPath : "A short explanation of what happened."}
               </Text>
             </Callout>
           ))}
@@ -428,8 +595,41 @@ function StatusCases() {
           description="Start one from the message box."
           action={<Button variant="accent">New chat</Button>}
         />
-        <Stat label="Tokens" value="12.4k" trend={0.12} caption="this week" />
-        <Stat label="Errors" value="3" trend={-0.4} />
+        <Stat label="Tokens" value={worst ? WORST.hugeCount : "12.4k"} trend={0.12} caption="this week" />
+        <Stat label="Cost" value={worst ? WORST.hugeCost : "$3.10"} trend={-0.4} />
+      </SinkCase>
+      <SinkCase title="AidenActivityMark, ProviderIcon, MemoryCardIcon & broken-image fallback">
+        <div className="flex w-full flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            {ACTIVITY_MARKS.map((mark) => (
+              <span key={mark} className="inline-flex items-center gap-1.5 text-small text-secondary">
+                <AidenActivityMark mark={mark} size={18} className="text-primary" />
+                <span>{mark}</span>
+              </span>
+            ))}
+            <span className="inline-flex items-center gap-1.5 text-small text-secondary">
+              <AidenActivityMark mark="tri-step" size={18} active={false} className="text-tertiary" />
+              <span>frozen</span>
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <ProviderIcon providerId="anthropic" providerLabel="Anthropic" className="size-4 text-primary" />
+            <ProviderIcon providerId="openai" providerLabel="OpenAI" className="size-4 text-primary" />
+            <ProviderIcon providerId="google" providerLabel="Google" className="size-4 text-primary" />
+            <ProviderIcon providerId="openrouter" providerLabel="OpenRouter" className="size-4 text-primary" />
+            <ProviderIcon providerId="custom-gateway" providerLabel="Northwind" className="size-4 text-secondary" />
+            <Separator orientation="vertical" className="h-4" />
+            <span className="inline-flex items-center gap-1.5 text-small text-primary">
+              <MemoryCardIcon className="size-4 text-secondary" />
+              Memory
+            </span>
+            {worst ? (
+              <div className="size-10 overflow-hidden rounded-control">
+                <ResilientImage src="broken://missing-thumbnail.png" alt="Broken thumbnail stress sample" />
+              </div>
+            ) : null}
+          </div>
+        </div>
       </SinkCase>
       <SinkCase covers="ErrorBoundaryView" title="ErrorBoundaryView (full-window crash screen, clipped)">
         <div className="h-56 w-full overflow-hidden rounded-card bg-background [&>div]:h-full">
@@ -440,13 +640,13 @@ function StatusCases() {
   );
 }
 
-function TypeCases() {
+function TypeCases({ worst }: { worst: boolean }) {
   return (
-    <SinkCase covers="Text InlineMetadata Kbd Separator AidenIcon" title="Text, metadata, keys, separator, icon">
-      <div className="flex w-full flex-col gap-1">
-        {(["heading1", "strong", "regular", "small", "small-strong"] as const).map((variant) => (
-          <Text key={variant} variant={variant}>
-            {variant}
+    <SinkCase covers="Text InlineMetadata Kbd Separator AidenIcon" title="Text ladder, colors, metadata, keys, separator, icon">
+      <div className="flex w-full min-w-0 flex-col gap-1">
+        {(["heading1", "heading2", "large-strong", "strong", "regular", "small", "small-strong", "mini"] as const).map((variant) => (
+          <Text key={variant} variant={variant} truncate>
+            {worst && variant === "strong" ? WORST.multilingual : variant}
           </Text>
         ))}
         <div className="flex flex-wrap gap-3">
@@ -455,8 +655,12 @@ function TypeCases() {
               {color}
             </Text>
           ))}
+          <span className="text-regular text-accent-text">accent-text</span>
+          <mark className="bg-transparent text-regular text-match">match</mark>
         </div>
-        <InlineMetadata>Edited 2 minutes ago</InlineMetadata>
+        <InlineMetadata className="tabular-nums">
+          {worst ? `${WORST.hugeCount} tokens · ${WORST.hugeCost}` : "Edited 2 minutes ago"}
+        </InlineMetadata>
         <Separator className="my-2" />
         <div className="flex items-center gap-2">
           <Kbd>⌘</Kbd>
@@ -600,20 +804,26 @@ function OverlayCases() {
         <Button onClick={() => toast("Copied to clipboard")}>Toast</Button>
         <Button onClick={() => toast.success("Saved")}>Success</Button>
         <Button onClick={() => toast.error("Couldn't save")}>Error</Button>
+        <Button onClick={() => toast("Marked done", { action: { label: "Undo", onClick: () => undefined } })}>
+          With action
+        </Button>
       </SinkCase>
     </>
   );
 }
 
-function ListCases() {
+function ListCases({ worst }: { worst: boolean }) {
   return (
     <>
       <SinkCase covers="SidebarList SidebarListGroup SidebarListItem" title="Sidebar rows: rest, selected, trailing">
         <SidebarList className="w-full px-0 pb-0">
           <SidebarListGroup title="Today">
-            <SidebarListItem title="Selected chat" selected />
-            <SidebarListItem icon={<Bell />} title="Chat with an icon" />
-            <SidebarListItem title="Chat with trailing" trailing={<Badge color="blue">2</Badge>} />
+            <SidebarListItem title={worst ? WORST.longName : "Selected chat"} selected />
+            <SidebarListItem icon={<Bell />} title={worst ? WORST.multilingual : "Chat with an icon"} />
+            <SidebarListItem
+              title="Chat with trailing"
+              trailing={<Badge color="blue">{worst ? WORST.hugeCount : "2"}</Badge>}
+            />
             <SidebarListItem title="Disabled chat" disabled />
           </SidebarListGroup>
         </SidebarList>
@@ -627,7 +837,7 @@ function ListCases() {
             { key: "tokens", label: "Tokens", align: "end" },
           ]}
           rows={[
-            { model: "Fast", tokens: "1,204" },
+            { model: worst ? WORST.longModel : "Fast", tokens: worst ? WORST.hugeCount : "1,204" },
             { model: "Deep", tokens: "88,310" },
           ]}
         />
@@ -669,12 +879,18 @@ function ListCases() {
   );
 }
 
-function SettingsCases() {
+function SettingsCases({ worst }: { worst: boolean }) {
   const tabbedPage = SETTINGS_PAGES.find((page) => page.tabs.length > 1);
   const [section, setSection] = React.useState<SettingsSection | undefined>(tabbedPage?.tabs[0]);
   return (
-    <div data-sink="SettingsPage SettingsPageTabs FieldSet Field SettingsDisclosure" className="settings-responsive min-w-0">
-      <SettingsPage title="Settings page" description="The shared heading, grouped cards, rows and folds.">
+    <div
+      data-sink="SettingsPage SettingsPageTabs FieldSet Field FieldRowButton SettingsDisclosure"
+      className={cn("settings-responsive min-w-0", worst && "max-w-[360px]")}
+    >
+      <SettingsPage
+        title={worst ? "Narrow 360px Settings container" : "Settings page"}
+        description={worst ? WORST.longPath : "The shared heading, grouped cards, rows and folds."}
+      >
         {tabbedPage && section ? (
           <SettingsPageTabs page={tabbedPage} section={section} onSelect={setSection}>
             <InlineMetadata>Panel for {section}</InlineMetadata>
@@ -693,7 +909,7 @@ function SettingsCases() {
             <Switch aria-label="Trailing switch" defaultChecked />
           </Field>
           <Field label="Text field" hint={<InfoHint topic="text field">Hints sit beside the label.</InfoHint>}>
-            <Input aria-label="Text field" placeholder="Value" />
+            <Input aria-label="Text field" placeholder={worst ? WORST.longModel : "Value"} />
           </Field>
           <Field label="Disabled row" description="Controls show their disabled state.">
             <Switch aria-label="Disabled row" disabled />
@@ -701,6 +917,25 @@ function SettingsCases() {
           <Field label="Vertical row" description="Editors and lists stack under the label." orientation="vertical">
             <Textarea aria-label="Vertical row" placeholder="Notes" />
           </Field>
+        </FieldSet>
+        <FieldSet title="Interactive row buttons">
+          <FieldRowButton
+            leading={<MemoryCardIcon className="size-4" />}
+            title={worst ? WORST.longName : "Workspace memory"}
+            description={worst ? WORST.longPath : "Inset focus ring and flush row hover inside a grouped card."}
+            trailing={
+              <span className="inline-flex items-center gap-2">
+                <Badge size="compact" color="green">Active</Badge>
+                <ChevronRight aria-hidden="true" className="size-4 text-tertiary" />
+              </span>
+            }
+          />
+          <FieldRowButton
+            leading={<FlaskConical className="size-4" />}
+            title="Disabled row button"
+            description="Disabled rows dim cleanly without losing layout."
+            disabled
+          />
         </FieldSet>
         <SettingsDisclosure title="Folded group" summary="Two reference rows inside">
           <Field label="Inside the fold">
@@ -719,45 +954,62 @@ function SettingsCases() {
 
 export function ComponentSink() {
   const [appearance, setAppearance] = React.useState(initialAppearance);
+  const [dataMode, setDataMode] = React.useState<SinkDataMode>(initialDataMode);
+  const worst = dataMode === "worst";
+
   React.useEffect(() => {
-    applySinkAppearance(appearance.preset, appearance.scheme);
+    applySinkAppearance(appearance);
   }, [appearance]);
+
+  const updateDataMode = React.useCallback((next: SinkDataMode) => {
+    setDataMode(next);
+    if (typeof window === "undefined" || !window.history?.replaceState) return;
+    try {
+      const url = new URL(window.location.href);
+      if (next === "worst") url.searchParams.set("data", "worst");
+      else url.searchParams.delete("data");
+      window.history.replaceState(null, "", url.toString());
+    } catch {
+      // Ignore synthetic test URLs that cannot be rewritten.
+    }
+  }, []);
+
   return (
     <TooltipProvider>
-      <div className="h-full overflow-y-auto bg-background text-primary">
+      <div className="h-full overflow-y-auto bg-background text-primary" data-sink-mode={dataMode}>
         <Toolbar
-          preset={appearance.preset}
-          scheme={appearance.scheme}
-          onPreset={(preset) => setAppearance((current) => ({ ...current, preset }))}
-          onScheme={(scheme) => setAppearance((current) => ({ ...current, scheme }))}
+          appearance={appearance}
+          dataMode={dataMode}
+          onAppearance={(patch) => setAppearance((current) => ({ ...current, ...patch }))}
+          onDataMode={updateDataMode}
         />
         <main className="mx-auto flex max-w-6xl flex-col gap-10 px-6 py-8">
           <SinkSection title="Buttons">
             <ButtonCases />
           </SinkSection>
           <SinkSection title="Text">
-            <TypeCases />
+            <TypeCases worst={worst} />
           </SinkSection>
           <SinkSection title="Inputs">
-            <InputCases />
+            <InputCases worst={worst} />
           </SinkSection>
           <SinkSection title="Choices">
-            <ChoiceCases />
+            <ChoiceCases worst={worst} />
           </SinkSection>
           <SinkSection title="Status">
-            <StatusCases />
+            <StatusCases worst={worst} />
           </SinkSection>
           <SinkSection title="Overlays">
             <OverlayCases />
           </SinkSection>
           <SinkSection title="Lists">
-            <ListCases />
+            <ListCases worst={worst} />
           </SinkSection>
           <section aria-labelledby="sink-Settings" className="flex flex-col gap-4">
-            <h2 id="sink-Settings" className="text-heading2 font-semibold text-primary">
+            <Text as="h2" id="sink-Settings" variant="heading2">
               Settings
-            </h2>
-            <SettingsCases />
+            </Text>
+            <SettingsCases worst={worst} />
           </section>
         </main>
       </div>

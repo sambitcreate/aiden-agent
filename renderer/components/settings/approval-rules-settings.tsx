@@ -393,7 +393,7 @@ export function AddApprovalRuleDialog({ open, onOpenChange, initialDecision, opt
                     value={`${option.label} ${option.description ?? ""} ${targetKey(option.target)}`}
                     onSelect={() => setChosen(option)}
                     aria-selected={chosen !== null && targetKey(chosen.target) === targetKey(option.target)}
-                    className={chosen !== null && targetKey(chosen.target) === targetKey(option.target) ? "bg-control" : undefined}
+                    className={chosen !== null && targetKey(chosen.target) === targetKey(option.target) ? "bg-list-selection" : undefined}
                   >
                     <span className="flex min-w-0 flex-col">
                       <span className="truncate">{option.label}</span>

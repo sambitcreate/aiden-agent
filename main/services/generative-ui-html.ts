@@ -214,9 +214,9 @@ function guestBridgeScript(nonce?: string): string {
 const DEFAULT_THEME: GenerativeUiThemeTokens = {
   colorScheme: "light",
   canvas: "#f6f7f9",
-  foreground: "#181817",
-  secondary: "#6b6b68",
-  accent: "#0b7de5",
+  foreground: "#3d3f41",
+  secondary: "#535862",
+  accent: "#006ad6",
   vars: GENERATIVE_UI_DEFAULT_THEME_VARS,
 };
 

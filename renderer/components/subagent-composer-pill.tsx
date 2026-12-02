@@ -29,7 +29,7 @@ import {
 } from "./subagent-chips";
 import { subagentMilestoneLabel } from "./subagent-detail";
 import { subagentFailureReason } from "../lib/subagent-helper-chat-state";
-import { Button, Popover, PopoverContent, PopoverTrigger } from "./ui";
+import { Badge, Button, Popover, PopoverContent, PopoverTrigger } from "./ui";
 import { Kbd } from "./ui-primitives";
 
 /** What the pill shows: one batch of runs, live or just finished. */
@@ -348,23 +348,21 @@ function TrayRun({
         aria-expanded={expanded}
         aria-controls={expanded ? feedId : undefined}
         onClick={onToggle}
-        className="grid min-h-11 w-full grid-cols-[20px_minmax(0,1fr)_auto_14px] items-center gap-2.5 rounded-control px-2.5 py-1 text-left transition-colors duration-150 ease-out [--keyboard-focus-offset:-2px] hover:bg-list-hover active:bg-list-selection motion-reduce:transition-none"
+        className="grid min-h-11 w-full grid-cols-[20px_minmax(0,1fr)_auto_14px] items-center gap-2.5 rounded-control px-2.5 py-1 text-left transition-colors duration-(--motion-duration) ease-standard [--keyboard-focus-offset:-2px] hover:bg-list-hover active:bg-list-selection motion-reduce:transition-none"
       >
         <SubagentMark role={run.role} state={run.state} activity={run.snapshot?.activity} size={18} />
         <span className="flex min-w-0 flex-col">
           <span className="flex min-w-0 items-center gap-1.5">
             <span className="min-w-0 truncate text-regular text-primary">{run.label}</span>
-            {role ? (
-              <span className="shrink-0 rounded-full bg-control px-1.5 text-mini text-secondary">{role}</span>
-            ) : null}
+            {role ? <Badge size="compact">{role}</Badge> : null}
           </span>
           <span
             className={cn(
               "truncate text-small",
               error || run.state === "failed"
-                ? "text-red"
+                ? "text-status-red"
                 : run.state === "needs_attention"
-                  ? "text-support-warning"
+                  ? "text-status-warning"
                   : "text-tertiary",
             )}
           >
@@ -377,7 +375,7 @@ function TrayRun({
         <ChevronRight
           aria-hidden="true"
           className={cn(
-            "size-3.5 text-tertiary transition-transform duration-150 motion-reduce:transition-none",
+            "size-3.5 text-tertiary transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none",
             expanded && "rotate-90",
           )}
         />
@@ -500,7 +498,7 @@ export function SubagentComposerPill({
         className={cn(
           // Shrinks ahead of the task chip so both stay legible when they share the row, but
           // never below its marks and count: the headline is the only part that gives way.
-          "pointer-events-auto flex min-h-9 max-w-[min(100%,36rem)] shrink-[4] items-center rounded-pill bg-popover/95 shadow-popover backdrop-blur-xl transition-[background-color,box-shadow] duration-150 hover:bg-popover hover:shadow-modal motion-reduce:transition-none",
+          "pointer-events-auto flex min-h-9 max-w-[min(100%,36rem)] shrink-[4] items-center rounded-pill bg-popover/95 shadow-popover backdrop-blur-xl transition-[background-color,box-shadow] duration-(--motion-duration) ease-standard hover:bg-popover motion-reduce:transition-none",
           model.attention && "bg-status-warning-surface hover:bg-status-warning-surface",
           className,
         )}
@@ -509,6 +507,7 @@ export function SubagentComposerPill({
           <button
             ref={triggerRef}
             type="button"
+            data-shape="circle"
             aria-label={triggerLabel}
             aria-keyshortcuts={ariaKeyShortcut(shortcut)}
             className={cn(
@@ -527,7 +526,7 @@ export function SubagentComposerPill({
             <span
               className={cn(
                 "line-clamp-1 min-w-0 text-left font-medium tabular-nums [overflow-wrap:anywhere] @max-[30rem]:hidden",
-                model.attention ? "text-support-warning" : allCompleted ? "text-status-green" : "text-primary",
+                model.attention ? "text-status-warning" : allCompleted ? "text-status-green" : "text-primary",
               )}
             >
               {summary}
@@ -535,7 +534,7 @@ export function SubagentComposerPill({
             <span
               className={cn(
                 "hidden shrink-0 font-medium whitespace-nowrap tabular-nums @max-[30rem]:inline",
-                allCompleted ? "text-status-green" : "text-primary",
+                model.attention ? "text-status-warning" : allCompleted ? "text-status-green" : "text-primary",
               )}
             >
               {active ? `${model.activeCount} running` : `${model.runs.length} done`}
@@ -546,7 +545,7 @@ export function SubagentComposerPill({
             <ChevronUp
               aria-hidden="true"
               className={cn(
-                "size-3.5 shrink-0 text-tertiary transition-transform duration-150 motion-reduce:transition-none",
+                "size-3.5 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none",
                 open && "rotate-180",
               )}
             />

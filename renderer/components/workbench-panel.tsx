@@ -331,7 +331,7 @@ export function WorkbenchPanel<T extends WorkbenchTab>({
         !inline && "top-14",
         resizing
           ? "transition-none"
-          : "transition-[width,opacity,transform] duration-300 ease-out motion-reduce:transition-none",
+          : "transition-[width,opacity,transform] duration-(--motion-large-duration) ease-emphasized motion-reduce:transition-none",
         (!open || !presented) && !inline && "translate-x-[calc(100%+0.75rem)]",
       )}
       style={{

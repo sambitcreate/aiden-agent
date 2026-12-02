@@ -7,6 +7,8 @@ import { GENERATIVE_UI_THEME_VARIABLES, sanitizeGenerativeUiThemeVars } from "..
 import { readCurrentAppearance } from "../lib/appearance-runtime";
 import { readGenerativeUiTheme, type GenerativeUiThemeSnapshot } from "../lib/generative-ui-theme-snapshot";
 
+const AIDEN_DARK_FALLBACK = resolveThemeTokens(getPresetVariant("aiden", "dark"), "dark");
+
 export function readDesignArtifactTheme(dark: boolean): GenerativeUiThemeSnapshot {
   const current = readGenerativeUiTheme();
   if (!dark || current.colorScheme === "dark") return current;
@@ -25,10 +27,10 @@ export function readDesignArtifactTheme(dark: boolean): GenerativeUiThemeSnapsho
   };
   return {
     colorScheme: "dark",
-    canvas: hex("--surface-popover", "#1e1f22"),
-    foreground: hex("--text-primary", "#ececec"),
-    secondary: hex("--text-secondary", "#a3a3a3"),
-    accent: hex("--accent", "#4c9bff"),
+    canvas: hex("--surface-popover", AIDEN_DARK_FALLBACK["--surface-popover"] ?? "#292E37"),
+    foreground: hex("--text-primary", AIDEN_DARK_FALLBACK["--text-primary"] ?? "#D1D4DA"),
+    secondary: hex("--text-secondary", AIDEN_DARK_FALLBACK["--text-secondary"] ?? "#9AA3AE"),
+    accent: hex("--accent", AIDEN_DARK_FALLBACK["--accent"] ?? "#3E97F6"),
     vars,
   };
 }

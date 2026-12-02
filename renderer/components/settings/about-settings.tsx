@@ -185,7 +185,7 @@ export function AboutSettings() {
   return (
     <>
       <FieldSet title="Application">
-        <div className="settings-about-header flex items-center gap-4 p-4 max-[540px]:items-start">
+        <div className="settings-about-header relative flex items-center gap-4 p-4 after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator @max-[540px]:items-start">
           <img src={APP_ICON_URL} alt="" className="size-16 shrink-0" />
           <div className="min-w-0 flex-1">
             <h3 className="text-large-strong text-primary">{appInfo?.name ?? "Aiden Agent"}</h3>
@@ -215,18 +215,17 @@ export function AboutSettings() {
           </div>
         </div>
         <Field
-          className="border-t border-separator"
           label="Onboarding"
           description="Reopen setup without deleting providers, credentials, preferences, or other app data."
         >
-          <div className="settings-action-align-narrow flex justify-end max-[540px]:justify-start">
+          <div className="settings-action-align-narrow flex justify-end @max-[540px]:justify-start">
             <Button
               size="small"
               variant="filled"
               disabled={showingOnboarding}
               onClick={() => void showOnboarding()}
             >
-              {showingOnboarding ? <Loader2 className="animate-spin" /> : null}
+              {showingOnboarding ? <Loader2 className="motion-safe:animate-spin" /> : null}
               {showingOnboarding ? "Opening…" : "Show onboarding"}
             </Button>
           </div>
@@ -242,7 +241,7 @@ export function AboutSettings() {
               </a>
             </Button>
           ) : (
-          <div className="flex flex-col items-end gap-2 max-[540px]:items-start">
+          <div className="flex flex-col items-end gap-2 @max-[540px]:items-start">
             {updateSnapshot.status === "downloading" && updateSnapshot.percent !== null ? (
               <Progress
                 className="max-w-48"
@@ -259,7 +258,7 @@ export function AboutSettings() {
               }
             >
               {updateActionBusy || updateInProgress ? (
-                <Loader2 className="animate-spin" />
+                <Loader2 className="motion-safe:animate-spin" />
               ) : updateSnapshot.status === "ready" ? (
                 <Download />
               ) : (
@@ -287,7 +286,7 @@ export function AboutSettings() {
           label="Reset profile, providers and preferences"
           description="Remove this profile’s setup, saved API keys and sign-ins, then restart Aiden into onboarding. Chats and projects stay."
         >
-          <div className="settings-action-align-narrow flex justify-end max-[540px]:justify-start">
+          <div className="settings-action-align-narrow flex justify-end @max-[540px]:justify-start">
             <Button
               ref={resetButtonRef}
               size="small"
@@ -298,7 +297,7 @@ export function AboutSettings() {
                 setConfirmReset(true);
               }}
             >
-              {resetting ? <Loader2 className="animate-spin" /> : <RotateCcw />}
+              {resetting ? <Loader2 className="motion-safe:animate-spin" /> : <RotateCcw />}
               {resetting ? "Resetting…" : "Reset and restart…"}
             </Button>
           </div>
@@ -324,7 +323,7 @@ export function AboutSettings() {
               restart and reopen onboarding.
             </p>
             {resetError ? (
-              <p role="alert" className="text-red">
+              <p role="alert" className="text-status-red">
                 {resetError}
               </p>
             ) : null}

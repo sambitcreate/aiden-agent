@@ -41,7 +41,7 @@ function BotBubblesRoot() {
   return (
     <QueryClientProvider client={queryClient}>
       <AppCapabilitiesProvider capabilities={capabilities}>
-        <TooltipProvider delayDuration={350}>
+        <TooltipProvider>
           <BotBubbleOverlayApp />
           <Toaster position="bottom-center" offset={16} />
         </TooltipProvider>

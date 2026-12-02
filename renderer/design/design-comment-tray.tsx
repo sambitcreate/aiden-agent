@@ -23,7 +23,7 @@ export function DesignCommentTray({
   const count = tray.comments.length;
   const title = `${count} ${count === 1 ? "comment" : "comments"} for Aiden`;
   return (
-    <section aria-label="Design comments for Aiden" className="relative z-0 mx-3 mb-1.5 rounded-button bg-popover p-1 shadow-control">
+    <section aria-label="Design comments for Aiden" className="squircle-control relative z-0 mx-3 mb-1.5 rounded-button bg-popover p-1 shadow-control">
       <div className="flex min-w-0 items-center gap-1">
         <Button
           variant="transparent"
@@ -37,7 +37,7 @@ export function DesignCommentTray({
           <span className="min-w-0 truncate">{title}</span>
           <ChevronDown
             aria-hidden
-            className={cn("text-secondary transition-transform duration-(--motion-duration) motion-reduce:transition-none", expanded && "rotate-180")}
+            className={cn("text-secondary transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none", expanded && "rotate-180")}
           />
         </Button>
         <Button variant="accent" size="small" disabled={disabled} onClick={onSend}>
@@ -50,7 +50,7 @@ export function DesignCommentTray({
             <li key={comment.id} className="group flex min-w-0 items-center gap-1 rounded-control hover:bg-list-hover">
               <button
                 type="button"
-                className="min-w-0 flex-1 cursor-default rounded-control px-2 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                className="min-w-0 flex-1 cursor-default rounded-control px-2 py-1 text-left [--keyboard-focus-offset:-2px]"
                 onClick={() => tray.open(comment.id)}
               >
                 <span className="block truncate text-small text-secondary">{comment.label}</span>

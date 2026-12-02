@@ -72,7 +72,7 @@ export function OnboardingBotsStep({
   }, [make]);
 
   return (
-    <section aria-label="Your first Bot" className="settings-card mt-4 flex items-start gap-3 px-4 py-3" data-onboarding-first-bot={state.kind}>
+    <section aria-label="Your first Bot" className="mt-4 flex items-start gap-3 rounded-card bg-well px-4 py-3" data-onboarding-first-bot={state.kind}>
       {state.kind === "ready" ? (
         <BotAvatar avatar={state.bot.avatar} name={state.bot.name} size="medium" />
       ) : (

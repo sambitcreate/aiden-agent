@@ -1,4 +1,4 @@
-import { Check, Circle, ListChecks, LoaderCircle, LockKeyhole } from "lucide-react";
+import { Check, Circle, ListChecks, LockKeyhole } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
 import {
   distanceFromScrollBottom,
@@ -7,17 +7,13 @@ import {
   shouldPinAfterContentGrowth,
 } from "../lib/scroll-follow";
 import type { TodoSnapshotViewV1, TodoTaskViewV1 } from "../shared/todo";
+import { AidenActivityMark } from "./aiden-activity-mark";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "./ui";
 
 function taskIcon(task: TodoTaskViewV1) {
   if (task.status === "completed") return <Check className="size-3.5" aria-hidden="true" />;
   if (task.status === "in_progress") {
-    return (
-      <LoaderCircle
-        className="size-3.5 animate-spin motion-reduce:animate-none"
-        aria-hidden="true"
-      />
-    );
+    return <AidenActivityMark mark="quad-shuffle" size={14} className="shrink-0" />;
   }
   return <Circle className="size-3" aria-hidden="true" />;
 }
@@ -181,7 +177,8 @@ export function TodoPanel({
           <HoverCardTrigger asChild>
             <button
               type="button"
-              className="pointer-events-auto flex min-h-9 max-w-full items-center gap-2 rounded-pill bg-popover/95 px-3.5 text-small text-secondary shadow-popover outline-none backdrop-blur-xl transition-[background-color,box-shadow] duration-150 hover:bg-popover motion-reduce:transition-none"
+              data-shape="circle"
+              className="pointer-events-auto flex min-h-9 max-w-full items-center gap-2 rounded-pill bg-popover/95 px-3.5 text-small text-secondary shadow-popover outline-none backdrop-blur-xl transition-[background-color,box-shadow] duration-(--motion-duration) ease-standard hover:bg-popover motion-reduce:transition-none"
               aria-label={`${title}. Focus or hover for details.`}
             >
               <LockKeyhole className="size-3.5 shrink-0 text-tertiary" aria-hidden="true" />
@@ -232,14 +229,12 @@ export function TodoPanel({
         <HoverCardTrigger asChild>
           <button
             type="button"
-            className="pointer-events-auto flex min-h-9 max-w-[min(100%,38rem)] items-center gap-2 rounded-pill bg-popover/95 px-3.5 text-small shadow-popover outline-none backdrop-blur-xl transition-[background-color,box-shadow] duration-150 hover:bg-popover hover:shadow-modal motion-reduce:transition-none"
+            data-shape="circle"
+            className="pointer-events-auto flex min-h-9 max-w-[min(100%,38rem)] items-center gap-2 rounded-pill bg-popover/95 px-3.5 text-small shadow-popover outline-none backdrop-blur-xl transition-[background-color,box-shadow] duration-(--motion-duration) ease-standard hover:bg-popover motion-reduce:transition-none"
             aria-label={`Tasks: step ${currentIndex} of ${tasks.length}. ${chipDetail}. Focus or hover for full details.`}
           >
             {current ? (
-              <LoaderCircle
-                className="size-4 shrink-0 animate-spin text-accent-text motion-reduce:animate-none"
-                aria-hidden="true"
-              />
+              <AidenActivityMark mark="quad-shuffle" size={16} className="shrink-0 text-accent-text" />
             ) : (
               <ListChecks className="size-4 shrink-0 text-accent-text" aria-hidden="true" />
             )}
@@ -331,7 +326,7 @@ function TrackedTaskList({
             <span
               className={
                 task.status === "in_progress"
-                  ? "mt-0.5 grid size-5 shrink-0 place-items-center rounded-full bg-status-accent-surface text-status-accent"
+                  ? "mt-0.5 grid size-5 shrink-0 place-items-center rounded-pill bg-status-accent-surface text-status-accent"
                   : task.status === "completed"
                     ? "mt-0.5 grid size-5 shrink-0 place-items-center text-tertiary"
                     : "mt-0.5 grid size-5 shrink-0 place-items-center text-secondary"

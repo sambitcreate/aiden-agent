@@ -59,7 +59,7 @@ export function DesignCanvasRegion({
 function DesignCanvasLoading() {
   return (
     <div role="status" aria-label="Loading canvas" className="flex h-full items-center justify-center">
-      <div aria-hidden className="h-24 w-40 animate-pulse rounded-button bg-control motion-reduce:animate-none" />
+      <div aria-hidden className="h-24 w-40 rounded-button bg-control motion-safe:animate-pulse" />
     </div>
   );
 }

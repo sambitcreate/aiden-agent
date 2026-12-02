@@ -108,7 +108,7 @@ export function DesignToolbar({
     <div
       role="toolbar"
       aria-label="Canvas tools"
-      className="glass-surface nodrag flex max-w-full flex-wrap items-center gap-0.5 rounded-button p-1 shadow-control"
+      className="glass-surface squircle-control nodrag flex max-w-full flex-wrap items-center gap-0.5 rounded-button p-1 shadow-control"
     >
       <DesignPageMenu doc={doc} onPage={onPage} />
       <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
@@ -262,7 +262,7 @@ function DrawToolMenu({
             >
               <ItemIcon aria-hidden className="size-4 text-secondary" />
               <span className="min-w-0 flex-1">{entry.label}</span>
-              <span aria-hidden className="text-tertiary">
+              <span aria-hidden className="text-small text-tertiary">
                 {prettyAccelerator(shortcut)}
               </span>
             </DropdownMenuItem>
