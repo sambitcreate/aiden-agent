@@ -121,7 +121,7 @@ export function canonicalLspRelativePath(rawPath: string): string | undefined {
   const segments = trimmed.split("/");
   for (const segment of segments) {
     if (!segment || segment === "." || segment === "..") return undefined;
-    if (FORBIDDEN_PATH_SEGMENTS.has(segment)) return undefined;
+    if (FORBIDDEN_PATH_SEGMENTS.has(segment.toLowerCase())) return undefined;
   }
 
   const canonical = segments.join("/");
@@ -326,12 +326,34 @@ export class SubagentDiagnosticLedger {
     });
 
     for (const finding of normalized) {
-      if (this.findings.length >= this.maxTotal) break;
       const fileCount = this.countByFile.get(finding.relativePath) ?? 0;
       if (fileCount >= this.maxPerFile) continue;
       if (this.seenKeys.has(finding.key)) continue;
+      if (this.findings.length >= this.maxTotal) {
+        // B3 polish: when the total cap is reached, a later file's "blocker"
+        // may evict an existing lower-priority "concern" so warnings from early
+        // files can never crowd out hard errors from later files.
+        if (finding.severity !== "blocker") break;
+        let evictIndex = -1;
+        for (let idx = this.findings.length - 1; idx >= 0; idx -= 1) {
+          if (this.findings[idx]!.severity === "concern") {
+            evictIndex = idx;
+            break;
+          }
+        }
+        if (evictIndex < 0) break;
+        const [evicted] = this.findings.splice(evictIndex, 1);
+        if (evicted) {
+          this.seenKeys.delete(evicted.key);
+          const prevCount = this.countByFile.get(evicted.relativePath) ?? 0;
+          if (prevCount <= 1) this.countByFile.delete(evicted.relativePath);
+          else this.countByFile.set(evicted.relativePath, prevCount - 1);
+        }
+      }
+      const refreshedFileCount = this.countByFile.get(finding.relativePath) ?? 0;
+      if (refreshedFileCount >= this.maxPerFile) continue;
       this.seenKeys.add(finding.key);
-      this.countByFile.set(finding.relativePath, fileCount + 1);
+      this.countByFile.set(finding.relativePath, refreshedFileCount + 1);
       this.findings.push(finding);
     }
   }

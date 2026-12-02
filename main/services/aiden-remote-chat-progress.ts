@@ -4,6 +4,7 @@ import type { TodoSnapshotViewV1 } from "../../renderer/shared/todo.js";
 import {
   consumeTrustedSubagentRunSnapshotList,
   isSafeCustomSubagentName,
+  isSubagentWatchdogStatus,
   parseSubagentRunSnapshot,
   parseSubagentRunUsageSummaryV2,
   type SubagentRunSnapshot,
@@ -38,6 +39,7 @@ export interface AgentRosterProjectionOptions {
   includeAcceptance?: boolean;
   includeCustomAgents?: boolean;
   includeUsage?: boolean;
+  includeWatchdog?: boolean;
 }
 
 interface ProgressChat {
@@ -255,7 +257,8 @@ export class AidenRemoteChatProgressService {
     const includeAcceptance = options?.includeAcceptance === true;
     const includeCustomAgents = options?.includeCustomAgents === true;
     const includeUsage = options?.includeUsage === true;
-    const versionSuffix = `${includeWorktrees ? ":worktrees" : ""}${includeBackground ? ":background" : ""}${includeQuestions ? ":questions" : ""}${includeAcceptance ? ":acceptance" : ""}${includeCustomAgents ? ":custom-agents" : ""}${includeUsage ? ":usage" : ""}`;
+    const includeWatchdog = options?.includeWatchdog === true;
+    const versionSuffix = `${includeWorktrees ? ":worktrees" : ""}${includeBackground ? ":background" : ""}${includeQuestions ? ":questions" : ""}${includeAcceptance ? ":acceptance" : ""}${includeCustomAgents ? ":custom-agents" : ""}${includeUsage ? ":usage" : ""}${includeWatchdog ? ":watchdog" : ""}`;
     const versionKey = `agents:${chatId}:${turnId ?? "current"}${versionSuffix}`;
     const ticket = this.ports.events.revision(chatId);
     const chat = await this.ports.authorize(deviceId, chatId, "agents:read");
@@ -470,6 +473,10 @@ export class AidenRemoteChatProgressService {
                 ...(usage ? { usage } : {}),
               };
             })()
+          : {}),
+        // Revision 78 (`agents:watchdog-v1`): closed watchdog status enum only (never text/paths/findings).
+        ...(includeWatchdog && run.version === 2 && isSubagentWatchdogStatus(run.watchdogStatus)
+          ? { watchdogStatus: run.watchdogStatus }
           : {}),
       };
     });
@@ -1005,6 +1012,7 @@ export class AidenRemoteChatProgressService {
                 includeAcceptance: grants.has("agents:acceptance-v1"),
                 includeCustomAgents: grants.has("agents:custom-v1"),
                 includeUsage: grants.has("agents:usage-v1"),
+                includeWatchdog: grants.has("agents:watchdog-v1"),
               }),
             );
           if (observesControls) await this.authorizeControls(deviceId, chatId);

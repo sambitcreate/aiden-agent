@@ -70,6 +70,7 @@ import {
 import {
   accumulateSubagentRunUsage,
   type SubagentRunUsageSummaryV2,
+  type SubagentWatchdogStatus,
 } from "../../../renderer/shared/subagent-runs.js";
 import { reportedTokens } from "../usage-accounting.js";
 import {
@@ -86,6 +87,8 @@ import {
   snapshotWorkspaceLspBaselineFile,
   type LspBaselineSnapshot,
 } from "./watchdog/lsp-prepass-io.js";
+import type { SubagentWatchdogToolEventSummary } from "./watchdog/subagent-watchdog-core.js";
+import type { SubagentChildWatchdogHook } from "./watchdog/subagent-watchdog-runner.js";
 import {
   createSubagentStructuredOutputCollector,
   createSubagentSubmitResultTool,
@@ -224,6 +227,10 @@ export interface RunSubagentChildInput {
     readonly enabled: boolean;
     readonly aliases?: Readonly<Record<string, readonly string[]>>;
   };
+  /** User setting override for deterministic workspace LSP pre-pass (default true; env flag stays authoritative). */
+  lspPrepassEnabled?: boolean;
+  /** Optional opt-in second-model watchdog hook for mid-run checks (Slice B4; never passed for Bots/depth-2). */
+  watchdog?: SubagentChildWatchdogHook;
   signal?: AbortSignal;
   /**
    * Saves this helper's conversation for the chat. The supervisor creates it
@@ -265,6 +272,7 @@ export interface RunSubagentChildInput {
     protocolDelta?(additionalChars: number): void;
     protocolReconciled?(additionalChars: number): void;
     usage(message: AssistantMessage): void;
+    watchdogStatus?(status: SubagentWatchdogStatus): void;
   };
 }
 
@@ -719,6 +727,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
     const baselineSnapshots = new Map<string, LspBaselineSnapshot>();
     const lspPrepassEligible =
       subagentLspPrepassEnabled() &&
+      input.lspPrepassEnabled !== false &&
       policy.timeLimit !== "bot" &&
       input.permission !== "none" &&
       Boolean(input.workspaceRoot) &&
@@ -727,6 +736,74 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       workspaceWriteToolNames.size > 0;
     let untrackedChangedFiles = 0;
     let ranCommands = false;
+    let committedMutatingToolCalls = 0;
+    const recentToolEvents: SubagentWatchdogToolEventSummary[] = [];
+    let lastWatchdogStatus: SubagentWatchdogStatus | undefined;
+    let watchdogFailure:
+      | {
+          readonly status: "blocked" | "unavailable";
+          readonly reason: string;
+          readonly blockers?: readonly string[];
+        }
+      | null = null;
+    const recordCommittedMutation = async (toolName: string, args: unknown): Promise<void> => {
+      committedMutatingToolCalls += 1;
+      input.watchdog?.noteCommittedMutation?.(committedMutatingToolCalls);
+      recentToolEvents.push({ toolName, arguments: args });
+      if (recentToolEvents.length > 12) recentToolEvents.shift();
+      const watchdog = input.watchdog;
+      if (
+        !watchdog ||
+        watchdog.cadence !== "mid_run" ||
+        watchdogFailure ||
+        input.signal?.aborted ||
+        committedMutatingToolCalls % watchdog.midRunEveryToolCalls !== 0
+      ) {
+        return;
+      }
+      pauseDeadline();
+      try {
+        const outcome = await watchdog.reviewMidRun({
+          changedFiles: [...changedFiles],
+          recentWork: partialReports,
+          recentToolEvents: [...recentToolEvents],
+          committedMutatingToolCalls,
+          signal: input.signal,
+        });
+        if (watchdogFailure) return;
+        if (outcome.watchdogStatus) {
+          lastWatchdogStatus = outcome.watchdogStatus;
+          input.telemetry?.watchdogStatus?.(outcome.watchdogStatus);
+        }
+        if (outcome.action === "steer" && outcome.steerGuidance && !input.signal?.aborted) {
+          child?.steer?.(outcome.steerGuidance);
+        } else if (outcome.action === "halt_stalemate") {
+          const reason =
+            outcome.warning ??
+            "Subagent watchdog reached 2 consecutive blockers and halted steering.";
+          watchdogFailure = {
+            status: "blocked",
+            reason,
+            blockers: outcome.blockers,
+          };
+          input.transcript?.cancelling();
+          child?.cancel(new Error(reason));
+        } else if (outcome.action === "unavailable_fail") {
+          const reason =
+            outcome.warning ?? "Subagent watchdog is unavailable (fail-closed).";
+          watchdogFailure = {
+            status: "unavailable",
+            reason,
+          };
+          input.transcript?.cancelling();
+          child?.cancel(new Error(reason));
+        }
+      } catch {
+        // Watchdog hook never throws into tool execution.
+      } finally {
+        resumeDeadline();
+      }
+    };
     const childTools = assembly.tools.map((tool) => {
       if (workspaceWriteToolNames.has(tool.name) && workspaceWriteApproval) {
         return {
@@ -768,6 +845,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
               if (changedFiles.size < MAX_PARTIAL_CHANGED_FILES_TRACKED) changedFiles.add(path);
               else untrackedChangedFiles += 1;
             }
+            await recordCommittedMutation(tool.name, args);
             return result;
           },
         };
@@ -787,14 +865,16 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       if (shellToolNames.has(tool.name) && shellApproval) {
         return {
           ...tool,
-          execute: (toolCallId: string, args: unknown, signal?: AbortSignal) => {
+          execute: async (toolCallId: string, args: unknown, signal?: AbortSignal) => {
             ranCommands = true;
-            return shellApproval!.execute({
+            const result = await shellApproval!.execute({
               toolCallId,
               toolName: "run_command",
               arguments: args,
               signal,
             });
+            await recordCommittedMutation("run_command", args);
+            return result;
           },
         };
       }
@@ -830,8 +910,18 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
     let accumulatedUsage: SubagentRunUsageSummaryV2 | undefined;
     const responseModelVerifyActive =
       subagentResponseModelVerifyEnabled() && input.responseModelVerification?.enabled !== false;
-    const withRunUsage = (result: SubagentTaskResult): SubagentTaskResult =>
-      accumulatedUsage ? { ...result, usage: { ...accumulatedUsage } } : result;
+    const withRunUsage = (result: SubagentTaskResult): SubagentTaskResult => {
+      const effectiveWatchdogStatus =
+        result.watchdogStatus ?? lastWatchdogStatus ?? input.watchdog?.getLastStatus();
+      return {
+        ...result,
+        ...(accumulatedUsage ? { usage: { ...accumulatedUsage } } : {}),
+        ...(effectiveWatchdogStatus ? { watchdogStatus: effectiveWatchdogStatus } : {}),
+        ...(changedFiles.size > 0 && !result.changedFiles
+          ? { changedFiles: [...changedFiles] }
+          : {}),
+      };
+    };
     if (input.executeNested) {
       const authority = input.v2Authority;
       if (
@@ -966,6 +1056,14 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
             block: true,
             terminate: true,
             reason: modelVerificationFailure.message,
+          };
+        }
+        if (watchdogFailure) {
+          input.transcript?.toolBlocked(context.toolCall.id);
+          return {
+            block: true,
+            terminate: true,
+            reason: watchdogFailure.reason,
           };
         }
         const decide = async () => {
@@ -1276,6 +1374,25 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
     const verificationFailure = modelVerificationFailure as SubagentModelVerificationError | null;
     if (verificationFailure) {
       return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request, verificationFailure.message))));
+    }
+    const settledWatchdogFailure = watchdogFailure as {
+      readonly status: "blocked" | "unavailable";
+      readonly reason: string;
+      readonly blockers?: readonly string[];
+    } | null;
+    if (settledWatchdogFailure) {
+      return withRunUsage(
+        withStructuredMeta(
+          withPartial({
+            ...safeFailure(input.request, settledWatchdogFailure.reason),
+            acceptanceStatus: "rejected",
+            watchdogStatus: settledWatchdogFailure.status,
+            ...(settledWatchdogFailure.blockers?.length
+              ? { acceptanceBlockers: settledWatchdogFailure.blockers }
+              : {}),
+          }),
+        ),
+      );
     }
     if (limitWarning) return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request, limitWarning))));
     if (outcome.kind === "failed") return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request))));

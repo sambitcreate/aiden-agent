@@ -104,6 +104,7 @@ import { startScheduledTaskTriggers, stopScheduledTaskTriggers } from "./service
 import { analyticsService, installAnalyticsCrashCapture } from "./services/analytics/analytics-main.js";
 import { initializeHookService } from "./services/hooks/hook-service-main.js";
 import { initializeSubagentAgentsService } from "./services/subagents/subagent-agents-service-main.js";
+import { initializeSubagentWatchdogService } from "./services/subagents/watchdog/subagent-watchdog-service-main.js";
 import { telegramService } from "./services/telegram/telegram-service.js";
 import { registerAppPathOpener } from "./services/app-navigation.js";
 import {
@@ -2530,6 +2531,7 @@ if (!ownsSingleInstanceLock) {
       try {
         await initializeHookService();
         await initializeSubagentAgentsService();
+        await initializeSubagentWatchdogService();
       } catch (error) {
         logger.warn(
           "hooks",

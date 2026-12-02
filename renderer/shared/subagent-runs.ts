@@ -74,6 +74,33 @@ export function subagentAcceptanceStatusProgresses(
   return false;
 }
 
+export const SUBAGENT_WATCHDOG_STATUSES = [
+  "passed",
+  "concern",
+  "blocked",
+  "unavailable",
+] as const;
+export type SubagentWatchdogStatus = (typeof SUBAGENT_WATCHDOG_STATUSES)[number];
+const WATCHDOG_STATUSES = new Set<string>(SUBAGENT_WATCHDOG_STATUSES);
+
+export function isSubagentWatchdogStatus(value: unknown): value is SubagentWatchdogStatus {
+  return typeof value === "string" && WATCHDOG_STATUSES.has(value);
+}
+
+/**
+ * Watchdog status may appear during mid-run or boundary review and transition
+ * between verdicts as the run progresses (e.g., `"concern"` -> `"passed"` after
+ * fixing, or `"passed"` -> `"blocked"` / `"unavailable"` on later edits), but
+ * once recorded it may never disappear.
+ */
+export function subagentWatchdogStatusProgresses(
+  current: SubagentWatchdogStatus | undefined,
+  next: SubagentWatchdogStatus | undefined,
+): boolean {
+  if (current === undefined) return true;
+  return next !== undefined;
+}
+
 export const SUBAGENT_PROJECTION_NOTICE_KINDS = [
   "task_truncated",
   "report_truncated",
@@ -1006,6 +1033,8 @@ export interface SubagentRunSnapshotV2 extends Omit<SubagentRunSnapshotV1, "vers
   authorityRevision: number;
   worktreeSummary?: SubagentWorktreeSummary;
   acceptanceStatus?: SubagentAcceptanceStatus;
+  /** Closed opt-in second-model watchdog status (Slice B4); stripped on V1 rollback. */
+  watchdogStatus?: SubagentWatchdogStatus;
   /** Sanitized custom Markdown agent slug when launched via an approved custom agent. */
   agentName?: string;
   /** Bounded numeric-only token, cache, turn, and cost breakdown (Slice C3). */
@@ -1027,6 +1056,7 @@ const V2_OPTIONAL_SNAPSHOT_KEYS = new Set([
   "retryOfRunId",
   "worktreeSummary",
   "acceptanceStatus",
+  "watchdogStatus",
   "agentName",
   "usage",
 ]);
@@ -1125,6 +1155,7 @@ function parseSubagentRunSnapshotV2Parts(
     retryOfRunId,
     worktreeSummary: rawWorktreeSummary,
     acceptanceStatus: rawAcceptanceStatus,
+    watchdogStatus: rawWatchdogStatus,
     agentName: rawAgentName,
     usage: rawUsage,
     milestones: rawMilestones,
@@ -1139,6 +1170,7 @@ function parseSubagentRunSnapshotV2Parts(
     (rawWorktreeSummary !== undefined && !worktreeSummary) ||
     (rawUsage !== undefined && !usageSummary) ||
     (rawAcceptanceStatus !== undefined && !isSubagentAcceptanceStatus(rawAcceptanceStatus)) ||
+    (rawWatchdogStatus !== undefined && !isSubagentWatchdogStatus(rawWatchdogStatus)) ||
     (rawAgentName !== undefined && !isSafeCustomSubagentName(rawAgentName)) ||
     (rawMilestones !== undefined &&
       (!Array.isArray(rawMilestones) ||
@@ -1200,6 +1232,9 @@ function parseSubagentRunSnapshotV2Parts(
       ...(rawAcceptanceStatus === undefined
         ? {}
         : { acceptanceStatus: rawAcceptanceStatus as SubagentAcceptanceStatus }),
+      ...(rawWatchdogStatus === undefined
+        ? {}
+        : { watchdogStatus: rawWatchdogStatus as SubagentWatchdogStatus }),
       ...(rawAgentName === undefined ? {} : { agentName: rawAgentName as string }),
       ...(usageSummary === undefined ? {} : { usage: usageSummary }),
     },
@@ -1316,6 +1351,7 @@ export function subagentRunSnapshotProgresses(
     (current.version !== 2 ||
       (next.version === 2 &&
         subagentAcceptanceStatusProgresses(current.acceptanceStatus, next.acceptanceStatus) &&
+        subagentWatchdogStatusProgresses(current.watchdogStatus, next.watchdogStatus) &&
         subagentRunUsageProgresses(current.usage, next.usage))) &&
     subagentRunStateProgresses(current.state, next.state, options)
   );
@@ -1370,6 +1406,7 @@ function sameParsedSubagentRunSnapshot(
     (current.version !== 2 ||
       (next.version === 2 &&
         current.acceptanceStatus === next.acceptanceStatus &&
+        current.watchdogStatus === next.watchdogStatus &&
         sameParsedUsageSummary(current.usage, next.usage) &&
         sameParsedWorktreeSummary(current.worktreeSummary, next.worktreeSummary)))
   );

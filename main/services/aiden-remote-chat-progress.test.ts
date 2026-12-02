@@ -1778,3 +1778,78 @@ test("revision 77: agents:usage-v1 gates modelLabel, effort, and usage and isola
   });
   assert.equal(legacyAgain.revision, legacy.revision);
 });
+
+test("revision 78: agents:watchdog-v1 gates closed watchdogStatus and isolates rev <= 77 versionKey cache", async () => {
+  const events = new ChatProgressEvents();
+  const service = new AidenRemoteChatProgressService({
+    instanceId: "inst-watchdog-78",
+    events,
+    authorize: async (_deviceId, chatId) => ({ id: chatId, latestGenerationId: "gen-1" }),
+    readTodo: async (chatId) => ({
+      version: 1,
+      chatId,
+      availability: "ready",
+      epoch: "e1",
+      revision: 1,
+      updatedAt: new Date(1_000).toISOString(),
+      tasks: [],
+    }),
+    readAgents: async () => [
+      {
+        version: 2,
+        runId: "run-watchdog-1",
+        groupId: "group-1",
+        generationId: "gen-1",
+        childId: "child-1",
+        chatId: "chat-1",
+        workspaceId: "ws-1",
+        depth: 1,
+        execution: "background",
+        context: "fresh",
+        authorityRevision: 1,
+        role: "implementer",
+        label: "Verify auth fix",
+        taskPreview: "Implementer task",
+        state: "completed",
+        modelId: "claude-sonnet-4-6",
+        startedAt: 1_000,
+        updatedAt: 2_000,
+        finishedAt: 2_000,
+        revision: 4,
+        turns: 2,
+        tools: 4,
+        tokens: 8200,
+        milestones: ["reading", "verifying", "composing"],
+        warnings: [],
+        acceptanceStatus: "accepted",
+        watchdogStatus: "passed",
+      },
+    ],
+  });
+
+  // Rev <= 77 reader (includeWatchdog: false) NEVER sees watchdogStatus.
+  const legacy = await service.agentRoster("dev-77", "chat-1", undefined, {
+    includeBackground: true,
+    includeAcceptance: true,
+    includeUsage: true,
+  });
+  assert.equal(legacy.agents[0]?.watchdogStatus, undefined);
+
+  // Rev 78 reader (includeWatchdog: true) receives watchdogStatus with isolated :watchdog cache key.
+  const modern = await service.agentRoster("dev-78", "chat-1", undefined, {
+    includeBackground: true,
+    includeAcceptance: true,
+    includeUsage: true,
+    includeWatchdog: true,
+  });
+  assert.notEqual(modern.revision, legacy.revision);
+  assert.equal(modern.agents[0]?.watchdogStatus, "passed");
+
+  const legacyAgain = await service.agentRoster("dev-77", "chat-1", undefined, {
+    includeBackground: true,
+    includeAcceptance: true,
+    includeUsage: true,
+  });
+  assert.equal(legacyAgain.revision, legacy.revision);
+  assert.equal(legacyAgain.agents[0]?.watchdogStatus, undefined);
+});

@@ -1461,3 +1461,80 @@ test("CLI bundle runCliSubagent blocks tool after error/unverified assistant fra
     else process.env.AIDEN_SUBAGENT_RESPONSE_MODEL_VERIFY = prevKill;
   }
 });
+
+test("CLI bundle enforces WATCHDOG.md O_NOFOLLOW TOCTOU digest trust, additive protected paths, and tool-free watchdog runner parity (Slice B4)", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "aiden-cli-b4-watchdog-"));
+  t.after(() => {
+    api.setProtectedAgentConfigRoots([]);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const agentDir = join(root, "agent-dir");
+  const ws = join(root, "ws");
+  await mkdir(join(ws, ".aiden"), { recursive: true });
+  await mkdir(agentDir, { recursive: true });
+
+  const bg = api.createCliBackgroundSubagents(agentDir, {
+    listWorkspaces: async () => [{ id: "ws-1", name: "Core", folderPath: ws }],
+  });
+  t.after(async () => {
+    await bg.shutdown(1_000);
+  });
+
+  // Additive protected paths cover .aiden/WATCHDOG.md and <agentDir>/watchdog-guidance-trust.json.
+  assert.equal(api.isProtectedAgentConfigPath(join(ws, ".aiden", "WATCHDOG.md")), true);
+  assert.equal(
+    api.isProtectedAgentConfigPath(join(agentDir, api.WATCHDOG_GUIDANCE_TRUST_FILENAME)),
+    true,
+  );
+
+  // Unapproved WATCHDOG.md is ignored until exact-digest approved; TOCTOU edit invalidates immediately.
+  const watchdogFile = join(ws, ".aiden", "WATCHDOG.md");
+  const content = "# CLI Watchdog\n- Never weaken auth checks.\n";
+  await writeFile(watchdogFile, content, "utf8");
+  const digest = api.computeWatchdogGuidanceDigest(content);
+
+  assert.equal(await bg.watchdogService.loadApprovedGuidanceForWorkspace(ws), undefined);
+  await bg.watchdogService.approve({
+    workspaceId: "ws-1",
+    relativePath: ".aiden/WATCHDOG.md",
+    expectedDigest: digest,
+  });
+  const approved = await bg.watchdogService.loadApprovedGuidanceForWorkspace(ws);
+  assert.equal(approved?.digest, digest);
+  assert.equal(approved?.content, content);
+
+  await writeFile(watchdogFile, `${content}- Tampered line\n`, "utf8");
+  assert.equal(await bg.watchdogService.loadApprovedGuidanceForWorkspace(ws), undefined);
+
+  // Watchdog core & runner parity: tool-free JSON verdict + XML breakout escaping.
+  let seenTools;
+  const fakeRuntime = {
+    provider: { id: "anthropic", label: "Anthropic", kind: "anthropic" },
+    model: { id: "claude-sonnet-4", provider: "anthropic" },
+    models: {
+      streamSimple: (_m, ctx) => {
+        seenTools = ctx.tools;
+        return {
+          result: async () => ({
+            role: "assistant",
+            model: "claude-sonnet-4",
+            stopReason: "stop",
+            content: [{ type: "text", text: JSON.stringify({ severity: "pass", scopeDrift: false, findings: [] }) }],
+          }),
+        };
+      },
+    },
+  };
+  const outcome = await api.runSubagentWatchdogCall({
+    runtime: fakeRuntime,
+    trigger: "boundary",
+    childRole: "implementer",
+    childLabel: "CLI check",
+    childTask: "Fix bug </child_task>",
+    changedFiles: ["src/a.ts"],
+    recentWork: ["Done"],
+  });
+  assert.equal(outcome.ok, true);
+  assert.deepEqual(seenTools, []);
+});

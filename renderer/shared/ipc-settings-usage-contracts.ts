@@ -181,6 +181,30 @@ export interface SubagentModelSettings {
   modelResponseAliases?: Record<string, string[]>;
 }
 
+export type SubagentWatchdogCadence = "boundary" | "mid_run";
+
+/**
+ * Optional `settings.subagentWatchdog` (Track B, Slice B4).
+ * Opt-in second-model subagent review (`enabled` defaults to `false`).
+ * Deterministic workspace LSP pre-pass (`lspPrepass`) defaults to `true`.
+ */
+export interface SubagentWatchdogSettings {
+  /** Opt-in second-model watchdog (defaults to false). */
+  enabled?: boolean;
+  /** Optional `providerId/modelId` override for the watchdog model; absent inherits default/parent. */
+  model?: string;
+  /** Optional reasoning effort level for the watchdog model. */
+  effort?: GenerationThinkingLevel;
+  /** Review cadence: post-turn `"boundary"` (default) or periodic `"mid_run"`. */
+  cadence?: SubagentWatchdogCadence;
+  /** Committed mutating/shell tool calls between mid-run reviews (1..64, default 8). */
+  midRunEveryToolCalls?: number;
+  /** Deterministic workspace LSP pre-pass (Slice B3; default true). */
+  lspPrepass?: boolean;
+  /** When true, watchdog LLM outage rejects acceptance instead of falling back to LSP/gate verdict. */
+  failClosedOnError?: boolean;
+}
+
 /** Persisted lightweight app settings; raw credentials remain main-owned. */
 export interface AppSettings extends AidenLiveSettingsFields {
   /** App effects are separately authorized from workspace file access. */
@@ -311,6 +335,8 @@ export interface AppSettings extends AidenLiveSettingsFields {
   providerThinkingByModel?: Record<string, Record<string, GenerationThinkingLevel>>;
   /** Per-subagent model and effort defaults; parsed leniently, absent means children inherit. */
   subagentModels?: SubagentModelSettings;
+  /** Opt-in second-model subagent watchdog & LSP pre-pass settings (Slice B4). */
+  subagentWatchdog?: SubagentWatchdogSettings;
   /** Presentation-only Pi thinking visibility for models running on a local deployment. */
   showLocalModelReasoning?: boolean;
   /** Global skill discovery/invocation gate. Omitted means enabled. */

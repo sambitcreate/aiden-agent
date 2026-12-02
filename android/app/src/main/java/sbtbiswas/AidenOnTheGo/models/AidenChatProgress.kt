@@ -180,6 +180,14 @@ data class AidenChatAgentUsage(
 )
 
 @Serializable
+enum class AidenChatAgentWatchdogStatus {
+    @SerialName("passed") PASSED,
+    @SerialName("concern") CONCERN,
+    @SerialName("blocked") BLOCKED,
+    @SerialName("unavailable") UNAVAILABLE
+}
+
+@Serializable
 data class AidenChatAgent(
     val agentId: String,
     val parentAgentId: String? = null,
@@ -208,7 +216,8 @@ data class AidenChatAgent(
     val agentName: String? = null,
     val modelLabel: String? = null,
     val effort: AidenChatAgentEffort? = null,
-    val usage: AidenChatAgentUsage? = null
+    val usage: AidenChatAgentUsage? = null,
+    val watchdogStatus: AidenChatAgentWatchdogStatus? = null
 ) {
     val isTerminal: Boolean
         get() = state in setOf(
@@ -610,7 +619,7 @@ object AidenChatProgressCodec {
 
     private fun parseAgent(element: JsonElement, label: String): AidenChatAgent {
         val obj = element.asObject(label)
-        assertExactKeys(obj, setOf("agentId", "parentAgentId", "depth", "revision", "role", "label", "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt", "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings", "worktree", "execution", "pendingQuestion", "acceptanceStatus", "agentName", "modelLabel", "effort", "usage"), label)
+        assertExactKeys(obj, setOf("agentId", "parentAgentId", "depth", "revision", "role", "label", "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt", "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings", "worktree", "execution", "pendingQuestion", "acceptanceStatus", "agentName", "modelLabel", "effort", "usage", "watchdogStatus"), label)
         val agentId = obj.requiredIdentifier("agentId", label, identifierPattern, AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
         val parentAgentId = obj.optionalIdentifier("parentAgentId", label)
         val depth = obj.requiredInt("depth", label)
@@ -694,6 +703,15 @@ object AidenChatProgressCodec {
             }
         }
         val usage = obj["usage"]?.let { parseAgentUsage(it, "$label.usage") }
+        val watchdogStatus = obj.optionalString("watchdogStatus", label, 16)?.let {
+            when (it) {
+                "passed" -> AidenChatAgentWatchdogStatus.PASSED
+                "concern" -> AidenChatAgentWatchdogStatus.CONCERN
+                "blocked" -> AidenChatAgentWatchdogStatus.BLOCKED
+                "unavailable" -> AidenChatAgentWatchdogStatus.UNAVAILABLE
+                else -> invalid("$label watchdogStatus")
+            }
+        }
         return AidenChatAgent(
             agentId = agentId,
             parentAgentId = parentAgentId,
@@ -738,7 +756,8 @@ object AidenChatProgressCodec {
             agentName = agentName,
             modelLabel = modelLabel,
             effort = effort,
-            usage = usage
+            usage = usage,
+            watchdogStatus = watchdogStatus
         )
     }
 

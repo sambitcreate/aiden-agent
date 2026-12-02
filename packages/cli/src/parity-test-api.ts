@@ -95,6 +95,27 @@ export {
   snapshotWorkspaceLspBaselineFile,
 } from "../../../main/services/subagents/watchdog/lsp-prepass-io.js";
 export {
+  buildSubagentWatchdogPrompt,
+  computeSubagentChangeSignature,
+  escapeWatchdogXml,
+  parseSubagentWatchdogSettings,
+  parseSubagentWatchdogSettingsStrict,
+  parseSubagentWatchdogVerdict,
+  resolveEffectiveSubagentWatchdogConfig,
+  SubagentWatchdogRunTracker,
+} from "../../../main/services/subagents/watchdog/subagent-watchdog-core.js";
+export {
+  computeWatchdogGuidanceDigest,
+  createSubagentWatchdogService,
+  readContainedWatchdogFile,
+  SubagentWatchdogTrustStore,
+  WATCHDOG_GUIDANCE_TRUST_FILENAME,
+} from "../../../main/services/subagents/watchdog/subagent-watchdog-trust.js";
+export {
+  createSubagentWatchdogController,
+  runSubagentWatchdogCall,
+} from "../../../main/services/subagents/watchdog/subagent-watchdog-runner.js";
+export {
   applyCustomAgentNarrowing,
   isValidCustomAgentName,
   parseCustomSubagentMarkdown,

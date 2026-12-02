@@ -214,6 +214,11 @@ export class SubagentRuntimeRegistry {
     this.reportRuntimeFault = reporter;
   }
 
+  /** Shared Electron inference isolation owner (shuts down cleanly on app quit). */
+  getInferenceIsolation(): SubagentInferenceIsolation | undefined {
+    return this.inferenceIsolation;
+  }
+
   /**
    * The child's provider transport. Its requests wait out usage limits as the
    * parent chat's would; an isolated request process cannot take a recording

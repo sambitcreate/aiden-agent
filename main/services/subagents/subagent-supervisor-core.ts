@@ -90,6 +90,7 @@ import { MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS } from "../../../renderer/shared
 import {
   subagentAcceptanceGatesEnabled,
   subagentCustomAgentsEnabled,
+  subagentLspPrepassEnabled,
   subagentStructuredOutputEnabled,
 } from "./feature-flag.js";
 import {
@@ -195,11 +196,12 @@ export interface PreparedSubagentRun {
   worktreeSummary?: SubagentWorktreeSummary;
   /** Host shell dependencies for `acceptance.mode === "verified"` / `gate`. */
   acceptanceHostShell?: SubagentAcceptanceHostShellDependencies;
-  /** Record `"verifying"` milestone and monotonic `acceptanceStatus` onto foreground V2 snapshot/manifest. */
+  /** Record `"verifying"` milestone and monotonic `acceptanceStatus` / `watchdogStatus` onto foreground V2 snapshot/manifest. */
   recordAcceptanceProgress?: (update: {
     readonly policyDigest?: string;
     readonly milestone?: SubagentMilestoneKind;
     readonly acceptanceStatus?: SubagentAcceptanceStatus;
+    readonly watchdogStatus?: import("../../../renderer/shared/subagent-runs.js").SubagentWatchdogStatus;
   }) => void;
   /** Persist digest-only `SubagentAcceptanceRecordV2` into the V2 run store. */
   recordAcceptance?: (record: SubagentAcceptanceRecordV2) => void | Promise<void>;
@@ -372,6 +374,21 @@ export interface SubagentSupervisorInput {
   selectChildModel?: SubagentChildModelResolver<ResolvedModelRuntime>;
   /** Optional strict response-model ID verification configuration (Slice C3). */
   responseModelVerification?: RunSubagentChildInput["responseModelVerification"];
+  /** User setting override for deterministic workspace LSP pre-pass (default true; env flag stays authoritative). */
+  lspPrepassEnabled?: boolean;
+  /** Optional opt-in second-model watchdog controller factory (Slice B4; never wired for Bots or depth-2). */
+  createWatchdogController?: (params: {
+    readonly runId: string;
+    readonly childId: string;
+    readonly generationId: string;
+    readonly role: string;
+    readonly label: string;
+    readonly task: string;
+    readonly workspaceRoot: string;
+    readonly childRuntime: ResolvedModelRuntime;
+    readonly childThinkingLevel: ThinkingLevel;
+    readonly depth: number;
+  }) => import("./watchdog/subagent-watchdog-runner.js").SubagentWatchdogController;
   /** Requestable models and efforts advertised on nested subagent tools. */
   modelOptions?: SubagentModelToolOptions;
   projector?: SubagentEventProjector;
@@ -2023,10 +2040,29 @@ export class SubagentSupervisor {
           spec: task.acceptance,
           enabled: allowAcceptanceGates,
         });
+        const watchdogController =
+          this.timeLimit !== "bot" &&
+          (preparedRun?.authority?.depth ?? 1) === 1 &&
+          this.input.createWatchdogController
+            ? this.input.createWatchdogController({
+                runId: identity.runId,
+                childId: identity.childId,
+                generationId: this.input.generationId,
+                role: task.role,
+                label: task.label,
+                task: task.task,
+                workspaceRoot: preparedRun?.workspaceRoot ?? this.input.workspaceRoot,
+                childRuntime: childModels[index]?.runtime ?? this.input.runtime,
+                childThinkingLevel:
+                  childModels[index]?.selection.effort ?? this.input.thinkingLevel,
+                depth: preparedRun?.authority?.depth ?? 1,
+              })
+            : undefined;
         const shouldRunForegroundAcceptance =
-          (acceptancePolicy.mode !== "none" || acceptancePolicy.reviewRequired) &&
-          (acceptancePolicy.explicit ||
-            Boolean(preparedRun?.acceptanceHostShell || this.input.runAcceptanceReviewer));
+          ((acceptancePolicy.mode !== "none" || acceptancePolicy.reviewRequired) &&
+            (acceptancePolicy.explicit ||
+              Boolean(preparedRun?.acceptanceHostShell || this.input.runAcceptanceReviewer))) ||
+          Boolean(watchdogController?.boundaryRunner);
         const acceptanceAttestationRequired =
           shouldRunForegroundAcceptance &&
           (acceptancePolicy.mode === "attested" || acceptancePolicy.mode === "checked");
@@ -2079,6 +2115,12 @@ export class SubagentSupervisor {
               transformRuntime: this.input.transformRuntime,
               ...(this.input.responseModelVerification
                 ? { responseModelVerification: this.input.responseModelVerification }
+                : {}),
+              ...(this.input.lspPrepassEnabled !== undefined
+                ? { lspPrepassEnabled: this.input.lspPrepassEnabled }
+                : {}),
+              ...(watchdogController?.childHook
+                ? { watchdog: watchdogController.childHook }
                 : {}),
               thinkingLevel:
                 childModels[index]?.selection.effort ?? this.input.thinkingLevel,
@@ -2357,6 +2399,9 @@ export class SubagentSupervisor {
                   }
                   this.input.projector?.usage(identity.runId, message);
                 },
+                watchdogStatus: (status) => {
+                  preparedRun?.recordAcceptanceProgress?.({ watchdogStatus: status });
+                },
               },
             });
             const childStop = childControllers[index]?.signal;
@@ -2419,6 +2464,7 @@ export class SubagentSupervisor {
                   },
                 }
               : {}),
+            ...(watchdogController ? { watchdogController } : {}),
             hasUpfrontBackgroundGrants: false,
             waitForResult: async (bgSignal: AbortSignal) => {
               const onBgAbort = () => {
@@ -2545,6 +2591,13 @@ export class SubagentSupervisor {
               signal: childSignals[index]!,
               hostShell: preparedRun.acceptanceHostShell,
               runReviewer: this.input.runAcceptanceReviewer,
+              runWatchdogBoundary: watchdogController?.boundaryRunner,
+              ...(this.input.lspPrepassEnabled !== undefined
+                ? {
+                    isLspPrepassEnabled: () =>
+                      this.input.lspPrepassEnabled !== false && subagentLspPrepassEnabled(),
+                  }
+                : {}),
               onMilestone: (milestone) => {
                 preparedRun.recordAcceptanceProgress?.({ milestone });
                 this.input.projector?.verifying(identity.runId);
@@ -2555,11 +2608,14 @@ export class SubagentSupervisor {
                   this.input.projector?.verifying(identity.runId, "Waiting for independent review");
                 }
               },
+              onWatchdogStatus: (status) => {
+                preparedRun.recordAcceptanceProgress?.({ watchdogStatus: status });
+              },
               recordAcceptance: preparedRun.recordAcceptance,
               now: this.now,
             });
             finalResult = gated.result;
-          } else if (acceptancePolicy.explicit) {
+          } else if (acceptancePolicy.explicit || Boolean(watchdogController?.boundaryRunner)) {
             // Even in lightweight unit tests without a V2 authority, explicit
             // attestation / checked / verified / reviewRequired enforces fail-closed.
             const gated = await evaluateSubagentAcceptanceGate({
@@ -2610,6 +2666,13 @@ export class SubagentSupervisor {
               lspBlockers: rawFinalResult.lspBlockers,
               signal: childSignals[index]!,
               runReviewer: this.input.runAcceptanceReviewer,
+              runWatchdogBoundary: watchdogController?.boundaryRunner,
+              ...(this.input.lspPrepassEnabled !== undefined
+                ? {
+                    isLspPrepassEnabled: () =>
+                      this.input.lspPrepassEnabled !== false && subagentLspPrepassEnabled(),
+                  }
+                : {}),
               now: this.now,
             });
             finalResult = gated.result;

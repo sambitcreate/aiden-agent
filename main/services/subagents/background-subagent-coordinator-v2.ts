@@ -3,6 +3,7 @@ import type {
   SubagentMilestoneKind,
   SubagentRunStateV2,
   SubagentRunUsageSummaryV2,
+  SubagentWatchdogStatus,
 } from "../../../renderer/shared/subagent-runs.js";
 import { reportAnalyticsEvent } from "../analytics/analytics-report.js";
 import type { SubagentAuthorityV2 } from "./authority-v2.js";
@@ -59,6 +60,7 @@ export interface BackgroundSubagentChildOutcomeV2 {
   readonly worktreeSummary?: BackgroundSubagentRunV2["snapshot"]["worktreeSummary"];
   readonly structuredOutputStatus?: SubagentStructuredOutputStatus;
   readonly acceptanceStatus?: SubagentAcceptanceStatus;
+  readonly watchdogStatus?: SubagentWatchdogStatus;
   readonly usage?: SubagentRunUsageSummaryV2;
 }
 
@@ -434,13 +436,14 @@ export class BackgroundSubagentCoordinatorV2<Child> {
     });
   }
 
-  /** Durably record `"verifying"` milestone and/or monotonic `acceptanceStatus` while active. */
+  /** Durably record `"verifying"` milestone and/or monotonic `acceptanceStatus` / `watchdogStatus` while active. */
   async recordVerificationProgress(
     runId: string,
     update: {
       readonly activity?: string;
       readonly milestone?: SubagentMilestoneKind;
       readonly acceptanceStatus?: SubagentAcceptanceStatus;
+      readonly watchdogStatus?: SubagentWatchdogStatus;
     },
   ): Promise<BackgroundSubagentRunV2 | undefined> {
     const entry = this.active.get(runId);
@@ -614,6 +617,7 @@ export class BackgroundSubagentCoordinatorV2<Child> {
                 worktreeSummary: childOutcome?.worktreeSummary,
                 structuredOutputStatus: childOutcome?.structuredOutputStatus,
                 acceptanceStatus: childOutcome?.acceptanceStatus,
+                watchdogStatus: childOutcome?.watchdogStatus,
                 usage: childOutcome?.usage,
               },
             );

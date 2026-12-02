@@ -157,6 +157,8 @@ export interface DetachableForegroundSubagentRun {
     readonly promptBody: string;
     readonly digest: string;
   };
+  /** Live foreground Watchdog controller shared across foreground -> background detach so tracker state persists. */
+  readonly watchdogController?: import("./watchdog/subagent-watchdog-runner.js").SubagentWatchdogController;
   /** True when Ask mode writer already holds upfront run grants for all active writer lanes. */
   readonly hasUpfrontBackgroundGrants: boolean;
   readonly waitForResult: (signal: AbortSignal) => Promise<SubagentTaskResult>;
@@ -191,6 +193,8 @@ export interface SubagentBackgroundBridgeInput {
   readonly transformRuntime?: SubagentRuntimeTransform;
   readonly selectChildModel?: SubagentChildModelResolver<ResolvedModelRuntime>;
   readonly responseModelVerification?: import("./subagent-child-runner.js").RunSubagentChildInput["responseModelVerification"];
+  readonly lspPrepassEnabled?: boolean;
+  readonly createWatchdogController?: import("./background-subagent-runtime-core.js").BackgroundSubagentExecutionContextV2["createWatchdogController"];
   readonly requestApproval?: SubagentApprovalRequester;
   readonly currentWorkspace?: (workspaceId: string) => Promise<Workspace | undefined>;
   /** Returns true when a foreground run currently has a pending `contact_supervisor` escalation. */
@@ -835,6 +839,12 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             ...(input.responseModelVerification
               ? { responseModelVerification: input.responseModelVerification }
               : {}),
+            ...(input.lspPrepassEnabled !== undefined
+              ? { lspPrepassEnabled: input.lspPrepassEnabled }
+              : {}),
+            ...(input.createWatchdogController
+              ? { createWatchdogController: input.createWatchdogController }
+              : {}),
             hasAllocatedWorktree: Boolean(entry.allocated),
             bindNeedsAttentionHooks: (hooks) => {
               needsAttentionHooks = hooks;
@@ -1272,6 +1282,14 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
               }
             : {}),
           hasAllocatedWorktree: target.hasAllocatedWorktree,
+          ...(input.lspPrepassEnabled !== undefined
+            ? { lspPrepassEnabled: input.lspPrepassEnabled }
+            : {}),
+          ...(target.watchdogController
+            ? { createWatchdogController: () => target.watchdogController! }
+            : input.createWatchdogController
+              ? { createWatchdogController: input.createWatchdogController }
+              : {}),
           bindNeedsAttentionHooks: (hooks) => {
             detachedNeedsAttentionHooks = hooks;
           },

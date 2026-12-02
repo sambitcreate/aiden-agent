@@ -107,6 +107,7 @@ export interface BackgroundRetryResumeDependencies {
   readonly resolveResponseModelVerification?: () =>
     | Promise<import("./subagent-child-runner.js").RunSubagentChildInput["responseModelVerification"]>
     | import("./subagent-child-runner.js").RunSubagentChildInput["responseModelVerification"];
+  readonly resolveLspPrepassEnabled?: () => Promise<boolean> | boolean;
   readonly now?: () => number;
   readonly randomUUID?: () => string;
 }
@@ -495,6 +496,9 @@ export function createBackgroundRetryResumeAdapter(
       const responseModelVerification = dependencies.resolveResponseModelVerification
         ? await dependencies.resolveResponseModelVerification()
         : undefined;
+      const lspPrepassEnabled = dependencies.resolveLspPrepassEnabled
+        ? await dependencies.resolveLspPrepassEnabled()
+        : undefined;
 
       await dependencies.launch({
         prepared: {
@@ -510,6 +514,7 @@ export function createBackgroundRetryResumeAdapter(
           runtime,
           thinkingLevel,
           ...(responseModelVerification ? { responseModelVerification } : {}),
+          ...(lspPrepassEnabled !== undefined ? { lspPrepassEnabled } : {}),
           workspaceRoot: effectiveRoot,
           permission: workspace.permission,
           inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,

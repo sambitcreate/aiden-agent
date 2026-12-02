@@ -26,8 +26,10 @@ import {
   type GenerationThinkingLevel,
 } from "../../renderer/shared/generation-thinking.js";
 import {
+  isSubagentWatchdogStatus,
   parseSubagentRunUsageSummaryV2,
   type SubagentRunUsageSummaryV2,
+  type SubagentWatchdogStatus,
 } from "../../renderer/shared/subagent-runs.js";
 import {
   AGENT_SLIDER_LABEL_MAX,
@@ -517,7 +519,16 @@ export const AIDEN_REMOTE_AGENT_CUSTOM_CONTRACT_REVISION = 76 as const;
  * Closed revision-<=76 decoders never receive `modelLabel`, `effort`, or `usage`.
  */
 export const AIDEN_REMOTE_AGENT_USAGE_CONTRACT_REVISION = 77 as const;
-export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_AGENT_USAGE_CONTRACT_REVISION;
+/**
+ * Contract revision 78 (`agents:watchdog-v1`, an opt-in display capability that
+ * pairs with `agents:read`): delegated agent entries in `GET /chats/{chatId}/agents`,
+ * control/answer responses, and `agents_update` SSE events may carry optional
+ * closed `watchdogStatus` (`"passed" | "concern" | "blocked" | "unavailable"`).
+ * `WATCHDOG.md` text, digests, finding details, file paths, and guidance never cross
+ * this boundary. Closed revision-<=77 decoders never receive `watchdogStatus`.
+ */
+export const AIDEN_REMOTE_AGENT_WATCHDOG_CONTRACT_REVISION = 78 as const;
+export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_AGENT_WATCHDOG_CONTRACT_REVISION;
 export const AIDEN_REMOTE_BASE_PATH = "/api/aiden/v1" as const;
 export const AIDEN_REMOTE_MAX_SSE_FRAME_BYTES = 1_048_576;
 export const AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES = 1_048_576;
@@ -930,6 +941,14 @@ export const AIDEN_REMOTE_AGENT_CUSTOM_CAPABILITIES = ["agents:custom-v1"] as co
  */
 export const AIDEN_REMOTE_AGENT_USAGE_CAPABILITIES = ["agents:usage-v1"] as const;
 
+/**
+ * Contract revision 78: a device holding `agents:watchdog-v1` (with `agents:read`)
+ * receives optional closed `watchdogStatus` on delegated agent roster entries
+ * and `agents_update` events. Display-only; never exposes `WATCHDOG.md` text,
+ * digests, finding details, or paths.
+ */
+export const AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES = ["agents:watchdog-v1"] as const;
+
 export const AIDEN_REMOTE_AGENT_QUESTION_REPLY_MAX_CHARS = 8_000 as const;
 export const AIDEN_REMOTE_AGENT_QUESTION_SUMMARY_MAX_CHARS = 500 as const;
 export const AIDEN_REMOTE_AGENT_QUESTION_MIN_OPTIONS = 2 as const;
@@ -965,6 +984,7 @@ export const AIDEN_REMOTE_OPT_IN_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_ACCEPTANCE_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_CUSTOM_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_USAGE_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES,
 ] as const;
 
 /** Vocabulary a paired device may add after pairing through `POST /device/capabilities`. */
@@ -1007,6 +1027,7 @@ export const AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_ACCEPTANCE_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_CUSTOM_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_USAGE_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteNegotiableCapability =
@@ -1053,6 +1074,7 @@ export const AIDEN_REMOTE_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_ACCEPTANCE_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_CUSTOM_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_USAGE_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteCapability = (typeof AIDEN_REMOTE_CAPABILITIES)[number];
@@ -1627,6 +1649,8 @@ export interface AidenRemoteChatAgent {
   effort?: GenerationThinkingLevel;
   /** Contract revision 77, only for devices holding `agents:usage-v1` with `agents:read`. */
   usage?: SubagentRunUsageSummaryV2;
+  /** Contract revision 78, only for devices holding `agents:watchdog-v1` with `agents:read`. */
+  watchdogStatus?: SubagentWatchdogStatus;
 }
 
 /**
@@ -2822,6 +2846,8 @@ export interface AidenRemoteContractFixture {
   agentCustom?: AidenRemoteAgentCustomFixture;
   /** Revision 77 (`agents:usage-v1`): sanitized model label, effort, and numeric usage summary. */
   agentUsage?: AidenRemoteAgentUsageFixture;
+  /** Revision 78 (`agents:watchdog-v1`): closed opt-in watchdog status enum. */
+  agentWatchdog?: AidenRemoteAgentWatchdogFixture;
   taskProgress: AidenRemoteChatTaskProgress;
   agentRoster: AidenRemoteChatAgentRoster;
   agentInterrupt: AidenRemoteChatAgentInterruptFixture;
@@ -3018,6 +3044,11 @@ export const AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS = new Set([
   "stderr",
   "modelResponseAliases",
   "modelScope",
+  "watchdogGuidance",
+  "watchdogFindings",
+  "watchdogDigest",
+  "watchdogPrompt",
+  "watchdogReason",
 ]);
 
 const AIDEN_REMOTE_PRIVATE_BOT_WIRE_KEYS = new Set([
@@ -5563,6 +5594,7 @@ function parseAidenRemoteChatAgent(
       "modelLabel",
       "effort",
       "usage",
+      "watchdogStatus",
     ],
     `${label} agent`,
   );
@@ -5724,6 +5756,13 @@ function parseAidenRemoteChatAgent(
     }
     usage = parsedUsage;
   }
+  let watchdogStatus: SubagentWatchdogStatus | undefined;
+  if (hasOwn(value, "watchdogStatus")) {
+    if (!isSubagentWatchdogStatus(value.watchdogStatus)) {
+      throw new Error(`${label} agent watchdogStatus must be a valid watchdog status.`);
+    }
+    watchdogStatus = value.watchdogStatus;
+  }
   return {
     agentId,
     ...(parentAgentId === undefined ? {} : { parentAgentId }),
@@ -5753,6 +5792,7 @@ function parseAidenRemoteChatAgent(
     ...(modelLabel === undefined ? {} : { modelLabel }),
     ...(effort === undefined ? {} : { effort }),
     ...(usage === undefined ? {} : { usage }),
+    ...(watchdogStatus === undefined ? {} : { watchdogStatus }),
   };
 }
 
@@ -9322,6 +9362,15 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
     }
     agentUsage = parseAgentUsageFixture(value.agentUsage);
   }
+  let agentWatchdog: AidenRemoteAgentWatchdogFixture | undefined;
+  if (value.agentWatchdog !== undefined) {
+    if (contractRevision < AIDEN_REMOTE_AGENT_WATCHDOG_CONTRACT_REVISION) {
+      throw new Error(
+        `Agent watchdog fixtures require contract revision ${AIDEN_REMOTE_AGENT_WATCHDOG_CONTRACT_REVISION}.`,
+      );
+    }
+    agentWatchdog = parseAgentWatchdogFixture(value.agentWatchdog);
+  }
   let voiceInput: AidenRemoteVoiceInputFixture | undefined;
   if (value.voiceInput !== undefined) {
     if (contractRevision < AIDEN_REMOTE_VOICE_INPUT_CONTRACT_REVISION) {
@@ -9482,6 +9531,7 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
     ...(agentAcceptance ? { agentAcceptance } : {}),
     ...(agentCustom ? { agentCustom } : {}),
     ...(agentUsage ? { agentUsage } : {}),
+    ...(agentWatchdog ? { agentWatchdog } : {}),
   };
 }
 
@@ -9972,6 +10022,37 @@ function parseAgentUsageFixture(value: unknown): AidenRemoteAgentUsageFixture {
   }
   return {
     capability: AIDEN_REMOTE_AGENT_USAGE_CAPABILITIES[0],
+    agentRoster,
+  };
+}
+
+export interface AidenRemoteAgentWatchdogFixture {
+  capability: (typeof AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES)[number];
+  agentRoster: AidenRemoteChatAgentRoster;
+}
+
+function parseAgentWatchdogFixture(value: unknown): AidenRemoteAgentWatchdogFixture {
+  const section = requiredFixtureRecord(value, "Agent watchdog fixture", [
+    "capability",
+    "agentRoster",
+  ]);
+  if (section.capability !== AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES[0]) {
+    throw new Error("Agent watchdog fixture must name agents:watchdog-v1.");
+  }
+  const agentRoster = parseAidenRemoteChatAgentRoster(
+    section.agentRoster,
+    "Agent watchdog fixture roster",
+  );
+  if (
+    agentRoster.availability !== "ready" ||
+    !agentRoster.agents.some((agent) => agent.watchdogStatus !== undefined)
+  ) {
+    throw new Error(
+      "Agent watchdog fixture roster must be ready with at least one agent carrying watchdogStatus.",
+    );
+  }
+  return {
+    capability: AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES[0],
     agentRoster,
   };
 }

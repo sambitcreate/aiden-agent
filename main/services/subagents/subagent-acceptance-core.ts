@@ -66,6 +66,8 @@ export const SUBAGENT_ACCEPTANCE_REJECTION_CODES = [
   "review_rejected",
   "review_failed",
   "review_unavailable",
+  "watchdog_blocked",
+  "watchdog_unavailable",
   "cancelled",
 ] as const;
 export type SubagentAcceptanceRejectionCode =

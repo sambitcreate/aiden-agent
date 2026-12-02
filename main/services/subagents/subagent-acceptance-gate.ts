@@ -12,6 +12,7 @@ import {
   isSafeSubagentIdentifier,
   type SubagentAcceptanceStatus,
   type SubagentMilestoneKind,
+  type SubagentWatchdogStatus,
   type SubagentWorktreeSummary,
 } from "../../../renderer/shared/subagent-runs.js";
 import { sanitizeSubagentText } from "../../../renderer/shared/subagent-safe-text.js";
@@ -75,6 +76,7 @@ import {
   type SubagentAcceptanceRejectionCode,
   type SubagentAcceptanceVerifySpec,
 } from "./subagent-acceptance-core.js";
+import type { SubagentAcceptanceWatchdogRunner } from "./watchdog/subagent-watchdog-runner.js";
 
 const ACCEPTANCE_VERIFY_TOOL_NAME = "acceptance_verify";
 const DIGEST_PREFIX = 12;
@@ -174,8 +176,11 @@ export interface EvaluateSubagentAcceptanceInput {
   readonly signal: AbortSignal;
   readonly hostShell?: SubagentAcceptanceHostShellDependencies;
   readonly runReviewer?: SubagentAcceptanceReviewerRunner;
+  /** Optional opt-in second-model boundary watchdog runner (Slice B4; never passed for Bots/depth-2). */
+  readonly runWatchdogBoundary?: SubagentAcceptanceWatchdogRunner;
   readonly onMilestone?: (milestone: SubagentMilestoneKind) => void | Promise<void>;
   readonly onAcceptanceStatus?: (status: SubagentAcceptanceStatus) => void | Promise<void>;
+  readonly onWatchdogStatus?: (status: SubagentWatchdogStatus) => void | Promise<void>;
   readonly recordAcceptance?: (record: SubagentAcceptanceRecordV2) => void | Promise<void>;
   readonly isEnabled?: () => boolean;
   readonly isShellEnabled?: () => boolean;
@@ -865,7 +870,10 @@ export async function evaluateSubagentAcceptanceGate(
     ...extras,
   });
 
-  if (!enabled || (policy.mode === "none" && !policy.reviewRequired)) {
+  const hasWatchdogBoundary = Boolean(input.runWatchdogBoundary);
+  const runAcceptanceSteps = enabled && (policy.mode !== "none" || policy.reviewRequired);
+
+  if (!runAcceptanceSteps && !hasWatchdogBoundary) {
     const record = baseRecord("accepted");
     return {
       result: input.childResult,
@@ -877,10 +885,17 @@ export async function evaluateSubagentAcceptanceGate(
   // Never upgrade a failed, timed-out, or interrupted child run.
   if (input.childResult.status !== "completed") {
     const rejectionCode: SubagentAcceptanceRejectionCode =
-      input.childResult.status === "interrupted" || input.signal.aborted
-        ? "cancelled"
-        : "attestation_rejected";
+      input.childResult.watchdogStatus === "blocked"
+        ? "watchdog_blocked"
+        : input.childResult.watchdogStatus === "unavailable"
+          ? "watchdog_unavailable"
+          : input.childResult.status === "interrupted" || input.signal.aborted
+            ? "cancelled"
+            : "attestation_rejected";
     const record = baseRecord("rejected", { rejectionCode });
+    if (input.childResult.watchdogStatus) {
+      await input.onWatchdogStatus?.(input.childResult.watchdogStatus);
+    }
     await input.onAcceptanceStatus?.("rejected");
     await input.recordAcceptance?.(record);
     return {
@@ -902,6 +917,7 @@ export async function evaluateSubagentAcceptanceGate(
     reason: string,
     extras: Partial<SubagentAcceptanceRecordV2> = {},
     blockers?: readonly string[],
+    watchdogStatusOverride?: SubagentWatchdogStatus,
   ): Promise<EvaluateSubagentAcceptanceOutcome> => {
     const safeBlockers = (blockers ?? [])
       .slice(0, MAX_SUBAGENT_ACCEPTANCE_BLOCKERS)
@@ -912,6 +928,10 @@ export async function evaluateSubagentAcceptanceGate(
       rejectionCode,
       ...(safeBlockers.length > 0 ? { blockerCount: safeBlockers.length } : {}),
     });
+    const effectiveWatchdogStatus = watchdogStatusOverride ?? input.childResult.watchdogStatus;
+    if (effectiveWatchdogStatus) {
+      await input.onWatchdogStatus?.(effectiveWatchdogStatus);
+    }
     await input.onAcceptanceStatus?.("rejected");
     await input.recordAcceptance?.(record);
     const {
@@ -920,6 +940,7 @@ export async function evaluateSubagentAcceptanceGate(
       structuredOutputSource: _dropStructuredOutputSource,
       lspBlockerCount: _dropLspBlockerCount,
       lspBlockers: _dropLspBlockers,
+      changedFiles: _dropChangedFiles,
       ...baseChildResult
     } = input.childResult;
     return {
@@ -929,6 +950,7 @@ export async function evaluateSubagentAcceptanceGate(
         summary: appendRejectionSummary(input.childResult.summary, reason, safeBlockers),
         warning: boundedRedactedDiagnostic(reason, 240),
         acceptanceStatus: "rejected",
+        ...(effectiveWatchdogStatus ? { watchdogStatus: effectiveWatchdogStatus } : {}),
         ...(safeBlockers.length > 0 ? { acceptanceBlockers: safeBlockers } : {}),
       },
       status: "rejected",
@@ -939,6 +961,7 @@ export async function evaluateSubagentAcceptanceGate(
   const {
     lspBlockerCount: childLspBlockerCount,
     lspBlockers: childLspBlockers,
+    changedFiles: childChangedFiles,
     ...cleanChildResult
   } = input.childResult;
   let workingResult: SubagentTaskResult = {
@@ -964,7 +987,7 @@ export async function evaluateSubagentAcceptanceGate(
       : 0;
 
   // Step 1: Attestation & checked diagnostic checks (`attested` / `checked`).
-  if (policy.mode === "attested" || policy.mode === "checked") {
+  if (runAcceptanceSteps && (policy.mode === "attested" || policy.mode === "checked")) {
     const attestation = parseSubagentAcceptanceAttestation(workingResult.summary);
     if (!attestation.present) {
       return reject(
@@ -991,7 +1014,7 @@ export async function evaluateSubagentAcceptanceGate(
   }
 
   // Step 2: Host-side verification command (`verified` / `gate`).
-  if (policy.mode === "verified") {
+  if (runAcceptanceSteps && policy.mode === "verified") {
     if (lspBlockerCount > 0) {
       return reject(
         "lsp_blockers",
@@ -1040,8 +1063,71 @@ export async function evaluateSubagentAcceptanceGate(
     }
   }
 
+  // Step 2b: Opt-in second-model Subagent Watchdog boundary review (Slice B4).
+  // Runs post-action/boundary only, never bypasses human approvals, and falls back
+  // cleanly to the deterministic LSP/gate verdict on outage unless failClosedOnError.
+  if (input.runWatchdogBoundary) {
+    const watchdogOutcome = await input.runWatchdogBoundary
+      .reviewBoundary({
+        changedFiles: childChangedFiles ?? [],
+        lspBlockers,
+        summary: workingResult.summary,
+        worktreeSummary: input.worktreeSummary,
+        signal: input.signal,
+      })
+      .catch(
+        (error): {
+          readonly decision: "unavailable";
+          readonly watchdogStatus: "unavailable";
+          readonly reason: string;
+        } => ({
+          decision: "unavailable",
+          watchdogStatus: "unavailable",
+          reason:
+            error instanceof Error && error.message
+              ? error.message
+              : "Watchdog boundary check failed.",
+        }),
+      );
+    if (watchdogOutcome.watchdogStatus) {
+      workingResult = {
+        ...workingResult,
+        watchdogStatus: watchdogOutcome.watchdogStatus,
+      };
+      await input.onWatchdogStatus?.(watchdogOutcome.watchdogStatus);
+    }
+    if (watchdogOutcome.decision === "reject") {
+      const code: SubagentAcceptanceRejectionCode =
+        watchdogOutcome.watchdogStatus === "unavailable"
+          ? "watchdog_unavailable"
+          : "watchdog_blocked";
+      return reject(
+        code,
+        watchdogOutcome.reason ?? "Subagent watchdog rejected acceptance.",
+        {
+          ...(verifyEffectId ? { verifyEffectId } : {}),
+          ...(verifyExitCode !== undefined ? { verifyExitCode } : {}),
+        },
+        watchdogOutcome.blockers,
+        watchdogOutcome.watchdogStatus ?? "blocked",
+      );
+    }
+    if (
+      (watchdogOutcome.decision === "unavailable" || watchdogOutcome.decision === "concern") &&
+      watchdogOutcome.reason
+    ) {
+      const note = boundedRedactedDiagnostic(watchdogOutcome.reason, 240);
+      if (note) {
+        workingResult = {
+          ...workingResult,
+          warning: workingResult.warning ? `${workingResult.warning} ${note}` : note,
+        };
+      }
+    }
+  }
+
   // Step 3: Independent read-only `reviewer` gate (`reviewRequired: true`).
-  if (policy.reviewRequired) {
+  if (runAcceptanceSteps && policy.reviewRequired) {
     if (!input.runReviewer) {
       return reject(
         "review_unavailable",

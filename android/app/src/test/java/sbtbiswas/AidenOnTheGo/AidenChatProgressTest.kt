@@ -9,6 +9,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenAgentNavigationScope
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgent
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentAcceptanceStatus
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentEffort
+import sbtbiswas.AidenOnTheGo.models.AidenChatAgentWatchdogStatus
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentExecution
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteProtocol
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentMilestone
@@ -700,6 +701,37 @@ class AidenChatProgressTest {
                                     put(k, v)
                                 }
                             }
+                        })
+                    })
+                } else {
+                    put(key, value)
+                }
+            }
+        }
+        assertThrows(AidenRemoteContractException.UnsafePayloadField::class.java) {
+            AidenChatProgressCodec.parseAgentRoster(badRoster)
+        }
+    }
+
+    @Test
+    fun agentWatchdogDecodesSharedFixtureAndRejectsInvalidStatus() {
+        val section = fixtureRoot().getValue("agentWatchdog").jsonObject
+        assertEquals("agents:watchdog-v1", section.getValue("capability").jsonPrimitive.content)
+        for (key in listOf("watchdogGuidance", "watchdogFindings", "watchdogDigest", "watchdogPrompt", "watchdogReason")) {
+            assertTrue(AidenRemoteProtocol.FORBIDDEN_WIRE_KEYS.contains(key))
+        }
+        val roster = AidenChatProgressCodec.parseAgentRoster(section.getValue("agentRoster"))
+        val agent = roster.agents.single()
+        assertEquals(AidenChatAgentWatchdogStatus.PASSED, agent.watchdogStatus)
+
+        val badRoster = buildJsonObject {
+            section.getValue("agentRoster").jsonObject.forEach { (key, value) ->
+                if (key == "agents") {
+                    put(key, buildJsonArray {
+                        val first = value.jsonArray.first().jsonObject
+                        add(buildJsonObject {
+                            first.forEach { (k, v) -> put(k, v) }
+                            put("watchdogStatus", "approved")
                         })
                     })
                 } else {

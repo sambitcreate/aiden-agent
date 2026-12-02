@@ -20,6 +20,7 @@ import {
 import {
   subagentAcceptanceGatesEnabled,
   subagentBackgroundEnabled,
+  subagentLspPrepassEnabled,
   subagentStructuredOutputEnabled,
 } from "./feature-flag.js";
 import {
@@ -121,6 +122,21 @@ export interface BackgroundSubagentExecutionContextV2 {
   readonly customAgentAllowedWriteTools?: readonly ("write_file" | "edit_file")[];
   /** Optional strict response-model ID verification configuration (Slice C3). */
   readonly responseModelVerification?: RunSubagentChildInput["responseModelVerification"];
+  /** User setting override for deterministic workspace LSP pre-pass (default true; env flag stays authoritative). */
+  readonly lspPrepassEnabled?: boolean;
+  /** Optional opt-in second-model watchdog controller factory for this background run (Slice B4; never set for Bots). */
+  readonly createWatchdogController?: (params: {
+    readonly runId: string;
+    readonly childId: string;
+    readonly generationId: string;
+    readonly role: string;
+    readonly label: string;
+    readonly task: string;
+    readonly workspaceRoot: string;
+    readonly childRuntime: ResolvedModelRuntime;
+    readonly childThinkingLevel: ThinkingLevel;
+    readonly depth: number;
+  }) => import("./watchdog/subagent-watchdog-runner.js").SubagentWatchdogController;
   /**
    * Present only when adopting an already-running foreground child via `detach`.
    * Reuses the live child execution instead of starting a new `runChild` invocation.
@@ -244,6 +260,9 @@ function outcomeFromTaskResult(result: SubagentTaskResult): BackgroundSubagentCh
     ...(result.acceptanceStatus === undefined
       ? {}
       : { acceptanceStatus: result.acceptanceStatus }),
+    ...(result.watchdogStatus === undefined
+      ? {}
+      : { watchdogStatus: result.watchdogStatus }),
     ...(result.usage === undefined ? {} : { usage: result.usage }),
   };
 }
@@ -391,10 +410,26 @@ export function createBackgroundSubagentRuntimeV2(
           });
           const acceptanceRunner =
             execution.runAcceptanceReviewer ?? dependencies.runAcceptanceReviewer;
+          const watchdogController =
+            authority.depth === 1 && execution.createWatchdogController
+              ? execution.createWatchdogController({
+                  runId: handle.runId,
+                  childId: snapshot.childId,
+                  generationId: authority.generationId,
+                  role: snapshot.role,
+                  label: snapshot.label,
+                  task,
+                  workspaceRoot: execution.workspaceRoot,
+                  childRuntime: execution.runtime,
+                  childThinkingLevel: execution.thinkingLevel,
+                  depth: authority.depth,
+                })
+              : undefined;
           const shouldRunAcceptance =
-            (acceptancePolicy.mode !== "none" || acceptancePolicy.reviewRequired) &&
-            (acceptancePolicy.explicit ||
-              Boolean(execution.acceptanceHostShell || acceptanceRunner));
+            ((acceptancePolicy.mode !== "none" || acceptancePolicy.reviewRequired) &&
+              (acceptancePolicy.explicit ||
+                Boolean(execution.acceptanceHostShell || acceptanceRunner))) ||
+            Boolean(watchdogController?.boundaryRunner);
           try {
             const rawResult = execution.detachedRunner
               ? await execution.detachedRunner.waitForResult(signal)
@@ -457,6 +492,26 @@ export function createBackgroundSubagentRuntimeV2(
                   ...(execution.responseModelVerification
                     ? { responseModelVerification: execution.responseModelVerification }
                     : {}),
+                  ...(execution.lspPrepassEnabled !== undefined
+                    ? { lspPrepassEnabled: execution.lspPrepassEnabled }
+                    : {}),
+                  ...(watchdogController?.childHook
+                    ? { watchdog: watchdogController.childHook }
+                    : {}),
+                  telemetry: {
+                    starting: () => {},
+                    running: () => {},
+                    turnStarted: () => {},
+                    toolStarted: () => {},
+                    textDelta: () => {},
+                    textReconciled: () => {},
+                    usage: () => {},
+                    watchdogStatus: (status) => {
+                      void coordinator?.recordVerificationProgress(handle.runId, {
+                        watchdogStatus: status,
+                      }).catch(() => undefined);
+                    },
+                  },
                   policy: {
                     deadlineMs: authority.budgets.deadlineMs,
                     maxTurns: authority.budgets.maxTurns,
@@ -554,6 +609,13 @@ export function createBackgroundSubagentRuntimeV2(
                 signal,
                 hostShell: liveAcceptanceHostShell,
                 runReviewer: acceptanceRunner,
+                runWatchdogBoundary: watchdogController?.boundaryRunner,
+                ...(execution.lspPrepassEnabled !== undefined
+                  ? {
+                      isLspPrepassEnabled: () =>
+                        execution.lspPrepassEnabled !== false && subagentLspPrepassEnabled(),
+                    }
+                  : {}),
                 onMilestone: async (milestone) => {
                   await coordinator?.recordVerificationProgress(handle.runId, {
                     milestone,
@@ -570,6 +632,11 @@ export function createBackgroundSubagentRuntimeV2(
                           : "Verifying acceptance checks.",
                     });
                   }
+                },
+                onWatchdogStatus: async (status) => {
+                  await coordinator?.recordVerificationProgress(handle.runId, {
+                    watchdogStatus: status,
+                  });
                 },
                 recordAcceptance: dependencies.recordAcceptance,
                 now,

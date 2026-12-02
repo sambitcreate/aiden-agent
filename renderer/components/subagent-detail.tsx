@@ -16,6 +16,7 @@ import {
   type SubagentEffectActivityV1,
   type SubagentMilestoneKind,
   type SubagentRunSnapshot,
+  type SubagentWatchdogStatus,
 } from "../shared/subagent-runs";
 import {
   subagentContextIsApproachingLimit,
@@ -67,6 +68,28 @@ const SUBAGENT_ACCEPTANCE_BADGE: Record<
   rejected: {
     label: "Rejected",
     className: "bg-support-danger-surface text-support-danger",
+  },
+};
+
+const SUBAGENT_WATCHDOG_BADGE: Record<
+  SubagentWatchdogStatus,
+  { readonly label: string; readonly className: string }
+> = {
+  passed: {
+    label: "Watchdog passed",
+    className: "bg-support-positive-surface text-support-positive",
+  },
+  concern: {
+    label: "Watchdog concern",
+    className: "bg-support-warning-surface text-support-warning",
+  },
+  blocked: {
+    label: "Watchdog blocked",
+    className: "bg-support-danger-surface text-support-danger",
+  },
+  unavailable: {
+    label: "Watchdog unavailable",
+    className: "bg-surface-secondary text-secondary",
   },
 };
 
@@ -296,6 +319,17 @@ export function SubagentDetail({
                       )}
                     >
                       {SUBAGENT_ACCEPTANCE_BADGE[run.acceptanceStatus].label}
+                    </span>
+                  ) : null}
+                  {run.version === 2 && run.watchdogStatus ? (
+                    <span
+                      data-subagent-watchdog-status={run.watchdogStatus}
+                      className={cn(
+                        "ml-2 inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium",
+                        SUBAGENT_WATCHDOG_BADGE[run.watchdogStatus].className,
+                      )}
+                    >
+                      {SUBAGENT_WATCHDOG_BADGE[run.watchdogStatus].label}
                     </span>
                   ) : null}
                 </Text>

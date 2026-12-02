@@ -13,6 +13,7 @@ import {
   type SubagentRunSnapshotV2,
   type SubagentRunSnapshot,
   type SubagentRunUsageSummaryV2,
+  type SubagentWatchdogStatus,
 } from "../../../renderer/shared/subagent-runs.js";
 import type { ResolvedModelRuntime } from "../model-runtime-core.js";
 import { scheduledProviderFingerprint } from "../schedule-provider-binding.js";
@@ -214,6 +215,7 @@ export function createForegroundSubagentPersistenceV2(
   const structuredOutputStatuses = new Map<string, SubagentStructuredOutputStatus>();
   const acceptancePolicyDigests = new Map<string, string>();
   const acceptanceStatuses = new Map<string, SubagentAcceptanceStatus>();
+  const watchdogStatuses = new Map<string, SubagentWatchdogStatus>();
   const customAgentMetaByRunId = new Map<string, { readonly name: string; readonly digest: string }>();
   const usageByRunId = new Map<string, SubagentRunUsageSummaryV2>();
   const verifyingMilestoneRuns = new Set<string>();
@@ -461,6 +463,7 @@ export function createForegroundSubagentPersistenceV2(
     }
     const worktreeSummary = worktreeSummaries.get(snapshot.runId);
     const acceptanceStatus = acceptanceStatuses.get(snapshot.runId);
+    const watchdogStatus = watchdogStatuses.get(snapshot.runId);
     const customAgentMeta = customAgentMetaByRunId.get(snapshot.runId);
     const liveUsage = input.getRunUsage?.(snapshot.runId);
     const parsedUsage = parseSubagentRunUsageSummaryV2(liveUsage ?? usageByRunId.get(snapshot.runId));
@@ -485,6 +488,7 @@ export function createForegroundSubagentPersistenceV2(
       authorityRevision: authority.authorityRevision,
       ...(worktreeSummary ? { worktreeSummary } : {}),
       ...(acceptanceStatus ? { acceptanceStatus } : {}),
+      ...(watchdogStatus ? { watchdogStatus } : {}),
       ...(customAgentMeta ? { agentName: customAgentMeta.name } : {}),
       ...(parsedUsage ? { usage: parsedUsage } : {}),
     });
@@ -1132,6 +1136,7 @@ export function createForegroundSubagentPersistenceV2(
           readonly policyDigest?: string;
           readonly milestone?: SubagentMilestoneKind;
           readonly acceptanceStatus?: SubagentAcceptanceStatus;
+          readonly watchdogStatus?: SubagentWatchdogStatus;
         }) => {
           // Never mutate immutable acceptancePolicyDigest after prepareRun/initial manifest write.
           if (update.milestone === "verifying") {
@@ -1139,6 +1144,9 @@ export function createForegroundSubagentPersistenceV2(
           }
           if (update.acceptanceStatus) {
             acceptanceStatuses.set(value.identity.runId, update.acceptanceStatus);
+          }
+          if (update.watchdogStatus) {
+            watchdogStatuses.set(value.identity.runId, update.watchdogStatus);
           }
         },
         recordAcceptance: async (record: SubagentAcceptanceRecordV2) => {
@@ -1163,6 +1171,7 @@ export function createForegroundSubagentPersistenceV2(
           structuredOutputStatuses.delete(value.identity.runId);
           acceptancePolicyDigests.delete(value.identity.runId);
           acceptanceStatuses.delete(value.identity.runId);
+          watchdogStatuses.delete(value.identity.runId);
           customAgentMetaByRunId.delete(value.identity.runId);
           usageByRunId.delete(value.identity.runId);
           verifyingMilestoneRuns.delete(value.identity.runId);
@@ -1188,6 +1197,9 @@ export function createForegroundSubagentPersistenceV2(
           }
           if (result?.acceptanceStatus !== undefined) {
             acceptanceStatuses.set(value.identity.runId, result.acceptanceStatus);
+          }
+          if (result?.watchdogStatus !== undefined) {
+            watchdogStatuses.set(value.identity.runId, result.watchdogStatus);
           }
           if (result?.usage !== undefined) {
             const parsedUsage = parseSubagentRunUsageSummaryV2(result.usage);

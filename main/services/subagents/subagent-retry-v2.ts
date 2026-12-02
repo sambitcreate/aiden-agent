@@ -99,6 +99,7 @@ export interface SubagentRetryPreparationDependenciesV2 {
   resolveResponseModelVerification?: () =>
     | Promise<RunSubagentChildInput["responseModelVerification"]>
     | RunSubagentChildInput["responseModelVerification"];
+  resolveLspPrepassEnabled?: () => Promise<boolean> | boolean;
   writeEnabled?: () => boolean;
   fileMutatorBinary?: string;
   requestApproval?: (
@@ -567,6 +568,9 @@ export function createSubagentRetryPreparationAdapterV2(
             const responseModelVerification = deps.resolveResponseModelVerification
               ? await deps.resolveResponseModelVerification()
               : undefined;
+            const lspPrepassEnabled = deps.resolveLspPrepassEnabled
+              ? await deps.resolveLspPrepassEnabled()
+              : undefined;
             const result = await deps.runChild({
               authority: {
                 generationId: source.generationId,
@@ -580,6 +584,7 @@ export function createSubagentRetryPreparationAdapterV2(
               runtime,
               thinkingLevel,
               ...(responseModelVerification ? { responseModelVerification } : {}),
+              ...(lspPrepassEnabled !== undefined ? { lspPrepassEnabled } : {}),
               workspaceRoot: workspace.folderPath!,
               permission: workspace.permission,
               inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,

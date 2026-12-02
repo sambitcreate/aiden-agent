@@ -28,6 +28,8 @@ export const SUBAGENT_CUSTOM_AGENTS_FEATURE_FLAG =
   "AIDEN_SUBAGENT_CUSTOM_AGENTS_ENABLED";
 export const SUBAGENT_RESPONSE_MODEL_VERIFY_FEATURE_FLAG =
   "AIDEN_SUBAGENT_RESPONSE_MODEL_VERIFY";
+export const SUBAGENT_WATCHDOG_FEATURE_FLAG =
+  "AIDEN_SUBAGENT_WATCHDOG_ENABLED";
 export const SUBAGENT_HISTORY_DISABLED_ERROR =
   "Subagent history is unavailable while subagents are disabled.";
 
@@ -185,6 +187,19 @@ export function subagentResponseModelVerifyEnabled(
   return (
     subagentV2Enabled(environment) &&
     environment[SUBAGENT_RESPONSE_MODEL_VERIFY_FEATURE_FLAG]?.trim() !== "0"
+  );
+}
+
+/**
+ * Independent rollback switch for the opt-in second-model subagent watchdog (Slice B4).
+ * Even when this capability flag is on, `settings.subagentWatchdog.enabled` defaults to `false`.
+ */
+export function subagentWatchdogEnabled(
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return (
+    subagentV2Enabled(environment) &&
+    environment[SUBAGENT_WATCHDOG_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 

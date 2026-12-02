@@ -12,6 +12,7 @@ import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsQuestionsV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsAcceptanceV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsCustomV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsUsageV1
+import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsWatchdogV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsWorktrees
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestBotAllowed
 import okhttp3.OkHttpClient
@@ -265,6 +266,19 @@ class AidenBotAllowedTest {
             assertEquals("/api/aiden/v1/server", server.takeRequest().path)
             assertNull(aidenRequestAgentsUsageV1(client, agentMac(usageGranted), agentInstall.copy(deviceCapabilities=usageGranted, serverCapabilities=usageGranted)))
             assertNull(aidenRequestAgentsUsageV1(client, agentMac(usageGranted), agentInstall, stillCurrent={false}))
+            // Revision 78: agents:watchdog-v1 negotiates alone only when offered in serverCapabilities.
+            val beforeWatchdogRequests = server.requestCount
+            assertNull(aidenRequestAgentsWatchdogV1(client, agentMac(agentBase), agentInstall))
+            assertEquals(beforeWatchdogRequests, server.requestCount)
+            val watchdogGranted = agentBase + AidenRemoteCapability.AGENTS_WATCHDOG_V1
+            server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"agents:watchdog-v1\"]}"))
+            server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(watchdogGranted).copy(capabilities=watchdogGranted))))
+            val watchdogResult = aidenRequestAgentsWatchdogV1(client, agentMac(watchdogGranted), agentInstall)
+            assertTrue(requireNotNull(watchdogResult).granted!!.contains(AidenRemoteCapability.AGENTS_WATCHDOG_V1))
+            assertEquals("{\"accepts\":[\"agents:watchdog-v1\"]}", server.takeRequest().body.readUtf8())
+            assertEquals("/api/aiden/v1/server", server.takeRequest().path)
+            assertNull(aidenRequestAgentsWatchdogV1(client, agentMac(watchdogGranted), agentInstall.copy(deviceCapabilities=watchdogGranted, serverCapabilities=watchdogGranted)))
+            assertNull(aidenRequestAgentsWatchdogV1(client, agentMac(watchdogGranted), agentInstall, stillCurrent={false}))
         } finally { server.shutdown() }
     }
 }

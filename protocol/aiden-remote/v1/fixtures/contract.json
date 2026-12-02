@@ -1,5 +1,5 @@
 {
-  "contractRevision": 77,
+  "contractRevision": 78,
   "peerRouteAdvertisement": {
     "feature": "peer-routes-v1",
     "routes": [
@@ -2299,7 +2299,7 @@
     "instanceId": "instance_fixture_01",
     "displayName": "Fixture Aiden",
     "platform": "mac",
-    "contractRevision": 77,
+    "contractRevision": 78,
     "pairingRequests": true
   },
   "hostFeedEvents": [
@@ -8147,6 +8147,45 @@
             "turns": 3,
             "estimatedCostUsd": 0.0215
           }
+        }
+      ]
+    }
+  },
+  "agentWatchdog": {
+    "capability": "agents:watchdog-v1",
+    "agentRoster": {
+      "version": 1,
+      "chatId": "chat_fixture_01",
+      "turnId": "turn_fixture_01",
+      "availability": "ready",
+      "epoch": "epoch_fixture_01",
+      "revision": 9,
+      "updatedAt": "2026-06-15T12:06:00.000Z",
+      "agents": [
+        {
+          "agentId": "agt_fixture_watchdog_01",
+          "depth": 1,
+          "revision": 6,
+          "role": "implementer",
+          "label": "Verify auth fix",
+          "taskPreview": "Implementer task",
+          "state": "completed",
+          "activity": "Done",
+          "startedAt": "2026-06-15T12:04:00.000Z",
+          "updatedAt": "2026-06-15T12:06:00.000Z",
+          "finishedAt": "2026-06-15T12:06:00.000Z",
+          "modelId": "claude-sonnet-4-6",
+          "turns": 3,
+          "tools": 6,
+          "tokens": 14200,
+          "milestones": [
+            "reading",
+            "verifying",
+            "composing"
+          ],
+          "execution": "background",
+          "acceptanceStatus": "accepted",
+          "watchdogStatus": "passed"
         }
       ]
     }

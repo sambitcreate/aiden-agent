@@ -192,3 +192,28 @@ test("sanitizeLspDiagnosticText redacts credentials, absolute host paths, contro
   assert.doesNotMatch(line, /\/Users\/alice/u);
   assert.doesNotMatch(line, /ghp_123456/u);
 });
+
+test("canonicalLspRelativePath rejects mixed-case forbidden segments and ledger evicts concerns for later blockers (B3 polish)", () => {
+  assert.equal(canonicalLspRelativePath(".GIT/hooks/pre-commit.ts"), undefined);
+  assert.equal(canonicalLspRelativePath("src/.Aiden/agents/helper.ts"), undefined);
+  assert.equal(canonicalLspRelativePath("Node_Modules/pkg/index.ts"), undefined);
+
+  const ledger = new SubagentDiagnosticLedger({ maxPerFile: 5, maxTotal: 3 });
+  ledger.recordPostEdit("src/a.ts", [
+    { range: { start: { line: 0, character: 0 } }, severity: 2, message: "Warning 1" },
+    { range: { start: { line: 1, character: 0 } }, severity: 2, message: "Warning 2" },
+    { range: { start: { line: 2, character: 0 } }, severity: 2, message: "Warning 3" },
+  ]);
+  assert.equal(ledger.getFindings().length, 3);
+  assert.equal(ledger.getBlockers().length, 0);
+
+  // Later file introduces 2 blockers -> evicts 2 concerns while staying within maxTotal = 3.
+  ledger.recordPostEdit("src/b.ts", [
+    { range: { start: { line: 4, character: 0 } }, severity: 1, message: "Type error A" },
+    { range: { start: { line: 5, character: 0 } }, severity: 1, message: "Type error B" },
+  ]);
+  assert.equal(ledger.getFindings().length, 3);
+  assert.equal(ledger.getBlockers().length, 2);
+  assert.equal(ledger.getConcerns().length, 1);
+  assert.ok(ledger.getBlockerLines().every((line) => line.startsWith("src/b.ts:")));
+});

@@ -1661,6 +1661,23 @@ final class AidenRemoteClientTests: XCTestCase {
         XCTAssertTrue(grants.contains(.agentsUsageV1))
     }
 
+    /// Revision 78: `agents:watchdog-v1` is negotiated alone and surfaces closed
+    /// `watchdogStatus` on delegated agents without exposing `WATCHDOG.md` text or findings.
+    func testAgentsWatchdogV1CapabilityNegotiatesAlone() async throws {
+        XCTAssertEqual(AidenRemoteCapability(rawValue: "agents:watchdog-v1"), .agentsWatchdogV1)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.agentsWatchdogV1))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsWatchdogV1))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.agentsWatchdogV1]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], ["agents:watchdog-v1"])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["server:read","agents:read","agents:watchdog-v1"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.agentsWatchdogV1])
+        XCTAssertTrue(grants.contains(.agentsWatchdogV1))
+    }
+
     /// Revision 64: Continue in a new chat posts only the destination workspace
     /// to the fork route, with the chat's revision and a key, and accepts only a
     /// new chat in that workspace that records this chat as its source.

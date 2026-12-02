@@ -163,6 +163,10 @@ export interface SubagentTaskResult {
   lspBlockers?: readonly string[];
   /** Bounded numeric-only per-run token, cache, turn, and cost breakdown (Slice C3). */
   usage?: SubagentRunUsageSummaryV2;
+  /** Closed opt-in second-model watchdog status (Slice B4). */
+  watchdogStatus?: import("../../../renderer/shared/subagent-runs.js").SubagentWatchdogStatus;
+  /** Committed changed workspace-relative file paths observed during child execution (internal, never persisted to Remote). */
+  changedFiles?: readonly string[];
 }
 
 function hasDisallowedLabelCharacter(value: string): boolean {

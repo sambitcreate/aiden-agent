@@ -52,6 +52,7 @@ import {
   createSubagentAgentsService,
   type SubagentAgentsWorkspaceRef,
 } from "../../../main/services/subagents/subagent-agents-service.js";
+import { createSubagentWatchdogService } from "../../../main/services/subagents/watchdog/subagent-watchdog-trust.js";
 import { runCliSubagent } from "./subagent-process.ts";
 
 export interface CliBackgroundSubagentsOptions {
@@ -214,6 +215,11 @@ export function createCliBackgroundSubagents(
   const agentsService = createSubagentAgentsService({
     profileRoot: () => agentDir,
     homeDir: options.homeDir ?? homedir,
+    listWorkspaces: options.listWorkspaces,
+    now,
+  });
+  const watchdogService = createSubagentWatchdogService({
+    profileRoot: () => agentDir,
     listWorkspaces: options.listWorkspaces,
     now,
   });
@@ -592,6 +598,7 @@ export function createCliBackgroundSubagents(
     async shutdown(graceMs = 3_000): Promise<boolean> {
       notices?.dispose();
       await agentsService.flush().catch(() => undefined);
+      await watchdogService.flush().catch(() => undefined);
       if (!initialized) return true;
       const settled = await runtime.shutdown(graceMs);
       await store.flush().catch(() => undefined);
@@ -599,6 +606,7 @@ export function createCliBackgroundSubagents(
       return settled;
     },
     agentsService,
+    watchdogService,
   };
 }
 

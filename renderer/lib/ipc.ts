@@ -2333,6 +2333,36 @@ export const subagentAgentsApi = {
   },
 };
 
+export const subagentWatchdogApi = {
+  list: async (): Promise<
+    import("../shared/subagent-watchdog").SubagentWatchdogGuidanceListResponse
+  > => {
+    const raw = await invoke<unknown>("subagents:watchdog:list");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("Aiden could not read workspace WATCHDOG.md files.");
+    }
+    return raw as import("../shared/subagent-watchdog").SubagentWatchdogGuidanceListResponse;
+  },
+  approve: async (
+    request: import("../shared/subagent-watchdog").SubagentWatchdogApproveRequest,
+  ): Promise<import("../shared/subagent-watchdog").SubagentWatchdogGuidanceListResponse> => {
+    const raw = await invoke<unknown>("subagents:watchdog:approve", request);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("Aiden could not approve WATCHDOG.md.");
+    }
+    return raw as import("../shared/subagent-watchdog").SubagentWatchdogGuidanceListResponse;
+  },
+  revoke: async (
+    request: import("../shared/subagent-watchdog").SubagentWatchdogRevokeRequest,
+  ): Promise<import("../shared/subagent-watchdog").SubagentWatchdogGuidanceListResponse> => {
+    const raw = await invoke<unknown>("subagents:watchdog:revoke", request);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("Aiden could not revoke WATCHDOG.md.");
+    }
+    return raw as import("../shared/subagent-watchdog").SubagentWatchdogGuidanceListResponse;
+  },
+};
+
 export const subagentsApi = {
   get: async (chatId: string, runId: string): Promise<SubagentHistoryDetailWithTranscriptV1 | null> =>
     parseSubagentHistoryDetailWithTranscript(await invoke<unknown>("subagents:get", chatId, runId)) ?? null,

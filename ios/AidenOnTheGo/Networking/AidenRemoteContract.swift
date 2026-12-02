@@ -50,6 +50,7 @@ enum AidenRemoteProtocol {
         "providerApiKey", "mcpApiKey", "connectionApiKey", "credentialMaterial",
         "assetFilename", "avatarAssetFilename", "temporaryAssetURL", "temporaryURL",
         "modelResponseAliases", "modelScope",
+        "watchdogGuidance", "watchdogFindings", "watchdogDigest", "watchdogPrompt", "watchdogReason",
     ]
 }
 
@@ -716,6 +717,7 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "agents:acceptance-v1"),
         Self(rawValue: "agents:custom-v1"),
         Self(rawValue: "agents:usage-v1"),
+        Self(rawValue: "agents:watchdog-v1"),
     ] + botUX
 
     /// Revision 27: the device renders `memory_update` and `routine_proposal`
@@ -824,6 +826,8 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     static let agentsCustomV1 = Self(rawValue: "agents:custom-v1")
     /// Revision 77: display-only `modelLabel`, `effort`, and numeric `usage`, negotiated alone.
     static let agentsUsageV1 = Self(rawValue: "agents:usage-v1")
+    /// Revision 78: display-only closed `watchdogStatus`, negotiated alone.
+    static let agentsWatchdogV1 = Self(rawValue: "agents:watchdog-v1")
 
     /// Revision 42: the device receives the Bot session `issues` list and
     /// `issues` frames, a summary `issueCount`, and issue items in the routine
@@ -2231,6 +2235,13 @@ struct AidenRemoteChatAgentUsage: Decodable, Equatable, Sendable {
     }
 }
 
+enum AidenRemoteChatAgentWatchdogStatus: String, Decodable, Equatable, Sendable {
+    case passed
+    case concern
+    case blocked
+    case unavailable
+}
+
 struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
     let agentId: String
     let parentAgentId: String?
@@ -2260,6 +2271,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
     let modelLabel: String?
     let effort: AidenRemoteChatAgentEffort?
     let usage: AidenRemoteChatAgentUsage?
+    let watchdogStatus: AidenRemoteChatAgentWatchdogStatus?
 
     var id: String { agentId }
 
@@ -2272,7 +2284,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
                 "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt",
                 "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings",
                 "worktree", "execution", "pendingQuestion", "acceptanceStatus", "agentName",
-                "modelLabel", "effort", "usage",
+                "modelLabel", "effort", "usage", "watchdogStatus",
             ])
         )
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -2414,6 +2426,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
         }
         effort = try decodeOptionalNonNull(values, AidenRemoteChatAgentEffort.self, forKey: .effort)
         usage = try decodeOptionalNonNull(values, AidenRemoteChatAgentUsage.self, forKey: .usage)
+        watchdogStatus = try decodeOptionalNonNull(values, AidenRemoteChatAgentWatchdogStatus.self, forKey: .watchdogStatus)
     }
 
     private static func nonNegativeInt(
@@ -2446,7 +2459,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
         case agentId, parentAgentId, depth, revision, role, label, taskPreview, state, activity
         case startedAt, updatedAt, finishedAt, modelId, turns, tools, tokens, milestones, notices
         case error, warnings, worktree, execution, pendingQuestion, acceptanceStatus, agentName
-        case modelLabel, effort, usage
+        case modelLabel, effort, usage, watchdogStatus
     }
 }
 

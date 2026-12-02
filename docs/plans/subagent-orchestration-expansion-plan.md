@@ -66,8 +66,17 @@ IPC with Undo toast and zero `models.dev` calls, linear-time `*`-only `modelScop
 response-model ID verification with exact case-sensitive `modelResponseAliases` and
 `AIDEN_SUBAGENT_RESPONSE_MODEL_VERIFY` rollback across Desktop and `aiden serve`, monotonic per-run
 `SubagentRunUsageSummaryV2` token/cache/cost display, and Remote Contract Revision 77
-`agents:usage-v1` across Desktop, `aiden serve`, iOS, and Android) are complete. The
-2026-08-18 worker-startup diagnostic hardening
+`agents:usage-v1` across Desktop, `aiden serve`, iOS, and Android), and Track B Slice B4 (completing
+Track B: opt-in second-model subagent watchdog via `watchdog/subagent-watchdog-{core,trust,runner}.ts`,
+tool-free `ElectronSubagentInferenceIsolation` UtilityProcess dispatch, non-ACP enforcement, spending
+& usage accounting, response-model ID verification, trusted `.aiden/WATCHDOG.md`/`WATCHDOG.md`
+`O_NOFOLLOW` `<= 16 KiB` TOCTOU digest pinning in `0o600` `watchdog-guidance-trust.json`, additive
+protected path fencing, XML-escaped redacted prompts, strict JSON verdict parser, SHA-256
+change-signature dedupe, 4-review cap & 2-consecutive-blocker stalemate breaker, B3 case-insensitive
+segment & blocker-eviction polish, `Settings → Subagents → Watchdog & Verification` tab under
+`<LiveGuard guard="you">`, `AIDEN_SUBAGENT_WATCHDOG_ENABLED` rollback, Desktop badge, and Remote
+Contract Revision 78 `agents:watchdog-v1` across Desktop, `aiden serve`, iOS, and Android) are
+complete. The 2026-08-18 worker-startup diagnostic hardening
 and the 2026-08-25 Pi semantic, foreground presentation/recovery, and parent-only
 mobile projection repairs are complete. The 2026-09-01 foreground failure
 remediation is also complete. The 2026-09-01 V1-to-V2 checkpoint repair makes

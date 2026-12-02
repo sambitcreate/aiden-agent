@@ -23,6 +23,7 @@ import {
   subagentWorktreeEnabled,
 } from "./feature-flag.js";
 import { parseSubagentModelSettings } from "./subagent-model-selection.js";
+import { resolveEffectiveSubagentWatchdogConfig } from "./watchdog/subagent-watchdog-core.js";
 import {
   cloneSubagentContextMessages,
   createFreshSubagentContext,
@@ -109,6 +110,11 @@ async function resolveLiveResponseModelVerification() {
   };
 }
 
+async function resolveLiveLspPrepassEnabled(): Promise<boolean> {
+  const settings = await configStore.getSettings().catch(() => undefined);
+  return resolveEffectiveSubagentWatchdogConfig(settings?.subagentWatchdog).lspPrepass;
+}
+
 const backgroundRetryResumeMain = createBackgroundRetryResumeAdapter({
   getChat: (chatId) => chatStore.get(chatId),
   getWorkspace: (workspaceId) => configStore.getWorkspace(workspaceId),
@@ -138,6 +144,7 @@ const backgroundRetryResumeMain = createBackgroundRetryResumeAdapter({
   resolveAcceptanceSpec: (runId, scope) =>
     backgroundSubagentMain.getAcceptanceSpecForRun(runId, scope),
   resolveResponseModelVerification: resolveLiveResponseModelVerification,
+  resolveLspPrepassEnabled: resolveLiveLspPrepassEnabled,
 });
 
 /**
@@ -165,6 +172,7 @@ export const backgroundSubagentMain = createBackgroundSubagentRuntimeV2({
       generationId: input.authority.generationId,
     });
     const responseModelVerification = await resolveLiveResponseModelVerification();
+    const lspPrepassEnabled = await resolveLiveLspPrepassEnabled();
     return runProductionSubagentChild({
       authority: {
         generationId: input.authority.generationId,
@@ -178,6 +186,7 @@ export const backgroundSubagentMain = createBackgroundSubagentRuntimeV2({
       runtime: input.runtime,
       thinkingLevel: input.thinkingLevel,
       responseModelVerification,
+      lspPrepassEnabled,
       workspaceRoot: input.workspaceRoot,
       // Reviewer role + read-only V2 authority lock writes/shell/web/MCP/delegation off;
       // "ask" exposes only the read tools in inheritedCeiling while respecting live access.
@@ -319,6 +328,7 @@ export function installBackgroundSubagentMainControls(): void {
         resolveModelRuntime(providerId, modelId, undefined, chatId),
       runChild: runProductionSubagentChild,
       resolveResponseModelVerification: resolveLiveResponseModelVerification,
+      resolveLspPrepassEnabled: resolveLiveLspPrepassEnabled,
       writeEnabled: subagentChildWriteEnabled,
       fileMutatorBinary: resolveSubagentFileMutatorBinary(),
       createTranscript: createSubagentTranscriptFactory(subagentTranscriptStore, {

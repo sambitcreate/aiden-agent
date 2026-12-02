@@ -10569,7 +10569,8 @@
                 "agents:questions-v1",
                 "agents:acceptance-v1",
                 "agents:custom-v1",
-                "agents:usage-v1"
+                "agents:usage-v1",
+                "agents:watchdog-v1"
               ]
             },
             "uniqueItems": true
@@ -10640,7 +10641,8 @@
                 "agents:questions-v1",
                 "agents:acceptance-v1",
                 "agents:custom-v1",
-                "agents:usage-v1"
+                "agents:usage-v1",
+                "agents:watchdog-v1"
               ]
             },
             "uniqueItems": true
@@ -10814,7 +10816,8 @@
                 "agents:questions-v1",
                 "agents:acceptance-v1",
                 "agents:custom-v1",
-                "agents:usage-v1"
+                "agents:usage-v1",
+                "agents:watchdog-v1"
               ]
             },
             "uniqueItems": true
@@ -10894,7 +10897,8 @@
                 "agents:questions-v1",
                 "agents:acceptance-v1",
                 "agents:custom-v1",
-                "agents:usage-v1"
+                "agents:usage-v1",
+                "agents:watchdog-v1"
               ]
             },
             "uniqueItems": true
@@ -15082,6 +15086,16 @@
               }
             },
             "description": "Contract revision 77 (agents:usage-v1): cumulative numeric token, cache, turn, and optional estimated USD cost summary for the delegated agent. Emitted only when the device holds both agents:read and agents:usage-v1."
+          },
+          "watchdogStatus": {
+            "type": "string",
+            "enum": [
+              "passed",
+              "concern",
+              "blocked",
+              "unavailable"
+            ],
+            "description": "Contract revision 78 (agents:watchdog-v1): closed opt-in second-model watchdog status for the delegated agent. Emitted only when the device holds both agents:read and agents:watchdog-v1. Never carries WATCHDOG.md text, digests, finding details, or file paths."
           }
         },
         "allOf": [

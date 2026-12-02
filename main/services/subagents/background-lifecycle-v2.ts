@@ -1,6 +1,7 @@
 import {
   isSafeSubagentIdentifier,
   isSubagentAcceptanceStatus,
+  isSubagentWatchdogStatus,
   MAX_SUBAGENT_MILESTONES,
   mergeMonotonicSubagentRunUsage,
   parseSubagentRunSnapshotV2,
@@ -9,11 +10,13 @@ import {
   subagentAcceptanceStatusProgresses,
   subagentPendingQuestionActivity,
   subagentRunUsageTotalTokens,
+  subagentWatchdogStatusProgresses,
   type SubagentAcceptanceStatus,
   type SubagentMilestoneKind,
   type SubagentRunSnapshotV2,
   type SubagentRunStateV2,
   type SubagentRunUsageSummaryV2,
+  type SubagentWatchdogStatus,
   type SubagentWorktreeSummary,
 } from "../../../renderer/shared/subagent-runs.js";
 import {
@@ -167,6 +170,7 @@ export interface BackgroundSubagentCompleteOptionsV2 {
   worktreeSummary?: SubagentWorktreeSummary;
   structuredOutputStatus?: SubagentStructuredOutputStatus;
   acceptanceStatus?: SubagentAcceptanceStatus;
+  watchdogStatus?: SubagentWatchdogStatus;
   usage?: SubagentRunUsageSummaryV2;
 }
 
@@ -916,6 +920,7 @@ export class BackgroundSubagentLifecycleV2 {
       readonly activity?: string;
       readonly milestone?: SubagentMilestoneKind;
       readonly acceptanceStatus?: SubagentAcceptanceStatus;
+      readonly watchdogStatus?: SubagentWatchdogStatus;
     },
   ): Promise<BackgroundSubagentRunV2> {
     const request = parseBackgroundSubagentManagementRequestV2(value);
@@ -936,6 +941,13 @@ export class BackgroundSubagentLifecycleV2 {
         !subagentAcceptanceStatusProgresses(run.snapshot.acceptanceStatus, update.acceptanceStatus))
     ) {
       throw new Error("Invalid background acceptance status transition.");
+    }
+    if (
+      update.watchdogStatus !== undefined &&
+      (!isSubagentWatchdogStatus(update.watchdogStatus) ||
+        !subagentWatchdogStatusProgresses(run.snapshot.watchdogStatus, update.watchdogStatus))
+    ) {
+      throw new Error("Invalid background watchdog status transition.");
     }
     const currentMilestones = run.snapshot.milestones ?? [];
     const nextMilestones =
@@ -959,6 +971,9 @@ export class BackgroundSubagentLifecycleV2 {
       ...(update.acceptanceStatus === undefined
         ? {}
         : { acceptanceStatus: update.acceptanceStatus }),
+      ...(update.watchdogStatus === undefined
+        ? {}
+        : { watchdogStatus: update.watchdogStatus }),
       updatedAt: at,
     };
     if (update.acceptanceStatus !== undefined) {
@@ -1040,6 +1055,18 @@ export class BackgroundSubagentLifecycleV2 {
       run.snapshot = {
         ...run.snapshot,
         acceptanceStatus: options.acceptanceStatus,
+      };
+    }
+    if (options.watchdogStatus !== undefined) {
+      if (
+        !isSubagentWatchdogStatus(options.watchdogStatus) ||
+        !subagentWatchdogStatusProgresses(run.snapshot.watchdogStatus, options.watchdogStatus)
+      ) {
+        throw new Error("Invalid background watchdog status.");
+      }
+      run.snapshot = {
+        ...run.snapshot,
+        watchdogStatus: options.watchdogStatus,
       };
     }
     if (options.worktreeSummary !== undefined) {

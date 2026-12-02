@@ -19,7 +19,7 @@ import { adoptChatCacheWarmer, canWarmForegroundChat, PiCacheWarmer, settleReply
 import { usageLimits } from "./usage-limit-main.js";
 import { withUsageLimitWait } from "./usage-limit-stream.js";
 import { spending } from "./spending-main.js";
-import { createSpendingMeter, spendCounts } from "./spending-service.js";
+import { createSpendingMeter, responseCostUsd, spendCounts } from "./spending-service.js";
 import { parseApprovalModel, type MacGrantClass } from "../../renderer/shared/approval-mode.js";
 import { currentWorkspaceApproval, generationApprovalPolicy, legacyAccessOf, runJudgeAvailable } from "./approval-gate/run-approval.js";
 import { CHAT_AUDIENCE_PROMPT_LIFETIME_MS } from "./chat-orchestration/audience.js";
@@ -416,6 +416,9 @@ import {
 } from "./subagents/background-subagent-main.js";
 import { createSubagentBackgroundBridge } from "./subagents/subagent-background-bridge.js";
 import { getSubagentAgentsService } from "./subagents/subagent-agents-service-main.js";
+import { resolveEffectiveSubagentWatchdogConfig } from "./subagents/watchdog/subagent-watchdog-core.js";
+import { createSubagentWatchdogController } from "./subagents/watchdog/subagent-watchdog-runner.js";
+import { getSubagentWatchdogService } from "./subagents/watchdog/subagent-watchdog-service-main.js";
 import { resolveProductionSubagentMcpInventory } from "./subagents/subagent-mcp-inventory-production.js";
 import {
   projectRequestableSubagentMcpInventoryV2,
@@ -2050,6 +2053,97 @@ async function prepareGeneration(
       ? { aliases: subagentModelSettings.modelResponseAliases }
       : {}),
   };
+  const subagentWatchdogConfig = resolveEffectiveSubagentWatchdogConfig(settings.subagentWatchdog);
+  const subagentWatchdogEligible =
+    !botContext &&
+    !chat.botId &&
+    options.unattended !== true &&
+    !assistantMode &&
+    subagentRunStore.selection === "v2" &&
+    subagentWatchdogConfig.enabled;
+  const subagentWatchdogService = subagentWatchdogEligible
+    ? getSubagentWatchdogService()
+    : undefined;
+  const createWatchdogControllerForRun = subagentWatchdogEligible
+    ? (runInfo: {
+        readonly runId: string;
+        readonly childId: string;
+        readonly generationId: string;
+        readonly role: string;
+        readonly label: string;
+        readonly task: string;
+        readonly workspaceRoot: string;
+        readonly childRuntime: ResolvedModelRuntime;
+        readonly childThinkingLevel: import("@earendil-works/pi-agent-core").ThinkingLevel;
+        readonly depth: number;
+      }) =>
+        createSubagentWatchdogController({
+          config: subagentWatchdogConfig,
+          allowWatchdog: runInfo.depth === 1 && !botContext && !chat.botId && options.unattended !== true,
+          childRole: runInfo.role,
+          childLabel: runInfo.label,
+          childTask: runInfo.task,
+          workspaceRoot: folderPath ?? runInfo.workspaceRoot,
+          inferenceIsolation: subagentRuntimeRegistry.getInferenceIsolation(),
+          diagnosticContext: {
+            runId: runInfo.runId,
+            generationId: runInfo.generationId,
+            childId: runInfo.childId,
+          },
+          resolveWatchdogRuntime: async () => {
+            if (subagentWatchdogConfig.model) {
+              const slash = subagentWatchdogConfig.model.indexOf("/");
+              const wProviderId = subagentWatchdogConfig.model.slice(0, slash);
+              const wModelId = subagentWatchdogConfig.model.slice(slash + 1);
+              if (!wProviderId || !wModelId || isAcpHarnessProvider(wProviderId)) {
+                return undefined;
+              }
+              const resolved = await resolveModelRuntime(wProviderId, wModelId, undefined, chat.id);
+              if (isAcpHarnessProvider(resolved.provider.id)) return undefined;
+              return {
+                runtime: resolved,
+                thinkingLevel: subagentWatchdogConfig.effort ?? "off",
+              };
+            }
+            if (isAcpHarnessProvider(runInfo.childRuntime.provider.id)) return undefined;
+            return {
+              runtime: runInfo.childRuntime,
+              thinkingLevel: subagentWatchdogConfig.effort ?? runInfo.childThinkingLevel,
+            };
+          },
+          // Always resolve approved WATCHDOG.md against the canonical workspace folderPath,
+          // never from an isolated child worktree checkout (which differs in scopeKey and is child-writable).
+          loadApprovedGuidance:
+            subagentWatchdogService && folderPath
+              ? () => subagentWatchdogService.loadApprovedGuidanceForWorkspace(folderPath)
+              : undefined,
+          responseModelVerification: subagentResponseModelVerification,
+          checkSpendingRefusal: () => spending.refusal({ kind: "chat", id: params.chatId }),
+          recordSpending: async (message, watchdogRuntime) => {
+            const cost = responseCostUsd(message);
+            if (
+              cost > 0 &&
+              (await spendCounts({
+                local: /^(ollama|lmstudio)$/.test(watchdogRuntime.provider.id),
+                provider: watchdogRuntime.provider,
+                models: watchdogRuntime.models,
+              }))
+            ) {
+              await spending.record({ kind: "chat", id: params.chatId }, cost);
+            }
+          },
+          recordUsage: async (message, watchdogRuntime) => {
+            await usageStore.record(
+              assistantUsageRecord({
+                message,
+                provider: watchdogRuntime.provider,
+                model: watchdogRuntime.model,
+                source: "subagent",
+              }),
+            );
+          },
+        })
+    : undefined;
   const subagentModelOptions = subagentModelPolicy
     ? subagentModelToolOptions(subagentModelPolicy)
     : undefined;
@@ -2097,6 +2191,10 @@ async function prepareGeneration(
           compactionModelOverrides: settings.compactionModelOverrides,
           selectChildModel: subagentChildModelResolver,
           responseModelVerification: subagentResponseModelVerification,
+          lspPrepassEnabled: subagentWatchdogConfig.lspPrepass,
+          ...(createWatchdogControllerForRun
+            ? { createWatchdogController: createWatchdogControllerForRun }
+            : {}),
           requestApproval: (descriptor, approvalSignal, approvalOwnerDocumentId) => {
             notifySubagentApproval?.();
             return approvals
@@ -2260,6 +2358,10 @@ async function prepareGeneration(
           prepareRun: subagentPersistence?.prepareRun,
           selectChildModel: subagentChildModelResolver,
           responseModelVerification: subagentResponseModelVerification,
+          lspPrepassEnabled: subagentWatchdogConfig.lspPrepass,
+          ...(createWatchdogControllerForRun
+            ? { createWatchdogController: createWatchdogControllerForRun }
+            : {}),
           modelOptions: subagentModelOptions,
           healthMetrics: subagentHealthMetrics,
           // One supervisor per reply: a Bot reply's helpers get 60 minutes from

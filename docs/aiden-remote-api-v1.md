@@ -1699,6 +1699,16 @@ Contract revision 77 (`AIDEN_REMOTE_AGENT_USAGE_CONTRACT_REVISION`) lets paired 
 
 **Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `agentUsage` (`capability: "agents:usage-v1"`, and a ready `agentRoster` carrying `modelLabel`, `effort`, and `usage`). Both iOS (`AidenRemoteChatAgent.{modelLabel,effort,usage}`) and Android (`AidenChatAgent.{modelLabel,effort,usage}`) negotiate `agents:usage-v1` alone and decode the shared fixture strictly.
 
+## Delegated agent watchdog status, revision 78 (`agents:watchdog-v1`)
+
+Contract revision 78 (`AIDEN_REMOTE_AGENT_WATCHDOG_CONTRACT_REVISION`) lets paired devices display a delegated agent's closed opt-in second-model watchdog status (`watchdogStatus`).
+
+**Negotiation.** Desktop hosts and `aiden serve` hosts that support `agents:read` list `agents:watchdog-v1` in `serverCapabilities` for progress-capable devices and accept `POST /device/capabilities {accepts: ["agents:watchdog-v1"]}` (display-only; grants no authority of its own, never issued at pairing, no `/server` feature token). Devices ask for it alone so hosts older than revision 78 do not reject other capabilities.
+
+**Projection & rev <= 77 isolation.** `GET /chats/{chatId}/agents`, control/answer responses, and `agents_update` SSE frames include optional `watchdogStatus` (`"passed" | "concern" | "blocked" | "unavailable"`) **only** when the authenticated device holds both `agents:read` and `agents:watchdog-v1`. Devices without `agents:watchdog-v1` keep independent version cache keys (`:watchdog` suffix isolation) and never receive `watchdogStatus` (preserving closed revision-<=77 decoders). `WATCHDOG.md` contents, SHA-256 digests, finding titles/details, file paths, and steering guidance (`watchdogGuidance`, `watchdogFindings`, `watchdogDigest`, `watchdogPrompt`, `watchdogReason`) are forbidden wire keys and never cross the Remote boundary.
+
+**Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `agentWatchdog` (`capability: "agents:watchdog-v1"`, and a ready `agentRoster` carrying `watchdogStatus`). Both iOS (`AidenRemoteChatAgent.watchdogStatus`) and Android (`AidenChatAgent.watchdogStatus`) negotiate `agents:watchdog-v1` alone and decode the shared fixture strictly.
+
 
 
 
