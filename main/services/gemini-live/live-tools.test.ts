@@ -31,8 +31,14 @@ test("a call reaches the provider that declared its name", async () => {
   assert.deepEqual(await registry.dispatch({ id: "1", name: "end_session", args: {} }), { ok: true });
   assert.deepEqual(seen, ["end:end_session"]);
   assert.deepEqual(
-    registry.functionDeclarations().map((declaration) => declaration.name),
-    ["read_open_chat", "end_session"],
+    registry.functionDeclarations().map((declaration) => ({
+      name: declaration.name,
+      behavior: declaration.behavior,
+    })),
+    [
+      { name: "read_open_chat", behavior: "NON_BLOCKING" },
+      { name: "end_session", behavior: "NON_BLOCKING" },
+    ],
   );
 });
 
