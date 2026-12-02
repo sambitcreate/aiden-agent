@@ -160,7 +160,6 @@ import { flushSubagentRuntimeDiagnostics } from "./services/subagents/subagent-r
 import { chatStore } from "./services/chat-store.js";
 import { EmptyChatMigrationSnapshotError } from "./services/empty-chat-migration.js";
 import { ensureUserDataDir } from "./services/data-store.js";
-import { persistedChatWorkspaceId } from "../renderer/shared/chat-workspace.js";
 import { recoverStagedArtifactsAtStartup } from "./services/staged-artifact-startup-recovery.js";
 import { cleanUpRetiredModelScoring } from "./services/retired-model-scoring-cleanup.js";
 import { cleanUpRetiredDesignSystemOffers } from "./services/design-canvas/retired-design-system-offers.js";
@@ -2728,7 +2727,7 @@ if (!ownsSingleInstanceLock) {
         },
         appForOrigin: (origin) => {
           const dc = peekLoadedSubsystem("designCanvas");
-          return dc ? (dc.designAppServers.appForOrigin(origin) ?? dc.designBoardServers.boardForOrigin(origin)) : null;
+          return dc ? (dc.designAppServers.appForOrigin(origin) ?? dc.designBoardServers.boardForOrigin(origin)) : undefined;
         },
         mainContents: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null),
         rendererOrigin: rendererOrigin(),

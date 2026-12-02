@@ -59,6 +59,7 @@ import { DesignMdReader } from "./design-md/reader.js";
 import { DESIGN_SYSTEM_CHANGED_CHANNEL, DesignMdWatcher } from "./design-md/watcher.js";
 import { createDesignModeExit } from "./design-mode-exit.js";
 import { designGrants } from "./grants-main.js";
+import { designCanvasLoader } from "./lazy-main.js";
 import { createDesignLiveChats } from "./liveness.js";
 import * as loadedSubsystems from "../../loaded-subsystems.js";
 import { DESIGN_CANVAS_UPDATED_CHANNEL, DesignCanvasStore, DesignChatCanvases, type DesignCanvasUpdated } from "./store.js";
@@ -434,35 +435,37 @@ function designAppScaffoldDeps(): NonNullable<ConstructorParameters<typeof Desig
     launchFingerprint: async (workspaceRoot, folder, files) => writtenMockLaunchFingerprint({ checkout: await fs.realpath(workspaceRoot), folder, files }),
     invalidateRoots: (workspaceRoot) => designAppRoots.invalidate(workspaceRoot),
     placeHome: (input) =>
-      placeMockHome(
-        {
-          chatId: input.chatId,
-          workspaceId: input.workspaceId,
-          workspaceRoot: input.workspaceRoot,
-          appRoot: input.appRoot,
-          pages:
-            "pages" in input.page
-              ? input.page.pages
-              : designTurnPages({ views: designCanvasViews, chatId: input.chatId, message: { selection: [], pageId: input.page.pageId } }),
-        },
-        {
-          store: designCanvasStore,
-          broadcast: broadcastDesignCanvasUpdate,
-          newId: randomUUID,
-          isLive: designLiveChats,
-          inDesignMode: async (chatId) => (await chatStore.getMeta(chatId))?.designMode === true,
-          focus: (request) => {
-            const owner = input.owner;
-            if (!owner || owner.isDestroyed()) return;
-            try {
-              owner.send("designCanvas:focus", { ...request, ...(input.by === "person" ? { own: true } : {}) });
-            } catch {
-              // The window went away; the frame is placed.
-            }
+      designCanvasLoader.track(() =>
+        placeMockHome(
+          {
+            chatId: input.chatId,
+            workspaceId: input.workspaceId,
+            workspaceRoot: input.workspaceRoot,
+            appRoot: input.appRoot,
+            pages:
+              "pages" in input.page
+                ? input.page.pages
+                : designTurnPages({ views: designCanvasViews, chatId: input.chatId, message: { selection: [], pageId: input.page.pageId } }),
           },
-          // S115, call site 7: the design app's `/`, after the store commit.
-          onAppFrameAdded: (width) => reportAnalyticsEvent("design_app_frame_added", { source: input.by, device_bucket: deviceBucket(width) }),
-        },
+          {
+            store: designCanvasStore,
+            broadcast: broadcastDesignCanvasUpdate,
+            newId: randomUUID,
+            isLive: designLiveChats,
+            inDesignMode: async (chatId) => (await chatStore.getMeta(chatId))?.designMode === true,
+            focus: (request) => {
+              const owner = input.owner;
+              if (!owner || owner.isDestroyed()) return;
+              try {
+                owner.send("designCanvas:focus", { ...request, ...(input.by === "person" ? { own: true } : {}) });
+              } catch {
+                // The window went away; the frame is placed.
+              }
+            },
+            // S115, call site 7: the design app's `/`, after the store commit.
+            onAppFrameAdded: (width) => reportAnalyticsEvent("design_app_frame_added", { source: input.by, device_bucket: deviceBucket(width) }),
+          },
+        ),
       ),
     report: (event) => reportAnalyticsEvent("design_app_scaffolded", event),
     reportDrafted: () => reportAnalyticsEvent("design_md_drafted", { source: "mock" }),

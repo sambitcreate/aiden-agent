@@ -24,13 +24,11 @@ import { filterRemoteVisibleWorkspaces } from "./visible-chat-projection.js";
 import { WorkspaceMutationGate } from "./workspace-mutation-gate.js";
 import { WorkspaceOperationRegistry } from "./workspace-operation-registry.js";
 import { createDesignCanvasCarry } from "./design-canvas/carry.js";
+import { createDesignChatCleanup } from "./design-canvas/cleanup.js";
 import { createDesignCanvasLoader } from "./design-canvas/lazy-main.js";
 import { DesignCanvasStore } from "./design-canvas/store.js";
 import { DesignCanvasViews } from "./design-canvas/views.js";
 import type { Workspace } from "./types.js";
-import { createDesignChatCleanup } from "./design-canvas/cleanup.js";
-import { DesignCanvasStore } from "./design-canvas/store.js";
-import { DesignCanvasViews } from "./design-canvas/views.js";
 import type { DesignCanvas } from "../../renderer/shared/design-canvas/schema.js";
 
 async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {

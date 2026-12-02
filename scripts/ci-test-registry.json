@@ -2164,6 +2164,10 @@
     {
       "script": "test:subagents:migration:packaged",
       "reason": "release.yml verifies reboot-safe subagent migration in the signed packaged macOS app."
+    },
+    {
+      "script": "test:design-md:packaged",
+      "reason": "release.yml verifies the DESIGN.md linter in the signed packaged macOS app."
     }
   ],
   "manual": [

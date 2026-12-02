@@ -82,6 +82,7 @@ import { validateGenerativeUiHtml } from "../services/generative-ui-html.js";
 import { replaceWorkspaceText } from "../services/design-canvas/text-write.js";
 import { resolveDesignFile } from "../services/design-canvas/resolve-core.js";
 import type { DesignFileWatcher } from "../services/design-canvas/watch.js";
+import { isPlainObject } from "../shared/guards.js";
 import { isPathInside } from "../shared/path-containment.js";
 import {
   assertDesignCanvasChatId,
@@ -434,7 +435,6 @@ export const DESIGN_COPY_IMAGE_MAX_SIDE = 8192;
 
 const UNAVAILABLE = "Design mode is not available.";
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 /** A frame id as the page-file requests take it. */
 const isRequestFrameId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 128;
 /** The most characters of a workspace-relative file name an Adopt request may carry in `expect`. */
@@ -654,6 +654,12 @@ export function registerDesignCanvasHandlers<Event>(deps: {
    * actions. Left out, they are unavailable.
    */
   workspaceAccess?(chat: DesignCanvasChat): Promise<{ root: string; permission: WorkspacePermission | "read-only" } | null>;
+  /**
+   * 3c/5c: tracks background page-file ledger reconciliation (undo/redo of
+   * variant copies, Trash moves, and Adopt) across shutdown so quit drains
+   * in-flight file/view work before flushing.
+   */
+  trackBackgroundWork?<T>(work: () => Promise<T>): Promise<T>;
   /** 3c: parts of the page-file writes a test replaces (a case-insensitive volume). */
   pageFs?: Partial<PageFileFs>;
   /** 5c, tests only: `rewriteConfinedFile`'s race hooks and write wrapper, for Adopt and the ledger's undo and redo. */
@@ -824,7 +830,12 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       // 3c (S97): the page-file ledger reads each committed save on its own queue; the reply never waits for it.
       // 5c (S330): with the app routes the person's redo took off, so an Adopt record can tell its redo from a hand removal.
       ...(pageLedger
-        ? { onCommitted: (committed: DesignCanvas) => void pageLedger.reconcile(workspaceId, chat.id, committed, undoneRoutes, redoneRoutes) }
+        ? {
+            onCommitted: (committed: DesignCanvas) => {
+              const run = () => pageLedger.reconcile(workspaceId, chat.id, committed, undoneRoutes, redoneRoutes);
+              void (deps.trackBackgroundWork ? deps.trackBackgroundWork(run) : run());
+            },
+          }
         : {}),
     });
     if (result.ok) deps.broadcast({ workspaceId, chatId: chat.id, revision: result.revision });

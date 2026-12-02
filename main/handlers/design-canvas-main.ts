@@ -25,7 +25,7 @@ import {
   designMdWatcher,
   discoverWorkspaceComponents,
 } from "../services/design-canvas/main.js";
-import { trackDesignCanvasViewHandlers } from "../services/design-canvas/lazy-main.js";
+import { designCanvasLoader, trackDesignCanvasViewHandlers } from "../services/design-canvas/lazy-main.js";
 import { chatApplicationService } from "../services/chat-application-service-main.js";
 import { renderDesignFrame } from "../services/design-canvas/frame-render.js";
 import { exportStoredHtmlArtifact, wrapStoredHtmlArtifact } from "../services/gui-artifact-recovery.js";
@@ -65,10 +65,11 @@ export function registerDesignCanvasIpc(): void {
     const owner = rendererDocumentOwner(event, () => new Error("Active renderer required."));
     return designModeConsent.answer(requestId, answer, owner, cardEnter(owner));
   });
+  const trackedHandle = trackDesignCanvasViewHandlers<Electron.IpcMainInvokeEvent>(handleIpc);
   // Design mode's live apps: the person's controls and the run-app card's answer.
   registerDesignAppHandlers<Electron.IpcMainInvokeEvent>({
     enabled: () => designLiveEnabled(),
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: trackedHandle,
     owner: (event) => rendererDocumentOwner(event, () => new Error("Active renderer required.")),
     // Index metadata only: these checks never need the transcript.
     getChat: (chatId) => chatStore.getMeta(chatId),
@@ -134,7 +135,8 @@ export function registerDesignCanvasIpc(): void {
       const workspace = await configStore.getWorkspace(persistedChatWorkspaceId(chat.workspaceId));
       return workspace?.folderPath ? { root: workspace.folderPath, permission: workspace.permission } : null;
     },
-    handle: trackDesignCanvasViewHandlers<Electron.IpcMainInvokeEvent>(handleIpc),
+    handle: trackedHandle,
+    trackBackgroundWork: (work) => designCanvasLoader.track(work),
     store: designCanvasStore,
     broadcast: broadcastDesignCanvasUpdate,
     // Index metadata only: these checks never need the transcript.

@@ -2,6 +2,7 @@
 // S61), and the `designCanvas:appFrameMount` reply. Counts, refused
 // navigations and dialog notices come from main, never from the page.
 
+import { isRecord } from "../../../main/shared/guards.js";
 import { parseAppFrameName } from "./app-frame.js";
 import { isComponentCardPath } from "./component-frame.js";
 
@@ -29,10 +30,6 @@ export type DesignAppFrameEvent =
 
 export type DesignAppFrameMountError = "live-off" | "app-not-running" | "too-many-frames" | "unavailable";
 export type DesignAppFrameMountResult = { origin: string; cardPath?: string } | { error: DesignAppFrameMountError };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function frameKey(value: Record<string, unknown>): { frameId: string; mountToken: string } | null {
   const { frameId, mountToken } = value;

@@ -6,6 +6,8 @@
  * or Electron access: `app-detect.ts` reads the disk and feeds these rules.
  */
 
+import { isRecord } from "../../../shared/guards.js";
+
 export type AppKind = "web" | "react-nonweb" | "none";
 export type AppReason =
   | "ok"
@@ -110,10 +112,6 @@ export const FRAMEWORKS: readonly FrameworkSpec[] = [
 function rangeMajor(range: string): number | null {
   const match = /^\s*(?:\^|~|>=|>|=|v)?\s*(\d+)/u.exec(range);
   return match ? Number(match[1]) : null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function parsePackageJson(text: string): PackageJson | null {

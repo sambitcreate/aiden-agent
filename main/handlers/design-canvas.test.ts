@@ -16,6 +16,7 @@ import { AppFrameRegistry } from "../services/design-canvas/app-frames/app-frame
 import { DesignGrantRegistry } from "../services/design-canvas/grants.js";
 import { DesignMdReader } from "../services/design-canvas/design-md/reader.js";
 import { DesignCanvasStore, DesignChatCanvases } from "../services/design-canvas/store.js";
+import { createDesignCanvasLoader } from "../services/design-canvas/lazy-main.js";
 import { DesignCanvasViews } from "../services/design-canvas/views.js";
 import { PageFileLedger, pageDigest, type PageAdoptRecord } from "../services/design-canvas/app-page-ledger.js";
 import { createSenderResets } from "./design-canvas-sender-resets.js";
@@ -3176,6 +3177,65 @@ test("5c: a plan read waits for another Adopt's locks, so it never sees a half-w
   const answer = await planned;
   assert.deepEqual(answer.plan?.trashed.map((entry) => entry.file), [V2_FILE, V3_FILE]);
   assert.equal(await fx.read(ORIGINAL_FILE), PRICING);
+});
+
+test("5c: adopt ledger background undo/redo runs inside trackBackgroundWork so shutdown drains it before flushing", async (t) => {
+  const pause: { armed: boolean; reached?: () => void; release?: () => void } = { armed: false };
+  const timeline: string[] = [];
+  const views = new DesignCanvasViews();
+  const flushSpy = {
+    flush: async (options?: { drainBudgetMs?: number }) => {
+      if (options?.drainBudgetMs !== 0) timeline.push("final-flush");
+      await views.flush(options);
+    },
+  };
+  const loader = createDesignCanvasLoader({
+    loadModule: async () => ({ designCanvasViews: flushSpy }),
+    peekRegistered: () => ({ designCanvasViews: flushSpy }),
+  });
+
+  const fx = await adoptFixture(t, {
+    extraDeps: {
+      trackBackgroundWork: (work) => loader.track(work),
+      pageRewrite: {
+        race: {
+          beforeWrite: async () => {
+            if (!pause.armed) return;
+            pause.armed = false;
+            await new Promise<void>((resolve) => {
+              pause.release = resolve;
+              pause.reached?.();
+            });
+          },
+        },
+      },
+    },
+  });
+
+  const before = (await fx.invoke("designCanvas:get", "chat-1")) as DesignCanvas;
+  const adopted = (await fx.adopt()) as { revision: number };
+  const reached = new Promise<void>((resolve) => (pause.reached = resolve));
+  pause.armed = true;
+  // designCanvas:save returns before background pageLedger.reconcile finishes restoring the original file.
+  await fx.invoke("designCanvas:save", "chat-1", before, adopted.revision);
+  await reached;
+
+  assert.equal(loader.beginShutdown(), true);
+  const shutdownPromise = loader.flushForShutdown({ drainBudgetMs: 1_000 });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    [...timeline],
+    [],
+    "shutdown must wait for the background adopt undo ledger reconciliation before final flush",
+  );
+
+  timeline.push("released");
+  pause.release!();
+  assert.equal(await shutdownPromise, true);
+  assert.deepEqual(timeline, ["released", "final-flush"]);
+  assert.equal(await fx.read(ORIGINAL_FILE), PRICING);
+  assert.equal(await fx.read(V2_FILE), PRICING_V2);
+  assert.equal(await fx.read(V3_FILE), PRICING_V3);
 });
 
 test("5c: a plan whose direction file vanished under the locks answers not-found when its frame is gone too, else no-file", async (t) => {

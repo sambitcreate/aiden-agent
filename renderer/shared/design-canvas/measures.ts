@@ -8,6 +8,7 @@
 // This module imports schema and comments for their types only, so the
 // schema can parse measurements without a runtime import cycle.
 
+import { isRecord } from "../../../main/shared/guards.js";
 import type { DesignLocateResult } from "./comments.js";
 import { measureGaps, parseInspectRect, type DesignGaps } from "./inspect-values.js";
 import { pageText } from "./page-text.js";
@@ -42,10 +43,6 @@ export const DESIGN_MEASURES_DATA_NOTE =
 /** App, component and file frames keep measurements; nothing else does. */
 export function canKeepMeasures(kind: DesignFrame["kind"]): boolean {
   return kind === "app" || kind === "file" || kind === "component";
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function parseEnd(value: unknown): DesignMeasureEnd | null {

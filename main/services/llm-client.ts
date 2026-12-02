@@ -2123,8 +2123,17 @@ async function prepareGeneration(
     views: {
       get: (chatId, workspaceId) => designCanvasViews.get(chatId, workspaceId),
       viewports: (chatId, workspaceId) => designCanvasViews.viewports(chatId, workspaceId),
-      showPage: (chatId, workspaceId, pageId) =>
-        designCanvasLoader.track(() => designCanvasViews.showPage(chatId, workspaceId, pageId)),
+      showPage: ((
+        chatId: string,
+        workspaceId: string,
+        pageId: string,
+        stillOwned?: () => Promise<boolean>,
+      ) =>
+        designCanvasLoader.track(() =>
+          stillOwned
+            ? designCanvasViews.showPage(chatId, workspaceId, pageId, stillOwned)
+            : designCanvasViews.showPage(chatId, workspaceId, pageId),
+        )) as typeof designCanvasViews.showPage,
     },
     chatId: params.chatId,
     ...(params.designView ? { message: params.designView } : {}),

@@ -13,6 +13,7 @@
 import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import path from "node:path";
+import { isRecord } from "../../shared/guards.js";
 import { isPathInside } from "../../shared/path-containment.js";
 import { writeConfinedWorkspaceText } from "../coding-tools.js";
 import { parseAttachUrl } from "./app-server/app-attach.js";
@@ -66,9 +67,6 @@ export function isSafeWorkspaceRelativePath(value: unknown, options: { extension
     .split("/")
     .every((segment) => segment !== "." && segment !== ".." && SAFE_SEGMENT.test(segment));
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The file's raw object, BOM stripped; `null` for bad JSON or anything but an object. */
 export function parseCanvasConfigObject(text: string): Record<string, unknown> | null {

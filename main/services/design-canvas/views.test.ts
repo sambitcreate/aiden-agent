@@ -703,7 +703,7 @@ test("shutdown waits for held forgetChat and removeWorkspace loads before flushi
   });
 
   const forgetPromise = loader.run(({ designCanvasChatCleanup }) =>
-    designCanvasChatCleanup.forgetChat("chat-a", "ws-1"),
+    designCanvasChatCleanup.forgetChat("chat-a", "ws-1", "all"),
   );
   const removePromise = loader.run(({ designCanvasWorkspaceCleanup }) =>
     designCanvasWorkspaceCleanup.removeWorkspace("ws-2"),
@@ -931,4 +931,119 @@ test("flushForShutdown writes already-dirty views before waiting on the drain bu
     focusId: 0,
     viewports: { "p-before": { x: 12, y: 0, zoom: 1 } },
   });
+});
+
+test("trackDesignCanvasViewHandlers drains every v2 view/canvas-mutating channel before shutdown flush and skips read-only channels", async (t) => {
+  const root = await tempRoot(t);
+  const viewsRoot = path.join(root, "views");
+
+  const mutatingChannels = [
+    "designCanvas:view",
+    "designCanvas:save",
+    "designCanvas:placeArtifact",
+    "designCanvas:placeAppRoute",
+    "designCanvas:placeComponents",
+    "designCanvas:placeStyles",
+    "designCanvas:addAppView",
+    "designCanvas:appPageVariant",
+    "designCanvas:appPageTrash",
+    "designCanvas:appAdopt",
+    "designApp:scaffold",
+  ];
+  const readOnlyChannels = [
+    "designCanvas:get",
+    "designCanvas:appRoutes",
+    "designCanvas:appAdoptPlan",
+    "designApp:status:get",
+  ];
+
+  for (const channel of mutatingChannels) {
+    const timeline: string[] = [];
+    const views = new DesignCanvasViews({ root: () => viewsRoot });
+    const flushSpy = {
+      flush: async (options?: { drainBudgetMs?: number }) => {
+        if (options?.drainBudgetMs !== 0) timeline.push("final-flush");
+        await views.flush(options);
+      },
+    };
+    const loader = createDesignCanvasLoader({
+      loadModule: async () => ({ designCanvasViews: flushSpy }),
+      peekRegistered: () => ({ designCanvasViews: flushSpy }),
+    });
+
+    const registered = new Map<string, IpcInvokeHandler>();
+    const trackedHandle = trackDesignCanvasViewHandlers(
+      (name, listener) => {
+        registered.set(name, listener);
+      },
+      loader,
+    );
+
+    let entered!: () => void;
+    const reached = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const safeId = channel.replace(/:/g, "-");
+    trackedHandle(channel, async () => {
+      entered();
+      await gate;
+      await views.showPage(`chat-${safeId}`, `ws-${safeId}`, `page-${safeId}`);
+    });
+
+    const inFlight = Promise.resolve().then(() => registered.get(channel)?.({}));
+    await reached;
+
+    assert.equal(loader.beginShutdown(), true, `${channel} must be tracked as active before shutdown`);
+    const shutdownPromise = loader.flushForShutdown({ drainBudgetMs: 1_000 });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(
+      [...timeline],
+      [],
+      `final flush must wait for active ${channel} handler to settle`,
+    );
+
+    timeline.push("released");
+    release();
+    await inFlight;
+    assert.equal(await shutdownPromise, true);
+    assert.deepEqual(timeline, ["released", "final-flush"], `${channel} must settle before final flush`);
+  }
+
+  // Read-only channels must not block shutdown drain.
+  const readTimeline: string[] = [];
+  const readViews = new DesignCanvasViews({ root: () => viewsRoot });
+  const readFlushSpy = {
+    flush: async (options?: { drainBudgetMs?: number }) => {
+      if (options?.drainBudgetMs !== 0) readTimeline.push("final-flush");
+      await readViews.flush(options);
+    },
+  };
+  const readLoader = createDesignCanvasLoader({
+    loadModule: async () => ({ designCanvasViews: readFlushSpy }),
+    peekRegistered: () => ({ designCanvasViews: readFlushSpy }),
+  });
+  const readRegistered = new Map<string, IpcInvokeHandler>();
+  const readTracked = trackDesignCanvasViewHandlers(
+    (name, listener) => {
+      readRegistered.set(name, listener);
+    },
+    readLoader,
+  );
+  const releases: Array<() => void> = [];
+  for (const channel of readOnlyChannels) {
+    readTracked(channel, () => new Promise<void>((resolve) => {
+      releases.push(resolve);
+    }));
+    void readRegistered.get(channel)?.({});
+  }
+  t.after(() => {
+    for (const release of releases) release();
+  });
+  assert.equal(await readLoader.flushForShutdown({ drainBudgetMs: 1_000 }), true);
+  assert.deepEqual(readTimeline, ["final-flush"]);
 });

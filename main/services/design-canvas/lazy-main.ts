@@ -15,10 +15,19 @@ export interface DesignCanvasFlushableModule {
  */
 export const DESIGN_VIEWS_SHUTDOWN_DRAIN_BUDGET_MS = 600;
 
-/** IPC channels whose handlers mutate `DesignCanvasViews` and must be tracked across shutdown. */
+/** IPC channels whose handlers mutate `DesignCanvasViews` or canvas/page-file state and must be tracked across shutdown. */
 export const DESIGN_CANVAS_VIEW_MUTATING_CHANNELS: ReadonlySet<string> = new Set([
   "designCanvas:view",
+  "designCanvas:save",
   "designCanvas:placeArtifact",
+  "designCanvas:placeAppRoute",
+  "designCanvas:placeComponents",
+  "designCanvas:placeStyles",
+  "designCanvas:addAppView",
+  "designCanvas:appPageVariant",
+  "designCanvas:appPageTrash",
+  "designCanvas:appAdopt",
+  "designApp:scaffold",
 ]);
 
 export interface DesignCanvasLoader<

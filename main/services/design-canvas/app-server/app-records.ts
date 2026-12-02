@@ -7,6 +7,7 @@
  * file reads as empty, so it never grants a consent it can't show.
  */
 import * as fs from "node:fs/promises";
+import { isRecord } from "../../../shared/guards.js";
 import { writeJsonAtomic } from "../../durable-fs.js";
 import type { PackageManagerName } from "./app-server-core.js";
 
@@ -90,8 +91,6 @@ export interface DesignAppRecords {
   forgetWorkspace(workspaceId: string): Promise<void>;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 const isString = (value: unknown): value is string => typeof value === "string";
 const isTime = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 const MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"]);
