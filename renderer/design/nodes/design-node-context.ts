@@ -120,6 +120,12 @@ export type DesignNodeContextValue = {
   activateComponentCards?(appRoot: string, componentFile: string, exportName?: string): Promise<void>;
   /** 6a (UI m6): single workspace-level board snapshot shared across all mounted component cards. */
   boardSnapshot?: DesignBoardSnapshot | null;
+  /** 6c (S445): monotonic save generation per appRoot for component snapshot cache keys. */
+  boardSaveGen?(appRoot: string): number;
+  /** 6c (S444, B1): applied Aiden appearance scheme for component snapshot parity. */
+  appScheme?: "light" | "dark";
+  /** 6c (S446): true when offscreen snapshot capture was skipped for this (frameId, key). */
+  componentSnapshotSkipped?(frameId: string, key: string): boolean;
   /** 5a (S224): Check consistency in an app frame's More menu; left out with live design off. */
   checkConsistency?(id: string): void;
   /** 3c (S96): Move page file to Trash, already confirmed: every frame of the route dims until main answers. */

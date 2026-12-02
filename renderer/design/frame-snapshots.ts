@@ -7,12 +7,36 @@ import { designCanvasApi } from "../lib/ipc";
 
 /** The most snapshots kept at once; the least recently used goes first. */
 export const DESIGN_SNAPSHOT_LIMIT = 60;
+/** Total character/byte cap across all cached data URLs before LRU evicts older snapshots. */
+export const DESIGN_SNAPSHOT_MAX_TOTAL_BYTES = 24 * 1024 * 1024;
+
+export type FrameSnapshotKey = number | string;
+export type FrameSnapshotSource = "screen" | "offscreen";
+
+/** Pure snapshot cache key for a component card (6c, S445). */
+export function componentSnapshotKey(input: {
+  boardRunKey: string;
+  saveGen: number;
+  viewport: { width: number; height: number };
+  appScheme: "light" | "dark";
+  dark: boolean;
+}): string {
+  return `c:${input.boardRunKey}|g:${input.saveGen}|${input.viewport.width}x${input.viewport.height}|a:${input.appScheme}|f:${input.dark ? "dark" : "light"}`;
+}
 
 type Rect = { x: number; y: number; width: number; height: number };
 
+type CacheEntry = {
+  version: FrameSnapshotKey;
+  dataUrl: string;
+  source: FrameSnapshotSource;
+  bytes: number;
+};
+
 export class FrameSnapshotCache {
   // A Map iterates in insertion order, so the first key is the least recently used.
-  private readonly entries = new Map<string, { version: number; dataUrl: string }>();
+  private readonly entries = new Map<string, CacheEntry>();
+  private totalBytes = 0;
   /** Counts captures starting, pictures kept and pictures forgotten, in the order they happen. */
   private sequence = 0;
   /**
@@ -23,15 +47,30 @@ export class FrameSnapshotCache {
   private readonly newest = new Map<string, number>();
   private readonly listeners = new Set<() => void>();
 
-  constructor(private readonly limit = DESIGN_SNAPSHOT_LIMIT) {}
+  constructor(
+    private readonly limit = DESIGN_SNAPSHOT_LIMIT,
+    private readonly maxTotalBytes = DESIGN_SNAPSHOT_MAX_TOTAL_BYTES,
+  ) {}
+
+  /** Non-touching read for target selection so panning/zooming does not mutate LRU order. */
+  peek(frameId: string, version: FrameSnapshotKey): { dataUrl: string; source: FrameSnapshotSource } | undefined {
+    const entry = this.entries.get(frameId);
+    if (!entry || entry.version !== version) return undefined;
+    return { dataUrl: entry.dataUrl, source: entry.source };
+  }
 
   /** The frame's picture for this version of its file, if one was taken. */
-  get(frameId: string, version: number): string | undefined {
+  get(frameId: string, version: FrameSnapshotKey): string | undefined {
     const entry = this.entries.get(frameId);
     if (!entry || entry.version !== version) return undefined;
     this.entries.delete(frameId);
     this.entries.set(frameId, entry);
     return entry.dataUrl;
+  }
+
+  /** Total length of all stored data URLs. */
+  byteSize(): number {
+    return this.totalBytes;
   }
 
   /** Taken when a capture starts and handed back to `set`. */
@@ -46,15 +85,30 @@ export class FrameSnapshotCache {
    * the page may have changed since the capture started, or a capture that
    * started later has already come back.
    */
-  set(frameId: string, version: number, dataUrl: string, stamp?: number): boolean {
+  set(
+    frameId: string,
+    version: FrameSnapshotKey,
+    dataUrl: string,
+    stamp?: number,
+    source: FrameSnapshotSource = "screen",
+  ): boolean {
     const at = stamp ?? this.stamp(frameId);
     if (at <= (this.newest.get(frameId) ?? 0)) return false;
     this.newest.set(frameId, at);
-    this.entries.delete(frameId);
-    this.entries.set(frameId, { version, dataUrl });
-    while (this.entries.size > this.limit) {
-      const oldest = this.entries.keys().next().value as string;
-      this.entries.delete(oldest);
+    const existing = this.entries.get(frameId);
+    if (existing) {
+      this.totalBytes -= existing.bytes;
+      this.entries.delete(frameId);
+    }
+    const bytes = dataUrl.length;
+    this.entries.set(frameId, { version, dataUrl, source, bytes });
+    this.totalBytes += bytes;
+    while (this.entries.size > this.limit || (this.entries.size > 1 && this.totalBytes > this.maxTotalBytes)) {
+      const oldestKey = this.entries.keys().next().value as string | undefined;
+      if (oldestKey === undefined) break;
+      const oldest = this.entries.get(oldestKey);
+      this.entries.delete(oldestKey);
+      if (oldest) this.totalBytes -= oldest.bytes;
     }
     for (const listener of this.listeners) listener();
     return true;
@@ -63,7 +117,10 @@ export class FrameSnapshotCache {
   /** Drops the frame's picture, and any capture still on its way: what it showed is no longer what its page shows. */
   forget(frameId: string): void {
     this.newest.set(frameId, this.stamp(frameId));
-    if (!this.entries.delete(frameId)) return;
+    const existing = this.entries.get(frameId);
+    if (!existing) return;
+    this.entries.delete(frameId);
+    this.totalBytes -= existing.bytes;
     for (const listener of this.listeners) listener();
   }
 
@@ -83,7 +140,7 @@ export const designFrameSnapshots = new FrameSnapshotCache();
 export async function captureFrameSnapshot(
   cache: FrameSnapshotCache,
   frameId: string,
-  version: number,
+  version: FrameSnapshotKey,
   rect: Rect,
 ): Promise<string | undefined> {
   const stamp = cache.stamp(frameId);
@@ -96,7 +153,7 @@ export async function captureFrameSnapshot(
     });
     if (!("dataUrl" in result)) return undefined;
     // The page changed under a capture that took a while: its picture is of before.
-    if (!cache.set(frameId, version, result.dataUrl, stamp)) return undefined;
+    if (!cache.set(frameId, version, result.dataUrl, stamp, "screen")) return undefined;
     return result.dataUrl;
   } catch {
     // The frame keeps the picture it had, or its skeleton.
@@ -110,7 +167,7 @@ export async function captureFrameSnapshot(
  */
 export function useFrameSnapshot(
   frameId: string,
-  version = 0,
+  version: FrameSnapshotKey = 0,
 ): { snapshot: string | undefined; capture(rect: DOMRect): void } {
   const snapshot = React.useSyncExternalStore(
     React.useCallback((listener: () => void) => designFrameSnapshots.subscribe(listener), []),

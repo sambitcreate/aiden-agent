@@ -4053,11 +4053,11 @@ test("6c: designCanvas:captureComponentSnapshot & cancelComponentSnapshots enfor
   const fx = await fixture(t, {
     chats: {
       "chat-1": { id: "chat-1", workspaceId: "workspace-1", designMode: true },
-      "chat-off": { id: "chat-off", workspaceId: "workspace-1", designMode: false },
+      "chat-off": { id: "chat-off", workspaceId: "workspace-1" },
       "chat-bot": { id: "chat-bot", workspaceId: "workspace-1", designMode: true, botId: "bot-1" },
     },
     extraDeps: {
-      senderOf: (event: unknown) => (event as { sender?: object })?.sender,
+      senderOf: (event: unknown) => (event as { sender?: object })?.sender ?? null,
       whenSenderResets: (event: unknown, key: string, reset: () => void) => {
         const sender = (event as { sender?: object })?.sender;
         if (!sender) return;
@@ -4074,7 +4074,7 @@ test("6c: designCanvas:captureComponentSnapshot & cancelComponentSnapshots enfor
         apps: {
           snapshot: async (wsId: string) => ({
             workspaceId: wsId,
-            target: "ready" as const,
+            target: "single" as const,
             candidates: [],
             chosen: [],
             apps: [

@@ -11,8 +11,12 @@ import { installBotTestIpc } from "../../main/bots/test-dom";
 import type { DesignBoardSnapshot, DesignBoardStatus } from "../../shared/design-app";
 import { COMPONENT_SIZE_PRESETS as SHARED_PRESETS } from "../../shared/design-canvas/component-frame";
 import type { DesignFrame } from "../../shared/design-canvas/schema";
+import { hideFrameError, noteFrameSignal, notePageError } from "../app-frame-feedback";
+import { boardRunKeyFor } from "../component-snapshots";
+import { componentSnapshotKey, designFrameSnapshots } from "../frame-snapshots";
 import { COMPONENT_SIZE_PRESETS, componentNodeOverlay, ComponentNodeView } from "./component-node";
 import { DesignNodeContext, type DesignNodeContextValue } from "./design-node-context";
+import { useRetiringFrame } from "./frame-parts";
 
 afterEach(() => cleanup());
 
@@ -325,4 +329,128 @@ test("UI m2-R2: default compact (260px) card folds Dark and Download (PDF) into 
     fireEvent.click(pdfItem);
   });
   assert.deepEqual(downloaded, [{ id: "card-1", format: "pdf" }]);
+});
+
+test("6c: off-live component card renders crisp snapshot without Not live, hides live-only chrome (m4), adds 0 tabbable elements (m5), and clears on board stop/restart (m6)", () => {
+  installBotTestIpc();
+  const running = board({ since: 10 });
+  const runKey = boardRunKeyFor(running)!;
+  const frame = sampleFrame({ id: "snap-card", viewport: { width: 400, height: 280 } });
+  const key0 = componentSnapshotKey({
+    boardRunKey: runKey,
+    saveGen: 0,
+    viewport: { width: 400, height: 280 },
+    appScheme: "light",
+    dark: false,
+  });
+  const key1 = componentSnapshotKey({
+    boardRunKey: runKey,
+    saveGen: 1,
+    viewport: { width: 400, height: 280 },
+    appScheme: "light",
+    dark: false,
+  });
+
+  // Pure helper: hasSnapshot hides Not live
+  assert.equal(componentNodeOverlay({ designLive: true, live: false, board: running, mountResult: null, hasSnapshot: true }), null);
+  assert.equal(componentNodeOverlay({ designLive: true, live: false, board: running, mountResult: null, hasSnapshot: false })?.title, "Not live");
+
+  // Populate snapshot cache and live-only feedback (error hidden + updated dot)
+  designFrameSnapshots.set("snap-card", key0, "data:image/png;base64,OFFSCREEN0", undefined, "offscreen");
+  notePageError("snap-card", { origin: "page", kind: "error", message: "boom", more: 0 }, 100);
+  hideFrameError("snap-card");
+  noteFrameSignal("snap-card", "hmr", 200);
+
+  const renderCard = (opts: {
+    boardStatus?: DesignBoardStatus[];
+    saveGen?: number;
+    skipped?: boolean;
+  }) => {
+    const snap: DesignBoardSnapshot = { workspaceId: "ws-1", boards: opts.boardStatus ?? [running] };
+    return (
+      <ReactFlowProvider>
+        <DesignNodeContext.Provider
+          value={stubContext({
+            live: new Set(),
+            boardSnapshot: snap,
+            boardSaveGen: () => opts.saveGen ?? 0,
+            appScheme: "light",
+            componentSnapshotSkipped: (_id, k) => Boolean(opts.skipped && k === key1),
+          })}
+        >
+          <ComponentNodeView frame={frame} selected={false} deps={{ designLive: true }} />
+        </DesignNodeContext.Provider>
+      </ReactFlowProvider>
+    );
+  };
+
+  try {
+    const view = render(renderCard({}));
+    const img = view.container.querySelector<HTMLImageElement>('img[data-component-snapshot="true"]');
+    assert.ok(img, "off-live snapshot img is rendered");
+    assert.equal(img.getAttribute("src"), "data:image/png;base64,OFFSCREEN0");
+    assert.equal(img.getAttribute("alt"), "");
+    assert.doesNotMatch(view.container.textContent ?? "", /Not live/);
+    assert.match(view.container.textContent ?? "", /Snapshot\. Select to load live\./);
+    // m5: 0 tabbable elements inside the snapshot wrapper
+    const snapWrapper = img.parentElement!;
+    assert.equal(snapWrapper.querySelectorAll('a,button,input,select,textarea,[tabindex]:not([tabindex="-1"])').length, 0);
+    // m4: live-only Show error button and updated dot are suppressed while off-live
+    assert.equal(view.container.querySelector("[data-updated-dot]"), null);
+    assert.equal(screen.queryByRole("button", { name: "Show error" }), null);
+
+    // Flicker-free save refresh: saveGen bumps 0 -> 1 before new PNG arrives -> keeps lastGood
+    view.rerender(renderCard({ saveGen: 1, skipped: false }));
+    const stillImg = view.container.querySelector<HTMLImageElement>('img[data-component-snapshot="true"]');
+    assert.equal(stillImg?.getAttribute("src"), "data:image/png;base64,OFFSCREEN0");
+
+    // If new saveGen is marked skipped (e.g. too-large), falls back cleanly to Not live
+    view.rerender(renderCard({ saveGen: 1, skipped: true }));
+    assert.equal(view.container.querySelector('img[data-component-snapshot="true"]'), null);
+    assert.match(view.container.textContent ?? "", /Not live/);
+
+    // Restore exact snapshot, then stop the board -> stale snapshot clears immediately (m6)
+    view.rerender(renderCard({ saveGen: 0, skipped: false }));
+    assert.ok(view.container.querySelector('img[data-component-snapshot="true"]'));
+    view.rerender(renderCard({ boardStatus: [board({ phase: "stopped", origin: undefined })] }));
+    assert.equal(view.container.querySelector('img[data-component-snapshot="true"]'), null);
+    assert.match(view.container.textContent ?? "", /Not running/);
+    // FrameSkeleton renders role="img" aria-label={frame.title} underneath the Not running overlay
+    assert.ok(view.container.querySelector('[role="img"][aria-label="Primary"]'), "FrameSkeleton renders when board stops");
+
+    // Board restarts with new since (11) -> old since=10 snapshot does NOT show
+    view.rerender(renderCard({ boardStatus: [board({ since: 11 })] }));
+    assert.equal(view.container.querySelector('img[data-component-snapshot="true"]'), null);
+    assert.match(view.container.textContent ?? "", /Not live/);
+  } finally {
+    designFrameSnapshots.forget("snap-card");
+  }
+});
+
+test("6c (m6): useRetiringFrame with empty string version performs zero screen captures", async () => {
+  const calls = installBotTestIpc({
+    "designCanvas:capture": () => ({ dataUrl: "data:image/png;base64,SHOULD_NOT_HAPPEN" }),
+  });
+  function Probe({ live }: { live: boolean }) {
+    const ref = React.useRef<HTMLDivElement | null>(null);
+    const retiring = useRetiringFrame({
+      frameId: "empty-ver-card",
+      version: "",
+      live,
+      showing: true,
+      content: ref,
+    });
+    return (
+      <div ref={ref} data-retiring={String(retiring)}>
+        probe
+      </div>
+    );
+  }
+  const view = render(<Probe live />);
+  view.rerender(<Probe live={false} />);
+  await act(async () => {
+    await Promise.resolve();
+  });
+  assert.equal(view.container.querySelector('[data-retiring="true"]'), null);
+  assert.equal(calls.filter((c) => c.channel === "designCanvas:capture").length, 0);
 });

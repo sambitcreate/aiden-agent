@@ -62,10 +62,16 @@ import {
   useFrameFeedback,
 } from "../app-frame-feedback";
 import { APP_FRAME_ENTERED_ATTRIBUTE, holdAppFrameFocusGuard } from "../app-frame-focus-guard";
+import { boardRunKeyFor } from "../component-snapshots";
 import { boardStatusFor } from "../design-board-client";
 import { pageGeometry } from "../frame-geometry";
 import { deliverFrameEvent, deliverFrameReply, registerFrameProbe, type FrameProbe } from "../frame-probe";
-import { captureFrameSnapshot, designFrameSnapshots, useFrameSnapshot } from "../frame-snapshots";
+import {
+  captureFrameSnapshot,
+  componentSnapshotKey,
+  designFrameSnapshots,
+  useFrameSnapshot,
+} from "../frame-snapshots";
 import { AppFrameCard, BlockedLabel, useAppFrameEvents } from "./app-node";
 import { useDesignNodeContext } from "./design-node-context";
 import { AppFrameResizers, FrameSkeleton, useRetiringFrame } from "./frame-parts";
@@ -103,6 +109,7 @@ export function componentNodeOverlay(input: {
   live: boolean;
   board: DesignBoardStatus | undefined;
   mountResult: DesignAppFrameMountResult | null;
+  hasSnapshot?: boolean;
 }): ComponentNodeOverlayState | null {
   if (!input.designLive) {
     return { title: "Live apps are off", detail: "Turn on live apps to render component cards." };
@@ -132,6 +139,7 @@ export function componentNodeOverlay(input: {
     return { title: "Not running", detail: "Start the component board to preview this card live.", action: "start" };
   }
   if (!input.live) {
+    if (input.hasSnapshot) return null;
     return { title: "Not live", detail: "Click to load this card (up to 6 live frames at once)." };
   }
   if (input.mountResult && "error" in input.mountResult) {
@@ -251,7 +259,37 @@ export function ComponentNodeView({
   const [readySrc, setReadySrc] = React.useState<string | null>(null);
 
   const feedback = useFrameFeedback(frame.id);
-  const snapshot = useFrameSnapshot(frame.id, 0);
+  const dark = frame.colorScheme === "dark";
+  const boardRunKey = boardRunKeyFor(board);
+  const saveGen = ctx.boardSaveGen?.(appRoot) ?? 0;
+  const appScheme = ctx.appScheme ?? "light";
+  const snapshotKey = boardRunKey
+    ? componentSnapshotKey({ boardRunKey, saveGen, viewport, appScheme, dark })
+    : null;
+  const snapshot = useFrameSnapshot(frame.id, snapshotKey ?? "");
+  const exactSnapshot = snapshotKey ? snapshot.snapshot : undefined;
+  const stableVisualKey = boardRunKey
+    ? `${boardRunKey}|${viewport.width}x${viewport.height}|a:${appScheme}|f:${dark ? "dark" : "light"}`
+    : null;
+  const snapshotSkipped =
+    snapshotKey !== null && (ctx.componentSnapshotSkipped?.(frame.id, snapshotKey) ?? false);
+  const [lastGood, setLastGood] = React.useState<{ visualKey: string; dataUrl: string } | null>(null);
+  React.useEffect(() => {
+    if (exactSnapshot && stableVisualKey) {
+      setLastGood((prev) =>
+        prev && prev.visualKey === stableVisualKey && prev.dataUrl === exactSnapshot
+          ? prev
+          : { visualKey: stableVisualKey, dataUrl: exactSnapshot },
+      );
+    } else if (!stableVisualKey || snapshotSkipped) {
+      setLastGood(null);
+    } else {
+      setLastGood((prev) => (prev && prev.visualKey === stableVisualKey ? prev : null));
+    }
+  }, [exactSnapshot, stableVisualKey, snapshotSkipped]);
+  const displayedSnapshot =
+    exactSnapshot ??
+    (lastGood && lastGood.visualKey === stableVisualKey && !snapshotSkipped ? lastGood.dataUrl : undefined);
 
   const serverError: Extract<DesignAppFrameError, { origin: "server" }> | null = React.useMemo(
     () =>
@@ -373,7 +411,6 @@ export function ComponentNodeView({
   }, [mountedOrigin, iframeSrc, frame.id, frame.colorScheme, ctx, cardPath, entered]);
 
   // Sync colorScheme changes to mounted card iframe.
-  const dark = frame.colorScheme === "dark";
   React.useEffect(() => {
     if (!mountedOrigin || readySrc !== iframeSrc) return;
     const win = iframeRef.current?.contentWindow;
@@ -401,28 +438,34 @@ export function ComponentNodeView({
 
   const retiring = useRetiringFrame({
     frameId: frame.id,
-    version: 0,
+    version: snapshotKey ?? "",
     live,
     showing: loadedSrc !== null && loadedSrc === iframeSrc && readySrc === iframeSrc && feedback.error === null,
     content: contentRef,
   });
 
   React.useEffect(() => {
-    if (loadedSrc !== iframeSrc || readySrc !== iframeSrc || !iframeSrc) return;
+    if (!snapshotKey || loadedSrc !== iframeSrc || readySrc !== iframeSrc || !iframeSrc) return;
     const timer = setTimeout(() => {
       const box = contentRef.current?.getBoundingClientRect();
       if (box && box.width >= 1 && box.height >= 1) {
-        void captureFrameSnapshot(designFrameSnapshots, frame.id, 0, { x: box.left, y: box.top, width: box.width, height: box.height });
+        void captureFrameSnapshot(designFrameSnapshots, frame.id, snapshotKey, {
+          x: box.left,
+          y: box.top,
+          width: box.width,
+          height: box.height,
+        });
       }
     }, 450);
     return () => clearTimeout(timer);
-  }, [loadedSrc, readySrc, iframeSrc, frame.id]);
+  }, [snapshotKey, loadedSrc, readySrc, iframeSrc, frame.id]);
 
   const overlay = componentNodeOverlay({
     designLive,
     live,
     board,
     mountResult: mount?.result ?? null,
+    hasSnapshot: displayedSnapshot !== undefined,
   });
 
   const pageCard = feedback.error !== null && feedback.error.origin !== "server" && !feedback.errorHidden && iframeSrc !== null;
@@ -485,7 +528,7 @@ export function ComponentNodeView({
   };
 
   const dot =
-    designLive && feedback.updated ? (
+    live && designLive && feedback.updated ? (
       <button
         type="button"
         aria-label="Updated"
@@ -505,7 +548,7 @@ export function ComponentNodeView({
       {frame.exportName && frame.exportName !== frame.title ? (
         <span className="max-w-[35%] shrink-0 truncate text-secondary">{frame.exportName}</span>
       ) : null}
-      <BlockedLabel blocked={frameEvents.blocked} hosts={frameEvents.hosts} dialogs={frameEvents.dialogs} />
+      {live ? <BlockedLabel blocked={frameEvents.blocked} hosts={frameEvents.hosts} dialogs={frameEvents.dialogs} /> : null}
     </>
   );
 
@@ -727,11 +770,35 @@ export function ComponentNodeView({
             </div>
           ) : null}
 
-          {iframeSrc && loadedSrc !== iframeSrc && !overlay && !pageCard ? <FrameSkeleton title={frame.title} /> : null}
+          {!overlay && !pageCard && !iframeSrc && !(retiring && mountToken) && displayedSnapshot ? (
+            <div className="relative h-full w-full">
+              <img
+                data-component-snapshot="true"
+                src={displayedSnapshot}
+                alt=""
+                draggable={false}
+                className="block h-full w-full object-cover object-top"
+              />
+              <span className="sr-only">Snapshot. Select to load live.</span>
+            </div>
+          ) : null}
+
+          {iframeSrc && loadedSrc !== iframeSrc && !overlay && !pageCard ? (
+            displayedSnapshot ? (
+              <img
+                src={displayedSnapshot}
+                alt=""
+                draggable={false}
+                className="pointer-events-none absolute inset-0 block h-full w-full object-cover object-top"
+              />
+            ) : (
+              <FrameSkeleton title={frame.title} />
+            )
+          ) : null}
 
           {pageCard && feedback.error ? (
             <div className="absolute inset-0">
-              <AppFrameCard title={frame.title} snapshot={snapshot.snapshot}>
+              <AppFrameCard title={frame.title} snapshot={displayedSnapshot}>
                 <AppFrameErrorCard
                   error={feedback.error}
                   onFix={handleFixWithAiden}
@@ -748,7 +815,7 @@ export function ComponentNodeView({
 
           {overlay ? (
             <div className="absolute inset-0">
-              <AppFrameCard title={frame.title} snapshot={snapshot.snapshot}>
+              <AppFrameCard title={frame.title} snapshot={displayedSnapshot}>
                 <span className="text-strong text-secondary">{overlay.title}</span>
                 {overlay.detail ? <p className="text-small text-secondary">{overlay.detail}</p> : null}
                 <div className="nodrag nopan mt-1 flex flex-wrap items-center justify-center gap-2">
@@ -787,7 +854,7 @@ export function ComponentNodeView({
             </div>
           ) : null}
 
-          {feedback.error && feedback.errorHidden && !overlay ? (
+          {live && feedback.error && feedback.errorHidden && !overlay ? (
             <button
               type="button"
               onClick={() => showFrameError(frame.id)}

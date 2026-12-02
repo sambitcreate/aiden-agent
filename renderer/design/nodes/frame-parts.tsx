@@ -7,7 +7,7 @@ import * as React from "react";
 import { Button } from "../../components/ui";
 import { appEdgeBounds, type AppResizeMode, type AppResizeSide } from "../../shared/design-canvas/app-frame";
 import { DESIGN_CANVAS_LIMITS } from "../../shared/design-canvas/schema";
-import { captureFrameSnapshot, designFrameSnapshots } from "../frame-snapshots";
+import { captureFrameSnapshot, designFrameSnapshots, type FrameSnapshotKey } from "../frame-snapshots";
 
 /** How long a leaving iframe waits for its snapshot before it goes anyway. */
 const CAPTURE_FALLBACK_MS = 1000;
@@ -175,7 +175,7 @@ function visibleWithin(rect: DOMRect, bounds: { left: number; top: number; right
  */
 export function useRetiringFrame(input: {
   frameId: string;
-  version: number;
+  version: FrameSnapshotKey;
   live: boolean;
   /** The iframe is on screen right now. */
   showing: boolean;
@@ -187,7 +187,7 @@ export function useRetiringFrame(input: {
   // Decided while rendering, so the render that drops the frame from the live set still draws the iframe.
   if (previousLive !== live) {
     setPreviousLive(live);
-    setRetiring(!live && showing);
+    setRetiring(!live && showing && version !== "");
   }
 
   React.useEffect(() => {
@@ -198,6 +198,10 @@ export function useRetiringFrame(input: {
       done = true;
       setRetiring(false);
     };
+    if (version === "") {
+      finish();
+      return;
+    }
     const element = content.current;
     const rect = element?.getBoundingClientRect();
     const canvas = element?.closest(".studio-canvas")?.getBoundingClientRect() ?? {

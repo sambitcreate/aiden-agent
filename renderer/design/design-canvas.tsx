@@ -105,6 +105,11 @@ import {
 import { DesignAppStatusChip } from "./design-app-chip";
 import { DesignAppLogsDrawer } from "./design-app-logs";
 import { useDesignBoardSnapshot } from "./design-board-client";
+import {
+  useAppliedAppearanceScheme,
+  useBoardSaveGenerations,
+  useComponentSnapshots,
+} from "./component-snapshots";
 import { designNodeTypes } from "./nodes/registry";
 import { useDesignCanvas } from "./use-design-canvas";
 import { useDesignView, type DesignViewHandle } from "./use-design-view";
@@ -585,6 +590,24 @@ function LoadedDesignCanvas({
   }, []);
   // 4b (S153, S154): a save in a running app, told once; Show fits the frames it updated.
   const savePageFrames = React.useMemo(() => framesOnPage(doc, pageId), [doc, pageId]);
+  // 6c (S445, S446): offscreen snapshots for visible off-live component cards.
+  const appScheme = useAppliedAppearanceScheme();
+  const boardSaves = useBoardSaveGenerations(workspaceId, designLive);
+  const componentSnapshots = useComponentSnapshots({
+    chatId,
+    workspaceId,
+    frames: savePageFrames,
+    viewport,
+    view: viewSize,
+    live,
+    boardSnapshot,
+    appScheme,
+    saveStateOf: boardSaves.saveStateOf,
+    saveVersion: boardSaves.version,
+    enabled: designLive,
+    hidden,
+    flushCanvas: flush,
+  });
   const fitSaved = React.useCallback(
     (frameIds: readonly string[]) => {
       if (frameIds.length === 0) return;
@@ -1914,6 +1937,9 @@ function LoadedDesignCanvas({
         });
       },
       boardSnapshot,
+      boardSaveGen: boardSaves.saveGenOf,
+      appScheme,
+      componentSnapshotSkipped: componentSnapshots.isSkipped,
       ...(designLive ? { checkConsistency: checkFrameConsistency } : {}),
       trashAppPage: pageActions.trashAppPage,
       trashing: dimmed,
@@ -1981,6 +2007,9 @@ function LoadedDesignCanvas({
       componentCardFrameIds,
       activateComponentCards,
       boardSnapshot,
+      boardSaves.saveGenOf,
+      appScheme,
+      componentSnapshots.isSkipped,
     ],
   );
 

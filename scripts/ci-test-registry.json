@@ -534,7 +534,8 @@
         "main/services/design-canvas/components/board-server-main.test.ts",
         "main/services/design-canvas/components/place-component-cards.test.ts",
         "main/services/design-canvas/components/design-board-runner-resources.test.ts",
-        "main/services/design-canvas/components/tsconfig-paths-core.test.ts"
+        "main/services/design-canvas/components/tsconfig-paths-core.test.ts",
+        "main/services/design-canvas/components/component-snapshot-queue.test.ts"
       ],
       "preserved": [
         "browser"
@@ -1719,6 +1720,7 @@
         "renderer/design/nodes/styles-node.test.tsx",
         "renderer/shared/design-canvas/component-frame.test.ts",
         "renderer/design/design-board-client.test.ts",
+        "renderer/design/component-snapshots.test.tsx",
         "renderer/design/nodes/component-node.test.tsx",
         "renderer/design/component-card-picker.test.tsx",
         "renderer/design/design-toolbar.test.tsx"

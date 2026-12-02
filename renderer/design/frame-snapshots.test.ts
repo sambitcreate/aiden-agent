@@ -6,6 +6,7 @@ import {
   DESIGN_SNAPSHOT_LIMIT,
   FrameSnapshotCache,
   captureFrameSnapshot,
+  componentSnapshotKey,
 } from "./frame-snapshots";
 
 test("the cache keeps the 60 most recently used snapshots", () => {
@@ -120,4 +121,68 @@ test("of two captures on their way at once, the picture from the one that starte
   answers[0]!({ dataUrl: "data:earlier" });
   assert.equal(await earlier, undefined);
   assert.equal(other.get("page", 2), "data:later");
+});
+
+test("6c: componentSnapshotKey distinguishes every visual input dimension", () => {
+  const base = {
+    boardRunKey: "http://127.0.0.1:5174#10",
+    saveGen: 0,
+    viewport: { width: 480, height: 200 },
+    appScheme: "light" as const,
+    dark: false,
+  };
+  const keys = [
+    componentSnapshotKey(base),
+    componentSnapshotKey({ ...base, boardRunKey: "http://127.0.0.1:5174#11" }),
+    componentSnapshotKey({ ...base, saveGen: 1 }),
+    componentSnapshotKey({ ...base, viewport: { width: 481, height: 200 } }),
+    componentSnapshotKey({ ...base, viewport: { width: 480, height: 201 } }),
+    componentSnapshotKey({ ...base, appScheme: "dark" }),
+    componentSnapshotKey({ ...base, dark: true }),
+  ];
+  assert.equal(new Set(keys).size, keys.length);
+});
+
+test("6c: peek returns dataUrl and source without mutating LRU order while get promotes MRU", () => {
+  const cache = new FrameSnapshotCache(2);
+  cache.set("a", "k1", "data:a", undefined, "screen");
+  cache.set("b", "k1", "data:b", undefined, "offscreen");
+  // Peeking 'a' does NOT make 'a' MRU, so inserting 'c' still evicts 'a'.
+  assert.deepEqual(cache.peek("a", "k1"), { dataUrl: "data:a", source: "screen" });
+  assert.deepEqual(cache.peek("b", "k1"), { dataUrl: "data:b", source: "offscreen" });
+  assert.equal(cache.peek("a", "k2"), undefined);
+  cache.set("c", "k1", "data:c", undefined, "offscreen");
+  assert.equal(cache.peek("a", "k1"), undefined, "peek must not promote 'a' in LRU");
+  assert.deepEqual(cache.peek("b", "k1"), { dataUrl: "data:b", source: "offscreen" });
+  // Reading via get DOES promote 'b' so 'c' is evicted next.
+  assert.equal(cache.get("b", "k1"), "data:b");
+  cache.set("d", "k1", "data:d", undefined, "offscreen");
+  assert.equal(cache.peek("c", "k1"), undefined);
+  assert.deepEqual(cache.peek("b", "k1"), { dataUrl: "data:b", source: "offscreen" });
+});
+
+test("6c: byte-budget LRU evicts oldest entries under count limit and forget reclaims bytes", () => {
+  const cache = new FrameSnapshotCache(60, 25);
+  cache.set("a", "k", "0123456789", undefined, "offscreen"); // 10 bytes
+  cache.set("b", "k", "0123456789", undefined, "offscreen"); // 20 bytes
+  assert.equal(cache.byteSize(), 20);
+  // Touch 'a' so 'b' is LRU
+  assert.equal(cache.get("a", "k"), "0123456789");
+  // Inserting 'c' (10 bytes -> 30 > 25) evicts 'b'
+  cache.set("c", "k", "abcdefghij", undefined, "offscreen");
+  assert.equal(cache.peek("b", "k"), undefined);
+  assert.equal(cache.peek("a", "k")?.dataUrl, "0123456789");
+  assert.equal(cache.peek("c", "k")?.dataUrl, "abcdefghij");
+  assert.equal(cache.byteSize(), 20);
+  // Replacing 'a' with a smaller payload adjusts byteSize accurately
+  cache.set("a", "k2", "1234", undefined, "offscreen");
+  assert.equal(cache.byteSize(), 14);
+  // Forgetting 'c' reclaims its bytes
+  cache.forget("c");
+  assert.equal(cache.byteSize(), 4);
+  // Single entry larger than cap stays (entries.size > 1 guard)
+  cache.set("huge", "k", "x".repeat(40), undefined, "offscreen");
+  assert.equal(cache.peek("a", "k2"), undefined);
+  assert.equal(cache.peek("huge", "k")?.dataUrl.length, 40);
+  assert.equal(cache.byteSize(), 40);
 });

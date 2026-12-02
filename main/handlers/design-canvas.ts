@@ -2942,7 +2942,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       }
       if (!deps.appFrames?.enabled() || !deps.appFrames.componentSnapshots) return false;
       const asked = await liveChat(chatId);
-      if (!asked) return false;
+      if (!asked || !asked.live.componentSnapshots) return false;
       const senderId = snapshotSenderIdFor(event);
       asked.live.componentSnapshots.cancelFrames(asked.workspaceId, senderId, ids);
       return true;
