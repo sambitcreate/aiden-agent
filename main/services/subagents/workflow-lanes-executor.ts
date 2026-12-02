@@ -6,11 +6,12 @@
 // lane (unless `failFast: true`), and records skipped downstream stages.
 
 import { randomUUID } from "node:crypto";
-import type {
-  SubagentWorkflowIsolation,
-  SubagentWorkflowLaneStatus,
-  SubagentWorkflowMetaV1,
-  SubagentWorktreeSummary,
+import {
+  isSafeSubagentIdentifier,
+  type SubagentWorkflowIsolation,
+  type SubagentWorkflowLaneStatus,
+  type SubagentWorkflowMetaV1,
+  type SubagentWorktreeSummary,
 } from "../../../renderer/shared/subagent-runs.js";
 import type { Workspace } from "../types.js";
 import type { SubagentAuthorityV2 } from "./authority-v2.js";
@@ -242,11 +243,19 @@ function assertRoleCannotWidenInLaneWorktree(
  * - `isolation: "lane-worktree"` allocates ONE managed git worktree per lane and
  *   finalizes it ONLY when the lane ends (preserving dirty worktrees across quit/failure/block/abort).
  */
+function allocateSafeWorkflowIdentifier(prefix: string): string {
+  for (let attempt = 0; attempt < 128; attempt += 1) {
+    const candidate = `${prefix}-${randomUUID()}`;
+    if (isSafeSubagentIdentifier(candidate)) return candidate;
+  }
+  throw new Error(`Could not allocate a safe workflow identifier (${prefix}).`);
+}
+
 export async function executeWorkflowLanes(
   input: WorkflowLanesExecutorInput,
 ): Promise<WorkflowPipelineExecutionResult> {
-  const workflowId = input.workflowId ?? `wf-${randomUUID()}`;
-  const allocateRunId = input.allocateRunId ?? (() => `run-${randomUUID()}`);
+  const workflowId = input.workflowId ?? allocateSafeWorkflowIdentifier("wf");
+  const allocateRunId = input.allocateRunId ?? (() => allocateSafeWorkflowIdentifier("run"));
   const { pipeline, ledger, fixedCeiling, workspace } = input;
 
   const hostedLimit = Math.max(

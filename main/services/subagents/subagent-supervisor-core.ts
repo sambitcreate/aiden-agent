@@ -8,8 +8,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import {
   isSafeSubagentIdentifier,
+  MAX_SUBAGENT_WORKFLOW_STAGES_PER_LANE,
   type SubagentAcceptanceStatus,
   type SubagentMilestoneKind,
+  type SubagentWorkflowIsolation,
   type SubagentWorkflowMetaV1,
   type SubagentWorktreeSummary,
 } from "../../../renderer/shared/subagent-runs.js";
@@ -108,6 +110,8 @@ import {
   subagentLspPrepassEnabled,
   subagentPipelinesEnabled,
   subagentStructuredOutputEnabled,
+  subagentWorkflowScriptsEnabled,
+  subagentWorktreeEnabled,
 } from "./feature-flag.js";
 import {
   executeWorkflowLanes,
@@ -119,6 +123,16 @@ import {
   sanitizeWorkflowHandoffText,
   type SubagentPipelineRequest,
 } from "./workflow-lanes-core.js";
+import { MAX_WORKFLOW_SCRIPT_CHILD_CALLS } from "./workflow-script-ast.js";
+import type { WorkflowResourceTrustStore } from "./workflow-resources.js";
+import type { LaunchWorkflowScriptProcess } from "./workflow-script-process.js";
+import {
+  executeWorkflowScript,
+  formatWorkflowScriptToolResult,
+  validateWorkflowScriptRequest,
+  type WorkflowHostCommandResult,
+  type WorkflowScriptRequest,
+} from "./workflow-script-orchestrator.js";
 import type { SubagentWorktreeManager } from "./subagent-worktree-manager.js";
 import {
   applyCustomAgentNarrowing,
@@ -488,6 +502,27 @@ export interface SubagentSupervisorInput {
   allowCustomAgents?: boolean;
   /** Allow declarative multi-stage lane pipelines (`action: "run_pipeline"`, Slice D1). */
   allowPipelines?: boolean;
+  /** Allow sandboxed JS workflows & named resources (`action: "run_workflow" | "validate_workflow"`, Slice D2). */
+  allowWorkflowScripts?: boolean;
+  /** Digest-pinned trust store for project `.aiden/workflows/*.mjs` `runs.host` approvals. */
+  workflowTrustStore?: WorkflowResourceTrustStore;
+  /** Host-side shell executor for `runs.host` routed strictly through `SubagentShellGateV2`. */
+  runWorkflowHostCommand?: (input: {
+    readonly workflowId: string;
+    readonly resourceName: string;
+    readonly key: string;
+    readonly command: string;
+    readonly timeoutMs: number;
+    readonly signal: AbortSignal;
+    readonly externalLaneWorkspace?: {
+      readonly workspace: Workspace;
+      readonly summary?: SubagentWorktreeSummary;
+    };
+  }) => Promise<WorkflowHostCommandResult>;
+  /** Optional process launcher override (defaults to Electron `utilityProcess` / Node 22 `--permission`). */
+  launchWorkflowScriptProcess?: LaunchWorkflowScriptProcess;
+  /** Optional explicit path to bundled `workflow-script-host.cjs`. */
+  workflowScriptBundlePath?: string;
   /** Full workspace descriptor for lane-worktree allocation in declarative pipelines. */
   workspace?: Workspace;
   /** Managed worktree manager for `isolation: "lane-worktree"` declarative pipelines. */
@@ -951,6 +986,10 @@ export class SubagentSupervisor {
     if (!input.runChild) throw new Error("A subagent child runner must be injected.");
     this.recordings = input.transcripts ? new SubagentTranscriptRecordings(input.transcripts) : undefined;
     this.runChild = this.recordings ? this.recordings.wrap(input.runChild) : input.runChild;
+    const maxAllowedLaunchBudget =
+      input.allowPipelines === true || input.allowWorkflowScripts === true
+        ? MAX_TOTAL_WORKFLOW_STAGES
+        : MAX_SUBAGENT_LAUNCHES_PER_GENERATION;
     if (
       (this.timeLimit !== "chat" && this.timeLimit !== "bot") ||
       !Number.isFinite(this.childDeadlineMs) ||
@@ -962,7 +1001,7 @@ export class SubagentSupervisor {
       this.cancellationGraceMs > 30_000 ||
       !Number.isInteger(this.launchBudget) ||
       this.launchBudget < 1 ||
-      this.launchBudget > MAX_SUBAGENT_LAUNCHES_PER_GENERATION
+      this.launchBudget > maxAllowedLaunchBudget
     ) {
       throw new Error("Invalid subagent supervisor resource policy.");
     }
@@ -2347,6 +2386,834 @@ export class SubagentSupervisor {
         await entry.prepared.abortPreparation(new Error("Pipeline ended before stage settled."));
       }
       preparedByRunId.clear();
+    }
+  }
+
+  /**
+   * Dry-validate a workflow script or named resource (`action: "validate_workflow"`,
+   * Slice D2): zero worker/process spawn, zero child/host launches, zero budget debit.
+   */
+  async validateWorkflow(request: WorkflowScriptRequest): Promise<string> {
+    if (
+      this.timeLimit === "bot" ||
+      this.input.allowWorkflowScripts === false ||
+      !subagentWorkflowScriptsEnabled()
+    ) {
+      throw new Error("Sandboxed scripted workflows are unavailable in this context.");
+    }
+    const validation = await validateWorkflowScriptRequest({
+      request,
+      workspaceRoot: this.input.workspaceRoot,
+      trustStore: this.input.workflowTrustStore,
+      hostShellAvailable: Boolean(this.input.runWorkflowHostCommand),
+    });
+    return JSON.stringify(
+      {
+        ...validation,
+        ...(validation.error ? { error: sanitizeWorkflowHandoffText(validation.error) } : {}),
+      },
+      null,
+      2,
+    );
+  }
+
+  /**
+   * Execute a sandboxed JS workflow or named resource (`action: "run_workflow"`,
+   * Slice D2) through the 6-layer isolated process + Worker + dual VM broker.
+   */
+  async runWorkflow(
+    request: WorkflowScriptRequest,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error
+        ? signal.reason
+        : new Error("Parent generation cancelled.");
+    }
+    if (
+      this.timeLimit === "bot" ||
+      this.input.allowWorkflowScripts === false ||
+      !subagentWorkflowScriptsEnabled()
+    ) {
+      throw new Error("Sandboxed scripted workflows are unavailable in this context.");
+    }
+    if (!this.input.prepareRun) {
+      throw new Error("Sandboxed scripted workflows require V2 persistence.");
+    }
+    if (this.pendingUserGuidance?.()) {
+      return [
+        "SECURITY BOUNDARY: Workflow launch deferred because user guidance is pending.",
+        JSON.stringify(
+          {
+            status: "interrupted",
+            reason: "User guidance is pending; read the guidance before retrying.",
+          },
+          null,
+          2,
+        ),
+      ].join("\n\n");
+    }
+    if (this.clock.expired) {
+      throw new Error("Subagent reply clock has expired.");
+    }
+    if (this.treeBudgetExhausted) {
+      throw new Error(
+        "Subagent generation tree budget exhausted. Start a new parent turn with narrower tasks.",
+      );
+    }
+    const effectiveWorkflowLaunchBudget =
+      this.input.policy?.launchBudget ?? MAX_WORKFLOW_SCRIPT_CHILD_CALLS;
+    const remainingLaunches = effectiveWorkflowLaunchBudget - this.launches;
+    if (remainingLaunches <= 0) {
+      throw new Error(
+        `Subagent launch budget exceeded: ${effectiveWorkflowLaunchBudget} children are allowed per parent response.`,
+      );
+    }
+
+    const allowStructuredOutput =
+      (this.input.allowStructuredOutput ?? true) && subagentStructuredOutputEnabled();
+    const allowAcceptanceGates =
+      (this.input.allowAcceptanceGates ?? true) && subagentAcceptanceGatesEnabled();
+    const allowCustomAgents =
+      (this.input.allowCustomAgents ?? true) && subagentCustomAgentsEnabled();
+
+    const workflowId = `wf-${this.allocateSafeRunIdentity().runId}`;
+    const groupId = `group-${this.allocateSafeRunIdentity().runId}`;
+    const treeRootId = `tree-${this.allocateSafeRunIdentity().runId}`;
+    const startedAt = this.clock.start(this.now());
+    const remainingWallTimeMs = Math.floor(
+      this.treeDeadlineMs - Math.max(0, this.now() - startedAt),
+    );
+    const singleSharedTokenBudget = Math.min(
+      10_000_000,
+      Math.max(100_000, (this.input.runtime.model.contextWindow ?? 1_000_000) * 4),
+    );
+    const remainingTokens = singleSharedTokenBudget - this.v2TokensUsed;
+    const remainingToolCalls = 512 - this.v2ToolCallsUsed;
+    const remainingTurns = MAX_SUBAGENT_V2_TREE_TURNS - this.v2TurnsUsed;
+    const remainingNetworkOperations =
+      MAX_SUBAGENT_V2_TREE_NETWORK_OPERATIONS - this.v2NetworkOperationsUsed;
+    const remainingOutputChars = 1_000_000 - this.v2OutputCharsUsed;
+    if (
+      remainingWallTimeMs <= 0 ||
+      remainingTokens <= 0 ||
+      remainingToolCalls <= 0 ||
+      remainingTurns <= 0 ||
+      remainingNetworkOperations <= 0 ||
+      remainingOutputChars <= 0
+    ) {
+      this.treeBudgetExhausted = true;
+      throw new Error(
+        "Subagent generation tree budget exhausted. Start a new parent turn with narrower tasks.",
+      );
+    }
+
+    const baseContext = createFreshSubagentContext({
+      chatId: this.input.chatId,
+      generationId: this.input.generationId,
+    });
+    const workspaceRevision =
+      (await this.input.resolveWorkspaceRevision?.()) ??
+      this.input.workspaceRevision ??
+      `${this.input.workspaceId}:${this.input.permission}`;
+    const fixedCeiling = Object.freeze({
+      workspace: Object.freeze({
+        generationId: this.input.generationId,
+        chatId: this.input.chatId,
+        workspaceId: this.input.workspaceId,
+        workspaceRevision,
+        ownerDocumentId: `workflow-${this.input.generationId}`,
+      }),
+      runtime: Object.freeze({
+        providerFingerprint: `${this.input.runtime.provider.id}:${this.input.runtime.model.api}`,
+        modelFingerprint: `${this.input.runtime.model.provider}/${this.input.runtime.model.id}`,
+        execution: "foreground" as const,
+        thinkingLevel: this.input.thinkingLevel,
+      }),
+      context: Object.freeze({
+        mode: baseContext.mode,
+        revision: baseContext.revisionHash,
+        maxInputTokens: Math.max(1, this.input.runtime.model.contextWindow ?? 1_000_000),
+      }),
+    });
+
+    const maxChildCalls = Math.min(remainingLaunches, MAX_WORKFLOW_SCRIPT_CHILD_CALLS);
+    const ledger = new SubagentTreeBudgetLedgerV2(
+      treeRootId,
+      {
+        maxDepth: 1,
+        maxLaunches: maxChildCalls,
+        maxActive: 4,
+        maxQueued: Math.min(64, Math.max(maxChildCalls, MAX_WORKFLOW_SCRIPT_CHILD_CALLS)),
+        maxTokens: remainingTokens,
+        maxToolCalls: remainingToolCalls,
+        maxTurns: remainingTurns,
+        maxNetworkOperations: remainingNetworkOperations,
+        maxWallTimeMs: remainingWallTimeMs,
+        maxOutputChars: remainingOutputChars,
+      },
+      this.now,
+    );
+    const scheduler = new SubagentTreeSchedulerV2(ledger, { local: 1, hosted: 2 });
+
+    const workflowStopController = new AbortController();
+    const combinedSignal = signal
+      ? AbortSignal.any([signal, workflowStopController.signal])
+      : workflowStopController.signal;
+    const stopForGuidance = (reason: Error): number => {
+      const wasAborted = workflowStopController.signal.aborted;
+      if (!wasAborted) {
+        workflowStopController.abort(reason);
+      }
+      scheduler.cancel(reason);
+      return wasAborted ? 0 : 1;
+    };
+    this.liveBatchStops.add(stopForGuidance);
+
+    const parentWorkspace: Workspace = this.input.workspace ?? {
+      id: this.input.workspaceId,
+      name: this.input.workspaceId,
+      folderPath: this.input.workspaceRoot,
+      permission: this.input.permission,
+      createdAt: 0,
+      updatedAt: 0,
+    };
+
+    let laneWorktree:
+      | Awaited<ReturnType<NonNullable<SubagentSupervisorInput["worktreeManager"]>["allocateForRun"]>>
+      | undefined;
+    let laneWorktreeOwnerRunId: string | undefined;
+    let laneWorktreeSummary: SubagentWorktreeSummary | undefined;
+    let effectiveIsolation: SubagentWorkflowIsolation = "shared";
+    let usedLaneWorktree = false;
+
+    let budgetExceeded = false;
+    try {
+      if (request.isolation === "lane-worktree") {
+        if (!subagentWorktreeEnabled()) {
+          throw new Error(
+            'Workflow requested "lane-worktree" isolation while worktree isolation is disabled.',
+          );
+        }
+        const isGitRepo =
+          this.input.worktreeManager && parentWorkspace.folderPath
+            ? await this.input.worktreeManager.isGitRepository(parentWorkspace.folderPath)
+            : false;
+        if (this.input.worktreeManager && isGitRepo) {
+          const ownerRunId = this.allocateSafeRunIdentity().runId;
+          laneWorktree = await this.input.worktreeManager.allocateForRun({
+            runId: ownerRunId,
+            chatId: this.input.chatId,
+            workspace: parentWorkspace,
+            signal: combinedSignal,
+          });
+          laneWorktreeOwnerRunId = ownerRunId;
+          laneWorktreeSummary = laneWorktree.summary;
+          effectiveIsolation = "lane-worktree";
+        } else {
+          effectiveIsolation = "shared";
+        }
+      }
+
+      const wrappedHostCommand = this.input.runWorkflowHostCommand
+        ? async (hostInput: {
+            readonly workflowId: string;
+            readonly resourceName: string;
+            readonly key: string;
+            readonly command: string;
+            readonly timeoutMs: number;
+            readonly signal: AbortSignal;
+          }): Promise<WorkflowHostCommandResult> => {
+            if (laneWorktree && this.input.worktreeManager) {
+              await this.input.worktreeManager.validateAllocatedWorktree(
+                laneWorktree.effectiveWorkspace,
+              );
+              usedLaneWorktree = true;
+            }
+            const hostResult = await this.input.runWorkflowHostCommand!({
+              ...hostInput,
+              ...(laneWorktree
+                ? {
+                    externalLaneWorkspace: {
+                      workspace: laneWorktree.effectiveWorkspace,
+                      ...(laneWorktreeSummary ? { summary: laneWorktreeSummary } : {}),
+                    },
+                  }
+                : {}),
+            });
+            try {
+              ledger.consumeUsage({
+                tokens: 0,
+                toolCalls: 1,
+                outputChars: hostResult.stdout.length + hostResult.stderr.length,
+                turns: 0,
+                networkOperations: 0,
+              });
+            } catch (budgetErr) {
+              budgetExceeded = true;
+              const err =
+                budgetErr instanceof Error
+                  ? budgetErr
+                  : new Error("Subagent tree budget exhausted.");
+              if (!workflowStopController.signal.aborted) {
+                workflowStopController.abort(err);
+              }
+              scheduler.cancel(err);
+              throw err;
+            }
+            return hostResult;
+          }
+        : undefined;
+
+      const executionResult = await executeWorkflowScript({
+        workflowId,
+        request,
+        workspaceRoot: this.input.workspaceRoot,
+        trustStore: this.input.workflowTrustStore,
+        allowStructuredOutput,
+        allowAcceptanceGates,
+        allowCustomAgents,
+        maxChildCalls,
+        wallTimeoutMs: remainingWallTimeMs,
+        launchProcess: this.input.launchWorkflowScriptProcess,
+        bundlePath: this.input.workflowScriptBundlePath,
+        signal: combinedSignal,
+        runHostCommand: wrappedHostCommand,
+        runChildCall: async ({ workflowId: wfId, workflowLabel, callIndex, call, signal: callSignal }) => {
+          if (laneWorktree && this.input.worktreeManager && usedLaneWorktree) {
+            await this.input.worktreeManager.validateAllocatedWorktree(
+              laneWorktree.effectiveWorkspace,
+            );
+          }
+
+          const baseTask: SubagentTaskRequest = {
+            role: call.role,
+            label: call.label,
+            task: call.task,
+            ...(call.maxTurns !== undefined ? { maxTurns: call.maxTurns } : {}),
+            ...(!call.capabilitiesOmitted ? { capabilities: call.capabilities } : {}),
+            ...(call.model !== undefined ? { model: call.model } : {}),
+            ...(call.effort !== undefined ? { effort: call.effort } : {}),
+            ...(call.outputSchema !== undefined ? { outputSchema: call.outputSchema } : {}),
+            ...(call.acceptance !== undefined ? { acceptance: call.acceptance } : {}),
+            ...(call.agent !== undefined ? { agent: call.agent } : {}),
+          };
+
+          let resolvedCustomAgent:
+            | {
+                readonly resolved: ResolvedApprovedCustomSubagent;
+                readonly narrowed: CustomAgentNarrowedExecution;
+              }
+            | undefined;
+          let normalizedTask: SubagentTaskRequest = baseTask;
+          if (baseTask.agent !== undefined) {
+            if (!allowCustomAgents || !this.input.resolveCustomAgent) {
+              throw new Error("Custom subagents are unavailable for this workflow.");
+            }
+            const resolved = await this.input.resolveCustomAgent(
+              baseTask.agent,
+              this.input.workspaceRoot,
+            );
+            const narrowed = applyCustomAgentNarrowing({
+              definition: resolved.definition,
+              requestedRole: baseTask.role,
+              requestedCapabilities: effectiveWorkflowStageCapabilities(
+                baseTask.role,
+                request.capabilities,
+                baseTask.capabilities,
+              ),
+              inheritedReadCeiling: this.input.inheritedCeiling,
+              requestedMaxTurns: baseTask.maxTurns,
+              defaultMaxTurns: MAX_SUBAGENT_CHILD_TURNS,
+              requestedModel: baseTask.model,
+              requestedEffort: baseTask.effort,
+            });
+            resolvedCustomAgent = { resolved, narrowed };
+            normalizedTask = {
+              ...baseTask,
+              role: narrowed.role,
+              maxTurns: narrowed.maxTurns,
+              capabilities: narrowed.capabilities,
+              ...(narrowed.model ? { model: narrowed.model } : {}),
+              ...(narrowed.effort ? { effort: narrowed.effort } : {}),
+            };
+          }
+
+          const effectiveCaps = effectiveWorkflowStageCapabilities(
+            normalizedTask.role,
+            request.capabilities,
+            normalizedTask.capabilities,
+          );
+          const childModel = this.input.selectChildModel
+            ? await this.input.selectChildModel(normalizedTask, callSignal)
+            : undefined;
+          const childRuntime = childModel?.runtime ?? this.input.runtime;
+          const childThinking = childModel?.selection.effort ?? this.input.thinkingLevel;
+
+          const identity: SubagentRunIdentity = {
+            runId:
+              callIndex === 0 && laneWorktreeOwnerRunId !== undefined
+                ? laneWorktreeOwnerRunId
+                : this.allocateSafeRunIdentity().runId,
+            groupId,
+            childId: this.allocateSafeRunIdentity().childId,
+          };
+          const childController = new AbortController();
+          const childSignal = AbortSignal.any([callSignal, childController.signal]);
+          // Map callIndex (0..31) onto the valid 8x8 Rev-79 workflow grid (#252-1).
+          const laneIndex = Math.floor(callIndex / MAX_SUBAGENT_WORKFLOW_STAGES_PER_LANE);
+          const stageIndex = callIndex % MAX_SUBAGENT_WORKFLOW_STAGES_PER_LANE;
+          const stageCount = stageIndex + 1;
+          const laneId = laneIndex === 0 ? "script" : `script-${laneIndex + 1}`;
+          const runningWorkflowMeta: SubagentWorkflowMetaV1 = {
+            workflowId: wfId,
+            ...(workflowLabel ? { workflowLabel } : {}),
+            laneId,
+            laneIndex,
+            stageKey: call.key,
+            stageIndex,
+            stageCount,
+            isolation: effectiveIsolation,
+            laneStatus: "running",
+          };
+          // Preserve implicit implementer graceful degradation when capabilities were omitted (#252-3).
+          const implicitImplementer =
+            normalizedTask.role === "implementer" &&
+            call.capabilitiesOmitted &&
+            request.capabilities === undefined;
+
+          const preparedRun = await this.input.prepareRun!({
+            identity,
+            task: normalizedTask,
+            requestedCapabilities: effectiveCaps,
+            contextMode: baseContext.mode,
+            contextRevision: baseContext.revisionHash,
+            deadlineMs: Math.min(this.childDeadlineMs, remainingWallTimeMs),
+            signal: childSignal,
+            stop: (reason) => {
+              if (!childController.signal.aborted) {
+                childController.abort(reason ?? new Error("Workflow child stopped."));
+              }
+              this.liveChildren.get(identity.runId)?.cancel(reason);
+            },
+            steer: (instruction) => {
+              const live = this.liveChildren.get(identity.runId);
+              if (!live?.steer) {
+                throw new Error("Workflow child is not active for steering.");
+              }
+              live.steer(instruction);
+            },
+            ...childModelBinding(childModel),
+            ...(resolvedCustomAgent
+              ? {
+                  customAgentName: resolvedCustomAgent.resolved.definition.name,
+                  customAgentDigest: resolvedCustomAgent.resolved.definition.digest,
+                  implicitImplementerWrite: implicitImplementer,
+                  implicitImplementerShell: implicitImplementer,
+                }
+              : {
+                  implicitImplementerWrite: implicitImplementer,
+                  implicitImplementerShell: implicitImplementer,
+                }),
+            workflowMeta: runningWorkflowMeta,
+            ...(laneWorktree
+              ? {
+                  externalLaneWorkspace: {
+                    workspace: laneWorktree.effectiveWorkspace,
+                    ...(laneWorktreeSummary ? { summary: laneWorktreeSummary } : {}),
+                  },
+                }
+              : {}),
+          });
+
+          if (!preparedRun.authority) {
+            await preparedRun.abortPreparation(
+              new Error("Workflow child authority was not minted."),
+            );
+            throw new Error("Workflow child authority was not minted.");
+          }
+          if (
+            normalizedTask.role !== "implementer" &&
+            (preparedRun.authority.capabilities.workspaceWrite ||
+              preparedRun.authority.capabilities.shell)
+          ) {
+            await preparedRun.abortPreparation(
+              new Error(
+                `Non-implementer workflow child "${call.key}" (${normalizedTask.role}) cannot receive workspaceWrite or shell authority.`,
+              ),
+            );
+            throw new Error(
+              `Non-implementer workflow child "${call.key}" (${normalizedTask.role}) cannot receive workspaceWrite or shell authority.`,
+            );
+          }
+
+          let treeNode: SubagentTreeNodeV2;
+          try {
+            const toolNames = logicalToolCeiling(preparedRun.authority);
+            const stageRoot = createSubagentTreeRootV2({
+              treeRootId: ledger.treeRootId,
+              runId: ledger.treeRootId,
+              fixedCeiling,
+              capabilities: preparedRun.authority.capabilities,
+              toolNames,
+            });
+            treeNode = createSubagentTreeDescendantV2(stageRoot, {
+              runId: identity.runId,
+              capabilities: preparedRun.authority.capabilities,
+              toolNames,
+            });
+          } catch (error) {
+            await preparedRun.abortPreparation(
+              error instanceof Error ? error : new Error("Workflow tree node validation failed."),
+            );
+            throw error;
+          }
+
+          const deployment =
+            childRuntime.provider.deployment === "local" ? ("local" as const) : ("hosted" as const);
+          const childWorkspaceRoot =
+            laneWorktree?.effectiveWorkspace.folderPath ??
+            preparedRun.workspaceRoot ??
+            this.input.workspaceRoot;
+          if (laneWorktree) {
+            usedLaneWorktree = true;
+          }
+
+          let settled = false;
+          try {
+            const [scheduled] = (await scheduler.run([
+              {
+                node: treeNode,
+                deployment,
+                cancelledResult: {
+                  result: safeInterruptedResult(normalizedTask),
+                  usage: { tokens: 0, toolCalls: 0, outputChars: 0, turns: 0, networkOperations: 0 },
+                },
+                execute: async (lease) => {
+                  this.input.projector?.begin(
+                    identity,
+                    normalizedTask,
+                    childModelProjection(childModel),
+                  );
+                  await this.input.projector?.flush();
+                  const runSignal = AbortSignal.any([childSignal, lease.signal]);
+                  const stageUsage = {
+                    tokens: 0,
+                    toolCalls: 0,
+                    outputChars: 0,
+                    turns: 0,
+                    networkOperations: 0,
+                  };
+                  const agentProfileContext = this.input.resolveAgentProfileContext
+                    ? await this.input.resolveAgentProfileContext({
+                        agentName:
+                          resolvedCustomAgent?.resolved.definition.name ?? normalizedTask.role,
+                        source: resolvedCustomAgent?.resolved.source ?? "builtin",
+                        customAgentMemoryEnabled:
+                          resolvedCustomAgent?.resolved.definition.memory?.enabled === true,
+                        workspaceWriteAuthorized:
+                          preparedRun.authority!.capabilities.workspaceWrite === true,
+                        depth: 1,
+                      })
+                    : undefined;
+                  const watchdogController = this.input.createWatchdogController?.({
+                    runId: identity.runId,
+                    childId: identity.childId,
+                    generationId: this.input.generationId,
+                    role: normalizedTask.role,
+                    label: normalizedTask.label,
+                    task: normalizedTask.task,
+                    workspaceRoot: childWorkspaceRoot,
+                    childRuntime,
+                    childThinkingLevel: childThinking,
+                    depth: 1,
+                  });
+                  const acceptancePolicy =
+                    allowAcceptanceGates && preparedRun.authority
+                      ? resolveSubagentAcceptancePolicy({
+                          role: normalizedTask.role,
+                          execution: "foreground",
+                          capabilities: preparedRun.authority.capabilities,
+                          spec: normalizedTask.acceptance,
+                          enabled: true,
+                        })
+                      : undefined;
+                  const shouldRunForegroundAcceptance =
+                    Boolean(
+                      acceptancePolicy &&
+                        (acceptancePolicy.mode !== "none" || acceptancePolicy.reviewRequired) &&
+                        (acceptancePolicy.explicit ||
+                          Boolean(
+                            preparedRun.acceptanceHostShell || this.input.runAcceptanceReviewer,
+                          )),
+                    ) || Boolean(watchdogController?.boundaryRunner);
+                  const acceptanceAttestationRequired =
+                    shouldRunForegroundAcceptance &&
+                    acceptancePolicy !== undefined &&
+                    (acceptancePolicy.mode === "attested" || acceptancePolicy.mode === "checked");
+
+                  let finalResult: SubagentTaskResult;
+                  try {
+                    let rawResult: SubagentTaskResult;
+                    try {
+                      rawResult = await this.runChild({
+                        authority: {
+                          generationId: this.input.generationId,
+                          chatId: this.input.chatId,
+                          workspaceId: this.input.workspaceId,
+                        },
+                        execution: "foreground",
+                        runId: identity.runId,
+                        childId: identity.childId,
+                        groupId,
+                        runtime: childRuntime,
+                        thinkingLevel: childThinking,
+                        responseModelVerification: this.input.responseModelVerification,
+                        lspPrepassEnabled: this.input.lspPrepassEnabled,
+                        ...(acceptanceAttestationRequired
+                          ? { acceptanceAttestationRequired: true }
+                          : {}),
+                        ...(watchdogController?.childHook
+                          ? { watchdog: watchdogController.childHook }
+                          : {}),
+                        ...(this.input.compactionEngine
+                          ? { compactionEngine: this.input.compactionEngine }
+                          : {}),
+                        ...(this.input.compactionModelOverrides
+                          ? { compactionModelOverrides: this.input.compactionModelOverrides }
+                          : {}),
+                        transformRuntime: this.input.transformRuntime,
+                        workspaceRoot: childWorkspaceRoot,
+                        permission: this.input.permission,
+                        inheritedCeiling:
+                          resolvedCustomAgent?.narrowed.readToolCeiling ??
+                          this.input.inheritedCeiling,
+                        v2Authority: preparedRun.authority,
+                        currentV2Authority: preparedRun.currentAuthority,
+                        consumeNetworkOperation: (authority) => {
+                          stageUsage.networkOperations += 1;
+                          return preparedRun.consumeNetworkOperation
+                            ? preparedRun.consumeNetworkOperation(authority)
+                            : true;
+                        },
+                        prepareOutboundApproval: preparedRun.prepareOutboundApproval,
+                        prepareWorkspaceWriteApproval: preparedRun.prepareWorkspaceWriteApproval,
+                        prepareMcpMutationApproval: preparedRun.prepareMcpMutationApproval,
+                        prepareShellApproval: preparedRun.prepareShellApproval,
+                        ...(resolvedCustomAgent
+                          ? {
+                              customAgent: {
+                                name: resolvedCustomAgent.resolved.definition.name,
+                                promptBody: resolvedCustomAgent.resolved.definition.promptBody,
+                              },
+                              ...(resolvedCustomAgent.narrowed.allowedWriteTools
+                                ? {
+                                    customAgentAllowedWriteTools:
+                                      resolvedCustomAgent.narrowed.allowedWriteTools,
+                                  }
+                                : {}),
+                            }
+                          : {}),
+                        ...(agentProfileContext?.agentRefinement
+                          ? { agentRefinement: agentProfileContext.agentRefinement }
+                          : {}),
+                        ...(agentProfileContext?.agentMemoryPrompt
+                          ? { agentMemoryPrompt: agentProfileContext.agentMemoryPrompt }
+                          : {}),
+                        ...(agentProfileContext?.createAgentMemoryTool
+                          ? { createAgentMemoryTool: agentProfileContext.createAgentMemoryTool }
+                          : {}),
+                        context: {
+                          mode: baseContext.mode,
+                          revisionHash: baseContext.revisionHash,
+                          messages: cloneSubagentContextMessages(baseContext, childRuntime),
+                        },
+                        request: normalizedTask,
+                        policy: {
+                          deadlineMs: Math.min(this.childDeadlineMs, remainingWallTimeMs),
+                          maxTurns: normalizedTask.maxTurns ?? MAX_SUBAGENT_CHILD_TURNS,
+                          timeLimit: this.timeLimit,
+                        },
+                        signal: runSignal,
+                        onChildCreated: (liveChild) => {
+                          this.liveChildren.set(identity.runId, liveChild);
+                        },
+                        telemetry: {
+                          starting: () => this.input.projector?.starting(identity.runId),
+                          running: () => this.input.projector?.running(identity.runId),
+                          turnStarted: () => {
+                            stageUsage.turns += 1;
+                            this.input.projector?.turnStarted(identity.runId);
+                          },
+                          toolStarted: (toolName) => {
+                            stageUsage.toolCalls += 1;
+                            this.input.projector?.toolStarted(identity.runId, toolName);
+                          },
+                          textDelta: (delta) => {
+                            stageUsage.outputChars += delta.length;
+                            this.input.projector?.textDelta(identity.runId, delta);
+                          },
+                          textReconciled: (additionalChars) => {
+                            stageUsage.outputChars += Math.max(0, additionalChars);
+                          },
+                          usage: (message) => {
+                            stageUsage.tokens += reportedTokens(message.usage)?.total ?? 0;
+                            this.input.projector?.usage(identity.runId, message);
+                          },
+                        },
+                      });
+                    } catch {
+                      rawResult = runSignal.aborted
+                        ? safeInterruptedResult(normalizedTask)
+                        : safeFailedResult(normalizedTask);
+                    }
+
+                    finalResult = rawResult;
+                    if (shouldRunForegroundAcceptance && acceptancePolicy && preparedRun.authority) {
+                      const gated = await evaluateSubagentAcceptanceGate({
+                        policy: acceptancePolicy,
+                        authority: preparedRun.authority,
+                        childId: identity.childId,
+                        childLabel: normalizedTask.label,
+                        originalTask: normalizedTask.task,
+                        childResult: rawResult,
+                        workspaceRoot: childWorkspaceRoot,
+                        runtime: childRuntime,
+                        thinkingLevel: childThinking,
+                        lspBlockerCount: rawResult.lspBlockerCount,
+                        lspBlockers: rawResult.lspBlockers,
+                        signal: runSignal,
+                        hostShell: preparedRun.acceptanceHostShell,
+                        runReviewer: this.input.runAcceptanceReviewer,
+                        runWatchdogBoundary: watchdogController?.boundaryRunner,
+                        ...(this.input.lspPrepassEnabled !== undefined
+                          ? {
+                              isLspPrepassEnabled: () =>
+                                this.input.lspPrepassEnabled !== false &&
+                                subagentLspPrepassEnabled(),
+                            }
+                          : {}),
+                        onMilestone: (milestone) => {
+                          preparedRun.recordAcceptanceProgress?.({ milestone });
+                          this.input.projector?.verifying(identity.runId);
+                        },
+                        onAcceptanceStatus: (status) => {
+                          preparedRun.recordAcceptanceProgress?.({ acceptanceStatus: status });
+                        },
+                        onWatchdogStatus: (status) => {
+                          preparedRun.recordAcceptanceProgress?.({ watchdogStatus: status });
+                        },
+                        recordAcceptance: preparedRun.recordAcceptance,
+                        now: this.now,
+                      });
+                      finalResult = gated.result;
+                    }
+                  } finally {
+                    this.liveChildren.delete(identity.runId);
+                  }
+                  this.recordings?.settle(identity.runId, transcriptStatus(finalResult.status));
+                  return { result: finalResult, usage: stageUsage };
+                },
+              },
+            ])) as [
+              {
+                readonly result: SubagentTaskResult;
+                readonly usage: {
+                  readonly tokens: number;
+                  readonly toolCalls: number;
+                  readonly outputChars: number;
+                  readonly turns: number;
+                  readonly networkOperations: number;
+                };
+              },
+            ];
+
+            let settledResult: SubagentTaskResult = scheduled.result;
+            let stageBudgetFailed = false;
+            try {
+              ledger.consumeUsage(scheduled.usage);
+            } catch (budgetErr) {
+              budgetExceeded = true;
+              stageBudgetFailed = true;
+              const err =
+                budgetErr instanceof Error
+                  ? budgetErr
+                  : new Error("Subagent tree budget exhausted.");
+              if (!workflowStopController.signal.aborted) {
+                workflowStopController.abort(err);
+              }
+              scheduler.cancel(err);
+              settledResult = {
+                ...scheduled.result,
+                status: "failed",
+                warning: err.message,
+              };
+            }
+
+            const terminalLaneStatus =
+              !stageBudgetFailed && settledResult.status === "completed"
+                ? ("completed" as const)
+                : ("failed" as const);
+            preparedRun.updateWorkflowProgress?.({
+              workflowMeta: {
+                ...runningWorkflowMeta,
+                laneStatus: terminalLaneStatus,
+              },
+              milestone: terminalLaneStatus === "completed" ? "stage_completed" : "lane_blocked",
+              ...(laneWorktreeSummary ? { worktreeSummary: laneWorktreeSummary } : {}),
+            });
+            const disposition = await preparedRun.complete(settledResult);
+            settled = true;
+            if (disposition !== "stopped") {
+              this.finishRun(identity.runId, settledResult);
+            }
+            await this.input.projector?.flush();
+            return { runId: identity.runId, result: settledResult };
+          } finally {
+            if (!settled) {
+              await Promise.resolve(
+                preparedRun.abortPreparation(new Error("Workflow child aborted before settlement.")),
+              ).catch(() => undefined);
+            }
+          }
+        },
+      });
+
+      return formatWorkflowScriptToolResult(executionResult);
+    } finally {
+      this.liveBatchStops.delete(stopForGuidance);
+      if (laneWorktree && laneWorktreeOwnerRunId && this.input.worktreeManager) {
+        if (!usedLaneWorktree) {
+          await this.input.worktreeManager
+            .rollbackPreLaunch(laneWorktreeOwnerRunId)
+            .catch(() => undefined);
+        } else {
+          const finalized = await this.input.worktreeManager
+            .finalizeWorktree(laneWorktreeOwnerRunId)
+            .catch(() => laneWorktreeSummary);
+          if (finalized) {
+            laneWorktreeSummary = finalized;
+            await this.input.finalizeLaneWorktreeSummary?.(laneWorktreeOwnerRunId, finalized);
+          }
+        }
+      }
+      const snapshot = ledger.snapshot();
+      this.launches += snapshot.launched;
+      this.v2TokensUsed += snapshot.tokens;
+      this.v2ToolCallsUsed += snapshot.toolCalls;
+      this.v2OutputCharsUsed += snapshot.outputChars;
+      this.v2TurnsUsed += snapshot.turns;
+      this.v2NetworkOperationsUsed += snapshot.networkOperations;
+      if (
+        budgetExceeded ||
+        this.v2TokensUsed >= singleSharedTokenBudget ||
+        this.v2ToolCallsUsed >= 512 ||
+        this.v2TurnsUsed >= MAX_SUBAGENT_V2_TREE_TURNS ||
+        this.v2NetworkOperationsUsed >= MAX_SUBAGENT_V2_TREE_NETWORK_OPERATIONS ||
+        this.v2OutputCharsUsed >= 1_000_000
+      ) {
+        this.treeBudgetExhausted = true;
+      }
     }
   }
 

@@ -42,6 +42,11 @@ import {
   WORKFLOW_ISOLATION_MODES,
   type SubagentPipelineRequest,
 } from "./workflow-lanes-core.js";
+import {
+  parseWorkflowScriptRequest,
+  type WorkflowScriptRequest,
+} from "./workflow-script-orchestrator.js";
+import { MAX_WORKFLOW_SCRIPT_BYTES } from "./workflow-script-ast.js";
 
 function textResult(text: string): AgentToolResult<null> {
   return { content: [{ type: "text", text }], details: null };
@@ -183,6 +188,14 @@ export interface SubagentToolDeclarationOptions {
    * and unattended/goal turns.
    */
   pipelinesDeclared?: boolean;
+  /**
+   * Declare actions `"run_workflow"` and `"validate_workflow"` with static
+   * `workflow` schema for sandboxed scripted workflows & named resources
+   * (Slice D2). Strictly static / feature-flag gated
+   * (`AIDEN_SUBAGENT_WORKFLOW_SCRIPTS_ENABLED`, requiring `pipelinesDeclared`),
+   * excluded from Bots, depth-2 children, and unattended/goal turns.
+   */
+  workflowScriptsDeclared?: boolean;
 }
 
 export interface SubagentToolExecutor {
@@ -190,6 +203,10 @@ export interface SubagentToolExecutor {
   manage?: (action: SubagentManagementToolAction, signal?: AbortSignal) => Promise<string>;
   /** Execute a validated declarative multi-stage lane pipeline (`action: "run_pipeline"`). */
   runPipeline?: (pipeline: SubagentPipelineRequest, signal?: AbortSignal) => Promise<string>;
+  /** Execute a validated sandboxed workflow script or named resource (`action: "run_workflow"`). */
+  runWorkflow?: (workflow: WorkflowScriptRequest, signal?: AbortSignal) => Promise<string>;
+  /** Dry-validate a workflow script/resource without spawning or launching (`action: "validate_workflow"`). */
+  validateWorkflow?: (workflow: WorkflowScriptRequest) => Promise<string>;
   /** Live approved custom agents returned ONLY by `action: "list"`. */
   listCustomAgents?: () => Promise<readonly ApprovedCustomAgentInventoryItem[]>;
 }
@@ -245,6 +262,8 @@ export function createSubagentTool(
   const customAgentsDeclared = declaration.customAgentsDeclared === true;
   const forkModeDeclared = declaration.forkModeDeclared === true;
   const pipelinesDeclared = declaration.pipelinesDeclared === true;
+  const workflowScriptsDeclared =
+    pipelinesDeclared && declaration.workflowScriptsDeclared === true;
   const capabilities = capabilitySchema(
     writeEnabled,
     mutationsDeclared,
@@ -294,6 +313,9 @@ export function createSubagentTool(
   const pipelinesDescription = pipelinesDeclared
     ? 'Use action "run_pipeline" with a declarative pipeline ({ lanes, concurrency, failFast, isolation }) to run up to 8 parallel lanes of sequential stages (up to 8 stages/lane, 32 total) in-process without parent round-trips; "lane-worktree" shares one Git worktree per lane while keeping reviewer stages read-only. '
     : "";
+  const workflowScriptsDescription = workflowScriptsDeclared
+    ? 'Use action "run_workflow" (or "validate_workflow" for dry checks with zero launches) with workflow ({ script | resource, args?, label?, capabilities?, isolation? }) for sandboxed JS workflows or built-in named resources ("parallel", "review-loop", "verify-and-fix") and approved project .aiden/workflows/*.mjs files. Ad-hoc scripts may use runs.run/runs.all but can never call runs.host. '
+    : "";
   const actionEnum = [
     "run",
     "list",
@@ -301,6 +323,7 @@ export function createSubagentTool(
       ? ["status", "wait", "stop", "steer", "retry", "resume", "detach"]
       : []),
     ...(pipelinesDeclared ? ["run_pipeline"] : []),
+    ...(workflowScriptsDeclared ? ["run_workflow", "validate_workflow"] : []),
   ];
   const verifyGateSchema = Type.Union([
     Type.String({
@@ -329,7 +352,7 @@ export function createSubagentTool(
   return {
     name: "subagent",
     label: "Delegate to Subagents",
-    description: `${roleDescription} ${writeDescription}${shellDescription}${delegationDescription}Web and server-declared read-only MCP capabilities are requests, not grants; each exact egress call pauses for owner approval, and the configured server controls the actual effect. Mutating MCP is a separate positive request: every exact call pauses for one-shot owner approval, the configured server controls the effect, rollback is unavailable, and Aiden never retries automatically. When supplied, task capabilities may only narrow their matching root lane. Call with action "list" to see the requestable read-only and mutating MCP tools before requesting any. Context is fresh by default; request a bounded conversation fork only when persisted user-visible decisions or attachments are required. ${forkModeDescription}${pipelinesDescription}${executionDescription}${structuredOutputDescription}${acceptanceGatesDescription}${customAgentsDescription}Each task contains ${taskFields}. ${modelDescription}Use for parallel evidence gathering, comparison, planning, implementation, or fresh review. You must reconcile their ordered results and write the final synthesis. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`,
+    description: `${roleDescription} ${writeDescription}${shellDescription}${delegationDescription}Web and server-declared read-only MCP capabilities are requests, not grants; each exact egress call pauses for owner approval, and the configured server controls the actual effect. Mutating MCP is a separate positive request: every exact call pauses for one-shot owner approval, the configured server controls the effect, rollback is unavailable, and Aiden never retries automatically. When supplied, task capabilities may only narrow their matching root lane. Call with action "list" to see the requestable read-only and mutating MCP tools before requesting any. Context is fresh by default; request a bounded conversation fork only when persisted user-visible decisions or attachments are required. ${forkModeDescription}${pipelinesDescription}${workflowScriptsDescription}${executionDescription}${structuredOutputDescription}${acceptanceGatesDescription}${customAgentsDescription}Each task contains ${taskFields}. ${modelDescription}Use for parallel evidence gathering, comparison, planning, implementation, or fresh review. You must reconcile their ordered results and write the final synthesis. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`,
     parameters: Type.Object(
       {
         action: Type.Optional(
@@ -337,10 +360,14 @@ export function createSubagentTool(
             enum: actionEnum,
             description: backgroundDeclared
               ? pipelinesDeclared
-                ? '"run" (default) launches tasks; "list" returns requestable MCP tools, models and efforts; "run_pipeline" executes a declarative multi-stage lane pipeline; "status", "wait", "stop", "steer", "retry", "resume", and "detach" manage existing subagent runs.'
+                ? workflowScriptsDeclared
+                  ? '"run" (default) launches tasks; "list" returns requestable MCP tools, models and efforts; "run_pipeline" executes a declarative multi-stage lane pipeline; "run_workflow" executes a sandboxed JS workflow or named resource ("validate_workflow" dry-checks with zero launches); "status", "wait", "stop", "steer", "retry", "resume", and "detach" manage existing subagent runs.'
+                  : '"run" (default) launches tasks; "list" returns requestable MCP tools, models and efforts; "run_pipeline" executes a declarative multi-stage lane pipeline; "status", "wait", "stop", "steer", "retry", "resume", and "detach" manage existing subagent runs.'
                 : '"run" (default) launches tasks; "list" returns requestable MCP tools, models and efforts; "status", "wait", "stop", "steer", "retry", "resume", and "detach" manage existing subagent runs.'
               : pipelinesDeclared
-                ? '"list" returns the requestable MCP tools, models and efforts and launches nothing; "run_pipeline" executes a declarative multi-stage lane pipeline; "run" (the default) launches the tasks.'
+                ? workflowScriptsDeclared
+                  ? '"list" returns the requestable MCP tools, models and efforts and launches nothing; "run_pipeline" executes a declarative multi-stage lane pipeline; "run_workflow" executes a sandboxed JS workflow or named resource ("validate_workflow" dry-checks with zero launches); "run" (the default) launches the tasks.'
+                  : '"list" returns the requestable MCP tools, models and efforts and launches nothing; "run_pipeline" executes a declarative multi-stage lane pipeline; "run" (the default) launches the tasks.'
                 : '"list" returns the requestable MCP tools, models and efforts and launches nothing; "run" (the default) launches the tasks.',
           }),
         ),
@@ -685,6 +712,57 @@ export function createSubagentTool(
               ),
             }
           : {}),
+        ...(workflowScriptsDeclared
+          ? {
+              workflow: Type.Optional(
+                Type.Object(
+                  {
+                    script: Type.Optional(
+                      Type.String({
+                        minLength: 1,
+                        maxLength: MAX_WORKFLOW_SCRIPT_BYTES,
+                        description:
+                          "Ad-hoc sandboxed JS async body (<= 64 KiB; no import/export/eval/Function/nested async; runs.host forbidden).",
+                      }),
+                    ),
+                    resource: Type.Optional(
+                      Type.String({
+                        minLength: 1,
+                        maxLength: 64,
+                        description:
+                          'Built-in named resource ("parallel", "review-loop", "verify-and-fix") or project .aiden/workflows/<name>.mjs resource.',
+                      }),
+                    ),
+                    label: Type.Optional(
+                      Type.String({
+                        minLength: 1,
+                        maxLength: MAX_SUBAGENT_LABEL_CHARS,
+                        pattern: SUBAGENT_SAFE_LABEL_PATTERN,
+                      }),
+                    ),
+                    args: Type.Optional(
+                      Type.Object(
+                        {},
+                        {
+                          additionalProperties: true,
+                          description:
+                            "Plain JSON args object (<= 16 KiB, <= 16 fields, <= 64 items, depth <= 8).",
+                        },
+                      ),
+                    ),
+                    isolation: Type.Optional(
+                      Type.String({ enum: [...WORKFLOW_ISOLATION_MODES] }),
+                    ),
+                    capabilities: Type.Optional(capabilities),
+                  },
+                  {
+                    additionalProperties: false,
+                    description: 'Required when action is "run_workflow" or "validate_workflow".',
+                  },
+                ),
+              ),
+            }
+          : {}),
       },
       { additionalProperties: false },
     ),
@@ -723,6 +801,36 @@ export function createSubagentTool(
           allowForkMode: forkModeDeclared,
         });
         return textResult(await supervisor.runPipeline(parsedPipeline, signal));
+      }
+      if (
+        isRecord(params) &&
+        (params.action === "run_workflow" || params.action === "validate_workflow")
+      ) {
+        const isDryValidate = params.action === "validate_workflow";
+        if (
+          !workflowScriptsDeclared ||
+          (isDryValidate ? !supervisor.validateWorkflow : !supervisor.runWorkflow)
+        ) {
+          throw new Error(
+            `Subagent action "${params.action}" is unavailable in this context.`,
+          );
+        }
+        const callRecord = snapshotExactPlainRecord(params, ["action", "workflow"]);
+        if (!callRecord) {
+          throw new Error(
+            `Subagent action "${params.action}" accepts only exact fields "action" and "workflow".`,
+          );
+        }
+        const parsedWorkflow = parseWorkflowScriptRequest(callRecord.workflow, {
+          allowWorkflowScripts: workflowScriptsDeclared,
+          allowStructuredOutput: structuredOutputDeclared,
+          allowAcceptanceGates: acceptanceGatesDeclared,
+          allowCustomAgents: customAgentsDeclared,
+        });
+        if (isDryValidate) {
+          return textResult(await supervisor.validateWorkflow!(parsedWorkflow));
+        }
+        return textResult(await supervisor.runWorkflow!(parsedWorkflow, signal));
       }
       if (isRecord(params) && isSubagentManagementToolActionName(params.action)) {
         if (!backgroundDeclared || !supervisor.manage) {

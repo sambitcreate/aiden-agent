@@ -38,6 +38,8 @@ export const SUBAGENT_FORK_MODE_V2_FEATURE_FLAG =
   "AIDEN_SUBAGENT_FORK_MODE_V2_ENABLED";
 export const SUBAGENT_PIPELINES_FEATURE_FLAG =
   "AIDEN_SUBAGENT_PIPELINES_ENABLED";
+export const SUBAGENT_WORKFLOW_SCRIPTS_FEATURE_FLAG =
+  "AIDEN_SUBAGENT_WORKFLOW_SCRIPTS_ENABLED";
 export const SUBAGENT_HISTORY_DISABLED_ERROR =
   "Subagent history is unavailable while subagents are disabled.";
 
@@ -248,6 +250,16 @@ export function subagentPipelinesEnabled(
   return (
     subagentV2Enabled(environment) &&
     environment[SUBAGENT_PIPELINES_FEATURE_FLAG]?.trim() !== "0"
+  );
+}
+
+/** Independent default-on rollback for sandboxed scripted workflows & named resources (Slice D2). */
+export function subagentWorkflowScriptsEnabled(
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return (
+    subagentPipelinesEnabled(environment) &&
+    environment[SUBAGENT_WORKFLOW_SCRIPTS_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 

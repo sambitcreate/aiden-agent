@@ -278,6 +278,8 @@ const packageAlias = {
 	// Alias values must be absolute so resolution does not depend on the
 	// importing file's location.
 	electron: resolve(join(pkgDir, "src", "vendor", "electron-stub.ts")),
+	// Reuse root `acorn@8.17.0` directly in the CLI bundle without mutating packages/cli/package-lock.json.
+	acorn: resolve(pkgDir, "../../node_modules/acorn/dist/acorn.mjs"),
 };
 
 function commonBuildOptions() {
@@ -448,6 +450,19 @@ const codemodeWorkerResult = await build({
   splitting: false,
 });
 validateExternalImports([codemodeWorkerResult.metafile]);
+
+// Self-contained CJS workflow script sandbox host (`dist/app/workflow-script-host.cjs`)
+// executed via Node 22 `--permission --allow-worker --allow-fs-read=<dist/app>`.
+const workflowScriptHostResult = await build({
+  ...commonBuildOptions(),
+  banner: {},
+  format: "cjs",
+  external: [],
+  entryPoints: [resolve(pkgDir, "../../main/services/subagents/workflow-script-worker.ts")],
+  outfile: join(appDir, "workflow-script-host.cjs"),
+  splitting: false,
+});
+validateExternalImports([workflowScriptHostResult.metafile]);
 
 // Every output that carries one of the resolving modules must sit in the
 // lazy entries' directory, or a variable import resolves to a missing file.

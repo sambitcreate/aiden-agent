@@ -22,8 +22,8 @@ import * as path from "node:path";
  */
 const PROTECTED_CONFIG_CHILDREN: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   // Aiden hooks (docs/plans/aiden-hooks-plan.md §8.4), scripts, custom Markdown agents (Slice C1),
-  // and trusted WATCHDOG.md guidance (Slice B4).
-  [".aiden", new Set(["hooks.json", "hooks", "agents", "watchdog.md"])],
+  // trusted WATCHDOG.md guidance (Slice B4), and project workflow scripts (Slice D2).
+  [".aiden", new Set(["hooks.json", "hooks", "agents", "watchdog.md", "workflows"])],
   // Claude Code hooks, permissions and plugin hooks. `.claude/skills`,
   // `.claude/agents`, `.claude/commands` and CLAUDE.md stay writable.
   [".claude", new Set(["settings.json", "settings.local.json", "hooks", "plugins"])],
@@ -34,9 +34,9 @@ const PROTECTED_CONFIG_CHILDREN: ReadonlyMap<string, ReadonlySet<string>> = new 
 ]);
 
 export const PROTECTED_AGENT_CONFIG_WRITE_MESSAGE =
-  "File tools cannot change hook or agent settings files (.aiden/hooks.json, .aiden/hooks/, .aiden/agents/, .aiden/WATCHDOG.md, " +
+  "File tools cannot change hook or agent settings files (.aiden/hooks.json, .aiden/hooks/, .aiden/agents/, .aiden/WATCHDOG.md, .aiden/workflows/, " +
   ".claude/settings.json, .claude/settings.local.json, .claude/hooks/, .claude/plugins/, " +
-  ".codex/config.toml, .codex/hooks.json, .codex/hooks/, .git/config, .git/hooks/, or Aiden's own hooks/agent/watchdog trust stores) because they control host execution or agent trust. " +
+  ".codex/config.toml, .codex/hooks.json, .codex/hooks/, .git/config, .git/hooks/, or Aiden's own hooks/agent/watchdog/workflow trust stores) because they control host execution or agent trust. " +
   "Ask the person to change it in Settings → Hooks or Settings → Subagents, or to edit the file by hand.";
 
 /**

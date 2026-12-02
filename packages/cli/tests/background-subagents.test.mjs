@@ -3,8 +3,9 @@ import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { access, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import * as api from "../dist/parity-test-api.js";
 
@@ -1890,6 +1891,77 @@ test("CLI bundle executes Electron-free Slice D1 declarative pipelines, lane-wor
   assert.ok(v1);
   assert.equal("workflow" in v1, false);
   assert.deepEqual(v1.milestones, ["reading"]);
+
+  await bg.shutdown(1_000);
+});
+
+test("Slice D2 CLI bundle: Node 22 --permission workflow host, built-ins, digest trust, and protected workflow paths", async (t) => {
+  const root = temporary(t);
+  const agentDir = join(root, "agent");
+  const ws = join(root, "ws");
+  await mkdir(join(ws, ".aiden", "workflows"), { recursive: true });
+
+  const bg = api.createCliBackgroundSubagents(agentDir, {
+    isEnabled: () => true,
+  });
+
+  // Eager protection covers both workspace `.aiden/workflows/` and profile `workflow-resources-trust.json`.
+  assert.equal(api.isProtectedAgentConfigPath(join(ws, ".aiden", "workflows", "custom.mjs")), true);
+  assert.equal(
+    api.isProtectedAgentConfigPath(join(agentDir, api.WORKFLOW_RESOURCES_TRUST_FILENAME)),
+    true,
+  );
+
+  // Locate the CLI-bundled `dist/app/workflow-script-host.cjs` right beside the bundle.
+  const cliHostBundle = join(dirname(fileURLToPath(import.meta.url)), "../dist/app/workflow-script-host.cjs");
+
+  // 1. Dry validate ad-hoc runs.host refusal (zero spawn).
+  const val = await bg.validateWorkflowScript({
+    request: api.parseWorkflowScriptRequest({
+      script: 'return await runs.host("h", { command: "id" });',
+    }),
+    workspaceRoot: ws,
+    hostShellAvailable: true,
+  });
+  assert.equal(val.valid, false);
+  assert.equal(val.errorCode, api.WORKFLOW_SCRIPT_ERROR_CODES.HOST_FORBIDDEN_IN_ADHOC_SCRIPT);
+
+  // 2. Run built-in `parallel` resource inside the bundled Node 22 `--permission --allow-worker` host.
+  const res = await bg.runWorkflowScript({
+    request: api.parseWorkflowScriptRequest({
+      resource: "parallel",
+      args: {
+        tasks: [
+          { key: "k1", role: "scout", task: "Check A" },
+          { key: "k2", role: "reviewer", task: "Check B" },
+        ],
+      },
+    }),
+    workspaceRoot: ws,
+    bundlePath: cliHostBundle,
+    runChildCall: async ({ call }) => ({
+      runId: `cli-run-${call.key}`,
+      result: { role: call.role, label: call.label, status: "completed", summary: `ok:${call.key}` },
+    }),
+  });
+  assert.equal(res.status, "completed");
+  assert.equal(res.childCalls, 2);
+  assert.equal(res.processExitedVerified, true);
+
+  // 3. Verify CPU timeout terminates the isolated CLI worker cleanly.
+  const spin = await bg.runWorkflowScript({
+    request: api.parseWorkflowScriptRequest({ script: "while (true) {}" }),
+    workspaceRoot: ws,
+    bundlePath: cliHostBundle,
+    cpuTimeoutMs: 350,
+    wallTimeoutMs: 5_000,
+    runChildCall: async () => {
+      throw new Error("should not run child");
+    },
+  });
+  assert.equal(spin.status, "timed_out");
+  assert.equal(spin.errorCode, api.WORKFLOW_SCRIPT_ERROR_CODES.CPU_TIMEOUT);
+  assert.equal(spin.processExitedVerified, true);
 
   await bg.shutdown(1_000);
 });

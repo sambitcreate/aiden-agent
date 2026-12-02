@@ -465,6 +465,7 @@
         "subagent-file-mutator-test-build",
         "subagent-shell-runner-build",
         "subagent-shell-runner-test-build",
+        "workflow-script-host-build",
         "worktree-file-io-build"
       ],
       "files": [
@@ -831,6 +832,10 @@
         "main/services/subagents/forked-context-cached.test.ts",
         "main/services/subagents/workflow-lanes-core.test.ts",
         "main/services/subagents/workflow-lanes-executor.test.ts",
+        "main/services/subagents/workflow-script-ast.test.ts",
+        "main/services/subagents/workflow-script-sandbox.test.ts",
+        "main/services/subagents/workflow-resources.test.ts",
+        "main/services/subagents/workflow-script-orchestrator.test.ts",
         "main/services/subagents/management-v2.test.ts",
         "main/services/subagents/network-budget-v2.test.ts",
         "main/services/subagents/outbound-approval-v2.test.ts",
@@ -1801,6 +1806,18 @@
         "--test"
       ],
       "reason": "pretest:subagents test helper build."
+    },
+    {
+      "id": "workflow-script-host-build",
+      "for": [
+        "runtime-subagents"
+      ],
+      "command": [
+        "npm",
+        "run",
+        "build:workflow-script-host"
+      ],
+      "reason": "pretest:subagents workflow script sandbox host bundle build."
     },
     {
       "id": "vcc-build",

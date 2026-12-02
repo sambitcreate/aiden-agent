@@ -234,6 +234,40 @@ export {
   formatWorkflowPipelineToolResult,
 } from "../../../main/services/subagents/workflow-lanes-executor.js";
 export {
+  MAX_WORKFLOW_ARGS_BYTES,
+  MAX_WORKFLOW_SCRIPT_BYTES,
+  MAX_WORKFLOW_SCRIPT_CHILD_CALLS,
+  MAX_WORKFLOW_SCRIPT_HOST_CALLS,
+  validateAndFreezeWorkflowArgs,
+  validateWorkflowScriptAst,
+  WORKFLOW_SCRIPT_CPU_SLICE_TIMEOUT_MS,
+  WORKFLOW_SCRIPT_ERROR_CODES,
+  WorkflowScriptValidationError,
+} from "../../../main/services/subagents/workflow-script-ast.js";
+export {
+  BUILTIN_WORKFLOW_RESOURCE_NAMES,
+  DENY_HOST_POLICY,
+  getBuiltinWorkflowResource,
+  isValidWorkflowResourceName,
+  listWorkflowResources,
+  readContainedProjectWorkflowFile,
+  registerProtectedWorkflowTrustRoot,
+  resolveWorkflowResource,
+  WORKFLOW_RESOURCES_TRUST_FILENAME,
+  WorkflowResourceTrustStore,
+} from "../../../main/services/subagents/workflow-resources.js";
+export {
+  launchNodeWorkflowScriptProcess,
+  launchWorkflowScriptProcess,
+  resolveWorkflowScriptHostBundlePath,
+} from "../../../main/services/subagents/workflow-script-process.js";
+export {
+  executeWorkflowScript,
+  formatWorkflowScriptToolResult,
+  parseWorkflowScriptRequest,
+  validateWorkflowScriptRequest,
+} from "../../../main/services/subagents/workflow-script-orchestrator.js";
+export {
   SubagentTreeBudgetLedgerV2,
   SubagentTreeSchedulerV2,
 } from "../../../main/services/subagents/subagent-nesting-core.js";

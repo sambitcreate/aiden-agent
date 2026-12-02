@@ -63,6 +63,16 @@ export function electronBuildOptions({ production = false, analytics } = {}) {
     },
     {
       ...common,
+      entryPoints: ["main/services/subagents/workflow-script-worker.ts"],
+      outfile: "build/main/workflow-script-host.cjs",
+      format: "cjs",
+      // Self-contained CJS bundle with `acorn` inlined (only Node builtins remain external),
+      // so `utilityProcess.fork` inside `app.asar` (`OnlyLoadAppFromAsar: true`) and Node 22
+      // `--permission --allow-worker --allow-fs-read=<bundleDir>` both load cleanly.
+      external: [],
+    },
+    {
+      ...common,
       entryPoints: ["main/services/local-speech-worker.ts"],
       outfile: "build/main/local-speech-worker.js",
       format: "esm",

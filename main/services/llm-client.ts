@@ -391,6 +391,7 @@ import {
   subagentCustomAgentsEnabled,
   subagentForkModeV2Enabled,
   subagentPipelinesEnabled,
+  subagentWorkflowScriptsEnabled,
   subagentResponseModelVerifyEnabled,
   subagentStructuredOutputEnabled,
   subagentChildMcpEnabled,
@@ -408,6 +409,8 @@ import { subagentRunStore, subagentTranscriptStore } from "./subagents/subagent-
 import { createSubagentTranscriptFactory } from "./subagents/subagent-transcript-store.js";
 import type { SubagentTranscriptUpdateV1 } from "../../renderer/shared/subagent-transcript.js";
 import { createForegroundSubagentPersistenceV2 } from "./subagents/subagent-foreground-persistence-v2.js";
+import { WorkflowResourceTrustStore } from "./subagents/workflow-resources.js";
+import { launchElectronWorkflowScriptProcess } from "./subagents/workflow-script-process-electron.js";
 import { subagentHealthMetrics } from "./subagents/subagent-health-metrics.js";
 import { subagentRuntimeRegistry } from "./subagents/child-agent-runtime.js";
 import { subagentControlMainV2 } from "./subagents/subagent-control-main.js";
@@ -1921,6 +1924,11 @@ async function prepareGeneration(
     options.usageSource === "chat" &&
     subagentRunStore.selection === "v2" &&
     subagentPipelinesEnabled();
+  const subagentWorkflowScriptsAvailable =
+    subagentPipelinesAvailable && subagentWorkflowScriptsEnabled();
+  const subagentWorkflowTrustStore = subagentWorkflowScriptsAvailable
+    ? new WorkflowResourceTrustStore(() => app.getPath("userData"))
+    : undefined;
   const subagentAgentsService = subagentCustomAgentsAvailable
     ? getSubagentAgentsService()
     : undefined;
@@ -2314,6 +2322,19 @@ async function prepareGeneration(
           allowCustomAgents: subagentCustomAgentsAvailable,
           allowForkMode: subagentForkModeAvailable,
           allowPipelines: subagentPipelinesAvailable,
+          allowWorkflowScripts: subagentWorkflowScriptsAvailable,
+          ...(subagentWorkflowScriptsAvailable
+            ? { launchWorkflowScriptProcess: launchElectronWorkflowScriptProcess }
+            : {}),
+          ...(subagentWorkflowTrustStore
+            ? { workflowTrustStore: subagentWorkflowTrustStore }
+            : {}),
+          ...(subagentWorkflowScriptsAvailable && subagentShellEnabled && subagentPersistence
+            ? {
+                runWorkflowHostCommand: (hostInput) =>
+                  subagentPersistence.runWorkflowHostCommand(hostInput),
+              }
+            : {}),
           workspace,
           worktreeManager: subagentWorktreeManagerMain,
           persistSkippedWorkflowStage: subagentPersistence
@@ -2848,6 +2869,7 @@ async function prepareGeneration(
                 customAgentsDeclared: subagentCustomAgentsAvailable,
                 forkModeDeclared: subagentForkModeAvailable,
                 pipelinesDeclared: subagentPipelinesAvailable,
+                workflowScriptsDeclared: subagentWorkflowScriptsAvailable,
               },
             )
         : undefined,

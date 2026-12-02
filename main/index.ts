@@ -157,6 +157,7 @@ import { installStudioAssetProtocol, startStudioAssets } from "./services/studio
 import { studioAssetGrants, studioAssetStore } from "./services/studio-assets/main.js";
 import { subagentRunStore } from "./services/subagents/subagent-run-store.js";
 import { registerProtectedSubagentForksRoot } from "./services/subagents/forked-context-pruned.js";
+import { registerProtectedWorkflowTrustRoot } from "./services/subagents/workflow-resources.js";
 import {
   backgroundSubagentMain,
   backgroundSubagentNoticesMain,
@@ -2602,6 +2603,7 @@ if (!ownsSingleInstanceLock) {
         );
       }
       registerProtectedSubagentForksRoot(app.getPath("userData"));
+      registerProtectedWorkflowTrustRoot(app.getPath("userData"));
       await subagentRunStore.initialize();
       installBackgroundSubagentMainControls();
       await backgroundSubagentMain.reconcileStartup();

@@ -66,6 +66,17 @@ import {
   executeWorkflowLanes,
   type WorkflowLanesExecutorInput,
 } from "../../../main/services/subagents/workflow-lanes-executor.js";
+import {
+  registerProtectedWorkflowTrustRoot,
+  WorkflowResourceTrustStore,
+} from "../../../main/services/subagents/workflow-resources.js";
+import {
+  executeWorkflowScript,
+  validateWorkflowScriptRequest,
+  type ExecuteWorkflowScriptInput,
+  type WorkflowScriptRequest,
+} from "../../../main/services/subagents/workflow-script-orchestrator.js";
+import { resolveWorkflowScriptHostBundlePath } from "../../../main/services/subagents/workflow-script-process.js";
 import { runCliSubagent } from "./subagent-process.ts";
 
 export interface CliBackgroundSubagentsOptions {
@@ -215,6 +226,7 @@ export function createCliBackgroundSubagents(
     join(agentDir, SUBAGENT_RUNS_V2_DIRECTORY),
   );
   registerProtectedSubagentForksRoot(agentDir);
+  registerProtectedWorkflowTrustRoot(agentDir);
   const store = createProductionSubagentRunStore({
     environment: options.environment,
     resolveUserDataDirectory: async () => {
@@ -238,6 +250,7 @@ export function createCliBackgroundSubagents(
     listWorkspaces: options.listWorkspaces,
     now,
   });
+  const workflowTrustStore = new WorkflowResourceTrustStore(() => agentDir, now);
   const memoryRefinementsService = createSubagentMemoryRefinementsService({
     profileRoot: () => agentDir,
     listWorkspaces: options.listWorkspaces,
@@ -629,6 +642,7 @@ export function createCliBackgroundSubagents(
     agentsService,
     watchdogService,
     memoryRefinementsService,
+    workflowTrustStore,
     runWorkflowPipeline: (
       input: Omit<WorkflowLanesExecutorInput, "worktreeManager"> & {
         readonly worktreeManager?: WorkflowLanesExecutorInput["worktreeManager"];
@@ -637,6 +651,25 @@ export function createCliBackgroundSubagents(
       executeWorkflowLanes({
         ...input,
         worktreeManager: input.worktreeManager ?? worktreeManager,
+      }),
+    validateWorkflowScript: (input: {
+      readonly request: WorkflowScriptRequest;
+      readonly workspaceRoot?: string;
+      readonly hostShellAvailable?: boolean;
+    }) =>
+      validateWorkflowScriptRequest({
+        ...input,
+        trustStore: workflowTrustStore,
+      }),
+    runWorkflowScript: (
+      input: Omit<ExecuteWorkflowScriptInput, "trustStore"> & {
+        readonly trustStore?: ExecuteWorkflowScriptInput["trustStore"];
+      },
+    ) =>
+      executeWorkflowScript({
+        ...input,
+        trustStore: input.trustStore ?? workflowTrustStore,
+        bundlePath: input.bundlePath ?? resolveWorkflowScriptHostBundlePath(),
       }),
     resolveAgentProfileContext: (params: {
       readonly chatId: string;

@@ -269,6 +269,7 @@ function collectDirectTestFiles(segment, scriptName) {
       "node scripts/build-subagent-file-mutator.mjs --test",
       "node scripts/build-subagent-shell-runner.mjs",
       "node scripts/build-subagent-shell-runner.mjs --test",
+      "node scripts/build-workflow-script-host.mjs",
       "node scripts/build-bot-inbox-writer.mjs",
       "node scripts/build-lease-flock.mjs",
       "node scripts/build-bot-inbox-writer.mjs --test",

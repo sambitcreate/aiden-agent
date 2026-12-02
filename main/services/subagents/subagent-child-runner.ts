@@ -1032,7 +1032,12 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
           authority.capabilities.shell,
           false,
           input.nestedModelOptions,
-          { structuredOutputDeclared: false, forkModeDeclared: false, pipelinesDeclared: false },
+          {
+            structuredOutputDeclared: false,
+            forkModeDeclared: false,
+            pipelinesDeclared: false,
+            workflowScriptsDeclared: false,
+          },
         ),
       );
     }

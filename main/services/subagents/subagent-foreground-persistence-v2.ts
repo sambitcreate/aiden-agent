@@ -77,8 +77,14 @@ import {
 } from "./subagent-mcp-mutation.js";
 import {
   createSubagentShellBrokerV2,
+  SUBAGENT_RUN_COMMAND_TOOL_NAME,
+  SUBAGENT_SHELL_TIMEOUT_MS,
   type SubagentShellToolBindingV2,
 } from "./subagent-shell.js";
+import {
+  runSubagentShellProductionInert,
+  type SubagentShellResult,
+} from "./subagent-shell-runner-io.js";
 import {
   decideSubagentWorktreeIsolation,
   type SubagentWorktreeAllocationResult,
@@ -1615,6 +1621,263 @@ export function createForegroundSubagentPersistenceV2(
       await input.store.upsert(updated, manifestFor(updated));
       lastCanonicalSnapshots.set(ownerRunId, updated);
       return updated;
+    },
+
+    /**
+     * Execute a `runs.host` command for a signed built-in or digest-approved project
+     * workflow resource STRICTLY through `SubagentShellGateV2` + signed C17
+     * `aiden-subagent-shell-runner` (no `cwd`/`env`/`shell` override, honoring Ask/Full/Deny).
+     */
+    async runWorkflowHostCommand(params: {
+      readonly workflowId: string;
+      readonly resourceName: string;
+      readonly key: string;
+      readonly command: string;
+      readonly timeoutMs: number;
+      readonly signal?: AbortSignal;
+      /** Optional lane-owned managed Git worktree workspace when `isolation: "lane-worktree"` is active. */
+      readonly externalLaneWorkspace?: {
+        readonly workspace: Workspace;
+        readonly summary?: SubagentWorktreeSummary;
+      };
+      readonly runShell?: typeof runSubagentShellProductionInert;
+    }): Promise<{
+      readonly exitCode: number;
+      readonly stdout: string;
+      readonly stderr: string;
+      readonly timedOut: boolean;
+    }> {
+      if (input.store.selection !== "v2") {
+        throw new Error("Workflow host commands require V2 subagent storage.");
+      }
+      const generationPermission = input.generationPermission ?? input.permission;
+      const effectivePermission =
+        generationPermission === "full"
+          ? ("full" as const)
+          : generationPermission === "ask"
+            ? ("ask" as const)
+            : ("none" as const);
+      const effectiveWorkspace = params.externalLaneWorkspace?.workspace ?? input.workspace;
+      const effectiveWorkspaceRoot = effectiveWorkspace.folderPath;
+      if (
+        input.shellEnabled !== true ||
+        !input.shellBinary ||
+        effectivePermission === "none" ||
+        input.permission === "none" ||
+        !effectiveWorkspaceRoot ||
+        typeof input.requestApproval !== "function" ||
+        typeof input.currentWorkspace !== "function" ||
+        typeof input.validateWorkspace !== "function"
+      ) {
+        throw new Error("Workflow host shell execution is unavailable for this workspace.");
+      }
+
+      const allocateSafeHostId = (prefix: string): string => {
+        for (let attempt = 0; attempt < 128; attempt += 1) {
+          const candidate = `${prefix}-${allocateUuid()}`;
+          if (isSafeSubagentIdentifier(candidate)) return candidate;
+        }
+        throw new Error(`Could not allocate a safe workflow host identifier (${prefix}).`);
+      };
+      const hostRunId = allocateSafeHostId("wfhost");
+      const childId = allocateSafeHostId("child");
+      const groupId = allocateSafeHostId("group");
+      const at = now();
+      const boundedTimeoutMs = Math.max(
+        100,
+        Math.min(Math.floor(params.timeoutMs), SUBAGENT_SHELL_TIMEOUT_MS),
+      );
+      const safeLabel =
+        boundedUnicodePrefix(
+          sanitizeSubagentSnapshotText(
+            collapseSubagentTextToSingleLine(`${params.resourceName}:${params.key}`),
+          ).trim(),
+          120,
+        ) || "Workflow host check";
+
+      const identity: SubagentRunIdentity = {
+        runId: hostRunId,
+        groupId,
+        childId,
+      };
+      const authority = prepareAuthority(
+        identity,
+        "fresh",
+        createHash("sha256").update(`workflow-host:${params.workflowId}:${params.key}`).digest("hex"),
+        boundedTimeoutMs + 60_000,
+        1,
+        {
+          workspaceRead: true,
+          workspaceWrite: false,
+          shell: true,
+          web: false,
+          mcp: [],
+          delegate: false,
+        },
+        undefined,
+        undefined,
+        params.externalLaneWorkspace
+          ? subagentWorkspaceRevisionV2(effectiveWorkspace)
+          : undefined,
+      );
+
+      const runningSnapshot = parseSubagentRunSnapshotV2({
+        version: 2,
+        runId: hostRunId,
+        groupId,
+        generationId: input.generationId,
+        childId,
+        chatId: input.chatId,
+        workspaceId: input.workspace.id,
+        revision: 1,
+        role: "implementer",
+        label: safeLabel,
+        taskPreview: `Host command (${params.resourceName})`,
+        state: "running",
+        activity: `Running ${params.resourceName}:${params.key}`,
+        startedAt: at,
+        updatedAt: at,
+        modelId: input.runtime.model.id,
+        turns: 0,
+        tools: 1,
+        tokens: 0,
+        milestones: ["verifying"],
+        warnings: [],
+        depth: 1,
+        execution: "foreground",
+        context: "fresh",
+        authorityRevision: authority.authorityRevision,
+      });
+      if (!runningSnapshot) {
+        revokeAuthority(hostRunId);
+        throw new Error("Could not construct workflow host command V2 snapshot.");
+      }
+
+      const manifest = manifestFor(runningSnapshot);
+
+      await input.store.reserveRun(hostRunId);
+      try {
+        await input.store.upsert(runningSnapshot, manifest);
+        lastCanonicalSnapshots.set(hostRunId, runningSnapshot);
+      } catch (error) {
+        input.store.releaseRunReservation(hostRunId);
+        revokeAuthority(hostRunId);
+        throw error;
+      }
+
+      const liveWorkspaceForHost = async (workspaceId: string): Promise<Workspace | undefined> => {
+        const currentParent = await input.currentWorkspace!(workspaceId);
+        if (!currentParent) return undefined;
+        if (!params.externalLaneWorkspace) return currentParent;
+        return {
+          ...currentParent,
+          folderPath: effectiveWorkspace.folderPath,
+          ...(effectiveWorkspace.managedWorktree
+            ? { managedWorktree: { ...effectiveWorkspace.managedWorktree } }
+            : {}),
+        };
+      };
+      const validateWorkspaceForHost = async (candidate: Workspace): Promise<void> => {
+        if (params.externalLaneWorkspace?.workspace.managedWorktree && input.worktreeManager) {
+          await input.worktreeManager.validateAllocatedWorktree(candidate);
+          const currentParent = await input.currentWorkspace!(candidate.id);
+          if (!currentParent) {
+            throw new Error("Subagent parent workspace is no longer available.");
+          }
+          await input.validateWorkspace!(currentParent);
+          return;
+        }
+        await input.validateWorkspace!(candidate);
+      };
+
+      let capturedShellResult: SubagentShellResult | undefined;
+      const underlyingRunner = params.runShell ?? runSubagentShellProductionInert;
+      const broker = createSubagentShellBrokerV2({
+        authority,
+        childId,
+        childLabel: safeLabel,
+        workspace: effectiveWorkspace,
+        parentPermission: effectivePermission,
+        workspaceRoot: effectiveWorkspaceRoot,
+        ledger: approvals,
+        journal: input.store,
+        currentAuthority: (runId) => (revokedRuns.has(runId) ? undefined : authorities.get(runId)),
+        currentWorkspace: liveWorkspaceForHost,
+        validateWorkspace: validateWorkspaceForHost,
+        requestApproval: input.requestApproval,
+        binary: input.shellBinary,
+        runSignal: params.signal,
+        implementerRunGrant: effectivePermission === "full",
+        registry: input.workspaceOperationRegistry,
+        now,
+        randomUUID: allocateUuid,
+        runShell: async (shellInput) => {
+          const res = await underlyingRunner({
+            ...shellInput,
+            timeoutMs: Math.min(shellInput.timeoutMs, boundedTimeoutMs),
+          });
+          capturedShellResult = res;
+          return res;
+        },
+      });
+
+      const toolCallId = `wfhost-call-${allocateUuid()}`;
+      let succeeded = false;
+      try {
+        const beforeResult = await broker.beforeToolCall(
+          {
+            toolCall: {
+              type: "toolCall",
+              id: toolCallId,
+              name: SUBAGENT_RUN_COMMAND_TOOL_NAME,
+              arguments: { command: params.command },
+            },
+            args: { command: params.command },
+          } as unknown as Parameters<typeof broker.beforeToolCall>[0],
+          params.signal,
+        );
+        if (beforeResult?.block) {
+          throw new Error(beforeResult.reason || "Workflow host command was denied.");
+        }
+        await broker.execute({
+          toolCallId,
+          toolName: SUBAGENT_RUN_COMMAND_TOOL_NAME,
+          arguments: { command: params.command },
+          signal: params.signal,
+        });
+        if (!capturedShellResult) {
+          throw new Error("Workflow host command produced no shell result.");
+        }
+        const timedOut = capturedShellResult.outcome === "timed_out";
+        const exitCode =
+          capturedShellResult.outcome === "exited" &&
+          typeof capturedShellResult.exitCode === "number"
+            ? capturedShellResult.exitCode
+            : -1;
+        succeeded = exitCode === 0 && !timedOut;
+        return {
+          exitCode,
+          stdout: capturedShellResult.stdout,
+          stderr: capturedShellResult.stderr,
+          timedOut,
+        };
+      } finally {
+        await broker.shutdown().catch(() => undefined);
+        revokeAuthority(hostRunId);
+        const doneAt = Math.max(now(), at);
+        const terminalSnapshot = parseSubagentRunSnapshotV2({
+          ...runningSnapshot,
+          revision: 2,
+          state: succeeded ? "completed" : "failed",
+          updatedAt: doneAt,
+          finishedAt: doneAt,
+          ...(succeeded ? {} : { error: "Host command exited with non-zero status or failed." }),
+        });
+        if (terminalSnapshot) {
+          await input.store.upsert(terminalSnapshot, manifest).catch(() => undefined);
+          lastCanonicalSnapshots.set(hostRunId, terminalSnapshot);
+        }
+      }
     },
   };
 }
