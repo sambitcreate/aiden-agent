@@ -481,12 +481,18 @@ function ComponentRefRow({
       <Button
         size="small"
         variant="muted"
+        className="nodrag nopan"
         data-styles-item=""
         tabIndex={section.stop === itemKey ? 0 : -1}
         onFocus={() => section.setStop(itemKey)}
         aria-disabled={busy || undefined}
         aria-label={`${label} for ${displayName}`}
-        onClick={() => onActivate(refItem)}
+        onPointerDown={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          onActivate(refItem);
+        }}
       >
         {label}
       </Button>

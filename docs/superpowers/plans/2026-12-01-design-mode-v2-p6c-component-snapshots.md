@@ -13,6 +13,16 @@
 > - **M5 (S444, Task 2.1, 3.2, 3.4):** Authorize both `captureComponentSnapshot` and `cancelComponentSnapshots` through existing `liveChat(chatId)` (`canFrame(chat)` = design mode on + attended), validate fields with real predicates (`isAppRoot`, `isComponentCanvasFile`, `isComponentExportName`, `isComponentViewportWidth/Height`), and re-check `stillFraming(chat.id, workspaceId)` inside `verifyRunning()` right before opening a window.
 > - **M6 & M7 (S448, Task 6.1, 6.2):** Rewrite existing Scenario A `"Not live"` polling/click assertions to track off-live cards cleanly (`no iframe` → `snapshotCount === 2` → click-to-promote by no-iframe), fix `+36 px` title-row box math and `KEEP_LIVE_BONUS` (`1.5×`) hysteresis using `scale: 0.4` (`192×116`, `×1.5 = 33,408 < 45,760`), pick targets dynamically, style `.aiden/canvas/setup.tsx` with outer wrapper `@media` background + fixed `(8, 8)` inset sampling, and add `external` zero-request assertions (`counts.connections === 0`, `paths === []`).
 > - **Minors & Nits (`m1–m9`, `n1–n5`):** Specified `WeakMap<object, number>` `senderId` + idempotent `whenSenderResets` (`m1`); returned `{ viewport, appScheme, frameDark }` from capture IPC and guarded `flushCanvas() === false` (`m2`); guarded blank/error-boundary captures via `#aiden-card-root` + `!window.__aidenLastCardError` + `![data-aiden-card-error]` (`m3`); gated live-only chrome (**Show error**, `[data-updated-dot]`, `BlockedLabel`) on `live` (`m4`); used `alt=""` + `sr-only` `"Snapshot. Select to load live."` inside `CanvasNodeChrome`'s `role="group"` with zero tabbable descendants (`m5`); documented & tested skeleton-under-overlay on stopped board + guarded `useRetiringFrame` against `version === ""` (`m6`); embedded both Probe 5 invariants (Dark CDP + `1600×900` X11 post-load `setContentSize`) directly in Scenario A (`m8`); updated `PRODUCT.md:71` + `docs/design-mode.md:233,236` (`n2`); awaited `live.clearSettled?.(origin)` before opening snapshot window (`n3`); treated `AppExportTimeout` as retryable once (`"timeout"`, 1500 ms backoff) (`n4`); documented monorepo workspace-root `setup.tsx` save-watch limit (`n5`).
+>
+> **Revision 3 (2026-12-01), folding Opus 5.5 plan review round 2** (`review-p6c-plan-r2.md`: `0B / 1M / 4m / 3n`):
+> - **R2-M1 (Task 2.1):** Key queue supersedence on `(workspaceId, senderId, frameId)` so two windows open on the same workspace requesting the same card never abort each other.
+> - **R2-m1 (Task 6.1):** Remove inline `background` from `tests/fixtures/design-live-components/.aiden/canvas/setup.tsx` and place both light `@media` breakpoints (`#fef3c7` ≤ 320 px, `#dbeafe` 321–1400 px, `#ede9fe` ≥ 1401 px) and dark (`#111827`) inside `<style>` keyed on plain `[data-setup-wrapper]` (compatible with Scenario B's `v1` → `v2` rewrite).
+> - **R2-m2 (Task 6.2):** Extend `shootThemes` with an optional per-variant `ready` wait callback so `p6c-snapshots-{light,dark,berry}` waits for both off-live `img[data-component-snapshot="true"]` elements to match each variant's scheme before shooting.
+> - **R2-m3 (Task 6.2):** Execute the 3-color `@media` proof in exact order: (1) `Large` at `480×200` @ `scale: 0.4` (`#dbeafe`) alongside `ExtraSmall` at `260×140` @ `1` (`#fef3c7`), then (2) `ExtraSmall` at `1600×900` @ `scale: 0.1` (`#ede9fe`).
+> - **R2-m4 (Task 6.2):** For Dark parity, pass `{ ...savedAppearance, mode: "dark" }` to `settings:previewAppearance` and assert both a live card's `[data-color-scheme="dark"]` AND the off-live snapshot's `#111827` inset pixel.
+> - **R2-n1 (Task 5.1):** Keep separate retry counters per `(frameId, key)` for foreign `canceled`/`superseded` (max 2, 500 ms) vs cold-compile `timeout` (max 1, 1500 ms), continuing the batch to subsequent targets on per-card transient failures.
+> - **R2-n2 (Task 5.1):** Reuse `flushCanvas`, fresh `stamp`, rendered-metadata validation, and still-eligible/same-key checks in the 1-shot identical-bytes save recheck.
+> - **R2-n3 (S443):** Note that `nativeTheme.shouldUseDarkColors` alone matches `appearancePreview.effective(...)` once `use-theme.ts` updates `themeSource`.
 
 **Goal (Phase 6c — FINAL PHASE):** populate crisp PNG snapshots for visible `component` frames outside the canvas's 6-live iframe cap (§6.7, §9 scale work, S400/M3/n3), replacing Phase 6a's `"Not live"` placeholder when a snapshot is available while preserving `"Not live"` as a clean fallback (while capturing, below zoom floor, or if an uncompressible capture exceeds 512 KiB) and refreshing automatically on workspace file saves and appearance changes:
 - **Sequential per-card offscreen capture (no `/__aiden/board` mega-page, M3).** A global sequential queue (`main/services/design-canvas/components/component-snapshot-queue.ts`, concurrency 1, max 24 queued, zero retained PNG buffers in main) renders each visible off-live component card's own main-derived `origin + cardPath` at its own exact `frame.viewport` width/height, effective `appScheme`, and `frame.colorScheme` through the hardened `renderAppFrame` window pipeline (`app-export.ts` + `app-export-core.ts`: `withAppExportRegistration`, `guardAppExportContents`, CSP `sandbox`, loopback-only filter, all permissions denied, downloads/popups/Bluetooth denied).
@@ -695,4 +705,32 @@ Numbers `S390–S413` belong to Phase 6a and `S420–S430` belong to Phase 6b (`
 
 ## Open Questions
 
-None — both defaults (`S447` flicker-free save refresh with `M3` save settle, and `S444` explicit sender-scoped cancel IPC with `M4` retry) were approved by the orchestrator, and all Round-1 Opus 5.5 review findings (`1B / 7M / 9m / 5n`) are resolved in Revision 2.
+None — both defaults (`S447` flicker-free save refresh with `M3` save settle, and `S444` explicit sender-scoped cancel IPC with `M4` retry) were approved by the orchestrator, and all Round-1 (`1B / 7M / 9m / 5n`) and Round-2 (`0B / 1M / 4m / 3n`) Opus 5.5 review findings are resolved.
+
+---
+
+## As built (Phase 6c — 2026-12-01, local on `t3/design-mode-v2-p6c`)
+
+All 7 tasks implemented and verified on local branch `t3/design-mode-v2-p6c` (stacked locally on Phase 6b CLEAN `8e684eb59`, release hold honored — zero pushes/PRs/CI triggers).
+
+### Build-time findings & small deviations from plan
+1. **`board-runner-core.ts` `Mount()` scheme sync (`B1`):** During offline E2E Dark-parity testing, post-`loadURL` CDP `Emulation.setEmulatedMedia("dark")` could fire between `Mount()`'s initial `useState` read and `useEffect`'s `matchMedia.addEventListener("change")` registration, leaving `Setup({ colorScheme })` stuck on `"light"`. Updated `Mount()` to call `sync()` on `useEffect` mount AND observe `<html>` `class` / `data-theme` attributes via `MutationObserver` so both post-load CDP emulation and per-card Dark toggles (`set-scheme` / `APP_EXPORT_DARK_SCRIPT`) propagate `colorScheme="dark"` deterministically.
+2. **E2E Scenario A determinism (`R2-m3`, `R2-m4`):**
+   - Step 1 sets both `Large` (`480×200 @ 0.4`, `192×116`) and `ExtraSmall` (`260×140 @ 0.7`, `182×134`, `×1.5 = 36,582 < 45,760`) so both cards are deterministically off-live regardless of equal-area live-set tie-breaking.
+   - `shootThemes` and Dark parity call `page.emulateMedia({ colorScheme: null })` to clear Playwright Electron's default synthetic `colorScheme: 'light'` CDP override, allowing Electron's real `nativeTheme.themeSource` to drive live iframes identically to production.
+3. **Scenario C Focus-cards selection race fix (`styles-node.tsx`, `design-canvas.tsx`):** Stopped `pointerdown` / `mousedown` / `click` propagation (`nodrag nopan`) on the Styles frame's entered `Show cards` / `Focus cards` button and preserved local `select: true` in `receiveFocus` when main's companion `designCanvas:focus` broadcast arrives for the same frame IDs — eliminating a 1-in-3 selection race (`design-live-components.spec.ts` passed 6/6 with `--retries=0`).
+
+### Final verification gate
+- `NODE_OPTIONS=--max-old-space-size=8192 npx tsc --noEmit -p .` — PASS (0 errors)
+- `npx tsc --noEmit -p tests/e2e/tsconfig.json` — PASS (0 errors)
+- `npm run lint` — PASS (0 errors, 0 warnings)
+- `npm run check:aiden-rules` — PASS
+- `npm run test:ci-policy` — PASS (132/132)
+- `npm run build` — PASS
+- `npm run test:design-mode` — PASS (3,380 pass / 0 fail / 4 skipped)
+- `npm run test:analytics` + `ipc-contract.test.ts` + `on-demand-tools.test.ts` + `prompt-prefix-stability.test.ts` — PASS (0 fail)
+- Offline Cua Space E2E (`CUA_SPACE=aiden-p6c`, deleted after run; `test-results/` removed):
+  - `tests/e2e/design-live-components.spec.ts --retries=0` — **6/6 PASS** (Scenarios A–G, 0 flakes, Light/Dark/Berry screenshots visually verified in `scratchpad/p6c-shots/`)
+  - `tests/e2e/design-live-styles.spec.ts` — **7/7 PASS**
+  - `tests/e2e/design-live-frames.spec.ts --retries=0` — **4/4 PASS**
+- Boundary diff check against `8e684eb59`: **0 files changed** across `protocol/`, `main/services/aiden-remote*`, `renderer/shared/visible-chat-projection.ts`, `ios/`, `android/`, `packages/cli/src/`, and `main/services/analytics/`.

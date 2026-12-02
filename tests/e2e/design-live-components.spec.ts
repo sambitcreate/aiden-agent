@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import { readBundledRunnerSpec } from "../../main/services/design-canvas/components/board-runtime-install";
 import type { DesignBoardSnapshot } from "../../renderer/shared/design-app";
+import type { DesignCanvas } from "../../renderer/shared/design-canvas/schema";
 import { auditAccessibility } from "./axe-gate";
 import {
   appIframe,
@@ -68,7 +69,12 @@ async function boardSnapshot(page: Page, chatId: string): Promise<DesignBoardSna
 }
 
 /** Captures Light, Dark, and Berry screenshots into testInfo's output folder. */
-async function shootThemes(page: Page, testInfo: TestInfo, name: string): Promise<void> {
+async function shootThemes(
+  page: Page,
+  testInfo: TestInfo,
+  name: string,
+  options?: { ready?: (variant: { label: string; mode: "light" | "dark"; preset?: string }) => Promise<void> },
+): Promise<void> {
   const variants: Array<{ label: string; mode: "light" | "dark"; preset?: string }> = [
     { label: "light", mode: "light" },
     { label: "dark", mode: "dark" },
@@ -77,6 +83,8 @@ async function shootThemes(page: Page, testInfo: TestInfo, name: string): Promis
   const original = await page.evaluate(() =>
     (window as unknown as Ipc).aidenAPI.ipc.invoke<Record<string, unknown>>("settings:getAppearance"),
   );
+  // Clear Playwright's default colorScheme='light' CDP override so Electron's real nativeTheme.themeSource drives live iframes.
+  await page.emulateMedia({ colorScheme: null });
   for (const variant of variants) {
     await page.evaluate(
       ({ saved, next }) => {
@@ -90,12 +98,98 @@ async function shootThemes(page: Page, testInfo: TestInfo, name: string): Promis
       { saved: original, next: variant },
     );
     await expect(page.locator("html")).toHaveAttribute("data-appearance-scheme", variant.mode);
+    if (options?.ready) await options.ready(variant);
     await page.screenshot({ path: testInfo.outputPath(`1440-${name}-${variant.label}.png`), animations: "disabled" });
   }
   await page.evaluate(
     (saved) => (window as unknown as Ipc).aidenAPI.ipc.invoke("settings:previewAppearance", saved),
     original,
   );
+}
+
+async function inspectSnapshotPng(
+  page: Page,
+  dataUrl: string,
+  probeColor?: [number, number, number],
+): Promise<{
+  width: number;
+  height: number;
+  inset: [number, number, number];
+  nonBlank: boolean;
+  matchedColor: boolean;
+}> {
+  return page.evaluate(
+    async ({ src, target }) => {
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext("2d")!;
+      ctx.drawImage(img, 0, 0);
+      const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const sx = Math.min(8, Math.max(0, width - 1));
+      const sy = Math.min(8, Math.max(0, height - 1));
+      const idx = (sy * width + sx) * 4;
+      const inset: [number, number, number] = [data[idx]!, data[idx + 1]!, data[idx + 2]!];
+      let nonBlank = false;
+      let matchedColor = false;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i]!;
+        const g = data[i + 1]!;
+        const b = data[i + 2]!;
+        if (!nonBlank && (Math.abs(r - inset[0]) > 10 || Math.abs(g - inset[1]) > 10 || Math.abs(b - inset[2]) > 10)) {
+          nonBlank = true;
+        }
+        if (
+          target &&
+          !matchedColor &&
+          Math.abs(r - target[0]) <= 14 &&
+          Math.abs(g - target[1]) <= 14 &&
+          Math.abs(b - target[2]) <= 14
+        ) {
+          matchedColor = true;
+        }
+        if (nonBlank && (!target || matchedColor)) break;
+      }
+      return { width, height, inset, nonBlank, matchedColor };
+    },
+    { src: dataUrl, target: probeColor ?? null },
+  );
+}
+
+function rgbClose(actual: [number, number, number], expected: [number, number, number], tolerance = 10): boolean {
+  return (
+    Math.abs(actual[0] - expected[0]) <= tolerance &&
+    Math.abs(actual[1] - expected[1]) <= tolerance &&
+    Math.abs(actual[2] - expected[2]) <= tolerance
+  );
+}
+
+async function patchCanvasFrames(
+  page: Page,
+  chatId: string,
+  workspaceId: string,
+  updates: Record<string, { viewport: { width: number; height: number }; scale: number; w: number; h: number }>,
+): Promise<void> {
+  const ok = await page.evaluate(
+    async ({ id, wsId, patch }) => {
+      const ipc = (window as unknown as Ipc).aidenAPI.ipc;
+      const doc = await ipc.invoke<DesignCanvas>("designCanvas:get", id);
+      const next: DesignCanvas = {
+        ...doc,
+        frames: doc.frames.map((frame) => {
+          const u = patch[frame.title];
+          return u ? { ...frame, viewport: u.viewport, scale: u.scale, w: u.w, h: u.h } : frame;
+        }),
+      };
+      const res = await ipc.invoke<{ ok?: boolean }>("designCanvas:save", id, next, doc.revision, { workspaceId: wsId });
+      return res?.ok === true;
+    },
+    { id: chatId, wsId: workspaceId, patch: updates },
+  );
+  expect(ok).toBe(true);
 }
 
 /** Opens design mode on a seeded component fixture without starting the app dev server. */
@@ -139,8 +233,8 @@ async function openComponentPicker(page: Page): Promise<Locator> {
 }
 
 live(
-  "Scenarios A & G: Discovery, consent, 6-live cap, zero repo cache writes, accessibility, and theme screenshots",
-  async ({ aiden }, testInfo) => {
+  "Scenarios A & G: Discovery, consent, 6-live cap, offscreen snapshots (6c), zero repo cache writes, accessibility, and theme screenshots",
+  async ({ aiden, external }, testInfo) => {
     const { page, workspaceDir } = aiden;
     const { chatId } = await openComponentsChat(aiden);
 
@@ -150,7 +244,7 @@ live(
     await expect(boardConsentCard(page)).toHaveCount(0);
 
     // UI n1-R2: wait for design-mode entry's persisted canvas, then remove the stopped `/` app frame deterministically if present
-    // so the 8 Button cards fill the shared 6-live cap cleanly (6 live + 2 Not live).
+    // so the 8 Button cards fill the shared 6-live cap cleanly (6 live + 2 off-live).
     await expect.poll(async () => (await savedCanvas(aiden.userDataDir)) !== undefined, { timeout: 10_000 }).toBe(true);
     const entryDoc = await savedCanvas(aiden.userDataDir);
     if (entryDoc?.frames.some((f) => f.kind === "app" && (f.route ?? "/") === "/")) {
@@ -185,42 +279,204 @@ live(
     expect(runningBoard.origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/u);
     await expect(liveChip(page)).toContainText(`Board · :${runningBoard.port}`);
 
-    // Fit to screen so all 8 cards are inside the viewport: 6 live + 2 "Not live".
+    // Fit to screen so all 8 cards are inside the viewport: 6 live + 2 off-live.
     await designCanvas(page).getByRole("button", { name: "Fit to screen" }).click();
 
     const allTitles = ["Primary", "Secondary", "Danger", "Ghost", "Disabled", "Loading", "Large", "ExtraSmall"];
-    await expect
-      .poll(async () => {
-        let liveCount = 0;
-        let notLiveCount = 0;
-        for (const title of allTitles) {
-          const group = frameGroup(page, title);
-          if ((await group.locator("iframe[data-app-frame-id]").count()) > 0) {
-            if (
-              (await inside(page, title).locator('[data-setup-wrapper="v1"]').count()) > 0 &&
-              (await inside(page, title).getByTestId("fixture-button").count()) > 0
-            ) {
-              liveCount += 1;
-            }
-          } else if ((await group.getByText("Not live").count()) > 0) {
-            notLiveCount += 1;
+    const countCardStates = async () => {
+      let liveCount = 0;
+      let offLiveCount = 0;
+      let snapshotCount = 0;
+      const liveTitles: string[] = [];
+      const offLiveTitles: string[] = [];
+      for (const title of allTitles) {
+        const group = frameGroup(page, title);
+        if ((await group.locator("iframe[data-app-frame-id]").count()) > 0) {
+          if (
+            (await inside(page, title).locator('[data-setup-wrapper="v1"]').count()) > 0 &&
+            (await inside(page, title).getByTestId("fixture-button").count()) > 0
+          ) {
+            liveCount += 1;
+            liveTitles.push(title);
+          }
+        } else {
+          const snapImg = group.locator('img[data-component-snapshot="true"]');
+          const hasSnap = (await snapImg.count()) > 0;
+          const hasNotLive = (await group.getByText("Not live").count()) > 0;
+          if (hasSnap || hasNotLive) {
+            offLiveCount += 1;
+            offLiveTitles.push(title);
+          }
+          if (hasSnap && !hasNotLive) {
+            const ok = await snapImg.evaluate((el: HTMLImageElement) =>
+              el.src.startsWith("data:image/png;base64,") && el.complete && el.naturalWidth > 0,
+            );
+            if (ok) snapshotCount += 1;
           }
         }
-        return { liveCount, notLiveCount };
-      }, { timeout: 30_000 })
-      .toEqual({ liveCount: 6, notLiveCount: 2 });
+      }
+      return { liveCount, offLiveCount, snapshotCount, liveTitles, offLiveTitles };
+    };
 
+    // Phase 6c (M6): first verify 6 live + 2 off-live, then both off-live cards finish offscreen snapshots.
+    await expect
+      .poll(async () => {
+        const s = await countCardStates();
+        return { liveCount: s.liveCount, offLiveCount: s.offLiveCount };
+      }, { timeout: 30_000 })
+      .toEqual({ liveCount: 6, offLiveCount: 2 });
+
+    await expect
+      .poll(async () => {
+        const s = await countCardStates();
+        return { liveCount: s.liveCount, snapshotCount: s.snapshotCount };
+      }, { timeout: 30_000 })
+      .toEqual({ liveCount: 6, snapshotCount: 2 });
+
+    // Phase 6c (R2-m3, M7, m8): 3-color @media breakpoints + Linux/X11 post-load setContentSize proof.
+    // Step 1: Large -> 480x200 @ scale 0.4 (192x116 = 22,272 px²; x1.5 = 33,408 < 45,760),
+    // ExtraSmall -> 260x140 @ scale 0.7 (182x134 = 24,388 px²; x1.5 = 36,582 < 45,760) so BOTH are deterministically off-live.
+    await patchCanvasFrames(page, chatId, runningBoard.workspaceId, {
+      Large: { viewport: { width: 480, height: 200 }, scale: 0.4, w: 192, h: 116 },
+      ExtraSmall: { viewport: { width: 260, height: 140 }, scale: 0.7, w: 182, h: 134 },
+    });
+    await designCanvas(page).getByRole("button", { name: "Fit to screen" }).click();
+
+    let largeMediumSrc = "";
+    let extraNarrowSrc = "";
+    await expect
+      .poll(async () => {
+        const largeGroup = frameGroup(page, "Large");
+        const xsGroup = frameGroup(page, "ExtraSmall");
+        if ((await largeGroup.locator("iframe[data-app-frame-id]").count()) > 0) return false;
+        if ((await xsGroup.locator("iframe[data-app-frame-id]").count()) > 0) return false;
+        const lImg = largeGroup.locator('img[data-component-snapshot="true"]');
+        const xImg = xsGroup.locator('img[data-component-snapshot="true"]');
+        if ((await lImg.count()) === 0 || (await xImg.count()) === 0) return false;
+        const lSrc = await lImg.getAttribute("src");
+        const xSrc = await xImg.getAttribute("src");
+        if (!lSrc || !xSrc || !lSrc.startsWith("data:image/png;base64,") || !xSrc.startsWith("data:image/png;base64,")) return false;
+        const lInfo = await inspectSnapshotPng(page, lSrc);
+        const xInfo = await inspectSnapshotPng(page, xSrc);
+        if (!lInfo.nonBlank || !xInfo.nonBlank) return false;
+        if (!rgbClose(lInfo.inset, [219, 234, 254])) return false; // #dbeafe (321..1400px)
+        if (!rgbClose(xInfo.inset, [254, 243, 199])) return false; // #fef3c7 (<=320px)
+        largeMediumSrc = lSrc;
+        extraNarrowSrc = xSrc;
+        return true;
+      }, { timeout: 30_000 })
+      .toBe(true);
+    expect(largeMediumSrc).not.toBe(extraNarrowSrc);
+
+    // Step 2 (R2-m3, m8): ExtraSmall -> 1600x900 @ scale 0.1 (160x126 = 20,160 px²; x1.5 = 30,240 < 45,760) -> #ede9fe (>1400px).
+    await patchCanvasFrames(page, chatId, runningBoard.workspaceId, {
+      ExtraSmall: { viewport: { width: 1600, height: 900 }, scale: 0.1, w: 160, h: 126 },
+    });
+    await designCanvas(page).getByRole("button", { name: "Fit to screen" }).click();
+
+    await expect
+      .poll(async () => {
+        const xsGroup = frameGroup(page, "ExtraSmall");
+        if ((await xsGroup.locator("iframe[data-app-frame-id]").count()) > 0) return false;
+        const xImg = xsGroup.locator('img[data-component-snapshot="true"]');
+        if ((await xImg.count()) === 0) return false;
+        const xSrc = await xImg.getAttribute("src");
+        if (!xSrc || xSrc === extraNarrowSrc) return false;
+        const xInfo = await inspectSnapshotPng(page, xSrc);
+        return xInfo.nonBlank && rgbClose(xInfo.inset, [237, 233, 254]); // #ede9fe (>=1401px)
+      }, { timeout: 30_000 })
+      .toBe(true);
+
+    // Phase 6c (B1, R2-m4): Dark appearance parity — verify BOTH live card AND off-live snapshot switch to dark (#111827).
+    const stateBeforeDark = await countCardStates();
+    const parityLiveTitle = stateBeforeDark.liveTitles[0];
+    expect(parityLiveTitle).toBeTruthy();
+    // Clear Playwright's default colorScheme='light' CDP override so Electron's nativeTheme.themeSource drives live iframes.
+    await page.emulateMedia({ colorScheme: null });
+    const savedAppearance = await page.evaluate(() =>
+      (window as unknown as Ipc).aidenAPI.ipc.invoke<Record<string, unknown>>("settings:getAppearance"),
+    );
+    await page.evaluate(
+      (saved) => (window as unknown as Ipc).aidenAPI.ipc.invoke("settings:previewAppearance", { ...saved, mode: "dark" }),
+      savedAppearance,
+    );
+    await expect(page.locator("html")).toHaveAttribute("data-appearance-scheme", "dark");
+    await expect(inside(page, parityLiveTitle!).locator('[data-color-scheme="dark"]')).toBeVisible({ timeout: 15_000 });
+    await expect
+      .poll(async () => {
+        const lImg = frameGroup(page, "Large").locator('img[data-component-snapshot="true"]');
+        if ((await lImg.count()) === 0) return false;
+        const src = await lImg.getAttribute("src");
+        if (!src || src === largeMediumSrc) return false;
+        const info = await inspectSnapshotPng(page, src);
+        return info.nonBlank && rgbClose(info.inset, [17, 24, 39]); // #111827
+      }, { timeout: 30_000 })
+      .toBe(true);
+
+    // Restore original Light appearance and wait for off-live Large snapshot to return to #dbeafe.
+    await page.evaluate(
+      (saved) => (window as unknown as Ipc).aidenAPI.ipc.invoke("settings:previewAppearance", saved),
+      savedAppearance,
+    );
+    await expect(page.locator("html")).toHaveAttribute("data-appearance-scheme", "light");
+    let beforeSaveSrc = "";
+    await expect
+      .poll(async () => {
+        const lImg = frameGroup(page, "Large").locator('img[data-component-snapshot="true"]');
+        if ((await lImg.count()) === 0) return false;
+        const src = await lImg.getAttribute("src");
+        if (!src) return false;
+        const info = await inspectSnapshotPng(page, src);
+        if (!info.nonBlank || !rgbClose(info.inset, [219, 234, 254])) return false;
+        beforeSaveSrc = src;
+        return true;
+      }, { timeout: 30_000 })
+      .toBe(true);
+
+    // Phase 6c (M3): Save refresh verification — edit Button.tsx (#2563eb -> #16a34a) and verify off-live Large snapshot updates with green pixels.
+    const btnPath = path.join(workspaceDir, "src", "components", "Button.tsx");
+    // check-aiden-rules: allow no-source-grep-test edits the temp fixture copy in workspaceDir to trigger Vite HMR, never reads production source
+    const btnSrc = await readFile(btnPath, "utf8");
+    await writeFile(btnPath, btnSrc.replace("#2563eb", "#16a34a"), "utf8");
+    await expect
+      .poll(async () => {
+        const lImg = frameGroup(page, "Large").locator('img[data-component-snapshot="true"]');
+        if ((await lImg.count()) === 0) return false;
+        const src = await lImg.getAttribute("src");
+        if (!src || src === beforeSaveSrc) return false;
+        const info = await inspectSnapshotPng(page, src, [22, 163, 74]); // #16a34a
+        return info.nonBlank && info.matchedColor;
+      }, { timeout: 25_000 })
+      .toBe(true);
+
+    // Phase 6c (M7): zero external network requests across all offscreen captures.
+    expect(external.counts.connections).toBe(0);
+    expect(external.paths).toEqual([]);
+
+    // Accessibility audit + Light / Dark / Berry theme screenshots waiting for both off-live snapshots to match scheme (R2-m2).
     await waitForToastsToClear(page);
-    await shootThemes(page, testInfo, "p6a-cards");
+    await auditAccessibility(page, { surface: "component-cards-snapshots", include: '[aria-label="Design canvas"]' });
+    await shootThemes(page, testInfo, "p6c-snapshots", {
+      ready: async (variant) => {
+        const expectedLargeInset: [number, number, number] =
+          variant.mode === "dark" ? [17, 24, 39] : [219, 234, 254];
+        await expect
+          .poll(async () => {
+            const s = await countCardStates();
+            if (s.snapshotCount !== 2) return false;
+            const lSrc = await frameGroup(page, "Large").locator('img[data-component-snapshot="true"]').getAttribute("src");
+            if (!lSrc) return false;
+            const info = await inspectSnapshotPng(page, lSrc);
+            return info.nonBlank && rgbClose(info.inset, expectedLargeInset);
+          }, { timeout: 30_000 })
+          .toBe(true);
+      },
+    });
+    // Wait for appearance restore after shootThemes to return to light
+    await expect(page.locator("html")).toHaveAttribute("data-appearance-scheme", "light");
 
     // UI B1 + M1: live component iframe starts inert, Enter enters it (drops inert + sets data-app-frame-entered), Esc leaves.
-    let liveTitle: string | undefined;
-    for (const title of allTitles) {
-      if ((await frameGroup(page, title).locator("iframe[data-app-frame-id]").count()) > 0) {
-        liveTitle = title;
-        break;
-      }
-    }
+    const liveTitle = (await countCardStates()).liveTitles[0];
     expect(liveTitle).toBeTruthy();
     const liveIframe = appIframe(page, liveTitle!);
     await expect(liveIframe).toHaveAttribute("inert", "");
@@ -232,15 +488,10 @@ live(
     await page.keyboard.press("Escape");
     await expect(liveIframe).toHaveAttribute("inert", "");
 
-    // Clicking a "Not live" card promotes it into the 6-live set.
-    let cappedTitle: string | undefined;
-    for (const title of allTitles) {
-      if ((await frameGroup(page, title).getByText("Not live").count()) > 0) {
-        cappedTitle = title;
-        break;
-      }
-    }
+    // Phase 6c (M6): Clicking an off-live snapshot card promotes it into the 6-live set.
+    const cappedTitle = (await countCardStates()).offLiveTitles[0];
     expect(cappedTitle).toBeTruthy();
+    await expect(frameGroup(page, cappedTitle!).locator('img[data-component-snapshot="true"]')).toBeVisible({ timeout: 10_000 });
     await frameGroup(page, cappedTitle!).click();
     await expect(inside(page, cappedTitle!).locator('[data-setup-wrapper="v1"]')).toBeVisible({ timeout: 20_000 });
     await expect(inside(page, cappedTitle!).getByTestId("fixture-button")).toBeVisible({ timeout: 20_000 });

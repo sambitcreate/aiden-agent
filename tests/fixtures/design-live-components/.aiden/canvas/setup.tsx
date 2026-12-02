@@ -1,5 +1,19 @@
 import type * as React from "react";
 
+const WRAPPER_CSS = `
+[data-setup-wrapper][data-color-scheme="dark"] { background: #111827; }
+[data-setup-wrapper][data-color-scheme="light"] { background: #dbeafe; }
+@media (max-width: 320px) {
+  [data-setup-wrapper][data-color-scheme="light"] { background: #fef3c7; }
+}
+@media (min-width: 321px) and (max-width: 1400px) {
+  [data-setup-wrapper][data-color-scheme="light"] { background: #dbeafe; }
+}
+@media (min-width: 1401px) {
+  [data-setup-wrapper][data-color-scheme="light"] { background: #ede9fe; }
+}
+`;
+
 export function CanvasSetup({
   children,
   colorScheme = "light",
@@ -19,10 +33,10 @@ export function CanvasSetup({
         justifyContent: "center",
         minHeight: "100vh",
         boxSizing: "border-box",
-        background: colorScheme === "dark" ? "#111827" : "#ffffff",
         color: colorScheme === "dark" ? "#f9fafb" : "#111827",
       }}
     >
+      <style>{WRAPPER_CSS}</style>
       {children}
     </div>
   );

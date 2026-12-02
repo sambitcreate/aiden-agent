@@ -549,15 +549,27 @@ class CardErrorBoundary extends React.Component {
 }
 
 function Mount() {
-  const [scheme, setScheme] = React.useState(() =>
-    window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
-  );
+  const readScheme = () => {
+    const root = document.documentElement;
+    if (root && (root.classList.contains("dark") || root.getAttribute("data-theme") === "dark")) {
+      return "dark";
+    }
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  };
+  const [scheme, setScheme] = React.useState(readScheme);
   React.useEffect(() => {
+    const sync = () => setScheme(readScheme());
+    sync();
     const mq = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
-    if (!mq) return;
-    const onChange = () => setScheme(mq.matches ? "dark" : "light");
-    mq.addEventListener?.("change", onChange);
-    return () => mq.removeEventListener?.("change", onChange);
+    mq?.addEventListener?.("change", sync);
+    const mo = typeof MutationObserver !== "undefined" ? new MutationObserver(sync) : null;
+    if (mo && document.documentElement) {
+      mo.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme"] });
+    }
+    return () => {
+      mq?.removeEventListener?.("change", sync);
+      mo?.disconnect();
+    };
   }, []);
   if (typeof Card !== "function") {
     throw new Error("Export " + ${exportJson} + " is not a React component function.");

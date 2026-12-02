@@ -844,7 +844,21 @@ function LoadedDesignCanvas({
           ...(request.focusId !== undefined ? { focusId: request.focusId } : {}),
         });
       }
-      if (fresh) setPendingFocus(request);
+      if (fresh) {
+        setPendingFocus((current) => {
+          // Preserve local select:true when main's companion designCanvas:focus broadcast
+          // for the same frame set arrives in the same render batch (e.g. Focus cards).
+          if (
+            current?.select &&
+            !request.select &&
+            current.ids.length === request.ids.length &&
+            current.ids.every((id) => request.ids.includes(id))
+          ) {
+            return { ...request, select: true, ...(current.keepFocus ? { keepFocus: true } : {}) };
+          }
+          return request;
+        });
+      }
     },
     [applyFocus],
   );

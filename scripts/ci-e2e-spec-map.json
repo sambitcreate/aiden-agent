@@ -817,6 +817,8 @@
       "renderer/shared/design-canvas/element-chips",
       "renderer/shared/design-app",
       "renderer/design/design-board-client",
+      "renderer/design/component-snapshots",
+      "renderer/design/frame-snapshots",
       "renderer/design/component-card-picker",
       "renderer/design/design-toolbar",
       "renderer/design/design-app-consent",
