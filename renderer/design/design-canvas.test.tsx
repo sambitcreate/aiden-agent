@@ -2509,3 +2509,79 @@ test("6a (UI B1 + M1 + m6): Return/Enter enters a mounted component card (droppi
     assert.equal(iframe.hasAttribute("data-app-frame-entered"), false);
   });
 });
+
+test("6c (UI n1): receiveFocus preserves local own and select when a companion designCanvas:focus broadcast omits own right after a user click", async () => {
+  measureCanvasAt1000x800();
+  const compFrame: DesignFrame = {
+    id: "comp-focus-1",
+    kind: "component",
+    title: "Primary",
+    x: 420,
+    y: 40,
+    w: 260,
+    h: 176,
+    appRoot: ".",
+    componentFile: "src/Button.canvas.tsx",
+    exportName: "Primary",
+    viewport: { width: 260, height: 140 },
+    scale: 1,
+    pageId: "page-1",
+    createdBy: "person",
+  };
+  setup(canvasWith(stylesOnCanvas(), compFrame), {
+    ...stylesIpc({
+      "designCanvas:designSystem": (payload: unknown) => ({
+        ...stylesReply((payload as { appRoot?: string }).appRoot ?? "."),
+        componentRefs: [
+          {
+            file: "src/Button.canvas.tsx",
+            exportName: "Primary",
+            componentName: "Button",
+            status: "ok",
+          },
+        ],
+      }),
+    }),
+    "designCanvas:placeComponents": () => {
+      // Simulate a companion broadcast for the same frame set that omits `own` and `select`
+      // arriving right after the local placeComponents reply sets pendingFocus (inside FOCUS_QUIET_MS).
+      setTimeout(() => {
+        act(() => {
+          emitBotTestNotification("designCanvas:focus", {
+            chatId: "chat-1",
+            pageId: "page-1",
+            frameIds: ["comp-focus-1"],
+          });
+        });
+      }, 20);
+      return {
+        ok: true,
+        pageId: "page-1",
+        placed: [],
+        already: ["comp-focus-1"],
+      };
+    },
+    "designApp:boardStart": () => ({ ok: true }),
+  });
+
+  const region = await mount({ designLive: true });
+  await waitFor(() => assert.ok(within(nodeOf("styles-1")!).getByText("colors.primary")));
+
+  // Enter the Styles card and click Focus cards (noteInteraction runs in capture phase!)
+  fireEvent.click(nodeOf("styles-1")!);
+  act(() => region.focus());
+  fireEvent.keyDown(region, { key: "Enter", code: "Enter" });
+  const focusBtn = await screen.findByRole("button", { name: /Focus cards/u });
+  fireEvent.pointerDown(focusBtn, { button: 0 });
+  fireEvent.click(focusBtn);
+
+  // Even though noteInteraction fired < 3 s ago and the companion broadcast omitted `own`,
+  // receiveFocus preserves both `own` and `select`, so comp-focus-1 becomes selected!
+  await waitFor(
+    () => {
+      assert.deepEqual(designCanvasViewFor("chat-1")?.selection, ["comp-focus-1"]);
+      assert.equal(nodeOf("comp-focus-1")!.classList.contains("selected"), true, "comp-focus-1 ends up selected");
+    },
+    { timeout: 5000 },
+  );
+});

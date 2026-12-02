@@ -211,7 +211,7 @@ export async function renderComponentSnapshot(
               // Downscale high-DPI (>1×) captures back to 1× viewport; never upscale OS-clamped bitmaps.
               const got = image.getSize();
               if (got.width > viewport.width || got.height > viewport.height) {
-                image = image.resize({ width: viewport.width, height: viewport.height, quality: "best" });
+                image = image.resize({ width: viewport.width, height: viewport.height, quality: "good" });
               }
               const encoded = encodeBoundedSnapshotPng(image, COMPONENT_SNAPSHOT_MAX_BYTES);
               if (!encoded.ok) return { ok: false, reason: encoded.reason };

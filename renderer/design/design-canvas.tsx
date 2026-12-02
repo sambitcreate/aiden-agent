@@ -854,7 +854,12 @@ function LoadedDesignCanvas({
             current.ids.length === request.ids.length &&
             current.ids.every((id) => request.ids.includes(id))
           ) {
-            return { ...request, select: true, ...(current.keepFocus ? { keepFocus: true } : {}) };
+            return {
+              ...request,
+              select: true,
+              ...(current.keepFocus ? { keepFocus: true } : {}),
+              ...(current.own ? { own: true } : {}),
+            };
           }
           return request;
         });

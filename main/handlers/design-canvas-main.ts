@@ -1,7 +1,6 @@
 // Production wiring for the design canvas IPC; the handlers live in
 // design-canvas.ts and are tested there.
-import { nativeTheme } from "electron";
-import { BrowserWindow, clipboard, dialog, ipcMain, shell } from "../platform.js";
+import { BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from "../platform.js";
 import { normalizeAppearanceConfig } from "../../renderer/shared/appearance.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
 import { chatStore } from "../services/chat-store.js";

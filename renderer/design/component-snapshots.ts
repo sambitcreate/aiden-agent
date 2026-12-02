@@ -15,6 +15,7 @@ import type { DesignFrame } from "../shared/design-canvas/schema";
 import { boardStatusFor } from "./design-board-client";
 import {
   componentSnapshotKey,
+  componentSnapshotStableKey,
   designFrameSnapshots,
   type FrameSnapshotCache,
 } from "./frame-snapshots";
@@ -166,6 +167,8 @@ export function selectOffLiveComponentTargets(input: {
   appScheme: "light" | "dark";
   cache: Pick<FrameSnapshotCache, "peek">;
   skipped: ReadonlyMap<string, string>;
+  capturedKeys?: ReadonlyMap<string, string>;
+  forced?: ReadonlyMap<string, string>;
   enabled: boolean;
   hidden: boolean;
 }): ComponentSnapshotTarget[] {
@@ -197,11 +200,21 @@ export function selectOffLiveComponentTargets(input: {
       appScheme: input.appScheme,
       dark,
     });
-    // M1 & m9: skip only exact-key offscreen snapshots; screen captures upgrade in place.
-    if (input.cache.peek(frame.id, key)?.source === "offscreen") return;
+    const isForced = input.forced?.get(frame.id) === key;
+    if (!isForced) {
+      // M1 & m9: skip only exact-key offscreen snapshots; screen captures upgrade in place.
+      if (input.cache.peek(frame.id, key)?.source === "offscreen") return;
+      // R1-M1: once an exact key succeeded, never re-target it on LRU eviction until the key changes.
+      if (input.capturedKeys?.get(frame.id) === key) return;
+    }
     if (input.skipped.get(frame.id) === key) return;
 
-    const stableKey = `${boardRunKey}|${viewportBox.width}x${viewportBox.height}|a:${input.appScheme}|f:${dark ? "dark" : "light"}`;
+    const stableKey = componentSnapshotStableKey({
+      boardRunKey,
+      viewport: viewportBox,
+      appScheme: input.appScheme,
+      dark,
+    });
     targets.push({
       frameId: frame.id,
       appRoot,
@@ -251,6 +264,30 @@ function targetRetryKey(frameId: string, key: string): string {
   return `${frameId}\u0000${key}`;
 }
 
+type SnapshotFingerprint = { stableKey: string; length: number; hashA: number; hashB: number };
+
+/** Compact 96-bit fingerprint so identical-bytes save detection retains zero full data URLs outside FrameSnapshotCache. */
+function snapshotDataUrlFingerprint(stableKey: string, dataUrl: string): SnapshotFingerprint {
+  let hashA = 0x811c9dc5;
+  let hashB = 5381;
+  for (let i = 0; i < dataUrl.length; i += 1) {
+    const ch = dataUrl.charCodeAt(i);
+    hashA = Math.imul(hashA ^ ch, 0x01000193);
+    hashB = ((hashB << 5) + hashB + ch) | 0;
+  }
+  return { stableKey, length: dataUrl.length, hashA: hashA >>> 0, hashB: hashB >>> 0 };
+}
+
+function sameSnapshotFingerprint(a: SnapshotFingerprint | undefined, b: SnapshotFingerprint): boolean {
+  return (
+    a !== undefined &&
+    a.stableKey === b.stableKey &&
+    a.length === b.length &&
+    a.hashA === b.hashA &&
+    a.hashB === b.hashB
+  );
+}
+
 function matchesRenderedMetadata(
   res: { origin: string; viewport: { width: number; height: number }; appScheme: "light" | "dark"; frameDark: boolean },
   target: ComponentSnapshotTarget,
@@ -286,14 +323,22 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
   clockRef.current = clock;
 
   const skippedRef = React.useRef(new Map<string, string>());
+  // R1-M1: tracks the exact key last stored in cache per frame so LRU eviction
+  // under budget pressure never triggers an infinite recapture loop.
+  const capturedKeyRef = React.useRef(new Map<string, string>());
+  // R1-m1: 1-shot forced recapture keys scheduled by identical-bytes save rechecks,
+  // executed through the same serialized runBatch/inFlightRef/cancel pipeline.
+  const forceRecaptureRef = React.useRef(new Map<string, string>());
   // R2-n1: separate retry counters for foreign canceled/superseded vs cold-compile timeout.
   const cancelRetriesRef = React.useRef(new Map<string, number>());
   const timeoutRetriesRef = React.useRef(new Map<string, number>());
   const mismatchRetriesRef = React.useRef(new Map<string, number>());
   const retryAfterRef = React.useRef(new Map<string, number>());
   const recheckedRef = React.useRef(new Set<string>());
-  const lastCapturedRef = React.useRef(new Map<string, { stableKey: string; dataUrl: string }>());
-  const recheckTimersRef = React.useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const lastCapturedRef = React.useRef(new Map<string, SnapshotFingerprint>());
+  const recheckTimersRef = React.useRef(
+    new Map<string, { key: string; timer: ReturnType<typeof setTimeout> }>(),
+  );
 
   const inFlightRef = React.useRef<{
     frameId: string;
@@ -332,6 +377,8 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
       appScheme: cur.appScheme,
       cache: cacheRef.current,
       skipped: skippedRef.current,
+      capturedKeys: capturedKeyRef.current,
+      forced: forceRecaptureRef.current,
       enabled: cur.enabled,
       hidden: cur.hidden,
     });
@@ -369,7 +416,12 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
         dark,
       });
       if (key !== expectedKey) return null;
-      const stableKey = `${boardRunKey}|${viewportBox.width}x${viewportBox.height}|a:${cur.appScheme}|f:${dark ? "dark" : "light"}`;
+      const stableKey = componentSnapshotStableKey({
+        boardRunKey,
+        viewport: viewportBox,
+        appScheme: cur.appScheme,
+        dark,
+      });
       return {
         frameId,
         appRoot,
@@ -389,35 +441,6 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
     [],
   );
 
-  // R2-n2: one-shot delayed recheck after an identical-bytes save recapture,
-  // reusing flushCanvas, fresh stamp, rendered-metadata validation, and
-  // still-eligible/same-key guard.
-  const runSaveRecheck = React.useCallback(
-    async (target: ComponentSnapshotTarget, sessionToken: number) => {
-      if (!mountedRef.current || sessionTokenRef.current !== sessionToken) return;
-      if (!currentTargetState(target.frameId, target.key)) return;
-      const flushed = await latestRef.current.flushCanvas().catch(() => false);
-      if (!flushed || !mountedRef.current || sessionTokenRef.current !== sessionToken) return;
-      const stillValid = currentTargetState(target.frameId, target.key);
-      if (!stillValid) return;
-
-      const stamp = cacheRef.current.stamp(target.frameId);
-      let res;
-      try {
-        res = await apiRef.current.captureComponentSnapshot(latestRef.current.chatId, target.frameId);
-      } catch {
-        return;
-      }
-      if (!mountedRef.current || sessionTokenRef.current !== sessionToken) return;
-      if (!currentTargetState(target.frameId, target.key)) return;
-      if (!("dataUrl" in res)) return;
-      if (!matchesRenderedMetadata(res, stillValid)) return;
-      cacheRef.current.set(target.frameId, target.key, res.dataUrl, stamp, "offscreen");
-      lastCapturedRef.current.set(target.frameId, { stableKey: target.stableKey, dataUrl: res.dataUrl });
-    },
-    [currentTargetState],
-  );
-
   const runBatch = React.useCallback(
     async (sessionToken: number) => {
       if (runningRef.current) {
@@ -432,6 +455,8 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
       try {
         const nowTs = clockRef.current();
         const initialTargets = computeTargets().filter((target) => {
+          const isForced = forceRecaptureRef.current.get(target.frameId) === target.key;
+          if (isForced) return true;
           const rKey = targetRetryKey(target.frameId, target.key);
           const after = retryAfterRef.current.get(rKey) ?? 0;
           if (after > nowTs) return false;
@@ -448,8 +473,19 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
 
           // Re-check eligibility and key freshness after awaiting flushCanvas.
           const target = currentTargetState(candidate.frameId, candidate.key);
-          if (!target) continue;
-          if (cacheRef.current.peek(target.frameId, target.key)?.source === "offscreen") continue;
+          if (!target) {
+            if (forceRecaptureRef.current.get(candidate.frameId) === candidate.key) {
+              forceRecaptureRef.current.delete(candidate.frameId);
+            }
+            continue;
+          }
+          const isForcedRecheck = forceRecaptureRef.current.get(target.frameId) === target.key;
+          if (!isForcedRecheck) {
+            if (cacheRef.current.peek(target.frameId, target.key)?.source === "offscreen") continue;
+            if (capturedKeyRef.current.get(target.frameId) === target.key) continue;
+          } else {
+            forceRecaptureRef.current.delete(target.frameId);
+          }
           if (skippedRef.current.get(target.frameId) === target.key) continue;
 
           const rKey = targetRetryKey(target.frameId, target.key);
@@ -477,6 +513,7 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
           if ("dataUrl" in res) {
             // B1 & m2: verify main's rendered metadata matches the renderer's target key.
             if (!matchesRenderedMetadata(res, postTarget)) {
+              if (isForcedRecheck) continue;
               const count = (mismatchRetriesRef.current.get(rKey) ?? 0) + 1;
               mismatchRetriesRef.current.set(rKey, count);
               if (count <= 1) {
@@ -487,31 +524,51 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
               continue;
             }
 
+            const nextFingerprint = snapshotDataUrlFingerprint(target.stableKey, res.dataUrl);
             const prevCaptured = lastCapturedRef.current.get(target.frameId);
             const identicalSaveRecapture =
+              !isForcedRecheck &&
               target.saveGen > 0 &&
-              prevCaptured !== undefined &&
-              prevCaptured.stableKey === target.stableKey &&
-              prevCaptured.dataUrl === res.dataUrl;
+              sameSnapshotFingerprint(prevCaptured, nextFingerprint);
 
-            cacheRef.current.set(target.frameId, target.key, res.dataUrl, stamp, "offscreen");
-            lastCapturedRef.current.set(target.frameId, { stableKey: target.stableKey, dataUrl: res.dataUrl });
+            const stored = cacheRef.current.set(target.frameId, target.key, res.dataUrl, stamp, "offscreen");
+            if (stored) {
+              capturedKeyRef.current.set(target.frameId, target.key);
+            }
+            lastCapturedRef.current.set(target.frameId, nextFingerprint);
             skippedRef.current.delete(target.frameId);
             cancelRetriesRef.current.delete(rKey);
             timeoutRetriesRef.current.delete(rKey);
             mismatchRetriesRef.current.delete(rKey);
             retryAfterRef.current.delete(rKey);
 
-            // M3 & R2-n2: if a save recapture matched the previous bytes, schedule 1 bounded recheck.
+            // M3, R2-n2 & R1-m1: if a save recapture matched the previous bytes, schedule 1 bounded
+            // recheck routed through the same serialized runBatch/inFlightRef/cancel pipeline.
             if (identicalSaveRecapture && !recheckedRef.current.has(rKey)) {
               recheckedRef.current.add(rKey);
               const existingTimer = recheckTimersRef.current.get(target.frameId);
-              if (existingTimer) clearTimeout(existingTimer);
+              if (existingTimer) clearTimeout(existingTimer.timer);
               const timer = setTimeout(() => {
                 recheckTimersRef.current.delete(target.frameId);
-                void runSaveRecheck(postTarget, sessionToken);
+                if (!mountedRef.current || sessionTokenRef.current !== sessionToken) return;
+                if (!currentTargetState(target.frameId, target.key)) return;
+                forceRecaptureRef.current.set(target.frameId, target.key);
+                if (runningRef.current) {
+                  rescheduleNeededRef.current = true;
+                } else {
+                  void runBatch(sessionToken);
+                }
               }, COMPONENT_SNAPSHOT_SAVE_RECHECK_MS);
-              recheckTimersRef.current.set(target.frameId, timer);
+              recheckTimersRef.current.set(target.frameId, { key: target.key, timer });
+            }
+            continue;
+          }
+
+          // For a 1-shot save recheck, keep the already-cached snapshot on per-card failures.
+          if (isForcedRecheck) {
+            if (res.error === "app-not-running" || res.error === "live-off" || res.error === "unavailable") {
+              stoppedOnTransientBoard = true;
+              break;
             }
             continue;
           }
@@ -554,19 +611,23 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
         }
       } finally {
         runningRef.current = false;
-        if (mountedRef.current && sessionTokenRef.current === sessionToken) {
-          if (rescheduleNeededRef.current || (!stoppedOnTransientBoard && computeTargets().length > 0)) {
+        // R1-n4: honor rescheduleNeededRef even across sessionToken changes so a
+        // pending batch from a newer session can never stall behind an exiting one.
+        if (mountedRef.current) {
+          if (rescheduleNeededRef.current) {
             rescheduleNeededRef.current = false;
+            bumpSchedule();
+          } else if (sessionTokenRef.current === sessionToken && !stoppedOnTransientBoard && computeTargets().length > 0) {
             bumpSchedule();
           }
         }
       }
     },
-    [bumpSchedule, computeTargets, currentTargetState, markSkipped, runSaveRecheck],
+    [bumpSchedule, computeTargets, currentTargetState, markSkipped],
   );
 
-  // Cancel in-flight capture or pending recheck timer immediately if its target
-  // entered live, changed key, dropped off-screen, or zoomed out.
+  // Cancel in-flight capture or pending recheck timer/force entry immediately if its
+  // target entered live, changed key, dropped off-screen, or zoomed out.
   React.useEffect(() => {
     const active = inFlightRef.current;
     if (active && !active.locallyCanceled) {
@@ -575,10 +636,15 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
         void apiRef.current.cancelComponentSnapshots(active.chatId, [active.frameId]).catch(() => undefined);
       }
     }
-    for (const [frameId, timer] of recheckTimersRef.current) {
-      if (input.live.has(frameId) || !input.enabled || input.hidden || !(input.viewport.zoom >= DESIGN_LIVE_MIN_ZOOM)) {
-        clearTimeout(timer);
+    for (const [frameId, entry] of recheckTimersRef.current) {
+      if (!currentTargetState(frameId, entry.key)) {
+        clearTimeout(entry.timer);
         recheckTimersRef.current.delete(frameId);
+      }
+    }
+    for (const [frameId, key] of forceRecaptureRef.current) {
+      if (!currentTargetState(frameId, key)) {
+        forceRecaptureRef.current.delete(frameId);
       }
     }
   }, [
@@ -647,9 +713,11 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
         inFlightRef.current.locallyCanceled = true;
         inFlightRef.current = null;
       }
-      for (const timer of recheckTimersRef.current.values()) clearTimeout(timer);
+      for (const entry of recheckTimersRef.current.values()) clearTimeout(entry.timer);
       recheckTimersRef.current.clear();
       skippedRef.current.clear();
+      capturedKeyRef.current.clear();
+      forceRecaptureRef.current.clear();
       cancelRetriesRef.current.clear();
       timeoutRetriesRef.current.clear();
       mismatchRetriesRef.current.clear();

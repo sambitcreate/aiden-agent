@@ -727,10 +727,23 @@ All 7 tasks implemented and verified on local branch `t3/design-mode-v2-p6c` (st
 - `npm run check:aiden-rules` — PASS
 - `npm run test:ci-policy` — PASS (132/132)
 - `npm run build` — PASS
-- `npm run test:design-mode` — PASS (3,380 pass / 0 fail / 4 skipped)
+- `npm run test:design-mode` — PASS (3,386 pass / 0 fail / 4 skipped)
 - `npm run test:analytics` + `ipc-contract.test.ts` + `on-demand-tools.test.ts` + `prompt-prefix-stability.test.ts` — PASS (0 fail)
-- Offline Cua Space E2E (`CUA_SPACE=aiden-p6c`, deleted after run; `test-results/` removed):
+- Offline Cua Space E2E (`CUA_SPACE=aiden-p6c` & `aiden-p6c-r1`, deleted after run; `test-results/` removed):
   - `tests/e2e/design-live-components.spec.ts --retries=0` — **6/6 PASS** (Scenarios A–G, 0 flakes, Light/Dark/Berry screenshots visually verified in `scratchpad/p6c-shots/`)
   - `tests/e2e/design-live-styles.spec.ts` — **7/7 PASS**
   - `tests/e2e/design-live-frames.spec.ts --retries=0` — **4/4 PASS**
 - Boundary diff check against `8e684eb59`: **0 files changed** across `protocol/`, `main/services/aiden-remote*`, `renderer/shared/visible-chat-projection.ts`, `ios/`, `android/`, `packages/cli/src/`, and `main/services/analytics/`.
+
+### Code review round 1 fixes (2026-12-01)
+Addressed both Opus 5.5 Round-1 reviews (`0B / 1M / 5m / 8n` combined):
+- **Renderer / UI:**
+  - `UI M1`: recorded `capturedKeyRef` per frame on successful offscreen cache `set` so LRU eviction under tight count/byte budgets never triggers an infinite recapture loop; re-targets only when the key changes (save, viewport, scheme, board run) or on a forced save recheck.
+  - `UI m1`: removed the separate `runSaveRecheck` path and routed the 1-shot identical-bytes save recheck through `forceRecaptureRef` into the single serialized `runBatch` / `inFlightRef` / `cancelComponentSnapshots` pipeline; replaced `lastCapturedRef`'s stored data URL with a compact 96-bit fingerprint.
+  - `UI m2`: added `FrameSnapshotCache.peekLatest`, `componentSnapshotStableKey` / `stableKeyFromComponentSnapshotKey`, and `useComponentFrameSnapshot`, removing `ComponentNodeView`'s per-card `lastGood` React state so zero full data URLs live outside the 24 MiB / 60-entry LRU cache.
+  - `UI n1–n4`: preserved `own` in `receiveFocus` merge (`design-canvas.tsx`), sized off-live and loading-overlay `<img>` to `viewport × scale` from top-left (`component-node.tsx`), keyed the warm live screen capture per iframe load rather than `saveGen` (`component-node.tsx`), and honored `rescheduleNeededRef` across `sessionToken` changes in `runBatch` `finally` (`component-snapshots.ts`).
+- **Main / Security:**
+  - `Main m1`: captured sender ID and reset counter before the first `await` in `designCanvas:captureComponentSnapshot` (matching `stylesWatch`), returning `{ error: "canceled" }` if the sender resets mid-await.
+  - `Main m2`: pre-scaled captures above `COMPONENT_SNAPSHOT_MAX_PIXELS` (`2_073_600` px) with `quality: "good"` before the first PNG encode in `encodeBoundedSnapshotPng`, and switched `app-export.ts` 1× normalization to `quality: "good"`.
+  - `Main m3`: accepted non-empty text-only cards (`r.textContent?.trim()`) in `COMPONENT_SNAPSHOT_READY_SCRIPT`.
+  - `Main n1–n4`: re-exported `nativeTheme` via `main/platform.ts` (`design-canvas-main.ts`), preferred evicting the same sender's oldest queued job on full queue (`component-snapshot-queue.ts`), bounded polling loops in `main/handlers/design-canvas.test.ts`, and moved `ComponentSnapshotResult` / `ComponentSnapshotError` to `renderer/shared/design-canvas/component-frame.ts` shared by main and `renderer/lib/ipc.ts`.

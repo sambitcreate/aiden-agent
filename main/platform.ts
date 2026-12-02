@@ -236,6 +236,7 @@ export {
   dialog,
   globalShortcut,
   nativeImage,
+  nativeTheme,
   powerMonitor,
   powerSaveBlocker,
   safeStorage,

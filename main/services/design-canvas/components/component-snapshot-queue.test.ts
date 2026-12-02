@@ -216,6 +216,41 @@ test("enforces max queue depth (24) by dropping the oldest queued entry as super
   assert.equal(rest.every((r) => "dataUrl" in r), true);
 });
 
+test("Main n2: when queue is full, drops oldest queued job from the same sender before evicting another window", async () => {
+  const firstGate = deferred<ComponentSnapshotRenderResult>();
+  let count = 0;
+  const queue = createComponentSnapshotQueue({
+    render: async () => {
+      count += 1;
+      if (count === 1) return firstGate.promise;
+      return okPng(`img-${count}`);
+    },
+  });
+
+  const activeJob = queue.enqueue(sampleJob({ frameId: "active", senderId: 1 }));
+  await new Promise((r) => setImmediate(r));
+
+  // Sender 2 queues 1 job first (at queue index 0), then sender 1 fills the remaining 23 slots
+  const otherWindowJob = queue.enqueue(sampleJob({ frameId: "other-0", senderId: 2 }));
+  const floodJobs = [];
+  for (let i = 0; i < COMPONENT_SNAPSHOT_MAX_QUEUED - 1; i += 1) {
+    floodJobs.push(queue.enqueue(sampleJob({ frameId: `s1-${i}`, senderId: 1 })));
+  }
+  assert.equal(queue.stats().queued, COMPONENT_SNAPSHOT_MAX_QUEUED);
+
+  // Sender 1 enqueues one more -> must evict sender 1's oldest (s1-0), NOT sender 2's other-0!
+  const extra = queue.enqueue(sampleJob({ frameId: "s1-extra", senderId: 1 }));
+  assert.deepEqual(await floodJobs[0], { error: "superseded" });
+
+  firstGate.resolve(okPng("active"));
+  await activeJob;
+  const otherRes = await otherWindowJob;
+  assert.equal("dataUrl" in otherRes, true, "other window's queued job must survive same-sender flood");
+  const extraRes = await extra;
+  assert.equal("dataUrl" in extraRes, true);
+  await Promise.all(floodJobs.slice(1));
+});
+
 test("verifyRunning drops stale queued jobs before render and beforeRender runs strictly after verifyRunning", async () => {
   const order: string[] = [];
   let renderCalls = 0;

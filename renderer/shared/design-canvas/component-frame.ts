@@ -176,3 +176,28 @@ export function withComponentViewport(
   const scale = fitAppScale(viewport, frame.scale ?? COMPONENT_FRAME_LIMITS.defaultScale, maxSize);
   return { viewport: { width: viewport.width, height: viewport.height }, scale, ...appFrameBox(viewport, scale) };
 }
+
+/** 6c (S443, S444): shared error codes for offscreen component card snapshots. */
+export type ComponentSnapshotError =
+  | "live-off"
+  | "app-not-running"
+  | "too-large"
+  | "superseded"
+  | "canceled"
+  | "timeout"
+  | "failed"
+  | "unavailable";
+
+/** 6c (S443, S444): IPC result union shared by main's snapshot queue, handler, and renderer IPC. */
+export type ComponentSnapshotResult =
+  | {
+      dataUrl: string;
+      origin: string;
+      viewport: { width: number; height: number };
+      appScheme: "light" | "dark";
+      frameDark: boolean;
+      width: number;
+      height: number;
+      bytes: number;
+    }
+  | { error: ComponentSnapshotError };

@@ -6,35 +6,18 @@
 
 import type { DesignBoardSnapshot } from "../../../../renderer/shared/design-app.js";
 import type {
+  ComponentSnapshotError,
+  ComponentSnapshotResult,
+} from "../../../../renderer/shared/design-canvas/component-frame.js";
+import type {
   ComponentSnapshotRenderRequest,
   ComponentSnapshotRenderResult,
 } from "../app-frames/app-export.js";
 
+export type { ComponentSnapshotError, ComponentSnapshotResult };
+
 /** Maximum queued jobs waiting behind the 1 active capture; oldest drops as "superseded". */
 export const COMPONENT_SNAPSHOT_MAX_QUEUED = 24;
-
-export type ComponentSnapshotError =
-  | "live-off"
-  | "app-not-running"
-  | "too-large"
-  | "superseded"
-  | "canceled"
-  | "timeout"
-  | "failed"
-  | "unavailable";
-
-export type ComponentSnapshotResult =
-  | {
-      dataUrl: string;
-      origin: string;
-      viewport: { width: number; height: number };
-      appScheme: "light" | "dark";
-      frameDark: boolean;
-      width: number;
-      height: number;
-      bytes: number;
-    }
-  | { error: ComponentSnapshotError };
 
 export interface ComponentSnapshotJobInput {
   workspaceId: string;
@@ -214,9 +197,13 @@ export function createComponentSnapshotQueue(deps: {
       // R2-M1: supersedence is keyed per (workspaceId, senderId, frameId) so two windows never ping-pong-abort each other.
       cancelMatching((existing) => sameSenderFrame(existing, job), "superseded");
       while (queue.length >= COMPONENT_SNAPSHOT_MAX_QUEUED) {
-        const oldest = queue.shift()!;
-        oldest.cancelReason = "superseded";
-        finish(oldest, { error: "superseded" });
+        // Main n2: prefer evicting the same sender's oldest job before another window's.
+        const sameSenderIdx = queue.findIndex((entry) => entry.job.senderId === job.senderId);
+        const dropIdx = sameSenderIdx >= 0 ? sameSenderIdx : 0;
+        const [dropped] = queue.splice(dropIdx, 1);
+        if (!dropped) break;
+        dropped.cancelReason = "superseded";
+        finish(dropped, { error: "superseded" });
       }
       return new Promise<ComponentSnapshotResult>((resolve) => {
         queue.push({

@@ -7,6 +7,8 @@ import {
   FrameSnapshotCache,
   captureFrameSnapshot,
   componentSnapshotKey,
+  componentSnapshotStableKey,
+  stableKeyFromComponentSnapshotKey,
 } from "./frame-snapshots";
 
 test("the cache keeps the 60 most recently used snapshots", () => {
@@ -185,4 +187,29 @@ test("6c: byte-budget LRU evicts oldest entries under count limit and forget rec
   assert.equal(cache.peek("a", "k2"), undefined);
   assert.equal(cache.peek("huge", "k")?.dataUrl.length, 40);
   assert.equal(cache.byteSize(), 40);
+});
+
+test("6c (UI m2): peekLatest returns latest entry without touching LRU and stableKey ignores saveGen only", () => {
+  const base = {
+    boardRunKey: "http://127.0.0.1:5174#10",
+    viewport: { width: 480, height: 200 },
+    appScheme: "light" as const,
+    dark: false,
+  };
+  const k0 = componentSnapshotKey({ ...base, saveGen: 0 });
+  const k1 = componentSnapshotKey({ ...base, saveGen: 1 });
+  const kDark = componentSnapshotKey({ ...base, saveGen: 0, dark: true });
+  const stable = componentSnapshotStableKey(base);
+  assert.equal(stableKeyFromComponentSnapshotKey(k0), stable);
+  assert.equal(stableKeyFromComponentSnapshotKey(k1), stable);
+  assert.notEqual(stableKeyFromComponentSnapshotKey(kDark), stable);
+  assert.equal(stableKeyFromComponentSnapshotKey(42), null);
+
+  const cache = new FrameSnapshotCache(2);
+  cache.set("a", k0, "data:a0", undefined, "offscreen");
+  cache.set("b", k0, "data:b0", undefined, "offscreen");
+  assert.deepEqual(cache.peekLatest("a"), { version: k0, dataUrl: "data:a0", source: "offscreen" });
+  // peekLatest does not touch LRU: inserting 'c' still evicts 'a'
+  cache.set("c", k0, "data:c0", undefined, "offscreen");
+  assert.equal(cache.peekLatest("a"), undefined);
 });

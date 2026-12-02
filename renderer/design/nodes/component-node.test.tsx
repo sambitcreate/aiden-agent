@@ -422,8 +422,65 @@ test("6c: off-live component card renders crisp snapshot without Not live, hides
     view.rerender(renderCard({ boardStatus: [board({ since: 11 })] }));
     assert.equal(view.container.querySelector('img[data-component-snapshot="true"]'), null);
     assert.match(view.container.textContent ?? "", /Not live/);
+
+    // UI m2: cache eviction immediately drops the rendered image with zero data URL retained in React state
+    view.rerender(renderCard({ boardStatus: [running], saveGen: 0, skipped: false }));
+    assert.ok(view.container.querySelector('img[data-component-snapshot="true"]'), "snapshot visible while cached");
+    act(() => {
+      designFrameSnapshots.forget("snap-card");
+    });
+    assert.equal(
+      view.container.querySelector('img[data-component-snapshot="true"]'),
+      null,
+      "evicting/forgetting from FrameSnapshotCache clears rendered img immediately",
+    );
+    assert.match(view.container.textContent ?? "", /Not live/);
   } finally {
     designFrameSnapshots.forget("snap-card");
+  }
+});
+
+test("6c (UI n2): off-live snapshot img renders at viewport × scale from top-left even when frame w/h differs", () => {
+  installBotTestIpc();
+  const running = board({ since: 20 });
+  const runKey = boardRunKeyFor(running)!;
+  // Custom frame w/h (320×260) larger than viewport × scale (400×280 @ 0.5 = 200×140)
+  const customFrame = sampleFrame({
+    id: "geom-card",
+    w: 320,
+    h: 260,
+    viewport: { width: 400, height: 280 },
+    scale: 0.5,
+  });
+  const key = componentSnapshotKey({
+    boardRunKey: runKey,
+    saveGen: 0,
+    viewport: { width: 400, height: 280 },
+    appScheme: "light",
+    dark: false,
+  });
+  designFrameSnapshots.set("geom-card", key, "data:image/png;base64,GEOM", undefined, "offscreen");
+  try {
+    const view = render(
+      <ReactFlowProvider>
+        <DesignNodeContext.Provider
+          value={stubContext({
+            live: new Set(),
+            boardSnapshot: { workspaceId: "ws-1", boards: [running] },
+            boardSaveGen: () => 0,
+            appScheme: "light",
+          })}
+        >
+          <ComponentNodeView frame={customFrame} selected={false} deps={{ designLive: true }} />
+        </DesignNodeContext.Provider>
+      </ReactFlowProvider>,
+    );
+    const img = view.container.querySelector<HTMLImageElement>('img[data-component-snapshot="true"]');
+    assert.ok(img, "off-live snapshot img rendered");
+    assert.equal(img.style.width, "200px", "img width matches viewport.width * scale");
+    assert.equal(img.style.height, "140px", "img height matches viewport.height * scale");
+  } finally {
+    designFrameSnapshots.forget("geom-card");
   }
 });
 

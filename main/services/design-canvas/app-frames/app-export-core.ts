@@ -250,13 +250,15 @@ export const COMPONENT_SNAPSHOT_SETTLE_CAP_MS = 8_000;
 export const COMPONENT_SNAPSHOT_MAX_DOWNSCALE_STEPS = 6;
 /** Minimum side length in pixels below which iterative downscaling stops (S442). */
 export const COMPONENT_SNAPSHOT_MIN_SIDE = 32;
+/** Pre-encode pixel budget (~2 MP, e.g. 1920×1080) to keep main-thread PNG encodes bounded on huge captures. */
+export const COMPONENT_SNAPSHOT_MAX_PIXELS = 2_073_600;
 
 /**
- * Verifies a component card actually mounted non-empty DOM inside `#aiden-card-root`
- * without triggering the card error boundary before capturing (S441, m3).
+ * Verifies a component card actually mounted non-empty DOM or text inside
+ * `#aiden-card-root` without triggering the card error boundary before capturing (S441, m3).
  */
 export const COMPONENT_SNAPSHOT_READY_SCRIPT =
-  'Boolean(document.querySelector("#aiden-card-root")?.firstElementChild) && !window.__aidenLastCardError && !document.querySelector("[data-aiden-card-error]")';
+  '(() => { const r = document.querySelector("#aiden-card-root"); return Boolean(r && (r.firstElementChild || r.textContent?.trim())) && !window.__aidenLastCardError && !document.querySelector("[data-aiden-card-error]"); })()';
 
 /** Structural subset of Electron's NativeImage needed by `encodeBoundedSnapshotPng`. */
 export interface SnapshotNativeImage {
@@ -271,8 +273,10 @@ export type BoundedSnapshotPngResult =
   | { ok: false; reason: "empty" | "too-large" };
 
 /**
- * Encodes `image` as a PNG within `maxBytes` (default 512 KiB), iteratively
- * downscaling via `NativeImage.resize` while preserving aspect ratio (S442).
+ * Encodes `image` as a PNG within `maxBytes` (default 512 KiB), pre-scaling
+ * captures above `COMPONENT_SNAPSHOT_MAX_PIXELS` before the first PNG encode
+ * and then iteratively downscaling via `NativeImage.resize` while preserving
+ * aspect ratio (S442).
  * Returns `{ ok: false, reason: "too-large" }` if still over cap after all steps.
  */
 export function encodeBoundedSnapshotPng(
@@ -281,9 +285,19 @@ export function encodeBoundedSnapshotPng(
 ): BoundedSnapshotPngResult {
   if (image.isEmpty()) return { ok: false, reason: "empty" };
   let current = image;
-  let png = current.toPNG();
   let size = current.getSize();
   let downscaled = false;
+  if (size.width * size.height > COMPONENT_SNAPSHOT_MAX_PIXELS) {
+    const ratio = Math.sqrt(COMPONENT_SNAPSHOT_MAX_PIXELS / (size.width * size.height));
+    const nextW = Math.max(COMPONENT_SNAPSHOT_MIN_SIDE, Math.round(size.width * ratio));
+    const nextH = Math.max(COMPONENT_SNAPSHOT_MIN_SIDE, Math.round(size.height * ratio));
+    if (nextW < size.width || nextH < size.height) {
+      current = current.resize({ width: nextW, height: nextH, quality: "good" });
+      size = current.getSize();
+      downscaled = true;
+    }
+  }
+  let png = current.toPNG();
   for (let step = 0; step < COMPONENT_SNAPSHOT_MAX_DOWNSCALE_STEPS && png.byteLength > maxBytes; step += 1) {
     if (size.width <= COMPONENT_SNAPSHOT_MIN_SIDE || size.height <= COMPONENT_SNAPSHOT_MIN_SIDE) break;
     const ratio = Math.max(0.25, Math.min(0.85, Math.sqrt(maxBytes / png.byteLength) * 0.85));

@@ -4012,6 +4012,15 @@ test("6c: designCanvas:captureComponentSnapshot & cancelComponentSnapshots enfor
   let liveEnabled = true;
   let boardRunning = false;
   let appScheme: "light" | "dark" = "dark";
+  let schemeGate: { promise: Promise<void>; resolve: () => void } | null = null;
+  let schemeStarted: (() => void) | null = null;
+  const waitForCondition = async (predicate: () => boolean, label: string, maxIterations = 200): Promise<void> => {
+    for (let i = 0; i < maxIterations; i += 1) {
+      if (predicate()) return;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    assert.fail(`Timed out waiting for ${label}`);
+  };
   const settledOrigins: string[] = [];
   const renderRequests: Array<{ url: string; width: number; height: number; appScheme: string; colorScheme?: string }> = [];
   let nextRender: (() => Promise<
@@ -4116,7 +4125,11 @@ test("6c: designCanvas:captureComponentSnapshot & cancelComponentSnapshots enfor
             boardRunning && origin === BOARD_ORIGIN ? { workspaceId: "workspace-1", appRoot: ".", server: "board" as const } : undefined,
         },
         componentSnapshots: queue,
-        effectiveAppScheme: async () => appScheme,
+        effectiveAppScheme: async () => {
+          schemeStarted?.();
+          if (schemeGate) await schemeGate.promise;
+          return appScheme;
+        },
       },
     },
   });
@@ -4238,7 +4251,7 @@ test("6c: designCanvas:captureComponentSnapshot & cancelComponentSnapshots enfor
   const inFlightA = fx.invokeFrom({ sender: senderA }, "designCanvas:captureComponentSnapshot", "chat-1", "comp-1");
   await started;
   const queuedB = fx.invokeFrom({ sender: senderB }, "designCanvas:captureComponentSnapshot", "chat-1", "comp-1");
-  while (queue.stats().queued < 1) await new Promise((r) => setTimeout(r, 5));
+  await waitForCondition(() => queue.stats().queued >= 1, "senderB job queued");
   assert.equal(await fx.invokeFrom({ sender: senderA }, "designCanvas:cancelComponentSnapshots", "chat-1", ["comp-1"]), true);
   assert.deepEqual(await inFlightA, { error: "canceled" });
   const resB = (await queuedB) as { dataUrl?: string; appScheme?: string };
@@ -4260,6 +4273,33 @@ test("6c: designCanvas:captureComponentSnapshot & cancelComponentSnapshots enfor
   assert.deepEqual(await resetPending, { error: "canceled" });
   releaseReset?.();
 
+  // Main m1: sender reset firing DURING handler awaits (before queue.enqueue) cancels without rendering
+  const rendersBeforeMidAwaitReset = renderRequests.length;
+  let releaseScheme!: () => void;
+  schemeGate = {
+    promise: new Promise<void>((resolve) => {
+      releaseScheme = resolve;
+    }),
+    resolve: () => releaseScheme(),
+  };
+  let schemeEntered!: () => void;
+  const waitedScheme = new Promise<void>((resolve) => {
+    schemeEntered = resolve;
+  });
+  schemeStarted = schemeEntered;
+  const senderC = { id: "sender-c-mid-await" };
+  const midAwaitPending = fx.invokeFrom({ sender: senderC }, "designCanvas:captureComponentSnapshot", "chat-1", "comp-1");
+  await waitedScheme;
+  schemeStarted = null;
+  // Reset fires while effectiveAppScheme is pending — must already be registered before the first await!
+  const resetC = resetCallbacks.get(senderC)?.get("componentSnapshots");
+  assert.ok(resetC, "sender reset callback must be registered before the first await");
+  resetC();
+  releaseScheme();
+  schemeGate = null;
+  assert.deepEqual(await midAwaitPending, { error: "canceled" });
+  assert.equal(renderRequests.length, rendersBeforeMidAwaitReset, "mid-await sender reset must never enqueue or render");
+
   // M5: chat moves to another workspace while queued -> verifyRunning refuses unavailable without calling render
   let releaseBlocker!: () => void;
   started = waitForRenderStart();
@@ -4271,7 +4311,7 @@ test("6c: designCanvas:captureComponentSnapshot & cancelComponentSnapshots enfor
   await started;
   const rendersBeforeMove = renderRequests.length;
   const queuedMove = fx.invokeFrom({ sender: senderA }, "designCanvas:captureComponentSnapshot", "chat-1", "comp-1");
-  while (queue.stats().queued < 1) await new Promise((r) => setTimeout(r, 5));
+  await waitForCondition(() => queue.stats().queued >= 1, "queuedMove job queued");
   fx.chats["chat-1"] = { ...fx.chats["chat-1"]!, workspaceId: "workspace-2" };
   releaseBlocker();
   await blocker;

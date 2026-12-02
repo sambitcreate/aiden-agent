@@ -24,6 +24,25 @@ export function componentSnapshotKey(input: {
   return `c:${input.boardRunKey}|g:${input.saveGen}|${input.viewport.width}x${input.viewport.height}|a:${input.appScheme}|f:${input.dark ? "dark" : "light"}`;
 }
 
+/** Stable visual portion of a component snapshot key (independent of `saveGen`) (6c, UI m2). */
+export function componentSnapshotStableKey(input: {
+  boardRunKey: string;
+  viewport: { width: number; height: number };
+  appScheme: "light" | "dark";
+  dark: boolean;
+}): string {
+  return `c:${input.boardRunKey}|${input.viewport.width}x${input.viewport.height}|a:${input.appScheme}|f:${input.dark ? "dark" : "light"}`;
+}
+
+const COMPONENT_SNAPSHOT_KEY_RE = /^c:(.+)\|g:\d+\|(\d+x\d+\|a:(?:light|dark)\|f:(?:light|dark))$/;
+
+/** Extracts the save-generation-independent stable visual key from a component snapshot key. */
+export function stableKeyFromComponentSnapshotKey(key: FrameSnapshotKey): string | null {
+  if (typeof key !== "string") return null;
+  const match = COMPONENT_SNAPSHOT_KEY_RE.exec(key);
+  return match ? `c:${match[1]}|${match[2]}` : null;
+}
+
 type Rect = { x: number; y: number; width: number; height: number };
 
 type CacheEntry = {
@@ -57,6 +76,13 @@ export class FrameSnapshotCache {
     const entry = this.entries.get(frameId);
     if (!entry || entry.version !== version) return undefined;
     return { dataUrl: entry.dataUrl, source: entry.source };
+  }
+
+  /** Non-touching read of the frame's latest cached entry regardless of version (6c, UI m2). */
+  peekLatest(frameId: string): { version: FrameSnapshotKey; dataUrl: string; source: FrameSnapshotSource } | undefined {
+    const entry = this.entries.get(frameId);
+    if (!entry) return undefined;
+    return { version: entry.version, dataUrl: entry.dataUrl, source: entry.source };
   }
 
   /** The frame's picture for this version of its file, if one was taken. */
@@ -180,4 +206,34 @@ export function useFrameSnapshot(
     [frameId, version],
   );
   return { snapshot, capture };
+}
+
+/**
+ * Reads a component card's snapshot straight from `designFrameSnapshots` with
+ * zero per-card React state retention (6c, UI m2). During a save-settle window
+ * (`saveGen` bumped while `stableVisualKey` is unchanged and not skipped),
+ * falls back to the cache's existing entry for the same `stableVisualKey` so
+ * save refreshes stay flicker-free while the 24 MiB / 60-entry LRU budget
+ * strictly owns every retained data URL.
+ */
+export function useComponentFrameSnapshot(
+  frameId: string,
+  snapshotKey: string | null,
+  stableVisualKey: string | null,
+  skipped: boolean,
+): string | undefined {
+  return React.useSyncExternalStore(
+    React.useCallback((listener: () => void) => designFrameSnapshots.subscribe(listener), []),
+    () => {
+      if (!snapshotKey) return undefined;
+      const exact = designFrameSnapshots.peek(frameId, snapshotKey);
+      if (exact) return exact.dataUrl;
+      if (!stableVisualKey || skipped) return undefined;
+      const latest = designFrameSnapshots.peekLatest(frameId);
+      if (!latest) return undefined;
+      return stableKeyFromComponentSnapshotKey(latest.version) === stableVisualKey
+        ? latest.dataUrl
+        : undefined;
+    },
+  );
 }

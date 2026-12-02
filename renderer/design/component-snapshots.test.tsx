@@ -170,12 +170,21 @@ test("M3 + R2-n2: save burst settles 850 ms trailing and identical-bytes recaptu
 
   const cache = new FrameSnapshotCache();
   const captured: Array<{ chatId: string; frameId: string }> = [];
+  const cancels: Array<{ chatId: string; frameIds?: readonly string[] }> = [];
   let flushCount = 0;
   let nextDataUrl = "data:image/png;base64,V1";
+  let holdNextCapture = false;
+  let releaseHeldCapture: ((res: { error: "canceled" }) => void) | null = null;
   const api: ComponentSnapshotApi = {
-    captureComponentSnapshot: async (chatId, frameId) => {
+    captureComponentSnapshot: (chatId, frameId) => {
       captured.push({ chatId, frameId });
-      return {
+      if (holdNextCapture) {
+        holdNextCapture = false;
+        return new Promise((resolve) => {
+          releaseHeldCapture = resolve;
+        });
+      }
+      return Promise.resolve({
         dataUrl: nextDataUrl,
         origin: "http://127.0.0.1:5174",
         viewport: { width: 260, height: 140 },
@@ -184,16 +193,18 @@ test("M3 + R2-n2: save burst settles 850 ms trailing and identical-bytes recaptu
         width: 260,
         height: 140,
         bytes: nextDataUrl.length,
-      };
+      });
     },
-    cancelComponentSnapshots: async () => true,
+    cancelComponentSnapshots: async (chatId, frameIds) => {
+      cancels.push({ chatId, ...(frameIds ? { frameIds } : {}) });
+      return true;
+    },
   };
 
   const frames = [card("c1")];
-  const live = new Set<string>();
   const snap = boardSnap();
 
-  function Harness() {
+  function Harness({ live }: { live: ReadonlySet<string> }) {
     const saves = useBoardSaveGenerations("ws-1", true);
     useComponentSnapshots({
       chatId: "chat-1",
@@ -219,7 +230,7 @@ test("M3 + R2-n2: save burst settles 850 ms trailing and identical-bytes recaptu
     return null;
   }
 
-  render(<Harness />);
+  const view = render(<Harness live={new Set()} />);
 
   // Initial capture after 150 ms debounce
   await act(async () => {
@@ -285,6 +296,45 @@ test("M3 + R2-n2: save burst settles 850 ms trailing and identical-bytes recaptu
     await Promise.resolve();
   });
   assert.equal(captured.length, 3, "recheck is bounded to at most 1");
+
+  // R1-m1: another identical-bytes save enters its 1-shot recheck capture; promoting live
+  // while that recheck is pending must invoke sender-scoped cancelComponentSnapshots!
+  await act(async () => {
+    fakeNow += 100;
+    t.mock.timers.tick(100);
+    recordBoardSaveForTests({ workspaceId: "ws-1", appRoot: "." }, fakeNow);
+    await Promise.resolve();
+  });
+  await act(async () => {
+    fakeNow += COMPONENT_SNAPSHOT_SAVE_SETTLE_MS;
+    t.mock.timers.tick(COMPONENT_SNAPSHOT_SAVE_SETTLE_MS);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  assert.equal(captured.length, 4, "identical-bytes save recapture schedules recheck");
+
+  holdNextCapture = true;
+  await act(async () => {
+    fakeNow += COMPONENT_SNAPSHOT_SAVE_RECHECK_MS;
+    t.mock.timers.tick(COMPONENT_SNAPSHOT_SAVE_RECHECK_MS);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  assert.equal(captured.length, 5, "recheck capture is pending in flight");
+  assert.equal(cancels.length, 0);
+
+  view.rerender(<Harness live={new Set(["c1"])} />);
+  assert.deepEqual(
+    cancels,
+    [{ chatId: "chat-1", frameIds: ["c1"] }],
+    "R1-m1: promoting live mid-recheck cancels the in-flight recheck capture locally",
+  );
+  await act(async () => {
+    releaseHeldCapture?.({ error: "canceled" });
+    await Promise.resolve();
+  });
+  view.unmount();
 });
 
 test("B1 + m2: appearance scheme flips re-key, mismatched metadata is discarded, and flushCanvas=false skips capture", async (t) => {
@@ -587,4 +637,98 @@ test("M4: promoting a card to live or unmounting cancels in-flight capture local
   // Unmount -> calls workspace-scoped cancelComponentSnapshots(chatId)
   view.unmount();
   assert.deepEqual(cancels[cancels.length - 1], { chatId: "chat-1" });
+});
+
+test("R1-M1: cache eviction under tight budget does not loop offscreen captures (3 cards in limit-2 cache = exactly 3 captures)", async (t) => {
+  installBotTestIpc();
+  let fakeNow = 1000;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  const cache = new FrameSnapshotCache(2);
+  const captured: string[] = [];
+  const api: ComponentSnapshotApi = {
+    captureComponentSnapshot: async (_chatId, frameId) => {
+      captured.push(frameId);
+      return {
+        dataUrl: `data:image/png;base64,${frameId}-${captured.length}`,
+        origin: "http://127.0.0.1:5174",
+        viewport: { width: 260, height: 140 },
+        appScheme: "light",
+        frameDark: false,
+        width: 260,
+        height: 140,
+        bytes: 32,
+      };
+    },
+    cancelComponentSnapshots: async () => true,
+  };
+
+  const frames = [
+    card("c1", { x: 0, y: 0 }),
+    card("c2", { x: 300, y: 0 }),
+    card("c3", { x: 600, y: 0 }),
+  ];
+  const snap = boardSnap();
+
+  function Harness() {
+    const saves = useBoardSaveGenerations("ws-1", true);
+    useComponentSnapshots({
+      chatId: "chat-1",
+      workspaceId: "ws-1",
+      frames,
+      viewport: { x: 0, y: 0, zoom: 1 },
+      view: { w: 1200, h: 800 },
+      live: new Set(),
+      boardSnapshot: snap,
+      appScheme: "light",
+      saveStateOf: saves.saveStateOf,
+      saveVersion: saves.version,
+      enabled: true,
+      hidden: false,
+      flushCanvas: async () => true,
+      cache,
+      api,
+      now: () => fakeNow,
+    });
+    return null;
+  }
+
+  const view = render(<Harness />);
+
+  // Initial pass captures all 3 cards; c3 evicts c1 from the limit-2 cache.
+  await act(async () => {
+    fakeNow += COMPONENT_SNAPSHOT_DEBOUNCE_MS;
+    t.mock.timers.tick(COMPONENT_SNAPSHOT_DEBOUNCE_MS);
+    for (let i = 0; i < 12; i += 1) await Promise.resolve();
+  });
+  assert.deepEqual(captured, ["c1", "c2", "c3"]);
+
+  // Advance well past several debounce windows -> evicted c1 MUST NOT be recaptured in a loop!
+  for (let round = 0; round < 5; round += 1) {
+    await act(async () => {
+      fakeNow += COMPONENT_SNAPSHOT_DEBOUNCE_MS * 4;
+      t.mock.timers.tick(COMPONENT_SNAPSHOT_DEBOUNCE_MS * 4);
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    });
+  }
+  assert.equal(captured.length, 3, "evicted card must not trigger a recapture loop while its key is unchanged");
+
+  // Once the key changes (e.g. a file save), cards re-target cleanly (3 more captures, then settle again).
+  await act(async () => {
+    recordBoardSaveForTests({ workspaceId: "ws-1", appRoot: "." }, fakeNow);
+    await Promise.resolve();
+  });
+  await act(async () => {
+    fakeNow += COMPONENT_SNAPSHOT_SAVE_SETTLE_MS;
+    t.mock.timers.tick(COMPONENT_SNAPSHOT_SAVE_SETTLE_MS);
+    for (let i = 0; i < 12; i += 1) await Promise.resolve();
+  });
+  assert.equal(captured.length, 6, "saveGen change re-targets all 3 cards once");
+  await act(async () => {
+    fakeNow += COMPONENT_SNAPSHOT_DEBOUNCE_MS * 4;
+    t.mock.timers.tick(COMPONENT_SNAPSHOT_DEBOUNCE_MS * 4);
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  });
+  assert.equal(captured.length, 6, "settled again after saveGen recapture with no eviction loop");
+  view.unmount();
 });

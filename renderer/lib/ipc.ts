@@ -6,6 +6,7 @@ import {
   type DesignAppSaved,
   type DesignAppSaveWatchOff,
 } from "../shared/design-canvas/app-saved";
+import type { ComponentSnapshotResult } from "../shared/design-canvas/component-frame";
 import { parseStartedChatViews, type StartedChatView } from "../shared/child-chats";
 import { parseBotRoutineModelDirectory } from "../shared/bot-routine-model-directory";
 import type { ChatInputSourceV1 } from "../shared/chat-input-source";
@@ -3127,29 +3128,7 @@ export const designCanvasApi = {
     invoke<{ dataUrl: string } | { error: "unavailable" }>("designCanvas:capture", rect),
   /** 6c (S444): captures one off-live component card offscreen at its exact viewport and effective appearance scheme. */
   captureComponentSnapshot: (chatId: string, frameId: string) =>
-    invoke<
-      | {
-          dataUrl: string;
-          origin: string;
-          viewport: { width: number; height: number };
-          appScheme: "light" | "dark";
-          frameDark: boolean;
-          width: number;
-          height: number;
-          bytes: number;
-        }
-      | {
-          error:
-            | "live-off"
-            | "app-not-running"
-            | "too-large"
-            | "superseded"
-            | "canceled"
-            | "timeout"
-            | "failed"
-            | "unavailable";
-        }
-    >("designCanvas:captureComponentSnapshot", chatId, frameId),
+    invoke<ComponentSnapshotResult>("designCanvas:captureComponentSnapshot", chatId, frameId),
   /** 6c (S444, M4): sender-scoped cancellation of queued/in-flight offscreen component snapshots. */
   cancelComponentSnapshots: (chatId: string, frameIds?: readonly string[]) =>
     invoke<boolean>("designCanvas:cancelComponentSnapshots", chatId, frameIds),

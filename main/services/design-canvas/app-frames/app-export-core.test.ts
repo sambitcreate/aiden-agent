@@ -287,9 +287,10 @@ function fakeSnapshotImage(
   width: number,
   height: number,
   bytesForSize: (w: number, h: number) => number,
-  options: { empty?: boolean; resizes?: Array<{ width: number; height: number }> } = {},
+  options: { empty?: boolean; resizes?: Array<{ width: number; height: number }>; encodes?: number[] } = {},
 ): SnapshotNativeImage {
   const resizes = options.resizes ?? [];
+  const encodes = options.encodes ?? [];
   const make = (w: number, h: number): SnapshotNativeImage => ({
     isEmpty: () => options.empty === true,
     getSize: () => ({ width: w, height: h }),
@@ -297,7 +298,11 @@ function fakeSnapshotImage(
       resizes.push({ width: next.width, height: next.height });
       return make(next.width, next.height);
     },
-    toPNG: () => Buffer.alloc(bytesForSize(w, h)),
+    toPNG: () => {
+      const bytes = bytesForSize(w, h);
+      encodes.push(bytes);
+      return Buffer.alloc(bytes);
+    },
   });
   return make(width, height);
 }
@@ -342,7 +347,21 @@ test("6c: encodeBoundedSnapshotPng returns too-large when PNG cannot fit cap, an
   assert.deepEqual(encodeBoundedSnapshotPng(tinyOverCap), { ok: false, reason: "too-large" });
 });
 
-test("6c: COMPONENT_SNAPSHOT_READY_SCRIPT rejects blank root and error boundary renders", () => {
+test("6c: encodeBoundedSnapshotPng pre-scales 4000x4000 captures before encoding so at most 2 PNG encodes run (Main m2)", () => {
+  const resizes: Array<{ width: number; height: number }> = [];
+  const encodes: number[] = [];
+  // High-entropy 4000x4000 image (~3 bytes/pixel -> 48 MiB raw)
+  const image = fakeSnapshotImage(4000, 4000, (w, h) => w * h * 3, { resizes, encodes });
+  const result = encodeBoundedSnapshotPng(image, COMPONENT_SNAPSHOT_MAX_BYTES);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.downscaled, true);
+  assert.ok(result.bytes <= COMPONENT_SNAPSHOT_MAX_BYTES, `expected <= ${COMPONENT_SNAPSHOT_MAX_BYTES}, got ${result.bytes}`);
+  assert.ok(encodes.length <= 2, `expected at most 2 PNG encodes for 4000x4000 input, got ${encodes.length}`);
+  assert.equal(result.width, result.height, "square aspect ratio preserved");
+});
+
+test("6c: COMPONENT_SNAPSHOT_READY_SCRIPT rejects blank root and error boundary renders, and accepts text-only cards (Main m3)", () => {
   const evalReady = (html: string, lastErr?: unknown): boolean => {
     const win = new Window({ url: `${ORIGIN}/` });
     win.document.body.innerHTML = html;
@@ -350,6 +369,8 @@ test("6c: COMPONENT_SNAPSHOT_READY_SCRIPT rejects blank root and error boundary 
     return Boolean(new Function("document", "window", `return (${COMPONENT_SNAPSHOT_READY_SCRIPT});`)(win.document, win));
   };
   assert.equal(evalReady('<div id="aiden-card-root"></div>'), false, "empty root is rejected");
+  assert.equal(evalReady('<div id="aiden-card-root">   \n  </div>'), false, "whitespace-only root is rejected");
+  assert.equal(evalReady('<div id="aiden-card-root">Beta</div>'), true, "text-only card is ready");
   assert.equal(evalReady('<div id="aiden-card-root"><button>OK</button></div>'), true, "mounted DOM is ready");
   assert.equal(
     evalReady('<div id="aiden-card-root"><button>OK</button></div>', { message: "boom" }),

@@ -69,8 +69,9 @@ import { deliverFrameEvent, deliverFrameReply, registerFrameProbe, type FramePro
 import {
   captureFrameSnapshot,
   componentSnapshotKey,
+  componentSnapshotStableKey,
   designFrameSnapshots,
-  useFrameSnapshot,
+  useComponentFrameSnapshot,
 } from "../frame-snapshots";
 import { AppFrameCard, BlockedLabel, useAppFrameEvents } from "./app-node";
 import { useDesignNodeContext } from "./design-node-context";
@@ -266,30 +267,19 @@ export function ComponentNodeView({
   const snapshotKey = boardRunKey
     ? componentSnapshotKey({ boardRunKey, saveGen, viewport, appScheme, dark })
     : null;
-  const snapshot = useFrameSnapshot(frame.id, snapshotKey ?? "");
-  const exactSnapshot = snapshotKey ? snapshot.snapshot : undefined;
   const stableVisualKey = boardRunKey
-    ? `${boardRunKey}|${viewport.width}x${viewport.height}|a:${appScheme}|f:${dark ? "dark" : "light"}`
+    ? componentSnapshotStableKey({ boardRunKey, viewport, appScheme, dark })
     : null;
   const snapshotSkipped =
     snapshotKey !== null && (ctx.componentSnapshotSkipped?.(frame.id, snapshotKey) ?? false);
-  const [lastGood, setLastGood] = React.useState<{ visualKey: string; dataUrl: string } | null>(null);
-  React.useEffect(() => {
-    if (exactSnapshot && stableVisualKey) {
-      setLastGood((prev) =>
-        prev && prev.visualKey === stableVisualKey && prev.dataUrl === exactSnapshot
-          ? prev
-          : { visualKey: stableVisualKey, dataUrl: exactSnapshot },
-      );
-    } else if (!stableVisualKey || snapshotSkipped) {
-      setLastGood(null);
-    } else {
-      setLastGood((prev) => (prev && prev.visualKey === stableVisualKey ? prev : null));
-    }
-  }, [exactSnapshot, stableVisualKey, snapshotSkipped]);
-  const displayedSnapshot =
-    exactSnapshot ??
-    (lastGood && lastGood.visualKey === stableVisualKey && !snapshotSkipped ? lastGood.dataUrl : undefined);
+  // UI m2: read straight from FrameSnapshotCache (including same-stableVisualKey
+  // fallback across saveGen bumps) so zero full data URLs sit in per-card React state.
+  const displayedSnapshot = useComponentFrameSnapshot(
+    frame.id,
+    snapshotKey,
+    stableVisualKey,
+    snapshotSkipped,
+  );
 
   const serverError: Extract<DesignAppFrameError, { origin: "server" }> | null = React.useMemo(
     () =>
@@ -444,12 +434,18 @@ export function ComponentNodeView({
     content: contentRef,
   });
 
+  // UI n3: take one warm screen snapshot per iframe load (not on every saveGen
+  // bump while live, when HMR may still be applying); retiring cards still take
+  // a fresh capture via useRetiringFrame under the current snapshotKey.
+  const snapshotKeyRef = React.useRef(snapshotKey);
+  snapshotKeyRef.current = snapshotKey;
   React.useEffect(() => {
-    if (!snapshotKey || loadedSrc !== iframeSrc || readySrc !== iframeSrc || !iframeSrc) return;
+    if (loadedSrc !== iframeSrc || readySrc !== iframeSrc || !iframeSrc) return;
     const timer = setTimeout(() => {
+      const key = snapshotKeyRef.current;
       const box = contentRef.current?.getBoundingClientRect();
-      if (box && box.width >= 1 && box.height >= 1) {
-        void captureFrameSnapshot(designFrameSnapshots, frame.id, snapshotKey, {
+      if (key && box && box.width >= 1 && box.height >= 1) {
+        void captureFrameSnapshot(designFrameSnapshots, frame.id, key, {
           x: box.left,
           y: box.top,
           width: box.width,
@@ -458,7 +454,7 @@ export function ComponentNodeView({
       }
     }, 450);
     return () => clearTimeout(timer);
-  }, [snapshotKey, loadedSrc, readySrc, iframeSrc, frame.id]);
+  }, [loadedSrc, readySrc, iframeSrc, frame.id]);
 
   const overlay = componentNodeOverlay({
     designLive,
@@ -771,13 +767,17 @@ export function ComponentNodeView({
           ) : null}
 
           {!overlay && !pageCard && !iframeSrc && !(retiring && mountToken) && displayedSnapshot ? (
-            <div className="relative h-full w-full">
+            <div className="relative h-full w-full overflow-hidden">
               <img
                 data-component-snapshot="true"
                 src={displayedSnapshot}
                 alt=""
                 draggable={false}
-                className="block h-full w-full object-cover object-top"
+                className="block max-w-none shrink-0"
+                style={{
+                  width: viewport.width * scale,
+                  height: viewport.height * scale,
+                }}
               />
               <span className="sr-only">Snapshot. Select to load live.</span>
             </div>
@@ -789,7 +789,11 @@ export function ComponentNodeView({
                 src={displayedSnapshot}
                 alt=""
                 draggable={false}
-                className="pointer-events-none absolute inset-0 block h-full w-full object-cover object-top"
+                className="pointer-events-none absolute top-0 left-0 block max-w-none"
+                style={{
+                  width: viewport.width * scale,
+                  height: viewport.height * scale,
+                }}
               />
             ) : (
               <FrameSkeleton title={frame.title} />

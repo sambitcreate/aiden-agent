@@ -2844,23 +2844,27 @@ export function registerDesignCanvasHandlers<Event>(deps: {
   });
 
   // ── 6c (S443, S444, B1, M4, M5, m1, m2): offscreen component card snapshots ──
-  const snapshotSenderIds = new WeakMap<object, number>();
+  const snapshotSenders = new WeakMap<object, { id: number; resets: number }>();
   let nextSnapshotSenderId = 1;
-  const snapshotSenderIdFor = (event: Event): number => {
+  const registerSnapshotSender = (event: Event): { senderId: number; sameWindow: () => boolean } => {
     const sender = deps.senderOf?.(event);
-    if (!sender || typeof sender !== "object") return 0;
-    let id = snapshotSenderIds.get(sender);
-    if (id === undefined) {
-      id = nextSnapshotSenderId;
-      nextSnapshotSenderId += 1;
-      snapshotSenderIds.set(sender, id);
+    if (!sender || typeof sender !== "object") {
+      return { senderId: 0, sameWindow: () => true };
     }
-    const senderId = id;
+    let entry = snapshotSenders.get(sender);
+    if (!entry) {
+      entry = { id: nextSnapshotSenderId, resets: 0 };
+      nextSnapshotSenderId += 1;
+      snapshotSenders.set(sender, entry);
+    }
+    const held = entry;
+    const resets = held.resets;
     // `createSenderResets` replaces the same key per sender idempotently.
     deps.whenSenderResets?.(event, "componentSnapshots", () => {
-      deps.appFrames?.componentSnapshots?.cancelSender(senderId);
+      held.resets += 1;
+      deps.appFrames?.componentSnapshots?.cancelSender(held.id);
     });
-    return senderId;
+    return { senderId: held.id, sameWindow: () => held.resets === resets };
   };
 
   deps.handle(
@@ -2871,12 +2875,17 @@ export function registerDesignCanvasHandlers<Event>(deps: {
         throw new Error("Invalid design frame.");
       }
       if (!deps.appFrames || !deps.appFrames.enabled()) return { error: "live-off" };
+      // Capture sender and reset counter before the first await (matching stylesWatch),
+      // so a reload/navigation during any await never enqueues an orphaned capture.
+      const { senderId, sameWindow } = registerSnapshotSender(event);
       const asked = await liveChat(chatId);
+      if (!sameWindow()) return { error: "canceled" };
       if (!asked) return { error: "unavailable" };
       const queue = asked.live.componentSnapshots;
       if (!queue) return { error: "unavailable" };
 
       const { doc } = await deps.store.get(asked.chat.id, { workspaceId: asked.workspaceId });
+      if (!sameWindow()) return { error: "canceled" };
       const frame = doc.frames.find((entry) => entry.id === frameId);
       if (
         !frame ||
@@ -2894,12 +2903,14 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       const appRoot = frame.appRoot;
       const viewport = { width: frame.viewport.width, height: frame.viewport.height };
       const origin = await runningBoardOrigin(asked.live, asked.workspaceId, appRoot);
+      if (!sameWindow()) return { error: "canceled" };
       if (!origin) return { error: "app-not-running" };
       const appScheme = (await asked.live.effectiveAppScheme?.()) ?? "light";
+      if (!sameWindow()) return { error: "canceled" };
       if (!(await stillFraming(asked.chat.id, asked.workspaceId))) return { error: "unavailable" };
+      if (!sameWindow()) return { error: "canceled" };
 
       const cardPath = componentCardPath(frame.componentFile, frame.exportName);
-      const senderId = snapshotSenderIdFor(event);
       return queue.enqueue({
         workspaceId: asked.workspaceId,
         appRoot,
@@ -2941,9 +2952,9 @@ export function registerDesignCanvasHandlers<Event>(deps: {
         ids = new Set(frameIds);
       }
       if (!deps.appFrames?.enabled() || !deps.appFrames.componentSnapshots) return false;
+      const { senderId } = registerSnapshotSender(event);
       const asked = await liveChat(chatId);
       if (!asked || !asked.live.componentSnapshots) return false;
-      const senderId = snapshotSenderIdFor(event);
       asked.live.componentSnapshots.cancelFrames(asked.workspaceId, senderId, ids);
       return true;
     },
