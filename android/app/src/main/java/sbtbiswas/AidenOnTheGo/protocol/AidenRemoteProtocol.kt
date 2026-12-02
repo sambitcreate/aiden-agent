@@ -718,6 +718,26 @@ data class AidenRemoteCapability(val rawValue: String) {
          */
         val CHAT_AGENT_SLIDER = AidenRemoteCapability("chat:agent-slider")
 
+        /**
+         * Revision 71: `GET /bots` summaries carry `lastActiveAt` and, when the last turn did not
+         * finish cleanly, `lastTurnEnd`. It grants no authority. Asked for alone.
+         */
+        val BOT_LAST_ACTIVE = AidenRemoteCapability("bot:last-active")
+
+        /**
+         * Revision 71: `memory_update` session entries carry the saved `text`. It takes effect only
+         * beside `bot:cards` and grants no authority. Asked for alone.
+         */
+        val BOT_MEMORY_TEXT = AidenRemoteCapability("bot:memory-text")
+
+        /**
+         * Revision 72: a phone holding it can ask the computer to hold a Live voice call with the
+         * computer's own Google key (`/live`, `/live/sessions/...`). The Mac lists it in
+         * `serverCapabilities` only for phones, and only while Live is wired. This phone decodes
+         * the call shapes but has no call screen yet, so it doesn't ask for it.
+         */
+        val LIVE_VOICE = AidenRemoteCapability("live:voice")
+
         val V1_KNOWN = listOf(
             SERVER_READ, CHAT_READ, CHAT_WRITE, APPROVAL_RESPOND,
             WORKSPACE_READ, WORKSPACE_BROWSE, WORKSPACE_MANAGE,
@@ -775,13 +795,16 @@ data class AidenRemoteCapability(val rawValue: String) {
         /** Revision 69: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
         val PHONE_APPROVAL_PLAIN_WORDS = listOf(APPROVAL_PLAIN_WORDS)
 
+        /** Revision 71: each negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        val PHONE_REVISION_71 = listOf(BOT_LAST_ACTIVE, BOT_MEMORY_TEXT)
+
         /** Every grant `POST /device/capabilities` may add. */
         val NEGOTIABLE = PROGRESS + PHONE_RUNS + PHONE_SIMULATORS + PHONE_BOT_CARDS + PHONE_BOT_ACTIVITY +
             PHONE_BOT_HANDOFFS + PHONE_SCHEDULE_CARDS + PHONE_BOT_IMAGES + PHONE_BOT_ISSUES + PHONE_CHAT_JOBS +
             PHONE_ATTACHMENTS_RAW + PHONE_CHAT_NEW_WORKTREE + PHONE_CHAT_CONTINUE_IN_NEW_CHAT +
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
-            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS
+            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71
 
         /** The pairing vocabulary plus the negotiable phone-scoped subsets. */
         val PHONE_KNOWN = V1_KNOWN + PHONE_RUNS + PHONE_SIMULATORS + PHONE_BOT_CARDS + PHONE_BOT_ACTIVITY +
@@ -789,7 +812,7 @@ data class AidenRemoteCapability(val rawValue: String) {
             PHONE_ATTACHMENTS_RAW + PHONE_CHAT_NEW_WORKTREE + PHONE_CHAT_CONTINUE_IN_NEW_CHAT +
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
-            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS
+            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71
     }
 }
 

@@ -27,7 +27,7 @@ import {
 } from "../../lib/sidebar-inbox-view";
 
 /**
- * The Inbox sidebar view (docs/plans/inbox-sidebar-plan.md, Phases 1b and 2a):
+ * The Inbox sidebar view (see .memory/ui-and-design-gotchas.md):
  * Needs you, Pinned, Updates and Earlier, then the collapsible Working shelf. The list holds
  * still while the person uses it (see `useListInUse`), and rows slide when they
  * move outside a freeze.

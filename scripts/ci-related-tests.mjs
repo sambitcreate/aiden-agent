@@ -19,11 +19,6 @@ const LOCK_FILE =
   /(?:^|\/)(?:[^/]+\.(?:lock|lockfile)|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock(?:b)?)$/u;
 const CONFIG_FILE =
   /(?:^|\/)(?:[^/]*\.config\.[^/]+|(?:config|tsconfig)(?:\.[^/]+)?|\.eslintrc(?:\.[^/]+)?|\.prettierrc(?:\.[^/]+)?)$/u;
-const ALIASES = Object.freeze([
-  ["@renderer/", "renderer/"],
-  ["@main/", "main/"],
-  ["@shared/", "renderer/shared/"],
-]);
 
 function posix(file) {
   return file.replaceAll("\\", "/");
@@ -363,13 +358,6 @@ export function sourceWalkReferences(fromFile, source, present) {
   return [...references];
 }
 
-function resolveAlias(specifier) {
-  for (const [prefix, target] of ALIASES) {
-    if (specifier.startsWith(prefix)) return `${target}${specifier.slice(prefix.length)}`;
-  }
-  return null;
-}
-
 function candidateFiles(resolved) {
   const withoutJs = resolved.replace(/\.js$/u, "");
   const stems = resolved.endsWith(".js") && withoutJs !== resolved ? [resolved, withoutJs] : [resolved];
@@ -392,9 +380,9 @@ function candidateFiles(resolved) {
 
 export function resolveImportedPath(fromFile, specifier, present) {
   if (typeof specifier !== "string" || specifier.length === 0) return null;
-  const alias = resolveAlias(specifier);
-  const resolved = alias
-    ?? (specifier.startsWith(".") ? posix(path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), specifier))) : null);
+  const resolved = specifier.startsWith(".")
+    ? posix(path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), specifier)))
+    : null;
   if (!resolved || resolved.startsWith("../") || resolved.includes("/node_modules/")) return null;
   for (const candidate of candidateFiles(resolved.replace(/^\.\//u, ""))) {
     if (present.has(candidate)) return candidate;

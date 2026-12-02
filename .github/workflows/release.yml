@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: aiden-agent-desktop-release
@@ -23,6 +23,10 @@ concurrency:
 jobs:
   release:
     if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     runs-on: macos-26
     timeout-minutes: 120
     environment: release
@@ -147,20 +151,30 @@ jobs:
         if: ${{ steps.version.outputs.publish == 'true' }}
         run: npm run test:native
 
+      - name: Run CUA-S1 form-fill Swift tests
+        if: ${{ steps.version.outputs.publish == 'true' }}
+        run: npm run test:form-fill:native
+
       - name: Run deterministic Electron E2E gate
+        id: e2e
         if: ${{ steps.version.outputs.publish == 'true' }}
         run: npm run test:e2e
 
+      - name: Verify subagent inference worker in pinned Electron
+        if: ${{ steps.version.outputs.publish == 'true' }}
+        run: npm run test:subagent-worker-smoke:run
+
       - name: Verify production-profile diagnostics support workflow
+        id: e2e_diagnostics
         if: ${{ steps.version.outputs.publish == 'true' }}
         run: npm run test:e2e:diagnostics:production
 
       - name: Build sanitized E2E failure receipt
-        if: ${{ failure() && steps.version.outputs.publish == 'true' }}
-        run: npm run diagnostics:failure-receipt -- test-results/e2e-safe-receipt.json electron-e2e test-failed
+        if: ${{ failure() && steps.version.outputs.publish == 'true' && (steps.e2e.outcome == 'failure' || steps.e2e_diagnostics.outcome == 'failure') }}
+        run: npm run diagnostics:failure-receipt -- test-results/e2e-safe-receipt.json electron-e2e test-failed test-results/safe-test-details.json
 
       - name: Upload sanitized E2E failure receipt
-        if: ${{ failure() && steps.version.outputs.publish == 'true' }}
+        if: ${{ failure() && steps.version.outputs.publish == 'true' && (steps.e2e.outcome == 'failure' || steps.e2e_diagnostics.outcome == 'failure') }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: playwright-e2e-release-${{ github.run_id }}-${{ github.run_attempt }}
@@ -198,7 +212,7 @@ jobs:
         if: ${{ steps.version.outputs.publish == 'true' }}
         env:
           AIDEN_POSTHOG_PROJECT_KEY: ${{ secrets.AIDEN_POSTHOG_PROJECT_KEY }}
-        run: grep -qF "$AIDEN_POSTHOG_PROJECT_KEY" build/main/index.js || { echo "::error::The built main bundle does not carry the analytics project key."; exit 1; }
+        run: grep -qF "$AIDEN_POSTHOG_PROJECT_KEY" build/main/*.js || { echo "::error::The built main bundle does not carry the analytics project key."; exit 1; }
 
       - name: Verify reboot-safe subagent migration in the signed app
         if: ${{ steps.version.outputs.publish == 'true' }}
@@ -220,6 +234,17 @@ jobs:
             build/renderer/**/*.map
           if-no-files-found: error
           retention-days: 90
+
+      - name: Attest verified macOS packages and update feed
+        if: ${{ github.ref == 'refs/heads/main' && steps.version.outputs.publish == 'true' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release/distribution/*.dmg
+            release/distribution/*.zip
+            release/distribution/latest-mac.yml
+          create-storage-record: false
+          push-to-registry: false
 
       - name: Record verified macOS release artifact
         id: artifact
@@ -328,7 +353,12 @@ jobs:
 
       - name: Verify Linux contracts, diagnostics, and native helpers
         if: ${{ steps.version.outputs.publish == 'true' }}
-        run: npm run type-check && npm run lint && npm run test:diagnostics && npm run test:linux-contracts && npm run test:linux-native
+        run: |
+          npm run type-check
+          npm run lint
+          npm run test:diagnostics
+          npm run test:linux-contracts
+          npm run test:linux-native
 
       - name: Build and verify Linux distributions
         if: ${{ steps.version.outputs.publish == 'true' }}
@@ -340,12 +370,30 @@ jobs:
           set -euo pipefail
           npm run models:refresh
           npm run dist:linux
-          grep -qF "$AIDEN_POSTHOG_PROJECT_KEY" build/main/index.js || { echo "::error::The built main bundle does not carry the analytics project key."; exit 1; }
+          grep -qF "$AIDEN_POSTHOG_PROJECT_KEY" build/main/*.js || { echo "::error::The built main bundle does not carry the analytics project key."; exit 1; }
           node scripts/verify-linux-package.mjs release/linux-distribution
           node scripts/prepare-linux-update-feed.mjs release/linux-distribution "${{ matrix.arch }}" "$(node -p 'require("./package.json").version')"
           sudo apt-get install --yes ./release/linux-distribution/*.deb
           dpkg --verify aiden-agent
-          ! ldd "/opt/Aiden Agent/aiden-agent" | grep -q "not found"
+          for binary in \
+            "/opt/Aiden Agent/aiden-agent" \
+            "/opt/Aiden Agent/Helpers/aiden-global-shortcuts-portal" \
+            "/opt/Aiden Agent/Helpers/aiden-secret-service-authority" \
+            "/opt/Aiden Agent/Helpers/aiden-worktree-remover" \
+            "/opt/Aiden Agent/Helpers/aiden-bot-inbox-writer" \
+            "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
+            "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
+            "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \
+            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner"; do
+            ldd_output="$(ldd "$binary")" || {
+              printf '%s\n' "$binary" "$ldd_output" >&2
+              exit 1
+            }
+            if printf '%s\n' "$ldd_output" | grep -q "not found"; then
+              printf '%s\n' "$binary" "$ldd_output" >&2
+              exit 1
+            fi
+          done
           expected_version="$(node -p 'require("./package.json").version')"
           test "$(aiden-agent --no-sandbox --version)" = "$expected_version"
           chmod +x ./release/linux-distribution/*.AppImage
@@ -408,6 +456,10 @@ jobs:
 
   publish:
     if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     name: Publish verified desktop release
     needs:
       - release
@@ -512,6 +564,25 @@ jobs:
             done
           done
 
+      - name: Prepare verified release manifests
+        if: ${{ steps.version.outputs.publish == 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: bash scripts/publish-github-release.sh release/distribution --prepare
+
+      - name: Attest release installer and checksums
+        if: ${{ github.ref == 'refs/heads/main' && steps.version.outputs.publish == 'true' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release/distribution/install.sh
+            release/distribution/SHA256SUMS
+          create-storage-record: false
+          push-to-registry: false
+
       - name: Publish verified release assets
         if: ${{ steps.version.outputs.publish == 'true' }}
         shell: bash
@@ -519,4 +590,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
-        run: bash scripts/publish-github-release.sh release/distribution
+        run: bash scripts/publish-github-release.sh release/distribution --publish

@@ -1,4 +1,4 @@
-// The Create (+) menu (docs/plans/bot-ux-simplification.md §4.2): New bot and
+// The Create (+) menu: New bot and
 // Templates. Both dialogs live here, so the sidebar and the empty Bots page
 // open the same ones.
 

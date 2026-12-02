@@ -411,7 +411,11 @@ export interface Profile {
   name: string;
 }
 
-/** Date windows available in the private, device-local usage profile. */
+/**
+ * The ranges the desktop Profile offers. The main-process type also has
+ * `"month"`, which only Aiden Remote's `GET /usage?range=month` asks for; the
+ * Profile picker lists exactly these.
+ */
 export type UsageDateRange = "7d" | "30d" | "90d" | "1y" | "all";
 
 /** Token counts reported by a model provider. Reasoning is a subset of output. */

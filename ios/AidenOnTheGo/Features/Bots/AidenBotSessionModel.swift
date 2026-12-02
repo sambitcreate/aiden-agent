@@ -341,15 +341,14 @@ enum AidenBotSessionCopy {
     static let issueStale = "This card changed. Pull to refresh and try again."
     static let issueNotSent = "That didn’t reach your computer. Please try again."
 
-    static let memoryUpdated = "Memory updated"
-    static let proposalTitle = "Add a routine?"
-    static let addRoutine = "Add routine"
+    /// The memory line; what was saved isn't on the wire yet.
+    static let memoryUpdated = "Saved to memory"
+    static let addRoutine = "Turn on"
     static let notNow = "Not now"
-    static let notAdded = "Not added"
     static let proposalFailed = "That didn’t reach your computer. Please try again."
 
-    static func proposalBody(name: String, label: String) -> String { "\(name) · \(label)" }
-    static func proposalAdded(label: String) -> String { "Added ✓ · \(label)" }
+    static func proposalAdded(name: String, label: String) -> String { "\(name) turned on · \(label)" }
+    static func proposalNotAdded(name: String) -> String { "\(name) not added" }
 }
 
 /// The status line's words and marks (spec §5). Kept in step with
@@ -598,6 +597,8 @@ final class AidenBotSessionCache {
     static let capacity = 16
 
     private var transcripts: [AidenBotSessionKey: [AidenBotSessionEntry]] = [:]
+    /// Chats whose stored transcript starts after the conversation did.
+    private var startsLate: Set<AidenBotSessionKey> = []
     private var order: [AidenBotSessionKey] = []
     private var outboxes: [AidenBotSessionKey: [AidenBotOutgoingMessage]] = [:]
     /// The model that writes each chat's outbox; an older one left open never overwrites it.
@@ -605,11 +606,19 @@ final class AidenBotSessionCache {
 
     func transcript(for key: AidenBotSessionKey) -> [AidenBotSessionEntry]? { transcripts[key] }
 
-    func store(_ transcript: [AidenBotSessionEntry], for key: AidenBotSessionKey) {
+    /// Whether the Mac holds messages older than the stored transcript.
+    func transcriptHasOlder(for key: AidenBotSessionKey) -> Bool { startsLate.contains(key) }
+
+    func store(_ transcript: [AidenBotSessionEntry], for key: AidenBotSessionKey, hasOlder: Bool = false) {
         transcripts[key] = transcript
+        if hasOlder { startsLate.insert(key) } else { startsLate.remove(key) }
         order.removeAll { $0 == key }
         order.append(key)
-        while order.count > Self.capacity { transcripts[order.removeFirst()] = nil }
+        while order.count > Self.capacity {
+            let evicted = order.removeFirst()
+            transcripts[evicted] = nil
+            startsLate.remove(evicted)
+        }
     }
 
     /// The chat's unsent messages, now written by `owner` only.
@@ -1053,29 +1062,42 @@ actor AidenBotOutboxStore {
 }
 
 /// One row of the durable Bot transcript. Consecutive `memory_update` entries
-/// collapse into one quiet "Memory updated" caption.
+/// collapse into one quiet "Saved to memory" line, which carries what each
+/// saved when the Mac said (revision 71, `bot:memory-text`).
 enum AidenBotTranscriptRow: Equatable, Identifiable {
     case entry(AidenBotSessionEntry)
-    case memoryUpdated(id: String)
+    case memoryUpdated(id: String, texts: [String] = [])
 
     var id: String {
         switch self {
         case let .entry(entry): entry.id
-        case let .memoryUpdated(id): id
+        case let .memoryUpdated(id, _): id
         }
     }
 
     static func rows(for entries: [AidenBotSessionEntry]) -> [Self] {
         var rows: [Self] = []
         for entry in entries {
-            if case let .memoryUpdate(id, _) = entry {
-                if case .memoryUpdated = rows.last { continue }
-                rows.append(.memoryUpdated(id: id))
+            if case let .memoryUpdate(id, _, text) = entry {
+                let saved = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if case let .memoryUpdated(firstId, texts) = rows.last {
+                    guard !saved.isEmpty, !texts.contains(saved) else { continue }
+                    rows[rows.count - 1] = .memoryUpdated(id: firstId, texts: texts + [saved])
+                } else {
+                    rows.append(.memoryUpdated(id: id, texts: saved.isEmpty ? [] : [saved]))
+                }
             } else {
                 rows.append(.entry(entry))
             }
         }
         return rows
+    }
+
+    /// The line a memory row reads: "Saved to memory: no mushrooms", or just
+    /// "Saved to memory" when an older Mac sent no text.
+    static func memoryLine(_ texts: [String]) -> String {
+        guard !texts.isEmpty else { return AidenBotSessionCopy.memoryUpdated }
+        return "\(AidenBotSessionCopy.memoryUpdated): \(texts.joined(separator: ", "))"
     }
 }
 
@@ -1285,6 +1307,15 @@ final class AidenBotSessionModel {
     @ObservationIgnored private let speech: (any AidenMacSpeechTransport)?
 
     private(set) var entries: [AidenBotSessionEntry] = []
+    /// The Mac holds messages older than `entries`: its snapshot said so, or
+    /// the rolling window has since dropped the oldest.
+    private(set) var hasOlderEntries = false
+    /// When the conversation began: its first dated message, while `entries`
+    /// still reaches back to it. Nil once older messages are out of view, so
+    /// the chat never names a later message's time as the start.
+    var conversationStartedAt: Date? {
+        hasOlderEntries ? nil : AidenBotIntroCopy.startedAt(entries)
+    }
     /// The streamed answer so far, as the Mac last sent it.
     private(set) var partial: String? {
         didSet { if partial != oldValue { pacePartialReveal() } }
@@ -1490,6 +1521,7 @@ final class AidenBotSessionModel {
         self.now = now
         if let cacheKey {
             entries = cache.transcript(for: cacheKey) ?? []
+            hasOlderEntries = cache.transcriptHasOlder(for: cacheKey)
             let now = now()
             outbox = cache.adoptOutbox(for: cacheKey, owner: ObjectIdentifier(self)).map { Self.adopted($0, now: now) }
         }
@@ -1838,6 +1870,7 @@ final class AidenBotSessionModel {
                 entries.append(entry)
                 if entries.count > AidenBotSessionWire.maxEntries {
                     entries.removeFirst(entries.count - AidenBotSessionWire.maxEntries)
+                    hasOlderEntries = true
                 }
                 // A new assistant answer replaces the streamed partial. Other
                 // entries leave it alone; the host clears it with `partial ""`.
@@ -1962,6 +1995,7 @@ final class AidenBotSessionModel {
         epoch = session.epoch
         seq = session.seq
         entries = session.entries
+        hasOlderEntries = session.hasOlder
         partial = session.partial.flatMap { $0.isEmpty ? nil : $0 }
         // A snapshot is the state to show now, not new text to reveal.
         revealPartialNow()
@@ -2089,7 +2123,7 @@ final class AidenBotSessionModel {
 
     private func storeTranscript() {
         guard let cacheKey, isOwnerLive() else { return }
-        cache.store(entries, for: cacheKey)
+        cache.store(entries, for: cacheKey, hasOlder: hasOlderEntries)
     }
 
     // MARK: The outbox
@@ -2337,12 +2371,13 @@ final class AidenBotSessionModel {
         )
     }
 
-    /// 401 or 403, or a pairing that's gone: this phone no longer reaches this Bot.
+    /// The pairing itself is gone: a revoked credential, a missing one, or another
+    /// installation now active. Only this discards what waited to go to the Bot.
     private static func isAccessLoss(_ error: Error) -> Bool {
         guard let error = error as? AidenRemoteClientError else { return false }
         switch error {
-        case let .server(status, _), let .unexpectedStatus(status):
-            return status == 401 || status == 403
+        case .server:
+            return error.isCredentialRevoked
         case .missingCredential, .installationChanged:
             return true
         default:

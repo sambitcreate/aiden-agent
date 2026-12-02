@@ -388,6 +388,17 @@ final class AidenBotSpritePoseTests: XCTestCase {
         XCTAssertEqual(AidenBotSpritePose(state: .reading, elapsed: 0.3).opacity(of: .body, x: 4, y: 1), 1)
     }
 
+    /// In a tab kept built but hidden the sprite draws where its clock has got
+    /// to and then asks for nothing more, whatever the state.
+    func testAPausedScheduleDrawsOnceAndStops() {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        let from = start.addingTimeInterval(4.37)
+        for state in AidenBotAvatarState.allCases {
+            let schedule = AidenBotSpriteSchedule(start: start, steps: AidenBotSpriteSteps(state), isPaused: true)
+            XCTAssertEqual(Array(schedule.entries(from: from, mode: .normal).prefix(5)), [from], "\(state)")
+        }
+    }
+
     /// The timeline wakes only at step edges: between two wakes the pose never
     /// changes, so nothing is missed and no frame is drawn for nothing.
     func testTheScheduleWakesAtEveryStep() {
