@@ -232,7 +232,7 @@ test("an eligible Calendar watch supports preview, editing, pause, same-request 
   await page.screenshot({ path: test.info().outputPath("calendar-watch-saved.png"), fullPage: true });
   await group.getByRole("button", { name: "Remove watch Team agenda" }).click();
   expect((await snapshot()).removals).toHaveLength(0);
-  await group.getByRole("button", { name: "Remove watch", exact: true }).click();
+  await page.getByRole("alertdialog", { name: "Remove this watch?", exact: true }).getByRole("button", { name: "Remove watch", exact: true }).click();
   await expect(group.getByText("No connected-app watches", { exact: true })).toBeVisible();
   const removed = await snapshot();
   expect(removed.removals).toHaveLength(1);

@@ -315,21 +315,29 @@ test("ListSearchField updates value, clears, and returns focus to the input", ()
   render(
     <Controlled initial="">
       {(value, set) => (
-        <ListSearchField noun="skills" value={value} onChange={set} inputRef={inputRef} fullWidth clearable />
+        <ListSearchField
+          noun="skills"
+          value={value}
+          onChange={set}
+          inputRef={inputRef}
+          fullWidth
+          clearable
+          clearLabel="Clear skill search"
+        />
       )}
     </Controlled>,
   );
   const input = screen.getByRole("searchbox", { name: "Search skills" }) as HTMLInputElement;
   assert.equal(inputRef.current, input);
-  assert.equal(screen.queryByRole("button", { name: "Clear skills search" }), null);
+  assert.equal(screen.queryByRole("button", { name: "Clear skill search" }), null);
   fireEvent.change(input, { target: { value: "review" } });
   assert.equal(input.value, "review");
-  const clearButton = screen.getByRole("button", { name: "Clear skills search" });
+  const clearButton = screen.getByRole("button", { name: "Clear skill search" });
   act(() => clearButton.focus());
   assert.equal(document.activeElement, clearButton);
   fireEvent.click(clearButton);
   assert.equal(input.value, "");
-  assert.equal(screen.queryByRole("button", { name: "Clear skills search" }), null);
+  assert.equal(screen.queryByRole("button", { name: "Clear skill search" }), null);
   assert.equal(document.activeElement, input);
 });
 

@@ -575,6 +575,7 @@ export function ScheduledTasksView() {
                     placeholder="Search scheduled tasks"
                     fullWidth
                     clearable
+                    clearLabel="Clear scheduled task search"
                     inputRef={searchInputRef}
                   />
                 </div>

@@ -648,7 +648,7 @@ function LayersTab({ doc, selection, onSelect, update, reorder, step }: DesignSi
             aria-label={`${frame.hidden ? "Show" : "Hide"} ${name}`}
             aria-pressed={frame.hidden === true}
             title={frame.hidden ? "Show" : "Hide"}
-            className={cn(!frame.hidden && "hidden group-hover/layer:flex group-focus-within/layer:flex")}
+            className={cn(!frame.hidden && "opacity-0 group-hover/layer:opacity-100 group-focus-within/layer:opacity-100 focus-visible:opacity-100")}
             onClick={() => update(frame.id, { hidden: frame.hidden ? undefined : true }, { record: true })}
           >
             {frame.hidden ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
@@ -660,7 +660,7 @@ function LayersTab({ doc, selection, onSelect, update, reorder, step }: DesignSi
             aria-label={`${frame.locked ? "Unlock" : "Lock"} ${name}`}
             aria-pressed={frame.locked === true}
             title={frame.locked ? "Unlock" : "Lock"}
-            className={cn(!frame.locked && "hidden group-hover/layer:flex group-focus-within/layer:flex")}
+            className={cn(!frame.locked && "opacity-0 group-hover/layer:opacity-100 group-focus-within/layer:opacity-100 focus-visible:opacity-100")}
             onClick={() => update(frame.id, { locked: frame.locked ? undefined : true }, { record: true })}
           >
             {frame.locked ? <Lock aria-hidden /> : <LockOpen aria-hidden />}
@@ -673,7 +673,7 @@ function LayersTab({ doc, selection, onSelect, update, reorder, step }: DesignSi
             aria-label={`Move ${name}`}
             aria-keyshortcuts="Space ArrowUp ArrowDown Home End Escape"
             title="Drag, or press Space and the arrow keys, to reorder"
-            className="hidden cursor-grab group-hover/layer:flex group-focus-within/layer:flex data-reorder-held:flex data-reorder-held:bg-list-selection"
+            className="cursor-grab opacity-0 group-hover/layer:opacity-100 group-focus-within/layer:opacity-100 focus-visible:opacity-100 data-reorder-held:bg-list-selection data-reorder-held:opacity-100"
             {...keyboard.handleProps(frame.id)}
           >
             <GripVertical aria-hidden />

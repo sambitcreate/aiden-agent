@@ -16,6 +16,8 @@ export interface ListSearchFieldProps {
   fullWidth?: boolean;
   /** Show a quiet clear button when `value` is non-empty. */
   clearable?: boolean;
+  /** Override the accessible clear button name (defaults to `Clear ${noun} search`). */
+  clearLabel?: string;
   className?: string;
   inputRef?: React.Ref<HTMLInputElement>;
 }
@@ -29,6 +31,7 @@ export function ListSearchField({
   ariaLabel,
   fullWidth = false,
   clearable = false,
+  clearLabel,
   className,
   inputRef,
 }: ListSearchFieldProps) {
@@ -79,7 +82,7 @@ export function ListSearchField({
         <button
           type="button"
           data-shape="circle"
-          aria-label={`Clear ${noun} search`}
+          aria-label={clearLabel ?? `Clear ${noun} search`}
           onClick={() => {
             onChange("");
             localInputRef.current?.focus();
