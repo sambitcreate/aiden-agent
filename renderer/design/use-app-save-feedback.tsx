@@ -56,6 +56,8 @@ type Save = {
   from: number;
   until: number;
   counted: string[];
+  /** When the first counted frame signal landed, so an earlier save window that picks up a page action's HMR stays quiet too. */
+  countedAt: number | null;
   saved: DesignAppSaved;
   toast: ReturnType<typeof setTimeout> | null;
   done: ReturnType<typeof setTimeout> | null;
@@ -146,8 +148,13 @@ export function useAppSaveFeedback(input: {
         return !failed;
       });
       if (counted.length === 0) return;
-      // M1: a page action's own write keeps its dots, not the toast.
-      if (pageActionWrote(save.saved.workspaceId, save.saved.appRoot, save.at)) return;
+      // M1: a page action's own write keeps its dots, not the toast — including when an earlier
+      // save's 5 s window (e.g. from writing direction files right before Adopt) picks up the action's HMR.
+      const suppressed =
+        pageActionWrote(save.saved.workspaceId, save.saved.appRoot, save.at) ||
+        (save.countedAt !== null && pageActionWrote(save.saved.workspaceId, save.saved.appRoot, save.countedAt)) ||
+        pageActionWrote(save.saved.workspaceId, save.saved.appRoot, clock());
+      if (suppressed) return;
       toast(<SavedToast saved={save.saved} frames={counted.length} />, {
         id: `design-app-saved:${save.saved.workspaceId}`,
         action: { label: "Show", onClick: () => latest.current.fit(counted) },
@@ -164,7 +171,10 @@ export function useAppSaveFeedback(input: {
       save.counted.push(frameId);
       markFrameCounted(frameId, at);
       markFrameUpdated(frameId);
-      if (save.counted.length === 1) save.toast = setTimeout(() => showToast(save), APP_SAVE_TOAST_DELAY_MS);
+      if (save.counted.length === 1) {
+        save.countedAt = at;
+        save.toast = setTimeout(() => showToast(save), APP_SAVE_TOAST_DELAY_MS);
+      }
     };
 
     const offSignal = onFrameSignal((frameId, at) => {
@@ -188,7 +198,7 @@ export function useAppSaveFeedback(input: {
           .map((frame) => frame.id),
       );
       if (frames.size === 0) return;
-      const save: Save = { frames, at, from: at - lookBack, until: at + APP_SAVE_WINDOW_MS, counted: [], saved, toast: null, done: null };
+      const save: Save = { frames, at, from: at - lookBack, until: at + APP_SAVE_WINDOW_MS, counted: [], countedAt: null, saved, toast: null, done: null };
       saves.add(save);
       // The save stays until its frames' replies are in, and its toast, if one is waiting, has shown.
       save.done = setTimeout(() => {

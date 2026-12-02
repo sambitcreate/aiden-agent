@@ -301,6 +301,36 @@ test("5c round 1 (M1): a save inside a page action's write window marks its fram
   await waitFor(() => assert.ok(toastText().some((text) => /App\.tsx saved · 1 frame updated/u.test(text))));
 });
 
+test("an earlier save window that picks up a page action's HMR marks the frame but stays quiet instead of stacking over Adopt's toast", async () => {
+  stand("f1", null);
+  stand("f2", null);
+  render(
+    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: true }}>
+      <Feedback frames={[frame("f1")]} live={["f1"]} fit={() => undefined} />
+      <Feedback workspaceId="ws-2" frames={[frame("f2")]} live={["f2"]} fit={() => undefined} />
+      <Toaster />
+    </AppCapabilitiesProvider>,
+  );
+  // Prior 2-file save (e.g. writing directions) lands before Adopt and has not updated /pricing yet.
+  save({ own: { name: "pricing-v2.tsx", count: 2 } });
+  // Within the prior save's 5 s window, Adopt starts and triggers HMR on /pricing.
+  clock += 1000;
+  notePageActionWrite("ws-1", ".", clock, clock + 5000);
+  act(() => {
+    clock += 50;
+    noteFrameSignal("f1", "hmr", clock);
+  });
+  // Another workspace's save toasts on the same 600 ms timer, proving f1's toast window elapsed cleanly.
+  save({ workspaceId: "ws-2" });
+  act(() => {
+    clock += 10;
+    noteFrameSignal("f2", "hmr", clock);
+  });
+  await waitFor(() => assert.match(toastText()[0] ?? "", /Updated 1 frame(?!s)/u));
+  assert.equal(toastText().length, 1, "the earlier save must not toast over Adopt's toast");
+  assert.equal(frameFeedback("f1").updated, true, "the frame still gets its updated dot");
+});
+
 test("Show fits exactly the counted frames", async () => {
   stand("f1", null);
   stand("f2", false);
