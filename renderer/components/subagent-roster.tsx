@@ -21,8 +21,9 @@ import {
   type SubagentRunView,
   type SubagentRunViewState,
 } from "../lib/subagent-view-state";
-import { subagentPendingQuestion } from "../shared/subagent-runs";
+import { subagentPendingQuestion, subagentRunUsageTotalTokens } from "../shared/subagent-runs";
 import { subagentModelDisplay } from "../lib/subagent-panel-state";
+import { formatSubagentUsageSummaryLine } from "../lib/subagent-usage-format";
 import { SubagentMark, subagentStateLabel } from "./subagent-chips";
 import { Text } from "./ui";
 
@@ -172,6 +173,20 @@ function RosterNode({
                 data-subagent-model={run.runId}
               >
                 {recordedModelLine}
+              </Text>
+            ) : null}
+            {run.snapshot?.version === 2 &&
+            run.snapshot.usage &&
+            subagentRunUsageTotalTokens(run.snapshot.usage) > 0 ? (
+              <Text
+                as="span"
+                variant="small"
+                color="tertiary"
+                truncate
+                className="mt-0.5 block tabular-nums"
+                data-subagent-usage={run.runId}
+              >
+                {formatSubagentUsageSummaryLine(run.snapshot.usage)}
               </Text>
             ) : null}
           </span>

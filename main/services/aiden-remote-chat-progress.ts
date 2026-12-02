@@ -5,8 +5,10 @@ import {
   consumeTrustedSubagentRunSnapshotList,
   isSafeCustomSubagentName,
   parseSubagentRunSnapshot,
+  parseSubagentRunUsageSummaryV2,
   type SubagentRunSnapshot,
 } from "../../renderer/shared/subagent-runs.js";
+import { isGenerationThinkingLevel } from "../../renderer/shared/generation-thinking.js";
 import {
   sanitizeSubagentEscalationOption,
   sanitizeSubagentEscalationSummary,
@@ -35,6 +37,7 @@ export interface AgentRosterProjectionOptions {
   includeQuestions?: boolean;
   includeAcceptance?: boolean;
   includeCustomAgents?: boolean;
+  includeUsage?: boolean;
 }
 
 interface ProgressChat {
@@ -251,7 +254,8 @@ export class AidenRemoteChatProgressService {
     const includeQuestions = options?.includeQuestions === true;
     const includeAcceptance = options?.includeAcceptance === true;
     const includeCustomAgents = options?.includeCustomAgents === true;
-    const versionSuffix = `${includeWorktrees ? ":worktrees" : ""}${includeBackground ? ":background" : ""}${includeQuestions ? ":questions" : ""}${includeAcceptance ? ":acceptance" : ""}${includeCustomAgents ? ":custom-agents" : ""}`;
+    const includeUsage = options?.includeUsage === true;
+    const versionSuffix = `${includeWorktrees ? ":worktrees" : ""}${includeBackground ? ":background" : ""}${includeQuestions ? ":questions" : ""}${includeAcceptance ? ":acceptance" : ""}${includeCustomAgents ? ":custom-agents" : ""}${includeUsage ? ":usage" : ""}`;
     const versionKey = `agents:${chatId}:${turnId ?? "current"}${versionSuffix}`;
     const ticket = this.ports.events.revision(chatId);
     const chat = await this.ports.authorize(deviceId, chatId, "agents:read");
@@ -445,6 +449,27 @@ export class AidenRemoteChatProgressService {
         // Revision 76 (`agents:custom-v1`): bounded sanitized custom agent slug (zero host paths/prompts).
         ...(includeCustomAgents && run.version === 2 && isSafeCustomSubagentName(run.agentName)
           ? { agentName: run.agentName }
+          : {}),
+        // Revision 77 (`agents:usage-v1`): bounded sanitized modelLabel, effort, and numeric usage.
+        ...(includeUsage
+          ? (() => {
+              const rawLabel = sanitizeSubagentSnapshotText(run.modelId)
+                .replace(/[\r\n]+/gu, " ")
+                .trim();
+              const modelLabel = rawLabel ? boundedUnicodePrefix(rawLabel, 120).trim() : undefined;
+              const effort = isGenerationThinkingLevel(run.thinkingLevel)
+                ? run.thinkingLevel
+                : undefined;
+              const usage =
+                run.version === 2 && run.usage !== undefined
+                  ? parseSubagentRunUsageSummaryV2(run.usage)
+                  : undefined;
+              return {
+                ...(modelLabel ? { modelLabel } : {}),
+                ...(effort ? { effort } : {}),
+                ...(usage ? { usage } : {}),
+              };
+            })()
           : {}),
       };
     });
@@ -979,6 +1004,7 @@ export class AidenRemoteChatProgressService {
                 includeQuestions: grants.has("agents:questions-v1"),
                 includeAcceptance: grants.has("agents:acceptance-v1"),
                 includeCustomAgents: grants.has("agents:custom-v1"),
+                includeUsage: grants.has("agents:usage-v1"),
               }),
             );
           if (observesControls) await this.authorizeControls(deviceId, chatId);

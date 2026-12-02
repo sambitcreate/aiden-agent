@@ -26,6 +26,8 @@ export const SUBAGENT_LSP_PREPASS_FEATURE_FLAG =
   "AIDEN_SUBAGENT_LSP_PREPASS_ENABLED";
 export const SUBAGENT_CUSTOM_AGENTS_FEATURE_FLAG =
   "AIDEN_SUBAGENT_CUSTOM_AGENTS_ENABLED";
+export const SUBAGENT_RESPONSE_MODEL_VERIFY_FEATURE_FLAG =
+  "AIDEN_SUBAGENT_RESPONSE_MODEL_VERIFY";
 export const SUBAGENT_HISTORY_DISABLED_ERROR =
   "Subagent history is unavailable while subagents are disabled.";
 
@@ -173,6 +175,16 @@ export function subagentCustomAgentsEnabled(
   return (
     subagentV2Enabled(environment) &&
     environment[SUBAGENT_CUSTOM_AGENTS_FEATURE_FLAG]?.trim() !== "0"
+  );
+}
+
+/** Independent default-on rollback for strict provider response-model ID verification (Slice C3). */
+export function subagentResponseModelVerifyEnabled(
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return (
+    subagentV2Enabled(environment) &&
+    environment[SUBAGENT_RESPONSE_MODEL_VERIFY_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 

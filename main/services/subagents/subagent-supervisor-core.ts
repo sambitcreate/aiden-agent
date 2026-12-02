@@ -370,6 +370,8 @@ export interface SubagentSupervisorInput {
    * parent runtime. It never sees or changes capabilities or approvals.
    */
   selectChildModel?: SubagentChildModelResolver<ResolvedModelRuntime>;
+  /** Optional strict response-model ID verification configuration (Slice C3). */
+  responseModelVerification?: RunSubagentChildInput["responseModelVerification"];
   /** Requestable models and efforts advertised on nested subagent tools. */
   modelOptions?: SubagentModelToolOptions;
   projector?: SubagentEventProjector;
@@ -935,6 +937,7 @@ export class SubagentSupervisor {
         select(
           {
             role: task.role,
+            ...(task.agent === undefined ? {} : { customAgentName: task.agent }),
             ...(task.model === undefined ? {} : { model: task.model }),
             ...(task.effort === undefined ? {} : { effort: task.effort }),
           },
@@ -1202,6 +1205,9 @@ export class SubagentSupervisor {
                   },
                   runtime: childModels[index]?.runtime ?? this.input.runtime,
                   transformRuntime: this.input.transformRuntime,
+                  ...(this.input.responseModelVerification
+                    ? { responseModelVerification: this.input.responseModelVerification }
+                    : {}),
                   thinkingLevel: authority.thinkingLevel,
                   compactionEngine: this.input.compactionEngine,
                   compactionModelOverrides: this.input.compactionModelOverrides,
@@ -2071,6 +2077,9 @@ export class SubagentSupervisor {
               groupId,
               runtime: childModels[index]?.runtime ?? this.input.runtime,
               transformRuntime: this.input.transformRuntime,
+              ...(this.input.responseModelVerification
+                ? { responseModelVerification: this.input.responseModelVerification }
+                : {}),
               thinkingLevel:
                 childModels[index]?.selection.effort ?? this.input.thinkingLevel,
               compactionEngine: this.input.compactionEngine,

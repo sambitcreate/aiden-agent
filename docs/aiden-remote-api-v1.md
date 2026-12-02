@@ -1689,6 +1689,16 @@ Contract revision 76 (`AIDEN_REMOTE_AGENT_CUSTOM_CONTRACT_REVISION`) lets paired
 
 **Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `agentCustom` (`capability: "agents:custom-v1"`, and a ready `agentRoster` carrying `agentName: "security-auditor"`). Both iOS (`AidenRemoteChatAgent.agentName`) and Android (`AidenChatAgent.agentName`) negotiate `agents:custom-v1` alone and decode the shared fixture strictly.
 
+## Delegated agent model, effort, and usage, revision 77 (`agents:usage-v1`)
+
+Contract revision 77 (`AIDEN_REMOTE_AGENT_USAGE_CONTRACT_REVISION`) lets paired devices display a delegated agent's sanitized model display label (`modelLabel`), reasoning effort (`effort`), and cumulative numeric token, cache, and estimated USD cost summary (`usage`).
+
+**Negotiation.** Desktop hosts and `aiden serve` hosts that support `agents:read` list `agents:usage-v1` in `serverCapabilities` for progress-capable devices and accept `POST /device/capabilities {accepts: ["agents:usage-v1"]}` (display-only; grants no authority of its own, never issued at pairing, no `/server` feature token). Devices ask for it alone so hosts older than revision 77 do not reject other capabilities.
+
+**Projection & rev <= 76 isolation.** `GET /chats/{chatId}/agents`, control/answer responses, and `agents_update` SSE frames include optional `modelLabel` (single-line sanitized string, 1–120 chars), `effort` (`off | low | medium | high | xhigh | max`), and `usage` (`{inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, turns, estimatedCostUsd?}`, strictly non-negative numeric keys) **only** when the authenticated device holds both `agents:read` and `agents:usage-v1`. Devices without `agents:usage-v1` keep independent version cache keys (`:usage` suffix isolation) and never receive `modelLabel`, `effort`, or `usage` (preserving closed revision-<=76 decoders). Local response-model aliases (`modelResponseAliases`) and `modelScope` policies are forbidden wire keys and never cross the Remote boundary.
+
+**Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `agentUsage` (`capability: "agents:usage-v1"`, and a ready `agentRoster` carrying `modelLabel`, `effort`, and `usage`). Both iOS (`AidenRemoteChatAgent.{modelLabel,effort,usage}`) and Android (`AidenChatAgent.{modelLabel,effort,usage}`) negotiate `agents:usage-v1` alone and decode the shared fixture strictly.
+
 
 
 

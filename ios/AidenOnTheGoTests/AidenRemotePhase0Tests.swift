@@ -171,7 +171,7 @@ final class AidenRemotePhase0Tests: XCTestCase {
             from: data
         )
 
-        XCTAssertEqual(fixture.contractRevision, 76)
+        XCTAssertEqual(fixture.contractRevision, 77)
         XCTAssertEqual(fixture.streamRecovery?.capability, .streamSnapshotReasons)
         XCTAssertEqual(fixture.streamRecovery?.gapEvents.first?.payload?.reason, .gap)
         XCTAssertNil(fixture.streamRecovery?.legacyGapSnapshot.payload?.reason)
@@ -2017,7 +2017,7 @@ final class AidenRemotePhase0Tests: XCTestCase {
         let url = try XCTUnwrap(sharedContractFixtureURL)
         let data = try Data(contentsOf: url)
         let fixture = try AidenRemoteJSONDecoder.decode(AidenRemoteContractFixture.self, from: data)
-        XCTAssertEqual(fixture.contractRevision, 76)
+        XCTAssertEqual(fixture.contractRevision, 77)
         let recovery = try XCTUnwrap(fixture.streamRecovery)
         XCTAssertEqual(recovery.capability, .streamSnapshotReasons)
         XCTAssertEqual(recovery.gapEvents.map(\.sequence), [4097, 4098, 4099])
@@ -2174,6 +2174,38 @@ final class AidenRemotePhase0Tests: XCTestCase {
         var mutatedRoster = try XCTUnwrap(section["agentRoster"] as? [String: Any])
         var agents = try XCTUnwrap(mutatedRoster["agents"] as? [[String: Any]])
         agents[0]["agentName"] = "/Users/alice/.aiden/agents/evil.md"
+        mutatedRoster["agents"] = agents
+        let badData = try JSONSerialization.data(withJSONObject: mutatedRoster)
+        XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenRemoteChatAgentRoster.self, from: badData))
+    }
+
+    func testAgentUsageDecodesSharedFixtureAndRejectsInvalidUsage() throws {
+        let url = try XCTUnwrap(sharedContractFixtureURL)
+        let data = try Data(contentsOf: url)
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let section = try XCTUnwrap(raw["agentUsage"] as? [String: Any])
+        XCTAssertEqual(section["capability"] as? String, "agents:usage-v1")
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsUsageV1))
+        XCTAssertTrue(AidenRemoteProtocol.forbiddenWireKeys.contains("modelResponseAliases"))
+        XCTAssertTrue(AidenRemoteProtocol.forbiddenWireKeys.contains("modelScope"))
+        let rosterData = try JSONSerialization.data(withJSONObject: try XCTUnwrap(section["agentRoster"]))
+        let roster = try AidenRemoteJSONDecoder.decode(AidenRemoteChatAgentRoster.self, from: rosterData)
+        XCTAssertEqual(roster.availability, .ready)
+        let agent = try XCTUnwrap(roster.agents.first)
+        XCTAssertEqual(agent.modelLabel, "Claude Sonnet 4.6")
+        XCTAssertEqual(agent.effort, .high)
+        XCTAssertEqual(agent.usage?.inputTokens, 4200)
+        XCTAssertEqual(agent.usage?.outputTokens, 1200)
+        XCTAssertEqual(agent.usage?.cacheReadTokens, 8400)
+        XCTAssertEqual(agent.usage?.cacheWriteTokens, 400)
+        XCTAssertEqual(agent.usage?.turns, 3)
+        XCTAssertEqual(agent.usage?.estimatedCostUsd, 0.0215)
+
+        var mutatedRoster = try XCTUnwrap(section["agentRoster"] as? [String: Any])
+        var agents = try XCTUnwrap(mutatedRoster["agents"] as? [[String: Any]])
+        var usage = try XCTUnwrap(agents[0]["usage"] as? [String: Any])
+        usage["estimatedCostUsd"] = -1.0
+        agents[0]["usage"] = usage
         mutatedRoster["agents"] = agents
         let badData = try JSONSerialization.data(withJSONObject: mutatedRoster)
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenRemoteChatAgentRoster.self, from: badData))

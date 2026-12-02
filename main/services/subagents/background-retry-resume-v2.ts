@@ -14,6 +14,7 @@ import {
   isSubagentRunStateTerminal,
   type SubagentRunSnapshotV2,
 } from "../../../renderer/shared/subagent-runs.js";
+import { isGenerationThinkingLevel } from "../../../renderer/shared/generation-thinking.js";
 import { sanitizeSubagentSnapshotText } from "../../../renderer/shared/subagent-safe-text.js";
 import { persistedChatWorkspaceId } from "../chat-workspace-authority.js";
 import type { ResolvedModelRuntime } from "../model-runtime-core.js";
@@ -103,6 +104,9 @@ export interface BackgroundRetryResumeDependencies {
     runId: string,
     scope: { readonly chatId: string; readonly workspaceId: string },
   ) => { readonly spec?: SubagentAcceptanceSpec; readonly policyDigest: string } | undefined;
+  readonly resolveResponseModelVerification?: () =>
+    | Promise<import("./subagent-child-runner.js").RunSubagentChildInput["responseModelVerification"]>
+    | import("./subagent-child-runner.js").RunSubagentChildInput["responseModelVerification"];
   readonly now?: () => number;
   readonly randomUUID?: () => string;
 }
@@ -479,12 +483,18 @@ export function createBackgroundRetryResumeAdapter(
         startedAt: issuedAt,
         updatedAt: issuedAt,
         modelId: runtime.model.id,
+        providerId: runtime.provider.id,
+        ...(isGenerationThinkingLevel(thinkingLevel) ? { thinkingLevel } : {}),
         turns: 0,
         tools: 0,
         tokens: 0,
         warnings: [],
         ...(allocated ? { worktreeSummary: allocated.summary } : {}),
       };
+
+      const responseModelVerification = dependencies.resolveResponseModelVerification
+        ? await dependencies.resolveResponseModelVerification()
+        : undefined;
 
       await dependencies.launch({
         prepared: {
@@ -499,6 +509,7 @@ export function createBackgroundRetryResumeAdapter(
         execution: {
           runtime,
           thinkingLevel,
+          ...(responseModelVerification ? { responseModelVerification } : {}),
           workspaceRoot: effectiveRoot,
           permission: workspace.permission,
           inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,

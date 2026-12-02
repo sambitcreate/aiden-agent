@@ -111,6 +111,22 @@ export {
 } from "../../../main/services/subagents/agent-discovery.js";
 export { createSubagentAgentsService } from "../../../main/services/subagents/subagent-agents-service.js";
 export {
+  parseSubagentModelResponseAliasesStrict,
+  SubagentModelVerificationError,
+  verifySubagentResponseModel,
+} from "../../../main/services/subagents/subagent-model-verification.js";
+export {
+  finalizeSubagentModel,
+  matchesModelScopeGlob,
+  parseSubagentModelSettings,
+  parseSubagentModelSettingsStrict,
+  planSubagentModel,
+} from "../../../main/services/subagents/subagent-model-selection.js";
+export {
+  accumulateSubagentRunUsage,
+  parseSubagentRunUsageSummaryV2,
+} from "../../../renderer/shared/subagent-runs.js";
+export {
   addProtectedAgentConfigRoots,
   isProtectedAgentConfigPath,
   setProtectedAgentConfigRoots,

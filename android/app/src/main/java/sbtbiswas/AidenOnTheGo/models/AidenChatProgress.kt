@@ -160,6 +160,26 @@ data class AidenChatAgentQuestion(
  * never renders them because they can contain private child-run text.
  */
 @Serializable
+enum class AidenChatAgentEffort {
+    @SerialName("off") OFF,
+    @SerialName("low") LOW,
+    @SerialName("medium") MEDIUM,
+    @SerialName("high") HIGH,
+    @SerialName("xhigh") XHIGH,
+    @SerialName("max") MAX
+}
+
+@Serializable
+data class AidenChatAgentUsage(
+    val inputTokens: Long,
+    val outputTokens: Long,
+    val cacheReadTokens: Long,
+    val cacheWriteTokens: Long,
+    val turns: Long,
+    val estimatedCostUsd: Double? = null
+)
+
+@Serializable
 data class AidenChatAgent(
     val agentId: String,
     val parentAgentId: String? = null,
@@ -185,7 +205,10 @@ data class AidenChatAgent(
     val execution: AidenChatAgentExecution? = null,
     val pendingQuestion: AidenChatAgentQuestion? = null,
     val acceptanceStatus: AidenChatAgentAcceptanceStatus? = null,
-    val agentName: String? = null
+    val agentName: String? = null,
+    val modelLabel: String? = null,
+    val effort: AidenChatAgentEffort? = null,
+    val usage: AidenChatAgentUsage? = null
 ) {
     val isTerminal: Boolean
         get() = state in setOf(
@@ -556,9 +579,38 @@ object AidenChatProgressCodec {
         )
     }
 
+    private fun parseAgentUsage(element: JsonElement, label: String): AidenChatAgentUsage {
+        val obj = element.asObject(label)
+        assertExactKeys(
+            obj,
+            setOf("inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "turns", "estimatedCostUsd"),
+            label
+        )
+        val inputTokens = obj.requiredNonNegativeLong("inputTokens", label)
+        val outputTokens = obj.requiredNonNegativeLong("outputTokens", label)
+        val cacheReadTokens = obj.requiredNonNegativeLong("cacheReadTokens", label)
+        val cacheWriteTokens = obj.requiredNonNegativeLong("cacheWriteTokens", label)
+        val turns = obj.requiredNonNegativeLong("turns", label)
+        val estimatedCostUsd = obj["estimatedCostUsd"]?.let { costElement ->
+            val costPrimitive = costElement as? JsonPrimitive ?: invalid("$label estimatedCostUsd")
+            if (costPrimitive.isString) invalid("$label estimatedCostUsd")
+            val parsed = costPrimitive.content.toDoubleOrNull() ?: invalid("$label estimatedCostUsd")
+            if (!parsed.isFinite() || parsed < 0.0) invalid("$label estimatedCostUsd")
+            parsed
+        }
+        return AidenChatAgentUsage(
+            inputTokens = inputTokens,
+            outputTokens = outputTokens,
+            cacheReadTokens = cacheReadTokens,
+            cacheWriteTokens = cacheWriteTokens,
+            turns = turns,
+            estimatedCostUsd = estimatedCostUsd
+        )
+    }
+
     private fun parseAgent(element: JsonElement, label: String): AidenChatAgent {
         val obj = element.asObject(label)
-        assertExactKeys(obj, setOf("agentId", "parentAgentId", "depth", "revision", "role", "label", "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt", "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings", "worktree", "execution", "pendingQuestion", "acceptanceStatus", "agentName"), label)
+        assertExactKeys(obj, setOf("agentId", "parentAgentId", "depth", "revision", "role", "label", "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt", "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings", "worktree", "execution", "pendingQuestion", "acceptanceStatus", "agentName", "modelLabel", "effort", "usage"), label)
         val agentId = obj.requiredIdentifier("agentId", label, identifierPattern, AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
         val parentAgentId = obj.optionalIdentifier("parentAgentId", label)
         val depth = obj.requiredInt("depth", label)
@@ -627,6 +679,21 @@ object AidenChatProgressCodec {
         val agentName = obj.optionalString("agentName", label, 64)?.also {
             if (!Regex("^[a-z0-9][a-z0-9_-]{0,63}$").matches(it)) invalid("$label agentName")
         }
+        val modelLabel = obj.optionalString("modelLabel", label, 120)?.also {
+            if (it.contains('\n') || it.contains('\r')) invalid("$label modelLabel")
+        }
+        val effort = obj.optionalString("effort", label, 16)?.let {
+            when (it) {
+                "off" -> AidenChatAgentEffort.OFF
+                "low" -> AidenChatAgentEffort.LOW
+                "medium" -> AidenChatAgentEffort.MEDIUM
+                "high" -> AidenChatAgentEffort.HIGH
+                "xhigh" -> AidenChatAgentEffort.XHIGH
+                "max" -> AidenChatAgentEffort.MAX
+                else -> invalid("$label effort")
+            }
+        }
+        val usage = obj["usage"]?.let { parseAgentUsage(it, "$label.usage") }
         return AidenChatAgent(
             agentId = agentId,
             parentAgentId = parentAgentId,
@@ -668,7 +735,10 @@ object AidenChatProgressCodec {
             execution = execution,
             pendingQuestion = pendingQuestion,
             acceptanceStatus = acceptanceStatus,
-            agentName = agentName
+            agentName = agentName,
+            modelLabel = modelLabel,
+            effort = effort,
+            usage = usage
         )
     }
 

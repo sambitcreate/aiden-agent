@@ -10568,7 +10568,8 @@
                 "agents:control-v1",
                 "agents:questions-v1",
                 "agents:acceptance-v1",
-                "agents:custom-v1"
+                "agents:custom-v1",
+                "agents:usage-v1"
               ]
             },
             "uniqueItems": true
@@ -10638,7 +10639,8 @@
                 "agents:control-v1",
                 "agents:questions-v1",
                 "agents:acceptance-v1",
-                "agents:custom-v1"
+                "agents:custom-v1",
+                "agents:usage-v1"
               ]
             },
             "uniqueItems": true
@@ -10811,7 +10813,8 @@
                 "agents:control-v1",
                 "agents:questions-v1",
                 "agents:acceptance-v1",
-                "agents:custom-v1"
+                "agents:custom-v1",
+                "agents:usage-v1"
               ]
             },
             "uniqueItems": true
@@ -10890,7 +10893,8 @@
                 "agents:control-v1",
                 "agents:questions-v1",
                 "agents:acceptance-v1",
-                "agents:custom-v1"
+                "agents:custom-v1",
+                "agents:usage-v1"
               ]
             },
             "uniqueItems": true
@@ -15022,6 +15026,62 @@
             "maxLength": 64,
             "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
             "description": "Contract revision 76 (agents:custom-v1): sanitized custom Markdown agent slug. Emitted only when the device holds both agents:read and agents:custom-v1; never contains host paths or prompt bodies."
+          },
+          "modelLabel": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Contract revision 77 (agents:usage-v1): sanitized single-line model display label. Emitted only when the device holds both agents:read and agents:usage-v1."
+          },
+          "effort": {
+            "type": "string",
+            "enum": [
+              "off",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "description": "Contract revision 77 (agents:usage-v1): reasoning effort level for the delegated agent. Emitted only when the device holds both agents:read and agents:usage-v1."
+          },
+          "usage": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "inputTokens",
+              "outputTokens",
+              "cacheReadTokens",
+              "cacheWriteTokens",
+              "turns"
+            ],
+            "properties": {
+              "inputTokens": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "outputTokens": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "cacheReadTokens": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "cacheWriteTokens": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "turns": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "estimatedCostUsd": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "description": "Contract revision 77 (agents:usage-v1): cumulative numeric token, cache, turn, and optional estimated USD cost summary for the delegated agent. Emitted only when the device holds both agents:read and agents:usage-v1."
           }
         },
         "allOf": [

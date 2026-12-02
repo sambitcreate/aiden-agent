@@ -12,7 +12,7 @@ import type { LocalSpeechState } from "../shared/local-speech-state";
 import { invoke, onNotification } from "./ipc-bridge";
 
 export type SettingsPatch = Partial<
-  Omit<AppSettings, "voiceProvider" | "agentSlider" | "lastThinkingLevel">
+  Omit<AppSettings, "voiceProvider" | "agentSlider" | "subagentModels" | "lastThinkingLevel">
 > & {
   voiceProvider?: VoiceProvider | null;
   /** `null` clears the new-chat model's level. */
@@ -33,6 +33,12 @@ export const settingsApi = {
    */
   setAgentSlider: (slider: NonNullable<AppSettings["agentSlider"]> | null) =>
     invoke<AppSettings>("settings:setAgentSlider", slider),
+  /**
+   * Replace subagent model defaults, scope, and response-model verification
+   * settings (`null` clears them). Validated strictly in main.
+   */
+  setSubagentModels: (value: NonNullable<AppSettings["subagentModels"]> | null) =>
+    invoke<AppSettings>("settings:setSubagentModels", value),
   /**
    * Save a first-run slider only while config.json holds none (a malformed
    * hand edit counts as one and is kept). Resolves to the current settings.

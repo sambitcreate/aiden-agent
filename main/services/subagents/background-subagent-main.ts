@@ -18,9 +18,11 @@ import {
   subagentAcceptanceGatesEnabled,
   subagentChildShellEnabled,
   subagentChildWriteEnabled,
+  subagentResponseModelVerifyEnabled,
   subagentStructuredOutputEnabled,
   subagentWorktreeEnabled,
 } from "./feature-flag.js";
+import { parseSubagentModelSettings } from "./subagent-model-selection.js";
 import {
   cloneSubagentContextMessages,
   createFreshSubagentContext,
@@ -94,6 +96,19 @@ export const subagentEscalationRegistryMain = new SubagentEscalationRegistryV2({
   },
 });
 
+async function resolveLiveResponseModelVerification() {
+  const settings = await configStore.getSettings().catch(() => undefined);
+  const subagentModels = parseSubagentModelSettings(settings?.subagentModels);
+  return {
+    enabled:
+      subagentResponseModelVerifyEnabled() &&
+      subagentModels?.verifyResponseModel !== false,
+    ...(subagentModels?.modelResponseAliases
+      ? { aliases: subagentModels.modelResponseAliases }
+      : {}),
+  };
+}
+
 const backgroundRetryResumeMain = createBackgroundRetryResumeAdapter({
   getChat: (chatId) => chatStore.get(chatId),
   getWorkspace: (workspaceId) => configStore.getWorkspace(workspaceId),
@@ -122,6 +137,7 @@ const backgroundRetryResumeMain = createBackgroundRetryResumeAdapter({
   resolveOutputSchema: (runId, scope) => backgroundSubagentMain.getOutputSchemaForRun(runId, scope),
   resolveAcceptanceSpec: (runId, scope) =>
     backgroundSubagentMain.getAcceptanceSpecForRun(runId, scope),
+  resolveResponseModelVerification: resolveLiveResponseModelVerification,
 });
 
 /**
@@ -148,6 +164,7 @@ export const backgroundSubagentMain = createBackgroundSubagentRuntimeV2({
       chatId: input.authority.chatId,
       generationId: input.authority.generationId,
     });
+    const responseModelVerification = await resolveLiveResponseModelVerification();
     return runProductionSubagentChild({
       authority: {
         generationId: input.authority.generationId,
@@ -160,6 +177,7 @@ export const backgroundSubagentMain = createBackgroundSubagentRuntimeV2({
       groupId: `accept-review-${input.reviewerRunId}`,
       runtime: input.runtime,
       thinkingLevel: input.thinkingLevel,
+      responseModelVerification,
       workspaceRoot: input.workspaceRoot,
       // Reviewer role + read-only V2 authority lock writes/shell/web/MCP/delegation off;
       // "ask" exposes only the read tools in inheritedCeiling while respecting live access.
@@ -300,6 +318,7 @@ export function installBackgroundSubagentMainControls(): void {
       resolveRuntime: (providerId, modelId, chatId) =>
         resolveModelRuntime(providerId, modelId, undefined, chatId),
       runChild: runProductionSubagentChild,
+      resolveResponseModelVerification: resolveLiveResponseModelVerification,
       writeEnabled: subagentChildWriteEnabled,
       fileMutatorBinary: resolveSubagentFileMutatorBinary(),
       createTranscript: createSubagentTranscriptFactory(subagentTranscriptStore, {

@@ -830,7 +830,7 @@ test("background runtime integrates worktree isolation end-to-end: isolates chil
           role: "implementer",
           label: "Isolated README edit",
           summary: "Edited README in isolated worktree.",
-          usage: { turns: 1, tools: 1, tokens: 120 },
+          usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, turns: 1 },
           warnings: [],
         };
       },

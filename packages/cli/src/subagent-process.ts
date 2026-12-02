@@ -7,7 +7,16 @@ import { validateToolArguments, type AssistantMessage } from "@earendil-works/pi
 import { projectSubagentPartialFindings, type RunSubagentChildInput } from "../../../main/services/subagents/subagent-child-runner.js";
 import { subagentRoleSystemPrompt } from "../../../main/services/subagents/role-catalog.js";
 import { MAX_SUBAGENT_SUMMARY_CHARS } from "../../../main/services/subagents/contracts.js";
-import { subagentStructuredOutputEnabled } from "../../../main/services/subagents/feature-flag.js";
+import { subagentResponseModelVerifyEnabled, subagentStructuredOutputEnabled } from "../../../main/services/subagents/feature-flag.js";
+import {
+  SubagentModelVerificationError,
+  verifySubagentResponseModel,
+} from "../../../main/services/subagents/subagent-model-verification.js";
+import {
+  accumulateSubagentRunUsage,
+  subagentRunUsageDeltaFromAssistantMessage,
+  type SubagentRunUsageSummaryV2,
+} from "../../../renderer/shared/subagent-runs.js";
 import {
   createSubagentStructuredOutputCollector,
   createSubagentSubmitResultTool,
@@ -65,6 +74,15 @@ export async function runCliSubagent(
     }
   };
   let text = "", failure: Error | undefined, done = false, toolCalls = 0, turns = 0, events = 0, bytes = 0;
+  const shouldVerifyResponseModel =
+    subagentResponseModelVerifyEnabled() &&
+    input.responseModelVerification?.enabled !== false;
+  const expectedProviderId = input.runtime.provider?.id ?? input.runtime.model.provider;
+  let modelVerificationFailure: SubagentModelVerificationError | undefined;
+  let verifiedAssistantCount = 0;
+  let accumulatedUsage: SubagentRunUsageSummaryV2 | undefined;
+  const withRunUsage = <T extends Record<string, unknown>>(result: T): T & { usage?: SubagentRunUsageSummaryV2 } =>
+    accumulatedUsage ? { ...result, usage: accumulatedUsage } : result;
   const child = fork(join(dirname(process.env.AIDEN_CLI_ENTRY!), "subagent-worker.js"), [], { cwd: input.workspaceRoot, stdio: ["ignore", "ignore", "pipe", "ipc"],
     detached: process.platform !== "win32", env: { ...process.env, PI_TELEMETRY: "0", AIDEN_CHILD: "1" }, execArgv: [] });
   const toolAbort = new AbortController(), activeTools = new Set<Promise<void>>();
@@ -120,6 +138,29 @@ export async function runCliSubagent(
     if (failure) return;
     if (++events > limits.events || (bytes += Buffer.byteLength(JSON.stringify(event))) > limits.protocol) { stop(new Error("Subagent protocol budget exhausted.")); return; }
     if (event.type === "tool") {
+      if (modelVerificationFailure) {
+        reply({ type: "tool-result", id: event.id, error: modelVerificationFailure.message });
+        return;
+      }
+      const latestAssistant = messages.at(-1);
+      if (
+        shouldVerifyResponseModel &&
+        (verifiedAssistantCount === 0 ||
+          !latestAssistant ||
+          latestAssistant.stopReason === "error" ||
+          latestAssistant.stopReason === "aborted")
+      ) {
+        const err = new SubagentModelVerificationError({
+          expected: `${expectedProviderId}/${input.runtime.model.id}`,
+          observed: "(none)",
+          message:
+            "Subagent response model verification failed: subagent attempted a tool call without a verified assistant response.",
+        });
+        modelVerificationFailure = err;
+        stop(err);
+        reply({ type: "tool-result", id: event.id, error: err.message });
+        return;
+      }
       if (++toolCalls > limits.tools) { stop(new Error("Subagent tool budget exhausted.")); return; }
       // The helper's saved conversation shows each tool once it is allowed to run.
       let recorded = false;
@@ -171,7 +212,48 @@ export async function runCliSubagent(
       bytes += event.chars; input.telemetry?.protocolDelta?.(event.chars);
       if (bytes > limits.protocol) stop(new Error("Subagent protocol budget exhausted."));
     }
-    else if (event.type === "assistant") { messages.push(event.message); input.telemetry?.usage(event.message); record((transcript) => transcript.messageEnded(terminalAssistantText(event.message ?? {}), terminalAssistantActivityAnchors(event.message ?? {}) ?? undefined)); }
+    else if (event.type === "assistant") {
+      const assistantMessage =
+        event.message && typeof event.message === "object"
+          ? (event.message as AssistantMessage)
+          : undefined;
+      if (shouldVerifyResponseModel && !assistantMessage) {
+        const err = new SubagentModelVerificationError({
+          expected: `${expectedProviderId}/${input.runtime.model.id}`,
+          observed: "(missing)",
+          message:
+            "Subagent response model verification failed: child emitted a malformed assistant frame.",
+        });
+        modelVerificationFailure = err;
+        stop(err);
+        return;
+      }
+      const isTerminalErrorOrAbort =
+        assistantMessage?.stopReason === "error" || assistantMessage?.stopReason === "aborted";
+      if (shouldVerifyResponseModel && assistantMessage && !isTerminalErrorOrAbort) {
+        const verification = verifySubagentResponseModel({
+          expectedProviderId,
+          expectedModelId: input.runtime.model.id,
+          observedModel: assistantMessage.model,
+          aliases: input.responseModelVerification?.aliases,
+        });
+        if (!verification.ok) {
+          modelVerificationFailure = new SubagentModelVerificationError(verification);
+          stop(modelVerificationFailure);
+          return;
+        }
+        verifiedAssistantCount += 1;
+      }
+      if (assistantMessage) {
+        const usageDelta = subagentRunUsageDeltaFromAssistantMessage(assistantMessage);
+        if (usageDelta) {
+          accumulatedUsage = accumulateSubagentRunUsage(accumulatedUsage, usageDelta);
+        }
+        messages.push(assistantMessage);
+      }
+      input.telemetry?.usage(event.message);
+      record((transcript) => transcript.messageEnded(terminalAssistantText(event.message ?? {}), terminalAssistantActivityAnchors(event.message ?? {}) ?? undefined));
+    }
     else if (event.type === "done") done = true;
     else if (event.type === "failure") stop(new Error(typeof event.message === "string" ? event.message : "The model provider returned an error."));
   });
@@ -196,7 +278,7 @@ export async function runCliSubagent(
             ? `The child did not submit a valid structured result matching outputSchema (${structuredOutputCollector.lastError ?? "validation failed"}).`
             : "The child finished without calling submit_result to provide a valid structured result matching outputSchema.";
         const partial = summary.trim() ? projectSubagentPartialFindings([summary]) : undefined;
-        return {
+        return withRunUsage({
           role: input.request.role,
           label: input.request.label,
           status: "failed" as const,
@@ -205,10 +287,10 @@ export async function runCliSubagent(
           warning: partial?.summary ? `${schemaWarning} ${SUBAGENT_PARTIAL_WORK_NOTE}` : schemaWarning,
           structuredOutputStatus: structuredOutputCollector.status,
           outputSchemaDigest: structuredOutputCollector.digest,
-        };
+        });
       }
       const trimmedSummary = summary.trim() || "Submitted structured result.";
-      return {
+      return withRunUsage({
         role: input.request.role,
         label: input.request.label,
         status: "completed" as const,
@@ -217,18 +299,24 @@ export async function runCliSubagent(
         structuredOutput: structuredOutputCollector.value,
         structuredOutputStatus: "valid" as const,
         outputSchemaDigest: structuredOutputCollector.digest,
-      };
+      });
     }
-    return { role: input.request.role, label: input.request.label, status: "completed" as const, summary: summary.slice(0, MAX_SUBAGENT_SUMMARY_CHARS), ...(summary.length > MAX_SUBAGENT_SUMMARY_CHARS ? { summaryTruncated: true as const } : {}) };
+    return withRunUsage({ role: input.request.role, label: input.request.label, status: "completed" as const, summary: summary.slice(0, MAX_SUBAGENT_SUMMARY_CHARS), ...(summary.length > MAX_SUBAGENT_SUMMARY_CHARS ? { summaryTruncated: true as const } : {}) });
   } catch (error) {
     diagnostic?.(error instanceof Error ? error : new Error(String(error)));
-    const status = input.signal?.aborted ? "interrupted" as const : deadlineTimedOut ? "timed_out" as const : "failed" as const;
+    const status = modelVerificationFailure
+      ? "failed" as const
+      : input.signal?.aborted
+        ? "interrupted" as const
+        : deadlineTimedOut
+          ? "timed_out" as const
+          : "failed" as const;
     const base = {
       role: input.request.role,
       label: input.request.label,
       status,
       summary: "",
-      warning: "The subagent did not complete this investigation.",
+      warning: modelVerificationFailure?.message ?? "The subagent did not complete this investigation.",
       ...(structuredOutputCollector
         ? {
             structuredOutputStatus: structuredOutputCollector.status,
@@ -239,7 +327,7 @@ export async function runCliSubagent(
     // A failed child's text is not passed on. A stopped or timed-out one hands
     // over what it streamed, filtered like desktop partial work and marked unverified.
     const partial = status === "failed" || !text.trim() ? undefined : projectSubagentPartialFindings([text]);
-    return partial?.summary.trim() ? { ...base, ...partial, warning: `${base.warning} ${SUBAGENT_PARTIAL_WORK_NOTE}` } : base;
+    return withRunUsage(partial?.summary.trim() ? { ...base, ...partial, warning: `${base.warning} ${SUBAGENT_PARTIAL_WORK_NOTE}` } : base);
   } finally {
     deadlineSettled = true;
     toolAbort.abort(); kill("SIGKILL"); if (timer) clearTimeout(timer); if (escalation) clearTimeout(escalation); input.signal?.removeEventListener("abort", abort);

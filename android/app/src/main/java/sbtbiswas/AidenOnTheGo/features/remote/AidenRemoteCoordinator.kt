@@ -262,6 +262,20 @@ internal suspend fun aidenRequestAgentsCustomV1(
     client, stillCurrent
 )
 
+/**
+ * Revision 77: `agents:usage-v1`, asked for alone when the host offers it so paired phones can
+ * display sanitized model label, effort, and cumulative numeric usage on delegated agents.
+ */
+internal suspend fun aidenRequestAgentsUsageV1(
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_USAGE_V1, server, installation)) {
+        listOf(AidenRemoteCapability.AGENTS_USAGE_V1)
+    } else emptyList(),
+    client, stillCurrent
+)
+
 internal fun aidenShouldRequestBotAccessRequests(server: AidenServer, installation: AidenInstallation): Boolean =
     aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_ACCESS_REQUESTS, server, installation)
 
@@ -995,6 +1009,7 @@ class AidenRemoteCoordinator(
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsQuestionsV1)
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsAcceptanceV1)
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsCustomV1)
+                negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsUsageV1)
                 if (!isCurrent(generation, installation.id, newClient)) return@launch
                 installationStore.updateServerCapabilities(
                     instanceId = installation.instanceId,

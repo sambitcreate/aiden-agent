@@ -606,6 +606,7 @@ test("end-to-end: runSubagentChild snapshots baseline before write and acceptanc
             await writeTool.execute("tc-1", { path: "src/feature.ts", content: nextFileText });
             const msg = {
               role: "assistant",
+              model: runtime.model.id,
               stopReason: "stop",
               content: [{ type: "text", text: "Updated feature.\nACCEPTANCE: passed" }],
               usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20 },

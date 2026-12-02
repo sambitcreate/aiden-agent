@@ -818,6 +818,8 @@
         "main/services/subagents/watchdog/lsp-prepass-io.test.ts",
         "main/services/subagents/subagent-custom-agents.test.ts",
         "renderer/components/settings/subagent-agents-settings.test.tsx",
+        "main/services/subagents/subagent-model-verification.test.ts",
+        "renderer/components/settings/subagent-models-settings.test.tsx",
         "main/services/subagents/capability-profile.test.ts",
         "main/services/subagents/forked-context-supervisor.test.ts",
         "main/services/subagents/forked-context.test.ts",

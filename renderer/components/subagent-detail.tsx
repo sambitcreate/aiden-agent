@@ -7,9 +7,11 @@ import {
 } from "../lib/subagent-panel-state";
 import { SUBAGENT_HELPER_TONE_DOT, subagentHelperTone } from "../lib/subagent-helper-chat-state";
 import { subagentModelLine, useSubagentModelCatalog } from "../lib/subagent-model-name";
+import { formatSubagentUsageDetailBreakdown } from "../lib/subagent-usage-format";
 import { subagentRoleLabel, type SubagentRunPresentation } from "../lib/subagent-view-state";
 import {
   subagentPendingQuestion,
+  subagentRunUsageTotalTokens,
   type SubagentAcceptanceStatus,
   type SubagentEffectActivityV1,
   type SubagentMilestoneKind,
@@ -318,6 +320,19 @@ export function SubagentDetail({
                     data-subagent-detail-context-usage="true"
                   >
                     {subagentContextSummary(contextUsage)}
+                  </Text>
+                ) : null}
+                {run.version === 2 &&
+                run.usage &&
+                subagentRunUsageTotalTokens(run.usage) > 0 ? (
+                  <Text
+                    as="p"
+                    variant="small"
+                    color="tertiary"
+                    className="mt-0.5 tabular-nums"
+                    data-subagent-detail-usage="true"
+                  >
+                    {formatSubagentUsageDetailBreakdown(run.usage)}
                   </Text>
                 ) : null}
               </span>

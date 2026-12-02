@@ -2,14 +2,18 @@ import {
   isSafeSubagentIdentifier,
   isSubagentAcceptanceStatus,
   MAX_SUBAGENT_MILESTONES,
+  mergeMonotonicSubagentRunUsage,
   parseSubagentRunSnapshotV2,
+  parseSubagentRunUsageSummaryV2,
   parseSubagentWorktreeSummary,
   subagentAcceptanceStatusProgresses,
   subagentPendingQuestionActivity,
+  subagentRunUsageTotalTokens,
   type SubagentAcceptanceStatus,
   type SubagentMilestoneKind,
   type SubagentRunSnapshotV2,
   type SubagentRunStateV2,
+  type SubagentRunUsageSummaryV2,
   type SubagentWorktreeSummary,
 } from "../../../renderer/shared/subagent-runs.js";
 import {
@@ -163,6 +167,7 @@ export interface BackgroundSubagentCompleteOptionsV2 {
   worktreeSummary?: SubagentWorktreeSummary;
   structuredOutputStatus?: SubagentStructuredOutputStatus;
   acceptanceStatus?: SubagentAcceptanceStatus;
+  usage?: SubagentRunUsageSummaryV2;
 }
 
 export interface BackgroundSubagentStoreV2 {
@@ -1045,6 +1050,19 @@ export class BackgroundSubagentLifecycleV2 {
       run.snapshot = {
         ...run.snapshot,
         worktreeSummary: parsedSummary,
+      };
+    }
+    if (options.usage !== undefined) {
+      const parsedUsage = parseSubagentRunUsageSummaryV2(options.usage);
+      if (!parsedUsage) {
+        throw new Error("Invalid background usage summary.");
+      }
+      const mergedUsage = mergeMonotonicSubagentRunUsage(run.snapshot.usage, parsedUsage);
+      run.snapshot = {
+        ...run.snapshot,
+        turns: Math.max(run.snapshot.turns, mergedUsage.turns),
+        tokens: Math.max(run.snapshot.tokens, subagentRunUsageTotalTokens(mergedUsage)),
+        usage: mergedUsage,
       };
     }
     this.setState(

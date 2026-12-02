@@ -772,6 +772,229 @@ export function isSafeCustomSubagentName(value: unknown): value is string {
   );
 }
 
+export const MAX_SUBAGENT_USAGE_TOKEN_COUNT = 1_000_000_000_000;
+export const MAX_SUBAGENT_USAGE_TURNS = 10_000;
+export const MAX_SUBAGENT_USAGE_COST_USD = 100_000;
+
+/** Bounded numeric-only per-run token, cache, turn, and cost breakdown (Slice C3). */
+export interface SubagentRunUsageSummaryV2 {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  turns: number;
+  estimatedCostUsd?: number;
+}
+
+const USAGE_REQUIRED_KEYS = [
+  "inputTokens",
+  "outputTokens",
+  "cacheReadTokens",
+  "cacheWriteTokens",
+  "turns",
+] as const;
+const USAGE_OPTIONAL_KEYS = ["estimatedCostUsd"] as const;
+
+export function parseSubagentRunUsageSummaryV2(
+  value: unknown,
+): SubagentRunUsageSummaryV2 | undefined {
+  const record = snapshotPlainDataRecord(value);
+  if (!record || !hasExactKeys(record, USAGE_REQUIRED_KEYS, USAGE_OPTIONAL_KEYS)) {
+    return undefined;
+  }
+  const {
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    turns,
+    estimatedCostUsd,
+  } = record;
+  if (
+    !nonNegativeInteger(inputTokens) ||
+    inputTokens > MAX_SUBAGENT_USAGE_TOKEN_COUNT ||
+    !nonNegativeInteger(outputTokens) ||
+    outputTokens > MAX_SUBAGENT_USAGE_TOKEN_COUNT ||
+    !nonNegativeInteger(cacheReadTokens) ||
+    cacheReadTokens > MAX_SUBAGENT_USAGE_TOKEN_COUNT ||
+    !nonNegativeInteger(cacheWriteTokens) ||
+    cacheWriteTokens > MAX_SUBAGENT_USAGE_TOKEN_COUNT ||
+    !nonNegativeInteger(turns) ||
+    turns > MAX_SUBAGENT_USAGE_TURNS
+  ) {
+    return undefined;
+  }
+  let normalizedCost: number | undefined;
+  if (estimatedCostUsd !== undefined) {
+    if (
+      typeof estimatedCostUsd !== "number" ||
+      !Number.isFinite(estimatedCostUsd) ||
+      estimatedCostUsd < 0 ||
+      Object.is(estimatedCostUsd, -0) ||
+      estimatedCostUsd > MAX_SUBAGENT_USAGE_COST_USD
+    ) {
+      return undefined;
+    }
+    normalizedCost = Math.round(estimatedCostUsd * 1_000_000) / 1_000_000;
+  }
+  return {
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    turns,
+    ...(normalizedCost !== undefined ? { estimatedCostUsd: normalizedCost } : {}),
+  };
+}
+
+export function subagentRunUsageTotalTokens(usage: SubagentRunUsageSummaryV2): number {
+  return (
+    usage.inputTokens +
+    usage.outputTokens +
+    usage.cacheReadTokens +
+    usage.cacheWriteTokens
+  );
+}
+
+/**
+ * Monotonically merge a newer usage reading over any prior persisted usage so
+ * terminal snapshots never regress counters or drop an earlier cost estimate.
+ */
+export function mergeMonotonicSubagentRunUsage(
+  current: SubagentRunUsageSummaryV2 | undefined,
+  next: SubagentRunUsageSummaryV2,
+): SubagentRunUsageSummaryV2 {
+  if (!current) return { ...next };
+  const mergedCost =
+    current.estimatedCostUsd !== undefined || next.estimatedCostUsd !== undefined
+      ? Math.max(current.estimatedCostUsd ?? 0, next.estimatedCostUsd ?? 0)
+      : undefined;
+  return {
+    inputTokens: Math.max(current.inputTokens, next.inputTokens),
+    outputTokens: Math.max(current.outputTokens, next.outputTokens),
+    cacheReadTokens: Math.max(current.cacheReadTokens, next.cacheReadTokens),
+    cacheWriteTokens: Math.max(current.cacheWriteTokens, next.cacheWriteTokens),
+    turns: Math.max(current.turns, next.turns),
+    ...(mergedCost !== undefined ? { estimatedCostUsd: mergedCost } : {}),
+  };
+}
+
+/** Extract a numeric usage delta from a Pi `AssistantMessage`-shaped object. */
+export function subagentRunUsageDeltaFromAssistantMessage(
+  message: unknown,
+): {
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly cacheReadTokens?: number;
+  readonly cacheWriteTokens?: number;
+  readonly turns?: number;
+  readonly estimatedCostUsd?: number;
+} | undefined {
+  if (!message || typeof message !== "object") return undefined;
+  const usage = (message as { usage?: unknown }).usage;
+  if (!usage || typeof usage !== "object") return undefined;
+  const u = usage as {
+    input?: unknown;
+    output?: unknown;
+    cacheRead?: unknown;
+    cacheWrite?: unknown;
+    cost?: { total?: unknown } | unknown;
+  };
+  const costTotal =
+    u.cost && typeof u.cost === "object"
+      ? (u.cost as { total?: unknown }).total
+      : undefined;
+  return {
+    inputTokens: typeof u.input === "number" ? u.input : undefined,
+    outputTokens: typeof u.output === "number" ? u.output : undefined,
+    cacheReadTokens: typeof u.cacheRead === "number" ? u.cacheRead : undefined,
+    cacheWriteTokens: typeof u.cacheWrite === "number" ? u.cacheWrite : undefined,
+    turns: 1,
+    estimatedCostUsd: typeof costTotal === "number" ? costTotal : undefined,
+  };
+}
+
+/**
+ * Pure monotonic accumulator for per-run numeric usage from local Pi
+ * `AssistantMessage.usage` blocks. Never contacts `models.dev`; strips
+ * non-finite, negative, or out-of-bounds values cleanly.
+ */
+export function accumulateSubagentRunUsage(
+  current: SubagentRunUsageSummaryV2 | undefined,
+  delta: {
+    readonly inputTokens?: number;
+    readonly outputTokens?: number;
+    readonly cacheReadTokens?: number;
+    readonly cacheWriteTokens?: number;
+    readonly turns?: number;
+    readonly estimatedCostUsd?: number;
+  },
+): SubagentRunUsageSummaryV2 {
+  const clampInt = (prev: number, add: number | undefined, max: number): number => {
+    const inc =
+      typeof add === "number" && Number.isFinite(add) && add > 0 ? Math.floor(add) : 0;
+    return Math.min(max, prev + inc);
+  };
+  const inputTokens = clampInt(current?.inputTokens ?? 0, delta.inputTokens, MAX_SUBAGENT_USAGE_TOKEN_COUNT);
+  const outputTokens = clampInt(current?.outputTokens ?? 0, delta.outputTokens, MAX_SUBAGENT_USAGE_TOKEN_COUNT);
+  const cacheReadTokens = clampInt(current?.cacheReadTokens ?? 0, delta.cacheReadTokens, MAX_SUBAGENT_USAGE_TOKEN_COUNT);
+  const cacheWriteTokens = clampInt(current?.cacheWriteTokens ?? 0, delta.cacheWriteTokens, MAX_SUBAGENT_USAGE_TOKEN_COUNT);
+  const turns = clampInt(current?.turns ?? 0, delta.turns, MAX_SUBAGENT_USAGE_TURNS);
+  const costAdd =
+    typeof delta.estimatedCostUsd === "number" &&
+    Number.isFinite(delta.estimatedCostUsd) &&
+    delta.estimatedCostUsd > 0
+      ? delta.estimatedCostUsd
+      : undefined;
+  const rawCost =
+    current?.estimatedCostUsd !== undefined || costAdd !== undefined
+      ? Math.min(MAX_SUBAGENT_USAGE_COST_USD, (current?.estimatedCostUsd ?? 0) + (costAdd ?? 0))
+      : undefined;
+  const estimatedCostUsd =
+    rawCost !== undefined ? Math.round(rawCost * 1_000_000) / 1_000_000 : undefined;
+  return {
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    turns,
+    ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
+  };
+}
+
+export function subagentRunUsageProgresses(
+  current: SubagentRunUsageSummaryV2 | undefined,
+  next: SubagentRunUsageSummaryV2 | undefined,
+): boolean {
+  if (!current) return true;
+  if (!next) return false;
+  return (
+    next.inputTokens >= current.inputTokens &&
+    next.outputTokens >= current.outputTokens &&
+    next.cacheReadTokens >= current.cacheReadTokens &&
+    next.cacheWriteTokens >= current.cacheWriteTokens &&
+    next.turns >= current.turns &&
+    (current.estimatedCostUsd === undefined ||
+      (next.estimatedCostUsd !== undefined && next.estimatedCostUsd >= current.estimatedCostUsd))
+  );
+}
+
+function sameParsedUsageSummary(
+  left: SubagentRunUsageSummaryV2 | undefined,
+  right: SubagentRunUsageSummaryV2 | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.inputTokens === right.inputTokens &&
+    left.outputTokens === right.outputTokens &&
+    left.cacheReadTokens === right.cacheReadTokens &&
+    left.cacheWriteTokens === right.cacheWriteTokens &&
+    left.turns === right.turns &&
+    left.estimatedCostUsd === right.estimatedCostUsd
+  );
+}
+
 export interface SubagentRunSnapshotV2 extends Omit<SubagentRunSnapshotV1, "version" | "state"> {
   version: typeof SUBAGENT_RUN_SNAPSHOT_VERSION_V2;
   state: SubagentRunStateV2;
@@ -785,6 +1008,8 @@ export interface SubagentRunSnapshotV2 extends Omit<SubagentRunSnapshotV1, "vers
   acceptanceStatus?: SubagentAcceptanceStatus;
   /** Sanitized custom Markdown agent slug when launched via an approved custom agent. */
   agentName?: string;
+  /** Bounded numeric-only token, cache, turn, and cost breakdown (Slice C3). */
+  usage?: SubagentRunUsageSummaryV2;
 }
 
 export type SubagentRunSnapshot = SubagentRunSnapshotV1 | SubagentRunSnapshotV2;
@@ -803,6 +1028,7 @@ const V2_OPTIONAL_SNAPSHOT_KEYS = new Set([
   "worktreeSummary",
   "acceptanceStatus",
   "agentName",
+  "usage",
 ]);
 export const SUBAGENT_V2_ACTIVE_STATES: ReadonlySet<SubagentRunStateV2> = new Set([
   ...SUBAGENT_ACTIVE_STATES,
@@ -900,14 +1126,18 @@ function parseSubagentRunSnapshotV2Parts(
     worktreeSummary: rawWorktreeSummary,
     acceptanceStatus: rawAcceptanceStatus,
     agentName: rawAgentName,
+    usage: rawUsage,
     milestones: rawMilestones,
   } = value;
   const worktreeSummary =
     rawWorktreeSummary === undefined
       ? undefined
       : parseSubagentWorktreeSummary(rawWorktreeSummary);
+  const usageSummary =
+    rawUsage === undefined ? undefined : parseSubagentRunUsageSummaryV2(rawUsage);
   if (
     (rawWorktreeSummary !== undefined && !worktreeSummary) ||
+    (rawUsage !== undefined && !usageSummary) ||
     (rawAcceptanceStatus !== undefined && !isSubagentAcceptanceStatus(rawAcceptanceStatus)) ||
     (rawAgentName !== undefined && !isSafeCustomSubagentName(rawAgentName)) ||
     (rawMilestones !== undefined &&
@@ -971,6 +1201,7 @@ function parseSubagentRunSnapshotV2Parts(
         ? {}
         : { acceptanceStatus: rawAcceptanceStatus as SubagentAcceptanceStatus }),
       ...(rawAgentName === undefined ? {} : { agentName: rawAgentName as string }),
+      ...(usageSummary === undefined ? {} : { usage: usageSummary }),
     },
   };
 }
@@ -1084,7 +1315,8 @@ export function subagentRunSnapshotProgresses(
     ) &&
     (current.version !== 2 ||
       (next.version === 2 &&
-        subagentAcceptanceStatusProgresses(current.acceptanceStatus, next.acceptanceStatus))) &&
+        subagentAcceptanceStatusProgresses(current.acceptanceStatus, next.acceptanceStatus) &&
+        subagentRunUsageProgresses(current.usage, next.usage))) &&
     subagentRunStateProgresses(current.state, next.state, options)
   );
 }
@@ -1138,6 +1370,7 @@ function sameParsedSubagentRunSnapshot(
     (current.version !== 2 ||
       (next.version === 2 &&
         current.acceptanceStatus === next.acceptanceStatus &&
+        sameParsedUsageSummary(current.usage, next.usage) &&
         sameParsedWorktreeSummary(current.worktreeSummary, next.worktreeSummary)))
   );
 }

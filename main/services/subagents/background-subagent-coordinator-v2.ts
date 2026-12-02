@@ -2,6 +2,7 @@ import type {
   SubagentAcceptanceStatus,
   SubagentMilestoneKind,
   SubagentRunStateV2,
+  SubagentRunUsageSummaryV2,
 } from "../../../renderer/shared/subagent-runs.js";
 import { reportAnalyticsEvent } from "../analytics/analytics-report.js";
 import type { SubagentAuthorityV2 } from "./authority-v2.js";
@@ -58,6 +59,7 @@ export interface BackgroundSubagentChildOutcomeV2 {
   readonly worktreeSummary?: BackgroundSubagentRunV2["snapshot"]["worktreeSummary"];
   readonly structuredOutputStatus?: SubagentStructuredOutputStatus;
   readonly acceptanceStatus?: SubagentAcceptanceStatus;
+  readonly usage?: SubagentRunUsageSummaryV2;
 }
 
 export interface BackgroundSubagentCoordinatorDependenciesV2<Child> {
@@ -612,6 +614,7 @@ export class BackgroundSubagentCoordinatorV2<Child> {
                 worktreeSummary: childOutcome?.worktreeSummary,
                 structuredOutputStatus: childOutcome?.structuredOutputStatus,
                 acceptanceStatus: childOutcome?.acceptanceStatus,
+                usage: childOutcome?.usage,
               },
             );
             this.emitTerminal(entry, entry.run);

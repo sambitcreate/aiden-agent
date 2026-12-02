@@ -1,0 +1,202 @@
+import "../../main/bots/test-dom";
+import assert from "node:assert/strict";
+import { afterEach, test } from "node:test";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { installBotTestIpc } from "../../main/bots/test-dom";
+import { createBotTestQueryClient } from "../../main/bots/test-providers";
+import type { AppSettings, Provider } from "../../lib/types";
+import type { SubagentAgentsListResponse } from "../../shared/subagent-agents";
+import { SubagentModelsSettings } from "./subagent-models-settings";
+
+afterEach(cleanup);
+
+const PROVIDERS: Provider[] = [
+  {
+    id: "anthropic",
+    label: "Anthropic",
+    kind: "anthropic",
+    baseUrl: "https://api.anthropic.com",
+    needsKey: true,
+    hasKey: true,
+    models: ["claude-sonnet-4", "claude-haiku-4"],
+  } as unknown as Provider,
+  {
+    id: "openai",
+    label: "OpenAI",
+    kind: "openai",
+    baseUrl: "https://api.openai.com/v1",
+    needsKey: true,
+    hasKey: true,
+    models: ["gpt-4.1-mini"],
+  } as unknown as Provider,
+];
+
+const AGENTS_LIST: SubagentAgentsListResponse = {
+  enabled: true,
+  agents: [
+    {
+      id: "builtin:scout",
+      source: "builtin",
+      name: "scout",
+      baseRole: "scout",
+      description: "Read-only investigator.",
+      status: "approved",
+      shadowsBuiltin: false,
+    },
+    {
+      id: "project:ws-1:security-auditor.md",
+      source: "project",
+      name: "security-auditor",
+      baseRole: "reviewer",
+      description: "Audits auth paths.",
+      status: "approved",
+      shadowsBuiltin: false,
+      relativePath: "security-auditor.md",
+      workspaceId: "ws-1",
+      workspaceName: "Core",
+    },
+    {
+      id: "project:ws-1:unapproved-agent.md",
+      source: "project",
+      name: "unapproved-agent",
+      baseRole: "scout",
+      description: "Waiting approval.",
+      status: "waiting-for-approval",
+      shadowsBuiltin: false,
+      relativePath: "unapproved-agent.md",
+      workspaceId: "ws-1",
+      workspaceName: "Core",
+    },
+  ],
+};
+
+function mount(initialSettings: AppSettings = {}) {
+  let currentSettings: AppSettings = structuredClone(initialSettings);
+  const calls = installBotTestIpc({
+    "settings:get": () => currentSettings,
+    "providers:list": () => PROVIDERS,
+    "subagents:agents:list": () => AGENTS_LIST,
+    "settings:setSubagentModels": (payload: unknown) => {
+      const next = structuredClone(currentSettings);
+      if (payload === null) delete next.subagentModels;
+      else next.subagentModels = payload as AppSettings["subagentModels"];
+      currentSettings = next;
+      return currentSettings;
+    },
+  });
+  render(
+    <QueryClientProvider client={createBotTestQueryClient()}>
+      <SubagentModelsSettings />
+    </QueryClientProvider>,
+  );
+  const callsTo = (channel: string) =>
+    calls.filter((call) => call.channel === channel).map((call) => call.args);
+  return { callsTo, getSettings: () => currentSettings };
+}
+
+test("renders Defaults, built-in Roles, approved custom agents (excluding unapproved), Allowed models, and collapsed Advanced", async () => {
+  mount();
+  await screen.findByText("security-auditor");
+
+  screen.getByText("Defaults");
+  screen.getByText("Roles");
+  screen.getByText("Scout");
+  screen.getByText("Planner");
+  screen.getByText("Reviewer");
+  screen.getByText("Implementer");
+  screen.getByText("security-auditor");
+  assert.equal(screen.queryByText("unapproved-agent"), null);
+  screen.getByText("Allowed models");
+  screen.getByText("All connected models");
+  screen.getByText("Only matching patterns");
+  screen.getByText("Strict mode");
+  // Advanced starts collapsed (`<details>` is closed until opened).
+  const advancedSummary = screen.getByText("Advanced");
+  const advancedDetails = advancedSummary.closest("details");
+  assert.ok(advancedDetails);
+  assert.equal(advancedDetails.open, false);
+});
+
+test("edits modelScope patterns, strict mode, and Advanced response-model verification + aliases via settings:setSubagentModels", async () => {
+  const { callsTo } = mount();
+  await screen.findByText("security-auditor");
+
+  // Select "Only matching patterns" radio option.
+  fireEvent.click(screen.getByRole("radio", { name: "Only matching patterns" }));
+  await waitFor(() => assert.equal(callsTo("settings:setSubagentModels").length, 1));
+  assert.deepEqual(callsTo("settings:setSubagentModels")[0]?.[0], {
+    modelScope: { mode: "selected" },
+  });
+
+  // Add glob pattern + quick-add inherit + slider.
+  const patternInput = await screen.findByLabelText("Allowed model pattern");
+  fireEvent.change(patternInput, { target: { value: "anthropic/claude-*" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add pattern" }));
+  await waitFor(() => assert.equal(callsTo("settings:setSubagentModels").length, 2));
+  assert.deepEqual(callsTo("settings:setSubagentModels")[1]?.[0], {
+    modelScope: { mode: "selected", patterns: ["anthropic/claude-*"] },
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "+ inherit" }));
+  await waitFor(() => assert.equal(callsTo("settings:setSubagentModels").length, 3));
+  assert.deepEqual(callsTo("settings:setSubagentModels")[2]?.[0], {
+    modelScope: { mode: "selected", patterns: ["anthropic/claude-*", "inherit"] },
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "+ slider" }));
+  await waitFor(() => assert.equal(callsTo("settings:setSubagentModels").length, 4));
+  assert.deepEqual(callsTo("settings:setSubagentModels")[3]?.[0], {
+    modelScope: { mode: "selected", patterns: ["anthropic/claude-*", "inherit", "slider"] },
+  });
+
+  // Toggle Strict mode on.
+  fireEvent.click(screen.getByRole("switch", { name: "Strict mode" }));
+  await waitFor(() => assert.equal(callsTo("settings:setSubagentModels").length, 5));
+  assert.deepEqual(callsTo("settings:setSubagentModels")[4]?.[0], {
+    modelScope: { mode: "selected", patterns: ["anthropic/claude-*", "inherit", "slider"], strict: true },
+  });
+
+  // Expand Advanced disclosure, reject wildcard alias, then add exact alias.
+  fireEvent.click(screen.getByText("Advanced"));
+  const keyInput = await screen.findByLabelText("Requested provider/model");
+  const valueInput = screen.getByLabelText("Expected response model ID");
+
+  fireEvent.change(keyInput, { target: { value: "anthropic/claude-sonnet-4" } });
+  fireEvent.change(valueInput, { target: { value: "claude-*" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add alias" }));
+  screen.getByText(/without wildcards/u);
+  assert.equal(callsTo("settings:setSubagentModels").length, 5);
+
+  fireEvent.change(valueInput, { target: { value: "claude-sonnet-4-20250514" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add alias" }));
+  await waitFor(() => assert.equal(callsTo("settings:setSubagentModels").length, 6));
+  assert.deepEqual(callsTo("settings:setSubagentModels")[5]?.[0], {
+    modelScope: { mode: "selected", patterns: ["anthropic/claude-*", "inherit", "slider"], strict: true },
+    modelResponseAliases: {
+      "anthropic/claude-sonnet-4": ["claude-sonnet-4-20250514"],
+    },
+  });
+
+  // Never calls generic settings:set or models.dev catalog refresh.
+  assert.equal(callsTo("settings:set").length, 0);
+  assert.equal(callsTo("providers:refreshModelsDev").length, 0);
+});
+
+test("preserves maxEffort across saves in Settings → Subagents → Models & Scope (#181-1)", async () => {
+  const { callsTo } = mount({
+    subagentModels: {
+      maxEffort: "medium",
+      defaultModel: "anthropic/claude-haiku-4",
+    },
+  });
+  await screen.findByText("security-auditor");
+
+  fireEvent.click(screen.getByRole("switch", { name: "Strict mode" }));
+  await waitFor(() => assert.equal(callsTo("settings:setSubagentModels").length, 1));
+  assert.deepEqual(callsTo("settings:setSubagentModels")[0]?.[0], {
+    defaultModel: "anthropic/claude-haiku-4",
+    maxEffort: "medium",
+    modelScope: { mode: "all", strict: true },
+  });
+});

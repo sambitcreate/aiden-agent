@@ -6,6 +6,7 @@ import {
 import {
   isSafeSubagentIdentifier,
   type SubagentAcceptanceStatus,
+  type SubagentRunUsageSummaryV2,
 } from "../../../renderer/shared/subagent-runs.js";
 import { isSubagentRole, type SubagentRole } from "./capability-profile.js";
 import { isSubagentModelKey } from "./subagent-model-selection.js";
@@ -160,6 +161,8 @@ export interface SubagentTaskResult {
   lspBlockerCount?: number;
   /** Bounded redacted workspace LSP blocker lines (never persisted to snapshots or Remote). */
   lspBlockers?: readonly string[];
+  /** Bounded numeric-only per-run token, cache, turn, and cost breakdown (Slice C3). */
+  usage?: SubagentRunUsageSummaryV2;
 }
 
 function hasDisallowedLabelCharacter(value: string): boolean {

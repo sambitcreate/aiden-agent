@@ -64,8 +64,18 @@ import type {
 import type { SubagentShellGateV2, SubagentShellToolBindingV2 } from "./subagent-shell.js";
 import {
   subagentLspPrepassEnabled,
+  subagentResponseModelVerifyEnabled,
   subagentStructuredOutputEnabled,
 } from "./feature-flag.js";
+import {
+  accumulateSubagentRunUsage,
+  type SubagentRunUsageSummaryV2,
+} from "../../../renderer/shared/subagent-runs.js";
+import { reportedTokens } from "../usage-accounting.js";
+import {
+  SubagentModelVerificationError,
+  verifySubagentResponseModel,
+} from "./subagent-model-verification.js";
 import {
   canonicalLspRelativePath,
   LSP_PREPASS_TIMEOUT_MS,
@@ -209,6 +219,11 @@ export interface RunSubagentChildInput {
   };
   /** Narrow-only write-tool subset declared by an approved custom agent. */
   customAgentAllowedWriteTools?: readonly ("write_file" | "edit_file")[];
+  /** Strict provider response-model ID verification policy (Slice C3). */
+  responseModelVerification?: {
+    readonly enabled: boolean;
+    readonly aliases?: Readonly<Record<string, readonly string[]>>;
+  };
   signal?: AbortSignal;
   /**
    * Saves this helper's conversation for the chat. The supervisor creates it
@@ -811,6 +826,12 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
     }
     let turns = 0;
     let toolCalls = 0;
+    let modelVerificationFailure: SubagentModelVerificationError | null = null;
+    let accumulatedUsage: SubagentRunUsageSummaryV2 | undefined;
+    const responseModelVerifyActive =
+      subagentResponseModelVerifyEnabled() && input.responseModelVerification?.enabled !== false;
+    const withRunUsage = (result: SubagentTaskResult): SubagentTaskResult =>
+      accumulatedUsage ? { ...result, usage: { ...accumulatedUsage } } : result;
     if (input.executeNested) {
       const authority = input.v2Authority;
       if (
@@ -939,7 +960,22 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       // one report response, and deny it before any approval or effect dispatch.
       finishTurn: () => reportingWarning ? { action: "end" } : undefined,
       beforeToolCall: async (context, signal) => {
+        if (modelVerificationFailure) {
+          input.transcript?.toolBlocked(context.toolCall.id);
+          return {
+            block: true,
+            terminate: true,
+            reason: modelVerificationFailure.message,
+          };
+        }
         const decide = async () => {
+          if (modelVerificationFailure) {
+            return {
+              block: true,
+              terminate: true,
+              reason: modelVerificationFailure.message,
+            };
+          }
           if (reportingWarning) return { block: true, terminate: true, reason: "Only a final text report is permitted." };
           const workspaceResult = await workspaceWriteApproval?.beforeToolCall(context, signal);
           if (workspaceResult !== undefined) return workspaceResult;
@@ -1101,9 +1137,49 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       } else if (event.type === "message_end" && event.message.role === "assistant") {
         const message = assistantMessage(event);
         if (message) {
+          const isSyntheticFailure = piRuntimePrivateFailure(message);
+          const messageWasAborted = terminalGenerationWasAborted(message);
+          // Strict zero-race response-model verification runs SYNCHRONOUSLY
+          // before any await, usage recording, partial-report capture, or tool execution.
+          if (
+            responseModelVerifyActive &&
+            !isSyntheticFailure &&
+            !messageWasAborted &&
+            message.stopReason !== "error"
+          ) {
+            const verification = verifySubagentResponseModel({
+              expectedProviderId: input.runtime.provider?.id ?? input.runtime.model.provider,
+              expectedModelId: input.runtime.model.id,
+              observedModel: message.model,
+              aliases: input.responseModelVerification?.aliases,
+            });
+            if (!verification.ok) {
+              const verificationError = new SubagentModelVerificationError({
+                expected: verification.expected,
+                observed: verification.observed,
+                message: verification.message,
+              });
+              modelVerificationFailure ??= verificationError;
+              terminalError = verificationError.message;
+              input.transcript?.cancelling();
+              child?.cancel(verificationError);
+              return;
+            }
+          }
           // Host-owned synthetic failures carry no provider request usage and
           // never belong in provider success/failure aggregates.
-          if (!piRuntimePrivateFailure(message)) {
+          if (!isSyntheticFailure) {
+            const breakdown = reportedTokens(message.usage);
+            if (breakdown) {
+              accumulatedUsage = accumulateSubagentRunUsage(accumulatedUsage, {
+                inputTokens: breakdown.input,
+                outputTokens: breakdown.output,
+                cacheReadTokens: breakdown.cacheRead,
+                cacheWriteTokens: breakdown.cacheWrite,
+                turns: 1,
+                estimatedCostUsd: message.usage?.cost?.total,
+              });
+            }
             input.telemetry?.usage(message);
             await recordUsage(message, input.runtime);
           }
@@ -1111,7 +1187,6 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
           if (error) {
             terminalError = message.stopReason === "error" ? SAFE_CHILD_PROVIDER_FAILURE : error;
           }
-          const messageWasAborted = terminalGenerationWasAborted(message);
           if (messageWasAborted) terminalAborted = true;
           const exactOutput = terminalAssistantText(message);
           const additionalObserved = currentTurnHadTextDelta
@@ -1175,7 +1250,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       // A stopped helper hands its settled partial work to the supervisor,
       // which keeps it under the stop or time-limit status it decides.
       const partial = partialWork();
-      if (partial) return withStructuredMeta(withPartial(interruptedResult(), partial));
+      if (partial) return withRunUsage(withStructuredMeta(withPartial(interruptedResult(), partial)));
       throwIfParentAborted(input.signal);
       throw new Error("Parent generation cancelled.");
     }
@@ -1187,41 +1262,45 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
         child.markCleanupPending?.();
         reportCleanupFailure(input);
       }
-      return withStructuredMeta(withPartial(timedOutResult(input.request, policy.timeLimit)));
+      return withRunUsage(withStructuredMeta(withPartial(timedOutResult(input.request, policy.timeLimit))));
     }
     if (input.signal?.aborted) {
       const partial = partialWork();
-      if (partial) return withStructuredMeta(withPartial(interruptedResult(), partial));
+      if (partial) return withRunUsage(withStructuredMeta(withPartial(interruptedResult(), partial)));
     }
     throwIfParentAborted(input.signal);
     // Every unfinished ending hands over the settled partial work. Source paths
     // stay useful to the parent; the renderer projector applies its stricter
     // snapshot/path policy separately. Never upgrade incomplete runs to completed
     // even if an earlier submit_result call succeeded.
-    if (limitWarning) return withStructuredMeta(withPartial(safeFailure(input.request, limitWarning)));
-    if (outcome.kind === "failed") return withStructuredMeta(withPartial(safeFailure(input.request)));
+    const verificationFailure = modelVerificationFailure as SubagentModelVerificationError | null;
+    if (verificationFailure) {
+      return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request, verificationFailure.message))));
+    }
+    if (limitWarning) return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request, limitWarning))));
+    if (outcome.kind === "failed") return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request))));
     if (outcome.runtimeOutcome.kind === "host_failed") {
-      return withStructuredMeta(withPartial(safeFailure(input.request)));
+      return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request))));
     }
     if (outcome.runtimeOutcome.kind === "provider_failed") {
-      return withStructuredMeta(withPartial(safeFailure(
+      return withRunUsage(withStructuredMeta(withPartial(safeFailure(
         input.request,
         outcome.runtimeOutcome.reason === "output-limit"
           ? "The child reached its output limit."
           : SAFE_CHILD_PROVIDER_FAILURE,
-      )));
+      ))));
     }
-    if (outcome.runtimeOutcome.kind === "app_cancelled") return withStructuredMeta(withPartial(interruptedResult()));
-    if (terminalError) return withStructuredMeta(withPartial(safeFailure(input.request, terminalError)));
-    if (terminalAborted) return withStructuredMeta(withPartial(interruptedResult()));
+    if (outcome.runtimeOutcome.kind === "app_cancelled") return withRunUsage(withStructuredMeta(withPartial(interruptedResult())));
+    if (terminalError) return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request, terminalError))));
+    if (terminalAborted) return withRunUsage(withStructuredMeta(withPartial(interruptedResult())));
     if (reportingWarning) {
       if (!observedTerminalAssistant || !terminalOutput.trim()) {
-        return withStructuredMeta(withPartial(safeFailure(
+        return withRunUsage(withStructuredMeta(withPartial(safeFailure(
           input.request,
           `${reportingWarning} The child did not provide a final text report.`,
-        )));
+        ))));
       }
-      return withStructuredMeta(withPartial(safeFailure(input.request, reportingWarning)));
+      return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request, reportingWarning))));
     }
     const runPostEditLspPrepass = async (): Promise<
       Pick<SubagentTaskResult, "lspBlockerCount" | "lspBlockers">
@@ -1272,21 +1351,21 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
           structuredOutputCollector.status === "invalid"
             ? `The child did not submit a valid structured result matching outputSchema (${structuredOutputCollector.lastError ?? "validation failed"}).`
             : "The child finished without calling submit_result to provide a valid structured result matching outputSchema.";
-        return withStructuredMeta(withPartial(safeFailure(input.request, schemaWarning)));
+        return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request, schemaWarning))));
       }
       if (!observedTerminalAssistant) {
-        return withStructuredMeta(withPartial(safeFailure(
+        return withRunUsage(withStructuredMeta(withPartial(safeFailure(
           input.request,
           "The child completed without a terminal assistant turn.",
-        )));
+        ))));
       }
       const lspFields = await runPostEditLspPrepass();
       if (input.signal?.aborted) {
         const partial = partialWork();
-        if (partial) return withStructuredMeta(withPartial(interruptedResult(), partial));
+        if (partial) return withRunUsage(withStructuredMeta(withPartial(interruptedResult(), partial)));
         throwIfParentAborted(input.signal);
       }
-      return {
+      return withRunUsage({
         role: input.request.role,
         label: input.request.label,
         status: "completed",
@@ -1295,27 +1374,27 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
         structuredOutputStatus: "valid",
         outputSchemaDigest: structuredOutputCollector.digest,
         ...lspFields,
-      };
+      });
     }
     if (!observedTerminalAssistant || !terminalOutput.trim()) {
-      return withPartial(safeFailure(
+      return withRunUsage(withPartial(safeFailure(
         input.request,
         "The child completed without a textual assistant result.",
-      ));
+      )));
     }
     const lspFields = await runPostEditLspPrepass();
     if (input.signal?.aborted) {
       const partial = partialWork();
-      if (partial) return withStructuredMeta(withPartial(interruptedResult(), partial));
+      if (partial) return withRunUsage(withStructuredMeta(withPartial(interruptedResult(), partial)));
       throwIfParentAborted(input.signal);
     }
-    return {
+    return withRunUsage({
       role: input.request.role,
       label: input.request.label,
       status: "completed",
       ...projectSubagentCompletedSummary(terminalOutput.trim() || "[No textual result.]"),
       ...lspFields,
-    };
+    });
   } finally {
     deadlineSettled = true;
     deadlinePausedAt = undefined;

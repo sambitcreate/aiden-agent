@@ -1692,3 +1692,89 @@ test("revision 76: agents:custom-v1 gates sanitized agentName and isolates rev <
   });
   assert.equal(legacyAgain.revision, legacy.revision);
 });
+
+test("revision 77: agents:usage-v1 gates modelLabel, effort, and usage and isolates rev <= 76 versionKey cache", async () => {
+  const events = new ChatProgressEvents();
+  const service = new AidenRemoteChatProgressService({
+    instanceId: "inst-usage-77",
+    events,
+    authorize: async (_deviceId, chatId) => ({ id: chatId, latestGenerationId: "gen-1" }),
+    readTodo: async (chatId) => ({
+      version: 1,
+      chatId,
+      availability: "ready",
+      epoch: "e1",
+      revision: 1,
+      updatedAt: new Date(1_000).toISOString(),
+      tasks: [],
+    }),
+    readAgents: async () => [
+      {
+        version: 2,
+        runId: "run-usage-1",
+        groupId: "group-1",
+        generationId: "gen-1",
+        childId: "child-1",
+        chatId: "chat-1",
+        workspaceId: "ws-1",
+        depth: 1,
+        execution: "background",
+        context: "fresh",
+        authorityRevision: 1,
+        role: "implementer",
+        label: "Apply auth fix",
+        taskPreview: "Implementer task",
+        state: "completed",
+        modelId: "claude-sonnet-4-6",
+        thinkingLevel: "high",
+        startedAt: 1_000,
+        updatedAt: 2_000,
+        finishedAt: 2_000,
+        revision: 3,
+        turns: 2,
+        tools: 4,
+        tokens: 14200,
+        milestones: ["reading", "composing"],
+        warnings: [],
+        usage: {
+          inputTokens: 4200,
+          outputTokens: 1200,
+          cacheReadTokens: 8400,
+          cacheWriteTokens: 400,
+          turns: 2,
+          estimatedCostUsd: 0.0215,
+        },
+      },
+    ],
+  });
+
+  // Rev <= 76 reader (includeUsage: false) NEVER sees modelLabel, effort, or usage.
+  const legacy = await service.agentRoster("dev-76", "chat-1", undefined, {
+    includeBackground: true,
+    includeAcceptance: true,
+    includeCustomAgents: true,
+  });
+  assert.equal(legacy.agents[0]?.modelLabel, undefined);
+  assert.equal(legacy.agents[0]?.effort, undefined);
+  assert.equal(legacy.agents[0]?.usage, undefined);
+
+  // Rev 77 reader (includeUsage: true) receives modelLabel, effort, and usage with isolated cache key.
+  const modern = await service.agentRoster("dev-77", "chat-1", undefined, {
+    includeBackground: true,
+    includeAcceptance: true,
+    includeCustomAgents: true,
+    includeUsage: true,
+  });
+  assert.notEqual(modern.revision, legacy.revision);
+  assert.equal(modern.agents[0]?.modelLabel, "claude-sonnet-4-6");
+  assert.equal(modern.agents[0]?.effort, "high");
+  assert.equal(modern.agents[0]?.usage?.turns, 2);
+  assert.equal(modern.agents[0]?.usage?.estimatedCostUsd, 0.0215);
+
+  const legacyAgain = await service.agentRoster("dev-76", "chat-1", undefined, {
+    includeBackground: true,
+    includeAcceptance: true,
+    includeCustomAgents: true,
+  });
+  assert.equal(legacyAgain.revision, legacy.revision);
+});

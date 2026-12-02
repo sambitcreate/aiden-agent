@@ -98,6 +98,7 @@ import {
   AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES,
   AIDEN_REMOTE_AGENT_ACCEPTANCE_CAPABILITIES,
   AIDEN_REMOTE_AGENT_CUSTOM_CAPABILITIES,
+  AIDEN_REMOTE_AGENT_USAGE_CAPABILITIES,
   parseAidenRemoteAgentSteerRequest,
   parseAidenRemoteAgentDiscardWorktreeRequest,
   parseAidenRemoteAgentQuestionAnswerRequest,
@@ -293,6 +294,7 @@ export interface AidenRemoteRouterDependencies {
         includeQuestions?: boolean;
         includeAcceptance?: boolean;
         includeCustomAgents?: boolean;
+        includeUsage?: boolean;
       },
     ): Promise<AidenRemoteChatAgentRoster>;
     /**
@@ -312,6 +314,7 @@ export interface AidenRemoteRouterDependencies {
         includeQuestions?: boolean;
         includeAcceptance?: boolean;
         includeCustomAgents?: boolean;
+        includeUsage?: boolean;
       },
     ): Promise<AidenRemoteChatAgentRoster>;
     readonly supportsAgentInterrupt?: boolean;
@@ -326,6 +329,7 @@ export interface AidenRemoteRouterDependencies {
         includeQuestions?: boolean;
         includeAcceptance?: boolean;
         includeCustomAgents?: boolean;
+        includeUsage?: boolean;
       },
     ): Promise<AidenRemoteChatAgentRoster>;
     retryAgent?(
@@ -338,6 +342,7 @@ export interface AidenRemoteRouterDependencies {
         includeQuestions?: boolean;
         includeAcceptance?: boolean;
         includeCustomAgents?: boolean;
+        includeUsage?: boolean;
       },
     ): Promise<AidenRemoteChatAgentRoster>;
     detachAgent?(
@@ -350,6 +355,7 @@ export interface AidenRemoteRouterDependencies {
         includeQuestions?: boolean;
         includeAcceptance?: boolean;
         includeCustomAgents?: boolean;
+        includeUsage?: boolean;
       },
     ): Promise<AidenRemoteChatAgentRoster>;
     discardAgentWorktree?(
@@ -363,6 +369,7 @@ export interface AidenRemoteRouterDependencies {
         includeQuestions?: boolean;
         includeAcceptance?: boolean;
         includeCustomAgents?: boolean;
+        includeUsage?: boolean;
       },
     ): Promise<AidenRemoteChatAgentRoster>;
     readonly supportsAgentControl?: boolean;
@@ -378,6 +385,7 @@ export interface AidenRemoteRouterDependencies {
         includeQuestions?: boolean;
         includeAcceptance?: boolean;
         includeCustomAgents?: boolean;
+        includeUsage?: boolean;
       },
     ): Promise<AidenRemoteChatAgentRoster>;
     readonly supportsAgentQuestions?: boolean;
@@ -2296,6 +2304,18 @@ function holdsAgentCustom(
     progressCapabilitySupported(dependencies, "agents:read")
   );
 }
+/** Revision 77: a roster reader that also accepts sanitized modelLabel, effort, and numeric usage. */
+function holdsAgentUsage(
+  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
+  dependencies: AidenRemoteRouterDependencies,
+): boolean {
+  return (
+    device.acceptsProgressCapabilities === true &&
+    device.capabilities.has("agents:read") &&
+    device.capabilities.has("agents:usage-v1") &&
+    progressCapabilitySupported(dependencies, "agents:read")
+  );
+}
 function agentRosterOptions(
   device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
   dependencies: AidenRemoteRouterDependencies,
@@ -2306,6 +2326,7 @@ function agentRosterOptions(
       includeQuestions?: boolean;
       includeAcceptance?: boolean;
       includeCustomAgents?: boolean;
+      includeUsage?: boolean;
     }
   | undefined {
   const includeWorktrees = holdsAgentWorktrees(device, dependencies);
@@ -2313,12 +2334,14 @@ function agentRosterOptions(
   const includeQuestions = holdsAgentQuestions(device, dependencies);
   const includeAcceptance = holdsAgentAcceptance(device, dependencies);
   const includeCustomAgents = holdsAgentCustom(device, dependencies);
+  const includeUsage = holdsAgentUsage(device, dependencies);
   if (
     !includeWorktrees &&
     !includeBackground &&
     !includeQuestions &&
     !includeAcceptance &&
-    !includeCustomAgents
+    !includeCustomAgents &&
+    !includeUsage
   ) {
     return undefined;
   }
@@ -2328,6 +2351,7 @@ function agentRosterOptions(
     ...(includeQuestions ? { includeQuestions: true } : {}),
     ...(includeAcceptance ? { includeAcceptance: true } : {}),
     ...(includeCustomAgents ? { includeCustomAgents: true } : {}),
+    ...(includeUsage ? { includeUsage: true } : {}),
   };
 }
 /** Revision 61: the Mac's approval mode and rules page. */
@@ -2683,6 +2707,11 @@ function advertisedServerCapabilities(
     ...(device.acceptsProgressCapabilities === true &&
     progressCapabilitySupported(dependencies, "agents:read")
       ? AIDEN_REMOTE_AGENT_CUSTOM_CAPABILITIES
+      : []),
+    // Revision 77: display-only modelLabel, effort, and numeric usage; pairs with agents:read.
+    ...(device.acceptsProgressCapabilities === true &&
+    progressCapabilitySupported(dependencies, "agents:read")
+      ? AIDEN_REMOTE_AGENT_USAGE_CAPABILITIES
       : []),
     // Desktop-only: phones and tablets are never told this vocabulary exists.
     ...((device.type === "mac" || device.type === "linux") &&
@@ -3230,6 +3259,11 @@ export function createAidenRemoteRequestHandler(
             // Revision 76: display-only sanitized custom agent slug; pairs with agents:read.
             if (!progressCapabilitySupported(dependencies, "agents:read")) {
               throw new AidenRemoteServiceError("not_found", "Delegated custom agent names are unavailable on this Aiden installation.", 404);
+            }
+          } else if ((AIDEN_REMOTE_AGENT_USAGE_CAPABILITIES as readonly string[]).includes(capability)) {
+            // Revision 77: display-only modelLabel, effort, and numeric usage; pairs with agents:read.
+            if (!progressCapabilitySupported(dependencies, "agents:read")) {
+              throw new AidenRemoteServiceError("not_found", "Delegated agent usage summaries are unavailable on this Aiden installation.", 404);
             }
           } else if (capability === "simulators:control") {
             // Refuse non-desktops first so they never learn whether this Mac has simulators.
@@ -5609,6 +5643,9 @@ export function createAidenRemoteRequestHandler(
         }
         if (canReadAgents && device.capabilities.has("agents:custom-v1")) {
           progressGrants.add("agents:custom-v1");
+        }
+        if (canReadAgents && device.capabilities.has("agents:usage-v1")) {
+          progressGrants.add("agents:usage-v1");
         }
         if (canReadControls) progressGrants.add("app-controls:read");
         const progressEpoch = request.headers["aiden-progress-epoch"];

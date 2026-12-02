@@ -8,7 +8,9 @@ import sbtbiswas.AidenOnTheGo.models.AidenAgentNavigation
 import sbtbiswas.AidenOnTheGo.models.AidenAgentNavigationScope
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgent
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentAcceptanceStatus
+import sbtbiswas.AidenOnTheGo.models.AidenChatAgentEffort
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentExecution
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteProtocol
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentMilestone
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentQuestionKind
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentState
@@ -653,6 +655,51 @@ class AidenChatProgressTest {
                         add(buildJsonObject {
                             first.forEach { (k, v) -> put(k, v) }
                             put("agentName", "../Bad Name")
+                        })
+                    })
+                } else {
+                    put(key, value)
+                }
+            }
+        }
+        assertThrows(AidenRemoteContractException.UnsafePayloadField::class.java) {
+            AidenChatProgressCodec.parseAgentRoster(badRoster)
+        }
+    }
+
+    @Test
+    fun agentUsageDecodesSharedFixtureAndRejectsInvalidUsage() {
+        val section = fixtureRoot().getValue("agentUsage").jsonObject
+        assertEquals("agents:usage-v1", section.getValue("capability").jsonPrimitive.content)
+        assertTrue(AidenRemoteProtocol.FORBIDDEN_WIRE_KEYS.contains("modelResponseAliases"))
+        assertTrue(AidenRemoteProtocol.FORBIDDEN_WIRE_KEYS.contains("modelScope"))
+        val roster = AidenChatProgressCodec.parseAgentRoster(section.getValue("agentRoster"))
+        val agent = roster.agents.single()
+        assertEquals("Claude Sonnet 4.6", agent.modelLabel)
+        assertEquals(AidenChatAgentEffort.HIGH, agent.effort)
+        assertEquals(4200L, agent.usage?.inputTokens)
+        assertEquals(1200L, agent.usage?.outputTokens)
+        assertEquals(8400L, agent.usage?.cacheReadTokens)
+        assertEquals(400L, agent.usage?.cacheWriteTokens)
+        assertEquals(3L, agent.usage?.turns)
+        assertEquals(0.0215, requireNotNull(agent.usage?.estimatedCostUsd), 1e-9)
+
+        val badRoster = buildJsonObject {
+            section.getValue("agentRoster").jsonObject.forEach { (key, value) ->
+                if (key == "agents") {
+                    put(key, buildJsonArray {
+                        val first = value.jsonArray.first().jsonObject
+                        add(buildJsonObject {
+                            first.forEach { (k, v) ->
+                                if (k == "usage") {
+                                    put(k, buildJsonObject {
+                                        v.jsonObject.forEach { (uk, uv) -> put(uk, uv) }
+                                        put("estimatedCostUsd", -0.1)
+                                    })
+                                } else {
+                                    put(k, v)
+                                }
+                            }
                         })
                     })
                 } else {

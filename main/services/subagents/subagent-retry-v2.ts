@@ -3,7 +3,10 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { isAcpHarnessProvider } from "../../../renderer/shared/acp-harness.js";
 import {
   isSafeSubagentIdentifier,
+  mergeMonotonicSubagentRunUsage,
   parseSubagentRunSnapshotV2,
+  parseSubagentRunUsageSummaryV2,
+  subagentRunUsageTotalTokens,
   type SubagentRunSnapshotV2,
 } from "../../../renderer/shared/subagent-runs.js";
 import {
@@ -93,6 +96,9 @@ export interface SubagentRetryPreparationDependenciesV2 {
     chatId: string,
   ): Promise<ResolvedModelRuntime>;
   runChild(input: RunSubagentChildInput): Promise<SubagentTaskResult>;
+  resolveResponseModelVerification?: () =>
+    | Promise<RunSubagentChildInput["responseModelVerification"]>
+    | RunSubagentChildInput["responseModelVerification"];
   writeEnabled?: () => boolean;
   fileMutatorBinary?: string;
   requestApproval?: (
@@ -558,6 +564,9 @@ export function createSubagentRetryPreparationAdapterV2(
           try {
             await initialWrite;
             if (runSignal.aborted || authorityRevoked) return;
+            const responseModelVerification = deps.resolveResponseModelVerification
+              ? await deps.resolveResponseModelVerification()
+              : undefined;
             const result = await deps.runChild({
               authority: {
                 generationId: source.generationId,
@@ -570,6 +579,7 @@ export function createSubagentRetryPreparationAdapterV2(
               groupId: request.groupId,
               runtime,
               thinkingLevel,
+              ...(responseModelVerification ? { responseModelVerification } : {}),
               workspaceRoot: workspace.folderPath!,
               permission: workspace.permission,
               inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,
@@ -629,11 +639,28 @@ export function createSubagentRetryPreparationAdapterV2(
               await recorder.finish(transcriptStatus(result.status)).catch(() => undefined);
             }
             if (!authorityRevoked) {
+              const parsedUsage =
+                result.usage !== undefined
+                  ? parseSubagentRunUsageSummaryV2(result.usage)
+                  : undefined;
+              const mergedUsage = parsedUsage
+                ? mergeMonotonicSubagentRunUsage(latestSnapshot.usage, parsedUsage)
+                : undefined;
               advance({
                 state: result.status,
                 activity: undefined,
                 ...(result.summary ? { terminalMarkdown: result.summary } : {}),
                 ...(result.warning ? { warnings: [result.warning] } : {}),
+                ...(mergedUsage
+                  ? {
+                      usage: mergedUsage,
+                      turns: Math.max(latestSnapshot.turns, mergedUsage.turns),
+                      tokens: Math.max(
+                        latestSnapshot.tokens,
+                        subagentRunUsageTotalTokens(mergedUsage),
+                      ),
+                    }
+                  : {}),
               });
             }
           } catch {

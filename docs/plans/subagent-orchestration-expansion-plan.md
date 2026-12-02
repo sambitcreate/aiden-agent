@@ -59,7 +59,14 @@ authority intersection, immutable security-envelope wrapping, reusable `DigestTr
 protected config fencing, byte-invariant `subagent` tool schema + `action: "list"`,
 `Settings → Subagents` UI under `<LiveGuard guard="you">`, `AIDEN_SUBAGENT_CUSTOM_AGENTS_ENABLED`
 rollback, Electron-free `aiden serve` wiring, and Remote Contract Revision 76 `agents:custom-v1`
-across Desktop, `aiden serve`, iOS, and Android) are complete. The
+across Desktop, `aiden serve`, iOS, and Android), and Track C Slice C3 (`Settings → Subagents →
+Models & Scope` multi-tab UI under `<LiveGuard guard="you">`, strict `settings:setSubagentModels`
+IPC with Undo toast and zero `models.dev` calls, linear-time `*`-only `modelScope` with `"inherit"`,
+`"slider"`, and `strict: true` non-bypass, `customAgents` role overrides, zero-race synchronous
+response-model ID verification with exact case-sensitive `modelResponseAliases` and
+`AIDEN_SUBAGENT_RESPONSE_MODEL_VERIFY` rollback across Desktop and `aiden serve`, monotonic per-run
+`SubagentRunUsageSummaryV2` token/cache/cost display, and Remote Contract Revision 77
+`agents:usage-v1` across Desktop, `aiden serve`, iOS, and Android) are complete. The
 2026-08-18 worker-startup diagnostic hardening
 and the 2026-08-25 Pi semantic, foreground presentation/recovery, and parent-only
 mobile projection repairs are complete. The 2026-09-01 foreground failure

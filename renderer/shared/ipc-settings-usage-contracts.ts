@@ -154,15 +154,31 @@ export interface SubagentModelRoleSetting {
   locked?: boolean;
 }
 
+export interface SubagentModelScopeSetting {
+  mode: "all" | "selected";
+  /** Glob patterns (`*` only) plus reserved tokens `"inherit"` and `"slider"`. */
+  patterns?: string[];
+  /** When true, every effective selection (including inherited/configured/custom-agent) must match. */
+  strict?: boolean;
+}
+
 /** Optional `settings.subagentModels`; absent means children inherit the parent. */
 export interface SubagentModelSettings {
   defaultModel?: string;
   defaultEffort?: GenerationThinkingLevel;
   roles?: Partial<Record<SubagentSnapshotRole, SubagentModelRoleSetting>>;
-  /** Keys an agent may request. Absent: the parent plus each provider's default model. */
+  /** Per-custom-agent overrides keyed by exact custom agent slug. */
+  customAgents?: Record<string, SubagentModelRoleSetting>;
+  /** Legacy explicit allowlist; preserved alongside `modelScope` for backward compatibility. */
   allowedModels?: string[];
+  /** Model scope governance (`all` vs `selected` patterns + `inherit`/`slider` + `strict`). */
+  modelScope?: SubagentModelScopeSetting;
   maxEffort?: GenerationThinkingLevel;
   allowCostlierModels?: boolean;
+  /** Verify provider response model IDs on every child turn before tool execution (default true). */
+  verifyResponseModel?: boolean;
+  /** Exact case-sensitive `providerId/modelId -> [observedResponseModelId, ...]` aliases. */
+  modelResponseAliases?: Record<string, string[]>;
 }
 
 /** Persisted lightweight app settings; raw credentials remain main-owned. */

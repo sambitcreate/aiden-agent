@@ -993,8 +993,8 @@ test("bot:activity is an opt-in any paired device may negotiate and keep", async
   assert.equal(authenticated?.acceptsProgressCapabilities, false, "an opt-in is not a progress grant");
 });
 
-test("bot:handoffs, schedule:cards, chat:jobs, chat:new-worktree, chat:continue-in-new-chat, stream:snapshot-reasons, bot:needs-you, chat:agent-slider, agents:worktrees, agents:background-v1, agents:control-v1, agents:questions-v1, agents:acceptance-v1 and agents:custom-v1 are opt-ins pairing never issues and any paired device may negotiate and keep", async () => {
-  for (const optIn of ["bot:handoffs", "schedule:cards", "chat:jobs", "chat:new-worktree", "chat:continue-in-new-chat", "stream:snapshot-reasons", "bot:needs-you", "chat:agent-slider", "agents:worktrees", "agents:background-v1", "agents:control-v1", "agents:questions-v1", "agents:acceptance-v1", "agents:custom-v1"] as const) {
+test("bot:handoffs, schedule:cards, chat:jobs, chat:new-worktree, chat:continue-in-new-chat, stream:snapshot-reasons, bot:needs-you, chat:agent-slider, agents:worktrees, agents:background-v1, agents:control-v1, agents:questions-v1, agents:acceptance-v1, agents:custom-v1 and agents:usage-v1 are opt-ins pairing never issues and any paired device may negotiate and keep", async () => {
+  for (const optIn of ["bot:handoffs", "schedule:cards", "chat:jobs", "chat:new-worktree", "chat:continue-in-new-chat", "stream:snapshot-reasons", "bot:needs-you", "chat:agent-slider", "agents:worktrees", "agents:background-v1", "agents:control-v1", "agents:questions-v1", "agents:acceptance-v1", "agents:custom-v1", "agents:usage-v1"] as const) {
     const state = fixture();
     const devices = [];
     for (const type of ["iphone", "android", "mac"] as const) {

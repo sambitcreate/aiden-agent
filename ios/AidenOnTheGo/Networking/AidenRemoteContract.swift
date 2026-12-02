@@ -49,6 +49,7 @@ enum AidenRemoteProtocol {
         "authorizationHeader", "providerHeaders", "mcpHeaders", "connectionHeaders",
         "providerApiKey", "mcpApiKey", "connectionApiKey", "credentialMaterial",
         "assetFilename", "avatarAssetFilename", "temporaryAssetURL", "temporaryURL",
+        "modelResponseAliases", "modelScope",
     ]
 }
 
@@ -714,6 +715,7 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "agents:questions-v1"),
         Self(rawValue: "agents:acceptance-v1"),
         Self(rawValue: "agents:custom-v1"),
+        Self(rawValue: "agents:usage-v1"),
     ] + botUX
 
     /// Revision 27: the device renders `memory_update` and `routine_proposal`
@@ -820,6 +822,8 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     static let agentsAcceptanceV1 = Self(rawValue: "agents:acceptance-v1")
     /// Revision 76: display-only sanitized custom agent slug (`agentName`), negotiated alone.
     static let agentsCustomV1 = Self(rawValue: "agents:custom-v1")
+    /// Revision 77: display-only `modelLabel`, `effort`, and numeric `usage`, negotiated alone.
+    static let agentsUsageV1 = Self(rawValue: "agents:usage-v1")
 
     /// Revision 42: the device receives the Bot session `issues` list and
     /// `issues` frames, a summary `issueCount`, and issue items in the routine
@@ -2168,6 +2172,65 @@ struct AidenRemoteChatAgentQuestion: Decodable, Equatable, Sendable {
     }
 }
 
+enum AidenRemoteChatAgentEffort: String, Decodable, Equatable, Sendable {
+    case off
+    case low
+    case medium
+    case high
+    case xhigh
+    case max
+}
+
+struct AidenRemoteChatAgentUsage: Decodable, Equatable, Sendable {
+    let inputTokens: Int
+    let outputTokens: Int
+    let cacheReadTokens: Int
+    let cacheWriteTokens: Int
+    let turns: Int
+    let estimatedCostUsd: Double?
+
+    private enum CodingKeys: String, CodingKey {
+        case inputTokens
+        case outputTokens
+        case cacheReadTokens
+        case cacheWriteTokens
+        case turns
+        case estimatedCostUsd
+    }
+
+    init(from decoder: Decoder) throws {
+        let dynamic = try decoder.container(keyedBy: AidenDynamicCodingKey.self)
+        try assertKnownKeys(
+            dynamic,
+            allowed: Set([
+                "inputTokens", "outputTokens", "cacheReadTokens",
+                "cacheWriteTokens", "turns", "estimatedCostUsd",
+            ])
+        )
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        func nonNeg(_ key: CodingKeys, _ field: String) throws -> Int {
+            let v = try values.decode(Int.self, forKey: key)
+            guard (0...AidenRemoteProtocol.maxSafeInteger).contains(v) else {
+                throw AidenRemoteContractError.unsafePayloadField(field)
+            }
+            return v
+        }
+        inputTokens = try nonNeg(.inputTokens, "agent.usage.inputTokens")
+        outputTokens = try nonNeg(.outputTokens, "agent.usage.outputTokens")
+        cacheReadTokens = try nonNeg(.cacheReadTokens, "agent.usage.cacheReadTokens")
+        cacheWriteTokens = try nonNeg(.cacheWriteTokens, "agent.usage.cacheWriteTokens")
+        turns = try nonNeg(.turns, "agent.usage.turns")
+        if let cost = try decodeOptionalNonNull(values, Double.self, forKey: .estimatedCostUsd) {
+            guard cost.isFinite && cost >= 0 else {
+                throw AidenRemoteContractError.unsafePayloadField("agent.usage.estimatedCostUsd")
+            }
+            estimatedCostUsd = cost
+        } else {
+            estimatedCostUsd = nil
+        }
+    }
+}
+
 struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
     let agentId: String
     let parentAgentId: String?
@@ -2194,6 +2257,9 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
     let pendingQuestion: AidenRemoteChatAgentQuestion?
     let acceptanceStatus: AidenRemoteChatAgentAcceptanceStatus?
     let agentName: String?
+    let modelLabel: String?
+    let effort: AidenRemoteChatAgentEffort?
+    let usage: AidenRemoteChatAgentUsage?
 
     var id: String { agentId }
 
@@ -2206,6 +2272,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
                 "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt",
                 "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings",
                 "worktree", "execution", "pendingQuestion", "acceptanceStatus", "agentName",
+                "modelLabel", "effort", "usage",
             ])
         )
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -2332,6 +2399,21 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
         } else {
             agentName = nil
         }
+        if let rawModelLabel = try boundedString(
+            values,
+            forKey: .modelLabel,
+            maxLength: 120,
+            field: "agent.modelLabel"
+        ) {
+            guard !rawModelLabel.contains("\n"), !rawModelLabel.contains("\r") else {
+                throw AidenRemoteContractError.unsafePayloadField("agent.modelLabel")
+            }
+            modelLabel = rawModelLabel
+        } else {
+            modelLabel = nil
+        }
+        effort = try decodeOptionalNonNull(values, AidenRemoteChatAgentEffort.self, forKey: .effort)
+        usage = try decodeOptionalNonNull(values, AidenRemoteChatAgentUsage.self, forKey: .usage)
     }
 
     private static func nonNegativeInt(
@@ -2364,6 +2446,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
         case agentId, parentAgentId, depth, revision, role, label, taskPreview, state, activity
         case startedAt, updatedAt, finishedAt, modelId, turns, tools, tokens, milestones, notices
         case error, warnings, worktree, execution, pendingQuestion, acceptanceStatus, agentName
+        case modelLabel, effort, usage
     }
 }
 

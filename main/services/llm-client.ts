@@ -389,6 +389,7 @@ import {
   subagentBackgroundEnabled,
   subagentAcceptanceGatesEnabled,
   subagentCustomAgentsEnabled,
+  subagentResponseModelVerifyEnabled,
   subagentStructuredOutputEnabled,
   subagentChildMcpEnabled,
   subagentChildMcpMutationsEnabled,
@@ -1948,6 +1949,7 @@ async function prepareGeneration(
             await botManagedWorkspace.revalidate(botContext.prepared.managedWorkspace);
           },
           workspaceOperationRegistry,
+          getRunUsage: (runId) => subagentProjector?.usageForRun(runId),
           control: subagentRunStore.selection === "v2" ? subagentControlMainV2 : undefined,
           applyControlSnapshot: (snapshot) => {
             if (!subagentProjector) {
@@ -2009,6 +2011,15 @@ async function prepareGeneration(
   const subagentModelSettings = subagentModelOverridesAllowed
     ? parseSubagentModelSettings(settings.subagentModels)
     : undefined;
+  const sliderModels = (settings.agentSlider?.stops ?? [])
+    .filter(
+      (stop): stop is typeof stop & { providerId: string; model: string } =>
+        typeof stop.providerId === "string" &&
+        stop.providerId.trim().length > 0 &&
+        typeof stop.model === "string" &&
+        stop.model.trim().length > 0,
+    )
+    .map((stop) => `${stop.providerId}/${stop.model}`);
   const subagentModelPolicy: SubagentModelPolicy | undefined =
     allowSubagents && folderPath && workspace?.id
       ? {
@@ -2023,12 +2034,22 @@ async function prepareGeneration(
             ? subagentModelCandidatesFromSettings(
                 await listConfiguredProviders().catch(() => []),
                 subagentModelSettings,
+                sliderModels,
               )
             : [],
           overridesAllowed: subagentModelOverridesAllowed,
           settings: subagentModelSettings,
+          sliderModels,
         }
       : undefined;
+  const subagentResponseModelVerification = {
+    enabled:
+      subagentResponseModelVerifyEnabled() &&
+      subagentModelSettings?.verifyResponseModel !== false,
+    ...(subagentModelSettings?.modelResponseAliases
+      ? { aliases: subagentModelSettings.modelResponseAliases }
+      : {}),
+  };
   const subagentModelOptions = subagentModelPolicy
     ? subagentModelToolOptions(subagentModelPolicy)
     : undefined;
@@ -2075,6 +2096,7 @@ async function prepareGeneration(
           compactionEngine: compactionEngineFrom(settings.compactionEngine),
           compactionModelOverrides: settings.compactionModelOverrides,
           selectChildModel: subagentChildModelResolver,
+          responseModelVerification: subagentResponseModelVerification,
           requestApproval: (descriptor, approvalSignal, approvalOwnerDocumentId) => {
             notifySubagentApproval?.();
             return approvals
@@ -2190,6 +2212,7 @@ async function prepareGeneration(
                     groupId: `accept-review-${reviewInput.reviewerRunId}`,
                     runtime: reviewInput.runtime,
                     thinkingLevel: reviewInput.thinkingLevel,
+                    responseModelVerification: subagentResponseModelVerification,
                     workspaceRoot: reviewInput.workspaceRoot,
                     // Reviewer role + read-only V2 authority lock writes/shell/web/MCP/delegation off;
                     // "ask" exposes only the read tools in inheritedCeiling while respecting live access.
@@ -2236,6 +2259,7 @@ async function prepareGeneration(
           },
           prepareRun: subagentPersistence?.prepareRun,
           selectChildModel: subagentChildModelResolver,
+          responseModelVerification: subagentResponseModelVerification,
           modelOptions: subagentModelOptions,
           healthMetrics: subagentHealthMetrics,
           // One supervisor per reply: a Bot reply's helpers get 60 minutes from

@@ -1,5 +1,5 @@
 {
-  "contractRevision": 76,
+  "contractRevision": 77,
   "peerRouteAdvertisement": {
     "feature": "peer-routes-v1",
     "routes": [
@@ -2299,7 +2299,7 @@
     "instanceId": "instance_fixture_01",
     "displayName": "Fixture Aiden",
     "platform": "mac",
-    "contractRevision": 76,
+    "contractRevision": 77,
     "pairingRequests": true
   },
   "hostFeedEvents": [
@@ -8101,6 +8101,52 @@
           ],
           "execution": "background",
           "agentName": "security-auditor"
+        }
+      ]
+    }
+  },
+  "agentUsage": {
+    "capability": "agents:usage-v1",
+    "agentRoster": {
+      "version": 1,
+      "chatId": "chat_fixture_01",
+      "turnId": "turn_fixture_01",
+      "availability": "ready",
+      "epoch": "epoch_fixture_01",
+      "revision": 8,
+      "updatedAt": "2026-06-15T12:05:00.000Z",
+      "agents": [
+        {
+          "agentId": "agt_fixture_usage_01",
+          "depth": 1,
+          "revision": 5,
+          "role": "implementer",
+          "label": "Apply auth fix",
+          "taskPreview": "Implementer task",
+          "state": "completed",
+          "activity": "Done",
+          "startedAt": "2026-06-15T12:03:00.000Z",
+          "updatedAt": "2026-06-15T12:05:00.000Z",
+          "finishedAt": "2026-06-15T12:05:00.000Z",
+          "modelId": "claude-sonnet-4-6",
+          "turns": 3,
+          "tools": 6,
+          "tokens": 14200,
+          "milestones": [
+            "reading",
+            "composing"
+          ],
+          "execution": "background",
+          "modelLabel": "Claude Sonnet 4.6",
+          "effort": "high",
+          "usage": {
+            "inputTokens": 4200,
+            "outputTokens": 1200,
+            "cacheReadTokens": 8400,
+            "cacheWriteTokens": 400,
+            "turns": 3,
+            "estimatedCostUsd": 0.0215
+          }
         }
       ]
     }

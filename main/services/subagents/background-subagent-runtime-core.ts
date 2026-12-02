@@ -119,6 +119,8 @@ export interface BackgroundSubagentExecutionContextV2 {
   };
   /** Narrow-only write-tool subset declared by an approved custom agent. */
   readonly customAgentAllowedWriteTools?: readonly ("write_file" | "edit_file")[];
+  /** Optional strict response-model ID verification configuration (Slice C3). */
+  readonly responseModelVerification?: RunSubagentChildInput["responseModelVerification"];
   /**
    * Present only when adopting an already-running foreground child via `detach`.
    * Reuses the live child execution instead of starting a new `runChild` invocation.
@@ -242,6 +244,7 @@ function outcomeFromTaskResult(result: SubagentTaskResult): BackgroundSubagentCh
     ...(result.acceptanceStatus === undefined
       ? {}
       : { acceptanceStatus: result.acceptanceStatus }),
+    ...(result.usage === undefined ? {} : { usage: result.usage }),
   };
 }
 
@@ -450,6 +453,9 @@ export function createBackgroundSubagentRuntimeV2(
                     : {}),
                   ...(execution.customAgentAllowedWriteTools
                     ? { customAgentAllowedWriteTools: execution.customAgentAllowedWriteTools }
+                    : {}),
+                  ...(execution.responseModelVerification
+                    ? { responseModelVerification: execution.responseModelVerification }
                     : {}),
                   policy: {
                     deadlineMs: authority.budgets.deadlineMs,

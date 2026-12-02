@@ -68,6 +68,7 @@ function ApprovalsSettings() {
 import { LimitsSettings } from "../components/settings/limits-settings";
 import { HooksSettings } from "../components/settings/hooks-settings";
 import { SubagentAgentsSettings } from "../components/settings/subagent-agents-settings";
+import { SubagentModelsSettings } from "../components/settings/subagent-models-settings";
 import {
   availableSettingsPages,
   firstMatchingSettingsSection,
@@ -130,6 +131,7 @@ const CONTENT: Record<SettingsSection, React.ComponentType> = {
   providers: ProvidersSettings,
   agentSlider: AgentSliderSettings,
   limits: LimitsSettings,
+  subagentModels: SubagentModelsSettings,
   subagents: SubagentAgentsSettings,
   skills: SkillsSettings,
   telegram: TelegramSettings,
@@ -187,6 +189,7 @@ const LIVE_USER_ONLY_SECTIONS = new Set<SettingsSection>([
   "mcp",
   "scheduledTasks",
   "limits",
+  "subagentModels",
   "subagents",
   "hooks",
   "storage",
@@ -213,6 +216,7 @@ const settingsDescriptions = (computer: LocalComputerNoun): Record<SettingsSecti
   providers: "Connect models to Aiden and manage the providers you use.",
   agentSlider: "Choose the model and effort behind each stop of the composer’s slider. Changes save as you make them.",
   limits: "Choose how long chats stay manageable, how replies wait out usage limits, and how much chats and Bots may spend.",
+  subagentModels: "Choose default models for subagent roles, constrain allowed models, and verify response model IDs.",
   subagents: "Review built-in subagent roles and approve custom Markdown agents by digest.",
   skills: "Choose the reusable instructions Aiden can load in chats.",
   mcp: "Connect tools and services to extend what Aiden can do.",

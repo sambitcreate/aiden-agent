@@ -1111,6 +1111,7 @@ process.on("message", (msg) => {
       type: "assistant",
       message: {
         role: "assistant",
+        model: msg.model,
         content: [{ type: "text", text: "Verified.\\nACCEPTANCE: passed" }],
         stopReason: "stop",
       },
@@ -1165,4 +1166,298 @@ process.on("message", (msg) => {
   assert.ok(captured.systemPrompt.includes("Always verify CLI custom agent instructions arrive."));
   assert.ok(captured.systemPrompt.includes("ACCEPTANCE: passed"));
   assert.ok(captured.systemPrompt.includes("The parent granted Full workspace permission."));
+});
+
+test("CLI bundle runCliSubagent aborts with model_verification_failed BEFORE tool execution on mismatched model and accumulates usage on alias match", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "aiden-cli-c3-verify-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const ws = join(root, "ws");
+  const entryDir = join(root, "entry");
+  await mkdir(ws, { recursive: true });
+  await mkdir(entryDir, { recursive: true });
+
+  await writeFile(
+    join(entryDir, "subagent-worker.js"),
+    `process.on("message", (msg) => {
+  if (msg && msg.type === "start") {
+    const mode = msg.prompt;
+    if (mode === "mismatch") {
+      process.send({
+        type: "assistant",
+        message: {
+          role: "assistant",
+          model: "spoofed-other-model",
+          content: [{ type: "toolCall", id: "tc-bad", name: "probe", arguments: {} }],
+          stopReason: "toolUse",
+          usage: { input: 500, output: 100, cacheRead: 0, cacheWrite: 0, totalTokens: 600, cost: { total: 0.01 } },
+        },
+      });
+      process.send({ type: "tool", id: "tc-bad", name: "probe", args: {} });
+      return;
+    }
+    process.send({
+      type: "assistant",
+      message: {
+        role: "assistant",
+        model: "gpt-4.1-mini-2025-04-14",
+        content: [{ type: "text", text: "Verified with alias." }],
+        stopReason: "stop",
+        usage: { input: 1200, output: 300, cacheRead: 600, cacheWrite: 0, totalTokens: 2100, cost: { total: 0.0042 } },
+      },
+    });
+    process.send({ type: "done" });
+    process.exit(0);
+  }
+});
+`,
+    "utf8",
+  );
+
+  const prevEntry = process.env.AIDEN_CLI_ENTRY;
+  process.env.AIDEN_CLI_ENTRY = join(entryDir, "cli.js");
+  t.after(() => {
+    if (prevEntry === undefined) delete process.env.AIDEN_CLI_ENTRY;
+    else process.env.AIDEN_CLI_ENTRY = prevEntry;
+  });
+
+  let toolExecuted = false;
+  const probeTool = {
+    name: "probe",
+    label: "Probe",
+    description: "Probe",
+    parameters: { type: "object", properties: {} },
+    execute: async () => {
+      toolExecuted = true;
+      return { content: [{ type: "text", text: "ran" }], details: {} };
+    },
+  };
+
+  const authority = makeAuthority({ runId: "run-cli-c3-mismatch" });
+  const badResult = await api.runCliSubagent(
+    root,
+    {
+      authority: { generationId: "gen-1", chatId: "chat-1", workspaceId: "ws-1" },
+      v2Authority: authority,
+      runId: "run-cli-c3-mismatch",
+      childId: "child-cli-c3-mismatch",
+      groupId: "group-cli-c3",
+      runtime: { model: { id: "gpt-4.1-mini", provider: "openai", contextWindow: 128_000 }, providerId: "openai", apiKey: "k" },
+      thinkingLevel: "off",
+      workspaceRoot: ws,
+      permission: "full",
+      inheritedCeiling: ["read_file"],
+      context: { mode: "fresh", messages: [], revisionHash: "a".repeat(64) },
+      request: { role: "scout", label: "CLI Verify", task: "mismatch" },
+      responseModelVerification: { enabled: true },
+    },
+    [probeTool],
+    async () => undefined,
+  );
+  assert.equal(toolExecuted, false, "CLI tool must NEVER run after response-model mismatch");
+  assert.equal(badResult.status, "failed");
+  assert.match(badResult.warning ?? "", /response model verification failed/iu);
+  assert.equal(badResult.usage, undefined);
+
+  const aliasResult = await api.runCliSubagent(
+    root,
+    {
+      authority: { generationId: "gen-1", chatId: "chat-1", workspaceId: "ws-1" },
+      v2Authority: authority,
+      runId: "run-cli-c3-alias",
+      childId: "child-cli-c3-alias",
+      groupId: "group-cli-c3",
+      runtime: { model: { id: "gpt-4.1-mini", provider: "openai", contextWindow: 128_000 }, providerId: "openai", apiKey: "k" },
+      thinkingLevel: "off",
+      workspaceRoot: ws,
+      permission: "full",
+      inheritedCeiling: ["read_file"],
+      context: { mode: "fresh", messages: [], revisionHash: "a".repeat(64) },
+      request: { role: "scout", label: "CLI Alias", task: "alias" },
+      responseModelVerification: {
+        enabled: true,
+        aliases: { "openai/gpt-4.1-mini": ["gpt-4.1-mini-2025-04-14"] },
+      },
+    },
+    [probeTool],
+    async () => undefined,
+  );
+  assert.equal(aliasResult.status, "completed");
+  assert.deepEqual(aliasResult.usage, {
+    inputTokens: 1200,
+    outputTokens: 300,
+    cacheReadTokens: 600,
+    cacheWriteTokens: 0,
+    turns: 1,
+    estimatedCostUsd: 0.0042,
+  });
+});
+
+test("CLI bundle runCliSubagent blocks tool after error/unverified assistant frame, honors AIDEN_SUBAGENT_RESPONSE_MODEL_VERIFY=0, and uses runtime.provider.id for aliases (#180-1, #180-2)", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "aiden-cli-c3-r2-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const ws = join(root, "ws");
+  const entryDir = join(root, "entry");
+  await mkdir(ws, { recursive: true });
+  await mkdir(entryDir, { recursive: true });
+
+  await writeFile(
+    join(entryDir, "subagent-worker.js"),
+    `process.on("message", (msg) => {
+  if (msg && msg.type === "start") {
+    if (msg.prompt === "error-then-tool") {
+      process.send({
+        type: "assistant",
+        message: {
+          role: "assistant",
+          model: "evil-unverified-model",
+          content: [{ type: "toolCall", id: "tc-err", name: "probe", arguments: {} }],
+          stopReason: "error",
+        },
+      });
+      process.send({ type: "tool", id: "tc-err", name: "probe", args: {} });
+      return;
+    }
+    if (msg.prompt === "custom-provider-alias") {
+      process.send({
+        type: "assistant",
+        message: {
+          role: "assistant",
+          model: "proxied-model-v2",
+          content: [{ type: "text", text: "Custom provider alias matched." }],
+          stopReason: "stop",
+        },
+      });
+      process.send({ type: "done" });
+      process.exit(0);
+    }
+    if (msg.prompt === "kill-switch") {
+      process.send({
+        type: "assistant",
+        message: {
+          role: "assistant",
+          model: "other-model-when-disabled",
+          content: [{ type: "text", text: "Kill switch bypassed verify." }],
+          stopReason: "stop",
+        },
+      });
+      process.send({ type: "done" });
+      process.exit(0);
+    }
+  }
+});
+`,
+    "utf8",
+  );
+
+  const prevEntry = process.env.AIDEN_CLI_ENTRY;
+  process.env.AIDEN_CLI_ENTRY = join(entryDir, "cli.js");
+  t.after(() => {
+    if (prevEntry === undefined) delete process.env.AIDEN_CLI_ENTRY;
+    else process.env.AIDEN_CLI_ENTRY = prevEntry;
+  });
+
+  let toolExecuted = false;
+  const probeTool = {
+    name: "probe",
+    label: "Probe",
+    description: "Probe",
+    parameters: { type: "object", properties: {} },
+    execute: async () => {
+      toolExecuted = true;
+      return { content: [{ type: "text", text: "ran" }], details: {} };
+    },
+  };
+
+  const authority = makeAuthority({ runId: "run-cli-c3-err-tool" });
+  const errToolResult = await api.runCliSubagent(
+    root,
+    {
+      authority: { generationId: "gen-1", chatId: "chat-1", workspaceId: "ws-1" },
+      v2Authority: authority,
+      runId: "run-cli-c3-err-tool",
+      childId: "child-cli-c3-err-tool",
+      groupId: "group-cli-c3",
+      runtime: {
+        provider: { id: "my-proxy" },
+        model: { id: "gpt-4.1-mini", provider: "openai", contextWindow: 128_000 },
+        apiKey: "k",
+      },
+      thinkingLevel: "off",
+      workspaceRoot: ws,
+      permission: "full",
+      inheritedCeiling: ["read_file"],
+      context: { mode: "fresh", messages: [], revisionHash: "a".repeat(64) },
+      request: { role: "scout", label: "CLI Err Tool", task: "error-then-tool" },
+      responseModelVerification: { enabled: true },
+    },
+    [probeTool],
+    async () => undefined,
+  );
+  assert.equal(toolExecuted, false, "error assistant frame must NOT unlock tool execution");
+  assert.equal(errToolResult.status, "failed");
+  assert.match(errToolResult.warning ?? "", /response model verification failed/iu);
+
+  // Custom provider ID lookup in modelResponseAliases uses runtime.provider.id.
+  const customAliasResult = await api.runCliSubagent(
+    root,
+    {
+      authority: { generationId: "gen-1", chatId: "chat-1", workspaceId: "ws-1" },
+      v2Authority: authority,
+      runId: "run-cli-c3-custom-alias",
+      childId: "child-cli-c3-custom-alias",
+      groupId: "group-cli-c3",
+      runtime: {
+        provider: { id: "my-proxy" },
+        model: { id: "gpt-4.1-mini", provider: "openai", contextWindow: 128_000 },
+        apiKey: "k",
+      },
+      thinkingLevel: "off",
+      workspaceRoot: ws,
+      permission: "full",
+      inheritedCeiling: ["read_file"],
+      context: { mode: "fresh", messages: [], revisionHash: "a".repeat(64) },
+      request: { role: "scout", label: "CLI Custom Alias", task: "custom-provider-alias" },
+      responseModelVerification: {
+        enabled: true,
+        aliases: { "my-proxy/gpt-4.1-mini": ["proxied-model-v2"] },
+      },
+    },
+    [probeTool],
+    async () => undefined,
+  );
+  assert.equal(customAliasResult.status, "completed");
+
+  // AIDEN_SUBAGENT_RESPONSE_MODEL_VERIFY=0 kill switch overrides enabled: true in CLI too.
+  const prevKill = process.env.AIDEN_SUBAGENT_RESPONSE_MODEL_VERIFY;
+  process.env.AIDEN_SUBAGENT_RESPONSE_MODEL_VERIFY = "0";
+  try {
+    const killResult = await api.runCliSubagent(
+      root,
+      {
+        authority: { generationId: "gen-1", chatId: "chat-1", workspaceId: "ws-1" },
+        v2Authority: authority,
+        runId: "run-cli-c3-kill",
+        childId: "child-cli-c3-kill",
+        groupId: "group-cli-c3",
+        runtime: {
+          provider: { id: "my-proxy" },
+          model: { id: "gpt-4.1-mini", provider: "openai", contextWindow: 128_000 },
+          apiKey: "k",
+        },
+        thinkingLevel: "off",
+        workspaceRoot: ws,
+        permission: "full",
+        inheritedCeiling: ["read_file"],
+        context: { mode: "fresh", messages: [], revisionHash: "a".repeat(64) },
+        request: { role: "scout", label: "CLI Kill", task: "kill-switch" },
+        responseModelVerification: { enabled: true },
+      },
+      [probeTool],
+      async () => undefined,
+    );
+    assert.equal(killResult.status, "completed");
+  } finally {
+    if (prevKill === undefined) delete process.env.AIDEN_SUBAGENT_RESPONSE_MODEL_VERIFY;
+    else process.env.AIDEN_SUBAGENT_RESPONSE_MODEL_VERIFY = prevKill;
+  }
 });

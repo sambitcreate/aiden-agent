@@ -20,6 +20,7 @@ import {
   type SubagentRunSnapshotV2,
   type SubagentWorktreeSummary,
 } from "../../../renderer/shared/subagent-runs.js";
+import { isGenerationThinkingLevel } from "../../../renderer/shared/generation-thinking.js";
 import { sanitizeSubagentSnapshotText } from "../../../renderer/shared/subagent-safe-text.js";
 import type { ResolvedModelRuntime } from "../model-runtime-core.js";
 import type { Workspace, WorkspacePermission } from "../types.js";
@@ -189,6 +190,7 @@ export interface SubagentBackgroundBridgeInput {
   readonly compactionModelOverrides?: CompactionModelOverrides;
   readonly transformRuntime?: SubagentRuntimeTransform;
   readonly selectChildModel?: SubagentChildModelResolver<ResolvedModelRuntime>;
+  readonly responseModelVerification?: import("./subagent-child-runner.js").RunSubagentChildInput["responseModelVerification"];
   readonly requestApproval?: SubagentApprovalRequester;
   readonly currentWorkspace?: (workspaceId: string) => Promise<Workspace | undefined>;
   /** Returns true when a foreground run currently has a pending `contact_supervisor` escalation. */
@@ -534,17 +536,22 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           throw new Error("Requested subagent MCP mutation capability is unavailable.");
         }
 
-        const resolvedModel =
-          (task.model || task.effort) && input.selectChildModel
-            ? await input.selectChildModel(
-                {
-                  role: task.role,
-                  ...(task.model === undefined ? {} : { model: task.model }),
-                  ...(task.effort === undefined ? {} : { effort: task.effort }),
-                },
-                params.signal ?? new AbortController().signal,
-              )
-            : undefined;
+        if (!input.selectChildModel && (task.model !== undefined || task.effort !== undefined)) {
+          throw new Error(
+            "Subagent model and effort overrides are not available for this response; omit them to use the current model.",
+          );
+        }
+        const resolvedModel = input.selectChildModel
+          ? await input.selectChildModel(
+              {
+                role: task.role,
+                ...(task.agent === undefined ? {} : { customAgentName: task.agent }),
+                ...(task.model === undefined ? {} : { model: task.model }),
+                ...(task.effort === undefined ? {} : { effort: task.effort }),
+              },
+              params.signal ?? new AbortController().signal,
+            )
+          : undefined;
         const childRuntime = resolvedModel?.runtime ?? input.runtime;
         const childThinking = resolvedModel?.selection.effort ?? input.thinkingLevel;
         if (isAcpHarnessProvider(childRuntime.provider.id)) {
@@ -691,6 +698,9 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           startedAt: issuedAt,
           updatedAt: issuedAt,
           modelId: childRuntime.model.id,
+          providerId: childRuntime.provider.id,
+          ...(isGenerationThinkingLevel(childThinking) ? { thinkingLevel: childThinking } : {}),
+          modelSelection: resolvedModel?.selection.modelSource ?? "inherited",
           turns: 0,
           tools: 0,
           tokens: 0,
@@ -822,6 +832,9 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             compactionEngine: input.compactionEngine,
             compactionModelOverrides: input.compactionModelOverrides,
             transformRuntime: input.transformRuntime,
+            ...(input.responseModelVerification
+              ? { responseModelVerification: input.responseModelVerification }
+              : {}),
             hasAllocatedWorktree: Boolean(entry.allocated),
             bindNeedsAttentionHooks: (hooks) => {
               needsAttentionHooks = hooks;
@@ -1105,6 +1118,10 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
       startedAt: issuedAt,
       updatedAt: issuedAt,
       modelId: target.runtime.model.id,
+      providerId: target.runtime.provider.id,
+      ...(isGenerationThinkingLevel(target.thinkingLevel)
+        ? { thinkingLevel: target.thinkingLevel }
+        : {}),
       turns: 0,
       tools: 0,
       tokens: 0,
@@ -1133,6 +1150,10 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
       startedAt: issuedAt,
       updatedAt: issuedAt,
       modelId: target.runtime.model.id,
+      providerId: target.runtime.provider.id,
+      ...(isGenerationThinkingLevel(target.thinkingLevel)
+        ? { thinkingLevel: target.thinkingLevel }
+        : {}),
       turns: 0,
       tools: 0,
       tokens: 0,
