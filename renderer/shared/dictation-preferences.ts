@@ -35,6 +35,41 @@ export function resolveDictationActivationMode(
   return settings.dictationActivationMode === "hybrid" ? "hybrid" : "hold";
 }
 
+/**
+ * How a finished dictation reaches the focused app on Linux.
+ * - `auto`: put it on the clipboard and send Ctrl+V.
+ * - `ctrl-shift-v`: Ctrl+Shift+V, the paste keys most terminals use.
+ * - `shift-insert`: Shift+Insert, also offered on the primary selection.
+ * - `type`: type it with a keystroke tool, leaving the clipboard alone.
+ * - `copy`: only copy it.
+ */
+export type DictationLinuxPasteMethod = "auto" | "ctrl-shift-v" | "shift-insert" | "type" | "copy";
+
+export const DICTATION_LINUX_PASTE_METHODS: readonly DictationLinuxPasteMethod[] = [
+  "auto",
+  "ctrl-shift-v",
+  "shift-insert",
+  "type",
+  "copy",
+];
+
+export const DEFAULT_DICTATION_LINUX_PASTE_METHOD: DictationLinuxPasteMethod = "auto";
+
+export function isDictationLinuxPasteMethod(value: unknown): value is DictationLinuxPasteMethod {
+  return (
+    value === "auto" ||
+    value === "ctrl-shift-v" ||
+    value === "shift-insert" ||
+    value === "type" ||
+    value === "copy"
+  );
+}
+
+/** The saved method, or `auto` when none (or an unknown one) is saved. */
+export function resolveDictationLinuxPasteMethod(value: unknown): DictationLinuxPasteMethod {
+  return isDictationLinuxPasteMethod(value) ? value : DEFAULT_DICTATION_LINUX_PASTE_METHOD;
+}
+
 /** Choices offered for unloading an idle on-device model, in minutes; 0 = never. */
 export const LOCAL_VOICE_IDLE_UNLOAD_CHOICES: readonly number[] = [0, 2, 5, 10, 15, 30, 60];
 export const DEFAULT_LOCAL_VOICE_IDLE_UNLOAD_MINUTES = 10;
@@ -61,10 +96,11 @@ export interface DictationPreferencePatch {
   dictationHoldToTalk?: boolean;
   dictationActivationMode?: DictationActivationMode;
   localVoiceIdleUnloadMinutes?: number;
+  dictationLinuxPasteMethod?: DictationLinuxPasteMethod;
 }
 
 /**
- * Validate the activation-mode and idle-unload fields of an untrusted settings
+ * Validate the activation-mode, idle-unload and Linux paste fields of an untrusted settings
  * patch. Choosing a mode also sets the release-capable flag so the Linux
  * portal binds a hold shortcut for `hold` and `hybrid`. A bare legacy boolean
  * leaves the stored mode alone. Invalid values throw so Settings never silently
@@ -88,6 +124,12 @@ export function parseDictationPreferencePatch(
       throw new Error("Invalid on-device model idle period.");
     }
     next.localVoiceIdleUnloadMinutes = patch.localVoiceIdleUnloadMinutes;
+  }
+  if (patch.dictationLinuxPasteMethod !== undefined) {
+    if (!isDictationLinuxPasteMethod(patch.dictationLinuxPasteMethod)) {
+      throw new Error("Invalid Linux paste method.");
+    }
+    next.dictationLinuxPasteMethod = patch.dictationLinuxPasteMethod;
   }
   return next;
 }
