@@ -280,3 +280,117 @@ test("loopback-listen-registered: an allowlisted file passes", () => {
   );
   assert.deepEqual(problems, []);
 });
+
+test("local structural guards in main and renderer are reported outside shared guard owners, web-search adapters, and tests", () => {
+  const problems = check({
+    "main/services/parser.ts": [
+      "function isRecord(value: unknown): value is Record<string, unknown> { return Boolean(value); }",
+      "const hasExactKeys = (record: Record<string, unknown>) => Boolean(record);",
+    ].join("\n"),
+    "renderer/shared/feature.ts": [
+      "const plainObject = function (value: unknown) { return Boolean(value); };",
+      "const exactKeys = 42;",
+    ].join("\n"),
+    "main/shared/guards.ts": "export function isRecord(value: unknown): value is Record<string, unknown> { return Boolean(value); }",
+    "main/shared/plain-record.ts": "export function snapshotPlainRecord(value: unknown) { return value; }",
+    "main/services/web-search-custom.ts": "function isRecord(value: unknown) { return Boolean(value); }",
+    "main/services/parser.test.ts": "function isRecord(value: unknown) { return Boolean(value); }",
+  });
+  assert.deepEqual(summary(problems), [
+    "main/services/parser.ts:1 no-local-structural-guard",
+    "main/services/parser.ts:2 no-local-structural-guard",
+    "renderer/shared/feature.ts:1 no-local-structural-guard",
+  ]);
+});
+
+test("shared IPC contract modules must keep type-only relative .js imports with no runtime dependencies", () => {
+  const problems = check({
+    "renderer/shared/ipc-good-contracts.ts": [
+      'import type { Alpha } from "./alpha.js";',
+      'import type { Beta } from "../../main/services/beta.js";',
+      'export type { Alpha, Beta };',
+      'export type { Gamma } from "./gamma.js";',
+      'export const CODEX_ID = "openai-codex";',
+    ].join("\n"),
+    "renderer/shared/ipc-bad-contracts.ts": [
+      'import { helper } from "./helper.js";',
+      'import type { BrowserWindow } from "electron";',
+      'import type { Dirent } from "node:fs";',
+      'import type { AuthPrompt } from "@earendil-works/pi-ai";',
+      'import type { MissingExt } from "./missing-ext";',
+      'export { helper } from "./helper.js";',
+      'export const load = () => import("./lazy.js");',
+      'export const req = () => require("node:fs");',
+    ].join("\n"),
+    "renderer/shared/ipc-bad-contracts.test.ts": 'import { readFileSync } from "node:fs";',
+  });
+  assert.deepEqual(summary(problems), [
+    "renderer/shared/ipc-bad-contracts.ts:1 shared-ipc-contracts",
+    "renderer/shared/ipc-bad-contracts.ts:2 shared-ipc-contracts",
+    "renderer/shared/ipc-bad-contracts.ts:3 shared-ipc-contracts",
+    "renderer/shared/ipc-bad-contracts.ts:4 shared-ipc-contracts",
+    "renderer/shared/ipc-bad-contracts.ts:5 shared-ipc-contracts",
+    "renderer/shared/ipc-bad-contracts.ts:6 shared-ipc-contracts",
+    "renderer/shared/ipc-bad-contracts.ts:7 shared-ipc-contracts",
+    "renderer/shared/ipc-bad-contracts.ts:8 shared-ipc-contracts",
+  ]);
+});
+
+test("renderer/lib/types.ts must not redeclare unified main/services symbols or export StoredProvider", () => {
+  const valid = check({
+    "main/services/types.ts": [
+      'import type { Provider, StoredProvider } from "../../renderer/shared/ipc-provider-contracts.js";',
+      "export type { Provider, StoredProvider };",
+      "export interface MainOnlySecret { secret: string; }",
+    ].join("\n"),
+    "main/services/git.ts": "export interface GitInternalOnly { raw: string; }",
+    "renderer/lib/types.ts": [
+      'import type { Provider } from "../shared/ipc-provider-contracts.js";',
+      "export type { Provider };",
+      "export interface ChatReadResponse { ok: boolean; }",
+    ].join("\n"),
+  });
+  assert.deepEqual(valid, []);
+
+  const invalid = check({
+    "main/services/types.ts": [
+      'import type { Provider, StoredProvider } from "../../renderer/shared/ipc-provider-contracts.js";',
+      "export type { Provider, StoredProvider };",
+      "export interface MainOnlyType { id: string; }",
+      "export const MAIN_CONST = 1;",
+    ].join("\n"),
+    "main/services/codex-provider.ts":
+      'export type { CodexModelSummary } from "../../renderer/shared/ipc-provider-contracts.js";',
+    "main/services/provider-auth-flow-core.ts": [
+      'import type { ProviderAuthPrompt as ProviderAuthPromptDto } from "../../renderer/shared/ipc-provider-contracts.js";',
+      "export type { ProviderAuthPromptDto };",
+    ].join("\n"),
+    "main/services/git.ts": "export type GitLocalType = string;",
+    "renderer/lib/types.ts": [
+      'export type { StoredProvider } from "../shared/ipc-provider-contracts.js";',
+      'export type { StoredProvider as ProviderConfig } from "../shared/ipc-provider-contracts.js";',
+      'export * from "../shared/ipc-provider-contracts.js";',
+      'export * as ProviderContracts from "../shared/ipc-provider-contracts.js";',
+      "export interface Provider { id: string; }",
+      "export interface CodexModelSummary { id: string; }",
+      "export interface ProviderAuthPrompt { promptId: string; }",
+      "export interface MainOnlyType { id: string; }",
+      "export type GitLocalType = string;",
+      "export const MAIN_CONST = 1;",
+      "export interface StoredProvider { id: string; }",
+    ].join("\n"),
+  });
+  assert.deepEqual(summary(invalid), [
+    "renderer/lib/types.ts:1 shared-ipc-contracts",
+    "renderer/lib/types.ts:2 shared-ipc-contracts",
+    "renderer/lib/types.ts:3 shared-ipc-contracts",
+    "renderer/lib/types.ts:4 shared-ipc-contracts",
+    "renderer/lib/types.ts:5 shared-ipc-contracts",
+    "renderer/lib/types.ts:6 shared-ipc-contracts",
+    "renderer/lib/types.ts:7 shared-ipc-contracts",
+    "renderer/lib/types.ts:8 shared-ipc-contracts",
+    "renderer/lib/types.ts:9 shared-ipc-contracts",
+    "renderer/lib/types.ts:10 shared-ipc-contracts",
+    "renderer/lib/types.ts:11 shared-ipc-contracts",
+  ]);
+});

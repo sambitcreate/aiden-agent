@@ -755,6 +755,106 @@ test("source-attributed usage is stored in the desktop ledger format", async (t)
   assert.equal(raw.buckets.reduce((total, bucket) => total + bucket.tokens.total, 0), 30);
 });
 
+test("a turn's usage recorded as one batch leaves the same ledger as recording each message, and skips a message it cannot read", async (t) => {
+  const batched = temporary(t), single = temporary(t);
+  const cost = (total) => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total });
+  const message = (overrides) => ({ role: "assistant", provider: "test", model: "one", timestamp: Date.UTC(2026, 10, 2, 12), stopReason: "stop", content: [], usage: { input: 10, output: 5, cacheRead: 2, cacheWrite: 0, totalTokens: 17, cost: cost(0.3) }, ...overrides });
+  const turn = [
+    message({}),
+    message({ model: "two", stopReason: "toolUse" }),
+    null,
+    message({ stopReason: "aborted", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: cost(0) } }),
+    message({ provider: "ollama", model: "local", stopReason: "error" }),
+    message({ stopReason: "length", timestamp: Date.UTC(2026, 10, 3, 12), usage: undefined }),
+    message({}),
+  ];
+  // Both ledgers already hold an advisor attempt, which the batch keeps.
+  for (const dir of [batched, single]) await api.recordUsageRecord(dir, { timestamp: Date.UTC(2026, 10, 1, 12), source: "advisor", providerId: "p", providerLabel: "p", modelId: "m", modelLabel: "m", local: false, status: "failed", tokens: null, costStatus: "unavailable" }, "attempt");
+  await api.recordUsages(batched, "chat", turn);
+  for (const entry of turn) await api.recordUsage(single, "chat", entry).catch(() => {});
+  const ledger = (dir) => JSON.parse(readFileSync(join(dir, "usage.json"), "utf8"));
+  assert.deepEqual(ledger(batched), ledger(single));
+  assert.equal((await api.usageSummary(batched)).totals.requests, 7, "six readable messages plus the earlier attempt");
+  assert.equal(ledger(batched).accountedAttempts.length, 1);
+  // An empty turn writes nothing.
+  const empty = temporary(t);
+  await api.recordUsages(empty, "chat", []);
+  assert.equal(existsSync(join(empty, "usage.json")), false);
+});
+
+test("a turn's usage batch survives a transient ledger failure without losing or doubling records", async (t) => {
+  const nodeFs = createRequire(import.meta.url)("node:fs");
+  const { readFileSync: originalRead, openSync: originalOpen } = nodeFs;
+  t.after(() => { nodeFs.readFileSync = originalRead; nodeFs.openSync = originalOpen; syncBuiltinESMExports(); });
+  const message = (model) => ({ role: "assistant", provider: "test", model, timestamp: Date.UTC(2026, 10, 2, 12), stopReason: "stop", content: [], usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.3 } } });
+  const turn = [message("one"), message("two"), message("three")];
+  const expected = temporary(t);
+  await api.recordUsages(expected, "chat", turn);
+  const ledger = (dir) => JSON.parse(originalRead(join(dir, "usage.json"), "utf8"));
+
+  // The batch's read fails once; every message is still recorded.
+  const readFails = temporary(t);
+  let reads = 0;
+  nodeFs.readFileSync = (path, ...rest) => {
+    if (String(path) === join(readFails, "usage.json") && ++reads === 1) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalRead(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  await api.recordUsages(readFails, "chat", turn);
+  nodeFs.readFileSync = originalRead; syncBuiltinESMExports();
+  assert.equal(reads > 1, true, "the records were retried after the failed read");
+  assert.deepEqual(ledger(readFails), ledger(expected));
+
+  // The write fails after its rename (the directory fsync); the turn is not counted twice.
+  const syncFails = temporary(t);
+  let syncs = 0;
+  nodeFs.openSync = (path, flags, ...rest) => {
+    if (String(path) === syncFails && flags === "r" && ++syncs === 1) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalOpen(path, flags, ...rest);
+  };
+  syncBuiltinESMExports();
+  await api.recordUsages(syncFails, "chat", turn);
+  nodeFs.openSync = originalOpen; syncBuiltinESMExports();
+  assert.equal(syncs, 1);
+  assert.deepEqual(ledger(syncFails), ledger(expected));
+  assert.equal((await api.usageSummary(syncFails)).totals.requests, 3);
+
+  // The directory fsync fails and so does the read that would confirm the
+  // rename; the write may have landed, so the records are not retried.
+  const unverifiable = temporary(t);
+  let unverifiableSyncs = 0, unverifiableReads = 0;
+  nodeFs.openSync = (path, flags, ...rest) => {
+    if (String(path) === unverifiable && flags === "r" && ++unverifiableSyncs === 1) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalOpen(path, flags, ...rest);
+  };
+  nodeFs.readFileSync = (path, ...rest) => {
+    if (String(path) === join(unverifiable, "usage.json") && ++unverifiableReads === 2) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalRead(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  await api.recordUsages(unverifiable, "chat", turn);
+  nodeFs.openSync = originalOpen; nodeFs.readFileSync = originalRead; syncBuiltinESMExports();
+  assert.equal(unverifiableReads, 2, "no record was retried after the unverifiable write");
+  assert.deepEqual(ledger(unverifiable), ledger(expected));
+  assert.equal((await api.usageSummary(unverifiable)).totals.requests, 3);
+
+  // Releasing the lease fails after a successful write; the turn is not counted twice.
+  const releaseFails = temporary(t);
+  const originalRemove = nodeFs.rmSync;
+  let removals = 0;
+  nodeFs.rmSync = (target, ...rest) => {
+    const result = originalRemove(target, ...rest);
+    if (String(target) === join(releaseFails, "usage-writer.lock") && ++removals === 1) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return result;
+  };
+  syncBuiltinESMExports();
+  try { await api.recordUsages(releaseFails, "chat", turn); }
+  finally { nodeFs.rmSync = originalRemove; syncBuiltinESMExports(); }
+  assert.equal(removals, 1, "no record was retried after the batch was written");
+  assert.deepEqual(ledger(releaseFails), ledger(expected));
+  assert.equal((await api.usageSummary(releaseFails)).totals.requests, 3);
+});
+
 test("portable chat import persists user-only conversations and never changes its source", async (t) => {
   const dir = temporary(t), source = join(dir, "source.aiden-chat.json");
   api.atomicJson(source, { schema: "aiden.chat.export", version: 1, chat: { title: "Imported chat", messages: [{ id: "one", role: "user", content: "Hello", createdAt: 100 }] } });
@@ -888,6 +988,21 @@ test("Remote HTTPS serves private workspaces, persists turns once, replays SSE a
   const features = (await request("/server")).data.features;
   assert.ok(features.includes("chat-fork-v1")); assert.ok(!features.includes("chat-fork-summary-v1"));
   assert.ok(!features.includes("bot-durable-session-v1")); assert.ok(!features.includes("bot-memory-v1")); assert.ok(!features.includes("bot-proactive-v1"));
+  // The opt-in host descriptor names this server's platform, as a desktop's does.
+  const descriptor = await request("/health?detail=host");
+  assert.equal(descriptor.status, 200, JSON.stringify(descriptor));
+  assert.equal(descriptor.data.platform, { darwin: "mac", linux: "linux" }[process.platform]);
+  // The server has no skill registry, so it neither advertises skills nor grants them.
+  assert.ok(!features.includes("chat-skills-v1"));
+  // A progress-aware device paired here holds only what `/server` offers it.
+  const { bootstrap, sessionId: pairingSession } = await remote.service.beginPairing("lan");
+  const paired = await request("/pairing/exchange", "POST", { secret: bootstrap.secret, deviceName: "Progress phone", deviceType: "iphone", clientVersion: "test", acceptsBotCapabilities: true, acceptsProgressCapabilities: true });
+  assert.equal(paired.status, 200, JSON.stringify(paired));
+  // `aiden remote pair-status` reports the finished pairing, not a window still finishing.
+  assert.deepEqual(await remote.command(["pair-status"]), { sessionId: pairingSession, state: "paired", deviceId: paired.data.deviceId });
+  const pairedServer = (await request("/server", "GET", undefined, undefined, { authorization: `Bearer ${paired.data.credential}` })).data;
+  assert.deepEqual(paired.data.capabilities.filter((capability) => !pairedServer.serverCapabilities.includes(capability)), []);
+  assert.ok(!paired.data.capabilities.includes("skills:invoke"));
   const forked = await request(`/chats/${created.data.id}/fork`, "POST", { messageId: chat.data.messages.at(-1).id, position: "after" }, "fork-cli-test-000001", { "if-match": chat.data.revision });
   assert.equal(forked.status, 201, JSON.stringify(forked));
   assert.equal(forked.data.chat.forkedFrom.chatId, created.data.id);
@@ -1004,6 +1119,234 @@ test("Bots retain one-shot notice, exact Custom tools, revocation and independen
   finally { await resumed.stop(); }
 });
 
+test("a paired phone sends to a default-mode Bot chat only while the server owner's notice is acknowledged", async (t) => {
+  const dir = temporary(t), requests = [];
+  const provider = createServer(async (request, response) => {
+    let body = ""; for await (const chunk of request) body += chunk;
+    requests.push(JSON.parse(body)); response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(`data: ${JSON.stringify({ id: "bot", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "Bot replied" }, finish_reason: null }] })}\n\n`);
+    response.write(`data: ${JSON.stringify({ id: "bot", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+    response.end("data: [DONE]\n\n");
+  });
+  await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
+  t.after(() => { provider.closeAllConnections(); provider.close(); });
+  api.atomicJson(join(dir, "models.json"), { providers: { "cli-test": { api: "openai-completions", baseUrl: `http://127.0.0.1:${provider.address().port}/v1`, apiKey: "test-only", models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
+  const original = process.env.AIDEN_CLI_ENTRY; process.env.AIDEN_CLI_ENTRY = join(pkg, "dist/app/cli.js");
+  t.after(() => { if (original === undefined) delete process.env.AIDEN_CLI_ENTRY; else process.env.AIDEN_CLI_ENTRY = original; });
+  const daemon = api.createDaemonChats(dir), scheduler = api.createCliScheduler(dir);
+  const remote = await api.createCliRemote(dir, daemon, scheduler, { discovery: { async start() {}, stop() {} } });
+  t.after(async () => { await remote.stop(); await scheduler.service.stopAndSettle(); });
+  await remote.start();
+  // The owner sets the Bot up on the server, as `aiden bots acknowledge|create|chat` do.
+  const owner = "cli:local", app = remote.bots.application;
+  const notice = await app.noticeStatus(owner);
+  await app.acknowledgeNotice(owner, { version: notice.version, decision: "customize_first", confirmedForeground: true });
+  const catalog = await app.capabilityCatalog(owner);
+  const model = catalog.providers.find((item) => item.label === "cli-test"); assert.ok(model, JSON.stringify(catalog.providers));
+  const custom = { providerId: model.id, modelId: model.models[0].id, fileScopeIds: [], shellEnabled: false, connectionIds: [], skillIds: [], otherCapabilityIds: [] };
+  const bot = await app.createBot({ audienceId: owner, bot: { name: "Ada", instructions: "Help briefly", avatar: { version: 1, shape: "wisp", color: "lilac" } }, access: { accessMode: "custom", catalogRevision: catalog.revision, custom } });
+  const chat = await app.createChat({ audienceId: owner, botId: bot.id, providerId: "cli-test", model: "test" });
+  const status = await remote.service.status();
+  const issued = await remote.state.issueDevice({ name: "Test phone", type: "iphone", clientVersion: "test", capabilities: ["server:read", "chat:read", "chat:write", "bot:read", "bot:write"], acceptsBotCapabilities: true });
+  const ca = readFileSync(join(dir, "remote-tls/ca-certificate.pem"));
+  const request = (path, method = "GET", body, key) => new Promise((resolve, reject) => {
+    const sent = httpsRequest({ hostname: "127.0.0.1", port: status.lanPort, ca, path: `/api/aiden/v1${path}`, method,
+      headers: { authorization: `Bearer ${issued.credential}`, "aiden-protocol-version": "1", ...(body ? { "content-type": "application/json" } : {}), ...(key ? { "idempotency-key": key } : {}) } }, (response) => {
+      let data = ""; response.on("data", (chunk) => { data += chunk; }); response.on("end", () => resolve({ status: response.statusCode, data: response.headers["content-type"]?.includes("json") ? JSON.parse(data) : data }));
+    });
+    sent.setTimeout(15000, () => sent.destroy(new Error(`Remote request timed out: ${method} ${path}`)));
+    sent.on("error", reject); sent.end(body ? JSON.stringify(body) : undefined);
+  });
+  const path = `/chats/${chat.id}/turns`;
+  assert.equal((await request(`/chats/${chat.id}`)).status, 200);
+  const turn = await request(path, "POST", { text: "Hello Ada" }, "bot-turn-from-phone-01");
+  assert.equal(turn.status, 202, JSON.stringify(turn));
+  await daemon.llmClient.waitForChatIdle(chat.id);
+  assert.equal(requests.length, 1);
+  assert.ok(JSON.stringify(requests[0].messages).includes("Help briefly"));
+  assert.equal((await request(`/chats/${chat.id}`)).data.messages.at(-1).text, "Bot replied");
+  // Withdrawing the owner's notice decision refuses the phone too, before anything runs.
+  await app.revokeNoticeAudience(owner);
+  const refused = await request(path, "POST", { text: "Still there?" }, "bot-turn-from-phone-02");
+  assert.equal(refused.status, 404, JSON.stringify(refused));
+  assert.equal(requests.length, 1);
+  // On the server, the same refusal says the notice is what is missing and how to accept it.
+  await assert.rejects(remote.bots.preflight({ audienceId: owner, botId: bot.id, chatId: chat.id, providerId: "cli-test", model: "test" }),
+    (error) => error.classification === "access_unavailable" && /access notice/u.test(error.message) && error.message.includes("aiden bots acknowledge"));
+  // Acknowledged again on the host, the phone's turns run once more.
+  await app.acknowledgeNotice(owner, { version: notice.version, decision: "customize_first", confirmedForeground: true });
+  const resumed = await request(path, "POST", { text: "Still there?" }, "bot-turn-from-phone-03");
+  assert.equal(resumed.status, 202, JSON.stringify(resumed));
+  await daemon.llmClient.waitForChatIdle(chat.id);
+  assert.equal(requests.length, 2);
+  // Let the finished stream reach the journal before the data directory goes.
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const archive = existsSync(join(dir, "remote-streams.json")) ? JSON.parse(readFileSync(join(dir, "remote-streams.json"), "utf8")) : { streams: [] };
+    if (archive.streams.some((stream) => stream.streamId === resumed.data.streamId && stream.state === "done")) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+});
+
+test("once durable Bot sessions are switched on, a paired device's old Bot chat is history only", async (t) => {
+  const dir = temporary(t);
+  // The provider is never reached: every write below is refused before a turn starts.
+  api.atomicJson(join(dir, "models.json"), { providers: { "cli-test": { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1", apiKey: "test-only", models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
+  const original = process.env.AIDEN_CLI_ENTRY; process.env.AIDEN_CLI_ENTRY = join(pkg, "dist/app/cli.js");
+  t.after(() => { if (original === undefined) delete process.env.AIDEN_CLI_ENTRY; else process.env.AIDEN_CLI_ENTRY = original; });
+  const daemon = api.createDaemonChats(dir), scheduler = api.createCliScheduler(dir);
+  const runtime = await api.createCliBots(dir, daemon);
+  const remote = await api.createCliRemote(dir, daemon, scheduler, { bots: runtime, discovery: { async start() {}, stop() {} } });
+  t.after(async () => { await remote.stop(); await scheduler.service.stopAndSettle(); await runtime.stop(); });
+  await remote.start();
+  const owner = "cli:local", app = runtime.application;
+  const notice = await app.noticeStatus(owner);
+  await app.acknowledgeNotice(owner, { version: notice.version, decision: "customize_first", confirmedForeground: true });
+  const catalog = await app.capabilityCatalog(owner);
+  const model = catalog.providers.find((item) => item.label === "cli-test"); assert.ok(model);
+  const bot = await app.createBot({ audienceId: owner, bot: { name: "Ada", instructions: "Help briefly", avatar: { version: 1, shape: "wisp", color: "lilac" } }, access: { accessMode: "custom", catalogRevision: catalog.revision,
+    custom: { providerId: model.id, modelId: model.models[0].id, fileScopeIds: [], shellEnabled: false, connectionIds: [], skillIds: [], otherCapabilityIds: [] } } });
+  const chat = await app.createChat({ audienceId: owner, botId: bot.id, providerId: "cli-test", model: "test" });
+  const status = await remote.service.status();
+  const issued = await remote.state.issueDevice({ name: "Test phone", type: "iphone", clientVersion: "test", capabilities: ["server:read", "chat:read", "chat:write", "bot:read", "bot:write"], acceptsBotCapabilities: true });
+  const ca = readFileSync(join(dir, "remote-tls/ca-certificate.pem"));
+  const request = (path, method = "GET", body, headers = {}) => new Promise((resolve, reject) => {
+    const sent = httpsRequest({ hostname: "127.0.0.1", port: status.lanPort, ca, path: `/api/aiden/v1${path}`, method,
+      headers: { authorization: `Bearer ${issued.credential}`, "aiden-protocol-version": "1", ...(body ? { "content-type": "application/json" } : {}), ...headers } }, (response) => {
+      let data = ""; response.on("data", (chunk) => { data += chunk; }); response.on("end", () => resolve({ status: response.statusCode, data: response.headers["content-type"]?.includes("json") ? JSON.parse(data) : data }));
+    });
+    sent.setTimeout(15000, () => sent.destroy(new Error(`Remote request timed out: ${method} ${path}`)));
+    sent.on("error", reject); sent.end(body ? JSON.stringify(body) : undefined);
+  });
+  const rename = async (title) => request(`/chats/${chat.id}`, "PATCH", { title }, { "if-match": (await request(`/chats/${chat.id}`)).data.revision });
+  // Legacy chats: the owner acknowledged, so the phone may write to the Bot's chat.
+  const renamed = await rename("Ada, before");
+  assert.equal(renamed.status, 200, JSON.stringify(renamed));
+  await runtime.command(["enable-durable"]);
+  // From the switch on, the old chat stays readable but takes no writes.
+  const kept = await request(`/chats/${chat.id}`);
+  assert.equal(kept.status, 200);
+  assert.equal(kept.data.title, "Ada, before");
+  const refusedRename = await rename("Ada, after");
+  assert.equal(refusedRename.status, 404, JSON.stringify(refusedRename));
+  const turn = await request(`/chats/${chat.id}/turns`, "POST", { text: "Hello Ada" }, { "idempotency-key": "bot-turn-durable-0001" });
+  assert.equal(turn.status, 404, JSON.stringify(turn));
+  const stored = await daemon.chatStore.get(chat.id);
+  assert.equal(stored.title, "Ada, before");
+  assert.equal(stored.messages.length, 0, "nothing was appended");
+});
+
+test("a Bot chat write admitted before enable-durable lands in the backup, and one arriving during the switch is refused", async (t) => {
+  const dir = temporary(t);
+  api.atomicJson(join(dir, "models.json"), { providers: { "cli-test": { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1", apiKey: "test-only", models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
+  const original = process.env.AIDEN_CLI_ENTRY; process.env.AIDEN_CLI_ENTRY = join(pkg, "dist/app/cli.js");
+  t.after(() => { if (original === undefined) delete process.env.AIDEN_CLI_ENTRY; else process.env.AIDEN_CLI_ENTRY = original; });
+  const daemon = api.createDaemonChats(dir), scheduler = api.createCliScheduler(dir);
+  const runtime = await api.createCliBots(dir, daemon);
+  const remote = await api.createCliRemote(dir, daemon, scheduler, { bots: runtime, discovery: { async start() {}, stop() {} } });
+  t.after(async () => { await remote.stop(); await scheduler.service.stopAndSettle(); await runtime.stop(); });
+  await remote.start();
+  const owner = "cli:local", app = runtime.application;
+  const notice = await app.noticeStatus(owner);
+  await app.acknowledgeNotice(owner, { version: notice.version, decision: "customize_first", confirmedForeground: true });
+  const catalog = await app.capabilityCatalog(owner);
+  const model = catalog.providers.find((item) => item.label === "cli-test"); assert.ok(model);
+  const bot = await app.createBot({ audienceId: owner, bot: { name: "Ada", instructions: "Help briefly", avatar: { version: 1, shape: "wisp", color: "lilac" } }, access: { accessMode: "custom", catalogRevision: catalog.revision,
+    custom: { providerId: model.id, modelId: model.models[0].id, fileScopeIds: [], shellEnabled: false, connectionIds: [], skillIds: [], otherCapabilityIds: [] } } });
+  const chat = await app.createChat({ audienceId: owner, botId: bot.id, providerId: "cli-test", model: "test" });
+  const status = await remote.service.status();
+  const issued = await remote.state.issueDevice({ name: "Test phone", type: "iphone", clientVersion: "test", capabilities: ["server:read", "chat:read", "chat:write", "bot:read", "bot:write"], acceptsBotCapabilities: true });
+  const ca = readFileSync(join(dir, "remote-tls/ca-certificate.pem"));
+  const request = (path, method = "GET", body, headers = {}) => new Promise((resolve, reject) => {
+    const sent = httpsRequest({ hostname: "127.0.0.1", port: status.lanPort, ca, path: `/api/aiden/v1${path}`, method,
+      headers: { authorization: `Bearer ${issued.credential}`, "aiden-protocol-version": "1", ...(body ? { "content-type": "application/json" } : {}), ...headers } }, (response) => {
+      let data = ""; response.on("data", (chunk) => { data += chunk; }); response.on("end", () => resolve({ status: response.statusCode, data: response.headers["content-type"]?.includes("json") ? JSON.parse(data) : data }));
+    });
+    sent.setTimeout(15000, () => sent.destroy(new Error(`Remote request timed out: ${method} ${path}`)));
+    sent.on("error", reject); sent.end(body ? JSON.stringify(body) : undefined);
+  });
+  const revision = (await request(`/chats/${chat.id}`)).data.revision;
+  // A device write already admitted, held open across the switch.
+  let entered, release;
+  const inside = new Promise((resolve) => { entered = resolve; });
+  const gate = new Promise((resolve) => { release = resolve; });
+  const held = runtime.legacyChatMutations.run(bot.id, async () => {
+    entered(); await gate;
+    await daemon.chatStore.appendMessage(chat.id, { role: "user", content: "Admitted before the switch" });
+  });
+  await inside;
+  const switching = runtime.command(["enable-durable"]);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(existsSync(join(dir, "bot-durable-v1.json")), false, "the switch waits for the admitted write");
+  // A write arriving now waits behind the switch, then sees it.
+  const late = request(`/chats/${chat.id}`, "PATCH", { title: "Renamed during the switch" }, { "if-match": revision });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  release();
+  await held;
+  const migrated = await switching;
+  const backup = JSON.parse(readFileSync(join(migrated.backup, "legacy-chats.json"), "utf8")).chats.find((entry) => entry.chat.id === chat.id);
+  assert.ok(backup.chat.messages.some((message) => message.content === "Admitted before the switch"), JSON.stringify(backup.chat.messages));
+  const refused = await late;
+  assert.equal(refused.status, 404, JSON.stringify(refused));
+  assert.equal((await daemon.chatStore.get(chat.id)).title, backup.chat.title);
+  assert.notEqual(backup.chat.title, "Renamed during the switch");
+});
+
+test("enable-durable gives up, changing nothing, when an admitted Bot chat write does not finish", async (t) => {
+  const dir = temporary(t), daemon = api.createDaemonChats(dir), fence = new api.LegacyBotChatFence();
+  let release;
+  const held = fence.shared(() => new Promise((resolve) => { release = resolve; }));
+  await assert.rejects(api.enableCliDurableBots(dir, daemon, fence, 50), /still saving a change to a Bot chat\. Nothing was changed/u);
+  assert.equal(existsSync(join(dir, "bot-durable-v1.json")), false);
+  assert.equal(existsSync(join(dir, "bot-migration-backups")), false);
+  release(); await held;
+  // Once the write is done, the switch goes through.
+  assert.equal((await api.enableCliDurableBots(dir, daemon, fence, 50)).enabled, true);
+});
+
+test("an unreadable durable Bot marker refuses Bot chat writes and leaves ordinary chats working", async (t) => {
+  const dir = temporary(t);
+  // The provider is never reached by a Bot turn; an ordinary turn is accepted and then fails to connect.
+  api.atomicJson(join(dir, "models.json"), { providers: { "cli-test": { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1", apiKey: "test-only", models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
+  const original = process.env.AIDEN_CLI_ENTRY; process.env.AIDEN_CLI_ENTRY = join(pkg, "dist/app/cli.js");
+  t.after(() => { if (original === undefined) delete process.env.AIDEN_CLI_ENTRY; else process.env.AIDEN_CLI_ENTRY = original; });
+  const workspace = await api.workspaceCommand(dir, ["add", dir]);
+  const daemon = api.createDaemonChats(dir), scheduler = api.createCliScheduler(dir);
+  const runtime = await api.createCliBots(dir, daemon);
+  const remote = await api.createCliRemote(dir, daemon, scheduler, { bots: runtime, discovery: { async start() {}, stop() {} } });
+  t.after(async () => { await remote.stop(); await scheduler.service.stopAndSettle(); await runtime.stop(); });
+  await remote.start();
+  const owner = "cli:local", app = runtime.application;
+  const notice = await app.noticeStatus(owner);
+  await app.acknowledgeNotice(owner, { version: notice.version, decision: "customize_first", confirmedForeground: true });
+  const catalog = await app.capabilityCatalog(owner);
+  const model = catalog.providers.find((item) => item.label === "cli-test"); assert.ok(model);
+  const bot = await app.createBot({ audienceId: owner, bot: { name: "Ada", instructions: "Help briefly", avatar: { version: 1, shape: "wisp", color: "lilac" } }, access: { accessMode: "custom", catalogRevision: catalog.revision,
+    custom: { providerId: model.id, modelId: model.models[0].id, fileScopeIds: [], shellEnabled: false, connectionIds: [], skillIds: [], otherCapabilityIds: [] } } });
+  const botChat = await app.createChat({ audienceId: owner, botId: bot.id, providerId: "cli-test", model: "test" });
+  const status = await remote.service.status();
+  const issued = await remote.state.issueDevice({ name: "Test phone", type: "iphone", clientVersion: "test", capabilities: ["server:read", "chat:read", "chat:write", "workspace:read", "bot:read", "bot:write"], acceptsBotCapabilities: true });
+  const ca = readFileSync(join(dir, "remote-tls/ca-certificate.pem"));
+  const request = (path, method = "GET", body, key) => new Promise((resolve, reject) => {
+    const sent = httpsRequest({ hostname: "127.0.0.1", port: status.lanPort, ca, path: `/api/aiden/v1${path}`, method,
+      headers: { authorization: `Bearer ${issued.credential}`, "aiden-protocol-version": "1", ...(body ? { "content-type": "application/json" } : {}), ...(key ? { "idempotency-key": key } : {}) } }, (response) => {
+      let data = ""; response.on("data", (chunk) => { data += chunk; }); response.on("end", () => resolve({ status: response.statusCode, data: response.headers["content-type"]?.includes("json") ? JSON.parse(data) : data }));
+    });
+    sent.setTimeout(15000, () => sent.destroy(new Error(`Remote request timed out: ${method} ${path}`)));
+    sent.on("error", reject); sent.end(body ? JSON.stringify(body) : undefined);
+  });
+  const created = await request("/chats", "POST", { workspaceId: workspace.id, providerId: "cli-test", modelId: "test" }, "create-marker-test-01");
+  assert.equal(created.status, 201, JSON.stringify(created));
+  writeFileSync(join(dir, "bot-durable-v1.json"), "{ not json");
+  // Ordinary chats never consult the marker's contents.
+  const ordinary = await request(`/chats/${created.data.id}/turns`, "POST", { text: "Hello" }, "turn-marker-ordinary-01");
+  assert.equal(ordinary.status, 202, JSON.stringify(ordinary));
+  await daemon.llmClient.waitForChatIdle(created.data.id);
+  // A Bot chat fails closed: the marker might mean durable sessions are on.
+  const refused = await request(`/chats/${botChat.id}/turns`, "POST", { text: "Hello Ada" }, "turn-marker-bot-0001");
+  assert.equal(refused.status, 404, JSON.stringify(refused));
+  assert.equal((await daemon.chatStore.get(botChat.id)).messages.length, 0);
+});
+
 test("a paused Bot stops its running turn, refuses new ones and runs again once unpaused", async (t) => {
   const dir = temporary(t), daemon = api.createDaemonChats(dir), requests = [];
   let holdFirst = true, held, observedFirstRequest;
@@ -1073,6 +1416,23 @@ test("a paused Bot stops its running turn, refuses new ones and runs again once 
   assert.equal(requests.length, 2);
   await assert.rejects(runtime.command(["pause", "missing-bot"]), /no longer exists/u);
   await assert.rejects(runtime.command(["pause"]), /Usage: bots pause/u);
+
+  // Commands that read a JSON file print their usage without one, and name a file that is missing or malformed.
+  for (const [args, usage] of [[["create"], /Usage: bots create </u], [["update"], /Usage: bots update </u], [["access"], /Usage: bots access </u],
+    [["chat", bot.id], /Usage: bots chat </u], [["chat"], /Usage: bots chat </u], [["chat-access"], /Usage: bots chat-access </u], [["acknowledge"], /Usage: bots acknowledge /u]]) {
+    await assert.rejects(runtime.command(args), usage, args.join(" "));
+  }
+  const missing = join(dir, "no-such-bot.json");
+  await assert.rejects(runtime.command(["create", missing]), (error) => error.message.startsWith(`No file at ${missing}.`) && /Usage: bots create/u.test(error.message));
+  await assert.rejects(runtime.command(["chat", bot.id, missing]), (error) => error.message.startsWith(`No file at ${missing}.`));
+  writeFileSync(join(dir, "broken.json"), "{ bot:");
+  await assert.rejects(runtime.command(["create", join(dir, "broken.json")]), /broken\.json is not valid JSON/u);
+  await assert.rejects(runtime.command(["acknowledge", "{ version"]), /not valid JSON\. Usage: bots acknowledge/u);
+  const before = (await app.list()).length;
+  // A real file still creates the Bot.
+  writeFileSync(join(dir, "grace.json"), JSON.stringify({ bot: { name: "Grace", instructions: "Help briefly", avatar: { version: 1, shape: "wisp", color: "lilac" } }, access: { accessMode: "custom", catalogRevision: catalog.revision, custom } }));
+  assert.equal((await runtime.command(["create", join(dir, "grace.json")])).name, "Grace");
+  assert.equal((await app.list()).length, before + 1);
 });
 
 test("isolated subagent inference executes only parent-owned tools with immutable fork context", async (t) => {

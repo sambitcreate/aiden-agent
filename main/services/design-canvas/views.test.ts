@@ -8,6 +8,13 @@ import path from "node:path";
 import test from "node:test";
 import { DESIGN_CANVAS_LIMITS, emptyDesignCanvas, type DesignCanvas } from "../../../renderer/shared/design-canvas/schema.js";
 import type { DesignChatView } from "../../../renderer/shared/design-canvas/view.js";
+import { closeLazyIpcGroups, createIpcCaptureScope, createLazyIpcGroup, type IpcInvokeHandler } from "../../handlers/lazy-ipc-core.js";
+import { createLoadedSubsystemRegistry } from "../../loaded-subsystems.js";
+import { createDesignCanvasCarry } from "./carry.js";
+import { createDesignChatCleanup, createDesignWorkspaceCleanup } from "./cleanup.js";
+import { createDesignCanvasLoader, trackDesignCanvasViewHandlers } from "./lazy-main.js";
+import { withDeadline } from "../quit-barrier.js";
+import { DesignCanvasStore } from "./store.js";
 import { DesignCanvasViews, designTurnPages } from "./views.js";
 
 const view = (pageId: string, x = 0): DesignChatView => ({ pageId, viewport: { x, y: 0, zoom: 1 } });
@@ -393,4 +400,535 @@ test("the presence listener can unsubscribe, and a throwing one never breaks a r
   views.unmount("chat-a");
   assert.deepEqual(fired, [["ws-1", 1]]);
   assert.equal(views.mounted("ws-1"), 0);
+});
+
+test("shutdown waits for a held carry load and flushes its view change to disk", async (t) => {
+  const root = await tempRoot(t);
+  const canvasesRoot = path.join(root, "canvases");
+  const viewsRoot = path.join(root, "views");
+
+  const seedStore = new DesignCanvasStore({ root: () => canvasesRoot });
+  await seedStore.update("from-ws", (doc) => ({
+    ...doc,
+    frames: [
+      {
+        id: "f1",
+        kind: "note",
+        title: "Note",
+        text: "Draft",
+        pageId: doc.pages[0]!.id,
+        x: 0,
+        y: 0,
+        w: 240,
+        h: 160,
+        createdBy: "person",
+      },
+    ],
+  }));
+
+  let releaseLoad!: () => void;
+  const loadGate = new Promise<void>((resolve) => {
+    releaseLoad = resolve;
+  });
+  let loadCalls = 0;
+
+  type TestDesignSubsystems = { designCanvas: { designCanvasViews: DesignCanvasViews } };
+  const registry = createLoadedSubsystemRegistry<TestDesignSubsystems>();
+  const loader = createDesignCanvasLoader({
+    loadModule: async () => {
+      loadCalls += 1;
+      await loadGate;
+      const store = new DesignCanvasStore({ root: () => canvasesRoot });
+      // Long write delay: only shutdown's explicit flush can persist the view before exit.
+      const views = new DesignCanvasViews({ root: () => viewsRoot, writeDelayMs: 60_000 });
+      const carry = createDesignCanvasCarry({
+        store,
+        views,
+        newId: (() => {
+          let id = 0;
+          return () => `carried-${++id}`;
+        })(),
+      });
+      registry.register("designCanvas", { designCanvasViews: views });
+      return { designCanvasViews: views, designCanvasCarry: carry };
+    },
+    peekRegistered: () => registry.peek("designCanvas"),
+  });
+
+  // An attach starts carrying the chat's canvas while the design subsystem load is still held open.
+  const carryPromise = loader.run(({ designCanvasCarry }) =>
+    designCanvasCarry.carry({
+      chatId: "chat-1",
+      label: "Scratch",
+      fromWorkspaceId: "from-ws",
+      toWorkspaceId: "to-ws",
+      copied: [],
+    }),
+  );
+
+  // Shutdown starts the design views flush while loadGate is held.
+  assert.equal(loader.beginShutdown(), true);
+  let shutdownDone = false;
+  const shutdownPromise = loader.flushForShutdown({ drainBudgetMs: 1_000 }).then((flushed) => {
+    shutdownDone = true;
+    return flushed;
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(shutdownDone, false, "shutdown must wait while the operation's design-canvas load is still held");
+
+  // Releasing the load lets carry finish its store update and showPage before shutdown's final flush completes.
+  releaseLoad();
+  assert.equal(await carryPromise, "carried");
+  assert.equal(await shutdownPromise, true);
+  assert.equal(loadCalls, 1);
+
+  // A fresh DesignCanvasViews reading from disk sees the carried page and focusId.
+  const persisted = new DesignCanvasViews({ root: () => viewsRoot });
+  const kept = await persisted.kept("chat-1", "to-ws");
+  assert.ok(kept, "carried view must be persisted on disk");
+  assert.equal(kept.pageId, "carried-1");
+  assert.equal(kept.focusId, 1);
+});
+
+test("a never-settling operation does not block flushing another workspace's pending views within budget", async (t) => {
+  const root = await tempRoot(t);
+  const viewsRoot = path.join(root, "views");
+  const views = new DesignCanvasViews({ root: () => viewsRoot, writeDelayMs: 60_000 });
+
+  type TestDesignSubsystems = { designCanvas: { designCanvasViews: DesignCanvasViews } };
+  const registry = createLoadedSubsystemRegistry<TestDesignSubsystems>();
+  const loader = createDesignCanvasLoader({
+    loadModule: async () => {
+      registry.register("designCanvas", { designCanvasViews: views });
+      return { designCanvasViews: views };
+    },
+    peekRegistered: () => registry.peek("designCanvas"),
+  });
+
+  // Load the subsystem and dirty an unrelated workspace before shutdown.
+  await loader.run(async ({ designCanvasViews }) => {
+    await designCanvasViews.report("chat-1", "ws-clean", view("p-clean", 42), 0);
+  });
+
+  // Hold one tracked operation open forever, and also dirty a second workspace during drain.
+  void loader.run(() => new Promise<void>(() => {}));
+  assert.equal(loader.beginShutdown(), true);
+
+  const lateDirty = views.report("chat-2", "ws-late", view("p-late", 7), 0);
+  const outcome = await withDeadline(
+    () => loader.flushForShutdown({ drainBudgetMs: 60 }),
+    500,
+  );
+  await lateDirty;
+
+  assert.equal(outcome.status, "fulfilled", "shutdown flush must settle within budget even with a hung operation");
+  assert.equal(outcome.value, true);
+
+  const reloaded = new DesignCanvasViews({ root: () => viewsRoot });
+  assert.deepEqual(await reloaded.kept("chat-1", "ws-clean"), {
+    pageId: "p-clean",
+    viewport: { x: 42, y: 0, zoom: 1 },
+    focusId: 0,
+    viewports: { "p-clean": { x: 42, y: 0, zoom: 1 } },
+  });
+  assert.deepEqual(await reloaded.kept("chat-2", "ws-late"), {
+    pageId: "p-late",
+    viewport: { x: 7, y: 0, zoom: 1 },
+    focusId: 0,
+    viewports: { "p-late": { x: 7, y: 0, zoom: 1 } },
+  });
+});
+
+test("DesignCanvasViews.flush writes ready workspaces even when another workspace load hangs", async (t) => {
+  const root = await tempRoot(t);
+  const views = new DesignCanvasViews({
+    root: () => root,
+    writeDelayMs: 60_000,
+    readFile: (file) => {
+      if (path.basename(file) === "ws-hung.json") {
+        return new Promise<string>(() => {});
+      }
+      return readFile(file, "utf8");
+    },
+  });
+
+  await views.report("chat-clean", "ws-clean", view("p-ready", 15), 0);
+  // Start a mutation on ws-hung whose initial readFile never resolves.
+  void views.showPage("chat-hung", "ws-hung", "p-hung");
+
+  const outcome = await withDeadline(() => views.flush({ drainBudgetMs: 40 }), 500);
+  assert.equal(outcome.status, "fulfilled", "a hung workspace load must not block flushing other workspaces");
+
+  const reloaded = new DesignCanvasViews({ root: () => root });
+  assert.deepEqual(await reloaded.kept("chat-clean", "ws-clean"), {
+    pageId: "p-ready",
+    viewport: { x: 15, y: 0, zoom: 1 },
+    focusId: 0,
+    viewports: { "p-ready": { x: 15, y: 0, zoom: 1 } },
+  });
+});
+
+test("closing lazy IPC refuses new view invokes while shutdown waits for an active tracked designCanvas:view handler", async (t) => {
+  const root = await tempRoot(t);
+  const viewsRoot = path.join(root, "views");
+  const views = new DesignCanvasViews({ root: () => viewsRoot, writeDelayMs: 60_000 });
+
+  const timeline: string[] = [];
+  const flushSpy = {
+    flush: async (options?: { drainBudgetMs?: number }) => {
+      if (options?.drainBudgetMs !== 0) {
+        timeline.push("final-flush");
+      }
+      await views.flush(options);
+    },
+  };
+
+  type TestDesignSubsystems = { designCanvas: { designCanvasViews: typeof flushSpy } };
+  const registry = createLoadedSubsystemRegistry<TestDesignSubsystems>();
+  const loader = createDesignCanvasLoader({
+    loadModule: async () => ({ designCanvasViews: flushSpy }),
+    peekRegistered: () => registry.peek("designCanvas"),
+  });
+
+  let enteredActiveView!: () => void;
+  const reachedActiveView = new Promise<void>((resolve) => {
+    enteredActiveView = resolve;
+  });
+  let releaseActiveView!: () => void;
+  const activeViewGate = new Promise<void>((resolve) => {
+    releaseActiveView = resolve;
+  });
+
+  const registered = new Map<string, IpcInvokeHandler>();
+  const scope = createIpcCaptureScope<IpcInvokeHandler>();
+  const registerHandle = (channel: string, listener: IpcInvokeHandler) => {
+    scope.handle(channel, listener, (targetChannel, targetListener) => {
+      registered.set(targetChannel, targetListener);
+    });
+  };
+
+  const ipcGroup = createLazyIpcGroup(
+    { handle: registerHandle, capture: (run) => scope.capture(run) },
+    "design-canvas",
+    ["designCanvas:view", "designCanvas:get"],
+    async () => {
+      registry.register("designCanvas", { designCanvasViews: flushSpy });
+      return () => {
+        // Exercises the real production channel-tracking wrapper used by design-canvas-main.ts.
+        const trackedHandle = trackDesignCanvasViewHandlers(registerHandle, loader);
+        trackedHandle("designCanvas:view", async (_event, mode, pageId) => {
+          if (mode === "hold") {
+            enteredActiveView();
+            await activeViewGate;
+          }
+          await views.report("chat-ipc", "ws-ipc", view(String(pageId), 77), 0);
+        });
+        trackedHandle("designCanvas:get", () => "ok");
+      };
+    },
+  );
+
+  // First invoke loads the lazy IPC group cleanly.
+  await registered.get("designCanvas:view")?.({}, "immediate", "p-initial");
+  await views.flush();
+
+  // Start a second invoke that is already admitted before shutdown closes IPC admission.
+  const activeInvoke = Promise.resolve().then(() =>
+    registered.get("designCanvas:view")?.({}, "hold", "p-active"),
+  );
+  await reachedActiveView;
+
+  closeLazyIpcGroups([ipcGroup]);
+  await assert.rejects(
+    async () => await registered.get("designCanvas:view")?.({}, "immediate", "p-rejected"),
+    /closed for shutdown/u,
+  );
+
+  assert.equal(loader.beginShutdown(), true);
+  const shutdownPromise = loader.flushForShutdown({ drainBudgetMs: 1_000 });
+  // Yield one macrotask turn so an untracked shutdown would have already reached its final flush.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    [...timeline],
+    [],
+    "final flush must not run before the active tracked designCanvas:view handler settles",
+  );
+
+  timeline.push("released");
+  releaseActiveView();
+  await activeInvoke;
+  assert.equal(await shutdownPromise, true);
+  assert.deepEqual(timeline, ["released", "final-flush"]);
+
+  const reloaded = new DesignCanvasViews({ root: () => viewsRoot });
+  assert.deepEqual(await reloaded.kept("chat-ipc", "ws-ipc"), {
+    pageId: "p-active",
+    viewport: { x: 77, y: 0, zoom: 1 },
+    focusId: 0,
+    viewports: {
+      "p-initial": { x: 77, y: 0, zoom: 1 },
+      "p-active": { x: 77, y: 0, zoom: 1 },
+    },
+  });
+});
+
+test("shutdown waits for held forgetChat and removeWorkspace loads before flushing views", async (t) => {
+  const root = await tempRoot(t);
+  const canvasesRoot = path.join(root, "canvases");
+  const viewsRoot = path.join(root, "views");
+
+  const seedViews = new DesignCanvasViews({ root: () => viewsRoot });
+  await seedViews.report("chat-a", "ws-1", view("p1", 10), 0);
+  await seedViews.report("chat-b", "ws-1", view("p2", 20), 0);
+  await seedViews.report("chat-c", "ws-2", view("p1", 30), 0);
+  await seedViews.flush();
+
+  let releaseLoad!: () => void;
+  const loadGate = new Promise<void>((resolve) => {
+    releaseLoad = resolve;
+  });
+
+  const loader = createDesignCanvasLoader({
+    loadModule: async () => {
+      await loadGate;
+      const store = new DesignCanvasStore({ root: () => canvasesRoot });
+      const views = new DesignCanvasViews({ root: () => viewsRoot, writeDelayMs: 60_000 });
+      return {
+        designCanvasViews: views,
+        designCanvasChatCleanup: createDesignChatCleanup({ store, views }),
+        designCanvasWorkspaceCleanup: createDesignWorkspaceCleanup({ store, views }),
+      };
+    },
+  });
+
+  const forgetPromise = loader.run(({ designCanvasChatCleanup }) =>
+    designCanvasChatCleanup.forgetChat("chat-a", "ws-1"),
+  );
+  const removePromise = loader.run(({ designCanvasWorkspaceCleanup }) =>
+    designCanvasWorkspaceCleanup.removeWorkspace("ws-2"),
+  );
+
+  assert.equal(loader.beginShutdown(), true);
+  let shutdownDone = false;
+  const shutdownPromise = loader.flushForShutdown().then((flushed) => {
+    shutdownDone = true;
+    return flushed;
+  });
+  await Promise.resolve();
+  assert.equal(shutdownDone, false);
+
+  releaseLoad();
+  await Promise.all([forgetPromise, removePromise]);
+  assert.equal(await shutdownPromise, true);
+
+  const ws1Stored = JSON.parse(await readFile(path.join(viewsRoot, "ws-1.json"), "utf8")) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(ws1Stored), ["chat-b"]);
+  await assert.rejects(stat(path.join(viewsRoot, "ws-2.json")), { code: "ENOENT" });
+});
+
+test("shutdown skips untouched design-canvas loader without importing it", async () => {
+  let loadCalls = 0;
+  const loader = createDesignCanvasLoader({
+    loadModule: async () => {
+      loadCalls += 1;
+      return { designCanvasViews: new DesignCanvasViews() };
+    },
+  });
+
+  assert.equal(loader.hasPendingOrLoaded(), false);
+  assert.equal(loader.beginShutdown(), false);
+  assert.equal(await loader.flushForShutdown(), false);
+  assert.equal(loadCalls, 0);
+});
+
+test("an admitted tracked operation that never reaches Design does not import the module on shutdown", async () => {
+  let loadCalls = 0;
+  const loader = createDesignCanvasLoader({
+    loadModule: async () => {
+      loadCalls += 1;
+      return { designCanvasViews: new DesignCanvasViews() };
+    },
+  });
+
+  let releaseOp!: () => void;
+  const opGate = new Promise<void>((resolve) => {
+    releaseOp = resolve;
+  });
+
+  const op = loader.track(() => opGate);
+  assert.equal(loader.beginShutdown(), true);
+  let shutdownDone = false;
+  const shutdown = loader.flushForShutdown({ drainBudgetMs: 1_000 }).then((flushed) => {
+    shutdownDone = true;
+    return flushed;
+  });
+  await Promise.resolve();
+  assert.equal(shutdownDone, false);
+
+  releaseOp();
+  await op;
+  assert.equal(await shutdown, false);
+  assert.equal(loadCalls, 0);
+});
+
+test("DesignCanvasViews.flush waits for an in-flight showPage awaiting initial workspace load", async (t) => {
+  const root = await tempRoot(t);
+  const views = new DesignCanvasViews({ root: () => root, writeDelayMs: 60_000 });
+
+  // Start showPage and flush concurrently without awaiting showPage first.
+  const shown = views.showPage("chat-1", "ws-1", "p-target");
+  const flushed = views.flush();
+  await Promise.all([shown, flushed]);
+
+  const reloaded = new DesignCanvasViews({ root: () => root });
+  const kept = await reloaded.kept("chat-1", "ws-1");
+  assert.ok(kept);
+  assert.equal(kept.pageId, "p-target");
+  assert.equal(kept.focusId, 1);
+});
+
+test("operations that outlive the drain budget still persist view changes via shutdown self-flush, even when rejecting", async (t) => {
+  const root = await tempRoot(t);
+  const viewsRoot = path.join(root, "views");
+  const views = new DesignCanvasViews({ root: () => viewsRoot, writeDelayMs: 60_000 });
+
+  type TestDesignSubsystems = { designCanvas: { designCanvasViews: DesignCanvasViews } };
+  const registry = createLoadedSubsystemRegistry<TestDesignSubsystems>();
+  const loader = createDesignCanvasLoader({
+    loadModule: async () => {
+      registry.register("designCanvas", { designCanvasViews: views });
+      return { designCanvasViews: views };
+    },
+    peekRegistered: () => registry.peek("designCanvas"),
+  });
+
+  // Load the subsystem during normal operation.
+  await loader.run(async () => undefined);
+
+  let releaseOk!: () => void;
+  const okGate = new Promise<void>((resolve) => {
+    releaseOk = resolve;
+  });
+  let releaseErr!: () => void;
+  const errGate = new Promise<void>((resolve) => {
+    releaseErr = resolve;
+  });
+
+  const lateOk = loader.track(async () => {
+    await okGate;
+    await views.showPage("chat-ok", "ws-ok", "p-late-ok");
+  });
+  const lateReject = loader.run(async ({ designCanvasViews }) => {
+    await errGate;
+    await designCanvasViews.showPage("chat-err", "ws-err", "p-late-err");
+    throw new Error("post-view step failed");
+  });
+
+  // Shutdown hits its 30 ms drain cap and completes its final flush before either op finishes.
+  assert.equal(loader.beginShutdown(), true);
+  assert.equal(await loader.flushForShutdown({ drainBudgetMs: 30 }), true);
+
+  // First release the late tracked op and verify it self-flushes on its own before lateReject runs.
+  releaseOk();
+  await lateOk;
+  const afterOk = new DesignCanvasViews({ root: () => viewsRoot });
+  const okKept = await afterOk.kept("chat-ok", "ws-ok");
+  assert.ok(okKept, "late resolving tracked operation must self-flush to disk");
+  assert.equal(okKept.pageId, "p-late-ok");
+  assert.equal(okKept.focusId, 1);
+
+  // Then release the late rejecting op and verify its prior view change still self-flushes.
+  releaseErr();
+  await assert.rejects(lateReject, /post-view step failed/u);
+  const afterErr = new DesignCanvasViews({ root: () => viewsRoot });
+  const errKept = await afterErr.kept("chat-err", "ws-err");
+  assert.ok(errKept, "late rejecting operation must still self-flush its prior view change");
+  assert.equal(errKept.pageId, "p-late-err");
+  assert.equal(errKept.focusId, 1);
+});
+
+test("shutdown self-flush logs flush errors without masking the operation's own rejection", async () => {
+  const flushErrors: unknown[] = [];
+  const loader = createDesignCanvasLoader({
+    loadModule: async () => ({
+      designCanvasViews: {
+        flush: async () => {
+          throw new Error("disk write failed");
+        },
+      },
+    }),
+    onFlushError: (error) => flushErrors.push(error),
+  });
+
+  await loader.run(async () => undefined);
+  loader.beginShutdown();
+
+  await assert.rejects(
+    loader.run(async () => {
+      throw new Error("original operation error");
+    }),
+    /original operation error/u,
+  );
+  assert.equal(flushErrors.length, 1);
+  assert.match(String(flushErrors[0]), /disk write failed/u);
+});
+
+test("flushForShutdown writes already-dirty views before waiting on the drain budget", async (t) => {
+  const root = await tempRoot(t);
+  const viewsRoot = path.join(root, "views");
+
+  let wroteBeforeDrain!: () => void;
+  const wrotePromise = new Promise<void>((resolve) => {
+    wroteBeforeDrain = resolve;
+  });
+
+  const views = new DesignCanvasViews({
+    root: () => viewsRoot,
+    writeDelayMs: 60_000,
+    writeJson: async (file, value) => {
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, JSON.stringify(value), "utf8");
+      if (path.basename(file) === "ws-before.json") wroteBeforeDrain();
+    },
+  });
+
+  type TestDesignSubsystems = { designCanvas: { designCanvasViews: DesignCanvasViews } };
+  const registry = createLoadedSubsystemRegistry<TestDesignSubsystems>();
+  const loader = createDesignCanvasLoader({
+    loadModule: async () => {
+      registry.register("designCanvas", { designCanvasViews: views });
+      return { designCanvasViews: views };
+    },
+    peekRegistered: () => registry.peek("designCanvas"),
+  });
+
+  await loader.run(async ({ designCanvasViews }) => {
+    await designCanvasViews.report("chat-1", "ws-before", view("p-before", 12), 0);
+  });
+
+  // Start a held operation and start shutdown with a very long drain budget (60 s).
+  let releaseHeld!: () => void;
+  const heldGate = new Promise<void>((resolve) => {
+    releaseHeld = resolve;
+  });
+  const heldOp = loader.track(() => heldGate);
+  loader.beginShutdown();
+  const shutdownPromise = loader.flushForShutdown({ drainBudgetMs: 60_000 });
+  t.after(async () => {
+    releaseHeld();
+    await Promise.allSettled([heldOp, shutdownPromise]);
+  });
+
+  // The already-dirty workspace must hit disk immediately in Phase 1, long before the 60 s drain cap.
+  const outcome = await withDeadline(() => wrotePromise, 10_000);
+  assert.equal(outcome.status, "fulfilled", "Phase 1 must flush already-dirty views before waiting on drain");
+
+  const reloaded = new DesignCanvasViews({ root: () => viewsRoot });
+  assert.deepEqual(await reloaded.kept("chat-1", "ws-before"), {
+    pageId: "p-before",
+    viewport: { x: 12, y: 0, zoom: 1 },
+    focusId: 0,
+    viewports: { "p-before": { x: 12, y: 0, zoom: 1 } },
+  });
 });

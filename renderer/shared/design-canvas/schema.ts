@@ -7,6 +7,7 @@
 // state: which page a chat looks at, and where, lives in `view.ts`. Earlier
 // versions are refused; there is no migration before 1.0.
 
+import { isRecord } from "../../../main/shared/guards.js";
 import { syncConnectors } from "./connectors.js";
 import {
   parseDesignTweakValues,
@@ -968,10 +969,6 @@ function parseMarks(value: unknown): DesignComment["marks"] {
     if (points.length > 0) marks.push({ points });
   }
   return marks.length > 0 ? marks : undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function identifier(value: unknown): string | undefined {

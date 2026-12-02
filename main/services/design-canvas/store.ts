@@ -28,6 +28,7 @@ import {
 } from "../../../renderer/shared/design-canvas/schema.js";
 import { isWorkspaceArtifactWorkspaceId } from "../../../renderer/shared/workspace-artifacts.js";
 import { writeJsonAtomic } from "../durable-fs.js";
+import { isRecord } from "../../shared/guards.js";
 
 export const DESIGN_CANVAS_UPDATED_CHANNEL = "designCanvas:updated";
 
@@ -468,11 +469,6 @@ function removedPageIds(before: DesignCanvas, after: DesignCanvas): string[] {
   const kept = new Set(after.pages.map((page) => page.id));
   return before.pages.filter((page) => !kept.has(page.id)).map((page) => page.id);
 }
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isMissing(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   return code === "ENOENT" || code === "ENOTDIR";

@@ -1,6 +1,6 @@
 // Production wiring for the design canvas IPC; the handlers live in
 // design-canvas.ts and are tested there.
-import { BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from "../platform.js";
+import { BrowserWindow, clipboard, dialog, handleIpc, ipcMain, nativeTheme, shell } from "../platform.js";
 import { normalizeAppearanceConfig } from "../../renderer/shared/appearance.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
 import { chatStore } from "../services/chat-store.js";
@@ -25,6 +25,7 @@ import {
   designMdWatcher,
   discoverWorkspaceComponents,
 } from "../services/design-canvas/main.js";
+import { trackDesignCanvasViewHandlers } from "../services/design-canvas/lazy-main.js";
 import { chatApplicationService } from "../services/chat-application-service-main.js";
 import { renderDesignFrame } from "../services/design-canvas/frame-render.js";
 import { exportStoredHtmlArtifact, wrapStoredHtmlArtifact } from "../services/gui-artifact-recovery.js";
@@ -133,7 +134,7 @@ export function registerDesignCanvasIpc(): void {
       const workspace = await configStore.getWorkspace(persistedChatWorkspaceId(chat.workspaceId));
       return workspace?.folderPath ? { root: workspace.folderPath, permission: workspace.permission } : null;
     },
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: trackDesignCanvasViewHandlers<Electron.IpcMainInvokeEvent>(handleIpc),
     store: designCanvasStore,
     broadcast: broadcastDesignCanvasUpdate,
     // Index metadata only: these checks never need the transcript.

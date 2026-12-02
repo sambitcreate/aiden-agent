@@ -23,10 +23,12 @@
 
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import { isRecord } from "../../shared/guards.js";
 import { writeJsonAtomic } from "../durable-fs.js";
 import type { DesignViewState } from "../../../renderer/shared/design-canvas/canvas-summary.js";
 import { DESIGN_CANVAS_LIMITS, isDesignChatId, type DesignCanvas, type DesignViewport } from "../../../renderer/shared/design-canvas/schema.js";
 import { DESIGN_FRESH_VIEWPORT, parseDesignViewport, type DesignChatView } from "../../../renderer/shared/design-canvas/view.js";
+import { waitWithinMs } from "./lazy-main.js";
 import { assertDesignCanvasWorkspaceId } from "./store.js";
 
 /** What a mounting canvas reads back: the page, where it looked there, and the latest Aiden page change. */
@@ -70,6 +72,7 @@ const WRITE_DELAY_MS = 1000;
 
 export class DesignCanvasViews {
   private readonly root?: () => string;
+  private readonly readText: (file: string) => Promise<string>;
   private readonly writeJson: (file: string, value: unknown) => Promise<void>;
   private readonly writeDelayMs: number;
   private readonly onError: (error: unknown) => void;
@@ -79,17 +82,23 @@ export class DesignCanvasViews {
   private readonly presenceListeners = new Set<(workspaceId: string, visibleCount: number) => void>();
   /** The visible count each workspace last announced. */
   private readonly announced = new Map<string, number>();
+  /** In-flight mutations per workspace so one hung load never blocks another workspace's flush. */
+  private readonly pendingMutationsByWorkspace = new Map<string, Set<Promise<unknown>>>();
+  /** Per-workspace counter bumped whenever a mutation dirties or removes that workspace's views. */
+  private readonly workspaceEpoch = new Map<string, number>();
 
   /** Without `root` the views live in memory only (tests). */
   constructor(
     options: {
       root?: () => string;
+      readFile?: (file: string) => Promise<string>;
       writeJson?: (file: string, value: unknown) => Promise<void>;
       writeDelayMs?: number;
       onError?: (error: unknown) => void;
     } = {},
   ) {
     this.root = options.root;
+    this.readText = options.readFile ?? ((file) => readFile(file, "utf8"));
     this.writeJson =
       options.writeJson ?? ((file, value) => writeJsonAtomic(file, value, { mode: 0o600, mkdirMode: 0o700 }));
     this.writeDelayMs = options.writeDelayMs ?? WRITE_DELAY_MS;
@@ -101,12 +110,26 @@ export class DesignCanvasViews {
    * change that canvas has seen; a report behind main's is not taken as the
    * view, though it still says the canvas is open.
    */
-  async report(
+  report(
     chatId: string,
     workspaceId: string,
     view: DesignChatView,
     focusId: number,
     visible = false,
+    windowShown?: () => boolean,
+  ): Promise<void> {
+    return this.trackMutation(
+      workspaceId,
+      this.reportWork(chatId, workspaceId, view, focusId, visible, windowShown),
+    );
+  }
+
+  private async reportWork(
+    chatId: string,
+    workspaceId: string,
+    view: DesignChatView,
+    focusId: number,
+    visible: boolean,
     windowShown?: () => boolean,
   ): Promise<void> {
     const workspace = await this.workspace(workspaceId);
@@ -188,7 +211,11 @@ export class DesignCanvasViews {
    */
   showPage(chatId: string, workspaceId: string, pageId: string): Promise<number>;
   showPage(chatId: string, workspaceId: string, pageId: string, stillOwned: () => Promise<boolean>): Promise<number | undefined>;
-  async showPage(chatId: string, workspaceId: string, pageId: string, stillOwned?: () => Promise<boolean>): Promise<number | undefined> {
+  showPage(chatId: string, workspaceId: string, pageId: string, stillOwned?: () => Promise<boolean>): Promise<number | undefined> {
+    return this.trackMutation(workspaceId, this.showPageWork(chatId, workspaceId, pageId, stillOwned));
+  }
+
+  private async showPageWork(chatId: string, workspaceId: string, pageId: string, stillOwned?: () => Promise<boolean>): Promise<number | undefined> {
     const workspace = await this.workspace(workspaceId);
     if (stillOwned && !(await stillOwned())) return undefined;
     const entry: Entry = workspace.entries.get(chatId) ?? { pageId, viewports: new Map(), focusId: 0, mounted: false, visible: false };
@@ -256,7 +283,11 @@ export class DesignCanvasViews {
   }
 
   /** The chat was deleted: its view leaves the workspace's file. */
-  async forget(chatId: string, workspaceId: string): Promise<void> {
+  forget(chatId: string, workspaceId: string): Promise<void> {
+    return this.trackMutation(workspaceId, this.forgetWork(chatId, workspaceId));
+  }
+
+  private async forgetWork(chatId: string, workspaceId: string): Promise<void> {
     const workspace = await this.workspace(workspaceId);
     if (workspace.entries.delete(chatId)) this.changed(workspaceId, workspace);
     for (const [otherId, other] of this.workspaces) {
@@ -266,9 +297,14 @@ export class DesignCanvasViews {
   }
 
   /** The workspace was removed: its views file goes, and is never written again. */
-  async removeWorkspace(workspaceId: string): Promise<void> {
+  removeWorkspace(workspaceId: string): Promise<void> {
+    return this.trackMutation(workspaceId, this.removeWorkspaceWork(workspaceId));
+  }
+
+  private async removeWorkspaceWork(workspaceId: string): Promise<void> {
     assertDesignCanvasWorkspaceId(workspaceId);
     this.removed.add(workspaceId);
+    this.bumpEpoch(workspaceId);
     const workspace = this.workspaces.get(workspaceId);
     if (workspace) {
       if (workspace.timer) clearTimeout(workspace.timer);
@@ -280,15 +316,90 @@ export class DesignCanvasViews {
     if (this.root) await rm(this.file(workspaceId), { force: true });
   }
 
-  /** Writes every pending change now (tests, quit). */
-  async flush(): Promise<void> {
-    await Promise.all(
-      [...this.workspaces].map(([workspaceId, workspace]) => {
-        if (workspace.timer) clearTimeout(workspace.timer);
-        workspace.timer = undefined;
-        return this.write(workspaceId, workspace);
-      }),
-    );
+  /**
+   * Writes every pending change now (tests, quit). Each workspace flushes
+   * independently, writing already-dirty state first before waiting on its own
+   * in-flight mutations, so a hung load on one workspace never delays another.
+   */
+  async flush(options?: { drainBudgetMs?: number }): Promise<void> {
+    const drainDeadlineMs =
+      options?.drainBudgetMs === undefined ? undefined : Date.now() + Math.max(0, options.drainBudgetMs);
+    const flushed = new Set<string>();
+    for (;;) {
+      const nextIds = [
+        ...new Set([
+          ...this.workspaces.keys(),
+          ...this.pendingMutationsByWorkspace.keys(),
+        ]),
+      ].filter((id) => !flushed.has(id));
+      if (nextIds.length === 0) return;
+      for (const id of nextIds) flushed.add(id);
+      await Promise.all(nextIds.map((workspaceId) => this.flushWorkspace(workspaceId, drainDeadlineMs)));
+      if (drainDeadlineMs !== undefined && Date.now() >= drainDeadlineMs) return;
+    }
+  }
+
+  private async flushWorkspace(workspaceId: string, drainDeadlineMs?: number): Promise<void> {
+    const existing = this.workspaces.get(workspaceId);
+    if (existing?.dirty) {
+      if (existing.timer) clearTimeout(existing.timer);
+      existing.timer = undefined;
+      await this.write(workspaceId, existing);
+    }
+
+    for (;;) {
+      const pending = this.pendingMutationsByWorkspace.get(workspaceId);
+      if (pending && pending.size > 0) {
+        if (drainDeadlineMs === undefined) {
+          await Promise.allSettled([...pending]);
+          continue;
+        }
+        const remaining = drainDeadlineMs - Date.now();
+        if (remaining > 0) {
+          const settled = await waitWithinMs(Promise.allSettled([...pending]), remaining);
+          if (settled) continue;
+        }
+      }
+      const workspace = this.workspaces.get(workspaceId);
+      if (!workspace) return;
+      const epochBeforeWrite = this.workspaceEpoch.get(workspaceId) ?? 0;
+      if (workspace.timer) clearTimeout(workspace.timer);
+      workspace.timer = undefined;
+      await this.write(workspaceId, workspace);
+      const stillPending = this.pendingMutationsByWorkspace.get(workspaceId);
+      const hasPending = stillPending !== undefined && stillPending.size > 0;
+      const epochChanged = (this.workspaceEpoch.get(workspaceId) ?? 0) !== epochBeforeWrite;
+      if (!hasPending && !epochChanged) return;
+      if (drainDeadlineMs !== undefined && Date.now() >= drainDeadlineMs) {
+        if (epochChanged && workspace.dirty) {
+          if (workspace.timer) clearTimeout(workspace.timer);
+          workspace.timer = undefined;
+          await this.write(workspaceId, workspace);
+        }
+        return;
+      }
+    }
+  }
+
+  private bumpEpoch(workspaceId: string): void {
+    this.workspaceEpoch.set(workspaceId, (this.workspaceEpoch.get(workspaceId) ?? 0) + 1);
+  }
+
+  private trackMutation<T>(workspaceId: string, task: Promise<T>): Promise<T> {
+    let pending = this.pendingMutationsByWorkspace.get(workspaceId);
+    if (!pending) {
+      pending = new Set();
+      this.pendingMutationsByWorkspace.set(workspaceId, pending);
+    }
+    pending.add(task);
+    const done = () => {
+      pending.delete(task);
+      if (pending.size === 0 && this.pendingMutationsByWorkspace.get(workspaceId) === pending) {
+        this.pendingMutationsByWorkspace.delete(workspaceId);
+      }
+    };
+    task.then(done, done);
+    return task;
   }
 
   private async workspace(workspaceId: string): Promise<Workspace> {
@@ -307,7 +418,7 @@ export class DesignCanvasViews {
     if (!this.root || this.removed.has(workspaceId)) return;
     let raw: unknown;
     try {
-      raw = JSON.parse(await readFile(this.file(workspaceId), "utf8"));
+      raw = JSON.parse(await this.readText(this.file(workspaceId)));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.onError(error);
       return;
@@ -322,6 +433,7 @@ export class DesignCanvasViews {
 
   private changed(workspaceId: string, workspace: Workspace): void {
     if (!this.root || this.removed.has(workspaceId)) return;
+    this.bumpEpoch(workspaceId);
     workspace.dirty = true;
     if (workspace.timer) return;
     workspace.timer = setTimeout(() => {
@@ -446,6 +558,3 @@ function parseStoredEntry(value: unknown): Entry | null {
   return entry;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}

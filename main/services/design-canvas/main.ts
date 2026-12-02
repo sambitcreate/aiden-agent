@@ -39,11 +39,18 @@ import {
 } from "./app-server/mock-app.js";
 import { placeMockHome } from "./mock-home.js";
 import { deviceBucket } from "../../../renderer/shared/design-canvas/app-devices.js";
-import type { DesignJobView } from "../follow-through/background-jobs.js";
-import { defaultSocketReaderDeps, type ProcessRow } from "../follow-through/listening-ports.js";
+import { defaultSocketReaderDeps } from "../follow-through/listening-ports.js";
 import { agentShellCommandEnvironment } from "../agent-command-environment.js";
 import { workspaceMutationGate } from "../workspace-mutation-gate.js";
 import { designLiveEnabled } from "../studio/feature-flags.js";
+import {
+  connectDesignAppJobs,
+  designAppRecovery,
+  designAppRecoveryDone,
+  getConnectedDesignAppJobs,
+  getConnectedDesignAppOwners,
+  subscribeDesignAppJobChanges,
+} from "./app-jobs-bridge.js";
 import { resolveComponentRefWatchTargets } from "./design-md/component-refs.js";
 import { runDesignMdWorker } from "./design-md/lint-client.js";
 import { createDesignAppRoots } from "./design-md/locate.js";
@@ -51,8 +58,9 @@ import { DesignMdOffers } from "./design-md/offers.js";
 import { DesignMdReader } from "./design-md/reader.js";
 import { DESIGN_SYSTEM_CHANGED_CHANNEL, DesignMdWatcher } from "./design-md/watcher.js";
 import { createDesignModeExit } from "./design-mode-exit.js";
-import { DesignGrantRegistry } from "./grants.js";
+import { designGrants } from "./grants-main.js";
 import { createDesignLiveChats } from "./liveness.js";
+import * as loadedSubsystems from "../../loaded-subsystems.js";
 import { DESIGN_CANVAS_UPDATED_CHANNEL, DesignCanvasStore, DesignChatCanvases, type DesignCanvasUpdated } from "./store.js";
 import { createDesignTitleFollow } from "./title-follow.js";
 import { DesignCanvasViews, designTurnPages } from "./views.js";
@@ -213,8 +221,7 @@ export async function removeDesignCanvasWorkspace(workspaceId: string): Promise<
   });
 }
 
-/** Live `aiden-design://` grants. Memory only: a restart ends every grant. */
-export const designGrants = new DesignGrantRegistry();
+export { designGrants };
 
 /** Aiden's `design_mode {action: "exit"}`: the person's switch-off steps, which that path bypasses (5b, S238). */
 export const designModeExit = createDesignModeExit({
@@ -277,42 +284,12 @@ export const designAppRoots = createDesignAppRoots();
 /** Run-app cards waiting for an answer. Memory only. */
 export const designAppConsent = new DesignAppConsent();
 
-/**
- * The background jobs service and its design-job events, connected by
- * main/index.ts: llm-client imports this file and loads follow-through-main
- * lazily, so this file must not import it.
- */
-let connectedJobs: DesignAppJobs | undefined;
-/** 2c: whose processes are Aiden's (D6), connected with the jobs so this file imports neither service. */
-let connectedOwners: { ownedPids(rows: readonly ProcessRow[]): ReadonlySet<number>; terminalShellPids(): readonly number[] } | undefined;
-const designJobListeners = new Set<(view: DesignJobView) => void>();
-let settleRecovery: (ready: boolean) => void = () => undefined;
-const designAppRecovery = new Promise<boolean>((resolve) => {
-  settleRecovery = resolve;
-});
-
-export function connectDesignAppJobs(source: {
-  jobs: DesignAppJobs;
-  onJobChange(listener: (view: DesignJobView) => void): () => void;
-  ownedPids(rows: readonly ProcessRow[]): ReadonlySet<number>;
-  terminalShellPids(): readonly number[];
-}): void {
-  if (connectedJobs) return;
-  connectedJobs = source.jobs;
-  connectedOwners = { ownedPids: (rows) => source.ownedPids(rows), terminalShellPids: () => source.terminalShellPids() };
-  source.onJobChange((view) => {
-    for (const listener of designJobListeners) listener(view);
-  });
-}
-
-/** Startup reaped (or failed to reap) the last session's processes; apps start only after true. */
-export function designAppRecoveryDone(ready: boolean): void {
-  settleRecovery(ready);
-}
+export { connectDesignAppJobs, designAppRecoveryDone };
 
 function jobs(): DesignAppJobs {
-  if (!connectedJobs) throw new Error("Background jobs are not ready yet.");
-  return connectedJobs;
+  const connected = getConnectedDesignAppJobs();
+  if (!connected) throw new Error("Background jobs are not ready yet.");
+  return connected;
 }
 
 /**
@@ -351,8 +328,9 @@ function attachDeps(): DesignAppAttachDeps | undefined {
   if (uid === undefined) return undefined;
   const owners = () => {
     // Fail closed: until main connects the jobs, Aiden can't tell its own processes apart.
-    if (!connectedOwners) throw new Error("Background jobs are not ready yet.");
-    return connectedOwners;
+    const connected = getConnectedDesignAppOwners();
+    if (!connected) throw new Error("Background jobs are not ready yet.");
+    return connected;
   };
   return designAppAttachDeps({
     reader: defaultSocketReaderDeps(),
@@ -402,15 +380,12 @@ export const designAppServers = new DesignAppServers({
   jobs: {
     startDesign: (input) => jobs().startDesign(input),
     stopDesign: (jobId) => jobs().stopDesign(jobId),
-    getDesign: (jobId) => connectedJobs?.getDesign(jobId),
-    designTail: (jobId) => connectedJobs?.designTail(jobId) ?? "",
+    getDesign: (jobId) => getConnectedDesignAppJobs()?.getDesign(jobId),
+    designTail: (jobId) => getConnectedDesignAppJobs()?.designTail(jobId) ?? "",
     designSockets: (jobIds, roots) => (roots ? jobs().designSockets(jobIds, roots) : jobs().designSockets(jobIds)),
     readDesignLog: (jobId, options) => jobs().readDesignLog(jobId, options),
   },
-  onJobChange: (listener) => {
-    designJobListeners.add(listener);
-    return () => designJobListeners.delete(listener);
-  },
+  onJobChange: (listener) => subscribeDesignAppJobChanges(listener),
   detect: (workspaceRoot) => detectWebApp(workspaceRoot, { stopAt: os.homedir(), homeDir: os.homedir() }),
   readConfig: readCanvasConfig,
   saveConfigApp: saveCanvasConfigApp,
@@ -499,15 +474,12 @@ export const designBoardServers = createDesignBoardServers({
   jobs: {
     startDesign: (input) => jobs().startDesign(input),
     stopDesign: (jobId) => jobs().stopDesign(jobId),
-    getDesign: (jobId) => connectedJobs?.getDesign(jobId),
-    designTail: (jobId) => connectedJobs?.designTail(jobId) ?? "",
+    getDesign: (jobId) => getConnectedDesignAppJobs()?.getDesign(jobId),
+    designTail: (jobId) => getConnectedDesignAppJobs()?.designTail(jobId) ?? "",
     designSockets: (jobIds, roots) => (roots ? jobs().designSockets(jobIds, roots) : jobs().designSockets(jobIds)),
     readDesignLog: (jobId, options) => jobs().readDesignLog(jobId, options),
   },
-  onJobChange: (listener) => {
-    designJobListeners.add(listener);
-    return () => designJobListeners.delete(listener);
-  },
+  onJobChange: (listener) => subscribeDesignAppJobChanges(listener),
   detect: (workspaceRoot) => detectWebApp(workspaceRoot, { stopAt: os.homedir(), homeDir: os.homedir() }),
   resolveRuntime: (workspaceRoot, detectedApp) =>
     resolveBoardRuntime(workspaceRoot, detectedApp, {
@@ -609,3 +581,19 @@ export const designComponentSnapshots = createComponentSnapshotQueue({
   render: (request, signal) => renderComponentSnapshot(request, () => installedAppNetwork()?.registry ?? null, signal),
 });
 designBoardServers.onStatus((snapshot) => designComponentSnapshots.syncBoardStatus(snapshot));
+
+loadedSubsystems.registerLoadedSubsystem?.("designCanvas", {
+  designAppSaveWatcher,
+  designAppServers,
+  designBoardServers,
+  designCanvasCarry,
+  designCanvasChatCleanup,
+  designCanvasStore,
+  designCanvasViews,
+  designCanvasWorkspaceCleanup,
+  designComponentSnapshots,
+  designFileWatcher,
+  designMdWatcher,
+  designModeConsent,
+  recentWrittenPages,
+});

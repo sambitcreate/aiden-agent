@@ -1,6 +1,7 @@
 import {
   COMMANDS,
-  matchesAccelerator,
+  acceleratorFromKeyboardEvent,
+  normalizeAccelerator,
   type CommandCapability,
   type CommandDefinition,
   type CommandId,
@@ -63,11 +64,12 @@ export function resolveCommandForKeyEvent(
   platform: KeyboardPlatform = "darwin",
 ): CommandId | null {
   if (context.defaultPrevented || context.composing || context.recording) return null;
+  const pressed = acceleratorFromKeyboardEvent(event, platform);
   for (const definition of COMMANDS) {
     if (definition.global) continue;
     if (definition.focusArea === "designCanvas" && !context.designCanvas) continue;
     const binding = bindings[definition.id];
-    if (!binding || !matchesAccelerator(event, binding, platform)) continue;
+    if (!binding || pressed !== normalizeAccelerator(binding)) continue;
     if (context.repeat && !definition.allowRepeat) continue;
     if (
       context.modal &&

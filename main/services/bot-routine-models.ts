@@ -73,6 +73,8 @@ export class BotRoutineModelUnavailableError extends Error {
 }
 class BotRoutineModelSelectionError extends Error {}
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value) ?? "null").digest("hex");
+/** Orders values by their digest, digesting each value once rather than on every comparison. */
+const sortedByDigest = <T,>(values: T[]): T[] => values.map((value) => ({ value, key: digest(value) })).sort((left, right) => left.key.localeCompare(right.key)).map((entry) => entry.value);
 const clone = <T>(value: T): T => structuredClone(value);
 function freezeDeep<T>(value: T): T { if (value && typeof value === "object" && !Object.isFrozen(value)) { for (const child of Object.values(value)) freezeDeep(child); Object.freeze(value); } return value; }
 function choicePublic(value: BotExecutionModelChoice): BotRoutineModelChoice { return { providerId: value.binding.providerOption.id, modelId: value.binding.modelOption.id, thinkingLevel: value.thinkingLevel }; }
@@ -286,7 +288,7 @@ export function createBotRoutineModelService(options: BotRoutineModelServiceOpti
     if (dispatch.dispatchId !== facts.dispatchId || digest(dispatch.owner) !== digest(owner) || ![selected.binding, claim.vision].some((binding) => binding?.sourceProviderId === dispatch.providerId && binding.sourceModelId === dispatch.modelId)) throw new Error("The provider response does not match its admitted dispatch owner and model.");
   }
   function financialRoot(state: State, claim: BotExecutionClaim): FinancialRoot {
-    const root = botExecutionRootBudget(claim), owner = state.claims.find((row) => row.botId === root.botId && row.requestId === root.requestId && digest(botExecutionRootBudget(row)) === digest(root));
+    const root = botExecutionRootBudget(claim), rootDigest = digest(root), owner = state.claims.find((row) => row.botId === root.botId && row.requestId === root.requestId && digest(botExecutionRootBudget(row)) === rootDigest);
     if (!owner) throw new Error("The provider reservation has no protected original root.");
     return { root, botIncarnation: owner.botIncarnation };
   }
@@ -320,7 +322,7 @@ export function createBotRoutineModelService(options: BotRoutineModelServiceOpti
     async claimByRequest(botId: string, requestId: string): Promise<BotExecutionClaim | undefined> { const state=await load(), identity=await anchors(botId); const claim=state.claims.find(row=>row.botId===botId&&row.requestId===requestId&&row.botIncarnation===identity.botIncarnation); return claim ? getClaim(botId,claim.id,claim.requestId) : undefined; },
     async reserveResponseEvidence(raw: BotProviderResponseSlot, input: SpendingDispatchInput): Promise<void> { return serial("store", async () => {
       const facts = parseResponseFacts({ ...raw, envelopeDigest: "0".repeat(64), responseDigest: "0".repeat(64) }), dispatch = normalizeSpendingDispatch(input), state = await load(), claim = await responseOwner(state, facts); assertResponseDispatch(claim, facts, dispatch);
-      const existing = state.responseEvidence.find((row) => digest(responseSlot(row.facts)) === digest(responseSlot(facts)));
+      const slotDigest = digest(responseSlot(facts)), existing = state.responseEvidence.find((row) => digest(responseSlot(row.facts)) === slotDigest);
       if (existing) { if (digest(existing.dispatch) !== digest(dispatch) || existing.retired) throw new Error("This response reservation belongs to another dispatch."); if (existing.observed) throw new Error("This provider response was already observed, but its saved body is unavailable. Dismiss this task and send a new request."); return; }
       if (state.responseEvidence.length >= 4096) throw new Error("Protected provider response history is full. No prior evidence was discarded.");
       // Fixed-width digest placeholders reserve all eventual publication bytes.
@@ -331,7 +333,7 @@ export function createBotRoutineModelService(options: BotRoutineModelServiceOpti
     async recordResponseEvidence(raw: BotProviderResponseFacts, input: SpendingDispatchInput, reportedCostUsd?: number): Promise<void> { return serial("store", async () => {
       if (reportedCostUsd !== undefined && !validReportedCost(reportedCostUsd)) throw new Error("Invalid protected provider reported cost.");
       const facts = parseResponseFacts(raw), dispatch = normalizeSpendingDispatch(input), state = await load();
-      const existing = state.responseEvidence.find((row) => digest(responseSlot(row.facts)) === digest(responseSlot(facts)));
+      const slotDigest = digest(responseSlot(facts)), existing = state.responseEvidence.find((row) => digest(responseSlot(row.facts)) === slotDigest);
       if (!existing || digest(existing.dispatch) !== digest(dispatch)) throw new Error("This provider response has no matching protected pre-dispatch owner and model reservation.");
       assertReservedFinancialOwner(state, existing);
       if (existing.observed) { if (digest(existing.facts) !== digest(facts) || existing.reportedCostUsd !== reportedCostUsd) throw new Error("An observed provider response cannot be replaced."); return; }
@@ -340,7 +342,7 @@ export function createBotRoutineModelService(options: BotRoutineModelServiceOpti
       await saveState(state, async () => { assertReservedFinancialOwner(state, existing); });
     }); },
     async responseEvidence(raw: BotProviderResponseFacts): Promise<SpendingDispatchInput | undefined> {
-      const facts = parseResponseFacts(raw), state = await load(), evidence = state.responseEvidence.find((row) => row.observed && digest(row.facts) === digest(facts)); if (!evidence) return undefined;
+      const facts = parseResponseFacts(raw), state = await load(), factsDigest = digest(facts), evidence = state.responseEvidence.find((row) => row.observed && digest(row.facts) === factsDigest); if (!evidence) return undefined;
       await financialEvidenceOwner(state, evidence); return clone(evidence.dispatch);
     },
     /** Amount-only recovery can settle an authentic charge even if SQLite lost its body. */
@@ -354,7 +356,7 @@ export function createBotRoutineModelService(options: BotRoutineModelServiceOpti
     async responseCostForDispatch(claim: BotExecutionClaim, input: SpendingDispatchInput): Promise<{ dispatch: SpendingDispatchInput; reportedCostUsd: number } | undefined> {
       const live = await getClaim(claim.botId, claim.id, claim.requestId), dispatch = normalizeSpendingDispatch(input), root = botExecutionRootBudget(live);
       if (live.botIncarnation !== claim.botIncarnation || digest(root) !== digest(botExecutionRootBudget(claim))) throw new Error("The financial recovery owner changed.");
-      const state = await load(), rows = state.responseEvidence.filter((row) => row.observed && row.reportedCostUsd !== undefined && digest(row.dispatch) === digest(dispatch) && (dispatch.owner.id === live.botId ? !row.retired && row.botIncarnation === live.botIncarnation : row.retired && root.botId === live.botId && row.financialRoot?.botIncarnation === live.botIncarnation && row.financialRoot.root.botId === live.botId));
+      const state = await load(), dispatchDigest = digest(dispatch), rows = state.responseEvidence.filter((row) => row.observed && row.reportedCostUsd !== undefined && digest(row.dispatch) === dispatchDigest && (dispatch.owner.id === live.botId ? !row.retired && row.botIncarnation === live.botIncarnation : row.retired && root.botId === live.botId && row.financialRoot?.botIncarnation === live.botIncarnation && row.financialRoot.root.botId === live.botId));
       if (!rows.length) return undefined;
       if (new Set(rows.map((row) => row.reportedCostUsd)).size !== 1) throw new Error("The authenticated provider amounts disagree for this dispatch.");
       return { dispatch: clone(dispatch), reportedCostUsd: rows[0]!.reportedCostUsd! };
@@ -364,9 +366,9 @@ export function createBotRoutineModelService(options: BotRoutineModelServiceOpti
       const live = await getClaim(claim.botId, claim.id, claim.requestId), dispatch = normalizeSpendingDispatch(input);
       if (live.botIncarnation !== claim.botIncarnation || digest(botExecutionRootBudget(live)) !== digest(botExecutionRootBudget(claim))) throw new Error("The financial recovery owner changed.");
       if (dispatch.owner.kind !== "bot" || dispatch.owner.id !== live.botId) return undefined;
-      const state = await load(), rows = state.responseEvidence.filter((row) => !row.retired && row.botIncarnation === live.botIncarnation && digest(row.dispatch) === digest(dispatch));
+      const state = await load(), dispatchDigest = digest(dispatch), rows = state.responseEvidence.filter((row) => !row.retired && row.botIncarnation === live.botIncarnation && digest(row.dispatch) === dispatchDigest);
       if (!rows.length) return undefined;
-      return digest(rows.map((row) => ({ botIncarnation: row.botIncarnation, facts: responseSlot(row.facts), dispatch: row.dispatch })).sort((left, right) => digest(left).localeCompare(digest(right))));
+      return digest(sortedByDigest(rows.map((row) => ({ botIncarnation: row.botIncarnation, facts: responseSlot(row.facts), dispatch: row.dispatch }))));
     },
     /** Exact retired child obligation reviewed by its original root Bot, even after the old task is gone. */
     async retiredResponseReservation(claim: BotExecutionClaim, input: SpendingDispatchInput): Promise<string | undefined> {
@@ -374,12 +376,12 @@ export function createBotRoutineModelService(options: BotRoutineModelServiceOpti
       if (live.botIncarnation !== claim.botIncarnation || digest(botExecutionRootBudget(live)) !== digest(botExecutionRootBudget(claim))) throw new Error("The financial recovery owner changed.");
       const root = botExecutionRootBudget(live), dispatch = normalizeSpendingDispatch(input);
       if (root.botId !== live.botId || dispatch.owner.kind !== "bot" || dispatch.owner.id === live.botId) return undefined;
-      const state = await load(), rows = state.responseEvidence.filter((row) => row.retired && row.financialRoot?.botIncarnation === live.botIncarnation && row.financialRoot.root.botId === live.botId && digest(row.dispatch) === digest(dispatch));
+      const state = await load(), dispatchDigest = digest(dispatch), rows = state.responseEvidence.filter((row) => row.retired && row.financialRoot?.botIncarnation === live.botIncarnation && row.financialRoot.root.botId === live.botId && digest(row.dispatch) === dispatchDigest);
       if (!rows.length) return undefined;
-      return digest(rows.map((row) => ({ botIncarnation: row.botIncarnation, facts: responseSlot(row.facts), dispatch: row.dispatch, financialRoot: row.financialRoot })).sort((left, right) => digest(left).localeCompare(digest(right))));
+      return digest(sortedByDigest(rows.map((row) => ({ botIncarnation: row.botIncarnation, facts: responseSlot(row.facts), dispatch: row.dispatch, financialRoot: row.financialRoot }))));
     },
-    async approveCost(raw: BotCostApprovalFacts): Promise<string> { return serial("store", async () => { const facts = parseCostApprovalFacts(raw), state = await load(), botIncarnation = await approvalOwners(state, facts), existing = state.costApprovals.find((row) => row.botIncarnation === botIncarnation && digest(row.facts) === digest(facts)); if (existing) return existing.id; if (state.costApprovals.length >= 4096) throw new Error("Protected cost approvals are full. No prior approval was discarded."); const id = randomUUID(); state.costApprovals.push({ id, issuedAt: now(), botIncarnation, facts }); await saveState(state, async () => { if (await approvalOwners(state, facts) !== botIncarnation) throw new Error("The cost approval owner changed."); }); return id; }); },
-    async verifyCostApproval(id: string, raw: BotCostApprovalFacts): Promise<boolean> { const facts = parseCostApprovalFacts(raw), state = await load(), approval = state.costApprovals.find((row) => row.id === id && digest(row.facts) === digest(facts)); if (!approval) return false; return approval.botIncarnation === await approvalOwners(state, facts); },
+    async approveCost(raw: BotCostApprovalFacts): Promise<string> { return serial("store", async () => { const facts = parseCostApprovalFacts(raw), state = await load(), botIncarnation = await approvalOwners(state, facts), factsDigest = digest(facts), existing = state.costApprovals.find((row) => row.botIncarnation === botIncarnation && digest(row.facts) === factsDigest); if (existing) return existing.id; if (state.costApprovals.length >= 4096) throw new Error("Protected cost approvals are full. No prior approval was discarded."); const id = randomUUID(); state.costApprovals.push({ id, issuedAt: now(), botIncarnation, facts }); await saveState(state, async () => { if (await approvalOwners(state, facts) !== botIncarnation) throw new Error("The cost approval owner changed."); }); return id; }); },
+    async verifyCostApproval(id: string, raw: BotCostApprovalFacts): Promise<boolean> { const facts = parseCostApprovalFacts(raw), state = await load(), factsDigest = digest(facts), approval = state.costApprovals.find((row) => row.id === id && digest(row.facts) === factsDigest); if (!approval) return false; return approval.botIncarnation === await approvalOwners(state, facts); },
     async recordSubmission(botId: string, id: string, submissionId: string) { await updateClaim(botId, id, (claim) => { if (claim.submissionId && claim.submissionId !== submissionId) throw new Error("Execution submission mismatch."); claim.submissionId = submissionId; }); },
     /**
      * A person's or Bot's message refused before it was submitted holds no work

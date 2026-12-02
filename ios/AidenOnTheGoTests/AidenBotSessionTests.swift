@@ -122,6 +122,9 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
     private var _uploads: [AidenAttachmentUpload] = []
     private var _uploadFailures: Set<Int> = []
     private var _removedAttachmentIds: [String] = []
+    private var _lastRemoveTaskWasCancelled: Bool?
+    var ignoreUploadCancellation = false
+    var lastRemoveTaskWasCancelled: Bool? { locked { _lastRemoveTaskWasCancelled } }
     private var _streamErrors: [Error] = []
     private var _sendErrors: [Error] = []
     private var _keyErrors: [UUID: Error] = [:]
@@ -277,7 +280,9 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
             return (_uploads.count - 1, _uploadFailures.contains(_uploads.count - 1))
         }
         await uploadGate.pass()
-        try Task.checkCancellation()
+        if !ignoreUploadCancellation {
+            try Task.checkCancellation()
+        }
         if fails { throw URLError(.networkConnectionLost) }
         let (name, mimeType, kind, size): (String, String, String, Int) = switch upload {
         case let .image(name, mimeType, data): (name, mimeType, "image", data.count)
@@ -291,7 +296,11 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
     }
 
     func removeBotAttachment(botId: String, attachmentId: String) async throws {
-        locked { _removedAttachmentIds.append(attachmentId) }
+        let wasCancelled = Task.isCancelled
+        locked {
+            _lastRemoveTaskWasCancelled = wasCancelled
+            _removedAttachmentIds.append(attachmentId)
+        }
     }
 
     func resumeBotSession(botId: String, idempotencyKey: UUID) async throws -> AidenBotSessionStateView {
@@ -3319,7 +3328,7 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         _ = await model.send("Plan my week.")
         try await stored(store, key, count: 1)
 
-        transport.failNextSend(with: try serverError(status: 403, code: "capability_denied"))
+        transport.failNextSend(with: try serverError(status: 401, code: "credential_revoked"))
         transport.queueSession(.success(try session(.idle, seq: 5)))
         await model.load()
         XCTAssertEqual(model.outgoing, [])
@@ -3632,6 +3641,73 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         }
     }
 
+    /// F15: a refusal of this Bot chat while the pairing stands keeps what's unsent,
+    /// marked failed. Only a revoked credential (above) discards it.
+    func testACapabilityDeniedRefusalKeepsTheUnsentMessageAsFailed() async throws {
+        let key = AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID)
+        let (store, _) = temporaryStore()
+        let cache = AidenBotSessionCache()
+        let transport = FakeBotSessionTransport()
+        transport.queueSession(.success(try session(.idle)))
+        let model = model(transport, key: key, cache: cache, store: store)
+        await model.load()
+        transport.failNextSend(with: URLError(.networkConnectionLost))
+        _ = await model.send("Plan my week.")
+        try await stored(store, key, count: 1)
+
+        transport.failNextSend(with: try serverError(status: 403, code: "capability_denied"))
+        transport.queueSession(.success(try session(.idle, seq: 5)))
+        await model.load()
+        XCTAssertEqual(model.outgoing.map(\.text), ["Plan my week."])
+        XCTAssertEqual(model.outgoing.first?.status, .failed)
+        XCTAssertNotEqual(model.errorMessage, "That message wasn’t sent. Please try again.")
+        try await stored(store, key, count: 1)
+
+        // A refused feed and a refused refresh keep it too.
+        transport.queueStreamFailure(try serverError(status: 403, code: "capability_denied"))
+        let listener = Task { await model.listen() }
+        try await waitUntil({ transport.streamRequests >= 1 && model.isStreamDown }, what: "the refused feed")
+        listener.cancel()
+        await listener.value
+        transport.queueSession(.failure(try serverError(status: 403, code: "capability_denied")))
+        await model.load()
+        XCTAssertEqual(model.outgoing.map(\.text), ["Plan my week."])
+        XCTAssertNotNil(model.errorMessage, "the refusal is shown")
+        XCTAssertNotEqual(model.errorMessage, "That message wasn’t sent. Please try again.")
+        try await stored(store, key, count: 1)
+    }
+
+    func testOnlyARefusalTheMacSpelledOutSendsTryAgainOnANewKey() async throws {
+        // A decoded capability_denied answered this key without running it: Try again is new.
+        let refused = FakeBotSessionTransport()
+        let refusedModel = await loaded(refused, try session(.idle))
+        refused.failNextSend(with: try serverError(status: 403, code: "capability_denied"))
+        _ = await refusedModel.send("Plan my week.")
+        let failed = try XCTUnwrap(refusedModel.outgoing.first)
+        XCTAssertEqual(failed.status, .failed)
+        let retried = await refusedModel.retrySend(failed.id)
+        XCTAssertTrue(retried)
+        guard refused.sendKeys.count == 2 else { return XCTFail("Try again sends once: \(refused.sendKeys.count)") }
+        XCTAssertNotEqual(refused.sendKeys[1], refused.sendKeys[0], "the Mac settled the refused key")
+
+        // An unreadable 403 may not be the Mac's answer: the message stays and keeps its key.
+        let key = AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID)
+        let (store, _) = temporaryStore()
+        let unreadable = FakeBotSessionTransport()
+        unreadable.queueSession(.success(try session(.idle)))
+        let model = model(unreadable, key: key, store: store)
+        await model.load()
+        unreadable.failNextSend(with: AidenRemoteClientError.unexpectedStatus(403))
+        _ = await model.send("Plan my week.")
+        XCTAssertEqual(model.outgoing.map(\.text), ["Plan my week."])
+        XCTAssertEqual(model.look(of: try XCTUnwrap(model.outgoing.first)), .sending, "not Couldn't send")
+        try await stored(store, key, count: 1)
+        unreadable.queueSession(.success(try session(.idle, seq: 5)))
+        await model.load()
+        guard unreadable.sendKeys.count == 2 else { return XCTFail("the next load sends it again: \(unreadable.sendKeys.count)") }
+        XCTAssertEqual(unreadable.sendKeys[0], unreadable.sendKeys[1], "the same message, the same key")
+    }
+
     func testAStreamThatLosesAccessPurgesAndSaysSoWithoutTheRefreshOverwritingIt() async throws {
         let key = AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID)
         let (store, _) = temporaryStore()
@@ -3639,7 +3715,7 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         let model = model(transport, key: key, store: store)
         _ = await model.send("Plan my week.")
         try await stored(store, key, count: 1)
-        transport.queueStreamFailure(try serverError(status: 401, code: "authentication_required"))
+        transport.queueStreamFailure(try serverError(status: 401, code: "credential_revoked"))
         let listener = Task { await model.listen() }
         try await waitUntil({ model.outgoing.isEmpty }, what: "the purge")
         listener.cancel()
@@ -3647,8 +3723,8 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         XCTAssertEqual(model.errorMessage, "That message wasn’t sent. Please try again.")
         try await stored(store, key, count: 0)
 
-        transport.queueSession(.failure(try serverError(status: 401, code: "authentication_required")))
-        await model.load() // the refresh fails with 401 too: the notice stays
+        transport.queueSession(.failure(try serverError(status: 401, code: "credential_revoked")))
+        await model.load() // the refresh is refused as revoked too: the notice stays
         XCTAssertEqual(model.errorMessage, "That message wasn’t sent. Please try again.")
     }
 
@@ -3876,7 +3952,7 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         transport.failNextSend(with: URLError(.networkConnectionLost))
         _ = await closing?.send("Plan my week.")
         try await stored(store, other, count: 1)
-        transport.failNextSend(with: try serverError(status: 403, code: "capability_denied"))
+        transport.failNextSend(with: try serverError(status: 403, code: "credential_revoked"))
         transport.queueSession(.success(try session(.idle, seq: 5)))
         await closing?.load()
         closing = nil
@@ -5059,6 +5135,124 @@ final class AidenBotSessionAttachmentTests: XCTestCase {
         let failures = await model.attach([photo])
         XCTAssertEqual(failures, 1)
         XCTAssertTrue(transport.uploads.isEmpty)
+    }
+
+    func testStagedBotAttachmentsTrackPerItemProgressCancelAndPreviewHandoff() async throws {
+        let transport = FakeBotSessionTransport()
+        let model = try await loaded(transport)
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).image { ctx in
+            UIColor.systemTeal.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        }
+        let pngData = try XCTUnwrap(preview.pngData())
+
+        let firstStarted = expectation(description: "first staging upload started")
+        transport.uploadGate.hold()
+        defer { transport.uploadGate.releaseAll() }
+
+        let firstID = UUID()
+        let secondID = UUID()
+        let thirdID = UUID()
+
+        let firstItem = AidenAttachmentStageItem(
+            id: firstID,
+            kind: .image,
+            displayName: "first.png",
+            initialPreview: preview
+        ) { _, _ in
+            firstStarted.fulfill()
+            return .image(name: "first.png", mimeType: "image/png", data: pngData)
+        }
+        let secondItem = AidenAttachmentStageItem(
+            id: secondID,
+            kind: .file,
+            displayName: "skipped.txt"
+        ) { _, _ in
+            XCTFail("Cancelled queued item should not prepare")
+            return .text(name: "skipped.txt", mimeType: "text/plain", text: "nope")
+        }
+        let thirdItem = AidenAttachmentStageItem(
+            id: thirdID,
+            kind: .file,
+            displayName: "cancelled-inflight.txt"
+        ) { _, _ in
+            .text(name: "cancelled-inflight.txt", mimeType: "text/plain", text: "ok")
+        }
+
+        let attaching = try XCTUnwrap(model.stageAndAttach([firstItem, secondItem, thirdItem]))
+        // Synchronous insertion before any await (no race window after dismissing picker).
+        XCTAssertTrue(model.isAttaching)
+        XCTAssertEqual(model.stagingAttachments.map(\.id), [firstID, secondID, thirdID])
+        XCTAssertEqual(model.attachmentCapacity, 7)
+        XCTAssertFalse(model.canAttach)
+
+        await fulfillment(of: [firstStarted], timeout: 5)
+
+        let deadline = Date().addingTimeInterval(5)
+        while !transport.uploadGate.isHolding {
+            guard Date() < deadline else { return XCTFail("Timed out waiting for first upload gate") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        // Cancel the queued middle item before it starts.
+        model.cancelStagingAttachment(id: secondID)
+        XCTAssertEqual(model.stagingAttachments.map(\.id), [firstID, thirdID])
+
+        // Let the first upload finish; the third enters upload and pauses at the gate.
+        transport.uploadGate.release()
+        let secondDeadline = Date().addingTimeInterval(5)
+        while model.pendingAttachments.count < 1 || !transport.uploadGate.isHolding {
+            guard Date() < secondDeadline else { return XCTFail("Timed out waiting for third upload gate") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let stagedFirst = try XCTUnwrap(model.pendingAttachments.first)
+        XCTAssertNotNil(model.pendingAttachmentPreviewImage(stagedFirst.id), "preview hands off synchronously with zero flash")
+
+        // Cancel the third item while its upload response is in flight, then release the gate.
+        model.cancelStagingAttachment(id: thirdID)
+        transport.uploadGate.releaseAll()
+        let failures = await attaching.value
+
+        XCTAssertEqual(failures, 0, "user cancel is not an upload error")
+        XCTAssertEqual(model.pendingAttachments.map(\.name), ["first.png"])
+        XCTAssertTrue(model.stagingAttachments.isEmpty)
+        XCTAssertEqual(transport.uploads.count, 2, "cancelled queued middle item never left the phone")
+        XCTAssertTrue(transport.removedAttachmentIds.isEmpty, "in-flight cancel aborts cleanly and keeps already-staged photo")
+        XCTAssertTrue(model.canAttach)
+    }
+
+    func testBotStagedUploadCancelRacingServerAcceptanceDeletesInUncancelledTask() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.ignoreUploadCancellation = true
+        let model = try await loaded(transport)
+        transport.uploadGate.hold()
+        defer { transport.uploadGate.releaseAll() }
+
+        let task = try XCTUnwrap(model.stageAndAttach([
+            AidenAttachmentStageItem(kind: .file, displayName: "raced.txt") { _, _ in
+                .text(name: "raced.txt", mimeType: "text/plain", text: "ok")
+            },
+        ]))
+
+        let deadline = Date().addingTimeInterval(5)
+        while !transport.uploadGate.isHolding {
+            guard Date() < deadline else { return XCTFail("Timed out waiting for upload gate") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        model.cancelUploads()
+        transport.uploadGate.releaseAll()
+        _ = await task.value
+
+        let cleanupDeadline = Date().addingTimeInterval(2)
+        while transport.removedAttachmentIds.isEmpty, Date() < cleanupDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertTrue(model.pendingAttachments.isEmpty, "cancelled raced upload must not resurrect in pendingAttachments")
+        XCTAssertEqual(transport.removedAttachmentIds.count, 1, "server cleanup DELETE runs for raced acceptance")
+        XCTAssertEqual(transport.lastRemoveTaskWasCancelled, false, "server cleanup DELETE executes inside an uncancelled Task")
     }
 }
 
@@ -6539,7 +6733,7 @@ extension AidenBotSessionTests {
         XCTAssertTrue(taken)
         XCTAssertEqual(model.outgoing.map(\.text), ["Waits for the machine"])
         model.draft = "Not sent, not lost"
-        transport.queueSession(.failure(AidenRemoteClientError.unexpectedStatus(403)))
+        transport.queueSession(.failure(try serverError(status: 401, code: "credential_revoked", message: "Pair again.")))
 
         await model.load()
         await model.waitForDraftPersistence()

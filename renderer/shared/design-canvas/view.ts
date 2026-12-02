@@ -8,6 +8,7 @@
 // Panning, zooming and switching pages are view changes: they never save the
 // document and are never undo steps. Pure, like `schema.ts`.
 
+import { isRecord } from "../../../main/shared/guards.js";
 import { DESIGN_CANVAS_LIMITS, type DesignCanvas, type DesignViewport } from "./schema.js";
 
 export type DesignChatView = {
@@ -61,10 +62,6 @@ export function parseDesignChatView(value: unknown): DesignChatView | null {
     }
   }
   return view;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isFiniteNumber(value: unknown): value is number {
