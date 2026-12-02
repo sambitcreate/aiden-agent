@@ -1,3 +1,4 @@
+import { BOT_WORKSPACE_CHATS_TOOL_NAME } from "../../../renderer/shared/bot-workspace-chats.js";
 import { botMessageOffer } from "../bot-messages/messages-main.js";
 import { botFullComputerLabel } from "../../../renderer/shared/bot-capabilities.js";
 // Production candidate tools for durable Bot turns, built by the same legacy
@@ -552,6 +553,9 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
       // Bots are read by `list` and when sending (candidate.ts).
       const messageBot = await botMessageOffer(botId);
       if (messageBot) tools.push(messageBot);
+      // Chats in the person's workspaces, led by this Bot's own conversation (docs/bots-start-chats.md).
+      const workspaceChats = await (await import("../bot-workspace-chats/tool-main.js")).botWorkspaceChatsOffer(botId, authority.chatId);
+      if (workspaceChats) tools.push(workspaceChats);
       const signInOnComputer = has("computer") && facts.hasComputer;
       // A step in the Bot's own browser or on its computer: Open brings that forward, and phones finish it on the Mac.
       tools.push(botHandoffCandidate(botId, botHandoffs, { targets: { browser: has("browser"), computer: signInOnComputer } }));
@@ -606,6 +610,9 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
         // A guest shell command: allowed, and not something the rules can read.
         case BOT_COMPUTER_SHELL_TOOL_NAME:
           return undefined;
+        // A start asks only where the Bot's list says Ask each time (docs/bots-start-chats.md).
+        case BOT_WORKSPACE_CHATS_TOOL_NAME:
+          return (await import("../bot-workspace-chats/tool-main.js")).botWorkspaceChatsApprovalFor(botId, call);
         default:
           // The browser gateway and tools: the live tab, page and targeted field.
           if (toolName === BOT_BROWSER_GATEWAY_TOOL || isBrowserToolName(toolName)) {

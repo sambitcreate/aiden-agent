@@ -22,6 +22,7 @@ import type {
   GenerationStreamProjection,
 } from "./generation-stream";
 import { createBotPeerApi } from "./bot-peers-api";
+import { parseBotChatPlacesView, type BotChatPlace, type BotChatPlacesView } from "../shared/bot-workspace-chats";
 import { parseBotExecutionResumeStatus } from "../shared/bot-execution-resume";
 import { parseBotRoutineModelSettings, parseBotRoutineModelCatalog, parseBotRoutineModelResult, parseBotRoutineModelRuns, type BotRoutineModelSave, type BotRoutineThinkingLevel } from "../shared/bot-routine-models";
 import type { PeerProjectSource } from "../shared/peer-project-clone";
@@ -2006,6 +2007,14 @@ export const chatsApi = {
 };
 
 export const botsApi = {
+  // Profile → Permissions → Start chats in workspaces (docs/bots-start-chats.md).
+  chatPlaces: async (botId: string): Promise<BotChatPlacesView> =>
+    parseBotChatPlacesView(await invoke<unknown>("bots:chatPlaces", botId)),
+  setChatPlaces: async (botId: string, places: BotChatPlace[]): Promise<BotChatPlacesView> =>
+    parseBotChatPlacesView(await invoke<unknown>("bots:setChatPlaces", { botId, places })),
+  startedChats: async (botId: string): Promise<StartedChatView[]> =>
+    parseStartedChatViews(await invoke<unknown>("bots:startedChats", botId)),
+  stopStartedChat: (botId: string, chatId: string) => invoke<unknown>("bots:stopStartedChat", { botId, chatId }),
   getAccessNotice: () => invoke<BotNoticeStatus>("bots:getAccessNotice"),
   acknowledgeAccessNotice: (acknowledgement: BotNoticeAcknowledgement) =>
     invoke<BotNoticeStatus>("bots:acknowledgeAccessNotice", acknowledgement),
