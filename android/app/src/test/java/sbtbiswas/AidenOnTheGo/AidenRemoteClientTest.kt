@@ -542,6 +542,29 @@ class AidenRemoteClientTest {
     }
 
     @Test
+    fun testResumeChatWorkflowPostsResumeRouteAndRejectsInvalidId() = runBlocking {
+        val fixtureRoot = Json.parseToJsonElement(
+            javaClass.classLoader!!.getResource("contract.json")!!.readText()
+        ).jsonObject
+        val rosterJson = fixtureRoot.getValue("agentWorkflowResume").jsonObject.getValue("agentRoster").toString()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(rosterJson))
+
+        val resumed = client.resumeChatWorkflow("chat_fixture_01", "wf_fixture_01")
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals("/api/aiden/v1/chats/chat_fixture_01/workflows/wf_fixture_01/resume", req.path)
+        assertEquals("chat_fixture_01", resumed.chatId)
+        assertEquals(true, resumed.agents.first().canResumeWorkflow)
+        assertEquals(listOf(AidenChatAgentMilestone.STAGE_REUSED), resumed.agents.first().milestones)
+
+        try {
+            client.resumeChatWorkflow("chat_fixture_01", "../escape")
+            fail("Expected invalid workflowId to be rejected")
+        } catch (_: AidenRemoteClientException.InvalidResponse) {
+        }
+    }
+
+    @Test
     fun testAnswerAgentQuestionPostsReplyAndRejectsBlank() = runBlocking {
         val fixtureRoot = Json.parseToJsonElement(
             javaClass.classLoader!!.getResource("contract.json")!!.readText()
@@ -1692,7 +1715,7 @@ class AidenRemoteClientTest {
     @Test
     fun streamSnapshotReasonsDecodeSharedFixtureRejectInvalidReasonsAndNegotiateSolo() = runBlocking {
         val fixture = contractFixture()
-        assertEquals(79, fixture.getValue("contractRevision").jsonPrimitive.int)
+        assertEquals(80, fixture.getValue("contractRevision").jsonPrimitive.int)
         val section = fixture.getValue("streamRecovery").jsonObject
         assertEquals("stream:snapshot-reasons", section.getValue("capability").jsonPrimitive.content)
 

@@ -1595,6 +1595,136 @@ export function createForegroundSubagentPersistenceV2(
     },
 
     /**
+     * Persist a terminal reused workflow stage directly to the V2 store with the
+     * `"stage_reused"` milestone and inert non-reusable manifest authority.
+     */
+    async persistReusedWorkflowStage(stage: {
+      readonly runId: string;
+      readonly groupId: string;
+      readonly childId: string;
+      readonly role: SubagentTaskRequest["role"];
+      readonly label: string;
+      readonly taskPreview: string;
+      readonly activity: string;
+      readonly workflowMeta: SubagentWorkflowMetaV1;
+    }): Promise<SubagentRunSnapshotV2 | undefined> {
+      if (input.store.selection !== "v2") return undefined;
+      const parsedWorkflow = parseSubagentWorkflowMetaV1(stage.workflowMeta);
+      if (!parsedWorkflow) {
+        throw new Error("Invalid workflow metadata for reused stage.");
+      }
+      const at = now();
+      const safeLabel =
+        boundedUnicodePrefix(
+          sanitizeSubagentSnapshotText(collapseSubagentTextToSingleLine(stage.label)).trim(),
+          120,
+        ) || "Reused stage";
+      const safeTaskPreview =
+        boundedUnicodePrefix(
+          sanitizeSubagentSnapshotText(collapseSubagentTextToSingleLine(stage.taskPreview)).trim(),
+          240,
+        ) || safeLabel;
+      const safeActivity =
+        boundedUnicodePrefix(
+          sanitizeSubagentSnapshotText(collapseSubagentTextToSingleLine(stage.activity)).trim(),
+          160,
+        ) || "Reused verified stage";
+      const canonical = parseSubagentRunSnapshotV2({
+        version: 2,
+        runId: stage.runId,
+        groupId: stage.groupId,
+        generationId: input.generationId,
+        childId: stage.childId,
+        chatId: input.chatId,
+        workspaceId: input.workspace.id,
+        revision: 1,
+        role: stage.role,
+        label: safeLabel,
+        taskPreview: safeTaskPreview,
+        state: "completed",
+        activity: safeActivity,
+        startedAt: at,
+        updatedAt: at,
+        finishedAt: at,
+        modelId: input.runtime.model.id,
+        providerId: input.runtime.provider.id,
+        thinkingLevel: input.thinkingLevel,
+        modelSelection: "inherited",
+        turns: 0,
+        tools: 0,
+        tokens: 0,
+        milestones: ["stage_reused"],
+        warnings: [],
+        depth: 1,
+        execution: "foreground",
+        context: "fresh",
+        authorityRevision: 1,
+        workflow: parsedWorkflow,
+      });
+      if (!canonical) {
+        throw new Error("Reused workflow stage snapshot failed validation.");
+      }
+      const inertAuthority = createSubagentAuthorityV2({
+        runId: stage.runId,
+        grantId: safeGrantId(),
+        treeRootId: safeTreeId(),
+        generationId: input.generationId,
+        chatId: input.chatId,
+        workspaceId: input.workspace.id,
+        workspaceRevision: workspaceBinding,
+        ownerDocumentId: input.getOwnerDocumentId?.() ?? input.ownerDocumentId,
+        providerFingerprint: providerBinding,
+        modelFingerprint: modelBinding,
+        thinkingLevel: input.thinkingLevel,
+        depth: 1,
+        execution: "foreground",
+        context: "fresh",
+        contextRevision: "reused-stage",
+        authorityRevision: 1,
+        expiresAt: Math.max(1, at + 1),
+        capabilities: {
+          workspaceRead: false,
+          workspaceWrite: false,
+          shell: false,
+          web: false,
+          delegation: false,
+          mcp: [],
+        },
+        budgets: {
+          maxDepth: 1,
+          maxTurns: 1,
+          maxToolCalls: 1,
+          maxOutputChars: 1_000,
+          maxTokens: 1_000,
+          maxNetworkOperations: 1,
+          deadlineMs: 1_000,
+          maxLaunches: 1,
+          maxActive: 1,
+          maxQueued: 1,
+        },
+      });
+      await input.store.reserveRun(stage.runId);
+      try {
+        await input.store.upsert(canonical, {
+          version: 2,
+          provenance: "v2_native",
+          runId: canonical.runId,
+          generationId: canonical.generationId,
+          childId: canonical.childId,
+          chatId: canonical.chatId,
+          workspaceId: canonical.workspaceId,
+          task: canonical.taskPreview,
+          reusableAuthority: false,
+          authority: inertAuthority,
+        });
+      } catch (error) {
+        input.store.releaseRunReservation(stage.runId);
+        throw error;
+      }
+      return canonical;
+    },
+
+    /**
      * Advance a settled lane-worktree owner's persisted terminal V2 snapshot
      * from `worktreeSummary.disposition: "active"` to its finalized disposition
      * (`cleaned` / `retained_dirty` / `retained_commits` / `discarded`) once the
@@ -1790,6 +1920,18 @@ export function createForegroundSubagentPersistenceV2(
         await input.validateWorkspace!(candidate);
       };
 
+      const allocateSafeEffectUuid = (): string => {
+        for (let attempt = 0; attempt < 128; attempt += 1) {
+          const nonce = allocateUuid();
+          if (
+            isSafeSubagentIdentifier(`effect-${nonce}`) &&
+            isSafeSubagentIdentifier(`approval-${nonce}`)
+          ) {
+            return nonce;
+          }
+        }
+        throw new Error("Could not allocate a safe workflow host effect identifier.");
+      };
       let capturedShellResult: SubagentShellResult | undefined;
       const underlyingRunner = params.runShell ?? runSubagentShellProductionInert;
       const broker = createSubagentShellBrokerV2({
@@ -1810,7 +1952,7 @@ export function createForegroundSubagentPersistenceV2(
         implementerRunGrant: effectivePermission === "full",
         registry: input.workspaceOperationRegistry,
         now,
-        randomUUID: allocateUuid,
+        randomUUID: allocateSafeEffectUuid,
         runShell: async (shellInput) => {
           const res = await underlyingRunner({
             ...shellInput,
@@ -1821,7 +1963,7 @@ export function createForegroundSubagentPersistenceV2(
         },
       });
 
-      const toolCallId = `wfhost-call-${allocateUuid()}`;
+      const toolCallId = allocateSafeHostId("wfhost-call");
       let succeeded = false;
       try {
         const beforeResult = await broker.beforeToolCall(

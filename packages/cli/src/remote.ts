@@ -48,6 +48,19 @@ import { ChatProgressEvents } from "../../../main/services/chat-progress-events.
 import { persistedChatWorkspaceId } from "../../../main/services/chat-workspace-authority.js";
 import { AidenRemoteServiceError } from "../../../main/services/aiden-remote-errors.js";
 import { liveRunAttention } from "../../../main/services/chat-pending-attention.js";
+import { assertManagedWorktreeAdmission } from "../../../main/services/managed-worktree-admission.js";
+import {
+  subagentChildShellEnabled,
+  subagentChildWebEnabled,
+  subagentChildWriteEnabled,
+  subagentWorkflowResumeEnabled,
+} from "../../../main/services/subagents/feature-flag.js";
+import {
+  createWorkflowWorktreeInspector,
+  readGitHeadSha,
+} from "../../../main/services/subagents/workflow-resume-service.js";
+import { workflowHasUncompletedMutatingSteps } from "../../../main/services/subagents/workflow-reuse-core.js";
+import { agentNotice } from "../../../renderer/shared/agent-notices.js";
 import { cliAppsCommand, createCliMcpHost } from "./apps.ts";
 
 const BONJOUR_RETRY_MS = 30_000;
@@ -315,6 +328,112 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
             resolveWorkspaceId: (workspaceId) => persistedChatWorkspaceId(workspaceId ?? undefined),
             answerEscalation: (req) => chats.backgroundSubagents.answerEscalation(req),
           }),
+        ...(subagentWorkflowResumeEnabled()
+          ? {
+              resumeWorkflow: async ({ chatId, workflowId }) => {
+                const chat = await chats.chatStore.getWithImageReferences(chatId);
+                if (!chat || chat.id !== chatId || chat.botId || chat.ephemeral || chat.owner) {
+                  return false;
+                }
+                const workspaceId = persistedChatWorkspaceId(chat.workspaceId ?? undefined);
+                const workspace = await workspaces.configStore.getWorkspace(workspaceId);
+                if (!workspace || workspace.permission === "none") return false;
+                const expectedBaseGitHeadSha = workspace.folderPath
+                  ? await readGitHeadSha(workspace.folderPath)
+                  : undefined;
+                const worktreeInspector = createWorkflowWorktreeInspector(
+                  chats.backgroundSubagents.worktreeManager,
+                );
+                const prepared = await chats.backgroundSubagents.prepareWorkflowResume({
+                  workflowId,
+                  targetChatId: chatId,
+                  targetWorkspaceId: workspaceId,
+                  mode: "explicit_resume",
+                  ownerId: `remote-cli-${chatId}`,
+                  processRegistry: chats.backgroundSubagents.workflowProcessRegistry,
+                  ...(expectedBaseGitHeadSha !== undefined ? { expectedBaseGitHeadSha } : {}),
+                  inspectWorktree: worktreeInspector,
+                  resolveLiveAuthority: async ({ workflow }) => {
+                    try {
+                      await assertManagedWorktreeAdmission(workspace);
+                    } catch (error) {
+                      return {
+                        allowed: false as const,
+                        reason:
+                          error instanceof Error
+                            ? error.message
+                            : "Workspace admission failed on workflow resume.",
+                      };
+                    }
+                    const requiresAsk =
+                      workspace.permission === "ask" &&
+                      workflowHasUncompletedMutatingSteps(workflow);
+                    return {
+                      allowed: true as const,
+                      permittedCapabilities: {
+                        workspaceRead: true,
+                        workspaceWrite: subagentChildWriteEnabled(),
+                        shell: subagentChildShellEnabled(),
+                        web: subagentChildWebEnabled(),
+                        delegation: false,
+                      },
+                      ...(requiresAsk
+                        ? {
+                            requiresAskApprovalForRemainingSteps: true,
+                            pendingApprovalReason:
+                              "Remaining workflow steps require fresh human approval before resuming.",
+                          }
+                        : {}),
+                    };
+                  },
+                });
+                try {
+                  if (prepared.status === "needs_attention") {
+                    const summary =
+                      prepared.pendingApprovalReason ??
+                      "Remaining workflow steps require fresh human approval before resuming.";
+                    await chats.backgroundSubagents
+                      .postWorkflowNotice({
+                        chatId,
+                        notice: agentNotice({
+                          source: "subagent",
+                          tone: "info",
+                          title: "Workflow needs approval to resume",
+                          summary,
+                        }),
+                        text: `Workflow "${prepared.workflow.descriptor.label ?? prepared.workflow.workflowId}" (workflowId: ${prepared.workflow.workflowId}) is paused waiting for fresh approval before resuming: ${summary}`,
+                        wake: false,
+                      })
+                      .catch(() => undefined);
+                    progressEvents.changed(chatId);
+                    return true;
+                  }
+                  // Keep the prior workflow record in its resumable terminal state (never phantom
+                  // "running") and post a resume notice instructing the chat to invoke
+                  // `subagent({ action: "resume_workflow", workflowId })`.
+                  const reusedCount = prepared.reusedSteps.size;
+                  const summary = `Workflow "${prepared.workflow.descriptor.label ?? prepared.workflow.workflowId}" has ${reusedCount} verified reusable step${reusedCount === 1 ? "" : "s"}.`;
+                  await chats.backgroundSubagents
+                    .postWorkflowNotice({
+                      chatId,
+                      notice: agentNotice({
+                        source: "subagent",
+                        tone: "info",
+                        title: `Workflow resume requested (${reusedCount} step${reusedCount === 1 ? "" : "s"} reusable)`,
+                        summary,
+                      }),
+                      text: `${summary} Continue by calling subagent({ action: "resume_workflow", workflowId: "${prepared.workflow.workflowId}" }).`,
+                      wake: true,
+                    })
+                    .catch(() => undefined);
+                  progressEvents.changed(chatId);
+                  return true;
+                } finally {
+                  await prepared.releaseClaim().catch(() => undefined);
+                }
+              },
+            }
+          : {}),
       });
       activeProgress = chatProgressService;
       chatProgress = chatProgressService;

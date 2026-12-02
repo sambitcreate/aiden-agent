@@ -10,14 +10,11 @@ export type SubagentManagementRequestV2 =
   | { version: 2; action: "status" | "stop" | "retry" | "detach"; runId: string }
   | { version: 2; action: "wait"; runId: string; timeoutMs: number }
   | { version: 2; action: "steer" | "resume"; runId: string; instruction: string }
-  | { version: 2; action: "discard_worktree"; runId: string; confirmed: true };
+  | { version: 2; action: "discard_worktree"; runId: string; confirmed: true }
+  | { version: 2; action: "resume_workflow"; workflowId: string };
 
 function base(value: unknown): Record<string, unknown> {
-  if (
-    !isRecord(value) ||
-    value.version !== SUBAGENT_AUTHORITY_VERSION ||
-    !isSafeSubagentIdentifier(value.runId)
-  ) {
+  if (!isRecord(value) || value.version !== SUBAGENT_AUTHORITY_VERSION) {
     throw new Error("Invalid subagent management request.");
   }
   return value;
@@ -41,6 +38,20 @@ function parseManagementInstruction(value: unknown): string | undefined {
 
 export function parseSubagentManagementRequestV2(value: unknown): SubagentManagementRequestV2 {
   const request = base(value);
+  if (
+    request.action === "resume_workflow" &&
+    hasExactKeys(request, ["version", "action", "workflowId"]) &&
+    isSafeSubagentIdentifier(request.workflowId)
+  ) {
+    return {
+      version: SUBAGENT_AUTHORITY_VERSION,
+      action: "resume_workflow",
+      workflowId: request.workflowId,
+    };
+  }
+  if (!isSafeSubagentIdentifier(request.runId)) {
+    throw new Error("Invalid subagent management request.");
+  }
   if (
     (request.action === "status" ||
       request.action === "stop" ||

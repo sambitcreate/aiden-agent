@@ -1965,3 +1965,93 @@ test("Slice D2 CLI bundle: Node 22 --permission workflow host, built-ins, digest
 
   await bg.shutdown(1_000);
 });
+
+test("aiden serve V2 workflow store persists records, reconciles on restart, runs prepareWorkflowResume gate, and purges on deleteChat (Slice D3)", async (t) => {
+  const dir = temporary(t);
+  const storageFactory = createMemoryStorageFactory();
+  const bg = api.createCliBackgroundSubagents(dir, { storageFactory, now: () => 50_000 });
+  await bg.initialize();
+
+  const digest = api.computeWorkflowDefinitionDigest({ kind: "pipeline", payload: { lanes: [] } });
+  const fp = api.computeWorkflowStepFingerprint({
+    definitionDigest: digest,
+    laneId: "lane-cli",
+    stepKey: "step-1",
+    canonicalParams: { role: "scout", task: "Check CLI" },
+  });
+  const record = {
+    version: 2,
+    workflowId: "wf_cli_d3_1",
+    chatId: "chat_cli_d3_1",
+    workspaceId: "ws_cli_d3_1",
+    state: "interrupted",
+    createdAt: 40_000,
+    updatedAt: 45_000,
+    finishedAt: 45_000,
+    resumeChainDepth: 0,
+    autoResumeEligible: true,
+    descriptor: {
+      version: 2,
+      kind: "pipeline",
+      definitionDigest: digest,
+      label: "CLI Pipeline",
+      isolation: "shared",
+      sanitizedPayloadJson: JSON.stringify({ lanes: [] }),
+      reusableAuthority: false,
+    },
+    steps: [
+      {
+        stepKey: "step-1",
+        laneId: "lane-cli",
+        stageIndex: 0,
+        runId: "run_cli_step_1",
+        role: "scout",
+        fingerprint: fp,
+        outcome: "completed",
+        acceptanceRequired: false,
+        acceptanceOutcome: "not_required",
+        requiredCapabilities: {
+          workspaceRead: true,
+          workspaceWrite: false,
+          shell: false,
+          web: false,
+          delegation: false,
+        },
+        replaySummary: "CLI scout completed.",
+        recordedAt: 45_000,
+      },
+    ],
+  };
+
+  await bg.upsertWorkflowRun(record);
+  const loaded = await bg.getWorkflowRun("wf_cli_d3_1");
+  assert.equal(loaded?.workflowId, "wf_cli_d3_1");
+
+  const prepared = await bg.prepareWorkflowResume({
+    workflowId: "wf_cli_d3_1",
+    targetChatId: "chat_cli_d3_1",
+    targetWorkspaceId: "ws_cli_d3_1",
+    mode: "explicit_resume",
+    ownerId: "cli_test_owner",
+    env: {},
+    now: () => 50_000,
+    resolveLiveAuthority: async () => ({
+      allowed: true,
+      permittedCapabilities: {
+        workspaceRead: true,
+        workspaceWrite: false,
+        shell: false,
+        web: false,
+        delegation: false,
+      },
+    }),
+  });
+  assert.equal(prepared.status, "ready");
+  assert.equal(prepared.reusedSteps.size, 1);
+  assert.equal(prepared.reusedMilestones[0]?.kind, "stage_reused");
+  await prepared.releaseClaim();
+
+  await bg.deleteChat("chat_cli_d3_1");
+  assert.equal(await bg.getWorkflowRun("wf_cli_d3_1"), null);
+  await bg.shutdown(1_000);
+});

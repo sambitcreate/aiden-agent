@@ -984,6 +984,25 @@ class AidenRemoteClient(
         }
     }
 
+    /** Revision 80 (`agents:workflow-resume-v1`): explicitly resume an interrupted/failed/partial/stopped workflow by its opaque public workflowId. */
+    suspend fun resumeChatWorkflow(chatId: String, workflowId: String): AidenChatAgentRoster {
+        if (!workflowId.matches(Regex("^[A-Za-z0-9._:-]{1,128}$"))) {
+            throw AidenRemoteClientException.InvalidResponse("Invalid workflow resume request.")
+        }
+        return executeRequest(
+            "/chats/$chatId/workflows/$workflowId/resume",
+            method = "POST",
+            bodyJson = null,
+            retryConnectionFailure = false,
+            botScope = AidenBotPrivateResponseScope.ChatProgressProjection,
+            maximumResponseBytes = AidenRemoteProtocol.MAX_JSON_BODY_BYTES
+        ) { bytes ->
+            val roster = AidenChatProgressCodec.decodeAgentRoster(bytes)
+            if (roster.chatId != chatId) throw AidenRemoteClientException.InvalidResponse("Agent roster belongs to another chat.")
+            roster
+        }
+    }
+
     /** Revision 73 (`agents:control-v1`): discard a terminal agent's retained managed worktree after confirmation. */
     suspend fun discardAgentWorktree(chatId: String, agentId: String, confirmed: Boolean): AidenChatAgentRoster {
         if (!confirmed || !agentId.matches(Regex("^[A-Za-z0-9._:-]{1,128}$"))) {

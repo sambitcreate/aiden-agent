@@ -46,6 +46,7 @@ import {
   subagentForkModeV2Enabled,
   subagentPipelinesEnabled,
   subagentStructuredOutputEnabled,
+  subagentWorkflowResumeEnabled,
 } from "./feature-flag.js";
 import type { SubagentContextMode } from "./forked-context.js";
 import { normalizeSubagentModelText } from "./model-text.js";
@@ -114,6 +115,7 @@ export interface SubagentPipelineRequest {
   readonly failFast: boolean;
   readonly isolation: WorkflowLaneIsolationMode;
   readonly capabilities?: SubagentRequestedCapabilities;
+  readonly reuseFrom?: string;
   readonly lanes: readonly SubagentPipelineLaneRequest[];
   readonly totalStages: number;
 }
@@ -133,6 +135,8 @@ export interface ParseSubagentPipelineRequestOptions {
   readonly allowCustomAgents?: boolean;
   /** Permit optional `forkMode` (`"auto" | "full" | "pruned"`) on `context: "fork"`. Defaults to `subagentForkModeV2Enabled()`. */
   readonly allowForkMode?: boolean;
+  /** Permit optional `reuseFrom` workflow ID for content-addressed step reuse (Slice D3). */
+  readonly allowWorkflowResume?: boolean;
 }
 
 export interface EvaluatedWorkflowStageOutcome {
@@ -411,6 +415,7 @@ export function parseSubagentPipelineRequest(
       "failFast",
       "isolation",
       "capabilities",
+      "reuseFrom",
     ],
   );
   if (!root) {
@@ -423,6 +428,15 @@ export function parseSubagentPipelineRequest(
   const allowAcceptanceGates = options.allowAcceptanceGates ?? subagentAcceptanceGatesEnabled();
   const allowCustomAgents = options.allowCustomAgents ?? subagentCustomAgentsEnabled();
   const allowForkMode = options.allowForkMode ?? subagentForkModeV2Enabled();
+  const allowWorkflowResume = options.allowWorkflowResume ?? subagentWorkflowResumeEnabled();
+
+  let reuseFrom: string | undefined;
+  if (root.reuseFrom !== undefined) {
+    if (!allowWorkflowResume) {
+      throw new Error("Workflow step reuse is unavailable in this context.");
+    }
+    reuseFrom = safeWorkflowId(root.reuseFrom, "reuseFrom");
+  }
 
   const label =
     root.label === undefined ? undefined : safeSingleLineLabel(root.label, "label");
@@ -754,6 +768,7 @@ export function parseSubagentPipelineRequest(
     failFast,
     isolation: pipelineIsolation,
     ...(rootCapabilities !== undefined ? { capabilities: rootCapabilities } : {}),
+    ...(reuseFrom !== undefined ? { reuseFrom } : {}),
     lanes: Object.freeze(lanes),
     totalStages,
   });

@@ -94,7 +94,8 @@ enum class AidenChatAgentMilestone {
     @SerialName("workflow_started") WORKFLOW_STARTED,
     @SerialName("stage_completed") STAGE_COMPLETED,
     @SerialName("lane_blocked") LANE_BLOCKED,
-    @SerialName("stage_skipped") STAGE_SKIPPED
+    @SerialName("stage_skipped") STAGE_SKIPPED,
+    @SerialName("stage_reused") STAGE_REUSED
 }
 
 @Serializable
@@ -252,7 +253,8 @@ data class AidenChatAgent(
     val effort: AidenChatAgentEffort? = null,
     val usage: AidenChatAgentUsage? = null,
     val watchdogStatus: AidenChatAgentWatchdogStatus? = null,
-    val workflow: AidenChatAgentWorkflow? = null
+    val workflow: AidenChatAgentWorkflow? = null,
+    val canResumeWorkflow: Boolean? = null
 ) {
     val isTerminal: Boolean
         get() = state in setOf(
@@ -390,7 +392,7 @@ object AidenChatProgressCodec {
     )
     private val milestones = setOf(
         "reading", "listing", "matching", "searching", "inspecting", "composing", "verifying",
-        "workflow_started", "stage_completed", "lane_blocked", "stage_skipped"
+        "workflow_started", "stage_completed", "lane_blocked", "stage_skipped", "stage_reused"
     )
     private val notices = setOf("task_truncated", "report_truncated", "display_filtered")
     private val worktreeDispositions = setOf("active", "cleaned", "retained_dirty", "retained_commits", "discarded")
@@ -657,7 +659,7 @@ object AidenChatProgressCodec {
 
     private fun parseAgent(element: JsonElement, label: String): AidenChatAgent {
         val obj = element.asObject(label)
-        assertExactKeys(obj, setOf("agentId", "parentAgentId", "depth", "revision", "role", "label", "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt", "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings", "worktree", "execution", "pendingQuestion", "acceptanceStatus", "agentName", "modelLabel", "effort", "usage", "watchdogStatus", "workflow"), label)
+        assertExactKeys(obj, setOf("agentId", "parentAgentId", "depth", "revision", "role", "label", "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt", "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings", "worktree", "execution", "pendingQuestion", "acceptanceStatus", "agentName", "modelLabel", "effort", "usage", "watchdogStatus", "workflow", "canResumeWorkflow"), label)
         val agentId = obj.requiredIdentifier("agentId", label, identifierPattern, AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
         val parentAgentId = obj.optionalIdentifier("parentAgentId", label)
         val depth = obj.requiredInt("depth", label)
@@ -692,7 +694,8 @@ object AidenChatProgressCodec {
                 "workflow_started" -> AidenChatAgentMilestone.WORKFLOW_STARTED
                 "stage_completed" -> AidenChatAgentMilestone.STAGE_COMPLETED
                 "lane_blocked" -> AidenChatAgentMilestone.LANE_BLOCKED
-                else -> AidenChatAgentMilestone.STAGE_SKIPPED
+                "stage_skipped" -> AidenChatAgentMilestone.STAGE_SKIPPED
+                else -> AidenChatAgentMilestone.STAGE_REUSED
             }
         }
         val parsedNotices = obj.optionalEnumArray("notices", label, notices, AidenRemoteProtocol.MAX_CHAT_AGENT_NOTICES)?.map {
@@ -755,6 +758,15 @@ object AidenChatProgressCodec {
             }
         }
         val workflow = obj["workflow"]?.let { parseAgentWorkflow(it, "$label.workflow") }
+        val canResumeWorkflow = obj["canResumeWorkflow"]?.let { raw ->
+            val primitive = raw as? JsonPrimitive ?: invalid("$label canResumeWorkflow")
+            if (primitive.isString) invalid("$label canResumeWorkflow")
+            when (primitive.content) {
+                "true" -> true
+                "false" -> false
+                else -> invalid("$label canResumeWorkflow")
+            }
+        }
         return AidenChatAgent(
             agentId = agentId,
             parentAgentId = parentAgentId,
@@ -801,7 +813,8 @@ object AidenChatProgressCodec {
             effort = effort,
             usage = usage,
             watchdogStatus = watchdogStatus,
-            workflow = workflow
+            workflow = workflow,
+            canResumeWorkflow = canResumeWorkflow
         )
     }
 

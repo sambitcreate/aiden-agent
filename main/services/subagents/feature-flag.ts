@@ -40,6 +40,8 @@ export const SUBAGENT_PIPELINES_FEATURE_FLAG =
   "AIDEN_SUBAGENT_PIPELINES_ENABLED";
 export const SUBAGENT_WORKFLOW_SCRIPTS_FEATURE_FLAG =
   "AIDEN_SUBAGENT_WORKFLOW_SCRIPTS_ENABLED";
+export const SUBAGENT_WORKFLOW_RESUME_FEATURE_FLAG =
+  "AIDEN_SUBAGENT_WORKFLOW_RESUME_ENABLED";
 export const SUBAGENT_HISTORY_DISABLED_ERROR =
   "Subagent history is unavailable while subagents are disabled.";
 
@@ -260,6 +262,17 @@ export function subagentWorkflowScriptsEnabled(
   return (
     subagentPipelinesEnabled(environment) &&
     environment[SUBAGENT_WORKFLOW_SCRIPTS_FEATURE_FLAG]?.trim() !== "0"
+  );
+}
+
+/** Independent default-on rollback for V2 workflow persistence, content-addressed step reuse & 24h auto-resume (Slice D3). */
+export function subagentWorkflowResumeEnabled(
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return (
+    subagentV2Enabled(environment) &&
+    subagentPipelinesEnabled(environment) &&
+    environment[SUBAGENT_WORKFLOW_RESUME_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 

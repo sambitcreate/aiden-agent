@@ -313,6 +313,9 @@ export function parseSubagentModelSettings(value: unknown): SubagentModelSetting
   if (typeof input.verifyResponseModel === "boolean") {
     settings.verifyResponseModel = input.verifyResponseModel;
   }
+  if (typeof input.autoResumeOnReopen === "boolean") {
+    settings.autoResumeOnReopen = input.autoResumeOnReopen;
+  }
   const aliases = parseSubagentModelResponseAliasesLenient(input.modelResponseAliases);
   if (aliases) settings.modelResponseAliases = aliases;
 
@@ -367,6 +370,7 @@ export function parseSubagentModelSettingsStrict(value: unknown): SubagentModelS
         "allowCostlierModels",
         "verifyResponseModel",
         "modelResponseAliases",
+        "autoResumeOnReopen",
       ],
     )
   ) {
@@ -423,6 +427,12 @@ export function parseSubagentModelSettingsStrict(value: unknown): SubagentModelS
       throw new Error("verifyResponseModel must be a boolean.");
     }
     settings.verifyResponseModel = value.verifyResponseModel;
+  }
+  if (value.autoResumeOnReopen !== undefined) {
+    if (typeof value.autoResumeOnReopen !== "boolean") {
+      throw new Error("autoResumeOnReopen must be a boolean.");
+    }
+    settings.autoResumeOnReopen = value.autoResumeOnReopen;
   }
   if (value.modelResponseAliases !== undefined) {
     const parsedAliases = parseSubagentModelResponseAliasesStrict(value.modelResponseAliases);

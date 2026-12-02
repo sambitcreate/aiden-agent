@@ -799,4 +799,42 @@ class AidenChatProgressTest {
             AidenChatProgressCodec.parseAgentRoster(badRoster)
         }
     }
+
+    @Test
+    fun agentWorkflowResumeDecodesSharedFixtureAndRejectsInvalidFlag() {
+        val section = fixtureRoot().getValue("agentWorkflowResume").jsonObject
+        assertEquals("agents:workflow-resume-v1", section.getValue("capability").jsonPrimitive.content)
+        for (key in listOf(
+            "replaySummary", "replayStructuredOutputJson", "definitionDigest",
+            "worktreeHeadSha", "activeClaim", "sanitizedPayloadJson", "reusableAuthority"
+        )) {
+            assertTrue(AidenRemoteProtocol.FORBIDDEN_WIRE_KEYS.contains(key))
+        }
+        val roster = AidenChatProgressCodec.parseAgentRoster(section.getValue("agentRoster"))
+        assertEquals(1, roster.agents.size)
+        val first = roster.agents[0]
+        assertEquals(true, first.canResumeWorkflow)
+        assertEquals(listOf(AidenChatAgentMilestone.STAGE_REUSED), first.milestones)
+        assertEquals("wf_fixture_01", first.workflow?.workflowId)
+
+        val badRoster = buildJsonObject {
+            section.getValue("agentRoster").jsonObject.forEach { (key, value) ->
+                if (key == "agents") {
+                    put(key, buildJsonArray {
+                        val agent0 = value.jsonArray.first().jsonObject
+                        add(buildJsonObject {
+                            agent0.forEach { (k, v) ->
+                                if (k == "canResumeWorkflow") put(k, "yes") else put(k, v)
+                            }
+                        })
+                    })
+                } else {
+                    put(key, value)
+                }
+            }
+        }
+        assertThrows(AidenRemoteContractException.UnsafePayloadField::class.java) {
+            AidenChatProgressCodec.parseAgentRoster(badRoster)
+        }
+    }
 }

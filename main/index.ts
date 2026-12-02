@@ -162,6 +162,7 @@ import {
   backgroundSubagentMain,
   backgroundSubagentNoticesMain,
   installBackgroundSubagentMainControls,
+  runDesktopStartupWorkflowAutoResume,
   subagentWorktreeManagerMain,
 } from "./services/subagents/background-subagent-main.js";
 import { flushSubagentRuntimeDiagnostics } from "./services/subagents/subagent-runtime-diagnostics.js";
@@ -2647,6 +2648,11 @@ if (!ownsSingleInstanceLock) {
       // prepare No workspace folders before any renderer draft exists.
       await chatApplicationService.sweepOrphanedEphemeralChats().catch((error: unknown) => {
         logger.warn("chats", "Could not sweep orphaned temporary chats at startup.", error);
+      });
+      // 24h auto-resume for interrupted workflows on interactive attended desktop reopen (D6).
+      // Suppressed automatically in CI, tests, E2E, smoke, soak, and headless launches.
+      void runDesktopStartupWorkflowAutoResume().catch((error: unknown) => {
+        logger.warn("subagents", "Startup workflow auto-resume failed.", error);
       });
       await workspaceApplicationService.prepareNoWorkspaceChats().catch((error: unknown) => {
         logger.warn("workspace", "No workspace chats could not be prepared; they keep their current folders.", error);

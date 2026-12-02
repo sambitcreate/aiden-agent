@@ -2467,6 +2467,15 @@ function EnvironmentPanelSurface({
           onSteerRun={panel.steerSubagent}
           onDetachRun={panel.detachSubagent}
           onRetryRun={panel.retrySubagent}
+          onResumeWorkflow={
+            panel.subagents.chatId
+              ? async (workflowId) => {
+                  const targetChatId = panel.subagents.chatId;
+                  if (!targetChatId) return;
+                  await subagentsApi.resumeWorkflow(targetChatId, workflowId);
+                }
+              : undefined
+          }
           onDiscardWorktree={panel.discardSubagentWorktree}
           onReadWorktreeDiff={panel.readSubagentWorktreeDiff}
           pendingEscalations={panel.subagentEscalations}

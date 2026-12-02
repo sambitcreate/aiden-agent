@@ -709,6 +709,23 @@ async function fixture(options: {
                     agents: [],
                   };
                 },
+                supportsWorkflowResume: true,
+                resumeWorkflow: async (
+                  deviceId: string,
+                  chatId: string,
+                  workflowId: string,
+                ) => {
+                  calls.push(`workflow-resume:${deviceId}:${chatId}:${workflowId}`);
+                  return {
+                    version: 1 as const,
+                    chatId,
+                    availability: "ready" as const,
+                    epoch: "epoch_fixture_01",
+                    revision: 11,
+                    updatedAt: new Date(4_000).toISOString(),
+                    agents: [],
+                  };
+                },
               }),
           openEvents: async (_deviceId, chatId, grants, after, response) => {
             calls.push(`progress-events:${chatId}:${after}:${[...grants].join(",")}`);
@@ -8325,7 +8342,7 @@ test("revision 75: agents:acceptance-v1 advertises on /server and negotiates via
     const server = await (await fetch(`${withAcceptance.base}/server`, { headers })).json();
     assert.equal(server.serverCapabilities.includes("agents:acceptance-v1"), true);
     const hostHealth = await (await fetch(`${withAcceptance.base}/health?detail=host`, { headers })).json();
-    assert.equal(hostHealth.contractRevision, 79);
+    assert.equal(hostHealth.contractRevision, 80);
   } finally {
     await withAcceptance.close();
   }
@@ -8350,7 +8367,7 @@ test("revision 76: agents:custom-v1 advertises on /server and negotiates via /de
     const server = await (await fetch(`${withCustom.base}/server`, { headers })).json();
     assert.equal(server.serverCapabilities.includes("agents:custom-v1"), true);
     const hostHealth = await (await fetch(`${withCustom.base}/health?detail=host`, { headers })).json();
-    assert.equal(hostHealth.contractRevision, 79);
+    assert.equal(hostHealth.contractRevision, 80);
   } finally {
     await withCustom.close();
   }
@@ -8375,7 +8392,7 @@ test("revision 77: agents:usage-v1 advertises on /server and negotiates via /dev
     const server = await (await fetch(`${withUsage.base}/server`, { headers })).json();
     assert.equal(server.serverCapabilities.includes("agents:usage-v1"), true);
     const hostHealth = await (await fetch(`${withUsage.base}/health?detail=host`, { headers })).json();
-    assert.equal(hostHealth.contractRevision, 79);
+    assert.equal(hostHealth.contractRevision, 80);
   } finally {
     await withUsage.close();
   }
@@ -8400,7 +8417,7 @@ test("revision 78: agents:watchdog-v1 advertises on /server and negotiates via /
     const server = await (await fetch(`${withWatchdog.base}/server`, { headers })).json();
     assert.equal(server.serverCapabilities.includes("agents:watchdog-v1"), true);
     const hostHealth = await (await fetch(`${withWatchdog.base}/health?detail=host`, { headers })).json();
-    assert.equal(hostHealth.contractRevision, 79);
+    assert.equal(hostHealth.contractRevision, 80);
   } finally {
     await withWatchdog.close();
   }
@@ -8425,8 +8442,64 @@ test("revision 79: agents:workflows-v1 advertises on /server and negotiates via 
     const server = await (await fetch(`${withWorkflows.base}/server`, { headers })).json();
     assert.equal(server.serverCapabilities.includes("agents:workflows-v1"), true);
     const hostHealth = await (await fetch(`${withWorkflows.base}/health?detail=host`, { headers })).json();
-    assert.equal(hostHealth.contractRevision, 79);
+    assert.equal(hostHealth.contractRevision, 80);
   } finally {
     await withWorkflows.close();
+  }
+});
+
+test("revision 80: agents:workflow-resume-v1 advertises on /server and gates POST /chats/{chatId}/workflows/{workflowId}/resume", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+
+  // Without agents:workflow-resume-v1 -> 403.
+  const withoutGrant = await fixture({
+    capabilities: ["server:read", "chat:read", "chat:write", "agents:read", "agents:workflows-v1"],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const denied = await fetch(`${withoutGrant.base}/chats/chat-1/workflows/wf-pub-1/resume`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    });
+    assert.equal(denied.status, 403);
+  } finally {
+    await withoutGrant.close();
+  }
+
+  // With full Rev 80 capabilities -> advertised on /server and routes 200.
+  const withResume = await fixture({
+    capabilities: [
+      "server:read",
+      "chat:read",
+      "chat:write",
+      "agents:read",
+      "agents:workflows-v1",
+      "agents:workflow-resume-v1",
+    ],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const server = await (await fetch(`${withResume.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:workflow-resume-v1"), true);
+    const hostHealth = await (await fetch(`${withResume.base}/health?detail=host`, { headers })).json();
+    assert.equal(hostHealth.contractRevision, 80);
+
+    const ok = await fetch(`${withResume.base}/chats/chat-1/workflows/wf-pub-1/resume`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    });
+    assert.equal(ok.status, 200);
+    assert.equal(
+      withResume.calls.includes("workflow-resume:device-authorized-12345678:chat-1:wf-pub-1"),
+      true,
+    );
+  } finally {
+    await withResume.close();
   }
 });

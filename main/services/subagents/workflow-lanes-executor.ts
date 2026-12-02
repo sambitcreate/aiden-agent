@@ -43,6 +43,8 @@ import {
   type SubagentPipelineRequest,
   type SubagentPipelineStageRequest,
 } from "./workflow-lanes-core.js";
+import type { WorkflowStepJournalEntryV2 } from "./workflow-reuse-core.js";
+import { readGitHeadSha } from "./workflow-resume-service.js";
 
 export type WorkflowStageExecutionStatus =
   | "completed"
@@ -78,6 +80,8 @@ export interface WorkflowStageExecutionRecord {
   readonly role: SubagentPipelineStageRequest["role"];
   readonly label: string;
   readonly status: WorkflowStageExecutionStatus;
+  readonly reused?: boolean;
+  readonly worktreeHeadSha?: string;
   readonly result?: SubagentTaskResult;
   readonly evaluation?: EvaluatedWorkflowStageOutcome;
   readonly blockedByStageKey?: string;
@@ -170,16 +174,39 @@ export interface WorkflowLanesExecutorInput {
    */
   readonly onStageSettled?: (record: {
     readonly runId: string;
+    readonly lane: SubagentPipelineLaneRequest;
+    readonly laneIndex: number;
+    readonly stage: SubagentPipelineStageRequest;
+    readonly stageIndex: number;
     readonly result: SubagentTaskResult;
     readonly workflowMeta: SubagentWorkflowMetaV1;
     readonly milestone: "stage_completed" | "lane_blocked";
     readonly worktreeSummary?: SubagentWorktreeSummary;
+    readonly worktreeHeadSha?: string;
   }) => Promise<void> | void;
   /** Called once a `lane-worktree` finishes finalizing so the host can update its terminal summary. */
   readonly onLaneWorktreeFinalized?: (record: {
     readonly laneId: string;
     readonly ownerRunId: string;
     readonly summary: SubagentWorktreeSummary;
+  }) => Promise<void> | void;
+  /**
+   * Optional verified reusable steps from `prepareWorkflowResumeV2`, keyed by
+   * `${laneId}::${stageKey}`. Matching stages replay bounded redacted output and
+   * emit `"stage_reused"` without re-launching a child runtime.
+   */
+  readonly reusedSteps?: ReadonlyMap<string, WorkflowStepJournalEntryV2>;
+  /** Called when a stage hits a validated cache entry in `reusedSteps`. */
+  readonly onStageReused?: (record: {
+    readonly runId: string;
+    readonly lane: SubagentPipelineLaneRequest;
+    readonly laneIndex: number;
+    readonly stage: SubagentPipelineStageRequest;
+    readonly stageIndex: number;
+    readonly stageCount: number;
+    readonly reusedEntry: WorkflowStepJournalEntryV2;
+    readonly result: SubagentTaskResult;
+    readonly workflowMeta: SubagentWorkflowMetaV1;
   }) => Promise<void> | void;
   readonly signal?: AbortSignal;
 }
@@ -454,6 +481,70 @@ export async function executeWorkflowLanes(
           handoffTruncated = handoffBuilt.truncated;
         }
 
+        const reusedEntry = input.reusedSteps?.get(`${lane.laneId}::${stage.key}`);
+        if (reusedEntry) {
+          const reusedRunId = allocateRunId();
+          let reusedStructuredOutput: unknown;
+          if (reusedEntry.replayStructuredOutputJson !== undefined) {
+            try {
+              reusedStructuredOutput = JSON.parse(reusedEntry.replayStructuredOutputJson);
+            } catch {
+              reusedStructuredOutput = undefined;
+            }
+          }
+          const reusedResult: SubagentTaskResult = {
+            role: stage.role,
+            label: stage.label,
+            status: "completed",
+            summary: reusedEntry.replaySummary ?? "",
+            ...(reusedStructuredOutput !== undefined
+              ? { structuredOutput: reusedStructuredOutput }
+              : {}),
+            ...(reusedEntry.acceptanceOutcome === "passed"
+              ? { acceptanceStatus: "accepted" as const }
+              : {}),
+          };
+          const completedMeta = buildWorkflowMeta({
+            workflowId,
+            workflowLabel: pipeline.label,
+            lane,
+            laneIndex,
+            stage,
+            stageIndex,
+            laneStatus: "completed",
+            isolation: effectiveIsolation,
+          });
+          await input.onStageReused?.({
+            runId: reusedRunId,
+            lane,
+            laneIndex,
+            stage,
+            stageIndex,
+            stageCount: lane.stages.length,
+            reusedEntry,
+            result: reusedResult,
+            workflowMeta: completedMeta,
+          });
+          stageRecords.push({
+            runId: reusedRunId,
+            stageKey: stage.key,
+            stageIndex,
+            role: stage.role,
+            label: stage.label,
+            status: "completed",
+            reused: true,
+            ...(reusedEntry.worktreeHeadSha !== undefined
+              ? { worktreeHeadSha: reusedEntry.worktreeHeadSha }
+              : {}),
+            result: reusedResult,
+            evaluation: { outcome: "completed" },
+            workflowMeta: completedMeta,
+          });
+          previousResult = reusedResult;
+          previousStageKey = stage.key;
+          continue;
+        }
+
         const runningMeta = buildWorkflowMeta({
           workflowId,
           workflowLabel: pipeline.label,
@@ -614,6 +705,10 @@ export async function executeWorkflowLanes(
         }
 
         const evaluation = evaluateStageOutcome(stage, stageResult);
+        const stageWorktreeHeadSha =
+          effectiveIsolation === "lane-worktree" && laneWorktree && effectiveWorkspace.folderPath
+            ? await readGitHeadSha(effectiveWorkspace.folderPath).catch(() => undefined)
+            : undefined;
         if (evaluation.outcome === "completed") {
           const completedMeta = buildWorkflowMeta({
             workflowId,
@@ -627,10 +722,15 @@ export async function executeWorkflowLanes(
           });
           await input.onStageSettled?.({
             runId: prepared.runId,
+            lane,
+            laneIndex,
+            stage,
+            stageIndex,
             result: stageResult,
             workflowMeta: completedMeta,
             milestone: "stage_completed",
             ...(laneWorktreeSummary !== undefined ? { worktreeSummary: laneWorktreeSummary } : {}),
+            ...(stageWorktreeHeadSha !== undefined ? { worktreeHeadSha: stageWorktreeHeadSha } : {}),
           });
           stageRecords.push({
             runId: prepared.runId,
@@ -639,6 +739,7 @@ export async function executeWorkflowLanes(
             role: stage.role,
             label: stage.label,
             status: "completed",
+            ...(stageWorktreeHeadSha !== undefined ? { worktreeHeadSha: stageWorktreeHeadSha } : {}),
             result: stageResult,
             evaluation,
             workflowMeta: completedMeta,
@@ -671,10 +772,15 @@ export async function executeWorkflowLanes(
         });
         await input.onStageSettled?.({
           runId: prepared.runId,
+          lane,
+          laneIndex,
+          stage,
+          stageIndex,
           result: stageResult,
           workflowMeta: settledMeta,
           milestone: "lane_blocked",
           ...(laneWorktreeSummary !== undefined ? { worktreeSummary: laneWorktreeSummary } : {}),
+          ...(stageWorktreeHeadSha !== undefined ? { worktreeHeadSha: stageWorktreeHeadSha } : {}),
         });
         stageRecords.push({
           runId: prepared.runId,

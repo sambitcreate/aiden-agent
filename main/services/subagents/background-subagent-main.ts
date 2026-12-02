@@ -1,10 +1,12 @@
 import { BrowserWindow, Notification } from "electron";
+import { agentNotice } from "../../../renderer/shared/agent-notices.js";
 import { isSubagentRunStateTerminal } from "../../../renderer/shared/subagent-runs.js";
 import { app, ipcMain, logger } from "../../platform.js";
 import { requestAppPath } from "../app-navigation.js";
 import { chatActivityRegistry } from "../chat-activity.js";
 import { chatProgressEvents } from "../chat-progress-events.js";
 import { chatStore } from "../chat-store.js";
+import { persistedChatWorkspaceId } from "../chat-workspace-authority.js";
 import { configStore } from "../config-store.js";
 import { ensureUserDataDir } from "../data-store.js";
 import { gitInvalidateWorktreeDisplayCache } from "../git.js";
@@ -17,11 +19,26 @@ import { subagentRuntimeRegistry } from "./child-agent-runtime.js";
 import {
   subagentAcceptanceGatesEnabled,
   subagentChildShellEnabled,
+  subagentChildWebEnabled,
   subagentChildWriteEnabled,
   subagentResponseModelVerifyEnabled,
   subagentStructuredOutputEnabled,
+  subagentWorkflowResumeEnabled,
   subagentWorktreeEnabled,
 } from "./feature-flag.js";
+import {
+  createWorkflowProcessRegistry,
+  createWorkflowWorktreeInspector,
+  prepareWorkflowResumeV2,
+  readGitHeadSha,
+  runStartupWorkflowAutoResume,
+  type PreparedWorkflowResumeV2,
+} from "./workflow-resume-service.js";
+import {
+  workflowHasUncompletedMutatingSteps,
+  type WorkflowRunRecordV2,
+  type WorkflowStepCapabilitiesV2,
+} from "./workflow-reuse-core.js";
 import { parseSubagentModelSettings } from "./subagent-model-selection.js";
 import { resolveEffectiveSubagentWatchdogConfig } from "./watchdog/subagent-watchdog-core.js";
 import {
@@ -267,6 +284,169 @@ export const backgroundSubagentNoticesMain = new BackgroundSubagentNotices({
 
 backgroundSubagentMain.onTerminal((run) => backgroundSubagentNoticesMain.onTerminal(run));
 
+export const workflowProcessRegistryMain = createWorkflowProcessRegistry();
+
+async function resolveDesktopLiveWorkflowAuthority(input: {
+  readonly workflow: WorkflowRunRecordV2;
+  readonly chatId: string;
+  readonly workspaceId: string;
+}) {
+  const chat = await chatStore.get(input.chatId);
+  if (!chat || chat.id !== input.chatId || chat.botId || chat.ephemeral || chat.owner) {
+    return {
+      allowed: false as const,
+      reason: "Chat is unavailable or does not permit workflow resume.",
+    };
+  }
+  if (persistedChatWorkspaceId(chat.workspaceId) !== input.workspaceId) {
+    return {
+      allowed: false as const,
+      reason: "Chat moved to a different workspace; workflow cannot resume across workspaces.",
+    };
+  }
+  const workspace = await configStore.getWorkspace(input.workspaceId);
+  if (!workspace || workspace.permission === "none") {
+    return {
+      allowed: false as const,
+      reason: 'Workspace access is unavailable or set to "none".',
+    };
+  }
+  try {
+    await assertManagedWorktreeAdmission(workspace);
+  } catch (error) {
+    return {
+      allowed: false as const,
+      reason:
+        error instanceof Error ? error.message : "Workspace admission failed on workflow resume.",
+    };
+  }
+  const permittedCapabilities: WorkflowStepCapabilitiesV2 = {
+    workspaceRead: true,
+    workspaceWrite: subagentChildWriteEnabled(),
+    shell: subagentChildShellEnabled(),
+    web: subagentChildWebEnabled(),
+    delegation: false,
+  };
+  const requiresAskApproval =
+    workspace.permission === "ask" && workflowHasUncompletedMutatingSteps(input.workflow);
+  return {
+    allowed: true as const,
+    permittedCapabilities,
+    ...(requiresAskApproval
+      ? {
+          requiresAskApprovalForRemainingSteps: true,
+          pendingApprovalReason:
+            "Remaining workflow steps require fresh human approval before resuming.",
+        }
+      : {}),
+  };
+}
+
+async function surfaceWorkflowNeedsAttention(prepared: PreparedWorkflowResumeV2): Promise<void> {
+  const attentionKey = `wf-resume-${prepared.workflow.workflowId}`;
+  chatActivityRegistry.requestBackgroundAttention(
+    attentionKey,
+    prepared.workflow.workflowId,
+    prepared.workflow.chatId,
+    "approval",
+  );
+  chatProgressEvents.changed(prepared.workflow.chatId);
+  const { noticeDelivery } = await import("../follow-through/notice-delivery-main.js");
+  const summary =
+    prepared.pendingApprovalReason ??
+    "Remaining workflow steps require fresh human approval before resuming.";
+  await noticeDelivery
+    .post({
+      chatId: prepared.workflow.chatId,
+      notice: agentNotice({
+        source: "subagent",
+        tone: "info",
+        title: "Workflow needs approval to resume",
+        summary,
+      }),
+      text: `Workflow "${prepared.workflow.descriptor.label ?? prepared.workflow.workflowId}" (workflowId: ${prepared.workflow.workflowId}) is paused waiting for fresh approval before resuming: ${summary}`,
+      wake: false,
+    })
+    .catch(() => undefined);
+}
+
+async function dispatchPreparedWorkflowResume(
+  prepared: PreparedWorkflowResumeV2,
+  trigger: "auto_resume" | "explicit_resume",
+): Promise<void> {
+  // Keep the prior workflow record in its resumable terminal state (never phantom "running")
+  // so the woken chat turn can invoke `subagent({ action: "resume_workflow", workflowId })`
+  // cleanly and create the next run at `resumeChainDepth = prepared.nextResumeChainDepth`.
+  // For startup auto-resume, clear `autoResumeEligible` so another reopen does not re-fire.
+  if (trigger === "auto_resume" && prepared.workflow.autoResumeEligible) {
+    await subagentRunStore
+      .upsertWorkflowRun({
+        ...prepared.workflow,
+        autoResumeEligible: false,
+      })
+      .catch(() => undefined);
+  }
+  chatProgressEvents.changed(prepared.workflow.chatId);
+  const { noticeDelivery } = await import("../follow-through/notice-delivery-main.js");
+  const reusedCount = prepared.reusedSteps.size;
+  const title =
+    trigger === "auto_resume"
+      ? `Resuming interrupted workflow (${reusedCount} step${reusedCount === 1 ? "" : "s"} reusable)`
+      : `Workflow resume requested (${reusedCount} step${reusedCount === 1 ? "" : "s"} reusable)`;
+  const summary = `Workflow "${prepared.workflow.descriptor.label ?? prepared.workflow.workflowId}" has ${reusedCount} verified reusable step${reusedCount === 1 ? "" : "s"}.`;
+  await noticeDelivery
+    .post({
+      chatId: prepared.workflow.chatId,
+      notice: agentNotice({
+        source: "subagent",
+        tone: "info",
+        title,
+        summary,
+      }),
+      text: `${summary} Continue by calling subagent({ action: "resume_workflow", workflowId: "${prepared.workflow.workflowId}" }).`,
+      wake: true,
+    })
+    .catch(() => undefined);
+}
+
+/**
+ * Interactive attended desktop startup 24h auto-resume (D6).
+ * Runs after V2 store startup reconciliation and pending chat deletion cleanup.
+ */
+export async function runDesktopStartupWorkflowAutoResume(): Promise<void> {
+  if (subagentRunStore.selection !== "v2" || !subagentWorkflowResumeEnabled()) return;
+  const settings = await configStore.getSettings().catch(() => undefined);
+  const subagentModels = parseSubagentModelSettings(settings?.subagentModels);
+  const autoResumeOnReopen = subagentModels?.autoResumeOnReopen !== false;
+  const worktreeInspector = createWorkflowWorktreeInspector(subagentWorktreeManagerMain);
+  const result = await runStartupWorkflowAutoResume({
+    store: subagentRunStore,
+    autoResumeOnReopen,
+    ownerId: `desktop-startup-${process.pid}`,
+    processRegistry: workflowProcessRegistryMain,
+    resolveExpectedBaseGitHeadSha: async (wf) => {
+      const ws = await configStore.getWorkspace(wf.workspaceId).catch(() => undefined);
+      return ws?.folderPath ? readGitHeadSha(ws.folderPath) : undefined;
+    },
+    inspectWorktree: worktreeInspector,
+    resolveLiveAuthority: ({ workflow, chatId, workspaceId }) =>
+      resolveDesktopLiveWorkflowAuthority({ workflow, chatId, workspaceId }),
+    executeResumedWorkflow: (prepared) =>
+      dispatchPreparedWorkflowResume(prepared, "auto_resume"),
+    onNeedsAttention: (prepared) => surfaceWorkflowNeedsAttention(prepared),
+  });
+  if (
+    result.resumedWorkflowIds.length > 0 ||
+    result.pausedNeedsAttentionWorkflowIds.length > 0 ||
+    result.rejected.length > 0
+  ) {
+    logger.info(
+      "subagents",
+      `Startup workflow auto-resume: resumed=${result.resumedWorkflowIds.length} needs_attention=${result.pausedNeedsAttentionWorkflowIds.length} rejected=${result.rejected.length}`,
+    );
+  }
+}
+
 let controlsInstalled = false;
 
 /**
@@ -281,6 +461,49 @@ export function installBackgroundSubagentMainControls(): void {
     trackedRun: (runId) => backgroundSubagentMain.trackedRun(runId),
     executeForChat: (scope, request) => backgroundSubagentMain.manageForChat(scope, request),
     stopForChat: (scope, runId) => backgroundSubagentMain.stopForChat(scope, runId),
+  });
+  const worktreeInspector = createWorkflowWorktreeInspector(subagentWorktreeManagerMain);
+  subagentControlMainV2.installWorkflowResumeHandler(async ({ scope, workflowId, ownerDocumentId }) => {
+    const workspace = await configStore.getWorkspace(scope.workspaceId).catch(() => undefined);
+    const expectedBaseGitHeadSha = workspace?.folderPath
+      ? await readGitHeadSha(workspace.folderPath)
+      : undefined;
+    const prepared = await prepareWorkflowResumeV2({
+      store: subagentRunStore,
+      workflowId,
+      targetChatId: scope.chatId,
+      targetWorkspaceId: scope.workspaceId,
+      mode: "explicit_resume",
+      ownerId: ownerDocumentId ?? `chat-${scope.chatId}`,
+      processRegistry: workflowProcessRegistryMain,
+      ...(expectedBaseGitHeadSha !== undefined ? { expectedBaseGitHeadSha } : {}),
+      inspectWorktree: worktreeInspector,
+      resolveLiveAuthority: ({ workflow, chatId, workspaceId }) =>
+        resolveDesktopLiveWorkflowAuthority({ workflow, chatId, workspaceId }),
+    });
+    try {
+      if (prepared.status === "needs_attention") {
+        await surfaceWorkflowNeedsAttention(prepared);
+        return {
+          workflowId: prepared.workflow.workflowId,
+          status: "needs_attention" as const,
+          reusedStepsCount: prepared.reusedSteps.size,
+          nextResumeChainDepth: prepared.nextResumeChainDepth,
+          ...(prepared.pendingApprovalReason !== undefined
+            ? { pendingApprovalReason: prepared.pendingApprovalReason }
+            : {}),
+        };
+      }
+      await dispatchPreparedWorkflowResume(prepared, "explicit_resume");
+      return {
+        workflowId: prepared.workflow.workflowId,
+        status: "resumed" as const,
+        reusedStepsCount: prepared.reusedSteps.size,
+        nextResumeChainDepth: prepared.nextResumeChainDepth,
+      };
+    } finally {
+      await prepared.releaseClaim().catch(() => undefined);
+    }
   });
   subagentControlMainV2.installForegroundWorktreeDiscard(async ({ scope, runId, confirmed }) => {
     const existing = (await subagentRunStore.getWithEffectActivity(runId, scope.chatId))?.snapshot;

@@ -114,6 +114,18 @@ export type SubagentForegroundWorktreeDiscardHandlerV2 = (input: {
   readonly worktreeSummary: SubagentWorktreeSummary;
 }>;
 
+export type SubagentWorkflowResumeHandlerV2 = (input: {
+  readonly scope: Omit<SubagentControlDocumentScopeV2, "ownerDocumentId">;
+  readonly workflowId: string;
+  readonly ownerDocumentId?: string;
+}) => Promise<{
+  readonly workflowId: string;
+  readonly status: "resumed" | "needs_attention";
+  readonly reusedStepsCount: number;
+  readonly nextResumeChainDepth: number;
+  readonly pendingApprovalReason?: string;
+}>;
+
 interface DetachRegistration {
   readonly chatId: string;
   readonly workspaceId: string;
@@ -129,6 +141,7 @@ export class SubagentControlMainV2 {
   private retryPreparation?: SubagentRetryPreparationAdapterV2;
   private backgroundControl?: SubagentBackgroundControlDelegateV2;
   private foregroundWorktreeDiscard?: SubagentForegroundWorktreeDiscardHandlerV2;
+  private workflowResumeHandler?: SubagentWorkflowResumeHandlerV2;
 
   constructor(options: SubagentControlMainOptionsV2 = {}) {
     this.maxRecords = options.maxRecords ?? MAX_SUBAGENT_CONTROL_RECORDS;
@@ -184,6 +197,18 @@ export class SubagentControlMainV2 {
     return () => {
       if (this.foregroundWorktreeDiscard === handler) {
         this.foregroundWorktreeDiscard = undefined;
+      }
+    };
+  }
+
+  installWorkflowResumeHandler(handler: SubagentWorkflowResumeHandlerV2): () => void {
+    if (this.workflowResumeHandler) {
+      throw new Error("Subagent workflow resume handler is already installed.");
+    }
+    this.workflowResumeHandler = handler;
+    return () => {
+      if (this.workflowResumeHandler === handler) {
+        this.workflowResumeHandler = undefined;
       }
     };
   }
@@ -345,6 +370,20 @@ export class SubagentControlMainV2 {
     value: SubagentManagementRequestV2 | unknown,
   ): Promise<SubagentManagementResultV2> {
     const request = parseSubagentManagementRequestV2(value);
+    if (request.action === "resume_workflow") {
+      if (!this.workflowResumeHandler) {
+        throw new Error("Workflow resume is unavailable.");
+      }
+      const resumed = await this.workflowResumeHandler({
+        scope,
+        workflowId: request.workflowId,
+      });
+      return {
+        version: 2,
+        action: "resume_workflow",
+        ...resumed,
+      };
+    }
     const binding = this.bindings.get(request.runId);
     if (binding) {
       if (binding.chatId !== scope.chatId || binding.workspaceId !== scope.workspaceId) {
@@ -379,6 +418,21 @@ export class SubagentControlMainV2 {
     value: SubagentManagementRequestV2 | unknown,
   ): Promise<SubagentManagementResultV2> {
     const request = parseSubagentManagementRequestV2(value);
+    if (request.action === "resume_workflow") {
+      if (!this.workflowResumeHandler) {
+        throw new Error("Workflow resume is unavailable.");
+      }
+      const resumed = await this.workflowResumeHandler({
+        scope: { chatId: scope.chatId, workspaceId: scope.workspaceId },
+        workflowId: request.workflowId,
+        ownerDocumentId: scope.ownerDocumentId,
+      });
+      return {
+        version: 2,
+        action: "resume_workflow",
+        ...resumed,
+      };
+    }
     const binding = this.bindings.get(request.runId);
     if (!binding) {
       if (this.backgroundControl && (await this.backgroundControl.hasRun(request.runId))) {
@@ -540,7 +594,7 @@ export class SubagentControlMainV2 {
         );
         await binding.settle();
         await pendingRetry.settle();
-      } else {
+      } else if (result.action !== "resume_workflow") {
         this.remember(
           result.snapshot,
           binding.ownerDocumentId,

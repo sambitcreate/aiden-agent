@@ -836,6 +836,8 @@
         "main/services/subagents/workflow-script-sandbox.test.ts",
         "main/services/subagents/workflow-resources.test.ts",
         "main/services/subagents/workflow-script-orchestrator.test.ts",
+        "main/services/subagents/workflow-reuse-core.test.ts",
+        "main/services/subagents/workflow-resume-service.test.ts",
         "main/services/subagents/management-v2.test.ts",
         "main/services/subagents/network-budget-v2.test.ts",
         "main/services/subagents/outbound-approval-v2.test.ts",

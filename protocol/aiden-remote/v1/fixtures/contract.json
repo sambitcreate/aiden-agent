@@ -1,5 +1,5 @@
 {
-  "contractRevision": 79,
+  "contractRevision": 80,
   "peerRouteAdvertisement": {
     "feature": "peer-routes-v1",
     "routes": [
@@ -2299,7 +2299,7 @@
     "instanceId": "instance_fixture_01",
     "displayName": "Fixture Aiden",
     "platform": "mac",
-    "contractRevision": 79,
+    "contractRevision": 80,
     "pairingRequests": true
   },
   "hostFeedEvents": [
@@ -8269,6 +8269,54 @@
             "blockedByStageKey": "implement",
             "isolation": "lane-worktree"
           }
+        }
+      ]
+    }
+  },
+  "agentWorkflowResume": {
+    "capability": "agents:workflow-resume-v1",
+    "agentRoster": {
+      "version": 1,
+      "chatId": "chat_fixture_01",
+      "turnId": "turn_fixture_01",
+      "availability": "ready",
+      "epoch": "epoch_fixture_01",
+      "revision": 11,
+      "updatedAt": "2026-06-15T12:09:00.000Z",
+      "agents": [
+        {
+          "agentId": "agt_fixture_workflow_resume_01",
+          "depth": 1,
+          "revision": 2,
+          "role": "implementer",
+          "label": "Build API lane",
+          "taskPreview": "Implementer task",
+          "state": "interrupted",
+          "activity": "Stage reused",
+          "startedAt": "2026-06-15T12:08:00.000Z",
+          "updatedAt": "2026-06-15T12:09:00.000Z",
+          "finishedAt": "2026-06-15T12:09:00.000Z",
+          "modelId": "claude-sonnet-4-6",
+          "turns": 0,
+          "tools": 0,
+          "tokens": 0,
+          "milestones": [
+            "stage_reused"
+          ],
+          "execution": "foreground",
+          "workflow": {
+            "workflowId": "wf_fixture_01",
+            "workflowLabel": "Release Checks",
+            "laneId": "lane-api",
+            "laneLabel": "API lane",
+            "laneIndex": 0,
+            "stageKey": "implement",
+            "stageIndex": 0,
+            "stageCount": 2,
+            "laneStatus": "completed",
+            "isolation": "lane-worktree"
+          },
+          "canResumeWorkflow": true
         }
       ]
     }

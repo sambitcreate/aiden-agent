@@ -36,6 +36,7 @@ export interface SubagentWorkflowTreeNode {
   readonly workflowId: string;
   readonly label: string;
   readonly active: boolean;
+  readonly canResumeWorkflow: boolean;
   readonly totalStages: number;
   readonly completedStages: number;
   readonly blockedLanes: number;
@@ -183,6 +184,15 @@ export function buildSubagentWorkflowTrees(
         });
 
       const active = lanes.some((lane) => lane.status === "running");
+      const canResumeWorkflow =
+        !active &&
+        lanes.some((lane) =>
+          lane.stages.some(
+            (stage) =>
+              stage.run.snapshot?.version === 2 &&
+              stage.run.snapshot.canResumeWorkflow === true,
+          ),
+        );
       const totalStages = lanes.reduce((sum, lane) => sum + lane.stageCount, 0);
       const completedStages = lanes.reduce((sum, lane) => sum + lane.completedStages, 0);
       const blockedLanes = lanes.filter((lane) => lane.status === "blocked").length;
@@ -193,6 +203,7 @@ export function buildSubagentWorkflowTrees(
         workflowId,
         label: entry.label ?? "Pipeline",
         active,
+        canResumeWorkflow,
         totalStages,
         completedStages,
         blockedLanes,

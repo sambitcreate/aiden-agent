@@ -1695,6 +1695,34 @@ final class AidenRemoteClientTests: XCTestCase {
         XCTAssertTrue(grants.contains(.agentsWorkflowsV1))
     }
 
+    /// Revision 80: `agents:workflow-resume-v1` is negotiated alone and enables
+    /// `POST /chats/{chatId}/workflows/{workflowId}/resume` plus `stage_reused` & `canResumeWorkflow`.
+    func testAgentsWorkflowResumeV1NegotiatesAloneAndPostsResumeRoute() async throws {
+        XCTAssertEqual(AidenRemoteCapability(rawValue: "agents:workflow-resume-v1"), .agentsWorkflowResumeV1)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.agentsWorkflowResumeV1))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsWorkflowResumeV1))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.agentsWorkflowResumeV1]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], ["agents:workflow-resume-v1"])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["server:read","agents:read","agents:workflows-v1","agents:workflow-resume-v1"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.agentsWorkflowResumeV1])
+        XCTAssertTrue(grants.contains(.agentsWorkflowResumeV1))
+
+        let rosterData = try botFixtureData(at: ["agentWorkflowResume", "agentRoster"])
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/chats/chat_fixture_01/workflows/wf_fixture_01/resume")
+            return Self.response(for: request, status: 200, data: rosterData)
+        }
+        let resumed = try await makeClient().resumeChatWorkflow(chatId: "chat_fixture_01", workflowId: "wf_fixture_01")
+        XCTAssertEqual(resumed.chatId, "chat_fixture_01")
+        XCTAssertEqual(resumed.agents.first?.canResumeWorkflow, true)
+        XCTAssertEqual(resumed.agents.first?.milestones, [.stageReused])
+    }
+
     /// Revision 64: Continue in a new chat posts only the destination workspace
     /// to the fork route, with the chat's revision and a key, and accepts only a
     /// new chat in that workspace that records this chat as its source.

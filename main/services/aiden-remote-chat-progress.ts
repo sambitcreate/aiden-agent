@@ -43,6 +43,7 @@ export interface AgentRosterProjectionOptions {
   includeUsage?: boolean;
   includeWatchdog?: boolean;
   includeWorkflows?: boolean;
+  includeWorkflowResume?: boolean;
 }
 
 interface ProgressChat {
@@ -62,6 +63,7 @@ interface ProgressPorts {
       | "agents:read"
       | "agents:control-v1"
       | "agents:questions-v1"
+      | "agents:workflow-resume-v1"
       | "app-controls:read",
   ): Promise<ProgressChat>;
   appControlsEnabled?(): Promise<boolean>;
@@ -99,6 +101,8 @@ interface ProgressPorts {
     escalationId: string;
     reply: string;
   }): Promise<boolean>;
+  /** Contract revision 80 (`agents:workflow-resume-v1`): resume an interrupted/failed/partial/stopped workflow. */
+  resumeWorkflow?(input: { chatId: string; workflowId: string }): Promise<boolean>;
   now?: () => number;
 }
 
@@ -121,6 +125,7 @@ const ACTIVITY = {
   stage_completed: "Stage completed",
   lane_blocked: "Lane blocked",
   stage_skipped: "Stage skipped",
+  stage_reused: "Stage reused",
 } as const;
 const ROLES = {
   scout: "Scout",
@@ -266,7 +271,8 @@ export class AidenRemoteChatProgressService {
     const includeUsage = options?.includeUsage === true;
     const includeWatchdog = options?.includeWatchdog === true;
     const includeWorkflows = options?.includeWorkflows === true;
-    const versionSuffix = `${includeWorktrees ? ":worktrees" : ""}${includeBackground ? ":background" : ""}${includeQuestions ? ":questions" : ""}${includeAcceptance ? ":acceptance" : ""}${includeCustomAgents ? ":custom-agents" : ""}${includeUsage ? ":usage" : ""}${includeWatchdog ? ":watchdog" : ""}${includeWorkflows ? ":workflows" : ""}`;
+    const includeWorkflowResume = includeWorkflows && options?.includeWorkflowResume === true;
+    const versionSuffix = `${includeWorktrees ? ":worktrees" : ""}${includeBackground ? ":background" : ""}${includeQuestions ? ":questions" : ""}${includeAcceptance ? ":acceptance" : ""}${includeCustomAgents ? ":custom-agents" : ""}${includeUsage ? ":usage" : ""}${includeWatchdog ? ":watchdog" : ""}${includeWorkflows ? ":workflows" : ""}${includeWorkflowResume ? ":workflow-resume" : ""}`;
     const versionKey = `agents:${chatId}:${turnId ?? "current"}${versionSuffix}`;
     const ticket = this.ports.events.revision(chatId);
     const chat = await this.ports.authorize(deviceId, chatId, "agents:read");
@@ -387,6 +393,7 @@ export class AidenRemoteChatProgressService {
             ...new Set(
               run.milestones.filter((entry) => {
                 if (entry === "verifying") return includeAcceptance;
+                if (entry === "stage_reused") return includeWorkflowResume;
                 if (isSubagentWorkflowMilestoneKind(entry)) return includeWorkflows;
                 return true;
               }),
@@ -522,6 +529,10 @@ export class AidenRemoteChatProgressService {
               };
             })()
           : {}),
+        // Revision 80 (`agents:workflow-resume-v1`): closed boolean indicating whether the workflow may be resumed explicitly.
+        ...(includeWorkflowResume && run.version === 2 && run.canResumeWorkflow === true
+          ? { canResumeWorkflow: true }
+          : {}),
       };
     });
     await this.ports.authorize(deviceId, chatId, "agents:read");
@@ -578,6 +589,10 @@ export class AidenRemoteChatProgressService {
       typeof this.ports.readAgentQuestions === "function" &&
       typeof this.ports.answerAgentQuestion === "function"
     );
+  }
+
+  get supportsWorkflowResume(): boolean {
+    return typeof this.ports.resumeWorkflow === "function";
   }
 
   private async resolveOwnedTargetAgent(
@@ -861,6 +876,60 @@ export class AidenRemoteChatProgressService {
   }
 
   /**
+   * Contract revision 80 (`agents:workflow-resume-v1`): resume an interrupted,
+   * failed, partial, or stopped workflow addressed solely by its projection-minted
+   * opaque public `workflowId` scoped to `chatId`, with pre-mutation TOCTOU re-auth.
+   */
+  async resumeWorkflow(
+    deviceId: string,
+    chatId: string,
+    publicWorkflowId: string,
+    options?: AgentRosterProjectionOptions,
+  ): Promise<AidenRemoteChatAgentRoster> {
+    const resumeWorkflow = this.ports.resumeWorkflow;
+    if (!resumeWorkflow) {
+      throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+    }
+    await this.ports.authorize(deviceId, chatId, "agents:workflow-resume-v1");
+    const rawRuns = await this.ports.readAgents(chatId);
+    const runs: ReadonlyArray<SubagentRunSnapshot | undefined> =
+      consumeTrustedSubagentRunSnapshotList(rawRuns)
+        ? rawRuns
+        : rawRuns.map((value) => parseSubagentRunSnapshot(value));
+    const matched = runs.find(
+      (run): run is Extract<SubagentRunSnapshot, { version: 2 }> =>
+        run !== undefined &&
+        run.version === 2 &&
+        run.chatId === chatId &&
+        run.workflow !== undefined &&
+        this.publicId("workflow", chatId, run.workflow.workflowId) === publicWorkflowId,
+    );
+    if (!matched?.workflow) {
+      throw new AidenRemoteServiceError(
+        "not_found",
+        "This workflow is unavailable in this chat.",
+        404,
+      );
+    }
+    // Pre-mutation TOCTOU re-authorization immediately before invoking the host resume gate.
+    await this.ports.authorize(deviceId, chatId, "agents:workflow-resume-v1");
+    let handled = false;
+    try {
+      handled = await resumeWorkflow({ chatId, workflowId: matched.workflow.workflowId });
+    } catch {
+      handled = false;
+    }
+    if (!handled) {
+      throw new AidenRemoteServiceError(
+        "operation_stale",
+        "This workflow could not be resumed. Refresh and try again.",
+        409,
+      );
+    }
+    return this.agentRoster(deviceId, chatId, undefined, options);
+  }
+
+  /**
    * Stop one running delegated agent in the chat's active turn. The caller
    * addresses the agent only by its projection-minted public `agentId`; the
    * private run ID is resolved here from the chat's own durable roster.
@@ -1058,6 +1127,8 @@ export class AidenRemoteChatProgressService {
                 includeUsage: grants.has("agents:usage-v1"),
                 includeWatchdog: grants.has("agents:watchdog-v1"),
                 includeWorkflows: grants.has("agents:workflows-v1"),
+                includeWorkflowResume:
+                  grants.has("agents:workflows-v1") && grants.has("agents:workflow-resume-v1"),
               }),
             );
           if (observesControls) await this.authorizeControls(deviceId, chatId);

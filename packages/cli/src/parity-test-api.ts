@@ -268,6 +268,32 @@ export {
   validateWorkflowScriptRequest,
 } from "../../../main/services/subagents/workflow-script-orchestrator.js";
 export {
+  canonicalizeJsonForFingerprint,
+  computeWorkflowDefinitionDigest,
+  computeWorkflowStepFingerprint,
+  evaluateWorkflowStepReuseEligibility,
+  isWorkflowEligibleForAutoResume,
+  isWorkflowExplicitlyResumable,
+  MAX_STORED_WORKFLOW_RUNS_V2,
+  MAX_WORKFLOW_REPLAY_BYTES,
+  MAX_WORKFLOW_RESUME_CHAIN_DEPTH,
+  MAX_WORKFLOW_STEPS_PER_RUN_V2,
+  parseWorkflowRunRecordV2,
+  reconcileWorkflowRunAfterRestart,
+  sanitizeWorkflowReplayStructuredJson,
+  sanitizeWorkflowReplaySummary,
+  WORKFLOW_AUTO_RESUME_MAX_AGE_MS,
+  WORKFLOW_AUTO_RESUME_SCAN_LIMIT,
+  WORKFLOW_RESUME_ERROR_CODES,
+  WorkflowResumeError,
+} from "../../../main/services/subagents/workflow-reuse-core.js";
+export {
+  createWorkflowProcessRegistry,
+  isInteractiveAttendedDesktopLaunch,
+  prepareWorkflowResumeV2,
+  runStartupWorkflowAutoResume,
+} from "../../../main/services/subagents/workflow-resume-service.js";
+export {
   SubagentTreeBudgetLedgerV2,
   SubagentTreeSchedulerV2,
 } from "../../../main/services/subagents/subagent-nesting-core.js";

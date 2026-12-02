@@ -101,6 +101,7 @@ import {
   AIDEN_REMOTE_AGENT_USAGE_CAPABILITIES,
   AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES,
   AIDEN_REMOTE_AGENT_WORKFLOWS_CAPABILITIES,
+  AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES,
   parseAidenRemoteAgentSteerRequest,
   parseAidenRemoteAgentDiscardWorktreeRequest,
   parseAidenRemoteAgentQuestionAnswerRequest,
@@ -299,6 +300,7 @@ export interface AidenRemoteRouterDependencies {
         includeUsage?: boolean;
         includeWatchdog?: boolean;
         includeWorkflows?: boolean;
+        includeWorkflowResume?: boolean;
       },
     ): Promise<AidenRemoteChatAgentRoster>;
     /**
@@ -321,6 +323,7 @@ export interface AidenRemoteRouterDependencies {
         includeUsage?: boolean;
         includeWatchdog?: boolean;
         includeWorkflows?: boolean;
+        includeWorkflowResume?: boolean;
       },
     ): Promise<AidenRemoteChatAgentRoster>;
     readonly supportsAgentInterrupt?: boolean;
@@ -338,6 +341,7 @@ export interface AidenRemoteRouterDependencies {
         includeUsage?: boolean;
         includeWatchdog?: boolean;
         includeWorkflows?: boolean;
+        includeWorkflowResume?: boolean;
       },
     ): Promise<AidenRemoteChatAgentRoster>;
     retryAgent?(
@@ -353,6 +357,7 @@ export interface AidenRemoteRouterDependencies {
         includeUsage?: boolean;
         includeWatchdog?: boolean;
         includeWorkflows?: boolean;
+        includeWorkflowResume?: boolean;
       },
     ): Promise<AidenRemoteChatAgentRoster>;
     detachAgent?(
@@ -368,6 +373,7 @@ export interface AidenRemoteRouterDependencies {
         includeUsage?: boolean;
         includeWatchdog?: boolean;
         includeWorkflows?: boolean;
+        includeWorkflowResume?: boolean;
       },
     ): Promise<AidenRemoteChatAgentRoster>;
     discardAgentWorktree?(
@@ -384,6 +390,7 @@ export interface AidenRemoteRouterDependencies {
         includeUsage?: boolean;
         includeWatchdog?: boolean;
         includeWorkflows?: boolean;
+        includeWorkflowResume?: boolean;
       },
     ): Promise<AidenRemoteChatAgentRoster>;
     readonly supportsAgentControl?: boolean;
@@ -402,9 +409,27 @@ export interface AidenRemoteRouterDependencies {
         includeUsage?: boolean;
         includeWatchdog?: boolean;
         includeWorkflows?: boolean;
+        includeWorkflowResume?: boolean;
       },
     ): Promise<AidenRemoteChatAgentRoster>;
     readonly supportsAgentQuestions?: boolean;
+    resumeWorkflow?(
+      deviceId: string,
+      chatId: string,
+      workflowId: string,
+      options?: {
+        includeWorktrees?: boolean;
+        includeBackground?: boolean;
+        includeQuestions?: boolean;
+        includeAcceptance?: boolean;
+        includeCustomAgents?: boolean;
+        includeUsage?: boolean;
+        includeWatchdog?: boolean;
+        includeWorkflows?: boolean;
+        includeWorkflowResume?: boolean;
+      },
+    ): Promise<AidenRemoteChatAgentRoster>;
+    readonly supportsWorkflowResume?: boolean;
     /**
      * Opens the resumable chat-scoped progress journal whose `streamId` is
      * the chat ID. The implementation must emit `task_update` events only
@@ -688,6 +713,7 @@ export type AidenRemoteRouteLabel =
   | "chatAgentDetach"
   | "chatAgentDiscardWorktree"
   | "chatAgentQuestionAnswer"
+  | "chatWorkflowResume"
   | "chatSkills"
   | "chatContext"
   | "chatProgressEvents"
@@ -823,6 +849,7 @@ export const AIDEN_REMOTE_ROUTE_TEMPLATES: Readonly<Record<AidenRemoteRouteLabel
   chatAgentDetach: ["/chats/:id/agents/:agentId/detach"],
   chatAgentDiscardWorktree: ["/chats/:id/agents/:agentId/discard-worktree"],
   chatAgentQuestionAnswer: ["/chats/:id/agents/:agentId/questions/:questionId/answer"],
+  chatWorkflowResume: ["/chats/:id/workflows/:workflowId/resume"],
   chatSkills: ["/chats/:id/skills"],
   chatContext: ["/chats/:id/context"],
   chatProgressEvents: ["/chats/:id/progress/events"],
@@ -2231,6 +2258,14 @@ function agentQuestionsSupported(dependencies: AidenRemoteRouterDependencies): b
   );
 }
 
+function agentWorkflowResumeSupported(dependencies: AidenRemoteRouterDependencies): boolean {
+  return (
+    progressCapabilitySupported(dependencies, "agents:read") &&
+    dependencies.chatProgress?.supportsWorkflowResume === true &&
+    typeof dependencies.chatProgress.resumeWorkflow === "function"
+  );
+}
+
 /** Revision 30: the activity frames and the Chat activity field ship together, or not at all. */
 function botActivityWired(dependencies: AidenRemoteRouterDependencies): boolean {
   return dependencies.botSessions?.supportsActivity === true && dependencies.bots?.supportsChatActivity === true;
@@ -2356,6 +2391,16 @@ function holdsAgentWorkflows(
     progressCapabilitySupported(dependencies, "agents:read")
   );
 }
+/** Revision 80: a roster reader that also accepts `"stage_reused"` milestone and `canResumeWorkflow`. */
+function holdsAgentWorkflowResume(
+  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
+  dependencies: AidenRemoteRouterDependencies,
+): boolean {
+  return (
+    holdsAgentWorkflows(device, dependencies) &&
+    device.capabilities.has("agents:workflow-resume-v1")
+  );
+}
 function agentRosterOptions(
   device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
   dependencies: AidenRemoteRouterDependencies,
@@ -2369,6 +2414,7 @@ function agentRosterOptions(
       includeUsage?: boolean;
       includeWatchdog?: boolean;
       includeWorkflows?: boolean;
+      includeWorkflowResume?: boolean;
     }
   | undefined {
   const includeWorktrees = holdsAgentWorktrees(device, dependencies);
@@ -2379,6 +2425,7 @@ function agentRosterOptions(
   const includeUsage = holdsAgentUsage(device, dependencies);
   const includeWatchdog = holdsAgentWatchdog(device, dependencies);
   const includeWorkflows = holdsAgentWorkflows(device, dependencies);
+  const includeWorkflowResume = holdsAgentWorkflowResume(device, dependencies);
   if (
     !includeWorktrees &&
     !includeBackground &&
@@ -2387,7 +2434,8 @@ function agentRosterOptions(
     !includeCustomAgents &&
     !includeUsage &&
     !includeWatchdog &&
-    !includeWorkflows
+    !includeWorkflows &&
+    !includeWorkflowResume
   ) {
     return undefined;
   }
@@ -2400,6 +2448,7 @@ function agentRosterOptions(
     ...(includeUsage ? { includeUsage: true } : {}),
     ...(includeWatchdog ? { includeWatchdog: true } : {}),
     ...(includeWorkflows ? { includeWorkflows: true } : {}),
+    ...(includeWorkflowResume ? { includeWorkflowResume: true } : {}),
   };
 }
 /** Revision 61: the Mac's approval mode and rules page. */
@@ -2770,6 +2819,11 @@ function advertisedServerCapabilities(
     ...(device.acceptsProgressCapabilities === true &&
     progressCapabilitySupported(dependencies, "agents:read")
       ? AIDEN_REMOTE_AGENT_WORKFLOWS_CAPABILITIES
+      : []),
+    // Revision 80: workflow resume & stage_reused milestone; pairs with agents:read, agents:workflows-v1, and chat:write.
+    ...(device.acceptsProgressCapabilities === true &&
+    agentWorkflowResumeSupported(dependencies)
+      ? AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES
       : []),
     // Desktop-only: phones and tablets are never told this vocabulary exists.
     ...((device.type === "mac" || device.type === "linux") &&
@@ -3332,6 +3386,11 @@ export function createAidenRemoteRequestHandler(
             // Revision 79: display-only closed workflow lane/stage summary & milestones; pairs with agents:read.
             if (!progressCapabilitySupported(dependencies, "agents:read")) {
               throw new AidenRemoteServiceError("not_found", "Delegated agent workflow summaries are unavailable on this Aiden installation.", 404);
+            }
+          } else if ((AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES as readonly string[]).includes(capability)) {
+            // Revision 80: workflow resume route, stage_reused milestone, and canResumeWorkflow flag.
+            if (!agentWorkflowResumeSupported(dependencies)) {
+              throw new AidenRemoteServiceError("not_found", "Delegated workflow resume is unavailable on this Aiden installation.", 404);
             }
           } else if (capability === "simulators:control") {
             // Refuse non-desktops first so they never learn whether this Mac has simulators.
@@ -5443,6 +5502,53 @@ export function createAidenRemoteRequestHandler(
         );
         return;
       }
+      const chatWorkflowResumeMatch =
+        /^\/chats\/([A-Za-z0-9._:-]{1,128})\/workflows\/([A-Za-z0-9._:-]{1,128})\/resume$/u.exec(
+          path,
+        );
+      if (chatWorkflowResumeMatch && request.method === "POST") {
+        requireNoQuery(query);
+        const [, chatId, workflowId] = chatWorkflowResumeMatch;
+        route = "chatWorkflowResume";
+        const device = await authenticate(request, dependencies.devices, "chat:write");
+        deviceIdSuffix = device.id.slice(-8);
+        const chatProgress = dependencies.chatProgress;
+        if (
+          !dependencies.chats ||
+          !chatProgress ||
+          !agentWorkflowResumeSupported(dependencies) ||
+          !chatProgress.resumeWorkflow
+        ) {
+          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        }
+        requireNegotiatedProgressCapability(device, "agents:read");
+        if (
+          !device.capabilities.has("agents:workflows-v1") ||
+          !device.capabilities.has("agents:workflow-resume-v1")
+        ) {
+          throw new AidenRemoteServiceError(
+            "capability_denied",
+            "This device does not have access to workflow resume.",
+            403,
+          );
+        }
+        const hasBody =
+          request.headers["content-type"] !== undefined ||
+          (request.headers["content-length"] !== undefined &&
+            request.headers["content-length"] !== "0") ||
+          request.headers["transfer-encoding"] !== undefined;
+        if (hasBody) {
+          requireEmptyJsonObject(await readJsonBody(request, 64));
+        }
+        const rosterOpts = agentRosterOptions(device, dependencies);
+        writeJson(
+          response,
+          200,
+          await runChatMutation(dependencies.chats, device, chatId!, "chat", () =>
+            chatProgress.resumeWorkflow!(device.id, chatId!, workflowId!, rosterOpts)),
+        );
+        return;
+      }
       const chatAgentControlMatch =
         /^\/chats\/([A-Za-z0-9._:-]{1,128})\/agents\/([A-Za-z0-9._:-]{1,128})\/(steer|retry|detach|discard-worktree)$/u.exec(
           path,
@@ -5720,6 +5826,9 @@ export function createAidenRemoteRequestHandler(
         }
         if (canReadAgents && device.capabilities.has("agents:workflows-v1")) {
           progressGrants.add("agents:workflows-v1");
+          if (device.capabilities.has("agents:workflow-resume-v1")) {
+            progressGrants.add("agents:workflow-resume-v1");
+          }
         }
         if (canReadControls) progressGrants.add("app-controls:read");
         const progressEpoch = request.headers["aiden-progress-epoch"];

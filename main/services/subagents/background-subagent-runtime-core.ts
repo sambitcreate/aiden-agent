@@ -1066,6 +1066,9 @@ export function createBackgroundSubagentRuntimeV2(
       if (request.action === "detach") {
         throw new Error("Only active foreground subagent runs can be detached.");
       }
+      if (request.action === "resume_workflow") {
+        throw new Error("Workflow resume must be executed through the workflow resume coordinator.");
+      }
       if (request.action === "retry") {
         if (!dependencies.retryBackgroundRun) {
           throw new Error("Background subagent retry is unavailable.");

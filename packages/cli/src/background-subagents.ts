@@ -77,6 +77,12 @@ import {
   type WorkflowScriptRequest,
 } from "../../../main/services/subagents/workflow-script-orchestrator.js";
 import { resolveWorkflowScriptHostBundlePath } from "../../../main/services/subagents/workflow-script-process.js";
+import {
+  createWorkflowProcessRegistry,
+  prepareWorkflowResumeV2,
+  type PrepareWorkflowResumeInput,
+} from "../../../main/services/subagents/workflow-resume-service.js";
+import type { WorkflowRunRecordV2 } from "../../../main/services/subagents/workflow-reuse-core.js";
 import { runCliSubagent } from "./subagent-process.ts";
 
 export interface CliBackgroundSubagentsOptions {
@@ -643,6 +649,35 @@ export function createCliBackgroundSubagents(
     watchdogService,
     memoryRefinementsService,
     workflowTrustStore,
+    workflowProcessRegistry: createWorkflowProcessRegistry(),
+    async postWorkflowNotice(post: AgentNoticePost): Promise<AgentNoticeOutcome | undefined> {
+      return options.postNotice?.(post);
+    },
+    async upsertWorkflowRun(record: WorkflowRunRecordV2): Promise<WorkflowRunRecordV2 | null> {
+      await ensureInitialized();
+      return store.upsertWorkflowRun(record);
+    },
+    async getWorkflowRun(workflowId: string): Promise<WorkflowRunRecordV2 | null> {
+      await ensureInitialized();
+      return store.getWorkflowRun(workflowId);
+    },
+    async listWorkflowRunsByChat(chatId: string): Promise<WorkflowRunRecordV2[]> {
+      await ensureInitialized();
+      return store.listWorkflowRunsByChat(chatId);
+    },
+    async listInterruptedWorkflowRuns(limit?: number): Promise<WorkflowRunRecordV2[]> {
+      await ensureInitialized();
+      return store.listInterruptedWorkflowRuns(limit);
+    },
+    async prepareWorkflowResume<TAuthority = unknown>(
+      input: Omit<PrepareWorkflowResumeInput<TAuthority>, "store">,
+    ) {
+      await ensureInitialized();
+      return prepareWorkflowResumeV2({
+        ...input,
+        store,
+      });
+    },
     runWorkflowPipeline: (
       input: Omit<WorkflowLanesExecutorInput, "worktreeManager"> & {
         readonly worktreeManager?: WorkflowLanesExecutorInput["worktreeManager"];

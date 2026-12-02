@@ -52,6 +52,8 @@ enum AidenRemoteProtocol {
         "modelResponseAliases", "modelScope",
         "watchdogGuidance", "watchdogFindings", "watchdogDigest", "watchdogPrompt", "watchdogReason",
         "skipReason", "stageHandoff", "handoffText", "workflowHandoff",
+        "replaySummary", "replayStructuredOutputJson", "definitionDigest",
+        "worktreeHeadSha", "activeClaim", "sanitizedPayloadJson", "reusableAuthority",
     ]
 }
 
@@ -720,6 +722,7 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "agents:usage-v1"),
         Self(rawValue: "agents:watchdog-v1"),
         Self(rawValue: "agents:workflows-v1"),
+        Self(rawValue: "agents:workflow-resume-v1"),
     ] + botUX
 
     /// Revision 27: the device renders `memory_update` and `routine_proposal`
@@ -832,6 +835,8 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     static let agentsWatchdogV1 = Self(rawValue: "agents:watchdog-v1")
     /// Revision 79: display-only closed `workflow` summary & workflow milestones, negotiated alone.
     static let agentsWorkflowsV1 = Self(rawValue: "agents:workflows-v1")
+    /// Revision 80: workflow resume route, `stage_reused` milestone, and `canResumeWorkflow`, negotiated alone.
+    static let agentsWorkflowResumeV1 = Self(rawValue: "agents:workflow-resume-v1")
 
     /// Revision 42: the device receives the Bot session `issues` list and
     /// `issues` frames, a summary `issueCount`, and issue items in the routine
@@ -1977,6 +1982,7 @@ enum AidenRemoteChatAgentMilestone: String, Codable, Sendable {
     case stageCompleted = "stage_completed"
     case laneBlocked = "lane_blocked"
     case stageSkipped = "stage_skipped"
+    case stageReused = "stage_reused"
 }
 
 enum AidenRemoteChatAgentAcceptanceStatus: String, Codable, Sendable {
@@ -2393,6 +2399,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
     let usage: AidenRemoteChatAgentUsage?
     let watchdogStatus: AidenRemoteChatAgentWatchdogStatus?
     let workflow: AidenRemoteChatAgentWorkflow?
+    let canResumeWorkflow: Bool?
 
     var id: String { agentId }
 
@@ -2405,7 +2412,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
                 "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt",
                 "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings",
                 "worktree", "execution", "pendingQuestion", "acceptanceStatus", "agentName",
-                "modelLabel", "effort", "usage", "watchdogStatus", "workflow",
+                "modelLabel", "effort", "usage", "watchdogStatus", "workflow", "canResumeWorkflow",
             ])
         )
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -2549,6 +2556,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
         usage = try decodeOptionalNonNull(values, AidenRemoteChatAgentUsage.self, forKey: .usage)
         watchdogStatus = try decodeOptionalNonNull(values, AidenRemoteChatAgentWatchdogStatus.self, forKey: .watchdogStatus)
         workflow = try decodeOptionalNonNull(values, AidenRemoteChatAgentWorkflow.self, forKey: .workflow)
+        canResumeWorkflow = try decodeOptionalNonNull(values, Bool.self, forKey: .canResumeWorkflow)
     }
 
     private static func nonNegativeInt(
@@ -2581,7 +2589,7 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
         case agentId, parentAgentId, depth, revision, role, label, taskPreview, state, activity
         case startedAt, updatedAt, finishedAt, modelId, turns, tools, tokens, milestones, notices
         case error, warnings, worktree, execution, pendingQuestion, acceptanceStatus, agentName
-        case modelLabel, effort, usage, watchdogStatus, workflow
+        case modelLabel, effort, usage, watchdogStatus, workflow, canResumeWorkflow
     }
 }
 

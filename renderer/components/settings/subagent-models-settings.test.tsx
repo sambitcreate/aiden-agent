@@ -200,3 +200,21 @@ test("preserves maxEffort across saves in Settings → Subagents → Models & Sc
     modelScope: { mode: "all", strict: true },
   });
 });
+
+test("Auto-resume interrupted workflows on reopen defaults on and persists false when toggled off (Slice D3)", async () => {
+  const { callsTo } = mount({});
+  await screen.findByText("security-auditor");
+
+  fireEvent.click(screen.getByText("Advanced"));
+  const toggle = await screen.findByRole("switch", {
+    name: "Auto-resume interrupted workflows on reopen",
+  });
+  assert.equal(toggle.getAttribute("aria-checked"), "true");
+
+  fireEvent.click(toggle);
+  await waitFor(() => assert.equal(callsTo("settings:setSubagentModels").length, 1));
+  assert.deepEqual(callsTo("settings:setSubagentModels")[0]?.[0], {
+    autoResumeOnReopen: false,
+  });
+  assert.equal(callsTo("providers:refreshModelsDev").length, 0);
+});

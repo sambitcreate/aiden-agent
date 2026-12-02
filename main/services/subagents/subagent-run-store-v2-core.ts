@@ -72,6 +72,37 @@ import {
   subagentAcceptanceRecordIsMonotonic,
   type SubagentAcceptanceRecordV2,
 } from "./subagent-acceptance-core.js";
+import {
+  DEFAULT_WORKFLOW_CLAIM_TTL_MS,
+  isWorkflowExplicitlyResumable,
+  MAX_STORED_WORKFLOW_RUNS_V2,
+  parseWorkflowRunRecordV2,
+  reconcileWorkflowRunAfterRestart,
+  WORKFLOW_AUTO_RESUME_SCAN_LIMIT,
+  type WorkflowRunRecordV2,
+} from "./workflow-reuse-core.js";
+import { subagentWorkflowResumeEnabled } from "./feature-flag.js";
+
+function projectWorkflowResumability(
+  snapshot: SubagentRunSnapshotV2,
+  workflowsById: ReadonlyMap<string, WorkflowRunRecordV2>,
+): SubagentRunSnapshotV2 {
+  const cloned = structuredClone(snapshot);
+  if (!subagentWorkflowResumeEnabled()) {
+    delete cloned.canResumeWorkflow;
+    return cloned;
+  }
+  const workflowId = cloned.workflow?.workflowId;
+  if (!workflowId) return cloned;
+  const wf = workflowsById.get(workflowId);
+  if (!wf || wf.chatId !== cloned.chatId) return cloned;
+  if (isWorkflowExplicitlyResumable(wf)) {
+    cloned.canResumeWorkflow = true;
+  } else {
+    delete cloned.canResumeWorkflow;
+  }
+  return cloned;
+}
 
 const STORE_VERSION = 2 as const;
 const MIGRATION_ADAPTER_VERSION = 1 as const;
@@ -121,6 +152,8 @@ export interface MutableSubagentRunDatabaseV2 {
   backgroundRuns: BackgroundSubagentRunV2[];
   /** Digest-only acceptance gate evidence; never returned by renderer projections. */
   acceptanceRecords: SubagentAcceptanceRecordV2[];
+  /** Private content-addressed workflow step journals & resume descriptors (Slice D3). */
+  workflows?: WorkflowRunRecordV2[];
   pendingChatDeletions: string[];
   deletionTransactions: [];
 }
@@ -429,7 +462,7 @@ export function parseMutableSubagentRunDatabaseV2(value: unknown): MutableSubage
       "effects",
       "pendingChatDeletions",
       "deletionTransactions",
-    ], ["backgroundRuns", "acceptanceRecords"]) ||
+    ], ["backgroundRuns", "acceptanceRecords", "workflows"]) ||
     value.version !== STORE_VERSION ||
     !positiveInteger(value.storeRevision) ||
     !Array.isArray(value.snapshots) ||
@@ -445,6 +478,8 @@ export function parseMutableSubagentRunDatabaseV2(value: unknown): MutableSubage
     (Array.isArray(value.backgroundRuns) && value.backgroundRuns.length > MAX_STORED_SUBAGENT_RUNS) ||
     (value.acceptanceRecords !== undefined && !Array.isArray(value.acceptanceRecords)) ||
     (Array.isArray(value.acceptanceRecords) && value.acceptanceRecords.length > MAX_SUBAGENT_ACCEPTANCE_RECORDS) ||
+    (value.workflows !== undefined && !Array.isArray(value.workflows)) ||
+    (Array.isArray(value.workflows) && value.workflows.length > MAX_STORED_WORKFLOW_RUNS_V2) ||
     !Array.isArray(value.pendingChatDeletions) ||
     value.pendingChatDeletions.length > MAX_SUBAGENT_CHAT_TOMBSTONES ||
     !Array.isArray(value.deletionTransactions) ||
@@ -459,6 +494,7 @@ export function parseMutableSubagentRunDatabaseV2(value: unknown): MutableSubage
   const effects = value.effects.map(parseDurableSubagentEffectV2);
   const backgroundRuns = (value.backgroundRuns ?? []).map(parseBackgroundSubagentRunV2);
   const acceptanceRecords = (value.acceptanceRecords ?? []).map(parseSubagentAcceptanceRecordV2);
+  const workflows = (value.workflows ?? []).map(parseWorkflowRunRecordV2);
   const pending = value.pendingChatDeletions;
   if (
     !migration ||
@@ -468,6 +504,7 @@ export function parseMutableSubagentRunDatabaseV2(value: unknown): MutableSubage
     effects.some((entry) => entry === undefined) ||
     backgroundRuns.some((entry) => entry === undefined) ||
     acceptanceRecords.some((entry) => entry === undefined) ||
+    workflows.some((entry) => entry === undefined) ||
     pending.some((chatId) => !isSafeSubagentIdentifier(chatId)) ||
     new Set(pending).size !== pending.length
   ) {
@@ -479,6 +516,7 @@ export function parseMutableSubagentRunDatabaseV2(value: unknown): MutableSubage
   const parsedEffects = effects as DurableSubagentEffectV2[];
   const parsedBackgroundRuns = backgroundRuns as BackgroundSubagentRunV2[];
   const parsedAcceptanceRecords = acceptanceRecords as SubagentAcceptanceRecordV2[];
+  const parsedWorkflows = workflows as WorkflowRunRecordV2[];
   const snapshotIds = new Set(parsedSnapshots.map(({ runId }) => runId));
   const manifestIds = new Set(parsedManifests.map(({ runId }) => runId));
   const pendingSet = new Set(pending as string[]);
@@ -488,6 +526,7 @@ export function parseMutableSubagentRunDatabaseV2(value: unknown): MutableSubage
   const effectsById = new Map(parsedEffects.map((effect) => [effect.effectId, effect]));
   const backgroundIds = new Set(parsedBackgroundRuns.map(({ snapshot }) => snapshot.runId));
   const acceptanceIds = new Set(parsedAcceptanceRecords.map(({ runId }) => runId));
+  const workflowIds = new Set(parsedWorkflows.map(({ workflowId }) => workflowId));
   if (
     snapshotIds.size !== parsedSnapshots.length ||
     manifestIds.size !== parsedManifests.length ||
@@ -505,6 +544,8 @@ export function parseMutableSubagentRunDatabaseV2(value: unknown): MutableSubage
     new Set(parsedEffects.map(({ runId, toolCallId }) => `${runId}\0${toolCallId}`)).size !== parsedEffects.length ||
     backgroundIds.size !== parsedBackgroundRuns.length ||
     acceptanceIds.size !== parsedAcceptanceRecords.length ||
+    workflowIds.size !== parsedWorkflows.length ||
+    parsedWorkflows.some((wf) => pendingSet.has(wf.chatId)) ||
     parsedAcceptanceRecords.some((record) => {
       if (pendingSet.has(record.chatId)) return true;
       const snapshot = snapshotsById.get(record.runId);
@@ -544,6 +585,7 @@ export function parseMutableSubagentRunDatabaseV2(value: unknown): MutableSubage
     effects: parsedEffects,
     backgroundRuns: parsedBackgroundRuns,
     acceptanceRecords: parsedAcceptanceRecords,
+    workflows: parsedWorkflows,
     pendingChatDeletions: [...(pending as string[])],
     deletionTransactions: [],
   };
@@ -562,6 +604,7 @@ function serializeValidatedDatabase(database: MutableSubagentRunDatabaseV2): {
     database.effects.length !== database.approvals.length ||
     database.backgroundRuns.length > MAX_STORED_SUBAGENT_RUNS ||
     database.acceptanceRecords.length > MAX_SUBAGENT_ACCEPTANCE_RECORDS ||
+    (database.workflows !== undefined && database.workflows.length > MAX_STORED_WORKFLOW_RUNS_V2) ||
     database.pendingChatDeletions.length > MAX_SUBAGENT_CHAT_TOMBSTONES ||
     database.deletionTransactions.length !== 0
   ) {
@@ -596,6 +639,7 @@ interface SubagentRunStoreV2Indexes {
   snapshotsByChatId: Map<string, SubagentRunSnapshotV2[]>;
   backgroundByRunId: Map<string, BackgroundSubagentRunV2>;
   acceptanceByRunId: Map<string, SubagentAcceptanceRecordV2>;
+  workflowsById: Map<string, WorkflowRunRecordV2>;
   approvalsById: Map<string, DurableSubagentApprovalV2>;
   effectsById: Map<string, DurableSubagentEffectV2>;
   effectsByApprovalId: Map<string, DurableSubagentEffectV2>;
@@ -622,6 +666,7 @@ function buildIndexes(database: MutableSubagentRunDatabaseV2): SubagentRunStoreV
   const snapshotsByChatId = new Map<string, SubagentRunSnapshotV2[]>();
   const backgroundByRunId = new Map<string, BackgroundSubagentRunV2>();
   const acceptanceByRunId = new Map<string, SubagentAcceptanceRecordV2>();
+  const workflowsById = new Map<string, WorkflowRunRecordV2>();
   const approvalsById = new Map<string, DurableSubagentApprovalV2>();
   const effectsById = new Map<string, DurableSubagentEffectV2>();
   const effectsByApprovalId = new Map<string, DurableSubagentEffectV2>();
@@ -649,6 +694,9 @@ function buildIndexes(database: MutableSubagentRunDatabaseV2): SubagentRunStoreV
   for (const record of database.acceptanceRecords) {
     acceptanceByRunId.set(record.runId, record);
   }
+  for (const wf of database.workflows ?? []) {
+    workflowsById.set(wf.workflowId, wf);
+  }
   for (const approval of database.approvals) {
     approvalsById.set(approval.approvalId, approval);
   }
@@ -670,6 +718,7 @@ function buildIndexes(database: MutableSubagentRunDatabaseV2): SubagentRunStoreV
     snapshotsByChatId,
     backgroundByRunId,
     acceptanceByRunId,
+    workflowsById,
     approvalsById,
     effectsById,
     effectsByApprovalId,
@@ -1252,9 +1301,13 @@ export function createSubagentRunStoreV2(
               }
             }
           }
+          const workflows = (database.workflows ?? []).map((wf) =>
+            reconcileWorkflowRunAfterRestart(wf, restartTime),
+          );
           if (
             snapshots.every((snapshot, index) => snapshot === database.snapshots[index]) &&
             backgroundRuns.every((run, index) => run === database.backgroundRuns[index]) &&
+            workflows.every((wf, index) => wf === (database.workflows ?? [])[index]) &&
             !reconciledEffects
           ) return undefined;
           return {
@@ -1262,6 +1315,7 @@ export function createSubagentRunStoreV2(
             storeRevision: database.storeRevision + 1,
             snapshots,
             backgroundRuns,
+            workflows,
             ...(reconciledEffects ?? {}),
           };
         });
@@ -1328,7 +1382,9 @@ export function createSubagentRunStoreV2(
         requireInitialized();
         const { indexes } = await read();
         const snapshot = indexes.snapshotsByRunId.get(runId);
-        return snapshot && !deletedChats.has(snapshot.chatId) ? structuredClone(snapshot) : null;
+        return snapshot && !deletedChats.has(snapshot.chatId)
+          ? projectWorkflowResumability(snapshot, indexes.workflowsById)
+          : null;
       });
     },
 
@@ -1340,7 +1396,9 @@ export function createSubagentRunStoreV2(
         if (deletedChats.has(chatId)) return markTrustedSubagentRunSnapshotList([]);
         const chatSnapshots = indexes.snapshotsByChatId.get(chatId) ?? [];
         return markTrustedSubagentRunSnapshotList(
-          chatSnapshots.map((snapshot) => structuredClone(snapshot)),
+          chatSnapshots.map((snapshot) =>
+            projectWorkflowResumability(snapshot, indexes.workflowsById),
+          ),
         );
       });
     },
@@ -1356,7 +1414,7 @@ export function createSubagentRunStoreV2(
         const snapshot = cached.indexes.snapshotsByRunId.get(runId);
         if (!snapshot || snapshot.chatId !== chatId || deletedChats.has(chatId)) return null;
         return {
-          snapshot: structuredClone(snapshot),
+          snapshot: projectWorkflowResumability(snapshot, cached.indexes.workflowsById),
           effects: projectRunEffectActivity(cached, runId, chatId),
         };
       });
@@ -1651,6 +1709,9 @@ export function createSubagentRunStoreV2(
           const acceptanceRecords = database.acceptanceRecords.filter(
             (record) => record.chatId !== chatId,
           );
+          const workflows = (database.workflows ?? []).filter(
+            (wf) => wf.chatId !== chatId,
+          );
           const pendingChatDeletions = indexes.pendingDeletionSet.has(chatId)
             ? database.pendingChatDeletions
             : [...database.pendingChatDeletions, chatId];
@@ -1658,9 +1719,10 @@ export function createSubagentRunStoreV2(
           if (
             snapshots.length === database.snapshots.length &&
             acceptanceRecords.length === database.acceptanceRecords.length &&
+            workflows.length === (database.workflows ?? []).length &&
             pendingChatDeletions === database.pendingChatDeletions
           ) return undefined;
-          return { ...database, storeRevision: database.storeRevision + 1, snapshots, manifests, approvals, effects, backgroundRuns, acceptanceRecords, pendingChatDeletions };
+          return { ...database, storeRevision: database.storeRevision + 1, snapshots, manifests, approvals, effects, backgroundRuns, acceptanceRecords, workflows, pendingChatDeletions };
           });
           for (const [effectId, effect] of localUnknownEffects) {
             if (effect.chatId === chatId) localUnknownEffects.delete(effectId);
@@ -1800,6 +1862,189 @@ export function createSubagentRunStoreV2(
         return (await read()).database.acceptanceRecords
           .filter((record) => record.chatId === chatId)
           .map((record) => structuredClone(record));
+      });
+    },
+
+    async upsertWorkflowRun(rawRecord: WorkflowRunRecordV2): Promise<WorkflowRunRecordV2> {
+      const record = parseWorkflowRunRecordV2(rawRecord);
+      if (!record) {
+        throw new Error("Invalid subagent V2 workflow record.");
+      }
+      if (deletedChats.has(record.chatId)) {
+        throw new Error("Subagent V2 chat was deleted.");
+      }
+      return serialized(async () => {
+        requireInitialized();
+        let persisted = record;
+        await mutate(({ database, indexes }) => {
+          if (indexes.pendingDeletionSet.has(record.chatId) || deletedChats.has(record.chatId)) {
+            throw new Error("Subagent V2 chat was deleted.");
+          }
+          const existing = indexes.workflowsById.get(record.workflowId);
+          let nextRecord = record;
+          if (existing) {
+            if (existing.chatId !== record.chatId || existing.workspaceId !== record.workspaceId) {
+              throw new Error("Subagent V2 workflow record changed chat or workspace owner.");
+            }
+            const existingClaim = existing.activeClaim;
+            if (existingClaim && existingClaim.expiresAt > currentTime()) {
+              if (record.activeClaim === undefined) {
+                nextRecord = { ...record, activeClaim: existingClaim };
+              } else if (record.activeClaim.claimId !== existingClaim.claimId) {
+                throw new Error("Subagent V2 workflow record cannot overwrite an active resume claim.");
+              }
+            }
+            if (isDeepStrictEqual(existing, nextRecord)) {
+              persisted = existing;
+              return undefined;
+            }
+          }
+          persisted = nextRecord;
+          const workflows = [
+            nextRecord,
+            ...(database.workflows ?? []).filter(
+              (candidate) => candidate.workflowId !== nextRecord.workflowId,
+            ),
+          ].slice(0, MAX_STORED_WORKFLOW_RUNS_V2);
+          return {
+            ...database,
+            storeRevision: database.storeRevision + 1,
+            workflows,
+          };
+        });
+        return structuredClone(persisted);
+      });
+    },
+
+    async getWorkflowRun(workflowId: string): Promise<WorkflowRunRecordV2 | null> {
+      if (!isSafeSubagentIdentifier(workflowId)) return null;
+      return serialized(async () => {
+        requireInitialized();
+        const found = (await read()).indexes.workflowsById.get(workflowId);
+        return found && !deletedChats.has(found.chatId) ? structuredClone(found) : null;
+      });
+    },
+
+    async listWorkflowRunsByChat(chatId: string): Promise<WorkflowRunRecordV2[]> {
+      if (!isSafeSubagentIdentifier(chatId) || deletedChats.has(chatId)) return [];
+      return serialized(async () => {
+        requireInitialized();
+        return ((await read()).database.workflows ?? [])
+          .filter((wf) => wf.chatId === chatId)
+          .sort((a, b) => b.updatedAt - a.updatedAt || a.workflowId.localeCompare(b.workflowId))
+          .map((wf) => structuredClone(wf));
+      });
+    },
+
+    async listInterruptedWorkflowRuns(
+      limit = WORKFLOW_AUTO_RESUME_SCAN_LIMIT,
+    ): Promise<WorkflowRunRecordV2[]> {
+      const capped = Math.max(1, Math.min(WORKFLOW_AUTO_RESUME_SCAN_LIMIT, Math.floor(limit)));
+      return serialized(async () => {
+        requireInitialized();
+        return ((await read()).database.workflows ?? [])
+          .filter((wf) => wf.state === "interrupted" && !deletedChats.has(wf.chatId))
+          .sort((a, b) => b.updatedAt - a.updatedAt || a.workflowId.localeCompare(b.workflowId))
+          .slice(0, capped)
+          .map((wf) => structuredClone(wf));
+      });
+    },
+
+    async claimWorkflowResume(input: {
+      readonly workflowId: string;
+      readonly chatId: string;
+      readonly claimId: string;
+      readonly ownerId: string;
+      readonly ttlMs?: number;
+    }): Promise<
+      | { readonly claimed: true; readonly workflow: WorkflowRunRecordV2 }
+      | { readonly claimed: false; readonly reason: "not_found" | "busy" | "deleted" }
+    > {
+      if (
+        !isSafeSubagentIdentifier(input.workflowId) ||
+        !isSafeSubagentIdentifier(input.chatId) ||
+        !isSafeSubagentIdentifier(input.claimId) ||
+        !isSafeSubagentIdentifier(input.ownerId)
+      ) {
+        return { claimed: false, reason: "not_found" };
+      }
+      if (deletedChats.has(input.chatId)) {
+        return { claimed: false, reason: "deleted" };
+      }
+      return serialized(async () => {
+        requireInitialized();
+        let outcome:
+          | { readonly claimed: true; readonly workflow: WorkflowRunRecordV2 }
+          | { readonly claimed: false; readonly reason: "not_found" | "busy" | "deleted" } = {
+          claimed: false,
+          reason: "not_found",
+        };
+        await mutate(({ database, indexes }) => {
+          if (indexes.pendingDeletionSet.has(input.chatId) || deletedChats.has(input.chatId)) {
+            outcome = { claimed: false, reason: "deleted" };
+            return undefined;
+          }
+          const existing = indexes.workflowsById.get(input.workflowId);
+          if (!existing || existing.chatId !== input.chatId) {
+            outcome = { claimed: false, reason: "not_found" };
+            return undefined;
+          }
+          const timestamp = currentTime();
+          if (existing.activeClaim && existing.activeClaim.expiresAt > timestamp) {
+            outcome = { claimed: false, reason: "busy" };
+            return undefined;
+          }
+          const ttlMs = Math.max(1_000, Math.min(2 * 60 * 60 * 1_000, input.ttlMs ?? DEFAULT_WORKFLOW_CLAIM_TTL_MS));
+          const updated = parseWorkflowRunRecordV2({
+            ...existing,
+            activeClaim: {
+              claimId: input.claimId,
+              ownerId: input.ownerId,
+              claimedAt: timestamp,
+              expiresAt: timestamp + ttlMs,
+            },
+          });
+          if (!updated) {
+            throw new Error("Invalid workflow resume claim.");
+          }
+          outcome = { claimed: true, workflow: structuredClone(updated) };
+          const workflows = (database.workflows ?? []).map((candidate) =>
+            candidate.workflowId === updated.workflowId ? updated : candidate,
+          );
+          return {
+            ...database,
+            storeRevision: database.storeRevision + 1,
+            workflows,
+          };
+        });
+        return outcome;
+      });
+    },
+
+    async releaseWorkflowResumeClaim(workflowId: string, claimId: string): Promise<boolean> {
+      if (!isSafeSubagentIdentifier(workflowId) || !isSafeSubagentIdentifier(claimId)) return false;
+      return serialized(async () => {
+        requireInitialized();
+        let released = false;
+        await mutate(({ database, indexes }) => {
+          const existing = indexes.workflowsById.get(workflowId);
+          if (!existing?.activeClaim || existing.activeClaim.claimId !== claimId) {
+            return undefined;
+          }
+          const { activeClaim: _removed, ...rest } = existing;
+          const updated = parseWorkflowRunRecordV2(rest);
+          if (!updated) return undefined;
+          released = true;
+          const workflows = (database.workflows ?? []).map((candidate) =>
+            candidate.workflowId === updated.workflowId ? updated : candidate,
+          );
+          return {
+            ...database,
+            storeRevision: database.storeRevision + 1,
+            workflows,
+          };
+        });
+        return released;
       });
     },
 

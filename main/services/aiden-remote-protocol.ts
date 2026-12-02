@@ -550,7 +550,19 @@ export const AIDEN_REMOTE_AGENT_WATCHDOG_CONTRACT_REVISION = 78 as const;
  * or the 4 workflow milestones.
  */
 export const AIDEN_REMOTE_AGENT_WORKFLOWS_CONTRACT_REVISION = 79 as const;
-export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_AGENT_WORKFLOWS_CONTRACT_REVISION;
+/**
+ * Contract revision 80 (`agents:workflow-resume-v1`, an opt-in capability that
+ * pairs with `agents:read` and `agents:workflows-v1`, plus `chat:write` for
+ * `POST /chats/{chatId}/workflows/{workflowId}/resume`): delegated agent roster
+ * entries and `agents_update` events may carry the closed `"stage_reused"`
+ * milestone and optional `canResumeWorkflow` boolean. Raw replay summaries,
+ * structured output JSON, definition digests, worktree HEAD SHAs, active claims,
+ * and serialized launch descriptors never cross this boundary. Closed
+ * revision-<=79 decoders never receive `"stage_reused"` or `canResumeWorkflow`.
+ */
+export const AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CONTRACT_REVISION = 80 as const;
+export const AIDEN_REMOTE_CONTRACT_REVISION =
+  AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CONTRACT_REVISION;
 export const AIDEN_REMOTE_BASE_PATH = "/api/aiden/v1" as const;
 export const AIDEN_REMOTE_MAX_SSE_FRAME_BYTES = 1_048_576;
 export const AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES = 1_048_576;
@@ -980,6 +992,18 @@ export const AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES = ["agents:watchdog-v1"] a
  */
 export const AIDEN_REMOTE_AGENT_WORKFLOWS_CAPABILITIES = ["agents:workflows-v1"] as const;
 
+/**
+ * Contract revision 80: a device holding `agents:workflow-resume-v1` (with
+ * `agents:read` and `agents:workflows-v1`) receives the `"stage_reused"`
+ * milestone and optional `canResumeWorkflow` boolean, and (with `chat:write`)
+ * may call `POST /chats/{chatId}/workflows/{workflowId}/resume`. Never issued
+ * at pairing; never exposes replay summaries, structured JSON, digests, worktree
+ * SHAs, or active claims.
+ */
+export const AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES = [
+  "agents:workflow-resume-v1",
+] as const;
+
 export const AIDEN_REMOTE_AGENT_QUESTION_REPLY_MAX_CHARS = 8_000 as const;
 export const AIDEN_REMOTE_AGENT_QUESTION_SUMMARY_MAX_CHARS = 500 as const;
 export const AIDEN_REMOTE_AGENT_QUESTION_MIN_OPTIONS = 2 as const;
@@ -1017,6 +1041,7 @@ export const AIDEN_REMOTE_OPT_IN_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_USAGE_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_WORKFLOWS_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES,
 ] as const;
 
 /** Vocabulary a paired device may add after pairing through `POST /device/capabilities`. */
@@ -1061,6 +1086,7 @@ export const AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_USAGE_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_WORKFLOWS_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteNegotiableCapability =
@@ -1109,6 +1135,7 @@ export const AIDEN_REMOTE_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_USAGE_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_WORKFLOWS_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteCapability = (typeof AIDEN_REMOTE_CAPABILITIES)[number];
@@ -1566,6 +1593,7 @@ export const AIDEN_REMOTE_CHAT_AGENT_MILESTONES = [
   "stage_completed",
   "lane_blocked",
   "stage_skipped",
+  "stage_reused",
 ] as const;
 export type AidenRemoteChatAgentMilestone =
   (typeof AIDEN_REMOTE_CHAT_AGENT_MILESTONES)[number];
@@ -1710,6 +1738,8 @@ export interface AidenRemoteChatAgent {
   watchdogStatus?: SubagentWatchdogStatus;
   /** Contract revision 79, only for devices holding `agents:workflows-v1` with `agents:read`. */
   workflow?: AidenRemoteChatAgentWorkflow;
+  /** Contract revision 80, only for devices holding `agents:workflow-resume-v1` with `agents:workflows-v1` and `agents:read`. */
+  canResumeWorkflow?: boolean;
 }
 
 /**
@@ -2909,6 +2939,8 @@ export interface AidenRemoteContractFixture {
   agentWatchdog?: AidenRemoteAgentWatchdogFixture;
   /** Revision 79 (`agents:workflows-v1`): closed workflow lane/stage summary and milestones. */
   agentWorkflows?: AidenRemoteAgentWorkflowsFixture;
+  /** Revision 80 (`agents:workflow-resume-v1`): stage_reused milestone and canResumeWorkflow flag. */
+  agentWorkflowResume?: AidenRemoteAgentWorkflowResumeFixture;
   taskProgress: AidenRemoteChatTaskProgress;
   agentRoster: AidenRemoteChatAgentRoster;
   agentInterrupt: AidenRemoteChatAgentInterruptFixture;
@@ -3114,6 +3146,13 @@ export const AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS = new Set([
   "stageHandoff",
   "handoffText",
   "workflowHandoff",
+  "replaySummary",
+  "replayStructuredOutputJson",
+  "definitionDigest",
+  "worktreeHeadSha",
+  "activeClaim",
+  "sanitizedPayloadJson",
+  "reusableAuthority",
 ]);
 
 const AIDEN_REMOTE_PRIVATE_BOT_WIRE_KEYS = new Set([
@@ -5661,6 +5700,7 @@ function parseAidenRemoteChatAgent(
       "usage",
       "watchdogStatus",
       "workflow",
+      "canResumeWorkflow",
     ],
     `${label} agent`,
   );
@@ -5833,6 +5873,13 @@ function parseAidenRemoteChatAgent(
   if (hasOwn(value, "workflow")) {
     workflow = parseAidenRemoteChatAgentWorkflow(value.workflow, `${label} agent workflow`);
   }
+  let canResumeWorkflow: boolean | undefined;
+  if (hasOwn(value, "canResumeWorkflow")) {
+    if (typeof value.canResumeWorkflow !== "boolean") {
+      throw new Error(`${label} agent canResumeWorkflow must be a boolean.`);
+    }
+    canResumeWorkflow = value.canResumeWorkflow;
+  }
   return {
     agentId,
     ...(parentAgentId === undefined ? {} : { parentAgentId }),
@@ -5864,6 +5911,7 @@ function parseAidenRemoteChatAgent(
     ...(usage === undefined ? {} : { usage }),
     ...(watchdogStatus === undefined ? {} : { watchdogStatus }),
     ...(workflow === undefined ? {} : { workflow }),
+    ...(canResumeWorkflow === undefined ? {} : { canResumeWorkflow }),
   };
 }
 
@@ -9545,6 +9593,15 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
     }
     agentWorkflows = parseAgentWorkflowsFixture(value.agentWorkflows);
   }
+  let agentWorkflowResume: AidenRemoteAgentWorkflowResumeFixture | undefined;
+  if (value.agentWorkflowResume !== undefined) {
+    if (contractRevision < AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CONTRACT_REVISION) {
+      throw new Error(
+        `Agent workflow resume fixtures require contract revision ${AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CONTRACT_REVISION}.`,
+      );
+    }
+    agentWorkflowResume = parseAgentWorkflowResumeFixture(value.agentWorkflowResume);
+  }
   let voiceInput: AidenRemoteVoiceInputFixture | undefined;
   if (value.voiceInput !== undefined) {
     if (contractRevision < AIDEN_REMOTE_VOICE_INPUT_CONTRACT_REVISION) {
@@ -9707,6 +9764,7 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
     ...(agentUsage ? { agentUsage } : {}),
     ...(agentWatchdog ? { agentWatchdog } : {}),
     ...(agentWorkflows ? { agentWorkflows } : {}),
+    ...(agentWorkflowResume ? { agentWorkflowResume } : {}),
   };
 }
 
@@ -10269,6 +10327,42 @@ function parseAgentWorkflowsFixture(value: unknown): AidenRemoteAgentWorkflowsFi
   }
   return {
     capability: AIDEN_REMOTE_AGENT_WORKFLOWS_CAPABILITIES[0],
+    agentRoster,
+  };
+}
+
+export interface AidenRemoteAgentWorkflowResumeFixture {
+  capability: (typeof AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES)[number];
+  agentRoster: AidenRemoteChatAgentRoster;
+}
+
+function parseAgentWorkflowResumeFixture(value: unknown): AidenRemoteAgentWorkflowResumeFixture {
+  const section = requiredFixtureRecord(value, "Agent workflow resume fixture", [
+    "capability",
+    "agentRoster",
+  ]);
+  if (section.capability !== AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES[0]) {
+    throw new Error("Agent workflow resume fixture must name agents:workflow-resume-v1.");
+  }
+  const agentRoster = parseAidenRemoteChatAgentRoster(
+    section.agentRoster,
+    "Agent workflow resume fixture roster",
+  );
+  if (
+    agentRoster.availability !== "ready" ||
+    !agentRoster.agents.some(
+      (agent) =>
+        agent.workflow !== undefined &&
+        agent.canResumeWorkflow === true &&
+        agent.milestones?.includes("stage_reused") === true,
+    )
+  ) {
+    throw new Error(
+      'Agent workflow resume fixture roster must be ready with at least one agent carrying workflow metadata, canResumeWorkflow: true, and the "stage_reused" milestone.',
+    );
+  }
+  return {
+    capability: AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES[0],
     agentRoster,
   };
 }

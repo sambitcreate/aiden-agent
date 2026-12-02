@@ -105,11 +105,15 @@ import { fenceAsData } from "../../../renderer/shared/agent-notices.js";
 import { MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS } from "../../../renderer/shared/subagent-escalations.js";
 import {
   subagentAcceptanceGatesEnabled,
+  subagentChildShellEnabled,
+  subagentChildWebEnabled,
+  subagentChildWriteEnabled,
   subagentCustomAgentsEnabled,
   subagentForkModeV2Enabled,
   subagentLspPrepassEnabled,
   subagentPipelinesEnabled,
   subagentStructuredOutputEnabled,
+  subagentWorkflowResumeEnabled,
   subagentWorkflowScriptsEnabled,
   subagentWorktreeEnabled,
 } from "./feature-flag.js";
@@ -120,19 +124,47 @@ import {
 import {
   effectiveWorkflowStageCapabilities,
   MAX_TOTAL_WORKFLOW_STAGES,
+  parseSubagentPipelineRequest,
   sanitizeWorkflowHandoffText,
   type SubagentPipelineRequest,
 } from "./workflow-lanes-core.js";
 import { MAX_WORKFLOW_SCRIPT_CHILD_CALLS } from "./workflow-script-ast.js";
-import type { WorkflowResourceTrustStore } from "./workflow-resources.js";
+import {
+  resolveWorkflowResource,
+  type WorkflowResourceTrustStore,
+} from "./workflow-resources.js";
 import type { LaunchWorkflowScriptProcess } from "./workflow-script-process.js";
 import {
   executeWorkflowScript,
   formatWorkflowScriptToolResult,
+  parseWorkflowScriptRequest,
   validateWorkflowScriptRequest,
   type WorkflowHostCommandResult,
   type WorkflowScriptRequest,
 } from "./workflow-script-orchestrator.js";
+import {
+  computeWorkflowDefinitionDigest,
+  computeWorkflowStepFingerprint,
+  sanitizeWorkflowDescriptorPayloadJson,
+  sanitizeWorkflowReplayStructuredJson,
+  sanitizeWorkflowReplaySummary,
+  WORKFLOW_RECORD_VERSION_V2,
+  WORKFLOW_RESUME_ERROR_CODES,
+  workflowHasUncompletedMutatingSteps,
+  WorkflowResumeError,
+  type WorkflowRunRecordV2,
+  type WorkflowRunStateV2,
+  type WorkflowStepCapabilitiesV2,
+  type WorkflowStepJournalEntryV2,
+} from "./workflow-reuse-core.js";
+import {
+  prepareWorkflowResumeV2,
+  readGitHeadSha,
+  type PreparedWorkflowResumeV2,
+  type WorkflowExpectedStepFingerprint,
+  type WorkflowProcessRegistry,
+  type WorkflowResumeStorePort,
+} from "./workflow-resume-service.js";
 import type { SubagentWorktreeManager } from "./subagent-worktree-manager.js";
 import {
   applyCustomAgentNarrowing,
@@ -364,6 +396,63 @@ export class SubagentTranscriptRecordings {
   }
 }
 
+function toCanonicalPipelineInput(pipeline: SubagentPipelineRequest): Record<string, unknown> {
+  return {
+    ...(pipeline.label !== undefined ? { label: pipeline.label } : {}),
+    context: pipeline.context,
+    ...(pipeline.forkMode !== undefined ? { forkMode: pipeline.forkMode } : {}),
+    concurrency: pipeline.concurrency,
+    failFast: pipeline.failFast,
+    isolation: pipeline.isolation,
+    ...(pipeline.capabilities !== undefined ? { capabilities: pipeline.capabilities } : {}),
+    lanes: pipeline.lanes.map((lane) => ({
+      laneId: lane.laneId,
+      ...(lane.label !== undefined ? { label: lane.label } : {}),
+      isolation: lane.isolation,
+      stages: lane.stages.map((stage) => ({
+        key: stage.key,
+        role: stage.role,
+        task: stage.task,
+        label: stage.label,
+        ...(stage.agent !== undefined ? { agent: stage.agent } : {}),
+        ...(stage.maxTurns !== undefined ? { maxTurns: stage.maxTurns } : {}),
+        ...(stage.capabilities !== undefined ? { capabilities: stage.capabilities } : {}),
+        ...(stage.model !== undefined ? { model: stage.model } : {}),
+        ...(stage.effort !== undefined ? { effort: stage.effort } : {}),
+        ...(stage.outputSchema !== undefined ? { outputSchema: stage.outputSchema } : {}),
+        ...(stage.acceptance !== undefined ? { acceptance: stage.acceptance } : {}),
+        handoff: stage.handoff,
+        ...(stage.blockOnVerdicts.length > 0 ? { blockOnVerdicts: [...stage.blockOnVerdicts] } : {}),
+      })),
+    })),
+  };
+}
+
+function toCanonicalWorkflowScriptInput(request: WorkflowScriptRequest): Record<string, unknown> {
+  return {
+    ...(request.kind === "resource" ? { resource: request.resource } : { script: request.script }),
+    ...(request.label !== undefined ? { label: request.label } : {}),
+    ...(Object.keys(request.args).length > 0 ? { args: request.args } : {}),
+    isolation: request.isolation,
+    ...(request.capabilities !== undefined ? { capabilities: request.capabilities } : {}),
+  };
+}
+
+function computeCanonicalWorkflowPayloadAndDigest(
+  kind: "pipeline" | "script" | "resource",
+  canonicalInput: Record<string, unknown>,
+  resourceFileDigest?: string,
+): { readonly sanitizedPayloadJson: string; readonly definitionDigest: string } {
+  const sanitizedPayloadJson = sanitizeWorkflowDescriptorPayloadJson(canonicalInput);
+  const sanitizedObj = JSON.parse(sanitizedPayloadJson) as unknown;
+  const definitionDigest = computeWorkflowDefinitionDigest({
+    kind,
+    payload: sanitizedObj,
+    ...(resourceFileDigest !== undefined ? { resourceFileDigest } : {}),
+  });
+  return { sanitizedPayloadJson, definitionDigest };
+}
+
 /** Wrap a child runner so each child's conversation is recorded and settled. */
 export function recordSubagentTranscripts(
   runChild: (input: RunSubagentChildInput) => Promise<SubagentTaskResult>,
@@ -504,6 +593,32 @@ export interface SubagentSupervisorInput {
   allowPipelines?: boolean;
   /** Allow sandboxed JS workflows & named resources (`action: "run_workflow" | "validate_workflow"`, Slice D2). */
   allowWorkflowScripts?: boolean;
+  /** Allow workflow resume & content-addressed step reuse (`action: "resume_workflow"` / `reuseFrom`, Slice D3). */
+  allowWorkflowResume?: boolean;
+  /** Optional V2 workflow store for persisting workflow runs, step journals, and atomic resume claims. */
+  workflowStore?: WorkflowResumeStorePort & {
+    upsertWorkflowRun(record: WorkflowRunRecordV2): Promise<WorkflowRunRecordV2 | null>;
+  };
+  /** Optional live process registry for observed OS exit proof prior to resume. */
+  workflowProcessRegistry?: WorkflowProcessRegistry;
+  /** Optional helper returning the workspace's live git HEAD SHA for step fingerprinting. */
+  readBaseGitHeadSha?: () => Promise<string | undefined>;
+  /** Optional worktree cleanliness & HEAD inspector for step reuse drift detection. */
+  inspectWorktree?: (
+    step: WorkflowStepJournalEntryV2,
+    workflow?: WorkflowRunRecordV2,
+  ) => Promise<{ readonly clean: boolean; readonly currentHeadSha?: string }>;
+  /** Persist a terminal reused stage snapshot with `"stage_reused"` milestone. */
+  persistReusedWorkflowStage?: (stage: {
+    readonly runId: string;
+    readonly groupId: string;
+    readonly childId: string;
+    readonly role: SubagentTaskRequest["role"];
+    readonly label: string;
+    readonly taskPreview: string;
+    readonly activity: string;
+    readonly workflowMeta: SubagentWorkflowMetaV1;
+  }) => Promise<void> | void;
   /** Digest-pinned trust store for project `.aiden/workflows/*.mjs` `runs.host` approvals. */
   workflowTrustStore?: WorkflowResourceTrustStore;
   /** Host-side shell executor for `runs.host` routed strictly through `SubagentShellGateV2`. */
@@ -1126,6 +1241,20 @@ export class SubagentSupervisor {
     }
   }
 
+  private allocateSafePrefixedId(prefix: string): string {
+    for (
+      let attempt = 0;
+      attempt < MAX_SUBAGENT_IDENTIFIER_ALLOCATION_ATTEMPTS;
+      attempt += 1
+    ) {
+      const candidate = `${prefix}-${this.randomUUID()}`;
+      if (isSafeSubagentIdentifier(candidate)) {
+        return candidate;
+      }
+    }
+    throw new Error(`Could not allocate a safe subagent identifier (${prefix}).`);
+  }
+
   private allocateSafeRunIdentity(): { runId: string; childId: string } {
     for (
       let attempt = 0;
@@ -1700,6 +1829,232 @@ export class SubagentSupervisor {
     return this.input.listCustomAgents();
   }
 
+  private currentLiveWorkflowCapabilities(): WorkflowStepCapabilitiesV2 {
+    const canRead = this.input.permission !== "none";
+    const canMutate = this.input.permission === "ask" || this.input.permission === "full";
+    return {
+      workspaceRead: canRead,
+      workspaceWrite: canMutate && subagentChildWriteEnabled(),
+      shell: canMutate && subagentChildShellEnabled(),
+      web: subagentChildWebEnabled(),
+      delegation: false,
+    };
+  }
+
+  /**
+   * Resume a persisted interrupted/failed/partial/stopped workflow (`action: "resume_workflow"`,
+   * Slice D3) through the non-negotiable 5-step pre-resume security gate.
+   */
+  async resumeWorkflow(workflowId: string, signal?: AbortSignal): Promise<string> {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error
+        ? signal.reason
+        : new Error("Parent generation cancelled.");
+    }
+    if (
+      this.timeLimit === "bot" ||
+      this.input.allowWorkflowResume === false ||
+      !subagentWorkflowResumeEnabled()
+    ) {
+      throw new Error('Subagent action "resume_workflow" is unavailable in this context.');
+    }
+    if (!this.input.workflowStore) {
+      throw new Error("Workflow resume requires V2 workflow persistence.");
+    }
+    const liveBaseGitHeadSha = await this.input.readBaseGitHeadSha?.().catch(() => undefined);
+    const storedWorkflow = await this.input.workflowStore.getWorkflowRun(workflowId);
+    let expectedSteps: readonly WorkflowExpectedStepFingerprint[] | undefined;
+    let parsedPipelineForResume: SubagentPipelineRequest | undefined;
+    let parsedScriptForResume: WorkflowScriptRequest | undefined;
+
+    // Only parse descriptor or resolve local workspace resources AFTER verifying exact
+    // same-(chatId, workspaceId) ownership so foreign workflowIds never leak existence or
+    // resource names before Gate 0a (`CROSS_SCOPE_REUSE_FORBIDDEN`).
+    if (
+      storedWorkflow &&
+      storedWorkflow.chatId === this.input.chatId &&
+      storedWorkflow.workspaceId === this.input.workspaceId
+    ) {
+      let rawStoredPayload: unknown;
+      try {
+        rawStoredPayload = JSON.parse(storedWorkflow.descriptor.sanitizedPayloadJson) as unknown;
+      } catch {
+        throw new WorkflowResumeError(
+          WORKFLOW_RESUME_ERROR_CODES.AUTHORITY_DENIED_ON_RESUME,
+          "Persisted workflow descriptor payload is malformed.",
+        );
+      }
+      if (storedWorkflow.descriptor.kind === "pipeline") {
+        parsedPipelineForResume = parseSubagentPipelineRequest(rawStoredPayload, {
+          allowPipelines: true,
+          allowExecution: false,
+          defaultExecution: "foreground",
+          allowStructuredOutput: this.input.allowStructuredOutput,
+          allowAcceptanceGates: this.input.allowAcceptanceGates,
+          allowCustomAgents: this.input.allowCustomAgents,
+          allowForkMode: this.input.allowForkMode,
+          allowWorkflowResume: true,
+        });
+        const { definitionDigest: recomputedDigest } = computeCanonicalWorkflowPayloadAndDigest(
+          "pipeline",
+          toCanonicalPipelineInput(parsedPipelineForResume),
+        );
+        if (recomputedDigest !== storedWorkflow.descriptor.definitionDigest) {
+          throw new WorkflowResumeError(
+            WORKFLOW_RESUME_ERROR_CODES.AUTHORITY_DENIED_ON_RESUME,
+            "Persisted pipeline descriptor does not match its recorded definitionDigest.",
+          );
+        }
+        expectedSteps = parsedPipelineForResume.lanes.flatMap((lane) =>
+          lane.stages.map((stage) => ({
+            laneId: lane.laneId,
+            stepKey: stage.key,
+            fingerprint: computeWorkflowStepFingerprint({
+              definitionDigest: recomputedDigest,
+              laneId: lane.laneId,
+              stepKey: stage.key,
+              canonicalParams: {
+                role: stage.role,
+                task: stage.task,
+                agent: stage.agent ?? null,
+                handoff: stage.handoff,
+                isolation: lane.isolation,
+              },
+              baseGitHeadSha: liveBaseGitHeadSha,
+            }),
+          })),
+        );
+      } else {
+        parsedScriptForResume = parseWorkflowScriptRequest(rawStoredPayload, {
+          allowWorkflowScripts: this.input.allowWorkflowScripts,
+          allowStructuredOutput: this.input.allowStructuredOutput,
+          allowAcceptanceGates: this.input.allowAcceptanceGates,
+          allowCustomAgents: this.input.allowCustomAgents,
+          allowWorkflowResume: true,
+        });
+        let liveResourceFileDigest: string | undefined;
+        if (storedWorkflow.descriptor.kind === "resource" && parsedScriptForResume.resource) {
+          const resolvedRes = await resolveWorkflowResource({
+            name: parsedScriptForResume.resource,
+            workspaceRoot: this.input.workspaceRoot,
+            trustStore: this.input.workflowTrustStore,
+          });
+          liveResourceFileDigest = resolvedRes.digest;
+        }
+        const { definitionDigest: recomputedDigest } = computeCanonicalWorkflowPayloadAndDigest(
+          storedWorkflow.descriptor.kind,
+          toCanonicalWorkflowScriptInput(parsedScriptForResume),
+          liveResourceFileDigest,
+        );
+        if (recomputedDigest !== storedWorkflow.descriptor.definitionDigest) {
+          if (storedWorkflow.descriptor.kind === "script") {
+            throw new WorkflowResumeError(
+              WORKFLOW_RESUME_ERROR_CODES.AUTHORITY_DENIED_ON_RESUME,
+              "Persisted script descriptor does not match its recorded definitionDigest.",
+            );
+          }
+          // Resource file on disk changed since the prior run: invalidate all cached steps so
+          // everything re-runs fresh against the edited `.aiden/workflows/*.mjs` resource.
+          expectedSteps = storedWorkflow.steps.map((step) => ({
+            laneId: step.laneId,
+            stepKey: step.stepKey,
+            fingerprint: "0".repeat(64),
+          }));
+        }
+      }
+    }
+
+    const prepared = await prepareWorkflowResumeV2({
+      store: this.input.workflowStore,
+      workflowId,
+      targetChatId: this.input.chatId,
+      targetWorkspaceId: this.input.workspaceId,
+      mode: "explicit_resume",
+      ownerId: this.input.generationId,
+      now: this.now,
+      processRegistry: this.input.workflowProcessRegistry,
+      ...(expectedSteps !== undefined ? { expectedSteps } : {}),
+      ...(liveBaseGitHeadSha !== undefined ? { expectedBaseGitHeadSha: liveBaseGitHeadSha } : {}),
+      inspectWorktree: this.input.inspectWorktree,
+      resolveLiveAuthority: async ({ workflow }) => {
+        if (this.input.permission === "none") {
+          return {
+            allowed: false,
+            reason: 'Live workspace permission is "none"; cannot resume workflow.',
+          };
+        }
+        const liveCaps = this.currentLiveWorkflowCapabilities();
+        const needsAskForRemaining =
+          this.input.permission === "ask" && workflowHasUncompletedMutatingSteps(workflow);
+        return {
+          allowed: true,
+          permittedCapabilities: liveCaps,
+          ...(needsAskForRemaining
+            ? {
+                requiresAskApprovalForRemainingSteps: true,
+                pendingApprovalReason:
+                  "Remaining workflow steps require fresh human approval before resuming.",
+              }
+            : {}),
+        };
+      },
+    });
+
+    try {
+      if (prepared.status === "needs_attention") {
+        return JSON.stringify(
+          {
+            status: "needs_attention",
+            workflowId: prepared.workflow.workflowId,
+            reusedSteps: prepared.reusedSteps.size,
+            reason: prepared.pendingApprovalReason,
+          },
+          null,
+          2,
+        );
+      }
+      if (prepared.workflow.descriptor.kind === "pipeline") {
+        const parsedPipeline =
+          parsedPipelineForResume ??
+          parseSubagentPipelineRequest(
+            JSON.parse(prepared.workflow.descriptor.sanitizedPayloadJson) as unknown,
+            {
+              allowPipelines: true,
+              allowExecution: false,
+              defaultExecution: "foreground",
+              allowStructuredOutput: this.input.allowStructuredOutput,
+              allowAcceptanceGates: this.input.allowAcceptanceGates,
+              allowCustomAgents: this.input.allowCustomAgents,
+              allowForkMode: this.input.allowForkMode,
+              allowWorkflowResume: true,
+            },
+          );
+        return await this.runPipeline(parsedPipeline, signal, {
+          reusedSteps: prepared.reusedSteps,
+          resumeChainDepth: prepared.nextResumeChainDepth,
+        });
+      }
+      const parsedWorkflow =
+        parsedScriptForResume ??
+        parseWorkflowScriptRequest(
+          JSON.parse(prepared.workflow.descriptor.sanitizedPayloadJson) as unknown,
+          {
+            allowWorkflowScripts: this.input.allowWorkflowScripts,
+            allowStructuredOutput: this.input.allowStructuredOutput,
+            allowAcceptanceGates: this.input.allowAcceptanceGates,
+            allowCustomAgents: this.input.allowCustomAgents,
+            allowWorkflowResume: true,
+          },
+        );
+      return await this.runWorkflow(parsedWorkflow, signal, {
+        reusedSteps: prepared.reusedSteps,
+        resumeChainDepth: prepared.nextResumeChainDepth,
+      });
+    } finally {
+      await prepared.releaseClaim().catch(() => undefined);
+    }
+  }
+
   /**
    * Execute a validated declarative multi-stage lane pipeline (Slice D1).
    * - Stage 0 fans out concurrently via ONE shared `SubagentTreeSchedulerV2` &
@@ -1712,6 +2067,10 @@ export class SubagentSupervisor {
   async runPipeline(
     pipeline: SubagentPipelineRequest,
     signal?: AbortSignal,
+    resumeOptions?: {
+      readonly reusedSteps?: ReadonlyMap<string, WorkflowStepJournalEntryV2>;
+      readonly resumeChainDepth?: number;
+    },
   ): Promise<string> {
     if (signal?.aborted) {
       throw signal.reason instanceof Error
@@ -1774,10 +2133,110 @@ export class SubagentSupervisor {
     const allowForkMode =
       (this.input.allowForkMode ?? true) && subagentForkModeV2Enabled();
 
-    const workflowId = `wf-${this.allocateSafeRunIdentity().runId}`;
-    const groupId = `group-${this.allocateSafeRunIdentity().runId}`;
-    const treeRootId = `tree-${this.allocateSafeRunIdentity().runId}`;
+    const workflowId = this.allocateSafePrefixedId("wf");
+    const groupId = this.allocateSafePrefixedId("group");
+    const treeRootId = this.allocateSafePrefixedId("tree");
     const startedAt = this.clock.start(this.now());
+    const baseGitHeadSha = await this.input.readBaseGitHeadSha?.().catch(() => undefined);
+    const { sanitizedPayloadJson: pipelinePayloadJson, definitionDigest: pipelineDefinitionDigest } =
+      computeCanonicalWorkflowPayloadAndDigest("pipeline", toCanonicalPipelineInput(pipeline));
+    let reusePreparation: PreparedWorkflowResumeV2 | undefined;
+    let activeReusedSteps = resumeOptions?.reusedSteps;
+    let effectiveResumeChainDepth = resumeOptions?.resumeChainDepth ?? 0;
+    if (!activeReusedSteps && pipeline.reuseFrom !== undefined) {
+      if (!this.input.workflowStore) {
+        throw new Error("Workflow step reuse requires V2 workflow persistence.");
+      }
+      const expectedSteps = pipeline.lanes.flatMap((lane) =>
+        lane.stages.map((stage) => ({
+          laneId: lane.laneId,
+          stepKey: stage.key,
+          fingerprint: computeWorkflowStepFingerprint({
+            definitionDigest: pipelineDefinitionDigest,
+            laneId: lane.laneId,
+            stepKey: stage.key,
+            canonicalParams: {
+              role: stage.role,
+              task: stage.task,
+              agent: stage.agent ?? null,
+              handoff: stage.handoff,
+              isolation: lane.isolation,
+            },
+            baseGitHeadSha,
+          }),
+        })),
+      );
+      reusePreparation = await prepareWorkflowResumeV2({
+        store: this.input.workflowStore,
+        workflowId: pipeline.reuseFrom,
+        targetChatId: this.input.chatId,
+        targetWorkspaceId: this.input.workspaceId,
+        mode: "reuse_from",
+        ownerId: this.input.generationId,
+        now: this.now,
+        processRegistry: this.input.workflowProcessRegistry,
+        expectedSteps,
+        inspectWorktree: this.input.inspectWorktree,
+        resolveLiveAuthority: async () => {
+          if (this.input.permission === "none") {
+            return {
+              allowed: false,
+              reason: 'Live workspace permission is "none"; cannot reuse workflow steps.',
+            };
+          }
+          return {
+            allowed: true,
+            permittedCapabilities: this.currentLiveWorkflowCapabilities(),
+          };
+        },
+      });
+      activeReusedSteps = reusePreparation.reusedSteps;
+      effectiveResumeChainDepth = reusePreparation.nextResumeChainDepth;
+    }
+    const persistedStepsByKey = new Map<string, WorkflowStepJournalEntryV2>();
+    const pipelineDescriptor = {
+      version: WORKFLOW_RECORD_VERSION_V2,
+      kind: "pipeline" as const,
+      definitionDigest: pipelineDefinitionDigest,
+      ...(pipeline.label !== undefined ? { label: pipeline.label } : {}),
+      isolation: pipeline.isolation,
+      sanitizedPayloadJson: pipelinePayloadJson,
+      reusableAuthority: false as const,
+    };
+    let pipelinePersistChain: Promise<void> = Promise.resolve();
+    const enqueuePipelineWorkflowUpsert = (
+      state: WorkflowRunStateV2,
+      options?: { readonly finishedAt?: number; readonly autoResumeEligible?: boolean },
+    ): Promise<void> => {
+      const store = this.input.workflowStore;
+      if (!store) return Promise.resolve();
+      const timestamp = options?.finishedAt ?? this.now();
+      const snapshotSteps = [...persistedStepsByKey.values()].slice(0, 64);
+      pipelinePersistChain = pipelinePersistChain
+        .then(() =>
+          store.upsertWorkflowRun({
+            version: WORKFLOW_RECORD_VERSION_V2,
+            workflowId,
+            chatId: this.input.chatId,
+            workspaceId: this.input.workspaceId,
+            state,
+            createdAt: startedAt,
+            updatedAt: timestamp,
+            ...(options?.finishedAt !== undefined ? { finishedAt: options.finishedAt } : {}),
+            ...(pipeline.reuseFrom !== undefined
+              ? { resumedFromWorkflowId: pipeline.reuseFrom }
+              : {}),
+            resumeChainDepth: effectiveResumeChainDepth,
+            autoResumeEligible: options?.autoResumeEligible ?? state === "running",
+            descriptor: pipelineDescriptor,
+            steps: snapshotSteps,
+          }),
+        )
+        .then(() => undefined)
+        .catch(() => undefined);
+      return pipelinePersistChain;
+    };
+    await enqueuePipelineWorkflowUpsert("running", { autoResumeEligible: true });
     const remainingWallTimeMs = Math.floor(
       this.treeDeadlineMs - Math.max(0, this.now() - startedAt),
     );
@@ -2315,24 +2774,125 @@ export class SubagentSupervisor {
             },
           };
         },
-        onStageSettled: async ({ runId, result, workflowMeta, milestone, worktreeSummary }) => {
+        onStageSettled: async ({
+          runId,
+          lane,
+          stage,
+          stageIndex,
+          result,
+          workflowMeta,
+          milestone,
+          worktreeSummary,
+          worktreeHeadSha,
+        }) => {
           const entry = preparedByRunId.get(runId);
-          if (!entry) return;
-          preparedByRunId.delete(runId);
-          entry.prepared.updateWorkflowProgress?.({
-            workflowMeta,
-            milestone,
-            ...(worktreeSummary ? { worktreeSummary } : {}),
-          });
-          const disposition = await entry.prepared.complete(result);
-          if (disposition !== "stopped") {
-            this.finishRun(runId, result);
+          if (entry) {
+            preparedByRunId.delete(runId);
+            entry.prepared.updateWorkflowProgress?.({
+              workflowMeta,
+              milestone,
+              ...(worktreeSummary ? { worktreeSummary } : {}),
+            });
+            const disposition = await entry.prepared.complete(result);
+            if (disposition !== "stopped") {
+              this.finishRun(runId, result);
+            }
+            await this.input.projector?.flush();
           }
-          await this.input.projector?.flush();
+          if (this.input.workflowStore) {
+            const effCaps = effectiveWorkflowStageCapabilities(
+              stage.role,
+              pipeline.capabilities,
+              stage.capabilities,
+            );
+            const fp = computeWorkflowStepFingerprint({
+              definitionDigest: pipelineDefinitionDigest,
+              laneId: lane.laneId,
+              stepKey: stage.key,
+              canonicalParams: {
+                role: stage.role,
+                task: stage.task,
+                agent: stage.agent ?? null,
+                handoff: stage.handoff,
+                isolation: lane.isolation,
+              },
+              baseGitHeadSha,
+            });
+            const acceptanceStatus = result.acceptanceStatus;
+            const acceptanceRequired = acceptanceStatus !== undefined;
+            const acceptanceOutcome =
+              acceptanceStatus === "accepted"
+                ? ("passed" as const)
+                : acceptanceStatus === "rejected"
+                  ? ("rejected" as const)
+                  : acceptanceStatus === "pending" || acceptanceStatus === "pending_review"
+                    ? ("pending" as const)
+                    : ("not_required" as const);
+            const replaySummary = sanitizeWorkflowReplaySummary(result.summary);
+            const replayStructuredOutputJson =
+              result.structuredOutput !== undefined
+                ? sanitizeWorkflowReplayStructuredJson(result.structuredOutput)
+                : undefined;
+            persistedStepsByKey.set(`${lane.laneId}::${stage.key}`, {
+              stepKey: stage.key,
+              laneId: lane.laneId,
+              stageIndex,
+              runId,
+              role: stage.role,
+              fingerprint: fp,
+              outcome:
+                milestone === "stage_completed"
+                  ? "completed"
+                  : result.status === "interrupted"
+                    ? "interrupted"
+                    : "failed",
+              acceptanceRequired,
+              acceptanceOutcome,
+              requiredCapabilities: {
+                workspaceRead: effCaps.workspaceRead,
+                workspaceWrite: Boolean(effCaps.workspaceWrite),
+                shell: Boolean(effCaps.shell),
+                web: effCaps.web,
+                delegation: Boolean(effCaps.delegate),
+              },
+              ...(baseGitHeadSha !== undefined ? { baseGitHeadSha } : {}),
+              ...(worktreeHeadSha !== undefined ? { worktreeHeadSha } : {}),
+              ...(replaySummary !== undefined && replaySummary.length > 0 ? { replaySummary } : {}),
+              ...(replayStructuredOutputJson !== undefined ? { replayStructuredOutputJson } : {}),
+              recordedAt: this.now(),
+            });
+            await enqueuePipelineWorkflowUpsert("running", { autoResumeEligible: true });
+          }
         },
         onLaneWorktreeFinalized: async ({ ownerRunId, summary }) => {
           await this.input.finalizeLaneWorktreeSummary?.(ownerRunId, summary);
         },
+        onStageReused: async ({ runId, lane, stage, stageIndex, reusedEntry, workflowMeta }) => {
+          const safePreview =
+            sanitizeWorkflowHandoffText(stage.task)
+              .slice(0, 240)
+              .replace(/[\r\n]+/gu, " ")
+              .trim() || stage.label;
+          await this.input.persistReusedWorkflowStage?.({
+            runId,
+            groupId,
+            childId: this.allocateSafeRunIdentity().childId,
+            role: stage.role,
+            label: stage.label,
+            taskPreview: safePreview,
+            activity: `Reused verified stage "${stage.key}"`,
+            workflowMeta,
+          });
+          persistedStepsByKey.set(`${lane.laneId}::${stage.key}`, {
+            ...reusedEntry,
+            laneId: lane.laneId,
+            stepKey: stage.key,
+            stageIndex,
+            runId,
+          });
+          await enqueuePipelineWorkflowUpsert("running", { autoResumeEligible: true });
+        },
+        reusedSteps: activeReusedSteps,
         onStageSkipped: async ({ runId, stage, skipReason, workflowMeta }) => {
           const safePreview =
             sanitizeWorkflowHandoffText(stage.task)
@@ -2373,8 +2933,97 @@ export class SubagentSupervisor {
         this.treeBudgetExhausted = true;
       }
 
+      if (this.input.workflowStore) {
+        const finishedAt = this.now();
+        for (const lane of pipelineResult.lanes) {
+          const laneSpec = pipeline.lanes.find((l) => l.laneId === lane.laneId);
+          for (const stageRec of lane.stages) {
+            const compositeKey = `${lane.laneId}::${stageRec.stageKey}`;
+            if (stageRec.reused || persistedStepsByKey.has(compositeKey)) continue;
+            const stageSpec = laneSpec?.stages.find((s) => s.key === stageRec.stageKey);
+            const effCaps = effectiveWorkflowStageCapabilities(
+              stageRec.role,
+              pipeline.capabilities,
+              stageSpec?.capabilities,
+            );
+            const fp = computeWorkflowStepFingerprint({
+              definitionDigest: pipelineDefinitionDigest,
+              laneId: lane.laneId,
+              stepKey: stageRec.stageKey,
+              canonicalParams: {
+                role: stageRec.role,
+                task: stageSpec?.task ?? stageRec.label,
+                agent: stageSpec?.agent ?? null,
+                handoff: stageSpec?.handoff ?? "none",
+                isolation: lane.isolation,
+              },
+              baseGitHeadSha,
+            });
+            const acceptanceStatus = stageRec.result?.acceptanceStatus;
+            const acceptanceRequired = acceptanceStatus !== undefined;
+            const acceptanceOutcome =
+              acceptanceStatus === "accepted"
+                ? ("passed" as const)
+                : acceptanceStatus === "rejected"
+                  ? ("rejected" as const)
+                  : acceptanceStatus === "pending" || acceptanceStatus === "pending_review"
+                    ? ("pending" as const)
+                    : ("not_required" as const);
+            const replaySummary =
+              stageRec.result?.summary !== undefined
+                ? sanitizeWorkflowReplaySummary(stageRec.result.summary)
+                : undefined;
+            const replayStructuredOutputJson =
+              stageRec.result?.structuredOutput !== undefined
+                ? sanitizeWorkflowReplayStructuredJson(stageRec.result.structuredOutput)
+                : undefined;
+            persistedStepsByKey.set(compositeKey, {
+              stepKey: stageRec.stageKey,
+              laneId: lane.laneId,
+              stageIndex: stageRec.stageIndex,
+              runId: stageRec.runId,
+              role: stageRec.role,
+              fingerprint: fp,
+              outcome: stageRec.status,
+              acceptanceRequired,
+              acceptanceOutcome,
+              requiredCapabilities: {
+                workspaceRead: effCaps.workspaceRead,
+                workspaceWrite: Boolean(effCaps.workspaceWrite),
+                shell: Boolean(effCaps.shell),
+                web: effCaps.web,
+                delegation: Boolean(effCaps.delegate),
+              },
+              ...(baseGitHeadSha !== undefined ? { baseGitHeadSha } : {}),
+              ...(stageRec.worktreeHeadSha !== undefined
+                ? { worktreeHeadSha: stageRec.worktreeHeadSha }
+                : {}),
+              ...(replaySummary !== undefined && replaySummary.length > 0 ? { replaySummary } : {}),
+              ...(replayStructuredOutputJson !== undefined ? { replayStructuredOutputJson } : {}),
+              recordedAt: finishedAt,
+            });
+          }
+        }
+        const finalState: WorkflowRunStateV2 = signal?.aborted
+          ? "stopped"
+          : pipelineResult.status === "blocked"
+            ? "failed"
+            : pipelineResult.status;
+        await enqueuePipelineWorkflowUpsert(finalState, {
+          finishedAt,
+          autoResumeEligible: !signal?.aborted && finalState === "interrupted",
+        });
+      }
+
       return formatWorkflowPipelineToolResult(pipelineResult);
+    } catch (error) {
+      await enqueuePipelineWorkflowUpsert(signal?.aborted ? "stopped" : "failed", {
+        finishedAt: this.now(),
+        autoResumeEligible: false,
+      });
+      throw error;
     } finally {
+      await reusePreparation?.releaseClaim().catch(() => undefined);
       // Clean up any prepared stage that never reached onStageSettled.
       for (const [runId, entry] of preparedByRunId) {
         if (entry.hasOverflowSidecar && this.input.forkOverflowProfileRoot) {
@@ -2424,6 +3073,10 @@ export class SubagentSupervisor {
   async runWorkflow(
     request: WorkflowScriptRequest,
     signal?: AbortSignal,
+    resumeOptions?: {
+      readonly reusedSteps?: ReadonlyMap<string, WorkflowStepJournalEntryV2>;
+      readonly resumeChainDepth?: number;
+    },
   ): Promise<string> {
     if (signal?.aborted) {
       throw signal.reason instanceof Error
@@ -2477,10 +3130,105 @@ export class SubagentSupervisor {
     const allowCustomAgents =
       (this.input.allowCustomAgents ?? true) && subagentCustomAgentsEnabled();
 
-    const workflowId = `wf-${this.allocateSafeRunIdentity().runId}`;
-    const groupId = `group-${this.allocateSafeRunIdentity().runId}`;
-    const treeRootId = `tree-${this.allocateSafeRunIdentity().runId}`;
+    const workflowId = this.allocateSafePrefixedId("wf");
+    const groupId = this.allocateSafePrefixedId("group");
+    const treeRootId = this.allocateSafePrefixedId("tree");
     const startedAt = this.clock.start(this.now());
+    const baseGitHeadSha = await this.input.readBaseGitHeadSha?.().catch(() => undefined);
+    let liveResourceFileDigest: string | undefined;
+    if (request.kind === "resource" && request.resource) {
+      const resolvedResource = await resolveWorkflowResource({
+        name: request.resource,
+        workspaceRoot: this.input.workspaceRoot,
+        trustStore: this.input.workflowTrustStore,
+      }).catch(() => undefined);
+      liveResourceFileDigest = resolvedResource?.digest;
+    }
+    const { sanitizedPayloadJson: scriptPayloadJson, definitionDigest: scriptDefinitionDigest } =
+      computeCanonicalWorkflowPayloadAndDigest(
+        request.kind === "resource" ? "resource" : "script",
+        toCanonicalWorkflowScriptInput(request),
+        liveResourceFileDigest,
+      );
+    let scriptReusePreparation: PreparedWorkflowResumeV2 | undefined;
+    let activeScriptReusedSteps = resumeOptions?.reusedSteps;
+    let effectiveScriptResumeDepth = resumeOptions?.resumeChainDepth ?? 0;
+    if (!activeScriptReusedSteps && request.reuseFrom !== undefined) {
+      if (!this.input.workflowStore) {
+        throw new Error("Workflow step reuse requires V2 workflow persistence.");
+      }
+      scriptReusePreparation = await prepareWorkflowResumeV2({
+        store: this.input.workflowStore,
+        workflowId: request.reuseFrom,
+        targetChatId: this.input.chatId,
+        targetWorkspaceId: this.input.workspaceId,
+        mode: "reuse_from",
+        ownerId: this.input.generationId,
+        now: this.now,
+        processRegistry: this.input.workflowProcessRegistry,
+        ...(baseGitHeadSha !== undefined ? { expectedBaseGitHeadSha: baseGitHeadSha } : {}),
+        inspectWorktree: this.input.inspectWorktree,
+        resolveLiveAuthority: async () => {
+          if (this.input.permission === "none") {
+            return {
+              allowed: false,
+              reason: 'Live workspace permission is "none"; cannot reuse workflow.',
+            };
+          }
+          return {
+            allowed: true,
+            permittedCapabilities: this.currentLiveWorkflowCapabilities(),
+          };
+        },
+      });
+      activeScriptReusedSteps = scriptReusePreparation.reusedSteps;
+      effectiveScriptResumeDepth = scriptReusePreparation.nextResumeChainDepth;
+    }
+    const scriptPersistedStepsByKey = new Map<string, WorkflowStepJournalEntryV2>();
+    const scriptDescriptor = {
+      version: WORKFLOW_RECORD_VERSION_V2,
+      kind: request.kind === "resource" ? ("resource" as const) : ("script" as const),
+      definitionDigest: scriptDefinitionDigest,
+      ...(request.resource !== undefined ? { resourceName: request.resource } : {}),
+      ...(request.label !== undefined ? { label: request.label } : {}),
+      isolation: request.isolation,
+      sanitizedPayloadJson: scriptPayloadJson,
+      reusableAuthority: false as const,
+    };
+    let scriptPersistChain: Promise<void> = Promise.resolve();
+    const enqueueScriptWorkflowUpsert = (
+      state: WorkflowRunStateV2,
+      options?: { readonly finishedAt?: number; readonly autoResumeEligible?: boolean },
+    ): Promise<void> => {
+      const store = this.input.workflowStore;
+      if (!store) return Promise.resolve();
+      const timestamp = options?.finishedAt ?? this.now();
+      const snapshotSteps = [...scriptPersistedStepsByKey.values()].slice(0, 64);
+      scriptPersistChain = scriptPersistChain
+        .then(() =>
+          store.upsertWorkflowRun({
+            version: WORKFLOW_RECORD_VERSION_V2,
+            workflowId,
+            chatId: this.input.chatId,
+            workspaceId: this.input.workspaceId,
+            state,
+            createdAt: startedAt,
+            updatedAt: timestamp,
+            ...(options?.finishedAt !== undefined ? { finishedAt: options.finishedAt } : {}),
+            ...(request.reuseFrom !== undefined
+              ? { resumedFromWorkflowId: request.reuseFrom }
+              : {}),
+            resumeChainDepth: effectiveScriptResumeDepth,
+            autoResumeEligible: options?.autoResumeEligible ?? state === "running",
+            descriptor: scriptDescriptor,
+            steps: snapshotSteps,
+          }),
+        )
+        .then(() => undefined)
+        .catch(() => undefined);
+      return scriptPersistChain;
+    };
+    await enqueueScriptWorkflowUpsert("running", { autoResumeEligible: true });
     const remainingWallTimeMs = Math.floor(
       this.treeDeadlineMs - Math.max(0, this.now() - startedAt),
     );
@@ -2677,6 +3425,7 @@ export class SubagentSupervisor {
         wallTimeoutMs: remainingWallTimeMs,
         launchProcess: this.input.launchWorkflowScriptProcess,
         bundlePath: this.input.workflowScriptBundlePath,
+        processRegistry: this.input.workflowProcessRegistry,
         signal: combinedSignal,
         runHostCommand: wrappedHostCommand,
         runChildCall: async ({ workflowId: wfId, workflowLabel, callIndex, call, signal: callSignal }) => {
@@ -2684,6 +3433,83 @@ export class SubagentSupervisor {
             await this.input.worktreeManager.validateAllocatedWorktree(
               laneWorktree.effectiveWorkspace,
             );
+          }
+
+          const stepStageIndex = Math.min(
+            MAX_SUBAGENT_WORKFLOW_STAGES_PER_LANE - 1,
+            Math.max(0, callIndex),
+          );
+          const scriptStepFingerprint = computeWorkflowStepFingerprint({
+            definitionDigest: scriptDefinitionDigest,
+            laneId: "script",
+            stepKey: call.key,
+            canonicalParams: {
+              role: call.role,
+              task: call.task,
+              agent: call.agent ?? null,
+              isolation: request.isolation,
+            },
+            baseGitHeadSha,
+          });
+          const reusedScriptEntry = activeScriptReusedSteps?.get(`script::${call.key}`);
+          if (reusedScriptEntry && reusedScriptEntry.fingerprint === scriptStepFingerprint) {
+            const reusedIdentity = this.allocateSafeRunIdentity();
+            let reusedStructuredOutput: unknown;
+            if (reusedScriptEntry.replayStructuredOutputJson !== undefined) {
+              try {
+                reusedStructuredOutput = JSON.parse(reusedScriptEntry.replayStructuredOutputJson);
+              } catch {
+                reusedStructuredOutput = undefined;
+              }
+            }
+            const reusedResult: SubagentTaskResult = {
+              role: call.role,
+              label: call.label,
+              status: "completed",
+              summary: reusedScriptEntry.replaySummary ?? "",
+              ...(reusedStructuredOutput !== undefined
+                ? { structuredOutput: reusedStructuredOutput }
+                : {}),
+              ...(reusedScriptEntry.acceptanceOutcome === "passed"
+                ? { acceptanceStatus: "accepted" as const }
+                : {}),
+            };
+            const reusedWorkflowMeta: SubagentWorkflowMetaV1 = {
+              workflowId: wfId,
+              ...(workflowLabel !== undefined ? { workflowLabel } : {}),
+              laneId: "script",
+              laneLabel: workflowLabel ?? "Workflow",
+              laneIndex: 0,
+              stageKey: call.key,
+              stageIndex: stepStageIndex,
+              stageCount: Math.max(stepStageIndex + 1, 1),
+              laneStatus: "completed",
+              isolation: effectiveIsolation,
+            };
+            const safePreview =
+              sanitizeWorkflowHandoffText(call.task)
+                .slice(0, 240)
+                .replace(/[\r\n]+/gu, " ")
+                .trim() || call.label;
+            await this.input.persistReusedWorkflowStage?.({
+              runId: reusedIdentity.runId,
+              groupId,
+              childId: reusedIdentity.childId,
+              role: call.role,
+              label: call.label,
+              taskPreview: safePreview,
+              activity: `Reused verified stage "${call.key}"`,
+              workflowMeta: reusedWorkflowMeta,
+            });
+            scriptPersistedStepsByKey.set(`script::${call.key}`, {
+              ...reusedScriptEntry,
+              laneId: "script",
+              stepKey: call.key,
+              stageIndex: stepStageIndex,
+              runId: reusedIdentity.runId,
+            });
+            await enqueueScriptWorkflowUpsert("running", { autoResumeEligible: true });
+            return { runId: reusedIdentity.runId, result: reusedResult };
           }
 
           const baseTask: SubagentTaskRequest = {
@@ -3168,6 +3994,65 @@ export class SubagentSupervisor {
               this.finishRun(identity.runId, settledResult);
             }
             await this.input.projector?.flush();
+            if (this.input.workflowStore) {
+              const stepWorktreeHeadSha =
+                laneWorktree &&
+                effectiveIsolation === "lane-worktree" &&
+                laneWorktree.effectiveWorkspace.folderPath
+                  ? await readGitHeadSha(laneWorktree.effectiveWorkspace.folderPath).catch(
+                      () => undefined,
+                    )
+                  : undefined;
+              const acceptanceStatus = settledResult.acceptanceStatus;
+              const acceptanceRequired = acceptanceStatus !== undefined;
+              const acceptanceOutcome =
+                acceptanceStatus === "accepted"
+                  ? ("passed" as const)
+                  : acceptanceStatus === "rejected"
+                    ? ("rejected" as const)
+                    : acceptanceStatus === "pending" || acceptanceStatus === "pending_review"
+                      ? ("pending" as const)
+                      : ("not_required" as const);
+              const replaySummary = sanitizeWorkflowReplaySummary(settledResult.summary);
+              const replayStructuredOutputJson =
+                settledResult.structuredOutput !== undefined
+                  ? sanitizeWorkflowReplayStructuredJson(settledResult.structuredOutput)
+                  : undefined;
+              const effCaps = effectiveWorkflowStageCapabilities(
+                call.role,
+                request.capabilities,
+                call.capabilitiesOmitted ? undefined : call.capabilities,
+              );
+              scriptPersistedStepsByKey.set(`script::${call.key}`, {
+                stepKey: call.key,
+                laneId: "script",
+                stageIndex: stepStageIndex,
+                runId: identity.runId,
+                role: call.role,
+                fingerprint: scriptStepFingerprint,
+                outcome:
+                  terminalLaneStatus === "completed"
+                    ? "completed"
+                    : settledResult.status === "interrupted"
+                      ? "interrupted"
+                      : "failed",
+                acceptanceRequired,
+                acceptanceOutcome,
+                requiredCapabilities: {
+                  workspaceRead: effCaps.workspaceRead,
+                  workspaceWrite: Boolean(effCaps.workspaceWrite),
+                  shell: Boolean(effCaps.shell),
+                  web: effCaps.web,
+                  delegation: Boolean(effCaps.delegate),
+                },
+                ...(baseGitHeadSha !== undefined ? { baseGitHeadSha } : {}),
+                ...(stepWorktreeHeadSha !== undefined ? { worktreeHeadSha: stepWorktreeHeadSha } : {}),
+                ...(replaySummary !== undefined && replaySummary.length > 0 ? { replaySummary } : {}),
+                ...(replayStructuredOutputJson !== undefined ? { replayStructuredOutputJson } : {}),
+                recordedAt: this.now(),
+              });
+              await enqueueScriptWorkflowUpsert("running", { autoResumeEligible: true });
+            }
             return { runId: identity.runId, result: settledResult };
           } finally {
             if (!settled) {
@@ -3179,8 +4064,30 @@ export class SubagentSupervisor {
         },
       });
 
+      if (this.input.workflowStore) {
+        const finishedAt = this.now();
+        const finalState: WorkflowRunStateV2 = signal?.aborted
+          ? "stopped"
+          : executionResult.status === "completed"
+            ? "completed"
+            : executionResult.status === "interrupted"
+              ? "interrupted"
+              : "failed";
+        await enqueueScriptWorkflowUpsert(finalState, {
+          finishedAt,
+          autoResumeEligible: !signal?.aborted && finalState === "interrupted",
+        });
+      }
+
       return formatWorkflowScriptToolResult(executionResult);
+    } catch (error) {
+      await enqueueScriptWorkflowUpsert(signal?.aborted ? "stopped" : "failed", {
+        finishedAt: this.now(),
+        autoResumeEligible: false,
+      });
+      throw error;
     } finally {
+      await scriptReusePreparation?.releaseClaim().catch(() => undefined);
       this.liveBatchStops.delete(stopForGuidance);
       if (laneWorktree && laneWorktreeOwnerRunId && this.input.worktreeManager) {
         if (!usedLaneWorktree) {

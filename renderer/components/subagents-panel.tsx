@@ -98,6 +98,8 @@ export interface SubagentsPanelProps {
   onSteerRun?: (run: SubagentRunSnapshot, instruction: string) => Promise<void> | void;
   onDetachRun?: (run: SubagentRunSnapshot) => Promise<void> | void;
   onRetryRun?: (run: SubagentRunSnapshot) => Promise<void> | void;
+  onResumeWorkflow?: (workflowId: string) => Promise<void> | void;
+  resumingWorkflowIds?: readonly string[];
   onDiscardWorktree?: (run: SubagentRunSnapshot) => Promise<void> | void;
   onReadWorktreeDiff?: (
     run: SubagentRunSnapshot,
@@ -221,6 +223,8 @@ function OwnedSubagentsPanel({
   onSteerRun,
   onDetachRun,
   onRetryRun,
+  onResumeWorkflow,
+  resumingWorkflowIds = [],
   onDiscardWorktree,
   onReadWorktreeDiff,
   pendingEscalations = [],
@@ -265,6 +269,10 @@ function OwnedSubagentsPanel({
   const detailSnapshot = matchingDetailSnapshot(selectedRun, selectedRunSnapshot);
   const hasActiveRuns = splitSubagentRunViews(runs).active.length > 0;
   const stopPendingRunIdSet = React.useMemo(() => new Set(stopPendingRunIds), [stopPendingRunIds]);
+  const resumingWorkflowIdSet = React.useMemo(
+    () => new Set(resumingWorkflowIds),
+    [resumingWorkflowIds],
+  );
   const presentationByRunId = React.useMemo(
     () =>
       new Map<string, SubagentRunPresentation>(
@@ -627,6 +635,8 @@ function OwnedSubagentsPanel({
             runs={runs}
             selectedRunId={selection}
             onSelect={selectRun}
+            onResumeWorkflow={onResumeWorkflow}
+            resumingWorkflowIds={resumingWorkflowIdSet}
             presentationByRunId={presentationByRunId}
             contextUsageByRunId={activeContextUsage}
             className="flex-1"
@@ -638,6 +648,8 @@ function OwnedSubagentsPanel({
             runs={runs}
             selectedRunId={selection}
             onSelect={selectRun}
+            onResumeWorkflow={onResumeWorkflow}
+            resumingWorkflowIds={resumingWorkflowIdSet}
             presentationByRunId={presentationByRunId}
             contextUsageByRunId={activeContextUsage}
             className="max-h-44 shrink-0 border-b border-separator"

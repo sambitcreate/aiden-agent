@@ -1562,6 +1562,48 @@
         }
       }
     },
+    "/chats/{chatId}/workflows/{workflowId}/resume": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "post": {
+        "operationId": "resumeChatWorkflow",
+        "description": "Contract revision 80 (agents:workflow-resume-v1): resume an interrupted, failed, partial, or stopped workflow addressed solely by projection-minted opaque public workflowId scoped to chatId, running the host's non-negotiable 5-step pre-resume gate, then return the refreshed agent roster. Requires chat:write, agents:read, agents:workflows-v1, and negotiated agents:workflow-resume-v1.",
+        "x-aiden-archived-access": "mutation_blocked",
+        "x-aiden-capability": "chat:write",
+        "x-aiden-capabilities": [
+          "chat:write",
+          "agents:read",
+          "agents:workflows-v1",
+          "agents:workflow-resume-v1"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ChatId"
+          },
+          {
+            "$ref": "#/components/parameters/WorkflowId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Refreshed chat agent roster",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAgentRoster"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/chats/{chatId}/agents/{agentId}/discard-worktree": {
       "parameters": [
         {
@@ -9893,6 +9935,18 @@
           "pattern": "^[A-Za-z0-9._:-]+$"
         }
       },
+      "WorkflowId": {
+        "name": "workflowId",
+        "in": "path",
+        "required": true,
+        "description": "Projection-minted opaque public workflow identity from a ChatAgent workflow summary.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._:-]+$"
+        }
+      },
       "BotId": {
         "name": "botId",
         "in": "path",
@@ -10571,7 +10625,8 @@
                 "agents:custom-v1",
                 "agents:usage-v1",
                 "agents:watchdog-v1",
-                "agents:workflows-v1"
+                "agents:workflows-v1",
+                "agents:workflow-resume-v1"
               ]
             },
             "uniqueItems": true
@@ -10644,7 +10699,8 @@
                 "agents:custom-v1",
                 "agents:usage-v1",
                 "agents:watchdog-v1",
-                "agents:workflows-v1"
+                "agents:workflows-v1",
+                "agents:workflow-resume-v1"
               ]
             },
             "uniqueItems": true
@@ -10820,7 +10876,8 @@
                 "agents:custom-v1",
                 "agents:usage-v1",
                 "agents:watchdog-v1",
-                "agents:workflows-v1"
+                "agents:workflows-v1",
+                "agents:workflow-resume-v1"
               ]
             },
             "uniqueItems": true
@@ -10902,7 +10959,8 @@
                 "agents:custom-v1",
                 "agents:usage-v1",
                 "agents:watchdog-v1",
-                "agents:workflows-v1"
+                "agents:workflows-v1",
+                "agents:workflow-resume-v1"
               ]
             },
             "uniqueItems": true
@@ -14979,7 +15037,8 @@
                 "workflow_started",
                 "stage_completed",
                 "lane_blocked",
-                "stage_skipped"
+                "stage_skipped",
+                "stage_reused"
               ]
             },
             "uniqueItems": true
@@ -15182,6 +15241,10 @@
               }
             },
             "description": "Contract revision 79 (agents:workflows-v1): closed declarative workflow lane/stage progress metadata for the delegated agent. Emitted only when the device holds both agents:read and agents:workflows-v1. Never carries handoff text, prompts, outputSchema, file paths, or skipReason free text."
+          },
+          "canResumeWorkflow": {
+            "type": "boolean",
+            "description": "Contract revision 80 (agents:workflow-resume-v1): true when the workflow owning this stage may be resumed explicitly via POST /chats/{chatId}/workflows/{workflowId}/resume. Emitted only when the device holds agents:read, agents:workflows-v1, and agents:workflow-resume-v1."
           }
         },
         "allOf": [

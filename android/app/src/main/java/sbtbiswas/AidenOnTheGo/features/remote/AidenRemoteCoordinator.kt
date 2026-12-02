@@ -304,6 +304,20 @@ internal suspend fun aidenRequestAgentsWorkflowsV1(
     client, stillCurrent
 )
 
+/**
+ * Revision 80: `agents:workflow-resume-v1`, asked for alone when the host offers it so paired phones
+ * can display `"stage_reused"` milestones, `canResumeWorkflow`, and call `/workflows/{workflowId}/resume`.
+ */
+internal suspend fun aidenRequestAgentsWorkflowResumeV1(
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_WORKFLOW_RESUME_V1, server, installation)) {
+        listOf(AidenRemoteCapability.AGENTS_WORKFLOW_RESUME_V1)
+    } else emptyList(),
+    client, stillCurrent
+)
+
 internal fun aidenShouldRequestBotAccessRequests(server: AidenServer, installation: AidenInstallation): Boolean =
     aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_ACCESS_REQUESTS, server, installation)
 
@@ -1040,6 +1054,7 @@ class AidenRemoteCoordinator(
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsUsageV1)
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsWatchdogV1)
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsWorkflowsV1)
+                negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsWorkflowResumeV1)
                 if (!isCurrent(generation, installation.id, newClient)) return@launch
                 installationStore.updateServerCapabilities(
                     instanceId = installation.instanceId,

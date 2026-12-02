@@ -47,6 +47,10 @@ import {
   type WorkflowScriptRequest,
 } from "./workflow-script-orchestrator.js";
 import { MAX_WORKFLOW_SCRIPT_BYTES } from "./workflow-script-ast.js";
+import {
+  isSafeSubagentIdentifier,
+  MAX_SUBAGENT_WORKFLOW_ID_CHARS,
+} from "../../../renderer/shared/subagent-runs.js";
 
 function textResult(text: string): AgentToolResult<null> {
   return { content: [{ type: "text", text }], details: null };
@@ -196,6 +200,14 @@ export interface SubagentToolDeclarationOptions {
    * excluded from Bots, depth-2 children, and unattended/goal turns.
    */
   workflowScriptsDeclared?: boolean;
+  /**
+   * Declare action `"resume_workflow"` and optional `reuseFrom` workflow ID
+   * on `pipeline` and `workflow` requests (Slice D3). Strictly static /
+   * feature-flag gated (`AIDEN_SUBAGENT_WORKFLOW_RESUME_ENABLED`, requiring
+   * `pipelinesDeclared`), excluded from Bots, depth-2 children, and
+   * unattended/goal turns.
+   */
+  workflowResumeDeclared?: boolean;
 }
 
 export interface SubagentToolExecutor {
@@ -207,6 +219,8 @@ export interface SubagentToolExecutor {
   runWorkflow?: (workflow: WorkflowScriptRequest, signal?: AbortSignal) => Promise<string>;
   /** Dry-validate a workflow script/resource without spawning or launching (`action: "validate_workflow"`). */
   validateWorkflow?: (workflow: WorkflowScriptRequest) => Promise<string>;
+  /** Resume a persisted interrupted/failed/partial/stopped workflow (`action: "resume_workflow"`). */
+  resumeWorkflow?: (workflowId: string, signal?: AbortSignal) => Promise<string>;
   /** Live approved custom agents returned ONLY by `action: "list"`. */
   listCustomAgents?: () => Promise<readonly ApprovedCustomAgentInventoryItem[]>;
 }
@@ -264,6 +278,8 @@ export function createSubagentTool(
   const pipelinesDeclared = declaration.pipelinesDeclared === true;
   const workflowScriptsDeclared =
     pipelinesDeclared && declaration.workflowScriptsDeclared === true;
+  const workflowResumeDeclared =
+    pipelinesDeclared && declaration.workflowResumeDeclared === true;
   const capabilities = capabilitySchema(
     writeEnabled,
     mutationsDeclared,
@@ -316,6 +332,9 @@ export function createSubagentTool(
   const workflowScriptsDescription = workflowScriptsDeclared
     ? 'Use action "run_workflow" (or "validate_workflow" for dry checks with zero launches) with workflow ({ script | resource, args?, label?, capabilities?, isolation? }) for sandboxed JS workflows or built-in named resources ("parallel", "review-loop", "verify-and-fix") and approved project .aiden/workflows/*.mjs files. Ad-hoc scripts may use runs.run/runs.all but can never call runs.host. '
     : "";
+  const workflowResumeDescription = workflowResumeDeclared
+    ? 'Use action "resume_workflow" with workflowId to resume an interrupted, failed, partial, or stopped workflow in this chat with content-addressed step reuse, or pass reuseFrom on pipeline/workflow to reuse verified completed steps from a prior workflow in the same chat and workspace. '
+    : "";
   const actionEnum = [
     "run",
     "list",
@@ -324,6 +343,7 @@ export function createSubagentTool(
       : []),
     ...(pipelinesDeclared ? ["run_pipeline"] : []),
     ...(workflowScriptsDeclared ? ["run_workflow", "validate_workflow"] : []),
+    ...(workflowResumeDeclared ? ["resume_workflow"] : []),
   ];
   const verifyGateSchema = Type.Union([
     Type.String({
@@ -352,7 +372,7 @@ export function createSubagentTool(
   return {
     name: "subagent",
     label: "Delegate to Subagents",
-    description: `${roleDescription} ${writeDescription}${shellDescription}${delegationDescription}Web and server-declared read-only MCP capabilities are requests, not grants; each exact egress call pauses for owner approval, and the configured server controls the actual effect. Mutating MCP is a separate positive request: every exact call pauses for one-shot owner approval, the configured server controls the effect, rollback is unavailable, and Aiden never retries automatically. When supplied, task capabilities may only narrow their matching root lane. Call with action "list" to see the requestable read-only and mutating MCP tools before requesting any. Context is fresh by default; request a bounded conversation fork only when persisted user-visible decisions or attachments are required. ${forkModeDescription}${pipelinesDescription}${workflowScriptsDescription}${executionDescription}${structuredOutputDescription}${acceptanceGatesDescription}${customAgentsDescription}Each task contains ${taskFields}. ${modelDescription}Use for parallel evidence gathering, comparison, planning, implementation, or fresh review. You must reconcile their ordered results and write the final synthesis. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`,
+    description: `${roleDescription} ${writeDescription}${shellDescription}${delegationDescription}Web and server-declared read-only MCP capabilities are requests, not grants; each exact egress call pauses for owner approval, and the configured server controls the actual effect. Mutating MCP is a separate positive request: every exact call pauses for one-shot owner approval, the configured server controls the effect, rollback is unavailable, and Aiden never retries automatically. When supplied, task capabilities may only narrow their matching root lane. Call with action "list" to see the requestable read-only and mutating MCP tools before requesting any. Context is fresh by default; request a bounded conversation fork only when persisted user-visible decisions or attachments are required. ${forkModeDescription}${pipelinesDescription}${workflowScriptsDescription}${workflowResumeDescription}${executionDescription}${structuredOutputDescription}${acceptanceGatesDescription}${customAgentsDescription}Each task contains ${taskFields}. ${modelDescription}Use for parallel evidence gathering, comparison, planning, implementation, or fresh review. You must reconcile their ordered results and write the final synthesis. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`,
     parameters: Type.Object(
       {
         action: Type.Optional(
@@ -598,6 +618,18 @@ export function createSubagentTool(
                       }),
                     ),
                     capabilities: Type.Optional(capabilities),
+                    ...(workflowResumeDeclared
+                      ? {
+                          reuseFrom: Type.Optional(
+                            Type.String({
+                              minLength: 1,
+                              maxLength: MAX_SUBAGENT_WORKFLOW_ID_CHARS,
+                              description:
+                                "Optional prior workflow ID in this same chat and workspace whose verified completed steps may be reused.",
+                            }),
+                          ),
+                        }
+                      : {}),
                     lanes: Type.Array(
                       Type.Object(
                         {
@@ -754,12 +786,35 @@ export function createSubagentTool(
                       Type.String({ enum: [...WORKFLOW_ISOLATION_MODES] }),
                     ),
                     capabilities: Type.Optional(capabilities),
+                    ...(workflowResumeDeclared
+                      ? {
+                          reuseFrom: Type.Optional(
+                            Type.String({
+                              minLength: 1,
+                              maxLength: MAX_SUBAGENT_WORKFLOW_ID_CHARS,
+                              description:
+                                "Optional prior workflow ID in this same chat and workspace whose verified completed steps may be reused.",
+                            }),
+                          ),
+                        }
+                      : {}),
                   },
                   {
                     additionalProperties: false,
                     description: 'Required when action is "run_workflow" or "validate_workflow".',
                   },
                 ),
+              ),
+            }
+          : {}),
+        ...(workflowResumeDeclared
+          ? {
+              workflowId: Type.Optional(
+                Type.String({
+                  minLength: 1,
+                  maxLength: MAX_SUBAGENT_WORKFLOW_ID_CHARS,
+                  description: 'Target workflow ID for action "resume_workflow".',
+                }),
               ),
             }
           : {}),
@@ -799,8 +854,29 @@ export function createSubagentTool(
           allowAcceptanceGates: acceptanceGatesDeclared,
           allowCustomAgents: customAgentsDeclared,
           allowForkMode: forkModeDeclared,
+          allowWorkflowResume: workflowResumeDeclared,
         });
         return textResult(await supervisor.runPipeline(parsedPipeline, signal));
+      }
+      if (isRecord(params) && params.action === "resume_workflow") {
+        if (!workflowResumeDeclared || !supervisor.resumeWorkflow) {
+          throw new Error(
+            'Subagent action "resume_workflow" is unavailable in this context.',
+          );
+        }
+        const callRecord = snapshotExactPlainRecord(params, ["action", "workflowId"]);
+        if (
+          !callRecord ||
+          typeof callRecord.workflowId !== "string" ||
+          callRecord.workflowId.length === 0 ||
+          callRecord.workflowId.length > MAX_SUBAGENT_WORKFLOW_ID_CHARS ||
+          !isSafeSubagentIdentifier(callRecord.workflowId)
+        ) {
+          throw new Error(
+            'Subagent action "resume_workflow" requires exact fields "action" and a valid "workflowId".',
+          );
+        }
+        return textResult(await supervisor.resumeWorkflow(callRecord.workflowId, signal));
       }
       if (
         isRecord(params) &&
@@ -826,6 +902,7 @@ export function createSubagentTool(
           allowStructuredOutput: structuredOutputDeclared,
           allowAcceptanceGates: acceptanceGatesDeclared,
           allowCustomAgents: customAgentsDeclared,
+          allowWorkflowResume: workflowResumeDeclared,
         });
         if (isDryValidate) {
           return textResult(await supervisor.validateWorkflow!(parsedWorkflow));

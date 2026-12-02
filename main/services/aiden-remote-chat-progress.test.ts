@@ -1995,3 +1995,120 @@ test("revision 79: agents:workflows-v1 gates closed workflow summary and 4 workf
   assert.equal(legacyAgain.agents[0]?.workflow, undefined);
   assert.deepEqual(legacyAgain.agents[0]?.milestones, ["reading"]);
 });
+
+test("revision 80: agents:workflow-resume-v1 gates stage_reused & canResumeWorkflow with isolated cache and enforces pre-mutation TOCTOU re-auth on resumeWorkflow", async () => {
+  const events = new ChatProgressEvents();
+  const authCaps: string[] = [];
+  const resumedCalls: Array<{ chatId: string; workflowId: string }> = [];
+  const service = new AidenRemoteChatProgressService({
+    instanceId: "inst-workflow-resume-80",
+    events,
+    authorize: async (_deviceId, chatId, capability) => {
+      authCaps.push(capability);
+      return { id: chatId, latestGenerationId: "gen-1" };
+    },
+    readTodo: async (chatId) => ({
+      version: 1,
+      chatId,
+      availability: "ready",
+      epoch: "e1",
+      revision: 1,
+      updatedAt: new Date(1_000).toISOString(),
+      tasks: [],
+    }),
+    readAgents: async () => [
+      {
+        version: 2,
+        runId: "run-wf-res-0",
+        groupId: "group-wf-res-1",
+        generationId: "gen-1",
+        childId: "child-wf-res-0",
+        chatId: "chat-1",
+        workspaceId: "ws-1",
+        depth: 1,
+        execution: "foreground",
+        context: "fresh",
+        authorityRevision: 1,
+        role: "implementer",
+        label: "Build API",
+        taskPreview: "Implementer task",
+        state: "interrupted",
+        modelId: "claude-sonnet-4-6",
+        startedAt: 1_000,
+        updatedAt: 2_000,
+        finishedAt: 2_000,
+        revision: 2,
+        turns: 1,
+        tools: 2,
+        tokens: 1_500,
+        milestones: ["workflow_started", "stage_reused"],
+        warnings: [],
+        workflow: {
+          workflowId: "wf-internal-real-id",
+          workflowLabel: "Release Pipeline",
+          laneId: "lane-api",
+          laneLabel: "API Lane",
+          laneIndex: 0,
+          stageKey: "implement",
+          stageIndex: 0,
+          stageCount: 2,
+          laneStatus: "completed",
+          isolation: "lane-worktree",
+        },
+        canResumeWorkflow: true,
+      },
+    ],
+    resumeWorkflow: async (input) => {
+      resumedCalls.push(input);
+      return true;
+    },
+  });
+
+  // Rev 79 reader (includeWorkflows: true, includeWorkflowResume: false) NEVER sees stage_reused or canResumeWorkflow.
+  const rev79 = await service.agentRoster("dev-79", "chat-1", undefined, {
+    includeWorkflows: true,
+  });
+  assert.equal(rev79.agents[0]?.canResumeWorkflow, undefined);
+  assert.deepEqual(rev79.agents[0]?.milestones, ["workflow_started"]);
+
+  // Rev 80 reader (includeWorkflows: true, includeWorkflowResume: true) sees stage_reused, canResumeWorkflow, and distinct cache revision.
+  const rev80 = await service.agentRoster("dev-80", "chat-1", undefined, {
+    includeWorkflows: true,
+    includeWorkflowResume: true,
+  });
+  assert.notEqual(rev80.revision, rev79.revision);
+  assert.equal(rev80.agents[0]?.canResumeWorkflow, true);
+  assert.deepEqual(rev80.agents[0]?.milestones, ["workflow_started", "stage_reused"]);
+  const publicWorkflowId = rev80.agents[0]!.workflow!.workflowId;
+  assert.notEqual(publicWorkflowId, "wf-internal-real-id");
+
+  // Rev 79 cache remains completely isolated.
+  const rev79Again = await service.agentRoster("dev-79", "chat-1", undefined, {
+    includeWorkflows: true,
+  });
+  assert.equal(rev79Again.revision, rev79.revision);
+  assert.equal(rev79Again.agents[0]?.canResumeWorkflow, undefined);
+
+  // resumeWorkflow maps opaque publicWorkflowId -> real workflowId and re-authorizes BEFORE mutation (2x).
+  authCaps.length = 0;
+  await service.resumeWorkflow("dev-80", "chat-1", publicWorkflowId, {
+    includeWorkflows: true,
+    includeWorkflowResume: true,
+  });
+  assert.deepEqual(resumedCalls, [{ chatId: "chat-1", workflowId: "wf-internal-real-id" }]);
+  assert.equal(
+    authCaps.filter((c) => c === "agents:workflow-resume-v1").length,
+    2,
+    "resumeWorkflow must authorize on entry and immediately before mutation (TOCTOU)",
+  );
+
+  // Rejects raw internal workflowId (never bypasses publicId mapping).
+  await assert.rejects(
+    () =>
+      service.resumeWorkflow("dev-80", "chat-1", "wf-internal-real-id", {
+        includeWorkflows: true,
+        includeWorkflowResume: true,
+      }),
+    /unavailable/iu,
+  );
+});

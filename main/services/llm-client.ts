@@ -363,6 +363,10 @@ import { createPiTurnContextPreparation } from "./pi-turn-context.js";
 import { endRunAfterIgnoredToolRecovery } from "./assistant/tool-loop-guard.js";
 import type { ToolApprovalDetails } from "../../renderer/shared/assistant.js";
 import { DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS } from "./subagents/subagent-child-runner.js";
+import {
+  createWorkflowWorktreeInspector,
+  readGitHeadSha,
+} from "./subagents/workflow-resume-service.js";
 import { assistantSettingsPages } from "../../renderer/lib/settings-section.js";
 import { SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS, SubagentSupervisor } from "./subagents/subagent-supervisor.js";
 import { chatActivityRegistry } from "./chat-activity.js";
@@ -392,6 +396,7 @@ import {
   subagentForkModeV2Enabled,
   subagentPipelinesEnabled,
   subagentWorkflowScriptsEnabled,
+  subagentWorkflowResumeEnabled,
   subagentResponseModelVerifyEnabled,
   subagentStructuredOutputEnabled,
   subagentChildMcpEnabled,
@@ -418,6 +423,7 @@ import {
   backgroundSubagentMain,
   backgroundSubagentNoticesMain,
   subagentEscalationRegistryMain,
+  workflowProcessRegistryMain,
   subagentWorktreeManagerMain,
 } from "./subagents/background-subagent-main.js";
 import { createSubagentBackgroundBridge } from "./subagents/subagent-background-bridge.js";
@@ -1926,6 +1932,8 @@ async function prepareGeneration(
     subagentPipelinesEnabled();
   const subagentWorkflowScriptsAvailable =
     subagentPipelinesAvailable && subagentWorkflowScriptsEnabled();
+  const subagentWorkflowResumeAvailable =
+    subagentPipelinesAvailable && subagentWorkflowResumeEnabled();
   const subagentWorkflowTrustStore = subagentWorkflowScriptsAvailable
     ? new WorkflowResourceTrustStore(() => app.getPath("userData"))
     : undefined;
@@ -2323,6 +2331,15 @@ async function prepareGeneration(
           allowForkMode: subagentForkModeAvailable,
           allowPipelines: subagentPipelinesAvailable,
           allowWorkflowScripts: subagentWorkflowScriptsAvailable,
+          allowWorkflowResume: subagentWorkflowResumeAvailable,
+          ...(subagentPipelinesAvailable || subagentWorkflowScriptsAvailable
+            ? {
+                workflowStore: subagentRunStore,
+                workflowProcessRegistry: workflowProcessRegistryMain,
+                readBaseGitHeadSha: () => readGitHeadSha(folderPath),
+                inspectWorktree: createWorkflowWorktreeInspector(subagentWorktreeManagerMain),
+              }
+            : {}),
           ...(subagentWorkflowScriptsAvailable
             ? { launchWorkflowScriptProcess: launchElectronWorkflowScriptProcess }
             : {}),
@@ -2340,6 +2357,17 @@ async function prepareGeneration(
           persistSkippedWorkflowStage: subagentPersistence
             ? async (skippedStage) => {
                 const persisted = await subagentPersistence.persistSkippedWorkflowStage(skippedStage);
+                if (persisted) {
+                  sendGeneration(streamId, "chat:subagents", {
+                    streamId,
+                    snapshot: persisted,
+                  });
+                }
+              }
+            : undefined,
+          persistReusedWorkflowStage: subagentPersistence
+            ? async (reusedStage) => {
+                const persisted = await subagentPersistence.persistReusedWorkflowStage(reusedStage);
                 if (persisted) {
                   sendGeneration(streamId, "chat:subagents", {
                     streamId,
@@ -2870,6 +2898,7 @@ async function prepareGeneration(
                 forkModeDeclared: subagentForkModeAvailable,
                 pipelinesDeclared: subagentPipelinesAvailable,
                 workflowScriptsDeclared: subagentWorkflowScriptsAvailable,
+                workflowResumeDeclared: subagentWorkflowResumeAvailable,
               },
             )
         : undefined,

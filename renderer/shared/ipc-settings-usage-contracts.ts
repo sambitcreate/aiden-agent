@@ -179,6 +179,8 @@ export interface SubagentModelSettings {
   verifyResponseModel?: boolean;
   /** Exact case-sensitive `providerId/modelId -> [observedResponseModelId, ...]` aliases. */
   modelResponseAliases?: Record<string, string[]>;
+  /** Automatically resume interrupted workflows within 24h on interactive desktop reopen (default true). */
+  autoResumeOnReopen?: boolean;
 }
 
 export type SubagentWatchdogCadence = "boundary" | "mid_run";

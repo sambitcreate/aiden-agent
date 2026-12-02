@@ -1719,6 +1719,18 @@ Contract revision 79 (`AIDEN_REMOTE_AGENT_WORKFLOWS_CONTRACT_REVISION`) lets pai
 
 **Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `agentWorkflows` (`capability: "agents:workflows-v1"`, and a ready `agentRoster` carrying `workflow` metadata and workflow milestones). Both iOS (`AidenRemoteChatAgent.workflow`) and Android (`AidenChatAgent.workflow`) negotiate `agents:workflows-v1` alone and decode the shared fixture strictly.
 
+## Delegated agent workflow resume and step reuse, revision 80 (`agents:workflow-resume-v1`)
+
+Contract revision 80 (`AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CONTRACT_REVISION`) lets paired devices observe reused workflow stages (`"stage_reused"` milestone and `canResumeWorkflow` boolean) and explicitly resume an interrupted, failed, partial, or stopped workflow via `POST /chats/{chatId}/workflows/{workflowId}/resume`.
+
+**Negotiation.** Desktop hosts and `aiden serve` hosts that wire workflow resume list `agents:workflow-resume-v1` in `serverCapabilities` for progress-capable devices and accept `POST /device/capabilities {accepts: ["agents:workflow-resume-v1"]}` (never issued at pairing, no `/server` feature token). Devices ask for it alone so hosts older than revision 80 do not reject other capabilities.
+
+**Projection & rev <= 79 isolation.** `GET /chats/{chatId}/agents`, control/resume responses, and `agents_update` SSE frames include `"stage_reused"` in `milestones` and optional `canResumeWorkflow: true` **only** when the authenticated device holds `agents:read`, `agents:workflows-v1`, and `agents:workflow-resume-v1`. Devices without `agents:workflow-resume-v1` keep independent version cache keys (`:workflow-resume` suffix isolation) and never receive `"stage_reused"` or `canResumeWorkflow` (preserving closed revision-<=79 decoders). Internal workflow reuse/claim fields (`replaySummary`, `replayStructuredOutputJson`, `definitionDigest`, `worktreeHeadSha`, `activeClaim`, `sanitizedPayloadJson`, `reusableAuthority`) are forbidden wire keys and never cross the Remote boundary.
+
+**Route (`POST /chats/{chatId}/workflows/{workflowId}/resume`).** Requires `chat:write`, `agents:read`, `agents:workflows-v1`, and `agents:workflow-resume-v1` (non-Bot chats only), accepts only an opaque projection-minted `workflowId` scoped to `chatId`, performs pre-mutation TOCTOU re-authorization immediately before invoking the host's 5-step pre-resume gate (`prepareWorkflowResumeV2`), and returns the refreshed `ChatAgentRoster`.
+
+**Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `agentWorkflowResume` (`capability: "agents:workflow-resume-v1"`, and a ready `agentRoster` carrying `canResumeWorkflow: true`, `workflow`, and `"stage_reused"`). Both iOS (`AidenRemoteClient.resumeChatWorkflow`) and Android (`AidenRemoteClient.resumeChatWorkflow`) negotiate `agents:workflow-resume-v1` alone and decode the shared fixture strictly.
+
 
 
 

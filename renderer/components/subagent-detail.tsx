@@ -52,6 +52,7 @@ const SUBAGENT_MILESTONE_LABELS: Record<SubagentMilestoneKind, string> = {
   stage_completed: "Completed stage",
   lane_blocked: "Blocked lane",
   stage_skipped: "Skipped stage",
+  stage_reused: "Reused verified stage",
 };
 
 const SUBAGENT_WORKFLOW_BADGE: Record<

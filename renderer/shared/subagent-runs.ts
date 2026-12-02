@@ -36,6 +36,7 @@ export const SUBAGENT_WORKFLOW_MILESTONE_KINDS = [
   "stage_completed",
   "lane_blocked",
   "stage_skipped",
+  "stage_reused",
 ] as const;
 export type SubagentWorkflowMilestoneKind = (typeof SUBAGENT_WORKFLOW_MILESTONE_KINDS)[number];
 
@@ -97,7 +98,8 @@ export function isSubagentWorkflowMilestoneKind(
     value === "workflow_started" ||
     value === "stage_completed" ||
     value === "lane_blocked" ||
-    value === "stage_skipped"
+    value === "stage_skipped" ||
+    value === "stage_reused"
   );
 }
 
@@ -1260,6 +1262,8 @@ export interface SubagentRunSnapshotV2 extends Omit<SubagentRunSnapshotV1, "vers
   usage?: SubagentRunUsageSummaryV2;
   /** Closed declarative workflow/lane stage metadata (Slice D1); stripped on V1 rollback. */
   workflow?: SubagentWorkflowMetaV1;
+  /** True when the workflow owning this stage may be resumed explicitly (Slice D3); stripped on V1 rollback. */
+  canResumeWorkflow?: boolean;
 }
 
 export type SubagentRunSnapshot = SubagentRunSnapshotV1 | SubagentRunSnapshotV2;
@@ -1281,6 +1285,7 @@ const V2_OPTIONAL_SNAPSHOT_KEYS = new Set([
   "agentName",
   "usage",
   "workflow",
+  "canResumeWorkflow",
 ]);
 export const SUBAGENT_V2_ACTIVE_STATES: ReadonlySet<SubagentRunStateV2> = new Set([
   ...SUBAGENT_ACTIVE_STATES,
@@ -1381,6 +1386,7 @@ function parseSubagentRunSnapshotV2Parts(
     agentName: rawAgentName,
     usage: rawUsage,
     workflow: rawWorkflow,
+    canResumeWorkflow: rawCanResumeWorkflow,
     milestones: rawMilestones,
   } = value;
   const worktreeSummary =
@@ -1395,6 +1401,7 @@ function parseSubagentRunSnapshotV2Parts(
     (rawWorktreeSummary !== undefined && !worktreeSummary) ||
     (rawUsage !== undefined && !usageSummary) ||
     (rawWorkflow !== undefined && !workflowMeta) ||
+    (rawCanResumeWorkflow !== undefined && typeof rawCanResumeWorkflow !== "boolean") ||
     (rawAcceptanceStatus !== undefined && !isSubagentAcceptanceStatus(rawAcceptanceStatus)) ||
     (rawWatchdogStatus !== undefined && !isSubagentWatchdogStatus(rawWatchdogStatus)) ||
     (rawAgentName !== undefined && !isSafeCustomSubagentName(rawAgentName)) ||
@@ -1464,6 +1471,9 @@ function parseSubagentRunSnapshotV2Parts(
       ...(rawAgentName === undefined ? {} : { agentName: rawAgentName as string }),
       ...(usageSummary === undefined ? {} : { usage: usageSummary }),
       ...(workflowMeta === undefined ? {} : { workflow: workflowMeta }),
+      ...(rawCanResumeWorkflow === undefined
+        ? {}
+        : { canResumeWorkflow: rawCanResumeWorkflow as boolean }),
     },
   };
 }
@@ -1601,6 +1611,7 @@ function subagentTerminalWorktreeSummaryAdvances(
     sameParsedSnapshotArrays(current.warnings, next.warnings) &&
     current.acceptanceStatus === next.acceptanceStatus &&
     current.watchdogStatus === next.watchdogStatus &&
+    current.canResumeWorkflow === next.canResumeWorkflow &&
     sameParsedUsageSummary(current.usage, next.usage) &&
     sameParsedWorkflowMeta(current.workflow, next.workflow)
   );
@@ -1698,6 +1709,7 @@ function sameParsedSubagentRunSnapshot(
       (next.version === 2 &&
         current.acceptanceStatus === next.acceptanceStatus &&
         current.watchdogStatus === next.watchdogStatus &&
+        current.canResumeWorkflow === next.canResumeWorkflow &&
         sameParsedUsageSummary(current.usage, next.usage) &&
         sameParsedWorkflowMeta(current.workflow, next.workflow) &&
         sameParsedWorktreeSummary(current.worktreeSummary, next.worktreeSummary)))

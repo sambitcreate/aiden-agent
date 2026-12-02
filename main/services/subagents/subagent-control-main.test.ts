@@ -65,6 +65,8 @@ test("main resolves the registered authority revision behind an exact document s
     action: "status",
     runId: "run-one",
   });
+  assert.equal(status.action, "status");
+  if (status.action !== "status") return;
   assert.equal(status.snapshot.authorityRevision, 3);
   for (const mismatch of [
     { ...scope, chatId: "chat-two" },
@@ -92,11 +94,10 @@ test("preflight registration makes stop reach the exact runtime hook", async () 
   assert.equal(result.changed, true);
   assert.equal(result.snapshot.state, "stopped");
   assert.equal(stopped, 1);
-  assert.equal(
-    (await controls.executeForDocument(scope, { version: 2, action: "status", runId: "run-one" }))
-      .snapshot.state,
-    "stopped",
-  );
+  const afterStop = await controls.executeForDocument(scope, { version: 2, action: "status", runId: "run-one" });
+  assert.equal(afterStop.action, "status");
+  if (afterStop.action !== "status") return;
+  assert.equal(afterStop.snapshot.state, "stopped");
 });
 
 test("control drains queued projector persistence before deriving a stop revision", async () => {
@@ -283,15 +284,13 @@ test("retry preparation is installed once and fresh registration precedes start"
   if (result.action !== "retry") return;
   assert.equal(started, 1);
   assert.equal(result.snapshot.retryOfRunId, "run-one");
-  assert.equal(
-    (
-      await controls.executeForDocument(scope, {
-        version: 2,
-        action: "status",
-        runId: result.snapshot.runId,
-      })
-    ).snapshot.runId,
-    result.snapshot.runId,
-  );
+  const retriedStatus = await controls.executeForDocument(scope, {
+    version: 2,
+    action: "status",
+    runId: result.snapshot.runId,
+  });
+  assert.equal(retriedStatus.action, "status");
+  if (retriedStatus.action !== "status") return;
+  assert.equal(retriedStatus.snapshot.runId, result.snapshot.runId);
   dispose();
 });

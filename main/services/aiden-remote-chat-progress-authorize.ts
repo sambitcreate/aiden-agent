@@ -46,7 +46,12 @@ export function createChatProgressAuthorizer(
   chatId: string,
   capability: Extract<
     AidenRemoteCapability,
-    "tasks:read" | "agents:read" | "agents:control-v1" | "agents:questions-v1" | "app-controls:read"
+    | "tasks:read"
+    | "agents:read"
+    | "agents:control-v1"
+    | "agents:questions-v1"
+    | "agents:workflow-resume-v1"
+    | "app-controls:read"
   >,
 ) => Promise<ChatProgressAuthorizedChat> {
   const latestGenerations = new Map<
@@ -64,13 +69,19 @@ export function createChatProgressAuthorizer(
           403,
         );
       const hasRequiredCaps =
-        capability === "agents:control-v1" || capability === "agents:questions-v1"
+        capability === "agents:workflow-resume-v1"
           ? device.capabilities.includes("chat:read") &&
             device.capabilities.includes("chat:write") &&
             device.capabilities.includes("agents:read") &&
-            device.capabilities.includes(capability)
-          : device.capabilities.includes("chat:read") &&
-            device.capabilities.includes(capability);
+            device.capabilities.includes("agents:workflows-v1") &&
+            device.capabilities.includes("agents:workflow-resume-v1")
+          : capability === "agents:control-v1" || capability === "agents:questions-v1"
+            ? device.capabilities.includes("chat:read") &&
+              device.capabilities.includes("chat:write") &&
+              device.capabilities.includes("agents:read") &&
+              device.capabilities.includes(capability)
+            : device.capabilities.includes("chat:read") &&
+              device.capabilities.includes(capability);
       if (!device.acceptsProgressCapabilities || !hasRequiredCaps) {
         throw new AidenRemoteServiceError(
           "capability_denied",
@@ -97,7 +108,8 @@ export function createChatProgressAuthorizer(
       if (
         (capability === "app-controls:read" ||
           capability === "agents:control-v1" ||
-          capability === "agents:questions-v1") &&
+          capability === "agents:questions-v1" ||
+          capability === "agents:workflow-resume-v1") &&
         metadata.botId
       )
         throw new AidenRemoteServiceError("not_found", "This chat is unavailable.", 404);

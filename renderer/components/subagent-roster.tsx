@@ -29,7 +29,7 @@ import { subagentPendingQuestion, subagentRunUsageTotalTokens } from "../shared/
 import { subagentModelDisplay } from "../lib/subagent-panel-state";
 import { formatSubagentUsageSummaryLine } from "../lib/subagent-usage-format";
 import { SubagentMark, subagentStateLabel } from "./subagent-chips";
-import { Text } from "./ui";
+import { Button, Text } from "./ui";
 
 export interface SubagentRunGroups {
   active: SubagentRunView[];
@@ -287,6 +287,8 @@ export interface SubagentRosterProps {
   runs: readonly SubagentRunView[];
   selectedRunId: string | null;
   onSelect: (runId: string, trigger: HTMLButtonElement) => void;
+  onResumeWorkflow?: (workflowId: string) => Promise<void> | void;
+  resumingWorkflowIds?: ReadonlySet<string>;
   presentationByRunId?: ReadonlyMap<string, SubagentRunPresentation>;
   /** Live context readings; supply only for runs that are still active. */
   contextUsageByRunId?: SubagentContextUsageByRunId;
@@ -443,13 +445,18 @@ function WorkflowSection({
   selectedRunId,
   onToggleLane,
   onSelect,
+  onResumeWorkflow,
+  resumingWorkflowIds,
 }: {
   workflow: SubagentWorkflowTreeNode;
   laneExpansion: Readonly<Record<string, boolean>>;
   selectedRunId: string | null;
   onToggleLane: (laneKey: string, expanded: boolean) => void;
   onSelect: (runId: string, trigger: HTMLButtonElement) => void;
+  onResumeWorkflow?: (workflowId: string) => Promise<void> | void;
+  resumingWorkflowIds?: ReadonlySet<string>;
 }) {
+  const resuming = resumingWorkflowIds?.has(workflow.workflowId) === true;
   return (
     <div
       role="group"
@@ -461,9 +468,23 @@ function WorkflowSection({
         <Text as="span" variant="small-strong" color="tertiary" truncate>
           {workflow.label} · {workflow.lanes.length} lane{workflow.lanes.length === 1 ? "" : "s"}
         </Text>
-        <Text as="span" variant="small" color="tertiary" className="shrink-0 tabular-nums">
-          {workflow.completedStages}/{workflow.totalStages}
-        </Text>
+        <div className="flex shrink-0 items-center gap-2">
+          {workflow.canResumeWorkflow && onResumeWorkflow ? (
+            <Button
+              size="small"
+              variant="muted"
+              aria-label={`Resume workflow ${workflow.label}`}
+              data-subagent-resume-workflow={workflow.workflowId}
+              disabled={resuming}
+              onClick={() => void onResumeWorkflow(workflow.workflowId)}
+            >
+              {resuming ? "Resuming…" : "Resume"}
+            </Button>
+          ) : null}
+          <Text as="span" variant="small" color="tertiary" className="shrink-0 tabular-nums">
+            {workflow.completedStages}/{workflow.totalStages}
+          </Text>
+        </div>
       </div>
       {workflow.lanes.map((lane) => {
         const laneKey = `${workflow.workflowId}:${lane.laneId}`;
@@ -492,6 +513,8 @@ export function SubagentRoster({
   runs,
   selectedRunId,
   onSelect,
+  onResumeWorkflow,
+  resumingWorkflowIds,
   presentationByRunId,
   contextUsageByRunId,
   className,
@@ -574,6 +597,8 @@ export function SubagentRoster({
             setLaneExpansion((current) => ({ ...current, [laneKey]: expanded }))
           }
           onSelect={onSelect}
+          onResumeWorkflow={onResumeWorkflow}
+          resumingWorkflowIds={resumingWorkflowIds}
         />
       ))}
       {groups.active.length > 0 || groups.done.length > 0 ? (

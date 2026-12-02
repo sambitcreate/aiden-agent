@@ -99,6 +99,15 @@ export type SubagentManagementResultV2 =
       action: "discard_worktree";
       snapshot: SubagentRunSnapshotV2;
       worktreeSummary: SubagentWorktreeSummary;
+    }
+  | {
+      version: 2;
+      action: "resume_workflow";
+      workflowId: string;
+      status: "resumed" | "needs_attention";
+      reusedStepsCount: number;
+      nextResumeChainDepth: number;
+      pendingApprovalReason?: string;
     };
 
 interface Waiter {
@@ -496,6 +505,8 @@ export class SubagentControlRegistryV2 {
         throw new Error("Subagent detach must be executed through the live foreground bridge.");
       case "discard_worktree":
         throw new Error("Subagent worktree discard must be executed through the worktree manager.");
+      case "resume_workflow":
+        throw new Error("Workflow resume must be executed through the workflow resume coordinator.");
     }
   }
 

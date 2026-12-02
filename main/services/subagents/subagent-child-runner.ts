@@ -1037,6 +1037,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
             forkModeDeclared: false,
             pipelinesDeclared: false,
             workflowScriptsDeclared: false,
+            workflowResumeDeclared: false,
           },
         ),
       );

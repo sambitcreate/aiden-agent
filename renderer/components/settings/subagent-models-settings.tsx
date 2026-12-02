@@ -123,6 +123,9 @@ function normalizeForSave(
   if (draft.verifyResponseModel === false) {
     next.verifyResponseModel = false;
   }
+  if (draft.autoResumeOnReopen === false) {
+    next.autoResumeOnReopen = false;
+  }
   if (draft.modelResponseAliases && Object.keys(draft.modelResponseAliases).length > 0) {
     next.modelResponseAliases = draft.modelResponseAliases;
   }
@@ -160,6 +163,7 @@ export function SubagentModelsSettings(): React.ReactElement {
   const scope = React.useMemo(() => effectiveScope(current), [current]);
   const scopePatterns = scope.patterns ?? [];
   const verifyEnabled = current.verifyResponseModel !== false;
+  const autoResumeEnabled = current.autoResumeOnReopen !== false;
   const aliases = React.useMemo(
     () => Object.entries(current.modelResponseAliases ?? {}),
     [current.modelResponseAliases],
@@ -410,6 +414,18 @@ export function SubagentModelsSettings(): React.ReactElement {
     );
   };
 
+  const updateAutoResumeOnReopen = (enabled: boolean) => {
+    const next: SubagentModelSettings = { ...current };
+    if (enabled) delete next.autoResumeOnReopen;
+    else next.autoResumeOnReopen = false;
+    void commit(
+      next,
+      enabled
+        ? "Enabled automatic workflow resume on reopen."
+        : "Disabled automatic workflow resume on reopen.",
+    );
+  };
+
   const addAlias = () => {
     const key = aliasKeyInput.trim();
     const expected = aliasValueInput.trim();
@@ -455,6 +471,7 @@ export function SubagentModelsSettings(): React.ReactElement {
 
   const advancedSummary = [
     verifyEnabled ? "Verification on" : "Verification off",
+    autoResumeEnabled ? "Auto-resume on" : "Auto-resume off",
     aliases.length > 0 ? `${aliases.length} alias ${aliases.length === 1 ? "rule" : "rules"}` : null,
   ]
     .filter(Boolean)
@@ -825,6 +842,18 @@ export function SubagentModelsSettings(): React.ReactElement {
       </FieldSet>
 
       <SettingsDisclosure title="Advanced" summary={advancedSummary} defaultOpen={false}>
+        <Field
+          label="Auto-resume interrupted workflows on reopen"
+          description="Automatically resume interrupted workflows within 24 hours when reopening Aiden. Steps requiring fresh Ask approval pause visibly for confirmation."
+        >
+          <Switch
+            aria-label="Auto-resume interrupted workflows on reopen"
+            checked={autoResumeEnabled}
+            onCheckedChange={updateAutoResumeOnReopen}
+            disabled={saving}
+          />
+        </Field>
+
         <Field
           label="Verify response model IDs"
           description="Abort a subagent before any tool runs if the provider’s response reports a different model ID than requested."

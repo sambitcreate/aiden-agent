@@ -11,6 +11,7 @@ import {
 } from "../../../renderer/shared/subagent-runs.js";
 import type { SubagentRunStore } from "./subagent-run-store-core.js";
 import type { SubagentAcceptanceRecordV2 } from "./subagent-acceptance-core.js";
+import type { WorkflowRunRecordV2 } from "./workflow-reuse-core.js";
 import type {
   MutableSubagentPrivateRunManifestV2,
   SubagentRunStoreV2,
@@ -81,6 +82,12 @@ export interface SubagentRunStoreDispatcherOptions {
     upsertAcceptanceRecord?: SubagentRunStoreV2["upsertAcceptanceRecord"];
     getAcceptanceRecord?: SubagentRunStoreV2["getAcceptanceRecord"];
     listAcceptanceRecordsByChat?: SubagentRunStoreV2["listAcceptanceRecordsByChat"];
+    upsertWorkflowRun?: SubagentRunStoreV2["upsertWorkflowRun"];
+    getWorkflowRun?: SubagentRunStoreV2["getWorkflowRun"];
+    listWorkflowRunsByChat?: SubagentRunStoreV2["listWorkflowRunsByChat"];
+    listInterruptedWorkflowRuns?: SubagentRunStoreV2["listInterruptedWorkflowRuns"];
+    claimWorkflowResume?: SubagentRunStoreV2["claimWorkflowResume"];
+    releaseWorkflowResumeClaim?: SubagentRunStoreV2["releaseWorkflowResumeClaim"];
     getWithEffectActivity?(
       runId: string,
       chatId: string,
@@ -338,6 +345,49 @@ export function createSubagentRunStoreDispatcher(
       requireInitialized();
       if (options.selection !== "v2" || !options.v2.listAcceptanceRecordsByChat) return [];
       return options.v2.listAcceptanceRecordsByChat(chatId);
+    },
+
+    async upsertWorkflowRun(record: WorkflowRunRecordV2): Promise<WorkflowRunRecordV2 | null> {
+      requireInitialized();
+      if (options.selection !== "v2" || !options.v2.upsertWorkflowRun) return null;
+      return options.v2.upsertWorkflowRun(record);
+    },
+
+    async getWorkflowRun(workflowId: string): Promise<WorkflowRunRecordV2 | null> {
+      requireInitialized();
+      if (options.selection !== "v2" || !options.v2.getWorkflowRun) return null;
+      return options.v2.getWorkflowRun(workflowId);
+    },
+
+    async listWorkflowRunsByChat(chatId: string): Promise<WorkflowRunRecordV2[]> {
+      requireInitialized();
+      if (options.selection !== "v2" || !options.v2.listWorkflowRunsByChat) return [];
+      return options.v2.listWorkflowRunsByChat(chatId);
+    },
+
+    async listInterruptedWorkflowRuns(limit?: number): Promise<WorkflowRunRecordV2[]> {
+      requireInitialized();
+      if (options.selection !== "v2" || !options.v2.listInterruptedWorkflowRuns) return [];
+      return options.v2.listInterruptedWorkflowRuns(limit);
+    },
+
+    async claimWorkflowResume(
+      input: Parameters<SubagentRunStoreV2["claimWorkflowResume"]>[0],
+    ): Promise<
+      | { readonly claimed: true; readonly workflow: WorkflowRunRecordV2 }
+      | { readonly claimed: false; readonly reason: "not_found" | "busy" | "deleted" }
+    > {
+      requireInitialized();
+      if (options.selection !== "v2" || !options.v2.claimWorkflowResume) {
+        return { claimed: false, reason: "not_found" };
+      }
+      return options.v2.claimWorkflowResume(input);
+    },
+
+    async releaseWorkflowResumeClaim(workflowId: string, claimId: string): Promise<boolean> {
+      requireInitialized();
+      if (options.selection !== "v2" || !options.v2.releaseWorkflowResumeClaim) return false;
+      return options.v2.releaseWorkflowResumeClaim(workflowId, claimId);
     },
 
     async flush(): Promise<void> {

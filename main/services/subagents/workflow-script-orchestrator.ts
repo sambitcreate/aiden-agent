@@ -85,6 +85,7 @@ export interface WorkflowScriptRequest {
   readonly args: Readonly<Record<string, unknown>>;
   readonly isolation: SubagentWorkflowIsolation;
   readonly capabilities?: SubagentRequestedCapabilities;
+  readonly reuseFrom?: string;
 }
 
 export interface ParseWorkflowScriptRequestOptions {
@@ -92,6 +93,7 @@ export interface ParseWorkflowScriptRequestOptions {
   readonly allowStructuredOutput?: boolean;
   readonly allowAcceptanceGates?: boolean;
   readonly allowCustomAgents?: boolean;
+  readonly allowWorkflowResume?: boolean;
 }
 
 export function parseWorkflowScriptRequest(
@@ -104,12 +106,27 @@ export function parseWorkflowScriptRequest(
   const rec = snapshotExactPlainRecord(
     raw,
     [],
-    ["script", "resource", "args", "label", "capabilities", "isolation"],
+    ["script", "resource", "args", "label", "capabilities", "isolation", "reuseFrom"],
   );
   if (!rec) {
     throw new Error(
-      "Invalid workflow request: expected a plain object with exact allowed fields (script or resource, optional args, label, capabilities, isolation).",
+      "Invalid workflow request: expected a plain object with exact allowed fields (script or resource, optional args, label, capabilities, isolation, reuseFrom).",
     );
+  }
+  let reuseFrom: string | undefined;
+  if (rec.reuseFrom !== undefined) {
+    if (options.allowWorkflowResume === false) {
+      throw new Error("Workflow step reuse is unavailable in this context.");
+    }
+    if (
+      typeof rec.reuseFrom !== "string" ||
+      rec.reuseFrom.length === 0 ||
+      rec.reuseFrom.length > 64 ||
+      !isSafeSubagentIdentifier(rec.reuseFrom)
+    ) {
+      throw new Error("Invalid workflow reuseFrom identifier.");
+    }
+    reuseFrom = rec.reuseFrom;
   }
   const hasScript = rec.script !== undefined;
   const hasResource = rec.resource !== undefined;
@@ -159,6 +176,7 @@ export function parseWorkflowScriptRequest(
       args,
       isolation,
       ...(capabilities !== undefined ? { capabilities } : {}),
+      ...(reuseFrom !== undefined ? { reuseFrom } : {}),
     });
   }
 
@@ -174,6 +192,7 @@ export function parseWorkflowScriptRequest(
     args,
     isolation,
     ...(capabilities !== undefined ? { capabilities } : {}),
+    ...(reuseFrom !== undefined ? { reuseFrom } : {}),
   });
 }
 
@@ -370,6 +389,8 @@ export interface ExecuteWorkflowScriptInput {
   readonly wallTimeoutMs?: number;
   readonly launchProcess?: LaunchWorkflowScriptProcess;
   readonly bundlePath?: string;
+  /** Optional process registry for Slice D3 observed OS exit proof prior to resume. */
+  readonly processRegistry?: import("./workflow-resume-service.js").WorkflowProcessRegistry;
   readonly signal?: AbortSignal;
   /** Zero-trust broker callback that mints fresh SubagentAuthorityV2 and debits shared ledger. */
   readonly runChildCall: (input: {
@@ -716,6 +737,7 @@ export async function executeWorkflowScript(
     bundlePath: input.bundlePath,
     signal: combinedSignal,
   });
+  const unregisterScriptProcess = input.processRegistry?.registerScriptProcess(workflowId, proc);
 
   const logs: WorkflowScriptExecutionLog[] = [];
   let childCalls = 0;
@@ -1042,6 +1064,9 @@ export async function executeWorkflowScript(
       workflowController.abort(new Error("Workflow script finished."));
     }
     processExitedVerified = await ensureProcessTerminatedAndVerified(proc);
+    if (processExitedVerified) {
+      unregisterScriptProcess?.();
+    }
     await Promise.allSettled([...inFlightPromises]);
   }
   return {

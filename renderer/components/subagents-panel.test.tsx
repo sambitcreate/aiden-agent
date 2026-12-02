@@ -3110,3 +3110,44 @@ test("SubagentRoster and SubagentDetail render Slice D1 WorkflowNode -> LaneNode
   assert.match(detailHtml, /Started workflow lane/u);
   assert.match(detailHtml, /Blocked lane/u);
 });
+
+test("SubagentRoster renders explicit Resume button when canResumeWorkflow is true and SubagentDetail labels stage_reused milestone (Slice D3)", () => {
+  const resumableStage = v2Run({
+    runId: "wf-res-1",
+    role: "implementer",
+    label: "Build API",
+    state: "interrupted",
+    finishedAt: 2_500,
+    milestones: ["stage_reused"],
+    canResumeWorkflow: true,
+    workflow: {
+      workflowId: "wf-resume-ui-1",
+      workflowLabel: "Nightly Pipeline",
+      laneId: "lane-api",
+      laneLabel: "API Lane",
+      laneIndex: 0,
+      stageKey: "build",
+      stageIndex: 0,
+      stageCount: 2,
+      laneStatus: "completed",
+      isolation: "lane-worktree",
+    },
+  });
+  const merged = mergeSubagentSnapshots([], [resumableStage], {
+    chatId: "chat-1",
+    workspaceId: "workspace-1",
+  });
+  const rosterHtml = renderToStaticMarkup(
+    <SubagentRoster
+      runs={merged.map((s) => view(s))}
+      selectedRunId="wf-res-1"
+      onSelect={() => undefined}
+      onResumeWorkflow={() => undefined}
+    />,
+  );
+  assert.match(rosterHtml, /data-subagent-resume-workflow="wf-resume-ui-1"/u);
+  assert.match(rosterHtml, />Resume</u);
+
+  const detailHtml = renderToStaticMarkup(<SubagentDetail run={merged[0]!} />);
+  assert.match(detailHtml, /Reused verified stage/u);
+});

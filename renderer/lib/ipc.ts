@@ -2469,6 +2469,8 @@ export const subagentsApi = {
     subagentsApi.manage(chatId, { version: 2, action: "detach", runId }),
   discardWorktree: (chatId: string, runId: string) =>
     subagentsApi.manage(chatId, { version: 2, action: "discard_worktree", runId, confirmed: true }),
+  resumeWorkflow: (chatId: string, workflowId: string) =>
+    subagentsApi.manage(chatId, { version: 2, action: "resume_workflow", workflowId }),
   worktreeDiff: async (chatId: string, runId: string): Promise<SubagentWorktreeDiffResult> => {
     const raw = await invoke<unknown>("subagents:worktreeDiff", chatId, runId);
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
