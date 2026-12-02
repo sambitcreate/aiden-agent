@@ -15,7 +15,7 @@ export interface DesignCanvasFlushableModule {
  */
 export const DESIGN_VIEWS_SHUTDOWN_DRAIN_BUDGET_MS = 600;
 
-/** IPC channels whose handlers mutate `DesignCanvasViews` or canvas/page-file state and must be tracked across shutdown. */
+/** IPC channels whose handlers mutate `DesignCanvasViews` or adopt-ledger/canvas state and must be tracked across shutdown. */
 export const DESIGN_CANVAS_VIEW_MUTATING_CHANNELS: ReadonlySet<string> = new Set([
   "designCanvas:view",
   "designCanvas:save",
@@ -191,8 +191,9 @@ export function createDesignCanvasLoader<TModule extends DesignCanvasFlushableMo
  *   `attachToWorkspace`, chat `remove`, workspace `remove`, worktree `remove`, and
  *   startup recovery) via `track(...)` from admission through settlement so shutdown
  *   never skips `flushForShutdown()` while a pre-Design step is still running.
- * - Already-loaded IPC view mutations (`designCanvas:view`, `designCanvas:placeArtifact`
- *   in `main/handlers/design-canvas-main.ts`, `chats:remove` in `main/handlers/chats.ts`)
+ * - Already-loaded IPC view mutations (`DESIGN_CANVAS_VIEW_MUTATING_CHANNELS` wrapped
+ *   in `main/handlers/design-canvas-main.ts`, adopt-ledger background undo/redo and
+ *   `placeMockHome`, `chats:remove` in `main/handlers/chats.ts`)
  *   and turn `showPage` calls in `main/services/llm-client.ts` (whose generations also
  *   settle in `llmClient.shutdown()` before the design shutdown step) run through `track(...)`.
  * - Untouched sessions never import `design-canvas/main.js` at startup or quit.
