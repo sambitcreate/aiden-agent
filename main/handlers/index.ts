@@ -557,6 +557,13 @@ const CHILD_CHAT_CHANNELS = [
   "chats:childChatsStopAll",
 ] as const;
 
+const BOT_WORKSPACE_CHAT_CHANNELS = [
+  "bots:chatPlaces",
+  "bots:setChatPlaces",
+  "bots:startedChats",
+  "bots:stopStartedChat",
+] as const;
+
 const TTS_CHANNELS = [
   "tts:status",
   "tts:settings:update",
@@ -1138,6 +1145,10 @@ export function registerHandlers(
     registerLazyIpcGroup("child-chats", CHILD_CHAT_CHANNELS, async () => {
       const { registerChildChatsHandlers } = await import("./child-chats.js");
       return () => registerChildChatsHandlers();
+    }),
+    registerLazyIpcGroup("bot-workspace-chats", BOT_WORKSPACE_CHAT_CHANNELS, async () => {
+      const { registerBotWorkspaceChatsHandlers } = await import("./bot-workspace-chats.js");
+      return () => registerBotWorkspaceChatsHandlers();
     }),
     registerLazyIpcGroup("tts", TTS_CHANNELS, async () => {
       const { registerTtsHandlers } = await import("./tts.js");

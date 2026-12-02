@@ -245,6 +245,7 @@ import {
   refreshCodexProviderState,
   upsertCreatedWorkspaceInCache,
   useAllRegularChats,
+  useBots,
   useChat,
   useGitInfo,
   useModelInfo,
@@ -252,7 +253,8 @@ import {
   useSettings,
 } from "../lib/queries";
 import { forkedFromLabel, withForkLineage } from "../lib/chat-copy-view";
-import { fromLeadChatLabel, startedByChatLabel } from "../lib/chat-lineage";
+import { fromLeadLabel, startedByLabel as startedByLeadLabel, type ChatLeadNames } from "../lib/chat-lineage";
+import { botChatPath } from "../lib/bot-routes";
 import {
   chatModelSelection,
   isModelSelectionReadyForNewWork,
@@ -1576,11 +1578,17 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const forkLineage = chat.data?.forkedFrom;
   // A chat another chat started (Phase 5, D7). It wins over an outside app's provenance.
   const chatLineage = chat.data?.startedBy;
-  const allChats = useAllRegularChats(Boolean(forkLineage) || Boolean(chatLineage));
-  const leadChat = chatLineage ? allChats.data?.find((candidate) => candidate.id === chatLineage.chatId) : undefined;
-  const leadChatLoading = Boolean(chatLineage) && allChats.isPending;
-  const startedByChat = chatLineage ? (leadChatLoading ? "Started by another chat" : startedByChatLabel(leadChat?.title)) : undefined;
-  const leadChatMessageLabel = chatLineage && !leadChatLoading ? fromLeadChatLabel(leadChat?.title) : undefined;
+  const allChats = useAllRegularChats(Boolean(forkLineage) || chatLineage?.kind === "chat");
+  // A Bot's lead is its own conversation, which isn't a regular chat: it is named by the Bot list (docs/bots-start-chats.md).
+  const leadBots = useBots(false, chatLineage?.kind === "bot");
+  const leadChat = chatLineage?.kind === "chat" ? allChats.data?.find((candidate) => candidate.id === chatLineage.chatId) : undefined;
+  const leadBot = chatLineage?.kind === "bot" ? leadBots.data?.find((bot) => bot.id === chatLineage.botId) : undefined;
+  const leadChatLoading = chatLineage?.kind === "bot" ? leadBots.isPending : Boolean(chatLineage) && allChats.isPending;
+  const leadNames: ChatLeadNames = { chatTitle: () => leadChat?.title, botName: () => leadBot?.name };
+  const startedByChat = chatLineage
+    ? leadChatLoading ? (chatLineage.kind === "bot" ? "Started by a Bot" : "Started by another chat") : startedByLeadLabel(chatLineage, leadNames)
+    : undefined;
+  const leadChatMessageLabel = chatLineage && !leadChatLoading ? fromLeadLabel(chatLineage, leadNames) : undefined;
   const forkSource = forkLineage
     ? allChats.data?.find((candidate) => candidate.id === forkLineage.chatId)
     : undefined;
@@ -4464,11 +4472,15 @@ export function ChatPane({ chatId }: { chatId: string }) {
               {startedByChat ? (
                 <span className="flex min-w-0 items-center gap-1 text-small font-normal text-secondary">
                   <MessagesSquare aria-hidden="true" className="size-3 shrink-0" />
-                  {leadChat ? (
+                  {leadChat || leadBot ? (
                     <button
                       type="button"
                       className="min-w-0 truncate rounded-control text-left outline-none hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                      onClick={() => void navigate({ to: "/chat/$chatId", params: { chatId: leadChat.id } })}
+                      onClick={() =>
+                        void (leadBot
+                          ? navigate(botChatPath(leadBot.id))
+                          : navigate({ to: "/chat/$chatId", params: { chatId: leadChat!.id } }))
+                      }
                     >
                       {startedByChat}
                     </button>
