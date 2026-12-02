@@ -724,9 +724,21 @@ test("context is available with the composer meter hidden and preference survive
   ).toHaveCount(0);
   await page.locator("[data-environment-toggle]").click();
   await page.getByRole("button", { name: "Context", exact: true }).click();
-  await expect(page.getByRole("tabpanel", { name: "Context" })).toContainText(
-    "Recorded usage",
-  );
+  const contextTab = page.getByRole("tabpanel", { name: "Context" });
+  await expect(contextTab).toContainText("Recorded usage");
+  const tileGrid = contextTab.getByRole("img", { name: /Free space/u });
+  const categoryList = contextTab.getByRole("list", {
+    name: "Context by category",
+  });
+  await expect(tileGrid).toBeVisible();
+  await expect(categoryList).toBeVisible();
+  const [gridBox, listBox] = await Promise.all([
+    tileGrid.boundingBox(),
+    categoryList.boundingBox(),
+  ]);
+  expect(gridBox).not.toBeNull();
+  expect(listBox).not.toBeNull();
+  expect(Math.abs(gridBox!.width - listBox!.width)).toBeLessThanOrEqual(2);
   page = await aiden.relaunch();
   await expect(
     page.getByRole("button", { name: /^Context usage,/ }),
