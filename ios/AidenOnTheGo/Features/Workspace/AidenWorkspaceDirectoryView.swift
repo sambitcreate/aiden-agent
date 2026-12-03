@@ -62,14 +62,8 @@ struct AidenWorkspacesDirectoryView: View {
             AidenMachineSection(instanceId: section.instanceId, rows: section.rows.filter { matchesSearch($0.workspace) })
         }
         if sections.allSatisfy(\.rows.isEmpty) {
-            ContentUnavailableView(
-                searchText.isEmpty ? "No Workspaces" : "No Matching Workspaces",
-                systemImage: searchText.isEmpty ? "folder" : "magnifyingglass",
-                description: Text(searchText.isEmpty
-                    ? "Create a workspace or add a folder to get started."
-                    : "Try a different search term.")
-            )
-            .listRowBackground(Color.clear)
+            emptyWorkspacesView
+                .listRowBackground(Color.clear)
         }
         ForEach(sections) { section in
             if !section.rows.isEmpty {
@@ -100,19 +94,30 @@ struct AidenWorkspacesDirectoryView: View {
         }
     }
 
+    @ViewBuilder
+    private var emptyWorkspacesView: some View {
+        if searchText.isEmpty {
+            ContentUnavailableView(
+                "No Workspaces",
+                image: AidenChromeSymbols.workspaces,
+                description: Text("Create a workspace or add a folder to get started.")
+            )
+        } else {
+            ContentUnavailableView(
+                "No Matching Workspaces",
+                systemImage: "magnifyingglass",
+                description: Text("Try a different search term.")
+            )
+        }
+    }
+
     var body: some View {
         List {
             if let machines = tabChrome.machines {
                 machineRows(machines)
             } else if filteredWorkspaces.isEmpty {
-                ContentUnavailableView(
-                    searchText.isEmpty ? "No Workspaces" : "No Matching Workspaces",
-                    systemImage: searchText.isEmpty ? "folder" : "magnifyingglass",
-                    description: Text(searchText.isEmpty
-                        ? "Create a workspace or add a folder to get started."
-                        : "Try a different search term.")
-                )
-                .listRowBackground(Color.clear)
+                emptyWorkspacesView
+                    .listRowBackground(Color.clear)
             } else {
                 ForEach(filteredWorkspaces) { workspace in
                     interactiveRow(workspace, isArchived: false)

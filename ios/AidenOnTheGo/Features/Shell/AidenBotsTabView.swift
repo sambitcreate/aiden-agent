@@ -48,7 +48,7 @@ struct AidenBotsTabView: View {
         if machines == nil, let explanation = availability.tabExplanation {
             ContentUnavailableView(
                 "Bots unavailable",
-                systemImage: "person.2.slash",
+                image: AidenChromeSymbols.botsSlash,
                 description: Text(explanation)
             )
             .background(palette.canvas.ignoresSafeArea())

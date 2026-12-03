@@ -56,15 +56,15 @@ struct AidenOnboardingBuildArt: View {
 
             OnboardingArtWindow(origin: CGPoint(x: 166, y: 38), width: 118, raised: true, cornerRadius: 12) {
                 tabRow(selected: false) {
-                    OnboardingArtSymbol(name: "tray.fill", size: 8)
+                    OnboardingArtSymbol(name: AidenChromeSymbols.inboxFill, size: 8, isCustomSymbol: true)
                     OnboardingArtText("Inbox", size: 8.5, style: .primary)
                 }
                 tabRow(selected: true) {
-                    OnboardingArtSymbol(name: "folder.fill", size: 8, color: palette.accent)
+                    OnboardingArtSymbol(name: AidenChromeSymbols.workspacesFill, size: 8, color: palette.accent, isCustomSymbol: true)
                     OnboardingArtText("Workspaces", size: 8.5, weight: .semibold, style: .primary)
                 }
                 tabRow(selected: false) {
-                    AidenBotShapeSwatch(shape: .wisp, color: AidenBotAvatarColor.peach.swatch, size: 11)
+                    OnboardingArtSymbol(name: AidenChromeSymbols.botsFill, size: 8, color: AidenBotAvatarColor.peach.swatch, isCustomSymbol: true)
                     OnboardingArtText("Bots", size: 8.5, style: .primary)
                 }
             }

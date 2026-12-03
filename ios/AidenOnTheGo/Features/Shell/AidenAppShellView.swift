@@ -2,8 +2,28 @@ import SwiftUI
 
 enum AidenChromeSymbols {
     static let overflowMenu = "ellipsis"
+    /// Custom SF Symbols (`Assets.xcassets/AidenTab*.symbolset`), generated from
+    /// `assets/mobile-nav-icons/` by `scripts/generate-mobile-nav-icons.py`.
+    /// Base names are outlined and paired with `.fill` / `.slash` symbolsets so
+    /// SwiftUI and UIKit can resolve variants per surface.
+    static let inbox = "AidenTabInbox"
+    static let inboxFill = "AidenTabInbox.fill"
     /// The Bots tab, and a Bot's row in Search.
-    static let bots = "person.2.fill"
+    static let bots = "AidenTabBots"
+    static let botsFill = "AidenTabBots.fill"
+    static let botsSlash = "AidenTabBots.slash"
+    static let workspaces = "AidenTabWorkspaces"
+    static let workspacesFill = "AidenTabWorkspaces.fill"
+
+    static let customTabSymbols: [String] = [
+        inbox,
+        inboxFill,
+        bots,
+        botsFill,
+        botsSlash,
+        workspaces,
+        workspacesFill,
+    ]
 }
 
 enum AidenBotsAvailability: Equatable, Sendable {
@@ -181,7 +201,7 @@ struct AidenAppShellView: View {
 
     var body: some View {
         TabView(selection: Bindable(navigation).tab) {
-            Tab("Inbox", systemImage: "tray", value: AidenAppTab.inbox) {
+            Tab("Inbox", image: AidenChromeSymbols.inbox, value: AidenAppTab.inbox) {
                 NavigationStack(path: Bindable(navigation).inboxPath) {
                     AidenInboxTabRootView(
                         store: inboxStore,
@@ -206,7 +226,7 @@ struct AidenAppShellView: View {
                 isEnabled: inboxStore.needsYouCount > 0
             )
 
-            Tab("Bots", systemImage: AidenChromeSymbols.bots, value: AidenAppTab.bots) {
+            Tab("Bots", image: AidenChromeSymbols.bots, value: AidenAppTab.bots) {
                 NavigationStack(path: Bindable(navigation).botsPath) {
                     AidenBotsTabView(
                         coordinator: coordinator,
@@ -219,7 +239,7 @@ struct AidenAppShellView: View {
                 }
             }
 
-            Tab("Workspaces", systemImage: "folder", value: AidenAppTab.workspaces) {
+            Tab("Workspaces", image: AidenChromeSymbols.workspaces, value: AidenAppTab.workspaces) {
                 NavigationStack(path: Bindable(navigation).workspacesPath) {
                     AidenWorkspacesTabView(coordinator: coordinator, store: inboxStore, newWork: newWork)
                         .navigationDestination(for: AidenAppRoute.self, destination: destination)

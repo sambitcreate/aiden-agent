@@ -279,11 +279,12 @@ struct OnboardingArtSymbol: View {
     var size: CGFloat = 8
     var weight: Font.Weight = .semibold
     var color: Color?
+    var isCustomSymbol = false
 
     @Environment(\.aidenPalette) private var palette
 
     var body: some View {
-        Image(systemName: name)
+        (isCustomSymbol ? Image(name) : Image(systemName: name))
             .font(.system(size: size, weight: weight))
             .foregroundStyle(color ?? palette.secondary)
             .frame(width: size + 3, height: size + 3)

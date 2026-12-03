@@ -246,7 +246,7 @@ private struct AidenSearchBotRowView: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.m) {
-            Image(systemName: AidenChromeSymbols.bots)
+            Image(AidenChromeSymbols.botsFill)
                 .foregroundStyle(palette.secondary)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: AidenSpacing.xs) {
