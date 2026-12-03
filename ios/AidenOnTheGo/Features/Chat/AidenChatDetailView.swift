@@ -171,6 +171,11 @@ final class AidenChatScreen {
         if let parts { parts.model.queueLaunchSend(launch) } else { launchSend = launch }
     }
 
+    /// Home's Send is still waiting for a view to make the chat's model.
+    /// The shell keeps such a screen even with its chat on no tab, so
+    /// opening the chat later still sends the words.
+    var hasLaunchSend: Bool { launchSend != nil }
+
     /// The held send, once.
     func takeLaunchSend() -> AidenLaunchSend? {
         defer { launchSend = nil }

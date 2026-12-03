@@ -76,7 +76,9 @@ struct AidenLiveVoiceCallView: View {
     private var middle: some View {
         VStack(spacing: AidenSpacing.l) {
             Spacer(minLength: 0)
-            AidenLiveVoiceAvatarRings(level: model.level, state: avatarState, size: avatarSize)
+            // Reads the voice level in its own body: a level tick redraws the
+            // rings only, not `middle`, so `ViewThatFits` doesn't measure again.
+            LevelRings(model: model, state: avatarState, size: avatarSize)
             VStack(spacing: AidenSpacing.xs) {
                 Text("Aiden")
                     .font(.title2.weight(.bold))
@@ -86,6 +88,16 @@ struct AidenLiveVoiceCallView: View {
             }
             Spacer(minLength: 0)
             AidenLiveVoiceCaptionCard(captions: model.captions, maxHeight: captionMaxHeight)
+        }
+    }
+
+    private struct LevelRings: View {
+        let model: AidenLiveVoiceCallModel
+        let state: AidenBotAvatarState?
+        let size: CGFloat
+
+        var body: some View {
+            AidenLiveVoiceAvatarRings(level: model.level, state: state, size: size)
         }
     }
 
@@ -393,8 +405,16 @@ struct AidenLiveVoiceCameraPicker: UIViewControllerRepresentable {
         }
 
         func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-            let image = info[.originalImage] as? UIImage
-            onFinish(image.flatMap(AidenLiveVoiceCameraPicker.jpeg(from:)))
+            guard let image = info[.originalImage] as? UIImage else { return onFinish(nil) }
+            let onFinish = onFinish
+            Task { @MainActor in
+                // The resize and up to three JPEG encodes run off the main
+                // thread; only the result comes back to it.
+                let jpeg = await Task.detached(priority: .userInitiated) {
+                    AidenLiveVoiceCameraPicker.jpeg(from: image)
+                }.value
+                onFinish(jpeg)
+            }
         }
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
@@ -404,7 +424,7 @@ struct AidenLiveVoiceCameraPicker: UIViewControllerRepresentable {
 
     /// The still at most 1,024 points on its long side, compressed until it
     /// fits a Live frame.
-    static func jpeg(from image: UIImage) -> Data? {
+    nonisolated static func jpeg(from image: UIImage) -> Data? {
         let longSide = max(image.size.width, image.size.height)
         let scale = longSide > 1_024 ? 1_024 / longSide : 1
         let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)

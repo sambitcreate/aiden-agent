@@ -514,6 +514,21 @@ test("a paired device's chat in a No workspace folder that holds another chat ge
   assert.equal(app.registry.has("released-home"), false);
 });
 
+test("a hidden folder made for a chat moving to No workspace is not handed to a phone's new chat before the move lands", async (t) => {
+  const app = await noWorkspaceFixture(t, []);
+  const held = await app.service.reserveNewNoWorkspace();
+  assert.equal(held.workspace.noWorkspace, true);
+  // Empty, so a phone lists it; its new chat still gets a folder of its own.
+  const phone = await app.service.reserveNoWorkspaceChat(held.workspace.id);
+  assert.notEqual(phone.workspaceId, held.workspace.id);
+  phone.release();
+  held.release();
+  // A move that never landed leaves it free again (and releasable).
+  const later = await app.service.reserveNoWorkspaceChat(held.workspace.id);
+  assert.equal(later.workspaceId, held.workspace.id);
+  later.release();
+});
+
 test("private workspace assignment excludes concurrent drafts and forks until commit settles", async (t) => {
   const app = await noWorkspaceFixture(t, [workspace({ id: "home", folderPath: "/data/chat-folders/home", noWorkspace: true, permission: "none" })]);
   const [first, second] = await Promise.all([
@@ -646,4 +661,107 @@ test("a grant and a settings change that cross never lose the grant", async () =
   };
   await assert.rejects(service.update("workspace-1", { name: "Mine" }), /changed/u);
   assert.deepEqual(current.macGrants, { files: true, shell: true });
+});
+
+test("a workspace whose folder went missing can point at another folder and keeps its id and settings", async () => {
+  const application = fixture({
+    existing: workspace({ folderPath: "/Users/me/old", permission: "full", memoryEnabled: false }),
+  });
+  const refreshed: Array<{ id: string; folderPath?: string; previous: string }> = [];
+  const revokedRoots: string[] = [];
+  Object.assign(application.deps, {
+    folderMissing: async (current: Workspace) => current.folderPath === "/Users/me/old",
+    realpath: async (value: string) => value.replace("/link/", "/Users/me/"),
+    designGrants: { revokeRoot: (root: string) => revokedRoots.push(root) },
+    afterFolderChanged: async (saved: Workspace, previous: string) => {
+      refreshed.push({ id: saved.id, folderPath: saved.folderPath, previous });
+    },
+    beginFolderMemoryMove: async (workspaceId: string, previous: string, next: string) => {
+      application.events.push(`memory-intent ${workspaceId} ${previous} -> ${next}`);
+      return { finish: async (savedRecord: boolean) => { application.events.push(`memory-finish saved=${savedRecord}`); } };
+    },
+  });
+
+  const saved = await application.service.changeMissingFolder("workspace-1", "/link/new");
+
+  // The canonical folder is saved; access and memory choices stay as they were.
+  assert.equal(saved.id, "workspace-1");
+  assert.equal(saved.folderPath, "/Users/me/new");
+  assert.equal(saved.permission, "full");
+  assert.equal(saved.memoryEnabled, false);
+  // Everything still aimed at the old folder stops before the record changes.
+  // The memory keyed by the folder is promised to the new one before the save
+  // and moved once it lands.
+  assert.deepEqual(application.events, [
+    "close-terminal",
+    "close-browser",
+    "cancel-generations",
+    "memory-intent workspace-1 /Users/me/old -> /Users/me/new",
+    "save",
+    "memory-finish saved=true",
+  ]);
+  assert.deepEqual(revokedRoots, ["/Users/me/old"]);
+  assert.deepEqual(refreshed, [{ id: "workspace-1", folderPath: "/Users/me/new", previous: "/Users/me/old" }]);
+
+  // Now present, so a second change is refused.
+  await assert.rejects(
+    () => application.service.changeMissingFolder("workspace-1", "/Users/me/other"),
+    /still there/u,
+  );
+});
+
+test("a folder change whose memory move cannot be recorded leaves the workspace on its old folder", async () => {
+  const application = fixture({ existing: workspace({ folderPath: "/Users/me/old" }) });
+  Object.assign(application.deps, {
+    folderMissing: async () => true,
+    beginFolderMemoryMove: async () => {
+      throw new Error("disk full");
+    },
+  });
+  await assert.rejects(() => application.service.changeMissingFolder("workspace-1", "/Users/me/new"), /disk full/u);
+  assert.deepEqual(application.saved, []);
+});
+
+test("changing a missing folder refuses Aiden's own folders, a folder in use and a file", async () => {
+  const missingEverywhere = {
+    folderMissing: async () => true,
+    beginFolderMemoryMove: async () => {
+      throw new Error("a refused change must not touch memory");
+    },
+  };
+
+  for (const managed of [
+    workspace({ folderPath: "/hidden/chat", noWorkspace: true }),
+    workspace({
+      folderPath: "/repo-worktrees/feature",
+      managedWorktree: { worktreePath: "/repo-worktrees/feature" } as Workspace["managedWorktree"],
+    }),
+  ]) {
+    const application = fixture({ existing: managed });
+    Object.assign(application.deps, missingEverywhere);
+    await assert.rejects(() => application.service.changeMissingFolder("workspace-1", "/Users/me/new"), /Aiden manages/u);
+    assert.deepEqual(application.saved, []);
+    assert.deepEqual(application.events, []);
+  }
+
+  const taken = fixture({ existing: workspace({ folderPath: "/Users/me/old" }) });
+  Object.assign(taken.deps, missingEverywhere, {
+    configStore: {
+      ...taken.deps.configStore,
+      listWorkspaces: async () => [
+        workspace({ folderPath: "/Users/me/old" }),
+        workspace({ id: "workspace-2", folderPath: "/Users/me/other" }),
+      ],
+    },
+  });
+  await assert.rejects(() => taken.service.changeMissingFolder("workspace-1", "/Users/me/other"), /already registered/u);
+  assert.deepEqual(taken.saved, []);
+  // A refused change leaves the workspace's terminals, browser and replies running.
+  assert.deepEqual(taken.events, []);
+
+  const file = fixture({ existing: workspace({ folderPath: "/Users/me/old" }) });
+  Object.assign(file.deps, missingEverywhere, { stat: async () => ({ isDirectory: () => false }) });
+  await assert.rejects(() => file.service.changeMissingFolder("workspace-1", "/Users/me/notes.txt"), /Choose a folder/u);
+  assert.deepEqual(file.saved, []);
+  assert.deepEqual(file.events, []);
 });

@@ -833,6 +833,8 @@ async function stopLegacyChatWork(botId: string): Promise<void> {
 const afterBotPaused = runBotPauseSteps(
   [
     { run: stopLegacyChatWork },
+    // The chats it started in the person's workspaces stop with it (docs/bots-start-chats.md).
+    { run: async (botId) => (await import("../chat-orchestration/child-chats-main.js")).botStopped(botId) },
     // The Bot's computer starts stopping now, after its run, and a start still
     // waiting for a slot gives up. A graceful stop can take half a minute, so
     // the pause answers without waiting for it.
@@ -1009,6 +1011,14 @@ const stopBotAttention = wireBotAttention({
 // back to the work, and "Picking up where it left off". Remote projectors
 // listen to the same emitter (`aiden-remote-service-main.ts`).
 wireBotLiveTurnIntents({ intents: botTurnIntents, projection: botLiveProjection });
+// The person's Stop, from any surface, stops the chats the Bot started too (docs/bots-start-chats.md).
+// The watchdog's stop of a stalled run announces nothing, so it leaves them running.
+botTurnIntents.onIntent((botId, intent) => {
+  if (intent !== "stopping") return;
+  void import("../chat-orchestration/child-chats-main.js")
+    .then(({ botStopped }) => botStopped(botId))
+    .catch((error: unknown) => logger.warn("bots", `Bot ${botId}'s started chats could not be stopped.`, error));
+});
 
 // Stuck-run watchdog (spec §5 S4). Progress is any live event for the running
 // turn (a new entry, streamed text, an activity change); the run's start counts
@@ -1019,6 +1029,8 @@ interface WatchedRun {
   quiet: boolean | null;
   /** The person's messages waiting behind this turn; a stop would withdraw them. */
   queued: number;
+  /** The progress watch never started, so `at` can't advance: never stop this run as stalled. */
+  unobserved?: boolean;
   unsubscribe?: () => void;
 }
 const watchedRuns = new Map<string, WatchedRun>();
@@ -1064,7 +1076,11 @@ function watchRun(botId: string, state: BotSessionState): void {
       if (watchedRuns.get(botId) === run) run.unsubscribe = () => observation.unsubscribe();
       else observation.unsubscribe();
     })
-    .catch((error: unknown) => logger.warn("bots", `Bot ${botId} run watch did not start.`, error));
+    .catch((error: unknown) => {
+      // Without the watch, `at` never advances and a healthy run would look stuck.
+      run.unobserved = true;
+      logger.warn("bots", `Bot ${botId} run watch did not start.`, error);
+    });
 }
 stateListeners.add(watchRun);
 
@@ -1074,6 +1090,8 @@ const runWatchdog = createBotRunWatchdog({
   // Unknown until the request id is read; an unknown run is never stopped.
   runKind: (botId) => {
     const run = watchedRuns.get(botId);
+    // A run whose progress can't be seen is unknown, and an unknown run is never stopped.
+    if (run?.unobserved) return null;
     // A routine with the person's messages waiting is left running, never stopped.
     if (run?.quiet === true) return run.queued > 0 ? "attended" : "routine";
     return run?.quiet === false ? "attended" : null;
@@ -1218,6 +1236,9 @@ export function botSessionRuntime(): Promise<BotSessionRuntime> {
       // Its computer stops and its VM is deleted before its home (the shared folder) goes.
       async (botId) => (await import("../bot-computers/bot-computers-main.js")).deleteBotComputer(botId),
       (botId) => dismissals.forgetBot(botId),
+      // The workspaces it could start chats in, and the chats it started, which stop and stay (docs/bots-start-chats.md).
+      async (botId) => (await import("../bot-workspace-chats/places-main.js")).botChatPlaces.forget(botId),
+      async (botId) => (await import("../chat-orchestration/child-chats-main.js")).stopDeletedBotChats(botId),
       unbindTelegram,
       eraseBotData,
     ],

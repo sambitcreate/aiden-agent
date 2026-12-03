@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { DataStore } from "./data-store.js";
+import { shouldRestoreAidenRemoteAtStartup } from "./aiden-remote-startup-restore.js";
 import {
   AidenRemoteStateRegistry,
   createDefaultAidenRemoteState,
@@ -18,10 +20,6 @@ import {
   AIDEN_REMOTE_DEVELOPMENT_LAN_PORT,
   AIDEN_REMOTE_PRODUCTION_LAN_PORT,
 } from "./aiden-remote-ports.js";
-import {
-  AIDEN_REMOTE_STATE_FILE,
-  shouldRestoreAidenRemoteAtStartup,
-} from "./aiden-remote-startup.js";
 
 function fixture(initial?: unknown, botCapabilitiesSupported = true) {
   let stored = initial ?? createDefaultAidenRemoteState(() => Buffer.alloc(24, 7));
@@ -1146,33 +1144,35 @@ test("the MCP server is off by default and keeps its switch and port across rest
   assert.deepEqual(await again.registry.mcpServerSettings(), { enabled: false, port: 49_401 });
 });
 
-test("startup restore inspects aiden-remote-v1.json and wakes when Remote or MCP is enabled", async (t) => {
-  const userData = await mkdtemp(join(tmpdir(), "aiden-remote-startup-"));
-  t.after(() => rm(userData, { recursive: true, force: true }));
-  const statePath = join(userData, AIDEN_REMOTE_STATE_FILE);
-  assert.equal(AIDEN_REMOTE_STATE_FILE, "aiden-remote-v1.json");
-
-  // Missing state file stays deferred, even if an unrelated legacy filename exists.
-  await writeFile(join(userData, "aiden-remote-state.json"), JSON.stringify({
-    ...createDefaultAidenRemoteState(() => Buffer.alloc(24, 1), "Stale"),
-    enabled: true,
-  }));
-  assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), false);
-
-  // An idle v1 file with both Remote and MCP off stays deferred.
-  const idle = createDefaultAidenRemoteState(() => Buffer.alloc(24, 2), "Studio Mac");
-  await writeFile(statePath, JSON.stringify(idle));
-  assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), false);
-
-  // Enabled Remote Access restores on startup.
-  await writeFile(statePath, JSON.stringify({ ...idle, enabled: true }));
-  assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true);
-
-  // Enabled MCP server restores on startup even while Remote Access is off.
-  await writeFile(statePath, JSON.stringify({ ...idle, enabled: false, mcpServer: { enabled: true, port: 49_400 } }));
-  assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true);
-
-  // Corrupt state files fall through so startup logs the repair error.
-  await writeFile(statePath, "{not-valid-json");
-  assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true);
+test("startup restore reads the state document Remote Access actually writes", async () => {
+  const userData = await mkdtemp(join(tmpdir(), "aiden-remote-restore-"));
+  try {
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), false, "no state file: nothing to restore");
+    // The service persists its state as aiden-remote-v1.json under userData.
+    const statePath = join(userData, "aiden-remote-v1.json");
+    const pristine = createDefaultAidenRemoteState();
+    await writeFile(statePath, JSON.stringify(pristine));
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), false, "pristine off state skips the service");
+    await writeFile(statePath, JSON.stringify({ ...pristine, enabled: true }));
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "enabled Remote Access restores at startup");
+    await writeFile(statePath, JSON.stringify({ ...pristine, mcpServer: { enabled: true, port: 47_100 } }));
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "an enabled MCP server restores at startup");
+    await writeFile(statePath, "{not json");
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "a corrupt file restores so the service can log the repair");
+    // A pristine document padded past the store's bound is refused, not read whole.
+    await writeFile(statePath, JSON.stringify(pristine) + " ".repeat(512 * 1_024));
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "an oversized file goes to the service's repair path");
+    // A link to a pristine document elsewhere is not followed.
+    const elsewhere = join(userData, "elsewhere.json");
+    await writeFile(elsewhere, JSON.stringify(pristine));
+    await rm(statePath);
+    await symlink(elsewhere, statePath);
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "a linked file goes to the service's repair path");
+    // A FIFO never blocks launch: no writer ever opens it.
+    await rm(statePath);
+    execFileSync("mkfifo", [statePath]);
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "a FIFO goes to the service's repair path without blocking");
+  } finally {
+    await rm(userData, { recursive: true, force: true });
+  }
 });

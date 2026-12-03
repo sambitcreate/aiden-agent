@@ -5,6 +5,7 @@ import { openWorkspaceSettings } from "../lib/workspace-settings-dialog-state";
 import { workspaceHasOwnSettings } from "../lib/workspace-settings-view";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowRightLeft,
   ChevronDown,
   Copy,
   Ellipsis,
@@ -194,6 +195,7 @@ export function WorkspaceChip({
   git: GitInfo | undefined;
   canOpenTerminal: boolean;
   onOpenTerminal: () => void;
+  /** Attach to workspace… for a No workspace chat, Move to workspace… for any other. */
   onAttachToWorkspace?: () => void;
   attachDisabledReason?: string | null;
 }) {
@@ -275,15 +277,24 @@ export function WorkspaceChip({
           ) : null}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
-        {workspace.noWorkspace === true && onAttachToWorkspace ? (
+        {onAttachToWorkspace ? (
           <>
             <DropdownMenuItem
               disabled={Boolean(attachDisabledReason)}
               title={attachDisabledReason ?? undefined}
               onSelect={onAttachToWorkspace}
             >
-              <FolderPlus aria-hidden="true" className="size-4" />
-              Attach to workspace…
+              {workspace.noWorkspace === true ? (
+                <>
+                  <FolderPlus aria-hidden="true" className="size-4" />
+                  Attach to workspace…
+                </>
+              ) : (
+                <>
+                  <ArrowRightLeft aria-hidden="true" className="size-4" />
+                  Move to workspace…
+                </>
+              )}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
           </>

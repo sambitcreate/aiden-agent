@@ -49,6 +49,7 @@ export function LiveOutline({ colors }: { colors: "spectrum" | "accent" }): Reac
   return (
     <div aria-hidden="true" data-live-outline={colors} className="live-outline">
       <div className="live-outline-glow" />
+      <div className="live-outline-ring" />
     </div>
   );
 }

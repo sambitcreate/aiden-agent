@@ -83,9 +83,13 @@ final class AidenRemoteLiveActivityManager {
         drivesActivityKit ? SummaryActivity.activities : []
     }
 
-    /// Settings → Notifications → Reply text on Lock Screen; off by default.
+    /// Settings → Notifications → Reply text on Lock Screen (off by
+    /// default). Turning off Show message text in alerts also keeps reply
+    /// text off the Lock Screen: a Live Activity shows even where iOS would
+    /// hide a notification's preview.
     var includesResponseExcerpts: Bool {
-        preferences().replyTextOnLockScreen
+        let preferences = preferences()
+        return preferences.replyTextOnLockScreen && preferences.showMessageText
     }
 
     static func matches(

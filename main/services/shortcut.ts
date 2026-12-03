@@ -90,11 +90,6 @@ export function isDictationShortcutActive(): boolean {
   return registered.has("dictation.toggle") || activeLinuxDictationHoldShortcut();
 }
 
-/** Whether the global Quick Chat toggle shortcut is currently registered. */
-export function isQuickChatShortcutActive(): boolean {
-  return registered.has("quickChat.toggle");
-}
-
 function canonicalKeybindings(settings: AppSettings) {
   return migrateLegacyKeybindings(settings.keybindings, settings);
 }

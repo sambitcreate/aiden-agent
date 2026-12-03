@@ -8,6 +8,19 @@ export const CLOUD_VOICE_MODELS = {
 
 export type CloudVoiceProvider = keyof typeof CLOUD_VOICE_MODELS;
 
+const CLOUD_VOICE_MODEL_LABELS: ReadonlyMap<string, string> = new Map([
+  ["whisper-1", "Whisper"],
+  ["gpt-4o-transcribe", "GPT-4o Transcribe"],
+  ["gpt-4o-mini-transcribe", "GPT-4o mini Transcribe"],
+  [GEMINI_LIVE_TRANSCRIPTION_MODEL, "Gemini 3.5 Transcribe Live"],
+  [GEMINI_TRANSCRIPTION_MODEL, "Gemini 3.5 Transcribe"],
+]);
+
+/** The name people see for a cloud transcription model; an unknown id reads as itself. */
+export function cloudVoiceModelLabel(model: string): string {
+  return CLOUD_VOICE_MODEL_LABELS.get(model) ?? model;
+}
+
 /**
  * Keep persisted selections inside the provider's supported voice catalog.
  * This also upgrades legacy Gemini Flash voice selections to the dedicated
