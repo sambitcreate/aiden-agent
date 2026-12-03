@@ -305,6 +305,68 @@ test("a chat leaving a project drops its transcript index but keeps the facts it
   assert.deepEqual((await store.list(workspace)).map(({ id }) => id), ["saved-fact"]);
 });
 
+test("a workspace whose folder changes keeps its facts and index under the new folder's scope", async (t) => {
+  const { store } = await fixture(t);
+  const kept = await store.put({
+    id: "kept-fact",
+    scope: workspace,
+    text: "The cobalt launch moves to Friday.",
+    provenance: { kind: "chat_message", chatId: "chat-a", messageId: "message-a" },
+  });
+  await store.put({
+    id: "duplicate-fact",
+    scope: workspace,
+    text: "Use pnpm in this repo.",
+    provenance: { kind: "user_edit", sourceId: "settings" },
+  });
+  const destinationCopy = await store.put({
+    id: "destination-fact",
+    scope: otherWorkspace,
+    text: "Use pnpm in this repo.",
+    provenance: { kind: "user_edit", sourceId: "settings" },
+  });
+  await store.replaceChatMetadata(workspace, "chat-a", [
+    { id: "doc-message", kind: "transcript", text: "Discussed the cobalt launch window.", chatId: "chat-a", sourceId: "message-a" },
+  ]);
+
+  assert.deepEqual(await store.moveScope(workspace, otherWorkspace), { facts: 1, documents: 1 });
+
+  assert.deepEqual(await store.list(workspace), []);
+  assert.deepEqual(await store.recall(workspace, "cobalt launch"), []);
+  // The duplicate keeps the copy the destination already had, so the active
+  // text stays unique there.
+  assert.deepEqual((await store.list(otherWorkspace)).map(({ id }) => id).sort(), [destinationCopy.id, kept.id].sort());
+  assert.deepEqual(
+    (await store.recall(otherWorkspace, "cobalt launch")).map(({ citation }) => citation).sort(),
+    ["memory:kept-fact", "transcript:chat-a/message-a"],
+  );
+});
+
+test("clearing a chat's facts in one scope leaves the facts it saved in other scopes", async (t) => {
+  const { store } = await fixture(t);
+  await store.put({
+    id: "project-fact",
+    scope: workspace,
+    text: "The project ships on Fridays.",
+    provenance: { kind: "chat_message", chatId: "chat-a", messageId: "message-a" },
+  });
+  await store.put({
+    id: "shared-fact",
+    scope: otherWorkspace,
+    text: "Remember the coffee order.",
+    provenance: { kind: "chat_message", chatId: "chat-a", messageId: "message-b" },
+  });
+  await store.replaceChatMetadata(otherWorkspace, "chat-a", [
+    { id: "doc-shared", kind: "transcript", text: "Talked about the coffee order.", chatId: "chat-a", sourceId: "message-b" },
+  ]);
+
+  assert.equal(await store.deleteSourceChat("chat-a", otherWorkspace), 1);
+
+  assert.deepEqual((await store.list(workspace)).map(({ id }) => id), ["project-fact"]);
+  assert.deepEqual(await store.list(otherWorkspace), []);
+  assert.deepEqual(await store.recall(otherWorkspace, "coffee order"), []);
+});
+
 test("re-approving expired text stores fresh metadata and restores recall at the expiry boundary", async (t) => {
   let now = 1_000;
   const { store } = await fixture(t, () => now);

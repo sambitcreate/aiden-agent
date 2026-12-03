@@ -94,6 +94,11 @@ export interface WorkspaceApplicationDependencies {
    * bound to the old folder and learn where they run now. Best effort.
    */
   afterFolderChanged?(workspace: Workspace, previousFolderPath: string): Promise<void>;
+  /**
+   * Workspace memory is scoped by a hash of the folder path (shared with the
+   * CLI), so a replaced folder moves its facts and index to the new scope.
+   */
+  moveFolderMemory?(previousFolderPath: string, nextFolderPath: string): Promise<void>;
   createId(): string;
   now(): number;
   logError(area: string, message: string, error: unknown): void;
@@ -603,6 +608,10 @@ export function createWorkspaceApplicationService(deps: WorkspaceApplicationDepe
           await finishFollowThrough?.(saved !== undefined);
         }
         deps.designGrants?.revokeRoot(previousFolderPath);
+        // Memory is scoped by folder, so it follows the workspace to the new one.
+        await deps.moveFolderMemory?.(previousFolderPath, canonicalPath).catch((error: unknown) => {
+          deps.logError("memory", "Could not move a workspace's memory to its replacement folder.", error);
+        });
         deps.onChanged?.();
         await deps.afterFolderChanged?.(saved, previousFolderPath).catch((error: unknown) => {
           deps.logError("workspace", "Could not refresh chats after replacing a missing folder.", error);

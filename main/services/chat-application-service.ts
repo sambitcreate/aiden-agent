@@ -10,7 +10,7 @@ import { analyticsWorkspaceKind } from "./analytics/analytics-ids.js";
 import { captureAnalyticsReporter, reportAnalyticsEvent } from "./analytics/analytics-report.js";
 import type { AidenRemoteAttachmentStore } from "./aiden-remote-attachments.js";
 import { appendReconciliationFailureMessage } from "../../renderer/shared/chat-message-contract.js";
-import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
+import { DEFAULT_CHAT_WORKSPACE_ID, persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
 import type { ParsedPublicChatCreate } from "../handlers/chat-create-params.js";
 import type { ChatStartedByV1 } from "../../renderer/shared/chat-started-by.js";
 import type { GenerationThinkingLevel } from "../../renderer/shared/generation-thinking.js";
@@ -28,6 +28,7 @@ import {
 } from "./chat-store-core.js";
 import type { llmClient } from "./llm-client.js";
 import type { Chat, Workspace } from "./types.js";
+import type { MemoryScope } from "./memory-store.js";
 import { assertRenameAllowedFromChat } from "./chat-title-policy.js";
 import {
   copyScratchFilesToWorkspaceWithRollback,
@@ -49,6 +50,9 @@ import {
   type workspaceOperationRegistry,
   type WorkspaceOperationDocumentOwner,
 } from "./workspace-operation-registry.js";
+
+/** The one memory every No workspace chat shares; see `memoryScopeForChat`. */
+const NO_WORKSPACE_MEMORY_SCOPE: MemoryScope = { kind: "workspace", id: DEFAULT_CHAT_WORKSPACE_ID };
 
 export interface ChatApplicationOwner extends WorkspaceOperationDocumentOwner {
   documentId: string;
@@ -141,7 +145,7 @@ export interface ChatApplicationDependencies {
     restoreChat?(chatId: string): void;
   };
   memoryStore?: {
-    deleteSourceChat(chatId: string): Promise<number>;
+    deleteSourceChat(chatId: string, scope?: MemoryScope): Promise<number>;
     /** Keeps the facts a chat saved; drops only its transcript index. */
     deleteSourceChatDocuments?(chatId: string): Promise<void>;
   };
@@ -715,10 +719,11 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
           deps.logError("chats", "Could not reset workspace session after attach.", error);
         });
         // Facts a chat saved in a project stay with that project. A No workspace
-        // chat's facts, saved to the shared No workspace memory, are cleared as
-        // attaching always did.
+        // chat's facts in the shared No workspace memory are cleared, as
+        // attaching always did, but only there: a chat that ran in a project
+        // before keeps what it saved in that project.
         const clearOldMemory = sourceIsPrivate
-          ? deps.memoryStore?.deleteSourceChat(chatId)
+          ? deps.memoryStore?.deleteSourceChat(chatId, NO_WORKSPACE_MEMORY_SCOPE)
           : deps.memoryStore?.deleteSourceChatDocuments?.(chatId);
         await clearOldMemory?.catch((error: unknown) => {
           deps.logError("memory", "Could not clear old workspace memory index after attach.", error);
@@ -754,11 +759,16 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
         throw error;
       } finally {
         releaseAdmissions();
-        createdNoWorkspace?.release();
-        if (createdNoWorkspace && !committed) {
-          await deps.afterChatRemoved?.(createdNoWorkspace.workspace.id).catch((error: unknown) => {
-            deps.logError("workspace", "Could not release an unused No workspace folder.", error);
-          });
+        try {
+          // Cleanup runs under the reservation, so no paired device's new chat
+          // can claim the folder while it is being removed.
+          if (createdNoWorkspace && !committed) {
+            await deps.afterChatRemoved?.(createdNoWorkspace.workspace.id).catch((error: unknown) => {
+              deps.logError("workspace", "Could not release an unused No workspace folder.", error);
+            });
+          }
+        } finally {
+          createdNoWorkspace?.release();
         }
         finishFollowThroughMove?.();
         finishMove();

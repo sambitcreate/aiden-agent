@@ -61,6 +61,17 @@ export const workspaceApplicationService = createWorkspaceApplicationService({
     trash: (folderPath) => shell.trashItem(folderPath),
   },
   folderMissing: (workspace) => workspaceFolderMissing(workspace),
+  moveFolderMemory: async (previousFolderPath, nextFolderPath) => {
+    // Loaded late: the memory database opens only when it is needed.
+    const [{ memoryStore }, { sharedWorkspaceScopeId }] = await Promise.all([
+      import("./memory-store-main.js"),
+      import("./memory-shared.js"),
+    ]);
+    await memoryStore.moveScope(
+      { kind: "workspace", id: sharedWorkspaceScopeId(previousFolderPath) },
+      { kind: "workspace", id: sharedWorkspaceScopeId(nextFolderPath) },
+    );
+  },
   afterFolderChanged: async (workspace) => {
     // Imported late: the chat service is built on this one.
     const { chatApplicationService } = await import("./chat-application-service-main.js");
