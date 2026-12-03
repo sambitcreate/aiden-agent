@@ -1,0 +1,33 @@
+# Aiden Agent
+
+Aiden Agent is a privately owned Electron application. Its only source repository is `https://github.com/sambitcreate/aiden-agent`.
+
+## Docs and memory
+
+`.memory/` holds subsystem playbooks, not diaries, dated logs, or copies of `docs/`. Update one only for a durable trap; the existing playbooks are tracked in an otherwise ignored folder. Active plans live in `docs/plans/README.md`: update status as milestones land and delete a shipped plan after its guide is updated.
+
+Every behavior, platform, command, version, contract, CI, or release change updates the affected docs in the same PR. Platform claims follow `main/services/host-platform-capabilities.ts`; versions and pins follow the manifests. Append to dated records; fix small out-of-scope staleness or note it in the PR.
+
+## UI
+
+Follow `GUI.md`, `docs/design-guide.md`, and `docs/settings-design-system.md` when they are present, and use the project's existing tokens and shared components. `renderer/styles.css` and `renderer/shared/appearance.ts` outrank reference snapshots. Do not invent colors, spacing, radii, shadows, or motion values, and do not decorate choices or statuses with outlines: use the control, semantic fills, labels, and icons. Keep non-text keyboard focus visible.
+
+## Network and privacy
+
+models.dev, image catalogs, agent harness runtimes, Bot computers, and restore images are manual-only: fixed endpoints or pinned URLs, no credentials, and no download/start at launch, listing, or onboarding. The one exception is the pinned pi.dev model overlay, refreshed at launch and hourly. Usage and crash data go only to the fixed PostHog US host through `main/services/analytics/`; only registry events may be sent, never chats, prompts, files, paths, credentials, or free text, and the key exists only in distribution builds.
+
+## CLI
+
+`packages/cli` is a self-contained, serve-only npm package with its own lockfile: no interactive TUI, print mode, or RPC mode. Keep `dist/app/cli.js` and the generated `dist/app/package.json` (`piConfig`) as the nearest package.json, pin pi packages exactly, and bundle shared `main`/`renderer` sources rather than vendoring them.
+
+## Pull requests
+
+Never wait on CI or comments inside your turn; push, enable auto-merge if asked, hand off to a watcher, and end. Merge `origin/main` into a shared branch; never rebase or force-push one under review. Merge only on exact-head green, never cancel `main` CI by hand, rerun a failed job at most once, and record a flake instead of weakening a check. After merging `main`, recheck the root `package.json` test chain and the Aiden Remote revision (update iOS, Android, and fixtures together). Check `baseRefName` before deleting a branch, and never delete uncommitted or unpushed work.
+
+## Tests
+
+Test behavior, not implementation: no tautologies, change detectors, or regression tests without a real behavioral gap. Prefer calling the real function, rendering, Playwright, and register-and-invoke over grepping production source. Add coverage for changed behavior and run the narrow suite first. Mobile contract changes are checked against both iOS and Android consumers.
+
+## Onboarding
+
+When a change affects first-run setup, provider configuration, profile data, permissions, privacy, or core workspace capabilities, update onboarding at the right moment. Keep it concise and themed, preserve motion and focus, and add no network calls beyond the explicit actions the user chooses.
