@@ -108,6 +108,7 @@ export function BotRoutineEditor({
   onOpenChange,
   onSaved,
   onDeleted,
+  returnFocus,
 }: {
   bot: Pick<BotDefinition, "id" | "name">;
   /** Undefined adds a routine. */
@@ -118,6 +119,7 @@ export function BotRoutineEditor({
   onOpenChange(open: boolean): void;
   onSaved(routine: BotRoutine): void;
   onDeleted?(id: string): void;
+  returnFocus?: () => HTMLElement | null;
 }) {
   const source = routine ?? draft;
   const initial = source ? formFromRoutine(source) : { ...defaultSchedule(), name: "", prompt: "" };
@@ -193,6 +195,7 @@ export function BotRoutineEditor({
       confirmDisabled={busy}
       busy={busy}
       onConfirm={save}
+      returnFocus={returnFocus}
       submitOnEnter={false}
     >
       <div className="space-y-4">

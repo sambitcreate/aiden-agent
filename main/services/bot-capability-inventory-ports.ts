@@ -292,7 +292,7 @@ function ordinaryInventory(input: {
     {
       kind: "browser",
       label: "Browser",
-      description: "Browse the web in its own browser, with its own sign-ins, which you can watch in its Browser tab.",
+      description: "Browse the web in its own browser, with its own sign-ins, which you can watch in its Browser view.",
       available: input.browserAgentAccess,
     },
     {

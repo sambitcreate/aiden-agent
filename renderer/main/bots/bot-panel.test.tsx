@@ -2,8 +2,18 @@ import { emitBotTestNotification, installBotTestIpc } from "./test-dom";
 // Before anything loads react-dom, so React reports its commits to the probe.
 import { countRenders } from "./test-render-probe";
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { registerBotFileHandlers } from "../../../main/handlers/bot-files";
+import {
+  listWorkspaceFiles,
+  readWorkspaceFile,
+  readWorkspaceImage,
+  resolveWorkspaceFileForReveal,
+} from "../../../main/services/workspace-files";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -26,6 +36,7 @@ import {
 import { BOT_SIDEBAR_PREFERENCES_KEY, parseBotSidebarPreferences } from "../../lib/bot-sidebar-preferences";
 import { BotPanelFiles } from "./bot-panel-files";
 import { BotPanelActivity } from "./bot-panel-activity";
+import { buildLibrarySections, classifyLibraryFile } from "./bot-panel-library";
 import { BotChatPane } from "./bot-chat-pane";
 import { botSidebarPreferenceActions } from "./use-bot-sidebar-preferences";
 import { shouldRestoreEnvironmentFocus } from "../../lib/environment-panel-state";
@@ -627,7 +638,7 @@ const botPanel = (): HTMLElement => {
 };
 const panelTab = (name: string) => within(botPanel()).getByRole("tab", { name });
 
-test("the panel toggle opens the Bot panel with only Bot tabs, focused on the selected tab, and Close gives focus back", async () => {
+test("the panel toggle opens the Bot panel with the hero and primary tabs, focused on the selected tab, and Close gives focus back", async () => {
   await mountBotChat();
   assert.equal(botPanel().getAttribute("data-state"), "closed");
   const toggle = screen.getByRole("button", { name: "Show panel" });
@@ -635,14 +646,15 @@ test("the panel toggle opens the Bot panel with only Bot tabs, focused on the se
   fireEvent.click(toggle);
   assert.equal(botPanel().getAttribute("data-state"), "open");
   assert.equal(screen.getByRole("complementary", { name: "Bot panel" }) === botPanel(), true);
+  assert.ok(within(botPanel()).getByRole("button", { name: "Change Planner’s look" }));
+  assert.ok(within(botPanel()).getByRole("button", { name: "Rename Planner" }));
   assert.deepEqual(
     within(botPanel()).getAllByRole("tab").map((tab) => tab.textContent),
-    ["Activity", "Files", "Memory", "Routines", "Advanced"],
+    ["Activity", "Library", "Settings"],
   );
   assert.equal(within(botPanel()).queryByRole("button", { name: /^Close .+ tab$/u }), null, "Bot tabs are fixed");
   assert.equal(within(botPanel()).queryByRole("button", { name: "New workspace tab" }), null);
-  // Five tabs outgrow the narrowest panel, so the list reaches any that scroll away.
-  assert.ok(within(botPanel()).getByRole("button", { name: "Open tabs" }));
+  assert.equal(within(botPanel()).queryByRole("button", { name: "Open tabs" }), null, "three centered pills never overflow");
   await waitFor(() => assert.equal(document.activeElement === panelTab("Activity"), true));
   assert.equal(
     shouldRestoreEnvironmentFocus(document.activeElement, "tools"),
@@ -650,8 +662,8 @@ test("the panel toggle opens the Bot panel with only Bot tabs, focused on the se
     "focus in the Bot panel is never the workspace panel's to restore",
   );
   fireEvent.keyDown(panelTab("Activity"), { key: "ArrowRight" });
-  await waitFor(() => assert.equal(document.activeElement === panelTab("Files"), true));
-  assert.equal(panelTab("Files").getAttribute("aria-selected"), "true");
+  await waitFor(() => assert.equal(document.activeElement === panelTab("Library"), true));
+  assert.equal(panelTab("Library").getAttribute("aria-selected"), "true");
   assert.equal(screen.getByRole("button", { name: "Hide panel" }).getAttribute("aria-pressed"), "true");
   fireEvent.click(within(botPanel()).getByRole("button", { name: "Close Bot panel" }));
   assert.equal(botPanel().getAttribute("data-state"), "closed");
@@ -673,14 +685,14 @@ test("Escape inside the Bot panel closes it and leaves the workspace panel's sav
   localStorage.setItem("aiden-agent.environment.open-tabs-v1", JSON.stringify(["files"]));
   await mountBotChat();
   fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
-  fireEvent.click(panelTab("Routines"));
-  panelTab("Routines").focus();
-  fireEvent.keyDown(panelTab("Routines"), { key: "Escape" });
+  fireEvent.click(panelTab("Library"));
+  panelTab("Library").focus();
+  fireEvent.keyDown(panelTab("Library"), { key: "Escape" });
   assert.equal(botPanel().getAttribute("data-state"), "closed");
   assert.equal(localStorage.getItem("aiden-agent.environment.open"), "true");
   assert.equal(localStorage.getItem("aiden-agent.environment.open-tabs-v1"), JSON.stringify(["files"]));
   fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
-  assert.equal(panelTab("Routines").getAttribute("aria-selected"), "true", "it reopens where it was");
+  assert.equal(panelTab("Library").getAttribute("aria-selected"), "true", "it reopens where it was");
 });
 
 test("Activity lists every step newest reply first, names a routine run, and tells failed from blocked", async () => {
@@ -713,7 +725,7 @@ test("Activity lists every step newest reply first, names a routine run, and tel
       ]),
   });
   fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
-  const headings = await within(botPanel()).findAllByRole("heading");
+  const headings = await within(botPanel()).findAllByRole("heading", { level: 3 });
   assert.match(headings[0]!.textContent ?? "", /^Today, .+ · Plan dinners for this week$/u);
   assert.match(headings[1]!.textContent ?? "", /^Yesterday, .+ · Sunday plan \(routine\)$/u);
   const steps = within(botPanel()).getAllByRole("listitem").map((item) => item.textContent);
@@ -744,10 +756,10 @@ test("Activity shows every step even when the chat keeps its activity quiet", as
   );
 });
 
-test("Files lists the Bot's folder and opens a file read-only, with All files to go back, keeping focus in the panel", async () => {
+test("Library lists the Bot's files and opens a file read-only, with All files to go back, keeping focus in the panel", async () => {
   const { calls } = await mountBotChat(FILE_HANDLERS);
   fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
-  fireEvent.click(panelTab("Files"));
+  fireEvent.click(panelTab("Library"));
   const fileRow = await within(botPanel()).findByRole("button", { name: "groceries.md" });
   fileRow.focus();
   fireEvent.click(fileRow);
@@ -808,7 +820,7 @@ test("Files opens a requested file only for its own Bot, once, and not again aft
   assert.equal(reads(), 2);
 });
 
-test("a file the Bot wrote is a chip that opens the panel's Files tab on that file, again after going back", async () => {
+test("a file the Bot wrote is a chip that opens the panel's Library tab on that file, again after going back", async () => {
   await mountBotChat({
     ...FILE_HANDLERS,
     "bots:live:subscribe": () =>
@@ -820,7 +832,7 @@ test("a file the Bot wrote is a chip that opens the panel's Files tab on that fi
   });
   fireEvent.click(await screen.findByRole("button", { name: "Open groceries.md" }));
   assert.equal(botPanel().getAttribute("data-state"), "open");
-  assert.equal(panelTab("Files").getAttribute("aria-selected"), "true");
+  assert.equal(panelTab("Library").getAttribute("aria-selected"), "true");
   assert.equal((await within(botPanel()).findByLabelText("Contents of lists/groceries.md")).textContent, "eggs\nmilk");
   fireEvent.click(within(botPanel()).getByRole("button", { name: "All files" }));
   await within(botPanel()).findByRole("list", { name: "Files" });
@@ -835,8 +847,8 @@ test("the Bot's name opens the panel on its settings, and Pin to top in ••�
   assert.equal(name.getAttribute("aria-controls"), "bot-panel");
   fireEvent.click(name);
   assert.equal(botPanel().getAttribute("data-state"), "open");
-  assert.equal(panelTab("Advanced").getAttribute("aria-selected"), "true");
-  await waitFor(() => assert.equal(document.activeElement === panelTab("Advanced"), true));
+  assert.equal(panelTab("Settings").getAttribute("aria-selected"), "true");
+  await waitFor(() => assert.equal(document.activeElement === panelTab("Settings"), true));
   const more = () => screen.getByRole("button", { name: "More for Planner" });
   fireEvent.keyDown(more(), { key: "Enter" });
   fireEvent.click(await screen.findByRole("menuitem", { name: "Pin to top" }));
@@ -866,7 +878,7 @@ function memoryView(entries: { id: string; text: string }[]): BotMemoryView {
   return { botId: "bot-1", revision: `rev-${entries.length}`, readable: true, user: store(entries, 1_375), memory: store([], 2_200), updatedAt: 1 };
 }
 
-test("Memory in the panel edits an entry", async () => {
+test("Memory in the panel opens from Activity and edits an entry", async () => {
   const edits: unknown[] = [];
   await mountBotChat({
     "bots:memory:get": () => memoryView([{ id: "u-short", text: "Prefers short answers." }]),
@@ -876,7 +888,7 @@ test("Memory in the panel edits an entry", async () => {
     },
   });
   fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
-  fireEvent.click(panelTab("Memory"));
+  fireEvent.click(await within(botPanel()).findByRole("button", { name: /^Memory/u }));
   assert.ok(await within(botPanel()).findByText("Prefers short answers."));
   fireEvent.keyDown(within(botPanel()).getByRole("button", { name: "Memory options" }), { key: "Enter" });
   fireEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
@@ -889,28 +901,119 @@ test("Memory in the panel edits an entry", async () => {
   assert.ok(await within(botPanel()).findByText("Prefers short, friendly answers."));
 });
 
-test("Routines in the panel lists the Bot's routines and offers Add routine", async () => {
+test("Activity shows the Bot's routines with inline enable toggles and Add routine", async () => {
+  const updates: unknown[] = [];
+  const sample = {
+    id: "task-1",
+    botId: "bot-1",
+    name: "Weekly meal prep",
+    prompt: "Plan this week's meals.",
+    schedule: { kind: "weekly" as const, days: [0], time: "08:41" },
+    timezone: "UTC",
+    label: "Every Sunday at 8:41 AM",
+    enabled: true,
+    pendingFireCount: 0,
+    updatedAt: 10,
+  };
   await mountBotChat({
-    "bots:routines:list": () => [
-      {
-        id: "task-1",
-        botId: "bot-1",
-        name: "Weekly meal prep",
-        prompt: "Plan this week's meals.",
-        schedule: { kind: "weekly", days: [0], time: "08:41" },
-        timezone: "UTC",
-        label: "Every Sunday at 8:41 AM",
-        enabled: true,
-        updatedAt: 10,
-      },
-    ],
+    "bots:routines:list": () => [sample],
+    "bots:routines:update": (input) => {
+      updates.push(input);
+      return { ...sample, ...(input as Record<string, unknown>), updatedAt: 11 };
+    },
   });
   fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
-  fireEvent.click(panelTab("Routines"));
   const list = await within(botPanel()).findByRole("list", { name: "Routines" });
   assert.ok(within(list).getByText("Every Sunday at 8:41 AM"));
-  fireEvent.click(within(botPanel()).getByRole("button", { name: /Add routine/u }));
+  const toggle = within(list).getByRole("switch", { name: "Enable Weekly meal prep" });
+  assert.equal(toggle.getAttribute("aria-checked"), "true");
+  fireEvent.click(toggle);
+  await waitFor(() => assert.equal(updates.length, 1));
+  assert.deepEqual(updates[0], { botId: "bot-1", id: "task-1", expectedUpdatedAt: 10, enabled: false });
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "Add routine" }));
   assert.ok(await screen.findByRole("dialog", { name: "Add routine" }));
+});
+
+test("Activity offers Suggested Create a routine when empty and Hide dismisses it while keeping focus in panel", async () => {
+  await mountBotChat();
+  fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
+  const createBtn = await within(botPanel()).findByRole("button", { name: "Create a routine" });
+  fireEvent.click(createBtn);
+  const dialog = await screen.findByRole("dialog", { name: "Add routine" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  const hideBtn = within(botPanel()).getByRole("button", { name: "Hide" });
+  hideBtn.focus();
+  fireEvent.click(hideBtn);
+  assert.equal(within(botPanel()).queryByRole("button", { name: "Create a routine" }), null);
+  await waitFor(() => assert.equal(botPanel().contains(document.activeElement), true));
+});
+
+test("BotPanelHeader keeps one persistent <header> node across Hero and Sub-view transitions", async () => {
+  await mountBotChat();
+  fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
+  const headerBefore = botPanel().querySelector("[data-bot-panel-header]");
+  assert.ok(headerBefore);
+  assert.equal(headerBefore.getAttribute("data-bot-panel-header"), "hero");
+  fireEvent.click(await within(botPanel()).findByRole("button", { name: "Memory" }));
+  await waitFor(() => assert.equal(headerBefore.getAttribute("data-bot-panel-header"), "subview"));
+  assert.equal(botPanel().querySelector("[data-bot-panel-header]") === headerBefore, true);
+});
+
+test("clicking Search library while viewing an open file returns directly to search in one click", async () => {
+  await mountBotChat({
+    "bots:files:list": () => ({
+      rootPath: "/bot",
+      truncated: false,
+      entries: [
+        { path: "notes/plan.md", name: "plan.md", parentPath: "notes", kind: "file", modifiedAt: Date.now() },
+      ],
+    }),
+    "bots:files:read": () => ({ path: "notes/plan.md", content: "Ship it", sizeBytes: 7 }),
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
+  fireEvent.click(panelTab("Library"));
+  await within(botPanel()).findByRole("button", { name: "plan.md" });
+
+  const searchBtn = within(botPanel()).getByRole("button", { name: "Search library" });
+  fireEvent.click(searchBtn);
+  const box = await within(botPanel()).findByRole("searchbox", { name: "Search library" });
+  fireEvent.change(box, { target: { value: "plan" } });
+
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "plan.md" }));
+  await within(botPanel()).findByText("Ship it");
+  assert.equal(searchBtn.getAttribute("aria-pressed"), "false");
+
+  // One click on Search library returns directly to the search box with the query preserved.
+  fireEvent.click(searchBtn);
+  const reopenedBox = (await within(botPanel()).findByRole("searchbox", { name: "Search library" })) as HTMLInputElement;
+  assert.equal(reopenedBox.value, "plan");
+  assert.equal(searchBtn.getAttribute("aria-pressed"), "true");
+});
+
+test("buildLibrarySections handles NaN modifiedAt and NFD macOS filenames cleanly", () => {
+  const now = new Date(2026, 10, 20, 12, 0, 0).getTime();
+  const sections = buildLibrarySections(
+    [
+      { path: "a.md", name: "a.md", parentPath: "", kind: "file", depth: 0, modifiedAt: Number.NaN },
+      { path: "Cafe\u0301.md", name: "Cafe\u0301.md", parentPath: "", kind: "file", depth: 0, modifiedAt: now - 1_000 },
+      { path: "b.md", name: "b.md", parentPath: "", kind: "file", depth: 0, modifiedAt: now - 2_000 },
+    ],
+    { filter: "all", query: "", now },
+  );
+  assert.deepEqual(
+    sections.map((section) => [section.id, section.items.map((item) => item.entry.path)]),
+    [
+      ["today", ["Cafe\u0301.md", "b.md"]],
+      ["older", ["a.md"]],
+    ],
+  );
+  const matched = buildLibrarySections(
+    [{ path: "Cafe\u0301.md", name: "Cafe\u0301.md", parentPath: "", kind: "file", depth: 0, modifiedAt: now - 1_000 }],
+    { filter: "all", query: "cafe", now },
+  );
+  assert.equal(matched.length, 1);
+  assert.equal(matched[0]!.items[0]!.displayName, "Café.md");
+  assert.deepEqual(matched[0]!.items[0]!.ranges, [{ start: 0, end: 4 }]);
 });
 
 test("Home and End in the tab strip jump to the first and last tab, and focus follows", async () => {
@@ -918,9 +1021,9 @@ test("Home and End in the tab strip jump to the first and last tab, and focus fo
   fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
   await waitFor(() => assert.equal(document.activeElement === panelTab("Activity"), true));
   fireEvent.keyDown(panelTab("Activity"), { key: "End" });
-  await waitFor(() => assert.equal(document.activeElement === panelTab("Advanced"), true));
-  assert.equal(panelTab("Advanced").getAttribute("aria-selected"), "true");
-  fireEvent.keyDown(panelTab("Advanced"), { key: "Home" });
+  await waitFor(() => assert.equal(document.activeElement === panelTab("Settings"), true));
+  assert.equal(panelTab("Settings").getAttribute("aria-selected"), "true");
+  fireEvent.keyDown(panelTab("Settings"), { key: "Home" });
   await waitFor(() => assert.equal(document.activeElement === panelTab("Activity"), true));
   assert.equal(panelTab("Activity").getAttribute("aria-selected"), "true");
 });
@@ -979,7 +1082,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-test("coming back to Files keeps the list and the open file on screen while they are read again", async () => {
+test("coming back to Library keeps the list and the open file on screen while they are read again", async () => {
   let listCalls = 0;
   let readCalls = 0;
   let laterList = deferred<unknown>();
@@ -989,10 +1092,10 @@ test("coming back to Files keeps the list and the open file on screen while they
     "bots:files:read": (botId, path) => (++readCalls === 1 ? FILE_HANDLERS["bots:files:read"](botId, path) : laterRead.promise),
   });
   fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
-  fireEvent.click(panelTab("Files"));
+  fireEvent.click(panelTab("Library"));
   await within(botPanel()).findByRole("list", { name: "Files" });
-  fireEvent.click(panelTab("Memory"));
-  fireEvent.click(panelTab("Files"));
+  fireEvent.click(panelTab("Activity"));
+  fireEvent.click(panelTab("Library"));
   await waitFor(() => assert.equal(listCalls, 2));
   assert.ok(within(botPanel()).getByRole("list", { name: "Files" }), "the list stays while it is read again");
   assert.equal(within(botPanel()).queryByRole("status", { name: "Loading files" }) === null, true);
@@ -1000,7 +1103,7 @@ test("coming back to Files keeps the list and the open file on screen while they
   fireEvent.click(await within(botPanel()).findByRole("button", { name: "groceries.md" }));
   await within(botPanel()).findByLabelText("Contents of lists/groceries.md");
   fireEvent.click(panelTab("Activity"));
-  fireEvent.click(panelTab("Files"));
+  fireEvent.click(panelTab("Library"));
   await waitFor(() => assert.equal(readCalls, 2));
   assert.equal(within(botPanel()).getByLabelText("Contents of lists/groceries.md").textContent, "eggs\nmilk");
   assert.equal(within(botPanel()).queryByRole("status", { name: "Opening file" }) === null, true, "no skeleton over the open file");
@@ -1023,10 +1126,10 @@ test("a list that fails to refresh stays on screen with the failure above it, an
     },
   });
   fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
-  fireEvent.click(panelTab("Files"));
+  fireEvent.click(panelTab("Library"));
   await within(botPanel()).findByRole("list", { name: "Files" });
-  fireEvent.click(panelTab("Memory"));
-  fireEvent.click(panelTab("Files"));
+  fireEvent.click(panelTab("Activity"));
+  fireEvent.click(panelTab("Library"));
   const alert = await within(botPanel()).findByRole("alert");
   assert.ok(within(botPanel()).getByRole("list", { name: "Files" }), "the last good list stays");
   fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
@@ -1035,7 +1138,7 @@ test("a list that fails to refresh stays on screen with the failure above it, an
   assert.equal(calls.filter((call) => call.channel === "bots:files:read").length, 0, "Try again read nothing else");
 });
 
-test("a Bot's turn ending re-reads the open Files list, so a file it just wrote shows without Refresh", async () => {
+test("a Bot's turn ending re-reads the open Library list, so a file it just wrote shows without Refresh", async () => {
   let written = false;
   await mountBotChat({
     ...FILE_HANDLERS,
@@ -1047,7 +1150,7 @@ test("a Bot's turn ending re-reads the open Files list, so a file it just wrote 
     },
   });
   fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
-  fireEvent.click(panelTab("Files"));
+  fireEvent.click(panelTab("Library"));
   const files = await within(botPanel()).findByRole("list", { name: "Files" });
   assert.equal(within(files).queryByText("todo.md"), null);
   written = true;
@@ -1087,26 +1190,31 @@ test("a chip whose file can't be read shows why, Try again reads only that file,
   assert.ok(await within(botPanel()).findByRole("list", { name: "Files" }));
 });
 
-test("a chip clicked while the panel is open on Memory switches it to Files on that file", async () => {
+test("a chip clicked while the panel is open on Memory switches it to Library on that file", async () => {
   await mountBotChat({
     ...FILE_HANDLERS,
     "bots:live:subscribe": () => chatSnapshot(FILE_CHAT),
     "bots:memory:get": () => memoryView([]),
   });
   fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
-  fireEvent.click(panelTab("Memory"));
-  assert.equal(panelTab("Memory").getAttribute("aria-selected"), "true");
+  fireEvent.click(await within(botPanel()).findByRole("button", { name: /^Memory/u }));
+  assert.ok(await within(botPanel()).findByRole("heading", { level: 2, name: "Memory" }));
+  assert.equal(
+    document.activeElement === within(botPanel()).getByRole("button", { name: "Back to Planner" }),
+    true,
+    "entering a sub-view focuses the Back button so Escape stays inside the panel",
+  );
   fireEvent.click(await screen.findByRole("button", { name: "Open groceries.md" }));
-  assert.equal(panelTab("Files").getAttribute("aria-selected"), "true");
+  assert.equal(panelTab("Library").getAttribute("aria-selected"), "true");
   assert.equal((await within(botPanel()).findByLabelText("Contents of lists/groceries.md")).textContent, "eggs\nmilk");
 });
 
-test("a live event re-renders the Activity tab and leaves the Files tab alone", async () => {
+test("a live event re-renders the Activity tab and leaves the Library tab alone", async () => {
   const activityRenders = countRenders(BotPanelActivity);
   const filesRenders = countRenders(BotPanelFiles);
   await mountBotChat(FILE_HANDLERS);
   fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
-  fireEvent.click(panelTab("Files"));
+  fireEvent.click(panelTab("Library"));
   await within(botPanel()).findByRole("list", { name: "Files" });
   fireEvent.click(panelTab("Activity"));
   await within(botPanel()).findByText("No activity yet");
@@ -1124,7 +1232,183 @@ test("a live event re-renders the Activity tab and leaves the Files tab alone", 
     );
   }
   await waitFor(() => assert.ok(activityRenders() >= activityBefore + 3, "the probe sees Activity re-render"));
-  assert.equal(filesRenders(), filesBefore, "Files did not re-render");
+  assert.equal(filesRenders(), filesBefore, "Library did not re-render");
+});
+
+test("Library filters by All/Media/Files, searches, and folds long groups behind Show more", async () => {
+  const now = new Date(2026, 11, 1, 15, 0, 0).getTime();
+  const entries = [
+    { path: "media/shot-1.png", name: "shot-1.png", parentPath: "media", depth: 1, kind: "file" as const, modifiedAt: now - 1_000 },
+    { path: "claims.csv", name: "claims.csv", parentPath: "", depth: 0, kind: "file" as const, modifiedAt: now - 30 * 86_400_000 },
+    { path: "roadster.zip", name: "roadster.zip", parentPath: "", depth: 0, kind: "file" as const, modifiedAt: now - 31 * 86_400_000 },
+    { path: "notes-1.md", name: "notes-1.md", parentPath: "", depth: 0, kind: "file" as const, modifiedAt: now - 32 * 86_400_000 },
+    { path: "notes-2.md", name: "notes-2.md", parentPath: "", depth: 0, kind: "file" as const, modifiedAt: now - 33 * 86_400_000 },
+    { path: "notes-3.md", name: "notes-3.md", parentPath: "", depth: 0, kind: "file" as const, modifiedAt: now - 34 * 86_400_000 },
+    { path: "notes-4.md", name: "notes-4.md", parentPath: "", depth: 0, kind: "file" as const, modifiedAt: now - 35 * 86_400_000 },
+  ];
+  assert.equal(classifyLibraryFile("shot-1.png"), "media");
+  assert.equal(classifyLibraryFile("claims.csv"), "spreadsheet");
+  assert.equal(classifyLibraryFile("roadster.zip"), "archive");
+  const mediaSections = buildLibrarySections(entries, { filter: "media", query: "", now });
+  assert.deepEqual(mediaSections.map((section) => [section.label, section.items.map((item) => item.entry.name)]), [
+    ["Today", ["shot-1.png"]],
+  ]);
+  const fileSections = buildLibrarySections(entries, { filter: "files", query: "", now });
+  assert.deepEqual(fileSections.map((section) => section.label), ["Older"]);
+  assert.equal(fileSections[0]!.items.length, 6);
+
+  await mountBotChat({
+    "bots:files:list": () => ({ entries, truncated: false, skippedDirectories: 0 }),
+    "bots:files:read": FILE_HANDLERS["bots:files:read"],
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
+  fireEvent.click(panelTab("Library"));
+  await within(botPanel()).findByRole("button", { name: "claims.csv" });
+  assert.equal(within(botPanel()).queryByRole("button", { name: "notes-4.md" }), null, "sixth older file starts folded");
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "Show more" }));
+  assert.ok(within(botPanel()).getByRole("button", { name: "notes-4.md" }));
+
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "Media" }));
+  assert.ok(within(botPanel()).getByRole("button", { name: "shot-1.png" }));
+  assert.equal(within(botPanel()).queryByRole("button", { name: "claims.csv" }), null);
+
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "All" }));
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "Search library" }));
+  const search = within(botPanel()).getByRole("searchbox", { name: "Search library" });
+  fireEvent.change(search, { target: { value: "roadster" } });
+  assert.ok(within(botPanel()).getByRole("button", { name: "roadster.zip" }));
+  assert.equal(within(botPanel()).queryByRole("button", { name: "claims.csv" }), null);
+  fireEvent.keyDown(search, { key: "Escape" });
+  assert.equal((search as HTMLInputElement).value, "", "first Escape clears query without closing panel");
+  assert.equal(botPanel().getAttribute("data-state"), "open");
+  fireEvent.keyDown(search, { key: "Escape" });
+  await waitFor(() => assert.equal(within(botPanel()).queryByRole("searchbox", { name: "Search library" }) === null, true));
+  await waitFor(() =>
+    assert.equal(document.activeElement === within(botPanel()).getByRole("button", { name: "Search library" }), true),
+  );
+  fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+  assert.equal(botPanel().getAttribute("data-state"), "closed", "focus returned to Search so Escape closes the panel");
+});
+
+test("Library search ranks prefix and word-start matches ahead of scattered-letter matches within a bucket", () => {
+  const now = new Date(2026, 11, 1, 15, 0, 0).getTime();
+  // Put weaker matches earlier in input order and with newer timestamps so only
+  // descending score ranking can place exact/prefix hits first inside Today.
+  const entries = [
+    { path: "p_l_a_n_draft.md", name: "p_l_a_n_draft.md", parentPath: "", depth: 0, kind: "file" as const, modifiedAt: now - 1_000 },
+    { path: "myplan.md", name: "myplan.md", parentPath: "", depth: 0, kind: "file" as const, modifiedAt: now - 2_000 },
+    { path: "weekly-plan.md", name: "weekly-plan.md", parentPath: "", depth: 0, kind: "file" as const, modifiedAt: now - 3_000 },
+    { path: "plan.md", name: "plan.md", parentPath: "", depth: 0, kind: "file" as const, modifiedAt: now - 4_000 },
+  ];
+  const sections = buildLibrarySections(entries, { filter: "all", query: "plan", now });
+  assert.deepEqual(
+    sections.map((section) => [section.label, section.items.map((item) => item.entry.name)]),
+    [["Today", ["plan.md", "weekly-plan.md", "myplan.md", "p_l_a_n_draft.md"]]],
+  );
+});
+
+test("Library previews real binary PNGs via readImage and opens binary videos, archives, and unknown binary files without text-read errors", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "aiden-bot-library-media-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const pngBytes = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL2aQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const mp4Bytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0xff]);
+  const zipBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0xff, 0x00, 0x08, 0x00]);
+  const rawBinaryBytes = Buffer.from([0x00, 0xfe, 0xff, 0x01, 0x02, 0x00]);
+
+  await mkdir(join(root, "media"), { recursive: true });
+  await mkdir(join(root, "archives"), { recursive: true });
+  await writeFile(join(root, "media", "shot-1.png"), pngBytes);
+  await writeFile(join(root, "media", "clip.mp4"), mp4Bytes);
+  await writeFile(join(root, "archives", "roadster.zip"), zipBytes);
+  await writeFile(join(root, "dump.dat"), rawBinaryBytes);
+
+  const revealed: string[] = [];
+  const fileHandlers: Record<string, (...args: unknown[]) => unknown> = {};
+  registerBotFileHandlers({
+    handle: (channel, handler) => {
+      fileHandlers[channel] = (...args: unknown[]) => handler({}, ...args);
+    },
+    homePath: async () => root,
+    list: listWorkspaceFiles,
+    read: readWorkspaceFile,
+    readImage: readWorkspaceImage,
+    reveal: async (botRoot, relative, signal) => {
+      revealed.push(await resolveWorkspaceFileForReveal(botRoot, relative, signal));
+    },
+  });
+
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+  const createdBlobs: Blob[] = [];
+  const revokedUrls: string[] = [];
+  URL.createObjectURL = (blob: Blob) => {
+    createdBlobs.push(blob);
+    return `blob:bot-image-${createdBlobs.length}`;
+  };
+  URL.revokeObjectURL = (url: string) => {
+    revokedUrls.push(url);
+  };
+  t.after(() => {
+    URL.createObjectURL = originalCreateObjectURL;
+    URL.revokeObjectURL = originalRevokeObjectURL;
+  });
+
+  const { calls } = await mountBotChat(fileHandlers);
+  fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
+  fireEvent.click(panelTab("Library"));
+
+  // Media filter: open a real binary PNG — previews as an <img> without calling bots:files:read.
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "Media" }));
+  fireEvent.click(await within(botPanel()).findByRole("button", { name: "shot-1.png" }));
+  const preview = await within(botPanel()).findByRole("img", { name: "Preview of media/shot-1.png" });
+  assert.equal(preview.getAttribute("src"), "blob:bot-image-1");
+  assert.equal(createdBlobs[0]?.type, "image/png");
+  assert.equal(createdBlobs[0]?.size, pngBytes.byteLength);
+  assert.equal(calls.filter((call) => call.channel === "bots:files:read").length, 0, "PNG never calls text reader");
+  assert.deepEqual(
+    calls.filter((call) => call.channel === "bots:files:readImage").map((call) => call.args),
+    [["bot-1", "media/shot-1.png"]],
+  );
+  fireEvent.click(within(botPanel()).getByRole("button", { name: /Show in (Finder|folder)/u }));
+  await waitFor(() => assert.equal(revealed.length, 1));
+  assert.equal(revealed[0], await realpath(join(root, "media", "shot-1.png")));
+
+  // Returning to All files revokes the object URL.
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "All files" }));
+  assert.deepEqual(revokedUrls, ["blob:bot-image-1"]);
+
+  // Media filter: open a real binary MP4 — never invokes bots:files:read or readImage, offers reveal.
+  fireEvent.click(await within(botPanel()).findByRole("button", { name: "clip.mp4" }));
+  assert.ok(await within(botPanel()).findByText("Video preview isn’t available here."));
+  assert.equal(within(botPanel()).queryByRole("button", { name: /Try again/u }), null);
+  assert.equal(calls.filter((call) => call.channel === "bots:files:read").length, 0, "MP4 never calls text reader");
+  assert.equal(calls.filter((call) => call.channel === "bots:files:readImage").length, 1, "MP4 never calls image reader");
+  fireEvent.click(within(botPanel()).getByRole("button", { name: /Show in (Finder|folder)/u }));
+  await waitFor(() => assert.equal(revealed.length, 2));
+  assert.equal(revealed[1], await realpath(join(root, "media", "clip.mp4")));
+
+  // Files filter: open a real binary ZIP archive — never invokes bots:files:read, offers reveal.
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "All files" }));
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "Files" }));
+  fireEvent.click(await within(botPanel()).findByRole("button", { name: "roadster.zip" }));
+  assert.ok(await within(botPanel()).findByText("Archive preview isn’t available here."));
+  assert.equal(calls.filter((call) => call.channel === "bots:files:read").length, 0, "ZIP never calls text reader");
+  fireEvent.click(within(botPanel()).getByRole("button", { name: /Show in (Finder|folder)/u }));
+  await waitFor(() => assert.equal(revealed.length, 3));
+  assert.equal(revealed[2], await realpath(join(root, "archives", "roadster.zip")));
+
+  // Unknown-extension binary file: real text reader rejects binary bytes, UI shows honest non-retryable fallback.
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "All files" }));
+  fireEvent.click(await within(botPanel()).findByRole("button", { name: "dump.dat" }));
+  assert.ok(await within(botPanel()).findByText("Preview isn’t available for binary files."));
+  assert.equal(within(botPanel()).queryByRole("button", { name: /Try again/u }), null);
+  fireEvent.click(within(botPanel()).getByRole("button", { name: /Show in (Finder|folder)/u }));
+  await waitFor(() => assert.equal(revealed.length, 4));
+  assert.equal(revealed[3], await realpath(join(root, "dump.dat")));
 });
 
 test("a streamed token leaves a mounted Activity log alone; a new step redraws it", async () => {

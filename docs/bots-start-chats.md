@@ -16,7 +16,7 @@ on in Settings → Approvals → Advanced (see
 ## Choosing where a Bot may start chats
 
 Each Bot starts with an empty list: it may start chats nowhere until you add a
-workspace. Open the Bot's side panel → Advanced → Permissions → **Start chats
+workspace. Open the Bot's side panel → Settings → Permissions → **Start chats
 in workspaces**, choose **Add a workspace**, and set each row to:
 
 - **Ask each time**: the Bot shows you a card before every start there, in

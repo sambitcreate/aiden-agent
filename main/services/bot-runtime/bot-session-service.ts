@@ -207,7 +207,7 @@ function defaultMessage(reason: BotSessionErrorReason): string {
     case "unavailable":
       return BOTS_HELD_ELSEWHERE_MESSAGE;
     case "access_changed":
-      return "This Bot's access changed. Review it in Advanced.";
+      return "This Bot's access changed. Review it in Settings.";
     case "bot_missing":
     case "bot_deleted":
       return "This Bot no longer exists.";
