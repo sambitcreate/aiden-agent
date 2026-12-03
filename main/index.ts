@@ -30,7 +30,9 @@ import {
 } from "./handlers/lazy-ipc.js";
 import { createLazyModule } from "./lazy-module.js";
 import { peekLoadedSubsystem } from "./loaded-subsystems.js";
+import { loadRemoteCompanionHandlerGroups } from "./handlers/remote-companion-groups.js";
 import { aidenAppNavigation } from "./services/aiden-app-navigation.js";
+import { shouldRestoreAidenRemoteAtStartup } from "./services/aiden-remote-startup-restore.js";
 import {
   rendererDocumentOwner,
   windowDocumentOwner,
@@ -282,32 +284,6 @@ async function pathExistsOnDisk(filePath: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     return true;
   }
-}
-
-async function shouldRestoreAidenRemoteAtStartup(userDataPath: string): Promise<boolean> {
-  const statePath = path.join(userDataPath, "aiden-remote-state.json");
-  if (!(await pathExistsOnDisk(statePath))) return false;
-  try {
-    const raw = JSON.parse(await fsp.readFile(statePath, "utf8")) as Record<string, unknown>;
-    if (
-      raw &&
-      typeof raw === "object" &&
-      !Array.isArray(raw) &&
-      raw.version === 1 &&
-      raw.enabled === false &&
-      typeof raw.displayName === "string" &&
-      typeof raw.lanPortCommitted === "boolean" &&
-      raw.tailscalePendingOutcome === undefined &&
-      Array.isArray(raw.devices) &&
-      raw.devices.length === 0
-    ) {
-      const mcpServer = raw.mcpServer as Record<string, unknown> | undefined;
-      if (!mcpServer || mcpServer.enabled !== true) return false;
-    }
-  } catch {
-    // Corrupt state files fall through to initializeAidenRemoteService() so startup logs the repair error.
-  }
-  return true;
 }
 
 async function shouldRestoreTelegramAtStartup(
@@ -2837,6 +2813,11 @@ if (!ownsSingleInstanceLock) {
       void cleanUpRetiredDesignSystemOffers(undefined, {
         onFailure: (file) => logger.debug("design-mode", `Could not remove ${file}; it will be retried next launch.`),
       });
+      // Finish a workspace memory move that a busy database or a crash left
+      // pending after Change folder. Local; reads one small file when idle.
+      void import("./services/folder-memory-moves-main.js")
+        .then(({ folderMemoryMoves }) => folderMemoryMoves.settle())
+        .catch((error: unknown) => logger.error("memory", "Could not load pending workspace memory moves.", error));
       const packagedSubagentSoak = await loadSubagentPackagedSoakSession({
         isPackaged: isPackagedRuntime(),
       });
@@ -2888,8 +2869,10 @@ if (!ownsSingleInstanceLock) {
       initialMainWindow.catch(() => undefined);
       // Independent: each owns its own userData folder (terminal-history,
       // aiden-live, hooks) and module state, and each failure only warns.
+      // Each step is skipped once a quit has begun, so no service starts after shutdown.
       await Promise.all([
         (async () => {
+          if (shutdownHasBegun()) return;
           try {
             const [{ terminalService }, { TerminalHistoryStore }] = await Promise.all([
               terminalModule.load(),
@@ -2907,6 +2890,7 @@ if (!ownsSingleInstanceLock) {
           }
         })(),
         (async () => {
+          if (shutdownHasBegun()) return;
           try {
             await initializeAidenLiveService();
           } catch (error) {
@@ -2918,8 +2902,10 @@ if (!ownsSingleInstanceLock) {
           }
         })(),
         (async () => {
+          if (shutdownHasBegun()) return;
           try {
             const { initializeHookService } = await hookServiceModule.load();
+            if (shutdownHasBegun()) return;
             await initializeHookService();
           } catch (error) {
             logger.warn(
@@ -2957,9 +2943,9 @@ if (!ownsSingleInstanceLock) {
       });
       // Directly after the studio assets and before startup IPC admission: the ledger's restart sweep
       // runs here exactly once, before any run can start. With the flag off nothing is created.
-      if (createImagesEnabled()) {
+      if (createImagesEnabled() && !shutdownHasBegun()) {
         const { createImagesRuntime } = await createImagesModule.load();
-        await createImagesRuntime.initialize({
+        if (!shutdownHasBegun()) await createImagesRuntime.initialize({
           enabled: true,
           onError: (error) =>
             logger.warn(
@@ -3126,7 +3112,7 @@ if (!ownsSingleInstanceLock) {
             error,
           ),
       });
-      if (hostPlatformCapabilities().bots) {
+      if (hostPlatformCapabilities().bots && !shutdownHasBegun()) {
         const [{ installElectronConnectorWatchTransport }, {
           startBotApplication,
           initializeBotApplicationService,
@@ -3136,7 +3122,7 @@ if (!ownsSingleInstanceLock) {
           botStartupBundleModule.load(),
         ]);
         installElectronConnectorWatchTransport(true);
-        await startBotApplication({
+        if (!shutdownHasBegun()) await startBotApplication({
           supported: hostPlatformCapabilities().bots,
           initialize: initializeBotApplicationService,
           trackConnectionSetupFocus,
@@ -3292,7 +3278,16 @@ if (!ownsSingleInstanceLock) {
           (server) => server.enabled && !server.authProvider && mcpServerOffersTools(server),
         )
       ) {
-        void mcpModule.load().then(({ prewarmMcpServers }) => prewarmMcpServers());
+        if (!shutdownHasBegun()) {
+          // Checked again after the chunk loads: a quit that began meanwhile
+          // has already closed MCP, so nothing may spawn a server after it.
+          void mcpModule
+            .load()
+            .then(({ prewarmMcpServers }) => {
+              if (!shutdownHasBegun()) prewarmMcpServers();
+            })
+            .catch((error: unknown) => logger.warn("mcp", "Could not prewarm MCP servers at startup.", error));
+        }
       }
       const appearance = normalizeAppearanceConfig(settings.appearance);
       nativeTheme.themeSource = appearance.mode;
@@ -3354,9 +3349,9 @@ if (!ownsSingleInstanceLock) {
       }
       refreshFoundationModelsStatus();
       // Bot bubbles: the saved heads come back on the same side and height.
-      if (hostPlatformCapabilities().bots) {
+      if (hostPlatformCapabilities().bots && !shutdownHasBegun()) {
         const { startBotBubbles } = await botBubblesModule.load();
-        startBotBubbles({
+        if (!shutdownHasBegun()) startBotBubbles({
           current: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
           reveal: async () => {
             await createMainWindow();
@@ -3453,10 +3448,7 @@ if (!ownsSingleInstanceLock) {
           !shutdownHasBegun() &&
           (await shouldRestoreAidenRemoteAtStartup(runtimeProfile.userDataPath))
         ) {
-          if (devicesEnabled()) {
-            const devicesGroup = lazyHandlerGroups.find((group) => group.name === "devices");
-            if (devicesGroup) await devicesGroup.load();
-          }
+          await loadRemoteCompanionHandlerGroups(lazyHandlerGroups, { devicesEnabled: devicesEnabled() });
           const { initializeAidenRemoteService } = await aidenRemoteModule.load();
           if (!shutdownHasBegun()) await initializeAidenRemoteService();
         }

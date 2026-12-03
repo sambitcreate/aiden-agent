@@ -2697,3 +2697,31 @@ test("both Remote listeners register their ports as Aiden's own while they liste
     await app.cleanup();
   }
 });
+
+test("beginPairing distinguishes disabled Remote Access from an enabled service whose listeners are stopped", async () => {
+  const disabled = await fixture("lan");
+  try {
+    await assert.rejects(
+      disabled.service.beginPairing("lan"),
+      /Enable Aiden Remote before pairing a device\./u,
+    );
+  } finally {
+    await disabled.cleanup();
+  }
+
+  const stopped = await fixture({
+    mode: "both",
+    initial: (state) => {
+      state.enabled = true;
+    },
+  });
+  try {
+    // Listeners were never started (service.initialize() was not run).
+    await assert.rejects(
+      stopped.service.beginPairing("tailscale"),
+      /Aiden Remote is enabled, but its local service is not running\./u,
+    );
+  } finally {
+    await stopped.cleanup();
+  }
+});

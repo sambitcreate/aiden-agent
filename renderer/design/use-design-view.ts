@@ -15,7 +15,7 @@
 // hidden. Main keeps a live app's dev server only for a visible canvas.
 
 import * as React from "react";
-import { designCanvasApi } from "../lib/ipc";
+import { designCanvasApi } from "../lib/ipc-design";
 import type { DesignCanvas, DesignViewport } from "../shared/design-canvas/schema";
 import { DESIGN_FRESH_VIEWPORT } from "../shared/design-canvas/view";
 import { useDesignPane } from "./design-pane";

@@ -42,7 +42,8 @@
     "tests/e2e/axe-gate.ts",
     "main/services/studio/feature-flags.ts",
     "main/services/design-canvas/app-frames/app-network-main.ts",
-    "main/services/design-canvas/app-frames/app-frame-switches.ts"
+    "main/services/design-canvas/app-frames/app-frame-switches.ts",
+    "tests/e2e/electron-evaluate.ts"
   ],
   "specs": {
     "accessibility.spec.ts": [

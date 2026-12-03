@@ -16,7 +16,8 @@
 // checks, never from a page. Nothing here polls or retries.
 
 import * as React from "react";
-import { designCanvasApi, type DesignSystemChanged, type DesignSystemReply } from "../lib/ipc";
+import { type DesignSystemChanged, type DesignSystemReply } from "../lib/ipc";
+import { designCanvasApi } from "../lib/ipc-design";
 import type { DesignFrame } from "../shared/design-canvas/schema";
 
 export type DesignSystemRead =

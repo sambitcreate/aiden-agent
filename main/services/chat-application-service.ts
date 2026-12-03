@@ -1,15 +1,16 @@
 import { ASSISTANT_WORKSPACE_ID } from "../../renderer/shared/assistant.js";
-import type {
-  AttachFileAction,
-  AttachToWorkspaceResult,
-  InspectAttachFilesResult,
+import {
+  NO_WORKSPACE_MOVE_TARGET,
+  type AttachFileAction,
+  type AttachToWorkspaceResult,
+  type InspectAttachFilesResult,
 } from "../../renderer/shared/chat-attach-workspace.js";
 import { chatSurface } from "../../renderer/shared/chat-visibility.js";
 import { analyticsWorkspaceKind } from "./analytics/analytics-ids.js";
 import { captureAnalyticsReporter, reportAnalyticsEvent } from "./analytics/analytics-report.js";
 import type { AidenRemoteAttachmentStore } from "./aiden-remote-attachments.js";
 import { appendReconciliationFailureMessage } from "../../renderer/shared/chat-message-contract.js";
-import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
+import { DEFAULT_CHAT_WORKSPACE_ID, persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
 import type { ParsedPublicChatCreate } from "../handlers/chat-create-params.js";
 import type { ChatStartedByV1 } from "../../renderer/shared/chat-started-by.js";
 import type { GenerationThinkingLevel } from "../../renderer/shared/generation-thinking.js";
@@ -28,6 +29,7 @@ import {
 } from "./chat-store-core.js";
 import type { llmClient } from "./llm-client.js";
 import type { Chat, Workspace } from "./types.js";
+import type { MemoryScope } from "./memory-store.js";
 import { assertRenameAllowedFromChat } from "./chat-title-policy.js";
 import {
   copyScratchFilesToWorkspaceWithRollback,
@@ -49,6 +51,9 @@ import {
   type workspaceOperationRegistry,
   type WorkspaceOperationDocumentOwner,
 } from "./workspace-operation-registry.js";
+
+/** The one memory every No workspace chat shares; see `memoryScopeForChat`. */
+const NO_WORKSPACE_MEMORY_SCOPE: MemoryScope = { kind: "workspace", id: DEFAULT_CHAT_WORKSPACE_ID };
 
 export interface ChatApplicationOwner extends WorkspaceOperationDocumentOwner {
   documentId: string;
@@ -158,7 +163,11 @@ export interface ChatApplicationDependencies {
     /** The delete rolled back before its durable boundary: the retained chat's answers count again. */
     restoreChat?(chatId: string): void;
   };
-  memoryStore?: { deleteSourceChat(chatId: string): Promise<number> };
+  memoryStore?: {
+    deleteSourceChat(chatId: string, scope?: MemoryScope): Promise<number>;
+    /** Keeps the facts a chat saved; drops only its transcript index. */
+    deleteSourceChatDocuments?(chatId: string): Promise<void>;
+  };
   attachments?: Pick<AidenRemoteAttachmentStore, "beginChatDeletion" | "revokeChat">;
   /** Release ambient per-chat caches on chat deletion (including spending and interrupted waits). */
   releaseChatContext?: (chatId: string) => void;
@@ -181,8 +190,20 @@ export interface ChatApplicationDependencies {
   inboxState?: ChatInboxStateStores;
   /** After a deletion commits: lets a No workspace chat's hidden folder go with it. */
   afterChatRemoved?: (workspaceId: string) => Promise<void>;
+  /**
+   * A fresh hidden workspace, held for a chat moving to No workspace so no
+   * other new chat is placed in it before the move commits. Release it after.
+   */
+  reserveNoWorkspace?: () => Promise<{ workspace: Workspace; release(): void }>;
   /** After a deletion commits: tasks that posted into the chat carry on in their own chats. */
-  scheduledTasks?: { releaseOriginChat(chatId: string): Promise<unknown> };
+  scheduledTasks?: {
+    releaseOriginChat(chatId: string): Promise<unknown>;
+    /**
+     * After a move commits: tasks that posted into the chat, or whose own chat
+     * it was, let go of it and carry on in their own workspace.
+     */
+    releaseMovedChat?(chatId: string): Promise<unknown>;
+  };
   logError(area: string, message: string, error: unknown): void;
 }
 
@@ -543,14 +564,18 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
     },
 
     /**
-     * Attach a No workspace or ephemeral chat in-place to a real project
-     * workspace, carrying over or trashing scratch files, recording a Pi
-     * context boundary, invalidating workspace-bound caches, and releasing the
-     * old hidden No workspace folder.
+     * Move a chat with its history, in place, to another workspace or to a
+     * fresh No workspace folder of its own. A No workspace or temporary chat
+     * attaching to a project carries over or trashes its scratch files; any
+     * other move leaves files where they are. Records a Pi context boundary,
+     * invalidates workspace-bound caches, unbinds scheduled tasks that posted
+     * into the chat (they carry on in their own chats, in their workspace),
+     * and releases an old hidden No workspace folder. The old workspace's
+     * folder may be missing: that is how a chat leaves a moved or deleted one.
      */
     async attachToWorkspace(
       chatId: string,
-      targetWorkspaceId: string,
+      target: string | typeof NO_WORKSPACE_MOVE_TARGET,
       options: ChatApplicationMutationOptions & {
         fileAction?: AttachFileAction;
         owner?: ChatApplicationOwner;
@@ -558,15 +583,19 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
     ): Promise<AttachToWorkspaceResult<Chat>> {
       return trackDesignOperation(async () => {
         if (!deps.chatStore.attachChatToWorkspace) {
-          throw new Error("Attaching chats to a workspace is not available.");
+          throw new Error("Moving chats between workspaces is not available.");
         }
         const report = captureAnalyticsReporter();
-        if (targetWorkspaceId === ASSISTANT_WORKSPACE_ID) {
-          throw new Error("A chat cannot attach to the Assistant workspace.");
+        const toNoWorkspace = target === NO_WORKSPACE_MOVE_TARGET;
+        if (target === ASSISTANT_WORKSPACE_ID) {
+          throw new Error("A chat cannot move to the Assistant workspace.");
+        }
+        if (toNoWorkspace && !deps.reserveNoWorkspace) {
+          throw new Error("No workspace chats are unavailable.");
         }
         const finishMove = deps.llmClient.beginChatWorkspaceChange(chatId);
         if (!finishMove) {
-          throw new Error("Finish or stop the current response before attaching to a workspace.");
+          throw new Error("Finish or stop the current response before moving this chat.");
         }
         let finishFollowThroughMove: (() => void) | undefined;
         const admissions: Array<{ release(): void; signal?: AbortSignal }> = [];
@@ -579,40 +608,58 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
           }
         };
         let rollbackCopiedFiles: (() => Promise<void>) | undefined;
+        // A fresh No workspace made for this move goes again if the move does not commit.
+        let createdNoWorkspace: { workspace: Workspace; release(): void } | undefined;
+        let committed = false;
         try {
           finishFollowThroughMove = await deps.followThrough?.beginMove?.(chatId);
           const current = await getChatWithReferences(chatId);
           if (!current) throw new Error(`Chat ${chatId} not found`);
           const surface = chatSurface(current);
           if (surface !== "regular" && surface !== "ephemeral") {
-            throw new Error("Only regular or temporary chats can attach to a workspace.");
+            throw new Error("Only regular or temporary chats can move to another workspace.");
           }
           const oldWorkspaceId = persistedChatWorkspaceId(current.workspaceId);
-          if (oldWorkspaceId === targetWorkspaceId) {
+          if (!toNoWorkspace && oldWorkspaceId === target) {
             throw new Error("This chat is already in that workspace.");
           }
-          const [oldWorkspace, targetWorkspace] = await Promise.all([
-            deps.configStore.getWorkspace(oldWorkspaceId),
-            deps.configStore.getWorkspace(targetWorkspaceId),
-          ]);
-          if (!oldWorkspace || oldWorkspace.noWorkspace !== true) {
-            throw new Error("Only No workspace or temporary chats can attach to a project workspace.");
+          const oldWorkspace = await deps.configStore.getWorkspace(oldWorkspaceId);
+          if (!oldWorkspace) {
+            throw new Error(`Workspace ${oldWorkspaceId} not found.`);
           }
-          if (!targetWorkspace) {
-            throw new Error(`Workspace ${targetWorkspaceId} not found.`);
+          const sourceIsPrivate = oldWorkspace.noWorkspace === true;
+          if (toNoWorkspace && sourceIsPrivate) {
+            throw new Error("This chat is already in No workspace.");
           }
-          if (targetWorkspace.noWorkspace === true) {
-            throw new Error("Choose a project workspace to attach this chat to.");
+          if (!sourceIsPrivate && options.fileAction !== undefined) {
+            throw new Error("Only a No workspace or temporary chat can carry files into a workspace.");
           }
+          let targetWorkspace: Workspace | undefined;
+          if (toNoWorkspace) {
+            createdNoWorkspace = await deps.reserveNoWorkspace!();
+            targetWorkspace = createdNoWorkspace.workspace;
+          } else {
+            targetWorkspace = await deps.configStore.getWorkspace(target);
+            if (!targetWorkspace) {
+              throw new Error(`Workspace ${target} not found.`);
+            }
+            if (targetWorkspace.noWorkspace === true) {
+              throw new Error("Choose a project workspace, or No workspace, for this chat.");
+            }
+          }
+          const targetWorkspaceId = targetWorkspace.id;
           if (!targetWorkspace.folderPath) {
             throw new Error("The target workspace does not have a folder on disk.");
           }
-          const checkMissing = deps.workspaceFolderMissing ?? defaultWorkspaceFolderMissing;
-          if (await checkMissing(targetWorkspace)) {
-            throw new WorkspaceFolderMissingError(targetWorkspace);
+          if (!toNoWorkspace) {
+            const checkMissing = deps.workspaceFolderMissing ?? defaultWorkspaceFolderMissing;
+            if (await checkMissing(targetWorkspace)) {
+              throw new WorkspaceFolderMissingError(targetWorkspace);
+            }
+            const checkWorktree = deps.assertManagedWorktreeAdmission ?? defaultAssertManagedWorktreeAdmission;
+            await checkWorktree(targetWorkspace);
           }
-          const checkWorktree = deps.assertManagedWorktreeAdmission ?? defaultAssertManagedWorktreeAdmission;
-          await checkWorktree(targetWorkspace);
+          const targetFolderPath = targetWorkspace.folderPath;
 
           // Admit both workspaces in deterministic ID order so concurrent mutations cannot race.
           for (const wsId of [oldWorkspaceId, targetWorkspaceId].sort()) {
@@ -631,11 +678,12 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
               throw new Error("A workspace changed while attaching this chat.");
             }
           };
-          assertAdmitted();
 
-          const sharedLegacyScratch = (await deps.chatStore.list(oldWorkspaceId)).some(
-            (meta) => meta.id !== chatId,
-          );
+          // Only a chat's own hidden folder has scratch files to carry; a project
+          // folder, or a hidden folder that older installs shared, keeps its files.
+          const sharedLegacyScratch =
+            sourceIsPrivate &&
+            (await deps.chatStore.list(oldWorkspaceId)).some((meta) => meta.id !== chatId);
           assertAdmitted();
           if (sharedLegacyScratch && options.fileAction === "copy") {
             throw new Error(
@@ -643,7 +691,9 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
             );
           }
 
-          if (!sharedLegacyScratch && options.fileAction === undefined && oldWorkspace.folderPath) {
+          // A fresh No workspace folder is empty, so moving into one carries nothing.
+          const carriesScratch = sourceIsPrivate && !toNoWorkspace && !sharedLegacyScratch;
+          if (carriesScratch && options.fileAction === undefined && oldWorkspace.folderPath) {
             const liveScratch = await inspectScratchFolderFiles(oldWorkspace.folderPath);
             assertAdmitted();
             if (liveScratch.hasFiles) {
@@ -655,10 +705,10 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
 
           let copiedPaths: string[] = [];
           let copied: Array<{ from: string; to: string }> = [];
-          if (!sharedLegacyScratch && options.fileAction === "copy" && oldWorkspace.folderPath) {
+          if (carriesScratch && options.fileAction === "copy" && oldWorkspace.folderPath) {
             const copyTx = await copyScratchFilesToWorkspaceWithRollback(
               oldWorkspace.folderPath,
-              targetWorkspace.folderPath,
+              targetFolderPath,
             );
             copiedPaths = copyTx.copiedPaths;
             copied = copyTx.copied;
@@ -674,19 +724,20 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
               assertAdmitted();
               const liveSurface = chatSurface(chat);
               if (liveSurface !== "regular" && liveSurface !== "ephemeral") {
-                throw new Error("Only regular or temporary chats can attach to a workspace.");
+                throw new Error("Only regular or temporary chats can move to another workspace.");
               }
               if (persistedChatWorkspaceId(chat.workspaceId) !== oldWorkspaceId) {
-                throw new Error("This chat's workspace changed before attaching.");
+                throw new Error("This chat's workspace changed before it could move.");
               }
               wasEphemeral = chat.ephemeral === true;
               await options.assertCurrent?.(chat);
             },
           );
-          // Commit succeeded: keep copied files from here on.
+          // Commit succeeded: keep copied files and the new No workspace folder from here on.
+          committed = true;
           rollbackCopiedFiles = undefined;
           if (wasEphemeral) {
-            report("floating_chat_promoted", { target: "workspace" });
+            report("floating_chat_promoted", { target: toNoWorkspace ? "chats" : "workspace" });
           }
 
           // Record Pi context transition boundary only if the chat already has a journal.
@@ -695,8 +746,10 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
               .recordWorkspaceAttached(chatId, {
                 targetWorkspaceId,
                 targetWorkspaceName: targetWorkspace.name,
-                targetFolderPath: targetWorkspace.folderPath,
+                targetFolderPath,
                 copiedPaths,
+                from: sourceIsPrivate ? "private-folder" : "workspace",
+                ...(toNoWorkspace ? { toPrivateFolder: true } : {}),
               })
               .catch((error: unknown) => {
                 deps.logError("chats", "Could not record workspace-attached Pi boundary.", error);
@@ -711,19 +764,25 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
           await deps.resetChatWorkspaceSession?.(chatId).catch((error: unknown) => {
             deps.logError("chats", "Could not reset workspace session after attach.", error);
           });
-          await deps.memoryStore?.deleteSourceChat(chatId).catch((error: unknown) => {
+          // Facts a chat saved in a project stay with that project. A No workspace
+          // chat's facts in the shared No workspace memory are cleared, as
+          // attaching always did, but only there: a chat that ran in a project
+          // before keeps what it saved in that project.
+          const clearOldMemory = sourceIsPrivate
+            ? deps.memoryStore?.deleteSourceChat(chatId, NO_WORKSPACE_MEMORY_SCOPE)
+            : deps.memoryStore?.deleteSourceChatDocuments?.(chatId);
+          await clearOldMemory?.catch((error: unknown) => {
             deps.logError("memory", "Could not clear old workspace memory index after attach.", error);
           });
 
-          // The canvas comes along while the hidden workspace, and so its canvas,
-          // still exists. Page and image frames follow the files that were copied;
-          // with none copied (trash, or nothing to copy) only those frames stay
-          // behind, and notes, shapes, visuals and comments still come. The chat
-          // has already moved, so a canvas that cannot come is reported rather
-          // than undoing the attach. A legacy folder shared with other chats keeps
-          // its canvas for them.
+          // The canvas comes along while the chat's own private hidden workspace,
+          // and so its canvas, still exists. Page and image frames follow the files
+          // that were copied; with none copied (trash, or nothing to copy) only
+          // those frames stay behind, and notes, shapes, visuals and comments still
+          // come. A shared project workspace (or a legacy folder shared with other
+          // chats) keeps its canvas for them and drops this chat's claim.
           let canvasCarried: boolean | undefined;
-          if (!sharedLegacyScratch && deps.designCanvasCarry) {
+          if (carriesScratch && deps.designCanvasCarry) {
             const outcome = await deps.designCanvasCarry
               .carry({
                 chatId,
@@ -737,21 +796,29 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
                 return "failed" as const;
               });
             if (outcome === "too-large" || outcome === "failed") canvasCarried = false;
-          }
-          if (sharedLegacyScratch) {
-            // The shared canvas stays for the other chats: this chat leaves it as a moved chat does.
+          } else {
             await deps.designCanvasCleanup?.forgetChat(chatId, oldWorkspaceId, "move").catch((error: unknown) => {
-              deps.logError("design", "Could not take the attached chat off its old shared canvas.", error);
+              deps.logError("design", "Could not take the moved chat off its old canvas.", error);
             });
           }
+
+          // A task runs in its own workspace: one that posted into this chat, or
+          // whose own chat this was, carries on in its own chat there rather than
+          // following the chat elsewhere (its runs would be refused in this one).
+          const releaseTasks = deps.scheduledTasks?.releaseMovedChat ?? deps.scheduledTasks?.releaseOriginChat;
+          await releaseTasks?.call(deps.scheduledTasks, chatId).catch((error: unknown) => {
+            deps.logError("schedule", "Could not unbind scheduled tasks from a moved chat.", error);
+          });
 
           // Release workspace operation admissions BEFORE releasing the old hidden
           // workspace, otherwise `workspaceOperationRegistry.cancelAndSettle(oldWorkspaceId)`
           // would wait on this exact operation and deadlock.
           releaseAdmissions();
-          await deps.afterChatRemoved?.(oldWorkspaceId).catch((error: unknown) => {
-            deps.logError("workspace", "Could not release old No workspace folder after attach.", error);
-          });
+          if (sourceIsPrivate) {
+            await deps.afterChatRemoved?.(oldWorkspaceId).catch((error: unknown) => {
+              deps.logError("workspace", "Could not release old No workspace folder after attach.", error);
+            });
+          }
 
           return {
             chat: chatForRenderer(updated)!,
@@ -766,10 +833,49 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
           throw error;
         } finally {
           releaseAdmissions();
+          try {
+            // Cleanup runs under the reservation, so no paired device's new chat
+            // can claim the folder while it is being removed.
+            if (createdNoWorkspace && !committed) {
+              await deps.afterChatRemoved?.(createdNoWorkspace.workspace.id).catch((error: unknown) => {
+                deps.logError("workspace", "Could not release an unused No workspace folder.", error);
+              });
+            }
+          } finally {
+            createdNoWorkspace?.release();
+          }
           finishFollowThroughMove?.();
           finishMove();
         }
       });
+    },
+
+    /**
+     * A workspace's missing folder was replaced by another one. Its chats keep
+     * their history, so each drops state bound to the old folder (hooks, ACP
+     * scratch, prompt-cache and design state) and its model context records
+     * where the files are now. Best effort per chat.
+     */
+    async workspaceFolderChanged(workspace: Workspace): Promise<void> {
+      if (!workspace.folderPath) return;
+      for (const meta of await deps.chatStore.list(workspace.id)) {
+        const chatId = meta.id;
+        deps.designGrants?.revokeChat(chatId);
+        deps.invalidateChatWorkspaceContext?.(chatId);
+        await deps.resetChatWorkspaceSession?.(chatId).catch((error: unknown) => {
+          deps.logError("chats", "Could not reset a chat's session after its folder changed.", error);
+        });
+        await deps.piCompactionSessionStore
+          .recordWorkspaceAttached?.(chatId, {
+            targetWorkspaceId: workspace.id,
+            targetWorkspaceName: workspace.name,
+            targetFolderPath: workspace.folderPath,
+            from: "folder-changed",
+          })
+          .catch((error: unknown) => {
+            deps.logError("chats", "Could not record a chat's new workspace folder.", error);
+          });
+      }
     },
 
     /** Startup cleanup: remove any unpromoted ephemeral chats left over from a prior run/crash. */

@@ -5,7 +5,7 @@
 // from `designApp:boardStatus`.
 
 import * as React from "react";
-import { designAppApi } from "../lib/ipc";
+import { designAppApi } from "../lib/ipc-design";
 import type { DesignBoardSnapshot, DesignBoardStatus } from "../shared/design-app";
 
 const snapshots = new Map<string, DesignBoardSnapshot>();

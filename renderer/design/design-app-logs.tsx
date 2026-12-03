@@ -8,7 +8,7 @@
 import { X } from "lucide-react";
 import * as React from "react";
 import { Button } from "../components/ui";
-import { designAppApi } from "../lib/ipc";
+import { designAppApi } from "../lib/ipc-design";
 import { useLayer } from "../lib/layer-stack";
 import { usePresence } from "../lib/use-presence";
 import { designAppRootText, EMPTY_LOG_CARRY, logDisplayChunk, type DesignAppLogs, type LogCarry } from "../shared/design-app";

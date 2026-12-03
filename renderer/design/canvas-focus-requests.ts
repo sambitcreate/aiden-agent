@@ -4,7 +4,7 @@
 // takes it from here once it mounts.
 
 import * as React from "react";
-import { designCanvasApi } from "../lib/ipc";
+import { onDesignCanvasFocus } from "../lib/ipc";
 
 /**
  * One focus request: the frames to fit (the whole page when empty), the page
@@ -71,7 +71,7 @@ export function useCanvasFocusRequests(enabled: boolean): void {
   React.useEffect(() => {
     if (!enabled || installed) return;
     installed = true;
-    designCanvasApi.onDesignCanvasFocus((payload) => {
+    onDesignCanvasFocus((payload) => {
       const parsed = canvasFocusFrom(payload);
       if (parsed) latest.set(parsed.chatId, parsed.request);
     });

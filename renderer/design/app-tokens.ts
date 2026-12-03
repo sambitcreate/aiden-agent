@@ -23,7 +23,8 @@
 
 import * as React from "react";
 import { registerDesignGlobalCacheClearer } from "./design-cache-reset";
-import { designCanvasApi, type DesignSystemReply } from "../lib/ipc";
+import { type DesignSystemReply } from "../lib/ipc";
+import { designCanvasApi } from "../lib/ipc-design";
 import type { AppScanReply, AppTokensReply } from "../shared/design-canvas/app-scan-messages";
 import { buildTokenSet, type AppCssVar, type DesignMdTokenWire, type ScanGroup, type TokenSet } from "../shared/design-canvas/design-tokens";
 import type { DesignFrame } from "../shared/design-canvas/schema";

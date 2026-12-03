@@ -6,7 +6,7 @@
 // in between makes the add stale: it then adds, says and counts nothing.
 
 import { toast } from "../components/ui";
-import { designAppApi, designCanvasApi } from "../lib/ipc";
+import { designAppApi, designCanvasApi } from "../lib/ipc-design";
 import { DESIGN_APP_LOG_LINES, lastLogLines } from "../shared/design-app";
 
 /**

@@ -3,7 +3,7 @@
 // instead of flashing a skeleton. Kept for this app run only.
 
 import * as React from "react";
-import { designCanvasApi } from "../lib/ipc";
+import { designCanvasApi } from "../lib/ipc-design";
 
 /** The most snapshots kept at once; the least recently used goes first. */
 export const DESIGN_SNAPSHOT_LIMIT = 60;

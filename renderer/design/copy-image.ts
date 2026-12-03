@@ -2,7 +2,7 @@
 // whole view, goes to the clipboard through main. The canvas's chrome is
 // hidden while the picture is taken (`html[data-design-capturing]`).
 
-import type { designCanvasApi } from "../lib/ipc";
+import type { designCanvasApi } from "../lib/ipc-design";
 
 type Rect = { x: number; y: number; width: number; height: number };
 

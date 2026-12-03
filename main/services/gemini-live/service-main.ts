@@ -98,7 +98,7 @@ export async function liveDisplaySourcesFor(
 
 /**
  * The voice-only beta resolves only the recorded
- * `gemini-3.8-live-extended-thinking` model; it
+ * `gemini-4-live` model; it
  * never guesses from a normal Gemini chat model or the SDK guide's preview
  * string. Screen capture remains independently acceptance-gated.
  */

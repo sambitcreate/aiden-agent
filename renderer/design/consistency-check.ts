@@ -14,7 +14,7 @@
 
 import * as React from "react";
 import { registerDesignChatCacheClearer } from "./design-cache-reset";
-import type { DesignSystemReply, designCanvasApi } from "../lib/ipc";
+import type { DesignSystemReply, designCanvasApi } from "../lib/ipc-design";
 import { codeDrifts, mergeDrifts, type CodeDrift } from "../shared/design-canvas/code-drift";
 import {
   CONSISTENCY_LIMITS,

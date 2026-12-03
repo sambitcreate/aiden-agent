@@ -3797,7 +3797,7 @@ export function Composer({
                             <span className="block truncate">{label}</span>
                             {value === "never" && !noWorkspace ? (
                               <Text id={neverAskDescriptionId} as="span" variant="small" color="secondary" className="block w-44 text-pretty">
-                                Writes and edits workspace files without asking. First commands still need permission.
+                                Runs commands, changes files and uses Computer Use without asking. Your block rules and hooks apply.
                               </Text>
                             ) : null}
                           </span>

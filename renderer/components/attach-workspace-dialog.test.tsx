@@ -50,7 +50,7 @@ test("AttachWorkspaceDialog attaches immediately when scratch folder is empty", 
       onOpenChange={(next) => { if (!next) closed = true; }}
       chatId="chat-1"
       workspaces={WORKSPACES}
-      onAttached={(_result, target) => { attachedTo = target.id; }}
+      onAttached={(_result, target) => { attachedTo = target?.id ?? "no-workspace"; }}
     />,
   );
 
@@ -137,4 +137,40 @@ test("AttachWorkspaceDialog says so when the chat's canvas was too large to brin
     fireEvent.click(screen.getByRole("button", { name: /Beta/u }));
   });
   assert.ok(await screen.findByText("The canvas was too large to bring along."));
+});
+
+test("from a project workspace the dialog moves the chat: No workspace first, the current workspace left out, no file step", async () => {
+  const calls = installBotTestIpc({
+    "chats:attachToWorkspace": () => ({
+      chat: { id: "chat-1", title: "Parser", workspaceId: "nows-7", createdAt: 1, updatedAt: 2, messages: [] } satisfies Chat,
+      copiedPaths: [],
+      oldWorkspaceId: "ws-alpha",
+    }),
+  });
+  const targets: Array<string | null> = [];
+  render(
+    <AttachWorkspaceDialog
+      open
+      onOpenChange={() => undefined}
+      chatId="chat-1"
+      workspaces={WORKSPACES}
+      sourceWorkspace={WORKSPACES.find((ws) => ws.id === "ws-alpha")!}
+      onAttached={(_result, target) => { targets.push(target?.id ?? null); }}
+    />,
+  );
+
+  assert.equal(Boolean(screen.getByRole("heading", { name: "Move to workspace" })), true);
+  const rows = screen.getAllByRole("button").filter((button) => button.closest("ul"));
+  assert.deepEqual(
+    rows.map((row) => row.querySelector(".font-medium")?.textContent),
+    ["No workspace", "Beta"],
+  );
+
+  await act(async () => {
+    fireEvent.click(rows[0]!);
+  });
+  assert.deepEqual(calls, [
+    { channel: "chats:attachToWorkspace", args: [{ chatId: "chat-1", toNoWorkspace: true }] },
+  ]);
+  assert.deepEqual(targets, [null]);
 });

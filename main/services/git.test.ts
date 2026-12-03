@@ -1604,7 +1604,7 @@ test("GitService preserves an unknown push outcome when remote verification fail
       "if (args[0] === 'ls-remote' && existsSync(marker)) process.exit(1);",
       "const result = spawnSync('git', args, { env: process.env, stdio: 'inherit' });",
       "if (result.error) throw result.error;",
-      "if (args[0] === 'push' && result.status === 0) { writeFileSync(marker, 'pushed\\n'); setTimeout(() => process.exit(0), 2000); }",
+      "if (args[0] === 'push' && result.status === 0) { writeFileSync(marker, 'pushed\\n'); setInterval(() => {}, 1000); }",
       "else process.exit(result.status ?? 1);",
       "",
     ].join("\n"),
@@ -1613,28 +1613,43 @@ test("GitService preserves an unknown push outcome when remote verification fail
   const service = new GitService({
     cacheTtlMs: 0,
     gitBinary: wrapper,
-    pushTimeoutMs: 500,
   });
   const capability = await service.pushCapability(repository);
-  await assert.rejects(
-    service.push(repository, {
+  const controller = new AbortController();
+  const operation = service.push(
+    repository,
+    {
       destinationBranch: "main",
       expectedBranch: capability.branch!,
       expectedHead: capability.expectedHead!,
       expectedRemoteIdentity: capability.remoteIdentities.origin!,
       remote: "origin",
       setUpstream: false,
-    }),
-    (error) => {
+    },
+    controller.signal,
+  );
+
+  // Observe rejection immediately; fixture cleanup must not race a live push.
+  void operation.catch(() => {});
+  try {
+    // Wait for the real push to finish and write the marker before interrupting it,
+    // so remote verification always runs after the remote update and always fails.
+    await waitForFile(marker, 15_000);
+    controller.abort();
+    await assert.rejects(operation, (error) => {
       assert.equal(error instanceof GitServiceError, true);
+      assert.equal((error as GitServiceError).code, "aborted");
       assert.match(
         (error as Error).message,
         /could not determine whether the remote branch was updated/i,
       );
       return true;
-    },
-  );
-  assert.equal(await git(remote, ["rev-parse", "refs/heads/main"]), capability.expectedHead);
+    });
+    assert.equal(await git(remote, ["rev-parse", "refs/heads/main"]), capability.expectedHead);
+  } finally {
+    controller.abort();
+    await operation.catch(() => {});
+  }
 });
 
 test("GitService compares the current branch from the merge base and freezes per-file diffs", async (t) => {

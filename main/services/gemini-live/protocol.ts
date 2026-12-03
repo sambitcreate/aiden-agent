@@ -299,6 +299,8 @@ const TRANSCRIPTION_KEYS = keys(
   "finished",
   "languageCode",
   "speakerLabel",
+  "startOffset",
+  "endOffset",
   "words",
 );
 const TOOL_CALL_KEYS = keys("functionCalls");
@@ -480,6 +482,10 @@ function validToolIdentity(id: unknown, name: unknown): id is string {
   );
 }
 
+function supportsBackgroundThinking(model: string): boolean {
+  return model === "gemini-4-live" || model.endsWith("-extended-thinking");
+}
+
 function liveConnectConfig(
   signal: AbortSignal,
   model: string,
@@ -511,7 +517,7 @@ function liveConnectConfig(
     ...(voice
       ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } }
       : {}),
-    ...(model.endsWith("-extended-thinking")
+    ...(supportsBackgroundThinking(model)
       ? {
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           // The screen-action contract only applies when Computer Use tools
@@ -1300,6 +1306,14 @@ export class GeminiLiveProtocol {
         (typeof value[field] !== "string" ||
           utf8Bytes(value[field]) > MAX_PROVIDER_IDENTIFIER_BYTES)
       ) {
+        this.malformed();
+        return;
+      }
+      if (typeof value[field] === "string")
+        this.chargeDecodedBytes(utf8Bytes(value[field]));
+    }
+    for (const field of ["startOffset", "endOffset"] as const) {
+      if (!validDuration(value[field])) {
         this.malformed();
         return;
       }

@@ -32,7 +32,7 @@
 // an Aiden reply's step, so undoing the reply leaves it.
 
 import * as React from "react";
-import { designCanvasApi } from "../lib/ipc";
+import { designCanvasApi } from "../lib/ipc-design";
 import { registerLifecycleFlush, setRendererLifecycleGuard } from "../lib/lifecycle-guard";
 import { applyStoredClaims } from "../shared/design-canvas/chat-pages";
 import { isAppRouteKey, shownAppRoutes, shownComponentCards, type DesignCanvas } from "../shared/design-canvas/schema";

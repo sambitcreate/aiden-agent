@@ -622,7 +622,7 @@ test.describe("with a workspace", () => {
     const useSettings = options.getByRole("radio", { name: /^Approvals: Use Settings \(/u });
     const ask = options.getByRole("radio", { name: "Approvals: Ask", exact: true });
     const neverAsk = options.getByRole("radio", { name: "Approvals: Never ask", exact: true });
-    const neverAskHelp = "Writes and edits workspace files without asking. First commands still need permission.";
+    const neverAskHelp = "Runs commands, changes files and uses Computer Use without asking. Your block rules and hooks apply.";
     await expect(neverAsk.getByText(neverAskHelp)).toBeVisible();
     await expect(neverAsk).toHaveAccessibleDescription(neverAskHelp);
     await expect(permission).toHaveAttribute("aria-expanded", "true");

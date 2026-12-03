@@ -24,7 +24,7 @@
 import * as React from "react";
 import { toast } from "../components/ui";
 import { useAppCapabilities } from "../lib/app-capabilities";
-import { designAppApi, designCanvasApi } from "../lib/ipc";
+import { designAppApi, designCanvasApi } from "../lib/ipc-design";
 import type { DesignAppSaved, DesignAppSaveWatchOff } from "../shared/design-canvas/app-saved";
 import type { DesignAppStatus } from "../shared/design-app";
 import type { DesignFrame } from "../shared/design-canvas/schema";

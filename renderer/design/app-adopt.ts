@@ -16,13 +16,8 @@
 
 import * as React from "react";
 import { toast } from "../components/ui";
-import {
-  designCanvasApi,
-  type DesignAdoptPlan,
-  type DesignAdoptRefusal,
-  type DesignAdoptRefusalAt,
-  type DesignAdoptResult,
-} from "../lib/ipc";
+import { type DesignAdoptPlan, type DesignAdoptRefusal, type DesignAdoptRefusalAt, type DesignAdoptResult } from "../lib/ipc";
+import { designCanvasApi } from "../lib/ipc-design";
 import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import { focusRegionEntry } from "../lib/focus-regions";
 import { directionOf, setDirections } from "../shared/design-canvas/app-directions";

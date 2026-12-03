@@ -20,7 +20,7 @@ import {
   toast,
 } from "../components/ui";
 import { useAppCapabilities } from "../lib/app-capabilities";
-import { designAppApi } from "../lib/ipc";
+import { designAppApi } from "../lib/ipc-design";
 import { cn } from "../lib/ui-utils";
 import {
   designAppRootClass,

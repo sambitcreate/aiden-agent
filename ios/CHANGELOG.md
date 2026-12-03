@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **2026-12-01 — Lock Screen privacy and launch fixes.**
+  - The Live Activity shows the end of a reply only while both Show reply text on Lock Screen and Show message text in alerts are on, and its title, status and reply text are marked privacy-sensitive so a locked phone can redact them. Approval and question alerts carry fixed copy for iOS's hidden previews.
+  - Home's Send that finishes after you leave Home still sends when you open the chat from "Chat started"; it used to leave only a draft. It also waits for the chat's model list, so the Agent Slider stop Home showed is the one used.
+  - Answering an approval or question from an Inbox card updates its Live Activity, as answering from a notification does.
+  - Bot sprites hold their pose in always-on and other low-frequency modes.
+  - A Live call's camera still is resized and compressed off the main thread, and voice-level ticks no longer re-measure the call screen.
+
 - **2026-11-29 — Usage leads with tokens; run lines and the changes card match the design.**
   - Usage's large figure is always the token count, in the same hero the cost used, as on the desktop and the server. This month's hosted cost is a row under it when there is one.
   - A settled run's folded "Worked … · …" line stays on one line and ends in "…" when it runs long; it used to wrap to two.

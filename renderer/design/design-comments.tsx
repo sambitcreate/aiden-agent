@@ -11,7 +11,7 @@ import { Check, Eraser, Mic, PenLine, Trash2, X } from "lucide-react";
 import * as React from "react";
 import { Button, Textarea, toast } from "../components/ui";
 import { Checkbox } from "../components/ui-primitives";
-import { designCanvasApi } from "../lib/ipc";
+import { designCanvasApi } from "../lib/ipc-design";
 import { useSettings } from "../lib/queries";
 import { cn } from "../lib/ui-utils";
 import { useVoiceRecorder } from "../lib/use-voice-recorder";

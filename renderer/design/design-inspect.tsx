@@ -14,7 +14,7 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import { Button, Popover, PopoverAnchor, PopoverContent, toast } from "../components/ui";
 import { Tooltip } from "../components/ui-primitives";
-import { designCanvasApi } from "../lib/ipc";
+import { designCanvasApi } from "../lib/ipc-design";
 import { cn } from "../lib/ui-utils";
 import { APP_DEFAULT_VIEWPORT } from "../shared/design-canvas/app-frame";
 import { elementChipLabel, type DesignElementChip } from "../shared/design-canvas/element-chips";

@@ -7,7 +7,7 @@
 
 import * as React from "react";
 import { Button, Dialog, Separator, Text } from "../components/ui";
-import { designAppApi } from "../lib/ipc";
+import { designAppApi } from "../lib/ipc-design";
 import {
   consentDisplayText,
   designAppRootClass,

@@ -34,6 +34,7 @@ const MAX_REVISION = Number.MAX_SAFE_INTEGER - 1;
 export interface SubagentTranscriptTaskEntry {
   kind: "task";
   text: string;
+  previousRunId?: string;
 }
 
 export interface SubagentTranscriptMessageEntry {
@@ -120,10 +121,19 @@ function parseEntry(value: unknown, index: number): SubagentTranscriptEntry | un
   const record = snapshotPlainDataRecord(value);
   if (!record) return undefined;
   if (index === 0) {
-    if (!hasExactKeys(record, ["kind", "text"]) || record.kind !== "task" || !boundedText(record.text)) {
+    if (
+      !hasExactKeys(record, ["kind", "text"], ["previousRunId"]) ||
+      (record.previousRunId !== undefined && !isSafeSubagentIdentifier(record.previousRunId)) ||
+      record.kind !== "task" ||
+      !boundedText(record.text)
+    ) {
       return undefined;
     }
-    return { kind: "task", text: record.text };
+    return {
+      kind: "task",
+      text: record.text,
+      ...(typeof record.previousRunId === "string" ? { previousRunId: record.previousRunId } : {}),
+    };
   }
   if (
     !hasExactKeys(record, ["kind", "text", "steps", "startedAt"], ["finishedAt"]) ||

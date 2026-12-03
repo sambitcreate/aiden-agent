@@ -2,6 +2,7 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, GripHorizontal, House, PanelRight, RotateCw, Square, X } from "lucide-react";
 import { Button, Text } from "./ui";
+import { useLiveGuardAttributes } from "./live-guard";
 import { useDeviceStream } from "../lib/use-device-stream";
 import {
   DEVICE_SCREEN_CONTAINER_STYLE,
@@ -113,6 +114,7 @@ export function FloatingPlayerFrame({
     edge: DeviceMiniPlayerEdge | null;
     moved: boolean;
   } | null>(null);
+  const liveGuard = useLiveGuardAttributes();
   const titleId = React.useId();
   const hintId = React.useId();
 
@@ -161,6 +163,7 @@ export function FloatingPlayerFrame({
         live ? "transition-none" : "device-mini-player-settle",
       )}
       {...data}
+      {...liveGuard}
       data-dragging={live ? "true" : undefined}
       aria-labelledby={titleId}
       aria-describedby={hintId}

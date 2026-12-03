@@ -1360,6 +1360,10 @@ class BotLiveProjector {
     const imageLine = entry?.type === "shared_image"
       ? sseFrame(id, "entry", { ...data, payload: { entry: withoutSharedImage(entry) } })
       : undefined;
+    // Revision 71: a memory line's saved text reaches only devices with `bot:memory-text`.
+    const memoryLine = entry?.type === "memory_update" && entry.text !== undefined
+      ? sseFrame(id, "entry", { ...data, payload: { entry: withoutMemoryText(entry) } })
+      : undefined;
     this.broadcast((audience) => {
       if ((card && !audience.cards) || (activityOnly && !audience.activity)) return noOp(audience);
       if (entry?.type === "peer" && !audience.peers) return noOp(audience);
@@ -1380,6 +1384,7 @@ class BotLiveProjector {
         return legacy ? sseFrame(id, "entry", { ...data, type: "entry", payload: { entry: legacy } }) : noOp(audience);
       }
       if (imageLine && !audience.images) return imageLine;
+      if (memoryLine && !audience.memoryText) return memoryLine;
       if (handoffOnly && !audience.handoffs) {
         if (legacy === "snapshot") return this.snapshotFrame(audience);
         return legacy ? sseFrame(id, "entry", { ...data, type: "entry", payload: { entry: legacy } }) : noOp(audience);

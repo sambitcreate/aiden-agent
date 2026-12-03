@@ -42,6 +42,7 @@ import {
   providerConnectionSnapshot,
 } from "../services/provider-credential-rotation-core.js";
 import { listConfiguredProviders } from "../services/provider-list-main.js";
+import { revealFutureProviderModelsOnce } from "../services/model-visibility-migration.js";
 import { mcpProviderKeySharingIds, setMcpProviderKeySharing } from "../services/mcp-provider-auth.js";
 import { registerProviderKeySharingHandler } from "./mcp-provider-auth.js";
 import { invalidateBotRuntimeInventoryAuthority } from "../services/bot-runtime-inventory-lease.js";
@@ -151,7 +152,13 @@ export function registerProviderHandlers(): void {
     () => invalidateBotRuntimeInventoryAuthority("provider_credential"),
   );
 
-  ipcMain.handle("providers:list", listProviders);
+  ipcMain.handle("providers:list", async () => {
+    const providers = await listProviders();
+    // An earlier Hide all stops hiding models providers add later (once a
+    // launch). Awaited so the window that asked reads the migrated settings.
+    await revealFutureProviderModelsOnce(providers);
+    return providers;
+  });
 
   ipcMain.handle("providers:normalizeArtwork", (_event, input: unknown) =>
     normalizeProviderArtworkInput(input),
@@ -358,7 +365,12 @@ export function registerProviderHandlers(): void {
     return configStore.showAllProviderModels(asProviderId(providerIdValue));
   });
   ipcMain.handle("settings:hideAllProviderModels", async (_event, providerIdValue: unknown) => {
-    return configStore.hideAllProviderModels(asProviderId(providerIdValue));
+    const providerId = asProviderId(providerIdValue);
+    // Hide what the provider lists now, read here rather than from the renderer;
+    // models it adds later start shown.
+    const provider = (await listProviders()).find((candidate) => candidate.id === providerId);
+    if (!provider) throw new Error("This provider is no longer set up.");
+    return configStore.hideAllProviderModels(providerId, provider.models);
   });
   ipcMain.handle(
     "settings:setGeminiVoiceSetup",

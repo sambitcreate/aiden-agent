@@ -23,7 +23,7 @@ import {
   toast,
 } from "../../components/ui";
 import { useAppCapabilities } from "../../lib/app-capabilities";
-import { designAppApi, designCanvasApi } from "../../lib/ipc";
+import { designAppApi, designCanvasApi } from "../../lib/ipc-design";
 import { cn } from "../../lib/ui-utils";
 import { parseAppBridgeMessage, postToAppPage, type AppBridgeCommand } from "../../shared/design-canvas/app-bridge-messages";
 import {

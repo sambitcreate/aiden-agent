@@ -92,6 +92,11 @@ function closingParen(text: string, start: number): number {
       while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
       if (end >= text.length) return -1;
       index = end;
+    } else if (char === "#" && (index === start || /[\s;&|()]/u.test(text[index - 1]!))) {
+      // A comment runs to the end of its line; a `)` inside it closes nothing.
+      const end = text.indexOf("\n", index);
+      if (end < 0) return -1;
+      index = end;
     } else if (char === "(") {
       depth += 1;
     } else if (char === ")") {
@@ -133,7 +138,7 @@ function parseShell(text: string): ParsedShell {
   let pipedFrom = false;
   let pendingRedirect: { kind: "write"; append: boolean } | { kind: "read" } | { kind: "heredoc" } | undefined;
   // A quoted delimiter (`<<'EOF'`) keeps the body literal; an unquoted one expands `$(…)` and backticks in it.
-  const heredocs: Array<{ delimiter: string; expands: boolean }> = [];
+  const heredocs: Array<{ delimiter: string; expands: boolean; stripTabs: boolean }> = [];
   let commandWrites: string[] = [];
   let wordQuoted = false;
 
@@ -150,7 +155,9 @@ function parseShell(text: string): ParsedShell {
         parsed.writes.push({ path: value, append: redirect.append });
         commandWrites.push(value);
       }
-      if (redirect.kind === "heredoc") heredocs.push({ delimiter: value.replace(/^-/u, ""), expands: !quoted });
+      if (redirect.kind === "heredoc") {
+        heredocs.push({ delimiter: value.replace(/^-/u, ""), expands: !quoted, stripTabs: value.startsWith("-") });
+      }
       return;
     }
     words.push(value);
@@ -196,7 +203,8 @@ function parseShell(text: string): ParsedShell {
       let value = "";
       while (end < text.length && text[end] !== '"') {
         if (text[end] === "\\" && end + 1 < text.length) {
-          value += text[end + 1];
+          // `\<newline>` inside double quotes is a line continuation: both go.
+          if (text[end + 1] !== "\n") value += text[end + 1];
           end += 2;
           continue;
         }
@@ -322,14 +330,16 @@ function parseShell(text: string): ParsedShell {
         // A here-document's body is data, not commands, except what an
         // unquoted delimiter lets the shell expand in it: `$(…)` and backticks run.
         let cursor = index + 1;
-        for (const { delimiter, expands } of heredocs.splice(0)) {
+        for (const { delimiter, expands, stripTabs } of heredocs.splice(0)) {
           let found = false;
           const body: string[] = [];
           while (cursor <= text.length) {
             const lineEnd = text.indexOf("\n", cursor);
             const line = text.slice(cursor, lineEnd < 0 ? text.length : lineEnd);
             cursor = lineEnd < 0 ? text.length + 1 : lineEnd + 1;
-            if (line.trim() === delimiter) {
+            // The shell ends the body only on the delimiter alone on its line
+            // (`<<-` first drops leading tabs); a looser match would desync.
+            if ((stripTabs ? line.replace(/^\t+/u, "") : line) === delimiter) {
               found = true;
               break;
             }
@@ -398,11 +408,30 @@ const PERMISSIONS = new Set(["chmod", "chown", "chgrp", "chflags"]);
 const TEMP_ROOTS = ["/tmp", "/private/tmp", "/var/tmp", "/var/folders", "/private/var/folders"];
 const DEVICE_FILES = /^\/dev\/(null|zero|stdin|stdout|stderr|tty|u?random|fd\/\d+)$/u;
 
-/** Words that only start another command: `sudo env FOO=1 nohup npm test`. */
-function stripWrappers(words: readonly string[], seen: Set<string>): string[] {
+/**
+ * Variables that make the next program load code or run a command Aiden can't
+ * see in the command text: `LD_PRELOAD=./x.so ls`, `GIT_SSH_COMMAND='…' git fetch`.
+ */
+const CODE_LOADING_VARIABLES =
+  /^(?:LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|DYLD_[A-Z_]+|GIT_SSH_COMMAND|GIT_SSH|GIT_EXTERNAL_DIFF|GIT_ASKPASS|SSH_ASKPASS|GIT_PAGER|PAGER|GIT_EDITOR|EDITOR|VISUAL|GIT_CONFIG_[A-Z_0-9]+|GIT_EXEC_PATH|BASH_ENV|ENV|PROMPT_COMMAND|ZDOTDIR|NODE_OPTIONS|NODE_PATH|PERL5OPT|PERL5LIB|PERLLIB|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PYTHONINSPECT|RUBYOPT|RUBYLIB|GEM_PATH|GEM_HOME|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|CLASSPATH|GCONV_PATH|LUA_PATH|LUA_CPATH|LUA_INIT|NPM_CONFIG_[A-Z_]+|npm_config_[a-z_]+|MAKEFILES|MAKEFLAGS|GNUMAKEFLAGS)=/u;
+
+/** Shell reserved words that only open or close a compound command: `{ rm -rf .; }`, `if …; then rm …; fi`. */
+const RESERVED_PREFIXES = new Set(["!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until"]);
+
+/** git's own options before the subcommand that take a value: `git -C dir clean`. */
+const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"]);
+
+/**
+ * Words that only start another command: `sudo env FOO=1 nohup npm test`.
+ * A command string a wrapper runs itself (`env -S '…'`) goes to `scripts`.
+ */
+function stripWrappers(words: readonly string[], seen: Set<string>, scripts?: string[]): string[] {
   let rest = [...words];
   for (;;) {
-    while (rest.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(rest[0]!)) rest = rest.slice(1);
+    while (rest.length > 0 && (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(rest[0]!) || RESERVED_PREFIXES.has(rest[0]!))) {
+      if (CODE_LOADING_VARIABLES.test(rest[0]!)) seen.add("unread");
+      rest = rest.slice(1);
+    }
     const name = baseName(rest[0] ?? "");
     if (ADMIN.has(name)) {
       seen.add("admin");
@@ -413,7 +442,28 @@ function stripWrappers(words: readonly string[], seen: Set<string>): string[] {
     }
     if (name === "env") {
       rest = rest.slice(1);
-      while (rest[0]?.startsWith("-")) rest = /^-[uSC]$/u.test(rest[0]) ? rest.slice(2) : rest.slice(1);
+      while (rest[0]?.startsWith("-")) {
+        const option = rest[0];
+        // `env -S 'rm -rf .'` splits its value into the command it runs.
+        const split = /^(?:-S|--split-string)$/u.test(option)
+          ? rest[1]
+          : option.startsWith("--split-string=")
+            ? option.slice("--split-string=".length)
+            : /^-S./u.test(option)
+              ? option.slice(2)
+              : undefined;
+        if (split !== undefined) {
+          const after = rest.slice(option.startsWith("--split-string=") || /^-S./u.test(option) ? 1 : 2);
+          // env splits on its own escapes (`\_` is a space), not the shell's: decode
+          // the separators, and call any other escape or `${…}` unreadable.
+          const decoded = split.replace(/\\_/gu, " ");
+          if (/[\\$]/u.test(decoded)) seen.add("unread");
+          if (scripts) scripts.push([decoded, ...after.map((word) => `'${word.replace(/'/gu, "'\\''")}'`)].join(" "));
+          else seen.add("unread");
+          return [];
+        }
+        rest = /^-[uC]$/u.test(option) ? rest.slice(2) : rest.slice(1);
+      }
       continue;
     }
     if (["nohup", "time", "command", "exec", "builtin", "caffeinate", "stdbuf", "unbuffer", "noglob"].includes(name)) {
@@ -590,6 +640,40 @@ function fetchedFiles(name: string, args: readonly string[]): string[] {
   return files.filter((file) => file !== "-");
 }
 
+/**
+ * git's subcommand after its own options (`git -C . clean -fdx`). A `-c` that
+ * sets something git runs as a command (`core.sshCommand`, `core.fsmonitor`,
+ * a pager, an editor, a `!` alias) is something Aiden can't read.
+ */
+function gitConfigRunsCode(setting: string): boolean {
+  const equals = setting.indexOf("=");
+  const key = (equals < 0 ? setting : setting.slice(0, equals)).toLowerCase();
+  const value = equals < 0 ? "" : setting.slice(equals + 1);
+  if (key.startsWith("alias.")) return value.trimStart().startsWith("!");
+  return /^(?:core\.(?:sshcommand|fsmonitor|pager|editor|hookspath|askpass|gitproxy)|pager\..+|sequence\.editor|diff\.external|.+\.(?:command|cmd|program|helper|textconv|clean|smudge|process))$/u.test(key);
+}
+
+function gitSubcommand(args: readonly string[], found: Set<string>): string | undefined {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (!arg.startsWith("-")) return arg;
+    let value: string | undefined;
+    if (GIT_VALUE_OPTIONS.has(arg)) {
+      value = args[index + 1];
+      index += 1;
+    } else if (/^-c./u.test(arg)) {
+      value = arg.slice(2);
+    } else if (/^--(?:git-dir|work-tree|namespace|exec-path|config-env)=/u.test(arg)) {
+      // Attached spellings take their value with them.
+      if (arg.startsWith("--config-env=")) found.add("unread");
+      continue;
+    }
+    if ((arg === "-c" || /^-c./u.test(arg)) && value !== undefined && gitConfigRunsCode(value)) found.add("unread");
+    if (arg === "--config-env") found.add("unread");
+  }
+  return undefined;
+}
+
 function readCommands(text: string, reader: Reader): void {
   if (reader.depth > 4) {
     reader.found.add("unread");
@@ -611,10 +695,16 @@ function readCommands(text: string, reader: Reader): void {
   );
   for (const { words: raw, pipedFrom, writes } of parsed.commands) {
     if (!pipedFrom) fetchInPipeline = false;
-    const words = stripWrappers(raw, reader.found);
+    const wrapped: string[] = [];
+    const words = stripWrappers(raw, reader.found, wrapped);
+    for (const script of wrapped) readCommands(script, nested);
     if (words.length === 0) continue;
     const name = baseName(words[0]!);
     const args = words.slice(1);
+    // `export LD_PRELOAD=…` loads code into every later program just the same.
+    if (["export", "declare", "typeset", "local", "readonly"].includes(name) && args.some((arg) => CODE_LOADING_VARIABLES.test(arg))) {
+      reader.found.add("unread");
+    }
     // A downloaded file run later in the same command: `curl -o x.sh URL && sh x.sh`, `wget URL/x.sh && ./x.sh`.
     const ran = INTERPRETERS.has(name) ? (scriptFile(args) ?? args.find((arg) => !arg.startsWith("-"))) : name === "source" || name === "." ? args[0] : words[0]!.includes("/") ? words[0] : undefined;
     if (ran && reader.downloads.has(baseName(ran))) reader.found.add("downloaded");
@@ -632,14 +722,14 @@ function readCommands(text: string, reader: Reader): void {
     if (FETCHERS.has(name)) fetchInPipeline = true;
 
     if (NETWORK_COMMANDS.has(name)) reader.found.add("internet");
-    const subcommand = args.find((arg) => !arg.startsWith("-"));
+    const subcommand = name === "git" ? gitSubcommand(args, reader.found) : args.find((arg) => !arg.startsWith("-"));
     if (subcommand && NETWORK_SUBCOMMANDS[name]?.has(subcommand)) reader.found.add("internet");
     if ((name === "softwareupdate") && args.some((arg) => NETWORK_SUBCOMMANDS.softwareupdate!.has(arg))) reader.found.add("internet");
     if (name === "yarn" && !subcommand) reader.found.add("internet");
     if ((name === "python" || name === "python3") && args[0] === "-m" && (args[1] === "pip" || args[1] === "ensurepip") && args.includes("install")) {
       reader.found.add("internet");
     }
-    if (name === "rsync" && args.some((arg) => arg.startsWith("rsync://") || /^[\w.-]+@?[\w.-]*:/u.test(arg))) reader.found.add("internet");
+    if (name === "rsync" && args.some((arg) => arg.startsWith("rsync://") || /^(?:[\w.-]+@)?[\w.-]+:/u.test(arg))) reader.found.add("internet");
     if (name === "rsync" && args.some((arg) => arg.startsWith("--delete"))) reader.found.add("deletes");
 
     if (DELETERS.has(name)) reader.found.add("deletes");
@@ -664,7 +754,7 @@ function readCommands(text: string, reader: Reader): void {
     if (PERMISSIONS.has(name)) reader.calm.set("Changes file permissions", true);
 
     if (SHELLS.has(name) || name === "eval") {
-      const script = name === "eval" ? args.join(" ") : shellScript(args);
+      const script = name === "eval" ? (args[0] === "--" ? args.slice(1) : args).join(" ") : shellScript(args);
       if (script !== undefined) readCommands(script, nested);
     }
 

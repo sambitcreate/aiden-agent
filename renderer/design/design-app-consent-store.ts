@@ -1,5 +1,5 @@
 import * as React from "react";
-import { designAppApi } from "../lib/ipc";
+import { onDesignAppConsent, onDesignAppConsentClosed } from "../lib/ipc";
 import type { DesignAppConsentRequest } from "../shared/design-app";
 
 export type DesignAppLaunchRequest = Extract<DesignAppConsentRequest, { kind: "launch" }>;
@@ -115,13 +115,13 @@ function isBoardRequest(request: unknown): request is DesignBoardConsentRequest 
 function install() {
   if (installed) return;
   installed = true;
-  designAppApi.onConsent((request) => {
+  onDesignAppConsent((request) => {
     // A malformed card is never shown half-filled.
     if (!isLaunchRequest(request) && !isAttachRequest(request) && !isScaffoldRequest(request) && !isBoardRequest(request)) return;
     waiting.set(request.requestId, request);
     changed();
   });
-  designAppApi.onConsentClosed((closed) => {
+  onDesignAppConsentClosed((closed) => {
     if (typeof closed?.requestId === "string") dropDesignAppConsent(closed.requestId);
   });
 }

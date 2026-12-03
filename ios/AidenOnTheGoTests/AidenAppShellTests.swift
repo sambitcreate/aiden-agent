@@ -1371,6 +1371,27 @@ final class AidenAppShellTests: XCTestCase {
         XCTAssertFalse(screens.screen(for: id("c1")) === first, "A chat opened again starts afresh")
     }
 
+    /// Home's Send finishing after the person left Home queues the words on a
+    /// chat that is on no tab. A path change must not forget that screen, or
+    /// opening the chat later would show only a draft.
+    func testAQueuedHomeSendSurvivesPathChangesUntilTheChatOpens() {
+        var open: Set<AidenHostObjectID> = []
+        let screens = AidenChatScreens(pause: { _ in }, isOpen: { open.contains($0) })
+        let launch = AidenLaunchSend(prompt: "Summarise the logs")
+        screens.screen(for: id("c1")).chat.queueLaunchSend(launch)
+
+        screens.pathsChanged()
+        XCTAssertEqual(screens.kept, [id("c1")], "Path change dropped the queued send")
+
+        open = [id("c1")]
+        let screen = screens.screen(for: id("c1"))
+        XCTAssertEqual(screen.chat.takeLaunchSend(), launch)
+        screen.chat.appeared()
+        open = []
+        screen.chat.disappeared(hidden: {}, left: {})
+        XCTAssertEqual(screens.kept, [], "Once sent, a closed chat's screen goes as before")
+    }
+
     /// A Bot's screen is kept the same way: a rebuilt view gets the screen
     /// the Bot already had, a swap holds it while it's on screen, and the
     /// shell forgets it only once the Bot is on no tab and nobody sees it.

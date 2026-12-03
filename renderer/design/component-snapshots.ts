@@ -7,7 +7,7 @@
 
 import * as React from "react";
 import { readAppliedAppearanceScheme, subscribeAppliedAppearanceScheme } from "../lib/appearance-runtime";
-import { designCanvasApi } from "../lib/ipc";
+import { designCanvasApi } from "../lib/ipc-design";
 import type { DesignBoardSnapshot, DesignBoardStatus } from "../shared/design-app";
 import type { DesignAppSaved } from "../shared/design-canvas/app-saved";
 import { COMPONENT_DEFAULT_VIEWPORT } from "../shared/design-canvas/component-frame";

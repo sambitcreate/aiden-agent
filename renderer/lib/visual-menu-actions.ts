@@ -2,7 +2,7 @@ import * as React from "react";
 import { LayoutDashboard, PencilRuler } from "lucide-react";
 import { toast } from "../components/ui";
 import type { VisualMenuAction } from "../components/visual-actions-menu";
-import { designCanvasApi, workspaceArtifactsApi } from "./ipc";
+import { placeDesignArtifact, workspaceArtifactsApi } from "./ipc";
 import { userFacingErrorMessage } from "./ipc-error";
 import { designCanvasViewFor, useDesignModeControls, type DesignModeControls } from "./design-mode";
 
@@ -16,7 +16,7 @@ export const KeepVisualChatContext = React.createContext<string | null>(null);
 export const KEEP_VISUAL_FAILED = "Aiden couldn't keep that visual in Artifacts.";
 export const SEND_TO_CANVAS_FAILED = "Aiden couldn't send that visual to the canvas.";
 
-type PlaceResult = Awaited<ReturnType<typeof designCanvasApi.placeDesignArtifact>>;
+type PlaceResult = Awaited<ReturnType<typeof placeDesignArtifact>>;
 
 /** What the person is told once a Send to canvas request comes back. */
 export function sendToCanvasOutcome(result: PlaceResult): { ok: boolean; message: string } {
@@ -52,7 +52,7 @@ export async function sendVisualToCanvas(controls: DesignModeControls, mediaId: 
   let result: PlaceResult;
   try {
     // The open canvas's size on screen, so the frame lands where the person is looking.
-    result = await designCanvasApi.placeDesignArtifact(controls.chatId, mediaId, designCanvasViewFor(controls.chatId)?.viewSize);
+    result = await placeDesignArtifact(controls.chatId, mediaId, designCanvasViewFor(controls.chatId)?.viewSize);
   } catch (error) {
     toast.error(userFacingErrorMessage(error, SEND_TO_CANVAS_FAILED));
     return;

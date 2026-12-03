@@ -8,7 +8,8 @@
 
 import * as React from "react";
 import { toast } from "../components/ui";
-import { designCanvasApi, type DesignAppPageRefusal, type DesignPageFileOutcome } from "../lib/ipc";
+import { type DesignAppPageRefusal, type DesignPageFileOutcome } from "../lib/ipc";
+import { designCanvasApi } from "../lib/ipc-design";
 import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import type { DesignCanvas, DesignFrame } from "../shared/design-canvas/schema";
 import type { AppViewSize } from "./app-frame-menus";

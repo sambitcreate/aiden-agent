@@ -17,7 +17,7 @@ import { AppWindow, Component } from "lucide-react";
 import * as React from "react";
 import { Button, Callout, toast } from "../components/ui";
 import { isDismissKey } from "../lib/dismiss-key";
-import { designAppApi } from "../lib/ipc";
+import { designAppApi } from "../lib/ipc-design";
 import {
   DESIGN_APP_ATTACH_SCOPE,
   DESIGN_APP_BOARD_BUNDLED_CONSENT_SCOPE,

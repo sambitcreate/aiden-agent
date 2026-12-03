@@ -123,7 +123,7 @@ test("the trust links open their pages, and the locked note is always there", ()
   fireEvent.click(screen.getByRole("button", { name: "Open Hooks" }));
   fireEvent.click(screen.getByRole("button", { name: "Open Paired devices" }));
   assert.deepEqual(calls, ["open hooks", "open remoteAccess"]);
-  assert.ok(screen.getByText(/Passwords, two-factor codes and money always come to you/u));
+  assert.ok(screen.getByText(/Passwords and two-factor codes always come to you, in every mode\. Purchases and money do too, except in Never ask/u));
   assert.ok(within(group("Always allow")).getByText(/Choose Always on a card/u));
 });
 
