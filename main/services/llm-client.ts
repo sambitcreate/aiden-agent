@@ -441,6 +441,9 @@ import { createChatOwedTurns, type OwedTurnPlan } from "./chat-owed-turns.js";
 import { owedTurnStartRequest, type OwedTurnContext } from "./chat-owed-turn-start.js";
 import { goalTurnHooks } from "./goal/goal-turn-hooks.js";
 import { createOwedTurnPrompts, withPromptLifetime, type OwedTurnPromptLifetime } from "./chat-owed-turn-prompts.js";
+import { SubagentChatBatch } from "./subagents/subagent-chat-batch.js";
+import { loadHelperConversation } from "./subagents/subagent-follow-up.js";
+import { persistedChatReferencesSubagentRun } from "./chat-workspace-authority.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
 import { btwOperationRegistry, btwService } from "./rpiv-btw/service.js";
 import { createPiCodemodeTool } from "./pi-codemode.js";
@@ -1976,6 +1979,18 @@ async function prepareGeneration(
   const subagentModelOptions = subagentModelPolicy
     ? subagentModelToolOptions(subagentModelPolicy)
     : undefined;
+  const helperHistory = allowSubagents && declaresWindow && initialOwner.kind !== "remote" && workspace && !botBound && !assistantMode && !windowless &&
+    subagentRunStore.selection === "v2" ? async () => {
+      const [saved, runs] = await Promise.all([chatStore.get(params.chatId), subagentRunStore.listByChat(params.chatId)]);
+      if (!saved || persistedChatWorkspaceId(saved.workspaceId) !== workspace.id || getOwner().isDestroyed()) {
+        throw new Error("This helper conversation is no longer available in this workspace.");
+      }
+      const tracked = new Set(subagentProjector?.snapshot().map((item) => item.runId));
+      return runs.filter((run) => run.chatId === saved.id && run.workspaceId === workspace.id &&
+        run.finishedAt !== undefined && (persistedChatReferencesSubagentRun(saved.messages, run.runId, run.generationId) ||
+          (run.generationId === streamId && tracked.has(run.runId))));
+    } : undefined;
+  const chatBatch = helperHistory ? new SubagentChatBatch() : undefined;
   const subagentSupervisor =
     allowSubagents && folderPath && workspace?.id
       ? new SubagentSupervisor({
@@ -1993,6 +2008,12 @@ async function prepareGeneration(
           workspaceRoot: folderPath,
           permission: toolPermission,
           inheritedCeiling: subagentReadCeiling,
+          loadHelperContext: helperHistory ? async (id, childSignal) => {
+            const capture = await loadHelperConversation(params.chatId, id, await helperHistory(),
+              (sourceId) => subagentTranscriptStore.read(params.chatId, sourceId), childSignal);
+            if (getOwner().isDestroyed()) throw new Error("The helper owner is no longer available.");
+            return capture;
+          } : undefined,
           loadPersistedChatForFork: async (forkSignal) => {
             if (subagentRunStore.selection !== "v2") {
               throw new Error("Forked subagent context is unavailable during V1 rollback.");
@@ -2409,6 +2430,10 @@ async function prepareGeneration(
               // Settings, not inventories, decide what the declaration
               // carries; the live lists come from the `list` action.
               {
+                chatBatch,
+                listHelpers: helperHistory ? async () => (await helperHistory())
+                  .sort((a, b) => b.startedAt - a.startedAt).slice(0, 64)
+                  .map(({ runId, label, role }) => ({ runId, label, role })) : undefined,
                 mcpMutationsDeclared: childMcpMutationsRollout,
                 modelChoiceDeclared: subagentModelPolicy?.overridesAllowed === true,
               },
@@ -3371,6 +3396,7 @@ async function prepareGeneration(
     /** The folder is the hidden one behind a No workspace chat. */
     noWorkspace: workspace?.noWorkspace === true,
     subagentSupervisor,
+    chatBatch,
     showLocalModelReasoning: settings.showLocalModelReasoning,
     compactionEngine: compactionEngineFrom(settings.compactionEngine),
     compactionModelOverrides: settings.compactionModelOverrides,
@@ -3788,6 +3814,7 @@ export const llmClient = {
       workspaceId,
       noWorkspace,
       subagentSupervisor,
+      chatBatch,
       showLocalModelReasoning,
       compactionEngine,
       compactionModelOverrides,
@@ -5289,9 +5316,12 @@ export const llmClient = {
           tools: [...runtimeTools],
           messages: initialMessages,
         },
+        // Durable compaction can replace the prepared transcript before dispatch.
+        // Reconcile deferred tool results against the actual provider request.
+        prepareRequest: chatBatch ? async ({ context }) => ({ context: chatBatch.context(context) }) : undefined,
         finishTurn: attendedAssistant
           ? endRunAfterIgnoredToolRecovery(() => attendedToolRecoveryRequested)
-          : undefined,
+          : chatBatch?.finishTurn,
         spendingLimitReached: harnessProvider ? undefined : async () => {
           await spendingMeter.settled();
           return Boolean(await spending.block(spendingOwner).catch(() => undefined));
@@ -6490,7 +6520,8 @@ export const llmClient = {
         }
       }
     };
-    subagentSupervisor?.observePendingUserGuidance(() => agent.hasUndeliveredSteer());
+    if (chatBatch) chatBatch.hasQueuedInput = () => agent.hasUndeliveredSteer();
+    else subagentSupervisor?.observePendingUserGuidance(() => agent.hasUndeliveredSteer());
     const activeGeneration: ActiveGeneration = {
       agent,
       chatId: params.chatId,
@@ -6550,7 +6581,8 @@ export const llmClient = {
       ...(subagentSupervisor
         ? {
             stopSubagentsForGuidance: () => {
-              subagentSupervisor.stopLiveChildrenForGuidance();
+              if (chatBatch) chatBatch.userInput();
+              else subagentSupervisor.stopLiveChildrenForGuidance();
             },
           }
         : {}),
@@ -6977,6 +7009,7 @@ export const llmClient = {
         }));
       } finally {
         try {
+          await chatBatch?.close();
           enteredCanvasTools.settleDesignSystemOffer(designSystemOfferDelivered);
           endLoadMonitor(activeGeneration, streamId, false);
           await settleReplyCacheWarmer(cacheWarmer, {

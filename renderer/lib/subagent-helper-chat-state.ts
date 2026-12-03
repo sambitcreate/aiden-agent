@@ -266,7 +266,7 @@ export interface SubagentHelperProblem {
  * the run record and nothing is claimed about files it no longer shows.
  */
 export function subagentHelperProblem(
-  run: Pick<SubagentRunSnapshot, "state" | "label" | "error" | "tools">,
+  run: Pick<SubagentRunSnapshot, "state" | "label" | "error" | "tools"> & Partial<Pick<SubagentRunSnapshot, "warnings">>,
   summary: SubagentHelperWorkSummary,
   options: { trimmed?: boolean } = {},
 ): SubagentHelperProblem | null {
@@ -288,7 +288,11 @@ export function subagentHelperProblem(
       : " and didn't change any files";
   let text: string;
   let outcome: string;
-  if (run.state === "stopped") {
+  const allowance = run.warnings?.[0]?.match(/^(This helper reached its token allowance|The helper reserved its remaining token allowance for this report|The shared [a-z ]+ allowance was exhausted|This helper never started because the shared [a-z ]+ allowance was exhausted)\./u);
+  if (allowance) {
+    text = allowance[0];
+    outcome = allowance[1]!;
+  } else if (run.state === "stopped") {
     text = `You stopped this helper${after}.`;
     outcome = "It was stopped";
   } else if (run.state === "timed_out") {
