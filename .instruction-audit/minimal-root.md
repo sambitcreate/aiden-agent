@@ -28,6 +28,10 @@ Never wait on CI or comments inside your turn; push, enable auto-merge if asked,
 
 Test behavior, not implementation: no tautologies, change detectors, or regression tests without a real behavioral gap. Prefer calling the real function, rendering, Playwright, and register-and-invoke over grepping production source. Add coverage for changed behavior and run the narrow suite first. Mobile contract changes are checked against both iOS and Android consumers.
 
+## Checks
+
+Run `npm run check:aiden-rules`, `npm run test:ci-policy`, `npm run type-check`, and `npm run lint`, plus the narrow `test:*` suite for the code you touched.
+
 ## Onboarding
 
 When a change affects first-run setup, provider configuration, profile data, permissions, privacy, or core workspace capabilities, update onboarding at the right moment. Keep it concise and themed, preserve motion and focus, and add no network calls beyond the explicit actions the user chooses.

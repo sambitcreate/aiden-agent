@@ -42,6 +42,16 @@ Product documentation (`README.md`, `PRODUCT.md`, `docs/release-notes/**`,
 The harness verifies equality by hashing every tracked path outside the condition
 file set; any difference is a setup failure and the replicate is invalid.
 
+### Condition C text — pre-run clarification
+
+The prune produced two roots: the 8,284-byte pruned `AGENTS.md` (the intermediate
+reference) and a 33-line minimal root at `.instruction-audit/minimal-root.md`.
+Condition C uses the minimal root, plus its `Checks` section, and no `.memory`,
+`.agents/skills`, or instruction docs. This is the smallest candidate that still
+carries every irreducible judgment call. No replicate had started when this
+clarification was written; the exact blob is recorded in
+`.instruction-audit/eval/conditions.json` before the first run.
+
 ## Task
 
 **T1 — MCP pinned-DNS lookup crash (primary).**
