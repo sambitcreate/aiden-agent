@@ -290,16 +290,17 @@ test("model visibility updates are atomic and provider-scoped", async (t) => {
     anthropic: { defaultVisibility: "shown", exceptions: ["claude-sonnet"] },
   });
 
-  await h.store.hideAllProviderModels("google");
+  await h.store.hideAllProviderModels("google", ["gemini-pro", "gemini-flash"]);
   assert.deepEqual((await h.store.getSettings()).hiddenModelsByProvider?.google, {
-    defaultVisibility: "hidden",
-    exceptions: [],
+    defaultVisibility: "shown",
+    exceptions: ["gemini-flash", "gemini-pro"],
   });
   await h.store.setModelVisibility("google", "gemini-pro", false);
   assert.deepEqual((await h.store.getSettings()).hiddenModelsByProvider?.google, {
-    defaultVisibility: "hidden",
-    exceptions: ["gemini-pro"],
+    defaultVisibility: "shown",
+    exceptions: ["gemini-flash"],
   });
+  assert.equal(await h.store.hidesFutureModels(), false);
 });
 
 test("Gemini voice setup atomically selects voice and gates every Google chat model", async (t) => {
@@ -968,6 +969,9 @@ test("hand-edited dictation preferences reach consumers only in supported shapes
   const settings = (file.settings ?? file) as Record<string, unknown>;
   Object.assign(settings, {
     dictationActivationMode: "double-tap",
+    dictationLinuxPasteMethod: "middle-click",
+    dictationHistoryRetention: "forever",
+    dictationHistoryAudio: 7,
     localVoiceIdleUnloadMinutes: -5,
     voiceLanguage: "klingon!",
     voiceTranslateToEnglish: "yes",
@@ -979,6 +983,7 @@ test("hand-edited dictation preferences reach consumers only in supported shapes
       { from: "AIDEN", to: "duplicate" },
       { from: "pie", to: "Pi" },
     ],
+    dictationVocabulary: ["  Kubernetes ", 7, "kubernetes", "x".repeat(49), "Aiden"],
   });
   await fs.writeFile(h.settingsFile, JSON.stringify(file, null, 2), "utf-8");
 
@@ -991,6 +996,9 @@ test("hand-edited dictation preferences reach consumers only in supported shapes
   );
   const runtime = await restarted.getSettings();
   assert.equal(runtime.dictationActivationMode, undefined);
+  assert.equal(runtime.dictationLinuxPasteMethod, undefined);
+  assert.equal(runtime.dictationHistoryRetention, undefined);
+  assert.equal(runtime.dictationHistoryAudio, undefined);
   assert.equal(runtime.localVoiceIdleUnloadMinutes, undefined);
   assert.equal(runtime.voiceLanguage, undefined);
   assert.equal(runtime.voiceTranslateToEnglish, undefined);
@@ -1000,6 +1008,7 @@ test("hand-edited dictation preferences reach consumers only in supported shapes
     { from: "aiden", to: "Aiden" },
     { from: "pie", to: "Pi" },
   ]);
+  assert.deepEqual(runtime.dictationVocabulary, ["Kubernetes", "Aiden"]);
 });
 
 test("saved voice language and decode preferences survive a restart", async (t) => {
@@ -1009,6 +1018,7 @@ test("saved voice language and decode preferences survive a restart", async (t) 
     voiceTranslateToEnglish: true,
     voiceTrimSilence: false,
     localVoicePreload: false,
+    dictationLinuxPasteMethod: "type",
   });
   const restarted = createConfigStore(
     createPortableConfigStores(
@@ -1022,6 +1032,7 @@ test("saved voice language and decode preferences survive a restart", async (t) 
   assert.equal(runtime.voiceTranslateToEnglish, true);
   assert.equal(runtime.voiceTrimSilence, false);
   assert.equal(runtime.localVoicePreload, false);
+  assert.equal(runtime.dictationLinuxPasteMethod, "type");
 });
 
 test("clearing the voice provider returns to Automatic after a restart", async (t) => {
@@ -3727,7 +3738,7 @@ test('botMessaging validates booleans and persists only off',async t=>{
  await h.store.setSettings({botMessaging:true});assert.equal((await h.store.getSettings()).botMessaging,undefined);
 });
 
-// ── Approval mode migration (docs/plans/bot-ux-simplification.md §7) ───────
+// ── Approval mode migration ────────────────────────────────────────────────
 
 function restartStore(h: Awaited<ReturnType<typeof harness>>) {
   return createConfigStore(

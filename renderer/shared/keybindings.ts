@@ -67,6 +67,7 @@ export const COMMAND_IDS = [
   "chat.export",
   "chat.compact",
   "chat.fork",
+  "chat.moveToWorkspace",
   "chat.copyLatest",
   "chat.details",
   "chat.stop",
@@ -633,6 +634,7 @@ export const COMMANDS = [
       ["chat.export", "Export chat", "Save the open chat as an Aiden chat file.", ["save", "file", "download"]],
       ["chat.compact", "Compact chat", "Summarize this chat's context with the engine chosen in Settings.", ["context", "summarize", "tokens"]],
       ["chat.fork", "Fork chat…", "Start a new chat from a completed turn, with or without a summary.", ["branch", "fork", "turn"]],
+      ["chat.moveToWorkspace", "Move to workspace…", "Move the open chat, with its history, to another workspace or No workspace.", ["move", "project", "folder", "attach"]],
       ["chat.copyLatest", "Copy last reply", "Copy Aiden's latest reply in this chat.", ["clipboard", "response", "answer"]],
       ["chat.details", "Chat details", "Review stored details for the open chat.", ["session", "info", "details"]],
       ["workspace.access", "Change folder access", "Choose how much this chat may do in its folder.", ["permission", "access", "approval", "full"]],
@@ -857,11 +859,18 @@ export function prettyAccelerator(value: string | null | undefined): string {
 
 export type KeyboardPlatform = "darwin" | "linux" | "other";
 
+type NavigatorWithUserAgentData = Navigator & {
+  readonly userAgentData?: {
+    readonly platform?: string;
+  };
+};
+
 export function detectedKeyboardPlatform(): KeyboardPlatform {
   if (typeof navigator === "undefined") return "darwin";
-  const identity = `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`;
+  const browser = navigator as NavigatorWithUserAgentData;
+  const identity = browser.userAgentData?.platform?.trim() || browser.userAgent || "";
   if (/linux/iu.test(identity)) return "linux";
-  if (/mac|iphone|ipad/iu.test(identity)) return "darwin";
+  if (/mac|ios|iphone|ipad/iu.test(identity)) return "darwin";
   return "other";
 }
 
@@ -945,6 +954,20 @@ export interface KeyboardEventLike {
   shiftKey: boolean;
 }
 
+const PUNCTUATION_KEY_BY_CODE: Record<string, string | undefined> = {
+  BracketLeft: "[",
+  BracketRight: "]",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+  Semicolon: ";",
+  Quote: "'",
+  Backslash: "\\",
+  Minus: "-",
+  Equal: "=",
+  Backquote: "`",
+};
+
 export function acceleratorFromKeyboardEvent(
   event: KeyboardEventLike,
   platform: KeyboardPlatform = detectedKeyboardPlatform(),
@@ -954,20 +977,7 @@ export function acceleratorFromKeyboardEvent(
   else if (event.code?.startsWith("Key") && event.code.length === 4) key = event.code.slice(3);
   else if (event.code?.startsWith("Digit") && event.code.length === 6) key = event.code.slice(5);
   else if (event.code) {
-    key =
-      {
-        BracketLeft: "[",
-        BracketRight: "]",
-        Comma: ",",
-        Period: ".",
-        Slash: "/",
-        Semicolon: ";",
-        Quote: "'",
-        Backslash: "\\",
-        Minus: "-",
-        Equal: "=",
-        Backquote: "`",
-      }[event.code] ?? null;
+    key = PUNCTUATION_KEY_BY_CODE[event.code] ?? null;
   }
   if (!key) key = normalizeBaseKey(event.key);
   if (!key) return null;

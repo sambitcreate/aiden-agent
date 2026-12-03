@@ -84,7 +84,7 @@ struct AidenBotsTabView: View {
             // Keyed on connection state too: a hidden machine that comes back
             // online while Bots stays open is read then, not when the tab is
             // made again.
-            .task(id: machines.map { _ in store.botsTabReadKey }) {
+            .aidenTabTask(id: machines.map { _ in store.botsTabReadKey }, warms: true) {
                 guard machines != nil else { return }
                 await store.readHiddenMachinesBots()
             }

@@ -2,7 +2,7 @@ import { parseStartedChatViews, type StartedChatView } from "../shared/child-cha
 import { parseBotRoutineModelDirectory } from "../shared/bot-routine-model-directory";
 import type { ChatInputSourceV1 } from "../shared/chat-input-source";
 import type {
-  AttachFileAction,
+  AttachToWorkspaceRequest,
   AttachToWorkspaceResult,
   InspectAttachFilesResult,
 } from "../shared/chat-attach-workspace";
@@ -22,6 +22,7 @@ import type {
   GenerationStreamProjection,
 } from "./generation-stream";
 import { createBotPeerApi } from "./bot-peers-api";
+import { parseBotChatPlacesView, type BotChatPlace, type BotChatPlacesView } from "../shared/bot-workspace-chats";
 import { parseBotExecutionResumeStatus } from "../shared/bot-execution-resume";
 import { parseBotRoutineModelSettings, parseBotRoutineModelCatalog, parseBotRoutineModelResult, parseBotRoutineModelRuns, type BotRoutineModelSave, type BotRoutineThinkingLevel } from "../shared/bot-routine-models";
 import type { PeerProjectSource } from "../shared/peer-project-clone";
@@ -174,7 +175,6 @@ import type {
   WebSearchRouteEntry,
   WebSearchSelection,
   WebSearchExistingAuthConsentRequest,
-  WebSearchExistingAuthRendererSnapshot,
 } from "./types";
 import type { OnboardingOutcome, OnboardingSnapshot } from "../shared/onboarding";
 import type { SkillInvocationV1 } from "../shared/slash-commands";
@@ -230,7 +230,7 @@ import type {
   ChatRunInputMode,
 } from "../shared/chat-run-input";
 import type { ToolApprovalDetails } from "../shared/assistant";
-import type { ToolApprovalRuleView, ToolApprovalScope } from "../shared/tool-approval-scope";
+import type { ToolApprovalScope } from "../shared/tool-approval-scope";
 import type { ToolApprovalPreview } from "../shared/tool-approval-preview";
 import type { CommandReading } from "../shared/command-reading";
 import type { SubagentRunSnapshot } from "../shared/subagent-runs";
@@ -371,7 +371,7 @@ import {
 } from "../shared/approval-rules";
 
 export { invoke, onNotification } from "./ipc-bridge";
-export { dictationApi, settingsApi, voiceApi } from "./ipc-voice";
+export { dictationApi, dictationHistoryApi, settingsApi, voiceApi } from "./ipc-voice";
 
 export interface AppInfo {
   name: string;
@@ -480,8 +480,6 @@ export const appApi = {
     invoke<boolean>("app:setMenuCommands", [...commandIds]),
   setCloseGuard: (guard: { dirty: boolean; gitBusy: boolean; path?: string; saving: boolean }) =>
     invoke<boolean>("app:setCloseGuard", guard),
-  setDockIcon: (preference: "aiden" | "monochrome") =>
-    invoke<boolean>("app:setDockIcon", preference),
   /** Whether the app icon shows the Inbox's Needs you count; main does the counting. */
   setInboxDockBadge: (enabled: boolean) => invoke<void>("app:setInboxDockBadge", enabled),
 };
@@ -916,8 +914,6 @@ export const storageApi = {
 // ── Web Search provider registry ─────────────────────────────────────
 export const webSearchApi = {
   get: () => invoke<WebSearchRendererSnapshot>("webSearch:get"),
-  getExistingAuth: () =>
-    invoke<WebSearchExistingAuthRendererSnapshot>("webSearch:existingAuth:get"),
   consentExistingAuth: (request: WebSearchExistingAuthConsentRequest) =>
     invoke<WebSearchRendererSnapshot>("webSearch:existingAuth:consent", request),
   revokeExistingAuth: () => invoke<WebSearchRendererSnapshot>("webSearch:existingAuth:revoke"),
@@ -1078,6 +1074,13 @@ export const aidenRemoteApi = {
   addApprovedRoot: () => invoke<AidenRemoteSettingsSnapshot>("remote:addApprovedRoot"),
   removeApprovedRoot: (rootId: string) =>
     invoke<AidenRemoteSettingsSnapshot>("remote:removeApprovedRoot", rootId),
+  /**
+   * Whether the Remote Access runtime module is loaded in main. Always
+   * registered and cheap: surfaces that are always mounted check it before
+   * Remote reads so a cold launch never loads Remote Access just to learn
+   * there is nothing pending.
+   */
+  runtimeLoaded: () => invoke<boolean>("remote:runtimeLoaded"),
   pendingApproval: (chatId: string) =>
     invoke<RemoteApprovalPrompt | null>("remote:getPendingApproval", chatId),
   pendingQuestion: (chatId: string) =>
@@ -1242,6 +1245,12 @@ export const workspacesApi = {
   /** Whether the workspace's folder is still on disk. */
   folderPresence: (workspaceId: string) =>
     invoke<WorkspaceFolderPresenceResult>("workspaces:folderPresence", workspaceId),
+  /**
+   * Point a workspace whose folder is missing at another folder, chosen in the
+   * system folder picker. Null when the picker was cancelled.
+   */
+  changeMissingFolder: (workspaceId: string) =>
+    invoke<Workspace | null>("workspaces:changeMissingFolder", workspaceId),
   /** Put back an Aiden-managed worktree whose folder was deleted, on its branch as it stands now. */
   restoreDeletedWorktree: (workspaceId: string) =>
     invoke<Workspace>("workspaces:restoreDeletedWorktree", workspaceId),
@@ -1285,11 +1294,12 @@ export const browserApi = {
   dismissMenu: (id: string) => invoke<void>("browser:dismiss-menu", id),
   getState: (workspaceId: string) =>
     invoke<import("../shared/browser").BrowserState>("browser:get-state", workspaceId),
-  command: (workspaceId: string, command: import("../shared/browser").BrowserCommand) =>
+  command: (workspaceId: string, command: import("../shared/browser").BrowserCommand, presentationChatId?: string | null) =>
     invoke<import("../shared/browser").BrowserCommandResult>(
       "browser:command",
       workspaceId,
       command,
+      ...(presentationChatId ? [presentationChatId] : []),
     ),
   onEvent: (callback: (event: import("../shared/browser").BrowserEvent) => void) =>
     onNotification<import("../shared/browser").BrowserEvent>("browser:event", callback),
@@ -1525,8 +1535,6 @@ export const gitApi = {
     invoke<Workspace>("git:createWorktree", workspaceId, name),
   deleteManagedWorktree: (workspaceId: string, options?: { force?: boolean }) =>
     invoke<{ branchDeleted: boolean }>("git:deleteManagedWorktree", workspaceId, options),
-  restoreManagedWorktree: (workspaceId: string, snapshotId: string, name?: string) =>
-    invoke<Workspace>("git:restoreManagedWorktree", workspaceId, snapshotId, name),
 };
 
 // ── Chat ↔ pull requests ──────────────────────────────────────────────
@@ -1933,12 +1941,13 @@ export const chatsApi = {
   /** Inspect scratch files inside a No workspace or temporary chat's private folder. */
   inspectAttachFiles: (id: string) =>
     invoke<InspectAttachFilesResult>("chats:inspectAttachFiles", id),
-  /** Attach a No workspace or temporary chat in-place to a real project workspace. */
-  attachToWorkspace: (input: {
-    chatId: string;
-    targetWorkspaceId: string;
-    fileAction?: AttachFileAction;
-  }) => invoke<AttachToWorkspaceResult<Chat>>("chats:attachToWorkspace", input),
+  /**
+   * Move a chat in place to another workspace, or (`toNoWorkspace`) to a fresh
+   * No workspace folder. A No workspace or temporary chat attaching to a
+   * project can carry its scratch files with `fileAction`.
+   */
+  attachToWorkspace: (input: AttachToWorkspaceRequest) =>
+    invoke<AttachToWorkspaceResult<Chat>>("chats:attachToWorkspace", input),
   /** Clear the post-restart "continue Computer Use" callout without resuming. */
   dismissComputerUseContinue: (chatId: string) =>
     invoke<Chat>("chats:dismissComputerUseContinue", chatId),
@@ -2003,12 +2012,6 @@ export const chatsApi = {
     decision: ApprovalDecision,
     options?: { formFillExcludedOrders?: number[]; scope?: ToolApprovalScope },
   ) => invoke<void>("chat:approve", approvalId, decision, options),
-  /** Persisted "always allow" rules, newest first. */
-  listApprovalRules: () => invoke<ToolApprovalRuleView[]>("chat:listApprovalRules"),
-  revokeApprovalRule: (id: string) =>
-    invoke<{ revoked: boolean }>("chat:revokeApprovalRule", id),
-  revokeAllApprovalRules: () =>
-    invoke<{ revoked: number }>("chat:revokeAllApprovalRules"),
   answerQuestionnaire: (promptId: string, response: AskUserQuestionResponseV1) =>
     invoke<{ status: AskUserQuestionAnswerStatus } | undefined>(
       "chat:answerQuestionnaire",
@@ -2018,19 +2021,20 @@ export const chatsApi = {
 };
 
 export const botsApi = {
+  // Profile → Permissions → Start chats in workspaces (docs/bots-start-chats.md).
+  chatPlaces: async (botId: string): Promise<BotChatPlacesView> =>
+    parseBotChatPlacesView(await invoke<unknown>("bots:chatPlaces", botId)),
+  setChatPlaces: async (botId: string, places: BotChatPlace[]): Promise<BotChatPlacesView> =>
+    parseBotChatPlacesView(await invoke<unknown>("bots:setChatPlaces", { botId, places })),
+  startedChats: async (botId: string): Promise<StartedChatView[]> =>
+    parseStartedChatViews(await invoke<unknown>("bots:startedChats", botId)),
+  stopStartedChat: (botId: string, chatId: string) => invoke<unknown>("bots:stopStartedChat", { botId, chatId }),
   getAccessNotice: () => invoke<BotNoticeStatus>("bots:getAccessNotice"),
   acknowledgeAccessNotice: (acknowledgement: BotNoticeAcknowledgement) =>
     invoke<BotNoticeStatus>("bots:acknowledgeAccessNotice", acknowledgement),
   /** Accepts Full access unless the person chose to review it first, in one step in main. */
   acceptFirstBotAccess: (acknowledgement: BotNoticeAcknowledgement) =>
     invoke<BotNoticeStatus>("bots:acceptFirstBotAccess", acknowledgement),
-  getTelegramAccessNotice: (profile: string) =>
-    invoke<BotNoticeStatus>("bots:getTelegramAccessNotice", profile),
-  acknowledgeTelegramAccessNotice: (profile: string, acknowledgement: BotNoticeAcknowledgement) =>
-    invoke<BotNoticeStatus>("bots:acknowledgeTelegramAccessNotice", {
-      profile,
-      acknowledgement,
-    }),
   list: (includeArchived = false) => invoke<BotDefinition[]>("bots:list", includeArchived),
   get: (id: string) => invoke<BotDefinition | null>("bots:get", id),
   getCanonicalPhoto: (id: string) =>
@@ -2076,12 +2080,6 @@ export const botsApi = {
   /** Answer a Bot tool approval by its wait id; the first answer wins. */
   approve: (waitId: string, decision: "allow" | "deny", scope?: "always") =>
     invoke<{ decided: boolean }>("bots:approve", { waitId, decision, ...(scope === undefined ? {} : { scope }) }),
-  allowedList: (botId?: string) =>
-    invoke<import("../shared/tool-approval-scope").BotAllowedEntry[]>("bots:allowed:list", botId === undefined ? {} : { botId }),
-  removeAllowed: (botId: string, entryId: string) =>
-    invoke<{ removed: boolean }>("bots:allowed:remove", { botId, entryId }),
-  onAllowedChanged: (handler: (payload: { botId: string }) => void) =>
-    onNotification("bots:allowed:changed", handler),
   /**
    * Answer the Bot's A–E question by its wait id; `answered` is false once the
    * question is no longer waiting (answered elsewhere or withdrawn).
@@ -2208,7 +2206,7 @@ export const botsApi = {
     list: (botId: string) => invoke<import("../shared/bot-event-routines").BotEventRoutineView[]>("bots:eventRoutines:list", { botId }),
     create: (input: { botId: string; name: string; prompt: string; trigger: import("../shared/bot-routine-trigger").BotRoutineTrigger }) =>
       invoke<{ routine: import("../shared/bot-event-routines").BotEventRoutineView; link?: string | null; token?: string }>("bots:eventRoutines:create", input),
-    update: (input: { botId: string; id: string; enabled?: boolean; name?: string; prompt?: string; trigger?: import("../shared/bot-routine-trigger").BotRoutineTrigger }) =>
+    update: (input: { botId: string; id: string; enabled?: boolean; name?: string; prompt?: string; trigger?: import("../shared/bot-routine-trigger").BotRoutineTrigger; approveOwnerUrl?: true; expectedTrigger?: import("../shared/bot-routine-trigger").BotRoutineTrigger }) =>
       invoke<import("../shared/bot-event-routines").BotEventRoutineView>("bots:eventRoutines:update", input),
     remove: (input: { botId: string; id: string }) => invoke<{ removed: boolean }>("bots:eventRoutines:remove", input),
     rotateLink: (input: { botId: string; id: string }) =>
@@ -2327,26 +2325,8 @@ export const subagentsApi = {
     }
     return result;
   },
-  status: (chatId: string, runId: string) =>
-    subagentsApi.manage(chatId, { version: 2, action: "status", runId }),
-  wait: (chatId: string, runId: string, timeoutMs: number) =>
-    subagentsApi.manage(chatId, {
-      version: 2,
-      action: "wait",
-      runId,
-      timeoutMs,
-    }),
   stop: (chatId: string, runId: string) =>
     subagentsApi.manage(chatId, { version: 2, action: "stop", runId }),
-  retry: (chatId: string, runId: string) =>
-    subagentsApi.manage(chatId, { version: 2, action: "retry", runId }),
-  steer: (chatId: string, runId: string, instruction: string) =>
-    subagentsApi.manage(chatId, {
-      version: 2,
-      action: "steer",
-      runId,
-      instruction,
-    }),
 };
 
 // ── Streaming generation ──────────────────────────────────────────────
@@ -2698,8 +2678,6 @@ export const ttsApi = {
       };
       job: TtsJobSnapshot | null;
     }>("tts:status", chatId ? { chatId } : {}),
-  getSettings: () =>
-    invoke<{ settings: TtsSettings; settingsRevision: string }>("tts:settings:get"),
   updateSettings: (expectedRevision: string, patch: unknown) =>
     invoke<{ settings: TtsSettings; settingsRevision: string }>(
       "tts:settings:update",
@@ -2712,11 +2690,6 @@ export const ttsApi = {
     invoke<Array<{ providerVoiceId: string; name: string; kind: "prebuilt" }>>(
       "tts:voices:starter",
     ),
-  listVoices: (pageToken?: string) =>
-    invoke<{
-      voices: Array<{ providerVoiceId: string; name: string; kind: "prebuilt" | "prompted" | "replicated" }>;
-      nextPageToken: string | null;
-    }>("tts:voices:list", pageToken ? { pageToken } : undefined),
   preview: () =>
     invoke<
       | { ok: true; snapshot: TtsJobSnapshot }

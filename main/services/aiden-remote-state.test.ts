@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { DataStore } from "./data-store.js";
+import { shouldRestoreAidenRemoteAtStartup } from "./aiden-remote-startup-restore.js";
 import {
   AidenRemoteStateRegistry,
   createDefaultAidenRemoteState,
@@ -993,8 +995,8 @@ test("bot:activity is an opt-in any paired device may negotiate and keep", async
   assert.equal(authenticated?.acceptsProgressCapabilities, false, "an opt-in is not a progress grant");
 });
 
-test("bot:handoffs, schedule:cards, chat:jobs, chat:new-worktree, chat:continue-in-new-chat, stream:snapshot-reasons, bot:needs-you and chat:agent-slider are opt-ins pairing never issues and any paired device may negotiate and keep", async () => {
-  for (const optIn of ["bot:handoffs", "schedule:cards", "chat:jobs", "chat:new-worktree", "chat:continue-in-new-chat", "stream:snapshot-reasons", "bot:needs-you", "chat:agent-slider"] as const) {
+test("bot:handoffs, schedule:cards, chat:jobs, chat:new-worktree, chat:continue-in-new-chat, stream:snapshot-reasons, bot:needs-you, chat:agent-slider and live:voice are opt-ins pairing never issues and any paired device may negotiate and keep", async () => {
+  for (const optIn of ["bot:handoffs", "schedule:cards", "chat:jobs", "chat:new-worktree", "chat:continue-in-new-chat", "stream:snapshot-reasons", "bot:needs-you", "chat:agent-slider", "live:voice"] as const) {
     const state = fixture();
     const devices = [];
     for (const type of ["iphone", "android", "mac"] as const) {
@@ -1140,4 +1142,37 @@ test("the MCP server is off by default and keeps its switch and port across rest
   const again = fixture(restored.stored());
   await again.registry.initialize();
   assert.deepEqual(await again.registry.mcpServerSettings(), { enabled: false, port: 49_401 });
+});
+
+test("startup restore reads the state document Remote Access actually writes", async () => {
+  const userData = await mkdtemp(join(tmpdir(), "aiden-remote-restore-"));
+  try {
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), false, "no state file: nothing to restore");
+    // The service persists its state as aiden-remote-v1.json under userData.
+    const statePath = join(userData, "aiden-remote-v1.json");
+    const pristine = createDefaultAidenRemoteState();
+    await writeFile(statePath, JSON.stringify(pristine));
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), false, "pristine off state skips the service");
+    await writeFile(statePath, JSON.stringify({ ...pristine, enabled: true }));
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "enabled Remote Access restores at startup");
+    await writeFile(statePath, JSON.stringify({ ...pristine, mcpServer: { enabled: true, port: 47_100 } }));
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "an enabled MCP server restores at startup");
+    await writeFile(statePath, "{not json");
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "a corrupt file restores so the service can log the repair");
+    // A pristine document padded past the store's bound is refused, not read whole.
+    await writeFile(statePath, JSON.stringify(pristine) + " ".repeat(512 * 1_024));
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "an oversized file goes to the service's repair path");
+    // A link to a pristine document elsewhere is not followed.
+    const elsewhere = join(userData, "elsewhere.json");
+    await writeFile(elsewhere, JSON.stringify(pristine));
+    await rm(statePath);
+    await symlink(elsewhere, statePath);
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "a linked file goes to the service's repair path");
+    // A FIFO never blocks launch: no writer ever opens it.
+    await rm(statePath);
+    execFileSync("mkfifo", [statePath]);
+    assert.equal(await shouldRestoreAidenRemoteAtStartup(userData), true, "a FIFO goes to the service's repair path without blocking");
+  } finally {
+    await rm(userData, { recursive: true, force: true });
+  }
 });

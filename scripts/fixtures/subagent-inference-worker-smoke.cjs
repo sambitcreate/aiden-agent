@@ -61,7 +61,9 @@ app.whenReady().then(async () => {
   if (!address || typeof address === "string") throw new Error("Smoke server did not bind TCP.");
   const child = utilityProcess.fork(entry, ["--aiden-inference-owner=smoke"], {
     serviceName: "Aiden Subagent Inference Smoke",
-    stdio: "pipe",
+    // Let execFile capture worker diagnostics directly. The utility process
+    // can emit exit before Electron delivers the last piped stderr chunk.
+    stdio: ["ignore", "ignore", "inherit"],
     env: {
       NODE_ENV: "test",
       LANG: process.env.LANG || "en_US.UTF-8",
@@ -69,10 +71,6 @@ app.whenReady().then(async () => {
     },
   });
   let completed = false;
-  let stderr = "";
-  child.stderr?.on("data", (chunk) => {
-    stderr = `${stderr}${String(chunk)}`.slice(-16_384);
-  });
   child.on("spawn", () => {
     const richContext = {
       systemPrompt: "smoke",
@@ -165,14 +163,14 @@ app.whenReady().then(async () => {
     const passed = ready && completed && requestObserved && !requestBeforeReady && code === 0;
     if (!passed) {
       process.stderr.write(
-        `${requestBeforeReady ? "Provider dispatch preceded readiness. " : ""}Worker exited before completion (${code}).\n${stderr}`,
+        `${requestBeforeReady ? "Provider dispatch preceded readiness. " : ""}Worker exited before completion (${code}).\n`,
       );
     }
     server.close(() => app.exit(passed ? 0 : 1));
     server.closeAllConnections();
   });
   const timeout = setTimeout(() => {
-    process.stderr.write(`Worker readiness timed out.\n${stderr}`);
+    process.stderr.write("Worker readiness timed out.\n");
     child.kill();
     app.exit(1);
   }, timeoutMs);

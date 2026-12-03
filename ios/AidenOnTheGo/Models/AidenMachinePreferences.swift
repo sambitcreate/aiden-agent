@@ -1,43 +1,168 @@
 import Foundation
 import Observation
 
-/// SF Symbols a phone user can pick for a machine.
-enum AidenMachineSymbol: String, Codable, CaseIterable, Sendable {
-    case desktop = "desktopcomputer", laptop = "laptopcomputer", mini = "macmini", studio = "macstudio"
-    case server = "server.rack", home = "house", work = "briefcase", bolt, flask, moon, star, cloud
-    case game = "gamecontroller"
+/// The kinds of computer a phone user can show a machine as. Each is drawn as
+/// Aiden's own pixel art (`AidenMachinePixelArt`), never an SF Symbol.
+enum AidenMachineKind: String, CaseIterable, Sendable {
+    case imac
+    case macbook
+    case macMini = "mac-mini"
+    case macStudio = "mac-studio"
+    case linuxMini = "linux-mini"
+    case linuxWorkstation = "linux-workstation"
+    case linuxDesktop = "linux-desktop"
 
-    var systemName: String { rawValue }
+    /// Reads a stored value, including the SF Symbol names saved before the
+    /// kinds existed. Anything else is shown as an iMac, so no saved value can
+    /// fail to load.
+    init(stored value: String) {
+        if let kind = Self(rawValue: value) {
+            self = kind
+            return
+        }
+        switch value {
+        case "laptopcomputer": self = .macbook
+        case "macmini": self = .macMini
+        case "macstudio": self = .macStudio
+        case "server.rack": self = .linuxWorkstation
+        default: self = .imac
+        }
+    }
 }
 
-/// Machine accent colours, in the order the store hands them out.
-enum AidenMachineColor: String, Codable, CaseIterable, Sendable {
-    case blue, teal, green, amber, orange, red, pink, purple, slate
+extension AidenMachineKind: Codable {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(stored: (try? container.decode(String.self)) ?? "")
+    }
 
-    var hex: String {
-        switch self {
-        case .blue: "2F6FDE"
-        case .teal: "0E8F8F"
-        case .green: "2E8B57"
-        case .amber: "B9770E"
-        case .orange: "D2601A"
-        case .red: "C93C3C"
-        case .pink: "C2337F"
-        case .purple: "7B4FD0"
-        case .slate: "5A6070"
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+/// The finishes a machine can wear: the iMac's colours, then the MacBook's.
+/// Every kind can take every finish.
+enum AidenMachineFinish: String, CaseIterable, Sendable {
+    case green, yellow, orange, pink, purple, blue, silver
+    case blush, citrus, indigo
+    case spaceBlack = "space-black"
+
+    /// The order a machine seen for the first time takes a finish in: the
+    /// brightest, most distinct ones first, the quiet ones last.
+    static let assignmentOrder: [Self] = [
+        .blue, .orange, .green, .purple, .yellow, .pink, .indigo, .citrus, .blush, .spaceBlack, .silver,
+    ]
+
+    /// Reads a stored value, including the colours saved before the finishes
+    /// existed, each moved to the nearest finish. Anything else is Silver.
+    init(stored value: String) {
+        if let finish = Self(rawValue: value) {
+            self = finish
+            return
         }
+        switch value {
+        case "teal": self = .green
+        case "amber": self = .yellow
+        case "red": self = .orange
+        case "slate": self = .spaceBlack
+        default: self = .silver
+        }
+    }
+
+    /// The colours the art is drawn in, as 0xRRGGBB. They are the same in light
+    /// and dark, so a device looks alike in every theme.
+    struct Tones: Equatable, Sendable {
+        /// The pale front: the iMac's face and chin, the body of the others.
+        let body: UInt32
+        /// The deeper colour of the back, the stand and the sides.
+        let accent: UInt32
+        /// Outlines and small dark details.
+        let ink: UInt32
+        /// The screen, tinted toward the finish.
+        let screen: UInt32
+    }
+
+    var tones: Tones {
+        switch self {
+        case .green: Tones(body: 0xCDE8D2, accent: 0x4FA37E, ink: 0x24503E, screen: 0x1B2A25)
+        case .yellow: Tones(body: 0xF9E7A8, accent: 0xEBB83C, ink: 0x5E4710, screen: 0x2D2715)
+        case .orange: Tones(body: 0xF9CDB6, accent: 0xE8703F, ink: 0x6B2B17, screen: 0x2E1E19)
+        case .pink: Tones(body: 0xF7CFD6, accent: 0xE2678A, ink: 0x6A2236, screen: 0x2E1C21)
+        case .purple: Tones(body: 0xDCD4F0, accent: 0x8270C8, ink: 0x3A2F6A, screen: 0x221F30)
+        case .blue: Tones(body: 0xC8DEF2, accent: 0x3F7FCB, ink: 0x1E3E6A, screen: 0x18222F)
+        case .silver: Tones(body: 0xE7E8EA, accent: 0xB6B9BE, ink: 0x494C52, screen: 0x22252A)
+        case .blush: Tones(body: 0xF2DAD4, accent: 0xD8A59B, ink: 0x5E3B35, screen: 0x2A2122)
+        case .citrus: Tones(body: 0xE9EEC2, accent: 0xBFCB66, ink: 0x474E1C, screen: 0x24261A)
+        case .indigo: Tones(body: 0x5C6890, accent: 0x3D4769, ink: 0x1B2033, screen: 0x14171F)
+        case .spaceBlack: Tones(body: 0x4B4C51, accent: 0x2F3034, ink: 0x151618, screen: 0x0E0F10)
+        }
+    }
+
+    /// The finish as text-safe colour on the page, 0xRRGGBB: at least 4.5:1 on
+    /// every theme's canvas and raised surface in that appearance.
+    func tint(dark: Bool) -> UInt32 {
+        switch self {
+        case .green: dark ? 0x8FD3B0 : 0x2B6B51
+        case .yellow: dark ? 0xF2CD62 : 0x7A5A0E
+        case .orange: dark ? 0xF6A27C : 0xA8431F
+        case .pink: dark ? 0xF39AB3 : 0xA8355A
+        case .purple: dark ? 0xB5A6EC : 0x5F4BB0
+        case .blue: dark ? 0x8EB8EC : 0x2C62A8
+        case .silver: dark ? 0xC4C7CC : 0x5C6067
+        case .blush: dark ? 0xE4B7AD : 0x8A5249
+        case .citrus: dark ? 0xCBD77A : 0x5E6A16
+        case .indigo: dark ? 0xA7B2D8 : 0x45507A
+        case .spaceBlack: dark ? 0xB9BABF : 0x47484D
+        }
+    }
+}
+
+extension AidenMachineFinish: Codable {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(stored: (try? container.decode(String.self)) ?? "")
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
     }
 }
 
 /// Phone-local presentation choices for one machine. Never sent to the machine.
 struct AidenMachinePreferences: Codable, Equatable, Sendable {
     var nameOverride: String?
-    var symbol: AidenMachineSymbol = .desktop
-    var color: AidenMachineColor
+    var kind: AidenMachineKind = .imac
+    var finish: AidenMachineFinish
     var isHidden = false
+
+    init(nameOverride: String? = nil, kind: AidenMachineKind = .imac, finish: AidenMachineFinish, isHidden: Bool = false) {
+        self.nameOverride = nameOverride
+        self.kind = kind
+        self.finish = finish
+        self.isHidden = isHidden
+    }
+
+    // The keys predate kinds and finishes; the values are read leniently above.
+    private enum CodingKeys: String, CodingKey {
+        case nameOverride
+        case kind = "symbol"
+        case finish = "color"
+        case isHidden
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        nameOverride = try? container.decodeIfPresent(String.self, forKey: .nameOverride)
+        kind = (try? container.decodeIfPresent(AidenMachineKind.self, forKey: .kind)) ?? .imac
+        finish = (try? container.decodeIfPresent(AidenMachineFinish.self, forKey: .finish)) ?? .silver
+        isHidden = (try? container.decodeIfPresent(Bool.self, forKey: .isHidden)) ?? false
+    }
 }
 
-/// Phone-local machine name, symbol and colour, keyed by instance ID.
+/// Phone-local machine name, kind and finish, keyed by instance ID.
 @MainActor
 @Observable
 final class AidenMachinePreferencesStore {
@@ -58,18 +183,24 @@ final class AidenMachinePreferencesStore {
     }
 
     /// Returns the stored preferences. A machine seen for the first time is
-    /// assigned the first colour no stored machine uses, wrapping to blue when
-    /// all are used, and that assignment is persisted so it stays stable.
+    /// assigned the finish the fewest stored machines wear, earliest in
+    /// `AidenMachineFinish.assignmentOrder` on a tie, so the first eleven are
+    /// all different and the twelfth starts the order again. The assignment is
+    /// persisted so it stays stable.
     ///
     /// This is not a pure read: the first call for an unknown instance assigns
-    /// and persists a colour, which mutates observable state. Do not make that
+    /// and persists a finish, which mutates observable state. Do not make that
     /// first call from a SwiftUI `body`. Model or store code must call it when
     /// machines load or are added, so views only ever read settled values.
     func preferences(for instanceId: String) -> AidenMachinePreferences {
         if let existing = stored[instanceId] { return existing }
-        let used = Set(stored.values.map(\.color))
-        let color = AidenMachineColor.allCases.first { !used.contains($0) } ?? .blue
-        let created = AidenMachinePreferences(color: color)
+        var worn: [AidenMachineFinish: Int] = [:]
+        for value in stored.values { worn[value.finish, default: 0] += 1 }
+        // The least-worn finish, earliest in the order on a tie.
+        let order = AidenMachineFinish.assignmentOrder
+        let fewest = order.map { worn[$0] ?? 0 }.min() ?? 0
+        let finish = order.first { (worn[$0] ?? 0) == fewest } ?? order[0]
+        let created = AidenMachinePreferences(finish: finish)
         stored[instanceId] = created
         persist()
         return created

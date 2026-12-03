@@ -296,6 +296,9 @@ function HtmlArtifactFrameImpl({
       (placementCallId ? takeDraftHeight(placementCallId) : undefined) ??
       INITIAL_VISUAL_HEIGHT,
   );
+  const [settledArtifactId, setSettledArtifactId] = React.useState<string | null>(() =>
+    cachedPreview(chatId, artifact)?.height !== undefined ? artifact.id : null,
+  );
   const [error, setError] = React.useState<HtmlArtifactFrameError | null>(null);
   const [expanded, setExpanded] = React.useState(false);
   const [exporting, setExporting] = React.useState(false);
@@ -331,11 +334,25 @@ function HtmlArtifactFrameImpl({
   const recordHeight = React.useCallback(
     (next: number) => {
       setHeight(next);
+      setSettledArtifactId(artifact.id);
       const cached = previewCache.get(cacheKey(chatId, artifact.mediaId));
       if (cached?.id === artifact.id) cached.height = next;
     },
     [artifact.id, artifact.mediaId, chatId],
   );
+
+  React.useEffect(() => {
+    if (!src || settledArtifactId === artifact.id) return;
+    if (cachedPreview(chatId, artifact)?.height !== undefined) {
+      setSettledArtifactId(artifact.id);
+      return;
+    }
+    // Wait briefly for the guest's initial ResizeObserver height before letting content-visibility skip offscreen tiles.
+    const timer = window.setTimeout(() => {
+      setSettledArtifactId(artifact.id);
+    }, 2_000);
+    return () => window.clearTimeout(timer);
+  }, [artifact.id, artifact.mediaId, chatId, settledArtifactId, src]);
 
   // A same-title replace keeps the mediaId and only changes the content hash,
   // so the fetch resolves into an in-place iframe navigation. The previous
@@ -450,6 +467,7 @@ function HtmlArtifactFrameImpl({
     />
   );
 
+  const offscreenContain = !expanded && src !== null && settledArtifactId === artifact.id;
   return (
     <section
       ref={sectionRef}
@@ -499,8 +517,15 @@ function HtmlArtifactFrameImpl({
       <div
         className={cn(expanded ? "min-h-0 flex-1" : "aiden-inline-visual-frame")}
         data-inline-visual-frame=""
+        data-offscreen-contain={offscreenContain ? "true" : undefined}
         data-guest-focused={guestFocused || undefined}
-        style={expanded ? undefined : { height }}
+        style={
+          expanded
+            ? undefined
+            : offscreenContain
+              ? ({ height, "--inline-visual-intrinsic-height": `${height}px` } as React.CSSProperties)
+              : { height }
+        }
       >
         {src ? (
           <HtmlArtifactIframe
@@ -638,22 +663,3 @@ function HtmlArtifactDraftFrameImpl({
 }
 
 export const HtmlArtifactDraftFrame = React.memo(HtmlArtifactDraftFrameImpl);
-
-function HtmlArtifactListImpl({
-  chatId,
-  artifacts,
-}: {
-  chatId: string;
-  artifacts: readonly ChatHtmlArtifactV1[];
-}) {
-  if (artifacts.length === 0) return null;
-  return (
-    <div className="flex min-w-0 flex-col gap-3">
-      {artifacts.map((artifact) => (
-        <HtmlArtifactFrame key={artifact.mediaId} chatId={chatId} artifact={artifact} />
-      ))}
-    </div>
-  );
-}
-
-export const HtmlArtifactList = React.memo(HtmlArtifactListImpl);

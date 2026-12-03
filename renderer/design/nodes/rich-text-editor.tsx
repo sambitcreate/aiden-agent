@@ -4,6 +4,7 @@
 // included, and pasting keeps only the plain words.
 
 import * as React from "react";
+import { isMacPlatform } from "../../lib/ghostty-terminal/host-platform";
 import { cn } from "../../lib/ui-utils";
 import { richTextHtml, serializeRichText } from "../../shared/design-canvas/rich-text";
 import { readRichDom } from "../rich-text-dom";
@@ -54,6 +55,7 @@ type Props = {
   onKeyDown?(event: React.KeyboardEvent<HTMLDivElement>): void;
   /** The selection moved or the words changed, so the format bar can show what is on. */
   onSelectionChange?(): void;
+  ref?: React.Ref<RichTextEditorHandle>;
 };
 
 const COMMANDS = {
@@ -66,10 +68,21 @@ const COMMANDS = {
 
 const escapeAttribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 
-export const RichTextEditor = React.forwardRef<RichTextEditorHandle, Props>(function RichTextEditor(
-  { value, onChange, label, placeholder, maxLength, className, style, autoFocus, onFocus, onBlur, onKeyDown, onSelectionChange },
+export function RichTextEditor({
+  value,
+  onChange,
+  label,
+  placeholder,
+  maxLength,
+  className,
+  style,
+  autoFocus,
+  onFocus,
+  onBlur,
+  onKeyDown,
+  onSelectionChange,
   ref,
-) {
+}: Props) {
   const box = React.useRef<HTMLDivElement | null>(null);
   // The Markdown the editor last showed or sent, so a change from elsewhere
   // (undo, Aiden) is drawn again and the person's own typing is not.
@@ -189,7 +202,7 @@ export const RichTextEditor = React.forwardRef<RichTextEditorHandle, Props>(func
   // to the sidebar from anywhere, so the editor takes these keys first, in
   // the window's capture phase, and marks them handled.
   React.useEffect(() => {
-    const mac = /Mac/.test(navigator.platform);
+    const mac = isMacPlatform();
     const formatKey = (event: KeyboardEvent) => {
       const element = box.current;
       if (!element || !(event.target instanceof Node) || !element.contains(event.target)) return;
@@ -248,7 +261,7 @@ export const RichTextEditor = React.forwardRef<RichTextEditorHandle, Props>(func
       />
     </div>
   );
-});
+}
 
 function selectionLink(root: HTMLElement): HTMLAnchorElement | null {
   let node: Node | null = window.getSelection()?.anchorNode ?? null;

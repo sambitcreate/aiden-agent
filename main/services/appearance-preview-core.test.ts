@@ -4,7 +4,10 @@ import {
   createDefaultAppearanceConfig,
   getPresetVariant,
 } from "../../renderer/shared/appearance.js";
-import { AppearancePreviewState } from "./appearance-preview-core.js";
+import {
+  AppearancePreviewState,
+  createAppearanceChangePublisher,
+} from "./appearance-preview-core.js";
 
 test("a newer appearance preview survives an older persistence completion", () => {
   const state = new AppearancePreviewState();
@@ -48,4 +51,32 @@ test("a failed save keeps the preview authoritative for reopened and reloaded re
     appearance: preview,
     pending: false,
   });
+});
+
+test("appearance change publisher notifies both broadcast and main listeners for preview and persistence", () => {
+  const state = new AppearancePreviewState();
+  const broadcasts: boolean[] = [];
+  const mainUpdates: boolean[] = [];
+  const publisher = createAppearanceChangePublisher(state, (appearance) => {
+    broadcasts.push(appearance.dark.translucentSidebar);
+  });
+
+  const base = createDefaultAppearanceConfig();
+  const previewDarkSolid = {
+    ...base,
+    mode: "dark" as const,
+    dark: { ...base.dark, translucentSidebar: false },
+  };
+  const unsubscribe = publisher.onChange((appearance) => {
+    mainUpdates.push(appearance.dark.translucentSidebar);
+  });
+
+  publisher.preview(previewDarkSolid);
+  publisher.persisted(base);
+  publisher.persisted(previewDarkSolid);
+  unsubscribe();
+  publisher.persisted(base);
+
+  assert.deepEqual(broadcasts, [false, false, false, true]);
+  assert.deepEqual(mainUpdates, [false, false, false]);
 });

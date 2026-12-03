@@ -12,6 +12,7 @@ test("Darwin exposes Apple-owned host integrations", () => {
     appleFoundationModels: true,
     accessibilityPaste: true,
     dictationHoldToTalk: true,
+    linuxPaste: false,
     dockIcon: true,
     badgeCount: true,
     nativeShare: true,
@@ -34,6 +35,7 @@ test("Linux exposes Bots while keeping Apple-owned host integrations disabled", 
     appleFoundationModels: false,
     accessibilityPaste: false,
     dictationHoldToTalk: false,
+    linuxPaste: true,
     dockIcon: false,
     badgeCount: true,
     nativeShare: false,
@@ -55,6 +57,7 @@ test("unsupported hosts cannot widen native capabilities", () => {
   assert.equal(capabilities.computerUse, false);
   assert.equal(capabilities.botComputers, false);
   assert.equal(capabilities.dictationHoldToTalk, false);
+  assert.equal(capabilities.linuxPaste, false);
   assert.equal(capabilities.macAppConnectors, false);
   assert.equal(capabilities.backgroundJobs, false);
   assert.equal(capabilities.hooks, false);

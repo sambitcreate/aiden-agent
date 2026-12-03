@@ -5,19 +5,24 @@ import {
   requestChatDraftComposerFocus,
   subscribeChatDrafts,
 } from "../lib/chat-draft";
-import { openWorkspaceSettings } from "./workspace-settings-dialog";
+import { openWorkspaceSettings } from "../lib/workspace-settings-dialog-state";
 import { workspaceHasOwnSettings } from "../lib/workspace-settings-view";
 import { useNewChatActions } from "../lib/new-chat-actions";
 import { HistoryNavButtons } from "./history-nav";
 import { forkedFromLabel } from "../lib/chat-copy-view";
-import { startedByChatLabel } from "../lib/chat-lineage";
+import { startedByLabel, type ChatLeadNames } from "../lib/chat-lineage";
 // Unified workspace/chat sidebar with workspace-grouped, recent, and
 // Inbox (Beta) views, route-driven selection, and workspace/chat actions.
 
 import * as React from "react";
 import { workspaceDisplayName, workspaceSecondaryLabel, type WorkspacePathPreferences } from "../lib/workspace-path-display";
 import { WorkspacePathLabel } from "./workspace-path-label";
-import { isNoWorkspace, NO_WORKSPACE_GROUP_LABEL, sidebarGroupWorkspaceId } from "../lib/no-workspace";
+import {
+  indexWorkspacesById,
+  isNoWorkspace,
+  NO_WORKSPACE_GROUP_LABEL,
+  resolveSidebarGroupWorkspaceId,
+} from "../lib/no-workspace";
 import { useWorkspacePathPreferences } from "../lib/use-workspace-path-preferences";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -68,6 +73,7 @@ import { useHeldModifierReveal } from "../lib/use-held-modifier-reveal";
 import {
   queryKeys,
   useAllRegularChats,
+  useBots,
   useFoundationModelsConnection,
   useScheduledTasks,
   useSidebarChatPullRequests,
@@ -513,8 +519,15 @@ function WorkspaceChatSidebar({
     () => new Map((chats.data ?? []).map((chat) => [chat.id, chat.title])),
     [chats.data],
   );
+  // A Bot that started a chat is named by the Bot list (docs/bots-start-chats.md).
+  const botStartedChats = (chats.data ?? []).some((chat) => chat.startedBy?.kind === "bot");
+  const bots = useBots(false, botStartedChats);
+  const leadNames = React.useMemo<ChatLeadNames>(() => {
+    const botNames = new Map((bots.data ?? []).map((bot) => [bot.id, bot.name]));
+    return { chatTitle: (id) => chatTitlesById.get(id), botName: (id) => botNames.get(id) };
+  }, [bots.data, chatTitlesById]);
   const workspacesById = React.useMemo(
-    () => new Map(workspaces.map((workspace) => [workspace.id, workspace])),
+    () => indexWorkspacesById(workspaces),
     [workspaces],
   );
   const foundationModels = useFoundationModelsConnection(capabilities.appleFoundationModels);
@@ -1528,16 +1541,21 @@ function WorkspaceChatSidebar({
   // workspaces. Hidden while searching, and once the first send lists the chat.
   const draftsByWorkspace = React.useMemo(() => {
     const grouped = new Map<string, ChatMeta[]>();
-    if (searching) return grouped;
+    if (searching || chatDrafts.length === 0) return grouped;
     const listed = new Set((chats.data ?? []).map((chat) => chat.id));
-    for (const { chat } of [...chatDrafts].reverse()) {
+    let resolveGroupId: ((workspaceId: string) => string) | undefined;
+    for (let index = chatDrafts.length - 1; index >= 0; index -= 1) {
+      const { chat } = chatDrafts[index]!;
       if (!chat.workspaceId || listed.has(chat.id)) continue;
       // Drafts in any hidden No workspace folder show under the one Chats group.
-      const groupId = sidebarGroupWorkspaceId(chat.workspaceId, workspaces);
-      grouped.set(groupId, [...(grouped.get(groupId) ?? []), chat]);
+      resolveGroupId ??= resolveSidebarGroupWorkspaceId(workspaces, workspacesById);
+      const groupId = resolveGroupId(chat.workspaceId);
+      const drafts = grouped.get(groupId);
+      if (drafts) drafts.push(chat);
+      else grouped.set(groupId, [chat]);
     }
     return grouped;
-  }, [chatDrafts, chats.data, searching, workspaces]);
+  }, [chatDrafts, chats.data, searching, workspaces, workspacesById]);
   const renderDraftRow = (draft: ChatMeta, indented = true) => (
     <SidebarListItem
       key={`draft:${draft.id}`}
@@ -1668,7 +1686,7 @@ function WorkspaceChatSidebar({
     const forkedFrom = chat.forkedFrom
       ? forkedFromLabel(chatTitlesById.get(chat.forkedFrom.chatId))
       : undefined;
-    const startedByChat = chat.startedBy ? startedByChatLabel(chatTitlesById.get(chat.startedBy.chatId)) : undefined;
+    const startedByChat = chat.startedBy ? startedByLabel(chat.startedBy, leadNames) : undefined;
     const titleContent =
       titleReveal?.chatId === chat.id ? (
         <GeneratedTitleReveal

@@ -1,21 +1,89 @@
 import assert from "node:assert/strict";
-import { readdir, readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { URL } from "node:url";
+import ts from "typescript";
 import { parse } from "yaml";
 import { spawnSync } from "node:child_process";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { AREA_NAMES } from "./ci-changes.mjs";
+import { discoverSpecs } from "./ci-e2e-shards.mjs";
+import { isDarwinDivergentE2ESpec, readE2ESpecMap } from "./ci-related-tests.mjs";
 import { PLAN_DECISIONS, REQUIRED_JOB_RULES } from "./ci-required.mjs";
-import { readRegistry } from "./ci-test-registry.mjs";
+import { PROJECT_ROOT, readPackageManifest, readRegistry, validateRegistry } from "./ci-test-registry.mjs";
+import { REQUIRED_HELPERS } from "./verify-linux-package.mjs";
 
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const packageJsonUrl = new URL("../package.json", import.meta.url);
+const workflowsDirUrl = new URL("../.github/workflows/", import.meta.url);
 const workflowUrl = new URL("../.github/workflows/ci.yml", import.meta.url);
 const releaseWorkflowUrl = new URL("../.github/workflows/release.yml", import.meta.url);
+const linuxInstallersWorkflowUrl = new URL(
+  "../.github/workflows/linux-installers.yml",
+  import.meta.url,
+);
+const serverBundleWorkflowUrl = new URL(
+  "../.github/workflows/server-bundle.yml",
+  import.meta.url,
+);
 const pullfrogWorkflowUrl = new URL(
   "../.github/workflows/pullfrog.yml",
   import.meta.url,
 );
+
+const CI_CHECKED_TSCONFIGS = [
+  "tsconfig.json",
+  "scripts/tsconfig.json",
+  "tests/e2e/tsconfig.json",
+  "packages/cli/tsconfig.json",
+];
+const TRACKED_TYPESCRIPT_PATH = /\.(?:tsx?|[cm]ts)$/u;
+
+function collectCoveredTypeScriptFiles(rootDir, configPaths = CI_CHECKED_TSCONFIGS) {
+  const covered = new Set();
+  for (const relativeConfig of configPaths) {
+    const configPath = path.resolve(rootDir, relativeConfig);
+    const readResult = ts.readConfigFile(configPath, ts.sys.readFile);
+    assert.equal(
+      readResult.error,
+      undefined,
+      `Failed to read ${relativeConfig}: ${readResult.error && ts.flattenDiagnosticMessageText(readResult.error.messageText, "\n")}`,
+    );
+    const parsed = ts.parseJsonConfigFileContent(
+      readResult.config,
+      ts.sys,
+      path.dirname(configPath),
+      undefined,
+      configPath,
+    );
+    assert.deepEqual(
+      parsed.errors.map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")),
+      [],
+      `Invalid tsconfig ${relativeConfig}`,
+    );
+    for (const filePath of parsed.fileNames) {
+      const relativeFile = path.relative(rootDir, path.resolve(filePath)).split(path.sep).join("/");
+      covered.add(relativeFile);
+    }
+  }
+  return covered;
+}
+
+function assertAllTrackedTypeScriptFilesCovered(rootDir, trackedPaths, configPaths = CI_CHECKED_TSCONFIGS) {
+  const covered = collectCoveredTypeScriptFiles(rootDir, configPaths);
+  const uncovered = trackedPaths
+    .filter((filePath) => TRACKED_TYPESCRIPT_PATH.test(filePath))
+    .filter((filePath) => !covered.has(filePath));
+  assert.deepEqual(
+    uncovered,
+    [],
+    `Git-tracked TypeScript files are missing from CI-checked tsconfig.json projects:\n${uncovered.join("\n")}`,
+  );
+}
 
 function workflowStep(workflow, name) {
   const marker = `      - name: ${name}`;
@@ -61,8 +129,8 @@ test("CI assigns platform work conservatively and exposes one complete required 
   // requires its per-arch checks. A skipped matrix job reports under the
   // unexpanded name, so the job always starts and every step carries the gate.
   const linuxGate = "needs.changes.outputs.linux == 'true'";
-  assert.equal(jobs.linux.if, undefined);
-  assert.ok([jobs.linux.needs].flat().includes("changes"));
+  assert.equal(jobs.linux.if, "${{ !failure() && !cancelled() }}");
+  assert.deepEqual(jobs.linux.needs, ["changes", "linux-build"]);
   for (const step of jobs.linux.steps) {
     if (String(step.if ?? "").includes("failure()")) continue;
     assert.ok(String(step.if ?? "").includes(linuxGate), step.name);
@@ -72,21 +140,213 @@ test("CI assigns platform work conservatively and exposes one complete required 
   assert.ok(jobs.catalog.steps.some((step) => step.run === "npm run test:model-catalog"));
 });
 
-test("Android keeps validation and publishes installable artifacts only on main", async () => {
-  const workflow = await readFile(workflowUrl, "utf8");
+function workflowJob(workflow, jobId) {
+  const match = workflow.match(
+    new RegExp(`^ {2}${jobId}:\\n[\\s\\S]*?(?=^ {2}\\S|(?![\\s\\S]))`, "mu"),
+  )?.[0];
+  assert.ok(match, `Missing workflow job: ${jobId}`);
+  return match;
+}
 
-  const sdkSetup = workflowStep(workflow, "Set up Android SDK tools");
+function assertPinnedAttestationStep(step, { expectedCondition, expectedSubjects }) {
+  assert.match(
+    step,
+    /^ {8}uses: actions\/attest@1e69f48acb82d1966a394da916b4c1698aa569d6(?: # v4\.2\.2)?$/mu,
+  );
+  assert.match(step, expectedCondition);
+  assert.match(step, /^ {10}create-storage-record: false$/mu);
+  assert.match(step, /^ {10}push-to-registry: false$/mu);
+  assert.doesNotMatch(
+    step,
+    /(?:predicate(?:-type|-path)?|sbom-path|subject-digest|subject-checksums):/u,
+    "Automatic SLSA provenance must hash the verified files, not accept supplied predicates or digests",
+  );
+  assert.doesNotMatch(step, /continue-on-error:/u);
+
+  const subjects = step.match(/^ {10}subject-path: \|\n((?: {12}[^\n]+\n)+)/mu)?.[1];
+  assert.ok(subjects, "Explicit attestation subjects are required");
+  assert.deepEqual(
+    subjects
+      .trim()
+      .split("\n")
+      .map((line) => line.trim()),
+    expectedSubjects,
+  );
+}
+
+function assertJobPermissions(jobBlock, expectedPermissions, label) {
+  const permissions = jobBlock.match(/^ {4}permissions:\n((?: {6}[^\n]+\n)+)/mu)?.[1];
+  assert.ok(permissions, `${label} must declare explicit job permissions`);
+  assert.deepEqual(
+    permissions
+      .trim()
+      .split("\n")
+      .map((line) => line.trim())
+      .sort(),
+    expectedPermissions.toSorted(),
+  );
+}
+
+function assertTopLevelReadOnlyPermissions(workflow, label) {
+  const parsed = parse(workflow);
+  assert.deepEqual(
+    parsed.permissions,
+    { contents: "read" },
+    `${label} top-level permissions must stay contents: read`,
+  );
+}
+
+function assertAndroidProvenance(workflow) {
+  assertTopLevelReadOnlyPermissions(workflow, "ci.yml");
+  const androidJob = workflowJob(workflow, "android");
+  assertJobPermissions(
+    androidJob,
+    ["attestations: write", "contents: read", "id-token: write"],
+    "Android job",
+  );
+
+  const sdkSetup = workflowStep(androidJob, "Set up Android SDK tools");
   assert.match(sdkSetup, /^ {10}packages: platform-tools$/mu);
 
   const mainPushOnly =
-    /if: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' \}\}/u;
-  assert.doesNotMatch(workflowStep(workflow, "Verify Android"), /:app:assembleDebug/u);
+    /^ {8}if: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' \}\}$/mu;
+  assert.doesNotMatch(workflowStep(androidJob, "Verify Android"), /:app:assembleDebug/u);
 
-  const assembly = workflowStep(workflow, "Assemble installable debug APK");
+  const assembly = workflowStep(androidJob, "Assemble installable debug APK");
   assert.match(assembly, mainPushOnly);
   assert.match(assembly, /:app:assembleDebug/u);
-  assert.match(workflowStep(workflow, "Record APK checksum"), mainPushOnly);
-  assert.match(workflowStep(workflow, "Upload installable debug APK"), mainPushOnly);
+  const checksum = workflowStep(androidJob, "Record APK checksum");
+  assert.match(checksum, mainPushOnly);
+  assert.match(
+    checksum,
+    /\(cd app\/build\/outputs\/apk\/debug && sha256sum -- app-debug\.apk > app-debug\.apk\.sha256\)/u,
+  );
+
+  const expectedSubjects = [
+    "android/app/build/outputs/apk/debug/app-debug.apk",
+    "android/app/build/outputs/apk/debug/app-debug.apk.sha256",
+  ];
+  const attestName = "Attest installable debug APK and checksum";
+  const attestation = workflowStep(androidJob, attestName);
+  assertPinnedAttestationStep(attestation, {
+    expectedCondition: mainPushOnly,
+    expectedSubjects,
+  });
+
+  const upload = workflowStep(androidJob, "Upload installable debug APK");
+  assert.match(upload, mainPushOnly);
+  assert.match(
+    upload,
+    /^ {10}name: aiden-on-the-go-debug-apk-\$\{\{ github\.sha \}\}-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}$/mu,
+  );
+  const uploadedPaths = upload.match(/^ {10}path: \|\n((?: {12}[^\n]+\n)+)/mu)?.[1];
+  assert.ok(uploadedPaths, "Android upload must list explicit artifact paths");
+  assert.deepEqual(
+    uploadedPaths
+      .trim()
+      .split("\n")
+      .map((line) => line.trim()),
+    expectedSubjects,
+  );
+  assert.doesNotMatch(upload, /continue-on-error:|always\(\)/u);
+
+  const orderedSteps = [
+    "Verify Android",
+    "Run Android Compose UI tests",
+    "Assemble installable debug APK",
+    "Record APK checksum",
+    attestName,
+    "Upload installable debug APK",
+  ];
+  for (let index = 1; index < orderedSteps.length; index += 1) {
+    const previous = androidJob.indexOf(`- name: ${orderedSteps[index - 1]}`);
+    const current = androidJob.indexOf(`- name: ${orderedSteps[index]}`);
+    assert.ok(
+      previous >= 0 && current > previous,
+      `${orderedSteps[index - 1]} must precede ${orderedSteps[index]}`,
+    );
+  }
+}
+
+test("Android keeps validation and publishes attested installable artifacts only on main", async () => {
+  assertAndroidProvenance(await readFile(workflowUrl, "utf8"));
+});
+
+test("Android APK checksum manifest matches the extracted upload-artifact layout", async () => {
+  const workflow = parse(await readFile(workflowUrl, "utf8"));
+  const androidJob = workflow.jobs.android;
+  const checksumStep = androidJob.steps.find((step) => step.name === "Record APK checksum");
+  const uploadStep = androidJob.steps.find((step) => step.name === "Upload installable debug APK");
+  assert.ok(checksumStep?.run, "Record APK checksum step must define a shell command");
+  assert.ok(uploadStep?.with?.path, "Upload installable debug APK step must define explicit paths");
+
+  const uploadPaths = String(uploadStep.with.path)
+    .trim()
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  assert.ok(uploadPaths.length >= 2);
+
+  // actions/upload-artifact v4 roots multi-path uploads at their least common ancestor directory.
+  const splitDirs = uploadPaths.map((entry) => path.posix.dirname(entry).split("/"));
+  const lcaSegments = [];
+  for (let index = 0; index < Math.min(...splitDirs.map((parts) => parts.length)); index += 1) {
+    const candidate = splitDirs[0][index];
+    if (splitDirs.every((parts) => parts[index] === candidate)) {
+      lcaSegments.push(candidate);
+    } else {
+      break;
+    }
+  }
+  const lcaDir = lcaSegments.join("/");
+
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-android-apk-checksum-"));
+  try {
+    const workspace = path.join(tempRoot, "workspace");
+    const extracted = path.join(tempRoot, "extracted");
+    const apkPath = path.join(workspace, "android/app/build/outputs/apk/debug/app-debug.apk");
+    await mkdir(path.dirname(apkPath), { recursive: true });
+    await writeFile(apkPath, "android debug apk payload\n");
+
+    const stepWorkDir = path.join(
+      workspace,
+      checksumStep["working-directory"] ?? androidJob.defaults?.run?.["working-directory"] ?? ".",
+    );
+    const generate = spawnSync("bash", ["-euo", "pipefail", "-c", checksumStep.run], {
+      cwd: stepWorkDir,
+      encoding: "utf8",
+    });
+    assert.equal(generate.status, 0, `${generate.stdout}${generate.stderr}`);
+
+    for (const relPath of uploadPaths) {
+      const relativeInArchive = path.posix.relative(lcaDir, relPath);
+      const destination = path.join(extracted, relativeInArchive);
+      await mkdir(path.dirname(destination), { recursive: true });
+      await copyFile(path.join(workspace, relPath), destination);
+    }
+
+    const manifestText = await readFile(path.join(extracted, "app-debug.apk.sha256"), "utf8");
+    assert.match(
+      manifestText,
+      /^[0-9a-f]{64} {2}app-debug\.apk\n$/u,
+      "manifest must reference only basename app-debug.apk so sha256sum --check succeeds at the extracted artifact root",
+    );
+
+    const verify = spawnSync("sha256sum", ["--check", "app-debug.apk.sha256"], {
+      cwd: extracted,
+      encoding: "utf8",
+    });
+    assert.equal(verify.status, 0, `${verify.stdout}${verify.stderr}`);
+
+    await writeFile(path.join(extracted, "app-debug.apk"), "tampered apk payload\n");
+    const tampered = spawnSync("sha256sum", ["--check", "app-debug.apk.sha256"], {
+      cwd: extracted,
+      encoding: "utf8",
+    });
+    assert.notEqual(tampered.status, 0, "tampered APK must fail checksum verification");
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
 });
 
 test("both Linux package gates exercise the desktop Pi extensions", async () => {
@@ -109,6 +369,298 @@ test("Linux managed-payload contracts install the native SELinux build dependenc
   assert.match(rpmJob, /dnf install --assumeyes[^\n]*\blibselinux-devel\b/u);
   assert.match(rpmJob, /dnf install --assumeyes[^\n]*\bcargo\b/u);
   assert.match(rpmJob, /dnf install --assumeyes[^\n]*\brust\b/u);
+  assert.match(rpmJob, /dnf install --assumeyes[^\n]*\bclippy\b/u);
+  assert.match(rpmJob, /dnf install --assumeyes[^\n]*\brustfmt\b/u);
+});
+
+function extractShellCargoInvocations(scriptCommand) {
+  const invocations = [];
+  for (const rawSegment of scriptCommand.split("&&")) {
+    const tokens = rawSegment.trim().split(/\s+/u).filter(Boolean);
+    let index = 0;
+    while (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[index] ?? "")) index += 1;
+    if (tokens[index] === "cargo") {
+      invocations.push(tokens.slice(index + 1));
+    }
+  }
+  return invocations;
+}
+
+function arrayLiteralTokens(node) {
+  if (!ts.isArrayLiteralExpression(node)) return null;
+  return node.elements.map((element) =>
+    ts.isStringLiteralLike(element) ? element.text : "<expr>",
+  );
+}
+
+function extractJsCargoSurface(filePath, sourceText) {
+  const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const stringLiterals = [];
+  const arrayBindings = new Map();
+  const invocations = [];
+
+  const visit = (node) => {
+    if (ts.isStringLiteralLike(node)) {
+      stringLiterals.push(node.text);
+    }
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      if (ts.isArrayLiteralExpression(node.initializer)) {
+        const direct = arrayLiteralTokens(node.initializer);
+        const nested = node.initializer.elements.map(arrayLiteralTokens).filter(Boolean);
+        arrayBindings.set(
+          node.name.text,
+          nested.length === node.initializer.elements.length && nested.length > 0 ? nested : [direct],
+        );
+      }
+    }
+    if (ts.isForOfStatement(node) && ts.isVariableDeclarationList(node.initializer)) {
+      const decl = node.initializer.declarations[0];
+      if (decl && ts.isIdentifier(decl.name)) {
+        if (ts.isArrayLiteralExpression(node.expression)) {
+          const nested = node.expression.elements.map(arrayLiteralTokens).filter(Boolean);
+          if (nested.length > 0) arrayBindings.set(decl.name.text, nested);
+        } else if (ts.isIdentifier(node.expression) && arrayBindings.has(node.expression.text)) {
+          arrayBindings.set(decl.name.text, arrayBindings.get(node.expression.text));
+        }
+      }
+    }
+    if (ts.isCallExpression(node)) {
+      const callee = ts.isIdentifier(node.expression)
+        ? node.expression.text
+        : ts.isPropertyAccessExpression(node.expression)
+          ? node.expression.name.text
+          : "";
+      const [cmdArg, argsArg] = node.arguments;
+      if (
+        (callee === "spawnSync" || callee === "execFileSync") &&
+        cmdArg &&
+        ts.isStringLiteralLike(cmdArg) &&
+        cmdArg.text === "cargo" &&
+        argsArg
+      ) {
+        const direct = arrayLiteralTokens(argsArg);
+        if (direct) {
+          invocations.push(direct);
+        } else if (ts.isIdentifier(argsArg) && arrayBindings.has(argsArg.text)) {
+          invocations.push(...arrayBindings.get(argsArg.text));
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return { stringLiterals, invocations };
+}
+
+function hasCargoFmtCheck(args) {
+  const separator = args.indexOf("--");
+  return args[0] === "fmt" && separator > 0 && args.slice(separator + 1).includes("--check");
+}
+
+function hasCargoTestLocked(args) {
+  const separator = args.indexOf("--");
+  const cargoFlags = separator === -1 ? args.slice(1) : args.slice(1, separator);
+  return args[0] === "test" && cargoFlags.includes("--locked");
+}
+
+function hasCargoClippyDenyWarnings(args) {
+  const separator = args.indexOf("--");
+  if (args[0] !== "clippy" || separator <= 0) return false;
+  const cargoFlags = args.slice(1, separator);
+  if (!cargoFlags.includes("--locked") || !cargoFlags.includes("--all-targets")) return false;
+  const lintFlags = args.slice(separator + 1);
+  if (lintFlags.includes("-Dwarnings")) return true;
+  return lintFlags.some((flag, index) => flag === "-D" && lintFlags[index + 1] === "warnings");
+}
+
+function assertRustCrateGuardrails({ crates, surfaces }) {
+  assert.ok(crates.length > 0, "Expected at least one native/*/Cargo.toml crate");
+  for (const crate of crates) {
+    const marker = `native/${crate}`;
+    const matching = surfaces.filter((surface) => surface.references.some((ref) => ref.includes(marker)));
+    assert.ok(matching.length > 0, `${marker}/Cargo.toml is not covered by any CI-executed script or test`);
+    const invocations = matching.flatMap((surface) => surface.invocations);
+    assert.ok(
+      invocations.some(hasCargoFmtCheck),
+      `${marker}/Cargo.toml must enforce 'cargo fmt -- --check' in CI`,
+    );
+    assert.ok(
+      invocations.some(hasCargoTestLocked),
+      `${marker}/Cargo.toml must enforce 'cargo test --locked' in CI`,
+    );
+    assert.ok(
+      invocations.some(hasCargoClippyDenyWarnings),
+      `${marker}/Cargo.toml must enforce 'cargo clippy --locked --all-targets -- -D warnings' in CI`,
+    );
+  }
+}
+
+test("every native Rust crate enforces cargo fmt -- --check and cargo clippy --locked --all-targets with -D warnings in CI", async () => {
+  const nativeDir = new URL("../native/", import.meta.url);
+  const nativeEntries = await readdir(nativeDir, { withFileTypes: true });
+  const crates = nativeEntries
+    .filter((entry) => entry.isDirectory() && existsSync(new URL(`${entry.name}/Cargo.toml`, nativeDir)))
+    .map((entry) => entry.name)
+    .sort();
+  assert.deepEqual(crates, ["computer-use-broker", "linux-managed-payload"]);
+
+  const registry = readRegistry();
+  const packageManifest = readPackageManifest();
+  const validation = validateRegistry({ registry, packageManifest });
+  const ciScripts = new Set([
+    ...validation.visitedScripts,
+    ...(registry.workflowScripts ?? []).map((entry) => entry.script),
+  ]);
+  const ciScriptFiles = [...new Set([...validation.sourceFiles, ...validation.workflowFiles])]
+    .filter((file) => file.startsWith("scripts/"))
+    .sort();
+
+  const surfaces = [];
+  for (const scriptName of [...ciScripts].sort()) {
+    const command = packageManifest.scripts?.[scriptName];
+    if (typeof command !== "string" || !command.includes("cargo")) continue;
+    surfaces.push({
+      id: `package.json#${scriptName}`,
+      references: [command],
+      invocations: extractShellCargoInvocations(command),
+    });
+  }
+  const fileTexts = new Map();
+  for (const file of ciScriptFiles) {
+    const text = await readFile(new URL(`../${file}`, import.meta.url), "utf8");
+    if (!text.includes("cargo")) continue;
+    fileTexts.set(file, text);
+    const parsed = extractJsCargoSurface(file, text);
+    surfaces.push({
+      id: file,
+      references: parsed.stringLiterals,
+      invocations: parsed.invocations,
+    });
+  }
+
+  assertRustCrateGuardrails({ crates, surfaces });
+
+  const replaceOnce = (source, before, after) => {
+    assert.ok(source.includes(before), `Expected mutation target ${JSON.stringify(before)}`);
+    return source.replace(before, after);
+  };
+
+  const payloadFile = "scripts/linux-managed-payload.test.mjs";
+  const payloadSource = fileTexts.get(payloadFile);
+  assert.ok(payloadSource, `${payloadFile} must be part of the CI-executed test inventory`);
+  const rebuildPayloadSurface = (mutatedSource) => {
+    const parsed = extractJsCargoSurface(payloadFile, mutatedSource);
+    return surfaces.map((surface) =>
+      surface.id === payloadFile
+        ? { id: payloadFile, references: parsed.stringLiterals, invocations: parsed.invocations }
+        : surface,
+    );
+  };
+
+  const brokerSurfaceId = "package.json#test:computer-use:native";
+  const brokerCommand = packageManifest.scripts?.["test:computer-use:native"];
+  assert.equal(typeof brokerCommand, "string", `${brokerSurfaceId} must exist`);
+  const rebuildBrokerSurface = (mutatedCommand) =>
+    surfaces.map((surface) =>
+      surface.id === brokerSurfaceId
+        ? {
+            id: brokerSurfaceId,
+            references: [mutatedCommand],
+            invocations: extractShellCargoInvocations(mutatedCommand),
+          }
+        : surface,
+    );
+
+  assert.throws(
+    () => assertRustCrateGuardrails({ crates: [...crates, "unguarded-crate"], surfaces }),
+    /native\/unguarded-crate\/Cargo\.toml is not covered/u,
+  );
+  assert.throws(
+    () =>
+      assertRustCrateGuardrails({
+        crates,
+        surfaces: rebuildPayloadSurface(replaceOnce(payloadSource, '"fmt",', '"check",')),
+      }),
+    /linux-managed-payload\/Cargo\.toml must enforce 'cargo fmt -- --check'/u,
+  );
+  assert.throws(
+    () =>
+      assertRustCrateGuardrails({
+        crates,
+        surfaces: rebuildPayloadSurface(replaceOnce(payloadSource, '"--check"', '"--version"')),
+      }),
+    /linux-managed-payload\/Cargo\.toml must enforce 'cargo fmt -- --check'/u,
+  );
+  for (const [label, mutatedSource] of [
+    ["dropped clippy", replaceOnce(payloadSource, '"clippy",', '"check",')],
+    [
+      "dropped --locked on clippy",
+      replaceOnce(payloadSource, '"clippy", "--locked", "--all-targets",', '"clippy", "--all-targets",'),
+    ],
+    [
+      "dropped --all-targets on clippy",
+      replaceOnce(payloadSource, '"clippy", "--locked", "--all-targets",', '"clippy", "--locked",'),
+    ],
+    [
+      "reduced to bare clippy -D warnings",
+      replaceOnce(payloadSource, '"clippy", "--locked", "--all-targets",', '"clippy",'),
+    ],
+    [
+      "placed clippy cargo flags after --",
+      replaceOnce(
+        payloadSource,
+        '"clippy", "--locked", "--all-targets", "--manifest-path", manifest, "--", "-D", "warnings"',
+        '"clippy", "--manifest-path", manifest, "--", "--locked", "--all-targets", "-D", "warnings"',
+      ),
+    ],
+    ["weakened -D warnings", replaceOnce(payloadSource, '"-D", "warnings"', '"-W", "warnings"')],
+  ]) {
+    assert.throws(
+      () =>
+        assertRustCrateGuardrails({
+          crates,
+          surfaces: rebuildPayloadSurface(mutatedSource),
+        }),
+      /linux-managed-payload\/Cargo\.toml must enforce 'cargo clippy --locked --all-targets -- -D warnings'/u,
+      label,
+    );
+  }
+  for (const [label, mutatedCommand] of [
+    [
+      "broker dropped --locked on clippy",
+      replaceOnce(
+        brokerCommand,
+        "cargo clippy --locked --all-targets -- -D warnings",
+        "cargo clippy --all-targets -- -D warnings",
+      ),
+    ],
+    [
+      "broker dropped --all-targets on clippy",
+      replaceOnce(
+        brokerCommand,
+        "cargo clippy --locked --all-targets -- -D warnings",
+        "cargo clippy --locked -- -D warnings",
+      ),
+    ],
+    [
+      "broker reduced to bare clippy -D warnings",
+      replaceOnce(
+        brokerCommand,
+        "cargo clippy --locked --all-targets -- -D warnings",
+        "cargo clippy -- -D warnings",
+      ),
+    ],
+  ]) {
+    assert.throws(
+      () =>
+        assertRustCrateGuardrails({
+          crates,
+          surfaces: rebuildBrokerSurface(mutatedCommand),
+        }),
+      /computer-use-broker\/Cargo\.toml must enforce 'cargo clippy --locked --all-targets -- -D warnings'/u,
+      label,
+    );
+  }
 });
 
 test("Fedora installs the baseline-verified RPM instead of rebuilding native modules", async () => {
@@ -129,7 +681,7 @@ test("Fedora installs the baseline-verified RPM instead of rebuilding native mod
   );
   assert.match(
     linuxJob,
-    /name: linux-rpm-x64-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/u,
+    /name: linux-rpm-x64-\$\{\{ github\.run_id \}\}$/mu,
   );
   const uploadStep = linuxJob.match(
     /- name: Upload baseline-verified RPM for Fedora acceptance\n[\s\S]*?(?=\n {6}- name:|$)/u,
@@ -137,11 +689,14 @@ test("Fedora installs the baseline-verified RPM instead of rebuilding native mod
   assert.ok(uploadStep, "Baseline RPM upload step is missing");
   assert.match(uploadStep, /if: \$\{\{ needs\.changes\.outputs\.linux == 'true' && matrix\.arch == 'x64' \}\}/u);
   assert.match(uploadStep, /actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/u);
+  // Re-running only linux-rpm keeps the earlier linux attempt's RPM; a linux
+  // re-run replaces it under the same run-scoped name.
+  assert.match(uploadStep, /^ {10}overwrite: true$/mu);
   assert.match(rpmJob, /^ {4}needs: \[changes, linux\]$/mu);
   assert.match(rpmJob, /actions\/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e/u);
   assert.match(
     rpmJob,
-    /name: linux-rpm-x64-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/u,
+    /name: linux-rpm-x64-\$\{\{ github\.run_id \}\}$/mu,
   );
   assert.match(rpmJob, /sha256sum --check rpm\.sha256/u);
   assert.match(rpmJob, /test "\$\{#rpm_files\[@\]\}" -eq 1/u);
@@ -153,14 +708,16 @@ test("Fedora installs the baseline-verified RPM instead of rebuilding native mod
   assert.doesNotMatch(rpmJob, /\brpm-build\b/u);
 });
 
-test("Linux pull-request E2E never grants privileges to checkout content", async () => {
+test("Linux pull-request builds and E2E never grant privileges to checkout content", async () => {
   const workflow = await readFile(workflowUrl, "utf8");
+  const linuxBuildJob = workflow.match(/^ {2}linux-build:\n[\s\S]*?(?=^ {2}\S|(?![\s\S]))/mu)?.[0];
   const linuxJob = workflow.match(/^ {2}linux:\n[\s\S]*?(?=^ {2}\S|(?![\s\S]))/mu)?.[0];
   const e2eJob = workflow.match(/^ {2}linux-e2e:\n[\s\S]*?(?=^ {2}\S|(?![\s\S]))/mu)?.[0];
+  assert.ok(linuxBuildJob, "Linux build job is missing");
   assert.ok(linuxJob, "Linux package job is missing");
   assert.ok(e2eJob, "Linux E2E job is missing");
 
-  for (const job of [linuxJob, e2eJob]) {
+  for (const job of [linuxBuildJob, linuxJob, e2eJob]) {
     assert.match(job, /^ {4}permissions:\n {6}contents: read\n/mu);
     const checkout = job.match(/- name: Check out source\n[\s\S]*?(?=\n {6}- name:)/u)?.[0];
     assert.match(checkout ?? "", /persist-credentials: false/u);
@@ -204,7 +761,7 @@ test("Linux GUI smokes force teardown without masking startup failures", async (
 
 test("desktop E2E and unit work are sharded with independent Apple and iOS checks", async () => {
   const { jobs } = parse(await readFile(workflowUrl, "utf8"));
-  // The changes job plans the macOS shards: all five off pull requests, one or none on them.
+  // The changes job plans the macOS shards: all five off pull requests, scaled by planned Darwin runtime or none on them.
   assert.equal(jobs.e2e.strategy.matrix.shard, "${{ fromJSON(needs.changes.outputs.mac-e2e-shards) }}");
   assert.equal(jobs.e2e.name, "Electron E2E (${{ matrix.shard }}/${{ strategy.job-total }})");
   for (const step of jobs.e2e.steps.filter((entry) => String(entry.run ?? "").includes("scripts/ci-e2e-shards.mjs"))) {
@@ -220,8 +777,13 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
     ["macos"],
   );
   assert.equal(jobs.unit["runs-on"], "${{ github.event_name == 'pull_request' && matrix.runner || 'macos-26' }}");
+  const playwrightCache = jobs.unit.steps.find((step) => step.id === "playwright-cache");
+  assert.equal(playwrightCache.if, "${{ matrix.chromium == true }}");
+  assert.equal(playwrightCache.uses, "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9");
   const browserInstall = jobs.unit.steps.find((step) => step.run === "npx playwright install --with-deps chromium");
-  assert.equal(browserInstall.if, "${{ matrix.chromium == true }}");
+  assert.equal(browserInstall.if, "${{ matrix.chromium == true && steps.playwright-cache.outputs.cache-hit != 'true' }}");
+  const browserDeps = jobs.unit.steps.find((step) => step.run === "npx playwright install-deps chromium");
+  assert.equal(browserDeps.if, "${{ matrix.chromium == true && runner.os == 'Linux' && steps.playwright-cache.outputs.cache-hit == 'true' }}");
   const registry = readRegistry();
   const browserModes = new Set(registry.preserved.filter((entry) => ["browser", "chromium"].includes(entry.kind)).map((entry) => entry.id));
   const browserLanes = registry.lanes.filter((lane) => lane.preserved.some((id) => browserModes.has(id))).map((lane) => lane.name);
@@ -230,13 +792,54 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
   assert.equal(runner.run, "node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --summary");
   assert.equal(runner.env.AIDEN_CI_TEST_SELECTION, "${{ runner.temp }}/ci-test-selection/ci-test-selection.json");
   assert.ok(jobs.changes.steps.some((step) => String(step.run ?? "").includes("node scripts/ci-select-tests.mjs")));
+  const changesTimingsRestoreIndex = jobs.changes.steps.findIndex(
+    (step) => step.uses?.startsWith("actions/cache/restore@") && step.with?.path === "test-results/e2e-spec-timings.json",
+  );
+  const selectionStepIndex = jobs.changes.steps.findIndex((step) => step.id === "selection");
+  assert.ok(
+    changesTimingsRestoreIndex >= 0 && changesTimingsRestoreIndex < selectionStepIndex,
+    "changes must restore recorded E2E timings before selecting tests and sizing macOS shards",
+  );
+  const e2eTimingsRestore = jobs.e2e.steps.find(
+    (step) => step.uses?.startsWith("actions/cache/restore@") && step.with?.path === "test-results/e2e-spec-timings.json",
+  );
+  assert.ok(e2eTimingsRestore, "e2e job must restore recorded E2E timings");
+  const changesTimingsRestore = jobs.changes.steps[changesTimingsRestoreIndex];
+  assert.equal(changesTimingsRestore["continue-on-error"], true);
+  assert.equal(changesTimingsRestore.uses, e2eTimingsRestore.uses);
+  assert.deepEqual(changesTimingsRestore.with, e2eTimingsRestore.with);
+  const selectionStep = jobs.changes.steps[selectionStepIndex];
+  assert.equal(selectionStep.env.AIDEN_E2E_TIMINGS, "test-results/e2e-spec-timings.json");
+  assert.equal(selectionStep.env.AIDEN_E2E_TIMINGS_PLATFORM, "darwin");
   const selectionUpload = jobs.changes.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@") && String(step.with?.path ?? "").includes("ci-test-selection.json"));
   assert.equal(selectionUpload.with.name, "${{ steps.selection.outputs.artifact }}");
   for (const name of ["unit", "e2e", "linux-e2e"]) {
     const download = jobs[name].steps.find((step) => step.uses?.startsWith("actions/download-artifact@") && String(step.with?.path ?? "").includes("ci-test-selection"));
     assert.equal(download?.with.name, "${{ needs.changes.outputs.selection-artifact }}", name);
   }
-  assert.ok(jobs.e2e.steps.some((step) => step.uses?.startsWith("actions/cache/restore@")));
+  const timingCacheKey = "e2e-spec-timings-v1-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}";
+  const timingRestoreKeys = ["e2e-spec-timings-v1-${{ github.sha }}-", "e2e-spec-timings-v1-"];
+  for (const name of ["changes", "e2e", "linux-e2e", "e2e-spec-timings"]) {
+    const restore = jobs[name].steps.find((step) => step.uses?.startsWith("actions/cache/restore@"));
+    assert.ok(restore, `${name}: missing timing cache restore step`);
+    assert.equal(restore.uses, "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9", name);
+    assert.equal(restore["continue-on-error"], true, name);
+    assert.equal(restore.with.path, "test-results/e2e-spec-timings.json", name);
+    assert.equal(restore.with.key, timingCacheKey, name);
+    assert.deepEqual(
+      String(restore.with["restore-keys"] ?? "").trim().split("\n").map((entry) => entry.trim()),
+      timingRestoreKeys,
+      name,
+    );
+    assert.equal(restore.with.enableCrossOsArchive, true, `${name}: restore must share the cross-OS archive scope`);
+  }
+  const timingSave = jobs["e2e-spec-timings"].steps.find((step) => step.uses?.startsWith("actions/cache/save@"));
+  assert.ok(timingSave, "e2e-spec-timings: missing timing cache save step");
+  assert.equal(timingSave.uses, "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9");
+  assert.equal(timingSave["continue-on-error"], true);
+  assert.equal(timingSave.with.path, "test-results/e2e-spec-timings.json");
+  assert.equal(timingSave.with.key, timingCacheKey);
+  assert.equal(timingSave.with.enableCrossOsArchive, true, "e2e-spec-timings: save must share the cross-OS archive scope");
   assert.equal(jobs["e2e-spec-timings"]["runs-on"], "ubuntu-24.04");
   assert.ok(!jobs.required.needs.includes("e2e-spec-timings"));
   for (const lane of jobs.unit.strategy.matrix.lane) {
@@ -249,6 +852,9 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
   const receipt = jobs.e2e.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
   assert.ok(receipt.with.name.includes("${{ matrix.shard }}"));
   assert.ok(jobs.apple.steps.some((step) => step.run === "npm run test:native"));
+  const formFillApple = jobs.apple.steps.find((step) => step.run === "npm run test:form-fill:native");
+  assert.ok(formFillApple, "the Apple job must execute CUA-S1 form-fill Swift tests");
+  assert.equal(formFillApple.env?.DEVELOPER_DIR, "/Applications/Xcode_26.6.app/Contents/Developer");
   const iosBuilds = jobs.ios.steps.filter((step) => step.run?.includes("xcodebuild build-for-testing"));
   assert.ok(iosBuilds.some((step) => step.run.includes("generic/platform=iOS")), "device build must stay covered");
   const simulatorTest = jobs.ios.steps.find((step) => step.run?.includes("xcodebuild test-without-building"));
@@ -270,35 +876,138 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
   assert.ok(shellSmoke, "the shell UI smoke step is missing");
   assert.ok(jobs.ios.steps.indexOf(shellSmoke) > jobs.ios.steps.indexOf(simulatorTest));
   assert.ok(shellSmoke.run.includes("-resultBundlePath '${{ runner.temp }}/AidenOnTheGoShellUI.xcresult'"));
+  for (const uiTarget of [
+    "-only-testing:AidenOnTheGoUITests/AidenSandboxedHTMLUITests",
+    "-only-testing:AidenOnTheGoUITests/AidenWorkspaceHTMLUITests",
+    "-only-testing:AidenOnTheGoUITests/AidenAgentSliderUITests",
+  ]) {
+    assert.ok(shellSmoke.run.includes(uiTarget), `missing iOS UI target: ${uiTarget}`);
+  }
   assert.equal(shellSmoke["continue-on-error"], undefined);
   assert.equal(
     simulatorResults.with.path.trim(),
     "${{ runner.temp }}/AidenOnTheGoSimulator.xcresult\n${{ runner.temp }}/AidenOnTheGoShellUI.xcresult",
   );
   assert.equal(simulatorResults.with["retention-days"], 7);
-  // One macOS job builds the production bundles; E2E shards and verify reuse
-  // them. Linux shards build their own so they never wait for a macOS slot.
+  // One macOS job builds the production bundles and native Swift helpers when
+  // mac-e2e is selected; one Ubuntu linux-build job feeds Linux E2E shards,
+  // Linux x64 packaging, and verify.
   const builders = Object.entries(jobs)
     .filter(([, job]) => job.steps?.some((step) => step.run === "npm run build"))
     .map(([name]) => name);
-  assert.deepEqual(builders, ["build", "linux-e2e"]);
+  assert.deepEqual(builders, ["build", "linux-build"]);
+  assert.equal(jobs.build.if, "${{ needs.changes.outputs.mac-e2e == 'true' }}");
+  const jsBuildStep = jobs.build.steps.findIndex((step) => step.run === "npm run build");
+  const nativeBuildStep = jobs.build.steps.findIndex((step) => step.run === "npm run build:native");
+  const tarStep = jobs.build.steps.findIndex((step) => step.id === "bundle");
+  assert.ok(
+    jsBuildStep >= 0 && nativeBuildStep > jsBuildStep && tarStep > nativeBuildStep,
+    "jobs.build must compile required Swift helpers after npm run build and before packaging desktop-build.tar",
+  );
+  assert.equal(
+    jobs.build.steps[nativeBuildStep].env?.DEVELOPER_DIR,
+    "/Applications/Xcode_26.6.app/Contents/Developer",
+  );
   const bundle = jobs.build.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
   // Downloads follow the producer output, even when only a consumer is rerun
   // and its github.run_attempt differs from the successful build's attempt.
   assert.equal(jobs.build.outputs["artifact-name"], bundle.with.name);
   assert.equal(bundle.with.name, "${{ steps.bundle.outputs.name }}");
   assert.ok(jobs.build.steps.some((step) => step.id === "bundle"));
-  for (const consumer of ["e2e", "verify"]) {
-    assert.ok(jobs[consumer].needs.includes("build"), consumer);
-    const download = jobs[consumer].steps.find((step) => step.with?.name === "${{ needs.build.outputs.artifact-name }}");
+  assert.ok(jobs.build.steps.some((step) => step.run === "npm run check:bundle-budget"));
+  assert.ok(jobs.e2e.needs.includes("build"));
+  assert.ok(jobs.e2e.steps.some((step) => step.with?.name === "${{ needs.build.outputs.artifact-name }}"));
+
+  assert.equal(jobs["linux-build"]["runs-on"], "ubuntu-24.04");
+  assert.equal(jobs["linux-build"].if, "${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true' }}");
+  const linuxBundle = jobs["linux-build"].steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
+  assert.equal(jobs["linux-build"].outputs["artifact-name"], linuxBundle.with.name);
+  assert.equal(linuxBundle.with.name, "${{ steps.bundle.outputs.name }}");
+  assert.match(linuxBundle.with.path, /linux-desktop-build\.tar$/u);
+  assert.ok(jobs["linux-build"].steps.some((step) => step.id === "bundle"));
+  assert.ok(jobs["linux-build"].steps.some((step) => step.run === "npm run check:bundle-budget"));
+  for (const consumer of ["verify", "linux-e2e", "linux"]) {
+    assert.ok(jobs[consumer].needs.includes("linux-build"), consumer);
+    const download = jobs[consumer].steps.find((step) => step.with?.name === "${{ needs.linux-build.outputs.artifact-name }}");
     assert.ok(download, consumer);
+    assert.equal(download.uses, "actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e", consumer);
   }
+  const restoreVerify = jobs.verify.steps.findIndex((step) => String(step.run ?? "").includes("linux-desktop-build.tar"));
+  const rebuildVerifyNative = jobs.verify.steps.findIndex((step) => step.run === "rm -rf build/native && npm run build:native:c");
+  const smokeVerify = jobs.verify.steps.findIndex((step) => step.run === "npm run test:foreground-file-tools:electron");
+  const subagentSmokeVerify = jobs.verify.steps.findIndex((step) => step.run === "npm run test:subagent-worker-smoke:run");
+  const diagnosticsVerify = jobs.verify.steps.findIndex((step) => step.run === "npm run test:e2e:diagnostics:production:run");
+  assert.ok(
+    restoreVerify >= 0 &&
+      rebuildVerifyNative > restoreVerify &&
+      smokeVerify > rebuildVerifyNative &&
+      subagentSmokeVerify > rebuildVerifyNative &&
+      diagnosticsVerify > rebuildVerifyNative,
+    "jobs.verify must restore linux-desktop-build.tar and rebuild darwin C helpers before running Electron smokes and production diagnostics",
+  );
+  const linuxDistStep = jobs.linux.steps.find((step) => step.name === "Build, install, and verify Linux distributions");
+  assert.match(linuxDistStep.run, /AIDEN_DISTRIBUTION_BUILD=1 npm run build:electron:production/u);
+  assert.match(linuxDistStep.run, /npm run package:model-catalog/u);
+  assert.match(linuxDistStep.run, /\.\/node_modules\/\.bin\/electron-builder --linux AppImage deb rpm --config\.forceCodeSigning=false --config\.directories\.output=release\/linux-distribution --publish never/u);
+  assert.match(linuxDistStep.run, /npm run dist:linux/u);
   assert.ok(jobs.verify.steps.some((step) => step.run === "npm run test:e2e:diagnostics:production:run"));
   const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(
+    manifest.scripts["test:subagent-worker-smoke:run"],
+    "node --test scripts/subagent-inference-worker-smoke.test.mjs",
+  );
+  assert.ok(!manifest.scripts["test:subagent-worker-smoke:run"].includes("npm run build"));
   assert.match(manifest.scripts["test:e2e:diagnostics:production:run"], /^AIDEN_E2E_RUNTIME_PROFILE=production playwright test tests\/e2e\/diagnostics-production\.spec\.ts /u);
   assert.match(manifest.scripts["test:e2e:diagnostics:production:run"], /--fail-on-flaky-tests/u);
   assert.ok(!manifest.scripts["test:e2e:diagnostics:production:run"].includes("npm run build"));
   assert.ok(!jobs.verify.steps.some((step) => step.run === "npm test"));
+  // Host-only Computer Use rounds need macOS Accessibility and Screen Recording
+  // permissions, so hosted CI must never enable AIDEN_E2E_COMPUTER_USE_HOST.
+  for (const jobName of ["e2e", "linux-e2e"]) {
+    assert.equal(jobs[jobName].env?.AIDEN_E2E_COMPUTER_USE_HOST, undefined, jobName);
+    for (const step of jobs[jobName].steps) {
+      assert.equal(step.env?.AIDEN_E2E_COMPUTER_USE_HOST, undefined, `${jobName}: ${step.name}`);
+    }
+  }
+});
+
+test("every darwin-divergent E2E spec appears in map.macos or map.hostOnly", () => {
+  const specs = discoverSpecs();
+  const map = readE2ESpecMap();
+  const covered = new Set([...(map.macos ?? []), ...(map.hostOnly ?? [])]);
+  const missing = specs.filter((spec) => isDarwinDivergentE2ESpec(spec) && !covered.has(spec));
+  assert.deepEqual(
+    missing,
+    [],
+    `Specs that skip tests or subsystem checks off darwin must appear in map.macos or map.hostOnly: ${missing.join(", ")}`,
+  );
+
+  // Synthetic fixtures verify the invariant catches skipped tests, native-helper
+  // darwin branches, and omitted Linux spread assertions while keeping shared
+  // modifier/noun branches Linux-only on pull requests.
+  const syntheticFiles = {
+    "tests/e2e/skip-darwin.spec.ts":
+      'import { test } from "./fixtures";\ntest.skip(process.platform !== "darwin", "macOS only");\ntest("x", async () => {});\n',
+    "tests/e2e/native-branch.spec.ts":
+      'import { test } from "./fixtures";\nconst entry = "./native-branch-native.ts";\ntest("x", async () => { void entry; });\n',
+    "tests/e2e/native-branch-native.ts":
+      'const mode = process.platform === "linux" ? "hidden" : "minimized";\nif (mode === "minimized") { console.log("pip"); }\n',
+    "tests/e2e/spread-darwin.spec.ts":
+      'const items = ["General", ...(process.platform === "darwin" ? ["Computer Use"] : [])];\nexport { items };\n',
+    "tests/e2e/shared-modifier.spec.ts":
+      'const mod = process.platform === "darwin" ? "Meta" : "Control";\nconst noun = process.platform === "darwin" ? "Mac" : "computer";\nexport { mod, noun };\n',
+    "tests/e2e/both-desktop.spec.ts":
+      'import { test } from "./fixtures";\ntest.skip(process.platform !== "darwin" && process.platform !== "linux", "desktop");\ntest("x", async () => {});\n',
+  };
+  const readSynthetic = (file) => {
+    if (file in syntheticFiles) return syntheticFiles[file];
+    throw new Error(`missing ${file}`);
+  };
+  assert.equal(isDarwinDivergentE2ESpec("skip-darwin.spec.ts", { readFile: readSynthetic }), true);
+  assert.equal(isDarwinDivergentE2ESpec("native-branch.spec.ts", { readFile: readSynthetic }), true);
+  assert.equal(isDarwinDivergentE2ESpec("spread-darwin.spec.ts", { readFile: readSynthetic }), true);
+  assert.equal(isDarwinDivergentE2ESpec("shared-modifier.spec.ts", { readFile: readSynthetic }), false);
+  assert.equal(isDarwinDivergentE2ESpec("both-desktop.spec.ts", { readFile: readSynthetic }), false);
 });
 
 test("Pullfrog uses immutable action source and frozen local runtime with OIDC", async () => {
@@ -325,6 +1034,453 @@ test("every release build and publisher requires main even on manual dispatch", 
   const { jobs } = parse(await readFile(releaseWorkflowUrl, "utf8"));
   const required = "${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' }}";
   for (const name of ["release", "linux-release", "publish"]) assert.equal(jobs[name].if, required);
+  const releaseSteps = jobs.release.steps;
+  const nativeTestsIndex = releaseSteps.findIndex((step) => step.run === "npm run test:native");
+  const formFillIndex = releaseSteps.findIndex((step) => step.run === "npm run test:form-fill:native");
+  const e2eIndex = releaseSteps.findIndex((step) => step.run === "npm run test:e2e");
+  const workerSmokeIndex = releaseSteps.findIndex((step) => step.run === "npm run test:subagent-worker-smoke:run");
+  assert.ok(nativeTestsIndex >= 0 && formFillIndex > nativeTestsIndex, "release must run CUA-S1 form-fill Swift tests");
+  assert.ok(e2eIndex >= 0 && workerSmokeIndex > e2eIndex, "release must run subagent worker smoke after Electron E2E builds bundles");
+  for (const index of [formFillIndex, workerSmokeIndex]) {
+    assert.equal(releaseSteps[index].if, "${{ steps.version.outputs.publish == 'true' }}");
+    assert.equal(releaseSteps[index]["continue-on-error"], undefined);
+  }
+});
+
+test("server-bundle workflow runs CLI tests on a keyless bundle before building and packing the keyed tarball", async () => {
+  const { jobs } = parse(await readFile(serverBundleWorkflowUrl, "utf8"));
+  const steps = jobs.bundle.steps;
+  assert.equal(jobs.bundle.env?.AIDEN_POSTHOG_PROJECT_KEY, undefined);
+  const keylessTestIndex = steps.findIndex(
+    (step) =>
+      String(step.run ?? "").includes("npm run cli:build") &&
+      String(step.run ?? "").includes("npm --prefix packages/cli test"),
+  );
+  const keyedDistIndex = steps.findIndex((step) => step.run === "npm run cli:dist");
+  const packIndex = steps.findIndex((step) => String(step.run ?? "").includes("npm pack ./packages/cli"));
+  assert.ok(keylessTestIndex >= 0, "server-bundle must build and test the keyless CLI bundle");
+  assert.equal(steps[keylessTestIndex].env?.AIDEN_POSTHOG_PROJECT_KEY, undefined);
+  assert.doesNotMatch(steps[keylessTestIndex].run, /AIDEN_POSTHOG_PROJECT_KEY/u);
+  assert.ok(keyedDistIndex > keylessTestIndex, "keyed cli:dist build must follow keyless CLI test execution");
+  assert.ok(packIndex > keyedDistIndex, "npm pack must follow keyed cli:dist build");
+});
+
+const PINNED_UPLOAD_ARTIFACT = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
+const PINNED_DOWNLOAD_ARTIFACT = "actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e";
+
+// Single-producer handoffs a separately re-runnable consumer downloads by a
+// fixed name. They are run-scoped and overwrite, so a consumer-only re-run
+// still finds the producer's artifact and a producer re-run replaces it.
+const RUN_SCOPED_HANDOFF_UPLOADS = new Map([
+  ["ci.yml:linux:Upload baseline-verified RPM for Fedora acceptance", "linux-rpm-x64-${{ github.run_id }}"],
+]);
+
+function assertAttemptScopedUploads(workflowName, raw) {
+  const doc = parse(raw);
+  let uploadCount = 0;
+  for (const [jobName, job] of Object.entries(doc?.jobs ?? {})) {
+    const steps = job?.steps ?? [];
+    for (const [stepIndex, step] of steps.entries()) {
+      if (!String(step.uses ?? "").startsWith("actions/upload-artifact@")) continue;
+      uploadCount += 1;
+      const context = `${workflowName}:${jobName}:${step.name ?? stepIndex}`;
+      assert.equal(step.uses, PINNED_UPLOAD_ARTIFACT, `${context}: upload-artifact must stay SHA-pinned`);
+      if (RUN_SCOPED_HANDOFF_UPLOADS.has(context)) {
+        assert.equal(step.with?.name, RUN_SCOPED_HANDOFF_UPLOADS.get(context), `${context}: run-scoped handoff name`);
+        assert.equal(step.with?.overwrite, true, `${context}: run-scoped handoff must overwrite on producer re-runs`);
+        continue;
+      }
+      assert.notEqual(step.with?.overwrite, true, `${context}: uploads must use immutable attempt-scoped names instead of overwrite`);
+      const artifactName = step.with?.name;
+      assert.equal(typeof artifactName, "string", `${context}: upload step must specify with.name`);
+      assert.ok(artifactName.trim().length > 0, `${context}: upload name must not be empty`);
+
+      const directAttemptScoped =
+        /\$\{\{\s*github\.run_id\s*\}\}/u.test(artifactName) &&
+        /\$\{\{\s*github\.run_attempt\s*\}\}/u.test(artifactName);
+      if (directAttemptScoped) continue;
+
+      const outputMatch = artifactName.match(/^\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)\s*\}\}$/u);
+      assert.ok(
+        outputMatch,
+        `${context}: upload name '${artifactName}' must include github.run_id and github.run_attempt or bind a step output`,
+      );
+      const [, producerId, outputKey] = outputMatch;
+      const producer = steps.slice(0, stepIndex).find((candidate) => candidate.id === producerId);
+      assert.ok(producer, `${context}: producer step '${producerId}' must precede the upload step`);
+      const escapedKey = outputKey.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+      assert.match(
+        String(producer.run ?? ""),
+        new RegExp(
+          `${escapedKey}=[^\\n]*\\$\\{?GITHUB_RUN_ID\\}?[^\\n]*\\$\\{?GITHUB_RUN_ATTEMPT\\}?[^\\n]*>>\\s*"?\\$GITHUB_OUTPUT"?`,
+          "u",
+        ),
+        `${context}: step '${producerId}' output '${outputKey}' must embed GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT`,
+      );
+    }
+  }
+  return uploadCount;
+}
+
+test("every workflow upload is immutable and attempt-scoped across reruns and commits", async () => {
+  const workflowFiles = (await readdir(workflowsDirUrl))
+    .filter((name) => /\.ya?ml$/u.test(name))
+    .sort();
+  assert.ok(workflowFiles.length > 0, "expected workflow files in .github/workflows/");
+  let totalUploads = 0;
+  for (const name of workflowFiles) {
+    const raw = await readFile(new URL(name, workflowsDirUrl), "utf8");
+    totalUploads += assertAttemptScopedUploads(name, raw);
+  }
+  assert.ok(totalUploads >= 16, `expected all workflow upload steps to be checked, found ${totalUploads}`);
+
+  const [ciRaw, linuxInstallersRaw, serverBundleRaw] = await Promise.all([
+    readFile(workflowUrl, "utf8"),
+    readFile(linuxInstallersWorkflowUrl, "utf8"),
+    readFile(serverBundleWorkflowUrl, "utf8"),
+  ]);
+  const ciJobs = parse(ciRaw).jobs;
+  const androidUpload = ciJobs.android.steps.find((step) => step.name === "Upload installable debug APK");
+  assert.equal(
+    androidUpload?.with?.name,
+    "aiden-on-the-go-debug-apk-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}",
+  );
+  const installerUpload = parse(linuxInstallersRaw).jobs.build.steps.find(
+    (step) => step.name === "Upload verified Linux installers",
+  );
+  assert.equal(
+    installerUpload?.with?.name,
+    "aiden-linux-installers-${{ matrix.arch }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}",
+  );
+  const serverUpload = parse(serverBundleRaw).jobs.bundle.steps.find(
+    (step) => step.name === "Upload the server package",
+  );
+  assert.equal(
+    serverUpload?.with?.name,
+    "aiden-server-keyed-linux-x64-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}",
+  );
+
+  for (const [label, mutate] of [
+    [
+      "missing direct run_attempt",
+      (source) =>
+        source.replace(
+          "aiden-on-the-go-debug-apk-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}",
+          "aiden-on-the-go-debug-apk",
+        ),
+    ],
+    [
+      "missing producer output GITHUB_RUN_ATTEMPT",
+      (source) =>
+        source.replace(
+          "desktop-build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}",
+          "desktop-build-${GITHUB_RUN_ID}",
+        ),
+    ],
+    [
+      "mutable overwrite upload",
+      (source) =>
+        source.replace(
+          "name: ${{ steps.bundle.outputs.name }}",
+          "name: ${{ steps.bundle.outputs.name }}\n          overwrite: true",
+        ),
+    ],
+  ]) {
+    assert.throws(() => assertAttemptScopedUploads("ci.yml", mutate(ciRaw)), undefined, label);
+  }
+});
+
+function assertReleaseStagingAndPublishPolicy(raw) {
+  const { jobs } = parse(raw);
+  assert.ok(jobs.release && jobs["linux-release"] && jobs.publish);
+
+  const releaseSteps = jobs.release.steps;
+  const migrationIndex = releaseSteps.findIndex(
+    (step) => step.run === "npm run test:subagents:migration:packaged",
+  );
+  const diagnosticsIndex = releaseSteps.findIndex(
+    (step) => step.run === "npm run test:e2e:diagnostics:packaged",
+  );
+  const symbolsIndex = releaseSteps.findIndex(
+    (step) => step.name === "Keep source maps for crash symbolication",
+  );
+  const artifactRecordIndex = releaseSteps.findIndex((step) => step.id === "artifact");
+  const stageMacIndex = releaseSteps.findIndex(
+    (step) => step.name === "Stage verified macOS release assets",
+  );
+
+  assert.ok(migrationIndex >= 0 && diagnosticsIndex > migrationIndex, "packaged macOS checks must run in order");
+  assert.ok(
+    symbolsIndex > migrationIndex && symbolsIndex > diagnosticsIndex,
+    "crash symbols must upload only after signed packaged checks pass",
+  );
+  assert.equal(
+    releaseSteps[symbolsIndex]?.with?.name,
+    "symbols-macos-${{ github.run_id }}-${{ github.run_attempt }}",
+  );
+  assert.ok(
+    artifactRecordIndex > diagnosticsIndex && stageMacIndex > artifactRecordIndex,
+    "macOS artifact output must be recorded after packaged checks and before staging",
+  );
+  assert.match(
+    String(releaseSteps[artifactRecordIndex]?.run ?? ""),
+    /^echo "name=release-macos-\$\{GITHUB_RUN_ID\}-\$\{GITHUB_RUN_ATTEMPT\}" >> "\$GITHUB_OUTPUT"$/mu,
+  );
+  assert.equal(jobs.release.outputs?.["artifact-name"], "${{ steps.artifact.outputs.name }}");
+  assert.equal(releaseSteps[stageMacIndex]?.with?.name, "${{ steps.artifact.outputs.name }}");
+  const macStagedPaths = String(releaseSteps[stageMacIndex]?.with?.path ?? "")
+    .trim()
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  assert.deepEqual(macStagedPaths, [
+    "release/distribution/*.dmg",
+    "release/distribution/*.zip",
+    "release/distribution/latest-mac.yml",
+  ]);
+
+  const linuxStage = jobs["linux-release"].steps.find(
+    (step) => step.name === "Stage verified Linux release assets",
+  );
+  assert.equal(
+    linuxStage?.with?.name,
+    "release-linux-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}",
+  );
+
+  const publishSteps = jobs.publish.steps;
+  assert.deepEqual([jobs.publish.needs].flat().toSorted(), ["linux-release", "release"]);
+  const downloads = publishSteps.filter((step) =>
+    String(step.uses ?? "").startsWith("actions/download-artifact@"),
+  );
+  assert.equal(downloads.length, 2, "jobs.publish must download macOS and Linux release artifacts separately");
+  for (const download of downloads) {
+    assert.equal(download.uses, PINNED_DOWNLOAD_ARTIFACT);
+    assert.equal(download.if, "${{ steps.version.outputs.publish == 'true' }}");
+    assert.notEqual(download.with?.pattern, "release-*");
+    assert.notEqual(download.with?.["merge-multiple"], true);
+    assert.equal(download["continue-on-error"], undefined);
+  }
+
+  const macDownloadIndex = publishSteps.findIndex(
+    (step) => step.name === "Download verified macOS release assets",
+  );
+  const linuxDownloadIndex = publishSteps.findIndex(
+    (step) => step.name === "Download verified Linux release assets",
+  );
+  const stageLinuxIndex = publishSteps.findIndex(
+    (step) => step.name === "Stage newest verified Linux release assets",
+  );
+  const publishReleaseIndex = publishSteps.findIndex(
+    (step) => step.name === "Publish verified release assets",
+  );
+  const resolveIdentityIndex = publishSteps.findIndex((step) => step.id === "version");
+
+  assert.ok(resolveIdentityIndex >= 0);
+  assert.equal(
+    publishSteps[resolveIdentityIndex]?.env?.MACOS_ARTIFACT,
+    "${{ needs.release.outputs.artifact-name }}",
+  );
+  assert.ok(macDownloadIndex > resolveIdentityIndex && macDownloadIndex < publishReleaseIndex);
+  assert.equal(
+    publishSteps[macDownloadIndex]?.with?.name,
+    "${{ needs.release.outputs.artifact-name }}",
+  );
+  assert.equal(publishSteps[macDownloadIndex]?.with?.path, "release/distribution");
+
+  assert.ok(linuxDownloadIndex > resolveIdentityIndex && stageLinuxIndex > linuxDownloadIndex);
+  assert.ok(publishReleaseIndex > stageLinuxIndex);
+  assert.equal(
+    publishSteps[linuxDownloadIndex]?.with?.pattern,
+    "release-linux-*-${{ github.run_id }}-*",
+  );
+  assert.equal(
+    publishSteps[linuxDownloadIndex]?.with?.path,
+    "${{ runner.temp }}/release-linux",
+  );
+  assert.equal(publishSteps[linuxDownloadIndex]?.with?.["merge-multiple"], false);
+  assert.equal(
+    publishSteps[stageLinuxIndex]?.if,
+    "${{ steps.version.outputs.publish == 'true' }}",
+  );
+}
+
+test("macOS and Linux release staging defer symbols, restrict globs, and pin publish downloads", async () => {
+  const workflow = await readFile(releaseWorkflowUrl, "utf8");
+  assertReleaseStagingAndPublishPolicy(workflow);
+
+  for (const [label, mutate] of [
+    [
+      "symbols uploaded before packaged checks",
+      (source) => {
+        const step = workflowStep(source, "Keep source maps for crash symbolication");
+        return source
+          .replace(step, "")
+          .replace(
+            "      - name: Verify reboot-safe subagent migration in the signed app",
+            `${step}      - name: Verify reboot-safe subagent migration in the signed app`,
+          );
+      },
+    ],
+    [
+      "whole release/distribution staged",
+      (source) =>
+        source.replace(
+          "          path: |\n            release/distribution/*.dmg\n            release/distribution/*.zip\n            release/distribution/latest-mac.yml",
+          "          path: release/distribution",
+        ),
+    ],
+    [
+      "blockmap included in macOS staging",
+      (source) => {
+        const step = workflowStep(source, "Stage verified macOS release assets");
+        return source.replace(
+          step,
+          step.replace(
+            "            release/distribution/latest-mac.yml",
+            "            release/distribution/latest-mac.yml\n            release/distribution/*.blockmap",
+          ),
+        );
+      },
+    ],
+    [
+      "unpinned macOS download name",
+      (source) =>
+        source.replace(
+          "          name: ${{ needs.release.outputs.artifact-name }}",
+          "          name: release-macos-${{ github.run_id }}-${{ github.run_attempt }}",
+        ),
+    ],
+    [
+      "merged wildcard Linux download",
+      (source) =>
+        source.replace("          merge-multiple: false", "          merge-multiple: true"),
+    ],
+  ]) {
+    assert.throws(() => assertReleaseStagingAndPublishPolicy(mutate(workflow)), undefined, label);
+  }
+});
+
+test("publish Linux staging selects each architecture's highest attempt across partial and full reruns", async () => {
+  const { jobs } = parse(await readFile(releaseWorkflowUrl, "utf8"));
+  const stageStep = jobs.publish.steps.find(
+    (step) => step.name === "Stage newest verified Linux release assets",
+  );
+  assert.ok(stageStep?.run);
+
+  async function writeAttemptAssets(runnerTemp, arch, runId, attempt, tag) {
+    const dir = path.join(runnerTemp, "release-linux", `release-linux-${arch}-${runId}-${attempt}`);
+    await mkdir(dir, { recursive: true });
+    const appImageArch = arch === "x64" ? "x86_64" : "arm64";
+    const debArch = arch === "x64" ? "amd64" : "arm64";
+    const rpmArch = arch === "x64" ? "x86_64" : "aarch64";
+    const feedName = arch === "x64" ? "latest-linux.yml" : "latest-linux-arm64.yml";
+    await Promise.all([
+      writeFile(path.join(dir, `Aiden-Agent-0.70.0-${appImageArch}-linux.AppImage`), `appimage-${tag}`),
+      writeFile(path.join(dir, `Aiden-Agent-0.70.0-${debArch}-linux.deb`), `deb-${tag}`),
+      writeFile(path.join(dir, `Aiden-Agent-0.70.0-${rpmArch}-linux.rpm`), `rpm-${tag}`),
+      writeFile(path.join(dir, feedName), `feed-${tag}`),
+    ]);
+  }
+
+  function runStage(workspace, runnerTemp, runId = "424242") {
+    return spawnSync("bash", ["-c", stageStep.run], {
+      cwd: workspace,
+      env: {
+        ...process.env,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_RUN_ID: runId,
+      },
+      encoding: "utf8",
+    });
+  }
+
+  // 1. Partial rerun + multi-digit numeric attempt comparison (10 > 9 > 2) + foreign run_id ignored.
+  const partialRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-publish-stage-partial-"));
+  try {
+    const workspace = path.join(partialRoot, "workspace");
+    const runnerTemp = path.join(partialRoot, "runner-temp");
+    const dist = path.join(workspace, "release", "distribution");
+    await mkdir(dist, { recursive: true });
+    await Promise.all([
+      writeFile(path.join(dist, "Aiden-Agent-Beta-0.70.0-arm64.dmg"), "mac-dmg"),
+      writeFile(path.join(dist, "Aiden-Agent-0.70.0-arm64-mac.zip"), "mac-zip"),
+      writeFile(path.join(dist, "latest-mac.yml"), "mac-feed"),
+      writeAttemptAssets(runnerTemp, "x64", "424242", 1, "x64-a1"),
+      writeAttemptAssets(runnerTemp, "arm64", "424242", 2, "arm64-a2"),
+      writeAttemptAssets(runnerTemp, "arm64", "424242", 9, "arm64-a9"),
+      writeAttemptAssets(runnerTemp, "arm64", "424242", 10, "arm64-a10"),
+      writeAttemptAssets(runnerTemp, "x64", "999999", 50, "foreign-run"),
+    ]);
+    const result = runStage(workspace, runnerTemp, "424242");
+    assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+    assert.equal(await readFile(path.join(dist, "Aiden-Agent-Beta-0.70.0-arm64.dmg"), "utf8"), "mac-dmg");
+    assert.equal(
+      await readFile(path.join(dist, "Aiden-Agent-0.70.0-x86_64-linux.AppImage"), "utf8"),
+      "appimage-x64-a1",
+    );
+    assert.equal(await readFile(path.join(dist, "latest-linux.yml"), "utf8"), "feed-x64-a1");
+    assert.equal(
+      await readFile(path.join(dist, "Aiden-Agent-0.70.0-arm64-linux.AppImage"), "utf8"),
+      "appimage-arm64-a10",
+    );
+    assert.equal(await readFile(path.join(dist, "latest-linux-arm64.yml"), "utf8"), "feed-arm64-a10");
+  } finally {
+    await rm(partialRoot, { recursive: true, force: true });
+  }
+
+  // 2. Full rerun: both architectures select attempt 2 over attempt 1.
+  const fullRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-publish-stage-full-"));
+  try {
+    const workspace = path.join(fullRoot, "workspace");
+    const runnerTemp = path.join(fullRoot, "runner-temp");
+    await mkdir(workspace, { recursive: true });
+    await Promise.all([
+      writeAttemptAssets(runnerTemp, "x64", "777", 1, "x64-a1"),
+      writeAttemptAssets(runnerTemp, "x64", "777", 2, "x64-a2"),
+      writeAttemptAssets(runnerTemp, "arm64", "777", 1, "arm64-a1"),
+      writeAttemptAssets(runnerTemp, "arm64", "777", 2, "arm64-a2"),
+    ]);
+    const result = runStage(workspace, runnerTemp, "777");
+    assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+    const dist = path.join(workspace, "release", "distribution");
+    assert.equal(await readFile(path.join(dist, "Aiden-Agent-0.70.0-amd64-linux.deb"), "utf8"), "deb-x64-a2");
+    assert.equal(await readFile(path.join(dist, "Aiden-Agent-0.70.0-aarch64-linux.rpm"), "utf8"), "rpm-arm64-a2");
+  } finally {
+    await rm(fullRoot, { recursive: true, force: true });
+  }
+
+  // 3. Missing architecture, empty artifact directory, and duplicate staged assets fail closed.
+  const errorRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-publish-stage-errors-"));
+  try {
+    const missingWorkspace = path.join(errorRoot, "missing-ws");
+    const missingTemp = path.join(errorRoot, "missing-temp");
+    await mkdir(missingWorkspace, { recursive: true });
+    await writeAttemptAssets(missingTemp, "x64", "555", 1, "x64-only");
+    const missingResult = runStage(missingWorkspace, missingTemp, "555");
+    assert.notEqual(missingResult.status, 0);
+    assert.match(`${missingResult.stdout}${missingResult.stderr}`, /Missing verified Linux arm64 release artifact/u);
+
+    const emptyWorkspace = path.join(errorRoot, "empty-ws");
+    const emptyTemp = path.join(errorRoot, "empty-temp");
+    await mkdir(emptyWorkspace, { recursive: true });
+    await writeAttemptAssets(emptyTemp, "x64", "555", 1, "x64-ok");
+    await mkdir(path.join(emptyTemp, "release-linux", "release-linux-arm64-555-1"), { recursive: true });
+    const emptyResult = runStage(emptyWorkspace, emptyTemp, "555");
+    assert.notEqual(emptyResult.status, 0);
+    assert.match(`${emptyResult.stdout}${emptyResult.stderr}`, /is empty/u);
+
+    const dupWorkspace = path.join(errorRoot, "dup-ws");
+    const dupTemp = path.join(errorRoot, "dup-temp");
+    await mkdir(path.join(dupWorkspace, "release", "distribution"), { recursive: true });
+    await writeFile(path.join(dupWorkspace, "release", "distribution", "latest-linux.yml"), "preexisting");
+    await writeAttemptAssets(dupTemp, "x64", "555", 1, "x64-dup");
+    await writeAttemptAssets(dupTemp, "arm64", "555", 1, "arm64-dup");
+    const dupResult = runStage(dupWorkspace, dupTemp, "555");
+    assert.notEqual(dupResult.status, 0);
+    assert.match(`${dupResult.stdout}${dupResult.stderr}`, /Duplicate staged release asset: latest-linux\.yml/u);
+  } finally {
+    await rm(errorRoot, { recursive: true, force: true });
+  }
 });
 
 test("coverage collection is enabled before positional test paths", async () => {
@@ -335,43 +1491,100 @@ test("coverage collection is enabled before positional test paths", async () => 
   assert.ok(flag > 0 && firstTest > flag, "Node coverage flags must precede test files");
 });
 
-function assertLinuxReleaseProvenance(workflow) {
-  const linuxJob = workflow.match(/^ {2}linux-release:\n[\s\S]*?(?=^ {2}\S|(?![\s\S]))/mu)?.[0];
-  assert.ok(linuxJob, "Linux release job is missing");
-  assert.match(linuxJob,
+function assertMacosReleaseProvenance(workflow) {
+  const macJob = workflowJob(workflow, "release");
+  assert.match(
+    macJob,
     /^ {4}if: \$\{\{ vars\.RELEASES_ENABLED == 'true' && github\.ref == 'refs\/heads\/main' \}\}$/mu,
-    "Non-main dispatches must not bypass provenance by skipping attestation");
-  const permissions = linuxJob.match(/^ {4}permissions:\n((?: {6}[^\n]+\n)+)/mu)?.[1];
-  assert.ok(permissions, "Linux release must override inherited write permissions");
-  assert.deepEqual(permissions.trim().split("\n").map(line => line.trim()).sort(),
-    ["attestations: write", "contents: read", "id-token: write"]);
+    "Non-main dispatches must not build or attest macOS releases",
+  );
+  assertJobPermissions(
+    macJob,
+    ["attestations: write", "contents: read", "id-token: write"],
+    "macOS release job",
+  );
+
+  const expectedSubjects = [
+    "release/distribution/*.dmg",
+    "release/distribution/*.zip",
+    "release/distribution/latest-mac.yml",
+  ];
+  const attestName = "Attest verified macOS packages and update feed";
+  const attestation = workflowStep(macJob, attestName);
+  assertPinnedAttestationStep(attestation, {
+    expectedCondition:
+      /^ {8}if: \$\{\{ github\.ref == 'refs\/heads\/main' && steps\.version\.outputs\.publish == 'true' \}\}$/mu,
+    expectedSubjects,
+  });
+
+  const staging = workflowStep(macJob, "Stage verified macOS release assets");
+  const staged = staging.match(/^ {10}path: \|\n((?: {12}[^\n]+\n)+)/mu)?.[1];
+  assert.ok(staged, "macOS release staging must list explicit verified asset globs");
+  assert.deepEqual(
+    staged
+      .trim()
+      .split("\n")
+      .map((line) => line.trim()),
+    expectedSubjects,
+    "Staged macOS assets must exactly match the attested subject classes",
+  );
+  assert.match(staging, /^ {8}if: \$\{\{ steps\.version\.outputs\.publish == 'true' \}\}$/mu);
+  assert.doesNotMatch(staging, /continue-on-error:|always\(\)/u);
+
+  const attestationPosition = macJob.indexOf(`- name: ${attestName}`);
+  for (const predecessor of [
+    "Build, sign, notarize, and verify distribution",
+    "Verify the built app carries the analytics key",
+    "Verify reboot-safe subagent migration in the signed app",
+    "Verify diagnostics in the signed packaged app",
+  ]) {
+    const position = macJob.indexOf(`- name: ${predecessor}`);
+    assert.ok(
+      position >= 0 && position < attestationPosition,
+      `${predecessor} must precede macOS attestation`,
+    );
+  }
+  assert.ok(macJob.indexOf("- name: Stage verified macOS release assets") > attestationPosition);
+}
+
+function assertLinuxReleaseProvenance(workflow) {
+  const linuxJob = workflowJob(workflow, "linux-release");
+  assert.match(
+    linuxJob,
+    /^ {4}if: \$\{\{ vars\.RELEASES_ENABLED == 'true' && github\.ref == 'refs\/heads\/main' \}\}$/mu,
+    "Non-main dispatches must not bypass provenance by skipping attestation",
+  );
+  assertJobPermissions(
+    linuxJob,
+    ["attestations: write", "contents: read", "id-token: write"],
+    "Linux release job",
+  );
 
   const name = "Attest verified Linux packages and update feeds";
   const attestation = workflowStep(linuxJob, name);
-  assert.match(attestation,
-    /^ {8}uses: actions\/attest@1e69f48acb82d1966a394da916b4c1698aa569d6(?: # v4\.2\.2)?$/mu);
-  assert.match(attestation,
-    /^ {8}if: \$\{\{ github\.ref == 'refs\/heads\/main' && steps\.version\.outputs\.publish == 'true' \}\}$/mu);
-  assert.match(attestation, /^ {10}create-storage-record: false$/mu);
-  assert.match(attestation, /^ {10}push-to-registry: false$/mu);
-  assert.doesNotMatch(attestation, /(?:predicate(?:-type|-path)?|sbom-path|subject-digest|subject-checksums):/u,
-    "Automatic SLSA provenance must hash the verified files, not accept supplied predicates or digests");
-  assert.doesNotMatch(attestation, /continue-on-error:/u);
-
   const expectedSubjects = [
     "release/linux-distribution/*.AppImage",
     "release/linux-distribution/*.deb",
     "release/linux-distribution/*.rpm",
     "release/linux-distribution/latest-linux*.yml",
   ];
-  const subjects = attestation.match(/^ {10}subject-path: \|\n((?: {12}[^\n]+\n)+)/mu)?.[1];
-  assert.ok(subjects, "Explicit attestation subjects are required");
-  assert.deepEqual(subjects.trim().split("\n").map(line => line.trim()), expectedSubjects);
+  assertPinnedAttestationStep(attestation, {
+    expectedCondition:
+      /^ {8}if: \$\{\{ github\.ref == 'refs\/heads\/main' && steps\.version\.outputs\.publish == 'true' \}\}$/mu,
+    expectedSubjects,
+  });
+
   const staging = workflowStep(linuxJob, "Stage verified Linux release assets");
   const staged = staging.match(/^ {10}path: \|\n((?: {12}[^\n]+\n)+)/mu)?.[1];
   assert.ok(staged);
-  assert.deepEqual(staged.trim().split("\n").map(line => line.trim()), expectedSubjects,
-    "Staged Linux assets must exactly match the attested subject classes");
+  assert.deepEqual(
+    staged
+      .trim()
+      .split("\n")
+      .map((line) => line.trim()),
+    expectedSubjects,
+    "Staged Linux assets must exactly match the attested subject classes",
+  );
   const attestationPosition = linuxJob.indexOf(`- name: ${name}`);
   for (const predecessor of [
     "Verify Linux contracts, diagnostics, and native helpers",
@@ -386,44 +1599,623 @@ function assertLinuxReleaseProvenance(workflow) {
   assert.doesNotMatch(staging, /continue-on-error:|always\(\)/u);
 }
 
-test("Linux release attestations cover verified packages and feeds with scoped main-only permissions", async () => {
-  assertLinuxReleaseProvenance(await readFile(releaseWorkflowUrl, "utf8"));
+function assertPublishReleaseProvenance(workflow) {
+  const publishJob = workflowJob(workflow, "publish");
+  assert.match(
+    publishJob,
+    /^ {4}if: \$\{\{ vars\.RELEASES_ENABLED == 'true' && github\.ref == 'refs\/heads\/main' \}\}$/mu,
+    "Non-main dispatches must not publish releases",
+  );
+  assertJobPermissions(
+    publishJob,
+    ["attestations: write", "contents: write", "id-token: write"],
+    "Publish release job",
+  );
+
+  const prepare = workflowStep(publishJob, "Prepare verified release manifests");
+  assert.match(prepare, /^ {8}if: \$\{\{ steps\.version\.outputs\.publish == 'true' \}\}$/mu);
+  assert.match(
+    prepare,
+    /^ {8}run: bash scripts\/publish-github-release\.sh release\/distribution --prepare$/mu,
+  );
+
+  const attestName = "Attest release installer and checksums";
+  const attestation = workflowStep(publishJob, attestName);
+  assertPinnedAttestationStep(attestation, {
+    expectedCondition:
+      /^ {8}if: \$\{\{ github\.ref == 'refs\/heads\/main' && steps\.version\.outputs\.publish == 'true' \}\}$/mu,
+    expectedSubjects: [
+      "release/distribution/install.sh",
+      "release/distribution/SHA256SUMS",
+    ],
+  });
+
+  const publish = workflowStep(publishJob, "Publish verified release assets");
+  assert.match(publish, /^ {8}if: \$\{\{ steps\.version\.outputs\.publish == 'true' \}\}$/mu);
+  assert.match(
+    publish,
+    /^ {8}run: bash scripts\/publish-github-release\.sh release\/distribution --publish$/mu,
+  );
+  assert.doesNotMatch(publish, /continue-on-error:|always\(\)/u);
+
+  const orderedSteps = [
+    "Download verified macOS release assets",
+    "Download verified Linux release assets",
+    "Stage newest verified Linux release assets",
+    "Prepare verified release manifests",
+    attestName,
+    "Publish verified release assets",
+  ];
+  for (let index = 1; index < orderedSteps.length; index += 1) {
+    const previous = publishJob.indexOf(`- name: ${orderedSteps[index - 1]}`);
+    const current = publishJob.indexOf(`- name: ${orderedSteps[index]}`);
+    assert.ok(
+      previous >= 0 && current > previous,
+      `${orderedSteps[index - 1]} must precede ${orderedSteps[index]}`,
+    );
+  }
+}
+
+function assertReleaseProvenance(workflow) {
+  assertTopLevelReadOnlyPermissions(workflow, "release.yml");
+  const parsed = parse(workflow);
+  const writeJobs = Object.entries(parsed.jobs)
+    .filter(([, job]) => job.permissions?.contents === "write")
+    .map(([name]) => name);
+  assert.deepEqual(writeJobs, ["publish"], "Only jobs.publish may hold contents: write");
+  assertMacosReleaseProvenance(workflow);
+  assertLinuxReleaseProvenance(workflow);
+  assertPublishReleaseProvenance(workflow);
+}
+
+function assertServerBundleProvenance(workflow) {
+  assertTopLevelReadOnlyPermissions(workflow, "server-bundle.yml");
+  const bundleJob = workflowJob(workflow, "bundle");
+  assert.match(
+    bundleJob,
+    /^ {4}if: \$\{\{ github\.ref == 'refs\/heads\/main' \}\}$/mu,
+    "Keyed server bundle must run only on main",
+  );
+  assertJobPermissions(
+    bundleJob,
+    ["attestations: write", "contents: read", "id-token: write"],
+    "Server bundle job",
+  );
+
+  const pack = workflowStep(bundleJob, "Pack the server");
+  assert.match(pack, /npm pack \.\/packages\/cli --pack-destination "\$RUNNER_TEMP\/server-bundle"/u);
+  assert.match(pack, /sha256sum -- \*\.tgz > SHA256SUMS/u);
+
+  const expectedSubjects = [
+    "${{ runner.temp }}/server-bundle/*.tgz",
+    "${{ runner.temp }}/server-bundle/SHA256SUMS",
+  ];
+  const attestName = "Attest keyed server package and checksums";
+  const attestation = workflowStep(bundleJob, attestName);
+  assertPinnedAttestationStep(attestation, {
+    expectedCondition: /^ {8}if: \$\{\{ github\.ref == 'refs\/heads\/main' \}\}$/mu,
+    expectedSubjects,
+  });
+
+  const upload = workflowStep(bundleJob, "Upload the server package");
+  assert.match(
+    upload,
+    /^ {10}name: aiden-server-keyed-linux-x64-\$\{\{ github\.sha \}\}-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}$/mu,
+  );
+  const uploadedPaths = upload.match(/^ {10}path: \|\n((?: {12}[^\n]+\n)+)/mu)?.[1];
+  assert.ok(uploadedPaths, "Server bundle upload must list explicit artifact paths");
+  assert.deepEqual(
+    uploadedPaths
+      .trim()
+      .split("\n")
+      .map((line) => line.trim()),
+    expectedSubjects,
+  );
+  assert.doesNotMatch(upload, /continue-on-error:|always\(\)/u);
+
+  const orderedSteps = [
+    "Build the keyed bundle",
+    "Verify the bundle carries the key and starts",
+    "Pack the server",
+    attestName,
+    "Upload the server package",
+  ];
+  for (let index = 1; index < orderedSteps.length; index += 1) {
+    const previous = bundleJob.indexOf(`- name: ${orderedSteps[index - 1]}`);
+    const current = bundleJob.indexOf(`- name: ${orderedSteps[index]}`);
+    assert.ok(
+      previous >= 0 && current > previous,
+      `${orderedSteps[index - 1]} must precede ${orderedSteps[index]}`,
+    );
+  }
+}
+
+test("release, server bundle, and Android attestations cover all 16 deliverables with scoped main-only permissions", async () => {
+  const [releaseWorkflow, serverBundleWorkflow, ciWorkflow] = await Promise.all([
+    readFile(releaseWorkflowUrl, "utf8"),
+    readFile(serverBundleWorkflowUrl, "utf8"),
+    readFile(workflowUrl, "utf8"),
+  ]);
+  assertReleaseProvenance(releaseWorkflow);
+  assertServerBundleProvenance(serverBundleWorkflow);
+  assertAndroidProvenance(ciWorkflow);
 });
 
-test("Linux provenance policy rejects bypasses, incomplete subjects, and custom claims", async () => {
-  const workflow = await readFile(releaseWorkflowUrl, "utf8");
+test("provenance policy rejects bypasses, incomplete subjects, ordering regressions, and permission escalations", async () => {
+  const [releaseWorkflow, serverBundleWorkflow, ciWorkflow] = await Promise.all([
+    readFile(releaseWorkflowUrl, "utf8"),
+    readFile(serverBundleWorkflowUrl, "utf8"),
+    readFile(workflowUrl, "utf8"),
+  ]);
+
+  const mutateJob = (workflow, jobId, transform) => {
+    const original = workflowJob(workflow, jobId);
+    const updated = transform(original);
+    assert.notEqual(updated, original, `Mutation on ${jobId} produced no change`);
+    return workflow.replace(original, updated);
+  };
+
   for (const [name, mutate] of [
-    ["moving action ref", source => source.replace("actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6", "actions/attest@v4")],
-    ["branch dispatch bypass", source => source.replace(/( {2}linux-release:\n[\s\S]*? {4}if: \$\{\{ )vars\.RELEASES_ENABLED == 'true' && github\.ref == 'refs\/heads\/main'/u, "$1vars.RELEASES_ENABLED == 'true'")],
-    ["missing publish gate", source => source.replace("github.ref == 'refs/heads/main' && steps.version.outputs.publish == 'true'", "github.ref == 'refs/heads/main'")],
-    ["unnecessary content writes", source => source.replace("      contents: read", "      contents: write")],
-    ["extra metadata permission", source => source.replace("      attestations: write", "      attestations: write\n      artifact-metadata: write")],
-    ["missing RPM subject", source => source.replace("            release/linux-distribution/*.rpm\n", "")],
-    ["broad subject wildcard", source => source.replace("            release/linux-distribution/*.AppImage", "            release/linux-distribution/*")],
-    ["custom predicate", source => source.replace("          create-storage-record: false", "          predicate-type: https://example.invalid/custom\n          predicate: '{}'\n          create-storage-record: false")],
-    ["registry publication", source => source.replace("          push-to-registry: false", "          push-to-registry: true")],
-    ["ignored attestation failure", source => source.replace("        uses: actions/attest@", "        continue-on-error: true\n        uses: actions/attest@")],
-    ["missing smoke gate", source => source.replace("      - name: Smoke the exact release GUI without a keyring session", "      - name: Removed smoke")],
-    ["attestation before smoke", source => {
-      const step = workflowStep(source, "Attest verified Linux packages and update feeds");
-      return source.replace(step, "").replace(
-        "      - name: Smoke the exact release GUI without a keyring session",
-        `${step}      - name: Smoke the exact release GUI without a keyring session`,
-      );
-    }],
-  ]) assert.throws(() => assertLinuxReleaseProvenance(mutate(workflow)), undefined, name);
+    [
+      "top-level release contents: write",
+      (source) => source.replace("permissions:\n  contents: read", "permissions:\n  contents: write"),
+    ],
+    [
+      "macOS moving action ref",
+      (source) =>
+        mutateJob(source, "release", (job) =>
+          job.replace("actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6", "actions/attest@v4"),
+        ),
+    ],
+    [
+      "macOS branch dispatch bypass",
+      (source) =>
+        mutateJob(source, "release", (job) =>
+          job.replace(
+            "vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main'",
+            "vars.RELEASES_ENABLED == 'true'",
+          ),
+        ),
+    ],
+    [
+      "macOS missing main-ref attestation guard",
+      (source) =>
+        mutateJob(source, "release", (job) =>
+          job.replace(
+            "github.ref == 'refs/heads/main' && steps.version.outputs.publish == 'true'",
+            "steps.version.outputs.publish == 'true'",
+          ),
+        ),
+    ],
+    [
+      "macOS unnecessary content writes",
+      (source) =>
+        mutateJob(source, "release", (job) =>
+          job.replace("      contents: read", "      contents: write"),
+        ),
+    ],
+    [
+      "macOS missing DMG subject",
+      (source) =>
+        mutateJob(source, "release", (job) =>
+          job.replace("            release/distribution/*.dmg\n", ""),
+        ),
+    ],
+    [
+      "macOS missing ZIP subject",
+      (source) =>
+        mutateJob(source, "release", (job) =>
+          job.replace("            release/distribution/*.zip\n", ""),
+        ),
+    ],
+    [
+      "macOS missing latest-mac.yml subject",
+      (source) =>
+        mutateJob(source, "release", (job) =>
+          job.replace("            release/distribution/latest-mac.yml\n", ""),
+        ),
+    ],
+    [
+      "macOS broad directory staging",
+      (source) =>
+        mutateJob(source, "release", (job) =>
+          job.replace(
+            "          path: |\n            release/distribution/*.dmg\n            release/distribution/*.zip\n            release/distribution/latest-mac.yml",
+            "          path: release/distribution",
+          ),
+        ),
+    ],
+    [
+      "macOS attestation before packaged diagnostics",
+      (source) =>
+        mutateJob(source, "release", (job) => {
+          const step = workflowStep(job, "Attest verified macOS packages and update feed");
+          return job.replace(step, "").replace(
+            "      - name: Verify diagnostics in the signed packaged app",
+            `${step}      - name: Verify diagnostics in the signed packaged app`,
+          );
+        }),
+    ],
+    [
+      "Linux moving action ref",
+      (source) =>
+        mutateJob(source, "linux-release", (job) =>
+          job.replace("actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6", "actions/attest@v4"),
+        ),
+    ],
+    [
+      "Linux branch dispatch bypass",
+      (source) =>
+        mutateJob(source, "linux-release", (job) =>
+          job.replace(
+            "vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main'",
+            "vars.RELEASES_ENABLED == 'true'",
+          ),
+        ),
+    ],
+    [
+      "Linux missing publish gate",
+      (source) =>
+        mutateJob(source, "linux-release", (job) =>
+          job.replace(
+            "github.ref == 'refs/heads/main' && steps.version.outputs.publish == 'true'",
+            "github.ref == 'refs/heads/main'",
+          ),
+        ),
+    ],
+    [
+      "Linux unnecessary content writes",
+      (source) =>
+        mutateJob(source, "linux-release", (job) =>
+          job.replace("      contents: read", "      contents: write"),
+        ),
+    ],
+    [
+      "Linux extra metadata permission",
+      (source) =>
+        mutateJob(source, "linux-release", (job) =>
+          job.replace(
+            "      attestations: write",
+            "      attestations: write\n      artifact-metadata: write",
+          ),
+        ),
+    ],
+    [
+      "Linux missing RPM subject",
+      (source) =>
+        mutateJob(source, "linux-release", (job) =>
+          job.replace("            release/linux-distribution/*.rpm\n", ""),
+        ),
+    ],
+    [
+      "Linux broad subject wildcard",
+      (source) =>
+        mutateJob(source, "linux-release", (job) =>
+          job.replace(
+            "            release/linux-distribution/*.AppImage",
+            "            release/linux-distribution/*",
+          ),
+        ),
+    ],
+    [
+      "Linux custom predicate",
+      (source) =>
+        mutateJob(source, "linux-release", (job) =>
+          job.replace(
+            "          create-storage-record: false",
+            "          predicate-type: https://example.invalid/custom\n          predicate: '{}'\n          create-storage-record: false",
+          ),
+        ),
+    ],
+    [
+      "Linux registry publication",
+      (source) =>
+        mutateJob(source, "linux-release", (job) =>
+          job.replace("          push-to-registry: false", "          push-to-registry: true"),
+        ),
+    ],
+    [
+      "Linux ignored attestation failure",
+      (source) =>
+        mutateJob(source, "linux-release", (job) =>
+          job.replace(
+            "        uses: actions/attest@",
+            "        continue-on-error: true\n        uses: actions/attest@",
+          ),
+        ),
+    ],
+    [
+      "Linux missing smoke gate",
+      (source) =>
+        mutateJob(source, "linux-release", (job) =>
+          job.replace(
+            "      - name: Smoke the exact release GUI without a keyring session",
+            "      - name: Removed smoke",
+          ),
+        ),
+    ],
+    [
+      "Linux attestation before smoke",
+      (source) =>
+        mutateJob(source, "linux-release", (job) => {
+          const step = workflowStep(job, "Attest verified Linux packages and update feeds");
+          return job.replace(step, "").replace(
+            "      - name: Smoke the exact release GUI without a keyring session",
+            `${step}      - name: Smoke the exact release GUI without a keyring session`,
+          );
+        }),
+    ],
+    [
+      "publish missing main-ref attestation guard",
+      (source) =>
+        mutateJob(source, "publish", (job) =>
+          job.replace(
+            "github.ref == 'refs/heads/main' && steps.version.outputs.publish == 'true'",
+            "steps.version.outputs.publish == 'true'",
+          ),
+        ),
+    ],
+    [
+      "publish missing install.sh subject",
+      (source) =>
+        mutateJob(source, "publish", (job) =>
+          job.replace("            release/distribution/install.sh\n", ""),
+        ),
+    ],
+    [
+      "publish missing SHA256SUMS subject",
+      (source) =>
+        mutateJob(source, "publish", (job) =>
+          job.replace("            release/distribution/SHA256SUMS\n", ""),
+        ),
+    ],
+    [
+      "publish attestation after release creation",
+      (source) =>
+        mutateJob(source, "publish", (job) => {
+          const step = workflowStep(job, "Attest release installer and checksums");
+          const publishStep = workflowStep(job, "Publish verified release assets");
+          return job.replace(step, "").replace(publishStep, `${publishStep}\n${step}`);
+        }),
+    ],
+    [
+      "publish unsplit script invocation",
+      (source) =>
+        mutateJob(source, "publish", (job) =>
+          job.replace(
+            "run: bash scripts/publish-github-release.sh release/distribution --publish",
+            "run: bash scripts/publish-github-release.sh release/distribution",
+          ),
+        ),
+    ],
+  ]) {
+    assert.throws(() => assertReleaseProvenance(mutate(releaseWorkflow)), undefined, name);
+  }
+
+  for (const [name, mutate] of [
+    [
+      "server-bundle top-level contents: write",
+      (source) => source.replace("permissions:\n  contents: read", "permissions:\n  contents: write"),
+    ],
+    [
+      "server-bundle job contents: write",
+      (source) =>
+        mutateJob(source, "bundle", (job) =>
+          job.replace("      contents: read", "      contents: write"),
+        ),
+    ],
+    [
+      "server-bundle missing main-ref guard on attestation",
+      (source) =>
+        mutateJob(source, "bundle", (job) =>
+          job.replace("        if: ${{ github.ref == 'refs/heads/main' }}\n", ""),
+        ),
+    ],
+    [
+      "server-bundle missing SHA256SUMS generation",
+      (source) =>
+        mutateJob(source, "bundle", (job) =>
+          job.replace("sha256sum -- *.tgz > SHA256SUMS", "true"),
+        ),
+    ],
+    [
+      "server-bundle missing tarball subject",
+      (source) =>
+        mutateJob(source, "bundle", (job) =>
+          job.replace("            ${{ runner.temp }}/server-bundle/*.tgz\n", ""),
+        ),
+    ],
+    [
+      "server-bundle missing SHA256SUMS subject",
+      (source) =>
+        mutateJob(source, "bundle", (job) =>
+          job.replace("            ${{ runner.temp }}/server-bundle/SHA256SUMS\n", ""),
+        ),
+    ],
+    [
+      "server-bundle upload missing SHA256SUMS",
+      (source) =>
+        mutateJob(source, "bundle", (job) =>
+          job.replace(
+            "          path: |\n            ${{ runner.temp }}/server-bundle/*.tgz\n            ${{ runner.temp }}/server-bundle/SHA256SUMS",
+            "          path: ${{ runner.temp }}/server-bundle/*.tgz",
+          ),
+        ),
+    ],
+    [
+      "server-bundle attestation after upload",
+      (source) =>
+        mutateJob(source, "bundle", (job) => {
+          const step = workflowStep(job, "Attest keyed server package and checksums");
+          const upload = workflowStep(job, "Upload the server package");
+          return job.replace(step, "").replace(upload, `${upload}\n${step}`);
+        }),
+    ],
+  ]) {
+    assert.throws(() => assertServerBundleProvenance(mutate(serverBundleWorkflow)), undefined, name);
+  }
+
+  for (const [name, mutate] of [
+    [
+      "ci top-level contents: write",
+      (source) => source.replace("permissions:\n  contents: read", "permissions:\n  contents: write"),
+    ],
+    [
+      "android job contents: write",
+      (source) =>
+        mutateJob(source, "android", (job) =>
+          job.replace("      contents: read", "      contents: write"),
+        ),
+    ],
+    [
+      "android PR attestation leak",
+      (source) =>
+        mutateJob(source, "android", (job) => {
+          const step = workflowStep(job, "Attest installable debug APK and checksum");
+          return job.replace(
+            step,
+            step.replace(
+              "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+              "github.ref == 'refs/heads/main'",
+            ),
+          );
+        }),
+    ],
+    [
+      "android missing main-ref guard",
+      (source) =>
+        mutateJob(source, "android", (job) => {
+          const step = workflowStep(job, "Attest installable debug APK and checksum");
+          return job.replace(
+            step,
+            step.replace(
+              "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+              "github.event_name == 'push'",
+            ),
+          );
+        }),
+    ],
+    [
+      "android checksum records nested build path instead of basename",
+      (source) =>
+        mutateJob(source, "android", (job) =>
+          job.replace(
+            "(cd app/build/outputs/apk/debug && sha256sum -- app-debug.apk > app-debug.apk.sha256)",
+            "sha256sum app/build/outputs/apk/debug/app-debug.apk > app/build/outputs/apk/debug/app-debug.apk.sha256",
+          ),
+        ),
+    ],
+    [
+      "android missing APK subject",
+      (source) =>
+        mutateJob(source, "android", (job) =>
+          job.replace("            android/app/build/outputs/apk/debug/app-debug.apk\n", ""),
+        ),
+    ],
+    [
+      "android missing checksum subject",
+      (source) =>
+        mutateJob(source, "android", (job) =>
+          job.replace("            android/app/build/outputs/apk/debug/app-debug.apk.sha256\n", ""),
+        ),
+    ],
+    [
+      "android attestation before checksum generation",
+      (source) =>
+        mutateJob(source, "android", (job) => {
+          const step = workflowStep(job, "Attest installable debug APK and checksum");
+          return job.replace(step, "").replace(
+            "      - name: Record APK checksum",
+            `${step}      - name: Record APK checksum`,
+          );
+        }),
+    ],
+  ]) {
+    assert.throws(() => assertAndroidProvenance(mutate(ciWorkflow)), undefined, name);
+  }
 });
 
 test("CI supersedes older PR and main runs, keeps dispatches independent, and keeps portable static checks on Linux", async () => {
   const workflow = parse(await readFile(workflowUrl, "utf8"));
+  const serverBundleWorkflow = parse(await readFile(serverBundleWorkflowUrl, "utf8"));
+  const packageJson = JSON.parse(await readFile(packageJsonUrl, "utf8"));
   assert.equal(workflow.concurrency["cancel-in-progress"], "${{ github.event_name != 'workflow_dispatch' }}");
   assert.equal(workflow.concurrency.group, "ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}");
   assert.equal(workflow.jobs.static["runs-on"], "ubuntu-24.04");
-  assert.ok(workflow.jobs.static.steps.some((step) => step.run?.includes("npm run type-check")));
-  assert.ok(workflow.jobs.static.steps.some((step) => step.run === "npm run lint"));
+  const staticSteps = workflow.jobs.static.steps;
+  assert.ok(staticSteps.some((step) => step.run === "npm run type-check && npm run type-check:e2e"));
+  const cliInstallIndex = staticSteps.findIndex((step) => step.run === "npm --prefix packages/cli ci");
+  const cliTypeCheckIndex = staticSteps.findIndex((step) => step.run === "npm --prefix packages/cli run type-check");
+  assert.ok(cliInstallIndex >= 0 && cliInstallIndex < cliTypeCheckIndex, "static must install packages/cli before CLI type-check");
+  assert.equal(staticSteps[cliInstallIndex].if, "${{ needs.changes.outputs.cli == 'true' }}");
+  assert.equal(staticSteps[cliTypeCheckIndex].if, "${{ needs.changes.outputs.cli == 'true' }}");
+  assert.ok(staticSteps.some((step) => step.run === "npm run lint"));
+  assert.match(packageJson.scripts["type-check"], /\btsc --noEmit\b/u);
+  assert.match(packageJson.scripts["type-check"], /\bnpm run type-check:scripts\b/u);
+  assert.equal(packageJson.scripts["type-check:scripts"], "tsc --noEmit --project scripts/tsconfig.json");
+  assert.equal(packageJson.scripts["type-check:e2e"], "tsc --noEmit --project tests/e2e/tsconfig.json");
+  assert.match(packageJson.scripts["test:cli"], /\bnpm --prefix packages\/cli run type-check\b/u);
+  const bundleSteps = serverBundleWorkflow.jobs.bundle.steps;
+  const bundleInstallIndex = bundleSteps.findIndex((step) => step.run?.includes("npm ci --prefix packages/cli"));
+  const bundleTypeCheckIndex = bundleSteps.findIndex((step) => step.run === "npm --prefix packages/cli run type-check");
+  const bundleBuildIndex = bundleSteps.findIndex((step) => step.run === "npm run cli:dist");
+  assert.ok(
+    bundleInstallIndex >= 0 && bundleInstallIndex < bundleTypeCheckIndex && bundleTypeCheckIndex < bundleBuildIndex,
+    "server-bundle.yml must run packages/cli type-check after install and before building cli:dist",
+  );
   for (const [name, job] of Object.entries(workflow.jobs)) assert.ok(job["timeout-minutes"] > 0, name);
   assert.equal(workflow.jobs.timings["continue-on-error"], true);
   assert.equal(workflow.jobs.timings.permissions.actions, "read");
+});
+
+test("every git-tracked TypeScript file belongs to a CI-checked tsconfig.json project", () => {
+  const gitLs = spawnSync("git", ["ls-files", "-z"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  assert.equal(gitLs.status, 0, gitLs.stderr);
+  const trackedPaths = gitLs.stdout.split("\0").filter(Boolean);
+  assert.ok(trackedPaths.length > 0, "git ls-files returned no tracked files");
+  assertAllTrackedTypeScriptFilesCovered(repoRoot, trackedPaths);
+});
+
+test("orphan TypeScript policy rejects uncovered tracked .ts and .mts paths", async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-tsconfig-policy-"));
+  try {
+    for (const relativeConfig of CI_CHECKED_TSCONFIGS) {
+      const sourcePath = path.join(repoRoot, relativeConfig);
+      const targetPath = path.join(tempRoot, relativeConfig);
+      await mkdir(path.dirname(targetPath), { recursive: true });
+      await writeFile(targetPath, await readFile(sourcePath, "utf8"));
+    }
+    const baselineCovered = [
+      "main/covered.ts",
+      "scripts/covered.mts",
+      "docs/research/covered.ts",
+      "tests/generative-ui/covered.spec.ts",
+      "packages/cli/src/covered.ts",
+    ];
+    for (const relativeFile of baselineCovered) {
+      const targetPath = path.join(tempRoot, relativeFile);
+      await mkdir(path.dirname(targetPath), { recursive: true });
+      await writeFile(targetPath, "export const ok = 1;\n");
+    }
+    assertAllTrackedTypeScriptFilesCovered(tempRoot, baselineCovered);
+
+    for (const orphanPath of ["tools/uncovered.ts", "benchmarks/uncovered.mts"]) {
+      const targetPath = path.join(tempRoot, orphanPath);
+      await mkdir(path.dirname(targetPath), { recursive: true });
+      await writeFile(targetPath, "export const orphan = 1;\n");
+      assert.throws(
+        () => assertAllTrackedTypeScriptFilesCovered(tempRoot, [...baselineCovered, orphanPath]),
+        (error) => error instanceof assert.AssertionError && error.message.includes(orphanPath),
+        `Expected uncovered path ${orphanPath} to fail policy check`,
+      );
+    }
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
 });
 
 test("iOS-only PRs retain shipping and TestFlight policy checks when desktop lanes skip", async () => {
@@ -477,49 +2269,344 @@ test("Linux required contexts exist for scoped PRs and fail closed", async () =>
   assert.equal(gate.name, "Linux ${{ matrix.arch }}");
   assert.equal(gate.if, "${{ always() }}");
   assert.deepEqual(gate.strategy.matrix.arch, ["x64", "arm64"]);
-  assert.deepEqual(gate.needs, ["changes", "linux", "linux-e2e"]);
+  assert.deepEqual(gate.needs, ["changes", "linux-build", "linux", "linux-e2e"]);
   assert.deepEqual(jobs["linux-e2e"].strategy.matrix.shard, [1, 2, 3]);
   assert.equal(jobs["linux-e2e"].strategy["fail-fast"], false);
   assert.notEqual(jobs.linux.name, gate.name);
   const step = gate.steps[0];
   assert.deepEqual(step.env, {
     CHANGES_RESULT: "${{ needs.changes.result }}",
+    DESKTOP_SELECTED: "${{ needs.changes.outputs.desktop }}",
     LINUX_SELECTED: "${{ needs.changes.outputs.linux }}",
+    LINUX_BUILD_RESULT: "${{ needs.linux-build.result }}",
     LINUX_RESULT: "${{ needs.linux.result }}",
     LINUX_E2E_RESULT: "${{ needs.linux-e2e.result }}",
   });
-  for (const [detection, selected, result, e2e, expected] of [
-    ["success", "false", "skipped", "skipped", 0],
+  for (const [detection, desktop, selected, linuxBuild, result, e2e, expected] of [
+    ["success", "false", "false", "skipped", "skipped", "skipped", 0],
     // The linux matrix always starts and skips its steps when unselected, so GitHub reports success.
-    ["success", "false", "success", "skipped", 0],
-    ["success", "true", "success", "success", 0],
-    // A desktop-only PR runs the Linux E2E shards without packaging.
-    ["success", "false", "success", "success", 0],
-    ["success", "true", "failure", "success", 1],
-    ["success", "true", "cancelled", "success", 1],
-    ["success", "true", "skipped", "success", 1],
-    ["failure", "false", "skipped", "skipped", 1],
-    ["cancelled", "false", "skipped", "skipped", 1],
-    ["success", "", "skipped", "skipped", 1],
-    ["success", "false", "failure", "skipped", 1],
+    ["success", "false", "false", "skipped", "success", "skipped", 0],
+    ["success", "true", "true", "success", "success", "success", 0],
+    ["success", "false", "true", "success", "success", "success", 0],
+    // A desktop-only PR runs linux-build and the Linux E2E shards without packaging.
+    ["success", "true", "false", "success", "success", "success", 0],
+    ["success", "true", "true", "success", "failure", "success", 1],
+    ["success", "true", "true", "success", "cancelled", "success", 1],
+    ["success", "true", "true", "success", "skipped", "success", 1],
+    ["success", "true", "false", "failure", "success", "success", 1],
+    ["success", "true", "false", "cancelled", "success", "success", 1],
+    ["success", "true", "false", "skipped", "success", "success", 1],
+    ["success", "false", "true", "failure", "success", "success", 1],
+    ["success", "false", "true", "skipped", "success", "success", 1],
+    ["failure", "false", "false", "skipped", "skipped", "skipped", 1],
+    ["cancelled", "false", "false", "skipped", "skipped", "skipped", 1],
+    ["success", "", "false", "skipped", "skipped", "skipped", 1],
+    ["success", "false", "", "skipped", "skipped", "skipped", 1],
+    ["success", "false", "false", "skipped", "failure", "skipped", 1],
     // A failed, cancelled or missing E2E shard fails the required checks.
-    ["success", "true", "success", "failure", 1],
-    ["success", "true", "success", "cancelled", 1],
-    ["success", "true", "success", "skipped", 1],
-    ["success", "false", "success", "failure", 1],
+    ["success", "true", "true", "success", "success", "failure", 1],
+    ["success", "true", "true", "success", "success", "cancelled", 1],
+    ["success", "true", "true", "success", "success", "skipped", 1],
+    ["success", "true", "false", "success", "success", "failure", 1],
+    ["success", "true", "false", "success", "success", "skipped", 1],
   ]) {
     const run = spawnSync("bash", ["-e", "-c", step.run], {
       env: {
         ...process.env,
         CHANGES_RESULT: detection,
+        DESKTOP_SELECTED: desktop,
         LINUX_SELECTED: selected,
+        LINUX_BUILD_RESULT: linuxBuild,
         LINUX_RESULT: result,
         LINUX_E2E_RESULT: e2e,
       },
       encoding: "utf8",
     });
-    assert.equal(run.status, expected, `${detection}/${selected}/${result}/${e2e}: ${run.stdout}${run.stderr}`);
+    assert.equal(run.status, expected, `${detection}/${desktop}/${selected}/${linuxBuild}/${result}/${e2e}: ${run.stdout}${run.stderr}`);
   }
+});
+
+const WORKFLOWS_DIR = new URL("../.github/workflows/", import.meta.url);
+const CACHE_ACTION = "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
+
+function isRootElectronInstallStep(job, step) {
+  if (typeof step.run !== "string") return false;
+  const workingDir = String(step["working-directory"] ?? job.defaults?.run?.["working-directory"] ?? "").trim();
+  if (workingDir && workingDir !== ".") return false;
+  const commands = step.run.split(/(?:\r?\n|&&|\|\||;)/u);
+  return commands.some((segment) => {
+    const trimmed = segment.trim();
+    if (!trimmed || trimmed.startsWith("#")) return false;
+    if (!/^(?:[A-Z_][A-Z0-9_]*=\S+\s+)*npm\s+(?:ci|install)(?:\s|$)/u.test(trimmed)) return false;
+    if (/(?:^|\s)--ignore-scripts(?:\s|$)/u.test(trimmed)) return false;
+    if (/(?:^|\s)(?:--prefix|-w|--workspace)(?:=|\s|$)/u.test(trimmed)) return false;
+    return true;
+  });
+}
+
+function resolveJobOsSet(job) {
+  const runners = [];
+  const runsOn = String(job["runs-on"] ?? "");
+  if (!runsOn.includes("${{")) {
+    runners.push(runsOn);
+  } else {
+    for (const match of runsOn.matchAll(/['"]([^'"]+)['"]/gu)) {
+      runners.push(match[1]);
+    }
+    const matrix = job.strategy?.matrix;
+    if (Array.isArray(matrix?.runner)) runners.push(...matrix.runner.map(String));
+    if (Array.isArray(matrix?.os)) runners.push(...matrix.os.map(String));
+    for (const entry of matrix?.include ?? []) {
+      if (entry?.runner) runners.push(String(entry.runner));
+      if (entry?.os) runners.push(String(entry.os));
+    }
+  }
+  const oses = new Set();
+  if (job.container) oses.add("linux");
+  for (const runner of runners) {
+    if (/^(?:ubuntu-|linux)/iu.test(runner)) oses.add("linux");
+    if (/^(?:macos-|xcode-)/iu.test(runner)) oses.add("macos");
+  }
+  return oses;
+}
+
+function assertElectronCacheCoverage(workflowDocs) {
+  const installerJobs = [];
+  const packagingJobs = [];
+  for (const [workflowName, doc] of workflowDocs) {
+    for (const [jobName, job] of Object.entries(doc.jobs ?? {})) {
+      const steps = job.steps ?? [];
+      const label = `${workflowName}:${jobName}`;
+      const oses = resolveJobOsSet(job);
+
+      for (const [installIndex, step] of steps.entries()) {
+        if (!isRootElectronInstallStep(job, step)) continue;
+        installerJobs.push(label);
+        assert.ok(oses.size > 0, `${label}: cannot determine runner OS for root npm install`);
+        const requiredPaths = [
+          ...(oses.has("linux") ? ["~/.cache/electron"] : []),
+          ...(oses.has("macos") ? ["~/Library/Caches/electron"] : []),
+        ];
+        const precedingCache = steps.slice(0, installIndex).find((candidate) => {
+          if (candidate.uses !== CACHE_ACTION) return false;
+          const cachePaths = String(candidate.with?.path ?? "")
+            .split(/\r?\n/u)
+            .map((line) => line.trim())
+            .filter(Boolean);
+          return requiredPaths.every((expectedPath) => cachePaths.includes(expectedPath));
+        });
+        assert.ok(
+          precedingCache,
+          `${label}: root npm install step "${step.name ?? installIndex}" must be preceded by an Electron cache restore covering ${requiredPaths.join(", ")}`,
+        );
+        assert.equal(
+          precedingCache.if,
+          step.if,
+          `${label}: Electron cache restore condition must match root npm install condition`,
+        );
+        const cacheKey = String(precedingCache.with?.key ?? "");
+        assert.match(
+          cacheKey,
+          /hashFiles\(['"]package-lock\.json['"]\)/u,
+          `${label}: Electron cache key must hash package-lock.json`,
+        );
+        if (job.container) {
+          assert.doesNotMatch(
+            cacheKey,
+            /^electron-\$\{\{\s*runner\.os\s*\}\}-/u,
+            `${label}: containerized job must isolate its Electron cache key from host runner paths`,
+          );
+        } else {
+          assert.doesNotMatch(
+            cacheKey,
+            /fedora-44/u,
+            `${label}: host job must not use a container-specific Electron cache key`,
+          );
+        }
+      }
+
+      const runsPackaging = steps.some((step) => {
+        if (typeof step.run !== "string") return false;
+        return step.run
+          .split(/\r?\n/u)
+          .map((line) => line.trim())
+          .some((line) => line && !line.startsWith("#") && /(?:electron-builder|\bnpm\s+run\s+dist(?::linux)?(?:\s|$))/u.test(line));
+      });
+      if (runsPackaging) {
+        packagingJobs.push(label);
+        const requiredBuilderPaths = [
+          ...(oses.has("linux") ? ["~/.cache/electron-builder"] : []),
+          ...(oses.has("macos") ? ["~/Library/Caches/electron-builder"] : []),
+        ];
+        const builderCache = steps.find((candidate) => {
+          if (candidate.uses !== CACHE_ACTION) return false;
+          const cachePaths = String(candidate.with?.path ?? "")
+            .split(/\r?\n/u)
+            .map((line) => line.trim())
+            .filter(Boolean);
+          return requiredBuilderPaths.every((expectedPath) => cachePaths.includes(expectedPath));
+        });
+        assert.ok(
+          builderCache,
+          `${label}: packaging job must restore electron-builder cache covering ${requiredBuilderPaths.join(", ")}`,
+        );
+      }
+    }
+  }
+  return { installerJobs, packagingJobs };
+}
+
+test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure toolchain caches", async () => {
+  const workflowFiles = (await readdir(WORKFLOWS_DIR))
+    .filter((name) => /\.ya?ml$/u.test(name))
+    .sort();
+  assert.ok(workflowFiles.length > 0, "expected workflow files in .github/workflows/");
+  const parsed = new Map();
+  const workflowDocs = new Map();
+  for (const name of workflowFiles) {
+    const raw = await readFile(new URL(name, WORKFLOWS_DIR), "utf8");
+    assert.doesNotMatch(raw, /ELECTRON_SKIP_BINARY_DOWNLOAD/u, `${name} must not set ELECTRON_SKIP_BINARY_DOWNLOAD`);
+    const doc = parse(raw);
+    parsed.set(name, { raw, doc });
+    workflowDocs.set(name, doc);
+    for (const [jobName, job] of Object.entries(doc.jobs ?? {})) {
+      for (const dependency of [job.needs ?? []].flat()) {
+        assert.ok(doc.jobs[dependency], `${name}:${jobName} depends on missing job ${dependency}`);
+      }
+      for (const step of job.steps ?? []) {
+        if (step.uses) {
+          assert.match(step.uses, /^[^@]+@[0-9a-f]{40}$/u, `${name}:${jobName} unpinned action ${step.uses}`);
+        }
+      }
+    }
+  }
+
+  const hasCachePath = (job, substring) =>
+    job.steps.some((step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes(substring));
+
+  // Derive every root npm ci/install job across all workflows so any new job
+  // that runs electron/install.js without a preceding platform cache fails here.
+  const { installerJobs, packagingJobs } = assertElectronCacheCoverage(workflowDocs);
+  assert.deepEqual(
+    installerJobs.toSorted(),
+    [
+      "ci.yml:build",
+      "ci.yml:catalog",
+      "ci.yml:e2e",
+      "ci.yml:ios",
+      "ci.yml:linux",
+      "ci.yml:linux-build",
+      "ci.yml:linux-e2e",
+      "ci.yml:linux-rpm",
+      "ci.yml:policy",
+      "ci.yml:static",
+      "ci.yml:unit",
+      "ci.yml:verify",
+      "linux-installers.yml:build",
+      "release.yml:linux-release",
+      "release.yml:release",
+    ],
+  );
+  assert.deepEqual(
+    packagingJobs.toSorted(),
+    [
+      "ci.yml:linux",
+      "linux-installers.yml:build",
+      "release.yml:linux-release",
+      "release.yml:release",
+    ],
+  );
+
+  const ciJobs = parsed.get("ci.yml").doc.jobs;
+  const releaseJobs = parsed.get("release.yml").doc.jobs;
+  const linuxInstallerJobs = parsed.get("linux-installers.yml").doc.jobs;
+
+  // Playwright Chromium cache in release.yml as well as ci.yml unit.
+  const releasePlaywright = releaseJobs.release.steps.find((step) => step.id === "playwright-cache");
+  assert.equal(releasePlaywright?.uses, CACHE_ACTION);
+  assert.ok(String(releasePlaywright?.with?.path ?? "").includes("~/Library/Caches/ms-playwright"));
+
+  // Cargo caches across all 9 Rust job instances, isolating fedora:44 keys from ubuntu-24.04.
+  assert.ok(hasCachePath(ciJobs.unit, "build/computer-use-broker-test"));
+  assert.ok(hasCachePath(ciJobs.linux, "native/linux-managed-payload/target"));
+  assert.ok(hasCachePath(ciJobs["linux-rpm"], "native/linux-managed-payload/target"));
+  assert.ok(hasCachePath(linuxInstallerJobs.build, "native/linux-managed-payload/target"));
+  assert.ok(hasCachePath(releaseJobs.release, "build/computer-use-broker-cargo"));
+  assert.ok(hasCachePath(releaseJobs["linux-release"], "native/linux-managed-payload/target"));
+  const fedoraCargo = ciJobs["linux-rpm"].steps.find((step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes("native/linux-managed-payload/target"));
+  const ubuntuCargo = ciJobs.linux.steps.find((step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes("native/linux-managed-payload/target"));
+  assert.match(fedoraCargo.with.key, /fedora-44/u);
+  assert.doesNotMatch(ubuntuCargo.with.key, /fedora-44/u);
+
+  // CLI npm lockfile caching across server-bundle.yml, ci.yml static, ci.yml unit, and release.yml release.
+  for (const [label, job] of [
+    ["server-bundle", parsed.get("server-bundle.yml").doc.jobs.bundle],
+    ["ci-static", ciJobs.static],
+    ["ci-unit", ciJobs.unit],
+    ["release", releaseJobs.release],
+  ]) {
+    const setupNode = job.steps.find((step) => step.uses?.startsWith("actions/setup-node@"));
+    assert.match(String(setupNode?.with?.["cache-dependency-path"] ?? ""), /packages\/cli\/package-lock\.json/u, label);
+  }
+
+  // BuildKit cache in cli-linux and cache mounts in packages/cli/Dockerfile.
+  assert.ok(hasCachePath(ciJobs["cli-linux"], ".buildx-cache"));
+  assert.ok(ciJobs["cli-linux"].steps.some((step) => String(step.run ?? "").includes("docker buildx build --load")));
+  const cliDockerfile = await readFile(new URL("../packages/cli/Dockerfile", import.meta.url), "utf8");
+  assert.match(cliDockerfile, /--mount=type=cache,target=\/var\/cache\/apt,sharing=locked/u);
+  assert.match(cliDockerfile, /--mount=type=cache,target=\/root\/\.npm/u);
+
+  // SwiftPM caches in both TestFlight workflows (DerivedData kept uncached) and Android 36 SDK cache.
+  for (const name of ["aiden-on-the-go-internal-testflight.yml", "aiden-on-the-go-external-testflight.yml"]) {
+    const job = parsed.get(name).doc.jobs.upload;
+    const spmCache = job.steps.find((step) => step.uses === CACHE_ACTION);
+    assert.ok(spmCache, name);
+    assert.match(String(spmCache.with.path), /AidenOnTheGoSourcePackages/u);
+    assert.doesNotMatch(String(spmCache.with.path), /DerivedData/u);
+  }
+  const androidCache = ciJobs.android.steps.find((step) => step.id === "android-sdk-cache");
+  assert.equal(androidCache?.uses, CACHE_ACTION);
+  assert.match(String(androidCache?.with?.path ?? ""), /platforms\/android-36/u);
+  assert.match(String(androidCache?.with?.path ?? ""), /system-images\/android-36\/google_apis\/x86_64/u);
+});
+
+test("Electron cache coverage policy rejects missing, misordered, wrong-OS, mismatched-guard, and unisolated container restores", async () => {
+  const ciRaw = await readFile(workflowUrl, "utf8");
+  const cloneCi = () => new Map([["ci.yml", parse(ciRaw)]]);
+
+  const missingCache = cloneCi();
+  missingCache.get("ci.yml").jobs["linux-build"].steps = missingCache
+    .get("ci.yml")
+    .jobs["linux-build"].steps.filter((step) => step.uses !== CACHE_ACTION);
+  assert.throws(() => assertElectronCacheCoverage(missingCache), /ci\.yml:linux-build.*preceded by an Electron cache restore/u);
+
+  const cacheAfterInstall = cloneCi();
+  const buildSteps = cacheAfterInstall.get("ci.yml").jobs.build.steps;
+  const cacheIdx = buildSteps.findIndex((step) => step.uses === CACHE_ACTION);
+  const [cacheStep] = buildSteps.splice(cacheIdx, 1);
+  buildSteps.push(cacheStep);
+  assert.throws(() => assertElectronCacheCoverage(cacheAfterInstall), /ci\.yml:build.*preceded by an Electron cache restore/u);
+
+  const missingMacPathOnMultiOs = cloneCi();
+  const unitCache = missingMacPathOnMultiOs
+    .get("ci.yml")
+    .jobs.unit.steps.find((step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes("electron"));
+  unitCache.with.path = "~/.cache/electron";
+  assert.throws(() => assertElectronCacheCoverage(missingMacPathOnMultiOs), /ci\.yml:unit.*~\/Library\/Caches\/electron/u);
+
+  const mismatchedGuard = cloneCi();
+  const iosCache = mismatchedGuard
+    .get("ci.yml")
+    .jobs.ios.steps.find((step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes("electron"));
+  iosCache.if = undefined;
+  assert.throws(() => assertElectronCacheCoverage(mismatchedGuard), /ci\.yml:ios.*condition must match/u);
+
+  const unisolatedContainerKey = cloneCi();
+  const rpmCache = unisolatedContainerKey
+    .get("ci.yml")
+    .jobs["linux-rpm"].steps.find((step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes("electron"));
+  rpmCache.with.key = "electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}";
+  assert.throws(() => assertElectronCacheCoverage(unisolatedContainerKey), /ci\.yml:linux-rpm.*isolate its Electron cache key/u);
 });
 
 const ISSUE_TEMPLATE_DIR = new URL("../.github/ISSUE_TEMPLATE/", import.meta.url);
@@ -614,6 +2701,494 @@ test("GitHub issue forms and chooser config are valid YAML matching GitHub's req
       }
     }
     assert.ok(inputCount > 0, `${name}: issue form must contain at least one non-markdown input`);
+  }
+});
+
+test("CI scripts executed before npm ci run cleanly in an isolated checkout without node_modules", async () => {
+  const { jobs } = parse(await readFile(workflowUrl, "utf8"));
+  const changeNodeScripts = jobs.changes.steps.flatMap((step) =>
+    [...String(step.run ?? "").matchAll(/\bnode\s+(scripts\/[^\s"']+\.mjs)\b/gu)].map((match) => match[1]),
+  );
+  assert.deepEqual(changeNodeScripts, [
+    "scripts/ci-changes.mjs",
+    "scripts/ci-select-tests.mjs",
+  ]);
+  assert.ok(
+    !jobs.changes.steps.some((step) => String(step.run ?? "").includes("npm ci")),
+    "jobs.changes must stay dependency-free for fast changed-area routing",
+  );
+
+  const dependencyFreeJobScripts = new Set();
+  for (const job of Object.values(jobs)) {
+    const steps = job?.steps ?? [];
+    if (steps.some((step) => String(step?.run ?? "").includes("npm ci"))) continue;
+    for (const step of steps) {
+      for (const match of String(step?.run ?? "").matchAll(/\bnode\s+(scripts\/[^\s"']+\.mjs)\b/gu)) {
+        dependencyFreeJobScripts.add(match[1]);
+      }
+    }
+  }
+  assert.ok(dependencyFreeJobScripts.size >= 5);
+
+  const tmpRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-pre-npm-ci-"));
+  const worktreeDir = path.join(tmpRoot, "repo");
+  const githubOutputPath = path.join(tmpRoot, "github-output.txt");
+  const stepSummaryPath = path.join(tmpRoot, "step-summary.md");
+
+  try {
+    const addWorktree = spawnSync("git", ["worktree", "add", "--detach", worktreeDir, "HEAD"], {
+      cwd: PROJECT_ROOT,
+      encoding: "utf8",
+    });
+    assert.equal(addWorktree.status, 0, addWorktree.stderr);
+
+    // Sync working-tree manifests and scripts into the detached worktree so uncommitted changes are tested.
+    await copyFile(path.join(PROJECT_ROOT, "package.json"), path.join(worktreeDir, "package.json"));
+    for (const entry of await readdir(path.join(PROJECT_ROOT, "scripts"), { withFileTypes: true })) {
+      if (!entry.isFile() || !/\.(?:mjs|cjs|js|json)$/u.test(entry.name)) continue;
+      await copyFile(
+        path.join(PROJECT_ROOT, "scripts", entry.name),
+        path.join(worktreeDir, "scripts", entry.name),
+      );
+    }
+
+    assert.equal(existsSync(path.join(tmpRoot, "node_modules")), false);
+    assert.equal(existsSync(path.join(worktreeDir, "node_modules")), false);
+    await writeFile(githubOutputPath, "");
+    await writeFile(stepSummaryPath, "");
+
+    const headSha = spawnSync("git", ["rev-parse", "HEAD"], {
+      cwd: worktreeDir,
+      encoding: "utf8",
+    }).stdout.trim();
+    const parentRes = spawnSync("git", ["rev-parse", "HEAD~1"], {
+      cwd: worktreeDir,
+      encoding: "utf8",
+    });
+    const baseSha = parentRes.status === 0 ? parentRes.stdout.trim() : headSha;
+
+    const env = {
+      ...process.env,
+      NODE_PATH: "",
+      GITHUB_EVENT_NAME: "pull_request",
+      FORCE_FULL: "false",
+      BASE_SHA: baseSha,
+      HEAD_SHA: headSha,
+      GITHUB_OUTPUT: githubOutputPath,
+      GITHUB_STEP_SUMMARY: stepSummaryPath,
+    };
+
+    for (const scriptPath of [...dependencyFreeJobScripts].sort()) {
+      const imported = spawnSync(
+        process.execPath,
+        ["--input-type=module", "-e", "await import(process.env.AIDEN_IMPORT_TARGET);"],
+        {
+          cwd: worktreeDir,
+          env: { ...env, AIDEN_IMPORT_TARGET: `./${scriptPath}` },
+          encoding: "utf8",
+        },
+      );
+      assert.equal(
+        imported.status,
+        0,
+        `Expected ${scriptPath} to import without node_modules:\n${imported.stdout}\n${imported.stderr}`,
+      );
+    }
+
+    for (const command of [
+      ...changeNodeScripts.map((scriptPath) => [scriptPath]),
+      ["scripts/ci-e2e-shards.mjs", "1/3", "--list"],
+    ]) {
+      const result = spawnSync(process.execPath, command, {
+        cwd: worktreeDir,
+        env,
+        encoding: "utf8",
+      });
+      assert.equal(
+        result.status,
+        0,
+        `Expected node ${command.join(" ")} to succeed without node_modules:\n${result.stdout}\n${result.stderr}`,
+      );
+    }
+
+    const selection = JSON.parse(
+      await readFile(path.join(worktreeDir, "ci-test-selection.json"), "utf8"),
+    );
+    assert.ok(isPlainObject(selection.unit));
+    assert.ok(isPlainObject(selection.e2e));
+    assert.ok(isPlainObject(selection.macE2E));
+    const githubOutput = await readFile(githubOutputPath, "utf8");
+    assert.match(githubOutput, /^desktop=(?:true|false)$/mu);
+    assert.match(githubOutput, /^mac_e2e=(?:true|false)$/mu);
+  } finally {
+    spawnSync("git", ["worktree", "remove", "--force", worktreeDir], {
+      cwd: PROJECT_ROOT,
+      encoding: "utf8",
+    });
+    await rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+function findStandaloneShellNegations(source) {
+  const rawLines = source.split("\n");
+  const filtered = [];
+  let heredocEnd = null;
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    if (heredocEnd !== null) {
+      if (line.trim() === heredocEnd) heredocEnd = null;
+      filtered.push("");
+      continue;
+    }
+    const strippedQuotes = line
+      .replace(/<<(-?\s*)['"]([A-Za-z_][A-Za-z0-9_]*)['"]/gu, "<<$1$2")
+      .replace(/'[^']*'/gu, "''")
+      .replace(/"(?:\\.|[^"\\])*"/gu, '""')
+      .replace(/(?:^|\s)#.*$/u, "");
+    const heredocMatch = strippedQuotes.match(/<<-?\s*([A-Za-z_][A-Za-z0-9_]*)/u);
+    if (heredocMatch) heredocEnd = heredocMatch[1];
+    filtered.push(line);
+  }
+
+  let masked = filtered.join("\n");
+  masked = masked.replace(/\\\n/gu, " ");
+  masked = masked.replace(/'[^']*'/gu, (match) => "''" + "\n".repeat(match.split("\n").length - 1));
+  masked = masked.replace(/"(?:\\.|[^"\\])*"/gu, (match) => '""' + "\n".repeat(match.split("\n").length - 1));
+
+  const offenders = [];
+  for (const [index, rawLine] of masked.split("\n").entries()) {
+    let line = rawLine.replace(/\[\[[^\n]*?\]\]/gu, "[[ ]]").replace(/(?:^|\s)#.*$/u, "").trim();
+    while (/^(?:then|do|else|\{)\b\s*;?/u.test(line)) {
+      line = line.replace(/^(?:then|do|else|\{)\b\s*;?/u, "").trim();
+    }
+    if (/^(?:if|elif|while|until)\b/u.test(line)) {
+      const branch = line.match(/;\s*(?:then|do)\b(.*)$/u);
+      if (!branch) continue;
+      line = branch[1].trim();
+    }
+    if (/(?:^|[;&|]+)\s*!(?:\s|\(|$)/u.test(line)) {
+      offenders.push(index + 1);
+    }
+  }
+  return offenders;
+}
+
+async function listFilesWithSuffix(dirUrl, suffix) {
+  const results = [];
+  const entries = await readdir(dirUrl, { withFileTypes: true });
+  for (const entry of entries) {
+    const childUrl = new URL(`${entry.name}${entry.isDirectory() ? "/" : ""}`, dirUrl);
+    if (entry.isDirectory()) {
+      results.push(...(await listFilesWithSuffix(childUrl, suffix)));
+    } else if (entry.name.endsWith(suffix)) {
+      results.push(childUrl);
+    }
+  }
+  return results;
+}
+
+function assertNoStandaloneNegationsInRepoSources({ workflows, shellScripts }) {
+  const violations = [];
+  for (const [workflowName, raw] of workflows) {
+    const doc = parse(raw);
+    for (const [jobName, job] of Object.entries(doc.jobs ?? {})) {
+      for (const [stepIndex, step] of (job.steps ?? []).entries()) {
+        if (typeof step.run !== "string") continue;
+        const lines = findStandaloneShellNegations(step.run);
+        if (lines.length > 0) {
+          violations.push(`${workflowName}:${jobName}:${step.name ?? stepIndex}:L${lines.join(",L")}`);
+        }
+      }
+    }
+  }
+  for (const [scriptName, raw] of shellScripts) {
+    const lines = findStandaloneShellNegations(raw);
+    if (lines.length > 0) {
+      violations.push(`${scriptName}:L${lines.join(",L")}`);
+    }
+  }
+  assert.deepEqual(violations, []);
+}
+
+test("workflows and repository shell scripts contain zero standalone ! commands under set -e", async () => {
+  const workflowsDir = new URL("../.github/workflows/", import.meta.url);
+  const workflowEntries = (await readdir(workflowsDir)).filter((name) => /\.ya?ml$/u.test(name)).sort();
+  const workflows = await Promise.all(
+    workflowEntries.map(async (name) => [name, await readFile(new URL(name, workflowsDir), "utf8")]),
+  );
+
+  const scriptsDir = new URL("../scripts/", import.meta.url);
+  const scriptUrls = await listFilesWithSuffix(scriptsDir, ".sh");
+  const repoRoot = fileURLToPath(new URL("../", import.meta.url));
+  const shellScripts = await Promise.all(
+    scriptUrls.map(async (url) => [path.relative(repoRoot, fileURLToPath(url)), await readFile(url, "utf8")]),
+  );
+
+  assertNoStandaloneNegationsInRepoSources({ workflows, shellScripts });
+
+  for (const mutatedLine of [
+    '! ldd "/opt/Aiden Agent/aiden-agent" | grep -q "not found"',
+    '! getent passwd "$user" >/dev/null',
+    "! semodule -l | grep -q aiden_ipc_probe",
+    "! grep -q 'invalid context' \"$evidence/runcon.txt\"",
+    "echo ready && ! false",
+  ]) {
+    assert.throws(() =>
+      assertNoStandaloneNegationsInRepoSources({
+        workflows,
+        shellScripts: [["mutated.sh", `set -euo pipefail\n${mutatedLine}\n`]],
+      }),
+    );
+    assert.throws(() =>
+      assertNoStandaloneNegationsInRepoSources({
+        workflows: [["mutated.yml", `jobs:\n  linux:\n    steps:\n      - name: Check\n        run: |\n          set -euo pipefail\n          ${mutatedLine}\n`]],
+        shellScripts: [],
+      }),
+    );
+  }
+});
+
+test("all four Linux packaging jobs verify aiden-agent and all 8 native ELF helpers fail-closed", async () => {
+  const [ciRaw, releaseRaw, installersRaw] = await Promise.all([
+    readFile(workflowUrl, "utf8"),
+    readFile(releaseWorkflowUrl, "utf8"),
+    readFile(linuxInstallersWorkflowUrl, "utf8"),
+  ]);
+  const ciJobs = parse(ciRaw).jobs;
+  const releaseJobs = parse(releaseRaw).jobs;
+  const installerJobs = parse(installersRaw).jobs;
+
+  const targets = [
+    ["ci.yml:linux", ciJobs.linux.steps.find((s) => s.name === "Build, install, and verify Linux distributions")?.run],
+    ["ci.yml:linux-rpm", ciJobs["linux-rpm"].steps.find((s) => s.name === "Install and verify baseline-verified RPM package")?.run],
+    ["release.yml:linux-release", releaseJobs["linux-release"].steps.find((s) => s.name === "Build and verify Linux distributions")?.run],
+    ["linux-installers.yml:build", installerJobs.build.steps.find((s) => s.name === "Build and verify Linux installers")?.run],
+  ];
+
+  const expectedBinaries = [
+    "/opt/Aiden Agent/aiden-agent",
+    ...REQUIRED_HELPERS.map((helper) => `/opt/Aiden Agent/Helpers/${helper}`),
+  ];
+  assert.equal(expectedBinaries.length, 9);
+
+  for (const [label, runScript] of targets) {
+    assert.equal(typeof runScript, "string", `${label}: missing packaging verification step`);
+    assert.doesNotMatch(runScript, /aiden-package-install/u, `${label}: must exclude root shell script from ELF ldd checks`);
+    const loopMatch = runScript.match(/for binary in[\s\S]*?\bdone\b/u);
+    assert.ok(loopMatch, `${label}: missing fail-closed ldd loop`);
+    const loopSource = loopMatch[0];
+    for (const binaryPath of expectedBinaries) {
+      assert.ok(loopSource.includes(`"${binaryPath}"`), `${label}: missing ldd target ${binaryPath}`);
+    }
+
+    const tempRoot = await mkdtemp(path.join(os.tmpdir(), "linux-ldd-guard-"));
+    try {
+      const binDir = path.join(tempRoot, "bin");
+      const installRoot = path.join(tempRoot, "opt/Aiden Agent");
+      await mkdir(binDir, { recursive: true });
+      await mkdir(path.join(installRoot, "Helpers"), { recursive: true });
+      const logFile = path.join(tempRoot, "ldd-calls.log");
+      await writeFile(
+        path.join(binDir, "ldd"),
+        [
+          "#!/usr/bin/env bash",
+          'printf "%s\\n" "$1" >> "$MOCK_LDD_LOG"',
+          'if [[ -n "${MOCK_LDD_FAIL_TARGET:-}" && "$1" == *"$MOCK_LDD_FAIL_TARGET" ]]; then',
+          '  echo "ldd: error: cannot read header" >&2',
+          '  exit "${MOCK_LDD_EXIT:-1}"',
+          "fi",
+          'if [[ -n "${MOCK_LDD_MISSING_TARGET:-}" && "$1" == *"$MOCK_LDD_MISSING_TARGET" ]]; then',
+          '  echo "\tlibmissing.so.1 => not found"',
+          "  exit 0",
+          "fi",
+          'echo "\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f)"',
+        ].join("\n") + "\n",
+        { mode: 0o755 },
+      );
+
+      const harnessPath = path.join(tempRoot, "check-ldd.sh");
+      await writeFile(
+        harnessPath,
+        `#!/usr/bin/env bash\nset -euo pipefail\n${loopSource.replaceAll("/opt/Aiden Agent", installRoot)}\n`,
+        { mode: 0o755 },
+      );
+
+      const runHarness = (extraEnv = {}) =>
+        spawnSync("bash", [harnessPath], {
+          encoding: "utf8",
+          env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, MOCK_LDD_LOG: logFile, ...extraEnv },
+        });
+
+      const okRun = runHarness();
+      assert.equal(okRun.status, 0, `${label}: ${okRun.stderr}`);
+      const loggedTargets = (await readFile(logFile, "utf8")).trim().split("\n");
+      assert.deepEqual(
+        loggedTargets,
+        expectedBinaries.map((target) => target.replace("/opt/Aiden Agent", installRoot)),
+        `${label}: must check main binary and all 8 ELF helpers`,
+      );
+
+      for (const missingTarget of ["aiden-agent", "Helpers/aiden-subagent-shell-runner"]) {
+        const missingRun = runHarness({ MOCK_LDD_MISSING_TARGET: missingTarget });
+        assert.equal(missingRun.status, 1, `${label} missing library on ${missingTarget}`);
+        assert.match(missingRun.stderr, /libmissing\.so\.1 => not found/u);
+      }
+
+      for (const exitCode of ["1", "2"]) {
+        const errorRun = runHarness({
+          MOCK_LDD_FAIL_TARGET: "Helpers/aiden-secret-service-authority",
+          MOCK_LDD_EXIT: exitCode,
+        });
+        assert.equal(errorRun.status, 1, `${label} ldd exit ${exitCode}`);
+      }
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  }
+});
+
+test("iOS failure summary steps fail closed without || true while skipping absent bundles", async () => {
+  const { jobs } = parse(await readFile(workflowUrl, "utf8"));
+  for (const jobName of ["ios", "ios-27"]) {
+    const step = jobs[jobName].steps.find((entry) => entry.name === "Print failed iOS simulator test messages");
+    assert.ok(step, `${jobName}: missing simulator failure message step`);
+    assert.equal(step.shell, "bash");
+    assert.match(step.run, /^\s*set -euo pipefail$/mu, `${jobName}: must set -euo pipefail`);
+    assert.match(step.run, /\[\[ -d "\$path" \]\] \|\| continue/u, `${jobName}: must skip missing xcresult bundles`);
+    assert.doesNotMatch(step.run, /\|\|\s*true\b/u, `${jobName}: must not mask xcrun/python failures with || true`);
+
+    const tempRoot = await mkdtemp(path.join(os.tmpdir(), `ios-xcresult-${jobName}-`));
+    try {
+      const binDir = path.join(tempRoot, "bin");
+      const bundlesDir = path.join(tempRoot, "bundles");
+      await mkdir(binDir, { recursive: true });
+      await mkdir(bundlesDir, { recursive: true });
+      await writeFile(
+        path.join(binDir, "xcrun"),
+        [
+          "#!/usr/bin/env bash",
+          'if [[ "${MOCK_XCRUN_EXIT:-0}" != "0" ]]; then exit "$MOCK_XCRUN_EXIT"; fi',
+          'printf "%s\\n" "${MOCK_XCRUN_STDOUT:-}"',
+        ].join("\n") + "\n",
+        { mode: 0o755 },
+      );
+
+      const scriptPath = path.join(tempRoot, "print-ios-failures.sh");
+      await writeFile(scriptPath, step.run.replaceAll("${{ runner.temp }}", bundlesDir), { mode: 0o755 });
+      const runStep = (extraEnv = {}) =>
+        spawnSync("bash", [scriptPath], {
+          encoding: "utf8",
+          env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, ...extraEnv },
+        });
+
+      assert.equal(runStep({ MOCK_XCRUN_EXIT: "9" }).status, 0, `${jobName}: missing bundles must continue cleanly`);
+
+      await mkdir(path.join(bundlesDir, "AidenOnTheGoSimulator.xcresult"));
+      const valid = runStep({
+        MOCK_XCRUN_STDOUT: JSON.stringify({
+          testFailures: [{ testName: "AidenTests.testExample", failureText: "Expected 1\nGot 2" }],
+        }),
+      });
+      assert.equal(valid.status, 0, valid.stderr);
+      assert.match(valid.stdout, /^::error title=AidenTests\.testExample::Expected 1 Got 2$/mu);
+
+      assert.notEqual(runStep({ MOCK_XCRUN_EXIT: "1" }).status, 0, `${jobName}: xcrun error must fail step`);
+      assert.notEqual(runStep({ MOCK_XCRUN_STDOUT: "not-json" }).status, 0, `${jobName}: invalid JSON must fail step`);
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  }
+});
+
+function assertFailureReceiptWorkflowPolicy({ ciWorkflow, releaseWorkflow }) {
+  for (const [workflowName, raw] of [
+    ["ci.yml", ciWorkflow],
+    ["release.yml", releaseWorkflow],
+  ]) {
+    const doc = parse(raw);
+    let receiptCommands = 0;
+    for (const [jobName, job] of Object.entries(doc.jobs ?? {})) {
+      for (const step of job.steps ?? []) {
+        if (typeof step.run !== "string") continue;
+        if (!/diagnostics:failure-receipt|write-diagnostic-failure-receipt\.mjs/u.test(step.run)) continue;
+        receiptCommands += 1;
+        const match = step.run
+          .trim()
+          .match(
+            /^(?:npm run diagnostics:failure-receipt --|node scripts\/write-diagnostic-failure-receipt\.mjs)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)$/u,
+          );
+        assert.ok(match, `${workflowName}:${jobName}:${step.name} must pass exactly 4 receipt arguments`);
+        const detailsArg = match[4];
+        assert.ok(
+          detailsArg === "--no-details" || detailsArg.endsWith("safe-test-details.json"),
+          `${workflowName}:${jobName}:${step.name} must pass safe-test-details.json or --no-details`,
+        );
+      }
+    }
+    assert.ok(receiptCommands >= 1, `${workflowName} must build sanitized failure receipts`);
+  }
+
+  const releaseSteps = parse(releaseWorkflow).jobs.release.steps;
+  const e2eStep = releaseSteps.find((step) => step.name === "Run deterministic Electron E2E gate");
+  const diagStep = releaseSteps.find((step) => step.name === "Verify production-profile diagnostics support workflow");
+  assert.ok(e2eStep?.id, "release.yml E2E gate must declare a step id");
+  assert.ok(diagStep?.id, "release.yml production diagnostics E2E gate must declare a step id");
+
+  const expectedOutcomeGate = `(steps.${e2eStep.id}.outcome == 'failure' || steps.${diagStep.id}.outcome == 'failure')`;
+  for (const stepName of ["Build sanitized E2E failure receipt", "Upload sanitized E2E failure receipt"]) {
+    const step = releaseSteps.find((entry) => entry.name === stepName);
+    assert.ok(step?.if, `release.yml ${stepName} must have an if condition`);
+    assert.ok(
+      step.if.includes("failure()") &&
+        step.if.includes("steps.version.outputs.publish == 'true'") &&
+        step.if.includes(expectedOutcomeGate),
+      `release.yml ${stepName} must gate on E2E step failure outcomes`,
+    );
+  }
+}
+
+test("workflow failure receipts require explicit details argument and gate release receipts on E2E outcomes", async () => {
+  const [ciWorkflow, releaseWorkflow] = await Promise.all([
+    readFile(workflowUrl, "utf8"),
+    readFile(releaseWorkflowUrl, "utf8"),
+  ]);
+  assertFailureReceiptWorkflowPolicy({ ciWorkflow, releaseWorkflow });
+
+  for (const [name, mutateCi, mutateRelease] of [
+    [
+      "3-argument ci receipt call",
+      (s) => s.replace("electron-e2e test-failed test-results/safe-test-details.json", "electron-e2e test-failed"),
+      (s) => s,
+    ],
+    [
+      "3-argument release receipt call",
+      (s) => s,
+      (s) => s.replace("electron-e2e test-failed test-results/safe-test-details.json", "electron-e2e test-failed"),
+    ],
+    [
+      "missing release E2E step id",
+      (s) => s,
+      (s) => s.replace("        id: e2e\n", ""),
+    ],
+    [
+      "ungated release receipt upload",
+      (s) => s,
+      (s) =>
+        s.replace(
+          "- name: Upload sanitized E2E failure receipt\n        if: ${{ failure() && steps.version.outputs.publish == 'true' && (steps.e2e.outcome == 'failure' || steps.e2e_diagnostics.outcome == 'failure') }}",
+          "- name: Upload sanitized E2E failure receipt\n        if: ${{ failure() && steps.version.outputs.publish == 'true' }}",
+        ),
+    ],
+  ]) {
+    assert.throws(
+      () =>
+        assertFailureReceiptWorkflowPolicy({
+          ciWorkflow: mutateCi(ciWorkflow),
+          releaseWorkflow: mutateRelease(releaseWorkflow),
+        }),
+      undefined,
+      name,
+    );
   }
 });
 

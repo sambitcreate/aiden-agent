@@ -43,6 +43,28 @@ Chats started from the Floating Quick Chat starter (`⌘⇧Space` on macOS, `Ctr
 - Choose **Save** to promote a Temporary chat into **Chats** as a durable No workspace chat.
 - Choose **Attach to workspace…** on any Temporary or No workspace chat (from the Quick Chat mini-modal or the main window's top bar) to move the conversation in-place into a project workspace folder. If files were created in the private scratch folder, Aiden prompts whether to copy them into the workspace (or leave them behind) before continuing with a clean workspace context boundary.
 
+## Moving a chat to another workspace
+
+**Move to workspace…** moves a chat, with its whole conversation, to another workspace or to **No workspace**. Find it in the workspace chip's menu beside the chat title, in the command palette, and in the missing-folder notice above the composer. A workspace without a folder has no chip menu, so use the command palette there. It is offered for ordinary chats; Bot, Assistant and Design Studio conversations stay where they are.
+
+- The chat keeps its title, history, model, links to chats it started, and its place in the Inbox. Future replies work in the new folder, and the model is told that earlier file paths came from the previous one.
+- Files stay where they are. Nothing is copied or deleted in the old folder.
+- Moving to No workspace gives the chat a new, empty private folder of its own.
+- Facts the chat saved to memory stay with the workspace it saved them in. Only that workspace's search index of the conversation is dropped; the chat is indexed again where it runs next. A No workspace chat attaching to a project clears the facts it saved to the shared No workspace memory, as attaching always has.
+- Scheduled tasks stay in their workspace. A task that posted into the chat carries on in its own chat there, as it does when a chat is deleted, and a task whose own chat was moved starts a new one there on its next run.
+- Like any change of workspace, a move is offered only once the chat's reply has finished and any open file in the editor is saved.
+
+Moves are a desktop action. Phones show the chat in its new place once it moves.
+
+## When a workspace folder goes missing
+
+If a workspace's folder is moved, renamed or deleted, or its drive isn't connected, the chat says so above the composer and refuses to send until it is fixed. The notice offers:
+
+- **Change folder…** opens the folder picker and points the workspace at the folder you choose (for example where you moved the project). The workspace keeps its chats, settings, access level, memory and scheduled tasks, and every chat in it continues there. Its memory moves with it; if the memory can't be moved right away (for example while the Aiden server is writing to it), Aiden finishes the move the next time it starts. It is offered only while the old folder is missing, never for a folder another workspace already uses, and not for Aiden's own folders (No workspace chats and Aiden-managed worktrees, which have **Restore worktree** instead).
+- **Move chat…** moves just this chat to another workspace or to No workspace, as above.
+- **Continue in a new chat** copies the conversation into a new chat in another workspace; this chat stays as it is.
+- **Check again** looks again after you put the folder back yourself.
+
 ## Deleting
 
 Deleting a No workspace chat moves its folder to the Trash (an empty folder is simply removed). Startup also clears away hidden folders left without a chat. A new chat that was still aimed at the deleted chat's folder (a fork of it, or the new chat that opens after the delete) stays under Chats and gets a folder of its own when you send it.
@@ -55,4 +77,4 @@ Every install used to have a folderless workspace called "Workspace" whose chats
 
 Desktop (macOS and Linux), and Aiden On The Go for iPhone and Android paired to a desktop on contract revision 51.
 
-On a phone, the sidebar shows the same one **Chats** group, and **New Chat** offers **No Workspace** first, above New Workspace and Existing Workspace. A chat started there runs on the desktop in a hidden folder of its own: the phone aims it at the home folder, and the desktop gives it a fresh folder when the home already holds a chat. On iPhone, touch and hold a chat under **Chats** to delete it, since those chats have no workspace page of their own (Android has no chat delete yet). Hidden folders never appear in a phone's workspace list or pickers; on iPhone, a scheduled task that already runs in one still shows it while you edit the task, as on the desktop. A desktop whose old default workspace already had a folder shows **No Workspace** on phones once its first No workspace chat is started on the desktop. A phone paired to an older desktop, or to the CLI (which has no No workspace chats), offers nothing new; an older phone keeps listing each hidden workspace by its name, **No workspace**.
+On a phone, the sidebar shows the same one **Chats** group. On Android, **New Chat** offers **No Workspace** first, above New Workspace and Existing Workspace. On iPhone, the New chat sheet offers **Just chat** first, above the computer's latest workspaces, All workspaces, New workspace and Scratch; a computer without a No workspace home leaves Just chat out, and a start that reaches one anyway says so instead of starting nothing. A chat started there runs on the desktop in a hidden folder of its own: the phone aims it at the home folder, and the desktop gives it a fresh folder when the home already holds a chat. On iPhone, touch and hold a chat under **Chats** to delete it, since those chats have no workspace page of their own (Android has no chat delete yet). Hidden folders never appear in a phone's workspace list or pickers; on iPhone, a scheduled task that already runs in one still shows it while you edit the task, as on the desktop. A desktop whose old default workspace already had a folder shows **No Workspace** on phones once its first No workspace chat is started on the desktop. A phone paired to an older desktop, or to the CLI (which has no No workspace chats), offers nothing new; an older phone keeps listing each hidden workspace by its name, **No workspace**.

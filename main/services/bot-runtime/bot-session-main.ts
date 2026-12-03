@@ -133,7 +133,7 @@ import { createBotMemoryReview, type BotMemoryAdmission } from "../bot-memory/re
 import { BOT_MEMORY_TOOL_NAME, botMemoryToolEntry, withBotMemoryIngress } from "../bot-memory/tool.js";
 import { BOT_RECALL_TOOL_NAME, botRecallToolEntry } from "../bot-memory/recall.js";
 
-import { createBotLiveProjection, type BotLiveProjection } from "./live-projection.js";
+import { createBotLiveProjection, projectNewestBotTurnEntries, type BotLiveProjection } from "./live-projection.js";
 import { botIngressAllowsTool, botIngressRefusal, botTurnAttended } from "./bot-tool-policy.js";
 import { botSubagentReplyClocks } from "./bot-subagent-reply-clocks.js";
 
@@ -833,6 +833,8 @@ async function stopLegacyChatWork(botId: string): Promise<void> {
 const afterBotPaused = runBotPauseSteps(
   [
     { run: stopLegacyChatWork },
+    // The chats it started in the person's workspaces stop with it (docs/bots-start-chats.md).
+    { run: async (botId) => (await import("../chat-orchestration/child-chats-main.js")).botStopped(botId) },
     // The Bot's computer starts stopping now, after its run, and a start still
     // waiting for a slot gives up. A graceful stop can take half a minute, so
     // the pause answers without waiting for it.
@@ -1009,6 +1011,14 @@ const stopBotAttention = wireBotAttention({
 // back to the work, and "Picking up where it left off". Remote projectors
 // listen to the same emitter (`aiden-remote-service-main.ts`).
 wireBotLiveTurnIntents({ intents: botTurnIntents, projection: botLiveProjection });
+// The person's Stop, from any surface, stops the chats the Bot started too (docs/bots-start-chats.md).
+// The watchdog's stop of a stalled run announces nothing, so it leaves them running.
+botTurnIntents.onIntent((botId, intent) => {
+  if (intent !== "stopping") return;
+  void import("../chat-orchestration/child-chats-main.js")
+    .then(({ botStopped }) => botStopped(botId))
+    .catch((error: unknown) => logger.warn("bots", `Bot ${botId}'s started chats could not be stopped.`, error));
+});
 
 // Stuck-run watchdog (spec §5 S4). Progress is any live event for the running
 // turn (a new entry, streamed text, an activity change); the run's start counts
@@ -1019,6 +1029,8 @@ interface WatchedRun {
   quiet: boolean | null;
   /** The person's messages waiting behind this turn; a stop would withdraw them. */
   queued: number;
+  /** The progress watch never started, so `at` can't advance: never stop this run as stalled. */
+  unobserved?: boolean;
   unsubscribe?: () => void;
 }
 const watchedRuns = new Map<string, WatchedRun>();
@@ -1055,19 +1067,20 @@ function watchRun(botId: string, state: BotSessionState): void {
     })
     .catch(() => undefined);
   void botLiveProjection()
-    .subscribe(botId, {
-      send: (event) => {
-        run.at = Date.now();
-        if (event.type === "queued") run.queued = event.queued.length;
-        if (event.type === "snapshot") run.queued = event.snapshot.queued.length;
-      },
+    .observeRun(botId, ({ queued }) => {
+      run.at = Date.now();
+      run.queued = queued;
     })
-    .then((subscription) => {
-      run.queued = subscription.snapshot.queued.length;
-      if (watchedRuns.get(botId) === run) run.unsubscribe = () => subscription.unsubscribe();
-      else subscription.unsubscribe();
+    .then((observation) => {
+      run.queued = observation.queued;
+      if (watchedRuns.get(botId) === run) run.unsubscribe = () => observation.unsubscribe();
+      else observation.unsubscribe();
     })
-    .catch((error: unknown) => logger.warn("bots", `Bot ${botId} run watch did not start.`, error));
+    .catch((error: unknown) => {
+      // Without the watch, `at` never advances and a healthy run would look stuck.
+      run.unobserved = true;
+      logger.warn("bots", `Bot ${botId} run watch did not start.`, error);
+    });
 }
 stateListeners.add(watchRun);
 
@@ -1077,6 +1090,8 @@ const runWatchdog = createBotRunWatchdog({
   // Unknown until the request id is read; an unknown run is never stopped.
   runKind: (botId) => {
     const run = watchedRuns.get(botId);
+    // A run whose progress can't be seen is unknown, and an unknown run is never stopped.
+    if (run?.unobserved) return null;
     // A routine with the person's messages waiting is left running, never stopped.
     if (run?.quiet === true) return run.queued > 0 ? "attended" : "routine";
     return run?.quiet === false ? "attended" : null;
@@ -1107,18 +1122,15 @@ const runWatchdog = createBotRunWatchdog({
 });
 
 /**
- * The claim check on a Bot's newest turn, read from its projected transcript.
- * Connector tools are told by the Bot's real MCP tool names.
+ * The claim check on a Bot's newest turn, read from its bounded descending
+ * turn slice. Connector tools are told by the Bot's real MCP tool names.
  */
 export async function botTurnClaims(botId: string): Promise<{ stepIds: string[]; toolNames: string[] } | undefined> {
-  const subscription = await botLiveProjection().subscribe(botId, { send: () => undefined });
-  try {
-    const connectors = toolSources.mcpToolNames(botId);
-    const result = checkBotTurnClaims(subscription.snapshot.entries, { isConnectorTool: (name) => connectors.has(name) });
-    return result ? { stepIds: result.claimCheck.stepIds, toolNames: result.toolNames } : undefined;
-  } finally {
-    subscription.unsubscribe();
-  }
+  const conversation = await (await botSessionRuntime()).conversation(botId);
+  const entries = await projectNewestBotTurnEntries(conversation);
+  const connectors = toolSources.mcpToolNames(botId);
+  const result = checkBotTurnClaims(entries, { isConnectorTool: (name) => connectors.has(name) });
+  return result ? { stepIds: result.claimCheck.stepIds, toolNames: result.toolNames } : undefined;
 }
 
 /** Keep waiting on a stuck-run card: another full window before asking again. */
@@ -1195,7 +1207,7 @@ export function botSessionRuntime(): Promise<BotSessionRuntime> {
     onUnpaused: afterBotUnpaused,
     hasPeerSource: async (botId,requestIds)=>(await import("../bot-peers/host-main.js")).botPeerHost.hasSource(botId,requestIds),
     onSourceStop: async (botId, requestIds) => { const peers = await import("../bot-peers/host-main.js"); const owned = await peers.botPeerHost.stopSource(botId,requestIds); peers.wakeBotPeers(); return owned; },
-    beforeDelete: async (botId) => { await (await import("../bot-peers/host-main.js")).botPeerHost.forgetBot(botId); await botRoutineModels.forgetBot(botId); await (await import("../bot-open-work/service-main.js")).botOpenWork.forgetBot(botId); },
+    beforeDelete: async (botId) => { await (await import("../bot-peers/host-main.js")).botPeerHost.forgetBot(botId); await botRoutineModels.forgetBot(botId); await (await import("../bot-open-work/service-main.js")).botOpenWork.forgetBot(botId); await (await import("../bot-routine-events/sources-main.js")).botUrlWatchAuthority.forgetBot(botId); },
     deleteEffects: [
       // Open chats of the deleted Bot stop receiving its live view.
       async (botId) => liveProjection?.close(botId),
@@ -1224,6 +1236,9 @@ export function botSessionRuntime(): Promise<BotSessionRuntime> {
       // Its computer stops and its VM is deleted before its home (the shared folder) goes.
       async (botId) => (await import("../bot-computers/bot-computers-main.js")).deleteBotComputer(botId),
       (botId) => dismissals.forgetBot(botId),
+      // The workspaces it could start chats in, and the chats it started, which stop and stay (docs/bots-start-chats.md).
+      async (botId) => (await import("../bot-workspace-chats/places-main.js")).botChatPlaces.forget(botId),
+      async (botId) => (await import("../chat-orchestration/child-chats-main.js")).stopDeletedBotChats(botId),
       unbindTelegram,
       eraseBotData,
     ],
@@ -1308,3 +1323,6 @@ export async function shutdownBotSessionRuntime(): Promise<void> {
 }
 
 export { BOT_NOTICE_ENTRY_KIND };
+
+import { registerLoadedSubsystem } from "../../loaded-subsystems.js";
+registerLoadedSubsystem("botSessionRuntime", { shutdownBotSessionRuntime });

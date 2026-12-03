@@ -1,11 +1,11 @@
 import { registerBotPendingChangeCleanup } from "./bot-pending-changes.js";
 import { registerBotAccessRequestHandlers } from "./bot-access-requests.js";
 import { registerBotPlanHandlers } from "./bot-plans.js";
-import { registerBotAllowedHandlers, registerBotApprovalDecisionHandler } from "./bot-allowed.js";
+import { registerBotApprovalDecisionHandler } from "./bot-approvals.js";
 import { botPlans } from "../services/bot-plans/plans-main.js";
 import { answerBotAccessRequest } from "../services/bot-runtime/bot-access-requests-main.js";
 import { publicBotApprovalPrompt } from "../services/bot-runtime/bot-approvals.js";
-import { BrowserWindow, ipcMain, logger, powerMonitor } from "../platform.js";
+import { BrowserWindow, handleIpc, ipcMain, logger, powerMonitor } from "../platform.js";
 import { setBotChatInFrontProbe } from "../services/bot-delivery/in-front.js";
 import { chatStore } from "../services/chat-store.js";
 import { botApplicationService } from "../services/bot-application-service-main.js";
@@ -18,11 +18,9 @@ import { registerBotTelegramHandlers } from "./bot-telegram.js";
 import { botMutationGate } from "../services/bot-mutation-gate.js";
 import { createMainBotAvatarApplicationAdapter } from "../services/bot-avatar-store-main.js";
 import { projectBotAvatarForRenderer } from "../services/bot-avatar-renderer-projection.js";
-import { getAidenRemoteRuntime } from "../services/aiden-remote-service-main.js";
 import {
   botLiveProjection,
   botSessionRuntime,
-  botAllowList,
   dismissBotConnection,
   grantBotConnection,
 } from "../services/bot-runtime/bot-session-main.js";
@@ -79,8 +77,14 @@ import {
   parseBotSettingsChangeResponse,
 } from "./bot-params.js";
 
+/** Remote Access is loaded on first use so the bots IPC group stays light on a cold launch. */
+async function desktopInstanceId(): Promise<string> {
+  const { getAidenRemoteRuntime } = await import("../services/aiden-remote-service-main.js");
+  return (await (await getAidenRemoteRuntime()).state.snapshot()).instanceId;
+}
+
 async function desktopAvatarAdapter() {
-  const instanceId = (await (await getAidenRemoteRuntime()).state.snapshot()).instanceId;
+  const instanceId = await desktopInstanceId();
   return createMainBotAvatarApplicationAdapter(instanceId);
 }
 
@@ -124,7 +128,7 @@ const BOT_CHAT_AWAY_IDLE_SECONDS = 120;
 export function registerBotHandlers(): void {
   // A bubble overlay may reach only the Bots it has heads for; other windows are unaffected.
   const handle = guardBotBubbleOverlayHandlers<Electron.IpcMainInvokeEvent>(
-    (channel, handler) => ipcMain.handle(channel, handler),
+    handleIpc,
     botBubbleOverlayAccess((waitId) => botApprovals.pending().find((prompt) => prompt.waitId === waitId)?.botId ?? null),
   );
   const desktopAudienceId = BOT_DESKTOP_AUDIENCE_ID;
@@ -137,7 +141,6 @@ export function registerBotHandlers(): void {
         event,
         () => new Error("Bot access notice requires the active application document."),
       ),
-    telegramProfiles: () => telegramService.listProfiles(),
     warn: (message, error) => logger.warn("bots", message, error),
   });
   // Bots are deleted, never archived; a legacy include-archived flag is ignored.
@@ -147,7 +150,7 @@ export function registerBotHandlers(): void {
   );
   handle("bots:getCanonicalPhoto", async (_event, id: unknown) => {
     const botId = parseBotId(id);
-    const instanceId = (await (await getAidenRemoteRuntime()).state.snapshot()).instanceId;
+    const instanceId = await desktopInstanceId();
     return projectBotAvatarForRenderer(botId, {
       bots: botApplicationService,
       avatar: createMainBotAvatarApplicationAdapter(instanceId),
@@ -265,13 +268,6 @@ export function registerBotHandlers(): void {
   setBotChatInFrontProbe((botId) => botLive.shownInFront(botId));
   // Bot tool approvals: any desktop window may answer; the first answer wins.
   registerBotApprovalDecisionHandler({ handle: (channel, handler) => handle(channel, handler), approvals: botApprovals });
-  registerBotAllowedHandlers({
-    handle: (channel, handler) => handle(channel, handler),
-    allowed: botAllowList,
-    onChange: listener => botAllowList.onChange(listener),
-    botExists: botExistsIn(botApplicationService),
-    broadcast: (channel, payload) => ipcMain.broadcast(channel, payload),
-  });
   handle("bots:pendingApprovals", async (_event, id: unknown) => botApprovals.pending(parseBotId(id)).map(publicBotApprovalPrompt));
   // Bot quick-reply questions: any desktop window may answer; the first answer wins.
   registerBotQuestionHandlers({ handle: (channel, handler) => handle(channel, handler), questions: botQuestions });

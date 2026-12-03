@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/clonefile.h>
 #include <sys/file.h>
+#include <sys/param.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/xattr.h>
@@ -25,7 +26,6 @@
 #define MAX_FILE_BYTES (256U * 1024U * 1024U)
 #define MAX_EDITOR_BYTES 1500000U
 #define BUFFER_BYTES (64U * 1024U)
-#define INFLIGHT_SUFFIX ".aiden-restore-inflight"
 
 static int fail(const char *reason) {
   fprintf(stderr, "%s\n", reason);
@@ -92,6 +92,30 @@ static int open_root(const char *path, uint64_t device, uint64_t inode) {
   return fd;
 }
 
+static int is_git_segment_len(const char *part, size_t size) {
+  return size == 4 && part[0] == '.' &&
+         (part[1] == 'g' || part[1] == 'G') &&
+         (part[2] == 'i' || part[2] == 'I') &&
+         (part[3] == 't' || part[3] == 'T');
+}
+
+static int is_git_segment(const char *name) {
+  return is_git_segment_len(name, strlen(name));
+}
+
+static int path_has_git_segment(const char *value) {
+  if (value == NULL) return 0;
+  const char *part = value;
+  for (const char *cursor = value;; cursor++) {
+    if (*cursor == '/' || *cursor == '\\' || *cursor == '\0') {
+      if (is_git_segment_len(part, (size_t)(cursor - part))) return 1;
+      if (*cursor == '\0') break;
+      part = cursor + 1;
+    }
+  }
+  return 0;
+}
+
 static int valid_editor_relative(const char *value) {
   size_t length = strlen(value);
   if (length == 0 || length > 4096 || value[0] == '/' || value[length - 1] == '/') return 0;
@@ -101,7 +125,8 @@ static int valid_editor_relative(const char *value) {
     if (*cursor == '/' || *cursor == '\0') {
       size_t size = (size_t)(cursor - part);
       if (size == 0 || size > 255 || (size == 1 && part[0] == '.') ||
-          (size == 2 && part[0] == '.' && part[1] == '.')) return 0;
+          (size == 2 && part[0] == '.' && part[1] == '.') ||
+          is_git_segment_len(part, size)) return 0;
       if (*cursor == '\0') break;
       part = cursor + 1;
     }
@@ -227,21 +252,6 @@ static int test_checkpoint(char marker) {
 #endif
 }
 
-static int identical_files(int source, int destination, uint64_t length) {
-  unsigned char left[BUFFER_BYTES], right[BUFFER_BYTES];
-  uint64_t offset = 0;
-  while (offset < length) {
-    size_t amount = length - offset < BUFFER_BYTES ? (size_t)(length - offset) : BUFFER_BYTES;
-    ssize_t a, b;
-    do { a = pread(source, left, amount, (off_t)offset); } while (a < 0 && errno == EINTR);
-    do { b = pread(destination, right, amount, (off_t)offset); } while (b < 0 && errno == EINTR);
-    if (a != (ssize_t)amount || b != (ssize_t)amount || memcmp(left, right, amount) != 0)
-      return 0;
-    offset += amount;
-  }
-  return 1;
-}
-
 static int file_digest(int descriptor, uint64_t length,
                        char hex[CC_SHA256_DIGEST_LENGTH * 2 + 1]) {
   CC_SHA256_CTX digest;
@@ -279,6 +289,7 @@ static int list_directory(int argc, char **argv) {
   if (argc != 8 || strlen(argv[5]) > 4096 ||
       !decimal(argv[3], &root_device) || !decimal(argv[4], &root_inode) ||
       !decimal(argv[6], &directory_device) || !decimal(argv[7], &directory_inode)) return fail("invalid_input");
+  if (path_has_git_segment(argv[2])) return fail("unsafe_source");
   int current = open_root(argv[2], root_device, root_inode);
   if (current < 0) return fail("unsafe_source");
   char *parts = strdup(argv[5]);
@@ -288,6 +299,7 @@ static int list_directory(int argc, char **argv) {
     char *slash = strchr(part, '/');
     if (slash != NULL) *slash = '\0';
     if (*part == '\0' || strcmp(part, ".") == 0 || strcmp(part, "..") == 0 ||
+        is_git_segment(part) ||
         strchr(part, '\\') != NULL || (slash != NULL && slash[1] == '\0')) {
       free(parts); close(current); return fail("invalid_input");
     }
@@ -304,6 +316,11 @@ static int list_directory(int argc, char **argv) {
       (uint64_t)metadata.st_dev != directory_device || (uint64_t)metadata.st_ino != directory_inode) {
     close(current); return fail("source_changed");
   }
+  char resolved_directory[MAXPATHLEN];
+  if (fcntl(current, F_GETPATH, resolved_directory) == 0 &&
+      path_has_git_segment(resolved_directory)) {
+    close(current); return fail("unsafe_source");
+  }
   if (test_checkpoint('L') != 0) { close(current); return fail("io_failed"); }
   DIR *directory = fdopendir(current);
   if (directory == NULL) { close(current); return fail("io_failed"); }
@@ -318,6 +335,7 @@ static int list_directory(int argc, char **argv) {
     }
     if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
     if (++scanned > 8000 || emitted >= 4000) { truncated = 1; break; }
+    if (is_git_segment(entry->d_name)) continue;
     struct stat child;
     if (fstatat(current, entry->d_name, &child, AT_SYMLINK_NOFOLLOW) != 0) { truncated = 1; continue; }
     if (!S_ISDIR(child.st_mode) && !exclusive_regular(&child)) continue;
@@ -356,6 +374,7 @@ static int editor_file(int argc, char **argv, int edit) {
       received += (size_t)count;
     }
   }
+  if (path_has_git_segment(argv[2])) { free(input); return fail("unsafe_source"); }
   int root = open_root(argv[2], root_device, root_inode);
   if (root < 0) { free(input); return fail("unsafe_source"); }
   char leaf[256];
@@ -372,6 +391,11 @@ static int editor_file(int argc, char **argv, int edit) {
       (uint64_t)before.st_ino != file_inode) {
     if (source >= 0) close(source);
     free(input); close(parent); return fail("source_changed");
+  }
+  char resolved_source[MAXPATHLEN];
+  if (fcntl(source, F_GETPATH, resolved_source) == 0 &&
+      path_has_git_segment(resolved_source)) {
+    close(source); free(input); close(parent); return fail("unsafe_source");
   }
   if ((uint64_t)before.st_size > MAX_EDITOR_BYTES) {
     close(source); free(input); close(parent); return fail("too_many_bytes");
@@ -435,6 +459,8 @@ static int editor_file(int argc, char **argv, int edit) {
   if (good && (fchmod(target, before.st_mode & 07777) != 0 || fsync(target) != 0)) good = 0;
   struct stat current;
   if (good && test_checkpoint('D') != 0) good = 0;
+  if (good && fcntl(source, F_GETPATH, resolved_source) == 0 &&
+      path_has_git_segment(resolved_source)) good = 0;
   if (good && (fstat(source, &after) != 0 || !exclusive_regular(&after) || !same_source(&before, &after) ||
       fstatat(parent, leaf, &current, AT_SYMLINK_NOFOLLOW) != 0 ||
       !exclusive_regular(&current) || !same_source(&before, &current))) good = 0;
@@ -1000,20 +1026,16 @@ int main(int argc, char **argv) {
   if (argc >= 2 && strcmp(argv[1], "read") == 0) return editor_file(argc, argv, 0);
   if (argc >= 2 && strcmp(argv[1], "edit") == 0) return editor_file(argc, argv, 1);
   if (argc >= 2 && (strcmp(argv[1], "create") == 0 || strcmp(argv[1], "create-private") == 0)) return create_file(argc, argv);
-  if (argc != 13 ||
-      (strcmp(argv[1], "copy") != 0 && strcmp(argv[1], "restore") != 0) ||
+  if (argc != 12 ||
+      strcmp(argv[1], "copy") != 0 ||
       !valid_relative(argv[5]) || !valid_relative(argv[9])) return fail("invalid_input");
-  const int restore = strcmp(argv[1], "restore") == 0;
   uint64_t source_device, source_inode, target_device, target_inode, limit;
   if (!decimal(argv[3], &source_device) || !decimal(argv[4], &source_inode) ||
       !decimal(argv[7], &target_device) || !decimal(argv[8], &target_inode) ||
-      !decimal(argv[10], &limit) || limit > MAX_FILE_BYTES ||
-      (restore && !valid_digest(argv[11])) ||
-      (!restore && strcmp(argv[11], "-") != 0)) return fail("invalid_input");
+      !decimal(argv[10], &limit) || limit > MAX_FILE_BYTES) return fail("invalid_input");
   uint64_t mode_value = 0;
-  if (strcmp(argv[12], "source") != 0 &&
-      (!decimal(argv[12], &mode_value) || mode_value > 0777U)) return fail("invalid_input");
-  if (restore && strcmp(argv[12], "source") == 0) return fail("invalid_input");
+  if (strcmp(argv[11], "source") != 0 &&
+      (!decimal(argv[11], &mode_value) || mode_value > 0777U)) return fail("invalid_input");
 
   int source_root = open_root(argv[2], source_device, source_inode);
   if (source_root < 0) return fail("unsafe_source");
@@ -1033,11 +1055,7 @@ int main(int argc, char **argv) {
   }
   if ((uint64_t)before.st_size > limit) {
     close(source);
-    return fail(restore ? "blob_corrupt" : "too_many_bytes");
-  }
-  if (restore && (uint64_t)before.st_size != limit) {
-    close(source);
-    return fail("blob_corrupt");
+    return fail("too_many_bytes");
   }
 
   int target_root = open_root(argv[6], target_device, target_inode);
@@ -1050,37 +1068,9 @@ int main(int argc, char **argv) {
     close(source); close(target_parent); return fail("io_failed");
   }
 
-  char inflight[MAX_RELATIVE_PATH + sizeof(INFLIGHT_SUFFIX) + 1];
-  const char *write_name = target_leaf;
-  if (restore) {
-    snprintf(inflight, sizeof(inflight), "%s%s", target_leaf, INFLIGHT_SUFFIX);
-    struct stat stale;
-    if (fstatat(target_parent, inflight, &stale, AT_SYMLINK_NOFOLLOW) == 0 &&
-        (S_ISDIR(stale.st_mode) || unlinkat(target_parent, inflight, 0) != 0)) {
-      close(source); close(target_parent); return fail("unsafe_destination");
-    }
-    int existing = openat(target_parent, target_leaf,
-                          O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
-    if (existing >= 0) {
-      struct stat current;
-      char source_digest[CC_SHA256_DIGEST_LENGTH * 2 + 1];
-      int identical = fstat(existing, &current) == 0 && S_ISREG(current.st_mode) &&
-          current.st_size == before.st_size &&
-          file_digest(source, (uint64_t)before.st_size, source_digest) &&
-          strcmp(source_digest, argv[11]) == 0 &&
-          fstat(source, &after) == 0 && same_source(&before, &after) &&
-          identical_files(source, existing, (uint64_t)before.st_size);
-      if (identical && fchmod(existing, (mode_t)mode_value) != 0) identical = 0;
-      close(existing); close(source); close(target_parent);
-      return identical ? 0 : fail("destination_exists");
-    }
-    if (errno != ENOENT) { close(source); close(target_parent); return fail("destination_exists"); }
-    write_name = inflight;
-  }
-
-  mode_t mode = strcmp(argv[12], "source") == 0
+  mode_t mode = strcmp(argv[11], "source") == 0
       ? (before.st_mode & 0777) : (mode_t)mode_value;
-  int target = openat(target_parent, write_name,
+  int target = openat(target_parent, target_leaf,
                       O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
   if (target < 0) {
     close(source); close(target_parent);
@@ -1114,25 +1104,16 @@ int main(int argc, char **argv) {
   digest_hex(digest_bytes, hex);
   if (fstat(source, &after) != 0 || !same_source(&before, &after) ||
       copied != (uint64_t)before.st_size) good = 0;
-  if (restore && strcmp(hex, argv[11]) != 0) good = 0;
   if (good && (fchmod(target, mode) != 0 || fsync(target) != 0)) good = 0;
   close(target);
   close(source);
   if (!good) {
-    (void)unlinkat(target_parent, write_name, 0);
+    (void)unlinkat(target_parent, target_leaf, 0);
     close(target_parent);
-    return fail(restore ? "blob_corrupt" : "source_changed");
-  }
-  if (restore) {
-    if (renameatx_np(target_parent, write_name, target_parent, target_leaf,
-                     RENAME_EXCL) != 0) {
-      (void)unlinkat(target_parent, write_name, 0);
-      close(target_parent);
-      return fail("destination_exists");
-    }
+    return fail("source_changed");
   }
   if (fsync(target_parent) != 0) {
-    if (!restore) (void)unlinkat(target_parent, target_leaf, 0);
+    (void)unlinkat(target_parent, target_leaf, 0);
     close(target_parent);
     return fail("io_failed");
   }

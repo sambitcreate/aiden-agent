@@ -1,4 +1,4 @@
-// The approval judge (docs/plans/bot-ux-simplification.md §3.2, Auto mode).
+// The approval judge (Auto mode).
 //
 // One short, tool-free model call per judged action, on the chat's own model
 // and provider (or the approval model the person named in Advanced). It passes

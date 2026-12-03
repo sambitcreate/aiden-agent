@@ -23,7 +23,7 @@ import type { BotBubbleWindowPort } from "../handlers/bot-bubbles.js";
 import { BaseWindow, BrowserWindow, logger, registerBroadcastReceiver, screen } from "../platform.js";
 import { botBubbleService, startBotBubbleService, stopBotBubbleService } from "../services/bot-bubbles/bot-bubbles-main.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
-import { markAuxiliaryWindow } from "./auxiliary-windows.js";
+import { markAuxiliaryWindow, setAuxiliaryBackgroundThrottling } from "./auxiliary-windows.js";
 import type { BotBubbleOverlayAccess } from "./bot-bubbles-overlay-access.js";
 import { isBotBubbleOverlayWebContents, registerBotBubbleOverlayWebContents } from "./bot-bubbles-overlay-registry.js";
 import {
@@ -40,6 +40,7 @@ import {
   growTargetRect,
   overlayIgnoresMouse,
   releaseOverlayFocus,
+  shouldDisableOverlayBackgroundThrottling,
   windowRectToOverlay,
   type OverlayDisplay,
 } from "./bot-bubbles-window-core.js";
@@ -64,6 +65,10 @@ interface Overlay {
   flags: { interactive: boolean; dragging: boolean };
   /** Set while the overlay waits to go away after its last head left (a grow may still be playing). */
   releaseTimer: NodeJS.Timeout | null;
+  /** Set briefly during shrink/grow transitions so animation frames never throttle if occluded. */
+  transitionTimer: NodeJS.Timeout | null;
+  /** Last backgroundThrottling flag applied to `window.webContents`. */
+  backgroundThrottling: boolean;
   /** Shrink and grow animations wait here until the page listens. */
   transitions: PendingTransitions<BotBubbleTransition>;
   /** The open mini chat this overlay was last focused for, so a later sync doesn't steal focus back. */
@@ -74,6 +79,8 @@ interface Overlay {
 const GROW_MS = 280;
 /** An overlay whose last head left lingers this long, so a grow or close can finish drawing. */
 const RELEASE_DELAY_MS = 700;
+/** Keep the overlay unthrottled long enough for shrink/grow animations to settle. */
+const TRANSITION_THROTTLE_HOLD_MS = 1_000;
 
 const overlays = new Map<number, Overlay>();
 let overlayUrl = "";
@@ -109,9 +116,37 @@ function overlayForWebContents(id: number): Overlay | null {
   return null;
 }
 
+function syncOverlayThrottling(
+  overlay: Overlay,
+  state: BotBubbleState = botBubbleService().current(),
+): void {
+  const disable = shouldDisableOverlayBackgroundThrottling({
+    hasOpenChat: state.host === "overlay" && holdsOpenChat(overlay, state),
+    interactive: overlay.flags.interactive,
+    dragging: overlay.flags.dragging,
+    transitionActive: overlay.transitionTimer !== null,
+  });
+  const nextThrottling = !disable;
+  if (overlay.backgroundThrottling === nextThrottling) return;
+  if (setAuxiliaryBackgroundThrottling(overlay.window, nextThrottling)) {
+    overlay.backgroundThrottling = nextThrottling;
+  }
+}
+
+function holdOverlayTransition(overlay: Overlay): void {
+  if (overlay.window.isDestroyed()) return;
+  if (overlay.transitionTimer) clearTimeout(overlay.transitionTimer);
+  overlay.transitionTimer = setTimeout(() => {
+    overlay.transitionTimer = null;
+    syncOverlayThrottling(overlay);
+  }, TRANSITION_THROTTLE_HOLD_MS);
+  syncOverlayThrottling(overlay);
+}
+
 function applyMouse(overlay: Overlay): void {
   if (overlay.window.isDestroyed()) return;
   overlay.window.setIgnoreMouseEvents(overlayIgnoresMouse(overlay.flags), { forward: true });
+  syncOverlayThrottling(overlay);
 }
 
 /** Back to click-through: a page that went away can't say the pointer left a head. */
@@ -145,6 +180,7 @@ function holdsOpenChat(overlay: Overlay, state: BotBubbleState): boolean {
 function applyFocus(overlay: Overlay, state: BotBubbleState): void {
   const window = overlay.window;
   if (window.isDestroyed()) return;
+  syncOverlayThrottling(overlay, state);
   if (state.host === "overlay" && holdsOpenChat(overlay, state)) {
     // Focus once per opened chat (or when its head arrives on this display),
     // not on every change while the person works in another app.
@@ -255,6 +291,8 @@ function createOverlay(display: OverlayDisplay): Overlay {
     loaded: Promise.resolve(false),
     flags: { interactive: false, dragging: false },
     releaseTimer: null,
+    transitionTimer: null,
+    backgroundThrottling: true,
     transitions: new PendingTransitions(),
     focusedFor: null,
   };
@@ -291,6 +329,8 @@ function createOverlay(display: OverlayDisplay): Overlay {
   window.on("closed", () => {
     if (overlays.get(display.id) === overlay) overlays.delete(display.id);
     if (overlay.releaseTimer) clearTimeout(overlay.releaseTimer);
+    if (overlay.transitionTimer) clearTimeout(overlay.transitionTimer);
+    overlay.transitionTimer = null;
   });
 
   overlay.loaded = new Promise<boolean>((resolve) => {
@@ -336,6 +376,8 @@ function createOverlay(display: OverlayDisplay): Overlay {
 function destroyOverlay(overlay: Overlay): void {
   if (overlay.releaseTimer) clearTimeout(overlay.releaseTimer);
   overlay.releaseTimer = null;
+  if (overlay.transitionTimer) clearTimeout(overlay.transitionTimer);
+  overlay.transitionTimer = null;
   if (overlays.get(overlay.displayId) === overlay) overlays.delete(overlay.displayId);
   if (overlay.window.isDestroyed()) return;
   destroying = true;
@@ -514,6 +556,7 @@ function senderOverlay(event: IpcMainInvokeEvent): Overlay {
 }
 
 function sendTransition(overlay: Overlay, transition: BotBubbleTransition): void {
+  holdOverlayTransition(overlay);
   const now = overlay.transitions.offer(transition, Date.now());
   if (now && !overlay.window.isDestroyed()) overlay.window.webContents.send(BOT_BUBBLE_CHANNELS.transition, now);
 }
@@ -549,6 +592,7 @@ export const botBubbleWindowPort: BotBubbleWindowPort<IpcMainInvokeEvent> = {
     // No overlay there yet, or its page isn't listening: the shrink plays after the bubble instead.
     if (!overlay || overlay.window.isDestroyed() || !overlay.transitions.listening) return Promise.resolve(false);
     const contents = overlay.window.webContents;
+    holdOverlayTransition(overlay);
     const { cover, shown } = coverWaits.start(contents.id);
     const target = scaleRect(
       windowRectToOverlay(rect, window.getContentBounds(), overlay.workArea, event.sender.getZoomFactor()),
@@ -621,6 +665,7 @@ export const botBubbleWindowPort: BotBubbleWindowPort<IpcMainInvokeEvent> = {
     // The page asks once it listens: play the animations that waited for it, after this reply.
     const waiting = overlay.transitions.markReady(Date.now());
     if (waiting.length > 0) {
+      holdOverlayTransition(overlay);
       setTimeout(() => {
         for (const transition of waiting) {
           if (!overlay.window.isDestroyed()) overlay.window.webContents.send(BOT_BUBBLE_CHANNELS.transition, transition);
@@ -630,3 +675,9 @@ export const botBubbleWindowPort: BotBubbleWindowPort<IpcMainInvokeEvent> = {
     return overlayInfoOf(overlay);
   },
 };
+
+import { registerLoadedSubsystem } from "../loaded-subsystems.js";
+registerLoadedSubsystem("botBubblesWindow", {
+  destroyBotBubbleOverlays,
+  releaseBotBubbleOverlays,
+});
