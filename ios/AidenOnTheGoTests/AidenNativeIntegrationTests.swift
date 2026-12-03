@@ -981,6 +981,10 @@ final class AidenNativeIntegrationTests: XCTestCase {
         let reply = categories.first { $0.identifier == AidenRunAlertCategory.questionReply }!
         XCTAssertTrue(reply.actions.contains { $0 is UNTextInputNotificationAction })
         XCTAssertEqual(categories.count, 4)
+        for category in categories {
+            XCTAssertFalse(category.hiddenPreviewsBodyPlaceholder.isEmpty,
+                           "\(category.identifier) has no copy for hidden previews")
+        }
     }
 
     @MainActor
@@ -1684,6 +1688,18 @@ final class AidenNativeIntegrationTests: XCTestCase {
         let manager = AidenRemoteLiveActivityManager(defaults: defaults)
         XCTAssertFalse(manager.includesResponseExcerpts)
         XCTAssertEqual(initial.responseExcerpt, "")
+    }
+
+    /// Reply text reaches the Lock Screen only while alerts may show message
+    /// text too: a Live Activity shows even where iOS hides previews.
+    @MainActor
+    func testReplyTextOnLockScreenFollowsShowMessageText() {
+        var prefs = AidenNotificationPreferences()
+        prefs.replyTextOnLockScreen = true
+        let manager = AidenRemoteLiveActivityManager(drivesActivityKit: false, preferences: { prefs })
+        XCTAssertTrue(manager.includesResponseExcerpts)
+        prefs.showMessageText = false
+        XCTAssertFalse(manager.includesResponseExcerpts, "Reply text showed with message text turned off")
     }
 
     @MainActor

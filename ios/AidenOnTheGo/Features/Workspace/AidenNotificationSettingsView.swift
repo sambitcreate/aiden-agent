@@ -71,7 +71,7 @@ struct AidenNotificationSettingsView: View {
             } header: {
                 Text("Privacy")
             } footer: {
-                Text("Message text shows the approval or question in an alert. Reply text adds the end of a reply to the Live Activity. Quiet for the open chat skips alerts for the chat you’re looking at. Message text and replies stay on this iPhone.")
+                Text("Message text shows the approval or question in an alert. Reply text adds the end of a reply to the Live Activity, only while message text is on. Quiet for the open chat skips alerts for the chat you’re looking at. Message text and replies stay on this iPhone.")
             }
         }
         .navigationTitle("Notifications")

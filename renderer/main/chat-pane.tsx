@@ -1104,13 +1104,18 @@ export function ChatPane({ chatId }: { chatId: string }) {
   React.useEffect(() => {
     if (draft) return;
     let active = true;
-    const refresh = async () => {
+    const refresh = async (pushed: boolean) => {
       const requestId = ++remoteApprovalRefreshRef.current;
       try {
-        const [remote, remoteQuestion] = await Promise.all([
-          aidenRemoteApi.pendingApproval(chatId),
-          aidenRemoteApi.pendingQuestion(chatId),
-        ]);
+        // Remote approvals and questions exist only once Remote Access is loaded
+        // in main; until then skip the reads that would load it. A push proves it.
+        const remoteLoaded = pushed || (await aidenRemoteApi.runtimeLoaded());
+        const [remote, remoteQuestion] = remoteLoaded
+          ? await Promise.all([
+              aidenRemoteApi.pendingApproval(chatId),
+              aidenRemoteApi.pendingQuestion(chatId),
+            ])
+          : [null, null];
         if (
           !active ||
           chatIdRef.current !== chatId ||
@@ -1123,9 +1128,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
         // Remote chat infrastructure is lazy; absence before first pairing is expected.
       }
     };
-    void refresh();
+    void refresh(false);
     const unsubscribe = aidenRemoteApi.onApprovalChanged(({ chatId: changedChatId }) => {
-      if (changedChatId === chatId) void refresh();
+      if (changedChatId === chatId) void refresh(true);
     });
     return () => {
       active = false;

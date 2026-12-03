@@ -151,6 +151,7 @@ class AidenBotGeneratedAvatarTest {
         val directory = kotlin.io.path.createTempDirectory("avatar-retry-").toFile()
         val server = MockWebServer()
         val uploads = java.util.concurrent.LinkedBlockingQueue<RecordedRequest>()
+        val botReads = java.util.concurrent.atomic.AtomicInteger()
         fun error(status: Int, code: String) = MockResponse().setResponseCode(status).setBody(
             """{"error":{"code":"$code","message":"Not now","requestId":"r","retryable":false}}""")
         val answers = java.util.concurrent.ConcurrentLinkedQueue(listOf(
@@ -164,7 +165,12 @@ class AidenBotGeneratedAvatarTest {
                 if (request.method == "PUT" && request.requestUrl!!.encodedPath.endsWith("/bots/bot-1/avatar")) {
                     uploads.add(request)
                     answers.poll() ?: MockResponse().setResponseCode(500)
-                } else MockResponse().setResponseCode(404)
+                } else {
+                    if (request.method == "GET" && request.requestUrl!!.encodedPath.endsWith("/bots/bot-1")) {
+                        botReads.incrementAndGet()
+                    }
+                    MockResponse().setResponseCode(404)
+                }
         }
         server.start()
         try {
@@ -182,15 +188,23 @@ class AidenBotGeneratedAvatarTest {
             val model = AidenBotGeneratedAvatarModel(coordinator, normalize = { it })
             runBlocking {
                 assertTrue(model.setCandidate(byteArrayOf(1)))
-                repeat(4) {
+                repeat(2) {
                     model.uploadAvatar("bot-1", "rev-1") { fail("every upload is refused") }
+                    assertEquals(AidenBotGeneratedAvatarPhase.FAILED, model.phase.value)
+                }
+                assertEquals("an uncertain upload alone doesn't re-read the Bot", 0, botReads.get())
+                // The Bot can't be re-read here (404), so nothing reaches the page.
+                repeat(2) {
+                    model.uploadAvatar("bot-1", "rev-1") { fail("the Bot could not be re-read") }
                     assertEquals(AidenBotGeneratedAvatarPhase.FAILED, model.phase.value)
                 }
             }
             val keys = List(4) { uploads.poll(5, java.util.concurrent.TimeUnit.SECONDS)!!.getHeader("Idempotency-Key") }
             assertEquals("a 503 leaves the upload uncertain, so the retry keeps its key", keys[0], keys[1])
             assertEquals("the Mac is still on it, so the key is kept", keys[1], keys[2])
-            assertEquals("a revision_conflict cannot settle an upload that was already uncertain", keys[2], keys[3])
+            assertNotEquals("a definite refusal settles even an uncertain upload's key, so a key past " +
+                "the Mac's idempotency window is never reused", keys[2], keys[3])
+            assertEquals("after a definite refusal of a retried upload the Bot is re-read once", 1, botReads.get())
         } finally {
             server.shutdown()
             directory.deleteRecursively()

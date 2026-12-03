@@ -101,6 +101,7 @@ export const queryKeys = {
   telegram: ["telegram"] as const,
   aidenRemote: ["aidenRemote"] as const,
   aidenRemotePairingRequests: ["aidenRemotePairingRequests"] as const,
+  aidenRemoteRuntimeLoaded: ["aidenRemoteRuntimeLoaded"] as const,
   engineStatus: ["engineStatus"] as const,
   localModels: ["localModels"] as const,
   voiceResolution: ["voiceResolution"] as const,

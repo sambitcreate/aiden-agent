@@ -83,8 +83,17 @@ import {
 } from "./preferences.js";
 import { playwrightInjectedSource } from "./playwright-source.generated.js";
 import { browserGrabRuntimeSource } from "./grab-runtime.generated.js";
+import {
+  BROWSER_GRAB_CALL_TIMEOUT_MS,
+  BROWSER_GRAB_IDLE_TIMEOUT_MS,
+  BROWSER_GRAB_WORLD_ID,
+  BrowserGrabBudget,
+  browserGrabInspectorScript,
+  browserGrabRuntimeScript,
+  browserGrabStartScript,
+} from "./grab-world.js";
 import { sanitizeRawGrabPayload } from "./grab-sanitize.js";
-import { computeGrabCropPlan, finalizeGrabThumbnail } from "./grab-thumbnail.js";
+import { computeGrabCropPlan, finalizeGrabThumbnail, captureMaskedGrabThumbnail } from "./grab-thumbnail.js";
 import {
   resolveGrabAccent,
   type GrabbedElementAccent,
@@ -234,7 +243,15 @@ interface LiveTab {
   expectedInputs: Array<{ type: string; key?: string; button?: string; modifiers?: number; expires: number }>;
   picking?: boolean;
   /** `pageUrl` is the page's URL when the grab started; payloads are judged against it. */
-  grab?: { token: symbol; accent: GrabbedElementAccent; source: BrowserGrabSource; pageUrl: string };
+  grab?: {
+    token: symbol;
+    accent: GrabbedElementAccent;
+    source: BrowserGrabSource;
+    pageUrl: string;
+    /** Aborted when the session ends, releasing any call still waiting on the page. */
+    ended: AbortController;
+    budget: BrowserGrabBudget;
+  };
   crashTimes: number[];
   crashTimer?: ReturnType<typeof setTimeout>;
   pendingNavigationUrl?: string;
@@ -2572,21 +2589,42 @@ export class BrowserService {
     const resolvedAccent = resolveGrabAccent(accent);
     const token = Symbol("browser-grab");
     const grabSource: BrowserGrabSource = source === "shortcut" ? "shortcut" : "toolbar";
-    tab.grab = { token, accent: resolvedAccent, source: grabSource, pageUrl: wc.getURL() };
-    tab.state.grabbing = true;
-    this.emit(tab.state.workspaceId);
+    const ended = new AbortController();
+    tab.grab = {
+      token,
+      accent: resolvedAccent,
+      source: grabSource,
+      pageUrl: wc.getURL(),
+      ended,
+      budget: new BrowserGrabBudget(),
+    };
 
     try {
-      const injected = await wc.executeJavaScript("typeof globalThis.__aidenGrabStart === 'function'", true);
-      if (!injected) {
-        await wc.executeJavaScript(browserGrabRuntimeSource, true);
-      }
+      // The runtime lives in Grab's isolated world, where the page can't
+      // predefine or replace it; only the person's own click produces a grab.
+      await this.grabCall(tab, browserGrabRuntimeScript(browserGrabRuntimeSource), BROWSER_GRAB_CALL_TIMEOUT_MS, ended.signal);
       if (tab.grab?.token !== token) return;
-      await wc.executeJavaScript(
-        `globalThis.__aidenGrabStart?.(${JSON.stringify({ accent: resolvedAccent })})`,
-        true,
+      // Component names and sources come from the page's own world. They are
+      // page-controlled hints, and Grab still works on the DOM without them.
+      const inspectorChannel = `aiden-grab-${randomUUID()}`;
+      await browserDeadline(
+        wc.executeJavaScript(browserGrabInspectorScript(browserGrabRuntimeSource, inspectorChannel), true),
+        BROWSER_GRAB_CALL_TIMEOUT_MS,
+        ended.signal,
+      ).catch(() => undefined);
+      if (tab.grab?.token !== token) return;
+      await this.grabCall(
+        tab,
+        browserGrabStartScript({ accent: resolvedAccent, inspectorChannel }),
+        BROWSER_GRAB_CALL_TIMEOUT_MS,
+        ended.signal,
       );
       if (tab.grab?.token !== token) return;
+      // Report the session only once the runtime takes clicks. Main reaches the
+      // isolated world over its own channel, so page scripts and input sent after
+      // `grabbing` turns on can otherwise arrive before the runtime has started.
+      tab.state.grabbing = true;
+      this.emit(tab.state.workspaceId);
       wc.focus();
       void this.runGrabLoop(tab, token);
     } catch {
@@ -2596,13 +2634,23 @@ export class BrowserService {
     }
   }
 
+  /** Runs `code` in Grab's isolated world, bounded so a page that never answers can't hold a session. */
+  private grabCall(tab: LiveTab, code: string, milliseconds: number, signal?: AbortSignal): Promise<unknown> {
+    return browserDeadline(
+      tab.view.webContents.executeJavaScriptInIsolatedWorld(BROWSER_GRAB_WORLD_ID, [{ code }], false),
+      milliseconds,
+      signal,
+    );
+  }
+
   private async stopGrab(tab: LiveTab, reason: BrowserGrabEndReason): Promise<void> {
     if (!tab.grab) return;
+    tab.grab.ended.abort();
     tab.grab = undefined;
     tab.state.grabbing = false;
     const wc = tab.view.webContents;
     if (!tab.closing && !wc.isDestroyed()) {
-      void wc.executeJavaScript("globalThis.__aidenGrabStop?.()", true).catch(() => {});
+      void this.grabCall(tab, "globalThis.__aidenGrabStop?.()", BROWSER_GRAB_CALL_TIMEOUT_MS).catch(() => {});
       if ((reason === "picked" || reason === "escape") && wc.isFocused()) {
         const owner = this.workspaces.get(tab.state.workspaceId)?.owner;
         if (owner && !owner.isDestroyed()) {
@@ -2645,26 +2693,42 @@ export class BrowserService {
     const plan = computeGrabCropPlan(boundingBox, viewport, pageBounds);
     if (!plan) return undefined;
 
-    const sensitiveRects: CssRect[] = [...domSensitiveRects];
-    // Combine with CDP sensitive-field detection when DevTools is closed.
-    if (!wc.isDevToolsOpened()) {
-      try {
-        const pid = wc.mainFrame?.processId;
-        const remembered = typeof pid === "number" ? tab.sensitiveFields.of(pid) : undefined;
-        const scan = await sensitiveFieldBoxes(this.cdpPort(tab), viewport, remembered);
-        for (const field of scan.fields) {
-          sensitiveRects.push(field.box);
-        }
-      } catch {
-        // DOM-collected sensitive rects still mask password/credential fields.
-      }
-    }
-
+    // Fail closed like agent screenshots: no thumbnail unless the protocol scan
+    // ran before and after the capture, the document and viewport held still,
+    // and every visible frame could be inspected.
     const release = tab.backgroundThrottling.acquire();
     const unhost = this.hostWhileActive(tab);
     try {
-      const captured = await browserDeadline(wc.capturePage(plan.captureRect), 1_200);
-      return finalizeGrabThumbnail(captured, nativeImage, sensitiveRects, plan.cssCrop);
+      const captured = await captureMaskedGrabThumbnail({
+        pageRects: domSensitiveRects,
+        devToolsOpen: wc.isDevToolsOpened(),
+        scan: () => {
+          const pid = wc.mainFrame?.processId;
+          const remembered = typeof pid === "number" ? tab.sensitiveFields.of(pid) : undefined;
+          return sensitiveFieldBoxes(this.cdpPort(tab), viewport, remembered);
+        },
+        fence: async () => {
+          const measured = (await wc.executeJavaScript(
+            "[Math.round(innerWidth),Math.round(innerHeight),globalThis.visualViewport?visualViewport.scale:1,scrollX,scrollY]",
+            true,
+          )) as unknown;
+          // The crop and the field boxes are mapped through `viewport` at scale 1:
+          // a page resized or pinch-zoomed since the grab would put them in the
+          // wrong place, so refuse it like the screenshot masking boundary does.
+          if (
+            !Array.isArray(measured) ||
+            measured[0] !== viewport.width ||
+            measured[1] !== viewport.height ||
+            measured[2] !== 1
+          ) {
+            throw new Error("The page's viewport changed since the grab.");
+          }
+          return `${tab.navigationSequence}:${tab.committedNavigation}:${JSON.stringify(measured)}`;
+        },
+        capture: () => browserDeadline(wc.capturePage(plan.captureRect), 1_200),
+      });
+      if (!captured) return undefined;
+      return finalizeGrabThumbnail(captured.image, nativeImage, captured.maskRects, plan.cssCrop);
     } finally {
       unhost();
       release();
@@ -2674,9 +2738,12 @@ export class BrowserService {
   private async runGrabLoop(tab: LiveTab, token: symbol): Promise<void> {
     const wc = tab.view.webContents;
     while (tab.grab?.token === token && !tab.closing && !wc.isDestroyed()) {
+      const session = tab.grab;
       let raw: unknown;
       try {
-        raw = await wc.executeJavaScript("globalThis.__aidenGrabNext?.()", true);
+        // Waits for the person's click, but never forever: navigation can drop
+        // the pending call, and an idle session ends on its own.
+        raw = await this.grabCall(tab, "globalThis.__aidenGrabNext?.()", BROWSER_GRAB_IDLE_TIMEOUT_MS, session.ended.signal);
       } catch {
         if (tab.grab?.token === token) await this.stopGrab(tab, "cancelled");
         return;
@@ -2686,6 +2753,7 @@ export class BrowserService {
         await this.stopGrab(tab, "cancelled");
         return;
       }
+      const admission = session.budget.admit();
       const grabPageUrl = tab.grab.pageUrl;
 
       try {
@@ -2708,6 +2776,13 @@ export class BrowserService {
         if (tab.grab?.token !== token) return;
 
         const grabSource = tab.grab.source;
+        const keepGoing = sanitized.keepActive && admission !== "end";
+        // Take clicks again before the chip appears, so a click made as soon as
+        // the person sees it is not dropped while the runtime is still paused.
+        if (keepGoing) {
+          await this.grabCall(tab, "globalThis.__aidenGrabResume?.()", BROWSER_GRAB_CALL_TIMEOUT_MS, session.ended.signal);
+          if (tab.grab?.token !== token) return;
+        }
         reportAnalyticsEvent("browser_element_grabbed", {
           kind: sanitized.element.framework === "dom" ? "dom" : "react",
           source: grabSource,
@@ -2724,11 +2799,10 @@ export class BrowserService {
           },
         });
 
-        if (!sanitized.keepActive) {
+        if (!keepGoing) {
           await this.stopGrab(tab, "picked");
           return;
         }
-        await wc.executeJavaScript("globalThis.__aidenGrabResume?.()", true);
       } catch {
         if (tab.grab?.token === token) await this.stopGrab(tab, "cancelled");
         return;

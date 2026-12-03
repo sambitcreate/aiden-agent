@@ -1029,6 +1029,8 @@ interface WatchedRun {
   quiet: boolean | null;
   /** The person's messages waiting behind this turn; a stop would withdraw them. */
   queued: number;
+  /** The progress watch never started, so `at` can't advance: never stop this run as stalled. */
+  unobserved?: boolean;
   unsubscribe?: () => void;
 }
 const watchedRuns = new Map<string, WatchedRun>();
@@ -1074,7 +1076,11 @@ function watchRun(botId: string, state: BotSessionState): void {
       if (watchedRuns.get(botId) === run) run.unsubscribe = () => observation.unsubscribe();
       else observation.unsubscribe();
     })
-    .catch((error: unknown) => logger.warn("bots", `Bot ${botId} run watch did not start.`, error));
+    .catch((error: unknown) => {
+      // Without the watch, `at` never advances and a healthy run would look stuck.
+      run.unobserved = true;
+      logger.warn("bots", `Bot ${botId} run watch did not start.`, error);
+    });
 }
 stateListeners.add(watchRun);
 
@@ -1084,6 +1090,8 @@ const runWatchdog = createBotRunWatchdog({
   // Unknown until the request id is read; an unknown run is never stopped.
   runKind: (botId) => {
     const run = watchedRuns.get(botId);
+    // A run whose progress can't be seen is unknown, and an unknown run is never stopped.
+    if (run?.unobserved) return null;
     // A routine with the person's messages waiting is left running, never stopped.
     if (run?.quiet === true) return run.queued > 0 ? "attended" : "routine";
     return run?.quiet === false ? "attended" : null;
