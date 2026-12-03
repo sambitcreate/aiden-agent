@@ -12,8 +12,7 @@ plan for the current task, as described below.
 Settings → Approvals → Advanced keeps an older routines-only go-ahead setting
 for anyone who had it on (see [Routines and the approval mode](#routines-and-the-approval-mode-settings--approvals)).
 
-The design is in `docs/plans/bot-handoffs-rules-computers-plan.md` §6;
-implementation notes are in `.memory/bot-rules.md`.
+Implementation invariants and runtime traps are recorded in `.memory/bots.md`.
 
 ## The rules
 
@@ -111,7 +110,7 @@ shows Waiting for you, and the plan is answered on the host desktop.
 ## Routines and the approval mode (Settings → Approvals)
 
 Every Bot follows the one approval mode in Settings → Approvals: **Auto**, **Ask** or **Never ask** (see
-[docs/plans/bot-ux-simplification.md](plans/bot-ux-simplification.md) §3.1).
+the unified approval gate (`main/services/approval-gate/gate.ts`).
 There is no per-Bot mode.
 
 - **Ask**: a step an Ask first rule covers, or a consequential step (a

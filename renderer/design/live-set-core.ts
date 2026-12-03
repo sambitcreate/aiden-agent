@@ -26,10 +26,12 @@ export function selectLiveFrames(input: {
   selected: ReadonlySet<string>;
   entered: string | null;
   previous: ReadonlySet<string>;
+  /** False while the canvas region itself is hidden (e.g. stacked Chat mode). */
+  visible?: boolean;
 }): Set<string> {
   const { viewport, view } = input;
   const live = new Set<string>();
-  if (!(viewport.zoom >= DESIGN_LIVE_MIN_ZOOM)) return live;
+  if (input.visible === false || !(viewport.zoom >= DESIGN_LIVE_MIN_ZOOM)) return live;
   const candidates = input.frames.filter(canBeLive);
   const add = (id: string) => {
     if (live.size < DESIGN_LIVE_LIMIT) live.add(id);

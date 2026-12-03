@@ -729,9 +729,31 @@ test("memory saves show one quiet line each: in-turn saves that changed somethin
     {
       id: 2,
       kind: "pi.assistant",
-      model: [{ role: "assistant", stopReason: "toolUse", timestamp: 2, content: [{ type: "toolCall", id: "m1", name: "bot_memory", arguments: {} }] }],
+      model: [{
+        role: "assistant",
+        stopReason: "toolUse",
+        timestamp: 2,
+        content: [
+          {
+            type: "toolCall",
+            id: "m1",
+            name: "bot_memory",
+            arguments: {
+              operations: [
+                { action: "add", target: "user", content: "  Has a dog named Rex.  " },
+                { action: "remove", target: "user", match: "Has no pets." },
+                { action: "replace", target: "memory", match: "Walks at noon", content: "Walks the dog at 7 AM." },
+              ],
+            },
+          },
+          { type: "toolCall", id: "m4", name: "bot_memory", arguments: { operations: [{ action: "add", target: "memory", content: "x".repeat(600) }] } },
+          { type: "toolCall", id: "m5", name: "bot_memory", arguments: { operations: [{ action: "remove", target: "user", match: "Rex" }] } },
+        ],
+      }],
     },
     result(3, "m1", { changed: 1, targets: ["user"] }),
+    result(10, "m4", { changed: 1, targets: ["memory"] }),
+    result(11, "m5", { changed: 1, targets: ["user"] }),
     result(4, "m2", { changed: 0, targets: [] }),
     result(5, "m3", { changed: 0, targets: [] }, true),
     { id: 6, kind: "aiden.memory-review", data: { source: "review", added: 2, targets: ["user", "memory"] } },
@@ -742,7 +764,11 @@ test("memory saves show one quiet line each: in-turn saves that changed somethin
   assert.deepEqual(
     entries.filter((entry) => entry.type === "memory_update"),
     [
-      { id: "3:memory", type: "memory_update", targets: ["user"], source: "turn", at: 5 },
+      // What an in-turn save wrote rides along: its additions and replacements, never what it removed.
+      { id: "3:memory", type: "memory_update", targets: ["user"], source: "turn", text: "Has a dog named Rex.\nWalks the dog at 7 AM.", at: 5 },
+      // Capped at one entry's length; a call that only removed something carries no text.
+      { id: "10:memory", type: "memory_update", targets: ["memory"], source: "turn", text: "x".repeat(500), at: 5 },
+      { id: "11:memory", type: "memory_update", targets: ["user"], source: "turn", at: 5 },
       { id: "6", type: "memory_update", targets: ["user", "memory"], source: "review" },
       { id: "9", type: "memory_update", targets: ["memory"], source: "compaction" },
     ],
@@ -2840,6 +2866,55 @@ test("checkpointed active turns skip JSON.stringify on settled prefix entries wh
     assert.equal(tape.gaps, 0);
   } finally {
     sub.unsubscribe();
+    resolveClosed();
+    await projection.close();
+  }
+});
+
+test("a run observer that attaches while the feed is busy still sees the progress that work makes", async () => {
+  let listener: ((change: unknown) => Promise<void>) | undefined;
+  let resolveClosed!: () => void;
+  const closed = new Promise<void>((resolve) => { resolveClosed = resolve; });
+  const queuedMsg = { id: 10, mode: "followUp", content: [{ type: "text", text: "Queued" }] };
+  const docs = { "pi.live": { run: { taskId: 1, inputs: [1] } }, "pi.inbox": { items: [queuedMsg] } };
+  let entries: unknown[] = [
+    { id: 1, kind: "pi.user", model: [{ role: "user", content: [{ type: "text", text: "Start" }], timestamp: 1_000 }] },
+  ];
+  let gate: Promise<void> | undefined;
+  const projection = createBotLiveProjection({
+    conversation: async () => ({
+      watch: async () => ({
+        value: { entries, docs },
+        start(next: (change: unknown) => Promise<void>) { listener = next; },
+        stop: async () => {},
+        closed,
+      }),
+      context: async () => ({ entries }),
+    }) as never,
+    state: async () => ({ kind: "running", submissionId: "sub_busy" }),
+    quietInputs: async (_botId, ids) => {
+      await gate;
+      return new Map(ids.map((id) => [id, false]));
+    },
+  });
+  const first = await projection.observeRun("bot:a", () => {});
+  let release!: () => void;
+  gate = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    // A step lands and its frame waits in the feed's queue on classification.
+    entries = [...entries, { id: 2, kind: "pi.assistant", model: [{ role: "assistant", stopReason: "toolUse", timestamp: 1_500, content: [{ type: "text", text: "Working" }] }] }];
+    const frameDone = listener!({ kind: "value", value: { entries, docs }, ops: [] });
+    let ticks = 0;
+    const late = projection.observeRun("bot:a", () => { ticks += 1; });
+    await new Promise((resolve) => setImmediate(resolve));
+    release();
+    await frameDone;
+    const observed = await late;
+    assert.ok(ticks >= 1, "the step made while the feed was busy reaches the late observer");
+    observed.unsubscribe();
+  } finally {
+    release();
+    first.unsubscribe();
     resolveClosed();
     await projection.close();
   }

@@ -181,13 +181,27 @@ struct AidenBotSpriteSteps: Equatable {
 struct AidenBotSpriteSchedule: TimelineSchedule {
     let start: Date
     let steps: AidenBotSpriteSteps
+    /// A paused schedule draws the pose it's asked for and then stays put.
+    var isPaused = false
 
     func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
+        // Always-on and other low-frequency modes: draw now, let a one-shot
+        // land on its settled last step, then hold. A loop holds its pose.
+        if mode == .lowFrequency {
+            var dates = [startDate]
+            if !isPaused, steps.period == nil, let last = steps.edges.last {
+                let settled = start.addingTimeInterval(last + 0.001)
+                if settled > startDate { dates.append(settled) }
+            }
+            var rest = dates[...]
+            return AnyIterator { rest.popFirst() }
+        }
         // A millisecond past each edge, so the pose read at that date is the new step's.
         let times = steps.times(from: startDate.timeIntervalSince(start))
         var first: Date? = startDate
         return AnyIterator {
             if let date = first { first = nil; return date }
+            guard !isPaused else { return nil }
             return times.next().map { start.addingTimeInterval($0 + 0.001) }
         }
     }

@@ -18,7 +18,7 @@ All three clients show the same control while a response runs: one accent pill w
 
 ## Shared admission
 
-Desktop Steer, Telegram `/steer`, and the Remote inputs route all enter Pi through `llmClient.admitChatRunInput`. The guidance is durable in the transcript before Pi accepts it, so a Mac restart cannot lose an accepted receipt; the run itself ends with the app, and a later delivery attempt is rejected as `run_not_active`. Desktop and Telegram do not keep a request-ID ledger: neither surface auto-retries, and Telegram does not resend edited `/steer` commands. This work is tracked by [Hermes-inspired Bot run control](plans/hermes-bot-run-control-plan.md).
+Desktop Steer, Telegram `/steer`, and the Remote inputs route all enter Pi through `llmClient.admitChatRunInput`. The guidance is durable in the transcript before Pi accepts it, so a Mac restart cannot lose an accepted receipt; the run itself ends with the app, and a later delivery attempt is rejected as `run_not_active`. Desktop and Telegram do not keep a request-ID ledger: neither surface auto-retries, and Telegram does not resend edited `/steer` commands.
 
 ## Steer and running subagents
 

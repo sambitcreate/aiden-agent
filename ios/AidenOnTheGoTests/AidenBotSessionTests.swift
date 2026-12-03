@@ -1401,7 +1401,14 @@ final class AidenBotSessionTests: XCTestCase {
         ]]) { $1 }))
         let memoryUpdate: [String: Any] = ["type": "memory_update", "id": "mu1", "createdAt": "2026-08-19T15:02:00.000Z"]
         XCTAssertTrue(decodes(AidenBotSession.self, base.merging(["entries": [memoryUpdate]]) { $1 }))
-        rejectsEntry("memory update extra key", memoryUpdate.merging(["text": "Prefers tea"]) { $1 })
+        rejectsEntry("memory update extra key", memoryUpdate.merging(["note": "Prefers tea"]) { $1 })
+        // Revision 71 (`bot:memory-text`): the saved text, bounded like one memory entry.
+        XCTAssertTrue(decodes(AidenBotSession.self, base.merging(["entries": [
+            memoryUpdate.merging(["text": String(repeating: "é", count: 500)]) { $1 },
+        ]]) { $1 }))
+        rejectsEntry("memory update text over one entry", memoryUpdate.merging(["text": String(repeating: "a", count: 501)]) { $1 })
+        rejectsEntry("empty memory update text", memoryUpdate.merging(["text": ""]) { $1 })
+        rejectsEntry("memory update text type", memoryUpdate.merging(["text": 7]) { $1 })
         rejectsEntry("memory update id grammar", memoryUpdate.merging(["id": "mu 1"]) { $1 })
         let card: [String: Any] = [
             "type": "connect_card", "id": "c1", "pluginId": "gmail", "name": "Gmail",
@@ -1598,7 +1605,7 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertEqual(decoded.kind, .unknownEntry(type: "poll_card"))
         XCTAssertEqual(decoded.wireType, "entry")
         var malformedKnown = frame
-        malformedKnown["payload"] = ["entry": ["type": "memory_update", "id": "x1", "text": "secret"]]
+        malformedKnown["payload"] = ["entry": ["type": "memory_update", "id": "x1", "note": "secret"]]
         XCTAssertFalse(decodes(AidenBotSessionEvent.self, malformedKnown), "known types still fail closed")
 
         let transport = FakeBotSessionTransport()
@@ -1625,7 +1632,65 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertEqual(rows.map(\.id), ["m1", "u1", "m2", "u3"])
         XCTAssertEqual(rows[1], .memoryUpdated(id: "u1"))
         XCTAssertEqual(rows[3], .memoryUpdated(id: "u3"))
-        XCTAssertEqual(AidenBotSessionCopy.memoryUpdated, "Memory updated")
+    }
+
+    /// Revision 71 (`bot:memory-text`): the line says what was saved, each
+    /// collapsed update's fact once and in order; without text (an older Mac)
+    /// it stays the plain "Saved to memory".
+    func testMemoryCaptionSaysWhatWasSavedWhenTheMacSends() throws {
+        let entries: [AidenBotSessionEntry] = [
+            message("m1", .user, "No mushrooms, and I eat early"),
+            .memoryUpdate(id: "u1", createdAt: nil, text: "No mushrooms"),
+            .memoryUpdate(id: "u2", createdAt: nil, text: "  "),
+            .memoryUpdate(id: "u3", createdAt: nil, text: "Dinner at 6"),
+            .memoryUpdate(id: "u4", createdAt: nil, text: "No mushrooms"),
+            message("m2", .assistant, "Noted."),
+            .memoryUpdate(id: "u5", createdAt: nil),
+        ]
+        let rows = AidenBotTranscriptRow.rows(for: entries)
+        XCTAssertEqual(rows.map(\.id), ["m1", "u1", "m2", "u5"])
+        guard case let .memoryUpdated(_, texts) = rows[1] else { return XCTFail("\(rows[1])") }
+        XCTAssertEqual(AidenBotTranscriptRow.memoryLine(texts), "Saved to memory: No mushrooms, Dinner at 6")
+        guard case let .memoryUpdated(_, olderTexts) = rows[3] else { return XCTFail("\(rows[3])") }
+        XCTAssertEqual(AidenBotTranscriptRow.memoryLine(olderTexts), "Saved to memory")
+
+        // A text-less update first still lets a later one in the run name its fact.
+        let late = AidenBotTranscriptRow.rows(for: [
+            .memoryUpdate(id: "a", createdAt: nil),
+            .memoryUpdate(id: "b", createdAt: nil, text: "Walks at noon"),
+        ])
+        XCTAssertEqual(late, [.memoryUpdated(id: "a", texts: ["Walks at noon"])])
+    }
+
+    private func dated(_ id: String, _ raw: String) -> AidenBotSessionEntry {
+        .message(AidenBotSessionMessage(
+            id: id, role: .assistant, text: "Hi", createdAt: AidenRemoteTimestamp(rawValue: raw), label: nil, interrupted: false
+        ))
+    }
+
+    /// The chat names its start only while the transcript reaches back to it:
+    /// not when the Mac says older messages exist, and not once the rolling
+    /// window drops the first message.
+    func testConversationStartIsHiddenOnceOlderMessagesAreOutOfView() async throws {
+        let first = "2026-11-27T17:41:00.000Z"
+        let fresh = await loadedModel(FakeBotSessionTransport(), try session(seq: 0, entries: [dated("m0", first)]))
+        XCTAssertEqual(fresh.conversationStartedAt, AidenRemoteTimestamp(rawValue: first)?.date)
+
+        let older = AidenBotSession(
+            botId: botID, epoch: "epoch_a", seq: 0, stateView: try AidenBotSessionStateView(state: .idle, blocked: nil),
+            partial: nil, entries: [dated("m40", first)], hasOlder: true
+        )
+        let windowed = await loadedModel(FakeBotSessionTransport(), older)
+        XCTAssertEqual(windowed.entries.map(\.id), ["m40"])
+        XCTAssertNil(windowed.conversationStartedAt, "the Mac holds earlier messages")
+
+        let full = [dated("m0", first)] + (1..<AidenBotSessionWire.maxEntries).map { dated("m\($0)", "2026-11-27T18:00:00.000Z") }
+        let model = await loadedModel(FakeBotSessionTransport(), try session(seq: 0, entries: full))
+        XCTAssertEqual(model.conversationStartedAt, AidenRemoteTimestamp(rawValue: first)?.date)
+        let outcome = await model.apply(event(seq: 1, .entry(dated("next", "2026-11-27T19:00:00.000Z"))))
+        XCTAssertEqual(outcome, .applied)
+        XCTAssertFalse(model.entries.contains { $0.id == "m0" }, "the window dropped the first message")
+        XCTAssertNil(model.conversationStartedAt)
     }
 
     func testAcceptingAProposalShowsTheSettledCardFromTheResponse() async throws {
@@ -1640,7 +1705,11 @@ final class AidenBotSessionTests: XCTestCase {
         let card = try XCTUnwrap(card(model.entries.last))
         XCTAssertEqual(card.status, .accepted)
         XCTAssertEqual(card.routineId, "task_9")
-        XCTAssertEqual(AidenBotSessionCopy.proposalAdded(label: card.label), "Added ✓ · Every day at 9:00 AM")
+        XCTAssertEqual(
+            AidenBotRoutineProposalPresentation(card, canRespond: true),
+            .receipt(symbol: "calendar.badge.checkmark", text: "Daily check-in turned on · Every day at 9:00 AM"),
+            "the answered card becomes a receipt line naming the routine and when it runs"
+        )
         XCTAssertTrue(model.respondingProposals.isEmpty)
         let again = await model.respondToProposal(proposalID, decision: .accept)
         XCTAssertFalse(again, "a settled card has no actions")
@@ -3328,7 +3397,7 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         _ = await model.send("Plan my week.")
         try await stored(store, key, count: 1)
 
-        transport.failNextSend(with: try serverError(status: 403, code: "capability_denied"))
+        transport.failNextSend(with: try serverError(status: 401, code: "credential_revoked"))
         transport.queueSession(.success(try session(.idle, seq: 5)))
         await model.load()
         XCTAssertEqual(model.outgoing, [])
@@ -3641,6 +3710,73 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         }
     }
 
+    /// F15: a refusal of this Bot chat while the pairing stands keeps what's unsent,
+    /// marked failed. Only a revoked credential (above) discards it.
+    func testACapabilityDeniedRefusalKeepsTheUnsentMessageAsFailed() async throws {
+        let key = AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID)
+        let (store, _) = temporaryStore()
+        let cache = AidenBotSessionCache()
+        let transport = FakeBotSessionTransport()
+        transport.queueSession(.success(try session(.idle)))
+        let model = model(transport, key: key, cache: cache, store: store)
+        await model.load()
+        transport.failNextSend(with: URLError(.networkConnectionLost))
+        _ = await model.send("Plan my week.")
+        try await stored(store, key, count: 1)
+
+        transport.failNextSend(with: try serverError(status: 403, code: "capability_denied"))
+        transport.queueSession(.success(try session(.idle, seq: 5)))
+        await model.load()
+        XCTAssertEqual(model.outgoing.map(\.text), ["Plan my week."])
+        XCTAssertEqual(model.outgoing.first?.status, .failed)
+        XCTAssertNotEqual(model.errorMessage, "That message wasn’t sent. Please try again.")
+        try await stored(store, key, count: 1)
+
+        // A refused feed and a refused refresh keep it too.
+        transport.queueStreamFailure(try serverError(status: 403, code: "capability_denied"))
+        let listener = Task { await model.listen() }
+        try await waitUntil({ transport.streamRequests >= 1 && model.isStreamDown }, what: "the refused feed")
+        listener.cancel()
+        await listener.value
+        transport.queueSession(.failure(try serverError(status: 403, code: "capability_denied")))
+        await model.load()
+        XCTAssertEqual(model.outgoing.map(\.text), ["Plan my week."])
+        XCTAssertNotNil(model.errorMessage, "the refusal is shown")
+        XCTAssertNotEqual(model.errorMessage, "That message wasn’t sent. Please try again.")
+        try await stored(store, key, count: 1)
+    }
+
+    func testOnlyARefusalTheMacSpelledOutSendsTryAgainOnANewKey() async throws {
+        // A decoded capability_denied answered this key without running it: Try again is new.
+        let refused = FakeBotSessionTransport()
+        let refusedModel = await loaded(refused, try session(.idle))
+        refused.failNextSend(with: try serverError(status: 403, code: "capability_denied"))
+        _ = await refusedModel.send("Plan my week.")
+        let failed = try XCTUnwrap(refusedModel.outgoing.first)
+        XCTAssertEqual(failed.status, .failed)
+        let retried = await refusedModel.retrySend(failed.id)
+        XCTAssertTrue(retried)
+        guard refused.sendKeys.count == 2 else { return XCTFail("Try again sends once: \(refused.sendKeys.count)") }
+        XCTAssertNotEqual(refused.sendKeys[1], refused.sendKeys[0], "the Mac settled the refused key")
+
+        // An unreadable 403 may not be the Mac's answer: the message stays and keeps its key.
+        let key = AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID)
+        let (store, _) = temporaryStore()
+        let unreadable = FakeBotSessionTransport()
+        unreadable.queueSession(.success(try session(.idle)))
+        let model = model(unreadable, key: key, store: store)
+        await model.load()
+        unreadable.failNextSend(with: AidenRemoteClientError.unexpectedStatus(403))
+        _ = await model.send("Plan my week.")
+        XCTAssertEqual(model.outgoing.map(\.text), ["Plan my week."])
+        XCTAssertEqual(model.look(of: try XCTUnwrap(model.outgoing.first)), .sending, "not Couldn't send")
+        try await stored(store, key, count: 1)
+        unreadable.queueSession(.success(try session(.idle, seq: 5)))
+        await model.load()
+        guard unreadable.sendKeys.count == 2 else { return XCTFail("the next load sends it again: \(unreadable.sendKeys.count)") }
+        XCTAssertEqual(unreadable.sendKeys[0], unreadable.sendKeys[1], "the same message, the same key")
+    }
+
     func testAStreamThatLosesAccessPurgesAndSaysSoWithoutTheRefreshOverwritingIt() async throws {
         let key = AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID)
         let (store, _) = temporaryStore()
@@ -3648,7 +3784,7 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         let model = model(transport, key: key, store: store)
         _ = await model.send("Plan my week.")
         try await stored(store, key, count: 1)
-        transport.queueStreamFailure(try serverError(status: 401, code: "authentication_required"))
+        transport.queueStreamFailure(try serverError(status: 401, code: "credential_revoked"))
         let listener = Task { await model.listen() }
         try await waitUntil({ model.outgoing.isEmpty }, what: "the purge")
         listener.cancel()
@@ -3656,8 +3792,8 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         XCTAssertEqual(model.errorMessage, "That message wasn’t sent. Please try again.")
         try await stored(store, key, count: 0)
 
-        transport.queueSession(.failure(try serverError(status: 401, code: "authentication_required")))
-        await model.load() // the refresh fails with 401 too: the notice stays
+        transport.queueSession(.failure(try serverError(status: 401, code: "credential_revoked")))
+        await model.load() // the refresh is refused as revoked too: the notice stays
         XCTAssertEqual(model.errorMessage, "That message wasn’t sent. Please try again.")
     }
 
@@ -3885,7 +4021,7 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         transport.failNextSend(with: URLError(.networkConnectionLost))
         _ = await closing?.send("Plan my week.")
         try await stored(store, other, count: 1)
-        transport.failNextSend(with: try serverError(status: 403, code: "capability_denied"))
+        transport.failNextSend(with: try serverError(status: 403, code: "credential_revoked"))
         transport.queueSession(.success(try session(.idle, seq: 5)))
         await closing?.load()
         closing = nil
@@ -6092,7 +6228,7 @@ final class AidenBotAccessRequestsTests: XCTestCase {
     private func section() throws -> [String: Any] {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "contract", withExtension: "json"))
         let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        XCTAssertEqual(root["contractRevision"] as? Int, 70)
+        XCTAssertEqual(root["contractRevision"] as? Int, 72)
         return try XCTUnwrap(root["botAccessRequests"] as? [String: Any])
     }
     private func decode<T: Decodable>(_ type: T.Type, _ object: Any) throws -> T {
@@ -6666,7 +6802,7 @@ extension AidenBotSessionTests {
         XCTAssertTrue(taken)
         XCTAssertEqual(model.outgoing.map(\.text), ["Waits for the machine"])
         model.draft = "Not sent, not lost"
-        transport.queueSession(.failure(AidenRemoteClientError.unexpectedStatus(403)))
+        transport.queueSession(.failure(try serverError(status: 401, code: "credential_revoked", message: "Pair again.")))
 
         await model.load()
         await model.waitForDraftPersistence()

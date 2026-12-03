@@ -217,6 +217,15 @@ final class AidenChatViewModel {
     @ObservationIgnored private var composerGeneration: UInt64 = 0
     @ObservationIgnored private var didConsumeVoiceLaunch = false
     @ObservationIgnored private var didConsumeCameraLaunch = false
+    /// Home's Send, waiting for this chat to be able to send it.
+    @ObservationIgnored private var launchSendPrompt: String?
+    /// Home handed this chat its words to send. They also sit in the stored
+    /// draft (seeded so a launch that ends early keeps them), so the stored
+    /// draft must never come back into the composer over them.
+    @ObservationIgnored private var hasLaunchSend = false
+    /// Home's send, held so it is owned rather than detached. Never cancelled:
+    /// the send outlives the view that started it.
+    @ObservationIgnored private var launchSendTask: Task<Void, Never>?
     @ObservationIgnored private var uploadTask: Task<Int, Never>?
     @ObservationIgnored var ownedUploadReferences: [String: (AidenAttachmentReference, AidenRemoteRequestContext, AidenRemoteClient)] = [:]
     @ObservationIgnored private var attachmentCleanupTasks: [String: Task<Void, Never>] = [:]
@@ -228,6 +237,9 @@ final class AidenChatViewModel {
 
     private(set) var chat: AidenChat
     private(set) var catalog: AidenModelCatalog?
+    /// A catalog read has finished, landed or failed. Home's Send waits for
+    /// it so the Agent Slider stop the sheet showed is the one that sends.
+    private(set) var hasSettledModelCatalog = false
     private(set) var isLoading = false
     /// The Mac holds visible messages older than the first one on screen.
     private(set) var hasOlderMessages = false
@@ -1042,7 +1054,11 @@ final class AidenChatViewModel {
             guard !isRemoved, coordinator.isLive(context) else { return }
             draftSession = session
             await pendingSendCoordinator.load(session: session, deviceId: context.deviceId)
-            if draft.isEmpty, pendingAttachments.isEmpty, !isPreparingAttachments, !isUploadingAttachment, !isStarting,
+            if hasLaunchSend {
+                // The launch send owns the composer: the stored copy becomes
+                // whatever the composer holds now (empty once it has sent).
+                _ = try? await draftStore.save(draft, session: session)
+            } else if draft.isEmpty, pendingAttachments.isEmpty, !isPreparingAttachments, !isUploadingAttachment, !isStarting,
                let savedDraft = await draftStore.load(session: session) {
                 guard !isRemoved, coordinator.isLive(context), draftSession == session else { return }
                 // Disk access yields the main actor while the composer remains
@@ -1126,17 +1142,24 @@ final class AidenChatViewModel {
     }
 
     private func refreshModelCatalog(context: AidenRemoteRequestContext) async {
+        // A new read holds Home's queued send until it lands or genuinely fails.
+        // Only this read, still current and not cancelled, may release it: a
+        // superseded load unwinding must not send without the Agent Slider stop.
+        hasSettledModelCatalog = false
         do {
             let remoteCatalog = try await coordinator.remoteClient(for: context).modelCatalog()
             guard !isRemoved, !Task.isCancelled, coordinator.isLive(context) else { return }
             catalog = remoteCatalog
             // Resolve against the live selection, never the values captured at load.
             resolveModelSelection()
+            hasSettledModelCatalog = true
         } catch {
             clearProgressStateIfCredentialRevoked(error)
             if await coordinator.handleCredentialRevocation(error, context: context) { return }
+            guard !isRemoved, !Task.isCancelled, !(error is CancellationError), coordinator.isLive(context) else { return }
             // An optional catalog failure must not replace a readable transcript
             // with a load error or discard the last usable model choices.
+            hasSettledModelCatalog = true
         }
     }
 
@@ -2842,6 +2865,39 @@ final class AidenChatViewModel {
         guard !isReadOnlyPresentation, !isRemoved, isConnected, !isStreaming, pendingQuestion == nil,
               liveOwner != nil, !Task.isCancelled else { return }
         await start()
+    }
+
+    /// Home's Send: `prompt` goes in the composer now and is sent once the
+    /// chat can send (`sendForLaunch()`), with no second press.
+    func queueLaunchSend(_ launch: AidenLaunchSend) {
+        let prompt = launch.prompt
+        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        launchSendPrompt = prompt
+        hasLaunchSend = true
+        // Home chose New worktree: the first message makes it, as the chip in
+        // the chat would. Send drops it with a reason if the chat stops
+        // qualifying first.
+        if launch.inNewWorktree { startsInNewWorktree = true }
+        if draft.isEmpty, pendingAttachments.isEmpty { draft = prompt }
+    }
+
+    /// The chat can send and knows its models: a send before the catalog
+    /// lands has no Agent Slider, so it would drop the stop Home showed.
+    var isReadyForLaunchSend: Bool {
+        canSend && (catalog != nil || hasSettledModelCatalog)
+    }
+
+    /// Sends Home's prompt the first time the chat can. Consumed then, so a
+    /// remount never sends it twice, and only sent while the composer still
+    /// holds exactly it: words the person changed in the meantime stay theirs.
+    func sendForLaunch() {
+        guard let prompt = launchSendPrompt, isReadyForLaunchSend else { return }
+        launchSendPrompt = nil
+        guard draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                == prompt.trimmingCharacters(in: .whitespacesAndNewlines),
+              pendingAttachments.isEmpty else { return }
+        // Not the composer's task: the send outlives the view that started it.
+        launchSendTask = Task { await self.send() }
     }
 
     /// One-shot launch admission for opening the in-app camera picker from a

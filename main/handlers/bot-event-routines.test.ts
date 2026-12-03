@@ -70,6 +70,15 @@ test("a watch is created and edited through IPC; its view shows status but never
   assert.match(listed, /"lastResult":"baseline"/u);
   await assert.rejects(h.invoke("bots:eventRoutines:create", { botId: "bot-a", name: "x", prompt: "y", trigger: { ...trigger, everyMinutes: 1 } }));
   await assert.rejects(h.invoke("bots:eventRoutines:update", { botId: "bot-a", id: created.routine.id, trigger: { kind: "webhook" } }), "the kind of a routine never changes");
+  // The trigger the editor opened with: a save over a source that changed since is refused.
+  const stale = { ...trigger, source: { type: "url", url: "https://status.example.com/old" } };
+  await assert.rejects(
+    h.invoke("bots:eventRoutines:update", { botId: "bot-a", id: created.routine.id, name: "Renamed", expectedTrigger: stale }),
+    /changed while you were editing/u,
+  );
+  await assert.rejects(h.invoke("bots:eventRoutines:update", { botId: "bot-a", id: created.routine.id, expectedTrigger: { kind: "watch" } }), "a malformed expected trigger is rejected");
+  const renamed = await h.invoke("bots:eventRoutines:update", { botId: "bot-a", id: created.routine.id, name: "Renamed", expectedTrigger: { ...trigger, everyMinutes: 60 } }) as { name: string };
+  assert.equal(renamed.name, "Renamed");
 });
 
 test("IPC create and update strip renderer agentProposed flags while enforcing authenticated URL watch authority", async () => {

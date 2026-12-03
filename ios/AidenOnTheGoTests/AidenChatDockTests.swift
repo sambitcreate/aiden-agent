@@ -239,6 +239,31 @@ final class AidenChatDockTests: XCTestCase {
         XCTAssertEqual(AidenDockContent.resolve(model.dockInput), .offlineReadOnly)
     }
 
+    /// The run-changes card trusts the workspace list's uncommitted count. A
+    /// run that settles can leave edits in a tree the list last saw clean, so
+    /// the chat reads its owner's list again then, and the card comes back.
+    func testARunThatSettlesReadsTheOwnersWorkspacesAgainForItsUncommittedCount() async throws {
+        func workspaces(uncommitted: Int) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["workspaces": [[
+                "id": "workspace_app", "name": "Aiden Agent", "permission": "ask", "memoryEnabled": true,
+                "hasFolder": true, "isManagedWorktree": false,
+                "createdAt": "2026-11-28T12:00:00.000Z", "updatedAt": "2026-11-28T12:00:00.000Z",
+                "revision": "workspace_revision_\(uncommitted)",
+                "git": ["isRepo": true, "branch": "feature/mobile", "uncommitted": uncommitted],
+            ]]])
+        }
+        try makeCoordinator(.one)
+        responder.reply(instanceId: "studio", path: "/workspaces", status: 200, json: try workspaces(uncommitted: 0))
+        await coordinator.start()
+        let model = try chatModel()
+        XCTAssertEqual(model.ownerWorkspace?.git?.uncommitted, 0, "The list saw a clean tree")
+
+        responder.reply(instanceId: "studio", path: "/workspaces", status: 200, json: try workspaces(uncommitted: 3))
+        await model.refreshOwnerWorkspacesAfterRun()
+
+        XCTAssertEqual(model.ownerWorkspace?.git?.uncommitted, 3)
+    }
+
     // MARK: - Bots
 
     func testEachBotFooterKindSurvives() {

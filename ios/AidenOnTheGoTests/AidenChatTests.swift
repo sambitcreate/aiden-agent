@@ -1708,6 +1708,7 @@ final class AidenChatTests: XCTestCase {
             canReadAgents: true,
             taskIsStale: false,
             agentIsStale: false,
+            isRunning: true,
             openTasks: {},
             openAgents: {}
         )
@@ -3154,6 +3155,37 @@ final class AidenChatTests: XCTestCase {
         XCTAssertEqual(afterRemoval.selectedProviderId, "google")
         XCTAssertEqual(afterRemoval.selectedModelId, "gemini-flash")
         XCTAssertNil(afterRemoval.selectedThinkingLevel)
+    }
+
+    /// Home's Send waits for the chat's model catalog: sent before it lands,
+    /// the turn has no Agent Slider and drops the stop Home's sheet showed.
+    /// A send held back stays queued and goes once the catalog read settles.
+    @MainActor
+    func testHomeLaunchSendWaitsForTheModelCatalog() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let model = try await makeProgressLifecycleModel(mode: .denied)
+        model.queueLaunchSend(AidenLaunchSend(prompt: "Hello"))
+        XCTAssertNil(model.catalog)
+        XCTAssertFalse(model.isReadyForLaunchSend, "Ready to send before the catalog read")
+
+        model.sendForLaunch()
+        XCTAssertEqual(model.draft, "Hello")
+        XCTAssertNil(model.pendingSend, "Home's Send went before the catalog read")
+
+        // A load superseded by a newer one is cancelled: its unwinding catalog
+        // read must not release Home's queued send without a catalog.
+        let superseded = Task { @MainActor in await model.load(observeProgress: false) }
+        superseded.cancel()
+        await superseded.value
+        XCTAssertNil(model.catalog)
+        XCTAssertFalse(model.hasSettledModelCatalog, "A cancelled catalog read settled the launch gate")
+        XCTAssertFalse(model.isReadyForLaunchSend)
+        model.sendForLaunch()
+        XCTAssertNil(model.pendingSend, "Home's Send went between a cancelled and a replacement catalog read")
+
+        await model.load(observeProgress: false)
+        XCTAssertTrue(model.hasSettledModelCatalog)
+        XCTAssertEqual(model.isReadyForLaunchSend, model.canSend)
     }
 
     /// Revision 70: with the Agent Slider a new chat starts on the Mac's last
@@ -14467,15 +14499,14 @@ final class AidenAppearanceTests: XCTestCase {
         XCTAssertEqual(restored.darkPreset, .dusk)
     }
 
-    /// Every theme has a light and a dark look; its tile shows the one the mode gives it,
+    /// Every theme has a light and a dark look; its swatch shows the one the mode gives it,
     /// so Graphite, Dusk and Midnight read light in Light mode and the rest read dark in Dark.
     @MainActor
     func testThemeTilesPreviewTheLookTheModeGivesEveryTheme() throws {
-        /// WCAG relative luminance of the drawn tile, sampled inside its top-left, clear of
-        /// the rounded corner, the "Aa" and the selection badge.
+        /// WCAG relative luminance of the drawn swatch, sampled at its centre: the canvas
+        /// dot inside the accent disc.
         func drawnLuminance(_ preset: AidenThemePresetID, mode: AidenAppearanceMode, phone: ColorScheme) throws -> Double {
-            let swatch = AidenThemeTileSwatch(preset: preset, mode: mode, selected: false)
-                .frame(width: 120)
+            let swatch = AidenThemeSwatch(preset: preset, mode: mode, size: 40)
                 .environment(\.colorScheme, phone)
             let renderer = ImageRenderer(content: swatch)
             renderer.scale = 1
@@ -14486,7 +14517,7 @@ final class AidenAppearanceTests: XCTestCase {
                 space: CGColorSpace(name: CGColorSpace.sRGB)!,
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ))
-            let (x, y) = (image.width / 5, image.height / 6)
+            let (x, y) = (image.width / 2, image.height / 2)
             context.draw(image, in: CGRect(x: -x, y: y - image.height + 1, width: image.width, height: image.height))
             func channel(_ value: UInt8) -> Double {
                 let unit = Double(value) / 255

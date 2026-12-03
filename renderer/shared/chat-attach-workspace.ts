@@ -1,5 +1,6 @@
-// Shared contracts for inspecting scratch files and attaching a No workspace
-// or ephemeral chat in-place to a real project workspace.
+// Shared contracts for inspecting scratch files and moving a chat in place:
+// a No workspace or temporary chat attaching to a project workspace, or any
+// chat moving to another workspace or to a fresh No workspace folder.
 
 export interface AttachScratchFileEntry {
   /** POSIX-style path relative to the chat's private scratch folder. */
@@ -17,11 +18,16 @@ export interface InspectAttachFilesResult {
 
 export type AttachFileAction = "trash" | "copy";
 
-export interface AttachToWorkspaceRequest {
+/** Main's target for a move to a fresh No workspace folder of the chat's own. */
+export const NO_WORKSPACE_MOVE_TARGET = Symbol("no-workspace-move-target");
+
+export type AttachToWorkspaceRequest = {
   chatId: string;
-  targetWorkspaceId: string;
   fileAction?: AttachFileAction;
-}
+} & (
+  | { targetWorkspaceId: string; toNoWorkspace?: never }
+  | { toNoWorkspace: true; targetWorkspaceId?: never }
+);
 
 export interface AttachToWorkspaceResult<ChatRecord = unknown> {
   chat: ChatRecord;
@@ -29,7 +35,7 @@ export interface AttachToWorkspaceResult<ChatRecord = unknown> {
   oldWorkspaceId: string;
 }
 
-const ATTACH_KEYS = new Set(["chatId", "targetWorkspaceId", "fileAction"]);
+const ATTACH_KEYS = new Set(["chatId", "targetWorkspaceId", "toNoWorkspace", "fileAction"]);
 
 export function parseAttachToWorkspaceRequest(input: unknown): AttachToWorkspaceRequest {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
@@ -43,15 +49,22 @@ export function parseAttachToWorkspaceRequest(input: unknown): AttachToWorkspace
   if (typeof record.chatId !== "string" || !record.chatId.trim()) {
     throw new Error('Expected a non-empty string for "chatId".');
   }
-  if (typeof record.targetWorkspaceId !== "string" || !record.targetWorkspaceId.trim()) {
-    throw new Error('Expected a non-empty string for "targetWorkspaceId".');
-  }
   let fileAction: AttachFileAction | undefined;
   if (record.fileAction !== undefined) {
     if (record.fileAction !== "trash" && record.fileAction !== "copy") {
       throw new Error('Expected "trash" or "copy" for "fileAction".');
     }
     fileAction = record.fileAction;
+  }
+  if (record.toNoWorkspace !== undefined) {
+    // A fresh No workspace folder is empty: there is nowhere to copy files to.
+    if (record.toNoWorkspace !== true || record.targetWorkspaceId !== undefined || fileAction) {
+      throw new Error("Invalid move to No workspace.");
+    }
+    return { chatId: record.chatId, toNoWorkspace: true };
+  }
+  if (typeof record.targetWorkspaceId !== "string" || !record.targetWorkspaceId.trim()) {
+    throw new Error('Expected a non-empty string for "targetWorkspaceId".');
   }
   return {
     chatId: record.chatId,

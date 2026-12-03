@@ -1,7 +1,7 @@
 // Inline visuals on a chat hosted by `aiden serve`: which browser draws them,
 // what reaches the person's app with and without one, and what Aiden is told.
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -154,6 +154,33 @@ test("a drawn HTML visual is kept as the reply's snapshot picture, the way a pho
   assert.equal(visual.kind, "html");
   assert.ok(visual.snapshotAttachmentId, "the phone gets a picture for the visual");
   assert.ok(message.attachments.some((attachment) => attachment.id === visual.snapshotAttachmentId));
+});
+
+test("an HTML artifact keeps the libraries it first read for this install, and a library it could not read is read again", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "aiden-server-visuals-")); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // A stand-in install whose vendored libraries carry recognizable text; katex.css is missing at first.
+  const install = join(dir, "install"), vendored = join(install, "generative-ui"); mkdirSync(vendored, { recursive: true });
+  const write = (file, text) => writeFileSync(join(vendored, file), text);
+  write("chart.umd.min.js", "/* chart-one */"); write("plotly.min.js", "/* plotly-one */"); write("katex.min.js", "/* katex-one */");
+  const previous = process.env.AIDEN_CLI_ENTRY; process.env.AIDEN_CLI_ENTRY = join(install, "cli.js");
+  t.after(() => { if (previous === undefined) delete process.env.AIDEN_CLI_ENTRY; else process.env.AIDEN_CLI_ENTRY = previous; });
+  const pages = [];
+  const render = async (options) => { pages.push(options.hostPage); return { bytes: Buffer.from("89504e470d0a1a0a", "hex"), mimeType: "image/png" }; };
+  const draw = async (id) => {
+    const tool = tools(dir, { visuals: api.createServerVisualCollector(), findBrowser: () => ({ kind: "found", path: "/usr/bin/chromium" }), render }).render_artifact;
+    const result = await tool.execute(id, { title: "Sales", html: `<canvas id="c"></canvas><script>new Chart(document.getElementById("c"), {})</script>` }, undefined, () => {}, ctx);
+    return readFileSync(result.details.path, "utf8");
+  };
+  await assert.rejects(draw("first"), /katex\.min\.css/u);
+  write("katex.min.css", "/* katex-css-one */");
+  const exported = await draw("second");
+  for (const marker of ["chart-one", "plotly-one", "katex-one", "katex-css-one"]) assert.ok(exported.includes(marker), `the saved document carries ${marker}`);
+  assert.ok(pages.at(-1).includes("chart-one"), "the still image uses the same Chart.js source");
+  // The install's files do not change while it runs; a later call uses the sources already read.
+  write("chart.umd.min.js", "/* chart-two */");
+  const again = await draw("third");
+  assert.ok(again.includes("chart-one") && !again.includes("chart-two"));
+  assert.ok(pages.at(-1).includes("chart-one") && !pages.at(-1).includes("chart-two"));
 });
 
 test("a reply holds no more pictures than one message can carry, and Aiden is told the rest are not shown", async () => {

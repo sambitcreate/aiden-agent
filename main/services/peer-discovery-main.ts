@@ -1,6 +1,5 @@
 import Bonjour from "bonjour-service";
 import { app, ipcMain } from "../platform.js";
-import { getAidenRemoteRuntime } from "./aiden-remote-service-main.js";
 import { writeDiagnosticEvent } from "./diagnostic-journal.js";
 import { createPeerBootstrapTransport } from "./peer-bootstrap-transport.js";
 import {
@@ -34,8 +33,11 @@ export function getPeerDiscovery(): PeerDiscovery {
     tailscale: () => createPeerDiscoveryTailscaleRunner(),
     bootstrap: createPeerBootstrapTransport,
     browse: browseBonjour,
-    localInstanceId: async () =>
-      (await (await getAidenRemoteRuntime()).state.snapshot()).instanceId,
+    // Loaded on first use so the peer-hosts IPC group stays light on a cold launch.
+    localInstanceId: async () => {
+      const { getAidenRemoteRuntime } = await import("./aiden-remote-service-main.js");
+      return (await (await getAidenRemoteRuntime()).state.snapshot()).instanceId;
+    },
     pairedIds: async () => (await registry.list()).map((host) => host.id),
     publish: (state) => ipcMain.broadcast("remote:peer-discovery", state),
     // Kept only for a paired host pinned to the key seen at the address.

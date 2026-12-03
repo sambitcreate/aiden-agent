@@ -1,3 +1,4 @@
+import { BOT_CHAT_ENDING_REQUEST_PREFIX } from "../../../renderer/shared/bot-workspace-chats.js";
 import { botMessageTurnOf, isBotMessageRequestId } from "../../../renderer/shared/bot-messages.js";
 import { homedir } from "node:os";
 import { commandReadingForCall, type CommandReading } from "../../../renderer/shared/command-reading.js";
@@ -50,7 +51,7 @@ import { botExecutionScope } from "./bot-execution.js";
 //   flushes memory and may supply a steered summary. `memoryOffered` gates
 //   the flush by the current run; the compacted conversation is handed over
 //   too, so the flush also reads each historical entry's own ingress.
-// - Hooks (docs/plans/aiden-hooks-plan.md §7, `hooks` dep): the person's
+// - Hooks (docs/hooks.md, `hooks` dep): the person's
 //   global and Bot hooks run in the Bot's folder. PreToolUse runs only after
 //   the Bot's rules allow a call, so a hook can block it or ask for approval
 //   but never loosen a rule; on an unattended turn an ask blocks. PostToolUse
@@ -339,6 +340,8 @@ export interface BotToolCallCheck {
   assertCurrent?(): Promise<void>;
   owner?: BotApprovalOwner;
   executionId?: string;
+  /** The host-owned durable task of this tool call; the bound tool sees the same id. */
+  taskId?: string;
   /** Stable host-owned input identities for plan binding; ingress still uses requestIds. */
   authorizationIds?: readonly string[];
   /** Stale permits fall back to ordinary policy without reserving again. */
@@ -1009,6 +1012,7 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
     if (call.name === LOAD_TOOLS_TOOL_NAME && onDemandNames.size > 0) return undefined;
     const check: BotToolCallCheck = {
       executionId,
+      taskId: String(api.taskId),
       owner,
       assertCurrent: () => assertLive(api, context, owner),
       ...(planAdmissionAvailable ? { authorizationIds: await runInputIds(api, context) } : {}),
@@ -1022,7 +1026,8 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
         if (!conversation) return false;
         return conversation.commit(async (tx) => {
           for (const key of requestIds) {
-            if (!key) return false;
+            // A turn reporting that started chats ended carries their words, never a routine the person accepted.
+            if (!key || key.startsWith(BOT_CHAT_ENDING_REQUEST_PREFIX)) return false;
             const input = await tx.submissionByRequest(api.conversationId, key);
             if (input?.type !== "input" || input.entry === undefined ||
                 (await tx.entry(input.entry))?.kind !== BOT_ROUTINE_INPUT_KIND) return false;

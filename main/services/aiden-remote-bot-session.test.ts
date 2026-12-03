@@ -1293,6 +1293,100 @@ test("only a device holding bot:cards sees memory and routine proposal cards, as
   }
 });
 
+test("revision 71: only a bot:cards device that also holds bot:memory-text reads what an in-turn save wrote", async () => {
+  const saved = "Prefers the weekly digest on Monday mornings.";
+  const driven = drivenConversation([
+    user(1, "Send me the digest on Mondays."),
+    assistant(2, "", "toolUse", [{
+      type: "toolCall",
+      id: "call_memory_1",
+      name: "bot_memory",
+      arguments: { operations: [{ action: "add", target: "user", content: saved }] },
+    }]),
+    {
+      id: 3,
+      kind: "pi.tool-result",
+      model: [{
+        role: "toolResult",
+        toolCallId: "call_memory_1",
+        toolName: "bot_memory",
+        isError: false,
+        content: [{ type: "text", text: "Saved." }],
+        details: { changed: 1, targets: ["user"] },
+        timestamp: 1_700_000_002_000,
+      }],
+    },
+    assistant(4, "Noted."),
+  ]);
+  const fake = fakeRuntime({ kind: "idle" });
+  const service = sessionService({ ...fake.runtime, conversation: async () => driven.conversation as never });
+  const memoryOf = (session: Awaited<ReturnType<typeof service.session>>) =>
+    session.entries.filter((entry) => entry.type === "memory_update") as Array<{ text?: string }>;
+  try {
+    const holder = await service.session(BOT_ID, { cards: true, memoryText: true });
+    assert.deepEqual(memoryOf(holder).map((entry) => entry.text), [saved]);
+    assert.deepEqual(parseAidenRemoteBotSession(holder), holder);
+
+    const cardsOnly = await service.session(BOT_ID, { cards: true });
+    assert.equal(memoryOf(cardsOnly).length, 1);
+    assert.equal("text" in memoryOf(cardsOnly)[0]!, false, "a revision-27 card decoder never sees the text");
+
+    // The text is part of the card, so without bot:cards there's no memory line at all.
+    assert.deepEqual(memoryOf(await service.session(BOT_ID, { memoryText: true })), []);
+  } finally {
+    await service.close();
+  }
+});
+
+test("revision 71: a live memory line carries its text only to bot:memory-text streams, at the same seq", async () => {
+  const saved = "Prefers the weekly digest on Monday mornings.";
+  const ask = user(1, "Send me the digest on Mondays.");
+  const driven = drivenConversation([ask]);
+  const fake = fakeRuntime({ kind: "idle" });
+  const service = sessionService({ ...fake.runtime, conversation: async () => driven.conversation as never });
+  const holder = await openAudienceStream(service, { cards: true, memoryText: true });
+  const cardsOnly = await openAudienceStream(service, { cards: true });
+  try {
+    await holder.until(() => holder.frames.length >= 1, "the holder snapshot");
+    await cardsOnly.until(() => cardsOnly.frames.length >= 1, "the cards-only snapshot");
+    await driven.emit([
+      ask,
+      assistant(2, "", "toolUse", [{
+        type: "toolCall",
+        id: "call_memory_live",
+        name: "bot_memory",
+        arguments: { operations: [{ action: "add", target: "user", content: saved }] },
+      }]),
+      {
+        id: 3,
+        kind: "pi.tool-result",
+        model: [{
+          role: "toolResult",
+          toolCallId: "call_memory_live",
+          toolName: "bot_memory",
+          isError: false,
+          content: [{ type: "text", text: "Saved." }],
+          details: { changed: 1, targets: ["user"] },
+          timestamp: 1_700_000_002_000,
+        }],
+      },
+    ]);
+    const memoryFrame = (frames: Frame[]) =>
+      frames.find((frame) => frame.type === "entry" && frame.payload.entry?.type === "memory_update");
+    await holder.until(() => memoryFrame(holder.frames) !== undefined, "the holder's memory line");
+    await cardsOnly.until(() => memoryFrame(cardsOnly.frames) !== undefined, "the cards-only memory line");
+    const [shown, bare] = [memoryFrame(holder.frames)!, memoryFrame(cardsOnly.frames)!];
+    assert.equal(shown.payload.entry.text, saved);
+    assert.equal("text" in bare.payload.entry, false, "a revision-27 card decoder never sees the text");
+    assert.equal(bare.payload.entry.id, shown.payload.entry.id);
+    assert.equal(bare.seq, shown.seq);
+  } finally {
+    await holder.close();
+    await cardsOnly.close();
+    await service.close();
+  }
+});
+
 test("phones see only the newest card of a revised suggestion, and a trigger card's label names what starts it", async () => {
   const driven = drivenConversation([
     user(1, "Tell me when the report lands."),
@@ -1576,7 +1670,7 @@ function activityBots() {
 /** Serve one Bot's SSE stream to a device with these opt-ins; keep the raw data lines too. */
 async function openAudienceStream(
   service: AidenRemoteBotSessionService,
-  audience: { cards?: boolean; activity?: boolean; handoffs?: boolean; handoffNotes?: boolean; images?: boolean; issues?: boolean; peers?: boolean; accessRequests?: boolean; plans?: boolean; allowed?: boolean },
+  audience: { cards?: boolean; activity?: boolean; handoffs?: boolean; handoffNotes?: boolean; images?: boolean; issues?: boolean; peers?: boolean; accessRequests?: boolean; plans?: boolean; allowed?: boolean; memoryText?: boolean },
   botId = BOT_ID,
 ) {
   const server = createServer((_request, response) => {

@@ -9,6 +9,7 @@ import type { GoogleThinkingLevel } from "../shared/google-thinking";
 import type { CodexThinkingLevel } from "../shared/codex-thinking";
 import type { AppearanceConfig, AppearancePreviewSnapshot } from "../shared/appearance";
 import type { LocalSpeechState } from "../shared/local-speech-state";
+import type { DictationCaptureReport, DictationHistoryItem } from "../shared/dictation-history";
 import { invoke, onNotification } from "./ipc-bridge";
 
 export type SettingsPatch = Partial<
@@ -82,7 +83,9 @@ export const voiceApi = {
   cancelLocalTranscription: (operationId: string) =>
     invoke<void>("voice:transcribeLocalCancel", operationId),
   /** Live text for an on-device model fast enough to decode while you speak; null otherwise. */
-  localLiveStart: (modelId: string) => invoke<{ sessionId: string } | null>("voice:localLiveStart", modelId),
+  /** `streaming`: the session decodes the dictation itself, so hand it off at stop instead of stopping it. */
+  localLiveStart: (modelId: string) =>
+    invoke<{ sessionId: string; streaming?: boolean } | null>("voice:localLiveStart", modelId),
   /** Native-order PCM16 samples captured since the last push. */
   localLivePush: (sessionId: string, pcm: ArrayBuffer) => invoke<void>("voice:localLivePush", sessionId, pcm),
   localLiveStop: (sessionId: string) => invoke<void>("voice:localLiveStop", sessionId),
@@ -101,12 +104,21 @@ export const voiceApi = {
 
 // ── Global dictation (pill + auto-paste) ──────────────────────────────
 export const dictationApi = {
-  /** Pill reports the finished transcript to the main-process coordinator. */
-  reportResult: (operationId: string, text: string) =>
-    invoke<void>("dictation:result", operationId, text),
-  /** Pill reports a capture/transcription failure. */
-  reportError: (operationId: string, message: string) =>
-    invoke<void>("dictation:error", operationId, message),
+  /**
+   * Pill reports the finished transcript to the main-process coordinator.
+   * `capture` carries the recording length and, when History keeps it, the audio.
+   */
+  reportResult: (operationId: string, text: string, capture?: DictationCaptureReport) =>
+    capture === undefined
+      ? invoke<void>("dictation:result", operationId, text)
+      : invoke<void>("dictation:result", operationId, text, capture),
+  /** Pill reports a capture/transcription failure, with its capture report once audio exists. */
+  reportError: (operationId: string, message: string, capture?: DictationCaptureReport) =>
+    capture === undefined
+      ? invoke<void>("dictation:error", operationId, message)
+      : invoke<void>("dictation:error", operationId, message, capture),
+  /** Pill Retry: a new operation id for re-transcribing the held audio, or null. */
+  retry: (operationId: string) => invoke<string | null>("dictation:retry", operationId),
   /**
    * Pill reports finalization/consent/fallback progress for accurate UI and
    * diagnostics. `audioSeconds` (recording length) scales main's watchdog.
@@ -125,4 +137,30 @@ export const dictationApi = {
   ready: () => invoke<void>("dictation:ready"),
   /** Silence detector or UI asked to end capture without cancelling. */
   stopRecording: () => invoke<void>("dictation:stop"),
+  /**
+   * Settings: the Linux session and paste tools dictation will use, or null
+   * off Linux. Untrusted shape: read it with `parseLinuxPasteStatus`.
+   */
+  linuxPasteStatus: () => invoke<unknown>("dictation:linuxPasteStatus"),
+};
+
+// ── Dictation History (Settings; main window only) ──────────────────────
+export const dictationHistoryApi = {
+  list: () => invoke<DictationHistoryItem[]>("dictation:historyList"),
+  /** The saved recording for playback and conversion, or null when none was kept. */
+  audio: (id: string) =>
+    invoke<{ bytes: Uint8Array; mimeType: "audio/wav" | "audio/webm" } | null>("dictation:historyAudio", id),
+  /**
+   * Re-transcribe with the provider resolved now and copy the text. A WebM
+   * recording may come with a 16 kHz mono WAV decoded here for providers that
+   * cannot take WebM.
+   */
+  retry: (id: string, decodedWav?: ArrayBuffer) =>
+    decodedWav === undefined
+      ? invoke<string>("dictation:historyRetry", id)
+      : invoke<string>("dictation:historyRetry", id, decodedWav),
+  star: (id: string, starred: boolean) => invoke<boolean>("dictation:historyStar", id, starred),
+  remove: (id: string) => invoke<boolean>("dictation:historyDelete", id),
+  clear: () => invoke<void>("dictation:historyClear"),
+  onChanged: (handler: () => void) => onNotification("dictation:history-changed", handler),
 };

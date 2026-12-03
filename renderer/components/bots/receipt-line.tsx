@@ -1,4 +1,4 @@
-// The receipt line (docs/plans/bot-ux-simplification.md §4.7): one quiet,
+// The receipt line: one quiet,
 // centred line in a Bot's chat for something that already happened, with
 // its trailing links. "Learned: … · Undo", "Tidied memory · Undo", "Memory
 // updated · Open", "Wake-up at 3:10 PM · Cancel", "Skipped while paused:

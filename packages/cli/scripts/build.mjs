@@ -137,13 +137,24 @@ const aidenRelativeTsRewritePlugin = {
 		// external inside this graph. Finish the remap deterministically for repo
 		// sources, which is what lets the CLI bundle main/services originals
 		// directly instead of vendoring copies.
+		// The source tree does not change during one build, so each path is
+		// checked once.
+		const exists = new Map();
+		const cachedExists = (path) => {
+			let found = exists.get(path);
+			if (found === undefined) {
+				found = existsSync(path);
+				exists.set(path, found);
+			}
+			return found;
+		};
 		build.onResolve({ filter: /^\.{1,2}\/.+\.(js|ts)$/ }, (args) => {
 			if (!args.resolveDir) return undefined;
 			let candidate = resolve(args.resolveDir, args.path);
-			if (!existsSync(candidate) && candidate.endsWith(".js")) {
+			if (!cachedExists(candidate) && candidate.endsWith(".js")) {
 				candidate = `${candidate.slice(0, -3)}.ts`;
 			}
-			return existsSync(candidate) ? { path: candidate } : undefined;
+			return cachedExists(candidate) ? { path: candidate } : undefined;
 		});
 	},
 };

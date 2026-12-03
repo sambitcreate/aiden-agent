@@ -651,3 +651,115 @@ test("a Theme accent ribbon redraws in the new accent when the appearance change
     delete root.dataset.reduceMotion;
   }
 });
+
+test("LiveRibbonWave stops scheduling requestAnimationFrame while the document is hidden and resumes when visible", async () => {
+  const { LiveRibbonWave } = await import("./live-ribbon-wave");
+  const gradient = { addColorStop: () => {} };
+  const context = new Proxy({} as Record<string, unknown>, {
+    get: (target, key) => (key in target ? target[key as string] : key === "createLinearGradient" ? () => gradient : () => undefined),
+    set: (target, key, value) => ((target[key as string] = value), true),
+  });
+  const canvasPrototype = Object.getPrototypeOf(document.createElement("canvas")) as HTMLCanvasElement;
+  const originalGetContext = canvasPrototype.getContext;
+  const originalRaf = window.requestAnimationFrame;
+  const originalCancel = window.cancelAnimationFrame;
+  const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
+
+  let visibility: DocumentVisibilityState = "visible";
+  let nextId = 1;
+  const queued = new Map<number, FrameRequestCallback>();
+  let rafCalls = 0;
+
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+  canvasPrototype.getContext = (() => context) as unknown as typeof originalGetContext;
+  window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    rafCalls += 1;
+    const id = nextId++;
+    queued.set(id, cb);
+    return id;
+  }) as typeof window.requestAnimationFrame;
+  window.cancelAnimationFrame = ((id: number) => {
+    queued.delete(id);
+  }) as typeof window.cancelAnimationFrame;
+
+  const root = document.documentElement;
+  root.dataset.reduceMotion = "false";
+  try {
+    const view = render(<LiveRibbonWave motion="listening" level={() => 0.2} colors="accent" width={160} height={40} />);
+    assert.equal(queued.size, 1, "schedules initial animation frame when visible");
+
+    visibility = "hidden";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    assert.equal(queued.size, 0, "cancels pending frame when document hides");
+    const callsWhileHidden = rafCalls;
+
+    // Even if a previously queued callback runs while hidden, no new frame is scheduled.
+    visibility = "visible";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    assert.equal(queued.size, 1, "resumes scheduling frames when document becomes visible");
+    assert.ok(rafCalls > callsWhileHidden);
+
+    const [id, cb] = [...queued.entries()][0]!;
+    queued.delete(id);
+    visibility = "hidden";
+    act(() => {
+      cb(100);
+    });
+    assert.equal(queued.size, 0, "does not re-schedule rAF while hidden");
+    view.unmount();
+  } finally {
+    canvasPrototype.getContext = originalGetContext;
+    window.requestAnimationFrame = originalRaf;
+    window.cancelAnimationFrame = originalCancel;
+    if (visibilityDescriptor) Object.defineProperty(document, "visibilityState", visibilityDescriptor);
+    else delete (document as { visibilityState?: unknown }).visibilityState;
+    delete root.dataset.reduceMotion;
+  }
+});
+
+test("LiveRibbonWave caps backing DPR at 1.5 and avoids context.filter blur passes", async () => {
+  const { LiveRibbonWave } = await import("./live-ribbon-wave");
+  const gradient = { addColorStop: () => {} };
+  const filtersSet: unknown[] = [];
+  const context = new Proxy({} as Record<string, unknown>, {
+    get: (target, key) => (key in target ? target[key as string] : key === "createLinearGradient" ? () => gradient : () => undefined),
+    set: (target, key, value) => {
+      if (key === "filter") filtersSet.push(value);
+      target[key as string] = value;
+      return true;
+    },
+  });
+  const canvasPrototype = Object.getPrototypeOf(document.createElement("canvas")) as HTMLCanvasElement;
+  const originalGetContext = canvasPrototype.getContext;
+  const dprDescriptor = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+
+  Object.defineProperty(window, "devicePixelRatio", { configurable: true, get: () => 3 });
+  canvasPrototype.getContext = (() => context) as unknown as typeof originalGetContext;
+  document.documentElement.dataset.reduceMotion = "true";
+  try {
+    const { container } = render(<LiveRibbonWave motion="speaking" level={() => 0.5} colors="spectrum" width={200} height={48} />);
+    const canvas = container.querySelector("canvas")!;
+    assert.equal(canvas.width, 300, "caps 3x DPR backing store to 1.5x");
+    assert.equal(canvas.height, 72);
+    assert.equal(filtersSet.length, 0, "draws layered soft strokes without setting context.filter");
+  } finally {
+    canvasPrototype.getContext = originalGetContext;
+    if (dprDescriptor) Object.defineProperty(window, "devicePixelRatio", dprDescriptor);
+    else delete (window as { devicePixelRatio?: unknown }).devicePixelRatio;
+    delete document.documentElement.dataset.reduceMotion;
+  }
+});
+
+test("LiveOutline renders separate compositor ring and glow perimeter layers", async () => {
+  const { LiveOutline } = await import("./live-app-control-layer");
+  const { container } = render(<LiveOutline colors="accent" />);
+  const outline = container.querySelector(".live-outline");
+  assert.ok(outline);
+  assert.equal(outline.getAttribute("data-live-outline"), "accent");
+  assert.ok(outline.querySelector(".live-outline-glow"));
+  assert.ok(outline.querySelector(".live-outline-ring"));
+});
