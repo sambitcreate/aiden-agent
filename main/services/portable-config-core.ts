@@ -1,11 +1,15 @@
 import { validateLocalClassifierPreference } from "../../renderer/shared/local-classifier.js";
+import { isRecord } from "../shared/guards.js";
 import { validateMcpServerMetadata } from "../../renderer/shared/mcp-oauth-config.js";
 import { withoutRetiredMcpServers } from "../../renderer/shared/mcp-retired-servers.js";
 import { parseCustomModelOptions } from "../../renderer/shared/custom-model-options.js";
 import { compactionEngineFrom, parseCompactionModelOverrides } from "../../renderer/shared/compaction.js";
 import { parseDictationDictionary } from "../../renderer/shared/dictation-dictionary.js";
-import { isLocalVoiceIdleUnloadMinutes } from "../../renderer/shared/dictation-preferences.js";
+import { parseDictationVocabulary } from "../../renderer/shared/dictation-vocabulary.js";
+import { DICTATION_LINUX_PASTE_METHODS, isLocalVoiceIdleUnloadMinutes } from "../../renderer/shared/dictation-preferences.js";
+import { DICTATION_HISTORY_AUDIO_POLICIES, DICTATION_HISTORY_RETENTIONS } from "../../renderer/shared/dictation-history.js";
 import { normalizeLanguageIntent } from "../../renderer/shared/voice-language.js";
+import { parseQuickChatDefaultPersistence } from "../../renderer/shared/quick-chat.js";
 // Splits Aiden's persisted configuration into a portable half and a
 // machine-local half, and migrates existing installs into that layout once.
 //
@@ -23,10 +27,16 @@ import { normalizeLanguageIntent } from "../../renderer/shared/voice-language.js
 // Platform-independent by design: both roots are injected, so the whole
 // migration is exercisable against temp directories without Electron.
 
+import type { BigIntStats } from "node:fs";
 import * as fs from "fs/promises";
+import * as os from "node:os";
 import * as path from "path";
 import { randomUUID } from "node:crypto";
-import { ensurePrivateDirectory, hardenPrivateFile } from "./private-storage.js";
+import {
+  ensurePrivateDirectoryAsync,
+  hardenPrivateFileAsync,
+  type PrivateDirectoryResolution,
+} from "./private-storage.js";
 import { DataStore, DataStoreExternalChangeError, isDataStoreRecoveryFile } from "./data-store.js";
 import {
   isGenerationThinkingLevel,
@@ -53,11 +63,10 @@ import {
   withProviderPolicyHidden,
 } from "../../renderer/shared/model-visibility.js";
 import {
-  normalizeModelPadPlacements,
   normalizePinnedModels,
   normalizeRecentModels,
-  normalizeModelPadMetric,
-} from "../../renderer/shared/model-pad-preferences.js";
+} from "../../renderer/shared/model-preferences.js";
+import { normalizeAgentSlider, type AgentSliderSettings } from "../../renderer/shared/agent-slider.js";
 import { GOOGLE_PROVIDER_ID } from "../../renderer/shared/google-provider.js";
 import { normalizeProviderArtwork } from "../../renderer/shared/provider-artwork.js";
 import { parseOnboardingState } from "../../renderer/shared/onboarding.js";
@@ -78,6 +87,13 @@ export interface PortableConfigShape {
   providerIdAliases: Record<string, string>;
   mcpServers: McpServer[];
   skills: Skill[];
+  /**
+   * The Agent Slider's stops and home stop (`AgentSliderSettings` as written by
+   * Aiden). Its only durable home: it travels with this file. Kept raw so a bad
+   * hand edit is never rewritten; `portableAgentSlider` normalizes it on read
+   * and `getSettings` projects it into `AppSettings.agentSlider`.
+   */
+  agentSlider?: unknown;
 }
 
 export interface SettingsShape {
@@ -145,10 +161,6 @@ export const LEGACY_CONFIG_ARCHIVE_SUFFIX = ".pre-aiden-dir";
 
 export function emptyPortableConfig(): PortableConfigShape {
   return { providers: [], providerIdAliases: {}, mcpServers: [], skills: [] };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
 function isStringMap(value: unknown): value is Record<string, string> {
@@ -579,34 +591,54 @@ function normalizedSettingsVisibility(settings: {
   );
 }
 
-type ModelPadPreferenceFields = {
-  modelPadPlacements?: unknown;
+type ModelPreferenceFields = {
   pinnedModels?: unknown;
   recentModels?: unknown;
-  modelPadMetric?: unknown;
 };
 
 /**
- * Model Pad placements, pins, recent models and the benchmark metric: invalid
- * entries are dropped, wrong shapes removed. All of them live in machine-local
- * settings.json, never in the portable config.json.
+ * Settings keys of retired features. Pre-1.0 nothing migrates them: they are
+ * dropped whenever settings.json is read, so the next save leaves them out.
+ * `modelPadPlacements` and `modelPadMetric` belonged to the Model Pad, which
+ * the Agent Slider replaced.
  */
-function applyModelPadPreferences(
-  source: ModelPadPreferenceFields,
-  target: ModelPadPreferenceFields,
-): void {
-  const placements = normalizeModelPadPlacements(source.modelPadPlacements);
-  if (placements) target.modelPadPlacements = placements;
-  else delete target.modelPadPlacements;
+const RETIRED_SETTINGS_KEYS = ["modelPadPlacements", "modelPadMetric"] as const;
+
+/**
+ * Model-list pins and recent models: invalid entries are dropped, wrong
+ * shapes removed. Both live in machine-local settings.json, never in the
+ * portable config.json. Retired keys go too.
+ */
+function applyModelPreferences(source: ModelPreferenceFields, target: ModelPreferenceFields): void {
   const pins = normalizePinnedModels(source.pinnedModels);
   if (pins) target.pinnedModels = pins;
   else delete target.pinnedModels;
   const recents = normalizeRecentModels(source.recentModels);
   if (recents) target.recentModels = recents;
   else delete target.recentModels;
-  const metric = normalizeModelPadMetric(source.modelPadMetric);
-  if (metric) target.modelPadMetric = metric;
-  else delete target.modelPadMetric;
+  for (const key of RETIRED_SETTINGS_KEYS) delete (target as Record<string, unknown>)[key];
+}
+
+type AgentSliderFields = {
+  agentSlider?: unknown;
+  agentSliderUnreadable?: unknown;
+  lastThinkingLevel?: unknown;
+};
+
+/**
+ * The new-chat model's thinking level (anything but a known level removed).
+ * The Agent Slider lives only in the portable config.json, so a stray copy in
+ * settings.json is dropped and can never shadow it.
+ */
+function applyAgentSliderSettings(source: AgentSliderFields, target: AgentSliderFields): void {
+  delete target.agentSlider;
+  delete target.agentSliderUnreadable;
+  if (!isGenerationThinkingLevel(source.lastThinkingLevel)) delete target.lastThinkingLevel;
+}
+
+/** The portable Agent Slider, normalized for reading; a malformed hand edit reads as absent. */
+export function portableAgentSlider(config: { agentSlider?: unknown }): AgentSliderSettings | undefined {
+  return normalizeAgentSlider(config.agentSlider);
 }
 
 function normalizeSettingsShape(value: unknown): SettingsShape {
@@ -624,6 +656,7 @@ function normalizeSettingsShape(value: unknown): SettingsShape {
   for (const key of [
     "lastProviderId",
     "lastModel",
+    "lastWorkspaceId",
     "voiceModel",
     "localVoiceModel",
     "voiceLanguage",
@@ -659,6 +692,9 @@ function normalizeSettingsShape(value: unknown): SettingsShape {
     "computerUseAlwaysAllow",
     "aidenLiveEnabled",
     "aidenLiveButtonVisible",
+    "quickChatKeepOpenOnBlur",
+    "botBubblesEnabled",
+    "botBubblesFloatOverApps",
     "aidenLiveChatAccess",
     "aidenLiveChatAccessNoticeShown",
     "aidenLiveVoiceApprovals",
@@ -666,6 +702,8 @@ function normalizeSettingsShape(value: unknown): SettingsShape {
     "scheduledTasksEnabled",
     "scheduledDefaultMcpEnabled",
     "scheduledDefaultNotify",
+    "chatCheckBacks",
+    "keepAwakeWhileWorking",
     "telegramDraftPreviews",
     "telegramThreadedMode",
   ] as const) {
@@ -673,6 +711,14 @@ function normalizeSettingsShape(value: unknown): SettingsShape {
   }
   if (!Number.isSafeInteger(settings.telegramAllowedUserId))
     delete normalized.telegramAllowedUserId;
+  const quickChatDefaultPersistence = parseQuickChatDefaultPersistence(
+    settings.quickChatDefaultPersistence,
+  );
+  if (quickChatDefaultPersistence) {
+    normalized.quickChatDefaultPersistence = quickChatDefaultPersistence;
+  } else {
+    delete normalized.quickChatDefaultPersistence;
+  }
   if (!isGenerationThinkingLevel(settings.telegramThinkingLevel))
     delete normalized.telegramThinkingLevel;
   if (!["quiet", "thinking", "tools", "verbose"].includes(String(settings.telegramActivity)))
@@ -730,10 +776,12 @@ function normalizeSettingsShape(value: unknown): SettingsShape {
     if (settings[key] !== undefined && !isRecord(settings[key])) delete normalized[key];
   }
   if (settings.botMessaging !== false) delete normalized.botMessaging;
+  if (settings.childChats !== false) delete normalized.childChats;
   const hiddenModelsByProvider = normalizedSettingsVisibility(settings);
   if (hiddenModelsByProvider) normalized.hiddenModelsByProvider = hiddenModelsByProvider;
   else delete normalized.hiddenModelsByProvider;
-  applyModelPadPreferences(settings, normalized);
+  applyModelPreferences(settings, normalized);
+  applyAgentSliderSettings(settings, normalized);
   return {
     ...rest,
     settings: normalized as AppSettings,
@@ -744,8 +792,11 @@ function normalizeSettingsShape(value: unknown): SettingsShape {
 export function runtimeSettingsFrom(settings: AppSettings): AppSettings {
   const runtime = structuredClone(settings);
   if (settings.botMessaging !== false) delete runtime.botMessaging;
+  if (settings.childChats !== false) delete runtime.childChats;
   runtime.compactionEngine = compactionEngineFrom(settings.compactionEngine);
   if (settings.cacheWarmingEnabled !== undefined) runtime.cacheWarmingEnabled = settings.cacheWarmingEnabled === true;
+  // Only a literal true pays for hour-long caches; anything hand-edited reads as off.
+  if (settings.longPromptCacheRetention !== undefined) runtime.longPromptCacheRetention = settings.longPromptCacheRetention === true;
   if (settings.usageLimitWaitHours !== undefined && !isUsageLimitWaitHours(settings.usageLimitWaitHours)) delete runtime.usageLimitWaitHours;
   // Only a literal true lets routines go ahead; anything else hand-edited reads as off.
   if (settings.botRoutinesGoAhead !== undefined && settings.botRoutinesGoAhead !== true) delete runtime.botRoutinesGoAhead;
@@ -764,6 +815,20 @@ export function runtimeSettingsFrom(settings: AppSettings): AppSettings {
   const onboarding = parseOnboardingState(settings.onboarding);
   if (onboarding) runtime.onboarding = onboarding;
   else delete runtime.onboarding;
+  if (settings.quickChatDefaultPersistence !== undefined) {
+    const parsedQuickChatMode = parseQuickChatDefaultPersistence(settings.quickChatDefaultPersistence);
+    if (parsedQuickChatMode) runtime.quickChatDefaultPersistence = parsedQuickChatMode;
+    else delete runtime.quickChatDefaultPersistence;
+  }
+  if (
+    settings.quickChatKeepOpenOnBlur !== undefined &&
+    typeof settings.quickChatKeepOpenOnBlur !== "boolean"
+  ) {
+    delete runtime.quickChatKeepOpenOnBlur;
+  }
+  for (const key of ["botBubblesEnabled", "botBubblesFloatOverApps"] as const) {
+    if (settings[key] !== undefined && typeof settings[key] !== "boolean") delete runtime[key];
+  }
   if (settings.webSearch !== undefined) {
     const webSearch = parseWebSearchSettings(settings.webSearch);
     if (webSearch) runtime.webSearch = webSearch;
@@ -782,7 +847,8 @@ export function runtimeSettingsFrom(settings: AppSettings): AppSettings {
   const hiddenModelsByProvider = normalizedSettingsVisibility(settings);
   if (hiddenModelsByProvider) runtime.hiddenModelsByProvider = hiddenModelsByProvider;
   else delete runtime.hiddenModelsByProvider;
-  applyModelPadPreferences(settings, runtime);
+  applyModelPreferences(settings, runtime);
+  applyAgentSliderSettings(settings, runtime);
   const retainKnownValue = (key: keyof AppSettings, allowed: readonly string[]): void => {
     const value = settings[key];
     if (value !== undefined && (typeof value !== "string" || !allowed.includes(value))) {
@@ -798,8 +864,14 @@ export function runtimeSettingsFrom(settings: AppSettings): AppSettings {
   retainKnownValue("telegramRendering", ["rich", "html"]);
   retainKnownValue("telegramVoiceMode", ["hidden", "mirror", "always"]);
   retainKnownValue("dictationActivationMode", ["toggle", "hold", "hybrid"]);
+  retainKnownValue("dictationLinuxPasteMethod", DICTATION_LINUX_PASTE_METHODS);
+  retainKnownValue("dictationHistoryRetention", DICTATION_HISTORY_RETENTIONS);
+  retainKnownValue("dictationHistoryAudio", DICTATION_HISTORY_AUDIO_POLICIES);
   if (settings.dictationDictionary !== undefined) {
     runtime.dictationDictionary = parseDictationDictionary(settings.dictationDictionary);
+  }
+  if (settings.dictationVocabulary !== undefined) {
+    runtime.dictationVocabulary = parseDictationVocabulary(settings.dictationVocabulary);
   }
   if (
     settings.localVoiceIdleUnloadMinutes !== undefined &&
@@ -1143,6 +1215,7 @@ you.
 | \`providerIdAliases\` | Append-only record of provider IDs Aiden has renamed. Leave it alone unless you know why it exists. |
 | \`mcpServers\` | MCP server definitions. Environment and header values, and a custom server's OAuth client secret, are not stored here: each keeps an \`aiden-secret:v1:…\` marker and the value lives in the keychain. A value typed here by hand is moved to encrypted storage when Aiden ingests the file, even while launch is pending. If secure storage is unavailable, the local connector stays blocked. Local commands added by hand run only after explicit review and approval in Settings → Connectors. |
 | \`skills\` | Inline skills: \`name\`, \`description\`, \`instructions\`, \`enabled\`. |
+| \`agentSlider\` | The Agent Slider: \`version\` (1), \`stops\` (3 to 7, left to right, each with an \`id\`, a \`label\` of up to 24 characters, an optional \`providerId\` and \`model\` given together, and an optional \`thinkingLevel\`) and \`homeStopId\`. A stop with no model reads as "Choose a model". If the slider is malformed it is ignored until you fix it or change it in the app. |
 
 Aiden rewrites this file when you change those settings in the UI, so it round
 trips in both directions. Invalid JSON is ignored in favour of the built-in
@@ -1274,24 +1347,526 @@ export function createPortableConfigStores(
   } = {},
 ) {
   const archivePublicationPaths = new Set<string>();
-  async function protectConfigDirectory(root: string, portableDirectory: boolean, ownedPublicationPaths: readonly string[] = []): Promise<void> {
-    const ownedPaths = [...ownedPublicationPaths, ...archivePublicationPaths];
-    ensurePrivateDirectory(root);
-    const file = path.join(root, PORTABLE_CONFIG_FILENAME);
-    hardenPrivateFile(file, ownedPaths);
-    for (const entry of await fs.readdir(root)) {
-      const archive = `${LOCAL_CONFIG_FILENAME}${LEGACY_CONFIG_ARCHIVE_SUFFIX}`;
-      const isArchive = !portableDirectory && (entry === archive ||
-        /^config\.json\.pre-aiden-dir\.recovery-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(entry));
-      const isCorrupt = /^config\.json\.invalid-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[a-f0-9]{8}$/u.test(entry);
-      const isConflict = /^config\.json\.conflict-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(entry);
-      if (isArchive && (await fs.lstat(path.join(root, entry))).isDirectory()) continue;
-      const isStaged = /^\.config\.json(?:\.pre-aiden-dir(?:\.recovery-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})?)?\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.tmp$/u.test(entry);
-      if (isArchive || isCorrupt || isConflict || isStaged || isDataStoreRecoveryFile(entry, file)) hardenPrivateFile(path.join(root, entry), ownedPaths);
+
+  interface ProtectAncestorSignature {
+    path: string;
+    dev: bigint;
+    ino: bigint;
+    mode: bigint;
+    uid: bigint;
+  }
+
+  interface ProtectSymlinkHopSignature {
+    path: string;
+    target: string;
+    requireCurrentUser: boolean;
+    dev: bigint;
+    ino: bigint;
+    mode: bigint;
+    uid: bigint;
+    size: bigint;
+    mtimeNs: bigint;
+    ctimeNs: bigint;
+    birthtimeNs: bigint;
+  }
+
+  interface ProtectTraversedDirSignature {
+    path: string;
+    dev: bigint;
+    ino: bigint;
+  }
+
+  interface ProtectFileSignature {
+    path: string;
+    dev: bigint;
+    ino: bigint;
+    size: bigint;
+    mtimeNs: bigint;
+    ctimeNs: bigint;
+  }
+
+  interface ProtectSignature {
+    root: string;
+    canonical: string;
+    homeDir: string;
+    uid: bigint;
+    ancestors: readonly ProtectAncestorSignature[];
+    symlinkHops: readonly ProtectSymlinkHopSignature[];
+    traversedDirectories: readonly ProtectTraversedDirSignature[];
+    dir: ProtectFileSignature;
+    configFile:
+      | { present: false; path: string }
+      | ({ present: true } & ProtectFileSignature);
+    secondaryFiles: readonly ProtectFileSignature[];
+  }
+
+  async function lstatMaybeMissing(targetPath: string): Promise<BigIntStats | null> {
+    try {
+      return await fs.lstat(targetPath, { bigint: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
     }
   }
-  const protectPortable = (ownedPaths: readonly string[] = []) => protectConfigDirectory(portableRoot(), true, ownedPaths);
-  const protectLocal = async (ownedPaths: readonly string[] = []) => protectConfigDirectory(localRoot ? localRoot() : (await import("../platform.js")).app.getPath("userData"), false, ownedPaths);
+
+  function isSafeAncestorStat(st: BigIntStats, uid: bigint): boolean {
+    return (
+      st.isDirectory() &&
+      !st.isSymbolicLink() &&
+      (st.uid === 0n || st.uid === uid) &&
+      ((st.mode & 0o022n) === 0n || (st.mode & 0o1000n) !== 0n)
+    );
+  }
+
+  function isValidSymlinkHopStat(
+    st: BigIntStats,
+    requireCurrentUser: boolean,
+    uid: bigint,
+  ): boolean {
+    return (
+      st.isSymbolicLink() &&
+      (requireCurrentUser ? st.uid === uid : st.uid === 0n || st.uid === uid)
+    );
+  }
+
+  function isPrivateDirStat(st: BigIntStats, uid: bigint): boolean {
+    return (
+      st.isDirectory() &&
+      !st.isSymbolicLink() &&
+      st.uid === uid &&
+      (st.mode & 0o7777n) === 0o700n
+    );
+  }
+
+  function isPrivateSingleLinkFileStat(st: BigIntStats, uid: bigint): boolean {
+    return (
+      st.isFile() &&
+      !st.isSymbolicLink() &&
+      st.uid === uid &&
+      (st.mode & 0o7777n) === 0o600n &&
+      st.nlink === 1n
+    );
+  }
+
+  async function verifyProtectSignature(
+    sig: ProtectSignature,
+    root: string,
+    uid: bigint,
+  ): Promise<boolean> {
+    if (sig.root !== root || sig.uid !== uid || sig.homeDir !== os.homedir()) {
+      return false;
+    }
+    try {
+      const [
+        ancestorStats,
+        symlinkStats,
+        symlinkTargets,
+        traversedStats,
+        dirStat,
+        configStat,
+        secondaryStats,
+      ] = await Promise.all([
+        Promise.all(sig.ancestors.map((entry) => fs.lstat(entry.path, { bigint: true }))),
+        Promise.all(sig.symlinkHops.map((entry) => fs.lstat(entry.path, { bigint: true }))),
+        Promise.all(sig.symlinkHops.map((entry) => fs.readlink(entry.path))),
+        Promise.all(
+          sig.traversedDirectories.map((entry) => fs.lstat(entry.path, { bigint: true })),
+        ),
+        fs.lstat(sig.dir.path, { bigint: true }),
+        lstatMaybeMissing(sig.configFile.path),
+        Promise.all(sig.secondaryFiles.map((entry) => fs.lstat(entry.path, { bigint: true }))),
+      ]);
+      for (let i = 0; i < sig.ancestors.length; i += 1) {
+        const expected = sig.ancestors[i]!;
+        const actual = ancestorStats[i]!;
+        if (
+          !isSafeAncestorStat(actual, uid) ||
+          actual.dev !== expected.dev ||
+          actual.ino !== expected.ino ||
+          actual.mode !== expected.mode ||
+          actual.uid !== expected.uid
+        ) {
+          return false;
+        }
+      }
+      for (let i = 0; i < sig.symlinkHops.length; i += 1) {
+        const expected = sig.symlinkHops[i]!;
+        const actual = symlinkStats[i]!;
+        if (
+          symlinkTargets[i] !== expected.target ||
+          !isValidSymlinkHopStat(actual, expected.requireCurrentUser, uid) ||
+          actual.dev !== expected.dev ||
+          actual.ino !== expected.ino ||
+          actual.mode !== expected.mode ||
+          actual.uid !== expected.uid ||
+          actual.size !== expected.size ||
+          actual.mtimeNs !== expected.mtimeNs ||
+          actual.ctimeNs !== expected.ctimeNs ||
+          actual.birthtimeNs !== expected.birthtimeNs
+        ) {
+          return false;
+        }
+      }
+      for (let i = 0; i < sig.traversedDirectories.length; i += 1) {
+        const expected = sig.traversedDirectories[i]!;
+        const actual = traversedStats[i]!;
+        if (
+          !actual.isDirectory() ||
+          actual.isSymbolicLink() ||
+          actual.dev !== expected.dev ||
+          actual.ino !== expected.ino
+        ) {
+          return false;
+        }
+      }
+      if (
+        !isPrivateDirStat(dirStat, uid) ||
+        dirStat.dev !== sig.dir.dev ||
+        dirStat.ino !== sig.dir.ino ||
+        dirStat.size !== sig.dir.size ||
+        dirStat.mtimeNs !== sig.dir.mtimeNs ||
+        dirStat.ctimeNs !== sig.dir.ctimeNs
+      ) {
+        return false;
+      }
+      if (!sig.configFile.present) {
+        if (configStat !== null) return false;
+      } else if (
+        configStat === null ||
+        !isPrivateSingleLinkFileStat(configStat, uid) ||
+        configStat.dev !== sig.configFile.dev ||
+        configStat.ino !== sig.configFile.ino ||
+        configStat.size !== sig.configFile.size ||
+        configStat.mtimeNs !== sig.configFile.mtimeNs ||
+        configStat.ctimeNs !== sig.configFile.ctimeNs
+      ) {
+        return false;
+      }
+      for (let i = 0; i < sig.secondaryFiles.length; i += 1) {
+        const expected = sig.secondaryFiles[i]!;
+        const actual = secondaryStats[i]!;
+        if (
+          !isPrivateSingleLinkFileStat(actual, uid) ||
+          actual.dev !== expected.dev ||
+          actual.ino !== expected.ino ||
+          actual.size !== expected.size ||
+          actual.mtimeNs !== expected.mtimeNs ||
+          actual.ctimeNs !== expected.ctimeNs
+        ) {
+          return false;
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function classifyManagedSecondaryEntry(
+    entry: string,
+    portableDirectory: boolean,
+    configFilePath: string,
+  ): { managed: boolean; isArchive: boolean } {
+    const archive = `${LOCAL_CONFIG_FILENAME}${LEGACY_CONFIG_ARCHIVE_SUFFIX}`;
+    const isArchive =
+      !portableDirectory &&
+      (entry === archive ||
+        /^config\.json\.pre-aiden-dir\.recovery-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(
+          entry,
+        ));
+    const isCorrupt =
+      /^config\.json\.invalid-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[a-f0-9]{8}$/u.test(
+        entry,
+      );
+    const isConflict =
+      /^config\.json\.conflict-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(
+        entry,
+      );
+    const isStaged =
+      /^\.config\.json(?:\.pre-aiden-dir(?:\.recovery-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})?)?\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.tmp$/u.test(
+        entry,
+      );
+    return {
+      isArchive,
+      managed:
+        isArchive ||
+        isCorrupt ||
+        isConflict ||
+        isStaged ||
+        isDataStoreRecoveryFile(entry, configFilePath),
+    };
+  }
+
+  function sameDirBaseline(left: BigIntStats, right: BigIntStats): boolean {
+    return (
+      left.dev === right.dev &&
+      left.ino === right.ino &&
+      left.size === right.size &&
+      left.mtimeNs === right.mtimeNs &&
+      left.ctimeNs === right.ctimeNs
+    );
+  }
+
+  async function captureProtectSignature(
+    root: string,
+    portableDirectory: boolean,
+    resolution: PrivateDirectoryResolution,
+    dirBeforeScan: BigIntStats,
+    secondaryPaths: readonly string[],
+    uid: bigint,
+  ): Promise<ProtectSignature | undefined> {
+    if (!isPrivateDirStat(dirBeforeScan, uid)) return undefined;
+    const configPath = path.join(root, PORTABLE_CONFIG_FILENAME);
+    try {
+      const [
+        ancestorStats,
+        symlinkStats,
+        traversedStats,
+        dirBeforeVerify,
+        verifyEntries,
+        configStat,
+        secondaryStats,
+      ] = await Promise.all([
+        Promise.all(resolution.ancestors.map((entry) => fs.lstat(entry, { bigint: true }))),
+        Promise.all(
+          resolution.symlinkHops.map((entry) => fs.lstat(entry.path, { bigint: true })),
+        ),
+        Promise.all(
+          resolution.traversedDirectories.map((entry) => fs.lstat(entry, { bigint: true })),
+        ),
+        fs.lstat(resolution.canonical, { bigint: true }),
+        fs.readdir(resolution.canonical),
+        lstatMaybeMissing(configPath),
+        Promise.all(secondaryPaths.map((entry) => fs.lstat(entry, { bigint: true }))),
+      ]);
+      const dirStat = await fs.lstat(resolution.canonical, { bigint: true });
+      if (
+        !isPrivateDirStat(dirBeforeVerify, uid) ||
+        !isPrivateDirStat(dirStat, uid) ||
+        !sameDirBaseline(dirBeforeScan, dirBeforeVerify) ||
+        !sameDirBaseline(dirBeforeScan, dirStat)
+      ) {
+        return undefined;
+      }
+      const scannedSecondarySet = new Set(secondaryPaths);
+      let verifiedManagedCount = 0;
+      for (const entry of verifyEntries) {
+        const { managed, isArchive } = classifyManagedSecondaryEntry(
+          entry,
+          portableDirectory,
+          configPath,
+        );
+        if (!managed) continue;
+        const candidatePath = path.join(root, entry);
+        if (isArchive) {
+          const archiveStat = await lstatMaybeMissing(candidatePath);
+          if (!archiveStat || archiveStat.isDirectory()) continue;
+        }
+        if (!scannedSecondarySet.has(candidatePath)) return undefined;
+        verifiedManagedCount += 1;
+      }
+      if (verifiedManagedCount !== scannedSecondarySet.size) return undefined;
+
+      const ancestors: ProtectAncestorSignature[] = [];
+      for (let i = 0; i < resolution.ancestors.length; i += 1) {
+        const entryPath = resolution.ancestors[i]!;
+        const st = ancestorStats[i]!;
+        if (!isSafeAncestorStat(st, uid)) return undefined;
+        ancestors.push({
+          path: entryPath,
+          dev: st.dev,
+          ino: st.ino,
+          mode: st.mode,
+          uid: st.uid,
+        });
+      }
+      const symlinkHops: ProtectSymlinkHopSignature[] = [];
+      for (let i = 0; i < resolution.symlinkHops.length; i += 1) {
+        const hop = resolution.symlinkHops[i]!;
+        const st = symlinkStats[i]!;
+        if (!isValidSymlinkHopStat(st, hop.requireCurrentUser, uid)) return undefined;
+        symlinkHops.push({
+          path: hop.path,
+          target: hop.target,
+          requireCurrentUser: hop.requireCurrentUser,
+          dev: st.dev,
+          ino: st.ino,
+          mode: st.mode,
+          uid: st.uid,
+          size: st.size,
+          mtimeNs: st.mtimeNs,
+          ctimeNs: st.ctimeNs,
+          birthtimeNs: st.birthtimeNs,
+        });
+      }
+      const traversedDirectories: ProtectTraversedDirSignature[] = [];
+      for (let i = 0; i < resolution.traversedDirectories.length; i += 1) {
+        const entryPath = resolution.traversedDirectories[i]!;
+        const st = traversedStats[i]!;
+        if (!st.isDirectory() || st.isSymbolicLink()) return undefined;
+        traversedDirectories.push({ path: entryPath, dev: st.dev, ino: st.ino });
+      }
+      let configFile: ProtectSignature["configFile"];
+      if (configStat === null) {
+        configFile = { present: false, path: configPath };
+      } else {
+        if (!isPrivateSingleLinkFileStat(configStat, uid)) return undefined;
+        configFile = {
+          present: true,
+          path: configPath,
+          dev: configStat.dev,
+          ino: configStat.ino,
+          size: configStat.size,
+          mtimeNs: configStat.mtimeNs,
+          ctimeNs: configStat.ctimeNs,
+        };
+      }
+      const secondaryFiles: ProtectFileSignature[] = [];
+      for (let i = 0; i < secondaryPaths.length; i += 1) {
+        const entryPath = secondaryPaths[i]!;
+        const st = secondaryStats[i]!;
+        if (!isPrivateSingleLinkFileStat(st, uid)) return undefined;
+        secondaryFiles.push({
+          path: entryPath,
+          dev: st.dev,
+          ino: st.ino,
+          size: st.size,
+          mtimeNs: st.mtimeNs,
+          ctimeNs: st.ctimeNs,
+        });
+      }
+      return {
+        root,
+        canonical: resolution.canonical,
+        homeDir: os.homedir(),
+        uid,
+        ancestors,
+        symlinkHops,
+        traversedDirectories,
+        dir: {
+          path: resolution.canonical,
+          dev: dirStat.dev,
+          ino: dirStat.ino,
+          size: dirStat.size,
+          mtimeNs: dirStat.mtimeNs,
+          ctimeNs: dirStat.ctimeNs,
+        },
+        configFile,
+        secondaryFiles,
+      };
+    } catch {
+      return undefined;
+    }
+  }
+
+  async function protectConfigDirectory(
+    root: string,
+    portableDirectory: boolean,
+    ownedPublicationPaths: Iterable<string> = [],
+  ): Promise<{
+    resolution: PrivateDirectoryResolution;
+    dirBeforeScan: BigIntStats;
+    secondaryPaths: string[];
+  }> {
+    const liveOwnedPaths: Iterable<string> = {
+      *[Symbol.iterator]() {
+        yield* ownedPublicationPaths;
+        yield* archivePublicationPaths;
+      },
+    };
+    const resolution = await ensurePrivateDirectoryAsync(root);
+    const file = path.join(root, PORTABLE_CONFIG_FILENAME);
+    await hardenPrivateFileAsync(file, liveOwnedPaths);
+    const dirBeforeScan = await fs.lstat(resolution.canonical, { bigint: true });
+    const protectedSecondary: string[] = [];
+    for (const entry of await fs.readdir(root)) {
+      const { managed, isArchive } = classifyManagedSecondaryEntry(
+        entry,
+        portableDirectory,
+        file,
+      );
+      if (!managed) continue;
+      const secondaryPath = path.join(root, entry);
+      if (isArchive) {
+        const archiveStat = await lstatMaybeMissing(secondaryPath);
+        if (!archiveStat || archiveStat.isDirectory()) continue;
+      }
+      await hardenPrivateFileAsync(secondaryPath, liveOwnedPaths);
+      protectedSecondary.push(secondaryPath);
+    }
+    return { resolution, dirBeforeScan, secondaryPaths: protectedSecondary };
+  }
+
+  function createCachedProtector(
+    resolveRoot: () => Promise<string> | string,
+    portableDirectory: boolean,
+  ): (ownedPaths?: readonly string[]) => Promise<void> {
+    let cachedSignature: ProtectSignature | undefined;
+    let invalidationEpoch = 0;
+    let storeOwnedPathsRef: readonly string[] | undefined;
+    return async (ownedPaths?: readonly string[]): Promise<void> => {
+      if (ownedPaths !== undefined) {
+        storeOwnedPathsRef = ownedPaths;
+      }
+      const activeOwnedGetter = (): readonly string[] =>
+        ownedPaths !== undefined ? ownedPaths : (storeOwnedPathsRef ?? []);
+      const liveStoreOwned: Iterable<string> = {
+        *[Symbol.iterator]() {
+          yield* activeOwnedGetter();
+        },
+      };
+      const hasActivePublications = (): boolean =>
+        activeOwnedGetter().length > 0 || archivePublicationPaths.size > 0;
+
+      const root = await resolveRoot();
+      const uid = typeof process.getuid === "function" ? BigInt(process.getuid()) : undefined;
+      const canUseCache =
+        process.platform !== "win32" && uid !== undefined && !hasActivePublications();
+      if (!canUseCache) {
+        cachedSignature = undefined;
+        invalidationEpoch += 1;
+        await protectConfigDirectory(root, portableDirectory, liveStoreOwned);
+        return;
+      }
+      if (
+        cachedSignature &&
+        !hasActivePublications() &&
+        (await verifyProtectSignature(cachedSignature, root, uid))
+      ) {
+        return;
+      }
+      cachedSignature = undefined;
+      const epochAtStart = invalidationEpoch;
+      const { resolution, dirBeforeScan, secondaryPaths } = await protectConfigDirectory(
+        root,
+        portableDirectory,
+        liveStoreOwned,
+      );
+      if (epochAtStart === invalidationEpoch && !hasActivePublications()) {
+        const freshUid =
+          typeof process.getuid === "function" ? BigInt(process.getuid()) : undefined;
+        if (freshUid === uid) {
+          const captured = await captureProtectSignature(
+            root,
+            portableDirectory,
+            resolution,
+            dirBeforeScan,
+            secondaryPaths,
+            uid,
+          );
+          if (epochAtStart === invalidationEpoch && !hasActivePublications()) {
+            cachedSignature = captured;
+          }
+        }
+      }
+    };
+  }
+
+  const protectPortable = createCachedProtector(() => portableRoot(), true);
+  const protectLocal = createCachedProtector(
+    async () => (localRoot ? localRoot() : (await import("../platform.js")).app.getPath("userData")),
+    false,
+  );
   const portable = new DataStore<PortableConfigShape>(
     PORTABLE_CONFIG_FILENAME,
     emptyPortableConfig(),

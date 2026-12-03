@@ -7,6 +7,7 @@
 // registers them under the same channels.
 import type { IpcMainInvokeEvent } from "electron";
 import { randomUUID } from "node:crypto";
+import { asString } from "../shared/guards.js";
 import {
   appendReconciliationFailureMessage,
   MAX_MODEL_ID_BYTES,
@@ -15,6 +16,10 @@ import {
   MAX_PROVIDER_ID_CHARS,
 } from "../../renderer/shared/chat-message-contract.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
+import {
+  isGenerationThinkingLevel,
+  type GenerationThinkingLevel,
+} from "../../renderer/shared/generation-thinking.js";
 import {
   appendChatMessageWithReconciliation,
   isAppendReconciliationRequiredError,
@@ -28,16 +33,10 @@ import {
   requireSkillInvocationWorkspace,
 } from "../services/skill-invocation-turn.js";
 import { reportAnalyticsEvent } from "../services/analytics/analytics-report.js";
+import { countBucket } from "../services/analytics/analytics-sanitize.js";
 import { chatForRenderer } from "../services/visible-chat-projection.js";
 import type { WorkspaceMutationGate } from "../services/workspace-mutation-gate.js";
 import { parseChatAppend } from "./chat-append-params.js";
-
-export function asString(value: unknown, name: string): string {
-  if (typeof value !== "string" || value.length === 0) {
-    throw new Error(`Expected non-empty string for "${name}".`);
-  }
-  return value;
-}
 
 function boundedId(value: unknown, name: string, maxChars: number, maxBytes: number): string {
   const text = asString(value, name);
@@ -45,6 +44,12 @@ function boundedId(value: unknown, name: string, maxChars: number, maxBytes: num
     throw new Error(`Invalid ${name}.`);
   }
   return text;
+}
+
+/** A level, `null` (clear) or absent (keep while the model stays); anything else is refused. */
+function optionalThinkingLevel(value: unknown): GenerationThinkingLevel | null | undefined {
+  if (value === undefined || value === null || isGenerationThinkingLevel(value)) return value;
+  throw new Error("Invalid thinking level.");
 }
 
 /**
@@ -67,7 +72,8 @@ export interface RendererChatMutationDeps {
   chatStore: Pick<
     ReturnType<typeof createChatStore>,
     "get" | "appendMessage" | "setComputerUsePendingContinue"
-  >;
+  > &
+    Partial<Pick<ReturnType<typeof createChatStore>, "getWithImageReferences">>;
   chatApplicationService: Pick<
     ReturnType<typeof createChatApplicationService>,
     "rename" | "setModelSelection" | "setDesignMode" | "remove"
@@ -95,6 +101,8 @@ export interface RendererChatMutationDeps {
   artifactRecoveryMessage(unresolved: string, recoveredMessage: string): string;
   workspaceMutationGate: Pick<WorkspaceMutationGate, "admit">;
   skillRegistry: { resolveFresh: Parameters<typeof commitSkillInvocationForAppend>[1]["resolveFresh"] };
+  assertChatAccess?: (event: IpcMainInvokeEvent, chatId: string) => void;
+  onChatRemoved?: (event: IpcMainInvokeEvent, chatId: string) => void;
 }
 
 export function createRendererChatMutationHandlers(deps: RendererChatMutationDeps) {
@@ -115,6 +123,10 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
     designModeEnabled,
     broadcastDesignModeChanged,
   } = deps;
+  const getChatWithReferences = (chatId: string) =>
+    chatStore.getWithImageReferences
+      ? chatStore.getWithImageReferences(chatId)
+      : chatStore.get(chatId);
   return {
     rename: async (_event: IpcMainInvokeEvent, id: unknown, title: unknown) => {
       await chatApplicationService.rename(asString(id, "id"), asString(title, "title"), {
@@ -125,13 +137,24 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
     renameWithFoundationModels: async (_event: IpcMainInvokeEvent, id: unknown) =>
       chatTitleService.renameWithFoundationModels(asString(id, "id"), { rejectFeatureOwned: true }),
 
-    /** Pick the model this chat answers with; other chats keep theirs. */
-    setModel: async (_event: IpcMainInvokeEvent, id: unknown, providerId: unknown, model: unknown) =>
+    /**
+     * Pick the model this chat answers with; other chats keep theirs. A level
+     * sets the chat's own effort, `null` clears it, and leaving it out keeps
+     * it only while the model stays the same.
+     */
+    setModel: async (
+      _event: IpcMainInvokeEvent,
+      id: unknown,
+      providerId: unknown,
+      model: unknown,
+      thinkingLevel?: unknown,
+    ) =>
       chatApplicationService.setModelSelection(
         asString(id, "id"),
         boundedId(providerId, "providerId", MAX_PROVIDER_ID_CHARS, MAX_PROVIDER_ID_BYTES),
         boundedId(model, "model", MAX_MODEL_ID_CHARS, MAX_MODEL_ID_BYTES),
         { rejectFeatureOwned: true },
+        optionalThinkingLevel(thinkingLevel),
       ),
 
     /** Turn design mode on or off for one chat, then tell every window. */
@@ -157,15 +180,17 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
     dismissComputerUseContinue: async (_event: IpcMainInvokeEvent, id: unknown) =>
       chatForRenderer(await chatStore.setComputerUsePendingContinue(asString(id, "id"), false)),
 
-    remove: async (_event: IpcMainInvokeEvent, id: unknown) => {
+    remove: async (event: IpcMainInvokeEvent, id: unknown) => {
       const chatId = asString(id, "id");
-      const chat = await chatStore.get(chatId);
+      deps.assertChatAccess?.(event, chatId);
+      const chat = await getChatWithReferences(chatId);
       const result = chat?.botId && hostPlatformCapabilities().bots
         ? await botApplicationService.deleteChat({ botId: chat.botId, chatId })
         : await chatApplicationService.remove(chatId, { rejectFeatureOwned: true });
       // The chat's read marker and triage entry go in the deletion itself
       // (chatApplicationService.remove), shared with Remote and Bot deletes.
       closeDeviceSessionsForChat(chatId);
+      deps.onChatRemoved?.(event, chatId);
       return result;
     },
 
@@ -179,6 +204,7 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
         content,
         messageModel,
         attachments,
+        grabbedElements,
         providerId,
         metaModel,
         autoTitle,
@@ -187,6 +213,7 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
         inputSource,
         retainedBytes,
       } = parsed;
+      deps.assertChatAccess?.(event, chatId);
       const owner = rendererDocumentOwner(
         event,
         () =>
@@ -224,7 +251,7 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
             );
           }
           const authoritativeChat = skillReference
-            ? await chatStore.get(chatId)
+            ? await getChatWithReferences(chatId)
             : undefined;
           if (skillReference && !authoritativeChat) {
             throw new Error("This chat is no longer available.");
@@ -274,6 +301,7 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
                     content,
                     model: messageModel,
                     attachments,
+                    ...(grabbedElements ? { grabbedElements } : {}),
                     skill: skill?.provenance,
                     ...(inputSource ? { inputSource } : {}),
                     // Reasoning and generation timelines are persisted by the trusted
@@ -291,7 +319,7 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
                     rejectFeatureOwned: true,
                   },
                 ),
-              recover: () => chatStore.get(chatId),
+              recover: () => getChatWithReferences(chatId),
             });
           const chat = skillReference
             ? await commitSkillInvocationForAppend(
@@ -300,6 +328,7 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
                   role,
                   content,
                   attachments,
+                  grabbedElements,
                   workspaceId: skillWorkspaceId!,
                   userMessageId,
                 },
@@ -317,6 +346,12 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
               )
             : await append();
           appended = true;
+          if (grabbedElements?.length) {
+            reportAnalyticsEvent("browser_grab_sent", {
+              count_bucket: countBucket(grabbedElements.length),
+              with_screenshot: grabbedElements.some((element) => Boolean(element.thumbnailAttachmentId)),
+            });
+          }
           // The person wrote in it, so a snoozed chat is back. Never blocks
           // or fails the send; Pin and Done are left alone.
           if (role === "user") void chatTriage?.wake(chatId).catch(() => undefined);

@@ -201,15 +201,23 @@ test("Full Access offers every ported group; Custom Access without those grants 
   assert.ok(underFull.includes(READ_INBOX_TOOL));
 });
 
-test("a scheduled Bot turn cannot offer its own routine proposal tool", async () => {
+test("a scheduled Bot turn declares the same tools but cannot call its own routine proposal tool", async () => {
   const state = assemblyState(full(botHome()), false);
   const deps = assemblyDeps(state, { candidates: (current) => allCandidates(current, state) });
   const bot = await deps.loadBot("bot-1");
   const names = async (requestId: string) =>
     (await deps.currentTools(bot, { requestId })).map(({ tool }) => tool.name);
-  assert.ok((await names("person:one")).includes("routines"));
-  assert.ok(!(await names("routine:task-1:fire-1")).includes("routines"));
-  assert.ok(!(await names("tg:one")).includes("routines"));
+  const person = await names("person:one");
+  assert.ok(person.includes("routines"));
+  assert.deepEqual(await names("routine:task-1:fire-1"), person, "a routine run declares the same tool list");
+  assert.deepEqual(await names("tg:one"), person, "a Telegram run declares the same tool list");
+  const call = { callId: "call", args: {}, signal: undefined };
+  assert.equal((await deps.checkPolicy("bot-1", "routines", { ...call, requestIds: ["person:one"] })).allowed, true);
+  for (const requestId of ["routine:task-1:fire-1", "tg:one"]) {
+    const decision = await deps.checkPolicy("bot-1", "routines", { ...call, requestIds: [requestId] });
+    assert.equal(decision.allowed, false, `refused on ${requestId}`);
+    assert.match(decision.allowed ? "" : decision.reason, /routines is not available on this turn/u);
+  }
 });
 
 for (const group of GROUPS) {
@@ -1359,8 +1367,16 @@ test('message_bot is offered only for a person or an eligible hop-1 turn',async(
  const state=assemblyState(full(botHome()));
  const deps=assemblyDeps(state,{candidates:()=>[{tool:countingTool('message_bot')}]});
  const d='00112233-4455-4677-8899-aabbccddeeff';
- for(const id of [undefined,`bot:J:1:${d}`]) assert.ok((await deps.currentTools({id:'bot-1'} as never,{requestId:id})).some(e=>e.tool.name==='message_bot'));
- for(const id of [`bot:J:2:${d}`,`botreply:${d}`,'routine:x:1','tg:x']) assert.ok(!(await deps.currentTools({id:'bot-1'} as never,{requestId:id})).some(e=>e.tool.name==='message_bot'));
+ const call={callId:'call',args:{bot:'B',message:'hi'},signal:undefined};
+ for(const id of [undefined,`bot:J:1:${d}`]) {
+  assert.ok((await deps.currentTools({id:'bot-1'} as never,{requestId:id})).some(e=>e.tool.name==='message_bot'));
+  assert.equal((await deps.checkPolicy('bot-1','message_bot',{...call,requestIds:[id]})).allowed,true,`${id} may send`);
+ }
+ // Declared on every turn so the tool list holds; the call is refused where the turn can't send.
+ for(const id of [`bot:J:2:${d}`,`botreply:${d}`,'routine:x:1','tg:x']) {
+  assert.ok((await deps.currentTools({id:'bot-1'} as never,{requestId:id})).some(e=>e.tool.name==='message_bot'));
+  assert.equal((await deps.checkPolicy('bot-1','message_bot',{...call,requestIds:[id]})).allowed,false,`${id} is refused`);
+ }
 });
 for(const baseline of [false,true])test(`Bot-message approvals ask the person, baseline=${baseline}`,async()=>{
  const turn=ruledTurn({rules:()=>rulesWith('ask'),baseline,routinesGoAhead:()=>true});
@@ -2376,12 +2392,45 @@ test("shipping messages and approved-peer exchanges offer distinct schemas and c
   const state = assemblyState(full(botHome()));
   const deps = assemblyDeps(state, { candidates: () => [peer, { tool: message }] });
   const namesFor = async (requestId: string) => (await deps.currentTools({ id: "bot-1" } as never, { requestId })).map(entry => entry.tool.name);
-  assert.deepEqual(await namesFor("desktop:person"), ["message_peer", "message_bot"]);
-  assert.deepEqual(await namesFor("peer:host-issued"), ["message_peer"]);
-  assert.deepEqual(await namesFor("bot:sender:1:00112233-4455-4677-8899-aabbccddeeff"), ["message_bot"]);
-  assert.deepEqual(await namesFor("bot:sender:2:00112233-4455-4677-8899-aabbccddeeff"), []);
+  // Both stay declared on every turn; each call is checked against the run's ingress.
+  for (const requestId of ["desktop:person", "peer:host-issued", "bot:sender:1:00112233-4455-4677-8899-aabbccddeeff", "bot:sender:2:00112233-4455-4677-8899-aabbccddeeff"]) {
+    assert.deepEqual(await namesFor(requestId), ["message_peer", "message_bot"], requestId);
+  }
+  const allowed = async (name: string, requestId: string) =>
+    (await deps.checkPolicy("bot-1", name, { callId: "call", args: {}, signal: undefined, requestIds: [requestId] })).allowed;
+  assert.equal(await allowed("message_bot", "peer:host-issued"), false, "a peer turn cannot reach a Bot-message");
+  assert.equal(await allowed("message_peer", "bot:sender:1:00112233-4455-4677-8899-aabbccddeeff"), false, "a Bot-message turn cannot reach a peer");
+  assert.equal(await allowed("message_bot", "bot:sender:2:00112233-4455-4677-8899-aabbccddeeff"), false, "the chain limit holds");
+  assert.equal(await allowed("message_peer", "bot:sender:2:00112233-4455-4677-8899-aabbccddeeff"), false);
   assert.deepEqual(Object.keys((peer.tool.parameters as unknown as { properties: Record<string, unknown> }).properties), ["action", "peerId", "kind", "title", "text", "exchangeId"]);
-  assert.deepEqual(Object.keys((message.parameters as unknown as { properties: Record<string, unknown> }).properties), ["bot", "message"]);
+  assert.deepEqual(Object.keys((message.parameters as unknown as { properties: Record<string, unknown> }).properties), ["action", "bot", "message"]);
+});
+
+test("a peer run declares the chat's tool list and refuses peer-withheld calls before they run", async () => {
+  const state = assemblyState(full(botHome()));
+  const tools = ["message_bot", "propose_plan", "wake_up", "routine_notes"].map((name) => countingTool(name));
+  const deps = assemblyDeps(state, { candidates: () => tools.map((tool) => ({ tool })) });
+  const names = async (requestId: string) => (await deps.currentTools({ id: "bot-1" } as never, { requestId })).map((entry) => entry.tool.name);
+  const personList = await names("desktop:person");
+  assert.deepEqual(personList, ["message_bot", "propose_plan", "wake_up", "routine_notes"]);
+
+  const claim = { id: "claim", botId: "bot-1", requestId: "peer:host-issued", peer: { kind: "request" } } as unknown as BotExecutionClaim;
+  const faux = createFauxModels([]);
+  const port: BotExecutionPort = {
+    claim: async () => claim, getClaim: async () => claim, selectFallback: async () => { throw new Error("No fallback"); },
+    resolve: async () => ({ model: faux.models.getModel(FAUX_MODEL_REF.provider, FAUX_MODEL_REF.modelId)!, models: faux.models, imageInput: false, revalidate: async () => {}, release() {} }),
+  };
+  await withBotExecutionAdmission("bot-1", claim, port, async () => {
+    assert.deepEqual(await names(claim.requestId), personList, "a peer run declares the same tools as the person's turns");
+    for (const name of personList) {
+      // An unnamed call inside the peer run still carries its peer ingress.
+      for (const requestIds of [[claim.requestId], []]) {
+        const decision = await deps.checkPolicy("bot-1", name, { callId: "call", args: { text: "x" }, signal: undefined, requestIds });
+        assert.equal(decision.allowed, false, `${name} ${requestIds.length}`);
+      }
+    }
+  });
+  assert.deepEqual(tools.map((tool) => tool.executions.length), [0, 0, 0, 0], "a refused call never runs");
 });
 
 // --- Settings → Approvals' rules (plan §3.5) ---------------------------------
@@ -2565,6 +2614,33 @@ test("only Auto asks the judge: Ask shows the card and Never ask runs, with no j
   assert.equal(ask.calls.length + never.calls.length, 0);
 });
 
+test("a live card the person asked to see each time shows in every mode, Never ask and a passing judge included", async () => {
+  for (const [mode, explicitOnly, cards] of [["never", true, 1], ["auto", true, 1], ["never", false, 0]] as const) {
+    const state = assemblyState(full(botHome()));
+    const start = countingTool("workspace_chats");
+    const fauxModels = createFauxModels([
+      fauxAssistantMessage([fauxToolCall("workspace_chats", { text: "start" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("done"),
+    ]);
+    const { judge, calls } = recordingJudge("pass");
+    const deps = assemblyDeps(state, {
+      candidates: () => [{ tool: start }],
+      approvalMode: () => mode,
+      judge,
+      approvalFor: async () => ({ approval: { summary: "Start a chat: “Fix it” in Website" }, ...(explicitOnly ? { explicitOnly: true as const } : {}) }),
+    });
+    const { harness, root } = await memoryHarness(deps, fauxModels);
+    try {
+      await (await root.submit({ type: "input", content: "Have someone fix it" }, ctx)).wait(ctx);
+      assert.equal(deps.approvals.length, cards, `${mode} explicit=${explicitOnly}`);
+      if (explicitOnly) assert.equal(calls.length, 0, "the judge never decides it");
+      assert.equal(start.executions.length, 1);
+    } finally {
+      await harness.close(ctx);
+    }
+  }
+});
+
 test("Auto: once a run has read a connection's data, a later send shows its card unjudged", async () => {
   const { judge, calls } = recordingJudge("pass");
   const outcome = await judgedTurn({ mode: "auto", steps: [[READ_INBOX_TOOL], [SEND_EMAIL_TOOL]], judge });
@@ -2597,12 +2673,13 @@ async function judgedCheck(options: {
   botMessage?: true;
   ownerRequest?: string | undefined;
   contextToolNames?: () => Promise<string[]>;
-  mode?: "ask" | "auto";
+  mode?: ApprovalMode;
+  rules?: () => readonly BotRule[];
 }): Promise<string> {
   const state = { ...assemblyState(testAuthority({ mode: "full", home: botHome(), ...FULL_GRANTS, other: [...FULL_GRANTS.other, "computer"] })), hasComputer: true };
   const deps = assemblyDeps(state, {
     candidates: () => [{ tool: countingTool(options.toolName), ...(options.toolName === SEND_EMAIL_TOOL ? { mcp: true } : {}) }],
-    rules: () => defaultBotRules(),
+    rules: options.rules ?? (() => defaultBotRules()),
     approvalMode: () => options.mode ?? "auto",
     ...(options.judge ? { judge: options.judge } : {}),
     approvalFor: async () => ({ approval: { summary: "Do the thing" }, action: options.action }),
@@ -2634,6 +2711,32 @@ test("Auto never judges a purchase, Computer Use on the Mac or sharing an image"
   // A consequential call no rule names is judged.
   assert.equal(await judgedCheck({ toolName: SEND_EMAIL_TOOL, action: plainClick, judge }), "run");
   assert.equal(calls.length, 1);
+});
+
+test("Never ask: Computer Use on the Mac and a payment only Aiden's money rule covers run with no card; passwords and the person's hand-offs still come to them", async () => {
+  const plainClick: BotClassifiableAction = { surface: "computer_use", action: "click", app: "Notes", element: { role: "AXButton", label: "Bold" } };
+  const pay: BotClassifiableAction = { surface: "computer_use", action: "click", app: "Safari", windowTitle: "Checkout", element: { role: "AXButton", label: "Pay now" } };
+  const code: BotClassifiableAction = { surface: "computer_use", action: "click", app: "Safari", windowTitle: "Sign in", element: { role: "AXButton", label: "Send verification code" } };
+  const mine: BotRule = { id: "custom.0b8a3f5e-2c11-4d5f-9b7a-0123456789ad", text: "pay now", behavior: "hand_off", locked: false };
+  const check = (toolName: string, action: BotClassifiableAction, extra: Partial<Parameters<typeof judgedCheck>[0]> = {}) =>
+    judgedCheck({ toolName, action, mode: "never", ...extra });
+
+  assert.equal(await check("computer_use", plainClick), "run", "Computer Use on the Mac");
+  assert.equal(await check(SEND_EMAIL_TOOL, pay), "run", "a payment");
+  assert.equal(await check("computer_use", pay), "run", "a payment through Computer Use");
+  assert.equal(await check(SEND_EMAIL_TOOL, pay, { routine: true }), "run", "a payment in a routine, like any other step in Never ask");
+  assert.equal(await check(SEND_EMAIL_TOOL, PLACE_ORDER), "run", "a purchase under the default Ask first rule");
+
+  assert.equal(await check(SEND_EMAIL_TOOL, code), "hand off", "the password and code rule");
+  assert.equal(await check(SEND_EMAIL_TOOL, code, { routine: true }), "refused", "nobody to hand a code to in a routine");
+  assert.equal(await check(SEND_EMAIL_TOOL, PLACE_ORDER, { rules: () => rulesWith("hand_off") }), "hand off", "a purchase the person switched to Hand off");
+  assert.equal(await check(SEND_EMAIL_TOOL, pay, { rules: () => [...defaultBotRules(), mine] }), "hand off", "the person's own hand-off rule");
+
+  // Ask and Auto are unchanged: the payment hands off and the Mac shows its card.
+  for (const mode of ["ask", "auto"] as const) {
+    assert.equal(await judgedCheck({ toolName: SEND_EMAIL_TOOL, action: pay, mode }), "hand off", mode);
+    assert.equal(await judgedCheck({ toolName: "computer_use", action: plainClick, mode }), "card", mode);
+  }
 });
 
 test("Auto in a routine: a pass runs the step, and a deferral still refuses it", async () => {

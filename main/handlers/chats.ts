@@ -1,14 +1,16 @@
 import { isCompactionEngine } from "../../renderer/shared/compaction.js";
 // Chat history CRUD IPC handlers.
 
+import { peekLoadedSubsystem } from "../loaded-subsystems.js";
 import { BrowserWindow, dialog, ipcMain } from "../platform.js";
 import { chatStore } from "../services/chat-store.js";
 import { chatApplicationService } from "../services/chat-application-service-main.js";
-import { chatTitleService } from "../services/chat-title.js";
 import { configStore } from "../services/config-store.js";
-import { llmClient } from "../services/llm-client.js";
+import { lazyLlmLifecycleClient as llmClient } from "../services/llm-turn-gates-main.js";
+import { releaseChatCacheWarmer } from "../services/pi-cache-warming.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
+import { NO_WORKSPACE_MOVE_TARGET, parseAttachToWorkspaceRequest } from "../../renderer/shared/chat-attach-workspace.js";
 import { isSafeSubagentIdentifier } from "../../renderer/shared/subagent-runs.js";
 import {
   artifactRecoveryMessage,
@@ -16,14 +18,14 @@ import {
   unresolvedGuiArtifactMessage,
   wrapStoredHtmlArtifact,
 } from "../services/gui-artifact-recovery.js";
-import { skillRegistry } from "../services/skill-registry-main.js";
+import { discoverSkillCandidatesWithCachedGlobals } from "../services/skills-discovery.js";
 import { workspaceMutationGate } from "../services/workspace-mutation-gate.js";
 import {
   admitRendererOwnedWorkspaceOperation,
   workspaceOperationRegistry,
 } from "../services/workspace-operation-registry.js";
-import { asString, createRendererChatMutationHandlers } from "./chat-renderer-mutations.js";
-import { closeDeviceSessionsForChat } from "./devices.js";
+import { asString } from "../shared/guards.js";
+import { createRendererChatMutationHandlers } from "./chat-renderer-mutations.js";
 import { parseUiVisualStateUpdate } from "./chat-ui-visual-state.js";
 import { parseChatFirstMessage } from "./chat-first-message-params.js";
 import {
@@ -53,13 +55,6 @@ import { chatActivityRegistry } from "../services/chat-activity.js";
 import { chatReadMarkers, markChatRead } from "../services/chat-read-markers-main.js";
 import { chatTriage } from "../services/chat-triage-main.js";
 import { setChatTriageFromRenderer } from "./chat-triage-params.js";
-import { contextLifecycleService } from "../services/context-lifecycle-service-main.js";
-import { forkSummaryService } from "../services/fork-summary-service-main.js";
-import { chatForkService } from "../services/chat-fork-service-main.js";
-import {
-  cancelDesktopCompaction,
-  compactDesktopChat,
-} from "../services/context-lifecycle-adapters.js";
 import { botApplicationService } from "../services/bot-application-service-main.js";
 import { hostPlatformCapabilities } from "../services/host-platform-capabilities.js";
 import { piCompactionSessionStore } from "../services/pi-compaction-session-store.js";
@@ -67,32 +62,54 @@ import { piRuntimeEffectStore } from "../services/pi-runtime-effect-store.js";
 import { chatReplyInterrupted, latestInterruptedRun } from "../services/interrupted-reply.js";
 import { interruptedWaits } from "../services/interrupted-waits-main.js";
 import { loadDurableTodoSnapshot } from "../services/rpiv-todo/snapshot.js";
-import {
-  chatContextPressure,
-  invalidateChatContextJournal,
-} from "../services/context-pressure.js";
 import { todoSnapshotDiagnostic } from "../services/rpiv-todo/diagnostics.js";
 import { writeDiagnosticEvent } from "../services/diagnostic-journal.js";
 
+const assertQuickChatConversationAccess = (event: Electron.IpcMainInvokeEvent, chatId: string) => {
+  peekLoadedSubsystem("quickChatWindow")?.assertQuickChatConversationAccess(event, chatId);
+};
+const isCurrentQuickChatEvent = (event: Electron.IpcMainInvokeEvent): boolean =>
+  peekLoadedSubsystem("quickChatWindow")?.isCurrentQuickChatEvent(event) ?? false;
+const authorizeQuickChatConversation = (chatId: string) => {
+  peekLoadedSubsystem("quickChatWindow")?.authorizeQuickChatConversation(chatId);
+};
+const revokeQuickChatConversation = (chatId: string) => {
+  peekLoadedSubsystem("quickChatWindow")?.revokeQuickChatConversation(chatId);
+};
+
 export function registerChatHistoryHandlers(): void {
+  const lazySkillRegistry = {
+    resolveFresh: async (
+      ...args: Parameters<typeof import("../services/skill-registry-main.js")["skillRegistry"]["resolveFresh"]>
+    ) => (await import("../services/skill-registry-main.js")).skillRegistry.resolveFresh(...args),
+  };
   const rendererChats = createRendererChatMutationHandlers({
     chatStore,
     chatApplicationService,
-    chatTitleService,
+    chatTitleService: {
+      renameWithFoundationModels: async (chatId, options) =>
+        (await import("../services/chat-title.js")).chatTitleService.renameWithFoundationModels(chatId, options),
+    },
     botApplicationService: {
       deleteChat: (input) => botApplicationService.deleteChat(input),
     },
     hostPlatformCapabilities,
-    closeDeviceSessionsForChat,
+    closeDeviceSessionsForChat: (chatId) => {
+      peekLoadedSubsystem("devices")?.closeDeviceSessionsForChat(chatId);
+    },
     chatTriage,
     rendererDocumentOwner,
     llmClient,
     unresolvedGuiArtifactMessage,
     artifactRecoveryMessage,
     workspaceMutationGate,
-    skillRegistry,
+    skillRegistry: lazySkillRegistry,
     designModeEnabled: () => designModeEnabled(),
     broadcastDesignModeChanged: (change) => ipcMain.broadcast("chats:design-mode-changed", change),
+    assertChatAccess: assertQuickChatConversationAccess,
+    onChatRemoved: (event, chatId) => {
+      if (isCurrentQuickChatEvent(event)) revokeQuickChatConversation(chatId);
+    },
   });
   const commitFirstMessage = createFirstMessageCommitter({
     store: chatStore,
@@ -122,7 +139,7 @@ export function registerChatHistoryHandlers(): void {
       }
     },
     getWorkspace: (workspaceId) => configStore.getWorkspace(workspaceId),
-    resolveSkill: (workspaceId, invocationId) => skillRegistry.resolveFresh(workspaceId, invocationId),
+    resolveSkill: (workspaceId, invocationId) => lazySkillRegistry.resolveFresh(workspaceId, invocationId),
     prepareWorkspace: async (workspaceId) => {
       // Resolve after startup: the workspace service also depends on chat/LLM services.
       const { workspaceApplicationService } = await import("../services/workspace-application-service-main.js");
@@ -140,9 +157,10 @@ export function registerChatHistoryHandlers(): void {
     commit: commitFirstMessage,
     ensureWorktree: (request, seed, owner, onProgress) =>
       firstMessageWorktrees.ensure(request, seed, owner, onProgress),
-    resolveSkill: (workspaceId, invocationId) => skillRegistry.resolveFresh(workspaceId, invocationId),
+    resolveSkill: (workspaceId, invocationId) => lazySkillRegistry.resolveFresh(workspaceId, invocationId),
   });
   const announceFirstMessage = (chat: Chat) => {
+    if (chat.ephemeral === true) return;
     ipcMain.broadcast("chats:metadata-updated", {
       chatId: chat.id,
       title: chat.title,
@@ -153,18 +171,40 @@ export function registerChatHistoryHandlers(): void {
   ipcMain.handle("chats:createWithFirstMessage", (event, input: unknown) => {
     const parsed = parseChatFirstMessage(input);
     const owner = rendererDocumentOwner(event, () => new Error("Chats require the active application document."));
+    const fromQuickChat = isCurrentQuickChatEvent(event);
     if (parsed.worktree) {
+      // Warm global skill discovery (read-only, 5 s TTL) in parallel with worktree
+      // creation when skills are enabled, without reading any workspace folder
+      // (honoring No Access boundaries and avoiding source-local plugin config drift).
+      void configStore
+        .getSettings()
+        .then((settings) => {
+          if (settings.skillsEnabled !== false) {
+            return discoverSkillCandidatesWithCachedGlobals(undefined);
+          }
+          return undefined;
+        })
+        .catch(() => undefined);
       // New worktree: the result is a FirstMessageWorktreeResult, and progress
       // goes only to this document.
       return commitFirstMessageInWorktree(parsed, owner, (progress) => {
         if (!owner.isDestroyed()) owner.send("chats:first-message-worktree-progress", progress);
-      }).then((result) => {
+      }).then(async (result) => {
         if (!result.ok) return result;
+        if (fromQuickChat) authorizeQuickChatConversation(result.chat.id);
         announceFirstMessage(result.chat);
-        return { ...result, chat: chatForRenderer(result.chat) };
+        const workspace = await configStore
+          .getWorkspace(result.worktree.workspaceId)
+          .catch(() => undefined);
+        return {
+          ...result,
+          chat: chatForRenderer(result.chat),
+          ...(workspace ? { workspace } : {}),
+        };
       });
     }
     return commitFirstMessage(parsed, owner).then((chat) => {
+      if (fromQuickChat) authorizeQuickChatConversation(chat.id);
       announceFirstMessage(chat);
       return chatForRenderer(chat);
     });
@@ -195,9 +235,11 @@ export function registerChatHistoryHandlers(): void {
     ),
   );
 
-  ipcMain.handle("chats:get", async (_event, id: unknown) =>
-    chatApplicationService.get(asString(id, "id")),
-  );
+  ipcMain.handle("chats:get", async (event, id: unknown) => {
+    const chatId = asString(id, "id");
+    assertQuickChatConversationAccess(event, chatId);
+    return chatApplicationService.get(chatId);
+  });
 
   // True when the chat's last reply was cut short by a quit or crash.
   ipcMain.handle("chats:replyInterrupted", async (_event, id: unknown) => {
@@ -238,7 +280,7 @@ export function registerChatHistoryHandlers(): void {
       () => new Error("Todo state requires the active application document."),
     );
     const chatId = asString(id, "id");
-    const chat = await chatStore.get(chatId);
+    const chat = await chatStore.getWithImageReferences(chatId);
     if (!chat || persistedChatWorkspaceId(chat.workspaceId) === ASSISTANT_WORKSPACE_ID) {
       return null;
     }
@@ -264,6 +306,7 @@ export function registerChatHistoryHandlers(): void {
     );
     const parsed = parseChatContextPressureRequest(input);
     if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+    const { chatContextPressure } = await import("../services/context-pressure.js");
     return chatContextPressure(parsed.chatId, {
       draftText: parsed.draftText,
       providerId: parsed.providerId,
@@ -279,10 +322,15 @@ export function registerChatHistoryHandlers(): void {
       () => new Error("Compaction requires the active application document."),
     );
     const chatId = asString(id, "id");
+    const [{ contextLifecycleService }, { compactDesktopChat }] = await Promise.all([
+      import("../services/context-lifecycle-service-main.js"),
+      import("../services/context-lifecycle-adapters.js"),
+    ]);
     const result = await compactDesktopChat(contextLifecycleService, chatId, owner.documentId, engine);
     if (result.compacted) {
       // The meter must reflect the compaction immediately: drop the journaled
       // snapshot and push a fresh next-request projection to the requester.
+      const { chatContextPressure, invalidateChatContextJournal } = await import("../services/context-pressure.js");
       invalidateChatContextJournal(chatId);
       try {
         const pressure = await chatContextPressure(chatId);
@@ -295,16 +343,29 @@ export function registerChatHistoryHandlers(): void {
     }
     return result;
   });
-  ipcMain.handle("chats:cancelCompact", (event, id: unknown) => {
+  ipcMain.handle("chats:cancelCompact", async (event, id: unknown) => {
     const owner = rendererDocumentOwner(
       event,
       () => new Error("Compaction cancellation requires the active application document."),
     );
+    const [{ contextLifecycleService }, { cancelDesktopCompaction }] = await Promise.all([
+      import("../services/context-lifecycle-service-main.js"),
+      import("../services/context-lifecycle-adapters.js"),
+    ]);
     return cancelDesktopCompaction(
       contextLifecycleService,
       asString(id, "id"),
       owner.documentId,
     );
+  });
+
+  // The window moved away from a chat or closed it; a reply it left warming stops.
+  ipcMain.handle("chats:releaseCacheWarming", (event, id: unknown) => {
+    const owner = rendererDocumentOwner(
+      event,
+      () => new Error("Cache warming requires the active application document."),
+    );
+    return releaseChatCacheWarmer(asString(id, "id"), owner.documentId);
   });
 
   ipcMain.handle("chats:create", async (event, input: unknown) => {
@@ -324,17 +385,20 @@ export function registerChatHistoryHandlers(): void {
 
   ipcMain.handle("chats:setDesignMode", rendererChats.setDesignMode);
 
-  ipcMain.handle("chats:retryForkSummary", async (_event, input: unknown) =>
-    chatForRenderer(await forkSummaryService.retry(parseChatOnlyRequest(input).chatId)),
-  );
+  ipcMain.handle("chats:retryForkSummary", async (_event, input: unknown) => {
+    const { forkSummaryService } = await import("../services/fork-summary-service-main.js");
+    return chatForRenderer(await forkSummaryService.retry(parseChatOnlyRequest(input).chatId));
+  });
 
-  ipcMain.handle("chats:cancelForkSummary", async (_event, input: unknown) =>
-    forkSummaryService.cancel(parseChatOnlyRequest(input).chatId),
-  );
+  ipcMain.handle("chats:cancelForkSummary", async (_event, input: unknown) => {
+    const { forkSummaryService } = await import("../services/fork-summary-service-main.js");
+    return forkSummaryService.cancel(parseChatOnlyRequest(input).chatId);
+  });
 
-  ipcMain.handle("chats:skipForkSummary", async (_event, input: unknown) =>
-    chatForRenderer(await forkSummaryService.skip(parseChatOnlyRequest(input).chatId)),
-  );
+  ipcMain.handle("chats:skipForkSummary", async (_event, input: unknown) => {
+    const { forkSummaryService } = await import("../services/fork-summary-service-main.js");
+    return chatForRenderer(await forkSummaryService.skip(parseChatOnlyRequest(input).chatId));
+  });
 
   ipcMain.handle("chats:copyVisibleHistory", async (event, input: unknown) => {
     const owner = rendererDocumentOwner(
@@ -352,6 +416,7 @@ export function registerChatHistoryHandlers(): void {
       }
     };
     try {
+      const { chatForkService } = await import("../services/chat-fork-service-main.js");
       const copied = await chatForkService.fork(
         { chatId: parsed.chatId, forkAt: parsed.forkAt, summary: parsed.summary, continueIn: parsed.continueIn },
         {
@@ -485,6 +550,73 @@ export function registerChatHistoryHandlers(): void {
         asString(id, "id"),
         asString(workspaceId, "workspaceId"),
       );
+    },
+  );
+
+  ipcMain.handle(
+    "chats:promoteEphemeral",
+    async (event, id: unknown) => {
+      rendererDocumentOwner(
+        event,
+        () => new Error("Saving temporary chats requires the active application document."),
+      );
+      const chatId = asString(id, "id");
+      assertQuickChatConversationAccess(event, chatId);
+      const promoted = await chatApplicationService.promoteEphemeral(chatId, {
+        rejectFeatureOwned: true,
+      });
+      ipcMain.broadcast("chats:metadata-updated", {
+        chatId: promoted.id,
+        title: promoted.title,
+        workspaceId: persistedChatWorkspaceId(promoted.workspaceId),
+        updatedAt: promoted.updatedAt,
+        ephemeral: false,
+      });
+      ipcMain.broadcast("workspaces:changed", {});
+      return promoted;
+    },
+  );
+
+  ipcMain.handle(
+    "chats:inspectAttachFiles",
+    async (event, id: unknown) => {
+      rendererDocumentOwner(
+        event,
+        () => new Error("Inspecting chat files requires the active application document."),
+      );
+      const chatId = asString(id, "id");
+      assertQuickChatConversationAccess(event, chatId);
+      return chatApplicationService.inspectAttachFiles(chatId);
+    },
+  );
+
+  ipcMain.handle(
+    "chats:attachToWorkspace",
+    async (event, input: unknown) => {
+      const owner = rendererDocumentOwner(
+        event,
+        () => new Error("Attaching a chat to a workspace requires the active application document."),
+      );
+      const parsed = parseAttachToWorkspaceRequest(input);
+      assertQuickChatConversationAccess(event, parsed.chatId);
+      const result = await chatApplicationService.attachToWorkspace(
+        parsed.chatId,
+        parsed.toNoWorkspace ? NO_WORKSPACE_MOVE_TARGET : parsed.targetWorkspaceId,
+        {
+          fileAction: parsed.fileAction,
+          owner,
+          rejectFeatureOwned: true,
+        },
+      );
+      ipcMain.broadcast("chats:metadata-updated", {
+        chatId: result.chat.id,
+        title: result.chat.title,
+        workspaceId: persistedChatWorkspaceId(result.chat.workspaceId),
+        updatedAt: result.chat.updatedAt,
+        ephemeral: false,
+      });
+      ipcMain.broadcast("workspaces:changed", {});
+      return result;
     },
   );
 

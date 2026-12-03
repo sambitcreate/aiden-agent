@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ParsedChatFirstMessage } from "../handlers/chat-first-message-params.js";
 import { analyticsWorkspaceKind } from "./analytics/analytics-ids.js";
 import { reportAnalyticsEvent } from "./analytics/analytics-report.js";
+import { countBucket } from "./analytics/analytics-sanitize.js";
 import type { Chat, Workspace } from "./types.js";
 import type { ChatTurnLease } from "./chat-turn-admission.js";
 import type { RendererDocumentOwner } from "./renderer-document-owner.js";
@@ -28,7 +29,8 @@ import {
 type Owner = Pick<RendererDocumentOwner, "documentId" | "isDestroyed" | "onInvalidated">;
 
 interface Dependencies {
-  store: Pick<ReturnType<typeof createChatStore>, "get" | "createWithFirstMessage">;
+  store: Pick<ReturnType<typeof createChatStore>, "get" | "createWithFirstMessage"> &
+    Partial<Pick<ReturnType<typeof createChatStore>, "getWithImageReferences">>;
   beginTurn(chatId: string, turnId: string, ownerId: string): ChatTurnLease | null;
   requiresReconciliation(ownerId: string): boolean;
   markReconciliation(ownerId: string): void;
@@ -110,7 +112,9 @@ export function createFirstMessageCommitter(deps: Dependencies) {
             throw new Error(appendReconciliationFailureMessage("blocked"));
           }
         };
-        const existing = await deps.store.get(input.chatId);
+        const existing = await (deps.store.getWithImageReferences
+          ? deps.store.getWithImageReferences(input.chatId)
+          : deps.store.get(input.chatId));
         assertCurrent();
         if (existing) {
           if (existing.firstMessageCommit?.turnId !== input.turnId ||
@@ -125,6 +129,9 @@ export function createFirstMessageCommitter(deps: Dependencies) {
         if (!target) {
           throw new Error("The selected workspace is no longer available.");
         }
+        if (input.ephemeral === true && target.noWorkspace !== true) {
+          throw new Error("Temporary chats can only start in No workspace.");
+        }
         assertCurrent();
         assignment = await deps.prepareWorkspace?.(input.workspaceId);
         workspaceId = assignment?.workspaceId ?? input.workspaceId;
@@ -135,8 +142,10 @@ export function createFirstMessageCommitter(deps: Dependencies) {
           id: input.chatId,
           title: input.title,
           workspaceId,
+          ...(input.ephemeral === true ? { ephemeral: true as const } : {}),
           providerId: input.providerId,
           model: input.metaModel,
+          ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
           turnId: input.turnId,
           fingerprint,
           message: {
@@ -144,6 +153,7 @@ export function createFirstMessageCommitter(deps: Dependencies) {
             content: input.content,
             model: input.messageModel,
             attachments: input.attachments,
+            ...(input.grabbedElements ? { grabbedElements: input.grabbedElements } : {}),
             skill: prepared?.provenance,
             ...(input.inputSource ? { inputSource: input.inputSource } : {}),
           },
@@ -155,6 +165,7 @@ export function createFirstMessageCommitter(deps: Dependencies) {
               role: "user",
               content: input.content,
               attachments: input.attachments,
+              grabbedElements: input.grabbedElements,
               workspaceId,
               userMessageId,
             }, {
@@ -169,6 +180,12 @@ export function createFirstMessageCommitter(deps: Dependencies) {
           : await append();
         committed = true;
         reportAnalyticsEvent("chat_created", { workspace_kind: analyticsWorkspaceKind(target) });
+        if (input.grabbedElements?.length) {
+          reportAnalyticsEvent("browser_grab_sent", {
+            count_bucket: countBucket(input.grabbedElements.length),
+            with_screenshot: input.grabbedElements.some((element) => Boolean(element.thumbnailAttachmentId)),
+          });
+        }
         return chat;
       } catch (error) {
         if (isChatCreateReconciliationRequiredError(error)) {
@@ -264,7 +281,7 @@ export function createWorktreeFirstMessageCommitter(deps: WorktreeCommitDependen
     }
     let worktree: FirstMessageWorktreeInfo;
     try {
-      worktree = await deps.ensureWorktree(request, input.content || input.title || "", owner, onProgress);
+      worktree = await deps.ensureWorktree(request, input.content || input.title || input.grabbedElements?.[0]?.label || "", owner, onProgress);
     } catch (error) {
       return worktreeFailure(error);
     }

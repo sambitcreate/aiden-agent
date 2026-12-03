@@ -13,18 +13,14 @@ enum AidenNewWorktreeCopy {
 
 /// Which key the next New worktree request carries.
 enum AidenNewWorktreeRetry {
-    /// The Mac keeps each answer under its key for a day, refusals included,
-    /// so a request it answered needs a new key next time. One that got no
-    /// answer (no connection, a timeout, Cancel) or that the Mac is still
-    /// working on keeps its key, so the retry gets what the Mac did with it.
-    /// An answer this phone could not read spends it too: the Mac would only
-    /// replay the same answer under that key.
+    /// The Mac keeps each answer under its key for a day, structured refusals
+    /// included, so a structured server refusal spends the key unless it is
+    /// `idempotency_in_flight` or carries a transient status (`408`, `429` or
+    /// `5xx`). Requests with no settled structured refusal (connection loss,
+    /// timeout, Cancel, invalid response, unparsed status, `idempotency_in_flight`,
+    /// or a transient status) keep their key so replay cannot duplicate the worktree.
     static func spendsKey(_ error: Error) -> Bool {
-        switch error as? AidenRemoteClientError {
-        case .server(_, let body): return body.code.rawValue != "idempotency_in_flight"
-        case .unexpectedStatus, .invalidResponse: return true
-        default: return false
-        }
+        AidenRemoteFailureClassification.spendsDurableKey(error)
     }
 }
 
@@ -43,8 +39,15 @@ enum AidenNewWorktreeAvailability {
         hasCommits: Bool?
     ) -> Bool {
         guard !chat.isBotChat, chat.messages.isEmpty,
-              let workspace, workspace.id == chat.workspaceId,
-              workspace.hasFolder, !workspace.isManagedWorktree, workspace.permission != .none,
+              let workspace, workspace.id == chat.workspaceId else { return false }
+        return isOffered(in: workspace, server: server, hasCommits: hasCommits)
+    }
+
+    /// The workspace half of the rule, for a chat that doesn't exist yet
+    /// (Home's composer): a folder Aiden may use that is not already a
+    /// worktree, on a Mac that offers it to this phone.
+    static func isOffered(in workspace: AidenWorkspace, server: AidenServer?, hasCommits: Bool? = nil) -> Bool {
+        guard workspace.hasFolder, !workspace.isManagedWorktree, workspace.permission != .none,
               let server,
               server.serverCapabilities?.contains(.chatNewWorktree) == true,
               server.capabilities.contains(.chatNewWorktree),

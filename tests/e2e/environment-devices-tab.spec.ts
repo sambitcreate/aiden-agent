@@ -17,6 +17,12 @@ test.describe("Device tool", () => {
     test.skip(process.platform !== "darwin", "iOS Simulator devices are macOS-only");
     let page = aiden.page;
     await finishLmStudioOnboarding(page);
+    // Commit a saved chat so relaunch reopens the same chat and restores its Environment tabs.
+    const composer = page.locator("textarea");
+    await composer.fill("Remember the Device tool in this saved chat.");
+    await composer.press("Enter");
+    await expect(page.locator("[data-chat-title-menu]")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Stop generating" })).toBeHidden();
     // The onboarding toast can cover the tab strip and pause on hover.
     await page.mouse.move(1, 1);
     await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
@@ -38,8 +44,7 @@ test.describe("Device tool", () => {
     }
     page = await aiden.relaunch();
     await expect(tools()).toBeVisible();
-    await expect(tab("New tab")).toHaveAttribute("aria-selected", "true");
-    await tab("Device").click();
+    await expect(tab("Device")).toHaveAttribute("aria-selected", "true");
     await expect(page.locator("#environment-devices-panel")).toBeVisible();
 
     page = await aiden.relaunch(undefined, { AIDEN_EXPERIMENTAL_DEVICES: "0" });

@@ -32,9 +32,9 @@ struct AidenComposerView: View {
     let session: AidenComposerSession
     let autoStartVoice: Bool
     @Bindable var attachmentPicker: AidenAttachmentPickerState
-    let motionNamespace: Namespace.ID
     let canToggleAttachments: Bool
     let onToggleAttachmentPicker: () -> Void
+    var onLongPressAttachmentButton: (() -> Void)? = nil
     var placeholder = "Message Aiden"
 
     var body: some View {
@@ -60,13 +60,23 @@ struct AidenComposerView: View {
                 }
             }
         )
+        .background {
+            GeometryReader { proxy in
+                let minY = (proxy.frame(in: .named(AidenChatAttachmentCoordinateSpace.name)).minY * 2).rounded() / 2
+                Color.clear.preference(
+                    key: AidenComposerTopYPreferenceKey.self,
+                    value: minY
+                )
+            }
+        }
         .animation(
-            reduceMotion ? nil : .smooth(duration: 0.34),
-            value: visiblePendingAttachments.map(\.id) + attachmentPicker.committingAssets.map(\.localIdentifier)
+            reduceMotion ? nil : .smooth(duration: 0.28),
+            value: visiblePendingAttachments.isEmpty && model.stagingAttachments.isEmpty
         )
         .task {
             await model.startVoiceForLaunch(if: autoStartVoice) { await toggleVoice() }
         }
+        .task(id: model.isReadyForLaunchSend) { model.sendForLaunch() }
     }
 
     private var config: AidenComposerConfig {
@@ -78,7 +88,10 @@ struct AidenComposerView: View {
         var config = AidenComposerConfig.chat(
             model: model.showsComposerModelControl ? model.selectedModelDisplayLabel : nil
         )
-        config.placeholder = placeholder
+        // While a run goes, what's typed steers it or waits as the next turn.
+        config.placeholder = model.isStreaming && model.showsRunInputOptions
+            ? String(localized: "Steer or add a follow-up")
+            : placeholder
         return config
     }
 
@@ -105,37 +118,20 @@ struct AidenComposerView: View {
 
     @ViewBuilder
     private var accessory: some View {
-        if let progress = model.uploadProgress {
-            AidenUploadProgressRow(progress: progress, onCancel: model.cancelUploads)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
-        }
-
-        if !visiblePendingAttachments.isEmpty || !attachmentPicker.committingAssets.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(visiblePendingAttachments) { attachment in
-                        AidenPendingAttachmentCard(
-                            attachment: attachment,
-                            loadImageData: {
-                                await model.pendingAttachmentImageData(for: attachment)
-                            },
-                            onRemove: {
-                                Task { await model.removeAttachment(attachment) }
-                            }
-                        )
-                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                    }
-
-                    ForEach(attachmentPicker.committingAssets, id: \.localIdentifier) { asset in
-                        AidenCommittingPhotoCard(
-                            asset: asset,
-                            motionNamespace: motionNamespace
-                        )
-                    }
+        if !visiblePendingAttachments.isEmpty || !model.stagingAttachments.isEmpty {
+            AidenComposerAttachmentStrip(
+                pendingAttachments: visiblePendingAttachments,
+                stagingStore: model.attachmentStagingStore,
+                loadImageData: { attachment in
+                    await model.pendingAttachmentImageData(for: attachment)
+                },
+                onRemovePending: { attachment in
+                    Task { await model.removeAttachment(attachment) }
+                },
+                onCancelStaging: { id in
+                    model.cancelStagingAttachment(id: id)
                 }
-                .padding(.horizontal, 1)
-            }
-            .accessibilityLabel("Attachments")
+            )
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
 
@@ -180,70 +176,32 @@ struct AidenComposerView: View {
     }
 
     private var attachButton: some View {
-        AidenComposerAttachButton(
+        let hint: String = if onLongPressAttachmentButton != nil {
+            String(localized: "Tap for attachment options, or touch and hold for quick photos")
+        } else if model.acceptsImageAttachments {
+            String(localized: "Attach an image or bounded text file")
+        } else {
+            String(localized: "Attach a bounded text file. This model cannot read images")
+        }
+        return AidenComposerAttachButton(
             isOpen: attachmentPicker.isPresented,
-            isBusy: model.isUploadingAttachment || model.isPreparingAttachments,
-            showsSpinner: model.uploadProgress == nil,
-            hint: model.acceptsImageAttachments
-                ? String(localized: "Attach an image or bounded text file")
-                : String(localized: "Attach a bounded text file. This model cannot read images"),
+            isBusy: model.isUploadingAttachment || model.isPreparingAttachments || !model.stagingAttachments.isEmpty,
+            showsSpinner: model.stagingAttachments.isEmpty && model.uploadProgress == nil,
+            hint: hint,
             coordinateSpace: AidenChatAttachmentCoordinateSpace.name,
-            action: onToggleAttachmentPicker
+            action: onToggleAttachmentPicker,
+            onLongPress: onLongPressAttachmentButton
         )
         .disabled(!canToggleAttachments)
     }
 
     @ViewBuilder
     private var modelChip: some View {
-        if model.showsComposerModelControl, !model.visibleProviders.isEmpty {
+        if model.showsComposerModelControl, let sliderState = model.agentSliderState {
+            AidenAgentSliderChip(model: model, state: sliderState)
+        } else if model.showsComposerModelControl, !model.visibleProviders.isEmpty {
             Menu {
-                ForEach(model.visibleProviders) { provider in
-                    Section {
-                        ForEach(provider.models) { candidate in
-                            if let levels = candidate.thinkingLevels, !levels.isEmpty {
-                                Menu {
-                                    ForEach(levels, id: \.self) { level in
-                                        Button {
-                                            select(
-                                                candidate,
-                                                providerId: provider.id,
-                                                thinkingLevel: level
-                                            )
-                                        } label: {
-                                            if isSelected(candidate, providerId: provider.id, thinkingLevel: level) {
-                                                Label(candidate.thinkingLabel(for: level), systemImage: "checkmark")
-                                            } else {
-                                                Text(candidate.thinkingLabel(for: level))
-                                            }
-                                        }
-                                    }
-                                } label: { Text(candidate.label) }
-                            } else {
-                                Button {
-                                    select(candidate, providerId: provider.id, thinkingLevel: nil)
-                                } label: {
-                                    if isSelected(candidate, providerId: provider.id, thinkingLevel: nil) {
-                                        Label(candidate.label, systemImage: "checkmark")
-                                    } else {
-                                        Text(candidate.label)
-                                    }
-                                }
-                            }
-                        }
-                    } header: {
-                        Label {
-                            Text(provider.label)
-                        } icon: {
-                            AidenProviderIcon(
-                                providerID: provider.id,
-                                providerLabel: provider.label,
-                                artwork: provider.artwork,
-                                size: 16,
-                                color: palette.secondary
-                            )
-                        }
-                    }
-                }
+                AidenComposerModelMenuContent(model: model)
             } label: {
                 AidenComposerModelChipLabel(
                     provider: model.selectedProvider,
@@ -274,8 +232,7 @@ struct AidenComposerView: View {
     }
 
     private var visiblePendingAttachments: [AidenAttachmentReference] {
-        guard !attachmentPicker.committingAssets.isEmpty else { return session.attachments }
-        return Array(session.attachments.prefix(attachmentPicker.committingPendingPrefixCount))
+        session.attachments
     }
 
     /// One pill while a run streams, matching the desktop and Android control:
@@ -327,30 +284,73 @@ struct AidenComposerView: View {
         else { return selectedModel.label }
         return "\(selectedModel.label), \(level.capitalized) thinking"
     }
-
-    private func select(_ candidate: AidenModel, providerId: String, thinkingLevel: String?) {
-        model.selectModel(
-            providerId: providerId,
-            modelId: candidate.id,
-            thinkingLevel: thinkingLevel
-        )
-    }
-
-    private func isSelected(
-        _ candidate: AidenModel,
-        providerId: String,
-        thinkingLevel: String?
-    ) -> Bool {
-        guard model.selectedProviderId == providerId,
-              model.selectedModelId == candidate.id
-        else { return false }
-        return thinkingLevel == nil || model.selectedThinkingLevel == thinkingLevel
-    }
 }
 
 enum AidenVoiceCaptureLifecyclePolicy {
     static func shouldDiscardRecording(for phase: ScenePhase) -> Bool {
         phase == .background
+    }
+}
+
+/// Every model the Mac offers, by provider, with each model's levels: the
+/// composer's model menu, and Other models in the slider sheet.
+struct AidenComposerModelMenuContent: View {
+    @Environment(\.aidenPalette) private var palette
+    @Bindable var model: AidenChatViewModel
+
+    var body: some View {
+        ForEach(model.visibleProviders) { provider in
+            Section {
+                ForEach(provider.models) { candidate in
+                    if let levels = candidate.thinkingLevels, !levels.isEmpty {
+                        Menu {
+                            ForEach(levels, id: \.self) { level in
+                                Button {
+                                    select(candidate, providerId: provider.id, thinkingLevel: level)
+                                } label: {
+                                    if isSelected(candidate, providerId: provider.id, thinkingLevel: level) {
+                                        Label(candidate.thinkingLabel(for: level), systemImage: "checkmark")
+                                    } else {
+                                        Text(candidate.thinkingLabel(for: level))
+                                    }
+                                }
+                            }
+                        } label: { Text(candidate.label) }
+                    } else {
+                        Button {
+                            select(candidate, providerId: provider.id, thinkingLevel: nil)
+                        } label: {
+                            if isSelected(candidate, providerId: provider.id, thinkingLevel: nil) {
+                                Label(candidate.label, systemImage: "checkmark")
+                            } else {
+                                Text(candidate.label)
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Label {
+                    Text(provider.label)
+                } icon: {
+                    AidenProviderIcon(
+                        providerID: provider.id,
+                        providerLabel: provider.label,
+                        artwork: provider.artwork,
+                        size: 16,
+                        color: palette.secondary
+                    )
+                }
+            }
+        }
+    }
+
+    private func select(_ candidate: AidenModel, providerId: String, thinkingLevel: String?) {
+        model.selectModel(providerId: providerId, modelId: candidate.id, thinkingLevel: thinkingLevel)
+    }
+
+    private func isSelected(_ candidate: AidenModel, providerId: String, thinkingLevel: String?) -> Bool {
+        guard model.selectedProviderId == providerId, model.selectedModelId == candidate.id else { return false }
+        return thinkingLevel == nil || model.selectedThinkingLevel == thinkingLevel
     }
 }
 

@@ -40,10 +40,11 @@ async function loadComposer() {
     "../lib/queries":
       "export const useSettings=()=>({ data: globalThis.__composerSettings }); export const useProviders=()=>({ data: [] }); export const useDiscoveredSkills=(scope)=>{ (globalThis.__composerSkillScopes ??= []).push(scope ?? null); return {}; }; export const useWorkspaceFileIndex=()=>({});",
     "./workspace-settings-dialog": "export const openWorkspaceSettings=()=>{};",
+    "../lib/workspace-settings-dialog-state": "export const openWorkspaceSettings=()=>{};",
     "../lib/command-system":
       "export const useCommandSystem=()=>({canExecute:()=>false,execute:()=>false,binding:()=>null}); export const useCommandHandler=()=>{};",
     "../lib/ipc":
-      "export const attachmentsApi=globalThis.__composerAttachmentFixture.api; export const browserApi={onEvent: callback => { globalThis.__composerAttachmentFixture.browserEvent=callback; return ()=>{}; }}; export const chatsApi={setDoneWhenCheck: async (...args) => { (globalThis.__composerFollowThrough ??= []).push(['until', ...args]); }, followPullRequest: async (...args) => { (globalThis.__composerFollowThrough ??= []).push(['follow', ...args]); }};",
+      "export const attachmentsApi=globalThis.__composerAttachmentFixture.api; export const browserApi={onEvent: callback => { globalThis.__composerAttachmentFixture.browserEvent=callback; return ()=>{}; }}; export const chatsApi={setGoalCheck: async (...args) => { (globalThis.__composerFollowThrough ??= []).push(['until', ...args]); }, followPullRequest: async (...args) => { (globalThis.__composerFollowThrough ??= []).push(['follow', ...args]); }};",
     "./git-branch-picker": "export const GitBranchPicker=()=>null;",
     "./workspace-picker": "export const WorkspacePicker=()=>null;",
     "./composer-context-bar":
@@ -52,7 +53,10 @@ async function loadComposer() {
       "export const useComposerContextChips=()=>({chips:{workspace:true,machine:false,branch:false,changesBadge:0,pullRequest:false,barMode:'full'},pullRequestAnnouncement:''});",
     "./chat-pull-requests": "export const ChatPullRequestsChip=()=>null;",
     "./follow-through-chips": "export const FollowThroughChips=()=>null;",
+    "./chat-task-chips": "export const ChatTaskChip=()=>null;",
+    "./started-chats-chip": "export const StartedChatsChip=()=>null;",
     "./busy-send-button": "export const BusySendButton=()=>null;",
+    "./grabbed-element-chip": "export const GrabbedElementChips=()=>null;",
     "./provider-icon": "export const ProviderIcon=()=>null;",
     "../lib/design-mode": "export const useDesignModeControls=()=>null;",
     // The tray a design canvas publishes; tests set it on globalThis. The
@@ -910,7 +914,7 @@ test("mounted Composer fills in an argument command when picked and runs it from
   }
 });
 
-test("mounted Composer sets a /until check only for a chat with folder access, and clears the command once it is set", async () => {
+test("mounted Composer sets a /until goal only for a chat with folder access, and clears the command once it is set", async () => {
   const mounted = installDom();
   Object.assign(window, { setTimeout, clearTimeout });
   Object.getPrototypeOf(mounted.container).scrollIntoView = () => {};
@@ -991,8 +995,8 @@ test("mounted Composer sets a /until check only for a chat with folder access, a
     await pressEnter();
     assert.deepEqual(calls(), [["until", "until-chat", "npm test"]]);
     assert.deepEqual(sent, []);
-    assert.equal(draft(), "", "the command leaves the composer once the check is set");
-    assert.deepEqual(toasts(), ["Aiden runs npm test after each answer until it passes, 5 checks at most."]);
+    assert.equal(draft(), "", "the command leaves the composer once the goal is set");
+    assert.deepEqual(toasts(), [], "the goal bar shows the check, so no toast repeats it");
   } finally {
     await React.act(async () => root.unmount());
     await loaded.cleanup();
@@ -1014,19 +1018,22 @@ test("queued design comments go with the next send as a text block and their pic
       },
     },
   });
-  const sentIds: string[][] = [];
+  const events: string[] = [];
   const tray = {
     chatId: "design-chat",
     comments: [
       { id: "c1", label: "Hero › h1", note: "Bigger" },
       { id: "c2", label: "Canvas", note: "Add a footer" },
     ],
-    block: "<attached-design-comments>\n[]\n</attached-design-comments>",
+    // The block lists the pictures it was told are attached, so the test sees which ones the send named.
+    block: (pictures: Record<string, string> = {}) =>
+      `<attached-design-comments>\n${JSON.stringify(pictures)}\n</attached-design-comments>`,
     crops: { c1: { mimeType: "image/png", data: "iVBORw0KGgoAAAA=" } },
     remove() {},
     open() {},
-    markSent(ids: string[]) {
-      sentIds.push([...ids]);
+    async markSent(ids: string[]) {
+      events.push(`marked ${ids.join(",")}`);
+      return { done: () => events.push("done"), undo: () => events.push("undo") };
     },
   };
   Object.assign(globalThis, { __composerCommentTray: tray });
@@ -1048,6 +1055,7 @@ test("queued design comments go with the next send as a text block and their pic
             isGenerating={false}
             onStop={() => {}}
             onSend={async (value, attachments) => {
+              events.push("send");
               sends.push({ text: value, attachments });
             }}
           />,
@@ -1063,13 +1071,22 @@ test("queued design comments go with the next send as a text block and their pic
       sends[0]!.attachments.map((attachment) => [attachment.name, attachment.kind]),
       [["Design comments.txt", "text"], ["Design comment 1.png", "image"]],
     );
-    assert.equal(sends[0]!.attachments[0]!.text, tray.block);
+    assert.equal(
+      sends[0]!.attachments[0]!.text,
+      tray.block({ c1: "Design comment 1.png" }),
+      "the block names the picture of the one comment that has one",
+    );
     assert.deepEqual(
       sends[1]!.attachments.map((attachment) => attachment.name),
       ["Design comments.txt"],
       "a model without images gets the words only",
     );
-    assert.deepEqual(sentIds, [["c1", "c2"], ["c1", "c2"]], "each send marks its comments sent");
+    assert.equal(sends[1]!.attachments[0]!.text, tray.block({}), "and a block that names no picture");
+    assert.deepEqual(
+      events,
+      ["marked c1,c2", "send", "done", "marked c1,c2", "send", "done"],
+      "each send marks its comments sent before the message goes, so Aiden's turn finds them sent",
+    );
   } finally {
     await React.act(async () => root.unmount());
     await loaded.cleanup();
@@ -1090,16 +1107,17 @@ test("a failed send leaves design comments in the tray", async () => {
       },
     },
   });
-  const sentIds: string[][] = [];
+  const events: string[] = [];
   Object.assign(globalThis, {
     __composerCommentTray: {
       chatId: "design-chat",
       comments: [{ id: "c1", label: "Canvas", note: "Bigger" }],
-      block: "<attached-design-comments>\n[]\n</attached-design-comments>",
+      block: () => "<attached-design-comments>\n[]\n</attached-design-comments>",
       remove() {},
       open() {},
-      markSent(ids: string[]) {
-        sentIds.push([...ids]);
+      async markSent(ids: string[]) {
+        events.push(`marked ${ids.join(",")}`);
+        return { done: () => events.push("done"), undo: () => events.push("undo") };
       },
     },
   });
@@ -1118,6 +1136,7 @@ test("a failed send leaves design comments in the tray", async () => {
           isGenerating={false}
           onStop={() => {}}
           onSend={async () => {
+            events.push("send");
             throw new Error("offline");
           }}
         />,
@@ -1126,7 +1145,69 @@ test("a failed send leaves design comments in the tray", async () => {
     await React.act(async () => {
       await handlers(button(mounted.container, "Send message")).onClick();
     });
-    assert.deepEqual(sentIds, []);
+    assert.deepEqual(events, ["marked c1", "send", "undo"], "the comments marked sent go back to the tray");
+  } finally {
+    await React.act(async () => root.unmount());
+    await loaded.cleanup();
+    mounted.restore();
+    Reflect.deleteProperty(globalThis, "__composerAttachmentFixture");
+    Reflect.deleteProperty(globalThis, "__composerCommentTray");
+  }
+});
+
+test("design comments that could not be saved hold the message back and keep the draft", async () => {
+  const mounted = installDom();
+  Object.assign(globalThis, {
+    __composerAttachmentFixture: {
+      api: {
+        pickAndRead: async () => ({ attachments: [], skipped: 0 }),
+        readDroppedFiles: async () => [],
+        readClipboardImages: async () => [],
+      },
+    },
+  });
+  const events: string[] = [];
+  Object.assign(globalThis, {
+    __composerCommentTray: {
+      chatId: "design-chat",
+      comments: [{ id: "c1", label: "Canvas", note: "Bigger" }],
+      block: () => "<attached-design-comments>\n[]\n</attached-design-comments>",
+      remove() {},
+      open() {},
+      // The canvas save failed, so the tray has already put the comment back.
+      async markSent(ids: string[]) {
+        events.push(`marked ${ids.join(",")}`);
+        return null;
+      },
+    },
+  });
+  const loaded = await loadComposer();
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(mounted.container);
+  const inputRef = React.createRef<HTMLTextAreaElement>();
+  try {
+    await React.act(async () =>
+      root.render(
+        <loaded.Composer
+          chatId="design-chat"
+          ready
+          hasMessages
+          initialText="Also tighten the spacing"
+          inputRef={inputRef}
+          isGenerating={false}
+          onStop={() => {}}
+          onSend={async () => {
+            events.push("send");
+          }}
+        />,
+      ),
+    );
+    await React.act(async () => {
+      await handlers(button(mounted.container, "Send message")).onClick();
+    });
+    assert.deepEqual(events, ["marked c1"], "nothing is sent while Aiden would still read the comments as drafts");
+    assert.equal(inputRef.current?.value, "Also tighten the spacing", "the typed message stays");
+    assert.match(mounted.container.textContent ?? "", /Couldn't save your design comments, so nothing was sent/);
   } finally {
     await React.act(async () => root.unmount());
     await loaded.cleanup();

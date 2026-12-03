@@ -1,21 +1,24 @@
 import { createHash, randomBytes } from "node:crypto";
+import { hasExactKeys, isRecord } from "../shared/guards.js";
 import { redactCredentialTokens } from "../shared/redaction.js";
 import { executeAidenDurableOperation } from "./aiden-remote-durable-operation.js";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
 import type { AidenRemoteModelService } from "./aiden-remote-models.js";
+import type { AidenRemoteKeepAwakeStatus } from "./aiden-remote-protocol.js";
 import {
   AidenIdempotencyLedger,
   AidenOperationContractError,
   type AidenIdempotencySnapshot,
 } from "./aiden-remote-operation-contract.js";
 import type { ScheduledTaskApplicationService } from "./scheduled-task-application-service.js";
-import { scheduledTaskRevision } from "./scheduled-task-application-service.js";
+import { scheduledSettingsRevision, scheduledTaskRevision } from "./scheduled-task-application-service.js";
 import type {
   ScheduledRun,
   ScheduledTask,
   ScheduledTaskInput,
   ScheduledTaskMode,
   ScheduledTaskPermission,
+  ScheduledTaskSettings,
 } from "./types.js";
 
 const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7e]{16,128}$/u;
@@ -53,22 +56,6 @@ export interface AidenRemoteScheduledTaskProjection {
   lastResult?: string;
   createdAt: string;
   updatedAt: string;
-}
-
-function ownRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-}
-
-function exactKeys(
-  record: Record<string, unknown>,
-  required: readonly string[],
-  optional: readonly string[] = [],
-): boolean {
-  const allowed = new Set([...required, ...optional]);
-  return required.every((key) => Object.prototype.hasOwnProperty.call(record, key))
-    && Object.keys(record).every((key) => allowed.has(key));
 }
 
 function boundedString(value: unknown, maximum: number): value is string {
@@ -126,6 +113,43 @@ function mapRun(run: ScheduledRun, summaryLimit = 20_000) {
     finishedAt: new Date(run.finishedAt).toISOString(),
     ...(summary ? { summary } : {}),
     ...(failed ? { errorCode: run.result === "blocked" ? "blocked" : "execution_failed" } : {}),
+  };
+}
+
+/**
+ * The scheduled-task settings phones know about. Desktop-only rows in the same
+ * store (Keep this computer awake, Let chats check back later) stay off the
+ * wire, so the contract is unchanged.
+ */
+function remoteScheduledSettings(value: ScheduledTaskSettings) {
+  return {
+    enabled: value.enabled,
+    defaultMode: value.defaultMode,
+    defaultPermission: value.defaultPermission,
+    defaultMcpEnabled: value.defaultMcpEnabled,
+    defaultNotify: value.defaultNotify,
+    defaultTimezone: value.defaultTimezone,
+  };
+}
+
+/** The revision a phone sees: of the fields it knows, so a desktop-only toggle doesn't invalidate its edit. */
+export function remoteScheduledSettingsRevision(value: ScheduledTaskSettings): string {
+  return scheduledSettingsRevision(remoteScheduledSettings(value));
+}
+
+export type { AidenRemoteKeepAwakeStatus };
+
+/** The keep-awake revision: of this one setting, so other settings changing don't invalidate it. */
+export function remoteKeepAwakeRevision(value: ScheduledTaskSettings): string {
+  return `ka_${scheduledSettingsRevision({ keepAwakeWhileWorking: value.keepAwakeWhileWorking })}`;
+}
+
+function keepAwakeView(value: ScheduledTaskSettings, keepAwake: { supported: boolean; holding?: () => boolean }): AidenRemoteKeepAwakeStatus {
+  return {
+    revision: remoteKeepAwakeRevision(value),
+    supported: keepAwake.supported,
+    enabled: keepAwake.supported && value.keepAwakeWhileWorking,
+    ...(keepAwake.supported && keepAwake.holding ? { active: keepAwake.holding() === true } : {}),
   };
 }
 
@@ -201,6 +225,17 @@ export class AidenRemoteScheduleService {
       idempotency?: AidenIdempotencyLedger;
       persistIdempotency?: (snapshot: AidenIdempotencySnapshot) => Promise<void>;
       now?: () => number;
+      /**
+       * Contract revision 71: keep-awake on phones. `supported` is this host's
+       * platform policy (`hostPlatformCapabilities().keepAwake`); `holding`
+       * says whether a power-save hold is on right now. Absent (the headless
+       * server): `GET|PATCH /server/keep-awake` are `not_found`.
+       */
+      /**
+       * `apply` hands a saved switch to the keep-awake controller at once, so
+       * the PATCH answer's `active` is what the computer does after the change.
+       */
+      keepAwake?: { supported: boolean; holding?: () => boolean; apply?: (enabled: boolean) => void };
     },
   ) {
     this.idempotency = options.idempotency ?? new AidenIdempotencyLedger();
@@ -271,9 +306,19 @@ export class AidenRemoteScheduleService {
     };
   }
 
+  /**
+   * Until phones learn about triggers (E6), a task that runs when something
+   * happens doesn't exist for them: it has no cron to show or send back.
+   */
+  private async phoneTask(id: string): Promise<ScheduledTask> {
+    const task = await this.options.application.get(id);
+    if (task.trigger) throw new Error(`Scheduled task ${id} not found.`);
+    return task;
+  }
+
   private async mutation(deviceId: string, value: unknown): Promise<ScheduledTaskInput> {
-    const record = ownRecord(value);
-    if (!record || !exactKeys(record,
+    const record = isRecord(value) ? value : null;
+    if (!record || !hasExactKeys(record,
       ["name", "schedule", "timezone", "mode", "permission", "confirmedForeground"],
       ["workspaceId", "providerId", "modelId", "mcpServerIds", "scriptId", "prompt", "notify"],
     ) || record.confirmedForeground !== true || !boundedString(record.name, 120)
@@ -336,11 +381,11 @@ export class AidenRemoteScheduleService {
   }
 
   async list(deviceId: string) {
-    return { tasks: (await this.options.application.list()).map((task) => this.project(deviceId, task)) };
+    return { tasks: (await this.options.application.list()).filter((task) => !task.trigger).map((task) => this.project(deviceId, task)) };
   }
 
   async get(deviceId: string, taskId: string) {
-    try { return this.project(deviceId, await this.options.application.get(safeTaskId(taskId))); }
+    try { return this.project(deviceId, await this.phoneTask(safeTaskId(taskId))); }
     catch (error) { mapError(error); }
   }
 
@@ -358,18 +403,24 @@ export class AidenRemoteScheduleService {
   async update(deviceId: string, taskId: string, revision: string, value: unknown) {
     const id = safeTaskId(taskId);
     const input = { ...(await this.mutation(deviceId, value)), id };
-    try { return this.project(deviceId, await this.options.application.save(input, { expectedRevision: revision })); }
-    catch (error) { mapError(error); }
+    try {
+      await this.phoneTask(id);
+      return this.project(deviceId, await this.options.application.save(input, { expectedRevision: revision }));
+    } catch (error) { mapError(error); }
   }
 
   async remove(taskId: string, revision: string): Promise<void> {
-    try { await this.options.application.remove(safeTaskId(taskId), revision); }
+    try {
+      await this.phoneTask(safeTaskId(taskId));
+      await this.options.application.remove(safeTaskId(taskId), revision);
+    }
     catch (error) { mapError(error); }
   }
 
   async pause(deviceId: string, taskId: string, revision: string, key: string) {
     const id = safeTaskId(taskId);
     try {
+      await this.phoneTask(id);
       return await this.executeIdempotent(
         { deviceId, route: `POST /scheduled-tasks/${id}/pause`, resourceId: id, key },
         { revision },
@@ -381,6 +432,7 @@ export class AidenRemoteScheduleService {
   async resume(deviceId: string, taskId: string, revision: string, key: string) {
     const id = safeTaskId(taskId);
     try {
+      await this.phoneTask(id);
       return await this.executeIdempotent(
         { deviceId, route: `POST /scheduled-tasks/${id}/resume`, resourceId: id, key },
         { revision },
@@ -393,6 +445,7 @@ export class AidenRemoteScheduleService {
     const id = safeTaskId(taskId);
     const runId = `run_${randomBytes(24).toString("base64url")}`;
     try {
+      await this.phoneTask(id);
       return await this.executeIdempotent(
         { deviceId, route: `POST /scheduled-tasks/${id}/run`, resourceId: id, key },
         { revision },
@@ -406,6 +459,7 @@ export class AidenRemoteScheduleService {
 
   async runs(taskId: string) {
     try {
+      await this.phoneTask(safeTaskId(taskId));
       const stored = await this.options.application.runs(safeTaskId(taskId));
       // A corrupt row (non-finite/out-of-range timestamps, finished before it
       // started) must not poison the whole endpoint.
@@ -433,6 +487,7 @@ export class AidenRemoteScheduleService {
     const tasks = await this.options.application.list();
     const notifications: Array<ReturnType<typeof mapRun> & { taskName: string; notify: boolean }> = [];
     for (const task of tasks) {
+      if (task.trigger) continue;
       let taskName: string;
       let runs: ScheduledRun[];
       try {
@@ -444,7 +499,9 @@ export class AidenRemoteScheduleService {
       }
       for (const run of runs) {
         if (since !== undefined && run.finishedAt < since) continue;
-        if (run.result === "silent") continue;
+        // Quiet and skipped runs (a busy chat, a chat's hourly share) never notify,
+        // as on the desktop.
+        if (run.result === "silent" || run.result === "skipped") continue;
         // A corrupt stored row must not poison the whole feed.
         if (!isWellFormedRun(run)) continue;
         notifications.push({ ...mapRun(run, 2_000), taskName, notify: task.notify });
@@ -455,8 +512,8 @@ export class AidenRemoteScheduleService {
   }
 
   preview(value: unknown) {
-    const record = ownRecord(value);
-    if (!record || !exactKeys(record, ["cron", "timezone"], ["count"])
+    const record = isRecord(value) ? value : null;
+    if (!record || !hasExactKeys(record, ["cron", "timezone"], ["count"])
       || !boundedString(record.cron, 500) || !boundedString(record.timezone, 120)
       || (record.count !== undefined && (!Number.isInteger(record.count) || (record.count as number) < 1 || (record.count as number) > 20))) {
       throw new AidenRemoteServiceError("invalid_request", "The schedule preview request is invalid.", 400);
@@ -488,12 +545,53 @@ export class AidenRemoteScheduleService {
 
   async settings() {
     const current = await this.options.application.settings();
-    return { revision: current.revision, ...current.value };
+    return { revision: remoteScheduledSettingsRevision(current.value), ...remoteScheduledSettings(current.value) };
+  }
+
+  /** Revision 71: whether this host serves `GET|PATCH /server/keep-awake`. */
+  get supportsKeepAwake(): boolean {
+    return this.options.keepAwake !== undefined;
+  }
+
+  /** Revision 71: Settings → Scheduled tasks → Keep this computer awake while Aiden works. */
+  async keepAwake(): Promise<AidenRemoteKeepAwakeStatus> {
+    const keepAwake = this.options.keepAwake;
+    if (!keepAwake) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+    try {
+      return keepAwakeView((await this.options.application.settings()).value, keepAwake);
+    } catch (error) { mapError(error); }
+  }
+
+  /**
+   * Revision 71: turns keep-awake on or off, with the same posture as the
+   * scheduled-task settings: `If-Match` names the keep-awake revision and the
+   * body carries `confirmedForeground: true`. Only this one setting changes.
+   */
+  async updateKeepAwake(revision: string, value: unknown): Promise<AidenRemoteKeepAwakeStatus> {
+    const keepAwake = this.options.keepAwake;
+    if (!keepAwake) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+    const record = isRecord(value) ? value : null;
+    if (!record || record.confirmedForeground !== true || !hasExactKeys(record, ["confirmedForeground"], ["enabled"])) {
+      throw new AidenRemoteServiceError("permission_confirmation_required", "Keep-awake requires explicit foreground confirmation.", 409);
+    }
+    if (typeof record.enabled !== "boolean") {
+      throw new AidenRemoteServiceError("invalid_request", "Keep-awake must be turned on or off.", 400);
+    }
+    if (!keepAwake.supported) {
+      throw new AidenRemoteServiceError("invalid_request", "This computer can't keep itself awake.", 400);
+    }
+    try {
+      const saved = await this.options.application.updateSettings(revision, { keepAwakeWhileWorking: record.enabled }, {
+        revisionOf: remoteKeepAwakeRevision,
+      });
+      keepAwake.apply?.(saved.value.keepAwakeWhileWorking);
+      return keepAwakeView(saved.value, keepAwake);
+    } catch (error) { mapError(error); }
   }
 
   async updateSettings(revision: string, value: unknown) {
-    const record = ownRecord(value);
-    if (!record || record.confirmedForeground !== true || !exactKeys(record, ["confirmedForeground"], ["enabled", "defaultMode", "defaultPermission", "defaultMcpEnabled", "defaultNotify", "defaultTimezone"]) || Object.keys(record).length < 2) {
+    const record = isRecord(value) ? value : null;
+    if (!record || record.confirmedForeground !== true || !hasExactKeys(record, ["confirmedForeground"], ["enabled", "defaultMode", "defaultPermission", "defaultMcpEnabled", "defaultNotify", "defaultTimezone"]) || Object.keys(record).length < 2) {
       throw new AidenRemoteServiceError("permission_confirmation_required", "Scheduled-task settings require explicit foreground confirmation.", 409);
     }
     if ((record.enabled !== undefined && typeof record.enabled !== "boolean")
@@ -506,8 +604,10 @@ export class AidenRemoteScheduleService {
     }
     const { confirmedForeground: _confirmed, ...patch } = record;
     try {
-      const saved = await this.options.application.updateSettings(revision, patch);
-      return { revision: saved.revision, ...saved.value };
+      const saved = await this.options.application.updateSettings(revision, patch, {
+        revisionOf: remoteScheduledSettingsRevision,
+      });
+      return { revision: remoteScheduledSettingsRevision(saved.value), ...remoteScheduledSettings(saved.value) };
     } catch (error) { mapError(error); }
   }
 }

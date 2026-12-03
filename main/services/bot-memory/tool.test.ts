@@ -8,7 +8,7 @@ import { getCurrentTools } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { Harness, MemoryStorage, ToolResultEntry, type Conversation } from "@earendil-works/pi-durable";
 import { createBotRegistry, type BotExtensionDeps } from "../bot-runtime/bot-extension.js";
-import { botIngressAllowsTool } from "../bot-runtime/bot-tool-policy.js";
+import { botIngressAllowsTool, botIngressRefusal } from "../bot-runtime/bot-tool-policy.js";
 import { holdNextRead, recordingDeps } from "../bot-runtime/test-support/fixtures.js";
 import { createFauxModels, FAUX_MODEL_REF, type FauxModels } from "../bot-runtime/test-support/faux.js";
 import { createBotMemoryService } from "./service.js";
@@ -38,6 +38,7 @@ async function harnessWith(memory: ReturnType<typeof memoryFor>["memory"], fauxM
     currentTools: async () => [botMemoryToolEntry(BOT, memory)],
     checkPolicy: async () => ({ allowed: true }),
     turnAllows: withBotMemoryIngress(botIngressAllowsTool),
+    turnRefusal: botIngressRefusal,
   };
   const registry = createBotRegistry(BOT, deps);
   await registry.refresh();
@@ -116,7 +117,7 @@ test("an add that would overflow is refused with the store's entries", async () 
   }
 });
 
-test("a routine turn is never offered bot_memory and cannot call it", async () => {
+test("a routine turn lists bot_memory like a person turn but its call is refused with the reason", async () => {
   const { memory, memoryFile } = memoryFor();
   const offered: string[][] = [];
   const fauxModels = createFauxModels([
@@ -142,14 +143,16 @@ test("a routine turn is never offered bot_memory and cannot call it", async () =
     await (await root.submit({ type: "input", content: "Run the brief.", requestId: "routine:task-1:1000" }, ctx)).wait(ctx);
     await (await root.submit({ type: "input", content: "Run again.", requestId: "routine:task-1:2000" }, ctx)).wait(ctx);
     await (await root.submit({ type: "input", content: "Hello", requestId: "desktop-1" }, ctx)).wait(ctx);
-    assert.deepEqual(offered, [[], [], [BOT_MEMORY_TOOL_NAME]]);
+    // One tool list for every turn, so routine and person turns share the
+    // provider prompt cache; ingress refuses the call instead.
+    assert.deepEqual(offered, [[BOT_MEMORY_TOOL_NAME], [BOT_MEMORY_TOOL_NAME], [BOT_MEMORY_TOOL_NAME]]);
     const view = await root.context(ctx);
     const results = view.entries
       .filter((entry) => entry.kind === ToolResultEntry.kind)
       .map((entry) => (entry as unknown as { model: ToolResultModel[] }).model[0]!);
     assert.equal(results.length, 1);
     assert.equal(results[0]!.isError, true, "a forced call on a routine turn is blocked");
-    assert.match(results[0]!.content[0]!.text ?? "", /not available on this turn/u);
+    assert.match(results[0]!.content[0]!.text ?? "", /not available on this turn: memory is saved only on turns that answer the person/u);
     assert.throws(() => readFileSync(memoryFile, "utf8"), /ENOENT/u, "nothing reached memory");
   } finally {
     await harness.close(ctx);
@@ -226,7 +229,7 @@ test("a routine can recall person history while memory writes remain withheld", 
     ).wait(ctx);
     assert.equal(offered.length, 1);
     assert.ok(offered[0]!.includes("bot_recall"));
-    assert.ok(!offered[0]!.includes("bot_memory"));
+    assert.ok(offered[0]!.includes("bot_memory"), "memory stays declared; ingress refuses its calls");
     const results = (await root.context(ctx)).entries
       .filter((entry) => entry.kind === ToolResultEntry.kind)
       .map((entry) => (entry as unknown as { model: ToolResultModel[] }).model[0]!);
@@ -246,4 +249,56 @@ test("a routine can recall person history while memory writes remain withheld", 
   } finally {
     await harness.close(ctx);
   }
+});
+
+test("while the Bot has routines, a note saying it can't schedule or message first is refused", async () => {
+  const { memory, memoryFile } = memoryFor();
+  let asked = 0;
+  const tool = createBotMemoryTool(BOT, memory, { canSchedule: async () => { asked += 1; return true; } });
+  const save = async (target: "memory" | "user", content: string) => {
+    const result = await tool.execute("call", { target, operations: [{ action: "add", content }] }, undefined);
+    return { isError: result.isError === true, json: JSON.parse((result.content[0] as { text: string }).text) as Record<string, unknown> };
+  };
+
+  // The note a Chief of Staff Bot really kept, and the ways small models word it.
+  for (const note of [
+    "I cannot self-schedule; ask the person to set a calendar nudge instead.",
+    "I can’t start a conversation on my own.",
+    "Cannot self-schedule or run on a timer.",
+    "I'm unable to message you first.",
+    "The bot doesn't have the ability to schedule future check-ins.",
+  ]) {
+    const refused = await save("memory", note);
+    assert.equal(refused.isError, true, note);
+    assert.match(String(refused.json.error), /routines tool/u, note);
+  }
+  assert.equal((await save("user", "I can't reach out first, so the person messages me each morning.")).isError, true);
+  assert.throws(() => readFileSync(memoryFile, "utf8"), /ENOENT/u, "nothing was saved");
+  const askedForClaims = asked;
+
+  // Facts about the person, and true notes about other limits, still save without asking.
+  assert.equal((await save("user", "Can't start conversations at work before 10 AM.")).isError, false);
+  assert.equal((await save("memory", "I can't see their Outlook calendar yet.")).isError, false);
+  assert.equal(asked, askedForClaims, "only an entry that makes the claim asks about routines");
+
+  // Replacing an entry with the claim is refused too; removing the claim works.
+  const replaced = await tool.execute("call", { target: "memory", operations: [{ action: "replace", match: "Outlook", content: "I can't schedule follow-up messages." }] }, undefined);
+  assert.equal(replaced.isError, true);
+  assert.match(readFileSync(memoryFile, "utf8"), /Outlook/u);
+});
+
+test("a note that it can't schedule is refused when Aiden can't tell whether the Bot has routines", async () => {
+  const { memory, memoryFile } = memoryFor();
+  const tool = createBotMemoryTool(BOT, memory, { canSchedule: async () => { throw new Error("access unavailable"); } });
+  const result = await tool.execute("call", { target: "memory", operations: [{ action: "add", content: "I cannot self-schedule." }] }, undefined);
+  assert.equal(result.isError, true);
+  assert.throws(() => readFileSync(memoryFile, "utf8"), /ENOENT/u);
+});
+
+test("a Bot without routines may keep a note that it can't schedule", async () => {
+  const { memory, memoryFile } = memoryFor();
+  const tool = createBotMemoryTool(BOT, memory, { canSchedule: async () => false });
+  const result = await tool.execute("call", { target: "memory", operations: [{ action: "add", content: "I cannot self-schedule." }] }, undefined);
+  assert.equal(result.isError, undefined);
+  assert.match(readFileSync(memoryFile, "utf8"), /cannot self-schedule/u);
 });

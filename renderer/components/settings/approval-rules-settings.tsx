@@ -1,9 +1,9 @@
-// Settings → Approvals → the rules page (docs/plans/bot-ux-simplification.md
-// §3.5): every standing answer on this Mac in one place. Three groups, Always
+// Settings → Approvals → the rules page (docs/bot-rules.md): every standing
+// answer on this Mac in one place. Three groups, Always
 // allow, Always ask and Blocked, each row with an Allow / Ask / Block control
 // and Remove; then what the Mac itself allows (read and remove), links to the
-// other places that hold trust, and the note that passwords, two-factor codes
-// and money always come to the person.
+// other places that hold trust, and the note that passwords and two-factor
+// codes always come to the person (money and purchases too, outside Never ask).
 
 import * as React from "react";
 import { useNavigate } from "@tanstack/react-router";
@@ -259,7 +259,7 @@ export function ApprovalRulesSettingsView(props: ApprovalRulesSettingsViewProps)
               title={`Allowed on this ${computer}`}
               hint={
                 <InfoHint topic="what you allowed">
-                  {capabilities.computerUse ? "Commands, file changes and Computer Use" : "Commands and file changes"} you allowed for a workspace, a Bot or a chat. Remove one to be asked again.
+                  {capabilities.computerUse ? "Commands, file changes and Computer Use" : "Commands and file changes"} you allowed for a workspace, a Bot or a chat. Remove one to be asked again in Ask and Auto; Never ask goes ahead without them.
                 </InfoHint>
               }
             >
@@ -284,7 +284,7 @@ export function ApprovalRulesSettingsView(props: ApprovalRulesSettingsViewProps)
       <Callout role="note" className="mb-7 flex-row items-start gap-3 p-4">
         <Lock className="mt-0.5 size-4 shrink-0 text-secondary" aria-hidden />
         <Text as="p" variant="small" color="secondary" className="text-pretty">
-          Passwords, two-factor codes and money always come to you, in every mode. No rule can change that.
+          Passwords and two-factor codes always come to you, in every mode. Purchases and money do too, except in Never ask. No rule can change that.
         </Text>
       </Callout>
       <AlertDialog

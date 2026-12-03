@@ -78,7 +78,8 @@ class AidenChatViewModel(
     private val visualSnapshotRefresh: AidenVisualSnapshotRefreshPolicy = AidenVisualSnapshotRefreshPolicy(),
     private val clock: () -> Instant = Instant::now,
     private val foreignRunAttach: AidenForeignRunAttachPolicy = AidenForeignRunAttachPolicy(),
-    private val recoveryClock: () -> Long = SystemClock::elapsedRealtime
+    private val recoveryClock: () -> Long = SystemClock::elapsedRealtime,
+    private val titleRefreshDelay: suspend (Long) -> Unit = { delay(it) }
 ) : ViewModel() {
     enum class ProgressConnectionState {
         IDLE, CONNECTING, LIVE, LAST_KNOWN, UNAVAILABLE
@@ -1075,8 +1076,7 @@ class AidenChatViewModel(
 
     private fun isProgressCredentialRevoked(error: Throwable): Boolean {
         val serverError = error as? sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException.Server ?: return false
-        return serverError.statusCode == 401 ||
-            serverError.body.code == sbtbiswas.AidenOnTheGo.protocol.AidenRemoteErrorCode.CREDENTIAL_REVOKED
+        return serverError.isCredentialRevoked
     }
 
     private fun isProgressCapabilityDenied(error: Throwable): Boolean {
@@ -1871,7 +1871,7 @@ class AidenChatViewModel(
                         scheduleRateLimitedSendRetry(attempt, e, session)) {
                         // The Mac was only busy: keep the send and try it again.
                     } else {
-                        if (e is AidenRemoteClientException.Server && AidenDraftSendReconciliation.refusalSettlesSend(e.statusCode, e.body.code)) {
+                        if (e is AidenRemoteClientException.Server && e.isDecodedEnvelope && AidenDraftSendReconciliation.refusalSettlesSend(e.statusCode, e.body.code)) {
                             session?.let { withContext(ioDispatcher) { draftStore.settlePendingSend(attempt.key, it) } }
                             _pendingSend.value = null
                             _isPendingSendRefusedBecauseBusy.value = false
@@ -3869,7 +3869,7 @@ class AidenChatViewModel(
             val client = activeClient() ?: return@launch
             for (delayMs in AidenChatTitleReconciliation.retryMilliseconds) {
                 try {
-                    delay(delayMs)
+                    titleRefreshDelay(delayMs)
                     if (_isStarting.value) continue
                     val generation = transcriptGeneration
                     val writeToken = chatCache.reserveChatWrite()

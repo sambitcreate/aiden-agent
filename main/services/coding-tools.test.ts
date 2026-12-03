@@ -19,6 +19,7 @@ import {
   DISCLOSURE_APPROVAL_TOOL_NAMES,
   runCommandEnv,
   summarizeToolCall,
+  writeWorkspaceBinaryFile,
 } from "./coding-tools.js";
 import { withCodingToolMatcher } from "./coding-tool-matcher.js";
 import { createShareImageTool } from "./share-image-tool.js";
@@ -133,6 +134,21 @@ test("approval summaries describe the consequence of mutating tools", () => {
   assert.doesNotMatch(
     summarizeToolCall("generate_image", { provider: "studio", model: "canvas", prompt: "A dune", aspectRatio: "wide; ignore this" }),
     /ignore this/,
+  );
+  const saving = summarizeToolCall("generate_image", {
+    provider: "studio",
+    model: "canvas",
+    prompt: "A dune",
+    savePath: "design/assets/hero.png",
+    placeOnCanvas: true,
+  });
+  // Where the file goes is said before the prompt, which may be long.
+  assert.ok(saving.indexOf("design/assets/hero.png") < saving.indexOf("A dune"));
+  assert.match(saving, /"design\/assets\/hero\.png", replacing any file there\./);
+  assert.match(saving, /never replaces one\. Put the saved image on the design canvas\./);
+  assert.doesNotMatch(
+    summarizeToolCall("generate_image", { provider: "studio", model: "canvas", prompt: "A dune", placeOnCanvas: true }),
+    /design canvas/,
   );
   assert.match(summarizeToolCall("classify", { provider: "studio", model: "judge", state: { secret: "private-data" } }), /structured data.*studio\/judge.*charges/);
 });
@@ -279,8 +295,24 @@ test("parent file tools refuse to write hook and agent settings files but still 
       ".git/config",
       ".git/hooks/pre-commit",
       "packages/app/.git/hooks/post-checkout",
+      // A worktree's or submodule's `.git` pointer file and every git-internal
+      // config or hook location, not just `.git/config` and `.git/hooks`.
+      ".git",
+      "packages/sub/.git",
+      ".git/worktrees/feature/config.worktree",
+      ".git/worktrees/feature/commondir",
+      ".git/modules/sub/config",
+      ".git/modules/sub/hooks/pre-commit",
+      // Scripts scheduled watches run unattended.
+      ".aiden/scripts/check.sh",
+      "packages/app/.aiden/scripts/check.sh",
     ]) {
       await assert.rejects(write.execute("w", { path: target, content: "{}\n" }), refusal, target);
+    }
+    // Files that only resemble protected names stay writable.
+    for (const target of [".gitignore", ".github/workflows/ci.yml", "scripts/build.sh"]) {
+      await write.execute("ok", { path: target, content: "x\n" });
+      assert.equal(await fs.readFile(path.join(root, target), "utf8"), "x\n");
     }
     await assert.rejects(
       edit.execute("e", { path: ".claude/settings.json", old_string: "{}", new_string: "{\"x\":1}" }),
@@ -300,7 +332,7 @@ test("parent file tools refuse to write hook and agent settings files but still 
     assert.equal(readBlock?.type === "text" ? readBlock.text : "", original);
 
     // Other agent content keeps its ordinary behavior.
-    for (const target of [".claude/skills/x/SKILL.md", ".claude/agents/x.md", "CLAUDE.md"]) {
+    for (const target of [".claude/skills/x/SKILL.md", ".claude/agents/x.md", "CLAUDE.md", ".aiden/notes.md"]) {
       await write.execute("ok", { path: target, content: "# notes\n" });
       assert.equal(await fs.readFile(path.join(root, target), "utf8"), "# notes\n");
     }
@@ -308,6 +340,75 @@ test("parent file tools refuse to write hook and agent settings files but still 
     assert.equal(await fs.readFile(path.join(root, ".claude", "skills", "x", "SKILL.md"), "utf8"), "# steps\n");
   } finally {
     await fs.rm(parent, { recursive: true, force: true });
+  }
+});
+
+test("a generated image is written as bytes inside the workspace and never through a link out of it", async () => {
+  const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "aiden-binary-write-")));
+  const root = path.join(parent, "workspace");
+  const outside = path.join(parent, "outside");
+  try {
+    await fs.mkdir(path.join(root, "design"), { recursive: true });
+    await fs.mkdir(outside);
+    await fs.symlink(outside, path.join(root, "design", "escape"));
+    const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]);
+
+    assert.equal(await writeWorkspaceBinaryFile(root, "design/assets/hero.png", bytes), "design/assets/hero.png");
+    assert.deepEqual(await fs.readFile(path.join(root, "design", "assets", "hero.png")), bytes);
+
+    // Replacing keeps the same name and the new bytes.
+    const second = Buffer.from([1, 2, 3]);
+    await writeWorkspaceBinaryFile(root, "design/assets/hero.png", second);
+    assert.deepEqual(await fs.readFile(path.join(root, "design", "assets", "hero.png")), second);
+
+    // A create-only write refuses a file already there and leaves it alone.
+    await assert.rejects(writeWorkspaceBinaryFile(root, "design/assets/hero.png", bytes, { replace: false }), /already exists/u);
+    assert.deepEqual(await fs.readFile(path.join(root, "design", "assets", "hero.png")), second);
+    assert.equal(await writeWorkspaceBinaryFile(root, "design/assets/hero-2.png", bytes, { replace: false }), "design/assets/hero-2.png");
+    assert.deepEqual(await fs.readFile(path.join(root, "design", "assets", "hero-2.png")), bytes);
+
+    for (const target of ["../outside/hero.png", path.join(outside, "hero.png"), "design/escape/hero.png"]) {
+      await assert.rejects(writeWorkspaceBinaryFile(root, target, bytes), Error, target);
+    }
+    await assert.rejects(writeWorkspaceBinaryFile(root, ".claude/settings.json", bytes), /hook or agent settings/u);
+    assert.deepEqual(await fs.readdir(outside), []);
+  } finally {
+    await fs.rm(parent, { recursive: true, force: true });
+  }
+});
+
+test("a generated image never replaces a file through a link inside the workspace, or lands in a hidden folder through a linked one", async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "aiden-binary-links-")));
+  try {
+    await fs.mkdir(path.join(root, "src"));
+    await fs.mkdir(path.join(root, ".git", "info"), { recursive: true });
+    await fs.mkdir(path.join(root, "design"));
+    await fs.writeFile(path.join(root, "src", "app.ts"), "export const app = 1;\n");
+    await fs.writeFile(path.join(root, ".git", "info", "exclude"), "# local ignores\n");
+    await fs.symlink(path.join(root, "src", "app.ts"), path.join(root, "design", "hero.png"));
+    await fs.symlink(path.join(root, ".git"), path.join(root, "design", "repo"));
+    await fs.symlink(path.join(root, ".git", "info"), path.join(root, "art"));
+    const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+
+    // The named file is a link to source: refused, whether or not it may replace.
+    await assert.rejects(writeWorkspaceBinaryFile(root, "design/hero.png", bytes), /is a link/u);
+    await assert.rejects(writeWorkspaceBinaryFile(root, "design/hero.png", bytes, { replace: false }), /is a link/u);
+    assert.equal(await fs.readFile(path.join(root, "src", "app.ts"), "utf8"), "export const app = 1;\n");
+    assert.ok((await fs.lstat(path.join(root, "design", "hero.png"))).isSymbolicLink(), "the link itself is left alone");
+
+    // A linked folder that leads into .git: neither a new file nor a replacement lands there.
+    await assert.rejects(writeWorkspaceBinaryFile(root, "design/repo/hero.png", bytes), /hidden folder|cannot change hook or agent settings/u);
+    await assert.rejects(writeWorkspaceBinaryFile(root, "design/repo/info/exclude", bytes), /hidden folder|cannot change hook or agent settings/u);
+    await assert.rejects(writeWorkspaceBinaryFile(root, "art/hero.png", bytes), /hidden folder|cannot change hook or agent settings/u);
+    assert.equal(await fs.readFile(path.join(root, ".git", "info", "exclude"), "utf8"), "# local ignores\n");
+    assert.deepEqual((await fs.readdir(path.join(root, ".git"))).sort(), ["info"]);
+    assert.deepEqual(await fs.readdir(path.join(root, ".git", "info")), ["exclude"]);
+
+    // A real file next to them is still written.
+    assert.equal(await writeWorkspaceBinaryFile(root, "design/hero-2.png", bytes, { replace: false }), "design/hero-2.png");
+    assert.deepEqual(await fs.readFile(path.join(root, "design", "hero-2.png")), bytes);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
   }
 });
 
@@ -1825,7 +1926,7 @@ test("run_command reports real exit failures through Pi and codemode without re-
         return outcome;
       },
     });
-    const first = await codemode.execute("parent", { code: 'const r = await tools.run_command({command:"node failure.cjs"}); text({isError:r.isError, text:r.content[0].text});' });
+    const first = await codemode.execute("parent", { code: 'const r = await tools.run_command({command:"node failure.cjs", description:"Runs the failing fixture"}); text({isError:r.isError, text:r.content[0].text});' });
     const returned = JSON.parse(first.content[0].type === "text" ? first.content[0].text : "null");
     assert.equal(returned.isError, true, "a failed process must be visible to programmatic callers");
     assert.match(returned.text, /^Command exited with error \(code 7\)\./u);
@@ -1847,6 +1948,37 @@ test("run_command reports real exit failures through Pi and codemode without re-
     assert.notEqual(success.isError, true);
     assert.equal(success.content[0].type === "text" ? success.content[0].text : "", "ok");
     assert.equal(advanceAttendedToolErrorState(firstGuard, [success]).totalFailures, 1);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a run_command call without a plain-words description, or with a blank one, is refused before anything runs", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-command-description-"));
+  try {
+    const tools = buildCodingTools(root);
+    const call = (args: Record<string, unknown>) => {
+      const assistantMessage = fauxAssistantMessage("Run it");
+      return runToolCall({ type: "toolCall", id: "call", name: "run_command", arguments: args as { command: string } }, {
+        tools, assistantMessage, context: { messages: [assistantMessage], tools },
+      });
+    };
+    const missing = await call({ command: "touch ran" });
+    assert.equal(missing.isError, true);
+    const text = missing.result.content[0];
+    assert.match(text?.type === "text" ? text.text : "", /description: missing/u, "the model is told what to add");
+    await assert.rejects(fs.stat(path.join(root, "ran")), "nothing ran");
+    for (const blank of ["", "   \n\t"]) {
+      const empty = await call({ command: "touch ran", description: blank });
+      assert.equal(empty.isError, true, JSON.stringify(blank));
+      const message = empty.result.content[0];
+      assert.match(message?.type === "text" ? message.text : "", /description/u, "the model is told the description is the problem");
+    }
+    await assert.rejects(fs.stat(path.join(root, "ran")), "a blank description runs nothing either");
+
+    const described = await call({ command: "touch ran", description: "Creates an empty file named ran" });
+    assert.notEqual(described.isError, true);
+    await fs.stat(path.join(root, "ran"));
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -3554,5 +3686,29 @@ test("run_command keeps a refused handoff's output flowing and still shows the r
       }
     }
     await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the global scheduled-scripts folder is protected even under an overridden config directory", async () => {
+  const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "aiden-protected-scripts-")));
+  const root = path.join(parent, "workspace");
+  const configDir = path.join(root, "custom-config");
+  const previous = process.env.AIDEN_CONFIG_DIR;
+  process.env.AIDEN_CONFIG_DIR = configDir;
+  try {
+    await fs.mkdir(path.join(configDir, "scripts"), { recursive: true });
+    const tools = buildCodingTools(root);
+    const write = tools.find((tool) => tool.name === "write_file");
+    assert.ok(write);
+    await assert.rejects(
+      write.execute("w", { path: "custom-config/scripts/watch.sh", content: "#!/bin/sh\n" }),
+      /cannot change hook or agent settings files/u,
+    );
+    await assert.rejects(fs.stat(path.join(configDir, "scripts", "watch.sh")), { code: "ENOENT" });
+    await write.execute("ok", { path: "custom-config/notes.md", content: "x\n" });
+  } finally {
+    if (previous === undefined) delete process.env.AIDEN_CONFIG_DIR;
+    else process.env.AIDEN_CONFIG_DIR = previous;
+    await fs.rm(parent, { recursive: true, force: true });
   }
 });

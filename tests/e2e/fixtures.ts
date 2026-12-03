@@ -15,6 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { describeStuckShutdown } from "../../scripts/e2e-shutdown-diagnostics.mjs";
+import { patchElectronEvaluate } from "./electron-evaluate";
 import { startFakeOpenRouter, type FakeOpenRouter } from "./fake-openrouter";
 
 export const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -164,6 +165,14 @@ export type LmStudioEndpoint = {
    * dropped connection, or normally. Deterministic model only.
    */
   cutOffCompletions?: (prompt: string, parts: readonly CutOffCompletionPart[]) => void;
+  /**
+   * Answers every tool-free completion whose latest user message contains
+   * `prompt` with `text`: a side call such as a goal review, which a model
+   * without a prompt cache sends as an isolated request. With `times`, the
+   * answer is used that many times and then the next one for the prompt
+   * applies. Deterministic model only.
+   */
+  answerToolFreeCompletions?: (prompt: string, text: string, options?: { times?: number }) => void;
 };
 
 export type CutOffCompletionPart = { text: string; end: "length" | "drop" | "stop" };
@@ -171,8 +180,9 @@ export type CutOffCompletionPart = { text: string; end: "length" | "drop" | "sto
 export type StreamedReplyController = {
   /** Sends one content delta, or buffers it until the completion request arrives. */
   push: (text: string) => void;
-  /** Ends the reply with a stop reason. */
-  finish: () => void;
+  pushDelta: (delta: Record<string, unknown>) => void;
+  /** Completes this model message so the agent can settle or execute its tool call. */
+  finish: (reason?: "stop" | "tool_calls") => void;
 };
 
 export type DeterministicToolScenario = {
@@ -315,8 +325,8 @@ function writeCompletion(
 
 type StreamedReply = {
   prompt: string;
-  pending: string[];
-  finished: boolean;
+  pending: Record<string, unknown>[];
+  finishReason?: "stop" | "tool_calls";
   response?: import("node:http").ServerResponse;
 };
 
@@ -333,9 +343,9 @@ function streamedChunk(delta: Record<string, unknown>, finishReason: string | nu
 function flushStreamedReply(reply: StreamedReply): void {
   const response = reply.response;
   if (!response || response.writableEnded) return;
-  for (const text of reply.pending.splice(0)) response.write(streamedChunk({ content: text }, null));
-  if (reply.finished) {
-    response.write(streamedChunk({}, "stop"));
+  for (const delta of reply.pending.splice(0)) response.write(streamedChunk(delta, null));
+  if (reply.finishReason) {
+    response.write(streamedChunk({}, reply.finishReason));
     response.end("data: [DONE]\n\n");
   }
 }
@@ -343,19 +353,22 @@ function flushStreamedReply(reply: StreamedReply): void {
 async function startMockLmStudio(): Promise<MockLmStudio> {
   const requests: CapturedLmStudioRequest[] = [];
   const streamedReplies: StreamedReply[] = [];
+  const toolFreeAnswers: Array<{ prompt: string; text: string; remaining?: number }> = [];
   const enqueueStreamedReply = (prompt: string): StreamedReplyController => {
     if (!prompt.trim() || streamedReplies.some((reply) => reply.prompt === prompt)) {
       throw new Error("A streamed reply needs a unique, non-empty prompt.");
     }
-    const reply: StreamedReply = { prompt, pending: [], finished: false };
+    const reply: StreamedReply = { prompt, pending: [] };
     streamedReplies.push(reply);
+    const pushDelta = (delta: Record<string, unknown>) => {
+      reply.pending.push(delta);
+      flushStreamedReply(reply);
+    };
     return {
-      push: (text) => {
-        reply.pending.push(text);
-        flushStreamedReply(reply);
-      },
-      finish: () => {
-        reply.finished = true;
+      push: (text) => pushDelta({ content: text }),
+      pushDelta,
+      finish: (reason = "stop") => {
+        reply.finishReason = reason;
         flushStreamedReply(reply);
       },
     };
@@ -425,14 +438,26 @@ async function startMockLmStudio(): Promise<MockLmStudio> {
             : undefined,
         );
         const completion = body as { messages?: Array<{ role?: string; content?: unknown; tool_call_id?: string }>; tools?: Array<{ function?: { name?: string; description?: string } }> } | null;
-        // pi-ai forwards tool-result images as a follow-up user message; that
-        // carrier is not the user's prompt.
+        // pi-ai forwards tool-result images as a follow-up user message, and
+        // Aiden follows a prompt with hidden host messages (a chat state
+        // update, a turn note); none of those is the user's prompt.
+        const hostCarrier = (content: unknown) => {
+          const text = typeof content === "string" ? content : JSON.stringify(content ?? "");
+          return text.includes("Attached image(s) from tool result:") ||
+            /^(?:\[\{"type":"text","text":")?<(?:state_update|turn_note)>/u.test(text);
+        };
         const latestUser = [...(completion?.messages ?? [])]
           .reverse()
-          .find(({ role, content }) => role === "user" && !JSON.stringify(content ?? "").includes("Attached image(s) from tool result:"));
+          .find(({ role, content }) => role === "user" && !hostCarrier(content));
         const userText = typeof latestUser?.content === "string"
           ? latestUser.content
           : JSON.stringify(latestUser?.content ?? "");
+        const toolFree = completion?.tools?.length ? undefined : toolFreeAnswers.find((answer) => userText.includes(answer.prompt));
+        if (toolFree) {
+          if (toolFree.remaining !== undefined && --toolFree.remaining <= 0) toolFreeAnswers.splice(toolFreeAnswers.indexOf(toolFree), 1);
+          sendCompletion({ text: toolFree.text });
+          return;
+        }
         const rateLimit = completion?.tools?.length
           ? rateLimits.find((limit) => limit.remaining > 0 && userText.includes(limit.prompt))
           : undefined;
@@ -560,6 +585,11 @@ async function startMockLmStudio(): Promise<MockLmStudio> {
     },
     enqueueToolScenario,
     enqueueStreamedReply,
+    answerToolFreeCompletions: (prompt: string, text: string, options?: { times?: number }) => {
+      if (!prompt.trim()) throw new Error("A tool-free answer needs a prompt to match.");
+      if (options?.times !== undefined && (!Number.isInteger(options.times) || options.times < 1)) throw new Error("times must be a positive count.");
+      toolFreeAnswers.push({ prompt, text, ...(options?.times !== undefined ? { remaining: options.times } : {}) });
+    },
     rateLimitCompletions: (prompt, count, headers) => {
       if (!prompt.trim() || !Number.isInteger(count) || count < 1) throw new Error("A rate limit needs a prompt and a positive count.");
       rateLimits.push({ prompt, remaining: count, headers: { ...headers } });
@@ -652,17 +682,31 @@ async function seedWorkspace(userDataDir: string, workspaceDir: string): Promise
 }
 
 /** Wait for the one main window without assuming its initial route or title. */
-export async function firstAidenWindow(app: ElectronApplication): Promise<Page> {
+export async function firstAidenWindow(
+  app: ElectronApplication,
+  rawEvaluate?: ElectronApplication["evaluate"],
+): Promise<Page> {
   let page = app.windows()[0];
   if (!page) {
     try {
       page = await app.firstWindow();
     } catch (error) {
-      throw await withStartupMilestones(app, error);
+      throw await withStartupMilestones(app, error, rawEvaluate);
     }
   }
   await page.waitForLoadState("domcontentloaded");
   await expect(page.locator("body")).toBeVisible();
+  // Wait for main-process startup reconciliation (openProcessStartupIpcAdmission)
+  // via a zero-side-effect IPC read so tests never mutate workspaces or invoke
+  // ElectronApplication.evaluate while main is still dynamically importing
+  // startup ESM chunks (which triggers V8's "Promise was collected" inspector
+  // failure on macOS).
+  await page.evaluate(async () => {
+    const api = (window as { aidenAPI?: { nativeTheme?: { getInfo?: () => Promise<unknown> } } }).aidenAPI;
+    if (api?.nativeTheme?.getInfo) {
+      await api.nativeTheme.getInfo();
+    }
+  });
   return page;
 }
 
@@ -674,12 +718,17 @@ type StartupMilestones = Record<"willFinishLaunching" | "nativeReady" | "playwri
  * will-finish-launching and ready events arrived, and when Playwright released
  * the held "ready" to Aiden.
  */
-async function withStartupMilestones(app: ElectronApplication, error: unknown): Promise<unknown> {
+async function withStartupMilestones(
+  app: ElectronApplication,
+  error: unknown,
+  rawEvaluate?: ElectronApplication["evaluate"],
+): Promise<unknown> {
   if (!(error instanceof Error)) return error;
   let detail: string;
+  const evaluate = rawEvaluate ?? app.evaluate.bind(app);
   try {
     const milestones = await withTimeout(
-      app.evaluate(() => ({
+      evaluate(() => ({
         ...(globalThis as unknown as { __aidenE2eStartupMilestones: StartupMilestones }).__aidenE2eStartupMilestones,
         now: Math.round(process.uptime() * 1000),
       })),
@@ -818,6 +867,17 @@ export async function finishLmStudioOnboarding(page: Page): Promise<void> {
       name: /^Selected model: .+\. Choose a model\.$/u,
     }),
   ).toBeVisible();
+}
+
+/**
+ * The composer's last button once nothing is running: Send (or Queue), or,
+ * when Aiden Live is offered and the draft is empty, the Live button that
+ * takes Send's place.
+ */
+export const COMPOSER_PRIMARY_NAME = /^(Send message|Queue message|Set up Aiden Live|Start Aiden Live)$/u;
+
+export function composerPrimaryButton(page: Page): Locator {
+  return page.getByRole("button", { name: COMPOSER_PRIMARY_NAME });
 }
 
 /**
@@ -1180,6 +1240,7 @@ export const test = base.extend<AidenE2eOptions & { aiden: AidenE2e }>({
           cwd: REPOSITORY_ROOT,
           env: launchEnvironment,
         });
+        const rawEvaluate = patchElectronEvaluate(launchedApp);
         app = launchedApp;
         await assertRuntimeIsolation(launchedApp, {
           userDataDir: testUserDataDir,
@@ -1192,7 +1253,7 @@ export const test = base.extend<AidenE2eOptions & { aiden: AidenE2e }>({
           runtimeProfile,
           allowedCredentialKeys: openRouter ? ["AIDEN_IMAGE_OPENROUTER_API_KEY"] : [],
         });
-        const page = await firstAidenWindow(launchedApp);
+        const page = await firstAidenWindow(launchedApp, rawEvaluate);
         if (state) {
           state.app = launchedApp;
           state.page = page;

@@ -7,10 +7,12 @@ import { access, lstat, open, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { listPackage } from "@electron/asar";
+import { statFile } from "@electron/asar";
 import { verifyAidenFuses } from "./configure-electron-fuses.mjs";
 import { verifyPackagedRendererCsp } from "./verify-renderer-csp.mjs";
 import {
+  assertPackagedMainBundleEntries,
+  verifyPackagedMainBundle,
   verifyPackagedModelCatalogResources,
   verifyPackagedLocalSpeechWorker,
   verifyPackagedSpeechResources,
@@ -18,11 +20,13 @@ import {
   verifyPackagedSubagentInferenceWorker,
 } from "./verify-macos-package.mjs";
 
+export { assertPackagedMainBundleEntries, verifyPackagedMainBundle };
+
 const modulePath = fileURLToPath(import.meta.url);
 const repositoryRoot = path.resolve(path.dirname(modulePath), "..");
 const execFileAsync = promisify(execFile);
 const MAXIMUM_GLIBC_VERSION = Object.freeze([2, 34]);
-const REQUIRED_HELPERS = Object.freeze([
+export const REQUIRED_HELPERS = Object.freeze([
   "aiden-global-shortcuts-portal",
   "aiden-secret-service-authority",
   "aiden-worktree-remover",
@@ -32,6 +36,8 @@ const REQUIRED_HELPERS = Object.freeze([
   "aiden-subagent-file-mutator",
   "aiden-subagent-shell-runner",
 ]);
+/** A root-run shell script, so it is outside the ELF/glibc checks of REQUIRED_HELPERS. */
+const LINUX_PACKAGE_INSTALL_HELPER = "aiden-package-install";
 const REQUIRED_GENERATIVE_UI_LIBRARY_FILES = Object.freeze([
   "chart.umd.min.js",
   "plotly.min.js",
@@ -162,18 +168,39 @@ async function verifyActiveNodePty(resources, architecture) {
 }
 
 /**
- * transcribe.cpp runs Parakeet on Metal and only Apple silicon offers it. Its
- * Linux prebuild is a 64 MB Vulkan library, so Linux packages leave out the
- * engine's and its FFI binding's native prebuilds. Their small JavaScript
- * packages stay, because electron-builder's file list is shared with macOS,
- * and nothing loads them on Linux.
+ * transcribe.cpp runs the GGUF voice models (the streaming ones included). On
+ * Linux its prebuild loads Vulkan's backend (`libggml-vulkan.so`) with dlopen,
+ * and ggml falls back to the CPU libraries beside it when the host has no
+ * Vulkan loader. dlopen cannot read inside app.asar, so the engine's libraries
+ * and its FFI binding's native module must be unpacked regular files.
  */
-export function assertNoMetalSpeechEngine(entries) {
-  const shipped = entries
-    .map((entry) => entry.replaceAll("\\", "/"))
-    .find((entry) => /\/node_modules\/(?:@transcribe-cpp|@koromix)\//u.test(entry));
-  if (shipped) {
-    throw new Error(`Linux packages must not ship the Metal speech engine's native libraries: ${shipped}`);
+export function linuxSpeechEngineEntries(architecture) {
+  const engine = `node_modules/@transcribe-cpp/linux-${architecture}-cpu-vulkan`;
+  return Object.freeze([
+    `${engine}/contract.json`,
+    `${engine}/libtranscribe.so`,
+    `${engine}/libggml.so`,
+    `${engine}/libggml-base.so`,
+    `${engine}/libggml-vulkan.so`,
+    `node_modules/@koromix/koffi-linux-${architecture}/linux_${architecture}/koffi.node`,
+  ]);
+}
+
+export async function verifyLinuxSpeechEngine(appAsar, architecture) {
+  for (const entryPath of linuxSpeechEngineEntries(architecture)) {
+    const entry = statFile(appAsar, entryPath, false);
+    if (!entry || entry.unpacked !== true || "files" in entry || "link" in entry) {
+      throw new Error(`Packaged Linux speech engine file must be ASAR-unpacked: ${entryPath}`);
+    }
+    const info = await assertRegularFile(path.join(`${appAsar}.unpacked`, entryPath));
+    if (info.size === 0) {
+      throw new Error(`Packaged Linux speech engine file is empty: ${entryPath}`);
+    }
+  }
+  const engine = path.join(`${appAsar}.unpacked`, "node_modules", "@transcribe-cpp", `linux-${architecture}-cpu-vulkan`);
+  const cpuBackends = (await readdir(engine)).filter((name) => /^libggml-cpu-.+\.so$/u.test(name));
+  if (cpuBackends.length === 0) {
+    throw new Error(`The Linux speech engine has no CPU backend under ${engine}.`);
   }
 }
 
@@ -221,7 +248,7 @@ export function assertLinuxBuildConfiguration(packageJson) {
   const helperDestinations = new Set(
     (linux.extraFiles ?? []).map((entry) => entry.to),
   );
-  for (const helper of REQUIRED_HELPERS) {
+  for (const helper of [...REQUIRED_HELPERS, LINUX_PACKAGE_INSTALL_HELPER]) {
     if (!helperDestinations.has(`Helpers/${helper}`)) {
       throw new Error(`Linux package config is missing ${helper}.`);
     }
@@ -233,12 +260,18 @@ export function assertLinuxBuildConfiguration(packageJson) {
   ) {
     throw new Error("Linux extraFiles must not include Apple Foundation Models or Computer Use.");
   }
-  if (
-    !(build.asarUnpack ?? []).some((pattern) =>
-      pattern.includes("sherpa-onnx-linux-"),
-    )
-  ) {
-    throw new Error("Linux sherpa-onnx native packages are not unpacked.");
+  for (const [prefix, label] of [
+    ["sherpa-onnx-linux-", "sherpa-onnx"],
+    ["@transcribe-cpp/linux-", "transcribe.cpp"],
+    ["@koromix/koffi-linux-", "koffi"],
+  ]) {
+    if (!(build.asarUnpack ?? []).some((pattern) => pattern.includes(prefix))) {
+      throw new Error(`Linux ${label} native packages are not unpacked.`);
+    }
+    const excluded = (build.files ?? []).find((pattern) => typeof pattern === "string" && pattern.startsWith("!") && pattern.includes(prefix));
+    if (excluded) {
+      throw new Error(`Linux ${label} native packages are left out of the package: ${excluded}`);
+    }
   }
   if (
     (build.extraResources ?? []).some((entry) =>
@@ -280,6 +313,22 @@ export async function discoverLinuxPackage(
   return candidates[0];
 }
 
+/** Files a DEB or RPM would install writable by other users (symlinks excluded). */
+export async function findSharedWritableEntries(root) {
+  const found = [];
+  const pending = [root];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    const info = await lstat(current);
+    if (info.isSymbolicLink()) continue;
+    if ((info.mode & 0o022) !== 0) found.push(path.relative(root, current) || ".");
+    if (info.isDirectory()) {
+      for (const entry of await readdir(current)) pending.push(path.join(current, entry));
+    }
+  }
+  return found.sort();
+}
+
 export async function verifyLinuxPackage(appDirectory) {
   const root = path.resolve(appDirectory);
   const executable = path.join(root, "aiden-agent");
@@ -288,12 +337,20 @@ export async function verifyLinuxPackage(appDirectory) {
   await assertRegularFile(executable, { executable: true });
   await assertRegularFile(asar);
   await verifyAidenFuses(executable);
+  const sharedWritable = await findSharedWritableEntries(root);
+  if (sharedWritable.length > 0) {
+    throw new Error(
+      `Linux package files are writable by other users: ${sharedWritable.slice(0, 10).join(", ")}${sharedWritable.length > 10 ? ", …" : ""}`,
+    );
+  }
 
   for (const helper of REQUIRED_HELPERS) {
     await assertRegularFile(path.join(root, "Helpers", helper), {
       executable: true,
     });
   }
+  // Root runs this to install DEB/RPM updates; it must ship executable.
+  await assertRegularFile(path.join(root, "Helpers", LINUX_PACKAGE_INSTALL_HELPER), { executable: true });
   for (const forbidden of [
     path.join(root, "Helpers", "CuaDriver.app"),
     path.join(root, "Helpers", "Aiden Foundation Models Helper.app"),
@@ -308,14 +365,8 @@ export async function verifyLinuxPackage(appDirectory) {
     }
   }
 
-  const entries = new Set(
-    listPackage(asar, { isPack: false }).map((entry) => entry.replaceAll("\\", "/")),
-  );
   verifyPackagedRendererCsp(asar);
-  if (!entries.has("/build/main/index.js")) {
-    throw new Error("Packaged app.asar is missing /build/main/index.js.");
-  }
-  assertNoMetalSpeechEngine([...entries]);
+  await verifyPackagedMainBundle(asar);
   await verifyPackagedModelCatalogResources(asar);
   await verifyPackagedSlimness(asar);
   await verifyPackagedSubagentInferenceWorker(asar);
@@ -329,6 +380,7 @@ export async function verifyLinuxPackage(appDirectory) {
   if (!(await containsNativeModule(sherpa))) {
     throw new Error(`No sherpa-onnx native module was found under ${sherpa}.`);
   }
+  await verifyLinuxSpeechEngine(asar, architecture);
   await verifyGlibcCompatibility([
     executable,
     ...REQUIRED_HELPERS.map((helper) => path.join(root, "Helpers", helper)),

@@ -3,6 +3,8 @@ import test from "node:test";
 import { ASSISTANT_WORKSPACE_ID } from "../../renderer/shared/assistant.js";
 import { emptyDesignCanvas } from "../../renderer/shared/design-canvas/schema.js";
 import { DesignGrantRegistry } from "./design-canvas/grants.js";
+import { DesignModeConsent } from "./design-canvas/design-mode-tool.js";
+import type { ChatGenerationOwner } from "./chat-generation-owner.js";
 import { DesignCanvasStore } from "./design-canvas/store.js";
 import { captureAnalyticsEvents } from "./analytics/test-support.js";
 import type { Chat, Workspace } from "./types.js";
@@ -16,10 +18,13 @@ import {
   type ChatApplicationOwner,
 } from "./chat-application-service.js";
 import { reconcilePendingChatDeletions } from "./chat-deletion-reconciliation.js";
+import { createChatImageStore } from "./chat-image-store.js";
 import { ChatReadMarkerStore } from "./chat-read-markers.js";
+import { createChatStore } from "./chat-store-core.js";
 import { ChatTriageStore } from "./chat-triage.js";
 import { WorkspaceMutationGate } from "./workspace-mutation-gate.js";
 import { WorkspaceOperationRegistry } from "./workspace-operation-registry.js";
+import { PiCacheWarmer, adoptChatCacheWarmer } from "./pi-cache-warming.js";
 
 function chat(id = "chat-1", workspaceId = "workspace-1"): Chat {
   return {
@@ -296,6 +301,37 @@ test("shared chat deletion removes staged artifacts after the durable tombstone"
   });
   await application.service.remove("chat-1");
   assert.deepEqual(events, ["snapshots:chat-1", "tombstone", "spills", "artifacts", "html-artifacts", "effects", "compaction", "chat", "complete", "scratch:chat-1"]);
+});
+
+test("deleting a chat from any surface stops its idle cache warmer, and a failed delete leaves it running", async () => {
+  // A warmer with no reply to replay; it only needs to be adoptable and disposable.
+  const idleWarmer = () => new PiCacheWarmer({ signal: new AbortController().signal } as ConstructorParameters<typeof PiCacheWarmer>[0]);
+  const kept = idleWarmer();
+  adoptChatCacheWarmer("chat-1", kept);
+  const failing = fixture({
+    chatStore: {
+      listRegular: async () => [],
+      list: async () => [],
+      get: async () => chat(),
+      create: async () => chat(),
+      rename: async () => chat(),
+      setChatModelSelection: async () => chat(),
+      setDesignMode: async () => chat(),
+      moveEmptyChatToWorkspace: async () => chat(),
+      remove: async () => { throw new Error("disk failed"); },
+    } as ChatApplicationDependencies["chatStore"],
+  });
+  await assert.rejects(failing.service.remove("chat-1"), /disk failed/u);
+  assert.equal(kept.isDisposed, false, "the chat still exists, so its warmer keeps running");
+
+  // A phone or `aiden serve` deletion never sends the window's leave-chat call.
+  await fixture().service.remove("chat-1");
+  assert.equal(kept.isDisposed, true);
+
+  const other = idleWarmer();
+  adoptChatCacheWarmer("chat-2", other);
+  assert.equal(other.isDisposed, false, "another chat's warmer is untouched");
+  other.dispose();
 });
 
 test("shared chat deletion keeps admission closed while a durable delete is pending", async () => {
@@ -679,6 +715,33 @@ test("a chat's design grant ends when design mode turns off, the chat moves or t
   assert.equal(designGrants.resolve(bystander), null);
 });
 
+test("after a Not now, Aiden may ask about design mode again only once the person has opened it themselves", async () => {
+  const designModeConsent = new DesignModeConsent();
+  const { service } = fixture({ designModeConsent });
+  const cards: string[] = [];
+  const owner: ChatGenerationOwner = {
+    id: 7,
+    documentId: "doc-a",
+    isDestroyed: () => false,
+    send: (channel, payload) => {
+      if (channel === "designCanvas:consent") cards.push((payload as { requestId: string }).requestId);
+    },
+    onInvalidated: () => () => undefined,
+  };
+  const asked = designModeConsent.request({ chatId: "chat-1", reason: "Compare.", owner });
+  await designModeConsent.answer(cards[0], "decline", owner, async () => undefined);
+  assert.equal(await asked, "declined");
+  await service.setDesignMode("chat-1", false);
+  assert.equal(await designModeConsent.request({ chatId: "chat-1", reason: "Again.", owner }), "declined", "turning it off is not opening it");
+
+  await service.setDesignMode("chat-1", true);
+  const stop = new AbortController();
+  const again = designModeConsent.request({ chatId: "chat-1", reason: "Again.", owner, signal: stop.signal });
+  assert.equal(cards.length, 2, "a new card once the person opened design mode");
+  stop.abort();
+  assert.equal(await again, "unavailable");
+});
+
 test("turning design mode on hands the chat and its folder to the canvas once, and a failure there never fails the switch", async () => {
   const folderWorkspace: Workspace = {
     id: "workspace-1",
@@ -831,4 +894,144 @@ test("a created chat counts once with its workspace kind, and a refused create c
   stale.invalidate();
   await assert.rejects(application.service.create({ workspaceId: "workspace-1", title: "Chat" }, stale));
   assert.equal(sent.length, 1);
+});
+
+test("promoteEphemeral reports floating_chat_promoted only when the chat was actually ephemeral", async (t) => {
+  const sent = captureAnalyticsEvents(t);
+  let ephemeralFlag = true;
+  const application = fixture({
+    chatStore: {
+      promoteEphemeralChat: async (chatId: string, assertAllowed?: (chat: Chat) => Promise<void>) => {
+        const current: Chat = {
+          id: chatId,
+          workspaceId: "nows-1",
+          ...(ephemeralFlag ? { ephemeral: true as const } : {}),
+          title: "Temp",
+          providerId: "anthropic",
+          model: "claude-sonnet-4-5",
+          messages: [],
+          createdAt: 1,
+          updatedAt: 1,
+        };
+        await assertAllowed?.(current);
+        ephemeralFlag = false;
+        const { ephemeral: _dropped, ...saved } = current;
+        return saved;
+      },
+    } as unknown as ChatApplicationDependencies["chatStore"],
+  });
+
+  await application.service.promoteEphemeral("chat-ephem-1");
+  assert.deepEqual(sent, [{ event: "floating_chat_promoted", props: { target: "chats" } }]);
+
+  // A duplicate call on an already-promoted (non-ephemeral) chat must not double-count.
+  await application.service.promoteEphemeral("chat-ephem-1");
+  assert.equal(sent.length, 1);
+});
+
+test("application metadata, model selection and workspace lifecycle methods read zero stored image files", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-app-images-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const chatsDir = path.join(root, "chats");
+  const scratchDir = path.join(root, "scratch-source");
+  const workspaceDir = path.join(root, "workspace-target");
+  await fs.mkdir(chatsDir, { recursive: true });
+  await fs.mkdir(scratchDir, { recursive: true });
+  await fs.mkdir(workspaceDir, { recursive: true });
+
+  const rawImages = createChatImageStore(async () => chatsDir);
+  let imageReads = 0;
+  const chatStore = createChatStore(async () => chatsDir, undefined, {
+    images: {
+      ...rawImages,
+      read: async (sha256, size) => {
+        imageReads += 1;
+        return rawImages.read(sha256, size);
+      },
+    },
+  });
+
+  const pngBase64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL2aQAAAABJRU5ErkJggg==";
+  const pngBytes = Buffer.from(pngBase64, "base64");
+
+  const emptyChat = await chatStore.create({ workspaceId: "nows-source", title: "Empty" });
+  const imageChat = await chatStore.createWithFirstMessage({
+    id: "image-chat-app-1",
+    workspaceId: "nows-source",
+    title: "Draft with screenshot",
+    turnId: "turn-app-1",
+    fingerprint: "fp-app-1",
+    assertCurrent: () => undefined,
+    message: {
+      id: "msg-app-1",
+      content: "Move this project chat into the workspace",
+      attachments: [
+        {
+          id: "shot-1",
+          name: "shot-1.png",
+          mimeType: "image/png",
+          kind: "image",
+          size: pngBytes.length,
+          data: pngBase64,
+        },
+      ],
+    },
+  });
+
+  const targetWorkspace: Workspace = {
+    id: "workspace-target",
+    name: "Target",
+    folderPath: workspaceDir,
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const noWorkspaceSource: Workspace = {
+    id: "nows-source",
+    name: "No workspace",
+    folderPath: scratchDir,
+    noWorkspace: true,
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  const application = fixture({
+    chatStore,
+    configStore: {
+      getWorkspace: async (id: string) =>
+        id === targetWorkspace.id
+          ? targetWorkspace
+          : id === noWorkspaceSource.id
+            ? noWorkspaceSource
+            : null,
+    } as ChatApplicationDependencies["configStore"],
+    workspaceMutationGate: new WorkspaceMutationGate(),
+  });
+
+  await application.service.moveEmptyToWorkspace(emptyChat.id, targetWorkspace.id);
+  const loaded = await application.service.get(imageChat.id);
+  assert.ok(loaded.chat?.messages[0]?.attachments?.[0]?.url);
+  assert.equal(loaded.chat?.messages[0]?.attachments?.[0]?.data, undefined);
+
+  const modelUpdated = await application.service.setModelSelection(
+    imageChat.id,
+    "anthropic",
+    "claude-sonnet-4-5",
+    {},
+    "high",
+  );
+  assert.ok(modelUpdated?.messages[0]?.attachments?.[0]?.url);
+  assert.equal(modelUpdated?.messages[0]?.attachments?.[0]?.data, undefined);
+
+  const inspection = await application.service.inspectAttachFiles(imageChat.id);
+  assert.deepEqual(inspection, { hasFiles: false, totalBytes: 0, truncated: false, entries: [] });
+
+  const attached = await application.service.attachToWorkspace(imageChat.id, targetWorkspace.id);
+  assert.equal(attached.chat.workspaceId, targetWorkspace.id);
+  assert.equal(attached.chat.messages[0]?.attachments?.[0]?.data, undefined);
+
+  await application.service.remove(imageChat.id);
+  assert.equal(imageReads, 0, "no application metadata or workspace lifecycle call reads stored image bytes");
 });

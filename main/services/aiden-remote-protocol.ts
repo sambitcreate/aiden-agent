@@ -1,5 +1,14 @@
 import { parseChatInputSource } from "../../renderer/shared/chat-input-source.js";
+import { hasExactKeys, isRecord } from "../shared/guards.js";
 import { BOT_STARTER_INSTRUCTIONS } from "../../renderer/shared/bot-presets.js";
+import {
+  parseAidenRemoteLiveVoiceEvent,
+  parseAidenRemoteLiveVoiceStartResponse,
+  parseAidenRemoteLiveVoiceStatus,
+  type AidenRemoteLiveVoiceEvent,
+  type AidenRemoteLiveVoiceStartResponse,
+  type AidenRemoteLiveVoiceStatus,
+} from "./aiden-remote-live-voice-protocol.js";
 import {
   AIDEN_REMOTE_BOT_SETTINGS_CHANGE_ENTRY_TYPES,
   AIDEN_REMOTE_BOT_SUGGESTION_ENTRY_TYPES,
@@ -17,6 +26,16 @@ import {
   type AidenRemoteApprovalSchedule,
 } from "./aiden-remote-approval-schedule.js";
 import { parseGenerationTimeline, type GenerationTimeline } from "../../renderer/shared/generation-timeline.js";
+import {
+  GENERATION_THINKING_LEVELS,
+  type GenerationThinkingLevel,
+} from "../../renderer/shared/generation-thinking.js";
+import {
+  AGENT_SLIDER_LABEL_MAX,
+  AGENT_SLIDER_MAX_STOPS,
+  AGENT_SLIDER_MIN_STOPS,
+  agentSliderLabelProblem,
+} from "../../renderer/shared/agent-slider.js";
 import type {
   ChatRunInputMode,
   ChatRunInputRejectionReason,
@@ -68,6 +87,7 @@ import type {
   AidenRemoteChatSummaryPage,
   AidenRemoteChatSummaryProjection,
 } from "./aiden-remote-chats.js";
+import { isValidJsonString, scanStrictJson } from "../shared/strict-json.js";
 
 export const AIDEN_REMOTE_PROTOCOL_VERSION = 1 as const;
 /**
@@ -371,7 +391,89 @@ export const AIDEN_REMOTE_CONTINUE_IN_NEW_CHAT_CONTRACT_REVISION = 64 as const;
  * payload so closed decoders on revision <= 64 stay valid.
  */
 export const AIDEN_REMOTE_STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION = 65 as const;
-export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION;
+/**
+ * Contract revision 66 (claimed at merge on 2026-11-25): host feed Bot rows may
+ * carry `preview`, the one plain line the host's own Bots list shows under the
+ * Bot's name (at most 140 characters), and a host now sends `lastReplyAt` for
+ * every Bot rather than only Bots whose chat is open there, marking each row
+ * whose summary it read `summarized: true`. Display-only, no
+ * capability or feature token; older desktops ignore the key, and phones don't
+ * read the host feed.
+ */
+export const AIDEN_REMOTE_BOT_FEED_PREVIEW_CONTRACT_REVISION = 66 as const;
+/**
+ * Contract revision 67 (claimed at merge on 2026-11-25): two Bot session routes.
+ * `GET /bots/{botId}/session/entries?before=&limit=` pages the transcript
+ * back from an entry the device already has, so a chat can show more than the
+ * snapshot's window. `POST /bots/{botId}/queued/{submissionId}/withdraw`
+ * takes back one of the person's queued messages before its turn starts.
+ * Neither has a feature token, since the server feature list is full: a host
+ * older than this revision answers both with 404, and the client says so.
+ */
+export const AIDEN_REMOTE_BOT_SESSION_PAGES_CONTRACT_REVISION = 67 as const;
+/**
+ * Contract revision 68 (claimed at merge on 2026-11-25):
+ * the `bot:needs-you` opt-in. A device holding it reads `needsYou: true` on a
+ * `GET /bots` summary while an approval, a question, a hand-off or an open
+ * issue waits on the person, the same signal the host feed's Bot rows carry
+ * (revision 52). Devices without it keep the summary shape they know, since
+ * Android's Bot decoder refuses unknown keys.
+ */
+export const AIDEN_REMOTE_BOT_NEEDS_YOU_CONTRACT_REVISION = 68 as const;
+/**
+ * Contract revision 69 (claimed at merge on 2026-11-25, after `bot:needs-you`
+ * took 68):
+ * plain-words command approvals (`approval:plain-words`, an opt-in that
+ * needs `approval:cards`).
+ * A holder's shell card (`kind: "mac"`, `mac: "shell"`, a `command` body) may
+ * carry `explanation`, the model's one-line description of the command, and
+ * `tags`, Aiden's own reading of the command text (`{label, tone: "calm" |
+ * "risk"}`, risky first). Display-only: the body stays the exact command,
+ * buttons and `canAllow` are unchanged, and closed revision-69 decoders never
+ * see the two keys.
+ */
+export const AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CONTRACT_REVISION = 69 as const;
+/**
+ * Contract revision 70 (claimed when written as 66, then 68 and 69; re-claimed
+ * as 70 at merge because `main`'s `approval:plain-words` took 69; recheck
+ * against `main` at merge by changing only this constant): the Agent Slider on
+ * phones. `GET /models` carries an optional `agentSlider` (its stops, the home
+ * stop and each stop's availability on this host); chat projections carry the
+ * chat's own `thinkingLevel`; and a device holding the opt-in
+ * `chat:agent-slider` has each turn's thinking level saved as the chat's own,
+ * with its provider and model, in the same write as the turn's message. Both
+ * new fields are additive, so closed decoders on revision <= 69 that ignore
+ * unknown keys stay valid.
+ */
+export const AIDEN_REMOTE_AGENT_SLIDER_CONTRACT_REVISION = 70 as const;
+/**
+ * Contract revision 71 (provisional; re-claim the next free number at merge by
+ * changing only this constant and the fixture literals): the phone direction
+ * batch. `GET /server` carries `host` (`platform`, `kind`); `/usage` accepts
+ * `range=month` (the host-local calendar month); `GET /spending/bots` lists
+ * this spending period's spend for each Bot from the spending ledger;
+ * `GET|PATCH /server/keep-awake` reads and sets keep-awake with the scheduled
+ * settings posture; `GET /workspaces/{id}/artifacts` lists a workspace's pages
+ * and `.../artifacts/{artifactId}/document` renders one read-only snapshot;
+ * and two Bot display opt-ins: `bot:last-active` (`lastActiveAt` and
+ * `lastTurnEnd` on `GET /bots` summaries) and `bot:memory-text` (the saved
+ * text on `memory_update` entries). Devices without the opt-ins keep the Bot
+ * shapes they know; the new routes answer 404 on older hosts.
+ */
+export const AIDEN_REMOTE_PHONE_DIRECTION_CONTRACT_REVISION = 71 as const;
+/**
+ * Revision 72 (provisional; re-claim at merge by changing only this constant):
+ * Live voice on a paired phone. A phone holding the negotiable `live:voice`
+ * opt-in may read `GET /live`, start a call with `POST /live/sessions`, post
+ * microphone audio and camera stills to it, read its `ready`, `audio`,
+ * `caption`, `interrupted`, `turn_complete` and `ended` events, and end it
+ * with `DELETE /live/sessions/{sessionId}`. The computer holds the Live session
+ * with its own Google credential; the phone never sees the key or names a
+ * model. Hosts advertise the opt-in in `serverCapabilities` only while Live is
+ * wired; the server-feature budget is full, so no feature token is added.
+ */
+export const AIDEN_REMOTE_LIVE_VOICE_CONTRACT_REVISION = 72 as const;
+export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_LIVE_VOICE_CONTRACT_REVISION;
 export const AIDEN_REMOTE_BASE_PATH = "/api/aiden/v1" as const;
 export const AIDEN_REMOTE_MAX_SSE_FRAME_BYTES = 1_048_576;
 export const AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES = 1_048_576;
@@ -600,6 +702,23 @@ export const AIDEN_REMOTE_BOT_WATCH_CAPABILITIES = ["bot:watches"] as const;
 export const AIDEN_REMOTE_BOT_OPEN_WORK_CAPABILITIES = ["bot:open-work"] as const;
 export const AIDEN_REMOTE_BOT_ROUTINE_MODEL_CAPABILITIES = ["bot:routine-models"] as const;
 export const AIDEN_REMOTE_BOT_PEER_CAPABILITIES = ["bot:peers"] as const;
+/**
+ * Contract revision 68: a device holding `bot:needs-you` reads `needsYou: true`
+ * on `GET /bots` summaries for a Bot waiting on the person. It grants no
+ * authority; any device type may hold it.
+ */
+export const AIDEN_REMOTE_BOT_NEEDS_YOU_CAPABILITIES = ["bot:needs-you"] as const;
+/**
+ * Contract revision 71: a device holding `bot:last-active` reads `lastActiveAt`
+ * (when the Bot last did something) and `lastTurnEnd` (`failed` or `stopped`
+ * when its last turn did not finish cleanly) on `GET /bots` summaries.
+ */
+export const AIDEN_REMOTE_BOT_LAST_ACTIVE_CAPABILITIES = ["bot:last-active"] as const;
+/**
+ * Contract revision 71: a device holding `bot:memory-text` reads the text a
+ * Bot saved on `memory_update` session entries, bounded per entry.
+ */
+export const AIDEN_REMOTE_BOT_MEMORY_TEXT_CAPABILITIES = ["bot:memory-text"] as const;
 
 export type AidenRemoteBotIssueCapability = (typeof AIDEN_REMOTE_BOT_ISSUE_CAPABILITIES)[number];
 
@@ -629,6 +748,9 @@ export const AIDEN_REMOTE_BOT_OPT_IN_CAPABILITIES = [
   ...AIDEN_REMOTE_BOT_OPEN_WORK_CAPABILITIES,
   ...AIDEN_REMOTE_BOT_ROUTINE_MODEL_CAPABILITIES,
   ...AIDEN_REMOTE_BOT_PEER_CAPABILITIES,
+  ...AIDEN_REMOTE_BOT_NEEDS_YOU_CAPABILITIES,
+  ...AIDEN_REMOTE_BOT_LAST_ACTIVE_CAPABILITIES,
+  ...AIDEN_REMOTE_BOT_MEMORY_TEXT_CAPABILITIES,
   ...AIDEN_REMOTE_BOT_SETTINGS_CHANGE_CAPABILITIES,
   ...AIDEN_REMOTE_BOT_SUGGESTION_CAPABILITIES,
   ...AIDEN_REMOTE_BOT_TEMPLATE_CAPABILITIES,
@@ -702,6 +824,31 @@ export const AIDEN_REMOTE_CHAT_CONTINUE_CAPABILITIES = ["chat:continue-in-new-ch
 export const AIDEN_REMOTE_STREAM_SNAPSHOT_REASON_CAPABILITIES = ["stream:snapshot-reasons"] as const;
 
 /**
+ * Contract revision 69: a device holding `approval:plain-words` (with
+ * `approval:cards`) receives `explanation` and `tags` on shell approval cards.
+ * Display-only, no authority of its own.
+ */
+export const AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CAPABILITIES = ["approval:plain-words"] as const;
+
+/**
+ * Contract revision 70: a device holding `chat:agent-slider` has each turn's
+ * thinking level saved as the chat's own, with the provider and model every
+ * turn already saves, in the same write as the turn's message (so a refused
+ * send changes nothing). The chat then stays on the stop the person chose, as
+ * on the desktop. A turn that names no level clears the chat's own level.
+ * Offered while the host saves a chat's own level; it needs `chat:write` like any
+ * turn and widens nothing that grant allows.
+ */
+export const AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES = ["chat:agent-slider"] as const;
+
+/**
+ * Revision 72: Live voice calls held by the computer. It opens the `/live`
+ * routes to a phone (never a paired desktop), and only while the host has Live
+ * wired; it widens no other grant, and a call starts only when the person taps.
+ */
+export const AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES = ["live:voice"] as const;
+
+/**
  * Every opt-in a paired device may persist. Each changes what a device is
  * shown; `chat:jobs` also opens its two routes, which still need the chat
  * grant (`chat:read`, `chat:write`); `attachments:raw` opens a second body
@@ -721,6 +868,9 @@ export const AIDEN_REMOTE_OPT_IN_CAPABILITIES = [
   ...AIDEN_REMOTE_APPROVAL_SETTINGS_CAPABILITIES,
   ...AIDEN_REMOTE_CHAT_CONTINUE_CAPABILITIES,
   ...AIDEN_REMOTE_STREAM_SNAPSHOT_REASON_CAPABILITIES,
+  ...AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
+  ...AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES,
 ] as const;
 
 /** Vocabulary a paired device may add after pairing through `POST /device/capabilities`. */
@@ -742,6 +892,9 @@ export const AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES = [
   ...AIDEN_REMOTE_BOT_OPEN_WORK_CAPABILITIES,
   ...AIDEN_REMOTE_BOT_ROUTINE_MODEL_CAPABILITIES,
   ...AIDEN_REMOTE_BOT_PEER_CAPABILITIES,
+  ...AIDEN_REMOTE_BOT_NEEDS_YOU_CAPABILITIES,
+  ...AIDEN_REMOTE_BOT_LAST_ACTIVE_CAPABILITIES,
+  ...AIDEN_REMOTE_BOT_MEMORY_TEXT_CAPABILITIES,
   ...AIDEN_REMOTE_SCHEDULE_CARD_CAPABILITIES,
   ...AIDEN_REMOTE_CHAT_JOB_CAPABILITIES,
   ...AIDEN_REMOTE_RAW_UPLOAD_CAPABILITIES,
@@ -753,6 +906,9 @@ export const AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES = [
   ...AIDEN_REMOTE_APPROVAL_SETTINGS_CAPABILITIES,
   ...AIDEN_REMOTE_CHAT_CONTINUE_CAPABILITIES,
   ...AIDEN_REMOTE_STREAM_SNAPSHOT_REASON_CAPABILITIES,
+  ...AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
+  ...AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteNegotiableCapability =
@@ -778,6 +934,9 @@ export const AIDEN_REMOTE_CAPABILITIES = [
   ...AIDEN_REMOTE_BOT_OPEN_WORK_CAPABILITIES,
   ...AIDEN_REMOTE_BOT_ROUTINE_MODEL_CAPABILITIES,
   ...AIDEN_REMOTE_BOT_PEER_CAPABILITIES,
+  ...AIDEN_REMOTE_BOT_NEEDS_YOU_CAPABILITIES,
+  ...AIDEN_REMOTE_BOT_LAST_ACTIVE_CAPABILITIES,
+  ...AIDEN_REMOTE_BOT_MEMORY_TEXT_CAPABILITIES,
   ...AIDEN_REMOTE_SCHEDULE_CARD_CAPABILITIES,
   ...AIDEN_REMOTE_CHAT_JOB_CAPABILITIES,
   ...AIDEN_REMOTE_RAW_UPLOAD_CAPABILITIES,
@@ -789,6 +948,9 @@ export const AIDEN_REMOTE_CAPABILITIES = [
   ...AIDEN_REMOTE_APPROVAL_SETTINGS_CAPABILITIES,
   ...AIDEN_REMOTE_CHAT_CONTINUE_CAPABILITIES,
   ...AIDEN_REMOTE_STREAM_SNAPSHOT_REASON_CAPABILITIES,
+  ...AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
+  ...AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteCapability = (typeof AIDEN_REMOTE_CAPABILITIES)[number];
@@ -1414,7 +1576,26 @@ export type AidenRemoteBotSummary = AidenRemoteBotSummaryBase & {
    * the Bot's card list holds. Sent only while it is above zero.
    */
   issueCount?: number;
+  /**
+   * Contract revision 68, only on `GET /bots` for `bot:needs-you` devices: an
+   * approval, a question, a hand-off or an open issue waits on the person.
+   * Sent only as `true`.
+   */
+  needsYou?: true;
+  /**
+   * Contract revision 71, only on `GET /bots` for `bot:last-active` devices:
+   * when the Bot last did something (a message, a turn, a routine run).
+   */
+  lastActiveAt?: string;
+  /**
+   * Contract revision 71, only on `GET /bots` for `bot:last-active` devices:
+   * how the Bot's last turn ended when it did not finish cleanly.
+   */
+  lastTurnEnd?: AidenRemoteBotLastTurnEnd;
 };
+
+export const AIDEN_REMOTE_BOT_LAST_TURN_ENDS = ["failed", "stopped"] as const;
+export type AidenRemoteBotLastTurnEnd = (typeof AIDEN_REMOTE_BOT_LAST_TURN_ENDS)[number];
 
 export interface AidenRemoteBotCustomSelection {
   fileScopeIds: string[];
@@ -1670,7 +1851,12 @@ export type AidenRemoteBotSessionEntry =
    * Contract revision 27, only for devices holding `bot:cards`: the Bot saved
    * something to its memory. Clients show a quiet "Memory updated" line.
    */
-  | { type: "memory_update"; id: string; createdAt?: string }
+  /**
+   * `text` (contract revision 71, only for `bot:memory-text` devices): what
+   * the Bot wrote to its memory in that save, at most
+   * `AIDEN_REMOTE_BOT_MEMORY_TEXT_MAX_CHARS` characters.
+   */
+  | { type: "memory_update"; id: string; createdAt?: string; text?: string }
   /**
    * Contract revision 27, only for devices holding `bot:cards`: a routine the
    * Bot suggested. A pending card is answered through
@@ -1728,6 +1914,8 @@ export const AIDEN_REMOTE_BOT_CARD_ENTRY_TYPES = ["memory_update", "routine_prop
 // so every memory view a host can load is representable here and on phones.
 export const AIDEN_REMOTE_BOT_MEMORY_ENTRY_MAX_CHARS = BOT_MEMORY_LIMITS.entryChars;
 export const AIDEN_REMOTE_BOT_MEMORY_STORE_MAX_ENTRIES = BOT_MEMORY_LIMITS.maxEntries;
+/** Revision 71: the most text one `memory_update` entry carries (one memory entry's bound). */
+export const AIDEN_REMOTE_BOT_MEMORY_TEXT_MAX_CHARS = BOT_MEMORY_LIMITS.entryChars;
 export const AIDEN_REMOTE_BOT_ROUTINE_NOTIFICATIONS_MAX = 100;
 export const AIDEN_REMOTE_BOT_ROUTINE_NOTIFICATION_PREVIEW_MAX_CHARS = 160;
 
@@ -2111,6 +2299,32 @@ export interface AidenRemoteBotSession extends AidenRemoteBotSessionStateView {
   issues?: AidenRemoteBotIssue[];
 }
 
+/**
+ * Revision 67, `GET /bots/{botId}/session/entries?before=&limit=`: the entries
+ * just older than `before`, oldest first, as the device's session shows them.
+ * `epoch` is the session the page belongs to; a page from another epoch does
+ * not join the transcript the device holds.
+ */
+export interface AidenRemoteBotSessionEntriesPage {
+  botId: string;
+  epoch: string;
+  entries: AidenRemoteBotSessionEntry[];
+  hasOlder: boolean;
+}
+
+export const AIDEN_REMOTE_BOT_SESSION_PAGE_DEFAULT_LIMIT = 50;
+
+export const AIDEN_REMOTE_BOT_QUEUED_WITHDRAW_OUTCOMES = ["withdrawn", "started", "gone"] as const;
+/**
+ * Revision 67, `POST /bots/{botId}/queued/{submissionId}/withdraw`: what
+ * became of the queued message. `started` means its turn already began, so it
+ * stays in the chat; `gone` means the host no longer has it to take back.
+ */
+export interface AidenRemoteBotQueuedWithdrawReceipt {
+  submissionId: string;
+  outcome: (typeof AIDEN_REMOTE_BOT_QUEUED_WITHDRAW_OUTCOMES)[number];
+}
+
 export type AidenRemoteBotSessionEventPayload =
   | { type: "snapshot"; payload: { session: AidenRemoteBotSession } }
   | { type: "partial"; payload: { text: string } }
@@ -2311,6 +2525,8 @@ export interface AidenRemoteContractFixture {
     minimumClientVersion?: string;
     features: string[];
     serverTime: string;
+    /** Revision 71: what kind of computer answers. */
+    host?: AidenRemoteServerHost;
   };
   chatSummaries: AidenRemoteChatSummaryPage;
   workspaces: unknown;
@@ -2429,6 +2645,12 @@ export interface AidenRemoteContractFixture {
   continueInNewChat?: AidenRemoteContinueInNewChatFixture;
   /** Revision 65 (`stream:snapshot-reasons`): reader-local gap snapshot replay, legacy reason-less projection, and provider reset. */
   streamRecovery?: AidenRemoteStreamRecoveryFixture;
+  /** Revision 70 (`chat:agent-slider`): a `/models` slider, the turn a stop sends, and the chat it leaves. */
+  agentSlider?: AidenRemoteAgentSliderFixture;
+  /** Revision 71: Bot recency and memory text, keep-awake, spend by Bot and workspace artifacts. */
+  phoneDirection?: AidenRemotePhoneDirectionFixture;
+  /** Revision 72 (`live:voice`): Live status both ways, a started call, and the events a call sends. */
+  liveVoice?: AidenRemoteLiveVoiceFixture;
   taskProgress: AidenRemoteChatTaskProgress;
   agentRoster: AidenRemoteChatAgentRoster;
   agentInterrupt: AidenRemoteChatAgentInterruptFixture;
@@ -2942,28 +3164,6 @@ function assertNoPrivateSummaryProjectionFields(value: unknown, label: string): 
   visit(value, []);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function isValidJsonString(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const codeUnit = value.charCodeAt(index);
-    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
-      const nextCodeUnit = value.charCodeAt(index + 1);
-      if (
-        Number.isNaN(nextCodeUnit) ||
-        nextCodeUnit < 0xdc00 ||
-        nextCodeUnit > 0xdfff
-      ) return false;
-      index += 1;
-    } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
-      return false;
-    }
-  }
-  return true;
-}
-
 function assertAidenRemoteJsonValue(value: unknown, location: string): void {
   let objectKeyCount = 0;
   const activeObjects = new WeakSet<object>();
@@ -3146,8 +3346,9 @@ const EVENT_PAYLOAD_KEYS: Record<AidenRemoteEventType, readonly string[]> = {
 const TERMINAL_EVENT_TYPES = new Set<AidenRemoteEventType>(["done", "error", "cancelled"]);
 
 function assertExactKeys(record: Record<string, unknown>, allowed: readonly string[], label: string): void {
-  for (const key of Object.keys(record)) {
-    if (!allowed.includes(key)) throw new Error(`${label} contains unsupported field ${key}.`);
+  if (!hasExactKeys(record, [], allowed)) {
+    const key = Object.keys(record).find((candidate) => !allowed.includes(candidate))!;
+    throw new Error(`${label} contains unsupported field ${key}.`);
   }
 }
 
@@ -3391,7 +3592,18 @@ export function parseAidenRemoteBotSummary(value: unknown): AidenRemoteBotSummar
   const issueCount = hasOwn(record, "issueCount")
     ? boundedIntegerValue(record.issueCount, "Bot issueCount", 0, BOT_ISSUE_LIMITS.openPerBot)
     : undefined;
-  const withIssues = issueCount === undefined ? summary : { ...summary, issueCount };
+  if (hasOwn(record, "needsYou") && record.needsYou !== true) {
+    throw new Error("Bot summary needsYou must be true when present.");
+  }
+  const withIssues = {
+    ...summary,
+    ...(issueCount === undefined ? {} : { issueCount }),
+    ...(record.needsYou === true ? { needsYou: true as const } : {}),
+    ...(hasOwn(record, "lastActiveAt") ? { lastActiveAt: dateTimeValue(record.lastActiveAt, "Bot summary lastActiveAt") } : {}),
+    ...(hasOwn(record, "lastTurnEnd")
+      ? { lastTurnEnd: enumMember(record.lastTurnEnd, AIDEN_REMOTE_BOT_LAST_TURN_ENDS, "Bot summary lastTurnEnd") }
+      : {}),
+  };
   if (!hasOwn(record, "paused")) {
     assertBotPausedAgreesWithState(summary.sessionState, false, "Bot summary");
     return withIssues;
@@ -3451,6 +3663,37 @@ function parseBotSummaryFields(value: unknown): AidenRemoteBotSummary {
         }
       : {}),
   };
+}
+
+/** The longest `preview` a host feed Bot row carries (revision 66). */
+export const AIDEN_REMOTE_HOST_FEED_BOT_PREVIEW_MAX = 140;
+
+/**
+ * A host feed Bot row: a Bot summary without `issueCount` (a phone shape),
+ * plus revision 52's `needsYou`, `failed` and `lastReplyAt` and revision 66's
+ * `preview`, one trimmed plain line, and `summarized`.
+ */
+export function parseAidenRemoteHostFeedBot(value: unknown, label = "Host feed Bot"): Record<string, unknown> {
+  if (!isRecord(value)) throw new Error(`${label} must be an object.`);
+  if (hasOwn(value, "issueCount")) throw new Error(`${label} carries no issueCount.`);
+  const { needsYou, failed, lastReplyAt, preview, summarized, ...summary } = value;
+  parseAidenRemoteBotSummary(summary);
+  assertExactKeys(
+    summary,
+    ["id", "name", "purpose", "avatar", "health", "createdAt", "updatedAt", "revision", "sessionState", "paused"],
+    label,
+  );
+  if (needsYou !== undefined && needsYou !== true) throw new Error(`${label} needsYou must be true when present.`);
+  if (failed !== undefined && failed !== true) throw new Error(`${label} failed must be true when present.`);
+  if (summarized !== undefined && summarized !== true) throw new Error(`${label} summarized must be true when present.`);
+  if (lastReplyAt !== undefined) dateTimeValue(lastReplyAt, `${label} lastReplyAt`);
+  if (preview !== undefined) {
+    const text = boundedText(preview, `${label} preview`, AIDEN_REMOTE_HOST_FEED_BOT_PREVIEW_MAX);
+    if (text.trim() !== text || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(text.replace(/[\u200C\u200D]/gu, ""))) {
+      throw new Error(`${label} preview must be one trimmed plain line.`);
+    }
+  }
+  return value;
 }
 
 export function parseAidenRemoteBotList(value: unknown): AidenRemoteBotList {
@@ -4053,6 +4296,11 @@ export function parseAidenRemoteChatProjection(
   if (hasProviderId !== hasModelId) {
     throw new Error(`${label} providerId and modelId must be supplied together.`);
   }
+  // Revision 70: the chat's own level rides only with its model, and never on a Bot chat.
+  const hasThinkingLevel = hasOwn(value, "thinkingLevel");
+  if (hasThinkingLevel && (!hasModelId || hasOwn(value, "botId"))) {
+    throw new Error(`${label} thinkingLevel needs a model and is regular-chat-only.`);
+  }
   return {
     id: boundedText(value.id, `${label} id`, 128),
     workspaceId: boundedText(value.workspaceId, `${label} workspaceId`, 128),
@@ -4069,6 +4317,9 @@ export function parseAidenRemoteChatProjection(
       : {}),
     ...(hasModelId
       ? { modelId: boundedText(value.modelId, `${label} modelId`, 512) }
+      : {}),
+    ...(hasThinkingLevel
+      ? { thinkingLevel: enumMember(value.thinkingLevel, GENERATION_THINKING_LEVELS, `${label} thinkingLevel`) }
       : {}),
     ...(hasOwn(value, "titlePending")
       ? value.titlePending === true
@@ -6247,12 +6498,15 @@ export function parseAidenRemoteBotSessionEntry(value: unknown): AidenRemoteBotS
       return { type: "peer", id, exchangeId: parseBotPeerId(value.exchangeId), direction: enumMember(value.direction, ["sent", "received"] as const, "Peer direction"), peerBotId: parseBotPeerId(value.peerBotId), peerName: boundedText(value.peerName, "Peer name", 160), messageKind, ...(hasOwn(value, "createdAt") ? { createdAt: dateTimeValue(value.createdAt, "Peer entry createdAt") } : {}), ...(value.final === true ? { final: true as const } : {}) };
     }
     case "memory_update":
-      assertExactKeys(value, ["type", "id", "createdAt"], "Bot memory update");
+      assertExactKeys(value, ["type", "id", "createdAt", "text"], "Bot memory update");
       return {
         type: "memory_update",
         id,
         ...(hasOwn(value, "createdAt")
           ? { createdAt: dateTimeValue(value.createdAt, "Bot memory update createdAt") }
+          : {}),
+        ...(hasOwn(value, "text")
+          ? { text: boundedText(value.text, "Bot memory update text", AIDEN_REMOTE_BOT_MEMORY_TEXT_MAX_CHARS) }
           : {}),
       };
     case "routine_proposal": {
@@ -6587,6 +6841,47 @@ export function parseAidenRemoteBotSession(value: unknown): AidenRemoteBotSessio
     ...(hasOwn(value, "issues") ? { issues: parseAidenRemoteBotIssueList(value.issues) } : {}),
     ...(hasOwn(value, "plan") ? { plan: value.plan === null ? null : parseAidenRemoteBotPlan(value.plan) } : {}),
     ...(hasOwn(value, "accessRequest") ? { accessRequest: value.accessRequest === null ? null : parseAidenRemoteBotAccessRequest(value.accessRequest) } : {}),
+  };
+}
+
+export function parseAidenRemoteBotSessionEntriesPage(value: unknown): AidenRemoteBotSessionEntriesPage {
+  if (!isRecord(value)) throw new Error("Bot session page must be an object.");
+  assertExactKeys(value, ["botId", "epoch", "entries", "hasOlder"], "Bot session page");
+  if (!Array.isArray(value.entries) || value.entries.length > AIDEN_REMOTE_BOT_SESSION_MAX_ENTRIES) {
+    throw new Error(`Bot session page entries must contain at most ${AIDEN_REMOTE_BOT_SESSION_MAX_ENTRIES} items.`);
+  }
+  const entries = value.entries.map(parseAidenRemoteBotSessionEntry);
+  if (new Set(entries.map((entry) => entry.id)).size !== entries.length) {
+    throw new Error("Bot session page entry ids must be unique.");
+  }
+  return {
+    botId: boundedBotId(value.botId, "Bot session page botId"),
+    epoch: boundedEpoch(value.epoch, "Bot session page epoch"),
+    entries,
+    hasOlder: requiredBooleanValue(value.hasOlder, "Bot session page hasOlder"),
+  };
+}
+
+/** The `before` cursor of a session page: an entry id the device already holds. */
+export function parseAidenRemoteBotSessionEntryId(value: unknown): string {
+  const id = boundedText(value, "Bot session entry id", 128);
+  if (!BOT_SESSION_ENTRY_ID.test(id)) throw new Error("Bot session entry id is invalid.");
+  return id;
+}
+
+/** A queued message's `submissionId`, as the session's `queued` list names it. */
+export function parseAidenRemoteBotSubmissionId(value: unknown): string {
+  const id = boundedText(value, "Bot submissionId", 64);
+  if (!AIDEN_REMOTE_BOT_SUBMISSION_ID.test(id)) throw new Error("Bot submissionId is invalid.");
+  return id;
+}
+
+export function parseAidenRemoteBotQueuedWithdrawReceipt(value: unknown): AidenRemoteBotQueuedWithdrawReceipt {
+  if (!isRecord(value)) throw new Error("Bot queued withdraw receipt must be an object.");
+  assertExactKeys(value, ["submissionId", "outcome"], "Bot queued withdraw receipt");
+  return {
+    submissionId: parseAidenRemoteBotSubmissionId(value.submissionId),
+    outcome: enumMember(value.outcome, AIDEN_REMOTE_BOT_QUEUED_WITHDRAW_OUTCOMES, "Bot queued withdraw outcome"),
   };
 }
 
@@ -7756,9 +8051,14 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
       "minimumClientVersion",
       "features",
       "serverTime",
+      "host",
     ],
     "Fixture server projection",
   );
+  if (contractRevision >= AIDEN_REMOTE_PHONE_DIRECTION_CONTRACT_REVISION && !hasOwn(server, "host")) {
+    throw new Error(`Fixture server must name its host from contract revision ${AIDEN_REMOTE_PHONE_DIRECTION_CONTRACT_REVISION}.`);
+  }
+  const serverHost = hasOwn(server, "host") ? parseAidenRemoteServerHost(server.host) : undefined;
   if (server.protocolVersion !== AIDEN_REMOTE_PROTOCOL_VERSION) {
     throw new Error("Fixture server protocolVersion must be 1.");
   }
@@ -8561,6 +8861,27 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
     }
     streamRecovery = parseStreamRecoveryFixture(value.streamRecovery);
   }
+  let agentSlider: AidenRemoteAgentSliderFixture | undefined;
+  if (value.agentSlider !== undefined) {
+    if (contractRevision < AIDEN_REMOTE_AGENT_SLIDER_CONTRACT_REVISION) {
+      throw new Error(`Agent Slider fixtures require contract revision ${AIDEN_REMOTE_AGENT_SLIDER_CONTRACT_REVISION}.`);
+    }
+    agentSlider = parseAgentSliderFixture(value.agentSlider);
+  }
+  let phoneDirection: AidenRemotePhoneDirectionFixture | undefined;
+  if (value.phoneDirection !== undefined) {
+    if (contractRevision < AIDEN_REMOTE_PHONE_DIRECTION_CONTRACT_REVISION) {
+      throw new Error(`Phone direction fixtures require contract revision ${AIDEN_REMOTE_PHONE_DIRECTION_CONTRACT_REVISION}.`);
+    }
+    phoneDirection = parseAidenRemotePhoneDirectionFixture(value.phoneDirection);
+  }
+  let liveVoice: AidenRemoteLiveVoiceFixture | undefined;
+  if (value.liveVoice !== undefined) {
+    if (contractRevision < AIDEN_REMOTE_LIVE_VOICE_CONTRACT_REVISION) {
+      throw new Error(`Live voice fixtures require contract revision ${AIDEN_REMOTE_LIVE_VOICE_CONTRACT_REVISION}.`);
+    }
+    liveVoice = parseLiveVoiceFixture(value.liveVoice);
+  }
   let voiceInput: AidenRemoteVoiceInputFixture | undefined;
   if (value.voiceInput !== undefined) {
     if (contractRevision < AIDEN_REMOTE_VOICE_INPUT_CONTRACT_REVISION) {
@@ -8630,6 +8951,7 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
       capabilities: deviceCapabilities,
       serverCapabilities,
       features: serverFeatures,
+      ...(serverHost ? { host: serverHost } : {}),
     },
     chatSummaries,
     workspaces: value.workspaces,
@@ -8713,6 +9035,196 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
     ...(backgroundJobsChatSettled ? { backgroundJobsChatSettled } : {}),
     ...(continueInNewChat ? { continueInNewChat } : {}),
     ...(streamRecovery ? { streamRecovery } : {}),
+    ...(agentSlider ? { agentSlider } : {}),
+    ...(phoneDirection ? { phoneDirection } : {}),
+    ...(liveVoice ? { liveVoice } : {}),
+  };
+}
+
+export interface AidenRemoteLiveVoiceFixture {
+  capability: (typeof AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES)[number];
+  status: AidenRemoteLiveVoiceStatus;
+  statusUnavailable: AidenRemoteLiveVoiceStatus;
+  start: AidenRemoteLiveVoiceStartResponse;
+  events: AidenRemoteLiveVoiceEvent[];
+}
+
+function parseLiveVoiceFixture(value: unknown): AidenRemoteLiveVoiceFixture {
+  const section = requiredFixtureRecord(value, "Live voice fixture", ["capability", "status", "statusUnavailable", "start", "events"]);
+  if (section.capability !== AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES[0]) throw new Error("Live voice fixture must name live:voice.");
+  const status = parseAidenRemoteLiveVoiceStatus(section.status);
+  const statusUnavailable = parseAidenRemoteLiveVoiceStatus(section.statusUnavailable);
+  if (!status.available || statusUnavailable.available) throw new Error("Live voice fixture needs one available and one unavailable status.");
+  if (!Array.isArray(section.events) || section.events.length === 0) throw new Error("Live voice fixture events must be a list.");
+  const events = section.events.map((event) => parseAidenRemoteLiveVoiceEvent(event));
+  if (events[0]?.type !== "ready" || events[events.length - 1]?.type !== "ended") throw new Error("Live voice fixture events run from ready to ended.");
+  return {
+    capability: AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES[0],
+    status,
+    statusUnavailable,
+    start: parseAidenRemoteLiveVoiceStartResponse(section.start),
+    events,
+  };
+}
+
+export type AidenRemoteAgentSliderAvailability =
+  | "ready"
+  | "unassigned"
+  | "provider-missing"
+  | "not-signed-in"
+  | "model-missing"
+  | "hidden"
+  | "computer-only";
+
+const AIDEN_REMOTE_AGENT_SLIDER_AVAILABILITIES = [
+  "ready",
+  "unassigned",
+  "provider-missing",
+  "not-signed-in",
+  "model-missing",
+  "hidden",
+  "computer-only",
+] as const satisfies readonly AidenRemoteAgentSliderAvailability[];
+
+const AIDEN_REMOTE_AGENT_SLIDER_STOP_ID = /^[A-Za-z0-9_-]{1,64}$/u;
+
+export interface AidenRemoteAgentSliderStop {
+  id: string;
+  label: string;
+  providerId?: string;
+  modelId?: string;
+  providerLabel?: string;
+  modelLabel?: string;
+  thinkingLevel?: GenerationThinkingLevel;
+  availability: AidenRemoteAgentSliderAvailability;
+}
+
+export interface AidenRemoteAgentSlider {
+  stops: AidenRemoteAgentSliderStop[];
+  homeStopId: string;
+}
+
+/**
+ * Revision 70: the `agentSlider` of `GET /models`, as a host sends it. Strict:
+ * 3 to 7 stops with unique ids, a home naming one of them, and provider and
+ * model ids together and a level only on a `ready` stop. Labels name what a
+ * stop is set to in words: never on an `unassigned` or `computer-only` stop,
+ * no provider label when the provider is missing, and a model label only on
+ * a ready, not-signed-in or hidden stop. Phones decode more tolerantly: an
+ * unknown availability or level only makes that stop unavailable.
+ */
+export function parseAidenRemoteAgentSlider(value: unknown, label = "Agent Slider"): AidenRemoteAgentSlider {
+  const record = requiredFixtureRecord(value, label, ["stops", "homeStopId"]);
+  if (
+    !Array.isArray(record.stops) ||
+    record.stops.length < AGENT_SLIDER_MIN_STOPS ||
+    record.stops.length > AGENT_SLIDER_MAX_STOPS
+  ) {
+    throw new Error(`${label} must hold ${AGENT_SLIDER_MIN_STOPS} to ${AGENT_SLIDER_MAX_STOPS} stops.`);
+  }
+  const ids = new Set<string>();
+  const stops = record.stops.map((entry, index): AidenRemoteAgentSliderStop => {
+    const stopLabel = `${label} stop ${index}`;
+    const stop = requiredFixtureRecord(entry, stopLabel, ["id", "label", "availability"], [
+      "providerId",
+      "modelId",
+      "providerLabel",
+      "modelLabel",
+      "thinkingLevel",
+    ]);
+    if (typeof stop.id !== "string" || !AIDEN_REMOTE_AGENT_SLIDER_STOP_ID.test(stop.id) || ids.has(stop.id)) {
+      throw new Error(`${stopLabel} id is invalid or repeated.`);
+    }
+    ids.add(stop.id);
+    if (typeof stop.label !== "string" || stop.label.trim() !== stop.label || agentSliderLabelProblem(stop.label)) {
+      throw new Error(`${stopLabel} label must be 1 to ${AGENT_SLIDER_LABEL_MAX} characters without controls.`);
+    }
+    const hasProviderId = hasOwn(stop, "providerId");
+    const hasModelId = hasOwn(stop, "modelId");
+    if (hasProviderId !== hasModelId) {
+      throw new Error(`${stopLabel} providerId and modelId must be supplied together.`);
+    }
+    const availability = enumMember(stop.availability, AIDEN_REMOTE_AGENT_SLIDER_AVAILABILITIES, `${stopLabel} availability`);
+    if (hasModelId !== (availability === "ready")) {
+      throw new Error(`${stopLabel} names its provider and model exactly when it is ready.`);
+    }
+    if (hasOwn(stop, "thinkingLevel") && availability !== "ready") {
+      throw new Error(`${stopLabel} thinkingLevel goes only with a ready stop.`);
+    }
+    const unnamed = availability === "unassigned" || availability === "computer-only";
+    if (hasOwn(stop, "providerLabel") && (unnamed || availability === "provider-missing")) {
+      throw new Error(`${stopLabel} providerLabel names only a configured provider.`);
+    }
+    if (hasOwn(stop, "modelLabel") && !["ready", "not-signed-in", "hidden"].includes(availability)) {
+      throw new Error(`${stopLabel} modelLabel names only a ready, not-signed-in or hidden model.`);
+    }
+    return {
+      id: stop.id,
+      label: stop.label,
+      ...(hasProviderId
+        ? {
+            providerId: boundedText(stop.providerId, `${stopLabel} providerId`, 256),
+            modelId: boundedText(stop.modelId, `${stopLabel} modelId`, 512),
+          }
+        : {}),
+      ...(hasOwn(stop, "providerLabel") ? { providerLabel: boundedText(stop.providerLabel, `${stopLabel} providerLabel`, 256) } : {}),
+      ...(hasOwn(stop, "modelLabel") ? { modelLabel: boundedText(stop.modelLabel, `${stopLabel} modelLabel`, 256) } : {}),
+      ...(hasOwn(stop, "thinkingLevel")
+        ? { thinkingLevel: enumMember(stop.thinkingLevel, GENERATION_THINKING_LEVELS, `${stopLabel} thinkingLevel`) }
+        : {}),
+      availability,
+    };
+  });
+  if (typeof record.homeStopId !== "string" || !ids.has(record.homeStopId)) {
+    throw new Error(`${label} homeStopId must name one of its stops.`);
+  }
+  return { stops, homeStopId: record.homeStopId };
+}
+
+export interface AidenRemoteAgentSliderFixture {
+  capability: (typeof AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES)[number];
+  /** A `GET /models` body carrying the slider. */
+  models: { providers: unknown[]; defaults: Record<string, string>; agentSlider: AidenRemoteAgentSlider };
+  /**
+   * The `POST /chats/{chatId}/turns` body a ready stop sends: exactly its
+   * provider, model and level, with `saveSelection` so the host keeps it.
+   */
+  turnRequest: { text: string; providerId: string; modelId: string; thinkingLevel?: GenerationThinkingLevel; saveSelection: true };
+  /** The chat afterwards: the stop's selection saved as the chat's own. */
+  chat: AidenRemoteChatProjection;
+}
+
+function parseAgentSliderFixture(value: unknown): AidenRemoteAgentSliderFixture {
+  const section = requiredFixtureRecord(value, "Agent Slider fixture", ["capability", "models", "turnRequest", "chat"]);
+  if (section.capability !== AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES[0]) {
+    throw new Error("Agent Slider fixture must name chat:agent-slider.");
+  }
+  const models = requiredFixtureRecord(section.models, "Agent Slider models", ["providers", "defaults", "agentSlider"]);
+  if (!Array.isArray(models.providers) || !isRecord(models.defaults)) {
+    throw new Error("Agent Slider models must carry providers and defaults.");
+  }
+  const agentSlider = parseAidenRemoteAgentSlider(models.agentSlider, "Agent Slider models agentSlider");
+  const turn = requiredFixtureRecord(section.turnRequest, "Agent Slider turnRequest", ["text", "providerId", "modelId", "saveSelection"], [
+    "thinkingLevel",
+  ]);
+  if (turn.saveSelection !== true) throw new Error("Agent Slider turnRequest saves its stop with saveSelection true.");
+  const chat = parseAidenRemoteChatProjection(section.chat, "Agent Slider chat");
+  const sent = agentSlider.stops.find(
+    (stop) =>
+      stop.availability === "ready" &&
+      stop.providerId === turn.providerId &&
+      stop.modelId === turn.modelId &&
+      stop.thinkingLevel === turn.thinkingLevel,
+  );
+  if (!sent) throw new Error("Agent Slider turnRequest must send exactly a ready stop's selection.");
+  if (chat.providerId !== sent.providerId || chat.modelId !== sent.modelId || chat.thinkingLevel !== sent.thinkingLevel) {
+    throw new Error("Agent Slider chat must carry the sent stop's selection.");
+  }
+  return {
+    capability: AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES[0],
+    models: models as AidenRemoteAgentSliderFixture["models"],
+    turnRequest: turn as AidenRemoteAgentSliderFixture["turnRequest"],
+    chat,
   };
 }
 
@@ -9887,7 +10399,7 @@ function parseRunEventSequence(value: unknown, label: string, projection: "host"
   if (!runEnded) throw new Error("A run stream fixture ends with run.ended.");
 }
 const AIDEN_REMOTE_MESSAGES_WINDOW_METADATA_KEYS = [
-  "workspaceId", "botId", "title", "providerId", "modelId", "createdAt", "updatedAt", "titlePending",
+  "workspaceId", "botId", "title", "providerId", "modelId", "thinkingLevel", "createdAt", "updatedAt", "titlePending",
 ] as const;
 
 function parseRevision19Fixture(
@@ -9935,8 +10447,11 @@ function parseRevision19Fixture(
         throw new Error("Host feed snapshot lists must be arrays.");
       }
       event.payload.workspaces.forEach((workspace) => parseHostFeedWorkspaceRepository(workspace, "Host feed workspace"));
+      event.payload.bots.forEach((bot) => parseAidenRemoteHostFeedBot(bot));
     } else if (event.type === "workspace.upsert") {
       parseHostFeedWorkspaceRepository(event.payload, "Host feed workspace");
+    } else if (event.type === "bot.upsert") {
+      parseAidenRemoteHostFeedBot(event.payload);
     } else if (event.type === "run.state") {
       assertExactKeys(
         event.payload,
@@ -10012,176 +10527,15 @@ export function parseAidenRemoteJson(
   serialized: string,
   label = "JSON data",
 ): unknown {
-  let offset = 0;
-  let objectKeys = 0;
-
-  function fail(): never {
-    throw new Error(`Malformed Aiden ${label}.`);
-  }
-
-  function skipWhitespace(): void {
-    while (serialized[offset] === " " || serialized[offset] === "\t" || serialized[offset] === "\n" || serialized[offset] === "\r") {
-      offset += 1;
-    }
-  }
-
-  function readString(decode: boolean): string | undefined {
-    if (serialized[offset] !== '"') fail();
-    offset += 1;
-    let segmentStart = offset;
-    let decoded = "";
-    while (offset < serialized.length) {
-      const character = serialized[offset]!;
-      if (character === '"') {
-        decoded += serialized.slice(segmentStart, offset);
-        if (!isValidJsonString(decoded)) fail();
-        offset += 1;
-        return decode ? decoded : undefined;
-      }
-      if (character === "\\") {
-        decoded += serialized.slice(segmentStart, offset);
-        offset += 1;
-        const escaped = serialized[offset];
-        if (escaped === undefined) fail();
-        if (escaped === "u") {
-          const hexadecimal = serialized.slice(offset + 1, offset + 5);
-          if (!/^[0-9a-fA-F]{4}$/u.test(hexadecimal)) fail();
-          decoded += String.fromCharCode(Number.parseInt(hexadecimal, 16));
-          offset += 5;
-          segmentStart = offset;
-          continue;
-        }
-        const replacement = escaped === '"'
-          ? '"'
-          : escaped === "\\"
-            ? "\\"
-            : escaped === "/"
-              ? "/"
-              : escaped === "b"
-                ? "\b"
-                : escaped === "f"
-                  ? "\f"
-                  : escaped === "n"
-                    ? "\n"
-                    : escaped === "r"
-                      ? "\r"
-                      : escaped === "t"
-                        ? "\t"
-                        : undefined;
-        if (replacement === undefined) fail();
-        decoded += replacement;
-        offset += 1;
-        segmentStart = offset;
-        continue;
-      }
-      if (character.charCodeAt(0) < 0x20) fail();
-      offset += 1;
-    }
-    fail();
-  }
-
-  function readNumber(): void {
-    const numberStart = offset;
-    if (serialized[offset] === "-") offset += 1;
-    if (serialized[offset] === "0") {
-      offset += 1;
-    } else {
-      const first = serialized.charCodeAt(offset);
-      if (first < 0x31 || first > 0x39) fail();
-      do {
-        offset += 1;
-      } while (serialized.charCodeAt(offset) >= 0x30 && serialized.charCodeAt(offset) <= 0x39);
-    }
-    if (serialized[offset] === ".") {
-      offset += 1;
-      const firstFraction = serialized.charCodeAt(offset);
-      if (firstFraction < 0x30 || firstFraction > 0x39) fail();
-      do {
-        offset += 1;
-      } while (serialized.charCodeAt(offset) >= 0x30 && serialized.charCodeAt(offset) <= 0x39);
-    }
-    if (serialized[offset] === "e" || serialized[offset] === "E") {
-      offset += 1;
-      if (serialized[offset] === "+" || serialized[offset] === "-") offset += 1;
-      const firstExponent = serialized.charCodeAt(offset);
-      if (firstExponent < 0x30 || firstExponent > 0x39) fail();
-      do {
-        offset += 1;
-      } while (serialized.charCodeAt(offset) >= 0x30 && serialized.charCodeAt(offset) <= 0x39);
-    }
-    if (!Number.isFinite(Number(serialized.slice(numberStart, offset)))) fail();
-  }
-
-  function readValue(depth: number): void {
-    if (depth > AIDEN_REMOTE_MAX_JSON_NESTING_DEPTH) fail();
-    skipWhitespace();
-    const character = serialized[offset];
-    if (character === "{") {
-      offset += 1;
-      skipWhitespace();
-      const keys = new Set<string>();
-      if (serialized[offset] === "}") {
-        offset += 1;
-        return;
-      }
-      for (;;) {
-        const key = readString(true);
-        objectKeys += 1;
-        if (objectKeys > AIDEN_REMOTE_MAX_JSON_OBJECT_KEYS || key === undefined || keys.has(key)) fail();
-        keys.add(key);
-        skipWhitespace();
-        if (serialized[offset] !== ":") fail();
-        offset += 1;
-        readValue(depth + 1);
-        skipWhitespace();
-        if (serialized[offset] === "}") {
-          offset += 1;
-          return;
-        }
-        if (serialized[offset] !== ",") fail();
-        offset += 1;
-        skipWhitespace();
-      }
-    }
-    if (character === "[") {
-      offset += 1;
-      skipWhitespace();
-      if (serialized[offset] === "]") {
-        offset += 1;
-        return;
-      }
-      for (;;) {
-        readValue(depth + 1);
-        skipWhitespace();
-        if (serialized[offset] === "]") {
-          offset += 1;
-          return;
-        }
-        if (serialized[offset] !== ",") fail();
-        offset += 1;
-        skipWhitespace();
-      }
-    }
-    if (character === '"') {
-      readString(false);
-      return;
-    }
-    if (character === "-" || (character !== undefined && character >= "0" && character <= "9")) {
-      readNumber();
-      return;
-    }
-    for (const literal of ["true", "false", "null"]) {
-      if (serialized.startsWith(literal, offset)) {
-        offset += literal.length;
-        return;
-      }
-    }
-    fail();
-  }
-
-  readValue(0);
-  skipWhitespace();
-  if (offset !== serialized.length) fail();
+  scanStrictJson(serialized, {
+    maxDepth: AIDEN_REMOTE_MAX_JSON_NESTING_DEPTH,
+    maxObjectKeys: AIDEN_REMOTE_MAX_JSON_OBJECT_KEYS,
+    rejectLoneSurrogates: true,
+    rejectNonFiniteNumbers: true,
+    onInvalid: () => {
+      throw new Error(`Malformed Aiden ${label}.`);
+    },
+  });
   let parsed: unknown;
   try {
     parsed = JSON.parse(serialized) as unknown;
@@ -10241,3 +10595,251 @@ export type { BotConnectorWatchList, BotConnectorWatchView, BotConnectorWatchSou
 
 export type { BotOpenWorkSnapshot, BotOpenWorkItem, BotOpenWorkMutation, BotOpenWorkResult, BotOpenWorkEvidence } from "../../renderer/shared/bot-open-work.js";
 export { parseBotOpenWorkSnapshot, parseBotOpenWorkResult, parseBotOpenWorkMutation, parseBotOpenWorkEvidence } from "../../renderer/shared/bot-open-work.js";
+
+// ---------------------------------------------------------------------------
+// Contract revision 71: the phone direction batch.
+// ---------------------------------------------------------------------------
+
+/** Revision 71: the operating system `GET /server`'s `host` names. */
+export const AIDEN_REMOTE_SERVER_HOST_PLATFORMS = ["darwin", "linux", "other"] as const;
+export type AidenRemoteServerHostPlatform = (typeof AIDEN_REMOTE_SERVER_HOST_PLATFORMS)[number];
+/** Revision 71: `desktop` is the Aiden app; `server` is the headless `aiden serve`. */
+export const AIDEN_REMOTE_SERVER_HOST_KINDS = ["desktop", "server"] as const;
+export type AidenRemoteServerHostKind = (typeof AIDEN_REMOTE_SERVER_HOST_KINDS)[number];
+
+/** Revision 71: what kind of computer answers, on every `GET /server`. */
+export interface AidenRemoteServerHost {
+  platform: AidenRemoteServerHostPlatform;
+  kind: AidenRemoteServerHostKind;
+}
+
+export function aidenRemoteServerHost(platform: NodeJS.Platform, kind: AidenRemoteServerHostKind): AidenRemoteServerHost {
+  return { platform: platform === "darwin" || platform === "linux" ? platform : "other", kind };
+}
+
+export function parseAidenRemoteServerHost(value: unknown): AidenRemoteServerHost {
+  if (!isRecord(value)) throw new Error("Server host must be an object.");
+  assertExactKeys(value, ["platform", "kind"], "Server host");
+  return {
+    platform: enumMember(value.platform, AIDEN_REMOTE_SERVER_HOST_PLATFORMS, "Server host platform"),
+    kind: enumMember(value.kind, AIDEN_REMOTE_SERVER_HOST_KINDS, "Server host kind"),
+  };
+}
+
+/** Revision 71: one Bot's recency, read from the host's live Bot summary. */
+export interface AidenRemoteBotRecency {
+  /** Epoch milliseconds of the Bot's newest activity. */
+  lastActiveAt?: number;
+  lastTurnEnd?: AidenRemoteBotLastTurnEnd;
+}
+
+/** Revision 71: `GET /server/keep-awake`, and the answer to its `PATCH`. */
+export interface AidenRemoteKeepAwakeStatus {
+  /** Opaque; send it back as `If-Match` to change the setting. */
+  revision: string;
+  /** Whether this computer can keep itself awake at all. */
+  supported: boolean;
+  /** The person's setting; always `false` where it is unsupported. */
+  enabled: boolean;
+  /** Present on supported hosts that can tell: whether it is holding the computer awake now. */
+  active?: boolean;
+}
+
+export function parseAidenRemoteKeepAwakeStatus(value: unknown): AidenRemoteKeepAwakeStatus {
+  if (!isRecord(value)) throw new Error("Keep-awake status must be an object.");
+  assertExactKeys(value, ["revision", "supported", "enabled", "active"], "Keep-awake status");
+  const supported = requiredBooleanValue(value.supported, "Keep-awake supported");
+  const enabled = requiredBooleanValue(value.enabled, "Keep-awake enabled");
+  if (!supported && enabled) throw new Error("Keep-awake can't be on where it is unsupported.");
+  if (!supported && hasOwn(value, "active")) throw new Error("Keep-awake active needs a supported host.");
+  return {
+    revision: boundedRevision(value.revision, "Keep-awake revision"),
+    supported,
+    enabled,
+    ...(hasOwn(value, "active") ? { active: requiredBooleanValue(value.active, "Keep-awake active") } : {}),
+  };
+}
+
+/** Revision 71: `PATCH /server/keep-awake` body. */
+export interface AidenRemoteKeepAwakeUpdate {
+  enabled: boolean;
+  /** The person turned the switch on the phone in the foreground. */
+  confirmedForeground: true;
+}
+
+/** Revision 71: one Bot's spend this spending period, from the spending ledger. */
+export interface AidenRemoteBotSpendRow {
+  botId: string;
+  spentUsd: number;
+  periodStart: string;
+  periodEnd: string;
+  /** The Bot's monthly limit, or `null` when none applies. */
+  limitUsd: number | null;
+}
+
+/** Revision 71: `GET /spending/bots?period=current`. Bots with no spend are left out. */
+export interface AidenRemoteBotSpendingList {
+  /** The current spending period's start; absent only on an empty list from a host that can't say. */
+  periodStart?: string;
+  bots: AidenRemoteBotSpendRow[];
+}
+
+export const AIDEN_REMOTE_BOT_SPENDING_MAX_ROWS = 500;
+const MAX_SPEND_USD = 1_000_000_000;
+
+function spendAmount(value: unknown, label: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > MAX_SPEND_USD) {
+    throw new Error(`${label} must be a non-negative amount.`);
+  }
+  return value;
+}
+
+export function parseAidenRemoteBotSpendingList(value: unknown): AidenRemoteBotSpendingList {
+  if (!isRecord(value)) throw new Error("Bot spending list must be an object.");
+  assertExactKeys(value, ["periodStart", "bots"], "Bot spending list");
+  if (!Array.isArray(value.bots) || value.bots.length > AIDEN_REMOTE_BOT_SPENDING_MAX_ROWS) {
+    throw new Error(`Bot spending list holds at most ${AIDEN_REMOTE_BOT_SPENDING_MAX_ROWS} Bots.`);
+  }
+  const seen = new Set<string>();
+  const bots = value.bots.map((row): AidenRemoteBotSpendRow => {
+    if (!isRecord(row)) throw new Error("Bot spending row must be an object.");
+    assertExactKeys(row, ["botId", "spentUsd", "periodStart", "periodEnd", "limitUsd"], "Bot spending row");
+    const botId = boundedBotId(row.botId, "Bot spending botId");
+    if (seen.has(botId)) throw new Error("Bot spending list names a Bot twice.");
+    seen.add(botId);
+    const spentUsd = spendAmount(row.spentUsd, "Bot spending spentUsd");
+    if (spentUsd === 0) throw new Error("Bot spending list leaves out Bots with no spend.");
+    const periodStart = dateTimeValue(row.periodStart, "Bot spending periodStart");
+    const periodEnd = dateTimeValue(row.periodEnd, "Bot spending periodEnd");
+    if (Date.parse(periodEnd) <= Date.parse(periodStart)) throw new Error("Bot spending period must end after it starts.");
+    if (!hasOwn(row, "limitUsd")) throw new Error("Bot spending limitUsd is required.");
+    const limitUsd = row.limitUsd === null ? null : spendAmount(row.limitUsd, "Bot spending limitUsd");
+    return { botId, spentUsd, periodStart, periodEnd, limitUsd };
+  });
+  return {
+    ...(hasOwn(value, "periodStart") ? { periodStart: dateTimeValue(value.periodStart, "Bot spending list periodStart") } : {}),
+    bots,
+  };
+}
+
+/** Revision 71: the kinds of saved workspace artifact a phone can list. Clients tolerate new kinds. */
+export const AIDEN_REMOTE_WORKSPACE_ARTIFACT_KINDS = ["page"] as const;
+export type AidenRemoteWorkspaceArtifactKind = (typeof AIDEN_REMOTE_WORKSPACE_ARTIFACT_KINDS)[number];
+/** Revision 71: the most artifacts one list carries; a workspace holds far fewer. */
+export const AIDEN_REMOTE_WORKSPACE_ARTIFACT_LIST_MAX = 100;
+export const AIDEN_REMOTE_WORKSPACE_ARTIFACT_TITLE_MAX_CHARS = 120;
+const AIDEN_REMOTE_WORKSPACE_ARTIFACT_ID = /^[A-Za-z0-9_-]{1,64}$/u;
+
+/** Revision 71: one saved page in a workspace. Never a path. */
+export interface AidenRemoteWorkspaceArtifactSummary {
+  id: string;
+  title: string;
+  kind: AidenRemoteWorkspaceArtifactKind;
+  updatedAt: string;
+}
+
+/** Revision 71: `GET /workspaces/{id}/artifacts`, newest first. */
+export interface AidenRemoteWorkspaceArtifactList {
+  artifacts: AidenRemoteWorkspaceArtifactSummary[];
+  /** Present when the workspace holds more than the list carries. */
+  truncated?: true;
+}
+
+export function parseAidenRemoteWorkspaceArtifactList(value: unknown): AidenRemoteWorkspaceArtifactList {
+  if (!isRecord(value)) throw new Error("Workspace artifact list must be an object.");
+  assertExactKeys(value, ["artifacts", "truncated"], "Workspace artifact list");
+  if (!Array.isArray(value.artifacts) || value.artifacts.length > AIDEN_REMOTE_WORKSPACE_ARTIFACT_LIST_MAX) {
+    throw new Error(`Workspace artifact list holds at most ${AIDEN_REMOTE_WORKSPACE_ARTIFACT_LIST_MAX} artifacts.`);
+  }
+  if (hasOwn(value, "truncated") && value.truncated !== true) throw new Error("Workspace artifact list truncated is sent only as true.");
+  const seen = new Set<string>();
+  const artifacts = value.artifacts.map((entry): AidenRemoteWorkspaceArtifactSummary => {
+    if (!isRecord(entry)) throw new Error("Workspace artifact must be an object.");
+    assertExactKeys(entry, ["id", "title", "kind", "updatedAt"], "Workspace artifact");
+    const id = boundedText(entry.id, "Workspace artifact id", 64);
+    if (!AIDEN_REMOTE_WORKSPACE_ARTIFACT_ID.test(id)) throw new Error("Workspace artifact id is invalid.");
+    if (seen.has(id)) throw new Error("Workspace artifact list names an artifact twice.");
+    seen.add(id);
+    return {
+      id,
+      title: boundedText(entry.title, "Workspace artifact title", AIDEN_REMOTE_WORKSPACE_ARTIFACT_TITLE_MAX_CHARS),
+      kind: enumMember(entry.kind, AIDEN_REMOTE_WORKSPACE_ARTIFACT_KINDS, "Workspace artifact kind"),
+      updatedAt: dateTimeValue(entry.updatedAt, "Workspace artifact updatedAt"),
+    };
+  });
+  return { artifacts, ...(value.truncated === true ? { truncated: true as const } : {}) };
+}
+
+export function isAidenRemoteWorkspaceArtifactId(value: unknown): value is string {
+  return typeof value === "string" && AIDEN_REMOTE_WORKSPACE_ARTIFACT_ID.test(value);
+}
+
+/** Revision 71: the shapes the phone direction batch adds, as a host sends them. */
+export interface AidenRemotePhoneDirectionFixture {
+  capabilities: ["bot:last-active", "bot:memory-text"];
+  /** A `GET /bots` summary for a `bot:last-active` device. */
+  botSummary: AidenRemoteBotSummary;
+  /** A `memory_update` entry for a `bot:cards` + `bot:memory-text` device. */
+  memoryUpdate: Extract<AidenRemoteBotSessionEntry, { type: "memory_update" }>;
+  keepAwake: AidenRemoteKeepAwakeStatus;
+  keepAwakeUpdate: AidenRemoteKeepAwakeUpdate;
+  /** `GET /server/keep-awake` on a computer that can't keep itself awake. */
+  keepAwakeUnsupported: AidenRemoteKeepAwakeStatus;
+  botSpending: AidenRemoteBotSpendingList;
+  workspaceArtifacts: AidenRemoteWorkspaceArtifactList;
+}
+
+export function parseAidenRemotePhoneDirectionFixture(value: unknown): AidenRemotePhoneDirectionFixture {
+  if (!isRecord(value)) throw new Error("Phone direction fixture must be an object.");
+  assertExactKeys(
+    value,
+    ["capabilities", "botSummary", "memoryUpdate", "keepAwake", "keepAwakeUpdate", "keepAwakeUnsupported", "botSpending", "workspaceArtifacts"],
+    "Phone direction fixture",
+  );
+  const expected = [...AIDEN_REMOTE_BOT_LAST_ACTIVE_CAPABILITIES, ...AIDEN_REMOTE_BOT_MEMORY_TEXT_CAPABILITIES];
+  if (!Array.isArray(value.capabilities) || value.capabilities.join(",") !== expected.join(",")) {
+    throw new Error("Phone direction fixture must name bot:last-active and bot:memory-text.");
+  }
+  const botSummary = parseAidenRemoteBotSummary(value.botSummary);
+  if (botSummary.lastActiveAt === undefined) throw new Error("Phone direction Bot summary must carry lastActiveAt.");
+  const memoryUpdate = parseAidenRemoteBotSessionEntry(value.memoryUpdate);
+  if (memoryUpdate.type !== "memory_update" || memoryUpdate.text === undefined) {
+    throw new Error("Phone direction memoryUpdate must be a memory_update entry with text.");
+  }
+  const keepAwake = parseAidenRemoteKeepAwakeStatus(value.keepAwake);
+  if (!keepAwake.supported) throw new Error("Phone direction keepAwake must be a supported host.");
+  const keepAwakeUnsupported = parseAidenRemoteKeepAwakeStatus(value.keepAwakeUnsupported);
+  if (keepAwakeUnsupported.supported) throw new Error("Phone direction keepAwakeUnsupported must be an unsupported host.");
+  if (!isRecord(value.keepAwakeUpdate)) throw new Error("Phone direction keepAwakeUpdate must be an object.");
+  assertExactKeys(value.keepAwakeUpdate, ["enabled", "confirmedForeground"], "Phone direction keepAwakeUpdate");
+  if (value.keepAwakeUpdate.confirmedForeground !== true) {
+    throw new Error("Phone direction keepAwakeUpdate must confirm the foreground switch.");
+  }
+  const keepAwakeUpdate: AidenRemoteKeepAwakeUpdate = {
+    enabled: requiredBooleanValue(value.keepAwakeUpdate.enabled, "Phone direction keepAwakeUpdate enabled"),
+    confirmedForeground: true,
+  };
+  const botSpending = parseAidenRemoteBotSpendingList(value.botSpending);
+  if (botSpending.bots.length === 0 || botSpending.periodStart === undefined) {
+    throw new Error("Phone direction botSpending must carry a period and at least one Bot.");
+  }
+  if (botSpending.bots.some((row) => row.periodStart !== botSpending.periodStart)) {
+    throw new Error("Phone direction botSpending rows share the list's period.");
+  }
+  const workspaceArtifacts = parseAidenRemoteWorkspaceArtifactList(value.workspaceArtifacts);
+  if (workspaceArtifacts.artifacts.length === 0) throw new Error("Phone direction workspaceArtifacts must list a page.");
+  const times = workspaceArtifacts.artifacts.map((artifact) => Date.parse(artifact.updatedAt));
+  if (times.some((time, index) => index > 0 && time > times[index - 1]!)) {
+    throw new Error("Phone direction workspaceArtifacts are newest first.");
+  }
+  return {
+    capabilities: ["bot:last-active", "bot:memory-text"],
+    botSummary,
+    memoryUpdate,
+    keepAwake,
+    keepAwakeUpdate,
+    keepAwakeUnsupported,
+    botSpending,
+    workspaceArtifacts,
+  };
+}

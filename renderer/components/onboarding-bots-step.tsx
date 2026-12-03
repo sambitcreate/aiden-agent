@@ -22,7 +22,7 @@ type FirstBotState =
   | { kind: "failed" };
 
 /**
- * The first Bot (docs/plans/bot-ux-simplification.md §4.1). Onboarding makes it
+ * The first Bot. Onboarding makes it
  * silently, "Chief" with a random look and no job yet, and hands over to its
  * chat: it opens when setup finishes and its first message asks what it should
  * help with. Making it is idempotent in main, so showing this twice, or
@@ -93,10 +93,10 @@ export function OnboardingBotsStep({
         {state.kind === "ready" ? (
           <Text as="p" variant="small" color="secondary" className="mt-1.5 text-pretty">
             {state.access === "full"
-              ? `${state.bot.name} gets Full access: it can use your files, apps and the web as you can, and still asks before anything risky. Starting accepts this; you can narrow it any time in ${state.bot.name}’s Advanced tab.`
+              ? `${state.bot.name} gets Full access: it can use your files, apps and the web as you can, and still asks before anything risky. Starting accepts this; you can narrow it any time in ${state.bot.name}’s Settings tab.`
               : state.access === "unknown"
-                ? `Unless you chose to review a Bot’s access first, ${state.bot.name} gets Full access: it can use your files, apps and the web as you can, and still asks before anything risky. Starting accepts this; you can narrow it any time in ${state.bot.name}’s Advanced tab.`
-                : `You chose to review a Bot’s access first, so ${state.bot.name} waits until you set it in its Advanced tab.`}
+                ? `Unless you chose to review a Bot’s access first, ${state.bot.name} gets Full access: it can use your files, apps and the web as you can, and still asks before anything risky. Starting accepts this; you can narrow it any time in ${state.bot.name}’s Settings tab.`
+                : `You chose to review a Bot’s access first, so ${state.bot.name} waits until you set it in its Settings tab.`}
           </Text>
         ) : null}
         {state.kind === "failed" ? (

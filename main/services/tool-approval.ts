@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ApprovalAnalytics } from "./approval-gate/approval-analytics.js";
 import type { ToolApprovalDetails } from "../../renderer/shared/assistant.js";
 import type { ToolApprovalPreview } from "../../renderer/shared/tool-approval-preview.js";
+import type { CommandReading } from "../../renderer/shared/command-reading.js";
 import {
   parseToolApprovalScope,
   type ToolApprovalScope,
@@ -20,6 +21,14 @@ export interface ToolApprovalPrompt {
    */
   preview?: ToolApprovalPreview;
   /**
+   * A command approval in plain words: the model's own description of the
+   * command and Aiden's tags read from the command text. Display-only: the
+   * card keeps the exact command one flip away and remembered rules never read
+   * it. Remote copies only this, never `preview`, and sends it to a device
+   * holding `approval:plain-words`.
+   */
+  reading?: CommandReading;
+  /**
    * Scopes the approval surface may offer. Absent means "once" only. A scope
    * broader than once is honored only when it was offered here.
    */
@@ -36,6 +45,7 @@ interface PendingApproval {
   streamId: string;
   toolCallId: string;
   ownerDocumentId?: string;
+  prompt: ToolApprovalPrompt;
   scopes: readonly ToolApprovalScope[];
   /** Identical calls waiting on this card, by tool call id. */
   followers: string[];
@@ -89,17 +99,16 @@ export function toolCallApprovalEffect(toolName: string, args: unknown, target?:
 function approvalEffectKey(
   descriptor: Omit<ToolApprovalPrompt, "approvalId">,
   effect: string | undefined,
-  ownerDocumentId: string | undefined,
 ): string | undefined {
   if (effect === undefined) return undefined;
   try {
     return JSON.stringify([
-      ownerDocumentId ?? null,
       effect,
       descriptor.toolName,
       descriptor.summary,
       descriptor.details ?? null,
       descriptor.preview ?? null,
+      descriptor.reading ?? null,
       descriptor.scopes ?? null,
     ]);
   } catch {
@@ -220,7 +229,7 @@ export class ToolApprovalCoordinator {
       if (closedOutcome === "detached") this.shortCircuited({ ...descriptor, approvalId });
       return Promise.resolve(closedOutcome);
     }
-    const effect = descriptor.approvalId === undefined ? approvalEffectKey(descriptor, callEffect, ownerDocumentId) : undefined;
+    const effect = descriptor.approvalId === undefined ? approvalEffectKey(descriptor, callEffect) : undefined;
     if (effect !== undefined) {
       if (this.denied.get(descriptor.streamId)?.has(effect)) return Promise.resolve("denied");
       const leader = this.shared.get(descriptor.streamId)?.get(effect);
@@ -253,7 +262,7 @@ export class ToolApprovalCoordinator {
       }
       // The shared card went away for its own call only: this call still waits.
       if (outcome === "cancelled" && !signal?.aborted && !this.stopped && !this.closedStreams.has(descriptor.streamId)) {
-        return this.request(descriptor, signal, ownerDocumentId);
+        return this.request(descriptor, signal, leader.entry.ownerDocumentId ?? ownerDocumentId);
       }
       return outcome;
     } finally {
@@ -304,11 +313,13 @@ export class ToolApprovalCoordinator {
         if (priorPhase === "publishing") settledWhilePublishing = outcome;
         resolve(outcome);
       };
+      const prompt: ToolApprovalPrompt = { ...descriptor, approvalId };
       entry = {
         approvalId,
         streamId: descriptor.streamId,
         toolCallId: descriptor.toolCallId,
         ownerDocumentId,
+        prompt,
         scopes: descriptor.scopes ?? ["once"],
         followers: [],
         settle: finish,
@@ -444,6 +455,27 @@ export class ToolApprovalCoordinator {
   /** A detached renderer cannot attend pending or future approval prompts. */
   detachStream(streamId: string): void {
     this.cancelStream(streamId, "detached");
+  }
+
+  /**
+   * Atomically transfer ownership of pending approvals for `streamId` from one
+   * desktop renderer document to another (e.g., floating mini-modal -> main
+   * window), returning the full desktop prompts so the new owner can render
+   * and decide them without detachment.
+   */
+  rebindStreamOwner(
+    streamId: string,
+    fromDocumentId: string,
+    toDocumentId: string,
+  ): ToolApprovalPrompt[] {
+    if (this.stopped || this.closedStreams.has(streamId)) return [];
+    const rebound: ToolApprovalPrompt[] = [];
+    for (const entry of this.pending.values()) {
+      if (entry.streamId !== streamId || entry.ownerDocumentId !== fromDocumentId) continue;
+      entry.ownerDocumentId = toDocumentId;
+      rebound.push(entry.prompt);
+    }
+    return rebound;
   }
 
   /** Release bounded per-stream state after the owning generation settles. */

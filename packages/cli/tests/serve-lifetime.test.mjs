@@ -2,7 +2,7 @@
 // daemon processes, their control socket and the artifacts they leave behind.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { createConnection, createServer, Server } from "node:net";
@@ -31,8 +31,8 @@ function sandbox(t) {
 const run = (args, env) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", timeout: 60_000, env });
 
 /** A foreground server with Remote off, resolved once its control socket answers. */
-async function foreground(t, box) {
-  const child = spawn(process.execPath, [cli, "serve", "--no-remote"], { env: box.env, stdio: ["ignore", "ignore", "pipe"] });
+async function foreground(t, box, cwd) {
+  const child = spawn(process.execPath, [cli, "serve", "--no-remote"], { env: box.env, stdio: ["ignore", "ignore", "pipe"], ...(cwd ? { cwd } : {}) });
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", (part) => { stderr += part; });
   const exited = new Promise((resolveExit) => child.once("exit", (code, signal) => resolveExit({ code, signal })));
@@ -133,6 +133,55 @@ test("a failed startup releases its lease and the next start succeeds", posix, a
   assert.equal(existsSync(box.lock), false, "the lease went with the failed start");
   rmSync(box.socket, { recursive: true, force: true });
   const server = await foreground(t, box);
+  server.child.kill("SIGTERM");
+  assert.deepEqual(await server.exited, { code: 0, signal: null }, server.stderr());
+});
+
+test("a data directory too deep for a Unix socket is refused up front with the limit and the fix", posix, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "aiden-serve-long-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const limit = process.platform === "darwin" ? 103 : 107;
+  // One byte over: `<agentDir>/serve.sock` is exactly limit + 1 bytes.
+  const padding = limit + 1 - Buffer.byteLength(join(root, "serve.sock")) - 1;
+  const agentDir = join(root, "d".repeat(padding)), home = join(root, "home");
+  mkdirSync(agentDir, { mode: 0o700 }); mkdirSync(home);
+  assert.equal(Buffer.byteLength(api.daemonSocket(agentDir)), limit + 1);
+  const env = { ...process.env, HOME: home, AIDEN_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1" };
+  for (const args of [["serve", "--no-remote"], ["serve", "--daemon", "--no-remote"]]) {
+    const refused = run(args, env);
+    assert.notEqual(refused.status, 0, args.join(" "));
+    assert.match(refused.stderr, new RegExp(`${limit + 1} bytes, over the ${limit}-byte limit`, "u"), args.join(" "));
+    assert.match(refused.stderr, /AIDEN_CODING_AGENT_DIR/u);
+    // Refused before anything started: no lease, socket or server log.
+    assert.equal(existsSync(join(agentDir, "serve.lock")), false);
+    assert.equal(existsSync(api.daemonSocket(agentDir)), false);
+  }
+  // At the limit itself the server starts.
+  const fits = join(root, "d".repeat(padding - 1));
+  mkdirSync(fits, { mode: 0o700 });
+  const box = { agentDir: fits, socket: api.daemonSocket(fits), env: { ...env, AIDEN_CODING_AGENT_DIR: fits } };
+  const server = await foreground(t, box);
+  server.child.kill("SIGTERM");
+  assert.deepEqual(await server.exited, { code: 0, signal: null }, server.stderr());
+});
+
+test("a Bots file argument is read from the caller's directory, not the server's", posix, async (t) => {
+  const box = sandbox(t);
+  // Under launchd the server runs in `/`; the caller is somewhere else entirely.
+  const server = await foreground(t, box, "/");
+  const work = join(box.agentDir, "..", "work"); mkdirSync(work);
+  writeFileSync(join(work, "rel.json"), JSON.stringify({ bot: { name: "Rel", instructions: "Hi", avatar: { version: 1, shape: "wisp", color: "lilac" } } }));
+  const bots = (args) => spawnSync(process.execPath, [cli, "bots", ...args], { encoding: "utf8", timeout: 60_000, env: box.env, cwd: work });
+  // A missing file is named where the caller meant it.
+  const missing = bots(["create", "missing.json"]);
+  assert.notEqual(missing.status, 0);
+  const named = [work, realpathSync(work)].map((folder) => `No file at ${join(folder, "missing.json")}`);
+  assert.ok(named.some((text) => missing.stderr.includes(text)), missing.stderr);
+  // A present one reaches the Bot service, which judges its contents (no provider here).
+  const created = bots(["create", "rel.json"]);
+  assert.notEqual(created.status, 0);
+  assert.doesNotMatch(created.stderr, /No file at/u, created.stderr);
+  assert.match(created.stderr, /requires an available provider and model/u, created.stderr);
   server.child.kill("SIGTERM");
   assert.deepEqual(await server.exited, { code: 0, signal: null }, server.stderr());
 });
@@ -396,4 +445,249 @@ test("the command client settles once for every way a daemon can answer", posix,
   assert.equal(await api.remoteDaemonCommand(trailing, "serve", ["status"]), "ok");
   const missing = sandbox(t);
   await assert.rejects(api.remoteDaemonCommand(missing.agentDir, "serve", ["status"]), (error) => error.code === "ENOENT" && /not running/u.test(error.message));
+});
+
+test("selectDaemonMcpGroups requires incarnation proof for leaderless groups and refuses stale PGID reuse", () => {
+  const daemonPid = 500;
+  const processes = [
+    { pid: daemonPid, ppid: 400, pgid: 400, uid: 1000, zombie: false, startId: "proc:50" },
+    // Direct child wrapper still alive.
+    { pid: 601, ppid: daemonPid, pgid: 601, uid: 1000, zombie: false, startId: "proc:100" },
+    // Orphaned grandchild whose wrapper (602) exited and was reaped; matches recorded survivor incarnation.
+    { pid: 612, ppid: 1, pgid: 602, uid: 1000, zombie: false, startId: "proc:110" },
+    // Orphaned survivor (622) turned zombie while its child (623) still runs in group 620.
+    { pid: 622, ppid: 1, pgid: 620, uid: 1000, zombie: true, startId: "proc:115" },
+    { pid: 623, ppid: 622, pgid: 620, uid: 1000, zombie: false, startId: "proc:116" },
+    // Recycled leader PID (603) now owned by an unrelated parent (777) with a child in group 603.
+    { pid: 603, ppid: 777, pgid: 603, uid: 1000, zombie: false, startId: "proc:120" },
+    { pid: 613, ppid: 603, pgid: 603, uid: 1000, zombie: false, startId: "proc:121" },
+    // Leaderless group with only a zombie left (even with matching startId).
+    { pid: 614, ppid: 1, pgid: 604, uid: 1000, zombie: true, startId: "proc:130" },
+    // Leaderless group whose live member belongs to another user.
+    { pid: 615, ppid: 1, pgid: 605, uid: 2000, zombie: false, startId: "proc:140" },
+    // Stale bare PGID (606) with no survivor incarnation proof, reused by an unrelated same-UID wrapper that exited.
+    { pid: 616, ppid: 1, pgid: 606, uid: 1000, zombie: false, startId: "proc:200" },
+    // Stale PGID (607) whose original survivor (617) exited; unrelated same-UID wrapper reused PGID 607 and left 717.
+    { pid: 717, ppid: 1, pgid: 607, uid: 1000, zombie: false, startId: "proc:210" },
+    // Stale PGID (608) where both PGID 608 and survivor PID 618 were reused with a newer startId.
+    { pid: 618, ppid: 1, pgid: 608, uid: 1000, zombie: false, startId: "proc:220" },
+    // Leaderless group (609) whose live member has no observable startId (must fail closed).
+    { pid: 619, ppid: 1, pgid: 609, uid: 1000, zombie: false },
+    // Direct child whose leaderStartId mismatches the recorded leader incarnation.
+    { pid: 610, ppid: daemonPid, pgid: 610, uid: 1000, zombie: false, startId: "proc:230" },
+    // Unrelated process sharing the foreground daemon's shell process group (400).
+    { pid: 401, ppid: 400, pgid: 400, uid: 1000, zombie: false, startId: "proc:40" },
+  ];
+  assert.deepEqual(
+    api.selectDaemonMcpGroups(
+      daemonPid,
+      [
+        { pgid: 601, leaderStartId: "proc:100", survivors: [] },
+        { pgid: 602, leaderStartId: "proc:105", survivors: [{ pid: 612, startId: "proc:110" }] },
+        { pgid: 620, leaderStartId: "proc:114", survivors: [{ pid: 622, startId: "proc:115" }] },
+        { pgid: 603, leaderStartId: "proc:90", survivors: [{ pid: 613, startId: "proc:91" }] },
+        { pgid: 604, leaderStartId: "proc:129", survivors: [{ pid: 614, startId: "proc:130" }] },
+        { pgid: 605, leaderStartId: "proc:139", survivors: [{ pid: 615, startId: "proc:140" }] },
+        606,
+        { pgid: 607, leaderStartId: "proc:95", survivors: [{ pid: 617, startId: "proc:100" }] },
+        { pgid: 608, leaderStartId: "proc:96", survivors: [{ pid: 618, startId: "proc:100" }] },
+        { pgid: 609, leaderStartId: "proc:97", survivors: [{ pid: 619, startId: "proc:100" }] },
+        { pgid: 610, leaderStartId: "proc:98", survivors: [] },
+        400,
+        daemonPid,
+        699,
+      ],
+      processes,
+    ),
+    [601, 602, 620],
+  );
+});
+
+test("serve stop force-stops an orphaned MCP grandchild survivor after its wrapper exited", posix, async (t) => {
+  const box = sandbox(t);
+  const pkg = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const wrapper = join(box.agentDir, "mcp-wrapper.mjs");
+  const stuck = join(box.agentDir, "stuck-serve-orphan-mcp.mjs");
+  const pidsFile = join(box.agentDir, "pids.json");
+  const grandchildFile = join(box.agentDir, "grandchild.json");
+  mkdirSync(box.lock, { mode: 0o700, recursive: true });
+  // Wrapper spawns a stubborn grandchild in the same process group, then exits immediately.
+  writeFileSync(wrapper, `import { spawn } from "node:child_process"; import { renameSync, writeFileSync } from "node:fs";
+const child = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); process.stdin.resume(); process.stdin.on('end', () => {}); setInterval(() => {}, 1e9);"], { stdio: ["ignore", "inherit", "inherit"] });
+writeFileSync(${JSON.stringify(grandchildFile + ".tmp")}, JSON.stringify({ wrapper: process.pid, grandchild: child.pid }));
+renameSync(${JSON.stringify(grandchildFile + ".tmp")}, ${JSON.stringify(grandchildFile)});
+process.exit(0);`);
+  writeFileSync(stuck, `import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import * as api from ${JSON.stringify(join(pkg, "dist/parity-test-api.js"))};
+process.on("SIGTERM", () => {});
+api.recordServeMcpGroups(${JSON.stringify(box.agentDir)});
+const transport = api.createMcpStdioTransport({ command: process.execPath, args: [${JSON.stringify(wrapper)}], stderr: "pipe" });
+await transport.start();
+const deadline = Date.now() + 10_000;
+while (!existsSync(${JSON.stringify(grandchildFile)}) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+const info = JSON.parse(readFileSync(${JSON.stringify(grandchildFile)}, "utf8"));
+writeFileSync(${JSON.stringify(pidsFile + ".tmp")}, JSON.stringify({ ...info, group: transport.pid }));
+renameSync(${JSON.stringify(pidsFile + ".tmp")}, ${JSON.stringify(pidsFile)});
+setInterval(() => {}, 1e9);`);
+  const daemon = spawn(process.execPath, [stuck, "serve"], { stdio: "ignore", detached: true });
+  let started;
+  t.after(() => {
+    for (const pid of [daemon.pid, started?.group, started?.grandchild]) {
+      if (pid) {
+        try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ }
+        try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+      }
+    }
+  });
+  const ready = Date.now() + 10_000;
+  while (!existsSync(pidsFile) && Date.now() < ready) await new Promise((r) => setTimeout(r, 25));
+  assert.equal(existsSync(pidsFile), true, "stuck daemon failed to start wrapper fixture");
+  started = JSON.parse(readFileSync(pidsFile, "utf8"));
+  // Wait for the wrapper leader to finish exiting and be reaped by the daemon,
+  // leaving only the orphaned grandchild alive in the recorded MCP group.
+  const isRunning = (pid) => {
+    if (!api.pidAlive(pid)) return false;
+    const state = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+    return state.status === 0 && state.stdout.trim() !== "" && !state.stdout.trim().startsWith("Z");
+  };
+  const waitExit = Date.now() + 5_000;
+  while (api.pidAlive(started.wrapper) && Date.now() < waitExit) await new Promise((r) => setTimeout(r, 25));
+  assert.equal(api.pidAlive(started.wrapper), false, "wrapper leader should have exited and been reaped");
+  assert.equal(isRunning(started.grandchild), true, "grandchild survivor should still be running");
+  const mcpGroupsFile = join(box.lock, "mcp-groups.json");
+  const hasRecordedSurvivor = () => {
+    if (!existsSync(mcpGroupsFile)) return false;
+    try {
+      const recorded = JSON.parse(readFileSync(mcpGroupsFile, "utf8"));
+      return Array.isArray(recorded.groupRecords) && recorded.groupRecords.some(
+        (record) => record?.pgid === started.group
+          && Array.isArray(record.survivors)
+          && record.survivors.some((survivor) => survivor?.pid === started.grandchild),
+      );
+    } catch { return false; }
+  };
+  const waitRecorded = Date.now() + 5_000;
+  while (!hasRecordedSurvivor() && Date.now() < waitRecorded) await new Promise((r) => setTimeout(r, 25));
+  assert.equal(hasRecordedSurvivor(), true, "daemon should record orphaned MCP grandchild survivor before force-stop");
+  api.atomicJson(join(box.lock, "owner.json"), {
+    detached: true,
+    pid: daemon.pid,
+    argv: [process.execPath, stuck, "serve"],
+    startedAt: Date.now(),
+    token: "orphan-test",
+  });
+  writeFileSync(box.socket, "");
+  assert.deepEqual(await api.stopDaemon(box.agentDir, 1_000), { stopped: true, pid: daemon.pid, forced: true });
+  const stopDeadline = Date.now() + 5_000;
+  while ((isRunning(daemon.pid) || isRunning(started.grandchild)) && Date.now() < stopDeadline) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(isRunning(daemon.pid), false, "daemon must be stopped");
+  assert.equal(isRunning(started.grandchild), false, "orphaned MCP grandchild survivor must be stopped");
+  assert.equal(existsSync(box.lock), false);
+});
+
+test("serve stop fails closed and spares unrelated same-UID leaderless groups matching a stale mcp-groups record", posix, async (t) => {
+  const box = sandbox(t);
+  const unrelatedWrapper = join(box.agentDir, "unrelated-wrapper.mjs");
+  const stuckDaemon = join(box.agentDir, "stuck-serve-stale-pgid.mjs");
+  const daemonReadyFile = join(box.agentDir, "stuck-daemon.ready");
+  mkdirSync(box.lock, { mode: 0o700, recursive: true });
+  writeFileSync(unrelatedWrapper, `import { spawn } from "node:child_process"; import { renameSync, writeFileSync } from "node:fs";
+const outFile = process.argv[2];
+const child = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1e9);"], { stdio: "ignore" });
+writeFileSync(outFile + ".tmp", JSON.stringify({ wrapper: process.pid, child: child.pid }));
+renameSync(outFile + ".tmp", outFile);
+process.exit(0);`);
+  writeFileSync(stuckDaemon, `import { renameSync, writeFileSync } from "node:fs";
+process.on("SIGTERM", () => {});
+writeFileSync(${JSON.stringify(daemonReadyFile + ".tmp")}, "ready");
+renameSync(${JSON.stringify(daemonReadyFile + ".tmp")}, ${JSON.stringify(daemonReadyFile)});
+setInterval(() => {}, 1e9);`);
+
+  const spawnUnrelatedLeaderlessGroup = async (label) => {
+    const outFile = join(box.agentDir, `${label}.json`);
+    const wrapper = spawn(process.execPath, [unrelatedWrapper, outFile], { stdio: "ignore", detached: true });
+    const exited = new Promise((resolveExit) => wrapper.once("exit", resolveExit));
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(outFile) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+    assert.equal(existsSync(outFile), true, `unrelated wrapper ${label} did not report child`);
+    await exited;
+    return JSON.parse(readFileSync(outFile, "utf8"));
+  };
+
+  const isRunning = (pid) => {
+    if (!api.pidAlive(pid)) return false;
+    const state = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+    return state.status === 0 && state.stdout.trim() !== "" && !state.stdout.trim().startsWith("Z");
+  };
+
+  const groupA = await spawnUnrelatedLeaderlessGroup("stale-incarnation");
+  const groupB = await spawnUnrelatedLeaderlessGroup("stale-unproven");
+  const daemon = spawn(process.execPath, [stuckDaemon, "serve"], { stdio: "ignore", detached: true });
+  t.after(() => {
+    for (const pid of [daemon.pid, groupA.wrapper, groupA.child, groupB.wrapper, groupB.child]) {
+      if (pid) {
+        try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ }
+        try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+      }
+    }
+  });
+
+  const daemonReadyDeadline = Date.now() + 10_000;
+  while (!existsSync(daemonReadyFile) && Date.now() < daemonReadyDeadline) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(existsSync(daemonReadyFile), true, "stuck daemon failed to install SIGTERM handler in time");
+  assert.equal(isRunning(daemon.pid), true, "stuck daemon should be running");
+
+  const waitReaped = Date.now() + 5_000;
+  while ((api.pidAlive(groupA.wrapper) || api.pidAlive(groupB.wrapper)) && Date.now() < waitReaped) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(api.pidAlive(groupA.wrapper), false, "unrelated wrapper A should have exited and been reaped");
+  assert.equal(api.pidAlive(groupB.wrapper), false, "unrelated wrapper B should have exited and been reaped");
+  assert.equal(isRunning(groupA.child), true, "unrelated leaderless child A should be running");
+  assert.equal(isRunning(groupB.child), true, "unrelated leaderless child B should be running");
+
+  const token = "stale-pgid-reuse-test";
+  api.atomicJson(join(box.lock, "owner.json"), {
+    detached: true,
+    pid: daemon.pid,
+    argv: [process.execPath, stuckDaemon, "serve"],
+    startedAt: Date.now(),
+    token,
+  });
+  // Simulate a stale mcp-groups.json left behind after earlier groups emptied and
+  // their PGIDs were reused by unrelated same-UID wrappers that exited:
+  // - groupA has a mismatched survivor startId (even with the same child PID),
+  // - groupB has no survivor incarnation proof at all.
+  api.atomicJson(join(box.lock, "mcp-groups.json"), {
+    pid: daemon.pid,
+    token,
+    groups: [groupA.wrapper, groupB.wrapper],
+    groupRecords: [
+      {
+        pgid: groupA.wrapper,
+        leaderStartId: "proc:1",
+        survivors: [{ pid: groupA.child, startId: "proc:1" }],
+      },
+      {
+        pgid: groupB.wrapper,
+        leaderStartId: "proc:2",
+        survivors: [],
+      },
+    ],
+  });
+  writeFileSync(box.socket, "");
+
+  assert.deepEqual(await api.stopDaemon(box.agentDir, 1_000), { stopped: true, pid: daemon.pid, forced: true });
+  const stopDeadline = Date.now() + 5_000;
+  while (isRunning(daemon.pid) && Date.now() < stopDeadline) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(isRunning(daemon.pid), false, "daemon must be stopped");
+  assert.equal(isRunning(groupA.child), true, "unrelated same-UID leaderless group with stale startId must be spared");
+  assert.equal(isRunning(groupB.child), true, "unrelated same-UID leaderless group without survivor proof must be spared");
+  assert.equal(existsSync(box.lock), false);
 });

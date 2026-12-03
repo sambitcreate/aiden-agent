@@ -1,4 +1,5 @@
-import { ipcMain, logger } from "../platform.js";
+import { peekLoadedSubsystem } from "../loaded-subsystems.js";
+import { handleIpc, logger } from "../platform.js";
 import { chatActivityRegistry } from "../services/chat-activity.js";
 import { readInterruptedRunWaits } from "../services/chat-pending-attention.js";
 import { detachedPromptLog } from "../services/chat-pending-attention-main.js";
@@ -10,7 +11,7 @@ import { registerChatPendingAttentionHandlers } from "./chat-pending-attention.j
 
 export function registerChatPendingAttentionIpc(): void {
   registerChatPendingAttentionHandlers<Electron.IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     runs: hostRunRegistry,
     detached: detachedPromptLog,
     knownChatIds: async (ids) => {
@@ -27,6 +28,7 @@ export function registerChatPendingAttentionIpc(): void {
         operations: piRuntimeEffectStore,
         onError: (error) => logger.warn("chats", "Could not read interrupted waits for the Inbox.", error),
       }),
+    goalNeedsYou: (chatId) => peekLoadedSubsystem("goalLoop")?.goalNeedsYou(chatId),
     // A new activity revision reaches the Dock badge and the Inbox's waits query.
     onChange: () => chatActivityRegistry.touch(),
   });

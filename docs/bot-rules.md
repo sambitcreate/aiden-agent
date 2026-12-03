@@ -12,15 +12,14 @@ plan for the current task, as described below.
 Settings → Approvals → Advanced keeps an older routines-only go-ahead setting
 for anyone who had it on (see [Routines and the approval mode](#routines-and-the-approval-mode-settings--approvals)).
 
-The design is in `docs/plans/bot-handoffs-rules-computers-plan.md` §6;
-implementation notes are in `.memory/bot-rules.md`.
+Implementation invariants and runtime traps are recorded in `.memory/bots.md`.
 
 ## The rules
 
 | Rule | What the Bot does | Can it change? |
 | --- | --- | --- |
 | Enter a password or 2FA code, or change account security | Hands off | No (locked) |
-| Move money or enter card details | Hands off | No (locked) |
+| Move money or enter card details | Hands off (goes ahead in Never ask) | No (locked) |
 | Make a purchase or booking; Send a message or email to someone; Post or publish something publicly; Permanently delete something; Install software on your Mac | Asks first | Ask first or Hand off to me; never removed |
 | The person's own rules, "When a Bot wants to …" (120 characters each), added on the rules page for every Bot, or kept from a Bot's old Rules screen for that Bot | Ask first, or Do it myself (hand off) | Changed or removed on the rules page |
 
@@ -77,7 +76,7 @@ still use the Bot's own access settings; listing them does not grant a new
 connection, skill or Shell permission or narrow independently saved access.
 
 Passwords, verification codes, account security, money and card details still
-come to you. Payment-provider subdomains still ask, even when the plan names
+come to you (Never ask goes ahead with money and card details without a plan). Payment-provider subdomains still ask, even when the plan names
 their parent site. **Hand off to me** rules remain hand-offs. A plan never approves
 Computer Use on your own Mac. Changing the Bot's access, model, connected-tool
 binding or effective rules invalidates the captured approval rather than
@@ -103,14 +102,15 @@ held independently.
 
 Direct calls and each nested call in a codemode script use the same coverage,
 limits and final checks. A script cannot use one covered call to authorize the
-rest of its calls. The CLI host does not offer plan tools or coverage, and a
-desktop viewing another desktop's Bot does not show plan cards. Such a viewer
-can still show Waiting for you; answer on the host desktop or a supported phone.
+rest of its calls. The CLI host does not offer plan tools or coverage. A
+desktop viewing another desktop's Bot shows its plan card and sends the answer
+to the host desktop, as a supported phone does; one paired with an older host
+shows Waiting for you, and the plan is answered on the host desktop.
 
 ## Routines and the approval mode (Settings → Approvals)
 
 Every Bot follows the one approval mode in Settings → Approvals: **Auto**, **Ask** or **Never ask** (see
-[docs/plans/bot-ux-simplification.md](plans/bot-ux-simplification.md) §3.1).
+the unified approval gate (`main/services/approval-gate/gate.ts`).
 There is no per-Bot mode.
 
 - **Ask**: a step an Ask first rule covers, or a consequential step (a
@@ -141,17 +141,29 @@ There is no per-Bot mode.
   a step the model would ask about. Each check
   shows in usage as `approval-judge` and counts toward the Bot's spending
   limit when it costs money.
-- **Never ask**: only Block rules apply. Ask first rules and consequential
-  steps run without a card. Hand off to me rules, the locked password and
-  money rules, and the first use of the person's Mac (shell, Computer Use)
-  still come to the person; disclosure tools and schedule changes still ask.
+- **Never ask**: only Block rules apply. Ask first rules, consequential
+  steps and the person's Mac (shell, file changes, Computer Use, with no
+  first-use grant) run without a card. Aiden's own locked money rule steps
+  aside too, so purchases, payments and card details go ahead, and the Bot's
+  prompt leaves that rule out. The locked password rule, a built-in rule the
+  person switched to Hand off to me, and Hand off to me rules the person
+  wrote still come to the person; disclosure tools and schedule changes
+  still ask. A Bot's Computer Use still needs Computer Use turned on and the
+  Bot's own Computer Use access, but no Always allow or chat grant.
 
 In a workspace chat, once outside content has entered the chat, Aiden is
 more careful about where things go next. Outside content is a web page or
 search result, anything from the browser (except resizing it or changing its
 appearance), a simulator screenshot, a subagent's report, a pull request's
 comments, codemode, or any connector's result (a connector's result still
-counts after that connector is removed or renamed), and it counts for the rest
+counts after that connector is removed or renamed). A notice Aiden posts that
+quotes outside text counts too: a followed pull request's news, a
+**Started chat** notice or a `child_chats` result that returns the words of a
+started chat that read outside content, and a trigger's event
+(a link call's body, a watched page's change, a connector's new mail), in a
+scheduled task's notice or in its own chat's prompt. A job's, check's or task
+script's output is your own commands' and doesn't count. Outside content
+counts for the rest
 of the chat, earlier turns included, even after the chat is compacted. Files
 in the workspace, and in a Bot's home or selected folders, are not outside
 content. A summary
@@ -161,7 +173,8 @@ to a site you didn't name in the chat and before the first use of each
 connector, even one that only reads; **Auto** has the approval model judge
 those; **Never ask** runs them. A consequential step in a chat that has
 read outside content is still judged in **Auto**, against what you wrote in
-the chat; a Bot shows its card instead. Expect a few more cards in Ask after a chat has
+the chat (on a turn a notice woke, against the last message you wrote, never
+the notice; sites inside a trigger's event text never count as named by you); a Bot shows its card instead. Expect a few more cards in Ask after a chat has
 used the browser or a subagent: that is by design, since text you didn't write
 could be steering the model.
 
@@ -170,6 +183,9 @@ wake-up) has nobody to ask. Where the gate would show a card, the routine
 refuses the step and the Bot says in its reply that it needs the person's OK,
 except in Never ask. This includes a connection tool that changes something
 and Computer Use on the person's Mac, which no longer wait under Needs you.
+In Never ask a routine runs those, and a payment only the locked money rule
+covers, like any other step; another Bot's delegated work (a peer) still
+refuses them.
 
 The older **Go ahead without asking** switch (`AppSettings.botRoutinesGoAhead`)
 is no longer offered. For someone who had it on it keeps working as before and
@@ -195,8 +211,9 @@ or words ("When a Bot wants to …", Ask or Block only, never Allow).
   hand-off still comes to the person. In Ask and Auto an Ask rule shows the
   card even for a read. An Allow rule runs a consequential action without a card but never
   reaches the person's Mac (shell, file changes, Computer Use).
-- **Locked.** Passwords, 2FA codes, account security, purchases and money
-  always come to the person; the page says so and no rule changes it.
+- **Locked.** Passwords, 2FA codes and account security always come to the
+  person, and so do purchases and money outside Never ask; the page says so
+  and no rule changes it.
 - **Allowed on this Mac** ("this computer" on Linux). Grants ("Allowed in this workspace" from a
   card) and the folders a Bot may change are listed to read and remove.
 - **Also decides what runs.** Link rows open hook approvals, approved folders
@@ -209,7 +226,9 @@ or words ("When a Bot wants to …", Ask or Block only, never Allow).
   moment.
 - A Block applies everywhere the gate runs, including a workspace chat bound
   to a Bot. Sharing an image offers only Ask and Block: it always asks unless
-  blocked.
+  blocked. A `generate_image` call that saves its image as a workspace file
+  (`savePath`) also answers to a `write_file` Block or Ask; a `write_file`
+  Allow never skips its card, since a paid image always asks.
 - **A rules file Aiden can't read.** If `approval-rules.json` doesn't parse,
   was written by a newer release, or holds a rule this release can't read,
   Aiden never reads around it or writes over it, since its Block rules may be
@@ -245,14 +264,28 @@ page's own rules live in `approval-rules.json`, which it ignores.
 
 ## Allowed without asking (from cards)
 
-After you approve the same app action or website action three times in 14 days,
-with no denial in that period, the next eligible card offers **Always allow
-for <Bot>**. A class is one exact connected app tool, or one website host and
+Every eligible card offers **Always allow for <Bot>**, the first one
+included. After you approve the same app action or website action three times
+in 14 days, with no denial in that period, the card also notes how often you
+allowed it ("You’ve allowed this 3 times in the last 2 weeks"). A class is one exact connected app tool, or one website host and
 action such as click, type or press. Website names ignore letter case and a
 leading `www.`; other subdomains and actions remain separate. The row appears
 in Always allow on the rules page, and Remove there stops it on the next call.
 Paired iOS and Android clients still show the Bot's list when the host grants
-`bot:allowed`.
+`bot:allowed`. Phones that read the typed approval card offer Always on the
+first card too; an older phone that reads only the repeat count offers it
+from the third approval.
+
+Composio is one tool that runs many app actions, so a Composio card names the
+action it runs ("Composio · Gmail: Send email") and Always allow covers the
+Composio tool for this Bot. The rules still read each app action the call
+names: sending, posting, deleting, publishing and buying keep asking (or are
+handed off) as the built-in and your own rules say, even after Always allow.
+Only looking up app actions, reading their schemas, waiting on a sign-in and
+running app actions it can read can be covered. Connecting or managing an app
+account, Composio's workbench, its shell and raw API calls, any Composio
+operation Aiden doesn't know yet, and a call whose app actions can't be read
+never offer Always and are never covered by it.
 
 Choosing Always saves that allowance for this Bot. While this Mac is in Ask
 and a model could judge (an agent-runtime provider alone can't), the card
@@ -267,8 +300,8 @@ Switching doesn't answer the card on screen; it still needs your answer. Allow o
 one short sentence, at most once a week for that class. Decisions on a
 Bot-message turn still count, but do not send or consume that hint because the
 reply goes to another Bot. Expiry and automatic
-answers do not count as your approvals or denials. A denial withholds an
-offer for 14 days. Transport retries and recovery do not count a choice twice.
+answers do not count as your approvals or denials. A denial withholds the
+repeat note, Switch to Auto and the hint for 14 days; Always allow stays on the card. Transport retries and recovery do not count a choice twice.
 
 Remembered entries follow current access, rules, routine behavior and approved
 plan coverage. They apply to eligible calls on every turn kind, but never
@@ -372,7 +405,7 @@ reach cards, the Bot's own computer or browser, routines or subagents.
   the Bot's own screen: on the Mac its Take control opens the Bot's browser
   or its computer (never the person's own browser), and on a phone
   (a device holding `bot:handoff-on-mac`) Finish on your Mac opens it there.
-  The Mac's Bot panel then shows that browser tab or the Computer tab, once
+  The Mac's Bot panel then shows that browser tab or the Computer view, once
   per card and without moving keyboard focus. A browser step that names no
   page holds the tab the Bot is on, as it is; with no tab open, only the
   chat comes forward.

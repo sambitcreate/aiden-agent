@@ -4,9 +4,9 @@ import {
   Blocks,
   Bot,
   CalendarClock,
+  Repeat,
   ChartBar,
   ChartColumn,
-  ChartScatter,
   Command,
   Eye,
   FileDiff,
@@ -15,9 +15,10 @@ import {
   GitBranch,
   Globe2,
   LayoutDashboard,
-  Lightbulb,
   ListTodo,
   MessageSquare,
+  MessagesSquare,
+  MessageSquarePlus,
   Mic2,
   Monitor,
   MousePointer2,
@@ -26,6 +27,7 @@ import {
   Send,
   Settings2,
   ShieldCheck,
+  SlidersHorizontal,
   Smartphone,
   SquareTerminal,
   UsersRound,
@@ -88,9 +90,9 @@ export const onboardingFeatures: OnboardingFeature[] = [
   {
     id: "subagents",
     group: "create",
-    title: "Native Subagents",
+    title: "Helpers",
     description:
-      "Delegate research, plans, reviews, or coding to a child agent. Implementer writes and commands follow your workspace permission.",
+      "Delegate research, plans, reviews, or coding to a helper. Each helper has its own chat you can open and follow. Helper edits and commands follow your workspace permission.",
     icon: UsersRound,
     size: "standard",
   },
@@ -99,7 +101,7 @@ export const onboardingFeatures: OnboardingFeature[] = [
     group: "create",
     title: "Browser & Annotations",
     description:
-      "Browse beside your chat, select page elements as context, and let Aiden use the same tabs. Browser profiles keep their own local sign-ins; Incognito is temporary. Manage agent access in Browser settings.",
+      "Browse beside your chat, grab React or DOM components directly into the composer as inspectable context chips, annotate pages, and let Aiden use the same tabs. Browser profiles keep their own local sign-ins; Incognito is temporary. Manage agent access in Browser settings.",
     icon: Globe2,
     size: "standard",
   },
@@ -191,21 +193,13 @@ export const onboardingFeatures: OnboardingFeature[] = [
     size: "standard",
   },
   {
-    id: "modelPad",
+    id: "agentSlider",
     group: "extend",
-    title: "Personal Model Pad",
+    title: "Agent Slider",
     description:
-      "Arrange favorite models on your own map; an optional benchmark-only OpenRouter key never imports its model catalog. Live catalog checks happen only when you choose provider setup or Update model catalogs; ordinary browsing stays offline.",
-    icon: ChartScatter,
+      "Slide between the models and reasoning efforts you choose, right in the composer, and follow thinking as it streams. Set its 3 to 7 stops, configured custom models included, in Settings → Agent Slider. Live catalog checks happen only when you choose provider setup or Update model catalogs; ordinary browsing stays offline.",
+    icon: SlidersHorizontal,
     size: "tall",
-  },
-  {
-    id: "thinking",
-    group: "extend",
-    title: "Thinking Controls",
-    description: "Tune reasoning effort, including configured custom models, and follow thinking as it streams.",
-    icon: Lightbulb,
-    size: "standard",
   },
   {
     id: "vision",
@@ -255,7 +249,7 @@ export const onboardingFeatures: OnboardingFeature[] = [
     group: "control",
     title: "Aiden Live",
     description:
-      "Talk to Aiden from a floating ribbon above your chat, pick its voice and speed, approve each app action, and say goodbye when you’re done. Live can move through Aiden's screens, read and send to the open chat, and take allow or deny out loud for approvals; you can turn each off in Settings.",
+      "Press the waveform where Send sits to talk to Aiden. A floating ribbon above your chat lets you pick its voice and speed and approve each app action; say goodbye when you’re done. Live can move through Aiden's screens, read and send to the open chat, and take allow or deny out loud for approvals; you can turn each off in Settings.",
     icon: AudioWaveform,
     size: "hero",
   },
@@ -264,7 +258,7 @@ export const onboardingFeatures: OnboardingFeature[] = [
     group: "control",
     title: "Meet your Bots",
     description:
-      "Your first Bot asks what you need and sets itself up. Bots remember, ask each other for help, run routines, and hand steps back to you. Approve a whole plan in Aiden Agent or on your phone, follow its checklist, or stop it. Approval covers only listed actions within the Bot's access and limits, for this run and up to 60 minutes.",
+      "Your first Bot asks what you need and sets itself up. Bots remember, ask each other for help, start chats in the workspaces you allow, run routines, hand steps back to you, and shrink into floating bubbles. Approve a whole plan in Aiden Agent or on your phone, follow its checklist, or stop it. Approval covers only listed actions within the Bot's access and limits, for this run and up to 60 minutes.",
     icon: Bot,
     size: "standard",
   },
@@ -273,7 +267,7 @@ export const onboardingFeatures: OnboardingFeature[] = [
     group: "control",
     title: "Bot computers",
     description:
-      "Give a Bot its own macOS virtual machine, apart from your Mac. Watch it work in the Bot's Computer tab and take over anytime. Set it up in Settings → Computers & VMs → Bot computers; nothing downloads until you choose Set up.",
+      "Give a Bot its own macOS virtual machine, apart from your Mac. Watch it work in the Bot's Computer view and take over anytime. Set it up in Settings → Computers & VMs → Bot computers; nothing downloads until you choose Set up.",
     icon: Monitor,
     size: "standard",
   },
@@ -314,8 +308,26 @@ export const onboardingFeatures: OnboardingFeature[] = [
     group: "control",
     title: "Scheduled Automations",
     description:
-      "Ask Aiden in any chat to schedule recurring work, review its unattended access, then run, change, or pause it anytime.",
+      "Ask Aiden in any chat to schedule recurring work, review its unattended access, then run, change, or pause it anytime. A task made in a chat posts each result there, and Aiden can check back in a chat later.",
     icon: CalendarClock,
+    size: "tall",
+  },
+  {
+    id: "keepGoing",
+    group: "control",
+    title: "Keep Going Until Done",
+    description:
+      "Give a chat a goal with /goal, or /until npm test, and Aiden keeps working in new rounds until it is done or needs you, with a bar to pause or clear it. Aiden can suggest a goal too; only your Start begins one.",
+    icon: Repeat,
+    size: "standard",
+  },
+  {
+    id: "chatsRunChats",
+    group: "control",
+    title: "Chats that run chats",
+    description:
+      "Ask a chat to split up a job: it starts other chats, in this workspace or their own worktrees, and hears back as each finishes. Their approvals still come to you, and Stop all ends the ones you haven't taken over.",
+    icon: MessagesSquare,
     size: "tall",
   },
   {
@@ -325,6 +337,15 @@ export const onboardingFeatures: OnboardingFeature[] = [
     description: (computer) =>
       `Speak in the composer or dictate system-wide. Tap, hold, or both, and teach Aiden your names and terms in Voice & Speech settings. On-device models keep audio on this ${computer}, and on Apple silicon your words appear as you speak. Or explicitly connect cloud transcription and review what it can access.`,
     icon: Mic2,
+    size: "standard",
+  },
+  {
+    id: "quickChat",
+    group: "control",
+    title: "Floating Quick Chat",
+    description:
+      "Summon Aiden from any app with a global hotkey. Start in a Temporary chat, read the reply in a floating mini-modal, attach it to a workspace later, or expand straight into Aiden without interrupting a live stream.",
+    icon: MessageSquarePlus,
     size: "standard",
   },
   {

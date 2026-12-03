@@ -1,8 +1,7 @@
-// The gate's tool classes (docs/plans/bot-ux-simplification.md §3.2): fixed
-// sets in code, never settings.
+// The gate's tool classes: fixed sets in code, never settings.
 //
 //   Exempt         a Bot's own things: never asks
-//   Mac            shell, file changes, Computer Use: first use asks in every mode
+//   Mac            shell, file changes, Computer Use: first use needs a grant
 //   Consequential  changes or sends something: judged in Auto, asked in Ask
 //   Explicit-only  asks once in every mode, never judged, never remembered
 //   Held           never applied by the agent (hook proposals, access or rule
@@ -49,7 +48,9 @@ export const BOT_EXEMPT_TOOL_NAMES: ReadonlySet<string> = new Set([
  * (it may have read anything), a pull request's comments, and codemode (it
  * calls connectors). Shell output and the person's workspace files are their
  * own project and do not taint; a command that fetches runs only on the
- * person's shell grant.
+ * person's shell grant. `child_chats` is not here: only a call that returns
+ * the words of a started chat whose run held outside content taints, and its
+ * result says so (`toolResultSaysOutside`).
  */
 const TAINT_SOURCE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "web_fetch",

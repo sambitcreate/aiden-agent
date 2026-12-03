@@ -10,7 +10,7 @@ import { createServer as createNetServer, type Server as NetServer, type Socket 
 import os from "node:os";
 import { peerLanInterfaceAddresses } from "./peer-routes.js";
 import type { Duplex } from "node:stream";
-import { AIDEN_REMOTE_BASE_PATH } from "./aiden-remote-protocol.js";
+import { AIDEN_REMOTE_BASE_PATH, type AidenRemoteProgressCapability } from "./aiden-remote-protocol.js";
 import {
   AidenRemotePairingService,
   type AidenRemoteDesktopPairing,
@@ -28,10 +28,11 @@ import {
 import {
   createAidenRemoteRequestHandler,
   createAidenRemoteUpgradeHandler,
+  progressCapabilitySupported,
   type AidenRemoteRouterDependencies,
 } from "./aiden-remote-router.js";
 import {
-  isAidenRemotePairedDevice,
+  isAidenRemoteLivePairedDevice,
   type AidenRemoteConnectionMode,
   type AidenRemoteStateDocument,
   type AidenRemoteStateRegistry,
@@ -56,7 +57,6 @@ import type { AidenRemoteStreamService } from "./aiden-remote-streams.js";
 import type { AidenRemoteFileService } from "./aiden-remote-files.js";
 import type { AidenRemoteBotFileService } from "./aiden-remote-bot-files.js";
 import type { AidenRemoteGitService } from "./aiden-remote-git.js";
-import type { AidenRemoteScheduleService } from "./aiden-remote-schedules.js";
 import type { AidenRemoteMemorySettingsService } from "./aiden-remote-memory-settings.js";
 import type { AidenRemoteBotService } from "./aiden-remote-bots.js";
 import type { AidenRemoteSpeechService } from "./aiden-remote-speech.js";
@@ -165,8 +165,12 @@ export interface AidenRemoteServiceOptions {
   simulators?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["simulators"];
   /** Host platform for the opt-in `/health?detail=host` descriptor. */
   hostPlatform?: import("./aiden-remote-protocol.js").AidenRemoteHostPlatform;
+  /** Revision 71: `GET /server`'s `host.kind`; `server` for the headless `aiden serve`. */
+  hostKind?: import("./aiden-remote-protocol.js").AidenRemoteServerHostKind;
   /** Bot event routines' links (`POST /hooks/bot-routines/{token}`). */
   botRoutineWebhook?: AidenRemoteRouterDependencies["botRoutineWebhook"];
+  /** Chat tasks' links (`POST /hooks/tasks/{token}`). */
+  taskTriggerWebhook?: AidenRemoteRouterDependencies["taskTriggerWebhook"];
   workspaceApi?: (
     instanceId: string,
   ) =>
@@ -185,7 +189,7 @@ export interface AidenRemoteServiceOptions {
         files?: Pick<AidenRemoteFileService, "list" | "read" | "write">;
         botFiles?: Pick<AidenRemoteBotFileService, "list" | "read" | "write">;
         git?: Pick<AidenRemoteGitService, "review" | "diff" | "branches" | "checkout" | "createBranch" | "commit" | "pushCapability" | "push" | "compare" | "comparisonDiff" | "worktrees" | "createWorktree" | "deleteManagedWorktree">;
-        schedules?: Pick<AidenRemoteScheduleService, "list" | "get" | "create" | "update" | "remove" | "pause" | "resume" | "run" | "runs" | "notifications" | "preview" | "scripts" | "mcpServers" | "settings" | "updateSettings">;
+        schedules?: AidenRemoteRouterDependencies["schedules"];
         appControls?: typeof remoteAppControls;
         providers?: Pick<AidenRemoteProviderService, "create">;
         memorySettings?: Pick<AidenRemoteMemorySettingsService, "get" | "update">;
@@ -193,9 +197,12 @@ export interface AidenRemoteServiceOptions {
         backgroundJobs?: AidenRemoteRouterDependencies["backgroundJobs"];
         usage?: { summary(range: UsageDateRange): Promise<UsageSummary> };
         readAloud?: AidenRemoteTtsService;
+        liveVoice?: AidenRemoteRouterDependencies["liveVoice"];
         speech?: Pick<AidenRemoteSpeechService, "status" | "select" | "startDownload" | "cancelDownload" | "deleteModel" | "transcribe">;
         botSessions?: AidenRemoteRouterDependencies["botSessions"];
         botWatches?: AidenRemoteRouterDependencies["botWatches"];
+        botRecency?: AidenRemoteRouterDependencies["botRecency"];
+        workspaceArtifacts?: AidenRemoteRouterDependencies["workspaceArtifacts"];
         botOpenWork?: AidenRemoteRouterDependencies["botOpenWork"];
         botRoutineModels?: AidenRemoteRouterDependencies["botRoutineModels"];
         botPeers?: AidenRemoteRouterDependencies["botPeers"];
@@ -230,7 +237,7 @@ export interface AidenRemoteServiceOptions {
         files?: Pick<AidenRemoteFileService, "list" | "read" | "write">;
         botFiles?: Pick<AidenRemoteBotFileService, "list" | "read" | "write">;
         git?: Pick<AidenRemoteGitService, "review" | "diff" | "branches" | "checkout" | "createBranch" | "commit" | "pushCapability" | "push" | "compare" | "comparisonDiff" | "worktrees" | "createWorktree" | "deleteManagedWorktree">;
-        schedules?: Pick<AidenRemoteScheduleService, "list" | "get" | "create" | "update" | "remove" | "pause" | "resume" | "run" | "runs" | "notifications" | "preview" | "scripts" | "mcpServers" | "settings" | "updateSettings">;
+        schedules?: AidenRemoteRouterDependencies["schedules"];
         appControls?: typeof remoteAppControls;
         providers?: Pick<AidenRemoteProviderService, "create">;
         memorySettings?: Pick<AidenRemoteMemorySettingsService, "get" | "update">;
@@ -238,9 +245,12 @@ export interface AidenRemoteServiceOptions {
         backgroundJobs?: AidenRemoteRouterDependencies["backgroundJobs"];
         usage?: { summary(range: UsageDateRange): Promise<UsageSummary> };
         readAloud?: AidenRemoteTtsService;
+        liveVoice?: AidenRemoteRouterDependencies["liveVoice"];
         speech?: Pick<AidenRemoteSpeechService, "status" | "select" | "startDownload" | "cancelDownload" | "deleteModel" | "transcribe">;
         botSessions?: AidenRemoteRouterDependencies["botSessions"];
         botWatches?: AidenRemoteRouterDependencies["botWatches"];
+        botRecency?: AidenRemoteRouterDependencies["botRecency"];
+        workspaceArtifacts?: AidenRemoteRouterDependencies["workspaceArtifacts"];
         botOpenWork?: AidenRemoteRouterDependencies["botOpenWork"];
         botRoutineModels?: AidenRemoteRouterDependencies["botRoutineModels"];
         botPeers?: AidenRemoteRouterDependencies["botPeers"];
@@ -597,6 +607,10 @@ export class AidenRemoteService {
       const workspaceApi = await this.options.workspaceApi?.(state.instanceId);
       this.settleRemoteApi = workspaceApi?.settle;
       let pairingRequests: AidenRemotePairingRequestService | null = null;
+      // Pairing grants only the progress capabilities `/server` offers, judged
+      // from the same router dependencies (built below, read at exchange time).
+      const progressSupported = (capability: AidenRemoteProgressCapability) =>
+        progressCapabilitySupported(routerDependencies, capability);
       const pairing = new AidenRemotePairingService(
         state.instanceId,
         this.options.state,
@@ -609,6 +623,7 @@ export class AidenRemoteService {
         this.options.botCapabilitiesSupported,
         // Desktop pairing earns host-wide run authority only where it is served.
         () => Boolean(workspaceApi?.hostFeed && workspaceApi.hostRuns && workspaceApi.chats),
+        progressSupported,
       );
       pairingRequests = this.options.pairingRequestSettings
         ? new AidenRemotePairingRequestService({
@@ -625,6 +640,7 @@ export class AidenRemoteService {
             botCapabilitiesSupported: this.options.botCapabilitiesSupported ?? (() => true),
             hostCapabilitiesSupported: () =>
               Boolean(workspaceApi?.hostFeed && workspaceApi.hostRuns && workspaceApi.chats),
+            progressCapabilitySupported: progressSupported,
             onChanged: () => this.options.notifyPairingRequestsChanged?.(),
             now: this.now,
           })
@@ -643,7 +659,9 @@ export class AidenRemoteService {
         ...(workspaceApi ?? {}),
         ...(this.options.simulators ? { simulators: this.options.simulators } : {}),
         ...(this.options.hostPlatform ? { platform: this.options.hostPlatform } : {}),
+        ...(this.options.hostKind ? { hostKind: this.options.hostKind } : {}),
         ...(this.options.botRoutineWebhook ? { botRoutineWebhook: this.options.botRoutineWebhook } : {}),
+        ...(this.options.taskTriggerWebhook ? { taskTriggerWebhook: this.options.taskTriggerWebhook } : {}),
         connectionMode: () => this.activeState?.connectionMode ?? state.connectionMode,
         peerRoutes: async () => {
           const current = await this.options.state.snapshot();
@@ -704,7 +722,7 @@ export class AidenRemoteService {
       };
 
       const mayMoveFreshProfile = !state.lanPortCommitted
-        && !state.devices.some(isAidenRemotePairedDevice)
+        && !state.devices.some(isAidenRemoteLivePairedDevice)
         && state.tailscaleOwnership === undefined;
       const maySelectAlternatePort = mayMoveFreshProfile
         || options.allowEndpointRelocation === true;
@@ -1291,8 +1309,11 @@ export class AidenRemoteService {
 
   private async beginPairingInternal(transport: "lan" | "tailscale"): Promise<AidenRemoteDesktopPairing> {
     const state = await this.options.state.snapshot();
-    if (!state.enabled || !this.pairing || !this.tlsIdentity) {
+    if (!state.enabled) {
       throw new Error("Enable Aiden Remote before pairing a device.");
+    }
+    if (!this.pairing || !this.tlsIdentity) {
+      throw new Error("Aiden Remote is enabled, but its local service is not running. Check Connection settings before pairing.");
     }
     const { endpoint, serverSpkiSha256 } = await this.transportEndpoint(
       transport,
@@ -1490,7 +1511,7 @@ export class AidenRemoteService {
         const mode = current.connectionMode === "both" ? "both" : transport;
         // Changing a saved transport can strand existing devices. Keep that an
         // explicit advanced operation, rather than silently choosing both.
-        if (mode !== current.connectionMode && (current.devices.some(isAidenRemotePairedDevice) || current.tailscaleOwnership)) {
+        if (mode !== current.connectionMode && (current.devices.some(isAidenRemoteLivePairedDevice) || current.tailscaleOwnership)) {
           throw new Error("This computer already has a saved connection. Use its current method, or review Connection settings before changing it.");
         }
         if (["finishing", "awaiting_scan"].includes(this.pairingStatus()?.state ?? "")) {
@@ -1670,7 +1691,7 @@ export class AidenRemoteService {
         : tailscaleErrorCode
           ? { tailscaleErrorCode }
           : {}),
-      pairedDeviceCount: state.devices.filter(isAidenRemotePairedDevice).length,
+      pairedDeviceCount: state.devices.filter(isAidenRemoteLivePairedDevice).length,
       approvedRootCount: state.approvedRoots.filter((root) => !root.botsOnly).length,
       ...(this.options.pairingRequestSettings
         ? { acceptPairingRequests: await this.loadPairingRequestSetting() }

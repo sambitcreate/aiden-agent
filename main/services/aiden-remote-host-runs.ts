@@ -1,3 +1,5 @@
+import { parseCommandReading } from "../../renderer/shared/command-reading.js";
+import { isRecord } from "../shared/guards.js";
 import type { ServerResponse } from "node:http";
 import { approvalCardAllows, buildApprovalCard, type ApprovalCard } from "../../renderer/shared/approval-card-model.js";
 import {
@@ -171,12 +173,6 @@ function isTerminal(state: AidenRemoteRunState): boolean {
   return state === "done" || state === "failed" || state === "cancelled";
 }
 
-function ownRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
 /**
  * Strip host-only approval facts for observers without `runs:control`. Those
  * observers keep the mobile summary projection; controllers get the details
@@ -184,7 +180,16 @@ function ownRecord(value: unknown): Record<string, unknown> | undefined {
  * holding `schedule:cards` and `schedule:read` (contract revision 39): it adds
  * the display-only `schedule` card to scheduled-task approvals.
  */
-export type RunProjection = "full" | "observer" | "phone" | "phone-schedule" | "phone-cards" | "phone-schedule-cards";
+export type RunProjection =
+  | "full"
+  | "observer"
+  | "phone"
+  | "phone-schedule"
+  | "phone-cards"
+  | "phone-schedule-cards"
+  // Revision 69: a card holder that also reads a shell card's plain words.
+  | "phone-cards-words"
+  | "phone-schedule-cards-words";
 
 function projectPayload(
   type: string,
@@ -193,7 +198,8 @@ function projectPayload(
 ): Record<string, unknown> {
   if (type !== "approval_required") return payload;
   // "Allow in this workspace" is answered only on the host, for every reader.
-  const { scopes: hostScopes, ...rest } = payload;
+  // A command's plain words reach a reader only inside its card.
+  const { scopes: hostScopes, reading: _reading, ...rest } = payload;
   const offered = remoteOfferedScopes(hostScopes);
   const remote: Record<string, unknown> = offered ? { ...rest, scopes: offered } : rest;
   if (projection === "full") return remote;
@@ -201,7 +207,7 @@ function projectPayload(
   if (projection === "observer") return scopes === undefined ? summary : { ...summary, scopes };
   // The phone projection matches the phone's own stream approvals: a summary,
   // whether it may allow from the phone, and allow scopes only when it may.
-  const card = projection.endsWith("-cards") ? runApprovalCard(payload) : undefined;
+  const card = projection.includes("-cards") ? runApprovalCard(payload, projection.endsWith("-words")) : undefined;
   const canAllow = card ? approvalCardAllows(card) : phoneMayAllow(payload);
   // A card holder is offered exactly the scopes its card's buttons offer.
   const cardScopes = card && Array.isArray(scopes)
@@ -222,9 +228,11 @@ function projectPayload(
  * journaled payload with the one card model. Details too large to journal
  * leave a deny-only card.
  */
-function runApprovalCard(payload: Record<string, unknown>): ApprovalCard {
+function runApprovalCard(payload: Record<string, unknown>, plainWords = false): ApprovalCard {
   const offered = remoteOfferedScopes(payload.scopes);
+  const reading = plainWords ? parseCommandReading(payload.reading) : undefined;
   return buildApprovalCard({
+    ...(reading ? { reading, plainWords: true } : {}),
     toolName: typeof payload.toolName === "string" ? payload.toolName : "tool",
     summary: typeof payload.summary === "string" ? payload.summary : "",
     canAllow: payload.canAllow !== false,
@@ -239,7 +247,10 @@ export function runProjectionForDevice(device: AidenRemoteHostRunDevice): RunPro
   if (isPhoneRunDevice(device)) {
     const schedule = device.capabilities.has("schedule:cards") && device.capabilities.has("schedule:read");
     const cards = device.capabilities.has("approval:cards");
-    return schedule ? (cards ? "phone-schedule-cards" : "phone-schedule") : cards ? "phone-cards" : "phone";
+    const words = cards && device.capabilities.has("approval:plain-words");
+    return schedule
+      ? (words ? "phone-schedule-cards-words" : cards ? "phone-schedule-cards" : "phone-schedule")
+      : words ? "phone-cards-words" : cards ? "phone-cards" : "phone";
   }
   return device.capabilities.has("runs:control") ? "full" : "observer";
 }
@@ -331,7 +342,7 @@ export function hostRunEndedEvent(summary: HostRunSummary): AidenRemoteRunEvent 
  */
 function phoneMayAllow(payload: Record<string, unknown>): boolean {
   if (payload.detailsOmitted === true) return false;
-  const details = ownRecord(payload.details);
+  const details = isRecord(payload.details) ? payload.details : undefined;
   return (
     details === undefined ||
     details.kind === "scheduled-task" ||
@@ -371,7 +382,7 @@ function requireInformedAllow(payload: Record<string, unknown>, scope: ToolAppro
 }
 
 function parseRunApproval(value: unknown): { decision: "allow" | "deny"; scope?: ToolApprovalScope } {
-  const record = ownRecord(value);
+  const record = isRecord(value) ? value : undefined;
   const scope = record && "scope" in record ? parseRemoteToolApprovalScope(record.scope) : undefined;
   if (
     !record ||
@@ -385,7 +396,7 @@ function parseRunApproval(value: unknown): { decision: "allow" | "deny"; scope?:
 }
 
 function parseRunInput(value: unknown): { mode: AidenRemoteRunInputMode; text: string } {
-  const record = ownRecord(value);
+  const record = isRecord(value) ? value : undefined;
   if (
     !record ||
     Object.keys(record).some((key) => key !== "mode" && key !== "text") ||
@@ -637,7 +648,7 @@ export class AidenRemoteHostRunService {
     key: string,
     access: AidenRemoteRunChatAccess,
   ): Promise<AidenRemoteRunQuestionResult> {
-    const record = ownRecord(body);
+    const record = isRecord(body) ? body : undefined;
     if (
       !record ||
       Object.keys(record).some((name) => name !== "cancelled" && name !== "answers") ||

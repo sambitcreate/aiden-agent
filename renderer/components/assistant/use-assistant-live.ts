@@ -22,8 +22,9 @@ import {
 import type {
   AssistantLiveRendererEvent,
   AssistantLiveSnapshot,
+  LiveDisplaySources,
+  LiveDisplaySourceSummary,
 } from "../../shared/assistant-live";
-import { assistantLiveVoiceApprovalDecision } from "./assistant-live-voice-approval";
 import { liveSessionBus } from "../../lib/live-session-bus";
 import { LIVE_UNTRUSTED_VOICE_START, LiveSpeechOnsets } from "../../lib/live-speech-onsets";
 import { LiveTimeStretcher } from "../../lib/live-time-stretch";
@@ -36,14 +37,10 @@ export interface AssistantLiveCaption {
   text: string;
 }
 
-export interface AssistantLiveVoiceApprovalReceipt {
-  id: number;
-  text: string;
-}
-
 export interface AssistantLiveController {
   visible: boolean;
   available: boolean;
+  availabilityChecked?: boolean;
   availabilityDetail: string;
   active: boolean;
   setupOpen: boolean;
@@ -59,14 +56,13 @@ export interface AssistantLiveController {
   model: string | null;
   state: AssistantLiveSnapshot["state"];
   captions: readonly AssistantLiveCaption[];
-  voiceApprovalReceipts: readonly AssistantLiveVoiceApprovalReceipt[];
-  latestVoiceApprovalReceiptId(): number;
-  retainVoiceApprovalReceiptsAfter(receiptId: number | null): void;
   error: string | null;
   reconnectRequired: boolean;
   startBlockedReason: string | null;
   computerUseEnabled: boolean;
   computerUseActing: boolean;
+  /** False where Computer Use doesn't exist (Linux), so setup leaves its row out. */
+  computerUseOffered: boolean;
   computerUseReady: boolean;
   computerUseBusy: boolean;
   computerUseDetail: string;
@@ -77,6 +73,10 @@ export interface AssistantLiveController {
   screenActive: boolean;
   screenBusy: boolean;
   screenError: string | null;
+  /** Screens and windows to pick from while Aiden's own Linux picker is open, else null. */
+  screenSourceChoices: readonly LiveDisplaySourceSummary[] | null;
+  /** Answers the open picker with a source id, or null to cancel. */
+  pickScreenSource(sourceId: string | null): void;
   setupComplete: boolean;
   setSetupOpen(open: boolean): void;
   setMicrophone(enabled: boolean): void;
@@ -122,7 +122,17 @@ export function assistantLiveAvailabilityDetail(snapshot: AssistantLiveSnapshot)
   }
 }
 
-function normalizeMicrophonePermission(status: string): AssistantLiveMicrophonePermission {
+/**
+ * Linux has no system-wide microphone permission for an app to read, so main
+ * reports "unknown" there. That is not a failed check: Live counts the
+ * microphone as ready, and a missing or busy input still fails at Start with
+ * its own error.
+ */
+export function normalizeMicrophonePermission(
+  status: string,
+  platform?: string | null,
+): AssistantLiveMicrophonePermission {
+  if (platform === "linux" && status === "unknown") return "granted";
   return ["granted", "not-determined", "denied", "restricted"].includes(status)
     ? (status as AssistantLiveMicrophonePermission)
     : "unavailable";
@@ -137,7 +147,9 @@ export function assistantLiveMicrophonePermissionDetail(
       case "checking":
         return "Checking microphone permission…";
       case "granted":
-        return "Microphone permission is allowed.";
+        return platform === "linux"
+          ? "Linux doesn’t ask apps for microphone permission. Aiden listens only while Live runs."
+          : "Microphone permission is allowed.";
       case "not-determined":
         return "Microphone permission has not been requested. You may be asked after you choose Start.";
       case "denied":
@@ -444,7 +456,9 @@ interface AssistantLiveApi {
   }): Promise<AssistantLiveSnapshot>;
   stop(): Promise<AssistantLiveSnapshot>;
   sendAudio(sessionId: string, pcm: Uint8Array): Promise<boolean>;
-  bindDisplay?(): Promise<string | null>;
+  /** Linux: what Choose… shows before capture (Aiden's list or the desktop portal). */
+  displaySources?(): Promise<LiveDisplaySources>;
+  bindDisplay?(sourceId?: string): Promise<string | null>;
   releaseDisplay?(bindingId: string): Promise<boolean>;
   sendFrame?(sessionId: string, frame: Uint8Array): Promise<boolean>;
   toolResult?(sessionId: string, requestId: string, response: Record<string, unknown>): Promise<boolean>;
@@ -652,20 +666,16 @@ export function useAssistantLiveWithDependencies(
   const playerRef = React.useRef<PcmPlayer | null>(null);
   if (!playerRef.current) playerRef.current = dependencies.createPlayer();
   const captionId = React.useRef(0);
-  const voiceApprovalReceiptId = React.useRef(0);
-  const voiceApprovalReceiptRetentionFloor = React.useRef<number | null>(null);
   // Google transcribes the user's speech in pieces ("Don't", " allow", " this").
   // Pieces join into one utterance that is published once, when the user's turn
-  // ends, so a fixed phrase is matched against everything that was said. The
-  // receipt id is taken at the first piece, so an approval shown mid-sentence
-  // still fences words that started before it.
+  // ends, so a fixed phrase is matched against everything that was said.
   //
   // Live's output ends the user's turn only when Live was quiet as the user
   // began. Speech that talks over a reply is followed by that reply's
   // leftovers (a late caption, a last chunk, its turn end), so such an
   // utterance ends only on Google's finished mark or the quiet timer.
   const pendingUtterance = React.useRef<
-    { receiptId: number; startedAt: number; text: string; overReply: boolean } | null
+    { startedAt: number; text: string; overReply: boolean } | null
   >(null);
   /** Bus start mark of the utterance under way, taken on its first input caption, interim or final. */
   const utteranceStartedAt = React.useRef<number | null>(null);
@@ -680,19 +690,22 @@ export function useAssistantLiveWithDependencies(
   /** Whether Live's latest reply is still producing output, including a reply the user cut off. */
   const liveReplyOpen = React.useRef(false);
   const utteranceQuietTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latestVoiceApprovalReceiptId = React.useCallback(
-    () => voiceApprovalReceiptId.current,
-    [],
-  );
-  const retainVoiceApprovalReceiptsAfter = React.useCallback((receiptId: number | null) => {
-    voiceApprovalReceiptRetentionFloor.current = receiptId;
-  }, []);
   const computerUseGeneration = React.useRef(0);
   const [snapshot, setSnapshot] = React.useState<AssistantLiveSnapshot>({
     available: false,
     reason: "live_model_unverified",
     state: "idle",
   });
+  const [availabilityCheckedFor, setAvailabilityCheckedFor] = React.useState<{
+    api: AssistantLiveApi;
+    token: number | undefined;
+  } | null>(null);
+  const availabilityChecked =
+    !dependencies.geminiLive ||
+    (dependencies.availabilityRefreshReady !== false &&
+      availabilityCheckedFor !== null &&
+      availabilityCheckedFor.api === dependencies.api &&
+      Object.is(availabilityCheckedFor.token, dependencies.availabilityRefreshToken));
   const liveApi = dependencies.api;
   const busSessionId = activeSnapshot(snapshot) ? (snapshot.sessionId ?? null) : null;
   React.useEffect(() => {
@@ -727,9 +740,6 @@ export function useAssistantLiveWithDependencies(
     React.useState<AssistantLiveMicrophonePermission>("checking");
   const [busy, setBusy] = React.useState(false);
   const [captions, setCaptions] = React.useState<AssistantLiveCaption[]>([]);
-  const [voiceApprovalReceipts, setVoiceApprovalReceipts] = React.useState<
-    AssistantLiveVoiceApprovalReceipt[]
-  >([]);
   const [error, setError] = React.useState<string | null>(null);
   const [reconnectRequired, setReconnectRequired] = React.useState(false);
   const [computerUseStatus, setComputerUseStatus] = React.useState<ComputerUseStatus | null>(null);
@@ -760,6 +770,15 @@ export function useAssistantLiveWithDependencies(
   const [screenActive, setScreenActive] = React.useState(false);
   const [screenBusy, setScreenBusy] = React.useState(false);
   const [screenError, setScreenError] = React.useState<string | null>(null);
+  const [screenSourceChoices, setScreenSourceChoices] =
+    React.useState<readonly LiveDisplaySourceSummary[] | null>(null);
+  const screenPickResolver = React.useRef<((sourceId: string | null) => void) | null>(null);
+  const pickScreenSource = React.useCallback((sourceId: string | null) => {
+    const resolve = screenPickResolver.current;
+    screenPickResolver.current = null;
+    if (mounted.current) setScreenSourceChoices(null);
+    resolve?.(sourceId);
+  }, []);
 
   const active = Boolean(sessionRef.current) && activeSnapshot(snapshot);
 
@@ -783,6 +802,11 @@ export function useAssistantLiveWithDependencies(
 
   const releaseDisplayAuthority = React.useCallback(() => {
     screenPickerGeneration.current += 1;
+    // An open Linux picker is answered as cancelled.
+    const resolvePick = screenPickResolver.current;
+    screenPickResolver.current = null;
+    resolvePick?.(null);
+    if (mounted.current) setScreenSourceChoices(null);
     const bindingId = screenBindingRef.current;
     screenBindingRef.current = null;
     if (mounted.current) setScreenBusy(false);
@@ -834,23 +858,6 @@ export function useAssistantLiveWithDependencies(
     if (!pending || !mounted.current) return;
     speechOnsets.retireFinished();
     liveSessionBus.publishVoiceInput(pending.text, pending.startedAt);
-    const receipt = { id: pending.receiptId, text: pending.text };
-    setVoiceApprovalReceipts((current) => {
-      const next = [...current, receipt];
-      const floor = voiceApprovalReceiptRetentionFloor.current;
-      const protectedReceipt =
-        floor === null
-          ? undefined
-          : next.find(
-              (candidate) =>
-                candidate.id > floor &&
-                assistantLiveVoiceApprovalDecision(candidate.text) !== null,
-            );
-      const tail = next.slice(protectedReceipt ? -255 : -256);
-      return protectedReceipt && !tail.some((candidate) => candidate.id === protectedReceipt.id)
-        ? [protectedReceipt, ...tail]
-        : tail;
-    });
   }, [discardUtterance, speechOnsets]);
 
   const continueUtterance = React.useCallback(
@@ -859,7 +866,6 @@ export function useAssistantLiveWithDependencies(
       const text = joinAssistantLiveCaptionFragments(pending?.text ?? "", fragment);
       if (!text) return;
       pendingUtterance.current = {
-        receiptId: pending?.receiptId ?? ++voiceApprovalReceiptId.current,
         startedAt: pending?.startedAt ?? utteranceStartedAt.current ?? LIVE_UNTRUSTED_VOICE_START,
         text,
         overReply: pending ? pending.overReply : liveReplyOpen.current,
@@ -886,7 +892,6 @@ export function useAssistantLiveWithDependencies(
           discardUtterance();
           liveReplyOpen.current = false;
           setCaptions([]);
-          setVoiceApprovalReceipts([]);
           setComputerUseActing(false);
           if (event.snapshot.state !== "closed") {
             setReconnectRequired(true);
@@ -930,12 +935,9 @@ export function useAssistantLiveWithDependencies(
         playerRef.current?.flush();
         setCaptions(sealAssistantLiveCaption);
       } else if (event.type === "caption") {
-        // The receipt id is assigned synchronously at IPC delivery time. React may defer
-        // the caption render, but an immediately following approval notification must
-        // still fence every utterance that began before the prompt.
-        // The bus start mark likewise, taken from when the microphone first
-        // heard this speech: speech begun before an approval armed stays
-        // before its fence however late its caption arrives or ends.
+        // The bus start mark is taken synchronously at IPC delivery time from when
+        // the microphone first heard this speech: speech begun before an approval
+        // armed stays before its fence however late its caption arrives or ends.
         if (event.direction === "input") speechOnsets.heard();
         if (event.direction === "input" && utteranceStartedAt.current === null) {
           // No onset in reach (speech too quiet to measure, or its caption came
@@ -963,7 +965,6 @@ export function useAssistantLiveWithDependencies(
         sessionRef.current = null;
         discardUtterance();
         setCaptions([]);
-        setVoiceApprovalReceipts([]);
         setReconnectRequired(true);
         setError((current) => current ?? "Live disconnected. Nothing restarted automatically.");
         setSnapshot((current) => ({
@@ -1004,20 +1005,31 @@ export function useAssistantLiveWithDependencies(
 
   React.useEffect(() => {
     const generation = ++availabilityGeneration.current;
-    if (!dependencies.geminiLive || dependencies.availabilityRefreshReady === false)
+    if (!dependencies.geminiLive) {
+      setAvailabilityCheckedFor(null);
       return () => undefined;
+    }
+    setAvailabilityCheckedFor(null);
+    if (dependencies.availabilityRefreshReady === false) return () => undefined;
+    const settledFor = {
+      api: dependencies.api,
+      token: dependencies.availabilityRefreshToken,
+    };
     void dependencies.api
       .status()
       .then((next) => {
-        if (
-          mounted.current &&
-          !operationInFlight.current &&
-          availabilityGeneration.current === generation
-        ) {
-          setSnapshot(next);
+        if (mounted.current && availabilityGeneration.current === generation) {
+          if (!operationInFlight.current) {
+            setSnapshot(next);
+          }
+          setAvailabilityCheckedFor(settledFor);
         }
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (mounted.current && availabilityGeneration.current === generation) {
+          setAvailabilityCheckedFor(settledFor);
+        }
+      });
     return () => {
       availabilityGeneration.current += 1;
     };
@@ -1035,7 +1047,7 @@ export function useAssistantLiveWithDependencies(
     void dependencies.getMicrophoneStatus().then(
       (status) => {
         if (!cancelled && mounted.current) {
-          setMicrophonePermission(normalizeMicrophonePermission(status));
+          setMicrophonePermission(normalizeMicrophonePermission(status, dependencies.platform));
         }
       },
       () => {
@@ -1045,7 +1057,7 @@ export function useAssistantLiveWithDependencies(
     return () => {
       cancelled = true;
     };
-  }, [dependencies.geminiLive, dependencies.getMicrophoneStatus]);
+  }, [dependencies.geminiLive, dependencies.getMicrophoneStatus, dependencies.platform]);
 
   React.useEffect(() => {
     const generation = ++computerUseGeneration.current;
@@ -1153,7 +1165,25 @@ export function useAssistantLiveWithDependencies(
     setScreenError(null);
     let bindingId: string | null = null;
     try {
-      bindingId = await dependencies.api.bindDisplay();
+      // On Linux under X11 the person picks from Aiden's own list first; under
+      // Wayland the desktop's portal picks during capture; macOS lists nothing.
+      let sourceId: string | null = null;
+      const listing = (await dependencies.api.displaySources?.()) ?? { mode: "unavailable" as const };
+      if (!mounted.current || screenPickerGeneration.current !== generation) return;
+      if (listing.mode === "list") {
+        if (listing.sources.length === 0) {
+          throw new Error("Aiden couldn’t find a screen or window to share.");
+        }
+        screenPickResolver.current?.(null);
+        sourceId = await new Promise<string | null>((resolve) => {
+          screenPickResolver.current = resolve;
+          setScreenSourceChoices(listing.sources);
+        });
+        if (!mounted.current || screenPickerGeneration.current !== generation) return;
+        // Cancelling Aiden's picker keeps any previously chosen source.
+        if (!sourceId || !listing.sources.some((source) => source.id === sourceId)) return;
+      }
+      bindingId = await dependencies.api.bindDisplay(sourceId ?? undefined);
       if (!bindingId) {
         throw new Error("Screen sharing is unavailable for this window.");
       }
@@ -1205,7 +1235,9 @@ export function useAssistantLiveWithDependencies(
         setScreenError(
           name === "AbortError" || name === "NotAllowedError"
             ? null
-            : "Aiden could not open the screen picker. Try again.",
+            : cause instanceof Error && cause.message === "Aiden couldn’t find a screen or window to share."
+              ? cause.message
+              : "Aiden could not open the screen picker. Try again.",
         );
       }
     } finally {
@@ -1339,7 +1371,6 @@ export function useAssistantLiveWithDependencies(
               if (!activeSnapshot(next)) {
                 setCaptions([]);
                 pendingUtterance.current = null;
-                setVoiceApprovalReceipts([]);
               }
               setError(
                 "Microphone capture stopped because audio could not be sent. Start Live again.",
@@ -1456,7 +1487,6 @@ export function useAssistantLiveWithDependencies(
     setCaptions([]);
     pendingUtterance.current = null;
     liveReplyOpen.current = false;
-    setVoiceApprovalReceipts([]);
     setComputerUseActing(false);
     setMicrophoneMuted(false);
     try {
@@ -1557,7 +1587,6 @@ export function useAssistantLiveWithDependencies(
         if (!activeSnapshot(next)) {
           setCaptions([]);
           pendingUtterance.current = null;
-          setVoiceApprovalReceipts([]);
         }
         setError(null);
       }
@@ -1570,7 +1599,6 @@ export function useAssistantLiveWithDependencies(
           if (!activeSnapshot(reconciled)) {
             setCaptions([]);
             pendingUtterance.current = null;
-            setVoiceApprovalReceipts([]);
           }
           setError(
             activeSnapshot(reconciled)
@@ -1628,11 +1656,10 @@ export function useAssistantLiveWithDependencies(
   const availabilityDetail = assistantLiveAvailabilityDetail(snapshot);
   const microphonePermissionReady = ["granted", "not-determined"].includes(microphonePermission);
   const microphonePermissionDetail = assistantLiveMicrophonePermissionDetail(microphonePermission, dependencies.platform);
-  const setupComplete =
-    snapshot.available &&
-    microphonePermission === "granted" &&
-    computerUseStatus?.ready === true &&
-    computerUseEnabled;
+  // Computer Use is an optional extra: without it Live still talks, uses the
+  // open chat and moves through Aiden's own window. Linux never has it.
+  const setupComplete = snapshot.available && microphonePermission === "granted";
+  const computerUseOffered = computerUseStatus?.state !== "unsupported";
   return {
     visible: dependencies.geminiLive,
     available: snapshot.available,
@@ -1650,9 +1677,6 @@ export function useAssistantLiveWithDependencies(
     model: snapshot.model ?? null,
     state: snapshot.state,
     captions,
-    voiceApprovalReceipts,
-    latestVoiceApprovalReceiptId,
-    retainVoiceApprovalReceiptsAfter,
     error,
     reconnectRequired,
     startBlockedReason:
@@ -1664,17 +1688,21 @@ export function useAssistantLiveWithDependencies(
           : null),
     computerUseEnabled,
     computerUseActing,
+    computerUseOffered,
     computerUseReady: computerUseStatus?.ready === true,
     computerUseBusy,
     computerUseDetail: computerUseStatus?.detail ?? "Checking global Computer Use readiness…",
     computerUsePermissions: computerUseStatus?.permissions ?? null,
     computerUseError,
     screenShareAvailable: snapshot.screenShareAllowed === true,
+    screenSourceChoices,
+    pickScreenSource,
     screenSourceLabel,
     screenActive,
     screenBusy,
     screenError,
     setupComplete,
+    availabilityChecked,
     setSetupOpen,
     setMicrophone,
     setMicrophoneMuted,

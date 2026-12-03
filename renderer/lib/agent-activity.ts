@@ -1,7 +1,9 @@
 import type { ActivityMark } from "../shared/activity-marks";
+import type { AgentToolStep } from "../shared/generation-timeline";
 import { RENDER_ARTIFACT_TOOL_NAME, RENDER_UI_TOOL_NAME } from "../shared/generative-ui";
 import { usageLimitWaitLabel, type UsageLimitWaitView } from "../shared/usage-limits";
 import { modelCallRetryLabel, type ModelCallRetryView } from "../shared/model-call-retry";
+import type { AssistantPresentationRow } from "./assistant-message-presentation";
 
 export interface ToolActivity {
   state: "running" | "finished" | "failed" | "blocked";
@@ -99,7 +101,8 @@ export function resolveAgentActivity({
   }
 
   if (pendingApproval) {
-    return { phase: "waiting", label: "Waiting for approval", mark: "glance" };
+    // The same words the helpers use when they wait on the person.
+    return { phase: "waiting", label: "Waiting on you", mark: "glance" };
   }
 
   if (usageLimitWait && (isStarting || streamingText !== null)) {
@@ -133,6 +136,43 @@ export function resolveAgentActivity({
   return textStreaming && streamingText.length > 0
     ? { phase: "responding", label: "Responding…", mark: "compose" }
     : { phase: "thinking", label: "Thinking", mark: "tri-step" };
+}
+
+/**
+ * Derive which live phases are already owned by the final chronological
+ * transcript row. Parallel tool calls at one offset share an activity row in
+ * start order, so an earlier pending or running call stays live even after a
+ * later sibling finishes.
+ */
+export function livePresentationActivityVisibility(
+  rows: readonly AssistantPresentationRow[] | null | undefined,
+): AgentActivityVisibility {
+  const lastRow = rows?.[rows.length - 1];
+  if (!lastRow) {
+    return { reasoningVisible: false, visualizingVisible: false, toolVisible: false };
+  }
+  if (lastRow.kind === "reasoning") {
+    return {
+      reasoningVisible: lastRow.step.finishedAt === undefined,
+      visualizingVisible: false,
+      toolVisible: false,
+    };
+  }
+  if (lastRow.kind === "activity") {
+    const liveTools = lastRow.steps.filter(
+      (step): step is AgentToolStep =>
+        step.kind === "tool" && (step.status === "pending" || step.status === "running"),
+    );
+    return {
+      reasoningVisible: false,
+      visualizingVisible: liveTools.some(
+        (step) =>
+          step.toolName === RENDER_ARTIFACT_TOOL_NAME || step.toolName === RENDER_UI_TOOL_NAME,
+      ),
+      toolVisible: liveTools.length > 0,
+    };
+  }
+  return { reasoningVisible: false, visualizingVisible: false, toolVisible: false };
 }
 
 /** Let transcript-owned phase cards replace the generic activity row exactly once. */

@@ -25,9 +25,10 @@ struct AidenHostInboxSnapshot: Equatable, Sendable {
 /// exist, so a Bot is listed only while it needs the person, and shown in the
 /// accessory while it runs.
 enum AidenBotAttention {
-    /// Open "Needs you" cards, or a session that stopped and waits on the person.
+    /// Open "Needs you" cards, a wait the Mac reports (revision 68: an approval,
+    /// a question or a hand-off), or a session that stopped and waits on the person.
     static func needsYou(_ bot: AidenBotSummary) -> Bool {
-        (bot.issueCount ?? 0) > 0 || bot.sessionState == .interrupted || bot.sessionState == .needsModel
+        (bot.issueCount ?? 0) > 0 || bot.needsYou || bot.sessionState == .interrupted || bot.sessionState == .needsModel
     }
 
     static func isRunning(_ bot: AidenBotSummary) -> Bool {
@@ -39,6 +40,8 @@ enum AidenBotAttention {
         if let issues = bot.issueCount, issues > 0 {
             return issues == 1 ? String(localized: "1 thing needs you") : String(localized: "\(issues) things need you")
         }
+        // Before Working: a running turn that waits on the person is waiting, not working.
+        if bot.needsYou { return String(localized: "Waiting for you") }
         switch bot.sessionState {
         case .interrupted: return String(localized: "Interrupted")
         case .needsModel: return String(localized: "Needs an AI model")
@@ -99,9 +102,14 @@ struct AidenUnifiedInbox: Equatable {
     /// these; the lists do not.
     var running: [AidenUnifiedInboxRow] = []
     var earlierOverflow = 0
+    /// Chats marked Done with nothing newer since, newest first, capped at
+    /// `AidenInbox.earlierLimit`. Only the Inbox's Done segment lists them.
+    var done: [AidenUnifiedInboxRow] = []
     /// Rows that need the person on online, visible machines. Ignores the
     /// machine filter and the search text.
     var needsYouCount = 0
+    /// A listed machine takes Done, so the Done segment has something to list.
+    var supportsTriage = false
 
     /// A machine that is blocked, or hidden from the Inbox, contributes
     /// nothing, whatever the filter says. A duplicate snapshot of one
@@ -125,8 +133,10 @@ struct AidenUnifiedInbox: Equatable {
         var updates: [Entry] = []
         var earlier: [Entry] = []
         var running: [Entry] = []
+        var done: [Entry] = []
         var seenHosts = Set<HostKey>()
         var seenRows = Set<AidenHostObjectID>()
+        var seenDone = Set<AidenHostObjectID>()
 
         for snapshot in snapshots {
             guard !snapshot.isBlocked, !hiddenMachines.contains(snapshot.instanceId) else { continue }
@@ -163,35 +173,50 @@ struct AidenUnifiedInbox: Equatable {
                 inbox.needsYouCount += botsNeedingYou.count
             }
             guard listed else { continue }
+            if snapshot.supportsTriage { inbox.supportsTriage = true }
 
             func entries(_ rows: [AidenInboxProjection.Row], isPinned: Bool = false) -> [Entry] {
                 rows.compactMap { row in
-                    let id = AidenHostObjectID(instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: row.id)
-                    guard seenRows.insert(id).inserted else { return nil }
-                    return Entry(
-                        row: AidenUnifiedInboxRow(
-                            id: id,
-                            content: .chat(row.summary, row.placement),
-                            isOnline: snapshot.isOnline,
-                            isPinned: isPinned,
-                            workspaceName: snapshot.workspaceNames[row.summary.workspaceId],
-                            offer: AidenInbox.rowOffer(
-                                for: row.summary,
-                                isOpen: row.id == openChatID,
-                                now: now,
-                                supportsReadState: snapshot.supportsReadState,
-                                supportsTriage: snapshot.supportsTriage
-                            )
-                        ),
-                        tier: row.placement.tier,
-                        sortAt: row.placement.sortAt
-                    )
+                    entry(row.summary, placement: row.placement, isPinned: isPinned)
                 }
+            }
+            func entry(_ summary: AidenChatSummary, placement: AidenInboxPlacement, isPinned: Bool = false, isDone: Bool = false) -> Entry? {
+                let id = AidenHostObjectID(instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: summary.id)
+                if isDone {
+                    guard seenDone.insert(id).inserted else { return nil }
+                } else {
+                    guard seenRows.insert(id).inserted else { return nil }
+                }
+                return Entry(
+                    row: AidenUnifiedInboxRow(
+                        id: id,
+                        content: .chat(summary, placement),
+                        isOnline: snapshot.isOnline,
+                        isPinned: isPinned,
+                        workspaceName: snapshot.workspaceNames[summary.workspaceId],
+                        offer: AidenInbox.rowOffer(
+                            for: summary,
+                            isOpen: summary.id == openChatID,
+                            now: now,
+                            supportsReadState: snapshot.supportsReadState,
+                            supportsTriage: snapshot.supportsTriage
+                        )
+                    ),
+                    tier: placement.tier,
+                    sortAt: placement.sortAt
+                )
             }
             needsYou += entries(projection.needsYou)
             pinned += entries(projection.pinned, isPinned: true)
             updates += entries(projection.updates)
             earlier += entries(projection.earlier)
+            // Done is its own list: a search also brings Done chats into
+            // Earlier for All, and that mustn't empty the Done segment.
+            done += snapshot.chats.compactMap { summary in
+                guard let doneAt = Self.doneAt(summary, now: now),
+                      !searching || Self.matches(summary, workspaceName: snapshot.workspaceNames[summary.workspaceId], searchText) else { return nil }
+                return entry(summary, placement: .hidden(doneAt), isDone: true)
+            }
             if snapshot.isOnline {
                 running += entries(projection.working)
             } else {
@@ -238,10 +263,12 @@ struct AidenUnifiedInbox: Equatable {
         updates.sort(by: Self.newestFirst)
         earlier.sort(by: Self.newestFirst)
         running.sort(by: Self.oldestFirst)
+        done.sort(by: Self.newestFirst)
 
         inbox.needsYou = needsYou.map(\.row)
         inbox.updates = (pinned + updates).map(\.row)
         inbox.running = running.map(\.row)
+        inbox.done = Array(done.prefix(AidenInbox.earlierLimit)).map(\.row)
         let earlierRows = earlier.map(\.row)
         if searching || showAllEarlier {
             inbox.earlier = earlierRows
@@ -251,6 +278,21 @@ struct AidenUnifiedInbox: Equatable {
             inbox.earlierOverflow = capped.overflow
         }
         return inbox
+    }
+
+    /// When a chat was marked Done, while that holds: it is idle and nothing
+    /// newer has arrived since. Nil for any other chat.
+    static func doneAt(_ summary: AidenChatSummary, now: Date) -> Date? {
+        guard summary.displayRowState == .idle, let doneAt = summary.inbox.doneAt,
+              AidenInbox.triageHold(AidenInbox.Signals(summary: summary, isOpen: false), now: now).done else { return nil }
+        return doneAt
+    }
+
+    /// The same match the Inbox's search uses: the title or the workspace's name.
+    private static func matches(_ summary: AidenChatSummary, workspaceName: String?, _ searchText: String) -> Bool {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return summary.title.localizedCaseInsensitiveContains(query)
+            || (workspaceName?.localizedCaseInsensitiveContains(query) ?? false)
     }
 
     /// One Bot per id, the first listed.
@@ -365,15 +407,16 @@ struct AidenMachineWorkspaceRow: Identifiable, Equatable {
     let workspace: AidenWorkspace
 
     /// What one machine lists: its workspaces with a page of their own, less
-    /// those archived on this device, by name.
+    /// those archived on this device, by name. `archived` lists only those.
     static func rows(
         instanceId: String,
         deviceId: String,
         workspaces: [AidenWorkspace],
+        archived: Bool = false,
         isArchived: (String) -> Bool
     ) -> [Self] {
         AidenNoWorkspace.choices(workspaces)
-            .filter { !isArchived($0.id) }
+            .filter { isArchived($0.id) == archived }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             .map { Self(id: AidenHostObjectID(instanceId: instanceId, deviceId: deviceId, objectId: $0.id), workspace: $0) }
     }

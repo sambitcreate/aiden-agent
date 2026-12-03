@@ -85,6 +85,8 @@ import sbtbiswas.AidenOnTheGo.features.bots.AidenBotDeleter
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotFilesSheet
 import sbtbiswas.AidenOnTheGo.features.bots.aidenBotChatPlaceholder
 import sbtbiswas.AidenOnTheGo.features.bots.aidenBotDeleteAvailable
+import sbtbiswas.AidenOnTheGo.features.bots.aidenBotStreamAvatarTarget
+import sbtbiswas.AidenOnTheGo.features.bots.rememberAidenBotAvatarState
 import sbtbiswas.AidenOnTheGo.features.bots.rememberAidenBotChatIdentity
 import sbtbiswas.AidenOnTheGo.navigation.LocalAidenIsCommittedDestination
 import sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation
@@ -136,6 +138,8 @@ fun AidenChatDetailScreen(
     onNavigateToChat: (String) -> Unit = {},
     onNavigateToBotProfile: (String) -> Unit = {},
     botDeleter: AidenBotDeleter? = null,
+    /** Opens the workspace's Git review; `opensCommit` opens its commit sheet once the review is fresh. */
+    onNavigateToGit: ((workspaceId: String, opensCommit: Boolean) -> Unit)? = null,
     onNavigateBack: () -> Unit
 ) {
     val palette = AidenTheme.palette
@@ -186,6 +190,11 @@ fun AidenChatDetailScreen(
     val pendingApproval by viewModel.pendingApproval.collectAsStateWithLifecycle()
     val answeredApproval by viewModel.answeredApproval.collectAsStateWithLifecycle()
     val isStopping by viewModel.isStopping.collectAsStateWithLifecycle()
+    // isStopping clears once the cancel request returns, often before the turn ends, so the
+    // avatar remembers the stop until the next turn starts and lets the stopped turn end quietly.
+    var stopRequestedThisTurn by remember(chatId) { mutableStateOf(false) }
+    LaunchedEffect(isStopping) { if (isStopping) stopRequestedThisTurn = true }
+    LaunchedEffect(isStreaming) { if (isStreaming && !isStopping) stopRequestedThisTurn = false }
     val isSubmittingRunInput by viewModel.isSubmittingRunInput.collectAsStateWithLifecycle()
     val runInputMode by viewModel.runInputMode.collectAsStateWithLifecycle()
     val runInputReceipt by viewModel.runInputReceipt.collectAsStateWithLifecycle()
@@ -287,6 +296,18 @@ fun AidenChatDetailScreen(
         )
     LaunchedEffect(chatId, chat?.workspaceId, serverInfo?.supportsNewWorktrees, readAloudClient) {
         viewModel.refreshNewWorktreeRepository()
+    }
+    // The run-changes card trusts the workspace list's uncommitted count, which a run
+    // that just settled may have made stale: a tree the list saw clean can hold edits
+    // now. So the list is read again when a run in a folder workspace ends.
+    var wasStreaming by remember(chatId) { mutableStateOf(false) }
+    LaunchedEffect(isStreaming) {
+        val settled = wasStreaming && !isStreaming
+        wasStreaming = isStreaming
+        if (settled && chat?.isBotChat != true &&
+            knownWorkspaces.firstOrNull { it.id == chat?.workspaceId }?.hasFolder == true &&
+            serverInfo?.capabilities?.contains(AidenRemoteCapability.GIT_READ) == true
+        ) coordinator.refreshWorkspaces()
     }
     val readAloud = remember(readAloudClient, chatId) {
         AidenReadAloudPlayback(context.applicationContext, scope, readAloudClient, chatId) {
@@ -551,7 +572,9 @@ fun AidenChatDetailScreen(
                     onOpenProfile = { onNavigateToBotProfile(botId) },
                     onOpenFiles = { showBotFiles = true },
                     canDelete = canDeleteBot,
-                    onDelete = { confirmingBotDelete = true }
+                    onDelete = { confirmingBotDelete = true },
+                    // A legacy Bot chat knows only its reply stream.
+                    avatarState = rememberAidenBotAvatarState(botId, aidenBotStreamAvatarTarget(streamState, stopRequestedThisTurn))
                 )
             } else {
                 TopAppBar(
@@ -789,7 +812,8 @@ fun AidenChatDetailScreen(
                         onAgentsClick = { progressSheet = "agents" },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        isRunning = isStreaming
                     )
                 }
 
@@ -964,6 +988,19 @@ fun AidenChatDetailScreen(
         val onOpenVisual: ((AidenVisualViewerRequest) -> Unit)? =
             if (canOpenInteractiveVisuals) openVisualViewer else null
         val canForkMessages = viewModel.canFork && !isForking
+        // Under the latest reply between runs: what that run edited, with Review, and
+        // Commit with `git:write`, in a workspace chat with a folder on a Mac sharing Git.
+        // Once the Mac reports a clean tree (after a commit, here or on the Mac) it goes.
+        val runChangesWorkspaceId = chat?.workspaceId?.takeIf { id ->
+            onNavigateToGit != null && !isStreaming && !isBotChat &&
+                AidenRunChanges.mayHoldEdits(knownWorkspaces.firstOrNull { it.id == id }) &&
+                serverInfo?.capabilities?.contains(AidenRemoteCapability.GIT_READ) == true
+        }
+        val latestRunChanges = remember(rawMessages, runChangesWorkspaceId) {
+            if (runChangesWorkspaceId == null) null else AidenRunChanges.latest(rawMessages)
+        }
+        val canCommitRunChanges = !viewModel.isReadOnlyPresentation &&
+            serverInfo?.capabilities?.contains(AidenRemoteCapability.GIT_WRITE) == true
         val canForkMessagesWithSummary = canForkMessages && viewModel.canForkWithSummary
         val forkLineage = chat?.forkedFrom
         val forkSummary = forkLineage?.summary
@@ -1136,7 +1173,14 @@ fun AidenChatDetailScreen(
                                 imageArrivalRevealGenerationId = message.timeline?.generationId
                                     ?.takeIf { it in imageArrivalRevealIds },
                                 onImageArrivalRevealed = viewModel::finishImageArrivalReveal,
-                                onOpenVisual = onOpenVisual
+                                onOpenVisual = onOpenVisual,
+                                runChanges = latestRunChanges?.takeIf { it.messageId == message.id }?.changes,
+                                onReviewChanges = {
+                                    runChangesWorkspaceId?.let { onNavigateToGit?.invoke(it, false) }
+                                },
+                                onCommitChanges = if (canCommitRunChanges) ({
+                                    runChangesWorkspaceId?.let { onNavigateToGit?.invoke(it, true) }
+                                }) else null
                             )
                         }
                         // The summary stands where the copied conversation ends.
@@ -1483,7 +1527,12 @@ private fun AssistantMessageRow(
     imageArrivalRevealGenerationId: String? = null,
     onImageArrivalRevealed: (String) -> Unit = {},
     /** Opens a visual in the interactive viewer; null keeps snapshot taps on the image viewer. */
-    onOpenVisual: ((AidenVisualViewerRequest) -> Unit)? = null
+    onOpenVisual: ((AidenVisualViewerRequest) -> Unit)? = null,
+    /** What this reply's run edited, on the chat's latest reply between runs; see AidenRunChanges. */
+    runChanges: AidenRunChanges? = null,
+    onReviewChanges: () -> Unit = {},
+    /** Null without `git:write`: the card then offers Review alone. */
+    onCommitChanges: (() -> Unit)? = null
 ) {
     val projection = if (isBotChat) {
         AidenBotReplyProjection.resolve(message.text, message.timeline, isActive = false)
@@ -1504,6 +1553,11 @@ private fun AssistantMessageRow(
     val chronologicalRows = if (isBotChat) null else
         AidenChronologicalProjection.rows(message.text, message.reasoning.orEmpty(), message.timeline, rowVisuals, eligibleImages)
     val placedImageIds = chronologicalRows?.let(AidenChronologicalProjection::placedImageIds).orEmpty()
+    // A settled run's reads, edits and commands fold into one line above its answer.
+    val runFold = remember(chronologicalRows, message.id) {
+        if (chronologicalRows == null || message.timeline?.status == AidenGenerationTimelineStatus.RUNNING) null
+        else AidenRunFold.make(chronologicalRows, AidenTurnElapsed.completedSeconds(message), message.id)
+    }
     val imageAttachments = eligibleImages.filterNot { it.id in placedImageIds }
     val revealAttachmentId = imageArrivalRevealGenerationId?.let {
         AidenImageGenerationPlaceholderState.arrivalRevealAttachmentId(message)
@@ -1544,7 +1598,8 @@ private fun AssistantMessageRow(
                     onCopy = onCopy,
                     onOpenUrl = onOpenUrl,
                     renderVisual = renderVisual,
-                    renderImages = renderImages
+                    renderImages = renderImages,
+                    fold = runFold
                 )
             }
         } else {
@@ -1706,13 +1761,24 @@ private fun AssistantMessageRow(
                 }
             }
         }
+        if (runChanges != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            AidenRunChangesCard(
+                changes = runChanges,
+                palette = palette,
+                onReview = onReviewChanges,
+                onCommit = onCommitChanges
+            )
+        }
         if (isLastInCluster || onReadAloud != null) {
             AidenMessageFooter(
                 message = message,
                 palette = palette,
                 onCopy = if (displayText.isNotEmpty()) ({ onCopy(displayText) }) else null,
                 onReadAloud = onReadAloud,
-                readAloudActive = readAloudActive
+                readAloudActive = readAloudActive,
+                // The fold's line already says how long the run worked.
+                showsWorkedFor = runFold == null
             )
         }
 
@@ -2151,11 +2217,12 @@ private fun AidenChronologicalTranscript(
     // A live generate_image placeholder beneath its step.
     renderImageSlot: @Composable (String) -> Unit = {},
     // Step ids of recaps already shown in this live reply; null for a settled message.
-    enteredRecaps: MutableSet<String>? = null
+    enteredRecaps: MutableSet<String>? = null,
+    // A settled run's work folded into one line above the answer; see AidenRunFold.
+    fold: AidenRunFold? = null
 ) {
     val lastTextId = rows.lastOrNull { it.kind == AidenChronologicalRow.Kind.TEXT }?.id
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        rows.forEach { row ->
+    val renderRow: @Composable (AidenChronologicalRow) -> Unit = { row ->
             key(row.id) {
                 when (row.kind) {
                     AidenChronologicalRow.Kind.TEXT -> {
@@ -2206,6 +2273,28 @@ private fun AidenChronologicalTranscript(
                     AidenChronologicalRow.Kind.IMAGE_SLOT -> row.imageSlot?.let { renderImageSlot(it) }
                 }
             }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (fold == null) {
+            rows.forEach { renderRow(it) }
+        } else {
+            // Collapsed by default; the reader's choice survives the list recycling the row.
+            var expanded by rememberSaveable(fold.id) { mutableStateOf(false) }
+            val reduceMotion = aidenReduceMotion()
+            AidenRunFoldHeader(fold = fold, expanded = expanded, onToggle = { expanded = !expanded }, palette = palette)
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn(AidenMotion.nonSpatial(reduceMotion)) + expandVertically(AidenMotion.spatial(reduceMotion)),
+                exit = fadeOut(AidenMotion.nonSpatial(reduceMotion)) + shrinkVertically(AidenMotion.spatial(reduceMotion))
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(start = 8.dp)
+                ) {
+                    fold.folded.forEach { renderRow(it) }
+                }
+            }
+            fold.rest.forEach { renderRow(it) }
         }
     }
 }

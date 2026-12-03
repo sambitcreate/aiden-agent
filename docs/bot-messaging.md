@@ -9,7 +9,7 @@ A message shows who asked or replied. The message and final answer cross between
 Messaging starts on. You can change it on desktop, iOS and Android:
 
 - **Bot messaging** in **Settings → Approvals → Advanced** controls the profile. On a phone, use **Bots can message each other** on the Bots page; it is the same setting.
-- On the desktop, a Bot's **Advanced → Permissions** has one **Can message other Bots** switch. It is on only when the Bot may both send and receive; turning it on allows both, turning it off stops both. The stored settings are still the two directions, so a phone's **Other Bots can message {name}** and **{name} can message other Bots** switches keep working, and a Bot with only one direction on shows the desktop switch off until someone turns it on. Nothing changes until someone flips a switch.
+- On the desktop, a Bot's **Settings → Permissions** has one **Can message other Bots** switch. It is on only when the Bot may both send and receive; turning it on allows both, turning it off stops both. The stored settings are still the two directions, so a phone's **Other Bots can message {name}** and **{name} can message other Bots** switches keep working, and a Bot with only one direction on shows the desktop switch off until someone turns it on. Nothing changes until someone flips a switch.
 - **Approved Bot pairs** under the same group opens the Bot's [approved pairs](bot-peers.md).
 - Turning messaging off for all Bots disables the per-Bot controls. Older paired hosts without messaging support show no messaging controls.
 
@@ -47,7 +47,11 @@ Refused attempts do not spend a quota slot; an accepted exchange that later fail
 
 The serve-only CLI daemon supports the same tool, bounded exchange, controls and durable recovery for its Bots. Paired phones use the same capability-gated Remote contract. The CLI records paid Bot response costs in its profile-local spending ledger and enforces configured monthly and routine-run limits. It does not wait out provider usage limits or offer a spending settings editor. The CLI has no terminal chat interface. See [durable CLI Bots](cli-durable-bots.md).
 
-For storage, recovery and implementation details, see [Bot messaging core](bot-messaging-core.md). The [implementation plan](plans/bot-messaging-plan.md) tracks review and acceptance; source tests and simulator checks do not establish physical-device or live-model acceptance.
+## Storage and recovery invariants
+
+- **Ledger:** `<profile>/bots/bot-messages.json` (atomic writes, mode `0600`), protected by one profile-wide serial lock never held across session, approval, or delivery-funnel calls. Retains up to 500 full display rows without evicting open work or unacknowledged effects; quota bookkeeping and hashed replay receipts (carrying the host durable tool task ID, never message text) live independently of display pruning.
+- **Courier & input provenance:** `message_bot` records a delivery and returns immediately; an external courier submits only via atomic idle-only send and observes busy targets via cancelable `awaitReply`. Incoming turns use host-owned `aiden.bot-message-input` entries (request IDs `bot:<sender>:<hop>:<uuid>` / `botreply:<uuid>`), which memory review, compaction flush, and recall treat as unattended independently of display notices.
+- **Fail-closed deletion markers:** Deleting a Bot records an immutable mode-`0600` marker (`<sha256-of-bot-id>.<uuid>.json`) inside mode-`0700` `<profile>/bots/.bot-messages.json.pending-purges/` before reading the main ledger, so a corrupt ledger never blocks Bot deletion and damaged markers fail closed without overwriting evidence.
 
 ## Approved Bot pairs
 

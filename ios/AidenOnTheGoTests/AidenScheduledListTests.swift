@@ -1,0 +1,312 @@
+#if DEBUG
+import UserNotifications
+import XCTest
+@testable import AidenOnTheGo
+
+/// The Scheduled page through the model it reads: the order of its rows,
+/// what each row's trailing edge says, and switches that move at once and
+/// save in the background against the demo Studio Mac.
+@MainActor
+final class AidenScheduledListTests: XCTestCase {
+    private var responder = AidenDemoResponder()
+    private var root: URL!
+
+    override func setUp() {
+        super.setUp()
+        responder = AidenDemoResponder()
+        root = FileManager.default.temporaryDirectory
+            .appending(path: "AidenScheduledListTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: root)
+        super.tearDown()
+    }
+
+    private func makeModel() async throws -> AidenScheduledTasksModel {
+        let coordinator = AidenDemoHosts.coordinator(
+            .full,
+            responder: responder,
+            machinePreferences: AidenMachinePreferencesStore(defaults: AidenDemoHosts.isolatedDefaults())
+        )
+        await coordinator.start()
+        let model = AidenScheduledTasksModel(
+            coordinator: coordinator,
+            cache: AidenScheduledTaskCache(root: root),
+            notifier: AidenScheduledRunNotifier(defaults: AidenDemoHosts.isolatedDefaults(), center: SilentAlertCenter())
+        )
+        await model.load()
+        XCTAssertTrue(model.canManageSchedules, "the demo Studio Mac lets this phone change its schedules")
+        XCTAssertFalse(model.tasks.isEmpty)
+        return model
+    }
+
+    private func task(_ id: String, in model: AidenScheduledTasksModel) throws -> AidenScheduledTask {
+        try XCTUnwrap(model.tasks.first { $0.id == id }, id)
+    }
+
+    private func posts(_ path: String) -> Int {
+        responder.requests(instanceId: "studio").filter { $0 == "POST \(path)" }.count
+    }
+
+    private func waitUntil(_ what: String, _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { return XCTFail("Timed out: \(what)") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private let pausePath = "/scheduled-tasks/task_morning_brief/pause"
+    private let resumePath = "/scheduled-tasks/task_morning_brief/resume"
+
+    // MARK: Rows
+
+    func testRowsReadByNameAndSayWhenATaskIsRunningOrItsLastRunFailed() async throws {
+        let model = try await makeModel()
+
+        XCTAssertEqual(
+            model.tasksByName.map(\.name),
+            ["Back up notes", "Morning brief", "Nightly test sweep", "Triage new issues"]
+        )
+        let status = { (id: String) in
+            AidenScheduledTaskRow.Status.resolve(try self.task(id, in: model), enabled: model.pendingEnabled[id])
+        }
+        XCTAssertEqual(try status("task_morning_brief"), .toggle(isOn: true))
+        XCTAssertEqual(try status("task_backup_notes"), .toggle(isOn: false))
+        XCTAssertEqual(try status("task_inbox_triage"), .running)
+        XCTAssertEqual(try status("task_test_sweep"), .toggle(isOn: true, lastRunFailed: true))
+    }
+
+    func testATaskWhoseLastRunFailedCanBePausedAndResumedFromItsSwitch() async throws {
+        let model = try await makeModel()
+        let id = "task_test_sweep"
+        let status = { AidenScheduledTaskRow.Status.resolve(try self.task(id, in: model), enabled: model.pendingEnabled[id]) }
+
+        await model.setEnabled(try task(id, in: model), false)
+        XCTAssertEqual(posts("/scheduled-tasks/\(id)/pause"), 1)
+        XCTAssertEqual(try status(), .toggle(isOn: false, lastRunFailed: true))
+
+        // Turning it back on, as after the Mac paused it for the failure, still
+        // leaves a switch the person can turn off again.
+        await model.setEnabled(try task(id, in: model), true)
+        XCTAssertEqual(posts("/scheduled-tasks/\(id)/resume"), 1)
+        XCTAssertEqual(try status(), .toggle(isOn: true, lastRunFailed: true))
+        await model.setEnabled(try task(id, in: model), false)
+        XCTAssertEqual(posts("/scheduled-tasks/\(id)/pause"), 2)
+        XCTAssertFalse(try task(id, in: model).enabled)
+    }
+
+    func testThePageShowsPlaceholdersOnlyUntilTheFirstTasksArrive() {
+        typealias Content = AidenScheduledListContent
+        XCTAssertEqual(Content.resolve(canRead: true, isLoading: true, taskCount: 0), .loading)
+        XCTAssertEqual(Content.resolve(canRead: true, isLoading: false, taskCount: 0), .empty)
+        // A refresh keeps the rows it has rather than flashing placeholders.
+        XCTAssertEqual(Content.resolve(canRead: true, isLoading: true, taskCount: 3), .tasks)
+        XCTAssertEqual(Content.resolve(canRead: false, isLoading: true, taskCount: 3), .noAccess)
+    }
+
+    // MARK: Switches
+
+    func testAFlippedSwitchMovesAtOnceAndTheMacCatchesUp() async throws {
+        let model = try await makeModel()
+        let morning = try task("task_morning_brief", in: model)
+        let release = responder.hold(instanceId: "studio", path: pausePath)
+        defer { release() }
+
+        let save = Task { await model.setEnabled(morning, false) }
+        try await waitUntil("the pause to reach the Mac") { posts(pausePath) == 1 }
+
+        XCTAssertFalse(model.isEnabled(morning), "the switch reads off while the Mac is still answering")
+        XCTAssertTrue(try task("task_morning_brief", in: model).enabled, "the stored task is unchanged until the answer")
+        XCTAssertFalse(model.isMutating, "a flip does not hold up the page's other changes")
+
+        release()
+        await save.value
+
+        XCTAssertFalse(try task("task_morning_brief", in: model).enabled)
+        XCTAssertNil(model.pendingEnabled["task_morning_brief"])
+        XCTAssertNil(model.presentedError)
+    }
+
+    func testFlipsMadeWhileASaveIsOutSendOneMoreOnlyForTheLastChoice() async throws {
+        let model = try await makeModel()
+        let morning = try task("task_morning_brief", in: model)
+        let release = responder.hold(instanceId: "studio", path: pausePath)
+        defer { release() }
+
+        let save = Task { await model.setEnabled(morning, false) }
+        try await waitUntil("the pause to reach the Mac") { posts(pausePath) == 1 }
+        await model.setEnabled(morning, true)
+        await model.setEnabled(morning, false)
+        await model.setEnabled(morning, true)
+        XCTAssertTrue(model.isEnabled(morning), "the switch shows the last flip")
+
+        release()
+        await save.value
+
+        XCTAssertEqual(posts(pausePath), 1)
+        XCTAssertEqual(posts(resumePath), 1, "one resume brings the Mac to the last choice")
+        XCTAssertTrue(try task("task_morning_brief", in: model).enabled)
+        XCTAssertNil(model.pendingEnabled["task_morning_brief"])
+    }
+
+    func testFlippingBackBeforeTheSaveLandsSendsNothingMoreOnceItMatches() async throws {
+        let model = try await makeModel()
+        let morning = try task("task_morning_brief", in: model)
+        let release = responder.hold(instanceId: "studio", path: pausePath)
+        defer { release() }
+
+        let save = Task { await model.setEnabled(morning, false) }
+        try await waitUntil("the pause to reach the Mac") { posts(pausePath) == 1 }
+        await model.setEnabled(morning, true)
+        await model.setEnabled(morning, false)
+
+        release()
+        await save.value
+
+        XCTAssertEqual(posts(pausePath), 1)
+        XCTAssertEqual(posts(resumePath), 0, "the Mac already has the last choice")
+        XCTAssertFalse(try task("task_morning_brief", in: model).enabled)
+    }
+
+    func testARefusedSavePutsTheSwitchBackAndSaysWhy() async throws {
+        let model = try await makeModel()
+        let morning = try task("task_morning_brief", in: model)
+        responder.reply(
+            instanceId: "studio", method: "POST", path: pausePath, status: 409,
+            json: Data(#"{"error":{"code":"revision_conflict","message":"The task changed on the computer.","requestId":"r1","retryable":false}}"#.utf8)
+        )
+
+        await model.setEnabled(morning, false)
+
+        XCTAssertTrue(model.isEnabled(morning), "the switch goes back to on")
+        XCTAssertTrue(try task("task_morning_brief", in: model).enabled)
+        XCTAssertNotNil(model.presentedError)
+    }
+
+    func testAMacThatKeepsTheOldValueIsAskedOnceThenBelieved() async throws {
+        let model = try await makeModel()
+        let morning = try task("task_morning_brief", in: model)
+        // The Mac answers the pause with the task still on.
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        responder.reply(instanceId: "studio", method: "POST", path: pausePath, status: 202, json: try encoder.encode(morning))
+
+        await model.setEnabled(morning, false)
+
+        XCTAssertEqual(posts(pausePath), 1, "one pause, not one after another")
+        XCTAssertNil(model.pendingEnabled["task_morning_brief"])
+        XCTAssertTrue(model.isEnabled(morning), "the switch shows what the Mac kept")
+    }
+
+    func testAFlipIsNotTakenWhileAnotherChangeToTheTasksIsOut() async throws {
+        let model = try await makeModel()
+        let morning = try task("task_morning_brief", in: model)
+        let runPath = "/scheduled-tasks/task_morning_brief/run"
+        let release = responder.hold(instanceId: "studio", path: runPath)
+        defer { release() }
+
+        let run = Task { await model.run(morning) }
+        try await waitUntil("the run to reach the Mac") { posts(runPath) == 1 }
+        XCTAssertTrue(model.isMutating)
+
+        await model.setEnabled(morning, false)
+
+        XCTAssertEqual(posts(pausePath), 0, "the pause would race the run's revision")
+        XCTAssertTrue(model.isEnabled(morning))
+        release()
+        await run.value
+    }
+
+    func testARunTappedWhileAFlipIsOutWaitsAndGoesOutAgainstTheFlipsRevision() async throws {
+        let model = try await makeModel()
+        let morning = try task("task_morning_brief", in: model)
+        let runPath = "/scheduled-tasks/task_morning_brief/run"
+        // The Mac gives the paused task a new revision, as it does for every save.
+        var paused = try XCTUnwrap(JSONSerialization.jsonObject(with: try encoded(morning)) as? [String: Any])
+        paused["enabled"] = false
+        paused["revision"] = "rev_after_pause"
+        responder.reply(
+            instanceId: "studio", method: "POST", path: pausePath, status: 202,
+            json: try JSONSerialization.data(withJSONObject: paused)
+        )
+        responder.reply(
+            instanceId: "studio", method: "POST", path: runPath, status: 202,
+            json: Data(#"{"taskId":"task_morning_brief","runId":"run_after_pause","status":"accepted","acceptedAt":"2026-11-27T12:00:00.000Z"}"#.utf8)
+        )
+        let release = responder.hold(instanceId: "studio", path: pausePath)
+        defer { release() }
+
+        let flip = Task { await model.setEnabled(morning, false) }
+        try await waitUntil("the pause to reach the Mac") { posts(pausePath) == 1 }
+        // Run now, from the page that still holds the task as it was before the pause.
+        let run = Task { await model.run(morning) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(posts(runPath), 0, "the run waits for the pause")
+
+        release()
+        await flip.value
+        await run.value
+
+        XCTAssertEqual(responder.revisions(instanceId: "studio", path: runPath), ["rev_after_pause"])
+        XCTAssertNil(model.presentedError)
+        XCTAssertNotNil(model.outcomeMessage, "the run was accepted")
+    }
+
+    func testADeleteTappedWhileAFlipIsOutIsNotSentWhenTheFlipFails() async throws {
+        let model = try await makeModel()
+        let morning = try task("task_morning_brief", in: model)
+        let taskPath = "/scheduled-tasks/task_morning_brief"
+        responder.reply(
+            instanceId: "studio", method: "POST", path: pausePath, status: 409,
+            json: Data(#"{"error":{"code":"revision_conflict","message":"The task changed on the computer.","requestId":"r1","retryable":false}}"#.utf8)
+        )
+        let release = responder.hold(instanceId: "studio", path: pausePath)
+        defer { release() }
+
+        let flip = Task { await model.setEnabled(morning, false) }
+        try await waitUntil("the pause to reach the Mac") { posts(pausePath) == 1 }
+        let remove = Task { await model.remove(morning) }
+        try await Task.sleep(for: .milliseconds(100))
+
+        release()
+        await flip.value
+        let removed = await remove.value
+
+        XCTAssertFalse(removed)
+        XCTAssertFalse(responder.requests(instanceId: "studio").contains("DELETE \(taskPath)"))
+        XCTAssertNotNil(try? task("task_morning_brief", in: model), "the task stays")
+        XCTAssertNotNil(model.presentedError, "the pause's failure is what the page says")
+    }
+
+    private func encoded(_ task: AidenScheduledTask) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(task)
+    }
+
+    func testFlippingOneTaskDoesNotWaitOnAnother() async throws {
+        let model = try await makeModel()
+        let morning = try task("task_morning_brief", in: model)
+        let backup = try task("task_backup_notes", in: model)
+        let release = responder.hold(instanceId: "studio", path: pausePath)
+        defer { release() }
+
+        let held = Task { await model.setEnabled(morning, false) }
+        try await waitUntil("the pause to reach the Mac") { posts(pausePath) == 1 }
+        await model.setEnabled(backup, true)
+
+        XCTAssertTrue(try task("task_backup_notes", in: model).enabled, "the other task saved while the first was out")
+        release()
+        await held.value
+    }
+}
+
+/// Answers the permission question at once, so a load never waits on a prompt.
+private final class SilentAlertCenter: AidenRunAlertCenter {
+    func currentAuthorizationStatus() async -> UNAuthorizationStatus { .denied }
+    func requestAlertAuthorization() async -> Bool { false }
+    func add(_ request: UNNotificationRequest) async throws {}
+}
+#endif

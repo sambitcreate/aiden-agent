@@ -108,6 +108,9 @@ actor AidenScheduledTaskCache {
 final class AidenScheduledTasksModel {
     private let coordinator: AidenRemoteCoordinator
     private let cache: AidenScheduledTaskCache
+    /// Posts finished runs that asked to notify; tests pass one whose
+    /// center never raises the system permission prompt.
+    private let notifier: AidenScheduledRunNotifier
     private let activationContext: AidenRemoteRequestContext?
     /// The machine this page was opened on. Nil keeps it on the selected machine,
     /// ending when the selection moves.
@@ -122,19 +125,28 @@ final class AidenScheduledTasksModel {
     private(set) var hasCurrentMcpInventory = false
     private(set) var isLoading = false
     private(set) var isMutating = false
-    /// Pause and Resume flipped before the Mac answered, by task id. Rows read
-    /// `isEnabled(_:)`; the entry is dropped when the answer, or a failure, lands.
+    /// The value each task's switch was last flipped to, while the Mac hasn't
+    /// caught up. Rows read `isEnabled(_:)`; the entry is dropped once the Mac
+    /// has the last value chosen, or a save fails.
     private(set) var pendingEnabled: [String: Bool] = [:]
+    /// Tasks with a Pause or Resume out to the Mac now, by the revision the
+    /// first of those saves was sent against.
+    private var enabledSavesInFlight: [String: String] = [:]
+    /// Run, Delete and Edit waiting on a task's Pause or Resume to land, told
+    /// whether it did.
+    @ObservationIgnored private var enabledSaveWaiters: [String: [CheckedContinuation<Bool, Never>]] = [:]
     var presentedError: String?
     var outcomeMessage: String?
 
     init(
         coordinator: AidenRemoteCoordinator,
         cache: AidenScheduledTaskCache = .shared,
-        machine: AidenNewWorkTarget? = nil
+        machine: AidenNewWorkTarget? = nil,
+        notifier: AidenScheduledRunNotifier = .shared
     ) {
         self.coordinator = coordinator
         self.cache = cache
+        self.notifier = notifier
         self.machine = machine
         activationContext = machine.map { try? coordinator.ownerContext(for: $0.instanceId) }
             ?? (try? coordinator.requestContext())
@@ -274,7 +286,7 @@ final class AidenScheduledTasksModel {
                 tasks: taskStorage,
                 settings: settingsStorage
             )
-            await AidenScheduledRunNotifier.shared.deliver(instanceId: instanceId, client: client)
+            await notifier.deliver(instanceId: instanceId, client: client)
             presentedError = nil
         } catch {
             guard access(for: context).canRead else {
@@ -340,6 +352,11 @@ final class AidenScheduledTasksModel {
         }
         isMutating = true
         defer { isMutating = false }
+        var task = task
+        if let edited = task {
+            guard let settled = await settled(edited) else { return false }
+            task = settled
+        }
         guard let context = try? requestContext() else { return false }
         guard access(for: context).canRead, access(for: context).canWrite else {
             presentedError = AidenScheduledTaskAccessError.writeRequired.localizedDescription
@@ -369,9 +386,11 @@ final class AidenScheduledTasksModel {
             return false
         } catch {
             guard coordinator.holds(context) else { return false }
-            presentedError = error.localizedDescription
+            let reason = error.localizedDescription
             coordinator.haptics.play(.error, scope: hapticScope)
+            // Reload first: a load that succeeds clears the page's error.
             await load()
+            presentedError = reason
             return false
         }
     }
@@ -381,16 +400,100 @@ final class AidenScheduledTasksModel {
         pendingEnabled[task.id] ?? task.enabled
     }
 
-    /// The row flips at once; a failed request puts it back (the reload after a failure restores the stored task).
+    /// The tasks by name, so a row stays put while its switch is flipped.
+    var tasksByName: [AidenScheduledTask] {
+        tasks.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// Flips Pause and Resume from the row or the task page.
     func pauseOrResume(_ task: AidenScheduledTask) async {
-        guard pendingEnabled[task.id] == nil else { return }
-        pendingEnabled[task.id] = !task.enabled
-        defer { pendingEnabled[task.id] = nil }
-        await mutate(successEvent: .selection) {
-            task.enabled
-                ? try await $0.pauseScheduledTask(id: task.id, revision: task.revision)
-                : try await $0.resumeScheduledTask(id: task.id, revision: task.revision)
+        await setEnabled(task, !isEnabled(task))
+    }
+
+    /// The switch moves at once, with its tick, and the Mac catches up in the
+    /// background. Flips made while a save is out are folded in: when it
+    /// lands, one more save goes out only if the last value chosen differs
+    /// from what the Mac now has. If the Mac answers with a value other than
+    /// the one sent, the phone stops asking and reloads rather than sending
+    /// again. A failure puts the switch back and reloads. A flip waits for
+    /// none of the page's other changes but is not taken while one of them
+    /// (an edit, a delete, a run) is out, since both would use the same
+    /// revision. Those changes made while a flip is out wait for it to land
+    /// and go out against the revision it brought back.
+    func setEnabled(_ task: AidenScheduledTask, _ enabled: Bool) async {
+        guard isConnected, !isMutating, let context = try? requestContext() else { return }
+        guard access(for: context).canRead, access(for: context).canWrite else {
+            presentedError = AidenScheduledTaskAccessError.writeRequired.localizedDescription
+            return
         }
+        if isEnabled(task) != enabled {
+            coordinator.haptics.play(.selection, scope: hapticScope)
+        }
+        pendingEnabled[task.id] = enabled
+        // A save already out for this task picks the new value up when it lands.
+        guard enabledSavesInFlight[task.id] == nil else { return }
+        guard let base = taskStorage.first(where: { $0.id == task.id })?.revision else {
+            pendingEnabled[task.id] = nil
+            return
+        }
+        enabledSavesInFlight[task.id] = base
+        while let wanted = pendingEnabled[task.id],
+              let current = taskStorage.first(where: { $0.id == task.id }),
+              current.enabled != wanted {
+            do {
+                let client = try coordinator.remoteClient(for: context)
+                let updated = wanted
+                    ? try await client.resumeScheduledTask(id: current.id, revision: current.revision)
+                    : try await client.pauseScheduledTask(id: current.id, revision: current.revision)
+                guard access(for: context).canRead, access(for: context).canWrite else {
+                    finishEnabledSave(task.id, landed: false)
+                    await load()
+                    return
+                }
+                upsert(updated)
+                guard updated.enabled == wanted else {
+                    // The Mac kept another value; take its word instead of asking again.
+                    finishEnabledSave(task.id, landed: true)
+                    await load()
+                    return
+                }
+            } catch let error where aidenIsCancellation(error) {
+                finishEnabledSave(task.id, landed: false)
+                return
+            } catch {
+                finishEnabledSave(task.id, landed: false)
+                guard coordinator.holds(context) else { return }
+                let reason = error.localizedDescription
+                coordinator.haptics.play(.error, scope: hapticScope)
+                // Reload first: a load that succeeds clears the page's error.
+                await load()
+                presentedError = reason
+                return
+            }
+        }
+        finishEnabledSave(task.id, landed: true)
+    }
+
+    private func finishEnabledSave(_ id: String, landed: Bool) {
+        enabledSavesInFlight[id] = nil
+        pendingEnabled[id] = nil
+        enabledSaveWaiters.removeValue(forKey: id)?.forEach { $0.resume(returning: landed) }
+    }
+
+    /// The task to send a Run, Delete or Edit for. With no Pause or Resume
+    /// out, that is the task the person saw. With one out, the change waits
+    /// for it, since the Mac gives every save a new revision, and then goes
+    /// out against the task the Mac answered with, when the flip began from
+    /// the task the person saw. Nil when the flip failed (its error is up)
+    /// or the task is gone.
+    private func settled(_ task: AidenScheduledTask) async -> AidenScheduledTask? {
+        guard let base = enabledSavesInFlight[task.id] else { return task }
+        let landed = await withCheckedContinuation { continuation in
+            enabledSaveWaiters[task.id, default: []].append(continuation)
+        }
+        guard landed else { return nil }
+        guard base == task.revision else { return task }
+        return taskStorage.first { $0.id == task.id }
     }
 
     func remove(_ task: AidenScheduledTask) async -> Bool {
@@ -401,6 +504,7 @@ final class AidenScheduledTasksModel {
         }
         isMutating = true
         defer { isMutating = false }
+        guard let task = await settled(task) else { return false }
         guard let context = try? requestContext() else { return false }
         guard access(for: context).canRead, access(for: context).canWrite else {
             presentedError = AidenScheduledTaskAccessError.writeRequired.localizedDescription
@@ -428,9 +532,11 @@ final class AidenScheduledTasksModel {
             return false
         } catch {
             guard coordinator.holds(context) else { return false }
-            presentedError = error.localizedDescription
+            let reason = error.localizedDescription
             coordinator.haptics.play(.error, scope: hapticScope)
+            // Reload first: a load that succeeds clears the page's error.
             await load()
+            presentedError = reason
             return false
         }
     }
@@ -443,6 +549,7 @@ final class AidenScheduledTasksModel {
         }
         isMutating = true
         defer { isMutating = false }
+        guard let task = await settled(task) else { return }
         let key = pendingRunKeys[task.id] ?? UUID()
         pendingRunKeys[task.id] = key
         guard let context = try? requestContext() else { return }
@@ -541,9 +648,11 @@ final class AidenScheduledTasksModel {
             return false
         } catch {
             guard coordinator.holds(context) else { return false }
-            presentedError = error.localizedDescription
+            let reason = error.localizedDescription
             coordinator.haptics.play(.error, scope: hapticScope)
+            // Reload first: a load that succeeds clears the page's error.
             await load()
+            presentedError = reason
             return false
         }
     }
@@ -576,9 +685,11 @@ final class AidenScheduledTasksModel {
         }
         catch {
             guard coordinator.holds(context) else { return }
-            presentedError = error.localizedDescription
+            let reason = error.localizedDescription
             coordinator.haptics.play(.error, scope: hapticScope)
+            // Reload first: a load that succeeds clears the page's error.
             await load()
+            presentedError = reason
         }
     }
 
@@ -617,14 +728,8 @@ final class AidenScheduledTasksModel {
         return left.name.localizedCaseInsensitiveCompare(right.name) == .orderedAscending
     }
 
-    private static func isAmbiguous(_ error: Error) -> Bool {
-        if error is URLError { return true }
-        guard let error = error as? AidenRemoteClientError else { return false }
-        switch error {
-        case .invalidResponse, .unexpectedStatus: return true
-        case .server(_, let body): return body.code.rawValue == "idempotency_in_flight" || body.code.rawValue == "internal_error"
-        case .invalidEndpoint, .missingCredential, .missingTrustConfiguration, .installationChanged: return false
-        }
+    static func isAmbiguous(_ error: Error) -> Bool {
+        AidenRemoteFailureClassification.isAmbiguous(error, policy: .cachedRejectionLedger)
     }
 }
 
@@ -642,207 +747,7 @@ private enum AidenScheduledTaskAccessError: LocalizedError {
     }
 }
 
-struct AidenScheduledTasksView: View {
-    private enum TaskFilter: String, CaseIterable {
-        case all = "All"
-        case active = "Active"
-        case paused = "Paused"
-        case running = "Running"
-    }
-
-    @Environment(\.aidenPalette) private var palette
-    @State private var model: AidenScheduledTasksModel
-    /// The machine whose schedules show.
-    @State private var picker: AidenNewWorkPicker
-    private let coordinator: AidenRemoteCoordinator
-    @State private var editorTask: AidenScheduledTask?
-    @State private var isCreating = false
-    @State private var isShowingSettings = false
-    @State private var searchText = ""
-    @State private var filter: TaskFilter = .all
-
-    init(coordinator: AidenRemoteCoordinator) {
-        self.coordinator = coordinator
-        let picker = AidenNewWorkPicker(coordinator: coordinator, kind: .reading)
-        _picker = State(initialValue: picker)
-        _model = State(initialValue: AidenScheduledTasksModel(coordinator: coordinator, machine: picker.target))
-    }
-
-    private var visibleTasks: [AidenScheduledTask] {
-        guard model.canReadSchedules else { return [] }
-        return model.tasks.filter { task in
-            let matchesFilter = switch filter {
-            case .all: true
-            case .active: task.enabled
-            case .paused: !task.enabled
-            case .running: task.running
-            }
-            let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-            return matchesFilter && (query.isEmpty
-                || task.name.localizedCaseInsensitiveContains(query)
-                || task.schedule.localizedCaseInsensitiveContains(query))
-        }
-    }
-
-    var body: some View {
-        List {
-            if picker.showsPicker {
-                Section { AidenNewWorkMachinePicker(picker: picker) }
-            }
-            Section {
-                Label {
-                    VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                        Text("Create tasks in any chat")
-                            .font(.headline)
-                        Text("Ask Aiden in any chat. Aiden proposes the schedule and unattended access for your approval before saving it.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                } icon: {
-                    Image(systemName: "bubble.left.and.text.bubble.right")
-                        .foregroundStyle(.tint)
-                }
-            }
-            if !model.canReadSchedules {
-                ContentUnavailableView(
-                    "Schedule access required",
-                    systemImage: "lock.shield",
-                    description: Text("Enable schedule read access for this paired device in Aiden Agent on your computer to view task definitions and cached run history.")
-                )
-                .listRowBackground(Color.clear)
-            } else {
-                if !model.canWriteSchedules {
-                    Section {
-                        Label {
-                            Text("View only — schedule write access is not granted. You can inspect tasks and run history, but changes are disabled.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        } icon: {
-                            Image(systemName: "eye")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                Section {
-                    Picker("Filter", selection: $filter) {
-                        ForEach(TaskFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                }
-                if let message = model.outcomeMessage {
-                    Section { Text(message).font(.footnote).foregroundStyle(.secondary) }
-                }
-                if model.tasks.isEmpty && !model.isLoading {
-                    ContentUnavailableView(
-                        "No scheduled tasks",
-                        systemImage: "clock.badge.plus",
-                        description: Text("Ask Aiden in any chat to create unattended work that runs on your computer.")
-                    )
-                    .listRowBackground(Color.clear)
-                } else if visibleTasks.isEmpty && !model.isLoading {
-                    ContentUnavailableView.search(text: searchText)
-                        .listRowBackground(Color.clear)
-                } else {
-                    Section("Tasks") {
-                        ForEach(visibleTasks) { task in
-                            NavigationLink {
-                                AidenScheduledTaskDetailView(model: model, taskId: task.id)
-                            } label: {
-                                VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                                    HStack {
-                                        Text(task.name).font(.headline)
-                                        if task.running { ProgressView().controlSize(.small) }
-                                        Spacer()
-                                        Text(model.isEnabled(task) ? "Active" : "Paused")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Text(AidenScheduledTaskPresentation.cadence(schedule: task.schedule))
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                    if let next = task.nextRunAt {
-                                        Text("Next \(next.formatted(date: .abbreviated, time: .shortened))")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                            .swipeActions(edge: .trailing) {
-                                if model.canManageSchedules {
-                                    Button(model.isEnabled(task) ? "Pause" : "Resume") {
-                                        Task { await model.pauseOrResume(task) }
-                                    }
-                                    .tint(palette.warning)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .navigationTitle("Scheduled tasks")
-        .searchable(text: $searchText, prompt: "Search tasks")
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button { isShowingSettings = true } label: { Label("Settings", systemImage: "gearshape") }
-                    .disabled(!model.canManageSchedules || !model.isConnected || model.isMutating)
-                Menu {
-                    Button { isCreating = true } label: {
-                        Label("Create manually", systemImage: "slider.horizontal.3")
-                    }
-                } label: {
-                    Label("More", systemImage: "ellipsis")
-                }
-                    .disabled(!model.canManageSchedules || !model.isConnected || model.isMutating)
-            }
-        }
-        .refreshable { await model.load() }
-        .overlay { if model.isLoading && model.tasks.isEmpty { ProgressView("Loading tasks…") } }
-        .safeAreaInset(edge: .top) {
-            if model.canReadSchedules && !model.isConnected {
-                Text("Offline — task history remains visible, but changes are disabled.")
-                    .font(.footnote).frame(maxWidth: .infinity).padding(AidenSpacing.s)
-                    .background(palette.raised)
-            }
-        }
-        .sheet(isPresented: $isCreating) {
-            AidenScheduledTaskEditor(model: model, task: nil) { isCreating = false }
-        }
-        .sheet(item: $editorTask) { task in
-            AidenScheduledTaskEditor(model: model, task: task) { editorTask = nil }
-        }
-        .sheet(isPresented: $isShowingSettings) {
-            AidenScheduledSettingsView(model: model)
-        }
-        .alert("Scheduled tasks", isPresented: Binding(
-            get: { model.presentedError != nil },
-            set: { if !$0 { model.presentedError = nil } }
-        )) { Button("OK") { model.presentedError = nil } } message: {
-            Text(model.presentedError ?? "")
-        }
-        .task(id: picker.target) {
-            if picker.target != model.machine {
-                model.setHapticsActive(false)
-                model = AidenScheduledTasksModel(coordinator: coordinator, machine: picker.target)
-                model.setHapticsActive(true)
-            }
-            await model.load()
-        }
-        .onChange(of: model.canReadSchedules) { _, _ in
-            Task { await model.reconcileAccess() }
-        }
-        .onChange(of: model.canWriteSchedules) { _, canWrite in
-            if !canWrite {
-                isCreating = false
-                isShowingSettings = false
-                editorTask = nil
-            }
-            Task { await model.reconcileAccess() }
-        }
-        .onAppear { model.setHapticsActive(true) }
-        .onDisappear { model.setHapticsActive(false) }
-    }
-}
-
-private struct AidenScheduledTaskDetailView: View {
+struct AidenScheduledTaskDetailView: View {
     @Environment(\.aidenPalette) private var palette
     @Bindable var model: AidenScheduledTasksModel
     let taskId: String
@@ -978,7 +883,7 @@ private struct AidenScheduledTaskDetailView: View {
     }
 }
 
-private struct AidenScheduledTaskEditor: View {
+struct AidenScheduledTaskEditor: View {
     @Environment(\.aidenPalette) private var palette
     @Bindable var model: AidenScheduledTasksModel
     let task: AidenScheduledTask?
@@ -1127,6 +1032,7 @@ private struct AidenScheduledTaskEditor: View {
                                         draft.setMcpServer(id: server.id, selected: selected)
                                     }
                                 ))
+                                    .aidenSwitchStyle()
                                 .disabled(
                                     !draft.mcpServerIds.contains(server.id)
                                         && draft.mcpServerIds.count >= AidenScheduledTaskDraft.maximumMcpServerCount
@@ -1146,6 +1052,7 @@ private struct AidenScheduledTaskEditor: View {
                                             .foregroundStyle(.secondary)
                                     }
                                 }
+                                    .aidenSwitchStyle()
                             }
                             if model.mcpServers.isEmpty {
                                 Text("No connectors are currently enabled. Saving freezes this task with no connector access.")
@@ -1171,6 +1078,7 @@ private struct AidenScheduledTaskEditor: View {
                         ForEach(AidenScheduledTaskPermission.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
                     Toggle("Notify on the computer", isOn: $draft.notify)
+                        .aidenSwitchStyle()
                     Text("Enabled tasks can run on your computer while this phone is disconnected. Full permission can edit files and run commands without asking.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -1291,7 +1199,7 @@ private struct AidenScheduledTaskEditor: View {
     }
 }
 
-private struct AidenScheduledSettingsView: View {
+struct AidenScheduledSettingsView: View {
     @Bindable var model: AidenScheduledTasksModel
     @Environment(\.dismiss) private var dismiss
     @State private var enabled = true
@@ -1308,10 +1216,13 @@ private struct AidenScheduledSettingsView: View {
                     Form {
                         Section("Global") {
                             Toggle("Scheduled tasks enabled", isOn: $enabled)
+                                .aidenSwitchStyle()
                             Picker("Default mode", selection: $mode) { ForEach(AidenScheduledTaskMode.allCases, id: \.self) { Text($0.title).tag($0) } }
                             Picker("Default permission", selection: $permission) { ForEach(AidenScheduledTaskPermission.allCases, id: \.self) { Text($0.title).tag($0) } }
                             Toggle("Enable connectors by default", isOn: $mcpEnabled)
+                                .aidenSwitchStyle()
                             Toggle("Default notifications", isOn: $notify)
+                                .aidenSwitchStyle()
                             TextField("Default timezone", text: $timezone)
                         }
                         Section { Text("Disabling scheduled tasks stops active scheduled work without deleting task definitions.") }

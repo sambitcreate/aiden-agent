@@ -68,6 +68,11 @@ export function initDictationShortcut(trigger: () => void): void {
   handlers.set("dictation.toggle", trigger);
 }
 
+/** Called once at startup with the callback that toggles the floating Quick Chat window. */
+export function initQuickChatShortcut(trigger: () => void): void {
+  handlers.set("quickChat.toggle", trigger);
+}
+
 /** Called once at startup with the callback that opens the in-window Aiden dock. */
 export function initAssistantShortcut(trigger: () => void): void {
   handlers.set("assistant.open", trigger);

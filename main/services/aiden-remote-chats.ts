@@ -1,3 +1,5 @@
+import type { AidenRemoteNewWorktreeOptions } from "./aiden-remote-new-worktree.js";
+import { hasExactKeys, isRecord } from "../shared/guards.js";
 import { parseChatInputSource } from "../../renderer/shared/chat-input-source.js";
 import type { WorkspaceChatAssignment } from "./workspace-application-service.js";
 import { agentNoticeDisplayText, parseAgentNoticeV1 } from "../../renderer/shared/agent-notices.js";
@@ -11,10 +13,11 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { ASSISTANT_WORKSPACE_ID } from "../../renderer/shared/assistant.js";
+import { CHILD_CHATS_TOOL_NAME } from "../../renderer/shared/child-chats.js";
 import { chatSurface } from "../../renderer/shared/chat-visibility.js";
 import { hostInboxPlacement, type HostInboxSignals, type InboxBucket } from "../../renderer/shared/inbox-state.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
-import { isGenerationThinkingLevel } from "../../renderer/shared/generation-thinking.js";
+import { isGenerationThinkingLevel, type GenerationThinkingLevel } from "../../renderer/shared/generation-thinking.js";
 import {
   isToolStep,
   parseGenerationTimeline,
@@ -77,7 +80,7 @@ import {
   assertDurableOperationResult,
   assertRevision,
 } from "./aiden-remote-operation-contract.js";
-import type { AidenRemoteModelService } from "./aiden-remote-models.js";
+import { fittedThinkingLevel, type AidenRemoteModelService } from "./aiden-remote-models.js";
 import type { AidenRemoteStreamService } from "./aiden-remote-streams.js";
 import {
   AidenRemoteAttachmentStore,
@@ -94,6 +97,7 @@ import {
 } from "./attachments.js";
 import type { Attachment, Chat, ChatMessage, ChatStartParams } from "./types.js";
 import type { ChatMeta } from "./types.js";
+import type { ChatStartedByV1 } from "../../renderer/shared/chat-started-by.js";
 import type { BotStore } from "./bot-store-core.js";
 import type { BotMutationGate } from "./bot-mutation-gate.js";
 import {
@@ -118,7 +122,6 @@ import {
   startSurfaceGeneration,
 } from "./conversation-surface-generation.js";
 import { chatSummaryRevision } from "./chat-summary-revision.js";
-import { ASK_USER_QUESTION_TOOL_NAME } from "../../renderer/shared/ask-user-question.js";
 import {
   parseSkillInvocationV1,
   SkillInvocationError,
@@ -133,11 +136,12 @@ import {
 } from "./skill-invocation-turn.js";
 import type { RegisteredSkill } from "./skill-registry.js";
 import { workspaceMutationGate } from "./workspace-mutation-gate.js";
+import { chatAudienceLead, isChatAudience } from "./chat-orchestration/audience.js";
+
+/** Tools an outside MCP app's turns are never offered (Phase 5 review). */
+const OUTSIDE_APP_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([CHILD_CHATS_TOOL_NAME]);
 
 const SAFE_ID = /^[A-Za-z0-9._:-]{1,128}$/u;
-const QUESTION_PROMPT_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
-  ASK_USER_QUESTION_TOOL_NAME,
-]);
 const IDEMPOTENCY_KEY = /^[\x21-\x7e]{16,128}$/u;
 const SUMMARY_CURSOR = /^cur_([A-Za-z0-9_-]{1,384})\.([A-Za-z0-9_-]{43})$/u;
 const SUMMARY_CURSOR_TTL_MS = 5 * 60_000;
@@ -253,6 +257,8 @@ export interface AidenRemoteChatProjection {
   title: string;
   providerId?: string;
   modelId?: string;
+  /** Additive (protocol revision 70): the chat's own thinking level, with its model. */
+  thinkingLevel?: GenerationThinkingLevel;
   messages: AidenRemoteMessageProjection[];
   createdAt: string;
   updatedAt: string;
@@ -491,18 +497,6 @@ export type AidenRemoteBotTurnAuthorityPreflight = (
   request: Readonly<AidenRemoteBotTurnAuthorityPreflightRequest>,
 ) => Promise<{ supportsCompanionImages: boolean } | void>;
 
-function ownRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function exactKeys(record: Record<string, unknown>, required: string[], optional: string[] = []): boolean {
-  const allowed = new Set([...required, ...optional]);
-  return required.every((key) => Object.prototype.hasOwnProperty.call(record, key))
-    && Object.keys(record).every((key) => allowed.has(key));
-}
-
 function boundedString(value: unknown, maximum: number): value is string {
   return typeof value === "string" && value.length > 0 && Array.from(value).length <= maximum;
 }
@@ -597,6 +591,19 @@ const VISUAL_ID = /^[A-Za-z0-9._:-]{1,256}$/u;
 
 function projectedVisualTitle(value: string): string {
   return boundedUnicodeScalarPrefix(value.replace(/\s+/gu, " ").trim(), 120).trim() || "Visual";
+}
+
+/**
+ * A cheap pre-check for one visual id: false only when the message cannot
+ * project it (not an assistant message, or no raw html artifact or ui visual
+ * entry carries that id), so the full projection runs on candidates only.
+ */
+function messageMayHoldVisual(message: ChatMessage, visualId: string): boolean {
+  if (message.role !== "assistant") return false;
+  const hasId = (entries: unknown, key: "mediaId" | "id") =>
+    Array.isArray(entries) &&
+    entries.some((entry) => isRecord(entry) && entry[key] === visualId);
+  return hasId(message.htmlArtifacts, "mediaId") || hasId(message.uiVisuals, "id");
 }
 
 function projectMessageVisuals(
@@ -718,6 +725,21 @@ function projectForkSummary(summary: ChatForkSummaryV1): AidenRemoteChatForkSumm
   };
 }
 
+/**
+ * The chat's own model selection. Its thinking level (revision 70) belongs to
+ * its model, so it is shown only with one, and never for a Bot chat.
+ */
+function projectChatModelSelection(
+  chat: Pick<Chat, "providerId" | "model" | "thinkingLevel" | "botId">,
+): { providerId?: string; modelId?: string; thinkingLevel?: GenerationThinkingLevel } {
+  if (!chat.providerId || !chat.model) return {};
+  return {
+    providerId: chat.providerId,
+    modelId: chat.model,
+    ...(!chat.botId && isGenerationThinkingLevel(chat.thinkingLevel) ? { thinkingLevel: chat.thinkingLevel } : {}),
+  };
+}
+
 function chatRevision(chat: Chat): string {
   const hasModelSelection = Boolean(chat.providerId && chat.model);
   const forkedFrom = projectForkLineage(chat, true);
@@ -729,6 +751,8 @@ function chatRevision(chat: Chat): string {
     title: chat.title,
     providerId: hasModelSelection ? chat.providerId : null,
     model: hasModelSelection ? chat.model : null,
+    // Only when present, so chats without their own level keep their revision.
+    ...(projectChatModelSelection(chat).thinkingLevel ? { thinkingLevel: chat.thinkingLevel } : {}),
     createdAt: chat.createdAt,
     updatedAt: chat.updatedAt,
     messages: chat.messages
@@ -907,6 +931,8 @@ export interface AidenRemoteChatMessagesWindow {
   title: string;
   providerId?: string;
   modelId?: string;
+  /** Additive (protocol revision 70): the chat's own thinking level, with its model. */
+  thinkingLevel?: GenerationThinkingLevel;
   createdAt: string;
   updatedAt: string;
   titlePending?: true;
@@ -949,9 +975,7 @@ export function projectAidenRemoteChatMessagesWindow(
       workspaceId: persistedChatWorkspaceId(chat.workspaceId),
       ...(chat.botId ? { botId: chat.botId } : {}),
       title: boundedUnicodeScalarPrefix(chat.title, 1_024),
-      ...(chat.providerId && chat.model
-        ? { providerId: chat.providerId, modelId: chat.model }
-        : {}),
+      ...projectChatModelSelection(chat),
       createdAt: new Date(chat.createdAt).toISOString(),
       updatedAt: new Date(chat.updatedAt).toISOString(),
       ...(options.titlePending === true ? { titlePending: true as const } : {}),
@@ -1007,9 +1031,7 @@ export function projectAidenRemoteChat(
       workspaceId: persistedChatWorkspaceId(chat.workspaceId),
       ...(chat.botId ? { botId: chat.botId } : {}),
       title: boundedUnicodeScalarPrefix(chat.title, 1_024),
-      ...(chat.providerId && chat.model
-        ? { providerId: chat.providerId, modelId: chat.model }
-        : {}),
+      ...projectChatModelSelection(chat),
       messages: visibleMessages.map((message) => projectMessage(chat, message)),
       createdAt: new Date(chat.createdAt).toISOString(),
       updatedAt: new Date(chat.updatedAt).toISOString(),
@@ -1054,10 +1076,10 @@ export function projectAidenRemoteChat(
 function parseCreate(
   input: unknown,
 ): { workspaceId: string; providerId?: string; model?: string; noWorkspace?: true } {
-  const record = ownRecord(input);
+  const record = isRecord(input) ? input : null;
   if (
     !record ||
-    !exactKeys(record, ["workspaceId"], ["providerId", "modelId", "noWorkspace"]) ||
+    !hasExactKeys(record, ["workspaceId"], ["providerId", "modelId", "noWorkspace"]) ||
     !boundedString(record.workspaceId, 128) ||
     (record.noWorkspace !== undefined && record.noWorkspace !== true) ||
     (record.providerId !== undefined && !boundedString(record.providerId, 256)) ||
@@ -1074,8 +1096,8 @@ function parseCreate(
 }
 
 function parseTitle(input: unknown): string {
-  const record = ownRecord(input);
-  if (!record || !exactKeys(record, ["title"]) || !boundedString(record.title, 200)) {
+  const record = isRecord(input) ? input : null;
+  if (!record || !hasExactKeys(record, ["title"]) || !boundedString(record.title, 200)) {
     throw new AidenRemoteServiceError("invalid_request", "The chat title is invalid.", 400);
   }
   const title = record.title.trim();
@@ -1086,10 +1108,10 @@ function parseTitle(input: unknown): string {
 }
 
 function parseMove(input: unknown): { workspaceId: string; confirmedForeground: true } {
-  const record = ownRecord(input);
+  const record = isRecord(input) ? input : null;
   if (
     !record ||
-    !exactKeys(record, ["workspaceId", "confirmedForeground"]) ||
+    !hasExactKeys(record, ["workspaceId", "confirmedForeground"]) ||
     !boundedString(record.workspaceId, 128) ||
     record.confirmedForeground !== true
   ) {
@@ -1103,14 +1125,14 @@ type ParsedFork =
   | { continueIn: { workspaceId: string }; messageId?: undefined; position?: undefined; summary?: undefined };
 
 function parseFork(input: unknown): ParsedFork {
-  const record = ownRecord(input);
+  const record = isRecord(input) ? input : null;
   if (record && Object.prototype.hasOwnProperty.call(record, "continueIn")) {
     // Revision 64: the whole conversation, into another workspace.
-    const continueIn = ownRecord(record.continueIn);
+    const continueIn = isRecord(record.continueIn) ? record.continueIn : null;
     if (
-      !exactKeys(record, ["continueIn"]) ||
+      !hasExactKeys(record, ["continueIn"]) ||
       !continueIn ||
-      !exactKeys(continueIn, ["workspaceId"]) ||
+      !hasExactKeys(continueIn, ["workspaceId"]) ||
       !boundedString(continueIn.workspaceId, 128) ||
       !SAFE_ID.test(continueIn.workspaceId)
     ) {
@@ -1118,15 +1140,15 @@ function parseFork(input: unknown): ParsedFork {
     }
     return { continueIn: { workspaceId: continueIn.workspaceId } };
   }
-  const summary = record?.summary === undefined ? undefined : ownRecord(record.summary);
+  const summary = record?.summary === undefined ? undefined : (isRecord(record.summary) ? record.summary : null);
   const focus = summary?.focus;
   if (
     !record ||
-    !exactKeys(record, ["messageId", "position"], ["summary"]) ||
+    !hasExactKeys(record, ["messageId", "position"], ["summary"]) ||
     !boundedString(record.messageId, 128) ||
     !SAFE_ID.test(record.messageId) ||
     (record.position !== "after" && record.position !== "before") ||
-    (record.summary !== undefined && (!summary || !exactKeys(summary, [], ["focus"]))) ||
+    (record.summary !== undefined && (!summary || !hasExactKeys(summary, [], ["focus"]))) ||
     (focus !== undefined &&
       (typeof focus !== "string" ||
         !focus.trim() ||
@@ -1187,10 +1209,10 @@ export interface AidenRemoteChatForkResult {
 }
 
 function parseMarkRead(input: unknown): { throughMessageId?: string } {
-  const record = ownRecord(input);
+  const record = isRecord(input) ? input : null;
   if (
     !record ||
-    !exactKeys(record, hasOwnKey(record, "throughMessageId") ? ["throughMessageId"] : []) ||
+    !hasExactKeys(record, hasOwnKey(record, "throughMessageId") ? ["throughMessageId"] : []) ||
     (hasOwnKey(record, "throughMessageId") && !boundedString(record.throughMessageId, 128))
   ) {
     throw new AidenRemoteServiceError("invalid_request", "The chat read request is invalid.", 400);
@@ -1209,8 +1231,8 @@ const RFC3339_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-
  */
 export function parseAidenRemoteChatTriage(input: unknown): { patch: ChatTriagePatch; ifRevision?: number } {
   const invalid = () => new AidenRemoteServiceError("invalid_request", "The chat triage request is invalid.", 400);
-  const record = ownRecord(input);
-  if (!record || !exactKeys(record, [], ["pinned", "done", "snoozeUntil", "restoreDoneAt", "ifRevision"])) throw invalid();
+  const record = isRecord(input) ? input : null;
+  if (!record || !hasExactKeys(record, [], ["pinned", "done", "snoozeUntil", "restoreDoneAt", "ifRevision"])) throw invalid();
   const patch: ChatTriagePatch = {};
   if (hasOwnKey(record, "pinned")) {
     if (typeof record.pinned !== "boolean") throw invalid();
@@ -1255,8 +1277,9 @@ function parseTurn(input: unknown): {
   thinkingLevel?: ChatStartParams["thinkingLevel"];
   attachmentIds?: string[];
   skill?: SkillInvocationV1;
+  saveSelection?: true;
 } {
-  const record = ownRecord(input);
+  const record = isRecord(input) ? input : null;
   const attachmentIds = record?.attachmentIds;
   const structurallyValidAttachmentIds =
     attachmentIds === undefined ||
@@ -1266,13 +1289,14 @@ function parseTurn(input: unknown): {
       attachmentIds.every((value) => typeof value === "string"));
   if (
     !record ||
-    !exactKeys(record, ["text"], ["providerId", "modelId", "thinkingLevel", "attachmentIds", "skill"]) ||
+    !hasExactKeys(record, ["text"], ["providerId", "modelId", "thinkingLevel", "attachmentIds", "skill", "saveSelection"]) ||
     typeof record.text !== "string" ||
     Array.from(record.text).length > 200_000 ||
     (!record.text.trim() && (!Array.isArray(attachmentIds) || attachmentIds.length === 0)) ||
     (record.providerId !== undefined && !boundedString(record.providerId, 256)) ||
     (record.modelId !== undefined && !boundedString(record.modelId, 256)) ||
     (record.thinkingLevel !== undefined && !isGenerationThinkingLevel(record.thinkingLevel)) ||
+    (record.saveSelection !== undefined && typeof record.saveSelection !== "boolean") ||
     !structurallyValidAttachmentIds
   ) {
     throw new AidenRemoteServiceError(
@@ -1302,6 +1326,7 @@ function parseTurn(input: unknown): {
       : {}),
     ...(Array.isArray(attachmentIds) ? { attachmentIds: [...attachmentIds] as string[] } : {}),
     ...(skill ? { skill } : {}),
+    ...(record.saveSelection === true ? { saveSelection: true as const } : {}),
   };
 }
 
@@ -1396,6 +1421,8 @@ export class AidenRemoteChatService {
             model?: string;
             expectedWorkspaceId?: string;
             isCurrent?: () => boolean;
+            /** Revision 70: the chat's own level, saved in the same write as the message. */
+            thinkingLevel?: GenerationThinkingLevel | null;
           },
         ): Promise<Chat>;
       };
@@ -1415,12 +1442,13 @@ export class AidenRemoteChatService {
           owner: ChatGenerationOwner,
           options: {
             allowSubagents: boolean;
-            allowComputerUse: false;
             usageSource: "chat";
             turnId: string;
             visualAudience?: "remote";
             botAudienceId?: string;
             excludeToolNames?: ReadonlySet<string>;
+            questionPromptsUnavailable?: true;
+            leadChatTurn?: true;
             onTurnAccepted(): void;
           },
         ): Promise<boolean>;
@@ -1443,6 +1471,15 @@ export class AidenRemoteChatService {
        */
       durableBotSessions?: () => boolean;
       botTurnAuthorityPreflight?: AidenRemoteBotTurnAuthorityPreflight;
+      /**
+       * The Bot capability audience a paired device's Bot-chat turn is
+       * admitted under, for the turn preflight and the generation run. The
+       * host's `retainedBotChatAuthorizer` applies the same mapping to writes.
+       * Omitted, each device is its own audience (the desktop). `aiden serve`
+       * maps every device to its owner audience, whose access notice is
+       * acknowledged on the host: paired devices have no route to acknowledge it.
+       */
+      botAudience?: (deviceId: string) => string;
       /**
        * Whether the person paused this Bot (plan §7). A paused Bot's chat
        * refuses turns; a throw (an unreadable pause record) refuses too.
@@ -1467,9 +1504,16 @@ export class AidenRemoteChatService {
           sourceWorkspaceId: string,
           text: string,
           chatId: string,
+          options?: AidenRemoteNewWorktreeOptions,
         ): Promise<{ workspaceId: string; branch: string }>;
         /** The branch of the worktree New worktree made for this chat, when the chat is in it. */
-        worktreeBranch(chatId: string, workspaceId: string): Promise<string | undefined>;
+        worktreeBranch(chatId: string, workspaceId: string, key?: string): Promise<string | undefined>;
+        /**
+         * Removes a worktree `create` just made when the chat could not move
+         * into it, so a failed request leaves nothing behind. A retry makes
+         * it again. Refuses (and the worktree stays) when it holds work.
+         */
+        discard?(workspaceId: string): Promise<void>;
       };
       idempotency?: AidenIdempotencyLedger;
       persistIdempotency?: (snapshot: AidenIdempotencySnapshot) => Promise<void>;
@@ -1479,6 +1523,18 @@ export class AidenRemoteChatService {
        * excluded from that device's turns so a prompt can never be stranded.
        */
       deviceSupportsQuestionPrompts?: (deviceId: string) => Promise<boolean>;
+      /**
+       * Whether the device is an outside MCP app (type "agent"). Its turns are
+       * never offered `child_chats`: a chat it started can't start chats past
+       * the app's own limits (Phase 5 review).
+       */
+      deviceIsOutsideApp?: (deviceId: string) => Promise<boolean>;
+      /**
+       * The Bot whose own conversation `chatId` is, or undefined for any other
+       * chat. A chat started under a Bot conversation's `chat:` audience
+       * records that Bot as what started it (docs/plans/bots-start-chats-plan.md).
+       */
+      botOfChat?: (chatId: string) => Promise<string | undefined>;
       /**
        * Why a workspace's turns are refused when its folder (or its managed
        * worktree's checkout) was moved or deleted, so a paired device hears
@@ -1492,6 +1548,21 @@ export class AidenRemoteChatService {
        * Omission fails closed.
        */
       deviceSupportsContinueInNewChat?: (deviceId: string) => Promise<boolean>;
+      /**
+       * Revision 70: whether a device negotiated `chat:agent-slider`. Such a
+       * device's turn level is fitted to the model instead of refused, and a
+       * turn that asks with `saveSelection` (and names its model) has the
+       * level saved as the chat's own, in the same write as its message. A
+       * host wires this only when its chat store saves `thinkingLevel` on
+       * append and it keeps an Agent Slider; absent, the capability is
+       * neither offered nor served.
+       */
+      deviceSupportsAgentSlider?: (deviceId: string) => Promise<boolean>;
+      /**
+       * Revision 70: whether the host has a readable Agent Slider right now.
+       * A selection is saved only while it does; absent reads as no.
+       */
+      hostHasAgentSlider?: () => Promise<boolean>;
       /**
        * No workspace chats keep a hidden folder each: `target` gives the
        * workspace a new chat that asked for `noWorkspace` goes to, and
@@ -1730,6 +1801,17 @@ export class AidenRemoteChatService {
         ),
       };
     });
+  }
+
+  /**
+   * Whether this host lists and runs chat skills (`chat-skills-v1`,
+   * `skills:invoke`): it needs the catalog, the invocation resolver and the
+   * device grant lookup. `aiden serve` has no skill registry and wires none.
+   */
+  get supportsSkills(): boolean {
+    return this.options.skillCatalog !== undefined &&
+      this.options.resolveSkillInvocation !== undefined &&
+      this.options.deviceSupportsSkillInvocation !== undefined;
   }
 
   /** Whether this host can record read markers for `POST /chats/{chatId}/read`. */
@@ -2025,6 +2107,11 @@ export class AidenRemoteChatService {
     };
   }
 
+  /** The Bot capability audience a device's Bot-chat turns are admitted under. */
+  private botAudienceFor(deviceId: string): string {
+    return this.options.botAudience?.(deviceId) ?? deviceId;
+  }
+
   /**
    * Consult the main-owned Bot policy authority without exposing policy
    * details to the transport. Missing, throwing, or non-true authority is a
@@ -2211,7 +2298,16 @@ export class AidenRemoteChatService {
             const workspaceId = assignment?.workspaceId ?? (typeof target === "string" ? target : parsed.workspaceId);
             let uncertain = false;
             try {
-              const reportAnalytics = (await this.options.deviceReportsAnalytics?.(deviceId)) !== false;
+              const reportAnalytics =
+                !isChatAudience(deviceId) && (await this.options.deviceReportsAnalytics?.(deviceId)) !== false;
+              // A chat a lead chat (or a Bot's conversation) starts records its lead, once, at creation.
+              const lead = chatAudienceLead(deviceId);
+              const leadBot = lead ? await this.options.botOfChat?.(lead) : undefined;
+              const startedBy: ChatStartedByV1 | undefined = !lead
+                ? undefined
+                : leadBot
+                  ? { version: 1, kind: "bot", botId: leadBot, chatId: lead, at: Date.now() }
+                  : { version: 1, kind: "chat", chatId: lead, at: Date.now() };
               return await this.options.application.create(
                 {
                   workspaceId,
@@ -2220,7 +2316,9 @@ export class AidenRemoteChatService {
                     : {}),
                 },
                 owner,
-                ...(reportAnalytics ? [] : [{ reportAnalytics: false }] as const),
+                ...(reportAnalytics && !startedBy
+                  ? []
+                  : [{ ...(reportAnalytics ? {} : { reportAnalytics: false }), ...(startedBy ? { startedBy } : {}) }] as const),
               );
             } catch (error) {
               uncertain = isChatCreateReconciliationRequiredError(error);
@@ -2313,6 +2411,8 @@ export class AidenRemoteChatService {
     revision: string,
     key: string,
     input: unknown,
+    /** Set only in-process, for a chat a lead chat started (Phase 5, D5); never from a phone. */
+    worktree: AidenRemoteNewWorktreeOptions = {},
   ): Promise<{ chat: AidenRemoteChatProjection; branch: string }> {
     const newWorktrees = this.options.newWorktrees;
     if (!newWorktrees) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
@@ -2342,7 +2442,7 @@ export class AidenRemoteChatService {
         async () => {
           const chat = await this.chat(chatId);
           if (chat.messages.length === 0 && chat.workspaceId) {
-            const branch = await newWorktrees.worktreeBranch(chatId, chat.workspaceId);
+            const branch = await newWorktrees.worktreeBranch(chatId, chat.workspaceId, worktree.key);
             if (branch) return { chat: projectAidenRemoteChat(chat), branch };
           }
           // Messages first: appending one changes the revision, and a chat that
@@ -2355,7 +2455,7 @@ export class AidenRemoteChatService {
           const sourceWorkspaceId = chat.workspaceId;
           let created: { workspaceId: string; branch: string };
           try {
-            created = await newWorktrees.create(deviceId, sourceWorkspaceId, parsed.text, chatId);
+            created = await newWorktrees.create(deviceId, sourceWorkspaceId, parsed.text, chatId, worktree);
           } catch (error) {
             if (error instanceof AidenRemoteServiceError) throw error;
             throw new AidenRemoteServiceError(
@@ -2374,8 +2474,12 @@ export class AidenRemoteChatService {
               },
             }) as Chat;
           } catch (error) {
-            if (error instanceof AidenRemoteServiceError) throw error;
             const current = await this.chat(chatId).catch(() => undefined);
+            // The chat stayed out of the worktree made for it: take it away again.
+            if (current?.workspaceId !== created.workspaceId) {
+              await newWorktrees.discard?.(created.workspaceId).catch(() => undefined);
+            }
+            if (error instanceof AidenRemoteServiceError) throw error;
             if (current && current.messages.length > 0) throw notEmpty();
             throw new AidenRemoteServiceError(
               "operation_in_progress",
@@ -2412,6 +2516,7 @@ export class AidenRemoteChatService {
     const chat = await this.chat(chatId);
     const unavailable = () => new AidenRemoteServiceError("not_found", "This visual is unavailable.", 404);
     for (const message of chat.messages) {
+      if (!messageMayHoldVisual(message, visualId)) continue;
       const projected = projectMessageVisuals(message, projectMessageAttachments(message))
         .find((visual) => visual.id === visualId);
       if (!projected) continue;
@@ -2534,6 +2639,11 @@ export class AidenRemoteChatService {
   /** Whether this host can continue a chat whose folder is gone in a new chat (revision 64). */
   get supportsContinueInNewChat(): boolean {
     return this.options.forks?.service.supportsContinue === true;
+  }
+
+  /** Whether a turn can save its selection as the chat's own (revision 70, `chat:agent-slider`). */
+  get supportsAgentSlider(): boolean {
+    return this.options.deviceSupportsAgentSlider !== undefined;
   }
 
   /** Whether this host can fork with a summary (`chat-fork-summary-v1`). */
@@ -2826,7 +2936,7 @@ export class AidenRemoteChatService {
               throw new Error("Bot turn authority is unavailable.");
             }
             const preflightResult = await preflight({
-              audienceId: deviceId,
+              audienceId: this.botAudienceFor(deviceId),
               botId: authoritative.botId,
               chatId: authoritative.id,
               providerId: selection.providerId,
@@ -2834,13 +2944,25 @@ export class AidenRemoteChatService {
             });
             supportsCompanionImages = preflightResult?.supportsCompanionImages === true;
           }
+          // Revision 70: a slider device echoes the chat's saved level, which
+          // the desktop may have saved unfitted. It runs at the level the model
+          // offers, as on the desktop; other devices keep the strict check.
+          const holdsAgentSlider = (await this.options.deviceSupportsAgentSlider?.(deviceId)) === true;
           if (
+            !holdsAgentSlider &&
             parsed.thinkingLevel &&
             selection.thinkingLevels.length > 0 &&
             !selection.thinkingLevels.includes(parsed.thinkingLevel)
           ) {
             throw new AidenRemoteServiceError("invalid_request", "That thinking level is unavailable.", 400);
           }
+          const turnThinkingLevel = holdsAgentSlider && parsed.thinkingLevel
+            ? fittedThinkingLevel(
+              selection.providerId,
+              selection.thinkingLevels.filter(isGenerationThinkingLevel),
+              parsed.thinkingLevel,
+            )
+            : parsed.thinkingLevel;
           if (
             this.attachments.requiresImageInput(deviceId, chatId, parsed.attachmentIds) &&
             !selection.supportsImages && !supportsCompanionImages
@@ -2868,12 +2990,17 @@ export class AidenRemoteChatService {
             workspaceId,
             providerId: selection.providerId,
             model: selection.modelId,
-            thinkingLevel: parsed.thinkingLevel,
-            ...(authoritative.botId ? { botAudienceId: deviceId } : {}),
+            thinkingLevel: turnThinkingLevel,
+            ...(authoritative.botId ? { botAudienceId: this.botAudienceFor(deviceId) } : {}),
             ...(inlineVisuals ? { inlineVisuals } : {}),
-            ...((await this.options.deviceSupportsQuestionPrompts?.(deviceId)) === true
+            // A lead chat's started chat asks on the desktop card, which always reads questions.
+            ...(isChatAudience(deviceId) || (await this.options.deviceSupportsQuestionPrompts?.(deviceId)) === true
               ? {}
-              : { excludeToolNames: QUESTION_PROMPT_EXCLUDED_TOOLS }),
+              : { questionPromptsUnavailable: true }),
+            ...(isChatAudience(deviceId) ? { leadChatTurn: true } : {}),
+            ...(!isChatAudience(deviceId) && (await this.options.deviceIsOutsideApp?.(deviceId)) === true
+              ? { excludeToolNames: OUTSIDE_APP_EXCLUDED_TOOLS }
+              : {}),
             onTurnAccepted: () => {
               accepted = true;
               this.options.streams.markRunning(deviceId, streamId);
@@ -2992,6 +3119,18 @@ export class AidenRemoteChatService {
                 throw skillInvocationRemoteError(error);
               }
             }
+            // Revision 70: a phone with the Agent Slider keeps the chat on the
+            // stop it chose, as the desktop composer does, only when the turn
+            // asks to and names that stop's model, and the host keeps a slider.
+            // The level that runs is saved in the message's own write, so a
+            // refused send leaves none behind; a model without levels saves none.
+            const savesSliderSelection =
+              holdsAgentSlider &&
+              parsed.saveSelection === true &&
+              parsed.providerId !== undefined &&
+              parsed.modelId !== undefined &&
+              !authoritative.botId &&
+              (await this.options.hostHasAgentSlider?.()) === true;
             appendAttempted = true;
             const chat = await appendChatMessageWithReconciliation({
               messageId,
@@ -3003,6 +3142,8 @@ export class AidenRemoteChatService {
                   content: parsed.text,
                   ...(attachments?.length ? { attachments } : {}),
                   ...(preparedSkill ? { skill: preparedSkill.provenance } : {}),
+                  // The lead chat sent it: the desktop labels it "From “<lead>”".
+                  ...(isChatAudience(deviceId) ? { fromLeadChat: true as const } : {}),
                 },
                 {
                   providerId: selection.providerId,
@@ -3010,6 +3151,7 @@ export class AidenRemoteChatService {
                   expectedWorkspaceId: workspaceId,
                   isCurrent: () =>
                     turn.isActive() && workspaceAdmission?.signal.aborted !== true,
+                  ...(savesSliderSelection ? { thinkingLevel: turnThinkingLevel ?? null } : {}),
                 },
               ),
               recover: () => this.options.chatStore.get(chatId),
@@ -3027,11 +3169,11 @@ export class AidenRemoteChatService {
               surface,
               owner.owner,
             );
-            if (started && (await this.options.deviceReportsAnalytics?.(deviceId)) !== false) {
+            if (started && !isChatAudience(deviceId) && (await this.options.deviceReportsAnalytics?.(deviceId)) !== false) {
               reportChatMessageSent({
                 providerId: selection.providerId,
                 model: selection.modelId,
-                thinkingLevel: parsed.thinkingLevel,
+                thinkingLevel: turnThinkingLevel,
                 origin: authoritative.botId
                   ? "bot"
                   : async () => ((await this.options.deviceIsPeer?.(deviceId)) === true ? "peer" : "phone"),

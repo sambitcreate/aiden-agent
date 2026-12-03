@@ -17,6 +17,7 @@ import {
 import { AidenActivityMark } from "./aiden-activity-mark";
 import { Button, Callout, Text } from "./ui";
 import { cn } from "../lib/ui-utils";
+import { VisualCaptionActions, type VisualMenuAction } from "./visual-actions-menu";
 
 /** Height before the guest first reports its content size. */
 const INITIAL_VISUAL_HEIGHT = 160;
@@ -271,9 +272,12 @@ function HtmlArtifactFrameImpl({
   followUpBusy = false,
   placementCallId,
   layout,
+  actions,
 }: {
   chatId: string;
   artifact: ChatHtmlArtifactV1;
+  /** More things the person can do with it, listed in its caption's Actions menu. */
+  actions?: readonly VisualMenuAction[] | undefined;
   /** A guest asked to send a follow-up; the caller applies the admission policy. */
   onGuestPrompt?: GuestPromptHandler;
   /** The render_artifact call it came from; its draft's height seeds this frame. */
@@ -291,6 +295,9 @@ function HtmlArtifactFrameImpl({
       cachedPreview(chatId, artifact)?.height ??
       (placementCallId ? takeDraftHeight(placementCallId) : undefined) ??
       INITIAL_VISUAL_HEIGHT,
+  );
+  const [settledArtifactId, setSettledArtifactId] = React.useState<string | null>(() =>
+    cachedPreview(chatId, artifact)?.height !== undefined ? artifact.id : null,
   );
   const [error, setError] = React.useState<HtmlArtifactFrameError | null>(null);
   const [expanded, setExpanded] = React.useState(false);
@@ -327,11 +334,25 @@ function HtmlArtifactFrameImpl({
   const recordHeight = React.useCallback(
     (next: number) => {
       setHeight(next);
+      setSettledArtifactId(artifact.id);
       const cached = previewCache.get(cacheKey(chatId, artifact.mediaId));
       if (cached?.id === artifact.id) cached.height = next;
     },
     [artifact.id, artifact.mediaId, chatId],
   );
+
+  React.useEffect(() => {
+    if (!src || settledArtifactId === artifact.id) return;
+    if (cachedPreview(chatId, artifact)?.height !== undefined) {
+      setSettledArtifactId(artifact.id);
+      return;
+    }
+    // Wait briefly for the guest's initial ResizeObserver height before letting content-visibility skip offscreen tiles.
+    const timer = window.setTimeout(() => {
+      setSettledArtifactId(artifact.id);
+    }, 2_000);
+    return () => window.clearTimeout(timer);
+  }, [artifact.id, artifact.mediaId, chatId, settledArtifactId, src]);
 
   // A same-title replace keeps the mediaId and only changes the content hash,
   // so the fetch resolves into an in-place iframe navigation. The previous
@@ -430,19 +451,23 @@ function HtmlArtifactFrameImpl({
     }
   }, [artifact.mediaId, chatId, exporting]);
 
-  const exportButton = (
-    <Button
-      iconOnly
-      size="small"
-      variant="transparent"
-      aria-label={`Export ${artifact.title}`}
-      disabled={exporting}
-      onClick={() => void exportArtifact()}
-    >
-      <Download aria-hidden="true" />
-    </Button>
+  // The expanded view sits in the top layer, where a portalled menu would hide
+  // behind it and light-dismiss it, so only the inline caption carries extras.
+  const exportActions = (extras?: readonly VisualMenuAction[]) => (
+    <VisualCaptionActions
+      title={artifact.title}
+      primary={{
+        ariaLabel: `Export ${artifact.title}`,
+        menuLabel: "Export…",
+        icon: Download,
+        disabled: exporting,
+        onSelect: () => void exportArtifact(),
+      }}
+      extras={extras}
+    />
   );
 
+  const offscreenContain = !expanded && src !== null && settledArtifactId === artifact.id;
   return (
     <section
       ref={sectionRef}
@@ -467,7 +492,7 @@ function HtmlArtifactFrameImpl({
           >
             {artifact.title}
           </h2>
-          {exportButton}
+          {exportActions()}
           <Button
             ref={expandedCloseRef}
             iconOnly
@@ -492,8 +517,15 @@ function HtmlArtifactFrameImpl({
       <div
         className={cn(expanded ? "min-h-0 flex-1" : "aiden-inline-visual-frame")}
         data-inline-visual-frame=""
+        data-offscreen-contain={offscreenContain ? "true" : undefined}
         data-guest-focused={guestFocused || undefined}
-        style={expanded ? undefined : { height }}
+        style={
+          expanded
+            ? undefined
+            : offscreenContain
+              ? ({ height, "--inline-visual-intrinsic-height": `${height}px` } as React.CSSProperties)
+              : { height }
+        }
       >
         {src ? (
           <HtmlArtifactIframe
@@ -565,7 +597,7 @@ function HtmlArtifactFrameImpl({
           >
             <Maximize2 aria-hidden="true" />
           </Button>
-          {exportButton}
+          {exportActions(actions)}
         </div>
       )}
     </section>
@@ -631,22 +663,3 @@ function HtmlArtifactDraftFrameImpl({
 }
 
 export const HtmlArtifactDraftFrame = React.memo(HtmlArtifactDraftFrameImpl);
-
-function HtmlArtifactListImpl({
-  chatId,
-  artifacts,
-}: {
-  chatId: string;
-  artifacts: readonly ChatHtmlArtifactV1[];
-}) {
-  if (artifacts.length === 0) return null;
-  return (
-    <div className="flex min-w-0 flex-col gap-3">
-      {artifacts.map((artifact) => (
-        <HtmlArtifactFrame key={artifact.mediaId} chatId={chatId} artifact={artifact} />
-      ))}
-    </div>
-  );
-}
-
-export const HtmlArtifactList = React.memo(HtmlArtifactListImpl);

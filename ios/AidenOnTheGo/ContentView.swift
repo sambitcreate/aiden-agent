@@ -181,7 +181,6 @@ struct ContentView: View {
     @Bindable var coordinator: AidenRemoteCoordinator
     var inboxStore: AidenUnifiedInboxStore
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage("aiden.mobileOnboarding.v1.complete") private var hasCompletedMobileOnboarding = false
     @State private var newChatConsent = AidenNewChatLinkConsent()
     @State private var externalNewChats = AidenExternalNewChatQueue()
     @State private var lastExternalNewChat: AidenNavigationRequest?
@@ -190,18 +189,26 @@ struct ContentView: View {
     @State private var navigationRequest: AidenNavigationRequest?
     /// A place in the shell to show, asked for from outside it.
     @State private var shellRoute: AidenAppRoute?
+    /// A tab root asked for by a Home Screen widget button or Quick Action.
+    @State private var shellTab: AidenAppTab?
     @State private var sceneConnectionRefreshInProgress = false
     @State private var sceneRefreshGate = AidenSceneRefreshGate(refreshOnFirstActivation: true)
     @State private var connectScheduler: AidenHostConnectScheduler?
+    /// The pairing flow, opened from the recovery banner's Pair again.
+    @State private var showsPairAgain = false
 
     @ViewBuilder
     private var connectionRecovery: some View {
         if case .offline = coordinator.connectionState, let issue = coordinator.connectionIssue {
             // The Machines page reports each machine's own state, and makes
-            // another the default or pairs a new one.
-            AidenConnectionRecoveryView(coordinator: coordinator, issue: issue) {
-                shellRoute = .machines
-            }
+            // another the default or pairs a new one. Pair again opens the
+            // pairing flow itself, as Machines' Add does.
+            AidenConnectionRecoveryView(
+                coordinator: coordinator,
+                issue: issue,
+                switchConnection: { shellRoute = .machines },
+                pairAgain: { showsPairAgain = true }
+            )
         }
     }
 
@@ -210,30 +217,24 @@ struct ContentView: View {
     }
 
     var body: some View {
-        Group {
-            // One branch for the shell, whatever the state: a chat held open on a
-            // revoked machine must not lose its view to a change of case.
-            if coordinator.connectionState == .needsPairing, !coordinator.isHoldingRevokedChat {
-                AidenPairingView(
-                    coordinator: coordinator,
-                    showsIntroduction: !hasCompletedMobileOnboarding,
-                    onIntroductionComplete: {
-                        hasCompletedMobileOnboarding = true
-                    }
-                )
-            } else {
-                // Above the shell, not an inset on it: an inset leaves the
-                // navigation bars behind the banner, Back included.
-                VStack(spacing: 0) {
-                    connectionRecovery
-                    AidenAppShellView(
-                        coordinator: coordinator,
-                        inboxStore: inboxStore,
-                        navigationRequest: $navigationRequest,
-                        routeRequest: $shellRoute
-                    )
-                }
-            }
+        // Above the shell, not an inset on it: an inset leaves the
+        // navigation bars behind the banner, Back included.
+        VStack(spacing: 0) {
+            connectionRecovery
+            AidenAppShellView(
+                coordinator: coordinator,
+                inboxStore: inboxStore,
+                navigationRequest: $navigationRequest,
+                routeRequest: $shellRoute,
+                tabRequest: $shellTab
+            )
+        }
+        .sheet(isPresented: $showsPairAgain) {
+            AidenPairingView(
+                coordinator: coordinator,
+                onClose: { showsPairAgain = false },
+                onPaired: { showsPairAgain = false }
+            )
         }
         .task { await coordinator.start() }
         .task {
@@ -274,6 +275,15 @@ struct ContentView: View {
             Button("Cancel", role: .cancel) { newChatConsent.invalidate() }
         } message: { target in
             Text("Create a chat in \(target.workspaceName) on \(target.installationName)? Use the microphone button when you are ready to dictate.")
+        }
+        // Taken here, where the link consent lives, so a newer tab request
+        // always supersedes a waiting link before the shell shows the tab.
+        .onChange(of: foregroundIntents.pendingTab, initial: true) {
+            guard let tab = foregroundIntents.takePendingTab() else { return }
+            externalNewChats.invalidate()
+            newChatConsent.invalidate()
+            showsNewChatConsent = false
+            shellTab = tab
         }
         .task(id: foregroundIntents.actions.map(\.id)) {
             // A newer native intent supersedes a link still waiting for readiness.
@@ -479,6 +489,7 @@ struct AidenConnectionRecoveryView: View {
     @Bindable var coordinator: AidenRemoteCoordinator
     let issue: AidenConnectionIssue
     let switchConnection: () -> Void
+    let pairAgain: () -> Void
 
     @Environment(\.aidenPalette) private var palette
 
@@ -515,8 +526,14 @@ struct AidenConnectionRecoveryView: View {
         if issue.canRetry {
             Button("Retry connection") { Task { await coordinator.connectActiveInstallation() } }
         }
-        Button("Switch connection", action: switchConnection)
-            .accessibilityHint("Opens Computers, to choose another computer or pair one.")
+        if issue.pairAgain {
+            // The computer forgot this device: the one way back is pairing it again.
+            Button("Pair again", action: pairAgain)
+                .accessibilityHint("Opens pairing, to pair this device with the computer again.")
+        } else {
+            Button("Switch connection", action: switchConnection)
+                .accessibilityHint("Opens Computers, to choose another computer or pair one.")
+        }
     }
 }
 

@@ -10,13 +10,26 @@ import { CLI_COMMAND_HELP } from "./command-help.ts";
  */
 export const CLI_COMMANDS: readonly string[] = [
   "serve", "service", "remote", "apps", "auth", "provider", "workspace", "mcp", "hooks", "schedule", "bots",
-  "telegram", "speech", "app", "catalog", "insights", "web-search", "search", "import", "export", "files", "git",
+  "telegram", "speech", "app", "catalog", "web-search", "search", "import", "export", "files", "git",
   "worktree", "telemetry", "help",
 ];
 
 // Each command loads its own module on demand, so an administration command
 // does not evaluate the daemon, Telegram, speech, or pairing code it is not
 // going to run.
+/** Where each `bots` subcommand takes a JSON file. */
+const BOTS_FILE_ARGUMENT: Readonly<Record<string, number>> = { create: 1, update: 1, "chat-access": 1, access: 2, chat: 2, send: 2 };
+
+/**
+ * The server reads a Bots file argument, and its working directory is not the
+ * caller's (it is `/` under launchd), so a relative path is made absolute here.
+ */
+function botsArgsForDaemon(args: string[], cwd: string): string[] {
+  const index = BOTS_FILE_ARGUMENT[args[0] ?? ""];
+  if (index === undefined || !args[index]) return args;
+  return args.map((arg, position) => position === index ? resolve(cwd, arg) : arg);
+}
+
 export async function dispatchCommand(agentDir: string, cwd: string, args: string[]): Promise<boolean> {
   const [command, ...rest] = args;
   let result: unknown;
@@ -48,14 +61,13 @@ export async function dispatchCommand(agentDir: string, cwd: string, args: strin
     case "hooks": result = await (await import("./hooks.ts")).hooksAdminCommand(agentDir, rest); break;
     case "auth": result = await (await import("./auth.ts")).authCommand(agentDir, rest); break;
     case "catalog": result = await (await import("./providers.ts")).catalogCommand(agentDir, rest); break;
-    case "insights": result = await (await import("./providers.ts")).insightsCommand(agentDir, rest); break;
     case "files": result = await (await import("./git-commands.ts")).filesCommand(cwd, rest); break;
     case "git": result = await (await import("./git-commands.ts")).gitCommand(cwd, rest); break;
     case "worktree": result = await (await import("./git-commands.ts")).worktreeCommand(agentDir, cwd, rest); break;
     case "schedule": result = await (await import("./schedules.ts")).scheduleCommand(agentDir, rest); break;
     case "telegram": result = await (await import("./telegram.ts")).telegramCommand(agentDir, rest); break;
     case "speech": result = await (await import("./speech.ts")).speechCommand(agentDir, rest); break;
-    case "bots": result = await (await import("./schedules.ts")).remoteDaemonCommand(agentDir, "bots", rest); break;
+    case "bots": result = await (await import("./schedules.ts")).remoteDaemonCommand(agentDir, "bots", botsArgsForDaemon(rest, cwd)); break;
     case "remote": {
       if (rest[0] === "check") {
         if (rest.length !== 1) throw new Error("Usage: aiden remote check");

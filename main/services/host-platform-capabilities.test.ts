@@ -12,6 +12,7 @@ test("Darwin exposes Apple-owned host integrations", () => {
     appleFoundationModels: true,
     accessibilityPaste: true,
     dictationHoldToTalk: true,
+    linuxPaste: false,
     dockIcon: true,
     badgeCount: true,
     nativeShare: true,
@@ -19,6 +20,10 @@ test("Darwin exposes Apple-owned host integrations", () => {
     backgroundJobs: true,
     hooks: true,
     mcpServer: true,
+    liveScreenShare: true,
+    chatCheckBacks: true,
+    keepAwake: true,
+    childChats: true,
   });
 });
 test("Linux exposes Bots while keeping Apple-owned host integrations disabled", () => {
@@ -30,6 +35,7 @@ test("Linux exposes Bots while keeping Apple-owned host integrations disabled", 
     appleFoundationModels: false,
     accessibilityPaste: false,
     dictationHoldToTalk: false,
+    linuxPaste: true,
     dockIcon: false,
     badgeCount: true,
     nativeShare: false,
@@ -37,6 +43,10 @@ test("Linux exposes Bots while keeping Apple-owned host integrations disabled", 
     backgroundJobs: true,
     hooks: true,
     mcpServer: true,
+    liveScreenShare: true,
+    chatCheckBacks: true,
+    keepAwake: true,
+    childChats: true,
   });
 });
 
@@ -47,11 +57,16 @@ test("unsupported hosts cannot widen native capabilities", () => {
   assert.equal(capabilities.computerUse, false);
   assert.equal(capabilities.botComputers, false);
   assert.equal(capabilities.dictationHoldToTalk, false);
+  assert.equal(capabilities.linuxPaste, false);
   assert.equal(capabilities.macAppConnectors, false);
   assert.equal(capabilities.backgroundJobs, false);
   assert.equal(capabilities.hooks, false);
   assert.equal(capabilities.badgeCount, false);
   assert.equal(capabilities.mcpServer, false);
+  assert.equal(capabilities.liveScreenShare, false);
+  assert.equal(capabilities.chatCheckBacks, false);
+  assert.equal(capabilities.keepAwake, false);
+  assert.equal(capabilities.childChats, false);
 });
 
 test("Bot computers need Apple silicon: Intel Macs and Linux on Arm get none", () => {

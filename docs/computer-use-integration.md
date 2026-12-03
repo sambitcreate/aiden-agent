@@ -19,9 +19,8 @@ fit a signed desktop product.
 
 Aiden pins the macOS universal `cua-driver` 0.36.0 artifact from tag
 `cua-driver-rs-v0.36.0` and source commit
-`6d6c734c127025fb39ad5d585a10382808b39dc1` (upgraded from 0.34.1 on 2026-10-19,
-see [the 0.36 upgrade plan](plans/cua-driver-0-36-upgrade-plan.md); 0.34.1
-replaced 0.8.3 on 2026-10-09, see [the 0.34 plan](plans/cua-driver-0-34-upgrade-plan.md)). Both the archive
+`6d6c734c127025fb39ad5d585a10382808b39dc1` (upgraded from 0.34.1 on 2026-10-19;
+0.34.1 replaced 0.8.3 on 2026-10-09). Both the archive
 and extracted binary SHA-256 values are recorded in
 `resources/computer-use/cua-driver-artifact.json`. The release archive now holds
 five signed files (CLI, cursor theme, SDK dylib, Node runtime, C header); Aiden
@@ -356,6 +355,15 @@ Computer Use smoke is accepted until its identity-bound receipt exists.
   `no_drop`); Aiden then invalidates the capture and tells the model to capture
   and check before any foreground retry. Aiden never re-sends the drag itself. Drag still has no element endpoints: a named
   element becomes its center point.
+- Turns nobody started from a window (unattended follow-ups, a paired
+  device's turns, turns Aiden owes a chat) refuse `computer_use`. A
+  [keep-going goal](keep-going-goals.md) round may use it only when it starts
+  in a focused window that shows the chat on an unlocked screen; the round is
+  then that window's own run, with the same access card, approval mode and
+  lock-screen refusal as the person's message. Focus is checked only before the
+  round starts, since Computer Use brings other apps forward; the window
+  closing, reloading or showing another chat stops the round. A round without
+  a window is refused the tool and the goal bar offers **Continue here**.
 - Dangerous system shortcuts and destructive shell-like text are rejected
   before the approval prompt.
 - Screenshots and base64 image payloads remain transient in the Pi tool loop;
@@ -438,3 +446,12 @@ production Computer Use admission. Production still needs authenticated release
 acceptance, root-managed active-generation selection, exact-generation launch,
 complete process and loader confinement, live process-incarnation supervision,
 and an accepted GNOME capture/input driver.
+
+### Linux driver trust-boundary blockers (audited through `cua-driver` 0.36.0)
+
+GNOME compatibility itself is no longer the primary blocker (`winrects@cua` API 10 declares Shell 45–50 and supports per-actor capture); Aiden's trust boundary is what keeps Linux Computer Use disabled:
+
+- **Unauthenticated session-bus helper:** `org.cua.WinRects` exposes window geometry, activation, and occluded-window capture (`CaptureWindow`/`CaptureWindowPreview`) on the D-Bus session bus without caller/sender authentication, so any reachable same-UID process could invoke it directly.
+- **User-writable extension install:** Upstream's `wayland-helper/install.sh` installs into user-writable `~/.local/share/gnome-shell/extensions` (and shares the `winrects@cua` UUID with other ACP hosts), rather than a protected root-owned install.
+- **Opt-in Wayland & open portal/renderer gaps:** The Wayland route requires `CUA_DRIVER_RS_ENABLE_WAYLAND`, GNOME Electron/Tauri renderer coverage remains open upstream, and an `xdg-desktop-portal` (`RemoteDesktop`/`ScreenCast`) route does not yet supply exact-target window activation/geometry parity.
+- **Next gate before admission:** Either land authenticated sender enforcement + protected system-wide extension install (or a reviewed portal route) alongside complete SELinux/launcher confinement and run an app-owned GTK/Electron/Tauri acceptance matrix on GNOME.

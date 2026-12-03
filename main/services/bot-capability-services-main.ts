@@ -26,7 +26,6 @@ import { createBotLifecycleJournal } from "./bot-lifecycle-journal.js";
 import { createBotManagedWorkspaceService } from "./bot-managed-workspace.js";
 import { configStore } from "./config-store.js";
 import { listConfiguredProviders } from "./provider-list-main.js";
-import { inspectConfiguredMcpToolsForBotCatalog } from "./mcp.js";
 import {
   createBotMcpScopeCache,
   resolveBotMcpConnectionIdentities,
@@ -188,11 +187,17 @@ export const botCapabilityMigrationSeal = createBotCapabilityMigrationSeal({
 
 const botProviderCredentialSignature = createBotProviderCredentialSignature();
 
+/** How long a runtime capability snapshot answers later reads at the same inventory revision. */
+const BOT_RUNTIME_SNAPSHOT_REUSE_MS = 3_000;
+
 // Shared across catalog snapshots so admission and per-effect revalidation do
 // not re-open every MCP server. Any Bot inventory fence (MCP configuration or
-// credential mutation, observed drift) forces fresh inspections.
+// credential mutation, observed drift) forces fresh inspections. A server that
+// failed is skipped and retried in the background, so it cannot hold every Bot
+// turn at the discovery deadline.
 const botMcpScopeCache = createBotMcpScopeCache({
   generation: () => botRuntimeInventoryLeases.revision(),
+  reportFailure: reportBotMcpInspectionFailure,
 });
 
 function reportBotMcpInspectionFailure(report: BotMcpInspectionFailureReport): void {
@@ -224,6 +229,7 @@ export const botCapabilityCatalog = createBotCapabilityCatalogMainService(
           return botMcpCredentialSignature(server, await opaqueKeyStore.load());
         },
         inspectTools: async (server, inspectSignal) => {
+          const { inspectConfiguredMcpToolsForBotCatalog } = await import("./mcp.js");
           const tools = await inspectConfiguredMcpToolsForBotCatalog(server, inspectSignal);
           mcpDiagnostics.recovered(server);
           return tools;
@@ -288,6 +294,13 @@ export const botCapabilityCatalog = createBotCapabilityCatalogMainService(
         snapshot.catalog.revision,
       );
     },
+    // A Bot turn reads its authority more than a dozen times before one model
+    // request; reading the whole inventory each time made every message wait
+    // seconds. Any hooked change moves the revision and is seen at once.
+    runtimeReuse: {
+      revision: () => botRuntimeInventoryLeases.revision(),
+      ttlMs: BOT_RUNTIME_SNAPSHOT_REUSE_MS,
+    },
   },
 );
 
@@ -296,3 +309,6 @@ export async function botConnectorSourceSelectionIds(serverId:string){
   const mint=createBotCapabilityOpaqueIdMint(await opaqueKeyStore.load());
   return {connectionId:mint("connection",botConnectionCapabilityIdentity({sourceId:serverId,...(serverId===COMPOSIO_SERVICE_SERVER_ID?{accessIdentity:COMPOSIO_SERVICE_ACCESS_IDENTITY}:{})}),"0".repeat(64)),schedulesId:mint("other","schedules","0".repeat(64))};
 }
+
+import { registerLoadedSubsystem } from "../loaded-subsystems.js";
+registerLoadedSubsystem("botSkillContentWatcher", botSkillContentWatcher);

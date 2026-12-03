@@ -49,6 +49,7 @@ import { BOT_MEMORY_TOOL_NAME, createBotMemoryTool, type BotMemoryToolDetails } 
 import { memoryLimit, serializeEntries, usedChars } from "./files.js";
 import { BOT_MEMORY_NOTES_ROUTE, BOT_MEMORY_USER_ROUTE } from "./routing.js";
 import type { BotMemoryRuntime } from "./service.js";
+import { oneOffCallOptions } from "../side-call-prefix.js";
 
 export const BOT_MEMORY_REVIEW_INTERVAL = 10;
 export const BOT_MEMORY_REVIEW_DELAY_MS = 10_000;
@@ -147,6 +148,8 @@ export interface MemoryReviewRun {
    * tell the model when to use them.
    */
   extras?: MemoryReviewExtras;
+  /** The Bot has routines now: an entry saying it can't schedule or message first is refused. */
+  canSchedule?: () => Promise<boolean>;
 }
 
 export interface MemoryReviewExtras {
@@ -188,7 +191,11 @@ export async function runMemoryReview(run: MemoryReviewRun): Promise<MemoryRevie
     signal.throwIfAborted();
   };
   // The store re-runs the fence under its write lock and right before it publishes.
-  const tool = createBotMemoryTool(run.botId, run.memory, { addOnly: true, assertCurrent: fence });
+  const tool = createBotMemoryTool(run.botId, run.memory, {
+    addOnly: true,
+    assertCurrent: fence,
+    ...(run.canSchedule ? { canSchedule: run.canSchedule } : {}),
+  });
   const declaration: Tool = { name: tool.name, description: tool.description, parameters: tool.parameters };
   const extraTools = new Map((run.extras?.tools ?? []).map((extra) => [extra.name, extra] as const));
   const declarations: Tool[] = [
@@ -218,7 +225,11 @@ export async function runMemoryReview(run: MemoryReviewRun): Promise<MemoryRevie
       answer = await run.model.models.completeSimple(
         run.model.model,
         { systemPrompt, messages, tools: declarations },
-        { maxTokens: REVIEW_MAX_TOKENS, signal },
+        // Each round resends the earlier rounds, so only the last round, which
+        // no later request reads, skips the cache write.
+        round === run.maxRounds - 1
+          ? oneOffCallOptions({ maxTokens: REVIEW_MAX_TOKENS, signal })
+          : { maxTokens: REVIEW_MAX_TOKENS, signal },
       );
     } catch (error) {
       if (run.authority.signal.aborted) throw lost();
@@ -546,6 +557,8 @@ export interface BotMemoryReviewDeps {
   onError?(botId: string, error: unknown): void;
   /** Extra add-only tools for this Bot's review, built per run. */
   extras?(botId: string): MemoryReviewExtras | undefined;
+  /** Whether the Bot has routines now (see `MemoryReviewRun.canSchedule`). */
+  canSchedule?(botId: string): Promise<boolean>;
   /** The daily learning budget; a refused reservation skips the run without a marker. */
   reserve?(botId: string): Promise<{ ok: true; settle(outputTokens: number | undefined): Promise<void> } | { ok: false }>;
   /** Memory as text before the run, and a record of what the run added (for Undo). */
@@ -625,6 +638,7 @@ export function createBotMemoryReview(deps: BotMemoryReviewDeps): BotMemoryRevie
           timeoutMs: deps.timeoutMs ?? BOT_MEMORY_REVIEW_TIMEOUT_MS,
           signal: controller.signal,
           ...(extras ? { extras } : {}),
+          ...(deps.canSchedule ? { canSchedule: () => deps.canSchedule!(botId) } : {}),
         });
       } catch (error) {
         await reserved?.settle(undefined).catch(() => undefined);

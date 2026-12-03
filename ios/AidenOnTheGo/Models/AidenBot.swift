@@ -320,6 +320,11 @@ enum AidenBotHealth: String, Codable, Sendable {
     case ready, degraded, unavailable
 }
 
+/// Revision 71 (`bot:last-active`): a Bot's last turn that did not finish cleanly.
+enum AidenBotLastTurnEnd: String, Codable, Sendable {
+    case failed, stopped
+}
+
 struct AidenBotSummary: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let name: String
@@ -337,8 +342,44 @@ struct AidenBotSummary: Codable, Equatable, Identifiable, Sendable {
     /// Revision 42 (`bot:issues`): how many open "Needs you" cards the Bot
     /// holds. Present only for a device holding `bot:issues`, and only above zero.
     let issueCount: Int?
+    /// Revision 68 (`bot:needs-you`): an approval, a question, a hand-off or an
+    /// open issue waits on the person. A Mac sends it only as `true`, and only
+    /// on `GET /bots` to a device holding `bot:needs-you`.
+    let needsYou: Bool
+    /// Revision 71 (`bot:last-active`): when the Bot last did something (a
+    /// message, a turn, a routine run). Only on `GET /bots`.
+    private(set) var lastActiveAt: Date?
+    /// Revision 71 (`bot:last-active`): the ending the Mac sent, kept as it
+    /// came so the Bot cache saves an ending this client doesn't know too.
+    private let rawLastTurnEnd: String?
 
-    init(detail: AidenBotDetail) {
+    /// Revision 71 (`bot:last-active`): how the Bot's last turn ended when it
+    /// did not finish cleanly. A value this client doesn't know reads as nil.
+    var lastTurnEnd: AidenBotLastTurnEnd? { rawLastTurnEnd.flatMap(AidenBotLastTurnEnd.init(rawValue:)) }
+    /// Whether the summary said the last turn did not finish cleanly at all,
+    /// even with an ending this client doesn't know, so such a Bot never reads
+    /// as Done.
+    var lastTurnEndedUncleanly: Bool { rawLastTurnEnd != nil }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, purpose, avatar, health, createdAt, updatedAt, revision
+        case sessionState, paused, issueCount, needsYou, lastActiveAt
+        case rawLastTurnEnd = "lastTurnEnd"
+    }
+
+    /// This summary, last active no earlier than `date`: a chat open on the
+    /// Bot sees it work after the Bot list said when it last did.
+    func lastActive(atLeast date: Date?) -> AidenBotSummary {
+        guard let date, date > (lastActiveAt ?? .distantPast) else { return self }
+        var copy = self
+        copy.lastActiveAt = date
+        return copy
+    }
+
+    /// A summary from a Bot's detail. A detail never carries when the Bot was
+    /// last active, so `listed`, the same Bot's summary from the Bot list,
+    /// lends its revision 71 recency; without one the time is left out.
+    init(detail: AidenBotDetail, listed: AidenBotSummary? = nil) {
         id = detail.id
         name = detail.name
         purpose = detail.purpose
@@ -350,6 +391,11 @@ struct AidenBotSummary: Codable, Equatable, Identifiable, Sendable {
         sessionState = detail.sessionState
         paused = detail.paused
         issueCount = detail.issueCount
+        // A detail never carries these; the next Bot list says again.
+        needsYou = false
+        let recency = listed?.id == detail.id ? listed : nil
+        lastActiveAt = recency?.lastActiveAt
+        rawLastTurnEnd = recency?.rawLastTurnEnd
     }
 
     init(from decoder: Decoder) throws {
@@ -375,6 +421,10 @@ struct AidenBotSummary: Codable, Equatable, Identifiable, Sendable {
         )
         paused = try AidenBotWire.pausedFlag(values, forKey: .paused, sessionState: sessionState)
         issueCount = try AidenBotWire.issueCount(values, forKey: .issueCount)
+        needsYou = try AidenBotWire.optional(Bool.self, from: values, forKey: .needsYou) ?? false
+        lastActiveAt = try AidenBotWire.optional(AidenRemoteTimestamp.self, from: values, forKey: .lastActiveAt)?.date
+        rawLastTurnEnd = try AidenBotWire.optional(String.self, from: values, forKey: .rawLastTurnEnd)
+            .map { String($0.prefix(64)) }
         // Archive was replaced by Delete in revision 25 (as the host parser).
         guard try decoder.container(keyedBy: AidenBotDynamicCodingKey.self)
             .allKeys.contains(where: { $0.stringValue == "archivedAt" }) == false else {

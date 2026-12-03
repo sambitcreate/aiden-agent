@@ -1,13 +1,14 @@
 /**
- * Phase 2 model evaluation for Aiden UI Markup (spec §12).
+ * Model evaluation harness for Aiden UI Markup (`render_ui`).
  *
  *   npx tsx scripts/eval-aiden-ui.ts --dry-run
  *     Compiles the fixture corpus (renderer/shared/aiden-ui/fixtures/markup) and prints the table.
  *   ANTHROPIC_API_KEY=… npx tsx scripts/eval-aiden-ui.ts --provider anthropic --model claude-sonnet-5-5
  *   OPENAI_API_KEY=… npx tsx scripts/eval-aiden-ui.ts --provider openai --model gpt-5
- *     Sends each prompt with the real render_ui schema and the catalog guide, then measures parse
- *     success after repair, repairs per visual, markup size, and whether plain questions avoided a
- *     visual. Uses only the key you export; never runs in CI.
+ *     Sends 30 visual prompts + 10 plain questions with the real render_ui schema and generated
+ *     catalog guide, measuring parse success after repair (target >= 98%), repairs per visual,
+ *     markup size, and plain-question false positives (target 0). Uses only the key you export;
+ *     never runs in CI.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";

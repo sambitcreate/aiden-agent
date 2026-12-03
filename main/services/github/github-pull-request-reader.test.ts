@@ -69,6 +69,18 @@ test("identical reads in flight are asked once", async () => {
   assert.deepEqual(Object.keys(requests[0]!.json?.variables ?? {}).sort(), ["n0", "o0", "p0"]);
 });
 
+test("reads that differ only in version share one question and each get its answer", async () => {
+  const { reader, requests } = setup();
+  const results = await Promise.all([
+    reader.read("github.com", number(1), { ...background, version: "sha-1" }),
+    reader.read("github.com", number(2), background),
+    reader.read("github.com", number(1), { ...background, version: "sha-2" }),
+  ]);
+  assert.deepEqual(results.map((result) => (result.kind === "ok" ? result.pullRequests[0]?.number : result.kind)), [1, 2, 1]);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(Object.keys(requests[0]!.json?.variables ?? {}).sort(), ["n0", "n1", "o0", "o1", "p0", "p1"]);
+});
+
 test("answers are reused until they may have changed; interactive and new versions read again", async () => {
   const { reader, requests, advance } = setup();
   await reader.read("github.com", number(1), background);

@@ -48,6 +48,7 @@ export type SubagentRetryPreparationAdapterV2 = (
 interface ControlBinding {
   chatId: string;
   workspaceId: string;
+  generationId: string;
   ownerDocumentId: string;
   authorityRevision: number;
   updatedAt: number;
@@ -155,6 +156,28 @@ export class SubagentControlMainV2 {
     return removed;
   }
 
+  /**
+   * Reassign registered subagent control bindings for a chat when desktop
+   * stream ownership transfers between windows.
+   */
+  rebindChatOwner(chatId: string, fromDocumentId: string, toDocumentId: string): number {
+    const count = this.registry.rebindChatOwner(chatId, fromDocumentId, toDocumentId);
+    for (const binding of this.bindings.values()) {
+      if (binding.chatId === chatId && binding.ownerDocumentId === fromDocumentId) {
+        binding.ownerDocumentId = toDocumentId;
+      }
+    }
+    for (const pending of this.pendingRetrySettlements.values()) {
+      if (pending.ownerDocumentId === fromDocumentId) {
+        const binding = this.bindings.get(pending.runId);
+        if (!binding || binding.chatId === chatId) {
+          pending.ownerDocumentId = toDocumentId;
+        }
+      }
+    }
+    return count;
+  }
+
   stateForRun(runId: string, ownerDocumentId: string): SubagentRunStateV2 | undefined {
     const binding = this.bindings.get(runId);
     if (!binding || binding.ownerDocumentId !== ownerDocumentId) return undefined;
@@ -167,6 +190,25 @@ export class SubagentControlMainV2 {
       },
       runId,
     ).state;
+  }
+
+  /**
+   * Where a run with a live control binding belongs, for main-process readers
+   * that authorize the chat themselves (the late-join history read). Owner
+   * document and authority revision stay private. `terminal` is true once the
+   * run has finished; its binding may linger until it is evicted.
+   */
+  trackedRun(
+    runId: string,
+  ): { chatId: string; workspaceId: string; generationId: string; terminal: boolean } | undefined {
+    const binding = this.bindings.get(runId);
+    if (!binding) return undefined;
+    return {
+      chatId: binding.chatId,
+      workspaceId: binding.workspaceId,
+      generationId: binding.generationId,
+      terminal: binding.terminal,
+    };
   }
 
   /**
@@ -315,6 +357,7 @@ export class SubagentControlMainV2 {
     this.bindings.set(snapshot.runId, {
       chatId: snapshot.chatId,
       workspaceId: snapshot.workspaceId,
+      generationId: snapshot.generationId,
       ownerDocumentId,
       authorityRevision: snapshot.authorityRevision,
       updatedAt: snapshot.updatedAt,

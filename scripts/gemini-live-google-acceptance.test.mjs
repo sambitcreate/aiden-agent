@@ -94,9 +94,18 @@ test("acceptance arguments allow only an explicit confirmation and reviewed mode
       parseGoogleLiveAcceptanceArgs([
         GOOGLE_LIVE_ACCEPTANCE_CONFIRMATION,
         "--model",
+        "gemini-3.8-live-extended-thinking",
+      ]),
+    /must match the pinned gemini-4-live/u,
+  );
+  assert.throws(
+    () =>
+      parseGoogleLiveAcceptanceArgs([
+        GOOGLE_LIVE_ACCEPTANCE_CONFIRMATION,
+        "--model",
         "gemini-3.1-flash-live-preview",
       ]),
-    /must match the pinned gemini-3\.8-live/u,
+    /must match the pinned gemini-4-live/u,
   );
   const featureFlag = readFileSync(
     new URL("../main/services/gemini-live/feature-flag.ts", import.meta.url),

@@ -2,7 +2,7 @@
 // messages render markdown full-width, native-transcript style.
 
 import * as React from "react";
-import { ChevronDown, Mic } from "lucide-react";
+import { ChevronDown, MessagesSquare, Mic } from "lucide-react";
 import { Button, Callout, ErrorBoundary, Text } from "./ui";
 import { AidenIcon } from "./aiden-icon";
 import { Markdown } from "./markdown";
@@ -12,8 +12,10 @@ import { MessageActions } from "./message-actions";
 import { ForkMessageButton, type MessageForkAction } from "./fork-message-button";
 import type { ReadAloudActionProps } from "./read-aloud-button";
 import type { Attachment, ChatMessage } from "../lib/types";
+import type { GrabbedElementContextV1 } from "../shared/browser-element-grab";
 import type { SkillProvenanceV1 } from "../shared/slash-commands";
 import { CHAT_VOICE_INPUT_LABEL, type ChatInputSourceV1 } from "../shared/chat-input-source";
+import { GrabbedElementChips } from "./grabbed-element-chip";
 import { MessageAttachments } from "./message-attachments";
 import {
   describeRichLink,
@@ -29,9 +31,12 @@ export interface MessageBubbleProps {
   role: ChatMessage["role"];
   content: string;
   attachments?: Attachment[];
+  grabbedElements?: readonly GrabbedElementContextV1[];
   skill?: SkillProvenanceV1;
   /** Aiden Live sent this user message for the person: show "By voice" under it. */
   inputSource?: ChatInputSourceV1;
+  /** The chat that started this one sent it: "From “Release prep”" under it. */
+  fromLeadChat?: string;
   /** Render the assistant reply through the stable streaming reveal path. */
   streaming?: boolean;
   streamComplete?: boolean;
@@ -67,8 +72,10 @@ export function MessageBubble({
   role,
   content,
   attachments,
+  grabbedElements,
   skill,
   inputSource,
+  fromLeadChat,
   streaming,
   streamComplete,
   replayedTextLength,
@@ -100,11 +107,19 @@ export function MessageBubble({
               <span className="text-mini capitalize text-tertiary">{skill.source}</span>
             </div>
           ) : null}
+          {grabbedElements && grabbedElements.length > 0 ? (
+            <GrabbedElementChips
+              elements={grabbedElements}
+              attachments={attachments}
+              mode="transcript"
+            />
+          ) : null}
           {attachments && attachments.length > 0 ? (
             <MessageAttachments attachments={attachments} role="user" />
           ) : null}
           {content ? <UserMessageBody content={content} showCopy={showCopy} /> : null}
           {inputSource === "voice" ? <VoiceInputLabel /> : null}
+          {fromLeadChat ? <LeadChatLabel label={fromLeadChat} /> : null}
           {fork ? (
             <div className="flex items-center gap-0.5">
               <ForkMessageButton
@@ -154,6 +169,16 @@ export function MessageBubble({
         </div>
       </div>
     </RichLinkBudget>
+  );
+}
+
+/** A small, quiet mark under a message the chat that started this one sent. */
+function LeadChatLabel({ label }: { label: string }) {
+  return (
+    <div data-message-from-lead-chat className="-mt-1 flex min-w-0 max-w-full items-center gap-1 px-1 text-mini text-tertiary">
+      <MessagesSquare aria-hidden="true" className="size-3 shrink-0" />
+      <span className="min-w-0 truncate">{label}</span>
+    </div>
   );
 }
 

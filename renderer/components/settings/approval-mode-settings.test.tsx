@@ -101,7 +101,7 @@ test("a failed save puts the mode back", async () => {
 test("on Linux the modes and What changed name the computer, not a Mac", async () => {
   mount({ approvalMode: "ask", approvalModeOrigin: "upgrade" }, [MODEL], { platform: "linux" });
   const group = await modeGroup();
-  within(group).getByText(/the first use of your computer\. Only Block rules apply/u);
+  within(group).getByText(/Runs commands on your computer/u);
   const note = await screen.findByRole("note", { name: "What changed" });
   within(note).getByText(/one mode for this computer/u);
   assert.equal(screen.queryByText(/\bMac\b/u), null);
@@ -144,6 +144,24 @@ test("Bot messaging is one switch under Advanced: on unless turned off, and it s
   mount({ approvalMode: "ask", botMessaging: false });
   const off = await screen.findByRole("switch", { name: "Bot messaging" });
   await waitFor(() => assert.equal(off.getAttribute("aria-checked"), "false"));
+});
+
+test("Chats can start other chats is on by default under Advanced, saves childChats, and is absent where the desktop can't run it", async () => {
+  const { saves } = mount({ approvalMode: "ask" });
+  const toggle = await screen.findByRole("switch", { name: "Chats can start other chats" });
+  await waitFor(() => assert.equal(toggle.hasAttribute("disabled"), false));
+  assert.equal(toggle.getAttribute("aria-checked"), "true");
+  fireEvent.click(toggle);
+  await waitFor(() => assert.deepEqual(saves(), [{ childChats: false }]));
+  await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "false"));
+  cleanup();
+  mount({ approvalMode: "ask", childChats: false }, [MODEL], { platform: "linux" });
+  const off = await screen.findByRole("switch", { name: "Chats can start other chats" });
+  await waitFor(() => assert.equal(off.getAttribute("aria-checked"), "false"));
+  cleanup();
+  mount({ approvalMode: "ask" }, [MODEL], { platform: "other" });
+  await screen.findByRole("switch", { name: "Bot messaging" });
+  assert.equal(screen.queryByRole("switch", { name: "Chats can start other chats" }), null);
 });
 
 test("a failed Bot messaging save puts the switch back", async () => {
@@ -234,13 +252,13 @@ const workspace = (fields: Partial<Workspace> = {}): Workspace => ({
 
 test("a workspace follows the global mode until customized", async () => {
   mountWorkspace(workspace(), { approvalMode: "never" });
-  await screen.findByText(/^Follows Settings → Approvals\. Asks only before purchases/u);
+  await screen.findByText(/^Follows Settings → Approvals\. Runs commands on your Mac, changes files/u);
   assert.match(screen.getByRole("combobox", { name: "Approvals in this workspace" }).textContent ?? "", /Use Settings \(Never ask\)/u);
 });
 
-test("on Linux a workspace on Never ask names the computer whose first use still asks", async () => {
+test("on Linux a workspace on Never ask names the computer it runs commands on", async () => {
   mountWorkspace(workspace(), { approvalMode: "never" }, "linux");
-  await screen.findByText(/^Follows Settings → Approvals\. .*the first use of your computer\./u);
+  await screen.findByText(/^Follows Settings → Approvals\. Runs commands on your computer, changes files/u);
 });
 
 test("a Full workspace reads as Never ask with commands and file changes allowed, each removable", async () => {

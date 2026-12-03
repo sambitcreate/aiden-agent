@@ -10,6 +10,16 @@ import { createModels, type Api, type Model, type Provider } from "@earendil-wor
 import type { ResolvedModelRuntime } from "../../../../main/services/model-runtime-core.js";
 import type { StoredProvider } from "../../../../main/services/types.js";
 import { withoutMessageThreads } from "../../../../main/services/pi-message-threads.js";
+import {
+	adaptGoogleXHighStreamOptions,
+	withAidenPiCompatibility,
+} from "../../../../main/services/pi-provider-compatibility.js";
+import {
+	bindCliModelsAuthority,
+	composeCliAuthorityChecks,
+	getCliModelRuntimeAuthority,
+	type CliAuthorityCheck,
+} from "../cli-agents-instructions.ts";
 
 /** The parts of Pi's ExtensionContext the model bridge reads. */
 export interface ModelRuntimeContext {
@@ -51,16 +61,40 @@ export async function resolveRuntimeFromContext(
 	ctx: Pick<ModelRuntimeContext, "modelRegistry">,
 	providerId: string,
 	modelId: string,
+	options: {
+		assertAuthority?: CliAuthorityCheck;
+		signal?: AbortSignal;
+	} = {},
 ): Promise<ResolvedModelRuntime> {
 	const registry = ctx.modelRegistry;
 	if (!registry) throw new Error("The model registry is unavailable.");
+	const assertAuthority = composeCliAuthorityChecks(
+		getCliModelRuntimeAuthority(registry),
+		options.assertAuthority,
+	);
+	await assertAuthority?.(options.signal);
 	const model = await registry.find(providerId, modelId);
 	if (!model) throw new Error(`The model ${providerId}/${modelId} is not available.`);
 	const auth = await registry.getApiKeyAndHeaders(model);
+	await assertAuthority?.(options.signal);
 	if (auth.ok === false) throw new Error(`No credentials for ${providerId}.`);
 	const models = createModels();
+	if (assertAuthority) {
+		bindCliModelsAuthority(models, assertAuthority);
+	}
 	const provider = registry.getProvider?.(providerId);
-	if (provider) models.setProvider(provider);
+	if (provider) {
+		const compatible = withAidenPiCompatibility(provider);
+		models.setProvider({
+			...compatible,
+			streamSimple: (targetModel, context, streamOptions) =>
+				compatible.streamSimple(
+					targetModel,
+					context,
+					adaptGoogleXHighStreamOptions(targetModel, streamOptions),
+				),
+		});
+	}
 	return {
 		provider: storedProvider(providerId, modelId, model.baseUrl),
 		model: withoutMessageThreads(auth.baseUrl ? { ...model, baseUrl: auth.baseUrl } : model),

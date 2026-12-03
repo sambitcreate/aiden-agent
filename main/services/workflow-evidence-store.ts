@@ -279,7 +279,8 @@ export class WorkflowEvidenceStore {
   async reconcileChats(validChatIds: ReadonlySet<string>): Promise<void> {
     const valid = new Set([...validChatIds].map((chatId) => toolOutputScope(chatId)));
     for (const chat of this.pendingChats.keys()) if (!valid.has(chat)) this.deletedChats.add(chat);
-    for (const row of [...(await this.load()).bundles, ...(await this.load()).lessons]) if (!valid.has(row.chat)) this.deletedChats.add(row.chat);
+    const stored = await this.load();
+    for (const row of [...stored.bundles, ...stored.lessons]) if (!valid.has(row.chat)) this.deletedChats.add(row.chat);
     const operation = this.queue.then(() => this.data.update((draft) => { draft.bundles = draft.bundles.filter((row) => valid.has(row.chat)); draft.lessons = draft.lessons.filter((row) => valid.has(row.chat)); }));
     this.queue = operation.then(() => undefined, () => undefined); await operation;
   }

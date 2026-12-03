@@ -4,15 +4,20 @@
 // render no longer waits for them serially after module evaluation.
 
 import "../styles.css";
+// Bot heads can also live inside this window (window-host.tsx); their styles load
+// here so the component module stays importable by node tests.
+import "../bot-bubbles/bot-bubbles.css";
 import { invoke } from "../lib/ipc-bridge";
 import { applyCachedAppearance } from "../lib/appearance-runtime";
 import { installInputModality } from "../lib/input-modality";
+import { watchDocumentVisibility } from "../lib/offscreen-pause";
 import type { AppInfo } from "../lib/ipc";
 import type { Provider } from "../lib/types";
 import type { StartupReads } from "./app";
 
 applyCachedAppearance();
 installInputModality();
+watchDocumentVisibility();
 
 const startup: StartupReads = {
   info: invoke<AppInfo>("app:getInfo"),

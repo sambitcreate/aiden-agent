@@ -8,15 +8,19 @@ import { configStore } from "../services/config-store.js";
 import { desktopChatExecutionOptions, startGenerationAndMaybeTitle } from "../services/chat-generation-start.js";
 import { isExplicitUserStop, parseChatCancelOrigin } from "../services/chat-cancel.js";
 import { chatTitleService } from "../services/chat-title.js";
-import { llmClient } from "../services/llm-client.js";
+import { llmClient, type TurnSettingsSnapshot } from "../services/llm-client.js";
 import { chatGenerationOwner } from "../services/chat-generation-owner.js";
 import { isSafeSubagentIdentifier } from "../../renderer/shared/subagent-runs.js";
 import { parseChatRunInput } from "../../renderer/shared/chat-run-input.js";
 import type { AskUserQuestionAnswerStatus } from "../../renderer/shared/ask-user-question.js";
 import { parseParams } from "./chat-params.js";
-import { geminiLiveService } from "../services/gemini-live/service-main.js";
 import { parseToolApprovalScope } from "../../renderer/shared/tool-approval-scope.js";
-import { toolApprovalRules } from "../services/tool-approval-rules-main.js";
+import {
+  parseClaimHandoffRequest,
+  type ClaimedDesktopHandoff,
+} from "../../renderer/shared/chat-handoff.js";
+import { desktopHandoffTickets } from "../services/desktop-stream-handoff-main.js";
+import { assertQuickChatConversationAccess } from "../windows/quick-chat-window.js";
 
 // Re-exported so the IPC contract surface stays queryable from one module.
 export { parseParams };
@@ -40,7 +44,9 @@ export function registerChatGenerationHandlers(): void {
         throw new Error("Invalid chat message turn identifier.");
       }
       const parsed = parseParams(params);
+      assertQuickChatConversationAccess(event, parsed.chatId);
       let accepted = false;
+      let turnSettings: TurnSettingsSnapshot | undefined;
       try {
         const started = await startGenerationAndMaybeTitle(
           {
@@ -49,10 +55,15 @@ export function registerChatGenerationHandlers(): void {
                 streamId,
                 params,
                 owner,
-                desktopChatExecutionOptions(messageTurnId, () => { accepted = true; }),
+                desktopChatExecutionOptions(
+                  messageTurnId,
+                  () => { accepted = true; },
+                  (snapshot) => { turnSettings = snapshot; },
+                ),
               ),
             startTitle: (input) => chatTitleService.startForFirstTurn(input),
             onStarted: ({ providerId, model, thinkingLevel, workspaceId }) => {
+              const started = turnSettings;
               reportChatMessageSent({
                 providerId,
                 model,
@@ -61,6 +72,12 @@ export function registerChatGenerationHandlers(): void {
                 inWorkspace: async () =>
                   Boolean(workspaceId) &&
                   analyticsWorkspaceKind(await configStore.getWorkspace(workspaceId!)) !== "none",
+                // The slider and level this turn started with. A Bot's chat has no
+                // slider; every other desktop chat sits on a stop or is custom.
+                agentSlider: async () =>
+                  started && !started.botId
+                    ? { slider: started.agentSlider, chatThinkingLevel: started.chatThinkingLevel }
+                    : undefined,
               });
               reportDesignCommentsSent(parsed.messages);
             },
@@ -154,27 +171,12 @@ export function registerChatGenerationHandlers(): void {
         !llmClient.approve(approvalId, allowed ? "allow" : "deny", owner.documentId, {
           formFillExcludedOrders,
           ...(scope ? { scope } : {}),
-        }) &&
-        !geminiLiveService.approveComputerUse(owner, approvalId, allowed)
+        })
       ) {
         throw new Error("This renderer document does not own that approval.");
       }
     },
   );
-
-  // Remembered "always allow" tool approval rules (Settings → Approvals).
-  ipcMain.handle("chat:listApprovalRules", async () => toolApprovalRules.list());
-
-  ipcMain.handle("chat:revokeApprovalRule", async (_event, ruleId: unknown) => {
-    if (typeof ruleId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/u.test(ruleId)) {
-      throw new Error("Invalid approval rule.");
-    }
-    return { revoked: await toolApprovalRules.revoke(ruleId) };
-  });
-
-  ipcMain.handle("chat:revokeAllApprovalRules", async () => ({
-    revoked: await toolApprovalRules.revokeAll(),
-  }));
 
   ipcMain.handle(
     "chat:answerQuestionnaire",
@@ -196,6 +198,55 @@ export function registerChatGenerationHandlers(): void {
       // "expired" tells the renderer the agent already moved on, so it can
       // offer the answer as a follow-up message instead of losing it.
       return { status: outcome };
+    },
+  );
+
+  ipcMain.handle(
+    "chat:claimHandoff",
+    async (event, input: unknown): Promise<ClaimedDesktopHandoff | null> => {
+      const owner = chatGenerationOwner(event);
+      const parsed = parseClaimHandoffRequest(input);
+      if (parsed.ticketId) {
+        const draft = desktopHandoffTickets.claimDraft(parsed.ticketId);
+        if (!draft) return null;
+        try {
+          draft.onClaimed?.();
+        } catch {
+          // Best-effort source window cleanup after draft handoff.
+        }
+        return {
+          kind: "draft",
+          ticketId: draft.ticketId,
+          workspaceId: draft.workspaceId,
+          text: draft.text,
+          attachments: draft.attachments,
+          ...(draft.providerId ? { providerId: draft.providerId } : {}),
+          ...(draft.model ? { model: draft.model } : {}),
+          ...(draft.ephemeral ? { ephemeral: true } : {}),
+        };
+      }
+      if (parsed.chatId) {
+        const chatTicket = desktopHandoffTickets.claimChat(parsed.chatId);
+        if (!chatTicket) return null;
+        const liveStream =
+          chatTicket.fromDocumentId !== owner.documentId
+            ? llmClient.transferGenerationOwner(chatTicket.chatId, chatTicket.fromDocumentId, owner)
+            : null;
+        try {
+          chatTicket.onClaimed?.();
+        } catch {
+          // Ownership has already transferred; never reject the claim on source cleanup errors.
+        }
+        return {
+          kind: "chat",
+          chatId: chatTicket.chatId,
+          liveStream,
+          ...(chatTicket.draftText !== undefined ? { draftText: chatTicket.draftText } : {}),
+          ...(chatTicket.draftAttachments !== undefined ? { draftAttachments: chatTicket.draftAttachments } : {}),
+          ...(chatTicket.queuedMessages !== undefined ? { queuedMessages: chatTicket.queuedMessages } : {}),
+        };
+      }
+      return null;
     },
   );
 }

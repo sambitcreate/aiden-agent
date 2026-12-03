@@ -9,6 +9,7 @@ import { CANVAS_MIN_ZOOM } from "../canvas/canvas-viewport-core";
 import { EmptyState, toast } from "../components/ui";
 import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import { prefersReducedMotion } from "../lib/appearance-runtime";
+import { noteDesignCanvasView } from "../lib/design-mode";
 import { designCanvasApi } from "../lib/ipc";
 import {
   addPage,
@@ -56,6 +57,7 @@ import {
 } from "../shared/design-canvas/tweaks";
 import { postToDesignPage } from "../shared/design-canvas/bridge-messages";
 import { useDesignDrawing, type DesignDrawTool } from "./design-drawing";
+import { DesignExpandButton } from "./design-expand";
 import { DesignPresentBar, DesignPresentButton, presentationKey, type DesignPresentation } from "./design-present";
 import {
   DESIGN_PANEL_TABS,
@@ -79,7 +81,7 @@ import { useDesignCanvas } from "./use-design-canvas";
 const NO_EDGES: never[] = [];
 
 /** The design canvas for one chat. */
-export default function DesignCanvas({ chatId }: { chatId: string }) {
+export default function DesignCanvas({ chatId, visible = true }: { chatId: string; visible?: boolean }) {
   const canvas = useDesignCanvas(chatId);
   if (!canvas.doc) {
     // The landmark stays the same while the canvas loads or fails, so focus and
@@ -100,7 +102,7 @@ export default function DesignCanvas({ chatId }: { chatId: string }) {
       </div>
     );
   }
-  return <LoadedDesignCanvas chatId={chatId} doc={canvas.doc} canvas={canvas} />;
+  return <LoadedDesignCanvas chatId={chatId} doc={canvas.doc} canvas={canvas} visible={visible} />;
 }
 
 type CanvasHandle = ReturnType<typeof useDesignCanvas>;
@@ -146,10 +148,12 @@ function LoadedDesignCanvas({
   chatId,
   doc,
   canvas,
+  visible,
 }: {
   chatId: string;
   doc: CanvasDocument;
   canvas: CanvasHandle;
+  visible: boolean;
 }) {
   const { undo, redo, flush } = canvas;
   // A recorded change on the canvas comes after any words written into a
@@ -268,6 +272,10 @@ function LoadedDesignCanvas({
 
   // Aiden's canvas_read {snapshot: true}: a picture of the canvas region, or
   // null when it is not on screen (the Chat tab of the stacked view, say).
+  const visibleRef = React.useRef(visible);
+  React.useLayoutEffect(() => {
+    visibleRef.current = visible;
+  }, [visible]);
   React.useEffect(
     () =>
       designCanvasApi.onDesignCanvasSnapshot((request) => {
@@ -275,7 +283,7 @@ function LoadedDesignCanvas({
         const answer = (dataUrl: string | null) =>
           void designCanvasApi.answerDesignCanvasSnapshot(request.requestId, dataUrl).catch(() => undefined);
         const rect = wrapper.current?.getBoundingClientRect();
-        if (!rect || rect.width < 1 || rect.height < 1 || document.visibilityState === "hidden") {
+        if (!visibleRef.current || !rect || rect.width < 1 || rect.height < 1 || document.visibilityState === "hidden") {
           answer(null);
           return;
         }
@@ -308,6 +316,14 @@ function LoadedDesignCanvas({
     },
     [],
   );
+  // A design-mode message carries the selection and the canvas's size on screen.
+  React.useEffect(() => {
+    noteDesignCanvasView(chatId, {
+      selection: [...selection],
+      ...(viewSize.w >= 1 && viewSize.h >= 1 ? { viewSize: { w: viewSize.w, h: viewSize.h } } : {}),
+    });
+  }, [chatId, selection, viewSize]);
+  React.useEffect(() => () => noteDesignCanvasView(chatId, null), [chatId]);
 
   const versionOf = React.useCallback(
     (path: string | undefined) => (path ? (versions.paths.get(path) ?? 0) : 0),
@@ -343,17 +359,22 @@ function LoadedDesignCanvas({
   }, [doc]);
 
   // At most six frames run a real page; the rest show their snapshots.
+  // When stacked under the chat column, suspend live iframes so none burn VRAM while hidden.
   React.useEffect(() => {
+    if (!visible) {
+      setLive((previous) => (previous.size === 0 ? previous : new Set()));
+      return;
+    }
     // A hidden frame is not drawn, so it never runs its page.
     const frames = framesOnPage(doc).filter((frame) => !frame.hidden && missing.get(frame.id) !== frameVersionOf(frame));
     setLive((previous) => {
-      const next = selectLiveFrames({ frames, viewport, view: viewSize, selected: selection, entered, previous });
+      const next = selectLiveFrames({ frames, viewport, view: viewSize, selected: selection, entered, previous, visible });
       return sameSet(previous, next) ? previous : next;
     });
-  }, [doc, missing, frameVersionOf, viewport, viewSize, selection, entered]);
+  }, [doc, missing, frameVersionOf, viewport, viewSize, selection, entered, visible]);
 
   const nodes = React.useMemo(() => nodesFromCanvas(doc, selection), [doc, selection]);
-  const comments = useDesignComments({ chatId, doc, change, flow, wrapper, live, versionOf });
+  const comments = useDesignComments({ chatId, doc, change, flush, flow, wrapper, live, versionOf });
   const pageWindow = React.useCallback((frameId: string) => frameIframe(wrapper.current, frameId)?.contentWindow ?? null, []);
   const reloadPath = React.useCallback(
     (path: string, keep?: string) => {
@@ -1079,6 +1100,7 @@ function LoadedDesignCanvas({
       chatId,
       grant,
       live,
+      visible,
       entered,
       versionOf,
       frameVersionOf,
@@ -1112,6 +1134,7 @@ function LoadedDesignCanvas({
       chatId,
       grant,
       live,
+      visible,
       entered,
       versionOf,
       frameVersionOf,
@@ -1201,13 +1224,19 @@ function LoadedDesignCanvas({
             resolveKey={resolveKey}
             presenting={presentation !== null}
             actions={
-              <>
+              <div
+                role="toolbar"
+                aria-label="Canvas view"
+                className="glass-surface flex items-center gap-0.5 rounded-button p-1 shadow-control"
+              >
                 <DesignPresentButton onPresent={() => present(null)} />
+                <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
+                <DesignExpandButton />
                 <DesignPanelButton
                   open={panel.open}
                   onToggle={() => setPanel((current) => ({ ...current, open: !current.open }))}
                 />
-              </>
+              </div>
             }
             overlay={
               presentation ? (

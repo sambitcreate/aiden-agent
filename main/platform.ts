@@ -1,4 +1,5 @@
 import {
+  BaseWindow,
   BrowserWindow,
   Notification,
   ShareMenu,
@@ -10,6 +11,7 @@ import {
   nativeImage,
   nativeTheme,
   powerMonitor,
+  powerSaveBlocker,
   safeStorage,
   screen,
   shell,
@@ -28,9 +30,9 @@ import {
   createBroadcastReceivers,
   parseMediaRequestType,
   parseMediaStatusType,
-  parseOpenDialogOptions,
 } from "./native-ipc-core.js";
 import { rendererDocumentOwner } from "./services/renderer-document-owner.js";
+import { createIpcCaptureScope } from "./handlers/lazy-ipc-core.js";
 
 type LogValue = unknown;
 
@@ -65,14 +67,16 @@ export const logger = {
   error: (scope: string, ...values: LogValue[]) => writeLog("error", scope, values),
 };
 
-const broadcastObservers = new Set<(channel: NotificationChannel) => void>();
+type BroadcastObserver = (channel: NotificationChannel, botId?: string) => void;
+const broadcastObservers = new Set<BroadcastObserver>();
 
 /**
  * Observe renderer notifications in the main process (the Remote host feed
  * uses this to learn that chats, workspaces or Bots changed). Payloads are
- * deliberately not forwarded.
+ * deliberately not forwarded; a `bots:*` notice passes only the id of the Bot
+ * it names, so an observer can re-read that one Bot.
  */
-export function onBroadcast(observer: (channel: NotificationChannel) => void): () => void {
+export function onBroadcast(observer: BroadcastObserver): () => void {
   broadcastObservers.add(observer);
   return () => broadcastObservers.delete(observer);
 }
@@ -87,22 +91,33 @@ const broadcastReceivers = createBroadcastReceivers<BrowserWindow>();
 export function registerBroadcastReceiver(
   window: BrowserWindow,
   channels: ReadonlySet<string> | null = null,
+  filter?: (channel: NotificationChannel, payload: unknown) => boolean,
 ): void {
   broadcastReceivers.register(
     window,
     {
       isDestroyed: () => window.isDestroyed() || window.webContents.isDestroyed(),
-      send: (channel, payload) => window.webContents.send(channel, payload),
+      send: (channel, payload) => {
+        if (filter && !filter(channel as NotificationChannel, payload)) return;
+        window.webContents.send(channel, payload);
+      },
     },
     channels,
   );
   window.once("closed", () => broadcastReceivers.unregister(window));
 }
 
+function broadcastBotId(channel: NotificationChannel, payload: unknown): string | undefined {
+  if (!channel.startsWith("bots:") || typeof payload !== "object" || payload === null) return undefined;
+  const botId = (payload as { botId?: unknown }).botId;
+  return typeof botId === "string" ? botId : undefined;
+}
+
 function broadcast(channel: NotificationChannel, payload: unknown): void {
+  const botId = broadcastBotId(channel, payload);
   for (const observer of [...broadcastObservers]) {
     try {
-      observer(channel);
+      observer(channel, botId);
     } catch (error) {
       logger.warn("ipc", `A ${channel} observer failed.`, error);
     }
@@ -112,12 +127,35 @@ function broadcast(channel: NotificationChannel, payload: unknown): void {
   });
 }
 
+export type IpcInvokeListener = Parameters<IpcMain["handle"]>[1];
+
+const handlerCaptureScope = createIpcCaptureScope<IpcInvokeListener>();
+
+/**
+ * Captures synchronous `ipcMain.handle(channel, listener)` registrations made
+ * inside `register()` into a map without registering a duplicate channel on
+ * Electron's `ipcMain`. Used by lazy IPC forwarders that already registered
+ * channel placeholders before startup IPC admission opened.
+ */
+export function captureIpcHandlers(
+  register: () => void,
+): ReadonlyMap<string, IpcInvokeListener> {
+  return handlerCaptureScope.capture(register);
+}
+
 export const ipcMain = {
-  handle: electronIpcMain.handle.bind(electronIpcMain) as IpcMain["handle"],
+  handle: ((channel: string, listener: IpcInvokeListener) => {
+    handlerCaptureScope.handle(channel, listener, (targetChannel, targetListener) => {
+      electronIpcMain.handle(targetChannel, targetListener);
+    });
+  }) as IpcMain["handle"],
   on: electronIpcMain.on.bind(electronIpcMain) as IpcMain["on"],
   removeHandler: electronIpcMain.removeHandler.bind(electronIpcMain) as IpcMain["removeHandler"],
   broadcast,
 };
+
+/** Registers an invoke handler; the shared `handle` registrar for register functions. */
+export const handleIpc: IpcMain["handle"] = (channel, listener) => ipcMain.handle(channel, listener);
 
 let nativeHandlersRegistered = false;
 const ACCESSIBILITY_SETTINGS_URL =
@@ -140,15 +178,6 @@ function requireNativeSender(event: IpcMainInvokeEvent): void {
 export function registerNativeHandlers(): void {
   if (nativeHandlersRegistered) return;
   nativeHandlersRegistered = true;
-
-  electronIpcMain.handle("aiden:dialog:open", async (event, input?: unknown) => {
-    requireNativeSender(event);
-    const options = parseOpenDialogOptions(input);
-    const parent = BrowserWindow.fromWebContents(event.sender);
-    return parent
-      ? dialog.showOpenDialog(parent, options)
-      : dialog.showOpenDialog(options);
-  });
 
   electronIpcMain.handle("aiden:theme:get", () => ({
     themeSource: nativeTheme.themeSource,
@@ -210,6 +239,7 @@ export function registerNativeHandlers(): void {
 
 export {
   app,
+  BaseWindow,
   BrowserWindow,
   Notification,
   ShareMenu,
@@ -218,6 +248,7 @@ export {
   globalShortcut,
   nativeImage,
   powerMonitor,
+  powerSaveBlocker,
   safeStorage,
   screen,
   shell,

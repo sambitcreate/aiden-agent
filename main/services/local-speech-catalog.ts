@@ -1,8 +1,10 @@
 // Curated on-device speech catalog. sherpa-onnx models are k2-fsa release
-// archives; the transcribe.cpp model is one GGUF file at a fixed Hugging Face
-// revision (the file Handy ships). Every download is pinned by exact byte
+// archives; each transcribe.cpp model is one GGUF file at a fixed Hugging Face
+// revision (the published GGUF files). Every download is pinned by exact byte
 // size and SHA-256; nothing here is fetched at runtime. Scores are relative
-// display hints from Handy's catalog.json at f6b3f82 (score / 100).
+// display hints from the upstream catalog at f6b3f82 (score / 100); the
+// streaming models' scores are estimated from the English error and speed
+// results in the upstream catalog at e95d488, relative to Parakeet v3.
 
 export const SPEECH_MODEL_RELEASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models";
 export const TRANSCRIBE_CPP_MODEL_REPOSITORY = "https://huggingface.co/handy-computer";
@@ -13,10 +15,13 @@ export type SpeechModelFamily =
   | "whisper"
   | "sense-voice"
   | "moonshine-v2"
-  /** Parakeet as a GGUF file, run by transcribe.cpp on the GPU. */
+  /**
+   * A Parakeet-architecture GGUF file (Parakeet TDT, Parakeet Unified,
+   * Nemotron Streaming), run by transcribe.cpp on the GPU when there is one.
+   */
   | "parakeet-gguf";
 
-/** A host that can run a model limited to one platform. */
+/** A platform and architecture that can run a host-limited model. */
 export interface SpeechModelHost {
   platform: NodeJS.Platform;
   arch: string;
@@ -46,13 +51,23 @@ export interface SpeechModelSpec {
   /** Weight format shown in Settings (default int8). */
   quant?: string;
   /**
-   * The only host that can run this model. Models without one run anywhere
+   * The hosts that can run this model. Models without hosts run anywhere
    * sherpa-onnx does, the CLI included; a host-limited model is offered by the
-   * desktop app on that host only.
+   * desktop app on those hosts only.
    */
-  host?: SpeechModelHost;
+  hosts?: readonly SpeechModelHost[];
   /** Fast enough to re-decode while the user speaks, for live dictation text. */
   livePreview?: boolean;
+  /**
+   * A streaming model: it decodes the audio as it arrives, and the stream's
+   * own final text is the dictation, with no second decode.
+   */
+  streaming?: boolean;
+  /**
+   * The code the engine expects for each language in `languages`, when it is
+   * not the language itself (Nemotron takes locales such as `en-US`).
+   */
+  engineLanguages?: Readonly<Record<string, string>>;
 }
 
 const PARAKEET_V3_LANGUAGES = [
@@ -78,6 +93,25 @@ const TRANSDUCER_FILES = {
 } as const;
 
 export const PARAKEET_V3_METAL_ID = "parakeet-v3-metal";
+export const PARAKEET_UNIFIED_EN_ID = "parakeet-unified-en-0.6b";
+export const NEMOTRON_STREAMING_ID = "nemotron-3.5-asr-streaming-0.6b";
+
+const APPLE_SILICON: SpeechModelHost = { platform: "darwin", arch: "arm64" };
+/** transcribe.cpp ships for Apple silicon (Metal) and 64-bit Linux (Vulkan, else CPU). */
+const TRANSCRIBE_CPP_HOSTS: readonly SpeechModelHost[] = [
+  APPLE_SILICON,
+  { platform: "linux", arch: "x64" },
+  { platform: "linux", arch: "arm64" },
+];
+
+// Nemotron 3.5 hears 32 locales; Aiden's language setting holds base codes,
+// so each maps to the upstream default locale (the first one listed).
+const NEMOTRON_LOCALES: Readonly<Record<string, string>> = {
+  en: "en-US", es: "es-US", fr: "fr-FR", it: "it-IT", pt: "pt-BR", nl: "nl-NL", de: "de-DE",
+  tr: "tr-TR", ru: "ru-RU", ar: "ar-AR", hi: "hi-IN", ja: "ja-JP", ko: "ko-KR", vi: "vi-VN",
+  uk: "uk-UA", pl: "pl-PL", sv: "sv-SE", cs: "cs-CZ", no: "nb-NO", da: "da-DK", bg: "bg-BG",
+  fi: "fi-FI", hr: "hr-HR", sk: "sk-SK", zh: "zh-CN", hu: "hu-HU", ro: "ro-RO", et: "et-EE",
+};
 
 export const SPEECH_MODELS: readonly SpeechModelSpec[] = Object.freeze<SpeechModelSpec[]>([
   {
@@ -96,7 +130,7 @@ export const SPEECH_MODELS: readonly SpeechModelSpec[] = Object.freeze<SpeechMod
     capabilities: { autoDetect: true, languageHint: false, translateToEnglish: false, maxWindowSeconds: null },
     accuracy: 0.9, speed: 0.95, recommended: true, license: NVIDIA_CC_BY,
     quant: "Q8_0",
-    host: { platform: "darwin", arch: "arm64" },
+    hosts: [APPLE_SILICON],
     livePreview: true,
   },
   {
@@ -109,6 +143,46 @@ export const SPEECH_MODELS: readonly SpeechModelSpec[] = Object.freeze<SpeechMod
     languages: PARAKEET_V3_LANGUAGES,
     capabilities: { autoDetect: true, languageHint: false, translateToEnglish: false, maxWindowSeconds: null },
     accuracy: 0.88, speed: 0.79, recommended: true, license: NVIDIA_CC_BY,
+  },
+  {
+    id: PARAKEET_UNIFIED_EN_ID,
+    name: "Parakeet Unified English 0.6B",
+    description: "Streams your words as you speak, and finishes the moment you stop. English only.",
+    family: "parakeet-gguf",
+    archive: {
+      url: `${TRANSCRIBE_CPP_MODEL_REPOSITORY}/parakeet-unified-en-0.6b-gguf/resolve/7e948f21b7bdbac698d3318db9d350f1096f3b6c/parakeet-unified-en-0.6b-Q8_0.gguf`,
+      bytes: 731_357_568,
+      sha256: "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795",
+      format: "file",
+    },
+    files: { model: "parakeet-unified-en-0.6b-Q8_0.gguf" },
+    languages: ["en"],
+    capabilities: { autoDetect: false, languageHint: false, translateToEnglish: false, maxWindowSeconds: null },
+    accuracy: 0.91, speed: 0.95, recommended: false, license: NVIDIA_CC_BY,
+    quant: "Q8_0",
+    hosts: TRANSCRIBE_CPP_HOSTS,
+    streaming: true,
+  },
+  {
+    id: NEMOTRON_STREAMING_ID,
+    name: "Nemotron 3.5 Streaming 0.6B",
+    description: "Streams your words as you speak in 28 languages, and finishes the moment you stop.",
+    family: "parakeet-gguf",
+    archive: {
+      url: `${TRANSCRIBE_CPP_MODEL_REPOSITORY}/nemotron-3.5-asr-streaming-0.6b-gguf/resolve/6d44e540bc31b0de1dbe174a3cea87f53a7f22fb/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf`,
+      bytes: 751_094_240,
+      sha256: "b94545b313b3223fda7b2857a52681da813935c2127643d1e9ff0c23d988089c",
+      format: "file",
+    },
+    files: { model: "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf" },
+    languages: Object.keys(NEMOTRON_LOCALES),
+    capabilities: { autoDetect: true, languageHint: true, translateToEnglish: false, maxWindowSeconds: null },
+    accuracy: 0.85, speed: 0.9, recommended: false,
+    license: { name: "OpenMDW-1.1 (NVIDIA)", url: "https://openmdw.ai/license/1-1/" },
+    quant: "Q8_0",
+    hosts: TRANSCRIBE_CPP_HOSTS,
+    streaming: true,
+    engineLanguages: NEMOTRON_LOCALES,
   },
   {
     id: "parakeet-v2",
@@ -180,14 +254,19 @@ export function speechModel(id: string): SpeechModelSpec | undefined {
 
 /** Models any host can run: the CLI's catalog and the default for a model manager. */
 export const PORTABLE_SPEECH_MODELS: readonly SpeechModelSpec[] = Object.freeze(
-  SPEECH_MODELS.filter((model) => !model.host),
+  SPEECH_MODELS.filter((model) => !model.hosts),
 );
 
 /** The models the desktop app offers on `host`, in catalog order. */
 export function speechModelsForHost(host: SpeechModelHost): readonly SpeechModelSpec[] {
   return SPEECH_MODELS.filter(
-    (model) => !model.host || (model.host.platform === host.platform && model.host.arch === host.arch),
+    (model) => !model.hosts || model.hosts.some((entry) => entry.platform === host.platform && entry.arch === host.arch),
   );
+}
+
+/** The code transcribe.cpp expects for `language` on this model (a locale for Nemotron). */
+export function engineLanguageCode(spec: Pick<SpeechModelSpec, "engineLanguages">, language: string): string {
+  return spec.engineLanguages?.[language] ?? language;
 }
 
 /** The one model a catalog recommends: its first recommended entry. */

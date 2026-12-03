@@ -76,6 +76,29 @@ final class AidenComposerSurfaceTests: XCTestCase {
         XCTAssertEqual(voice.discards, 1)
     }
 
+    func testAHoldWhoseButtonGoesAwayEndsKeepingTheWords() async throws {
+        let voice = AidenComposerFakeVoice()
+        let session = AidenComposerSession(text: "Please ", voice: voice)
+        let swap = AidenComposerSwap()
+        let window = try show(AidenComposerSwapHost(session: session, swap: swap))
+        defer { close(window) }
+        XCTAssertTrue(runMainLoop(until: { swap.appearances == 1 }))
+        await session.beginHoldToTalk()
+        voice.speak("Please ship it")
+
+        swap.showsComposer = false
+        XCTAssertTrue(runMainLoop(until: { swap.disappearances == 1 }))
+        // The release runs as a task on the main actor, which this test holds
+        // while it spins the run loop, so wait for it by suspending instead.
+        let deadline = ContinuousClock.now + .seconds(3)
+        while session.isRecording, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(session.isRecording, "The finger's release can't arrive, so the hold never ended")
+
+        XCTAssertFalse(session.isHoldingToTalk)
+        XCTAssertEqual(session.text, "Please ship it")
+        XCTAssertEqual(voice.discards, 0, "Ending an abandoned hold keeps what was said")
+    }
+
     func testAttachmentPrepKeepsRunningThroughAQuestionCard() throws {
         let owner = AidenComposerFakeAttachments()
         owner.isPreparingAttachments = true
@@ -119,6 +142,10 @@ final class AidenComposerSurfaceTests: XCTestCase {
 
         owner.isPreparingAttachments = false
         owner.pendingAttachments = [Self.attachment]
+        XCTAssertTrue(session.holdsAttachments)
+
+        owner.pendingAttachments = []
+        owner.stagingAttachments = [AidenStagingAttachment(kind: .image, displayName: "Photo.jpg", phase: .preparing)]
         XCTAssertTrue(session.holdsAttachments)
     }
 
@@ -415,8 +442,12 @@ final class AidenComposerSurfaceTests: XCTestCase {
             let element = try XCTUnwrap(elements.first { $0.accessibilityLabel == label }, "No \(label): \(context)")
             let frame = element.accessibilityFrame
             XCTAssertTrue(surface.insetBy(dx: -0.5, dy: -0.5).contains(frame), "\(label) \(frame) leaves \(surface): \(context)")
-            XCTAssertGreaterThanOrEqual(frame.height, 44, "\(label) is too short to tap: \(context)")
-            XCTAssertGreaterThanOrEqual(frame.width, 44, "\(label) is too narrow to tap: \(context)")
+            // In whole device pixels, as the screen draws it: a control on a
+            // third-of-a-point origin comes back as 43.99999999999994 pt, a
+            // conversion's floating-point error, not a smaller target.
+            let scale = window.screen.scale
+            XCTAssertGreaterThanOrEqual((frame.height * scale).rounded(), 44 * scale, "\(label) is too short to tap: \(context)")
+            XCTAssertGreaterThanOrEqual((frame.width * scale).rounded(), 44 * scale, "\(label) is too narrow to tap: \(context)")
             for other in frames {
                 XCTAssertFalse(other.insetBy(dx: 1, dy: 1).intersects(frame), "\(label) overlaps a control: \(context)")
             }
@@ -707,7 +738,12 @@ final class AidenComposerSurfaceTests: XCTestCase {
         let scene = try XCTUnwrap(connectedScene())
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: width, height: 800)
-        window.rootViewController = UIHostingController(rootView: view.environment(AidenHapticCenter()))
+        let host = UIHostingController(rootView: view.environment(AidenHapticCenter()))
+        // The composer is measured at `width`. A window narrower than the screen
+        // still takes the screen's insets: an open iPhone Duo puts 84 pt on the
+        // right, which left the controls 84 pt less room than the width under test.
+        host.safeAreaRegions = []
+        window.rootViewController = host
         window.makeKeyAndVisible()
         return window
     }
@@ -777,6 +813,7 @@ final class AidenComposerFakeDraft: AidenComposerDraftOwner {
 @Observable
 final class AidenComposerFakeAttachments: AidenComposerAttachmentOwner {
     var pendingAttachments: [AidenAttachmentReference] = []
+    var stagingAttachments: [AidenStagingAttachment] = []
     var isPreparingAttachments = false
     private(set) var cancellations = 0
 

@@ -77,25 +77,29 @@ const botPanel = (): HTMLElement => {
 };
 const panelTabs = () => within(botPanel()).queryAllByRole("tab").filter((tab) => tab.closest(".browser-panel") === null);
 const tabNames = () => panelTabs().map((tab) => tab.textContent);
-const selectedTab = () => panelTabs().find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent;
+const selectedView = () => {
+  const subViewHeading = botPanel().querySelector<HTMLElement>('[data-bot-panel-header="subview"] h2');
+  if (subViewHeading) return subViewHeading.textContent;
+  return panelTabs().find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent;
+};
 
 test("Browser joins the Bot panel once its browser has a tab; a saved Browser tab shows Activity until then", async () => {
   localStorage.setItem(BOT_PANEL_OPEN_KEY, "true");
   localStorage.setItem(BOT_PANEL_TAB_KEY, "browser");
   let tabs: BrowserTab[] = [];
   await mountBotChat(() => browserState(tabs));
-  await waitFor(() => assert.equal(selectedTab(), "Activity"));
-  assert.deepEqual(tabNames(), ["Activity", "Files", "Memory", "Routines", "Advanced"]);
+  await waitFor(() => assert.equal(selectedView(), "Activity"));
+  assert.deepEqual(tabNames(), ["Activity", "Library", "Settings"]);
+  assert.equal(botPanel().querySelector("[data-bot-browser-card]"), null);
 
   tabs = [browserTab()];
   await act(async () => emitBotTestNotification("browser:event", { type: "state", state: browserState(tabs) }));
-  await waitFor(() => assert.deepEqual(tabNames(), ["Activity", "Files", "Memory", "Routines", "Browser", "Advanced"]));
-  assert.equal(selectedTab(), "Browser", "the saved choice comes back once there is something to show");
+  await waitFor(() => assert.equal(selectedView(), "Browser", "the saved choice comes back once there is something to show"));
 
   // Closing the last tab keeps the Browser view where the person is.
   tabs = [];
   await act(async () => emitBotTestNotification("browser:event", { type: "state", state: browserState(tabs) }));
-  assert.equal(selectedTab(), "Browser");
+  assert.equal(selectedView(), "Browser");
   assert.ok(await within(botPanel()).findByText(/Planner opens pages here/u));
 });
 
@@ -109,14 +113,14 @@ test("a tab the Bot opens to show reveals its Browser tab without taking focus f
   tabs = [browserTab({ agentControlling: true, url: "https://shop.example.com/", title: "Shop" })];
   await act(async () => emitBotTestNotification("browser:event", { type: "show", workspaceId: WORKSPACE, tabId: "tab-1" }));
   await waitFor(() => assert.equal(botPanel().getAttribute("data-state"), "open"));
-  assert.equal(selectedTab(), "Browser");
+  assert.equal(selectedView(), "Browser");
   assert.ok(await within(botPanel()).findByText("Planner is using this browser"));
   await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
   assert.equal(document.activeElement === composer, true, "the person keeps typing where they were");
 
   // Another Bot's browser opening a tab changes nothing here.
   await act(async () => emitBotTestNotification("browser:event", { type: "show", workspaceId: "bot-home-2", tabId: "x" }));
-  assert.equal(selectedTab(), "Browser");
+  assert.equal(selectedView(), "Browser");
 });
 
 test("a Bot's browser has no profile choice, annotations, DevTools, capture, recording or floating; a workspace browser keeps them", async () => {
@@ -135,6 +139,7 @@ test("a Bot's browser has no profile choice, annotations, DevTools, capture, rec
   const workspace = render(<BrowserPanel workspaceId={WORKSPACE} active />);
   await screen.findByRole("tab", { name: "Sign in to GitHub" });
   assert.ok(screen.getByRole("button", { name: "Choose browser profile" }));
+  assert.ok(screen.getByRole("button", { name: "Grab element" }));
   assert.ok(screen.getByRole("button", { name: "Annotate" }));
   const full = await menuItems();
   for (const item of ["Open DevTools", "Record browser", "Float browser over chat", "Open separate preview window", "Clear cookies"]) {
@@ -145,6 +150,7 @@ test("a Bot's browser has no profile choice, annotations, DevTools, capture, rec
   render(<BrowserPanel workspaceId={WORKSPACE} active variant="bot" agentName="Planner" />);
   await screen.findByRole("tab", { name: "Sign in to GitHub" });
   assert.equal(screen.queryByRole("button", { name: "Choose browser profile" }), null);
+  assert.equal(screen.queryByRole("button", { name: "Grab element" }), null);
   assert.equal(screen.queryByRole("button", { name: "Annotate" }), null);
   const bot = await menuItems();
   assert.ok(bot.some((entry) => entry.includes("Open in system browser")));
@@ -202,20 +208,20 @@ test("a sign-in opened from a phone shows its held tab once the chat opens, and 
   let tabs: BrowserTab[] = [browserTab({ heldForPerson: { reason: "sign_in" } })];
   await mountBotChat(() => browserState(tabs));
   await waitFor(() => assert.equal(botPanel().getAttribute("data-state"), "open"));
-  assert.equal(selectedTab(), "Browser");
+  assert.equal(selectedView(), "Browser");
 
-  // The person looks at Activity; coming back to the window, or the tab
+  // The person returns to Activity; coming back to the window, or the tab
   // loading, doesn't pull them back to the same hold.
-  fireEvent.click(within(botPanel()).getByRole("tab", { name: "Activity" }));
-  assert.equal(selectedTab(), "Activity");
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "Back to Planner" }));
+  assert.equal(selectedView(), "Activity");
   await act(async () => window.dispatchEvent(new Event("focus")));
   await act(async () => emitBotTestNotification("browser:event", { type: "state", state: browserState(tabs) }));
-  assert.equal(selectedTab(), "Activity");
+  assert.equal(selectedView(), "Activity");
 
   // A later sign-in in another tab is new: it shows.
   tabs = [...tabs, browserTab({ id: "tab-2", title: "Sign in to Slack", heldForPerson: { reason: "sign_in" } })];
   await act(async () => emitBotTestNotification("browser:event", { type: "state", state: browserState(tabs) }));
-  await waitFor(() => assert.equal(selectedTab(), "Browser"));
+  await waitFor(() => assert.equal(selectedView(), "Browser"));
 });
 
 test("Open sign-in on the Mac moves the person into the Bot's Browser tab, where the held sign-in page is", async () => {
@@ -240,9 +246,9 @@ test("Open sign-in on the Mac moves the person into the Bot's Browser tab, where
   open.focus();
   await act(async () => fireEvent.click(open));
 
-  await waitFor(() => assert.equal(selectedTab(), "Browser"));
+  await waitFor(() => assert.equal(selectedView(), "Browser"));
   assert.ok(await within(botPanel()).findByText(/This tab is yours: sign in, then choose I’m done on Planner’s card/u));
   // The person asked for it, so focus follows them there; a tab the Bot opens leaves focus alone.
-  await waitFor(() => assert.equal(document.activeElement?.textContent, "Browser"));
+  await waitFor(() => assert.equal(document.activeElement === within(botPanel()).getByRole("button", { name: "Back to Planner" }), true));
   assert.ok(botPanel().contains(document.activeElement));
 });

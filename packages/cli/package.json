@@ -16,8 +16,8 @@
     "README.md"
   ],
   "scripts": {
-    "build": "node scripts/patch-branding.mjs && node scripts/build.mjs",
-    "test": "node --test tests/bundle.test.mjs tests/runtime.test.mjs tests/extensions.test.mjs tests/parity.test.mjs tests/serve-startup.test.mjs tests/service.test.mjs tests/reachability.test.mjs tests/inbox-host.test.mjs tests/daemon-turns.test.mjs tests/serve-lifetime.test.mjs tests/analytics.test.mjs tests/workspace-folder-missing.test.mjs tests/mcp-apps.test.mjs",
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/bundle.test.mjs tests/runtime.test.mjs tests/extensions.test.mjs tests/parity.test.mjs tests/serve-startup.test.mjs tests/service.test.mjs tests/reachability.test.mjs tests/inbox-host.test.mjs tests/daemon-turns.test.mjs tests/serve-lifetime.test.mjs tests/analytics.test.mjs tests/workspace-folder-missing.test.mjs tests/mcp-apps.test.mjs tests/server-visuals.test.mjs",
     "type-check": "tsc --noEmit"
   },
   "dependencies": {
@@ -26,13 +26,13 @@
     "quickjs-wasi": "3.6.2"
   },
   "devDependencies": {
-    "@earendil-works/chord": "1.5.2",
-    "@earendil-works/pi-agent-core": "1.5.2",
-    "@earendil-works/pi-ai": "1.5.2",
-    "@earendil-works/pi-codemode": "1.5.2",
-    "@earendil-works/pi-coding-agent": "1.5.2",
-    "@earendil-works/pi-durable": "1.5.2",
-    "@earendil-works/pi-mcp": "1.5.2",
+    "@earendil-works/chord": "1.6.0",
+    "@earendil-works/pi-agent-core": "1.6.0",
+    "@earendil-works/pi-ai": "1.6.0",
+    "@earendil-works/pi-codemode": "1.6.0",
+    "@earendil-works/pi-coding-agent": "1.6.0",
+    "@earendil-works/pi-durable": "1.6.0",
+    "@earendil-works/pi-mcp": "1.6.0",
     "@modelcontextprotocol/sdk": "1.32.1",
     "@types/node": "22.19.19",
     "@types/proper-lockfile": "4.1.4",
@@ -53,15 +53,11 @@
     "sherpa-onnx-node": "1.13.8"
   },
   "overrides": {
-    "undici": "8.12.3",
     "posthog-node@5.56.1": {
       "@posthog/core": {
         ".": "1.59.0",
         "@posthog/types": "1.416.0"
       }
-    },
-    "@earendil-works/chord@1.5.2": {
-      "ws": "8.22.0"
     }
   }
 }

@@ -860,14 +860,20 @@ final class AidenWorkspaceGitModel {
     var commitCapability: AidenGitCapability?
     var branches: AidenGitBranches?
     var branchesSnapshotId: String?
-    var worktrees: [AidenGitWorktree] = []
     var comparison: AidenGitComparison?
     var selectedDiff: AidenGitDiff?
     var pushCapability: AidenGitPushCapability?
     var pushSnapshotId: String?
     var isLoading = false
     var errorMessage: String?
+    /// Why the last read of the review failed, kept after its alert is
+    /// dismissed so a review that never arrived never reads as a clean tree.
+    /// Nil while a read is under way and once one succeeds.
+    var loadFailure: String?
     var lastMessage: String?
+    /// Bumped by every diff request and by `dismissDiff`, so only the newest
+    /// request's answer is shown and none arrives after its sheet closed.
+    private var diffGeneration = 0
     private var pendingMutation: AidenPendingGitMutation?
     private let haptics: any AidenHapticEmitting
     private let hapticScope = UUID()
@@ -912,7 +918,9 @@ final class AidenWorkspaceGitModel {
     /// Reads Git on the target's machine, once it's connected.
     func refresh(on target: AidenWorkspaceGitTarget, workspaceId: String) async {
         guard target.isConnected else {
-            errorMessage = String(localized: "Connect to Aiden Agent to use Git.")
+            let message = String(localized: "Connect to Aiden Agent to use Git.")
+            errorMessage = message
+            loadFailure = message
             return
         }
         guard let client = target.client() else { return }
@@ -927,6 +935,7 @@ final class AidenWorkspaceGitModel {
         guard !isLoading else { return }
         isLoading = true
         errorMessage = nil
+        loadFailure = nil
         defer { isLoading = false }
         do {
             let reviewResult = try await client.gitReview(workspaceId: workspaceId)
@@ -942,12 +951,12 @@ final class AidenWorkspaceGitModel {
                 branches = value
                 branchesSnapshotId = branchResult.snapshotId
             }
-            let worktreeResult = try await client.gitWorktrees(workspaceId: workspaceId)
-            guard isCurrent() else { return }
-            if case .worktrees(let value) = worktreeResult.result { worktrees = value.worktrees }
+        } catch let error where aidenIsCancellation(error) {
+            return
         } catch {
             guard isCurrent() else { return }
             errorMessage = error.localizedDescription
+            loadFailure = error.localizedDescription
         }
     }
 
@@ -958,6 +967,8 @@ final class AidenWorkspaceGitModel {
         comparisonMode: Bool = false,
         isCurrent: @MainActor () -> Bool
     ) async {
+        diffGeneration += 1
+        let generation = diffGeneration
         do {
             let result = comparisonMode
                 ? try await client.gitComparisonDiff(
@@ -970,25 +981,34 @@ final class AidenWorkspaceGitModel {
                     snapshotId: reviewSnapshotId ?? "",
                     fileId: file.id
                 )
-            guard isCurrent() else { return }
+            guard isCurrent(), generation == diffGeneration else { return }
             if case .diff(let value) = result.result { selectedDiff = value }
         } catch {
-            guard isCurrent() else { return }
+            guard isCurrent(), generation == diffGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
 
-    func commit(client: AidenRemoteClient, workspaceId: String, message: String, stagedOnly: Bool, isCurrent: @escaping @MainActor () -> Bool) async {
-        guard canCommitReviewedChanges else { return }
+    /// Closes the shown diff and drops any diff still on its way.
+    func dismissDiff() {
+        diffGeneration += 1
+        selectedDiff = nil
+    }
+
+    /// True once the computer has made the commit, whether or not the
+    /// refresh after it worked.
+    @discardableResult
+    func commit(client: AidenRemoteClient, workspaceId: String, message: String, stagedOnly: Bool, isCurrent: @escaping @MainActor () -> Bool) async -> Bool {
+        guard canCommitReviewedChanges else { return false }
         let operation = AidenPendingGitMutation.commit(
             UUID(),
             snapshot: reviewSnapshotId ?? "",
             message: message,
             stagedOnly: stagedOnly
         )
-        if await execute(operation, client: client, workspaceId: workspaceId, isCurrent: isCurrent) {
-            await refresh(client: client, workspaceId: workspaceId, isCurrent: isCurrent)
-        }
+        guard await execute(operation, client: client, workspaceId: workspaceId, isCurrent: isCurrent) else { return false }
+        await refresh(client: client, workspaceId: workspaceId, isCurrent: isCurrent)
+        return true
     }
 
     func checkout(client: AidenRemoteClient, workspaceId: String, branch: String, isCurrent: @escaping @MainActor () -> Bool) async {
@@ -1155,17 +1175,8 @@ final class AidenWorkspaceGitModel {
         }
     }
 
-    private func shouldRetainForReconciliation(_ error: Error) -> Bool {
-        if error is URLError { return true }
-        guard let clientError = error as? AidenRemoteClientError else { return false }
-        switch clientError {
-        case .invalidResponse, .unexpectedStatus:
-            return true
-        case .server(_, let body):
-            return body.code.rawValue == "idempotency_in_flight" || body.code.rawValue == "internal_error"
-        case .invalidEndpoint, .missingCredential, .missingTrustConfiguration, .installationChanged:
-            return false
-        }
+    func shouldRetainForReconciliation(_ error: Error) -> Bool {
+        AidenRemoteFailureClassification.isAmbiguous(error, policy: .cachedRejectionLedger)
     }
 }
 
@@ -1198,402 +1209,6 @@ struct AidenWorkspaceGitTarget {
             try? await coordinator.hosts.connection(for: context.instanceId)?.refreshWorkspacesForPoll()
         } else {
             await coordinator.refreshWorkspaces()
-        }
-    }
-}
-
-struct AidenWorkspaceGitView: View {
-    @Bindable var coordinator: AidenRemoteCoordinator
-    let workspace: AidenWorkspace
-    let target: AidenWorkspaceGitTarget
-    @State private var model: AidenWorkspaceGitModel
-    @State private var commitMessage = ""
-    @State private var stagedOnly = false
-    @State private var isShowingCommit = false
-    @State private var isConfirmingCommit = false
-    @State private var isConfirmingPush = false
-    @State private var compareBase = ""
-    @State private var isShowingCompare = false
-    @State private var newBranch = ""
-    @State private var isShowingNewBranch = false
-    @State private var checkoutBranch: String?
-    @State private var worktreeBranch = ""
-    @State private var worktreeName = ""
-    @State private var isShowingNewWorktree = false
-
-    init(coordinator: AidenRemoteCoordinator, workspace: AidenWorkspace, context: AidenRemoteRequestContext) {
-        self.coordinator = coordinator
-        self.workspace = workspace
-        target = AidenWorkspaceGitTarget(coordinator: coordinator, context: context)
-        _model = State(initialValue: AidenWorkspaceGitModel(haptics: coordinator.haptics))
-    }
-
-    var body: some View {
-        gitConfirmations
-            .alert("Git", isPresented: Binding(
-                get: { model.errorMessage != nil },
-                set: { if !$0 { model.errorMessage = nil } }
-            )) {
-                Button("OK", role: .cancel) { model.errorMessage = nil }
-            } message: { Text(model.errorMessage ?? "The Git operation failed.") }
-    }
-
-    private var gitList: some View {
-        List {
-            if let review = model.review {
-                Section("Repository") {
-                    LabeledContent("Branch", value: review.branch)
-                    LabeledContent("Changes", value: "\(review.uncommitted)")
-                }
-                Section("Working changes") {
-                    if let hidden = model.hiddenChangeCount {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("^[\(hidden) change](inflect: true) hidden")
-                                Text("The computer didn't share these files with this phone.")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } icon: {
-                            Image(systemName: "eye.slash")
-                        }
-                    } else if review.files.isEmpty {
-                        Label("Working tree is clean", systemImage: "checkmark.circle")
-                    }
-                    ForEach(review.files) { file in
-                        gitFileButton(file, comparisonMode: false)
-                    }
-                }
-            }
-
-            if let comparison = model.comparison {
-                Section("Compare \(comparison.base) → \(comparison.head)") {
-                    ForEach(comparison.files) { file in gitFileButton(file, comparisonMode: true) }
-                }
-            }
-
-            Section("Actions") {
-                Button("Commit reviewed changes", systemImage: "checkmark.circle") { isShowingCommit = true }
-                    .disabled(!model.canCommitReviewedChanges)
-                if let reason = model.commitUnavailableReason {
-                    Text(reason).font(.footnote).foregroundStyle(.secondary)
-                }
-                Button("Push reviewed commit", systemImage: "arrow.up.circle") {
-                    Task {
-                        await withRemoteContext { client, context in
-                            await model.preparePush(
-                                client: client,
-                                workspaceId: workspace.id,
-                                isCurrent: { coordinator.holds(context) }
-                            )
-                            guard coordinator.holds(context) else { return }
-                            isConfirmingPush = model.pushCapability?.allowed == true
-                        }
-                    }
-                }
-                Button("Compare branch", systemImage: "arrow.left.arrow.right") { isShowingCompare = true }
-            }
-            .disabled(!target.isConnected || model.isLoading)
-
-            if let branches = model.branches {
-                Section("Branches") {
-                    ForEach(branches.branches, id: \.self) { branch in
-                        Button {
-                            checkoutBranch = branch
-                        } label: {
-                            HStack {
-                                Text(branch)
-                                Spacer()
-                                if branch == branches.current { Image(systemName: "checkmark") }
-                            }
-                        }
-                        .disabled(branch == branches.current)
-                    }
-                    Button("New Branch", systemImage: "plus") { isShowingNewBranch = true }
-                }
-                .disabled(!target.isConnected || model.isLoading)
-            }
-
-            Section("Managed worktrees") {
-                ForEach(model.worktrees) { worktree in
-                    LabeledContent(worktree.name, value: worktree.branch)
-                }
-                Button("New Managed Worktree", systemImage: "hammer") { isShowingNewWorktree = true }
-            }
-            .disabled(!target.isConnected || model.isLoading)
-
-            if let message = model.lastMessage {
-                Section { Label(message, systemImage: "checkmark.circle") }
-            }
-            if model.canRetryPendingMutation {
-                Section {
-                    Button("Retry Last Git Operation", systemImage: "arrow.clockwise") {
-                        Task {
-                            await withRemoteContext { client, context in
-                                await model.retryPendingMutation(
-                                    client: client,
-                                    workspaceId: workspace.id,
-                                    isCurrent: { coordinator.holds(context) }
-                                )
-                            }
-                        }
-                    }
-                } footer: {
-                    Text("Reuses the original idempotency key so reconnecting cannot duplicate the mutation.")
-                }
-                .disabled(!target.isConnected || model.isLoading)
-            }
-        }
-        .navigationTitle("Git")
-        .overlay { if model.isLoading && model.review == nil { ProgressView("Loading Git…") } }
-        .refreshable { await refresh() }
-        .task { await refresh() }
-        .onAppear { model.setHapticsActive(true) }
-        .onDisappear { model.setHapticsActive(false) }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button("Refresh", systemImage: "arrow.clockwise") { Task { await refresh() } }
-            }
-        }
-    }
-
-    private var gitSheets: some View {
-        gitList
-        .sheet(isPresented: $isShowingCommit) {
-            commitSheet
-        }
-        .sheet(item: $model.selectedDiff) { diff in
-            diffSheet(diff)
-        }
-    }
-
-    private var gitAlerts: some View {
-        gitSheets
-        .alert("Compare Branch", isPresented: $isShowingCompare) {
-            TextField("Base branch", text: $compareBase)
-            Button("Compare") {
-                let base = compareBase.trimmingCharacters(in: .whitespacesAndNewlines)
-                Task {
-                    await withRemoteContext { client, context in
-                        await model.compare(
-                            client: client,
-                            workspaceId: workspace.id,
-                            baseRef: base,
-                            isCurrent: { coordinator.holds(context) }
-                        )
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
-        .alert("New Branch", isPresented: $isShowingNewBranch) {
-            TextField("Branch name", text: $newBranch)
-            Button("Create and Check Out") {
-                let value = newBranch.trimmingCharacters(in: .whitespacesAndNewlines)
-                Task {
-                    await withRemoteContext { client, context in
-                        await model.createBranch(
-                            client: client,
-                            workspaceId: workspace.id,
-                            name: value,
-                            isCurrent: { coordinator.holds(context) }
-                        )
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
-        .alert("New Managed Worktree", isPresented: $isShowingNewWorktree) {
-            TextField("Branch", text: $worktreeBranch)
-            TextField("Workspace name", text: $worktreeName)
-            Button("Create") {
-                let branch = worktreeBranch.trimmingCharacters(in: .whitespacesAndNewlines)
-                let name = worktreeName.trimmingCharacters(in: .whitespacesAndNewlines)
-                Task {
-                    await withRemoteContext { client, context in
-                        await model.createWorktree(
-                            client: client,
-                            workspaceId: workspace.id,
-                            branch: branch,
-                            name: name,
-                            isCurrent: { coordinator.holds(context) }
-                        )
-                        guard coordinator.holds(context) else { return }
-                        await target.refreshWorkspaces()
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
-    }
-
-    private var gitConfirmations: some View {
-        gitAlerts
-        .confirmationDialog("Check out \(checkoutBranch ?? "this branch")?", isPresented: Binding(
-            get: { checkoutBranch != nil },
-            set: { if !$0 { checkoutBranch = nil } }
-        )) {
-            Button("Check Out Branch") {
-                let branch = checkoutBranch
-                checkoutBranch = nil
-                Task {
-                    guard let branch else { return }
-                    await withRemoteContext { client, context in
-                        await model.checkout(
-                            client: client,
-                            workspaceId: workspace.id,
-                            branch: branch,
-                            isCurrent: { coordinator.holds(context) }
-                        )
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) { checkoutBranch = nil }
-        } message: { Text("Aiden Agent will switch the workspace to this branch.") }
-        .confirmationDialog("Push the reviewed commit?", isPresented: $isConfirmingPush) {
-            Button("Push to \(model.pushCapability?.remote ?? "remote")") {
-                Task {
-                    await withRemoteContext { client, context in
-                        await model.push(
-                            client: client,
-                            workspaceId: workspace.id,
-                            isCurrent: { coordinator.holds(context) }
-                        )
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Destination: \(model.pushCapability?.branch ?? "current branch"). Aiden never force-pushes.")
-        }
-    }
-
-    private var commitSheet: some View {
-        NavigationStack {
-            Form {
-                if let reason = model.commitUnavailableReason {
-                    Section { Text(reason).foregroundStyle(.secondary) }
-                }
-                Section("Commit message") {
-                    TextField("Describe the change", text: $commitMessage, axis: .vertical)
-                }
-                Section { Toggle("Staged changes only", isOn: $stagedOnly) }
-            }
-            .navigationTitle("Commit Changes")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { isShowingCommit = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Review Commit") { isConfirmingCommit = true }
-                        .disabled(!model.canCommitReviewedChanges || commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .confirmationDialog("Commit the reviewed snapshot?", isPresented: $isConfirmingCommit) {
-                Button("Commit Changes") {
-                    guard model.canCommitReviewedChanges else { return }
-                    let message = commitMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-                    isShowingCommit = false
-                    Task {
-                        await withRemoteContext { client, context in
-                            await model.commit(
-                                client: client,
-                                workspaceId: workspace.id,
-                                message: message,
-                                stagedOnly: stagedOnly,
-                                isCurrent: { coordinator.holds(context) }
-                            )
-                        }
-                    }
-                }
-                .disabled(!model.canCommitReviewedChanges)
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Aiden Agent will create a Git commit from the exact reviewed snapshot.")
-            }
-        }
-    }
-
-    private func diffSheet(_ diff: AidenGitDiff) -> some View {
-        NavigationStack {
-            ScrollView {
-                Text(diff.diff)
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-            }
-            .navigationTitle(diff.displayPath)
-            .navigationBarTitleDisplayMode(.inline)
-            .safeAreaInset(edge: .bottom) {
-                if diff.truncated {
-                    Text("Diff truncated")
-                        .font(.footnote)
-                        .padding()
-                        .frame(maxWidth: .infinity)
-                        .background(.regularMaterial)
-                }
-            }
-        }
-    }
-
-    private func gitFileButton(_ file: AidenGitFile, comparisonMode: Bool) -> some View {
-        Button {
-            Task {
-                await withRemoteContext { client, context in
-                    await model.diff(
-                        client: client,
-                        workspaceId: workspace.id,
-                        file: file,
-                        comparisonMode: comparisonMode,
-                        isCurrent: { coordinator.holds(context) }
-                    )
-                }
-            }
-        } label: {
-            HStack {
-                Text(file.status.symbol).font(.system(.body, design: .monospaced)).foregroundStyle(file.status.tint)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(file.displayPath).foregroundStyle(.primary).lineLimit(1)
-                    if file.additions != nil || file.deletions != nil {
-                        Text("+\(file.additions ?? 0)  −\(file.deletions ?? 0)").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
-    }
-
-    private func refresh() async {
-        await model.refresh(on: target, workspaceId: workspace.id)
-    }
-
-    /// Every Git call goes to the machine Settings opened under, never to
-    /// whichever machine is selected now.
-    private func withRemoteContext(
-        _ operation: @MainActor (AidenRemoteClient, AidenRemoteRequestContext) async -> Void
-    ) async {
-        guard let client = target.client() else { return }
-        await operation(client, target.context)
-    }
-}
-
-private extension AidenGitFileStatus {
-    var symbol: String {
-        switch self {
-        case .added: "A"
-        case .modified: "M"
-        case .deleted: "D"
-        case .renamed: "R"
-        case .untracked: "?"
-        case .conflicted: "U"
-        }
-    }
-
-    var tint: Color {
-        switch self {
-        case .added, .untracked: .green
-        case .deleted, .conflicted: .red
-        case .modified, .renamed: .orange
         }
     }
 }

@@ -1,3 +1,4 @@
+import { parseCommandReading } from "../../renderer/shared/command-reading.js";
 import { RunTranscriptCheckpoint } from "./run-transcript-checkpoint.js";
 import { randomUUID } from "node:crypto";
 import type { NotificationChannel } from "../../renderer/preload-channels.js";
@@ -10,12 +11,12 @@ import {
   isCoalescibleDelta,
   MAX_COALESCED_DELTA_EVENT_BYTES,
   mergeDeltaPayload,
-  ownRecord,
   projectApprovalDetails,
   projectRunContentNotification,
   type RunContentProjection,
   type RunProjectionState,
 } from "./run-event-projection.js";
+import { isRecord } from "../shared/guards.js";
 
 export type HostRunOrigin = "renderer" | "remote" | "headless";
 export type HostRunState =
@@ -194,6 +195,11 @@ function approvalEvent(
     toolCallId: boundedText(payload.toolCallId, 128),
     toolName: boundedText(payload.toolName, 120) || "Tool",
     ...(scopes ? { scopes } : {}),
+    // A command's plain words, re-validated; readers see them only inside a card.
+    ...(() => {
+      const reading = parseCommandReading(payload.reading);
+      return reading ? { reading } : {};
+    })(),
   };
   // A generic command approval carries the whole command in its summary. A
   // shortened summary hides part of what would be allowed, so it is withheld
@@ -203,7 +209,7 @@ function approvalEvent(
   // Details pass the same allowlist as Remote approvals: unrecognized kinds and
   // undeclared fields (such as classifier state) are never journaled, so no
   // observer of this host can read them.
-  const supplied = ownRecord(payload.details) !== null;
+  const supplied = isRecord(payload.details);
   const details = projectApprovalDetails(payload.details);
   if (!details) {
     return {
@@ -323,7 +329,7 @@ export class HostRunRegistry {
     let approvalId: string | undefined;
     let questionId: string | undefined;
     try {
-      const payload = ownRecord(rawPayload) ?? {};
+      const payload = isRecord(rawPayload) ? rawPayload : {};
       if (channel === "chat:approval") {
         approvalId = promptId(payload.approvalId);
         if (!approvalId || this.promptRuns.has(approvalId)) return;

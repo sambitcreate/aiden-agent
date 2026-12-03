@@ -21,7 +21,8 @@ export type UsageRequestSource =
   | "cache-warm"
   | "design"
   | "create-images"
-  | "approval-judge";
+  | "approval-judge"
+  | "goal-review";
 export type UsageRequestStatus = "completed" | "failed" | "cancelled";
 export type UsageCostStatus = "reported" | "unavailable" | "not-applicable";
 
@@ -73,7 +74,7 @@ export interface UsagePersistence {
   save(data: UsageDatabase): Promise<void>;
 }
 
-const RANGE_DAYS: Record<Exclude<UsageDateRange, "all">, number> = {
+const RANGE_DAYS: Record<Exclude<UsageDateRange, "all" | "month">, number> = {
   "7d": 7,
   "30d": 30,
   "90d": 90,
@@ -97,6 +98,7 @@ const REQUEST_SOURCES = new Set<UsageRequestSource>([
   "design",
   "create-images",
   "approval-judge",
+  "goal-review",
 ]);
 
 export function emptyUsageTokens(): UsageTokenBreakdown {
@@ -307,7 +309,9 @@ function summaryFromDatabase(
   const startDate =
     range === "all"
       ? (earliest ?? endDate)
-      : shiftDateKey(endDate, -(RANGE_DAYS[range] - 1));
+      : range === "month"
+        ? `${endDate.slice(0, 8)}01`
+        : shiftDateKey(endDate, -(RANGE_DAYS[range] - 1));
   const buckets = database.buckets.filter(
     (bucket) => bucket.date >= startDate && bucket.date <= endDate,
   );

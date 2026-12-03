@@ -1,3 +1,5 @@
+import type { AidenRemotePairingWindowStatus } from "../../../main/services/aiden-remote-pairing.js";
+import { aidenRemoteHostPlatform } from "../../../main/services/aiden-remote-protocol.js";
 import { createCliMcpPool } from "./mcp.ts";
 import { selectedMcpServers } from "../../../main/services/mcp-selection.js";
 import { createCliBots } from "./bots.ts";
@@ -159,6 +161,27 @@ export async function setRemoteNetwork(service: TailscaleTransportService, tails
 }
 
 /** Shared protocol services retain their own identity, revision and authorization checks. */
+/** `remote pair-status`: what `aiden remote pair-status` and a waiting `aiden serve` read. */
+export type CliPairingStatus =
+  | Exclude<AidenRemotePairingWindowStatus, { state: "finishing" }>
+  | { sessionId: string; state: "finishing" }
+  | { sessionId: string; state: "paired"; deviceId: string }
+  | { state: "none" };
+
+/**
+ * The shared window stays `finishing` once a device is issued (the desktop
+ * shows that until the phone confirms); for this command the pairing is done.
+ */
+export function cliPairingStatus(status: AidenRemotePairingWindowStatus | undefined): CliPairingStatus {
+  if (!status) return { state: "none" };
+  if (status.state === "finishing") {
+    return status.deviceId
+      ? { sessionId: status.sessionId, state: "paired", deviceId: status.deviceId }
+      : { sessionId: status.sessionId, state: "finishing" };
+  }
+  return { sessionId: status.sessionId, state: status.state };
+}
+
 export async function createCliRemote(agentDir: string, chats: ReturnType<typeof createDaemonChats>, scheduler: ReturnType<typeof createCliScheduler>, options: { port?: number; mcpPort?: number; discovery?: AidenRemoteBonjourPublisher; bots?: Awaited<ReturnType<typeof createCliBots>> } = {}) {
   const bots = options.bots ?? await createCliBots(agentDir, chats);
   chats.setBots(bots);
@@ -196,6 +219,7 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
     settingsPatch: (input) => scheduledSettingsPatch(input, validateTimezone), notifyChanged: () => {},
   });
   let botSessions: import("../../../main/services/aiden-remote-bot-session.js").AidenRemoteBotSessionService | undefined;
+  let botSignals: ReturnType<typeof import("./remote-bots.ts").createCliBotSignals> | undefined;
   let chatApi: Awaited<ReturnType<typeof createCliRemoteChats>> | undefined;
   // One chat runtime for Remote and the MCP server, whichever asks first.
   let chatApiLoad: Promise<Awaited<ReturnType<typeof createCliRemoteChats>>> | undefined;
@@ -212,13 +236,19 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
   } });
   const lanHostnames = await aidenRemoteLanHostnames();
   const service = new AidenRemoteService({ state, appVersion: VERSION, hostname: lanHostnames.endpoint, tailscale, bonjour: options.discovery ?? bonjourPublisher(),
+    // Revision 71: `GET /server` names this as the headless server.
+    hostKind: "server",
+    // The `/health?detail=host` descriptor names the platform, as on the desktop.
+    hostPlatform: aidenRemoteHostPlatform(process.platform),
     loadTlsIdentity: () => loadOrCreateAidenRemoteTlsIdentity({ directory: join(agentDir, "remote-tls"), hostnames: lanHostnames.certificate, opensslPath: "openssl" }),
     workspaceApi: async (instanceId) => {
       const browser = new AidenRemoteWorkspaceBrowserService({ instanceId, state, approvalStore: agentDir });
       const remoteChats = await loadChatApi();
       await botSessions?.close();
-      const botApi = createCliRemoteBots(agentDir, instanceId, bots, chats, remoteChats, idempotency, persistIdempotency);
+      await botSignals?.close();
+      const { signals, ...botApi } = createCliRemoteBots(agentDir, instanceId, bots, chats, remoteChats, idempotency, persistIdempotency);
       botSessions = botApi.botSessions;
+      botSignals = signals;
       const api = remoteChats;
       hostRuns = new AidenRemoteHostRunService({ registry: chats.runs, now: Date.now, controls: {
         cancel: (runId) => chats.llmClient.cancelRun(runId),
@@ -236,9 +266,10 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
       const feed = new AidenRemoteHostFeedService({ now: Date.now,
         attentionSummary: (runId) => { const run = chats.runs.summary(runId); return run ? liveRunAttention(run.chatId, chats.runs)?.summary : undefined; },
         liveRuns: () => chats.runs.list(),
-        // No live Bot summaries on this host, so Bot rows carry no Needs you, Failed or last reply.
+        // Bot rows carry Needs you, Failed, the last reply and its line from the same live summary the desktop uses.
         source: createAidenRemoteHostFeedSource({ chats: api.chats, listWorkspaces: () => workspaces.application.list(),
-          repositoryIdentity: git.gitCachedRepositoryIdentity, listBots: () => botApi.bots.list() }),
+          repositoryIdentity: git.gitCachedRepositoryIdentity, listBots: () => botApi.bots.list(),
+          ...(signals ? { botSignals: signals.botSignals } : {}) }),
       });
       hostFeed = feed;
       const detachers = [
@@ -247,6 +278,8 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
         api.onInboxChanged(() => feed.invalidate()),
         workspaces.configStore.onWorkspacesChanged(() => feed.invalidate()),
         chats.runs.onChange((summary, removed) => feed.noteRun(summary, removed)),
+        // A turn started or ended (a new reply), a pause, or an approval opened or settled.
+        ...(signals ? [signals.onChange(() => feed.invalidate())] : []),
       ];
       detachHostFeed = () => { for (const detach of detachers) detach(); };
       return {
@@ -269,7 +302,7 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
   });
   // As on the desktop: drain host-wide and Bot subscriptions before and after the revocation fence; no run is cancelled.
   const revokeDevice = async (id: string, botNotices: BotNoticeRevokePolicy = "required") => {
-    const drain = () => { hostFeed?.revokeDevice(id); hostRuns?.revokeDevice(id); botSessions?.revokeDevice(id); };
+    const drain = () => { hostFeed?.revokeDevice(id); hostRuns?.revokeDevice(id); botSessions?.revokeDevice(id); chats.releaseDeviceAttendance(id); };
     drain();
     const revoked = await revokeAidenRemoteRuntimeDevice({ state, streams: chatApi?.streams, chats: chatApi?.chats, workspaceOwners: owners }, id);
     drain();
@@ -300,7 +333,7 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
     },
     apps: (args: string[]) => cliAppsCommand(mcp, args),
     // The MCP listener closes first, so no outside app starts a turn while the rest stops.
-    async stop() { await mcp.stop(); closeHostFeed(); chatApi?.stopInbox(); await botSessions?.close(); await chats.stop(); await service.stopAndSettle(); await speech.stop(); await scheduledMcp.close(); if (!options.bots) await bots.stop(); },
+    async stop() { await mcp.stop(); closeHostFeed(); chatApi?.stopInbox(); await botSessions?.close(); await botSignals?.close(); await chats.stop(); await service.stopAndSettle(); await speech.stop(); await scheduledMcp.close(); if (!options.bots) await bots.stop(); },
     async command(args: string[]) {
       const [action = "status", value] = args;
       switch (action) {
@@ -311,7 +344,7 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
           return { revoked: await revokeDevice(value) };
         }
         case "pair": { if (value !== "lan" && value !== "tailscale") throw new Error("Usage: remote pair lan|tailscale"); return value === "tailscale" ? beginTailscalePairing(service, tailscale) : service.beginPairing(value); }
-        case "pair-status": return service.pairingStatus() ?? { state: "none" };
+        case "pair-status": return cliPairingStatus(service.pairingStatus());
         case "pair-cancel": { if (!value) throw new Error("Provide a pairing session id."); return { closed: await service.closePairing(value) }; }
         case "roots": return (await state.snapshot()).approvedRoots.map(({ id, label }) => ({ id, label }));
         case "approve-root": return roots.addLocalFolder(value, { confirmHomeDirectory: args[2] === "--entire-home" });

@@ -1,3 +1,4 @@
+import { BOT_CHAT_ENDING_REQUEST_PREFIX, BOT_WORKSPACE_CHATS_TOOL_NAME } from "../../../renderer/shared/bot-workspace-chats.js";
 import { calendarWatchCallAllowed } from "../bot-routine-events/connector-calendar-policy.js";
 import { BOT_MESSAGE_TOOL_NAME, botMessageChainOf, botMessageTurnOf, isBotMessageRequestId } from "../../../renderer/shared/bot-messages.js";
 import { BOT_PLAN_STEP_TOOL_NAME, BOT_PROPOSE_PLAN_TOOL_NAME } from "../../../renderer/shared/bot-plans.js";
@@ -21,6 +22,7 @@ import { BOT_OPEN_WORK_TOOL } from "../bot-open-work/tool.js";
 import { UPDATE_BOT_TOOL_NAME } from "../../../renderer/shared/bot-settings-changes.js";
 import { BOT_ROUTINES_TOOL_NAME } from "../../../renderer/shared/bot-routine-proposals.js";
 import { composioServiceCallRequiresForeground, isComposioServiceToolDescriptor } from "../composio-service-tool.js";
+import { composioApprovalSummary } from "../composio-operation-text.js";
 import { BOT_FILE_TOOL_NAMES } from "../bot-file-tool-router.js";
 import type { BotRuntimeEffectiveAuthority, BotRuntimeMcpToolAuthority } from "../bot-runtime-authority.js";
 import { isComputerUseCapabilityTool } from "../bot-tool-authority.js";
@@ -82,12 +84,18 @@ export interface BotToolTurn {
   routine?: boolean;
   /** Host-owned peer request/return provenance, also restrictive in mixed contexts. */
   peer?: boolean;
+  /**
+   * Deciding what the chat declares, not whether a call runs: the ambient
+   * peer run is ignored so a peer turn declares the chat's fixed tool list.
+   * Every call is still checked with its run's ingress, peer included.
+   */
+  offer?: boolean;
 }
 
 export type BotToolVerdict = { allowed: true } | { allowed: false; reason: string };
 
 /** The ingress rules of one input, from its request id. */
-export function botTurnOf(requestId: string | undefined): Required<BotToolTurn> & { intro: boolean } {
+export function botTurnOf(requestId: string | undefined): Required<Omit<BotToolTurn, "offer">> & { intro: boolean } {
   return {
     botMessage: isBotMessageRequestId(requestId),
     telegram: requestId?.startsWith("tg:") ?? false,
@@ -144,7 +152,9 @@ export function botIngressAllowsTool(name: string, requestIds: readonly (string 
   // A routine's notepad belongs to routine runs alone: a person's turn, or a
   // run a person's message joined, never sees it.
   if (name === ROUTINE_NOTES_TOOL) {
-    return requestIds.length > 0 && requestIds.every((requestId) => botTurnOf(requestId).routine && !botTurnOf(requestId).peer);
+    // A turn reporting that started chats ended is no routine's, though it runs like one.
+    return requestIds.length > 0 && requestIds.every((requestId) => botTurnOf(requestId).routine && !botTurnOf(requestId).peer &&
+      !requestId?.startsWith(BOT_CHAT_ENDING_REQUEST_PREFIX));
   }
   // A wake-up is the Bot's answer to a person: no routine, event, catch-up or
   // wake-up run sets another one, so a Bot cannot keep itself awake.
@@ -163,6 +173,36 @@ export function botIngressAllowsTool(name: string, requestIds: readonly (string 
   });
 }
 
+/**
+ * Why a turn's ingress refuses `name` for these inputs, as one sentence for
+ * the model, so a blocked call names its condition and is not retried. Every
+ * tool stays declared on every turn (a fixed tool list keeps the provider
+ * prompt cache warm); `botIngressAllowsTool` and the memory ingress decide,
+ * and the call is refused before it runs. Call it only for a refused tool.
+ */
+export function botIngressRefusal(name: string, requestIds: readonly (string | undefined)[]): string {
+  if (requestIds.length === 0 && botPeerIngress()) requestIds = [undefined];
+  const turns = requestIds.map(botTurnOf);
+  const unavailable = `${name} is not available on this turn`;
+  const unattended = turns.some((turn) => turn.routine || turn.telegram || turn.botMessage || turn.peer);
+  if (turns.some((turn) => turn.intro)) return `${unavailable}: the self-introduction uses no tools.`;
+  if (name === "bot_memory") return `${unavailable}: memory is saved only on turns that answer the person.`;
+  if (name === "bot_recall") return `${unavailable}: recall is not used on Bot-message turns.`;
+  if (name === BOT_PROPOSE_PLAN_TOOL_NAME || name === BOT_PLAN_STEP_TOOL_NAME) {
+    return `${unavailable}: plans are only for turns that answer the person or a Bot message.`;
+  }
+  if (name === BOT_MESSAGE_TOOL_NAME) {
+    return `${unavailable}: this turn cannot message another Bot (a peer turn, or the Bot-message chain is at its limit).`;
+  }
+  if (name === BOT_PEER_TOOL) return `${unavailable}: a Bot-message turn cannot ask a peer.`;
+  if (name === ROUTINE_NOTES_TOOL) return `${unavailable}: only a routine run has a notepad.`;
+  if (name === WAKE_UP_TOOL) return `${unavailable}: only a turn that answers the person can set a wake-up.`;
+  if (unattended) {
+    return `${unavailable}: nobody is here to answer it on a routine, Telegram, Bot-message or peer turn. Continue without it.`;
+  }
+  return `${unavailable}.`;
+}
+
 const FILE_TOOLS = new Set<string>(BOT_FILE_TOOL_NAMES);
 
 function hasCapability(facts: BotToolFacts, kind: BotOrdinaryCapabilityKind): boolean {
@@ -171,6 +211,17 @@ function hasCapability(facts: BotToolFacts, kind: BotOrdinaryCapabilityKind): bo
 
 function verdict(allowed: boolean, reason: string): BotToolVerdict {
   return allowed ? { allowed: true } : { allowed: false, reason };
+}
+
+function proposesUrlWatch(args: unknown): boolean {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return false;
+  const record = args as Record<string, unknown>;
+  if (record.action !== "propose" && record.action !== "revise") return false;
+  if (!record.trigger || typeof record.trigger !== "object" || Array.isArray(record.trigger)) return false;
+  const trigger = record.trigger as Record<string, unknown>;
+  if (trigger.kind !== "watch") return false;
+  if (!trigger.source || typeof trigger.source !== "object" || Array.isArray(trigger.source)) return false;
+  return (trigger.source as Record<string, unknown>).type === "url";
 }
 
 /** Whether the Bot may use `name` now. */
@@ -182,7 +233,15 @@ export async function botToolVerdict(
 ): Promise<BotToolVerdict> {
   const { authority } = facts;
   if (name === BOT_PEER_TOOL) return verdict(!turn.botMessage, "Approved-peer messaging is off for a Bot-message turn."); // The dedicated host service rechecks the exact named pair/source at every call.
-  if ((turn.peer || botPeerIngress()) && (UNATTENDED_WITHHELD.has(name) || [BOT_MESSAGE_TOOL_NAME, BOT_REQUEST_ACCESS_TOOL_NAME, BOT_PROPOSE_PLAN_TOOL_NAME, BOT_PLAN_STEP_TOOL_NAME, WAKE_UP_TOOL, ROUTINE_NOTES_TOOL, "bot_memory", SUGGEST_CONNECTION_TOOL_NAME].includes(name))) return { allowed: false, reason: "Peer work cannot request person approval, change routines or person memory, sign in, create wake-ups or spawn subagents." };
+  // Chats in workspaces (docs/bots-start-chats.md): never for a peer's or Telegram's words, and
+  // another Bot's message (or a started chat's ending) may follow chats but not start them.
+  if (name === BOT_WORKSPACE_CHATS_TOOL_NAME) {
+    if (turn.telegram || turn.peer || (!turn.offer && botPeerIngress())) {
+      return { allowed: false, reason: "Chats in workspaces are off on Telegram and peer turns." };
+    }
+    return verdict(!(turn.botMessage && (args as { action?: unknown } | undefined)?.action === "start"), "A Bot-message turn can't start chats.");
+  }
+  if ((turn.peer || (!turn.offer && botPeerIngress())) && (UNATTENDED_WITHHELD.has(name) || [BOT_MESSAGE_TOOL_NAME, BOT_REQUEST_ACCESS_TOOL_NAME, BOT_PROPOSE_PLAN_TOOL_NAME, BOT_PLAN_STEP_TOOL_NAME, WAKE_UP_TOOL, ROUTINE_NOTES_TOOL, "bot_memory", SUGGEST_CONNECTION_TOOL_NAME].includes(name))) return { allowed: false, reason: "Peer work cannot request person approval, change routines or person memory, sign in, create wake-ups or spawn subagents." };
   if (name === BOT_PROPOSE_PLAN_TOOL_NAME || name === BOT_PLAN_STEP_TOOL_NAME) return verdict(turn.telegram !== true && turn.routine !== true, "Plans are off for this Bot turn.");
   if (name === BOT_REQUEST_ACCESS_TOOL_NAME) {
     if (authority.accessMode !== "custom" || authority.files.mode === "full_mac") return { allowed: false, reason: `This Bot can already use ${botWholeComputerLabel(process.platform)}.` };
@@ -216,10 +275,13 @@ export async function botToolVerdict(
   if (name === "run_command") return verdict(authority.shell.enabled, "The shell is off for this Bot.");
   if (name === SHARE_IMAGE_TOOL_NAME) return verdict(authority.files.botHome, "Sharing images is off for this Bot.");
   if (name === ROUTINE_TOOL) {
-    return verdict(
-      hasCapability(facts, "schedules") && turn.telegram !== true && turn.routine !== true,
-      "Routines are off for this Bot turn.",
-    );
+    if (!hasCapability(facts, "schedules") || turn.telegram === true || turn.routine === true) {
+      return { allowed: false, reason: "Routines are off for this Bot turn." };
+    }
+    if (proposesUrlWatch(args) && !hasCapability(facts, "web") && !hasCapability(facts, "browser")) {
+      return { allowed: false, reason: "Watching a web address needs Web search or the Browser in this Bot's access." };
+    }
+    return { allowed: true };
   }
   if (name === ASK_USER_QUESTION_TOOL_NAME) {
     return verdict(turn.telegram !== true && turn.routine !== true, "Questions are off for this Bot.");
@@ -300,5 +362,7 @@ export async function botToolApprovalSummary(
   const watch=botExecutionScope()?.claim.connectorRestriction;
   if(watch?.binding.adapter==="composio-calendar-v1"&&calendarWatchCallAllowed(watch,args)&&isComposioServiceToolDescriptor(await facts.mcpToolDescriptor?.(name)))return undefined;
   const grant = (await facts.mcpTools()).get(name);
-  return grant?.effect === "mutating" ? summarizeToolCall(name, args) : undefined;
+  if (grant?.effect !== "mutating") return undefined;
+  // One Composio tool runs every enabled app action: name the action, not "composio".
+  return isComposioServiceToolDescriptor(await facts.mcpToolDescriptor?.(name)) ? composioApprovalSummary(args) : summarizeToolCall(name, args);
 }

@@ -1,6 +1,6 @@
 // One pure approval gate for every surface that runs tools: workspace chats,
-// Bot turns, subagents and ACP harness permission requests
-// (docs/plans/bot-ux-simplification.md §3.2).
+// Bot turns, subagents and ACP harness permission requests (see
+// docs/bot-rules.md and .memory/security-and-approvals.md).
 //
 // The steps run in Rakazo's order:
 //
@@ -8,14 +8,18 @@
 //                       refuses it, its authority went stale, or the person
 //                       already declined it in this run
 //   2. money            purchases, money, credentials and anything a rule hands
-//                       to the person: the person does it (or the run refuses)
+//                       to the person: the person does it (or the run refuses).
+//                       The chosen Never ask mode goes ahead with Aiden's own
+//                       money rule; credentials and the person's hand-offs stay
 //   3. explicit-only    asks once in every mode, never remembered
-//   4. never ask        the Never ask mode, and the run-scoped pre-approvals
+//   4. never ask        the Never ask mode, and the run-scoped pre-approvals.
+//                       The chosen Never ask mode also covers the person's
+//                       Mac (shell, files, Computer Use) without a grant
 //   5. ask rule         a Bot's rule or an Always-ask rule asks first
 //   6. new destination  after outside content: judged in Auto, asked in Ask
 //   7. always allow     a remembered grant or an Always-allow rule covers it
 //                       (a rule never covers the person's Mac)
-//   8. consequential    judged in Auto, asked in Ask; the Mac always asks
+//   8. consequential    judged in Auto, asked in Ask; the Mac asks until granted
 //   9. otherwise        allow
 //
 // Phase 1 configured the gate to reproduce the decisions Aiden made before it
@@ -91,14 +95,22 @@ export interface GateRule {
   behavior: "ask" | "hand_off";
   /** One of the locked rules (passwords and codes, money). */
   locked: boolean;
+  /**
+   * The hand-off comes only from Aiden's own spending rule (the locked money
+   * rule, which payment fields, payment-provider forms and money tools
+   * match), and no rule the person chose also hands the call off. The chosen
+   * Never ask mode goes ahead with it. Never set for credentials.
+   */
+  spending?: boolean;
 }
 
 export interface GateAction {
   toolName: string;
   /**
    * Runs on the person's Mac itself: a shell command, a file change or
-   * Computer Use. Its first use asks in every mode, it is never judged, and
-   * only a grant (`granted` or `macGranted`) lets it run without a card.
+   * Computer Use. It is never judged. Its first use asks in Ask and Auto, and
+   * in a legacy context, until a grant (`granted` or `macGranted`) covers
+   * it; the chosen Never ask mode runs it without one.
    */
   mac?: boolean;
   /** Which part of the Mac, so a card can offer "Allow in this workspace" for it. */
@@ -225,10 +237,18 @@ function decide(context: GateContext, action: GateAction): GateDecision {
   const attendance = context.attendance ?? "person";
   const unwatched = UNWATCHED.has(attendance);
   const mode = gateMode(context);
+  // The person chose Never ask (not a legacy access read as it).
+  const chosenNever = context.mode === "never";
+  // In the chosen Never ask, Aiden's own spending hand-off steps aside: the
+  // call is treated as an Ask first rule, which that mode answers (step 4).
+  const rule: GateRule | undefined = chosenNever && action.rule?.behavior === "hand_off" && action.rule.spending === true
+    ? { behavior: "ask", locked: action.rule.locked }
+    : action.rule;
   const needsAnswer =
-    action.consequential === true || action.rule !== undefined || action.pageRule === "ask" || action.pageRule === "unreadable";
-  // The person's Mac with no grant covering it: asks in every mode.
-  const macOpen = action.mac === true && action.granted !== true && action.macGranted !== true;
+    action.consequential === true || rule !== undefined || action.pageRule === "ask" || action.pageRule === "unreadable";
+  // The person's Mac with no grant covering it: asks, except in the chosen
+  // Never ask, which covers every part of the Mac without a grant.
+  const macOpen = action.mac === true && action.granted !== true && action.macGranted !== true && !chosenNever;
 
   // 1. Block.
   if (context.hook === "deny") return { outcome: "block", step: "block", reason: "hook" };
@@ -240,13 +260,13 @@ function decide(context: GateContext, action: GateAction): GateDecision {
     // or a subagent that asks for one is refused.
     return { outcome: "block", step: "block", reason: "no-access" };
   }
-  if (attendance === "peer" && needsAnswer && action.rule?.behavior !== "hand_off") {
+  if (attendance === "peer" && needsAnswer && rule?.behavior !== "hand_off") {
     // Another Bot's delegated work has nobody to ask.
     return { outcome: "block", step: "block", reason: "peer" };
   }
 
   // 2. Purchases, money, credentials and hand-off rules: the person does it.
-  if (action.rule?.behavior === "hand_off") {
+  if (rule?.behavior === "hand_off") {
     if (unwatched || attendance === "bot-message") return { outcome: "block", step: "money", reason: "needs-person" };
     return { outcome: "hand-off", step: "money" };
   }
@@ -258,10 +278,11 @@ function decide(context: GateContext, action: GateAction): GateDecision {
     return { outcome: "ask", step: "explicit-only", offer: "once" };
   }
 
-  // 4. Never ask, and the run-scoped pre-approvals. The person's Mac is never
-  // pre-approved this way; only its grant lets it run.
+  // 4. Never ask, and the run-scoped pre-approvals. In Ask, Auto and a legacy
+  // context the person's Mac is never pre-approved this way; only its grant
+  // lets it run. The chosen Never ask mode runs it too.
   if (needsAnswer && !macOpen) {
-    if (mode === "never" && (action.rule === undefined || context.mode !== undefined)) {
+    if (mode === "never" && (rule === undefined || context.mode !== undefined)) {
       // Legacy Full access never answered a Bot's rule; the chosen Never ask
       // mode does ("Only Block rules apply").
       return { outcome: "allow", step: "never-ask", via: context.mode === undefined ? "full-access" : "never-ask" };
@@ -279,12 +300,13 @@ function decide(context: GateContext, action: GateAction): GateDecision {
   }
 
   // 5. A rule asks first.
-  if (action.rule?.behavior === "ask") {
+  if (rule?.behavior === "ask") {
     // Nobody can answer a card a rule made on a call that needed none.
     if (!action.consequential && unwatched) return { outcome: "block", step: "ask-rule", reason: "unattended-rule" };
     return { outcome: "ask", step: "ask-rule", offer: "rule" };
   }
-  if (action.pageRule === "ask") {
+  // The chosen Never ask mode skips a rules-page Ask (step 4 already ran it).
+  if (action.pageRule === "ask" && (mode !== "never" || context.mode === undefined)) {
     // As a Bot's own rule: nobody can answer a card on a call that needed none.
     if (!action.consequential && unwatched) return { outcome: "block", step: "ask-rule", reason: "unattended-rule" };
     return { outcome: "ask", step: "ask-rule", offer: "once" };

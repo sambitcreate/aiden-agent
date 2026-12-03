@@ -6,14 +6,14 @@ struct AidenMachineLabel: Equatable {
     /// The person's name for it, else the machine's own, with the last four
     /// characters of `instanceId` when another machine reads the same.
     let name: String
-    let symbol: AidenMachineSymbol
-    let color: AidenMachineColor
+    let kind: AidenMachineKind
+    let finish: AidenMachineFinish
 
     /// What VoiceOver says for the chip, so colour is never the only signal.
     var accessibilityLabel: String { String(localized: "On \(name)") }
 
     /// Reads and assigns nothing, so a view can build these from `body`. A machine
-    /// nobody has registered yet draws in slate until the Inbox store settles it.
+    /// nobody has registered yet draws as a silver iMac until the Inbox store settles it.
     @MainActor
     static func labels(
         connections: [AidenHostConnection],
@@ -31,8 +31,8 @@ struct AidenMachineLabel: Equatable {
             labels[connection.instanceId] = Self(
                 instanceId: connection.instanceId,
                 name: isShared ? "\(names[index]) (\(connection.instanceId.suffix(4).lowercased()))" : names[index],
-                symbol: saved?.symbol ?? .desktop,
-                color: saved?.color ?? .slate
+                kind: saved?.kind ?? .imac,
+                finish: saved?.finish ?? .silver
             )
         }
         return labels
@@ -97,6 +97,8 @@ struct AidenMachineRoster: Equatable {
         usable > 1 ? labels[instanceId]?.name : nil
     }
 
+    var offlineIDs: Set<String> { Set(offline.map(\.id)) }
+
     func isOffline(_ instanceId: String) -> Bool {
         offline.contains { $0.id == instanceId }
     }
@@ -111,8 +113,8 @@ struct AidenMachineRoster: Equatable {
     }
 }
 
-/// A machine's symbol on its colour, small enough to sit in a row. Its fill and
-/// symbol are the same in every theme, so the contrast holds in all of them.
+/// A machine's pixel art on its finish, small enough to sit in a row. Its wash
+/// and art are the same in every theme, so the contrast holds in all of them.
 struct AidenMachineChip: View {
     private let label: AidenMachineLabel
     private let namesItselfWithoutColor: Bool
@@ -125,7 +127,7 @@ struct AidenMachineChip: View {
     private var size: CGFloat { min(scaledSize, 28) }
 
     /// `namesItselfWithoutColor` is for a chip with no name beside it. Machines
-    /// share a symbol until someone picks another, so with Differentiate Without
+    /// share a device until someone picks another, so with Differentiate Without
     /// Colour on, colour can't be what tells them apart: the chip shows the name.
     init(label: AidenMachineLabel, namesItselfWithoutColor: Bool = false) {
         self.label = label
@@ -137,11 +139,9 @@ struct AidenMachineChip: View {
     var body: some View {
         HStack(spacing: AidenSpacing.xs) {
             AidenMachineChipImage(
-                symbol: label.symbol,
-                color: label.color,
-                size: size,
-                symbolScale: 0.66,
-                cornerRadius: size * 0.29
+                kind: label.kind,
+                finish: label.finish,
+                size: size
             )
             if showsName {
                 Text(label.name)
@@ -156,16 +156,44 @@ struct AidenMachineChip: View {
 }
 
 /// All, then a chip for each machine. Drawn only when there's a choice to make.
+/// Each machine's chip carries a small status dot: filled success green when
+/// it answers, an open secondary ring when it's offline. The row scrolls edge
+/// to edge and fades out at whichever edge has more chips past it, so a chip
+/// is never chopped at the column's edge.
 struct AidenMachineStrip: View {
     private let labels: [AidenMachineLabel]
+    private let offline: Set<String>
     @Binding private var filter: AidenMachineFilter
+    @State private var fades = Fades()
 
+    @Environment(\.aidenPalette) private var palette
     /// Past this a long name truncates, however large the text is.
     @ScaledMetric(relativeTo: .subheadline) private var scaledNameWidth: CGFloat = 160
+    @ScaledMetric(relativeTo: .subheadline) private var dot: CGFloat = 7
     private var nameWidth: CGFloat { min(scaledNameWidth, 240) }
 
-    init(labels: [AidenMachineLabel], filter: Binding<AidenMachineFilter>) {
+    /// The width of the fade at an edge with more chips past it.
+    static let fadeWidth: CGFloat = 28
+
+    /// Which edges have chips scrolled past them.
+    struct Fades: Equatable {
+        var leading = false
+        var trailing = false
+
+        /// `offset` is the scroll view's content offset, which starts at minus
+        /// the leading inset; the insets are the content margins.
+        init(offset: CGFloat = 0, contentWidth: CGFloat = 0, containerWidth: CGFloat = 0,
+             leadingInset: CGFloat = 0, trailingInset: CGFloat = 0) {
+            let start = -leadingInset
+            let end = contentWidth + trailingInset - containerWidth
+            leading = offset > start + 1
+            trailing = offset < end - 1
+        }
+    }
+
+    init(labels: [AidenMachineLabel], offline: Set<String> = [], filter: Binding<AidenMachineFilter>) {
         self.labels = labels
+        self.offline = offline
         _filter = filter
     }
 
@@ -174,14 +202,16 @@ struct AidenMachineStrip: View {
     var body: some View {
         if Self.isShown(for: labels) {
             ScrollView(.horizontal) {
-                HStack(spacing: AidenSpacing.s) {
+                HStack(spacing: AidenSpacing.m) {
                     button(for: .all, spokenAs: String(localized: "All computers")) {
                         Text("All")
                     }
                     ForEach(labels, id: \.instanceId) { label in
-                        button(for: .machine(label.instanceId), spokenAs: label.name) {
+                        let isOffline = offline.contains(label.instanceId)
+                        button(for: .machine(label.instanceId), spokenAs: label.name, isOffline: isOffline) {
                             AidenMachineChip(label: label)
                                 .accessibilityHidden(true)
+                            statusDot(isOffline: isOffline)
                             Text(label.name)
                                 .frame(maxWidth: nameWidth, alignment: .leading)
                                 .fixedSize(horizontal: true, vertical: false)
@@ -191,14 +221,50 @@ struct AidenMachineStrip: View {
             }
             .contentMargins(.horizontal, AidenSpacing.l, for: .scrollContent)
             .scrollIndicators(.hidden)
+            .onScrollGeometryChange(for: Fades.self) { geometry in
+                Fades(
+                    offset: geometry.contentOffset.x,
+                    contentWidth: geometry.contentSize.width,
+                    containerWidth: geometry.containerSize.width,
+                    leadingInset: geometry.contentInsets.leading,
+                    trailingInset: geometry.contentInsets.trailing
+                )
+            } action: { _, new in
+                fades = new
+            }
+            // An alpha mask, so the canvas shows through in every theme.
+            .mask { fadeMask }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Filter by computer")
         }
     }
 
+    private var fadeMask: some View {
+        HStack(spacing: 0) {
+            LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                .frame(width: fades.leading ? Self.fadeWidth : 0)
+            Rectangle()
+            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                .frame(width: fades.trailing ? Self.fadeWidth : 0)
+        }
+    }
+
+    private func statusDot(isOffline: Bool) -> some View {
+        Group {
+            if isOffline {
+                Circle().strokeBorder(palette.secondary, lineWidth: 1.5)
+            } else {
+                Circle().fill(palette.success)
+            }
+        }
+        .frame(width: dot, height: dot)
+        .accessibilityHidden(true)
+    }
+
     private func button(
         for choice: AidenMachineFilter,
         spokenAs name: String,
+        isOffline: Bool = false,
         @ViewBuilder content: () -> some View
     ) -> some View {
         let isSelected = filter == choice
@@ -208,6 +274,7 @@ struct AidenMachineStrip: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(name)
+        .accessibilityValue(isOffline ? String(localized: "Offline") : "")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
@@ -230,7 +297,7 @@ struct AidenMachineFilterChoiceLabel<Content: View>: View {
             }
             content()
         }
-        .font(.subheadline.weight(isSelected ? .semibold : .medium))
+        .font(.subheadline.weight(isSelected ? .medium : .regular))
         .lineLimit(1)
         .truncationMode(.tail)
         .foregroundStyle(isSelected ? palette.onFillAccent : palette.foreground)
@@ -247,15 +314,24 @@ struct AidenMachineOfflineRow: View {
     private let lastSeen: Date?
     private let isReconnecting: Bool
     private let onReconnect: () -> Void
+    private let onDismiss: (() -> Void)?
 
     @Environment(\.aidenPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    init(label: AidenMachineLabel, lastSeen: Date?, isReconnecting: Bool = false, onReconnect: @escaping () -> Void) {
+    /// With `onDismiss`, the row has a close button beside its title.
+    init(
+        label: AidenMachineLabel,
+        lastSeen: Date?,
+        isReconnecting: Bool = false,
+        onReconnect: @escaping () -> Void,
+        onDismiss: (() -> Void)? = nil
+    ) {
         self.label = label
         self.lastSeen = lastSeen
         self.isReconnecting = isReconnecting
         self.onReconnect = onReconnect
+        self.onDismiss = onDismiss
     }
 
     private var title: String { String(localized: "\(label.name) is offline") }
@@ -284,7 +360,10 @@ struct AidenMachineOfflineRow: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(title), \(detail)")
             if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
-            reconnect
+            HStack(spacing: 0) {
+                reconnect
+                if let onDismiss { dismissButton(onDismiss) }
+            }
         }
         .padding(.leading, AidenSpacing.m)
         .padding(.trailing, AidenSpacing.s)
@@ -314,6 +393,48 @@ struct AidenMachineOfflineRow: View {
         .accessibilityLabel(String(localized: "Reconnect \(label.name)"))
         .disabled(isReconnecting)
     }
+
+    private func dismissButton(_ onDismiss: @escaping () -> Void) -> some View {
+        Button(action: onDismiss) {
+            Image(systemName: "xmark")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(palette.secondary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(String(localized: "Hide \(label.name) offline notice"))
+        .accessibilityHint("Hides it until Aiden On The Go is opened again")
+        .accessibilityIdentifier("aiden.machine-offline.dismiss")
+    }
+}
+
+/// Offline notices the person closed. In memory only, for as long as the app
+/// runs: a relaunch shows them again. Keyed by machine, so closing one
+/// machine's notice leaves another's, and a machine that comes back and drops
+/// off again stays closed. The shell owns it, so every tab and both sides of
+/// a fold share it.
+@MainActor @Observable
+final class AidenOfflineNoticeDismissals {
+    private var dismissed: Set<String> = []
+
+    func dismiss(_ instanceId: String) {
+        dismissed.insert(instanceId)
+    }
+
+    func isDismissed(_ instanceId: String) -> Bool {
+        dismissed.contains(instanceId)
+    }
+
+    /// The rows still to show.
+    func shown(_ rows: [AidenMachineRoster.OfflineMachine]) -> [AidenMachineRoster.OfflineMachine] {
+        rows.filter { !dismissed.contains($0.id) }
+    }
+}
+
+extension EnvironmentValues {
+    /// The shell's, set above every tab. Without one, notices can't be closed.
+    @Entry var aidenOfflineNotices: AidenOfflineNoticeDismissals?
 }
 
 /// "3 of 4": how many machines are online, in the Inbox's toolbar. It opens Machines.
@@ -367,6 +488,38 @@ struct AidenHostStatusItem: View {
 extension EnvironmentValues {
     /// The name a conversation's toolbar shows under its title. Nil says nothing.
     @Entry var aidenConversationMachine: String?
+    /// The system tab bar while a conversation is on screen beside its list,
+    /// which keeps it, since the list stays up and the tabs must stay reachable
+    /// from it. On a stack Aiden's dock stands in (`aidenUsesDock`) and the
+    /// system bar stays hidden whatever this says.
+    @Entry var aidenConversationTabBar: Visibility = .hidden
+    /// Whether the system puts its bars in a rail at the side, as on a closed
+    /// iPhone Duo. Set once by the shell, above every tab's stack.
+    @Entry var aidenTabsInSideRail = false
+    /// Whether Aiden's own dock stands in for the system tab bar, as at compact
+    /// width. Set once by the shell, above every tab's stack.
+    @Entry var aidenUsesDock = false
+}
+
+extension View {
+    /// Shows or hides the tab bar for a conversation, as
+    /// `aidenConversationTabBar` says. Where the bars sit in a side rail the
+    /// tabs stay: they cover nothing there, and with them hidden the rail
+    /// turns opaque white or black instead of showing the canvas under it.
+    /// Where the dock stands in for the tab bar the system's stays hidden.
+    func aidenConversationTabBar() -> some View {
+        modifier(AidenConversationTabBarModifier())
+    }
+}
+
+private struct AidenConversationTabBarModifier: ViewModifier {
+    @Environment(\.aidenConversationTabBar) private var tabBar
+    @Environment(\.aidenTabsInSideRail) private var tabsInSideRail
+    @Environment(\.aidenUsesDock) private var usesDock
+
+    func body(content: Content) -> some View {
+        content.toolbar(usesDock ? .hidden : tabsInSideRail ? .automatic : tabBar, for: .tabBar)
+    }
 }
 
 /// Tiles in rows: as many columns at least `minimumWidth` wide as fit, sharing the

@@ -9,7 +9,8 @@ import {
   createChatApplicationService,
   type ChatApplicationDependencies,
 } from "../services/chat-application-service.js";
-import { ChatReadMarkerStore } from "../services/chat-read-markers.js";
+import { createChatImageStore, imageSha256 } from "../services/chat-image-store.js";
+import { ChatReadMarkerStore, markChatReadThrough } from "../services/chat-read-markers.js";
 import { createChatStore } from "../services/chat-store-core.js";
 import { ChatTriageStore } from "../services/chat-triage.js";
 import { assertRenameAllowedFromChat } from "../services/chat-title-policy.js";
@@ -55,11 +56,23 @@ async function fixture(
     busyChats?: ReadonlySet<string>;
     workspaces?: Record<string, Partial<Workspace>>;
     designModeEnabled?: boolean;
+    assertChatAccess?: (event: IpcMainInvokeEvent, chatId: string) => void;
+    onChatRemoved?: (event: IpcMainInvokeEvent, chatId: string) => void;
   } = {},
 ) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-renderer-chat-mutations-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const chatStore = createChatStore(async () => root);
+  const rawImages = createChatImageStore(async () => root);
+  let imageReads = 0;
+  const chatStore = createChatStore(async () => root, undefined, {
+    images: {
+      ...rawImages,
+      read: async (sha256, size) => {
+        imageReads += 1;
+        return rawImages.read(sha256, size);
+      },
+    },
+  });
   // The real Inbox stores, as main wires them. Their writes after a send or a
   // delete are fire-and-forget, so each is tracked for a test to await.
   const inboxWrites: Promise<unknown>[] = [];
@@ -126,7 +139,7 @@ async function fixture(
     chatTitleService: {
       // The title service applies the same rename policy before any model call.
       renameWithFoundationModels: async (chatId, options) => {
-        const chat = await chatStore.get(chatId);
+        const chat = await chatStore.getWithImageReferences(chatId);
         if (!chat) throw new Error("This chat is no longer available.");
         assertRenameAllowedFromChat(chat, options);
         return chatStore.rename(chatId, "Titled by model");
@@ -149,6 +162,8 @@ async function fixture(
     skillRegistry: { resolveFresh: async () => assert.fail("no skill is invoked here") },
     designModeEnabled: () => options.designModeEnabled ?? true,
     broadcastDesignModeChanged: (change) => broadcasts.push(change),
+    ...(options.assertChatAccess ? { assertChatAccess: options.assertChatAccess } : {}),
+    ...(options.onChatRemoved ? { onChatRemoved: options.onChatRemoved } : {}),
   });
   const handlers = new Map<string, Handler>([
     ["chats:rename", rendererChats.rename as Handler],
@@ -162,10 +177,12 @@ async function fixture(
   const invoke = async (channel: string, ...args: unknown[]) => handlers.get(channel)!(event, ...args);
   return {
     chatStore,
+    chatApplicationService,
     invoke,
     broadcasts,
     triage,
     readMarkers,
+    imageReads: () => imageReads,
     triageWrites: () => triageWrites,
     inboxSettled: () => Promise.all(inboxWrites),
   };
@@ -298,6 +315,60 @@ test("a chat's model cannot change mid-reply, for a Bot chat, or with an empty p
   await assert.rejects(f.invoke("chats:setModel", "missing-chat", "anthropic", "model-b"), /not found/u);
 });
 
+test("a chat's own thinking level is set, kept with its model, and cleared with null or a new model", async (t) => {
+  const f = await fixture(t);
+  await f.invoke("chats:appendMessage", ...append("regular-chat", "turn-level"));
+  const level = async () => {
+    const stored = await f.chatStore.get("regular-chat");
+    const listed = (await f.chatStore.list()).find((meta) => meta.id === "regular-chat");
+    assert.equal(listed?.thinkingLevel, stored?.thinkingLevel, "the sidebar index agrees with the chat");
+    return [stored?.providerId, stored?.model, stored?.thinkingLevel];
+  };
+
+  const updated = (await f.invoke("chats:setModel", "regular-chat", "openrouter", "model-a", "high")) as {
+    thinkingLevel?: string;
+  };
+  assert.equal(updated.thinkingLevel, "high");
+  assert.deepEqual(await level(), ["openrouter", "model-a", "high"], "a level-only change on the same model persists");
+
+  await f.invoke("chats:setModel", "regular-chat", "openrouter", "model-a", "low");
+  assert.deepEqual(await level(), ["openrouter", "model-a", "low"]);
+
+  await f.invoke("chats:setModel", "regular-chat", "openrouter", "model-a");
+  assert.deepEqual(await level(), ["openrouter", "model-a", "low"], "picking the same model again keeps its level");
+
+  await f.invoke("chats:setModel", "regular-chat", "openrouter", "model-a", null);
+  assert.deepEqual(await level(), ["openrouter", "model-a", undefined], "null clears the level");
+
+  await f.invoke("chats:setModel", "regular-chat", "openrouter", "model-a", "max");
+  await f.invoke("chats:setModel", "regular-chat", "anthropic", "model-b");
+  assert.deepEqual(await level(), ["anthropic", "model-b", undefined], "another model without a level starts without one");
+
+  await f.invoke("chats:setModel", "regular-chat", "openrouter", "model-a", "medium");
+  await f.invoke("chats:appendMessage", "regular-chat", { role: "user", content: "Next" }, {
+    providerId: "anthropic",
+    model: "model-b",
+    turnId: "turn-other-model",
+  });
+  assert.deepEqual(await level(), ["anthropic", "model-b", undefined], "a send on another model drops the old model's level");
+});
+
+test("an unknown thinking level is refused before anything changes, and a Bot chat takes none", async (t) => {
+  const f = await fixture(t);
+  await f.invoke("chats:appendMessage", ...append("regular-chat", "turn-invalid"));
+  const before = await f.chatStore.get("regular-chat");
+  for (const invalid of ["turbo", 3, "", { level: "high" }]) {
+    await assert.rejects(
+      f.invoke("chats:setModel", "regular-chat", "anthropic", "model-b", invalid),
+      /Invalid thinking level/u,
+    );
+  }
+  assert.deepEqual(await f.chatStore.get("regular-chat"), before);
+  await f.chatStore.create({ id: "bot-chat", botId: "bot-1", providerId: "openrouter", model: "model-a" });
+  await assert.rejects(f.invoke("chats:setModel", "bot-chat", "openrouter", "model-a", "high"), /Bot's settings/u);
+  assert.equal((await f.chatStore.get("bot-chat"))?.thinkingLevel, undefined);
+});
+
 test("dismissing the Computer Use continue callout clears only that chat's marker", async (t) => {
   const f = await fixture(t);
   await f.chatStore.setComputerUsePendingContinue("regular-chat", true);
@@ -390,4 +461,95 @@ test("a rename and a design mode change racing on one chat both land", async (t)
   const stored = await f.chatStore.get("regular-chat");
   assert.deepEqual([stored?.title, stored?.designMode], ["Pricing page", true]);
   assert.deepEqual(f.broadcasts, [{ chatId: "regular-chat", designMode: true }], "the change carries no title to undo the rename");
+});
+
+test("assertChatAccess blocks unauthorized remove and appendMessage and onChatRemoved fires on authorized delete", async (t) => {
+  const allowed = new Set(["owned-chat"]);
+  const removed: string[] = [];
+  const f = await fixture(t, {
+    assertChatAccess: (_event, chatId) => {
+      if (!allowed.has(chatId)) {
+        throw new Error("Unauthorized Quick Chat conversation access.");
+      }
+    },
+    onChatRemoved: (_event, chatId) => {
+      removed.push(chatId);
+    },
+  });
+  await f.chatStore.create({ id: "owned-chat", title: "Owned" });
+
+  await assert.rejects(
+    f.invoke("chats:remove", "regular-chat"),
+    /Unauthorized Quick Chat conversation access/u,
+  );
+  assert.ok(await f.chatStore.get("regular-chat"), "unauthorized remove must leave chat untouched");
+
+  await assert.rejects(
+    f.invoke("chats:appendMessage", "regular-chat", { role: "user", content: "hi" }, { turnId: "t-1" }),
+    /Unauthorized Quick Chat conversation access/u,
+  );
+  assert.equal((await f.chatStore.get("regular-chat"))?.messages.length, 0);
+
+  await f.invoke("chats:remove", "owned-chat");
+  assert.equal(await f.chatStore.get("owned-chat"), null);
+  assert.deepEqual(removed, ["owned-chat"]);
+});
+
+test("renderer sends, model changes, renames, opens, read markers and deletes read zero stored image files", async (t) => {
+  const pngBase64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL2aQAAAABJRU5ErkJggg==";
+  const pngBytes = Buffer.from(pngBase64, "base64");
+  const sha = imageSha256(pngBytes);
+
+  const f = await fixture(t);
+  const firstAppend = (await f.invoke(
+    "chats:appendMessage",
+    "regular-chat",
+    {
+      role: "user",
+      content: "Check this element",
+      attachments: [
+        {
+          id: "grab-thumb_1",
+          name: "grab-thumb_1.png",
+          mimeType: "image/png",
+          kind: "image",
+          size: pngBytes.length,
+          data: pngBase64,
+        },
+      ],
+    },
+    { providerId: "openrouter", model: "model-a", turnId: "turn-img-1" },
+  )) as { messages: Array<{ attachments?: Array<{ url?: string; data?: string; width?: number; height?: number }> }> };
+
+  const secondAppend = (await f.invoke(
+    "chats:appendMessage",
+    "regular-chat",
+    { role: "user", content: "Follow-up prompt without images" },
+    { providerId: "openrouter", model: "model-a", turnId: "turn-img-2" },
+  )) as typeof firstAppend;
+
+  const modelChanged = (await f.invoke(
+    "chats:setModel",
+    "regular-chat",
+    "openrouter",
+    "model-b",
+    "high",
+  )) as typeof firstAppend;
+
+  await f.invoke("chats:rename", "regular-chat", "Image thread");
+  await f.invoke("chats:renameWithFoundationModels", "regular-chat");
+  const opened = await f.chatApplicationService.get("regular-chat");
+  await markChatReadThrough(f.readMarkers, await f.chatStore.getWithImageReferences("regular-chat"));
+  await f.invoke("chats:remove", "regular-chat");
+  await f.inboxSettled();
+
+  assert.equal(f.imageReads(), 0, "renderer mutations and metadata reads never hydrate stored image bytes");
+  const expectedUrl = `aiden-attachment://image/regular-chat/${sha}`;
+  for (const chat of [firstAppend, secondAppend, modelChanged, opened.chat!]) {
+    const attachment = chat.messages[0]!.attachments![0]!;
+    assert.equal(attachment.data, undefined);
+    assert.equal(attachment.url, expectedUrl);
+    assert.deepEqual([attachment.width, attachment.height], [1, 1]);
+  }
 });
