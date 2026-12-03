@@ -20,7 +20,7 @@ import { usageLimits } from "./usage-limit-main.js";
 import { withUsageLimitWait } from "./usage-limit-stream.js";
 import { spending } from "./spending-main.js";
 import { createSpendingMeter, spendCounts } from "./spending-service.js";
-import { parseApprovalModel, type MacGrantClass } from "../../renderer/shared/approval-mode.js";
+import { parseApprovalModel, type ApprovalMode, type MacGrantClass } from "../../renderer/shared/approval-mode.js";
 import { currentWorkspaceApproval, generationApprovalPolicy, legacyAccessOf, runJudgeAvailable } from "./approval-gate/run-approval.js";
 import { CHAT_AUDIENCE_PROMPT_LIFETIME_MS } from "./chat-orchestration/audience.js";
 import { ownerRequestText, RunTaint, runTaintHistoryOfRun, runTaintPersonText, toolResultSaysOutside } from "./approval-gate/run-taint.js";
@@ -4022,6 +4022,8 @@ export const llmClient = {
     const authorizeComputerUseAccess = async (
       toolCallId: string,
       accessSignal?: AbortSignal,
+      /** The run's approval mode now: Never ask needs no access card. */
+      mode?: ApprovalMode,
     ): Promise<ComputerUseAccessDecision> => {
       if (!computerUseAccess) {
         return { allowed: false, reason: "Computer Use is not enabled for this response." };
@@ -4038,7 +4040,7 @@ export const llmClient = {
           reason: "Computer Use was turned off during this response. Ask again to use it.",
         };
       }
-      return computerUseAccess.authorize(toolCallId, accessSignal);
+      return computerUseAccess.authorize(toolCallId, accessSignal, mode);
     };
     if (formFill) {
       formFill.progressSink = (toolCallId, completed, total) =>
@@ -5443,7 +5445,7 @@ export const llmClient = {
             if (!computerUse) {
               return blockComputerUse("Computer Use is not enabled for this response.");
             }
-            const access = await authorizeComputerUseAccess(context.toolCall.id, signal);
+            const access = await authorizeComputerUseAccess(context.toolCall.id, signal, runApproval?.mode);
             if (!access.allowed) return blockComputerUse(access.reason);
             const hookBlock = await runPreToolUseHooks();
             if (hookBlock) return hookBlock;
@@ -5502,7 +5504,7 @@ export const llmClient = {
               };
             }
             // Form Fill drives the computer, so it needs the same chat access.
-            const access = await authorizeComputerUseAccess(context.toolCall.id, signal);
+            const access = await authorizeComputerUseAccess(context.toolCall.id, signal, runApproval?.mode);
             if (!access.allowed) {
               if (!signal?.aborted) {
                 deniedToolCalls.add(context.toolCall.id);

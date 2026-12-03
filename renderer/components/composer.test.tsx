@@ -440,7 +440,7 @@ test("a customized workspace shows its mode, and Use Settings hands it back to t
   ]);
   assert.ok(screen.getByRole("radio", {
     name: "Approvals: Never ask",
-    description: "Writes and edits workspace files without asking. First commands still need permission.",
+    description: "Runs commands, changes files and uses Computer Use without asking. Your block rules and hooks apply.",
   }));
   fireEvent.click(screen.getByRole("radio", { name: "Approvals: Ask" }));
   // Choices wait while a change is saving.

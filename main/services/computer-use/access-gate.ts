@@ -1,3 +1,4 @@
+import type { ApprovalMode } from "../../../renderer/shared/approval-mode.js";
 import type { GenerationCancellationOrigin } from "../../../renderer/shared/generation-timeline.js";
 import type { ToolApprovalScope } from "../../../renderer/shared/tool-approval-scope.js";
 import type { ToolApprovalOutcome } from "../tool-approval.js";
@@ -113,7 +114,8 @@ export interface ComputerUseAccessGateDependencies {
 /**
  * The once-per-chat Computer Use access gate for one generation stream. It runs
  * before every `computer_use` call: a granted chat on a ready Mac passes
- * silently; otherwise it raises one access card. A deny holds for the rest of
+ * silently, and so does any chat whose run is in the Never ask mode;
+ * otherwise it raises one access card. A deny holds for the rest of
  * the stream, so the model cannot raise the card again until the next turn.
  *
  * Scopes: "chat" persists the chat's grant, "always" turns on the global
@@ -124,12 +126,20 @@ export function createComputerUseAccessGate(
   deps: ComputerUseAccessGateDependencies,
 ) {
   let declined = false;
-  // Computer Use is the person's Mac itself: its first use asks in every
-  // mode, and a chat grant ("always" included) is the remembered answer.
-  const accessGate = (granted: boolean) =>
+  // Computer Use is the person's Mac itself: its first use asks in Ask and
+  // Auto (and a run with no mode), and a chat grant ("always" included) is
+  // the remembered answer. The Never ask mode runs it without one.
+  const accessGate = (granted: boolean, mode?: ApprovalMode) =>
     planActionGate(
-      { surface: "workspace", access: "ask" },
-      { toolName: COMPUTER_USE_TOOL_NAME, mac: true, consequential: true, granted, declinedInRun: declined },
+      { surface: "workspace", access: "ask", ...(mode ? { mode } : {}) },
+      {
+        toolName: COMPUTER_USE_TOOL_NAME,
+        mac: true,
+        macClass: "computer-use",
+        consequential: true,
+        granted,
+        declinedInRun: declined,
+      },
     );
   /** Grant revision at which this stream knew it was granted. */
   let grantedAt: number | null = null;
@@ -185,15 +195,17 @@ export function createComputerUseAccessGate(
   const decideAgain = (
     toolCallId: string,
     signal: AbortSignal | undefined,
+    mode: ApprovalMode | undefined,
     attempt: number,
   ): Promise<ComputerUseAccessDecision> =>
     attempt < MAX_DECIDE_ATTEMPTS
-      ? decide(toolCallId, signal, attempt + 1)
+      ? decide(toolCallId, signal, mode, attempt + 1)
       : Promise.resolve({ allowed: false, reason: COMPUTER_USE_ACCESS_CHANGED_REASON });
 
   const decide = async (
     toolCallId: string,
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    mode: ApprovalMode | undefined,
     attempt = 1,
   ): Promise<ComputerUseAccessDecision> => {
     // A deny holds for the rest of the stream: the gate never asks again.
@@ -224,12 +236,15 @@ export function createComputerUseAccessGate(
     }
     // A revocation during the awaits above makes both the cached grant and this
     // read stale. Decide again so a passed grant is current at this point.
-    if (revision !== grantRevision) return decideAgain(toolCallId, signal, attempt);
-    if (accessGate(grantedAt === revision).outcome === "allow") {
+    if (revision !== grantRevision) return decideAgain(toolCallId, signal, mode, attempt);
+    const granted = grantedAt === revision;
+    if (accessGate(granted, mode).outcome === "allow") {
       if (status.ready) {
         await clearPending();
-        if (revision !== grantRevision) return decideAgain(toolCallId, signal, attempt);
-        establishedAt = revision;
+        if (revision !== grantRevision) return decideAgain(toolCallId, signal, mode, attempt);
+        // Only a grant is remembered for the stream: an allow from the mode
+        // is read again on the next call, so switching to Ask applies there.
+        if (granted) establishedAt = revision;
         return { allowed: true };
       }
       // Granted, but macOS permissions are missing (or were revoked later).
@@ -270,9 +285,9 @@ export function createComputerUseAccessGate(
       if (!current.ready)
         return { allowed: false, reason: COMPUTER_USE_SETUP_REASON };
       // A revoked allow goes back through a decision, which owns the marker.
-      if (answeredAt !== grantRevision) return decideAgain(toolCallId, signal, attempt);
+      if (answeredAt !== grantRevision) return decideAgain(toolCallId, signal, mode, attempt);
       await clearPending();
-      if (answeredAt !== grantRevision) return decideAgain(toolCallId, signal, attempt);
+      if (answeredAt !== grantRevision) return decideAgain(toolCallId, signal, mode, attempt);
       establishedAt = answeredAt;
       return { allowed: true };
     }
@@ -295,11 +310,13 @@ export function createComputerUseAccessGate(
   // Parallel tool calls share one card: each waits for the previous decision.
   let tail: Promise<unknown> = Promise.resolve();
   return {
+    /** `mode`: the run's approval mode now, read fresh for this call; absent for a run without one. */
     authorize(
       toolCallId: string,
       signal?: AbortSignal,
+      mode?: ApprovalMode,
     ): Promise<ComputerUseAccessDecision> {
-      const next = tail.then(() => decide(toolCallId, signal));
+      const next = tail.then(() => decide(toolCallId, signal, mode));
       tail = next.catch(() => undefined);
       return next;
     },
