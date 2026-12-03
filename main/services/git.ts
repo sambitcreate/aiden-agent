@@ -100,6 +100,18 @@ export class GitServiceError extends Error {
   }
 }
 
+/** An interrupted attempt's worktree changed or was partially provisioned, so it was kept as is. */
+export class GitPreservedWorktreeError extends GitServiceError {
+  constructor(cause: unknown) {
+    super(
+      "command_failed",
+      "An interrupted worktree from an earlier attempt could not be rolled back and was preserved.",
+      cause,
+    );
+    this.name = "GitPreservedWorktreeError";
+  }
+}
+
 /** Waits for a queued mutation, but lets a cancelled read leave the queue at once. */
 function waitUnlessAborted(pending: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
   if (!signal) return pending;
@@ -4900,13 +4912,7 @@ export class GitService {
             worktreeInode: checkout.ino,
           },
         );
-        if (rollbackError) {
-          throw new GitServiceError(
-            "command_failed",
-            "An interrupted worktree from an earlier attempt could not be rolled back and was preserved.",
-            rollbackError,
-          );
-        }
+        if (rollbackError) throw new GitPreservedWorktreeError(rollbackError);
         return "rolled-back";
       }
       return "absent";

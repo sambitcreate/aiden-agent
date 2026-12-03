@@ -317,3 +317,35 @@ test("Keychain writes fail closed without prompting when no default keychain exi
     }
   }
 });
+
+test("repeated Keychain writes resolve the default keychain once while its file exists", async () => {
+  let stored: string | null = null;
+  let present = true;
+  const verbs: string[] = [];
+  const command: BotCapabilitySecurityCommand = async (args, stdin) => {
+    verbs.push(args[0]!);
+    if (args[0] === "default-keychain") return DEFAULT_KEYCHAIN;
+    if (args[0] === "find-generic-password") {
+      return stored === null
+        ? { exitCode: 44, stdout: "", stderr: "item could not be found" }
+        : { exitCode: 0, stdout: `${stored}\n`, stderr: "" };
+    }
+    stored = stdin ?? null;
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+  const anchor = createBotCapabilityKeychainAnchor({
+    account: TEST_ACCOUNT,
+    command,
+    keychainExists: async () => present,
+  });
+  await anchor.store("one", null);
+  await anchor.store("two", "one");
+  await anchor.store("three", "two");
+  assert.equal(await anchor.load(), "three");
+  assert.equal(verbs.filter((verb) => verb === "default-keychain").length, 1);
+
+  present = false;
+  await assert.rejects(anchor.store("four", "three"), /could not be updated/u);
+  assert.equal(verbs.filter((verb) => verb === "default-keychain").length, 2, "a vanished keychain file re-resolves instead of prompting");
+  assert.equal(await anchor.load(), "three");
+});
