@@ -250,7 +250,9 @@ class AidenRemoteClient(
                 .followSslRedirects(false)
                 .retryOnConnectionFailure(false)
                 .cookieJar(CookieJar.NO_COOKIES)
-                .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+                // Keep one idle slot while ResponseBody.bytes() reads the trailing HTTP/2
+                // END_STREAM frame; manualPairingPayload evicts this dedicated pool in finally.
+                .connectionPool(ConnectionPool(1, 1, TimeUnit.SECONDS))
                 .addNetworkInterceptor { chain ->
                     val requested = chain.request().url
                     if (!requested.isHttps || !requested.host.equals(expectedHost, ignoreCase = true) || requested.port != expectedPort) {
@@ -394,10 +396,19 @@ class AidenRemoteClient(
                 .post("{}".toRequestBody("application/json".toMediaType()))
                 .build()
 
-            val response = tempClient.newCall(request).await()
-            val responseBytes = response.body?.bytes() ?: throw AidenManualPairingException.InvalidBootstrap
-            if (!response.isSuccessful) {
-                throw AidenManualPairingException.InvalidBootstrap
+            val responseBytes = try {
+                tempClient.newCall(request).await().use { response ->
+                    val bytes = response.body?.bytes() ?: throw AidenManualPairingException.InvalidBootstrap
+                    if (!response.isSuccessful) {
+                        throw AidenManualPairingException.InvalidBootstrap
+                    }
+                    bytes
+                }
+            } finally {
+                if (customOkHttpClient == null) {
+                    tempClient.connectionPool.evictAll()
+                    tempClient.dispatcher.executorService.shutdown()
+                }
             }
 
             AidenRawJsonDuplicateKeyScanner.validate(responseBytes)

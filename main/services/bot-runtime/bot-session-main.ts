@@ -709,7 +709,9 @@ const extension: BotExtensionDeps = {
         bot,
         workspace,
         fileAuthority,
-        rules: renderBotRulesSection(bot.name, await promptRules(bot.id)),
+        rules: renderBotRulesSection(bot.name, await promptRules(bot.id), {
+          neverAsk: effectiveApprovalMode(await configStore.getSettings(), true) === "never",
+        }),
         offeredToolNames: toolNames,
         toolGuidance: tools.guidance(bot.id, offered.toolNames),
         lessons: renderBotLessons(await botLessons.list(bot.id, { scope: { kind: "bot" }, status: "active" })),

@@ -48,7 +48,7 @@ The installer selects the native package for your machine, checks its published 
 2. **Finish setup**—Aiden creates your first Bot (**Chief**) with **Full access** (accepted when you click **Start using Aiden**, and narrowable anytime in Chief's **Advanced** tab), lets you choose your anonymous usage-data setting, and offers a quick feature tour.
 3. **Open a chat or workspace**—start in **Chief**'s chat, open a project folder, or adjust approval modes (`Auto`, `Ask`, `Never ask`) and rules anytime in **Settings → Approvals**.
 
-In **Never ask**, Aiden writes and edits workspace files without a first-use prompt. Commands still need workspace permission. Block rules and hooks that require approval still apply.
+In **Never ask**, Aiden runs commands, changes workspace files, uses Computer Use and goes ahead with purchases without a prompt. Passwords and codes still come to you, and your Block rules, hand-off rules and hooks that require approval still apply.
 
 ## What you get
 
