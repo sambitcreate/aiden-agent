@@ -87,6 +87,7 @@ import { CHILD_CHATS_TOOL_NAME, SUBMIT_RESULT_TOOL_NAME, childChatsEnabled } fro
 import { webFetchService } from "./web-fetch-main.js";
 import { createVisionAnalysisTool, INSPECT_IMAGE_TOOL_NAME } from "./vision-analysis-tool.js";
 import {
+  APPROVAL_TOOL_NAMES,
   buildPinnedCodingTools,
   summarizeToolCall,
   writeWorkspaceBinaryFile,
@@ -277,9 +278,14 @@ import {
 } from "./tool-approval.js";
 import { botApprovals } from "./bot-runtime/bot-approvals-main.js";
 import {
-  SCOPED_APPROVAL_OFFER,
+  assertToolApprovalWorkspace,
+  assertWorkspaceApprovalIdentity,
+  captureWorkspaceApprovalIdentity,
   MAC_GRANT_OFFER,
+  sameWorkspaceApprovalIdentity,
+  SCOPED_APPROVAL_OFFER,
   type ToolApprovalRuleTarget,
+  type WorkspaceApprovalIdentity,
 } from "./tool-approval-rules.js";
 import { toolApprovalRules } from "./tool-approval-rules-main.js";
 import { chatMessageToPiMessage, chatUserTextWithAttachments } from "./generation-messages.js";
@@ -1612,6 +1618,10 @@ async function prepareGeneration(
     options.permission ?? (approvalPolicy ? legacyAccessOf(approvalPolicy) : workspace?.permission ?? "ask");
   approvalModes.set(streamId, approvalPolicy ? approvalPolicy.mode : approvalAnalyticsMode(permission));
   const folderPath = workspace?.folderPath;
+  const parentWorkspaceIdentity =
+    !botBound && !assistantMode && permission === "ask" && folderPath
+      ? await captureWorkspaceApprovalIdentity(folderPath)
+      : undefined;
   // Connectors this workspace switched off. Bots keep their own grants.
   const workspaceDisabledMcpServerIds = botBound ? undefined : workspace?.disabledMcpServerIds;
   // Bot and Assistant prompts retain their exact, separately granted sources.
@@ -2367,6 +2377,7 @@ async function prepareGeneration(
       allowMcpProviderAuth: canUseProviderAuthenticatedMcp({ rendererOwner, permission, workspace: Boolean(workspace?.folderPath), assistant: assistantMode, bot: Boolean(botContext), usageSource: options.usageSource, interactionSurface: options.interactionSurface }),
       workspaceId: workspace?.id,
       workspaceRoot: folderPath,
+      pinnedWorkspaceIdentity: parentWorkspaceIdentity,
       skillSnapshot,
       permission: toolPermission,
       computerUse,
@@ -3341,6 +3352,7 @@ async function prepareGeneration(
     usesApprovalModes: approvalPolicy !== undefined,
     approvalCeiling,
     folderPath,
+    parentWorkspaceIdentity,
     git,
     tools,
     generationExtensions,
@@ -3762,6 +3774,7 @@ export const llmClient = {
       browserActionApprovals,
       permission,
       folderPath,
+      parentWorkspaceIdentity,
       git,
       tools: setupTools,
       generationExtensions,
@@ -5336,6 +5349,8 @@ export const llmClient = {
           let browserFileApproval: PreparedBrowserFile | undefined;
           let browserActionApproval: BrowserToolApproval | undefined;
           let scopedRuleTarget: ToolApprovalRuleTarget | undefined;
+          let callWorkspaceIdentity: WorkspaceApprovalIdentity | undefined;
+          let matchedRememberedTarget: ToolApprovalRuleTarget | undefined;
           /** A Mac card's "Allow in this workspace" grant, when the card offers it. */
           let macGrantOffer: MacGrantClass | undefined;
           /** In Ask, Auto would hand this call to the judge: the card may offer Auto. */
@@ -5588,6 +5603,37 @@ export const llmClient = {
             const pageRule = fileWriteTool
               ? stricterPageRule(ownPageRule, await pageRuleFor({ tool: fileWriteTool, ...pageRuleOwner }))
               : ownPageRule;
+            if (
+              !preparedBotContext &&
+              APPROVAL_TOOL_NAMES.has(context.toolCall.name) &&
+              workspaceId &&
+              folderPath &&
+              (parentWorkspaceIdentity !== undefined ||
+                permission === "ask" ||
+                (runApproval !== undefined && runApproval.mode !== "never"))
+            ) {
+              try {
+                const current = await configStore.getWorkspace(workspaceId);
+                if (!current || current.folderPath !== folderPath || current.permission === "none") {
+                  throw new Error("The approved workspace changed. Start a new response.");
+                }
+                await assertManagedWorktreeAdmission(current);
+                callWorkspaceIdentity = await captureWorkspaceApprovalIdentity(current.folderPath);
+                if (
+                  parentWorkspaceIdentity &&
+                  !sameWorkspaceApprovalIdentity(callWorkspaceIdentity, parentWorkspaceIdentity)
+                ) {
+                  throw new Error("The generation's approved workspace folder changed.");
+                }
+              } catch {
+                deniedToolCalls.add(context.toolCall.id);
+                timeline.toolFinished(context.toolCall.id, "blocked");
+                return {
+                  block: true,
+                  reason: "The approved workspace folder changed. Start a new response and review it again.",
+                };
+              }
+            }
             const workspaceGateInput = {
               toolName: context.toolCall.name,
               args: context.args,
@@ -5598,6 +5644,7 @@ export const llmClient = {
               artifactRequired: artifactApproval?.required === true,
               browserFileRequired: browserFileApproval?.requiresApproval === true,
               workspaceId,
+              ...(callWorkspaceIdentity ? { workspaceIdentity: callWorkspaceIdentity } : {}),
               ...(runApproval
                 ? {
                     approval: { mode: runApproval.mode, macGrants: runApproval.macGrants },
@@ -5628,7 +5675,10 @@ export const llmClient = {
               } catch (error) {
                 logger.warn("pi", "Could not read remembered tool approvals; asking instead.", error);
               }
-              if (remembered) workspaceGate = workspaceToolApproval({ ...workspaceGateInput, remembered });
+              if (remembered) {
+                matchedRememberedTarget = workspaceGate.readsRemembered;
+                workspaceGate = workspaceToolApproval({ ...workspaceGateInput, remembered });
+              }
             }
             if (workspaceGate.readsJudge) {
               // Auto: one short call on the chat's model. It passes or defers;
@@ -5655,6 +5705,7 @@ export const llmClient = {
                 } catch (error) {
                   logger.warn("pi", "Could not read remembered tool approvals; asking instead.", error);
                 }
+                if (remembered) matchedRememberedTarget = workspaceGate.readsRemembered;
                 workspaceGate = workspaceToolApproval({ ...workspaceGateInput, judge: verdict.verdict, ...(remembered ? { remembered } : {}) });
               }
             }
@@ -5665,6 +5716,23 @@ export const llmClient = {
               return { block: true, reason: "A Block rule in Settings → Approvals stops this. Do not try it another way." };
             }
             if (workspaceDecision.outcome === "allow") {
+              if (workspaceDecision.via === "remembered" && matchedRememberedTarget && !signal?.aborted) {
+                try {
+                  const current = await configStore.getWorkspace(matchedRememberedTarget.workspaceId);
+                  if (!current || current.folderPath !== folderPath || current.permission === "none") {
+                    throw new Error("Workspace access changed.");
+                  }
+                  await assertManagedWorktreeAdmission(current);
+                  await assertToolApprovalWorkspace(matchedRememberedTarget, current.folderPath);
+                } catch {
+                  deniedToolCalls.add(context.toolCall.id);
+                  timeline.toolFinished(context.toolCall.id, "blocked");
+                  return {
+                    block: true,
+                    reason: "The approved workspace folder changed. Start a new response and review it again.",
+                  };
+                }
+              }
               runTaint?.observeRunning(taintCall);
               if (!workspaceDecision.via) {
                 // The question card itself is the wait; hooks hear about it.
@@ -5941,6 +6009,23 @@ export const llmClient = {
             const calls = approvedWorkspaceArtifactCalls.get(streamId) ?? new Map<string, string>();
             calls.set(context.toolCall.id, artifactApprovalDigest);
             approvedWorkspaceArtifactCalls.set(streamId, calls);
+          }
+          if (allowed && callWorkspaceIdentity && workspaceId) {
+            try {
+              const current = await configStore.getWorkspace(workspaceId);
+              if (!current || current.folderPath !== folderPath || current.permission === "none") {
+                throw new Error("Workspace access changed.");
+              }
+              await assertManagedWorktreeAdmission(current);
+              await assertWorkspaceApprovalIdentity(callWorkspaceIdentity, current.folderPath);
+            } catch {
+              deniedToolCalls.add(context.toolCall.id);
+              timeline.toolFinished(context.toolCall.id, "blocked");
+              return {
+                block: true,
+                reason: "The approved workspace folder changed while approval was open. Start a new response and review it again.",
+              };
+            }
           }
           if (allowed && scopedRuleTarget) {
             const toolCallId = timeline.publicToolCallId(context.toolCall.id);
