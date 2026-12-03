@@ -19,11 +19,7 @@ import { COMPOSIO_SERVICE_SERVER_ID } from "../../renderer/shared/composio-servi
 import { configStore } from "../services/config-store.js";
 import { publishAppControlsChanged } from "../services/app-controls-events-main.js";
 import { secrets } from "../services/secrets.js";
-import {
-  mcpManager,
-  prewarmMcpServers,
-  withForegroundComposioSettingsMcpClient,
-} from "../services/mcp.js";
+import type { ForegroundComposioSettingsClientPort } from "../services/foreground-composio-settings-client.js";
 import {
   authorizeMcpServer,
   cancelMcpAuthorization,
@@ -46,10 +42,6 @@ import {
   resolveStoredMcpFieldSecrets,
   storedMcpEnvForApproval,
 } from "../services/mcp-field-secrets.js";
-import {
-  saveConfiguredMcpServer,
-  sealPlaintextMcpServerFields,
-} from "../services/mcp-server-save.js";
 import type { McpOAuthOperation } from "../services/mcp-oauth-operation.js";
 import {
   mutateCredentialForConfiguredMcp,
@@ -74,7 +66,6 @@ import {
 import { skillRegistry } from "../services/skill-registry-main.js";
 import { workspaceSkillChoices } from "../services/skill-registry.js";
 import { transcribeCloud } from "../services/transcription.js";
-import { geminiLiveTranscription } from "../services/gemini-live-transcription.js";
 import { asString } from "../shared/guards.js";
 import { parseSkill, parseMcpServer } from "./phase2-parse.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
@@ -119,6 +110,51 @@ import {
   webSearchRollout,
   webSearchSettingsForRollout,
 } from "../services/web-search-rollout.js";
+
+// The MCP runtime and Gemini Live transcription are loaded on first use, so
+// a cold `skills:catalog` read (which loads this group) stays light.
+type McpModule = typeof import("../services/mcp.js");
+type GeminiLiveTranscription =
+  typeof import("../services/gemini-live-transcription.js").geminiLiveTranscription;
+let mcpModulePromise: Promise<McpModule> | undefined;
+function loadMcp(): Promise<McpModule> {
+  mcpModulePromise ??= import("../services/mcp.js").catch((error: unknown) => {
+    mcpModulePromise = undefined;
+    throw error;
+  });
+  return mcpModulePromise;
+}
+async function loadMcpManager(): Promise<McpModule["mcpManager"]> {
+  return (await loadMcp()).mcpManager;
+}
+function prewarmMcpServers(servers?: readonly McpServer[]): void {
+  void loadMcp()
+    .then(({ prewarmMcpServers: prewarm }) => prewarm(servers))
+    .catch(() => undefined);
+}
+async function withForegroundComposioSettingsMcpClient<T>(
+  server: McpServer,
+  signal: AbortSignal,
+  operation: (port: ForegroundComposioSettingsClientPort) => Promise<T>,
+): Promise<T> {
+  return (await loadMcp()).withForegroundComposioSettingsMcpClient(server, signal, operation);
+}
+async function saveConfiguredMcpServer(
+  ...args: Parameters<typeof import("../services/mcp-server-save.js").saveConfiguredMcpServer>
+): ReturnType<typeof import("../services/mcp-server-save.js").saveConfiguredMcpServer> {
+  return (await import("../services/mcp-server-save.js")).saveConfiguredMcpServer(...args);
+}
+async function sealPlaintextMcpServerFields(
+  ...args: Parameters<typeof import("../services/mcp-server-save.js").sealPlaintextMcpServerFields>
+): Promise<void> {
+  return (await import("../services/mcp-server-save.js")).sealPlaintextMcpServerFields(...args);
+}
+let loadedGeminiLiveTranscription: GeminiLiveTranscription | undefined;
+async function loadGeminiLiveTranscription(): Promise<GeminiLiveTranscription> {
+  loadedGeminiLiveTranscription ??= (await import("../services/gemini-live-transcription.js"))
+    .geminiLiveTranscription;
+  return loadedGeminiLiveTranscription;
+}
 
 /** Credentials for a Settings draft test: never bound, saved, or borrowed across endpoints. */
 function draftCredentialResolver(credentials: McpDraftCredentials) {
@@ -446,6 +482,7 @@ export function registerPhase2Handlers(): void {
       throw new Error("This MCP preset does not accept an API key.");
     }
     const value = typeof key === "string" ? key.trim() : "";
+    const mcpManager = await loadMcpManager();
     const configured = await mutateCredentialForConfiguredMcp(
       id,
       (configured) =>
@@ -487,7 +524,7 @@ export function registerPhase2Handlers(): void {
     // values to an address the person changed there; other saves cannot.
     const fromEditor = flags.fromEditor === true;
     const saved = await saveConfiguredMcpServer(parsed, isCurrent, { approveLaunch, fromEditor });
-    if (approveLaunch) mcpManager.clearFailure(saved.id);
+    if (approveLaunch) (await loadMcpManager()).clearFailure(saved.id);
     // Saving (or enabling) connects in the background so the next turn is warm.
     prewarmMcpServers([saved]);
     return saved;
@@ -499,6 +536,7 @@ export function registerPhase2Handlers(): void {
     );
     const isCurrent = () => !owner.isDestroyed();
     const serverId = asString(id, "id");
+    const mcpManager = await loadMcpManager();
     await mutateMcpWithCredentialCleanup(
       serverId,
       (current) => pendingMcpCredentialCleanupForRemove(current, serverId),
@@ -520,6 +558,7 @@ export function registerPhase2Handlers(): void {
       () => new Error("MCP status must come from the active application document."),
     );
     const parsed = parseMcpServer(server);
+    const mcpManager = await loadMcpManager();
     let statusGeneration = 0;
     return withConfiguredMcp(
       parsed.id,
@@ -564,7 +603,7 @@ export function registerPhase2Handlers(): void {
           )
             throw new Error("This MCP server configuration changed. Try again.");
           const admission = mcpConfigurationLeases.acquire(parsed.id);
-          await mcpManager.disconnect(parsed.id);
+          await (await loadMcpManager()).disconnect(parsed.id);
           admission.assertCurrent();
           await withMcpConfigurationPublication(parsed.id, () => {
             const publication = mcpConfigurationLeases.acquire(parsed.id);
@@ -630,7 +669,7 @@ export function registerPhase2Handlers(): void {
           parsed.id,
           mcpRuntimeConnectionSnapshot(parsed),
           async () => {
-            await mcpManager.disconnect(parsed.id);
+            await (await loadMcpManager()).disconnect(parsed.id);
             // Sign-in reaches the server with its stored header values and client secret.
             const result = await authorizeMcpServer(
               await resolveStoredMcpFieldSecrets(parsed),
@@ -662,7 +701,7 @@ export function registerPhase2Handlers(): void {
           // flight fail as superseded instead of using the cleared session.
           const release = suspendMcpOAuthOperations(server.id);
           try {
-            await mcpManager.disconnect(server.id);
+            await (await loadMcpManager()).disconnect(server.id);
             await clearOAuth(server.id, isCurrent);
           } finally {
             release();
@@ -671,13 +710,15 @@ export function registerPhase2Handlers(): void {
         },
         isCurrent,
       ),
-    testDraft: (server, credentials, isCurrent) =>
-      mcpManager.status(
+    testDraft: async (server, credentials, isCurrent) => {
+      const mcpManager = await loadMcpManager();
+      return mcpManager.status(
         server,
         isCurrent,
         mcpManager.statusGeneration(server.id),
         draftCredentialResolver(credentials),
-      ),
+      );
+    },
     admitSaved: (saved, operation, isCurrent) =>
       withConfiguredMcp(saved.id, mcpRuntimeConnectionSnapshot(saved), operation, isCurrent),
     signInState: (server) => mcpOAuthSignInState(server.id, server),
@@ -712,7 +753,7 @@ export function registerPhase2Handlers(): void {
         isCurrent,
       });
       if (!approved) return false;
-      mcpManager.clearFailure(server.id);
+      (await loadMcpManager()).clearFailure(server.id);
       prewarmMcpServers();
       return true;
     },
@@ -723,7 +764,7 @@ export function registerPhase2Handlers(): void {
   mcpLiveStatus.subscribe((status) => ipcMain.broadcast("mcp:statusChanged", status));
   // Force-drop all cached MCP connections so the next message reconnects fresh.
   ipcMain.handle("mcp:reconnect", async () => {
-    await mcpManager.closeAll();
+    await (await loadMcpManager()).closeAll();
     prewarmMcpServers();
   });
 
@@ -892,27 +933,36 @@ export function registerPhase2Handlers(): void {
       event,
       () => new Error("Voice streaming must come from the active application document."),
     );
-    return geminiLiveTranscription.start(owner);
+    return (await loadGeminiLiveTranscription()).start(owner);
   });
   ipcMain.handle("voice:streamPush", (event, sessionId: unknown, pcmBase64: unknown) => {
     const owner = rendererDocumentOwner(
       event,
       () => new Error("Voice streaming must come from the active application document."),
     );
-    geminiLiveTranscription.push(owner, asString(sessionId, "sessionId"), pcmBase64);
+    const id = asString(sessionId, "sessionId");
+    // A push follows its awaited start, so the module is normally loaded and the push stays synchronous.
+    if (loadedGeminiLiveTranscription)
+      return loadedGeminiLiveTranscription.push(owner, id, pcmBase64);
+    return loadGeminiLiveTranscription().then((transcription) =>
+      transcription.push(owner, id, pcmBase64),
+    );
   });
   ipcMain.handle("voice:streamFinish", async (event, sessionId: unknown) => {
     const owner = rendererDocumentOwner(
       event,
       () => new Error("Voice streaming must come from the active application document."),
     );
-    return geminiLiveTranscription.finish(owner, asString(sessionId, "sessionId"));
+    const id = asString(sessionId, "sessionId");
+    return (await loadGeminiLiveTranscription()).finish(owner, id);
   });
   ipcMain.handle("voice:streamCancel", (event, sessionId: unknown) => {
     const owner = rendererDocumentOwner(
       event,
       () => new Error("Voice streaming must come from the active application document."),
     );
-    geminiLiveTranscription.cancel(owner, asString(sessionId, "sessionId"));
+    const id = asString(sessionId, "sessionId");
+    if (loadedGeminiLiveTranscription) return loadedGeminiLiveTranscription.cancel(owner, id);
+    return loadGeminiLiveTranscription().then((transcription) => transcription.cancel(owner, id));
   });
 }

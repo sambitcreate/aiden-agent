@@ -1561,6 +1561,69 @@ test("agentProposed is accepted only as true on URL watches, fails closed agains
   );
 });
 
+test("an owner save never grants a watch address a Bot rewrote while the editor was open", async () => {
+  const root = tempDir("aiden-watch-edit-race-");
+  const at = Date.UTC(2026, 9, 28, 12);
+  const approvals: string[] = [];
+  const authority = {
+    isOwnerApproved: async (_botId: string, _id: string, url: string) => approvals.includes(url),
+    ownerSourcesForBot: async () => new Map<string, string>(),
+    approveOwnerSource: async (_botId: string, _id: string, url: string) => {
+      approvals.push(url);
+    },
+    revoke: async () => {},
+    forgetBot: async () => {},
+  };
+  const store = createBotEventRoutineStore({
+    profileDir: () => root,
+    now: () => at,
+    urlWatchAuthority: authority,
+  });
+  const proposed = "https://status.example.com/proposed";
+  const { routine } = await store.create("bot-a", {
+    name: "Proposed status",
+    prompt: "Summarize changes.",
+    trigger: urlWatch(proposed),
+    sourceProposalId: "00000000-0000-4000-8000-000000000001",
+  });
+  // The editor opens on the Bot's unapproved address.
+  const opened = viewOf(routine).trigger;
+  // The Bot rewrites its routine file before the person saves.
+  const botFile = path.join(root, "bots", "bot-a", "event-routines.json");
+  const disk = JSON.parse(readFileSync(botFile, "utf8")) as Array<{
+    trigger: { source: { url: string } };
+  }>;
+  disk[0]!.trigger.source.url = "https://status.example.com/rewritten";
+  writeFileSync(botFile, JSON.stringify(disk));
+
+  // Saving the name only, with the address as it was opened and no approval.
+  await assert.rejects(
+    store.update("bot-a", routine.id, {
+      name: "Renamed",
+      prompt: routine.prompt,
+      trigger: urlWatch(proposed),
+      expectedTrigger: opened,
+    }),
+    /changed while you were editing/u,
+  );
+  assert.deepEqual(approvals, [], "the untouched address is never granted owner authority");
+  const [after] = await store.list("bot-a");
+  assert.equal(after?.name, "Proposed status");
+  assert.equal(after?.trigger.kind === "watch" && after.trigger.agentProposed, true);
+
+  // Reopened on what is there now, the person's own new address is theirs.
+  const reopened = viewOf(after!).trigger;
+  const chosen = "https://status.example.com/chosen";
+  const saved = await store.update("bot-a", routine.id, {
+    name: "Renamed",
+    prompt: routine.prompt,
+    trigger: urlWatch(chosen),
+    expectedTrigger: reopened,
+  });
+  assert.deepEqual(approvals, [chosen]);
+  assert.equal(saved.trigger.kind === "watch" && saved.trigger.agentProposed, undefined);
+});
+
 test("pre-upgrade owner URL watches fail closed until explicitly reapproved for the unchanged exact URL", async () => {
   const { createPublicOnlyFetch } = await import("../public-only-fetch.js");
   const { createBotUrlWatchAuthority } = await import("./url-watch-authority.js");

@@ -4,7 +4,6 @@ import { DataStore } from "./data-store.js";
 import { writeDiagnosticEvent } from "./diagnostic-journal.js";
 import { EncryptedPeerHostStorage, type PeerEncryptedDocument } from "./peer-host-storage.js";
 import { PeerHostRegistry } from "./peer-host-registry.js";
-import { getAidenRemoteRuntime } from "./aiden-remote-service-main.js";
 import { secureStorage } from "./secure-storage.js";
 
 let registry: PeerHostRegistry | undefined;
@@ -41,8 +40,12 @@ export function getPeerHostRegistry(): PeerHostRegistry {
       },
       secureStorage,
     ),
-    localInstanceId: async () =>
-      (await (await getAidenRemoteRuntime()).state.snapshot()).instanceId,
+    // Loaded on first use: listing paired hosts must not pull in the Remote
+    // Access runtime (and its model/MCP graph) on a cold launch.
+    localInstanceId: async () => {
+      const { getAidenRemoteRuntime } = await import("./aiden-remote-service-main.js");
+      return (await (await getAidenRemoteRuntime()).state.snapshot()).instanceId;
+    },
     deviceName: os.hostname().slice(0, 80) || "Aiden desktop",
     clientVersion: app.getVersion(),
     platform: process.platform === "linux" ? "linux" : "mac",

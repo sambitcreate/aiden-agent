@@ -225,6 +225,11 @@ test("editing a watch keeps its kind and interval and can switch it to a script"
         source: { type: "script", script: "scripts/ci.sh" },
         everyMinutes: 45,
       },
+      expectedTrigger: {
+        kind: "watch",
+        source: { type: "url", url: "https://ci.example.com/" },
+        everyMinutes: 45,
+      },
     },
   ]);
 });
@@ -400,6 +405,13 @@ test("unapproved local URL watches surface an approval notice and require explic
       source: { type: "url", url: "http://127.0.0.1:8080/health" },
       everyMinutes: 15,
     },
+    // The address the editor opened with, so a Bot's rewrite underneath is refused rather than approved.
+    expectedTrigger: {
+      kind: "watch",
+      source: { type: "url", url: "http://127.0.0.1:8080/health" },
+      everyMinutes: 15,
+      agentProposed: true,
+    },
   });
   assert.ok(
     await screen.findByText(
@@ -445,6 +457,12 @@ test("unapproved local URL watches surface an approval notice and require explic
       everyMinutes: 15,
     },
     approveOwnerUrl: true,
+    expectedTrigger: {
+      kind: "watch",
+      source: { type: "url", url: "http://127.0.0.1:8080/health" },
+      everyMinutes: 15,
+      agentProposed: true,
+    },
   });
   await waitFor(() => assert.ok(screen.getByText("First check soon.")));
 });

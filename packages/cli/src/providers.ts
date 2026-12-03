@@ -6,10 +6,6 @@ import { join } from "node:path";
 import { ModelRuntime, VERSION } from "@earendil-works/pi-coding-agent";
 import { concentrateProvider } from "../../../main/services/concentrate-provider.js";
 import { adaptGoogleXHighStreamOptions } from "../../../main/services/pi-provider-compatibility.js";
-import {
-  withPiRemoteCatalog,
-  isPiRemoteCatalogProvider,
-} from "../../../main/services/pi-remote-catalog.js";
 import { piDefaultModelFor } from "../../../main/services/pi-default-models.js";
 import {
   fetchModelsDevCatalog,
@@ -57,10 +53,9 @@ export async function createCliModelRuntime(agentDir: string) {
     modelsStorePath: join(agentDir, "models-store.json"),
     allowModelNetwork: false,
   });
-  for (const provider of runtime.getProviders()) {
-    if (isPiRemoteCatalogProvider(provider))
-      runtime.registerNativeProvider(withPiRemoteCatalog(provider));
-  }
+  // Built-ins already carry pi's own remote catalog (ModelRuntime.create wraps them; it refreshes
+  // over the network only with allowNetwork). Re-registering each one here as a native provider
+  // would run a full refresh per provider on every runtime this CLI creates.
   runtime.registerNativeProvider(concentrateProvider());
   const innerStreamSimple = runtime.streamSimple.bind(runtime);
   runtime.streamSimple = (model, context, options) =>

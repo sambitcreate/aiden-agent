@@ -1,3 +1,4 @@
+import { FrameworkBridge, installFrameworkInspector } from "./bridge.js";
 import { AnimationFreezer } from "./freeze.js";
 import { deepElementFromPoint, rectInTopViewport, type ViewportRect } from "./hit-test.js";
 import {
@@ -5,13 +6,7 @@ import {
   containsSensitiveField,
   inspectDomElement,
 } from "./inspect-dom.js";
-import { inspectFrameworkElement } from "./inspect-frameworks.js";
-import {
-  findReactComponentBoundaryElement,
-  inspectReactElement,
-  type RawGrabComponentFrame,
-  type RawGrabSourceHint,
-} from "./inspect-react.js";
+import type { RawGrabComponentFrame, RawGrabSourceHint } from "./inspect-react.js";
 import { GrabOverlay, type OverlayAccent } from "./overlay.js";
 import { GrabSteppingState } from "./stepping.js";
 
@@ -42,10 +37,20 @@ export interface RawGrabPayload {
 interface GrabStartOptions {
   accent?: OverlayAccent;
   reducedMotion?: boolean;
+  /** Event channel of this session's framework inspector in the page's world. */
+  inspectorChannel?: string;
 }
 
+/**
+ * Set by the script main wraps this bundle in: `runtime` in Grab's isolated
+ * world, or `inspector` (with its channel) in the page's own world.
+ */
+declare const __aidenGrabBoot:
+  | { role: "runtime" }
+  | { role: "inspector"; channel: string }
+  | undefined;
+
 type GrabGlobal = typeof globalThis & {
-  __aidenPickerCancel?: () => void;
   __aidenGrabStart?: (options?: GrabStartOptions) => boolean;
   __aidenGrabNext?: () => Promise<RawGrabPayload>;
   __aidenGrabResume?: () => boolean;
@@ -66,6 +71,7 @@ const SUPPRESSED_POINTER_EVENTS = [
 
 interface ActiveSession {
   overlay: GrabOverlay;
+  bridge: FrameworkBridge;
   stepping: GrabSteppingState;
   freezer: AnimationFreezer;
   pausedForCapture: boolean;
@@ -235,21 +241,27 @@ function eventTarget(event: Event): Node | null {
     : null;
 }
 
-function formatHoverLabel(element: Element, crossOriginIframe: boolean): string {
+function formatHoverLabel(
+  bridge: FrameworkBridge,
+  element: Element,
+  crossOriginIframe: boolean,
+): string {
   if (crossOriginIframe) return "iframe (cross-origin)";
-  const react = inspectReactElement(element);
-  if (react?.componentName) return `<${react.componentName} />`;
-  const fw = inspectFrameworkElement(element);
-  if (fw?.componentName) return `<${fw.componentName} />`;
+  const componentName = bridge.componentName(element);
+  if (componentName) return `<${componentName} />`;
   const dom = inspectDomElement(element);
   return dom.domLabel;
 }
 
-function buildPayload(element: Element, inIframe: boolean, keepActive: boolean): RawGrabPayload {
+function buildPayload(
+  bridge: FrameworkBridge,
+  element: Element,
+  inIframe: boolean,
+  keepActive: boolean,
+): RawGrabPayload {
   const dom = inspectDomElement(element);
   const sensitiveTarget = containsSensitiveField(element);
-  const react = inspectReactElement(element, sensitiveTarget);
-  const fw = react ? null : inspectFrameworkElement(element);
+  const { react, fw } = bridge.inspect(element, sensitiveTarget);
 
   const framework = react ? "react" : fw ? fw.framework : "dom";
   const componentName = react?.componentName ?? fw?.componentName;
@@ -326,12 +338,7 @@ function stopSession(): void {
 }
 
 function startSession(options?: GrabStartOptions): boolean {
-  const g = globalThis as GrabGlobal;
-  try {
-    g.__aidenPickerCancel?.();
-  } catch {
-    // Ignore prior picker errors.
-  }
+  // Main cancels the Annotate picker, which lives in the page's world, before starting.
   stopSession();
 
   const accent: OverlayAccent = {
@@ -348,6 +355,9 @@ function startSession(options?: GrabStartOptions): boolean {
 
   const session: ActiveSession = {
     overlay,
+    bridge: new FrameworkBridge(
+      typeof options?.inspectorChannel === "string" ? options.inspectorChannel : undefined,
+    ),
     stepping,
     freezer,
     pausedForCapture: false,
@@ -368,7 +378,7 @@ function startSession(options?: GrabStartOptions): boolean {
       return;
     }
     const rect = rectInTopViewport(el);
-    const label = formatHoverLabel(el, session.lastCrossOriginIframe);
+    const label = formatHoverLabel(session.bridge, el, session.lastCrossOriginIframe);
     overlay.update({
       rect,
       label,
@@ -394,9 +404,11 @@ function startSession(options?: GrabStartOptions): boolean {
     frames.adopt(eventTarget(event));
   };
 
+  // The page can dispatch synthetic events into this world's listeners; only the
+  // person's own input moves, steps or grabs.
   const onPointerMove = (event: PointerEvent) => {
     frames.adopt(eventTarget(event));
-    if (session.pausedForCapture) return;
+    if (session.pausedForCapture || !event.isTrusted) return;
     const hit = hitTestAt(event.clientX, event.clientY);
     if (!hit) {
       overlay.hide();
@@ -412,7 +424,7 @@ function startSession(options?: GrabStartOptions): boolean {
   const onClick = (event: MouseEvent) => {
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (session.pausedForCapture || event.button !== 0) return;
+    if (session.pausedForCapture || !event.isTrusted || event.button !== 0) return;
 
     // Preserve explicit ArrowUp keyboard selection; otherwise re-hit-test at the
     // click point so elements inserted under a stationary pointer are captured accurately.
@@ -428,7 +440,7 @@ function startSession(options?: GrabStartOptions): boolean {
 
     const keepActive = Boolean(event.shiftKey);
     session.pausedForCapture = true;
-    const payload = buildPayload(target, inIframe, keepActive);
+    const payload = buildPayload(session.bridge, target, inIframe, keepActive);
 
     void overlay.hideForCapture(!keepActive).then(() => {
       if (activeSession !== session) return;
@@ -437,6 +449,7 @@ function startSession(options?: GrabStartOptions): boolean {
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
+    if (!event.isTrusted) return;
     if (session.pausedForCapture) {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -466,7 +479,7 @@ function startSession(options?: GrabStartOptions): boolean {
       event.preventDefault();
       event.stopImmediatePropagation();
       session.lastCrossOriginIframe = false;
-      stepping.stepUp(findReactComponentBoundaryElement);
+      stepping.stepUp((element) => session.bridge.boundary(element));
       refresh();
       return;
     }
@@ -513,6 +526,7 @@ function startSession(options?: GrabStartOptions): boolean {
     }
     freezer.resume();
     overlay.destroy();
+    session.bridge.dispose();
     if (rootEl) rootEl.style.cursor = session.previousCursor;
   };
 
@@ -549,8 +563,14 @@ function resumeGrab(): boolean {
   return true;
 }
 
-const g = globalThis as GrabGlobal;
-g.__aidenGrabStart = startSession;
-g.__aidenGrabNext = nextGrab;
-g.__aidenGrabResume = resumeGrab;
-g.__aidenGrabStop = stopSession;
+const boot = typeof __aidenGrabBoot === "object" && __aidenGrabBoot ? __aidenGrabBoot : undefined;
+if (boot?.role === "inspector") {
+  installFrameworkInspector(boot.channel);
+} else if (boot?.role === "runtime") {
+  // These globals live in Grab's isolated world: the page can neither see nor replace them.
+  const g = globalThis as GrabGlobal;
+  g.__aidenGrabStart = startSession;
+  g.__aidenGrabNext = nextGrab;
+  g.__aidenGrabResume = resumeGrab;
+  g.__aidenGrabStop = stopSession;
+}

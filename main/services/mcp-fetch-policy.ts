@@ -175,6 +175,7 @@ async function socketFetch(
     method === "GET" || method === "HEAD"
       ? undefined
       : await encodeRequestBody(target, init, headers);
+  if (signal?.aborted) throw abortError(signal);
   if (
     payload !== undefined &&
     payload.byteLength > 0 &&
@@ -191,15 +192,24 @@ async function socketFetch(
   ) {
     headers.set("content-length", "0");
   }
+  // Node's ClientRequest.onSocket defers attaching the socket's 'error'
+  // listener until onSocketNT (nextTick), and tls.connect calls setServername
+  // after tlssock.connect returns. Invoking lookup synchronously lets an
+  // immediate connect failure (e.g. ENETUNREACH) destroy the socket and queue
+  // emitErrorCloseNT ahead of onSocketNT (uncaughtException) or null _handle
+  // before setServername. Scheduling via nextTick runs lookup before
+  // onSocketNT, so any queued emitErrorCloseNT runs after listeners attach.
   const pinnedLookup: LookupFunction = (_hostname, lookupOptions, callback) => {
-    if (lookupOptions.all) {
-      (callback as unknown as (error: null, addresses: LookupAddress[]) => void)(
-        null,
-        checkedAddresses,
-      );
-      return;
-    }
-    callback(null, checkedAddresses[0]!.address, checkedAddresses[0]!.family);
+    process.nextTick(() => {
+      if (lookupOptions.all) {
+        (callback as unknown as (error: null, addresses: LookupAddress[]) => void)(
+          null,
+          checkedAddresses,
+        );
+        return;
+      }
+      callback(null, checkedAddresses[0]!.address, checkedAddresses[0]!.family);
+    });
   };
   const outgoingHeaders: Record<string, string> = {};
   headers.forEach((value, name) => {

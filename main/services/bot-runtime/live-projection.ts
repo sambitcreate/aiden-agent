@@ -2619,11 +2619,21 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
     },
 
     async observeRun(botId, onProgress) {
-      const feed = await openFeed(botId);
-      await feed.queue;
+      // Registered before the feed opens and its queue drains, so progress made
+      // meanwhile still reaches the observer (the run watchdog counts on it).
       let set = runObservers.get(botId);
       if (!set) runObservers.set(botId, (set = new Set()));
       set.add(onProgress);
+      let feed: Feed;
+      try {
+        feed = await openFeed(botId);
+        await feed.queue;
+      } catch (error) {
+        const current = runObservers.get(botId);
+        current?.delete(onProgress);
+        if (current && current.size === 0) runObservers.delete(botId);
+        throw error;
+      }
       return {
         queued: feed.queued.length,
         unsubscribe() {

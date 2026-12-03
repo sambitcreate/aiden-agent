@@ -51,7 +51,11 @@ export const DETACHED_SERVE_ENV = "AIDEN_SERVE_DETACHED";
 
 function processGroupId(pid: number): number | undefined {
   try {
-    const out = spawnSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" });
+    const out = spawnSync("ps", ["-o", "pgid=", "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: 2_000,
+    });
+    // A hung ps times out with a null status: the group is unknown.
     const pgid = out.status === 0 ? Number(out.stdout.trim()) : NaN;
     return Number.isSafeInteger(pgid) && pgid > 0 ? pgid : undefined;
   } catch {
@@ -325,7 +329,10 @@ function processCommandLine(pid: number): string | undefined {
     /* fall through to ps */
   }
   try {
-    const out = spawnSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" });
+    const out = spawnSync("ps", ["-o", "args=", "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: 2_000,
+    });
     if (out.status === 0 && out.stdout) return out.stdout;
   } catch {
     /* ps unavailable */

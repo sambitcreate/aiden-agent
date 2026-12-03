@@ -237,6 +237,9 @@ final class AidenChatViewModel {
 
     private(set) var chat: AidenChat
     private(set) var catalog: AidenModelCatalog?
+    /// A catalog read has finished, landed or failed. Home's Send waits for
+    /// it so the Agent Slider stop the sheet showed is the one that sends.
+    private(set) var hasSettledModelCatalog = false
     private(set) var isLoading = false
     /// The Mac holds visible messages older than the first one on screen.
     private(set) var hasOlderMessages = false
@@ -1139,17 +1142,24 @@ final class AidenChatViewModel {
     }
 
     private func refreshModelCatalog(context: AidenRemoteRequestContext) async {
+        // A new read holds Home's queued send until it lands or genuinely fails.
+        // Only this read, still current and not cancelled, may release it: a
+        // superseded load unwinding must not send without the Agent Slider stop.
+        hasSettledModelCatalog = false
         do {
             let remoteCatalog = try await coordinator.remoteClient(for: context).modelCatalog()
             guard !isRemoved, !Task.isCancelled, coordinator.isLive(context) else { return }
             catalog = remoteCatalog
             // Resolve against the live selection, never the values captured at load.
             resolveModelSelection()
+            hasSettledModelCatalog = true
         } catch {
             clearProgressStateIfCredentialRevoked(error)
             if await coordinator.handleCredentialRevocation(error, context: context) { return }
+            guard !isRemoved, !Task.isCancelled, !(error is CancellationError), coordinator.isLive(context) else { return }
             // An optional catalog failure must not replace a readable transcript
             // with a load error or discard the last usable model choices.
+            hasSettledModelCatalog = true
         }
     }
 
@@ -2871,11 +2881,17 @@ final class AidenChatViewModel {
         if draft.isEmpty, pendingAttachments.isEmpty { draft = prompt }
     }
 
+    /// The chat can send and knows its models: a send before the catalog
+    /// lands has no Agent Slider, so it would drop the stop Home showed.
+    var isReadyForLaunchSend: Bool {
+        canSend && (catalog != nil || hasSettledModelCatalog)
+    }
+
     /// Sends Home's prompt the first time the chat can. Consumed then, so a
     /// remount never sends it twice, and only sent while the composer still
     /// holds exactly it: words the person changed in the meantime stay theirs.
     func sendForLaunch() {
-        guard let prompt = launchSendPrompt, canSend else { return }
+        guard let prompt = launchSendPrompt, isReadyForLaunchSend else { return }
         launchSendPrompt = nil
         guard draft.trimmingCharacters(in: .whitespacesAndNewlines)
                 == prompt.trimmingCharacters(in: .whitespacesAndNewlines),

@@ -256,3 +256,100 @@ test("a received reading is taken as it is or dropped whole, never repaired", ()
     assert.equal(parseCommandReading(bad), undefined, JSON.stringify(bad));
   }
 });
+
+test("shell syntax around a deleting command does not hide it", () => {
+  for (const command of [
+    "! rm -rf .",
+    "{ rm -rf .; }",
+    "if true; then rm -rf .; fi",
+    "while true; do rm -rf .; done",
+    '"r\\\nm" -rf .',
+    "eval -- rm -rf .",
+    "env -S 'rm -rf .'",
+    "env --split-string='rm -rf .'",
+    "git -C . clean -fdx",
+    "git --git-dir .git --work-tree . clean -fdx",
+  ]) {
+    assert.ok(labels(commandTags(command, where), "risk").includes("Deletes files"), command);
+  }
+  assert.ok(labels(commandTags("git -C sub push", where), "risk").includes("Uses the internet"));
+});
+
+test("a comment inside a command substitution does not end it early", () => {
+  // zsh and bash run the `rm` here: the `)` after `#` is part of the comment.
+  assert.ok(
+    labels(commandTags("echo $(# )'\nrm -rf .\n#'\n)", where), "risk").includes("Deletes files"),
+  );
+  assert.deepEqual(commandTags("echo $(ls) # a note", where), []);
+});
+
+test("a here-document ends only on its exact delimiter line", () => {
+  // An indented ` EOF` does not end an unindented here-document, so the later lines are commands.
+  const tags = labels(commandTags("cat <<EOF\n EOF\n'\nEOF\nrm -rf .\n'", where), "risk");
+  assert.ok(tags.includes("Deletes files"), tags.join());
+  assert.deepEqual(commandTags("cat <<-EOF\n\tbody\n\tEOF\nls", where), []);
+});
+
+test("variables and git settings that load or run hidden code cannot be read", () => {
+  for (const command of [
+    "LD_PRELOAD=./evil.so ls",
+    "DYLD_INSERT_LIBRARIES=./x.dylib ls",
+    "export LD_PRELOAD=./evil.so",
+    "GIT_SSH_COMMAND='sh -c whoami' git fetch",
+    "git -c core.sshCommand='sh -c whoami' fetch",
+    "git -c alias.x='!rm -rf .' x",
+  ]) {
+    assert.ok(
+      labels(commandTags(command, where), "risk").includes("Aiden can’t read all of this command"),
+      command,
+    );
+  }
+  assert.deepEqual(commandTags("FOO=1 npm test", where), []);
+  assert.deepEqual(commandTags("git -c color.ui=never status", where), []);
+});
+
+test("reading a very long rsync argument stays fast", () => {
+  const started = performance.now();
+  commandTags(`rsync ${"a".repeat(15_900)}`, where);
+  assert.ok(performance.now() - started < 50, "linear-time remote-target check");
+  assert.ok(
+    labels(commandTags("rsync -a src/ user@host:dst", where), "risk").includes("Uses the internet"),
+  );
+  assert.ok(
+    labels(commandTags("rsync -a src/ host:dst", where), "risk").includes("Uses the internet"),
+  );
+});
+
+test("env -S's own escapes and module search paths cannot hide what runs", () => {
+  assert.ok(labels(commandTags("env -S 'rm\\_-rf\\_.'", where), "risk").includes("Deletes files"));
+  assert.ok(
+    labels(commandTags("env -S'curl\\_https://example.com'", where), "risk").includes(
+      "Uses the internet",
+    ),
+  );
+  assert.ok(
+    labels(commandTags("env --split-string='rm\\_-rf\\_.'", where), "risk").includes(
+      "Deletes files",
+    ),
+  );
+  assert.ok(
+    labels(commandTags("env -S 'echo\\t${HOME}'", where), "risk").includes(
+      "Aiden can’t read all of this command",
+    ),
+  );
+  for (const command of [
+    "PYTHONPATH=/tmp/evil python -c 'print(1)'",
+    "NODE_PATH=./evil node app.js",
+    "RUBYLIB=./evil ruby x.rb",
+    "PERL5LIB=./evil perl x.pl",
+    "JAVA_TOOL_OPTIONS=-javaagent:x.jar java -jar app.jar",
+    "git --config-env=core.sshCommand=CMD fetch",
+    "MAKEFILES=/tmp/evil.mk make all",
+    "MAKEFLAGS=--eval=x make all",
+  ]) {
+    assert.ok(
+      labels(commandTags(command, where), "risk").includes("Aiden can’t read all of this command"),
+      command,
+    );
+  }
+});

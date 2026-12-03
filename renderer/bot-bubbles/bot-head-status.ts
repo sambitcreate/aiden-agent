@@ -4,6 +4,7 @@
 // live summary decides working and Needs you, and a reply newer than the
 // seen-reply watermark (shared across windows through localStorage) is unread.
 
+import { useMemo } from "react";
 import { useBot } from "../lib/queries";
 import { useBotLive } from "../lib/use-bot-live";
 import {
@@ -43,14 +44,29 @@ export function botUnreadReplyCount(replyTimes: readonly number[], seenAt: numbe
 }
 
 /** Needs you, from what the live feed itself shows (the summary adds tool approvals and issues). */
-function snapshotNeedsYou(snapshot: BotLiveSnapshot): boolean {
+function snapshotNeedsYou(snapshot: BotLiveSnapshot, openIssue: boolean): boolean {
   return Boolean(
     snapshot.question ||
     snapshot.handoff ||
     snapshot.accessRequest ||
     snapshot.plan?.status === "pending" ||
-    snapshot.entries.some((entry) => entry.type === "issue" && entry.status === "open"),
+    openIssue,
   );
+}
+
+interface EntryFacts {
+  openIssue: boolean;
+  replyTimes: number[];
+  preview: string | null;
+}
+
+/** What the head reads from the transcript. Partial-token and state frames keep `entries`, so this reruns only when an entry lands. */
+function entryFacts(entries: BotLiveSnapshot["entries"]): EntryFacts {
+  return {
+    openIssue: entries.some((entry) => entry.type === "issue" && entry.status === "open"),
+    replyTimes: botRecentReplyTimes(entries),
+    preview: botTranscriptPreview(entries)?.text ?? null,
+  };
 }
 
 /**
@@ -69,13 +85,16 @@ export function useBotHeadStatus(
   const feed = useBotLive(live ? botId : undefined);
   const { preferences } = useBotSidebarPreferences();
   const snapshot = feed.snapshot;
+  const entries = snapshot?.entries;
+  const facts = useMemo(() => (entries ? entryFacts(entries) : null), [entries]);
   const state = snapshot?.state ?? summary.data?.state;
   const needsYou =
-    (summary.data?.needsYou ?? false) || (snapshot ? snapshotNeedsYou(snapshot) : false);
+    (summary.data?.needsYou ?? false) ||
+    (snapshot && facts ? snapshotNeedsYou(snapshot, facts.openIssue) : false);
   const seenAt = preferences.seenReplyAt[botId] ?? preferences.since;
   let unreadCount: number | null = 0;
   if (!viewing) {
-    if (snapshot) unreadCount = botUnreadReplyCount(botRecentReplyTimes(snapshot.entries), seenAt);
+    if (facts) unreadCount = botUnreadReplyCount(facts.replyTimes, seenAt);
     else {
       // No feed (heads in the Aiden window): count from the summary's reply times.
       const lastReplyAt = summary.data?.lastReplyAt ?? null;
@@ -88,9 +107,7 @@ export function useBotHeadStatus(
             : null;
     }
   }
-  const preview = snapshot
-    ? (botTranscriptPreview(snapshot.entries)?.text ?? null)
-    : (summary.data?.preview ?? null);
+  const preview = facts ? facts.preview : (summary.data?.preview ?? null);
   const definition = bot.data ?? null;
   const line = definition
     ? (botRowLine({

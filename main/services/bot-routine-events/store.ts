@@ -502,6 +502,13 @@ export interface BotEventRoutineInput {
  */
 export interface BotEventRoutineUpdateInput extends Partial<BotEventRoutineInput> {
   approveOwnerUrl?: true;
+  /**
+   * The trigger the editor was opened with. A watch whose source on disk no
+   * longer matches it changed underneath the editor (a Bot can rewrite
+   * `event-routines.json`), so the save is refused rather than treating the
+   * owner's untouched address as a fresh owner choice.
+   */
+  expectedTrigger?: unknown;
 }
 
 /** Only the Bot's accepted suggestion sets where a routine came from; the profile never does. */
@@ -776,6 +783,17 @@ export function createBotEventRoutineStore(options: {
         });
         if (clean.trigger.kind !== current.trigger.kind)
           throw new Error("Make a new routine to change what starts it.");
+        if (input.expectedTrigger !== undefined && current.trigger.kind === "watch") {
+          const expected = parseBotRoutineTrigger(input.expectedTrigger);
+          if (
+            expected.kind !== "watch" ||
+            JSON.stringify(expected.source) !== JSON.stringify(current.trigger.source)
+          ) {
+            throw new Error(
+              "What this routine watches changed while you were editing it. Close it and open it again to see the change.",
+            );
+          }
+        }
         if (
           approveOwnerUrl &&
           (clean.trigger.kind !== "watch" || clean.trigger.source.type !== "url")

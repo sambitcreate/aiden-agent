@@ -179,6 +179,42 @@ test("LocalGrabSourceMapResolver symbolicates React 19 _debugStack via loopback 
   assert.deepEqual(fetchedUrls, ["http://localhost:3000/chunks/hero.js"]);
 });
 
+test("LocalGrabSourceMapResolver reads an inline source map longer than a few kilobytes from the bundle's last pragma line", async () => {
+  const sourceMapJson = JSON.stringify({
+    version: 3,
+    sources: ["src/components/BigWidget.tsx"],
+    // Embedded sources push the base64 pragma line well past 4 KB.
+    sourcesContent: ["export function BigWidget() {}\n".repeat(600)],
+    mappings: "AAUI",
+  });
+  const inlineData = `data:application/json;base64,${Buffer.from(sourceMapJson, "utf8").toString("base64")}`;
+  assert.ok(inlineData.length > 16_384);
+  const decoy = `data:application/json;base64,${Buffer.from(JSON.stringify({ version: 3, sources: ["src/Decoy.tsx"], mappings: "AAAA" }), "utf8").toString("base64")}`;
+  const bundle = [
+    `const note = "//# sourceMappingURL=${decoy}";`,
+    "console.log(note);",
+    `//# sourceMappingURL=${inlineData}`,
+    "",
+  ].join("\n");
+  const resolver = new LocalGrabSourceMapResolver({
+    fetchImpl: (async (input: RequestInfo | URL) =>
+      String(input) === "http://localhost:3000/chunks/big.js"
+        ? new Response(bundle, { status: 200 })
+        : new Response("Not Found", { status: 404 })) as typeof fetch,
+  });
+  const resolved = await resolver.resolveSourceHint(
+    { debugStack: "Error\n    at BigWidget (http://localhost:3000/chunks/big.js:1:1)" },
+    "/Users/dev/app",
+    { pageUrl: "http://localhost:3000/" },
+  );
+  assert.deepEqual(resolved, {
+    filePath: "src/components/BigWidget.tsx",
+    line: 11,
+    column: 5,
+    symbolicated: true,
+  });
+});
+
 test("parseDebugStackFrames skips react-dom and node_modules frames", () => {
   const stack = [
     "Error",

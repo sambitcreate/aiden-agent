@@ -2428,6 +2428,31 @@ test("a serve compaction after a removed fact sends the isolated request", async
   assert.match(stored ?? "", /said hello/u, "the isolated summary was stored");
 });
 
+test("CLI model runtime gives built-in providers a refreshable remote catalog without touching the network", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "aiden-cli-remote-catalog-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const realFetch = globalThis.fetch;
+  let fetches = 0;
+  globalThis.fetch = async (...args) => {
+    fetches += 1;
+    return realFetch(...args);
+  };
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
+  const runtime = await api.createCliModelRuntime(dir);
+  for (const id of ["anthropic", "openai", "google", "opencode-go"]) {
+    const provider = runtime.getProvider(id);
+    assert.ok(provider, `${id} is registered`);
+    assert.equal(
+      typeof provider.refreshModels,
+      "function",
+      `${id} can refresh its catalog on an explicit catalog refresh`,
+    );
+  }
+  assert.equal(fetches, 0, "creating the runtime never fetches a catalog");
+});
+
 test("CLI bridge runtimes send XHIGH thinkingLevel for Gemini 4 models through resolveRuntimeFromContext", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "aiden-cli-google-xhigh-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

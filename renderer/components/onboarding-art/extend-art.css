@@ -11,11 +11,6 @@
   justify-items: center;
   gap: 3px;
 }
-.oa-slider-head .oa-icon {
-  width: 8px;
-  height: 8px;
-  color: var(--text-tertiary);
-}
 .oa-slider-name {
   color: var(--text-primary);
   font-size: 10px;

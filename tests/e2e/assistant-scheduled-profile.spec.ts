@@ -419,6 +419,9 @@ test.describe("conversational scheduling", () => {
     await app.evaluate(({ ipcMain, BrowserWindow }) => {
       let pending = true;
       let questionChatId: string | undefined;
+      // Stands in for a loaded Remote Access runtime, which a phone question needs.
+      ipcMain.removeHandler("remote:runtimeLoaded");
+      ipcMain.handle("remote:runtimeLoaded", () => true);
       ipcMain.removeHandler("remote:getPendingQuestion");
       ipcMain.handle("remote:getPendingQuestion", (_event, chatId) => {
         if (typeof chatId !== "string" || !chatId) throw new Error("Wrong question chat");

@@ -251,7 +251,8 @@ class AidenBotGeneratedAvatarModel(
 
             _phase.value = AidenBotGeneratedAvatarPhase.UPLOADING
             val earlier = uncertainUpload?.takeIf { it.isFor(botId, revision, data) }
-            // Once an attempt is uncertain, no later refusal can prove the first try did nothing.
+            // A retry of an uncertain attempt reuses its key, so the Mac can replay a first try
+            // that landed.
             val retried = earlier != null
             val attempt = earlier ?: UploadAttempt(botId, revision, data, UUID.randomUUID())
             uncertainUpload = attempt
@@ -282,10 +283,25 @@ class AidenBotGeneratedAvatarModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (!retried && !aidenBotAvatarMutationFailureIsAmbiguous(e) && uncertainUpload === attempt) uncertainUpload = null
+                val definite = !aidenBotAvatarMutationFailureIsAmbiguous(e)
+                // A definite refusal settles the key even after an uncertain try: kept, every retry
+                // past the Mac's idempotency window would reuse a key it no longer knows.
+                if (definite && uncertainUpload === attempt) uncertainUpload = null
                 if (mine == selection) {
                     _phase.value = AidenBotGeneratedAvatarPhase.FAILED
                     _errorMessage.value = e.message ?: "Avatar upload failed"
+                }
+                // The refusal can't say whether the earlier uncertain try landed: re-read the Bot so
+                // the page shows its photo and the next upload matches its current revision.
+                if (definite && retried) {
+                    val refreshed = try {
+                        client.bot(botId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (refreshed != null) onSuccess(refreshed)
                 }
             }
         }

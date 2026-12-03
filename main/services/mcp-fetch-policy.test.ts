@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import type { LookupAddress } from "node:dns";
+import { constants as osConstants } from "node:os";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { McpClient } from "@earendil-works/pi-mcp";
@@ -553,4 +555,72 @@ test("real authorization metadata body cannot stall after headers arrive", async
     discoverAuthorizationServerMetadata("https://auth.example", { fetch: fetchFn }),
     /timed out/,
   );
+});
+
+test("synchronous ENETUNREACH in pinned socket connect rejects cleanly without uncaughtException", async (t) => {
+  const { TCP } = (
+    process as unknown as {
+      binding(name: string): {
+        TCP: {
+          prototype: {
+            connect: (...args: unknown[]) => number;
+            connect6: (...args: unknown[]) => number;
+          };
+        };
+      };
+    }
+  ).binding("tcp_wrap");
+  const unreachable = -osConstants.errno.ENETUNREACH;
+  t.mock.method(TCP.prototype, "connect", () => unreachable);
+  t.mock.method(TCP.prototype, "connect6", () => unreachable);
+
+  const uncaught: unknown[] = [];
+  const onUncaught = (error: unknown) => {
+    uncaught.push(error);
+  };
+  process.on("uncaughtExceptionMonitor", onUncaught);
+  t.after(() => {
+    process.off("uncaughtExceptionMonitor", onUncaught);
+  });
+
+  const singleAddress: LookupAddress[] = [{ address: "75.2.60.5", family: 4 }];
+  const dualAddresses: LookupAddress[] = [
+    { address: "2606:4700:4700::1111", family: 6 },
+    { address: "75.2.60.5", family: 4 },
+  ];
+  const cases: Array<{ target: string; addresses: LookupAddress[]; init?: RequestInit }> = [
+    {
+      target: "http://remote-mcp.example/mcp",
+      addresses: singleAddress,
+      init: { headers: { accept: "text/event-stream" } },
+    },
+    {
+      target: "http://remote-mcp.example/mcp",
+      addresses: dualAddresses,
+      init: { headers: { accept: "text/event-stream" } },
+    },
+    { target: "https://remote-mcp.example/mcp", addresses: singleAddress },
+    { target: "https://remote-mcp.example/mcp", addresses: dualAddresses },
+  ];
+  for (const { target, addresses, init } of cases) {
+    const lookup = ((
+      _hostname: string,
+      _options: unknown,
+      callback: (err: null, resolved: LookupAddress[]) => void,
+    ) => {
+      process.nextTick(() => callback(null, addresses));
+    }) as unknown as typeof import("node:dns").lookup;
+    const fetchFn = createMcpFetchPolicy({ serviceUrl: target, lookup });
+    await assert.rejects(fetchFn(target, init), (error: unknown) => {
+      if (!(error instanceof TypeError)) return false;
+      if (!/^Could not reach remote-mcp\.example: ENETUNREACH\b/u.test(error.message)) return false;
+      const inner = (error as { cause?: unknown }).cause;
+      if (!(inner instanceof TypeError) || inner.message !== "fetch failed") return false;
+      const root = (inner as { cause?: unknown }).cause as { code?: unknown } | undefined;
+      return root?.code === "ENETUNREACH";
+    });
+  }
+  // Allow any queued nextTick error emissions to flush before asserting.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(uncaught, []);
 });

@@ -312,15 +312,13 @@ function validPathList(paths) {
   );
 }
 
-// The models.dev refresh bot pushes commits that change only the bundled
-// catalog. Main pushes otherwise always run full validation.
-function isCatalogOnly(paths) {
-  return validPathList(paths) && paths.every((path) => classifyPath(path).kind === "catalog");
-}
-
+// Forced runs (main pushes and merge groups) are always full, even for a
+// catalog-only models.dev refresh: CI cancels an older main run when a newer
+// push lands, so a narrower run on the newest commit would leave main without
+// a full baseline.
 export function decideChangedAreas(paths, options = {}) {
   if (forceFullRequested(options)) {
-    return isCatalogOnly(paths) ? selectAreas(["catalog"]) : fullAreas();
+    return fullAreas();
   }
   if (!validPathList(paths)) {
     return fullAreas();
@@ -343,9 +341,7 @@ function decision(areas, changedCount, safeDocsOnly, reason) {
 export function analyzeChangedPaths(paths, options = {}) {
   const changedCount = Array.isArray(paths) ? paths.length : 0;
   if (forceFullRequested(options)) {
-    return isCatalogOnly(paths)
-      ? decision(selectAreas(["catalog"]), changedCount, false, "catalog-only")
-      : decision(fullAreas(), changedCount, false, "forced-full");
+    return decision(fullAreas(), changedCount, false, "forced-full");
   }
   if (!validPathList(paths)) {
     return decision(fullAreas(), changedCount, false, "invalid-path-list");
@@ -538,8 +534,9 @@ export function detectChangedAreas(options = {}) {
     (eventName === "push" || eventName === "merge_group") &&
     forceFullEnabled(envValue(environment, options.forceFull, "FORCE_FULL"));
 
-  // Main pushes still read the diff so a catalog-only refresh commit can skip
-  // the full fan-out. Any failure to read it keeps full validation.
+  // Forced pushes still read the diff so the test-selection summary can report
+  // what changed; their areas are always full. Any failure to read it keeps
+  // full validation too.
   if (
     (eventName !== "push" && eventName !== "pull_request" && eventName !== "merge_group") ||
     !validGitRef(baseSha) ||

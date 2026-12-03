@@ -3,7 +3,9 @@
 // - `bots:eventRoutines:list({ botId })`: this Bot's event routines.
 // - `bots:eventRoutines:create({ botId, name, prompt, trigger })`: a new one.
 //   A webhook routine answers with its link once; only a hash is kept.
-// - `bots:eventRoutines:update({ botId, id, name?, prompt?, trigger?, enabled?, approveOwnerUrl? })`.
+// - `bots:eventRoutines:update({ botId, id, name?, prompt?, trigger?, enabled?, approveOwnerUrl?, expectedTrigger? })`.
+//   `expectedTrigger` is the trigger the editor opened with; a watch whose source
+//   changed since is refused instead of saved.
 // - `bots:eventRoutines:remove({ botId, id })`.
 // - `bots:eventRoutines:rotateLink({ botId, id })`: a new link; the old one stops working.
 
@@ -103,6 +105,7 @@ export function registerBotEventRoutineHandlers<Event = unknown>(
         "trigger",
         "enabled",
         "approveOwnerUrl",
+        "expectedTrigger",
       ]);
       const botId = parseBotId(record.botId);
       if (record.enabled !== undefined && typeof record.enabled !== "boolean")
@@ -112,6 +115,10 @@ export function registerBotEventRoutineHandlers<Event = unknown>(
       const trigger = record.trigger === undefined ? undefined : rendererTrigger(record.trigger);
       if (trigger?.kind === "watch" && trigger.source.type === "connector")
         throw new Error("Edit a connector watch through its approved source controls.");
+      const expectedTrigger =
+        record.expectedTrigger === undefined
+          ? undefined
+          : parseBotRoutineTrigger(record.expectedTrigger);
       if (
         record.approveOwnerUrl === true &&
         (trigger?.kind !== "watch" || trigger.source.type !== "url")
@@ -124,6 +131,7 @@ export function registerBotEventRoutineHandlers<Event = unknown>(
         ...(trigger !== undefined ? { trigger } : {}),
         ...(record.enabled !== undefined ? { enabled: record.enabled as boolean } : {}),
         ...(record.approveOwnerUrl === true ? { approveOwnerUrl: true as const } : {}),
+        ...(expectedTrigger !== undefined ? { expectedTrigger } : {}),
       });
       dependencies.changed(botId);
       return viewOf(routine);

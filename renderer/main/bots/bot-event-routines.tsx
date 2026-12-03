@@ -56,6 +56,8 @@ type Draft = {
   unapprovedUrl?: string;
   /** Explicit owner opt-in to approve `unapprovedUrl` for local/private network checks. */
   approveOwnerUrl?: boolean;
+  /** The trigger the editor opened with, so a save never mistakes a Bot's rewrite underneath for the owner's choice. */
+  loadedTrigger?: BotRoutineTrigger;
 };
 const EMPTY: Draft = {
   name: "",
@@ -85,6 +87,7 @@ export interface BotEventRoutinesApi {
     prompt?: string;
     trigger?: BotRoutineTrigger;
     approveOwnerUrl?: true;
+    expectedTrigger?: BotRoutineTrigger;
   }): Promise<BotEventRoutineView>;
   remove(input: { botId: string; id: string }): Promise<{ removed: boolean }>;
   rotateLink(input: { botId: string; id: string }): Promise<{ link: string | null }>;
@@ -99,6 +102,7 @@ function draftOf(routine: BotEventRoutineView): Draft {
     name: routine.name,
     prompt: routine.prompt,
     kind: routine.trigger.kind,
+    loadedTrigger: routine.trigger,
   };
   if (routine.trigger.kind === "file_change") return { ...draft, folder: routine.trigger.folder };
   if (routine.trigger.kind !== "watch") return draft;
@@ -242,6 +246,9 @@ export function BotEventRoutines({
           trigger,
           ...(canApproveUnchangedUrl && draft.approveOwnerUrl === true
             ? { approveOwnerUrl: true as const }
+            : {}),
+          ...(draft.loadedTrigger?.kind === "watch"
+            ? { expectedTrigger: draft.loadedTrigger }
             : {}),
         });
       } else {

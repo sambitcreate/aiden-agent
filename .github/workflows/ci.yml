@@ -1174,12 +1174,16 @@ jobs:
         if: ${{ needs.changes.outputs.linux == 'true' && matrix.arch == 'x64' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: linux-rpm-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          name: linux-rpm-x64-${{ github.run_id }}
           path: |
             release/linux-distribution/*.rpm
             release/linux-distribution/rpm.sha256
           if-no-files-found: error
           retention-days: 1
+          # Run-scoped, not attempt-scoped: re-running only linux-rpm must still
+          # find the RPM from the linux attempt that built it, and a linux
+          # re-run replaces it.
+          overwrite: true
 
       - name: Smoke the installed GUI without a keyring session
         if: ${{ needs.changes.outputs.linux == 'true' }}
@@ -1426,7 +1430,7 @@ jobs:
       - name: Download baseline-verified RPM
         uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e
         with:
-          name: linux-rpm-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          name: linux-rpm-x64-${{ github.run_id }}
           path: release/linux-rpm-smoke
 
       - name: Install and verify baseline-verified RPM package

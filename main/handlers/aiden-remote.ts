@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, ipcMain } from "../platform.js";
+import { BrowserWindow, dialog, ipcMain, logger } from "../platform.js";
 import { getAidenRemoteRuntime } from "../services/aiden-remote-service-main.js";
 import type { AidenRemoteSettingsSnapshot } from "../../renderer/shared/aiden-remote.js";
 import { AidenRemoteTlsEndpointError } from "../services/aiden-remote-tls-identity.js";
@@ -46,7 +46,12 @@ async function settingsSnapshot(): Promise<AidenRemoteSettingsSnapshot> {
   };
 }
 
-export function registerAidenRemoteHandlers(): void {
+export interface AidenRemoteHandlerOptions {
+  /** Loads handler groups Remote serves (the Simulator share host) before Remote is turned on. */
+  readonly beforeEnable?: () => Promise<void>;
+}
+
+export function registerAidenRemoteHandlers(options: AidenRemoteHandlerOptions = {}): void {
   ipcMain.handle("remote:get", settingsSnapshot);
 
   ipcMain.handle("remote:getPendingQuestion", async (event, chatId: unknown) => {
@@ -120,6 +125,16 @@ export function registerAidenRemoteHandlers(): void {
 
   ipcMain.handle("remote:setEnabled", async (_event, enabled: unknown) => {
     if (typeof enabled !== "boolean") throw new Error("Invalid Aiden Remote enabled state.");
+    if (enabled && options.beforeEnable) {
+      // Without these, paired devices see Simulators as unavailable; Remote still turns on.
+      await options.beforeEnable().catch((error: unknown) => {
+        logger.warn(
+          "aiden-remote",
+          "Could not load the handlers Remote Access serves to paired devices.",
+          error,
+        );
+      });
+    }
     await (await getAidenRemoteRuntime()).service.setEnabled(enabled);
     return settingsSnapshot();
   });

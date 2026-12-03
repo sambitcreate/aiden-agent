@@ -4143,6 +4143,85 @@ test("checkpointed active turns skip JSON.stringify on settled prefix entries wh
   }
 });
 
+test("a run observer that attaches while the feed is busy still sees the progress that work makes", async () => {
+  let listener: ((change: unknown) => Promise<void>) | undefined;
+  let resolveClosed!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    resolveClosed = resolve;
+  });
+  const queuedMsg = { id: 10, mode: "followUp", content: [{ type: "text", text: "Queued" }] };
+  const docs = {
+    "pi.live": { run: { taskId: 1, inputs: [1] } },
+    "pi.inbox": { items: [queuedMsg] },
+  };
+  let entries: unknown[] = [
+    {
+      id: 1,
+      kind: "pi.user",
+      model: [{ role: "user", content: [{ type: "text", text: "Start" }], timestamp: 1_000 }],
+    },
+  ];
+  let gate: Promise<void> | undefined;
+  const projection = createBotLiveProjection({
+    conversation: async () =>
+      ({
+        watch: async () => ({
+          value: { entries, docs },
+          start(next: (change: unknown) => Promise<void>) {
+            listener = next;
+          },
+          stop: async () => {},
+          closed,
+        }),
+        context: async () => ({ entries }),
+      }) as never,
+    state: async () => ({ kind: "running", submissionId: "sub_busy" }),
+    quietInputs: async (_botId, ids) => {
+      await gate;
+      return new Map(ids.map((id) => [id, false]));
+    },
+  });
+  const first = await projection.observeRun("bot:a", () => {});
+  let release!: () => void;
+  gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    // A step lands and its frame waits in the feed's queue on classification.
+    entries = [
+      ...entries,
+      {
+        id: 2,
+        kind: "pi.assistant",
+        model: [
+          {
+            role: "assistant",
+            stopReason: "toolUse",
+            timestamp: 1_500,
+            content: [{ type: "text", text: "Working" }],
+          },
+        ],
+      },
+    ];
+    const frameDone = listener!({ kind: "value", value: { entries, docs }, ops: [] });
+    let ticks = 0;
+    const late = projection.observeRun("bot:a", () => {
+      ticks += 1;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    release();
+    await frameDone;
+    const observed = await late;
+    assert.ok(ticks >= 1, "the step made while the feed was busy reaches the late observer");
+    observed.unsubscribe();
+  } finally {
+    release();
+    first.unsubscribe();
+    resolveClosed();
+    await projection.close();
+  }
+});
+
 test("an unwatched background run updates observeRun progress and fires onRunSettled without projecting entries, and subscribe skips reproject without pending connect cards", async () => {
   let historicalReads = 0;
   const trackedHistoryEntry = { id: 1, kind: "pi.user" };

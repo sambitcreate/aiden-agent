@@ -18,7 +18,6 @@ import { registerBotTelegramHandlers } from "./bot-telegram.js";
 import { botMutationGate } from "../services/bot-mutation-gate.js";
 import { createMainBotAvatarApplicationAdapter } from "../services/bot-avatar-store-main.js";
 import { projectBotAvatarForRenderer } from "../services/bot-avatar-renderer-projection.js";
-import { getAidenRemoteRuntime } from "../services/aiden-remote-service-main.js";
 import {
   botLiveProjection,
   botSessionRuntime,
@@ -82,8 +81,14 @@ import {
   parseBotSettingsChangeResponse,
 } from "./bot-params.js";
 
+/** Remote Access is loaded on first use so the bots IPC group stays light on a cold launch. */
+async function desktopInstanceId(): Promise<string> {
+  const { getAidenRemoteRuntime } = await import("../services/aiden-remote-service-main.js");
+  return (await (await getAidenRemoteRuntime()).state.snapshot()).instanceId;
+}
+
 async function desktopAvatarAdapter() {
-  const instanceId = (await (await getAidenRemoteRuntime()).state.snapshot()).instanceId;
+  const instanceId = await desktopInstanceId();
   return createMainBotAvatarApplicationAdapter(instanceId);
 }
 
@@ -152,7 +157,7 @@ export function registerBotHandlers(): void {
   handle("bots:get", async (_event, id: unknown) => botApplicationService.get(parseBotId(id)));
   handle("bots:getCanonicalPhoto", async (_event, id: unknown) => {
     const botId = parseBotId(id);
-    const instanceId = (await (await getAidenRemoteRuntime()).state.snapshot()).instanceId;
+    const instanceId = await desktopInstanceId();
     return projectBotAvatarForRenderer(botId, {
       bots: botApplicationService,
       avatar: createMainBotAvatarApplicationAdapter(instanceId),
