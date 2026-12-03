@@ -1,6 +1,7 @@
 // Library (formerly Files, spec §8): the files and media in the Bot's own folder,
 // read-only, with filter pills (All / Media / Files), live search, chronological
-// grouping (Today / This week / Older), Show more pagination, and a text viewer.
+// grouping (Today / This week / Older), Show more pagination, text and image
+// previews, and Show in Finder / folder for every file.
 // A file chip in the chat opens this tab on that file through the panel's file request.
 
 import * as React from "react";
@@ -11,6 +12,7 @@ import {
   FileCode2,
   FileSpreadsheet,
   FileText,
+  FolderOpen,
   Image,
   RotateCcw,
   X,
@@ -21,12 +23,21 @@ import { isEscapeKey } from "../../lib/dismiss-key";
 import { returnFocus } from "../../lib/focus-return";
 import { botsApi, onNotification } from "../../lib/ipc";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
-import type { WorkspaceFileDocument, WorkspaceFileEntry, WorkspaceFileIndex } from "../../lib/types";
+import type {
+  WorkspaceFileDocument,
+  WorkspaceFileEntry,
+  WorkspaceFileIndex,
+  WorkspaceImageDocument,
+} from "../../lib/types";
 import { cn } from "../../lib/ui-utils";
 import { resultCountMessage, useDebouncedAnnouncement } from "../../lib/use-debounced-announcement";
+import { workspaceFileOpenErrorPresentation } from "../../lib/workspace-file-open-error";
 import type { BotPanelFileRequest } from "./bot-panel-context";
 import {
   buildLibrarySections,
+  classifyLibraryFile,
+  libraryFilePreviewMode,
+  libraryUnavailablePreviewMessage,
   type BotLibraryBucketId,
   type BotLibraryFileKind,
   type BotLibraryFilter,
@@ -37,6 +48,56 @@ type Load<T> =
   | { status: "loading" }
   | { status: "ready"; value: T; refreshError?: string }
   | { status: "failed"; message: string };
+
+interface ImagePreview {
+  path: string;
+  url: string;
+  mimeType: WorkspaceImageDocument["mimeType"];
+  size: number;
+  modifiedAt: number;
+}
+
+type FileViewerState =
+  | { status: "loading" }
+  | { status: "text"; value: WorkspaceFileDocument; refreshError?: string }
+  | { status: "image"; value: ImagePreview; refreshError?: string }
+  | { status: "unavailable"; path: string; message: string }
+  | { status: "failed"; message: string };
+
+const IS_MAC = typeof navigator !== "undefined" && /Mac/u.test(navigator.userAgent);
+const REVEAL_LABEL = IS_MAC ? "Show in Finder" : "Show in folder";
+
+const PERMANENT_IMAGE_ERROR_PATTERNS: readonly RegExp[] = [
+  /is not a supported image\.?$/u,
+  /is empty and cannot be previewed\.?$/u,
+  /is too large to preview in Aiden(?: \([^)]*\))?\.?$/u,
+  /is not a file\.?$/u,
+];
+
+function isPermanentImageError(message: string): boolean {
+  const trimmed = message.trim();
+  return PERMANENT_IMAGE_ERROR_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+function unavailableMessageForTextReadError(message: string): string | null {
+  const presentation = workspaceFileOpenErrorPresentation(message);
+  if (presentation.retryable) return null;
+  const trimmed = message.trim();
+  if (/is binary and cannot be edited as text\.?$/u.test(trimmed) || /is not valid UTF-8 text\.?$/u.test(trimmed)) {
+    return "Preview isn’t available for binary files.";
+  }
+  if (/is too large to edit in Aiden/u.test(trimmed) || /has too many lines/u.test(trimmed)) {
+    return "This file is too large to preview here.";
+  }
+  return trimmed;
+}
+
+function formatFileSize(bytes: number | undefined): string | null {
+  if (bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return null;
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 const FILTER_OPTIONS: readonly { id: BotLibraryFilter; label: string }[] = [
   { id: "all", label: "All" },
@@ -131,7 +192,8 @@ export function BotPanelFiles({
   const pendingPath = pending?.path ?? null;
   const [index, setIndex] = React.useState<Load<WorkspaceFileIndex>>({ status: "loading" });
   const [path, setPath] = React.useState<string | null>(() => pendingPath);
-  const [document, setDocument] = React.useState<Load<WorkspaceFileDocument> | null>(null);
+  const [viewer, setViewer] = React.useState<FileViewerState | null>(null);
+  const [revealError, setRevealError] = React.useState<string | null>(null);
   const [filter, setFilter] = React.useState<BotLibraryFilter>("all");
   const [query, setQuery] = React.useState("");
   const [expandedBuckets, setExpandedBuckets] = React.useState<ReadonlySet<BotLibraryBucketId>>(() => new Set());
@@ -145,8 +207,18 @@ export function BotPanelFiles({
   const headingRef = React.useRef<HTMLHeadingElement>(null);
   const listContainerRef = React.useRef<HTMLDivElement>(null);
   const searchInputRef = React.useRef<HTMLInputElement>(null);
+  const imageUrlRef = React.useRef<string | null>(null);
   const prevSearchOpenRef = React.useRef(searchOpen);
   const prevSearchRequestRef = React.useRef(searchRequest);
+
+  const replaceImageUrl = React.useCallback((nextUrl: string | null) => {
+    if (imageUrlRef.current && imageUrlRef.current !== nextUrl) {
+      URL.revokeObjectURL(imageUrlRef.current);
+    }
+    imageUrlRef.current = nextUrl;
+  }, []);
+
+  React.useEffect(() => () => replaceImageUrl(null), [replaceImageUrl]);
 
   React.useEffect(() => {
     onFileOpenChange?.(path !== null);
@@ -231,32 +303,105 @@ export function BotPanelFiles({
   }, [active, botId, botName, listAttempt]);
 
   React.useEffect(() => {
+    setRevealError(null);
+  }, [path]);
+
+  React.useEffect(() => {
     if (path === null) {
-      setDocument(null);
+      replaceImageUrl(null);
+      setViewer(null);
       return;
     }
     if (!active) return;
+
+    const previewMode = libraryFilePreviewMode(path);
+    if (previewMode === "unavailable") {
+      replaceImageUrl(null);
+      setViewer({ status: "unavailable", path, message: libraryUnavailablePreviewMessage(path) });
+      return;
+    }
+
     let current = true;
-    const showing = (value: Load<WorkspaceFileDocument> | null): value is Extract<Load<WorkspaceFileDocument>, { status: "ready" }> =>
-      value?.status === "ready" && value.value.path === path;
+    if (previewMode === "image") {
+      const showingImage = (
+        value: FileViewerState | null,
+      ): value is Extract<FileViewerState, { status: "image" }> =>
+        value?.status === "image" && value.value.path === path;
+      setViewer((value) => (showingImage(value) ? value : { status: "loading" }));
+      botsApi.files.readImage(botId, path).then(
+        (value) => {
+          if (!current) return;
+          const url = URL.createObjectURL(new Blob([value.data as BlobPart], { type: value.mimeType }));
+          replaceImageUrl(url);
+          setViewer({
+            status: "image",
+            value: {
+              path: value.path,
+              url,
+              mimeType: value.mimeType,
+              size: value.size,
+              modifiedAt: value.modifiedAt,
+            },
+          });
+        },
+        (error: unknown) => {
+          if (!current) return;
+          const message = userFacingErrorMessage(error, "Aiden couldn’t preview that image.");
+          if (isPermanentImageError(message)) {
+            replaceImageUrl(null);
+            setViewer({ status: "unavailable", path, message });
+            return;
+          }
+          setViewer((value) =>
+            showingImage(value) ? { status: "image", value: value.value, refreshError: message } : { status: "failed", message },
+          );
+        },
+      );
+      return () => {
+        current = false;
+      };
+    }
+
+    const showingText = (
+      value: FileViewerState | null,
+    ): value is Extract<FileViewerState, { status: "text" }> =>
+      value?.status === "text" && value.value.path === path;
+    replaceImageUrl(null);
     // The open file stays on screen while it is re-read; only another file shows the skeleton.
-    setDocument((value) => (showing(value) ? value : { status: "loading" }));
+    setViewer((value) => (showingText(value) ? value : { status: "loading" }));
     botsApi.files.read(botId, path).then(
       (value) => {
-        if (current) setDocument({ status: "ready", value });
+        if (!current) return;
+        replaceImageUrl(null);
+        setViewer({ status: "text", value });
       },
       (error: unknown) => {
         if (!current) return;
         const message = userFacingErrorMessage(error, "Aiden couldn’t open that file.");
-        setDocument((value) =>
-          showing(value) ? { status: "ready", value: value.value, refreshError: message } : { status: "failed", message },
+        const unavailableMessage = unavailableMessageForTextReadError(message);
+        if (unavailableMessage !== null) {
+          replaceImageUrl(null);
+          setViewer({ status: "unavailable", path, message: unavailableMessage });
+          return;
+        }
+        setViewer((value) =>
+          showingText(value) ? { status: "text", value: value.value, refreshError: message } : { status: "failed", message },
         );
       },
     );
     return () => {
       current = false;
     };
-  }, [active, botId, path, documentAttempt]);
+  }, [active, botId, path, documentAttempt, replaceImageUrl]);
+
+  const revealFile = async (targetPath: string) => {
+    try {
+      await botsApi.files.reveal(botId, targetPath);
+      setRevealError(null);
+    } catch (error: unknown) {
+      setRevealError(userFacingErrorMessage(error, "Aiden couldn’t reveal that file."));
+    }
+  };
 
   const retry = (message: string, onRetry: () => void) => (
     <Callout color="red" role="alert" className="flex-row items-center justify-between gap-3">
@@ -312,13 +457,28 @@ export function BotPanelFiles({
   };
 
   if (path !== null) {
+    const fileName = path.split("/").pop() || path;
+    const activeEntry = allEntries.find((entry) => entry.kind === "file" && entry.path === path);
+    const activeSize =
+      viewer?.status === "image"
+        ? formatFileSize(viewer.value.size)
+        : viewer?.status === "text"
+          ? formatFileSize(viewer.value.size)
+          : formatFileSize(activeEntry?.size);
+    const showHeaderReveal = viewer !== null && viewer.status !== "unavailable";
     return (
       <div className="flex min-h-0 flex-col gap-2.5">
-        <div>
+        <div className="flex items-center justify-between gap-2">
           <Button variant="transparent" size="small" className="-ml-1.5" onClick={showAllFiles}>
             <ChevronLeft aria-hidden="true" />
             All files
           </Button>
+          {showHeaderReveal ? (
+            <Button variant="transparent" size="small" onClick={() => void revealFile(path)}>
+              <FolderOpen aria-hidden="true" />
+              {REVEAL_LABEL}
+            </Button>
+          ) : null}
         </div>
         <h2
           ref={headingRef}
@@ -326,20 +486,62 @@ export function BotPanelFiles({
           className="truncate rounded-control px-1 text-strong font-medium text-primary outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring"
           title={path}
         >
-          {path.split("/").pop() || path}
+          {fileName}
         </h2>
-        {document === null || document.status === "loading" ? (
+        {revealError ? (
+          <Callout color="red" role="alert">
+            <Text variant="small" color="red">
+              {revealError}
+            </Text>
+          </Callout>
+        ) : null}
+        {viewer === null || viewer.status === "loading" ? (
           loading("Opening file")
-        ) : document.status === "failed" ? (
-          retry(document.message, retryDocument)
+        ) : viewer.status === "failed" ? (
+          retry(viewer.message, retryDocument)
+        ) : viewer.status === "unavailable" ? (
+          <div className="flex flex-col items-start gap-3 rounded-card bg-well p-4">
+            <div className="flex min-w-0 items-center gap-3">
+              <LibraryFileBadge kind={classifyLibraryFile(fileName)} />
+              <div className="min-w-0">
+                <Text variant="regular" className="text-primary">
+                  {viewer.message}
+                </Text>
+                {activeSize ? (
+                  <Text variant="small" className="mt-0.5 text-secondary">
+                    {activeSize}
+                  </Text>
+                ) : null}
+              </div>
+            </div>
+            <Button size="small" variant="filled" onClick={() => void revealFile(path)}>
+              <FolderOpen aria-hidden="true" />
+              {REVEAL_LABEL}
+            </Button>
+          </div>
+        ) : viewer.status === "image" ? (
+          <>
+            {viewer.refreshError ? retry(viewer.refreshError, retryDocument) : null}
+            <div className="overflow-hidden rounded-card bg-well p-3">
+              <img
+                src={viewer.value.url}
+                alt={`Preview of ${viewer.value.path}`}
+                className="mx-auto max-h-[420px] max-w-full rounded-control object-contain"
+                onError={() => {
+                  replaceImageUrl(null);
+                  setViewer({ status: "unavailable", path, message: "Aiden couldn’t display this image." });
+                }}
+              />
+            </div>
+          </>
         ) : (
           <>
-            {document.refreshError ? retry(document.refreshError, retryDocument) : null}
+            {viewer.refreshError ? retry(viewer.refreshError, retryDocument) : null}
             <pre
-              aria-label={`Contents of ${document.value.path}`}
+              aria-label={`Contents of ${viewer.value.path}`}
               className="select-text whitespace-pre-wrap break-words rounded-card bg-well p-3.5 font-mono text-small text-primary"
             >
-              {document.value.content}
+              {viewer.value.content}
             </pre>
           </>
         )}

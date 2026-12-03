@@ -67,6 +67,8 @@ import type {
   WorkspaceFileEntry,
   WorkspaceFileIndex,
   WorkspaceFileKind,
+  WorkspaceImageDocument,
+  WorkspaceImageMimeType,
   WorkspacePermission,
 } from "../shared/ipc-workspace-git-contracts.js";
 import type {
@@ -216,6 +218,8 @@ export type {
   WorkspaceFileEntry,
   WorkspaceFileIndex,
   WorkspaceFileDocument,
+  WorkspaceImageDocument,
+  WorkspaceImageMimeType,
 };
 
 export interface ExternalEditor {

@@ -4,6 +4,7 @@ import type { WorkspaceFileEntry } from "../../lib/types";
 export type BotLibraryFilter = "all" | "media" | "files";
 export type BotLibraryFileKind = "media" | "archive" | "spreadsheet" | "code" | "document" | "file";
 export type BotLibraryBucketId = "today" | "this_week" | "older";
+export type BotLibraryPreviewMode = "text" | "image" | "unavailable";
 
 export interface BotLibraryItem {
   entry: WorkspaceFileEntry;
@@ -84,6 +85,49 @@ const CODE_EXTENSIONS = new Set([
 ]);
 const DOCUMENT_EXTENSIONS = new Set(["md", "mdx", "txt", "pdf", "doc", "docx", "rtf", "pages", "odt", "log"]);
 
+const PREVIEWABLE_IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp"]);
+const VIDEO_EXTENSIONS = new Set(["mp4", "mov", "webm", "mkv", "avi", "m4v"]);
+const AUDIO_EXTENSIONS = new Set(["mp3", "wav", "m4a", "ogg", "flac", "aac"]);
+const NON_TEXT_BINARY_EXTENSIONS = new Set([
+  "avif",
+  "heic",
+  "heif",
+  "ico",
+  "tif",
+  "tiff",
+  ...VIDEO_EXTENSIONS,
+  ...AUDIO_EXTENSIONS,
+  ...ARCHIVE_EXTENSIONS,
+  "xls",
+  "xlsx",
+  "numbers",
+  "ods",
+  "pdf",
+  "doc",
+  "docx",
+  "pages",
+  "odt",
+  "exe",
+  "dll",
+  "so",
+  "dylib",
+  "wasm",
+  "bin",
+  "db",
+  "sqlite",
+  "sqlite3",
+  "pkg",
+  "deb",
+  "rpm",
+  "appimage",
+  "iso",
+  "woff",
+  "woff2",
+  "ttf",
+  "otf",
+  "eot",
+]);
+
 function extensionOf(filename: string): string {
   const dot = filename.lastIndexOf(".");
   if (dot <= 0 || dot === filename.length - 1) return "";
@@ -103,6 +147,26 @@ export function classifyLibraryFile(filename: string): BotLibraryFileKind {
 
 export function isMediaLibraryFile(filename: string): boolean {
   return classifyLibraryFile(filename) === "media";
+}
+
+/**
+ * Determines how the Library tab opens a file without sending binary media or
+ * archives through the text-only reader.
+ */
+export function libraryFilePreviewMode(filename: string): BotLibraryPreviewMode {
+  const ext = extensionOf(filename);
+  if (!ext) return "text";
+  if (PREVIEWABLE_IMAGE_EXTENSIONS.has(ext)) return "image";
+  if (NON_TEXT_BINARY_EXTENSIONS.has(ext)) return "unavailable";
+  return "text";
+}
+
+export function libraryUnavailablePreviewMessage(filename: string): string {
+  const ext = extensionOf(filename);
+  if (VIDEO_EXTENSIONS.has(ext)) return "Video preview isn’t available here.";
+  if (AUDIO_EXTENSIONS.has(ext)) return "Audio preview isn’t available here.";
+  if (ARCHIVE_EXTENSIONS.has(ext)) return "Archive preview isn’t available here.";
+  return "Preview isn’t available for this file type.";
 }
 
 const BUCKET_LABELS: Record<BotLibraryBucketId, string> = {
@@ -162,7 +226,7 @@ export function buildLibrarySections(
   });
 
   if (trimmedQuery) {
-    matched.sort((a, b) => a.score - b.score || a.index - b.index);
+    matched.sort((a, b) => b.score - a.score || a.index - b.index);
   } else {
     matched.sort((a, b) => {
       const aRaw = a.item.entry.modifiedAt;

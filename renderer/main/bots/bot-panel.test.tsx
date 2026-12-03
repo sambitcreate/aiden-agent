@@ -2,8 +2,18 @@ import { emitBotTestNotification, installBotTestIpc } from "./test-dom";
 // Before anything loads react-dom, so React reports its commits to the probe.
 import { countRenders } from "./test-render-probe";
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { registerBotFileHandlers } from "../../../main/handlers/bot-files";
+import {
+  listWorkspaceFiles,
+  readWorkspaceFile,
+  readWorkspaceImage,
+  resolveWorkspaceFileForReveal,
+} from "../../../main/services/workspace-files";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -1278,6 +1288,127 @@ test("Library filters by All/Media/Files, searches, and folds long groups behind
   );
   fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
   assert.equal(botPanel().getAttribute("data-state"), "closed", "focus returned to Search so Escape closes the panel");
+});
+
+test("Library search ranks prefix and word-start matches ahead of scattered-letter matches within a bucket", () => {
+  const now = new Date(2026, 11, 1, 15, 0, 0).getTime();
+  // Put weaker matches earlier in input order and with newer timestamps so only
+  // descending score ranking can place exact/prefix hits first inside Today.
+  const entries = [
+    { path: "p_l_a_n_draft.md", name: "p_l_a_n_draft.md", parentPath: "", depth: 0, kind: "file" as const, modifiedAt: now - 1_000 },
+    { path: "myplan.md", name: "myplan.md", parentPath: "", depth: 0, kind: "file" as const, modifiedAt: now - 2_000 },
+    { path: "weekly-plan.md", name: "weekly-plan.md", parentPath: "", depth: 0, kind: "file" as const, modifiedAt: now - 3_000 },
+    { path: "plan.md", name: "plan.md", parentPath: "", depth: 0, kind: "file" as const, modifiedAt: now - 4_000 },
+  ];
+  const sections = buildLibrarySections(entries, { filter: "all", query: "plan", now });
+  assert.deepEqual(
+    sections.map((section) => [section.label, section.items.map((item) => item.entry.name)]),
+    [["Today", ["plan.md", "weekly-plan.md", "myplan.md", "p_l_a_n_draft.md"]]],
+  );
+});
+
+test("Library previews real binary PNGs via readImage and opens binary videos, archives, and unknown binary files without text-read errors", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "aiden-bot-library-media-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const pngBytes = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL2aQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const mp4Bytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0xff]);
+  const zipBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0xff, 0x00, 0x08, 0x00]);
+  const rawBinaryBytes = Buffer.from([0x00, 0xfe, 0xff, 0x01, 0x02, 0x00]);
+
+  await mkdir(join(root, "media"), { recursive: true });
+  await mkdir(join(root, "archives"), { recursive: true });
+  await writeFile(join(root, "media", "shot-1.png"), pngBytes);
+  await writeFile(join(root, "media", "clip.mp4"), mp4Bytes);
+  await writeFile(join(root, "archives", "roadster.zip"), zipBytes);
+  await writeFile(join(root, "dump.dat"), rawBinaryBytes);
+
+  const revealed: string[] = [];
+  const fileHandlers: Record<string, (...args: unknown[]) => unknown> = {};
+  registerBotFileHandlers({
+    handle: (channel, handler) => {
+      fileHandlers[channel] = (...args: unknown[]) => handler({}, ...args);
+    },
+    homePath: async () => root,
+    list: listWorkspaceFiles,
+    read: readWorkspaceFile,
+    readImage: readWorkspaceImage,
+    reveal: async (botRoot, relative, signal) => {
+      revealed.push(await resolveWorkspaceFileForReveal(botRoot, relative, signal));
+    },
+  });
+
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+  const createdBlobs: Blob[] = [];
+  const revokedUrls: string[] = [];
+  URL.createObjectURL = (blob: Blob) => {
+    createdBlobs.push(blob);
+    return `blob:bot-image-${createdBlobs.length}`;
+  };
+  URL.revokeObjectURL = (url: string) => {
+    revokedUrls.push(url);
+  };
+  t.after(() => {
+    URL.createObjectURL = originalCreateObjectURL;
+    URL.revokeObjectURL = originalRevokeObjectURL;
+  });
+
+  const { calls } = await mountBotChat(fileHandlers);
+  fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
+  fireEvent.click(panelTab("Library"));
+
+  // Media filter: open a real binary PNG — previews as an <img> without calling bots:files:read.
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "Media" }));
+  fireEvent.click(await within(botPanel()).findByRole("button", { name: "shot-1.png" }));
+  const preview = await within(botPanel()).findByRole("img", { name: "Preview of media/shot-1.png" });
+  assert.equal(preview.getAttribute("src"), "blob:bot-image-1");
+  assert.equal(createdBlobs[0]?.type, "image/png");
+  assert.equal(createdBlobs[0]?.size, pngBytes.byteLength);
+  assert.equal(calls.filter((call) => call.channel === "bots:files:read").length, 0, "PNG never calls text reader");
+  assert.deepEqual(
+    calls.filter((call) => call.channel === "bots:files:readImage").map((call) => call.args),
+    [["bot-1", "media/shot-1.png"]],
+  );
+  fireEvent.click(within(botPanel()).getByRole("button", { name: /Show in (Finder|folder)/u }));
+  await waitFor(() => assert.equal(revealed.length, 1));
+  assert.equal(revealed[0], await realpath(join(root, "media", "shot-1.png")));
+
+  // Returning to All files revokes the object URL.
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "All files" }));
+  assert.deepEqual(revokedUrls, ["blob:bot-image-1"]);
+
+  // Media filter: open a real binary MP4 — never invokes bots:files:read or readImage, offers reveal.
+  fireEvent.click(await within(botPanel()).findByRole("button", { name: "clip.mp4" }));
+  assert.ok(await within(botPanel()).findByText("Video preview isn’t available here."));
+  assert.equal(within(botPanel()).queryByRole("button", { name: /Try again/u }), null);
+  assert.equal(calls.filter((call) => call.channel === "bots:files:read").length, 0, "MP4 never calls text reader");
+  assert.equal(calls.filter((call) => call.channel === "bots:files:readImage").length, 1, "MP4 never calls image reader");
+  fireEvent.click(within(botPanel()).getByRole("button", { name: /Show in (Finder|folder)/u }));
+  await waitFor(() => assert.equal(revealed.length, 2));
+  assert.equal(revealed[1], await realpath(join(root, "media", "clip.mp4")));
+
+  // Files filter: open a real binary ZIP archive — never invokes bots:files:read, offers reveal.
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "All files" }));
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "Files" }));
+  fireEvent.click(await within(botPanel()).findByRole("button", { name: "roadster.zip" }));
+  assert.ok(await within(botPanel()).findByText("Archive preview isn’t available here."));
+  assert.equal(calls.filter((call) => call.channel === "bots:files:read").length, 0, "ZIP never calls text reader");
+  fireEvent.click(within(botPanel()).getByRole("button", { name: /Show in (Finder|folder)/u }));
+  await waitFor(() => assert.equal(revealed.length, 3));
+  assert.equal(revealed[2], await realpath(join(root, "archives", "roadster.zip")));
+
+  // Unknown-extension binary file: real text reader rejects binary bytes, UI shows honest non-retryable fallback.
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "All files" }));
+  fireEvent.click(await within(botPanel()).findByRole("button", { name: "dump.dat" }));
+  assert.ok(await within(botPanel()).findByText("Preview isn’t available for binary files."));
+  assert.equal(within(botPanel()).queryByRole("button", { name: /Try again/u }), null);
+  fireEvent.click(within(botPanel()).getByRole("button", { name: /Show in (Finder|folder)/u }));
+  await waitFor(() => assert.equal(revealed.length, 4));
+  assert.equal(revealed[3], await realpath(join(root, "dump.dat")));
 });
 
 test("a streamed token leaves a mounted Activity log alone; a new step redraws it", async () => {
