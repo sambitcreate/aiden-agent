@@ -331,6 +331,43 @@ test("bounded transcript and artifact metadata recall is scoped and source-cited
   assert.deepEqual(await store.recall(workspace, "cobalt release"), []);
 });
 
+test("a chat leaving a project drops its transcript index but keeps the facts it saved there", async (t) => {
+  const { store } = await fixture(t);
+  await store.put({
+    id: "saved-fact",
+    scope: workspace,
+    text: "The cobalt launch moves to Friday.",
+    provenance: { kind: "chat_message", chatId: "chat-a", messageId: "message-a" },
+  });
+  await store.replaceChatMetadata(workspace, "chat-a", [
+    {
+      id: "doc-message",
+      kind: "transcript",
+      text: "Discussed the cobalt launch window.",
+      chatId: "chat-a",
+      sourceId: "message-a",
+    },
+  ]);
+  assert.equal(
+    (await store.recall(workspace, "cobalt launch")).some(
+      ({ citation }) => citation === "transcript:chat-a/message-a",
+    ),
+    true,
+  );
+
+  await store.deleteSourceChatDocuments("chat-a");
+
+  const recalled = await store.recall(workspace, "cobalt launch");
+  assert.equal(
+    recalled.some(({ citation }) => citation.startsWith("transcript:")),
+    false,
+  );
+  assert.deepEqual(
+    (await store.list(workspace)).map(({ id }) => id),
+    ["saved-fact"],
+  );
+});
+
 test("re-approving expired text stores fresh metadata and restores recall at the expiry boundary", async (t) => {
   let now = 1_000;
   const { store } = await fixture(t, () => now);

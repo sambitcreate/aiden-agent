@@ -1308,6 +1308,22 @@ export class MemoryStore {
     return removed;
   }
 
+  /**
+   * Drop a chat's transcript and artifact index but keep the facts it saved:
+   * a chat moving out of a project leaves what it learned there with the
+   * project, and its history is indexed again where it runs next.
+   */
+  async deleteSourceChatDocuments(chatId: string): Promise<void> {
+    const database = await this.db();
+    const sourceChatId = safeId(chatId, "source chat");
+    this.statement(database, "DELETE FROM memory_documents WHERE source_chat_id = ?").run(
+      sourceChatId,
+    );
+    this.preparedDocuments.delete(sourceChatId);
+    this.chatDocumentCache.clear();
+    this.repairPrivateModes();
+  }
+
   async deleteSourceChat(chatId: string): Promise<number> {
     const database = await this.db();
     const sourceChatId = safeId(chatId, "source chat");

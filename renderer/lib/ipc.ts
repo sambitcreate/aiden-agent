@@ -2,7 +2,7 @@ import { parseStartedChatViews, type StartedChatView } from "../shared/child-cha
 import { parseBotRoutineModelDirectory } from "../shared/bot-routine-model-directory";
 import type { ChatInputSourceV1 } from "../shared/chat-input-source";
 import type {
-  AttachFileAction,
+  AttachToWorkspaceRequest,
   AttachToWorkspaceResult,
   InspectAttachFilesResult,
 } from "../shared/chat-attach-workspace";
@@ -1346,6 +1346,12 @@ export const workspacesApi = {
   /** Whether the workspace's folder is still on disk. */
   folderPresence: (workspaceId: string) =>
     invoke<WorkspaceFolderPresenceResult>("workspaces:folderPresence", workspaceId),
+  /**
+   * Point a workspace whose folder is missing at another folder, chosen in the
+   * system folder picker. Null when the picker was cancelled.
+   */
+  changeMissingFolder: (workspaceId: string) =>
+    invoke<Workspace | null>("workspaces:changeMissingFolder", workspaceId),
   /** Put back an Aiden-managed worktree whose folder was deleted, on its branch as it stands now. */
   restoreDeletedWorktree: (workspaceId: string) =>
     invoke<Workspace>("workspaces:restoreDeletedWorktree", workspaceId),
@@ -2143,12 +2149,13 @@ export const chatsApi = {
   /** Inspect scratch files inside a No workspace or temporary chat's private folder. */
   inspectAttachFiles: (id: string) =>
     invoke<InspectAttachFilesResult>("chats:inspectAttachFiles", id),
-  /** Attach a No workspace or temporary chat in-place to a real project workspace. */
-  attachToWorkspace: (input: {
-    chatId: string;
-    targetWorkspaceId: string;
-    fileAction?: AttachFileAction;
-  }) => invoke<AttachToWorkspaceResult<Chat>>("chats:attachToWorkspace", input),
+  /**
+   * Move a chat in place to another workspace, or (`toNoWorkspace`) to a fresh
+   * No workspace folder. A No workspace or temporary chat attaching to a
+   * project can carry its scratch files with `fileAction`.
+   */
+  attachToWorkspace: (input: AttachToWorkspaceRequest) =>
+    invoke<AttachToWorkspaceResult<Chat>>("chats:attachToWorkspace", input),
   /** Clear the post-restart "continue Computer Use" callout without resuming. */
   dismissComputerUseContinue: (chatId: string) =>
     invoke<Chat>("chats:dismissComputerUseContinue", chatId),

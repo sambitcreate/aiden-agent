@@ -10,7 +10,10 @@ import { lazyLlmLifecycleClient as llmClient } from "../services/llm-turn-gates-
 import { releaseChatCacheWarmer } from "../services/pi-cache-warming.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
-import { parseAttachToWorkspaceRequest } from "../../renderer/shared/chat-attach-workspace.js";
+import {
+  NO_WORKSPACE_MOVE_TARGET,
+  parseAttachToWorkspaceRequest,
+} from "../../renderer/shared/chat-attach-workspace.js";
 import { isSafeSubagentIdentifier } from "../../renderer/shared/subagent-runs.js";
 import {
   artifactRecoveryMessage,
@@ -617,7 +620,7 @@ export function registerChatHistoryHandlers(): void {
     assertQuickChatConversationAccess(event, parsed.chatId);
     const result = await chatApplicationService.attachToWorkspace(
       parsed.chatId,
-      parsed.targetWorkspaceId,
+      parsed.toNoWorkspace ? NO_WORKSPACE_MOVE_TARGET : parsed.targetWorkspaceId,
       {
         fileAction: parsed.fileAction,
         owner,

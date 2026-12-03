@@ -164,6 +164,7 @@ const WORKSPACE_CHANNELS = [
   "git:createWorktree",
   "git:deleteManagedWorktree",
   "workspaces:folderPresence",
+  "workspaces:changeMissingFolder",
   "workspaces:restoreDeletedWorktree",
   "workspaces:openFolder",
   "workspaces:externalEditors",

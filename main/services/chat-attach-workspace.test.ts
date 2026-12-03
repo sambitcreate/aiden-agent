@@ -3,7 +3,10 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { parseAttachToWorkspaceRequest } from "../../renderer/shared/chat-attach-workspace.js";
+import {
+  NO_WORKSPACE_MOVE_TARGET,
+  parseAttachToWorkspaceRequest,
+} from "../../renderer/shared/chat-attach-workspace.js";
 import { parseChatFirstMessage } from "../handlers/chat-first-message-params.js";
 import { createChatStore } from "./chat-store-core.js";
 import { createChatApplicationService } from "./chat-application-service.js";
@@ -58,6 +61,22 @@ test("parseAttachToWorkspaceRequest accepts valid inputs and rejects malformed f
   assert.throws(() =>
     parseAttachToWorkspaceRequest({ chatId: "chat-1", targetWorkspaceId: "ws-1", extra: true }),
   );
+  assert.deepEqual(parseAttachToWorkspaceRequest({ chatId: "chat-1", toNoWorkspace: true }), {
+    chatId: "chat-1",
+    toNoWorkspace: true,
+  });
+  // A fresh No workspace folder has nowhere to copy files from, and one target only.
+  assert.throws(() =>
+    parseAttachToWorkspaceRequest({ chatId: "chat-1", toNoWorkspace: true, fileAction: "copy" }),
+  );
+  assert.throws(() =>
+    parseAttachToWorkspaceRequest({
+      chatId: "chat-1",
+      toNoWorkspace: true,
+      targetWorkspaceId: "ws-1",
+    }),
+  );
+  assert.throws(() => parseAttachToWorkspaceRequest({ chatId: "chat-1", toNoWorkspace: false }));
 });
 
 test("parseChatFirstMessage parses ephemeral flag and rejects ephemeral + worktree", () => {
@@ -475,6 +494,41 @@ test("recordPiWorkspaceAttachedBoundary survives both normal context and skill-f
   assert.match(boundaryText, /notes\.md/);
   assert.match(JSON.stringify(skillFreeContext.messages[2]), /second turn/);
   assert.match(JSON.stringify(skillFreeContext.messages[3]), /third turn/);
+
+  // A replaced folder and a move to a private folder each name the new place,
+  // and survive the skill-free projection the same way.
+  await recordPiWorkspaceAttachedBoundary(session, {
+    targetWorkspaceId: "ws-proj",
+    targetWorkspaceName: "My Repo",
+    targetFolderPath: "/tmp/my-repo-restored",
+    from: "folder-changed",
+  });
+  await recordPiWorkspaceAttachedBoundary(session, {
+    targetWorkspaceId: "nows-9",
+    targetWorkspaceName: "No workspace",
+    targetFolderPath: "/tmp/chat-folders/calm-moon",
+    from: "workspace",
+    toPrivateFolder: true,
+  });
+  const laterProjected = await projectVisibleHistoryWithoutSkills(
+    session,
+    [
+      { id: "u1", role: "user", content: "first turn", createdAt: 1 },
+      { id: "u2", role: "user", content: "second turn", createdAt: 2 },
+      { id: "u3", role: "user", content: "third turn", createdAt: 3 },
+    ],
+    dummyModel,
+  );
+  const laterTexts = (await laterProjected.buildContext()).messages.map((message) =>
+    JSON.stringify(message),
+  );
+  const restored = laterTexts.filter((text) => text.includes("/tmp/my-repo-restored"));
+  const privateFolder = laterTexts.filter((text) => text.includes("/tmp/chat-folders/calm-moon"));
+  assert.equal(restored.length, 1);
+  assert.equal(privateFolder.length, 1);
+  // Neither later boundary claims to come from a temporary private folder.
+  assert.doesNotMatch(restored[0]!, /temporary private folder/);
+  assert.doesNotMatch(privateFolder[0]!, /temporary private folder/);
 });
 
 test("inspectScratchFolderFiles skips protected agent-config files identically to copy", async () => {
@@ -586,6 +640,210 @@ test("legacy shared No-workspace folder refuses copying sibling chats' files and
       await fs.readFile(path.join(legacyScratchDir, "other-chat.txt"), "utf8"),
       "belongs to sibling",
     );
+  });
+});
+
+test("a project chat moves with its history to another workspace or a fresh No workspace, and its files stay", async () => {
+  await withTempDir(async (dir) => {
+    const storeDir = path.join(dir, "chats");
+    const oldProjectDir = path.join(dir, "old-project");
+    const otherProjectDir = path.join(dir, "other-project");
+    await fs.mkdir(oldProjectDir, { recursive: true });
+    await fs.mkdir(otherProjectDir, { recursive: true });
+    await fs.writeFile(path.join(oldProjectDir, "notes.md"), "stays here");
+
+    const chatStore = createChatStore(async () => {
+      await fs.mkdir(storeDir, { recursive: true });
+      return storeDir;
+    });
+    const workspaces = new Map<string, Workspace>([
+      [
+        "ws-old",
+        {
+          id: "ws-old",
+          name: "Old",
+          folderPath: oldProjectDir,
+          permission: "ask",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      [
+        "ws-other",
+        {
+          id: "ws-other",
+          name: "Other",
+          folderPath: otherProjectDir,
+          permission: "ask",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    ]);
+    let noWorkspaceCount = 0;
+    let failSave = false;
+    const boundaries: Array<{
+      chatId: string;
+      targetWorkspaceId: string;
+      from?: string;
+      toPrivateFolder?: boolean;
+    }> = [];
+    const unboundTasks: string[] = [];
+    const released: string[] = [];
+    const memory: string[] = [];
+    const service = createChatApplicationService({
+      chatStore: {
+        ...chatStore,
+        attachChatToWorkspace: async (
+          ...args: Parameters<typeof chatStore.attachChatToWorkspace>
+        ) => {
+          if (failSave) throw new Error("disk full");
+          return chatStore.attachChatToWorkspace(...args);
+        },
+      },
+      configStore: { getWorkspace: async (id) => workspaces.get(id) },
+      llmClient: {
+        isChatOwnedByInactiveRenderer: () => false,
+        isChatBusy: () => false,
+        waitForChatIdle: async () => true,
+        requiresAppendReconciliation: () => false,
+        markAppendReconciliationRequired: () => undefined,
+        clearAppendReconciliationRequired: () => undefined,
+        beginChatWorkspaceChange: () => () => undefined,
+        beginChatDeletion: () => () => undefined,
+        cancelChat: async () => undefined,
+      },
+      displayImageArtifactStore: {
+        availability: () => ({ available: false, reason: "test" }),
+        hasPending: async () => false,
+        deleteChat: async () => undefined,
+      },
+      generativeUiArtifactStore: {
+        availability: () => ({ available: false, reason: "test" }),
+        hasPending: async () => false,
+        deleteChat: async () => undefined,
+      },
+      workspaceMutationGate: new WorkspaceMutationGate(),
+      workspaceOperationRegistry: new WorkspaceOperationRegistry(),
+      subagentRunStore: {
+        deleteChat: async () => undefined,
+        completeChatDeletion: async () => undefined,
+        pendingChatDeletions: async () => [],
+      },
+      piRuntimeEffectStore: { deleteChat: async () => undefined },
+      piCompactionSessionStore: {
+        deleteChat: async () => undefined,
+        recordWorkspaceAttached: async (chatId, info) => {
+          boundaries.push({
+            chatId,
+            targetWorkspaceId: info.targetWorkspaceId,
+            ...(info.from ? { from: info.from } : {}),
+            ...(info.toPrivateFolder ? { toPrivateFolder: true } : {}),
+          });
+          return true;
+        },
+      },
+      reserveNoWorkspace: async () => {
+        noWorkspaceCount += 1;
+        const folderPath = path.join(dir, "chat-folders", `private-${noWorkspaceCount}`);
+        await fs.mkdir(folderPath, { recursive: true });
+        const created: Workspace = {
+          id: `nows-${noWorkspaceCount}`,
+          name: "No workspace",
+          folderPath,
+          permission: "ask",
+          noWorkspace: true,
+          createdAt: 1,
+          updatedAt: 1,
+        };
+        workspaces.set(created.id, created);
+        return { workspace: created, release: () => undefined };
+      },
+      afterChatRemoved: async (workspaceId) => {
+        released.push(workspaceId);
+      },
+      memoryStore: {
+        deleteSourceChat: async (id) => {
+          memory.push(`facts-and-index:${id}`);
+          return 0;
+        },
+        deleteSourceChatDocuments: async (id) => {
+          memory.push(`index-only:${id}`);
+        },
+      },
+      scheduledTasks: {
+        releaseOriginChat: async () => {
+          throw new Error("a move is not a deletion");
+        },
+        releaseMovedChat: async (chatId) => {
+          unboundTasks.push(chatId);
+        },
+      },
+      // The old folder may be gone: leaving a missing folder is the point.
+      workspaceFolderMissing: async (workspace) => workspace.id === "ws-old",
+      assertManagedWorktreeAdmission: async () => undefined,
+      logError: () => undefined,
+    });
+
+    const chatId = "77777777-7777-4777-8777-777777777777";
+    await chatStore.createWithFirstMessage({
+      id: chatId,
+      workspaceId: "ws-old",
+      turnId: "turn-1",
+      fingerprint: "fp-1",
+      message: { id: "msg-1", content: "Refactor the parser" },
+      assertCurrent: () => undefined,
+    });
+
+    // Scratch-file choices belong to No workspace chats only.
+    await assert.rejects(
+      () => service.attachToWorkspace(chatId, "ws-other", { fileAction: "copy" }),
+      /carry files/u,
+    );
+
+    // Project to project: the conversation moves, the files do not.
+    const moved = await service.attachToWorkspace(chatId, "ws-other");
+    assert.equal(moved.chat.workspaceId, "ws-other");
+    assert.deepEqual(
+      moved.chat.messages.map((message) => message.content),
+      ["Refactor the parser"],
+    );
+    assert.deepEqual(moved.copiedPaths, []);
+    assert.equal(await fs.readFile(path.join(oldProjectDir, "notes.md"), "utf8"), "stays here");
+    await assert.rejects(() => fs.lstat(path.join(otherProjectDir, "notes.md")));
+    // A project workspace is never released with a chat that leaves it.
+    assert.deepEqual(released, []);
+
+    // A failed move to No workspace lets go of the folder it made.
+    failSave = true;
+    await assert.rejects(
+      () => service.attachToWorkspace(chatId, NO_WORKSPACE_MOVE_TARGET),
+      /disk full/u,
+    );
+    failSave = false;
+    assert.deepEqual(released, ["nows-1"]);
+    assert.equal((await chatStore.get(chatId))?.workspaceId, "ws-other");
+
+    // Project to a fresh No workspace folder of its own.
+    const private2 = await service.attachToWorkspace(chatId, NO_WORKSPACE_MOVE_TARGET);
+    assert.equal(private2.chat.workspaceId, "nows-2");
+    assert.deepEqual(released, ["nows-1"]);
+    await assert.rejects(
+      () => service.attachToWorkspace(chatId, NO_WORKSPACE_MOVE_TARGET),
+      /already in No workspace/u,
+    );
+
+    // Each committed move told the model where it is now and unbound chat-posting tasks.
+    assert.deepEqual(boundaries, [
+      { chatId, targetWorkspaceId: "ws-other", from: "workspace" },
+      { chatId, targetWorkspaceId: "nows-2", from: "workspace", toPrivateFolder: true },
+    ]);
+    assert.deepEqual(unboundTasks, [chatId, chatId]);
+    // Facts the chat saved in its projects stay there; only its transcript index leaves.
+    assert.deepEqual(memory, [`index-only:${chatId}`, `index-only:${chatId}`]);
+
+    // A missing target folder is refused.
+    await assert.rejects(() => service.attachToWorkspace(chatId, "ws-old"), /missing/u);
   });
 });
 

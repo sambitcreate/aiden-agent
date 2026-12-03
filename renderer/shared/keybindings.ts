@@ -67,6 +67,7 @@ export const COMMAND_IDS = [
   "chat.export",
   "chat.compact",
   "chat.fork",
+  "chat.moveToWorkspace",
   "chat.copyLatest",
   "chat.details",
   "chat.stop",
@@ -710,6 +711,12 @@ export const COMMANDS = [
         "Fork chat…",
         "Start a new chat from a completed turn, with or without a summary.",
         ["branch", "fork", "turn"],
+      ],
+      [
+        "chat.moveToWorkspace",
+        "Move to workspace…",
+        "Move the open chat, with its history, to another workspace or No workspace.",
+        ["move", "project", "folder", "attach"],
       ],
       [
         "chat.copyLatest",
