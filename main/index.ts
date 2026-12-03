@@ -2740,6 +2740,13 @@ if (!ownsSingleInstanceLock) {
       // Delete-only: the retired benchmark, Artificial Analysis and pace
       // leftovers. Local, never awaited, never rejects; retried next launch.
       void cleanUpRetiredModelScoring();
+      // Finish a workspace memory move that a busy database or a crash left
+      // pending after Change folder. Local; reads one small file when idle.
+      void import("./services/folder-memory-moves-main.js")
+        .then(({ folderMemoryMoves }) => folderMemoryMoves.settle())
+        .catch((error: unknown) =>
+          logger.error("memory", "Could not load pending workspace memory moves.", error),
+        );
       const packagedSubagentSoak = await loadSubagentPackagedSoakSession({
         isPackaged: isPackagedRuntime(),
       });

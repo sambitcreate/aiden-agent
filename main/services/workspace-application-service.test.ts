@@ -874,6 +874,14 @@ test("a workspace whose folder went missing can point at another folder and keep
     afterFolderChanged: async (saved: Workspace, previous: string) => {
       refreshed.push({ id: saved.id, folderPath: saved.folderPath, previous });
     },
+    beginFolderMemoryMove: async (workspaceId: string, previous: string, next: string) => {
+      application.events.push(`memory-intent ${workspaceId} ${previous} -> ${next}`);
+      return {
+        finish: async (savedRecord: boolean) => {
+          application.events.push(`memory-finish saved=${savedRecord}`);
+        },
+      };
+    },
   });
 
   const saved = await application.service.changeMissingFolder("workspace-1", "/link/new");
@@ -884,11 +892,15 @@ test("a workspace whose folder went missing can point at another folder and keep
   assert.equal(saved.permission, "full");
   assert.equal(saved.memoryEnabled, false);
   // Everything still aimed at the old folder stops before the record changes.
+  // The memory keyed by the folder is promised to the new one before the save
+  // and moved once it lands.
   assert.deepEqual(application.events, [
     "close-terminal",
     "close-browser",
     "cancel-generations",
+    "memory-intent workspace-1 /Users/me/old -> /Users/me/new",
     "save",
+    "memory-finish saved=true",
   ]);
   assert.deepEqual(revokedRoots, ["/Users/me/old"]);
   assert.deepEqual(refreshed, [
@@ -902,8 +914,28 @@ test("a workspace whose folder went missing can point at another folder and keep
   );
 });
 
+test("a folder change whose memory move cannot be recorded leaves the workspace on its old folder", async () => {
+  const application = fixture({ existing: workspace({ folderPath: "/Users/me/old" }) });
+  Object.assign(application.deps, {
+    folderMissing: async () => true,
+    beginFolderMemoryMove: async () => {
+      throw new Error("disk full");
+    },
+  });
+  await assert.rejects(
+    () => application.service.changeMissingFolder("workspace-1", "/Users/me/new"),
+    /disk full/u,
+  );
+  assert.deepEqual(application.saved, []);
+});
+
 test("changing a missing folder refuses Aiden's own folders, a folder in use and a file", async () => {
-  const missingEverywhere = { folderMissing: async () => true };
+  const missingEverywhere = {
+    folderMissing: async () => true,
+    beginFolderMemoryMove: async () => {
+      throw new Error("a refused change must not touch memory");
+    },
+  };
 
   for (const managed of [
     workspace({ folderPath: "/hidden/chat", noWorkspace: true }),

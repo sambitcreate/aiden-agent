@@ -691,6 +691,7 @@ test("a project chat moves with its history to another workspace or a fresh No w
     const unboundTasks: string[] = [];
     const released: string[] = [];
     const memory: string[] = [];
+    const reserved = new Set<string>();
     const service = createChatApplicationService({
       chatStore: {
         ...chatStore,
@@ -757,14 +758,19 @@ test("a project chat moves with its history to another workspace or a fresh No w
           updatedAt: 1,
         };
         workspaces.set(created.id, created);
-        return { workspace: created, release: () => undefined };
+        reserved.add(created.id);
+        return { workspace: created, release: () => reserved.delete(created.id) };
       },
       afterChatRemoved: async (workspaceId) => {
-        released.push(workspaceId);
+        // Cleanup must still hold the reservation, or a paired device's new
+        // chat could claim the folder while it is being removed.
+        released.push(reserved.has(workspaceId) ? `${workspaceId} (still reserved)` : workspaceId);
       },
       memoryStore: {
-        deleteSourceChat: async (id) => {
-          memory.push(`facts-and-index:${id}`);
+        deleteSourceChat: async (id, scope) => {
+          memory.push(
+            `facts-and-index:${id}@${scope ? `${scope.kind}/${scope.id}` : "every scope"}`,
+          );
           return 0;
         },
         deleteSourceChatDocuments: async (id) => {
@@ -821,26 +827,38 @@ test("a project chat moves with its history to another workspace or a fresh No w
       /disk full/u,
     );
     failSave = false;
-    assert.deepEqual(released, ["nows-1"]);
+    assert.deepEqual(released, ["nows-1 (still reserved)"]);
+    assert.equal(reserved.has("nows-1"), false);
     assert.equal((await chatStore.get(chatId))?.workspaceId, "ws-other");
 
     // Project to a fresh No workspace folder of its own.
     const private2 = await service.attachToWorkspace(chatId, NO_WORKSPACE_MOVE_TARGET);
     assert.equal(private2.chat.workspaceId, "nows-2");
-    assert.deepEqual(released, ["nows-1"]);
+    assert.deepEqual(released, ["nows-1 (still reserved)"]);
     await assert.rejects(
       () => service.attachToWorkspace(chatId, NO_WORKSPACE_MOVE_TARGET),
       /already in No workspace/u,
     );
 
+    // Back to a project: only the facts it saved in the shared No workspace
+    // memory go, never the ones it saved in ws-old or ws-other.
+    const back = await service.attachToWorkspace(chatId, "ws-other");
+    assert.equal(back.chat.workspaceId, "ws-other");
+    assert.deepEqual(released, ["nows-1 (still reserved)", "nows-2"]);
+
     // Each committed move told the model where it is now and unbound chat-posting tasks.
     assert.deepEqual(boundaries, [
       { chatId, targetWorkspaceId: "ws-other", from: "workspace" },
       { chatId, targetWorkspaceId: "nows-2", from: "workspace", toPrivateFolder: true },
+      { chatId, targetWorkspaceId: "ws-other", from: "private-folder" },
     ]);
-    assert.deepEqual(unboundTasks, [chatId, chatId]);
+    assert.deepEqual(unboundTasks, [chatId, chatId, chatId]);
     // Facts the chat saved in its projects stay there; only its transcript index leaves.
-    assert.deepEqual(memory, [`index-only:${chatId}`, `index-only:${chatId}`]);
+    assert.deepEqual(memory, [
+      `index-only:${chatId}`,
+      `index-only:${chatId}`,
+      `facts-and-index:${chatId}@workspace/default`,
+    ]);
 
     // A missing target folder is refused.
     await assert.rejects(() => service.attachToWorkspace(chatId, "ws-old"), /missing/u);

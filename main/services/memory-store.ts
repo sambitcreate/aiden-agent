@@ -1324,9 +1324,17 @@ export class MemoryStore {
     this.repairPrivateModes();
   }
 
-  async deleteSourceChat(chatId: string): Promise<number> {
+  /**
+   * Delete the facts and index a chat left behind. With `scope`, only that
+   * scope's: a chat that has run in several workspaces keeps what it saved
+   * in the others.
+   */
+  async deleteSourceChat(chatId: string, scope?: MemoryScope): Promise<number> {
     const database = await this.db();
     const sourceChatId = safeId(chatId, "source chat");
+    const valid = scope ? validateScope(scope) : undefined;
+    const inScope = valid ? " AND scope_kind = ? AND scope_id = ?" : "";
+    const scopeArgs = valid ? [valid.kind, valid.id] : [];
     database.exec("BEGIN IMMEDIATE");
     let removed = 0;
     try {
@@ -1335,18 +1343,19 @@ export class MemoryStore {
         `
         UPDATE memory_facts SET supersedes_id = NULL
         WHERE supersedes_id IN (
-          SELECT id FROM memory_facts WHERE provenance_kind = 'chat_message' AND source_chat_id = ?
+          SELECT id FROM memory_facts WHERE provenance_kind = 'chat_message' AND source_chat_id = ?${inScope}
         )
       `,
-      ).run(sourceChatId);
+      ).run(sourceChatId, ...scopeArgs);
       const facts = this.statement(
         database,
-        "DELETE FROM memory_facts WHERE provenance_kind = 'chat_message' AND source_chat_id = ?",
-      ).run(sourceChatId);
+        `DELETE FROM memory_facts WHERE provenance_kind = 'chat_message' AND source_chat_id = ?${inScope}`,
+      ).run(sourceChatId, ...scopeArgs);
       removed = Number(facts.changes);
-      this.statement(database, "DELETE FROM memory_documents WHERE source_chat_id = ?").run(
-        sourceChatId,
-      );
+      this.statement(
+        database,
+        `DELETE FROM memory_documents WHERE source_chat_id = ?${inScope}`,
+      ).run(sourceChatId, ...scopeArgs);
       database.exec("COMMIT");
     } catch (error) {
       database.exec("ROLLBACK");
@@ -1356,6 +1365,78 @@ export class MemoryStore {
     this.chatDocumentCache.clear();
     this.repairPrivateModes();
     return removed;
+  }
+
+  /**
+   * Move everything in one scope to another: a workspace whose missing folder
+   * was replaced keeps its memory under the new folder's scope. A fact the
+   * destination already holds, word for word, stays once (the destination's
+   * copy). Returns the facts and documents moved.
+   */
+  async moveScope(
+    from: MemoryScope,
+    to: MemoryScope,
+  ): Promise<{ facts: number; documents: number }> {
+    const database = await this.db();
+    const source = validateScope(from);
+    const target = validateScope(to);
+    if (source.kind !== target.kind)
+      throw new Error("Memory can only move between scopes of one kind.");
+    if (source.id === target.id) return { facts: 0, documents: 0 };
+    database.exec("BEGIN IMMEDIATE");
+    let moved = { facts: 0, documents: 0 };
+    try {
+      const now = this.now();
+      // As in put(): an expired destination fact no longer counts, but it
+      // still holds the active-text index. Retire it (keeping its history) so
+      // the source's copy of that text moves in instead of being dropped.
+      this.statement(
+        database,
+        `
+        UPDATE memory_facts SET state = 'superseded', updated_at = ?
+        WHERE scope_kind = ? AND scope_id = ? AND state = 'active'
+          AND expires_at IS NOT NULL AND expires_at <= ?
+          AND normalized_text IN (
+            SELECT normalized_text FROM memory_facts
+            WHERE scope_kind = ? AND scope_id = ? AND state = 'active'
+          )
+      `,
+      ).run(now, target.kind, target.id, now, source.kind, source.id);
+      // A text active in both scopes keeps the destination's live copy.
+      const duplicates = `
+        SELECT source.id FROM memory_facts AS source
+        JOIN memory_facts AS target
+          ON target.scope_kind = source.scope_kind AND target.scope_id = ?
+          AND target.normalized_text = source.normalized_text AND target.state = 'active'
+        WHERE source.scope_kind = ? AND source.scope_id = ? AND source.state = 'active'
+      `;
+      this.statement(
+        database,
+        `UPDATE memory_facts SET supersedes_id = NULL WHERE supersedes_id IN (${duplicates})`,
+      ).run(target.id, source.kind, source.id);
+      this.statement(database, `DELETE FROM memory_facts WHERE id IN (${duplicates})`).run(
+        target.id,
+        source.kind,
+        source.id,
+      );
+      const facts = this.statement(
+        database,
+        "UPDATE memory_facts SET scope_id = ? WHERE scope_kind = ? AND scope_id = ?",
+      ).run(target.id, source.kind, source.id);
+      const documents = this.statement(
+        database,
+        "UPDATE memory_documents SET scope_id = ? WHERE scope_kind = ? AND scope_id = ?",
+      ).run(target.id, source.kind, source.id);
+      moved = { facts: Number(facts.changes), documents: Number(documents.changes) };
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
+    this.preparedDocuments.clear();
+    this.chatDocumentCache.clear();
+    this.repairPrivateModes();
+    return moved;
   }
 
   async deleteScope(scope: MemoryScope): Promise<number> {
