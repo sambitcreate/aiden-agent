@@ -219,10 +219,11 @@ shortcut mechanism (`globalShortcut`, like toggle dictation — not the
 hold-to-dictate Global Shortcuts portal) and can be rebound or disabled in
 Settings → Keyboard shortcuts.
 
-Provider inventories may refresh only from the provider services the user has
-configured. Descriptive model metadata uses the bundled release snapshot or a validated
-device-local display cache. The explicit **Update model catalogs** action in
-Settings → Providers → Advanced may refresh that cache; startup and ordinary reads stay offline.
+Provider inventories may refresh only from the provider services the user has configured,
+except the pinned pi.dev model overlay, which Aiden revalidates at launch and then hourly.
+Descriptive model metadata uses the bundled release snapshot or a validated device-local
+display cache. The explicit **Update model catalogs** action in Settings → Providers →
+Advanced may refresh that cache; models.dev, image catalogs, and ordinary reads stay manual-only.
 
 ### Dictation paste
 
