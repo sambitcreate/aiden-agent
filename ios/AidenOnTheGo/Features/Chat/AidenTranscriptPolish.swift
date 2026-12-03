@@ -263,12 +263,13 @@ struct AidenMessageTap: UIGestureRecognizerRepresentable {
 }
 
 /// What VoiceOver hears for a message's footer without tapping for it: the
-/// time it was sent, and how long the turn worked.
+/// time it was sent, and how long the turn worked. A reply whose work folds
+/// into one line (`AidenRunFold`) leaves the time out: the line says it.
 enum AidenMessageFooterAccessibility {
-    static func value(for message: AidenChatMessage) -> String {
+    static func value(for message: AidenChatMessage, includesWorkedFor: Bool = true) -> String {
         [
             AidenMessageTimestamp.accessibilityLabel(for: message.createdAt),
-            AidenTurnElapsed.workedForLabel(for: message),
+            includesWorkedFor ? AidenTurnElapsed.workedForLabel(for: message) : nil,
         ]
         .compactMap { $0 }
         .joined(separator: ", ")
@@ -288,6 +289,8 @@ struct AidenMessageFooter: View {
     let copyText: String?
     var readAloudAction: (() -> Void)?
     var readAloudActive = false
+    /// False under a reply whose fold line already says how long it worked.
+    var showsWorkedFor = true
     /// A tap on the footer, its buttons included, so the transcript's own tap
     /// doesn't hide the footer under the finger. A UIKit recogniser like the
     /// transcript's, so both see the same touch and the buttons still get it.
@@ -298,7 +301,7 @@ struct AidenMessageFooter: View {
             if message.role == .user { Spacer(minLength: 0) }
             Text(AidenMessageTimestamp.label(for: message.createdAt))
                 .accessibilityLabel(AidenMessageTimestamp.accessibilityLabel(for: message.createdAt))
-            if let workedFor = AidenTurnElapsed.workedForLabel(for: message) {
+            if showsWorkedFor, let workedFor = AidenTurnElapsed.workedForLabel(for: message) {
                 Text(verbatim: "·").accessibilityHidden(true)
                 Text(workedFor)
                     .monospacedDigit()

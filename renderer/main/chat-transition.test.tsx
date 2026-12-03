@@ -83,6 +83,7 @@ async function mountRoutedChatPane(
     "pullRequests:list": () => [],
     "pullRequests:pending": () => [],
     "pullRequests:current": () => null,
+    "remote:runtimeLoaded": () => false,
     "remote:getPendingApproval": () => null,
     "remote:getPendingQuestion": () => null,
     "settings:get": () => null,
@@ -145,6 +146,7 @@ test("question countdown stays singular across chat updates and is removed after
   };
   let answers = 0;
   const { queryClient } = await mountRoutedChatPane("chat-a", {
+    "remote:runtimeLoaded": () => true,
     "remote:getPendingQuestion": () => ({ ...prompt }),
     "remote:respondQuestionFromHost": () => {
       answers += 1;
@@ -197,6 +199,46 @@ test("question countdown stays singular across chat updates and is removed after
     });
     await waitFor(() => assert.equal(answers, 2));
     assert.equal(countdowns().length, 0, "Dismissing the question removes its countdown");
+  } finally {
+    cleanup();
+    queryClient.clear();
+  }
+});
+
+test("a chat skips Remote reads until Remote Access is loaded, then shows a pushed phone question", async () => {
+  let remoteReads = 0;
+  const { queryClient } = await mountRoutedChatPane("chat-a", {
+    "remote:runtimeLoaded": () => false,
+    "remote:getPendingApproval": () => {
+      remoteReads += 1;
+      return null;
+    },
+    "remote:getPendingQuestion": () => {
+      remoteReads += 1;
+      return {
+        version: 1,
+        promptId: "question-pushed",
+        streamId: "stream-pushed",
+        toolCallId: "call-pushed",
+        source: "remote",
+        expiresAt: new Date(Date.now() + 180_000).toISOString(),
+        questions: [{
+          header: "Cadence",
+          question: "Which cadence should I use from your phone?",
+          multiSelect: false,
+          options: [{ label: "Weekly", description: "Every Friday." }],
+        }],
+      };
+    },
+  });
+  try {
+    assert.equal(remoteReads, 0, "Opening a chat must not load Remote Access to learn nothing is pending");
+    assert.ok(screen.queryByText("Which cadence should I use from your phone?") === null);
+    await act(async () => {
+      emitBotTestNotification("remote:approval-changed", { chatId: "chat-a" });
+    });
+    await waitFor(() => assert.ok(screen.queryByText("Which cadence should I use from your phone?") !== null));
+    assert.equal(remoteReads, 2, "A Remote push proves Remote is loaded, so the chat reads its approval and question");
   } finally {
     cleanup();
     queryClient.clear();

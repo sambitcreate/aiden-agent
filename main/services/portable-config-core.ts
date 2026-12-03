@@ -5,7 +5,9 @@ import { withoutRetiredMcpServers } from "../../renderer/shared/mcp-retired-serv
 import { parseCustomModelOptions } from "../../renderer/shared/custom-model-options.js";
 import { compactionEngineFrom, parseCompactionModelOverrides } from "../../renderer/shared/compaction.js";
 import { parseDictationDictionary } from "../../renderer/shared/dictation-dictionary.js";
-import { isLocalVoiceIdleUnloadMinutes } from "../../renderer/shared/dictation-preferences.js";
+import { parseDictationVocabulary } from "../../renderer/shared/dictation-vocabulary.js";
+import { DICTATION_LINUX_PASTE_METHODS, isLocalVoiceIdleUnloadMinutes } from "../../renderer/shared/dictation-preferences.js";
+import { DICTATION_HISTORY_AUDIO_POLICIES, DICTATION_HISTORY_RETENTIONS } from "../../renderer/shared/dictation-history.js";
 import { normalizeLanguageIntent } from "../../renderer/shared/voice-language.js";
 import { parseQuickChatDefaultPersistence } from "../../renderer/shared/quick-chat.js";
 // Splits Aiden's persisted configuration into a portable half and a
@@ -862,8 +864,14 @@ export function runtimeSettingsFrom(settings: AppSettings): AppSettings {
   retainKnownValue("telegramRendering", ["rich", "html"]);
   retainKnownValue("telegramVoiceMode", ["hidden", "mirror", "always"]);
   retainKnownValue("dictationActivationMode", ["toggle", "hold", "hybrid"]);
+  retainKnownValue("dictationLinuxPasteMethod", DICTATION_LINUX_PASTE_METHODS);
+  retainKnownValue("dictationHistoryRetention", DICTATION_HISTORY_RETENTIONS);
+  retainKnownValue("dictationHistoryAudio", DICTATION_HISTORY_AUDIO_POLICIES);
   if (settings.dictationDictionary !== undefined) {
     runtime.dictationDictionary = parseDictationDictionary(settings.dictationDictionary);
+  }
+  if (settings.dictationVocabulary !== undefined) {
+    runtime.dictationVocabulary = parseDictationVocabulary(settings.dictationVocabulary);
   }
   if (
     settings.localVoiceIdleUnloadMinutes !== undefined &&

@@ -10,12 +10,13 @@ import XCTest
 
 final class AidenNativeIntegrationTests: XCTestCase {
     @MainActor
-    func testOfflineRecoveryKeepsSwitchingAvailableWhenRetryIsUnsafe() throws {
-        for error in [URLError(.cannotConnectToHost) as Error, AidenServerTrustError.publicKeyPinMismatch] {
+    func testOfflineRecoveryOffersSwitchingOrPairAgainWhenRetryIsUnsafe() throws {
+        let forgotten = try alertServerError(401, code: "authentication_required")
+        for error in [URLError(.cannotConnectToHost) as Error, AidenServerTrustError.publicKeyPinMismatch, forgotten] {
             let coordinator = AidenRemoteCoordinator(installationStore: AidenInstallationStore(keychain: AidenRecoveryMemoryKeychain()))
             let issue = AidenConnectionIssue.classify(error)
             let host = UIHostingController(rootView:
-                AidenConnectionRecoveryView(coordinator: coordinator, issue: issue, switchConnection: {})
+                AidenConnectionRecoveryView(coordinator: coordinator, issue: issue, switchConnection: {}, pairAgain: {})
                     .environment(AidenHapticCenter())
                     .environment(\.colorScheme, .light)
             )
@@ -39,8 +40,12 @@ final class AidenNativeIntegrationTests: XCTestCase {
             let recognition = VNRecognizeTextRequest()
             recognition.recognitionLevel = .accurate
             try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([recognition])
-            let text = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ").lowercased()
-            XCTAssertTrue(text.contains("switch connection"), "\(issue.title): \(text)")
+            let raw = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+            let text = raw.lowercased()
+            // A forgotten device offers one way back, Pair again, so VoiceOver hears no duplicate.
+            XCTAssertEqual(text.contains("switch connection"), !issue.pairAgain, "\(issue.title): \(text)")
+            // The button's capital P: the trust message also says "pair again".
+            XCTAssertEqual(raw.contains("Pair again"), issue.pairAgain, "\(issue.title): \(raw)")
             XCTAssertEqual(text.contains("retry connection"), issue.canRetry, text)
         }
     }
@@ -976,6 +981,10 @@ final class AidenNativeIntegrationTests: XCTestCase {
         let reply = categories.first { $0.identifier == AidenRunAlertCategory.questionReply }!
         XCTAssertTrue(reply.actions.contains { $0 is UNTextInputNotificationAction })
         XCTAssertEqual(categories.count, 4)
+        for category in categories {
+            XCTAssertFalse(category.hiddenPreviewsBodyPlaceholder.isEmpty,
+                           "\(category.identifier) has no copy for hidden previews")
+        }
     }
 
     @MainActor
@@ -1681,6 +1690,18 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertEqual(initial.responseExcerpt, "")
     }
 
+    /// Reply text reaches the Lock Screen only while alerts may show message
+    /// text too: a Live Activity shows even where iOS hides previews.
+    @MainActor
+    func testReplyTextOnLockScreenFollowsShowMessageText() {
+        var prefs = AidenNotificationPreferences()
+        prefs.replyTextOnLockScreen = true
+        let manager = AidenRemoteLiveActivityManager(drivesActivityKit: false, preferences: { prefs })
+        XCTAssertTrue(manager.includesResponseExcerpts)
+        prefs.showMessageText = false
+        XCTAssertFalse(manager.includesResponseExcerpts, "Reply text showed with message text turned off")
+    }
+
     @MainActor
     func testPhysicalActivityKitLifecycleUsesPrivateBoundedStateAndImmediateCleanup() async throws {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
@@ -2080,15 +2101,17 @@ final class AidenNativeIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func testPairingScanWindowRejectsCodesOutsideTheVisibleCutout() {
-        let portrait = CGRect(x: 0, y: 0, width: 360, height: 244)
-        let wider = CGRect(x: 0, y: 0, width: 560, height: 244)
-        XCTAssertTrue(AidenPairingScanWindow.containsCode(center: CGPoint(x: 180, y: 105), in: portrait))
-        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 280, y: 105), in: portrait))
-        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 180, y: 195), in: portrait))
-        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 110, y: 36), in: portrait))
-        XCTAssertTrue(AidenPairingScanWindow.containsCode(center: CGPoint(x: 280, y: 105), in: wider))
-        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 180, y: 105), in: wider))
+    func testPairingScanWindowReadsCodesAnywhereInsideTheRoundedViewfinder() {
+        let square = CGRect(x: 0, y: 0, width: 300, height: 300)
+        XCTAssertTrue(AidenPairingScanWindow.containsCode(center: CGPoint(x: 150, y: 150), in: square))
+        XCTAssertTrue(AidenPairingScanWindow.containsCode(center: CGPoint(x: 150, y: 292), in: square), "near an edge still reads")
+        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 2, y: 2), in: square), "outside the rounded corner")
+        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 150, y: 320), in: square))
+        // A preview laid out wider than tall reads only within the centred square.
+        let wide = CGRect(x: 0, y: 0, width: 360, height: 244)
+        XCTAssertTrue(AidenPairingScanWindow.containsCode(center: CGPoint(x: 180, y: 122), in: wide))
+        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 30, y: 122), in: wide))
+        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 330, y: 122), in: wide))
     }
 
     func testDesktopDownloadLinksPointToWebsiteForMacAndGitHubForLinuxAndServer() {
@@ -2462,13 +2485,14 @@ final class AidenNativeIntegrationTests: XCTestCase {
             navigation.open(queued.route, startsVoice: queued.startsVoice)
         }
 
-        XCTAssertEqual(navigation.inboxPath, [
-            .chat(AidenHostObjectID(instanceId: "laptop", deviceId: device, objectId: "chat_laptop_1")),
-            .machine(instanceId: "laptop"),
-        ])
-        XCTAssertEqual(navigation.botsPath, [
-            .bot(AidenHostObjectID(instanceId: "laptop", deviceId: device, objectId: "bot_fixture_01")),
-        ])
+        // Each conversation opens on its own tab; the machine's page opens over
+        // whichever tab was showing, once.
+        XCTAssertEqual(navigation.chatsPath.first,
+            .chat(AidenHostObjectID(instanceId: "laptop", deviceId: device, objectId: "chat_laptop_1")))
+        XCTAssertEqual(navigation.botsPath.first,
+            .bot(AidenHostObjectID(instanceId: "laptop", deviceId: device, objectId: "bot_fixture_01")))
+        let pages = AidenAppTab.allCases.flatMap { navigation.path(of: $0) }.filter { !$0.isConversation }
+        XCTAssertEqual(pages, [.machine(instanceId: "laptop")])
         XCTAssertEqual(coordinator.defaultInstanceId, "studio")
         XCTAssertNil(coordinator.presentedError)
     }
@@ -2530,7 +2554,7 @@ final class AidenNativeIntegrationTests: XCTestCase {
         for queued in intents.takeRoutes(openableOn: coordinator) {
             navigation.open(queued.route, startsVoice: queued.startsVoice)
         }
-        XCTAssertEqual(navigation.inboxPath, [
+        XCTAssertEqual(navigation.chatsPath, [
             .chat(AidenHostObjectID(instanceId: "studio", deviceId: device, objectId: "chat_new_studio")),
             .chat(AidenHostObjectID(instanceId: "laptop", deviceId: device, objectId: "chat_new_laptop")),
         ])
@@ -2777,7 +2801,7 @@ final class AidenNativeIntegrationTests: XCTestCase {
             navigation.open(queued.route, startsVoice: queued.startsVoice)
         }
 
-        XCTAssertEqual(navigation.inboxPath, [.chat(chat)])
+        XCTAssertEqual(navigation.chatsPath, [.chat(chat)])
         XCTAssertEqual(navigation.chatStartingVoice, chat)
 
         // Saved navigation never carries it: a relaunch must not open the microphone.
@@ -2865,13 +2889,13 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertEqual(intents.routes.map(\.route), [early], "Nothing is mounted to take it yet")
 
         let first = try showShell(coordinator, store: store, intents: intents)
-        await waitUntil { store.load().inboxPath == [early] }
-        XCTAssertEqual(store.load().inboxPath, [early])
+        await waitUntil { store.load().chatsPath == [early] }
+        XCTAssertEqual(store.load().chatsPath, [early], "A page opens over the tab the shell shows first")
         XCTAssertEqual(intents.routes, [])
 
         intents.submit(route: late)
-        await waitUntil { store.load().inboxPath == [early, late] }
-        XCTAssertEqual(store.load().inboxPath, [early, late])
+        await waitUntil { store.load().chatsPath == [early, late] }
+        XCTAssertEqual(store.load().chatsPath, [early, late])
         first.isHidden = true
         first.rootViewController = nil
 
@@ -2882,7 +2906,7 @@ final class AidenNativeIntegrationTests: XCTestCase {
             second.rootViewController = nil
         }
         try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(store.load().inboxPath, [early, late])
+        XCTAssertEqual(store.load().chatsPath, [early, late])
     }
 
     @MainActor

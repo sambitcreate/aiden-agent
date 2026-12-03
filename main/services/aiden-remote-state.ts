@@ -84,6 +84,17 @@ export function isAidenRemotePairedDevice<T extends { type: AidenRemoteDeviceTyp
 ): device is T & { type: AidenRemotePairedDeviceType } {
   return device.type !== "agent";
 }
+
+/**
+ * A paired phone, tablet or computer that is still connected: revoked devices
+ * stay in the document as tombstones (Settings lists them as removed), but
+ * they neither count as paired nor tie this computer to its saved connection.
+ */
+export function isAidenRemoteLivePairedDevice<T extends { type: AidenRemoteDeviceType; revokedAt?: number }>(
+  device: T,
+): device is T & { type: AidenRemotePairedDeviceType } {
+  return isAidenRemotePairedDevice(device) && device.revokedAt === undefined;
+}
 export type AidenRemoteConnectionMode = "lan" | "tailscale" | "both";
 
 interface StoredAidenRemoteDevice {
@@ -315,8 +326,8 @@ function isMobileSimulatorCapability(
 /**
  * Opt-ins negotiated after pairing (`bot:cards`, `bot:activity`,
  * `bot:handoffs`, `bot:plans`, `bot:allowed`, `schedule:cards`, `chat:jobs`, `chat:new-worktree`,
- * `chat:continue-in-new-chat`, `stream:snapshot-reasons`, `chat:agent-slider`): any
- * device type, and never more authority than the device's own grants already
+ * `chat:continue-in-new-chat`, `stream:snapshot-reasons`, `chat:agent-slider`,
+ * `live:voice`): any device type (the router still refuses Live to desktops), and never more authority than the device's own grants already
  * carry.
  */
 function isOptInCapability(

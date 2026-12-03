@@ -331,6 +331,16 @@ extension AidenChatViewModel {
         ownerHostConnection?.workspaces.first { $0.id == chat.workspaceId }
     }
 
+    /// The run-changes card trusts the workspace list's uncommitted count,
+    /// which a run that just settled may have made stale: a tree the list saw
+    /// clean can hold edits now. So the owner's list is read again when a run
+    /// in a folder workspace on a Mac that shares Git ends.
+    func refreshOwnerWorkspacesAfterRun() async {
+        guard !isReadOnlyFixture, chat.botId == nil, ownerWorkspace?.hasFolder == true,
+              ownerServer?.capabilities.contains(.gitRead) == true else { return }
+        try? await ownerHostConnection?.refreshWorkspacesForPoll()
+    }
+
     /// Safe to read from a view's body, unlike `simulatorsClient`.
     var offersSimulators: Bool {
         !isReadOnlyFixture && ownerHostConnection?.isRevoked != true

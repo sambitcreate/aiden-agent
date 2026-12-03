@@ -53,7 +53,7 @@ final class ComposerVoiceInputControllerTests: XCTestCase {
         }
     }
 
-    private final class MockAudioEngineHandle: ComposerVoiceAudioEngineHandle {
+    private final class MockAudioEngineHandle: ComposerVoiceAudioEngineHandle, ComposerVoiceLevelMetering {
         var isRunning = false
         var inputSampleRate: Double = 48_000
         var inputChannelCount: UInt32 = 1
@@ -64,6 +64,14 @@ final class ComposerVoiceInputControllerTests: XCTestCase {
         private(set) var tapRemoveCount = 0
         private(set) var stopAndResetCount = 0
         private(set) var isTapInstalled = false
+        private var levels: AsyncStream<Float>.Continuation?
+
+        func meterLevels(into continuation: AsyncStream<Float>.Continuation) {
+            levels = continuation
+        }
+
+        /// The microphone picks up a sound this loud.
+        func hear(level: Float) { levels?.yield(level) }
 
         func installMacTap(into accumulator: ComposerMacSpeechPCMAccumulator) {
             tapInstallCount += 1
@@ -84,6 +92,8 @@ final class ComposerVoiceInputControllerTests: XCTestCase {
         }
 
         func stopAndReset(removeTap: Bool) {
+            levels?.finish()
+            levels = nil
             stopAndResetCount += 1
             isRunning = false
             if removeTap {
@@ -415,6 +425,42 @@ final class ComposerVoiceInputControllerTests: XCTestCase {
         XCTAssertNil(harness.controller.errorMessage)
         XCTAssertFalse(harness.isCapturing)
         XCTAssertTrue(harness.controller.reducer.resources.isClean)
+    }
+
+    func testTheMeterFollowsTheMicrophoneAndEmptiesWhenTheRecordingEnds() async throws {
+        let harness = Harness(mode: .pairedMac)
+        harness.engine.simulatedMacPCMBuffer = try makeNonEmptyPCMBuffer()
+        await harness.controller.toggle(currentDraft: "", updateDraft: { _ in }, macTranscriber: { _ in "ok" })
+        XCTAssertEqual(harness.controller.audioLevels, [])
+
+        harness.engine.hear(level: 0.2)
+        harness.engine.hear(level: 0.8)
+        try await waitUntil { harness.controller.audioLevels == [0.2, 0.8] }
+
+        harness.controller.stopKeepingTranscript()
+        XCTAssertEqual(harness.controller.audioLevels, [], "A finished recording leaves the meter showing sound")
+        harness.engine.hear(level: 1)
+        await Task.yield()
+        XCTAssertEqual(harness.controller.audioLevels, [], "The meter moved after the recording ended")
+    }
+
+    func testDiscardingARecordingEmptiesTheMeter() async throws {
+        let harness = Harness(mode: .onDevice)
+        await harness.controller.toggle(currentDraft: "", updateDraft: { _ in }, macTranscriber: { _ in "" })
+        harness.engine.hear(level: 0.5)
+        try await waitUntil { harness.controller.audioLevels == [0.5] }
+
+        harness.controller.cancelDiscardingRecording()
+
+        XCTAssertEqual(harness.controller.audioLevels, [])
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(condition())
     }
 
     func testPairedMacEmptyRecordingFailsCleanlyAndLeavesIdle() async {

@@ -97,6 +97,7 @@ import {
 } from "./attachments.js";
 import type { Attachment, Chat, ChatMessage, ChatStartParams } from "./types.js";
 import type { ChatMeta } from "./types.js";
+import type { ChatStartedByV1 } from "../../renderer/shared/chat-started-by.js";
 import type { BotStore } from "./bot-store-core.js";
 import type { BotMutationGate } from "./bot-mutation-gate.js";
 import {
@@ -590,6 +591,19 @@ const VISUAL_ID = /^[A-Za-z0-9._:-]{1,256}$/u;
 
 function projectedVisualTitle(value: string): string {
   return boundedUnicodeScalarPrefix(value.replace(/\s+/gu, " ").trim(), 120).trim() || "Visual";
+}
+
+/**
+ * A cheap pre-check for one visual id: false only when the message cannot
+ * project it (not an assistant message, or no raw html artifact or ui visual
+ * entry carries that id), so the full projection runs on candidates only.
+ */
+function messageMayHoldVisual(message: ChatMessage, visualId: string): boolean {
+  if (message.role !== "assistant") return false;
+  const hasId = (entries: unknown, key: "mediaId" | "id") =>
+    Array.isArray(entries) &&
+    entries.some((entry) => isRecord(entry) && entry[key] === visualId);
+  return hasId(message.htmlArtifacts, "mediaId") || hasId(message.uiVisuals, "id");
 }
 
 function projectMessageVisuals(
@@ -1458,6 +1472,15 @@ export class AidenRemoteChatService {
       durableBotSessions?: () => boolean;
       botTurnAuthorityPreflight?: AidenRemoteBotTurnAuthorityPreflight;
       /**
+       * The Bot capability audience a paired device's Bot-chat turn is
+       * admitted under, for the turn preflight and the generation run. The
+       * host's `retainedBotChatAuthorizer` applies the same mapping to writes.
+       * Omitted, each device is its own audience (the desktop). `aiden serve`
+       * maps every device to its owner audience, whose access notice is
+       * acknowledged on the host: paired devices have no route to acknowledge it.
+       */
+      botAudience?: (deviceId: string) => string;
+      /**
        * Whether the person paused this Bot (plan §7). A paused Bot's chat
        * refuses turns; a throw (an unreadable pause record) refuses too.
        */
@@ -1506,6 +1529,12 @@ export class AidenRemoteChatService {
        * the app's own limits (Phase 5 review).
        */
       deviceIsOutsideApp?: (deviceId: string) => Promise<boolean>;
+      /**
+       * The Bot whose own conversation `chatId` is, or undefined for any other
+       * chat. A chat started under a Bot conversation's `chat:` audience
+       * records that Bot as what started it (docs/plans/bots-start-chats-plan.md).
+       */
+      botOfChat?: (chatId: string) => Promise<string | undefined>;
       /**
        * Why a workspace's turns are refused when its folder (or its managed
        * worktree's checkout) was moved or deleted, so a paired device hears
@@ -1772,6 +1801,17 @@ export class AidenRemoteChatService {
         ),
       };
     });
+  }
+
+  /**
+   * Whether this host lists and runs chat skills (`chat-skills-v1`,
+   * `skills:invoke`): it needs the catalog, the invocation resolver and the
+   * device grant lookup. `aiden serve` has no skill registry and wires none.
+   */
+  get supportsSkills(): boolean {
+    return this.options.skillCatalog !== undefined &&
+      this.options.resolveSkillInvocation !== undefined &&
+      this.options.deviceSupportsSkillInvocation !== undefined;
   }
 
   /** Whether this host can record read markers for `POST /chats/{chatId}/read`. */
@@ -2067,6 +2107,11 @@ export class AidenRemoteChatService {
     };
   }
 
+  /** The Bot capability audience a device's Bot-chat turns are admitted under. */
+  private botAudienceFor(deviceId: string): string {
+    return this.options.botAudience?.(deviceId) ?? deviceId;
+  }
+
   /**
    * Consult the main-owned Bot policy authority without exposing policy
    * details to the transport. Missing, throwing, or non-true authority is a
@@ -2255,9 +2300,14 @@ export class AidenRemoteChatService {
             try {
               const reportAnalytics =
                 !isChatAudience(deviceId) && (await this.options.deviceReportsAnalytics?.(deviceId)) !== false;
-              // A chat a lead chat starts records its lead, once, at creation.
+              // A chat a lead chat (or a Bot's conversation) starts records its lead, once, at creation.
               const lead = chatAudienceLead(deviceId);
-              const startedBy = lead ? { version: 1 as const, kind: "chat" as const, chatId: lead, at: Date.now() } : undefined;
+              const leadBot = lead ? await this.options.botOfChat?.(lead) : undefined;
+              const startedBy: ChatStartedByV1 | undefined = !lead
+                ? undefined
+                : leadBot
+                  ? { version: 1, kind: "bot", botId: leadBot, chatId: lead, at: Date.now() }
+                  : { version: 1, kind: "chat", chatId: lead, at: Date.now() };
               return await this.options.application.create(
                 {
                   workspaceId,
@@ -2466,6 +2516,7 @@ export class AidenRemoteChatService {
     const chat = await this.chat(chatId);
     const unavailable = () => new AidenRemoteServiceError("not_found", "This visual is unavailable.", 404);
     for (const message of chat.messages) {
+      if (!messageMayHoldVisual(message, visualId)) continue;
       const projected = projectMessageVisuals(message, projectMessageAttachments(message))
         .find((visual) => visual.id === visualId);
       if (!projected) continue;
@@ -2885,7 +2936,7 @@ export class AidenRemoteChatService {
               throw new Error("Bot turn authority is unavailable.");
             }
             const preflightResult = await preflight({
-              audienceId: deviceId,
+              audienceId: this.botAudienceFor(deviceId),
               botId: authoritative.botId,
               chatId: authoritative.id,
               providerId: selection.providerId,
@@ -2940,7 +2991,7 @@ export class AidenRemoteChatService {
             providerId: selection.providerId,
             model: selection.modelId,
             thinkingLevel: turnThinkingLevel,
-            ...(authoritative.botId ? { botAudienceId: deviceId } : {}),
+            ...(authoritative.botId ? { botAudienceId: this.botAudienceFor(deviceId) } : {}),
             ...(inlineVisuals ? { inlineVisuals } : {}),
             // A lead chat's started chat asks on the desktop card, which always reads questions.
             ...(isChatAudience(deviceId) || (await this.options.deviceSupportsQuestionPrompts?.(deviceId)) === true

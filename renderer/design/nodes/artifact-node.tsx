@@ -34,7 +34,14 @@ export function ArtifactNode({ id, data, selected }: NodeProps<DesignNode>) {
   const src = loaded && loaded.mediaId === frame.mediaId ? loaded.src : null;
   const version = mediaVersion(frame.mediaId);
   const contentRef = React.useRef<HTMLDivElement | null>(null);
-  const retiring = useRetiringFrame({ frameId: id, version, live, showing: src !== null, content: contentRef });
+  const retiring = useRetiringFrame({
+    frameId: id,
+    version,
+    live,
+    canvasVisible: canvas.visible,
+    showing: src !== null,
+    content: contentRef,
+  });
   const { snapshot } = useFrameSnapshot(id, version);
   const wanted = (live || retiring) && frame.mediaId !== undefined;
   const dark = frame.dark === true;
