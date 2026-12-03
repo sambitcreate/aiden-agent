@@ -76,7 +76,7 @@ struct AidenComposerView: View {
         .task {
             await model.startVoiceForLaunch(if: autoStartVoice) { await toggleVoice() }
         }
-        .task(id: model.canSend) { model.sendForLaunch() }
+        .task(id: model.isReadyForLaunchSend) { model.sendForLaunch() }
     }
 
     private var config: AidenComposerConfig {

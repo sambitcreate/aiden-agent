@@ -14,6 +14,7 @@ import { designGrants } from "./design-canvas/grants-main.js";
 import { closeWorkspaceFollowThrough } from "./follow-through/follow-through-main.js";
 import { workspaceMutationGate } from "./workspace-mutation-gate.js";
 import { workspaceOperationRegistry } from "./workspace-operation-registry.js";
+import { workspaceFolderMissing } from "./workspace-folder-presence.js";
 import {
   createWorkspaceApplicationService,
   defaultWorkspaceId,
@@ -58,6 +59,16 @@ export const workspaceApplicationService = createWorkspaceApplicationService({
     chatIdsIn: async (workspaceId) =>
       (await chatStore.list()).filter((chat) => chat.workspaceId === workspaceId).map((chat) => chat.id),
     trash: (folderPath) => shell.trashItem(folderPath),
+  },
+  folderMissing: (workspace) => workspaceFolderMissing(workspace),
+  beginFolderMemoryMove: async (workspaceId, previousFolderPath, nextFolderPath) => {
+    const { beginFolderMemoryMove } = await import("./folder-memory-moves-main.js");
+    return beginFolderMemoryMove(workspaceId, previousFolderPath, nextFolderPath);
+  },
+  afterFolderChanged: async (workspace) => {
+    // Imported late: the chat service is built on this one.
+    const { chatApplicationService } = await import("./chat-application-service-main.js");
+    await chatApplicationService.workspaceFolderChanged(workspace);
   },
   createId: defaultWorkspaceId,
   now: Date.now,

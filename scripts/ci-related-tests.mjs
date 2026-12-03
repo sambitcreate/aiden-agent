@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { E2E_SHARD_COUNT, FILE_SECONDS } from "./ci-e2e-shards.mjs";
 import { DEFAULT_SPEC_SECONDS, specWeight } from "./ci-e2e-timings.mjs";
+import { isSafeDocumentationPath } from "./ci-changes.mjs";
 import { PROJECT_ROOT } from "./ci-test-registry.mjs";
 
 export const MACOS_E2E_SHARD_BUDGET_SECONDS = 900;
@@ -1014,13 +1015,23 @@ export function isDarwinDivergentE2ESpec(specFile, { readFile } = {}) {
   return false;
 }
 
+// Prose documents (docs/*.md, README.md and the like) feed no import graph.
+// ci-changes.mjs already keeps the documents a test or package reads
+// (AGENTS.md, docs/design-guide.md, THIRD_PARTY_NOTICES.md) out of this set,
+// so dropping the rest keeps a doc edit beside code from forcing full suites.
+// A docs-only list keeps the old fallback.
+function withoutSafeDocumentation(changed) {
+  const kept = changed.filter((file) => !isSafeDocumentationPath(file));
+  return kept.length > 0 ? kept : changed;
+}
+
 export function selectRelatedUnitFiles({
   changedPaths,
   testFiles,
   sourceFiles,
   readFile,
 } = {}) {
-  const changed = [...new Set((changedPaths ?? []).map(posix))];
+  const changed = withoutSafeDocumentation([...new Set((changedPaths ?? []).map(posix))]);
   const tests = [...new Set((testFiles ?? []).map(posix))];
   if (changed.length === 0) return { mode: "all", reason: "invalid-path-list", files: tests };
   if (changed.some((file) => requiresFullUnit(file))) {
@@ -1060,7 +1071,7 @@ export function selectRelatedE2ESpecs({
   readFile,
   map = readE2ESpecMap(),
 } = {}) {
-  const changed = [...new Set((changedPaths ?? []).map(posix))];
+  const changed = withoutSafeDocumentation([...new Set((changedPaths ?? []).map(posix))]);
   const discovered = [...new Set((specs ?? []).map(posix))];
   validateE2ESpecMap(discovered, map);
   const hostOnly = new Set(map.hostOnly ?? []);
@@ -1083,6 +1094,9 @@ export function selectRelatedE2ESpecs({
       if (!hostOnly.has(spec) && runnable.includes(spec)) selected.add(spec);
       continue;
     }
+    // Unit tests are not in the E2E graph and no spec runs them; the unit
+    // selection already covers them.
+    if (TEST_FILE.test(file)) continue;
     if ((importers.get(file)?.length ?? 0) >= E2E_HIGH_FANOUT_IMPORTERS) {
       return { mode: "all", reason: "high-fanout", specs: runnable };
     }
@@ -1129,7 +1143,7 @@ export function selectRelatedCli({
   sourceFiles,
   readFile,
 } = {}) {
-  const changed = [...new Set((changedPaths ?? []).map(posix))];
+  const changed = withoutSafeDocumentation([...new Set((changedPaths ?? []).map(posix))]);
   const tests = [...new Set((testFiles ?? []).map(posix))];
   if (changed.length === 0) return { run: true, reason: "invalid-path-list" };
   if (changed.some((file) => requiresFullUnit(file))) {

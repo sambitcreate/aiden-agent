@@ -579,6 +579,8 @@ export interface RunTaintMessage {
   content: string;
   notice?: unknown;
   fromLeadChat?: true;
+  /** Elements grabbed from a web page: their text, attributes and thumbnail are the page's words. */
+  grabbedElements?: readonly unknown[];
 }
 
 /**
@@ -604,6 +606,8 @@ function noticeField(notice: unknown, field: "source" | "outside"): unknown {
  */
 export function messageBringsOutsideContent(message: RunTaintMessage): boolean {
   if (message.role !== "user") return false;
+  // A grabbed element quotes the page it came from, which the person did not write.
+  if (Array.isArray(message.grabbedElements) && message.grabbedElements.length > 0) return true;
   const source = noticeField(message.notice, "source");
   if (typeof source === "string" && OUTSIDE_NOTICE_SOURCES.has(source)) return true;
   if (noticeField(message.notice, "outside") === true) return true;

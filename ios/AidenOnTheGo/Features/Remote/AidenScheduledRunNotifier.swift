@@ -794,11 +794,22 @@ enum AidenRunAlertCategory {
             textInputButtonTitle: String(localized: "Send"),
             textInputPlaceholder: String(localized: "Your answer")
         )
+        // With iOS Show Previews off, the hidden body reads as fixed copy
+        // rather than the approval summary or question.
+        func category(_ identifier: String, _ actions: [UNNotificationAction]) -> UNNotificationCategory {
+            UNNotificationCategory(
+                identifier: identifier,
+                actions: actions,
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: String(localized: "Aiden needs you"),
+                options: []
+            )
+        }
         return [
-            UNNotificationCategory(identifier: approval, actions: [approve, deny, open], intentIdentifiers: []),
-            UNNotificationCategory(identifier: approvalDenyOnly, actions: [deny, open], intentIdentifiers: []),
-            UNNotificationCategory(identifier: questionReply, actions: [reply, open], intentIdentifiers: []),
-            UNNotificationCategory(identifier: question, actions: [open], intentIdentifiers: []),
+            category(approval, [approve, deny, open]),
+            category(approvalDenyOnly, [deny, open]),
+            category(questionReply, [reply, open]),
+            category(question, [open]),
         ]
     }
 }
