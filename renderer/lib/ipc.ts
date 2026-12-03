@@ -2145,6 +2145,9 @@ export const botsApi = {
     list: (botId: string) => invoke<import("./types").WorkspaceFileIndex>("bots:files:list", botId),
     read: (botId: string, path: string) =>
       invoke<import("./types").WorkspaceFileDocument>("bots:files:read", botId, path),
+    readImage: (botId: string, path: string) =>
+      invoke<import("./types").WorkspaceImageDocument>("bots:files:readImage", botId, path),
+    reveal: (botId: string, path: string) => invoke<void>("bots:files:reveal", botId, path),
   },
   /** Connect on a connect card for an app already connected in Aiden: the app joins this Bot's Custom access. */
   grantConnection: (botId: string, pluginId: string) =>

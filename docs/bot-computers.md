@@ -16,7 +16,7 @@ seeing and taking over a Bot's computer, and the tools a Bot uses inside it.
   Computers & VMs → Bot computers explains why and offers nothing to set up.
 - **Not on Intel Macs or Linux.** The `botComputers` platform capability
   (`main/services/host-platform-capabilities.ts`) is true only on darwin with
-  arm64. Elsewhere the Settings page, its search entry and the Bot Advanced tab's
+  arm64. Elsewhere the Settings page, its search entry and the Bot Settings tab's
   Computer section do not appear, the `botComputers:*` IPC handlers are not
   registered, and no Lume code runs. Computer Use, which controls the person's
   own Mac, is separate and keeps its own availability.
@@ -46,7 +46,7 @@ seeing and taking over a Bot's computer, and the tools a Bot uses inside it.
    screen, shown in Settings (or choose **Skip**; see "Guest driver lane"),
    and shuts the base down. The restore image is deleted once the base is
    ready.
-4. **Give a Bot a computer.** In the Bot's Advanced tab, **Computer → Give a
+4. **Give a Bot a computer.** In the Bot's Settings tab, **Computer → Give a
    computer** makes the Bot its own copy of the base (`aiden-bot-<id>`). It
    stays off until it is needed, and stops again when idle.
 
@@ -128,8 +128,8 @@ Bot computer that was interrupted while it was being made is marked for
   start (no such computer, one still being made, or macOS's limit). A computer
   that comes up even later is turned off by its next start (which then fails
   once) or at Aiden's next launch. If Lume can't turn it off, it stays shown as
-  running, keeps its place and has no screen to use: its Computer tab says it
-  isn't running. Its idle timer, Stop in the Bot's Advanced tab, Pause or quit tries
+  running, keeps its place and has no screen to use: its Computer view says it
+  isn't running. Its idle timer, Stop in the Bot's Settings tab, Pause or quit tries
   again, and the Bot's next computer call turns it off before starting it
   afresh. Until one of them works, a start that needs its place (that Bot's,
   or another Bot's at the limit) fails with "Aiden couldn't stop Ada's
@@ -140,23 +140,24 @@ Bot computer that was interrupted while it was being made is marked for
   interrupted ones for Reset. It never stops a computer this launch is already
   starting or using, or the base while Set up builds it. A Mac that never chose
   Set up runs no Lume at startup.
-- **Shared starts:** when a Bot's tool call, a routine and the Computer tab all
-  need the same computer while it starts, they share one start. Closing the tab
-  gives up only the tab's wait; the start stops only when nobody needs it.
+- **Shared starts:** when a Bot's tool call, a routine and the Computer view all
+  need the same computer while it starts, they share one start. Closing the view
+  gives up only the view's wait; the start stops only when nobody needs it.
 - **Guests are macOS only.**
 
 ## Seeing and taking over
 
-While a Bot has a computer, its chat's Bot panel has a **Computer** tab. The
-tab never appears where Bot computers are unavailable (Intel Macs and Linux),
-and it goes away when the computer is removed.
+While a Bot has a computer, its chat's Bot panel shows a **Computer** card in
+Activity that opens the **Computer** view. The card and view never appear where
+Bot computers are unavailable (Intel Macs and Linux), and they go away when the
+computer is removed.
 
-- **Opening the tab.** Switching to Computer starts a stopped computer and
-  shows "Starting Ada's computer…" until its screen appears. A Computer tab
+- **Opening the view.** Clicking the Computer card starts a stopped computer and
+  shows "Starting Ada's computer…" until its screen appears. A Computer view
   that was open when Aiden last quit shows **Start** instead, so launching
   Aiden never starts a computer. A computer that is waiting for a place,
-  stopping, or was interrupted while it was being made says so in the tab.
-- **The screen.** The tab shows the computer's screen live, with the Bot's
+  stopping, or was interrupted while it was being made says so in the view.
+- **The screen.** The view shows the computer's screen live, with the Bot's
   avatar where it last pointed and a line saying what the Bot is doing. Frames
   are JPEG, at most about 10 a second and at most 2,560 pixels wide. A computer
   someone is watching counts as in use, so it is not stopped for being idle or
@@ -196,7 +197,7 @@ and it goes away when the computer is removed.
   Simulator's player; **Dock** (or Escape anywhere but the screen) puts it back
   in the tab.
 - **Only on this Mac.** The screen reaches the tab through a viewer that
-  listens on `127.0.0.1` only, from the first time a Computer tab asks for it,
+  listens on `127.0.0.1` only, from the first time a Computer view asks for it,
   behind short-lived grants like the Simulator viewer's. The screen-sharing
   password never leaves Aiden's main process, and the screen is not offered to
   Aiden Remote.
@@ -251,7 +252,7 @@ the screen keeps working.
 
 ## Removal
 
-- **Remove** in a Bot's Advanced tab stops and deletes that Bot's computer. Files in
+- **Remove** in a Bot's Settings tab stops and deletes that Bot's computer. Files in
   the Bot's `Computer` folder stay, and you can give the Bot a new computer
   later.
 - **Reset** deletes the Bot's computer and makes a fresh copy of the current
@@ -308,7 +309,7 @@ marked assumed until they are recorded on an Apple-silicon Mac:
 
 - **Offered when.** A Bot gets its computer's tools when its access includes
   **Bot computer** (Full access includes it once Bot computers are set up) and
-  it has been given a computer in its Advanced tab. Neither is offered on Linux or
+  it has been given a computer in its Settings tab. Neither is offered on Linux or
   Intel Macs, or to a Bot without a computer of its own. The `computer` tool is
   separate from `computer_use`: Computer Use drives the person's Mac, while
   `computer` drives only the Bot's own virtual machine.
@@ -358,7 +359,7 @@ marked assumed until they are recorded on an Apple-silicon Mac:
   no longer places a click.
 - **Shared folder.** `<botHome>/Computer` is shared read-write into the
   computer at `/Volumes/My Shared Files`, which `~/Shared` links to. It is the
-  one way files move between the computer and the Bot's Files panel.
+  one way files move between the computer and the Bot's Library tab.
 - **Rules.** Inside its own computer the Bot's baseline is allowed: nothing asks
   per click, because the virtual machine is the boundary. Rules still apply:
   purchase, communicate, publish and delete ask, credentials and money hand
@@ -430,7 +431,7 @@ skipped, everything above applies unchanged.
   and **Skip**. Choose Open System Settings on each prompt in the base (or go
   to Privacy & Security) and turn on cua-driver for both. The screen is lent
   only while setup waits, through the same loopback-only viewer as the Computer
-  tab. Aiden checks every few seconds for up to 30 minutes, then restarts the
+  view. Aiden checks every few seconds for up to 30 minutes, then restarts the
   driver and probes it (a list of apps and a screenshot). Only a passing probe
   turns element control on.
 - **Skip or failure keeps the screen lane.** Skipping, running out of time, a
@@ -484,7 +485,7 @@ Bot computers on this Mac, a computer given to the Bot, and an attended turn.
   before anything shows on its screen, stops the guest driver (removing its
   "enabled" file, ending every process signed as `cua-driver` that runs then,
   including a copy the Bot made, and removing the stopped driver's socket),
-  opens the site in Safari there, and brings the Computer tab forward. If any
+  opens the site in Safari there, and brings the Computer view forward. If any
   of that fails, nothing opens and the Bot gets its computer back.
 - **While you sign in.** The Bot's `computer` and `computer_shell` calls wait
   and capture nothing, as for any Take over, so none of its tools shows the
@@ -519,7 +520,7 @@ Bot computers on this Mac, a computer given to the Bot, and an attended turn.
   from the phone brings the Bot's chat forward on the Mac and opens the page
   on the Bot's computer there, with the person in control. Once the Mac's
   window sees the person holding the computer for that card, its panel shows
-  the Computer tab, once per card and without moving keyboard focus. A Bot's
+  the Computer view, once per card and without moving keyboard focus. A Bot's
   `hand_off` step on its computer (`where: "computer"`) is revealed the same
   way. No new remote fields are involved.
 - **Confirming on a Mac.** Open from the card takes the computer over, Safari

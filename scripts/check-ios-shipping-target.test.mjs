@@ -1231,3 +1231,93 @@ test("workspace revision conflicts retain a visible reload action", async () => 
   assert.ok(reloadCondition, "revision conflicts must offer a reload action");
   assert.ok(conflictMessage.includes(reloadCondition), "the reload condition must match the actual conflict message");
 });
+
+test("generated iOS Custom SF Symbols and Android VectorDrawables stay in sync with assets/mobile-nav-icons/", async () => {
+  const canonicalDir = fileURLToPath(new URL("../assets/mobile-nav-icons/", import.meta.url));
+  const androidDrawableDir = fileURLToPath(
+    new URL("../android/app/src/main/res/drawable/", import.meta.url),
+  );
+  const specs = [
+    { slug: "inbox-outlined", ios: "AidenTabInbox", android: "ic_nav_inbox_outlined" },
+    { slug: "inbox-filled", ios: "AidenTabInbox.fill", android: "ic_nav_inbox_filled" },
+    { slug: "bots-outlined", ios: "AidenTabBots", android: "ic_nav_bots_outlined" },
+    { slug: "bots-filled", ios: "AidenTabBots.fill", android: "ic_nav_bots_filled" },
+    { slug: "bots-slash-outlined", ios: "AidenTabBots.slash", android: null },
+    { slug: "workspaces-outlined", ios: "AidenTabWorkspaces", android: "ic_nav_workspaces_outlined" },
+    { slug: "workspaces-filled", ios: "AidenTabWorkspaces.fill", android: "ic_nav_workspaces_filled" },
+  ];
+
+  const extractAttrValues = (xml, attrName) =>
+    Array.from(xml.matchAll(new RegExp(`${attrName}="([^"]+)"`, "gu")), (m) => m[1].trim());
+
+  const canonicalSlugs = (await readdir(canonicalDir))
+    .filter((name) => name.endsWith(".svg"))
+    .map((name) => name.replace(/\.svg$/u, ""))
+    .sort();
+  assert.deepEqual(canonicalSlugs, specs.map((s) => s.slug).sort());
+
+  const actualSymbolSets = (await readdir(iosAssetCatalogDirectory))
+    .filter((name) => name.startsWith("AidenTab") && name.endsWith(".symbolset"))
+    .map((name) => name.replace(/\.symbolset$/u, ""))
+    .sort();
+  assert.deepEqual(actualSymbolSets, specs.map((s) => s.ios).sort());
+
+  const actualAndroidDrawables = (await readdir(androidDrawableDir))
+    .filter((name) => name.startsWith("ic_nav_") && name.endsWith(".xml"))
+    .map((name) => name.replace(/\.xml$/u, ""))
+    .sort();
+  assert.deepEqual(
+    actualAndroidDrawables,
+    specs.map((s) => s.android).filter(Boolean).sort(),
+  );
+
+  await Promise.all(
+    specs.map(async ({ slug, ios, android }) => {
+      const canonicalSvg = await readFile(`${canonicalDir}${slug}.svg`, "utf8");
+      const canonicalPathElements = Array.from(canonicalSvg.matchAll(/<path\b[^>]*>/gu), (m) => m[0]);
+      const canonicalPaths = extractAttrValues(canonicalSvg, "\\bd");
+      assert.ok(canonicalPaths.length > 0, `${slug}.svg must define at least one path`);
+
+      const symbolDir = `${iosAssetCatalogDirectory}${ios}.symbolset/`;
+      const [contentsRaw, iosSvg] = await Promise.all([
+        readFile(`${symbolDir}Contents.json`, "utf8"),
+        readFile(`${symbolDir}${ios}.svg`, "utf8"),
+      ]);
+      const contents = JSON.parse(contentsRaw);
+      assert.equal(contents.symbols?.[0]?.filename, `${ios}.svg`);
+      for (const layer of ["Ultralight-S", "Regular-M", "Black-L"]) {
+        const layerMatch = iosSvg.match(new RegExp(`<g id="${layer}"[^>]*>([\\s\\S]*?)</g>`, "u"));
+        assert.ok(layerMatch, `${ios}.svg missing ${layer} layer`);
+        assert.doesNotMatch(
+          layerMatch[1],
+          /\bstroke="/u,
+          `${ios}.svg (${layer}) must expand strokes to filled outlines because CoreSVG ignores stroke in custom SF Symbols`,
+        );
+        const layerPaths = extractAttrValues(layerMatch[1], "\\bd");
+        assert.equal(
+          layerPaths.length,
+          canonicalPaths.length,
+          `${ios}.svg (${layer}) path count diverged from ${slug}.svg`,
+        );
+        canonicalPathElements.forEach((el, index) => {
+          if (!/\bstroke="/u.test(el)) {
+            assert.equal(
+              layerPaths[index],
+              canonicalPaths[index],
+              `${ios}.svg (${layer}) filled path #${index} diverged from ${slug}.svg`,
+            );
+          }
+        });
+      }
+
+      if (android) {
+        const androidXml = await readFile(`${androidDrawableDir}${android}.xml`, "utf8");
+        assert.deepEqual(
+          extractAttrValues(androidXml, "android:pathData"),
+          canonicalPaths,
+          `${android}.xml path geometry diverged from ${slug}.svg`,
+        );
+      }
+    }),
+  );
+});
