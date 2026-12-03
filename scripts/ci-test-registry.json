@@ -398,6 +398,7 @@
         "scripts/check-aiden-rules.test.mjs",
         "scripts/eslint-config.test.mjs",
         "tests/e2e/axe-gate.test.ts",
+        "tests/e2e/electron-evaluate.test.ts",
         "main/services/generation-delta-coalescer.test.ts",
         "main/services/bot-connection-dismissals.test.ts",
         "main/services/bot-connection-setup-core.test.ts",
