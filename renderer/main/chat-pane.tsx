@@ -234,7 +234,7 @@ import {
   consumePendingChatHandoff,
   subscribePendingChatHandoff,
 } from "../lib/chat-handoff-bridge";
-import { isNoWorkspace, noWorkspaceHome } from "../lib/no-workspace";
+import { isNoWorkspace, NO_WORKSPACE_LABEL, noWorkspaceHome } from "../lib/no-workspace";
 import { continueInWorkspaceChoices } from "../lib/new-chat-workspaces";
 import { noWorkspaceFolderForFirstSend } from "../lib/no-workspace-send";
 import {
@@ -500,6 +500,35 @@ export function ChatPane({ chatId }: { chatId: string }) {
         void qc.invalidateQueries({ queryKey: queryKeys.workspaceFolderPresence(workspaceId) });
       } finally {
         setRestoringWorktree(false);
+      }
+    },
+    [qc],
+  );
+  // Change folder: point the workspace whose folder is missing at another one,
+  // chosen in the system folder picker. Every chat in the workspace follows.
+  const [changingMissingFolder, setChangingMissingFolder] = React.useState(false);
+  const changeMissingFolder = React.useCallback(
+    async (workspaceId: string) => {
+      setChangingMissingFolder(true);
+      try {
+        const saved = await workspacesApi.changeMissingFolder(workspaceId);
+        if (!saved) return;
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: queryKeys.workspaces }),
+          qc.invalidateQueries({ queryKey: queryKeys.workspaceFolderPresence(workspaceId) }),
+          qc.invalidateQueries({ queryKey: queryKeys.git(workspaceId) }),
+          qc.invalidateQueries({ queryKey: queryKeys.gitReview(workspaceId) }),
+          qc.invalidateQueries({ queryKey: queryKeys.gitBranches(workspaceId) }),
+          qc.invalidateQueries({ queryKey: queryKeys.gitPushCapability(workspaceId) }),
+          qc.invalidateQueries({ queryKey: queryKeys.skillCatalog(workspaceId) }),
+          qc.invalidateQueries({ queryKey: queryKeys.workspaceFileIndex(workspaceId) }),
+        ]);
+        toast.success(`${saved.name} now uses the folder you chose. You can send again.`);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "The folder could not be changed.");
+        void qc.invalidateQueries({ queryKey: queryKeys.workspaceFolderPresence(workspaceId) });
+      } finally {
+        setChangingMissingFolder(false);
       }
     },
     [qc],
@@ -3663,14 +3692,14 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const [promotingEphemeral, setPromotingEphemeral] = React.useState(false);
   const attachWorkspaceBlockedReason = React.useMemo(() => {
     if (documentAppendReconciliationRequired) {
-      return "Reload Aiden before attaching to a workspace.";
+      return "Reload Aiden before moving this chat.";
     }
     if (workspaceChangeBusy) return workspaceChangeBusy;
     if (environmentPanel.editorState.saving) {
-      return "Wait for the open file to finish saving before attaching to a workspace.";
+      return "Wait for the open file to finish saving before moving this chat.";
     }
     if (environmentPanel.editorState.dirty) {
-      return "Save or discard the open file's edits before attaching to a workspace.";
+      return "Save or discard the open file's edits before moving this chat.";
     }
     return null;
   }, [
@@ -3679,8 +3708,17 @@ export function ChatPane({ chatId }: { chatId: string }) {
     environmentPanel.editorState.saving,
     workspaceChangeBusy,
   ]);
+  // A saved, ordinary chat can move with its history: a No workspace or
+  // temporary chat attaches to a project, any other moves to another
+  // workspace or No workspace. Bot, Assistant and feature-owned chats stay put.
   const canAttachChatToWorkspace =
-    !isNewChat && Boolean(chat.data) && effectiveWorkspace?.noWorkspace === true;
+    !isNewChat &&
+    Boolean(chat.data) &&
+    !chat.data?.botId &&
+    chat.data?.owner === undefined &&
+    effectiveWorkspace !== undefined &&
+    effectiveWorkspaceId !== ASSISTANT_WORKSPACE_ID;
+  useCommandHandler("chat.moveToWorkspace", () => setAttachDialogOpen(true), canAttachChatToWorkspace && !attachWorkspaceBlockedReason);
   const promoteEphemeralChat = React.useCallback(async () => {
     if (promotingEphemeral) return;
     setPromotingEphemeral(true);
@@ -4784,6 +4822,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
                 continuing={continuingInNewChat}
                 continueChoices={continueChoices}
                 onContinueIn={(workspaceId) => void continueInNewChat(workspaceId)}
+                changingFolder={changingMissingFolder}
+                onChangeFolder={() => void changeMissingFolder(missingWorkspaceFolder.id)}
+                onMoveChat={
+                  canAttachChatToWorkspace && !attachWorkspaceBlockedReason ? () => setAttachDialogOpen(true) : undefined
+                }
                 onCheckAgain={() => void folderPresenceQuery.refetch()}
                 onRestore={() => void restoreDeletedWorktree(missingWorkspaceFolder.id)}
                 onNewChatInMain={newChatActions ? () => {
@@ -5239,6 +5282,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
         onOpenChange={setAttachDialogOpen}
         chatId={chatId}
         workspaces={workspaces}
+        {...(effectiveWorkspace ? { sourceWorkspace: effectiveWorkspace } : {})}
         beforeAttach={() => {
           if (attachWorkspaceBlockedReason) throw new Error(attachWorkspaceBlockedReason);
         }}
@@ -5249,26 +5293,34 @@ export function ChatPane({ chatId }: { chatId: string }) {
           });
         }}
         onAttached={async (result, targetWorkspace) => {
-          effectiveWorkspaceIdRef.current = targetWorkspace.id;
+          // A move to No workspace lands in a fresh hidden workspace main just made.
+          const targetWorkspaceId = persistedChatWorkspaceId(result.chat.workspaceId);
+          const moved = effectiveWorkspace !== undefined && effectiveWorkspace.noWorkspace !== true;
+          effectiveWorkspaceIdRef.current = targetWorkspaceId;
+          // The workspace list must hold a new hidden record before the chat
+          // names it. Otherwise the pane briefly finds no workspace for the
+          // chat: it closes the terminal and tool panels, and the selection
+          // bounces through the first workspace (saving it as the last used).
+          await qc.invalidateQueries({ queryKey: queryKeys.workspaces });
           await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
           qc.setQueryData(queryKeys.chat(chatId), result.chat);
-          selectWorkspace(targetWorkspace.id);
+          selectWorkspace(targetWorkspaceId);
           await Promise.all([
             qc.invalidateQueries({ queryKey: queryKeys.chats }),
-            qc.invalidateQueries({ queryKey: queryKeys.workspaces }),
-            qc.invalidateQueries({ queryKey: queryKeys.git(targetWorkspace.id) }),
-            qc.invalidateQueries({ queryKey: queryKeys.gitReview(targetWorkspace.id) }),
-            qc.invalidateQueries({ queryKey: queryKeys.gitBranches(targetWorkspace.id) }),
-            qc.invalidateQueries({ queryKey: queryKeys.gitPushCapability(targetWorkspace.id) }),
-            qc.invalidateQueries({ queryKey: queryKeys.skillCatalog(targetWorkspace.id) }),
-            qc.invalidateQueries({ queryKey: queryKeys.workspaceFileIndex(targetWorkspace.id) }),
-            qc.invalidateQueries({ queryKey: queryKeys.workspaceFolderPresence(targetWorkspace.id) }),
+            qc.invalidateQueries({ queryKey: queryKeys.git(targetWorkspaceId) }),
+            qc.invalidateQueries({ queryKey: queryKeys.gitReview(targetWorkspaceId) }),
+            qc.invalidateQueries({ queryKey: queryKeys.gitBranches(targetWorkspaceId) }),
+            qc.invalidateQueries({ queryKey: queryKeys.gitPushCapability(targetWorkspaceId) }),
+            qc.invalidateQueries({ queryKey: queryKeys.skillCatalog(targetWorkspaceId) }),
+            qc.invalidateQueries({ queryKey: queryKeys.workspaceFileIndex(targetWorkspaceId) }),
+            qc.invalidateQueries({ queryKey: queryKeys.workspaceFolderPresence(targetWorkspaceId) }),
           ]);
           const suffix =
             result.copiedPaths.length > 0
               ? ` (${result.copiedPaths.length} file${result.copiedPaths.length === 1 ? "" : "s"} copied)`
               : "";
-          toast.success(`Attached to ${targetWorkspace.name}${suffix}`);
+          const destination = targetWorkspace?.name ?? NO_WORKSPACE_LABEL;
+          toast.success(`${moved ? "Moved" : "Attached"} to ${destination}${suffix}`);
         }}
       />
     </>
