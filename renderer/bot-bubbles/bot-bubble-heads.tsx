@@ -727,7 +727,7 @@ function BotBubbleHead(props: BotBubbleHeadProps) {
               working={status.working}
             />
             {status.working ? (
-              <span aria-hidden="true" className="bot-bubble-ring" />
+              <span ref={pauseWhenUnseen} aria-hidden="true" className="bot-bubble-ring" />
             ) : null}
             {status.unread ? (
               <span

@@ -1,4 +1,4 @@
-// The Needs-you slot (docs/plans/bot-ux-simplification.md §4.7): one place
+// The Needs-you slot: one place
 // above a Bot chat's composer for everything waiting on the person, one item
 // at a time. Take control comes first, then the ask cards (approvals, a folder
 // or Mac request, a plan, a held settings change), then the host's "Needs you"

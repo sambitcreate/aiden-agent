@@ -161,7 +161,9 @@ export function GeminiVoiceSetupDialog({
                 <strong className="font-medium text-primary">System permissions.</strong> Microphone is
                 required to record. {capabilities.accessibilityPaste
                   ? "Accessibility is optional and used only to paste into another app; without it Aiden copies the transcript. Gemini does not need Screen Recording."
-                  : "Aiden copies the transcript to the clipboard so you can paste it into another app."}
+                  : capabilities.linuxPaste
+                    ? "Aiden pastes into another app with a keystroke tool such as xdotool or ydotool, and copies the transcript when none works."
+                    : "Aiden copies the transcript to the clipboard so you can paste it into another app."}
               </span>
             </li>
           </ul>

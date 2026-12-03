@@ -258,3 +258,36 @@ test("a saved or deleted routine changes the list at once, without waiting for i
   await waitFor(() => assert.equal(screen.queryByRole("button", { name: /^Weekly meal prep\b/u }), null));
   assert.ok(screen.getByRole("button", { name: /^Morning brief\b/u }));
 });
+
+test("toggling a routine's inline switch updates enabled optimistically", async () => {
+  const updates: unknown[] = [];
+  let saved = routine();
+  installBotTestIpc({
+    "bots:routines:list": () => [saved],
+    "bots:routines:update": (input) => {
+      updates.push(input);
+      saved = routine({ ...(input as Record<string, unknown>), updatedAt: 11 });
+      return saved;
+    },
+  });
+  await mountWithBotRouter(<BotRoutines bot={bot} />, { initialPath: "/bots/bot-1" });
+  const toggle = await screen.findByRole("switch", { name: "Enable Weekly meal prep" });
+  assert.equal(toggle.getAttribute("aria-checked"), "true");
+  fireEvent.click(toggle);
+  await waitFor(() => assert.equal(updates.length, 1));
+  assert.deepEqual(updates[0], { botId: "bot-1", id: "task-1", expectedUpdatedAt: 10, enabled: false });
+  await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "false"));
+});
+
+test("a failed inline routine toggle rolls back to its saved state", async () => {
+  const saved = routine({ enabled: true });
+  installBotTestIpc({
+    "bots:routines:list": () => [saved],
+    "bots:routines:update": () => Promise.reject(new Error("Host busy")),
+  });
+  await mountWithBotRouter(<BotRoutines bot={bot} />, { initialPath: "/bots/bot-1" });
+  const toggle = await screen.findByRole("switch", { name: "Enable Weekly meal prep" });
+  assert.equal(toggle.getAttribute("aria-checked"), "true");
+  fireEvent.click(toggle);
+  await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "true"));
+});

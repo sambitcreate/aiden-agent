@@ -15,6 +15,25 @@ struct AidenSearchBotHit: Identifiable, Equatable, Sendable {
     var route: AidenAppRoute { .bot(botID) }
 }
 
+/// A Bot that matched, once however it matched: its name, found on the
+/// phone in the Bots the Inbox already holds, or what was said in its chat,
+/// found by its own machine. Search shows it by name, as the Bots tab does.
+struct AidenSearchBotResult: Identifiable, Equatable {
+    /// The Bot, on its own machine.
+    let id: AidenHostObjectID
+    let name: String
+    /// Nil when the Bot isn't in the machine's loaded list yet.
+    let avatar: AidenBotAvatarView?
+    let machineName: String
+    let updatedAt: Date
+    /// What its machine matched in the conversation, for VoiceOver to read.
+    let preview: String?
+    /// Its machine found the query in the Bot's conversation, not only its name.
+    let matchedConversation: Bool
+
+    var route: AidenAppRoute { .bot(id) }
+}
+
 /// What chat search reads: the same input the Inbox merges, from the Inbox store
 /// (`init(store:)`).
 struct AidenSearchChatInput {
@@ -49,11 +68,25 @@ final class AidenSearchModel {
     static let maxBotQueryScalars = 200
 
     var query = ""
-    private(set) var isSearchingBots = false
+    /// Which kinds of result show (All, Chats or Bots). Chats asks no machine;
+    /// a scope without Bots asks none either.
+    var scope: AidenSearchScope = .all
+    /// Whether the drawer's search page is up. The query outlives it, so the
+    /// page opens again where the person left it.
+    var isPresented = false
     private var isSearching = false
+    /// The query the newest `run()` asked about. Bot state belongs to it; for
+    /// any other query (a keystroke the view hasn't run yet) it is stale.
+    private var runQuery: String?
+    /// Whether `runQuery`'s Bot search has settled: every machine it asked has
+    /// answered or failed, or there was nothing to ask. A run that is stopped
+    /// part way leaves it unsettled, so the next frame reads as searching.
+    private var botsSettled = true
     private var skippedMachines: Set<String> = []
     private var failedMachines: Set<String> = []
     private var hitsByMachine: [String: [AidenSearchBotHit]] = [:]
+    /// The query `hitsByMachine` answers, kept while the same query is asked again.
+    @ObservationIgnored private var shownQuery: String?
 
     @ObservationIgnored private let chatInput: @MainActor () -> AidenSearchChatInput
     @ObservationIgnored private let machines: @MainActor () -> [AidenSearchMachine]
@@ -94,7 +127,8 @@ final class AidenSearchModel {
     /// as they are now, so a machine that was revoked, hidden or forgotten after
     /// its hits landed has none left, without waiting for another keystroke.
     var bots: [AidenSearchBotHit] {
-        guard isSearching else { return [] }
+        // An older query's hits never show under the new one.
+        guard searchesBots, isSearching, runQuery == trimmedQuery else { return [] }
         let current = machines()
         let shown = Set(current.filter { !$0.isBlocked }.map { Self.key($0.instanceId, $0.deviceId) })
         return Self.merged(
@@ -105,11 +139,62 @@ final class AidenSearchModel {
         )
     }
 
+    /// Every Bot that matched, newest first: those whose conversation a
+    /// machine matched, with any loaded Bot whose name holds the query. A
+    /// name match asks nothing, so it shows as soon as it's typed.
+    var botResults: [AidenSearchBotResult] {
+        let text = trimmedQuery
+        guard searchesBots, !text.isEmpty else { return [] }
+        let current = machines().filter { !$0.isBlocked }
+        let names = Dictionary(current.map { (Self.key($0.instanceId, $0.deviceId), $0.name) }, uniquingKeysWith: { first, _ in first })
+        let rank = Dictionary(current.enumerated().map { ($1.instanceId, $0) }, uniquingKeysWith: { first, _ in first })
+        let input = chatInput()
+        var loaded: [AidenHostObjectID: (bot: AidenBotSummary, machine: String)] = [:]
+        for snapshot in input.snapshots where !snapshot.isBlocked && !input.hiddenMachines.contains(snapshot.instanceId) {
+            guard let machine = names[Self.key(snapshot.instanceId, snapshot.deviceId)] else { continue }
+            for bot in snapshot.bots {
+                loaded[AidenHostObjectID(instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: bot.id)] = (bot, machine)
+            }
+        }
+        var found: [AidenHostObjectID: AidenSearchBotResult] = [:]
+        for hit in bots where found[hit.botID] == nil {
+            let known = loaded[hit.botID]
+            found[hit.botID] = AidenSearchBotResult(
+                id: hit.botID,
+                name: known?.bot.name ?? hit.title,
+                avatar: known?.bot.avatar,
+                machineName: hit.machineName,
+                updatedAt: hit.updatedAt,
+                preview: hit.preview,
+                matchedConversation: true
+            )
+        }
+        for (id, entry) in loaded where found[id] == nil
+            && entry.bot.name.range(of: text, options: [.caseInsensitive, .diacriticInsensitive]) != nil {
+            found[id] = AidenSearchBotResult(
+                id: id,
+                name: entry.bot.name,
+                avatar: entry.bot.avatar,
+                machineName: entry.machine,
+                updatedAt: entry.bot.updatedAt,
+                preview: nil,
+                matchedConversation: false
+            )
+        }
+        return found.values.sorted { left, right in
+            if left.updatedAt != right.updatedAt { return left.updatedAt > right.updatedAt }
+            let leftRank = rank[left.id.instanceId] ?? .max
+            let rightRank = rank[right.id.instanceId] ?? .max
+            if leftRank != rightRank { return leftRank < rightRank }
+            return left.id.objectId < right.id.objectId
+        }
+    }
+
     /// Machines that have Bots but couldn't be searched: not connected, or
     /// they didn't answer. In the order the machines are listed. A machine that
     /// is revoked, hidden or gone isn't one the person is waiting on.
     var unsearchedMachines: [String] {
-        guard isSearching else { return [] }
+        guard searchesBots, isSearching else { return [] }
         return machines()
             .filter { $0.canReadBots && !$0.isBlocked && (skippedMachines.contains($0.instanceId) || failedMachines.contains($0.instanceId)) }
             .map(\.name)
@@ -122,12 +207,24 @@ final class AidenSearchModel {
     /// False for an empty or blank query, which shows nothing and asks nothing.
     var hasQuery: Bool { !trimmedQuery.isEmpty }
 
+    /// Whether Bot results for the current query are still coming, which shows
+    /// the skeleton. A query that hasn't been asked yet (the first frame after
+    /// a keystroke, or the drawer reopening), or whose search was stopped
+    /// before it settled, reads as searching while a machine can be asked, so
+    /// it never shows "No results" or another query's hits.
+    var isSearchingBots: Bool {
+        let text = trimmedQuery
+        guard searchesBots, !text.isEmpty else { return false }
+        if runQuery == text, botsSettled { return false }
+        return machines().contains(where: \.canBeAsked)
+    }
+
     /// Matching loaded chats, as the Inbox places them. Read from the Inbox's
     /// own input on every call, so it follows the query as it's typed and asks
     /// no machine anything.
     var chats: [AidenUnifiedInboxRow] {
         let text = trimmedQuery
-        guard !text.isEmpty else { return [] }
+        guard scope.includes(.chat), !text.isEmpty else { return [] }
         let input = chatInput()
         let inbox = AidenUnifiedInbox.make(
             snapshots: input.snapshots,
@@ -161,6 +258,9 @@ final class AidenSearchModel {
         let mine = generation
         inFlight?.cancel()
         inFlight = nil
+        // A scope without Bots asks nothing. What an earlier run found stays,
+        // so going back to All shows it again without asking twice.
+        guard searchesBots else { return }
         let text = trimmedQuery
         let all = machines()
         if !text.isEmpty, let answered, answered.query == text,
@@ -168,19 +268,42 @@ final class AidenSearchModel {
            now().timeIntervalSince(answered.at) < Self.answerLifetime {
             return
         }
+        // The same query asked again (the drawer reopening after the answer
+        // aged, or after a machine failed) keeps what it shows and swaps in
+        // each machine's newer answer as it lands. It only counts as shown
+        // once a machine has answered: a run stopped before any answer leaves
+        // the next one on the skeleton, not "No results".
+        let revalidating = !text.isEmpty && shownQuery == text
+        let askableNow = Self.askable(in: all)
         answered = nil
-        hitsByMachine = [:]
-        failedMachines = []
+        if revalidating {
+            // A machine that can't be asked now has nothing current to show.
+            hitsByMachine = hitsByMachine.filter { askableNow.contains($0.key) }
+            failedMachines.formIntersection(askableNow)
+        } else {
+            hitsByMachine = [:]
+            failedMachines = []
+            shownQuery = nil
+        }
         skippedMachines = []
         guard !text.isEmpty else {
             isSearching = false
-            isSearchingBots = false
+            runQuery = nil
+            botsSettled = true
             return
         }
         isSearching = true
+        runQuery = text
         skippedMachines = Self.skipped(in: all)
-        isSearchingBots = all.contains(where: \.canBeAsked)
-        guard isSearchingBots else {
+        let canAsk = !askableNow.isEmpty
+        // The skeleton stays while any machine being asked has neither
+        // answered nor failed: one that hadn't, or that connected since, has
+        // nothing to show yet, and an empty list would read as "No results".
+        let heardFrom = Set(hitsByMachine.keys).union(failedMachines)
+        botsSettled = !(canAsk && (!revalidating || !askableNow.isSubset(of: heardFrom)))
+        guard canAsk else {
+            // Nothing was asked, so nothing is shown yet: a machine that
+            // connects before the query is asked again starts on the skeleton.
             answered = (text, [], now())
             return
         }
@@ -198,7 +321,7 @@ final class AidenSearchModel {
         do {
             try await clock.sleep(for: Self.debounce)
         } catch {
-            if mine == generation { isSearchingBots = false }
+            // Stopped before asking: unsettled, so it still reads as searching.
             return
         }
         guard mine == generation else { return }
@@ -207,7 +330,7 @@ final class AidenSearchModel {
         skippedMachines = Self.skipped(in: all)
         let askable = all.filter(\.canBeAsked)
         guard !askable.isEmpty else {
-            isSearchingBots = false
+            botsSettled = true
             return
         }
         let botQuery = String(String.UnicodeScalarView(text.unicodeScalars.prefix(Self.maxBotQueryScalars)))
@@ -229,21 +352,25 @@ final class AidenSearchModel {
                 switch outcome.result {
                 case .success(let items):
                     hitsByMachine[outcome.machine.instanceId] = Self.hits(from: items, on: outcome.machine)
+                    failedMachines.remove(outcome.machine.instanceId)
                 case .failure(let error):
                     // Stopping a search isn't a machine failing.
                     guard !aidenIsCancellation(error) else { continue }
                     failedMachines.insert(outcome.machine.instanceId)
                 }
+                shownQuery = text
             }
         }
-        guard mine == generation else { return }
-        isSearchingBots = false
-        // A search stopped part way may have missed a machine's reply, and a
-        // machine that failed should be asked again.
-        if !Task.isCancelled, failedMachines.isEmpty {
+        // A search stopped part way may have missed a machine's reply: it
+        // stays unsettled. A machine that failed should be asked again.
+        guard mine == generation, !Task.isCancelled else { return }
+        botsSettled = true
+        if failedMachines.isEmpty {
             answered = (text, Set(askable.map(\.instanceId)), now())
         }
     }
+
+    private var searchesBots: Bool { scope.includes(.bot) }
 
     private static func askable(in machines: [AidenSearchMachine]) -> Set<String> {
         Set(machines.filter(\.canBeAsked).map(\.instanceId))

@@ -28,7 +28,7 @@ enum AidenApprovalSettingsCopy {
         switch mode {
         case .auto: "A model approves routine actions and asks you about the rest."
         case .ask: "Asks before sending, spending or changing anything."
-        case .never: "Asks only before purchases, sharing your data and the first use of your computer. Only Block rules apply."
+        case .never: "Runs commands on your computer, changes files, uses Computer Use and goes ahead with purchases without asking. Passwords and codes still come to you, and your block rules, hand-off rules and approval hooks apply."
         }
     }
 

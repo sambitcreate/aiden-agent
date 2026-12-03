@@ -349,12 +349,31 @@ export function parseDebugStackFrames(debugStack: string): ParsedStackFrame[] {
   return frames;
 }
 
+// An inline base64 map of the largest accepted size, plus room for the pragma.
+const MAX_SOURCE_MAPPING_PRAGMA_CHARS = Math.ceil((MAX_SOURCE_MAP_BYTES * 4) / 3) + 1024;
+const SOURCE_MAPPING_URL_KEY = "sourceMappingURL=";
+
+/**
+ * The bundle's final `//# sourceMappingURL=` pragma. Bundlers write it on its own
+ * line at the end, and an inline base64 map can make that line megabytes long,
+ * so this looks for the last pragma line rather than at a fixed-size tail.
+ */
 function extractSourceMappingUrl(jsContent: string): string | null {
-  // Scan only the tail of the bundle where sourceMappingURL pragmas live.
-  const tail = jsContent.slice(-4096);
-  const matches = [...tail.matchAll(/\/\/[#@]\s*sourceMappingURL=(\S+)/gu)];
-  if (matches.length === 0) return null;
-  return matches[matches.length - 1]![1] ?? null;
+  const tail = jsContent.length > MAX_SOURCE_MAPPING_PRAGMA_CHARS
+    ? jsContent.slice(-MAX_SOURCE_MAPPING_PRAGMA_CHARS)
+    : jsContent;
+  let from = tail.length;
+  while (from > 0) {
+    const index = tail.lastIndexOf(SOURCE_MAPPING_URL_KEY, from - 1);
+    if (index < 0) return null;
+    from = index;
+    const lineStart = tail.lastIndexOf("\n", index - 1) + 1;
+    // Only a comment that starts its line is a pragma; a string mentioning one is not.
+    if (!/^\s*\/\/[#@]\s*$/u.test(tail.slice(lineStart, index))) continue;
+    const url = /^\S+/u.exec(tail.slice(index + SOURCE_MAPPING_URL_KEY.length))?.[0];
+    if (url) return url;
+  }
+  return null;
 }
 
 function parseInlineDataSourceMap(dataUrl: string): ParsedSourceMapV3 | null {

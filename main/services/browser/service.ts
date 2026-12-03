@@ -10,7 +10,7 @@ import {
 } from "electron";
 import { BrowserPrivateSession } from "./private-session.js";
 import { BrowserBackgroundThrottling } from "./background-throttling.js";
-import { PIP_FRAME_INTERVAL_MS, PIP_SCREENCAST, PipFeed } from "./pip-feed.js";
+import { PIP_FRAME_INTERVAL_MS, PIP_SCREENCAST, PipFeed, PipSchedulingLease } from "./pip-feed.js";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -43,6 +43,7 @@ import {
   BUILT_IN_BROWSER_PROFILES,
   DEFAULT_BROWSER_SETTINGS,
   resolveBrowserAgentAccess,
+  chatBrowserState,
   isBrowserLinkOpening,
 } from "../../../renderer/shared/browser.js";
 import {
@@ -55,7 +56,9 @@ import {
   browserDisplayUrl,
   browserRedactPreviewUrls,
   browserPageCaptureBounds,
-  browserMeasuredViewport,
+  browserCropBounds,
+  browserCaptureCssViewport,
+  BrowserFillMeasurements,
   applyBrowserGuestIdentityHeaders,
   browserGuestUserAgent,
   browserLocalServers,
@@ -64,6 +67,17 @@ import {
   sameBrowserPage,
 } from "./core.js";
 import {
+  advanceBrowserPresentationIntent,
+  canAdmitRestoreSelection,
+  findReusableBrowserTab,
+  planBrowserTabActivation,
+  pruneRememberedBrowserTab,
+  resolveBrowserPopupPresentation,
+  resolveBrowserShowChatId,
+  type BrowserPresentationIntent,
+  type BrowserTabActivationPlan,
+} from "./chat-presentation.js";
+import {
   browserProfileName,
   parseBrowserPreferences,
   validBrowserDefaults,
@@ -71,8 +85,17 @@ import {
 } from "./preferences.js";
 import { playwrightInjectedSource } from "./playwright-source.generated.js";
 import { browserGrabRuntimeSource } from "./grab-runtime.generated.js";
+import {
+  BROWSER_GRAB_CALL_TIMEOUT_MS,
+  BROWSER_GRAB_IDLE_TIMEOUT_MS,
+  BROWSER_GRAB_WORLD_ID,
+  BrowserGrabBudget,
+  browserGrabInspectorScript,
+  browserGrabRuntimeScript,
+  browserGrabStartScript,
+} from "./grab-world.js";
 import { sanitizeRawGrabPayload } from "./grab-sanitize.js";
-import { computeGrabCropPlan, finalizeGrabThumbnail } from "./grab-thumbnail.js";
+import { computeGrabCropPlan, finalizeGrabThumbnail, captureMaskedGrabThumbnail } from "./grab-thumbnail.js";
 import {
   resolveGrabAccent,
   type GrabbedElementAccent,
@@ -123,6 +146,7 @@ import { projectDiagnosticError } from "../diagnostics-contract.js";
 import { writeDiagnosticEvent } from "../diagnostic-journal.js";
 
 type CommandContext = {
+  presentationChatId?: string;
   owner?: RendererDocumentOwner;
   signal?: AbortSignal;
   source: "user" | "agent";
@@ -172,11 +196,14 @@ interface WorkspaceBrowser {
   state: BrowserState;
   owner?: RendererDocumentOwner;
   removeOwner?: () => void;
+  /** Latest foreground chat presentation intent reported by the owning renderer. */
+  presentationIntent?: BrowserPresentationIntent;
 }
 interface RecordingSession {
   id: string;
   started: number;
   recorder: BrowserWindow;
+  release: () => void;
   stopTimer: ReturnType<typeof setTimeout>;
   pending: Promise<unknown>;
   failed?: string;
@@ -199,9 +226,8 @@ interface LiveTab {
   /** Only while the screencast is unavailable (DevTools is open). */
   pipTimer?: ReturnType<typeof setInterval>;
   pipFeed?: PipFeed;
-  /** The throttling lease and window hosting that keep the page rendering for the preview. */
+  /** The throttling lease and window hosting that keep the page rendering while the preview is visible. */
   pipLease?: () => void;
-  pipUnhost?: () => void;
   recording?: RecordingSession;
   /**
    * A recording the five-minute limit stopped. The next stop returns it (or its
@@ -210,6 +236,8 @@ interface LiveTab {
   autoStopped?: Promise<BrowserRecording>;
   pendingRecorder?: BrowserWindow;
   visible: boolean;
+  /** Chat whose renderer surface is currently presenting this visible guest. */
+  presentedByChatId?: string;
   /** Actions and captures running on this tab; while any is, a hidden tab stays in its window. */
   activeHosts: number;
   bounds?: BrowserBounds;
@@ -217,7 +245,15 @@ interface LiveTab {
   expectedInputs: Array<{ type: string; key?: string; button?: string; modifiers?: number; expires: number }>;
   picking?: boolean;
   /** `pageUrl` is the page's URL when the grab started; payloads are judged against it. */
-  grab?: { token: symbol; accent: GrabbedElementAccent; source: BrowserGrabSource; pageUrl: string };
+  grab?: {
+    token: symbol;
+    accent: GrabbedElementAccent;
+    source: BrowserGrabSource;
+    pageUrl: string;
+    /** Aborted when the session ends, releasing any call still waiting on the page. */
+    ended: AbortController;
+    budget: BrowserGrabBudget;
+  };
   crashTimes: number[];
   crashTimer?: ReturnType<typeof setTimeout>;
   pendingNavigationUrl?: string;
@@ -231,6 +267,7 @@ interface LiveTab {
   hold?: BrowserHold;
   /** Fields this tab has shown as sensitive, so a "show password" toggle can't uncover one. */
   sensitiveFields: SensitiveFieldMemory;
+  fillMeasurements: BrowserFillMeasurements;
   /** Reads the fields of a held tab while the person uses it (`watchHeldFields`). */
   heldFieldWatch?: { timer?: ReturnType<typeof setTimeout>; revision: number; observedDocument?: string; read(): void; invalidate(): void };
   /** A released document was never inspected. Later plaintext reads cannot recover its history. */
@@ -404,6 +441,7 @@ export class BrowserService {
       throw new Error("This workspace browser belongs to another application window.");
     workspace.removeOwner?.();
     workspace.owner = owner;
+    workspace.presentationIntent = undefined;
     workspace.removeOwner = owner.onInvalidated(() => this.closeForWebContents(owner.id));
   }
   /** Whether a live application document shows this workspace's browser. */
@@ -545,7 +583,7 @@ export class BrowserService {
       }
     }
   }
-  getState(workspaceId: string): BrowserState {
+  getState(workspaceId: string, presentationChatId?: string): BrowserState {
     const workspace = this.workspace(workspaceId);
     workspace.state.profiles = this.profiles;
     workspace.state.defaults = this.defaults;
@@ -554,7 +592,8 @@ export class BrowserService {
       this.defaults.agentAccess,
       workspace.state.agentAccessOverride,
     );
-    return redactBrowserData(clone(workspace.state));
+    const state = presentationChatId ? chatBrowserState(workspace.state, presentationChatId) : workspace.state;
+    return redactBrowserData(clone(state));
   }
   /** Bot state reads cannot reveal a page whose held-field coverage was lost. */
   getBotState(workspaceId: string): BrowserState {
@@ -566,11 +605,13 @@ export class BrowserService {
     });
     return state;
   }
-  getApprovalTarget(workspaceId: string, tabId?: string): BrowserApprovalTarget {
+  getApprovalTarget(workspaceId: string, tabId?: string, presentationChatId?: string): BrowserApprovalTarget {
     this.mainWindow(workspaceId);
     const selected = tabId ?? this.workspace(workspaceId).state.activeTabId;
     if (!selected) throw new Error("Open a browser tab before reviewing this action.");
     const tab = this.tab(workspaceId, selected);
+    if (presentationChatId && tab.state.presentationChatId && tab.state.presentationChatId !== presentationChatId)
+      throw new Error("This browser tab belongs to another chat.");
     return { workspaceId, tabId: selected, url: tab.state.url,
       documentRevision: `${tab.navigationSequence}:${tab.committedNavigation}`, controlRevision: tab.queue.epoch };
   }
@@ -742,25 +783,32 @@ export class BrowserService {
         }
         callback({});
       });
-      const finishNavigationRequest = (details: { webContentsId?: number; resourceType: string; id: number }) => {
+      // A request-specific terminal signal owns this navigation; a global
+      // did-stop-loading can race with an uncommitted replacement navigation.
+      const finishNavigationRequest = (
+        details: { webContentsId?: number; resourceType: string; id: number },
+        answered: boolean,
+      ) => {
         const tab = navigationTab(details);
         if (!tab || tab.pendingNavigationRequest?.id !== details.id ||
           tab.pendingNavigationRequest.sequence !== tab.navigationSequence) return;
         const wc = tab.view.webContents;
-        // A request-specific terminal signal owns this navigation; a global
-        // did-stop-loading can race with an uncommitted replacement navigation.
-        // Process death also aborts requests, so preserve its recovery target.
-        if (wc.isCrashed() || wc.getOSProcessId() === 0) return;
+        // Process death also aborts requests, so a request error preserves the
+        // recovery target of a dead renderer. A server answer is never caused by
+        // process death, so it settles the target whatever the renderer's state:
+        // a replacement started on a crashed tab can be answered before Chromium
+        // has launched its new renderer, while the process id still reads 0.
+        if (!answered && (wc.isCrashed() || wc.getOSProcessId() === 0)) return;
         tab.pendingNavigationUrl = undefined;
         tab.pendingNavigationRequest = undefined;
       };
       browserSession.webRequest.onHeadersReceived((details, callback) => {
         // These responses definitively retain the current document. Handle them
         // before the global loading-stop notification, without a timer heuristic.
-        if (details.statusCode === 204 || details.statusCode === 205) finishNavigationRequest(details);
+        if (details.statusCode === 204 || details.statusCode === 205) finishNavigationRequest(details, true);
         callback({});
       });
-      browserSession.webRequest.onErrorOccurred(finishNavigationRequest);
+      browserSession.webRequest.onErrorOccurred((details) => finishNavigationRequest(details, false));
       browserSession.webRequest.onBeforeSendHeaders((details, callback) => {
         let authorization: string | undefined;
         try {
@@ -1135,7 +1183,22 @@ export class BrowserService {
         return { action: "deny" };
       }
       const workspaceId = tab.state.workspaceId;
-      void this.create(workspaceId, url, tab.state.profileId, true).catch(() => {
+      const popupPresentation = resolveBrowserPopupPresentation({
+        presentationChatId: tab.state.presentationChatId,
+        presentedByChatId: tab.presentedByChatId,
+      });
+      void this.create(
+        workspaceId,
+        url,
+        tab.state.profileId,
+        true,
+        popupPresentation.presentationChatId,
+        true,
+        {
+          initiatingChatId: popupPresentation.initiatingChatId,
+          explicitInitiator: popupPresentation.explicitInitiator,
+        },
+      ).catch(() => {
         // At the tab limit (or with no owner window) load it in place, as before.
         tab.navigationCommand = undefined;
         void wc.loadURL(url).catch(() => {});
@@ -1214,7 +1277,13 @@ export class BrowserService {
     url = "about:blank",
     profileId = this.defaults.profileId,
     show = true,
+    presentationChatId?: string,
+    preserveForeground = false,
+    options?: { initiatingChatId?: string; explicitInitiator?: boolean },
   ): Promise<LiveTab> {
+    const initiatingChatId =
+      options && "initiatingChatId" in options ? options.initiatingChatId : presentationChatId;
+    const explicitInitiator = options?.explicitInitiator ?? false;
     const workspace = this.workspace(workspaceId);
     this.mainWindow(workspaceId);
     if (workspace.state.tabs.length >= BROWSER_MAX_TABS)
@@ -1246,6 +1315,7 @@ export class BrowserService {
       view.webContents.setUserAgent(browserSession.getUserAgent());
       const state: BrowserTab = {
         id: `browser-${randomUUID()}`,
+        ...(presentationChatId ? { presentationChatId } : {}),
         workspaceId,
         profileId,
         url: browserDisplayUrl(normalized),
@@ -1281,16 +1351,27 @@ export class BrowserService {
         navigationSequence: 0,
         committedNavigation: 0,
         sensitiveFields: new SensitiveFieldMemory(),
+        fillMeasurements: new BrowserFillMeasurements(),
       };
       this.tabs.set(state.id, tab);
       workspace.state.tabs.push(state);
-      if (show) this.activateTab(tab);
+      const activation = show
+        ? this.activateTab(tab, preserveForeground, initiatingChatId, explicitInitiator)
+        : undefined;
       view.setBounds({ x: 0, y: 0, width: state.viewport.width, height: state.viewport.height });
       this.hide(tab);
       this.observe(tab);
       view.webContents.setZoomFactor(state.zoom);
       this.emit(workspaceId);
-      if (show && !tab.state.floating) this.emit(workspaceId, { type: "show", workspaceId, tabId: state.id });
+      const showChatId = resolveBrowserShowChatId(initiatingChatId, presentationChatId);
+      if (show && !tab.state.floating && (!activation?.preserveForeground || showChatId)) {
+        this.emit(workspaceId, {
+          type: "show",
+          workspaceId,
+          tabId: state.id,
+          presentationChatId: showChatId,
+        });
+      }
       try { this.beginPreviewNavigation(tab, normalized); } catch (error) { this.close(tab); throw error; }
       tab.initialLoad = view.webContents
         .loadURL(normalized)
@@ -1329,6 +1410,7 @@ export class BrowserService {
   }
   private hide(tab: LiveTab): void {
     tab.visible = false;
+    tab.presentedByChatId = undefined;
     tab.state.visible = false;
     tab.view.setVisible(false);
     if (process.platform !== "linux" && tab.activeHosts === 0) {
@@ -1375,7 +1457,7 @@ export class BrowserService {
       if (tab.activeHosts === 0 && !tab.visible) this.detach(tab);
     };
   }
-  private present(tab: LiveTab, visible: boolean, bounds?: BrowserBounds): void {
+  private present(tab: LiveTab, visible: boolean, bounds?: BrowserBounds, presentingChatId?: string): void {
     if (bounds) tab.bounds = boundedBounds(bounds);
     if (!visible || !tab.bounds) {
       this.hide(tab);
@@ -1398,6 +1480,7 @@ export class BrowserService {
     if (!tab.visible || tab.attached !== window) window.contentView.addChildView(tab.view);
     tab.attached = window;
     tab.visible = true;
+    tab.presentedByChatId = presentingChatId;
     tab.state.visible = true;
     void this.applyEmulation(tab).catch(() => {});
   }
@@ -1417,6 +1500,7 @@ export class BrowserService {
     if (tab.recording) {
       clearTimeout(tab.recording.stopTimer);
       if (!tab.recording.recorder.isDestroyed()) tab.recording.recorder.destroy();
+      tab.recording.release();
     }
     if (tab.pendingRecorder && !tab.pendingRecorder.isDestroyed()) tab.pendingRecorder.destroy();
     const wc = tab.view.webContents;
@@ -1428,10 +1512,13 @@ export class BrowserService {
     const workspace = this.workspaces.get(tab.state.workspaceId);
     if (workspace) {
       workspace.state.tabs = workspace.state.tabs.filter((t) => t.id !== tab.state.id);
+      const selectedByChat = pruneRememberedBrowserTab(workspace.state.selectedTabIdByChat, tab.state.id);
+      if (selectedByChat) workspace.state.selectedTabIdByChat = selectedByChat;
+      else delete workspace.state.selectedTabIdByChat;
       if (workspace.state.activeTabId === tab.state.id) {
         workspace.state.activeTabId = workspace.state.tabs[workspace.state.tabs.length - 1]?.id ?? null;
         const replacement = workspace.state.activeTabId ? this.tabs.get(workspace.state.activeTabId) : undefined;
-        if (tab.state.floating && replacement) this.floating(replacement, true, false);
+        if (tab.state.floating && replacement && (!tab.state.presentationChatId || !replacement.state.presentationChatId || tab.state.presentationChatId === replacement.state.presentationChatId)) this.floating(replacement, true, false);
       }
       this.emit(tab.state.workspaceId);
     }
@@ -1452,6 +1539,7 @@ export class BrowserService {
         workspace.removeOwner?.();
         workspace.removeOwner = undefined;
         workspace.owner = undefined;
+        workspace.presentationIntent = undefined;
         void browserFileService.closeForWorkspace(workspaceId).catch(() => {});
         // Nothing left to show a reopened window: the next use builds a fresh entry.
         if (!workspace.state.tabs.length && !workspace.state.history.length && !workspace.state.servers.length)
@@ -1596,6 +1684,8 @@ export class BrowserService {
       : tab.state.viewport;
   }
   private async applyEmulation(tab: LiveTab): Promise<void> {
+    // Taken before any await: a later pass or float transition supersedes this measurement.
+    const pass = tab.fillMeasurements.begin();
     const viewport = this.presentationViewport(tab);
     if (viewport.mode === "responsive")
       await this.send(tab, "Emulation.setDeviceMetricsOverride", {
@@ -1619,15 +1709,12 @@ export class BrowserService {
           ? []
           : [{ name: "prefers-color-scheme", value: tab.state.appearance }],
     });
-    if (viewport.mode === "fill") {
-      const measured = browserMeasuredViewport(
+    if (viewport.mode === "fill")
+      tab.fillMeasurements.store(
+        pass,
+        tab.state.viewport,
         await this.evaluate(tab, "({width:innerWidth,height:innerHeight})", undefined, true),
       );
-      if (measured) {
-        tab.state.viewport.width = measured.width;
-        tab.state.viewport.height = measured.height;
-      }
-    }
   }
   private async capture(
     tab: LiveTab,
@@ -1673,35 +1760,23 @@ export class BrowserService {
       };
     }
     let failure: unknown;
-    const pageBounds = browserPageCaptureBounds(
-      tab.view.getBounds(),
-      this.presentationViewport(tab),
-    );
-    let captureBounds = pageBounds;
-    if (bounds) {
-      const region = boundedBounds(bounds);
-      // Read the size in Aiden's isolated world so page-defined viewport globals can't skew crops.
-      const measured = browserMeasuredViewport(
-        await this.evaluate(tab, "({width:innerWidth,height:innerHeight})", signal, true),
-      );
-      if (!measured) throw new Error("The browser viewport cannot be measured safely. Try resizing the browser.");
-      const scaleX = pageBounds.width / measured.width,
-        scaleY = pageBounds.height / measured.height;
-      captureBounds = {
-        x: Math.max(0, Math.round(region.x * scaleX)),
-        y: Math.max(0, Math.round(region.y * scaleY)),
-        width: Math.round(region.width * scaleX),
-        height: Math.round(region.height * scaleY),
-      };
-      captureBounds.width = Math.min(captureBounds.width, pageBounds.width - captureBounds.x);
-      captureBounds.height = Math.min(captureBounds.height, pageBounds.height - captureBounds.y);
-      if (!Object.values(captureBounds).every(Number.isSafeInteger) ||
-          captureBounds.x < 0 || captureBounds.y < 0 ||
-          captureBounds.width <= 0 || captureBounds.height <= 0 ||
-          captureBounds.x + captureBounds.width > pageBounds.width ||
-          captureBounds.y + captureBounds.height > pageBounds.height)
-        throw new Error("The capture region is outside the browser viewport.");
-    }
+    const region = bounds && boundedBounds(bounds);
+    // Read the size in Aiden's isolated world so page-defined viewport globals can't skew crops.
+    const measured = region
+      ? await this.evaluate(tab, "({width:innerWidth,height:innerHeight})", signal, true)
+      : undefined;
+    // Read the slot, viewport and zoom after that await so a resize during it cannot skew the crop.
+    const viewport = this.presentationViewport(tab);
+    const pageBounds = browserPageCaptureBounds(tab.view.getBounds(), viewport);
+    const captureBounds = region
+      ? browserCropBounds(
+          region,
+          pageBounds,
+          viewport.mode,
+          tab.view.webContents.getZoomFactor(),
+          measured,
+        )
+      : pageBounds;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         let image = await browserDeadline(
@@ -2036,23 +2111,60 @@ export class BrowserService {
   private validDefaults(input: Partial<BrowserDefaults>): BrowserDefaults {
     return validBrowserDefaults(this.defaults, input, (profileId) => this.profile(profileId));
   }
-  private activateTab(tab: LiveTab): void {
+  private activateTab(
+    tab: LiveTab,
+    preserveForeground = false,
+    initiatingChatId?: string,
+    explicitInitiator = false,
+  ): BrowserTabActivationPlan {
     const workspace = this.workspace(tab.state.workspaceId);
     const previous = workspace.state.activeTabId ? this.tabs.get(workspace.state.activeTabId) : undefined;
+    const plan = planBrowserTabActivation({
+      target: { id: tab.state.id, presentationChatId: tab.state.presentationChatId },
+      previous: previous
+        ? {
+            id: previous.state.id,
+            visible: previous.visible,
+            floating: previous.state.floating,
+            presentationChatId: previous.state.presentationChatId,
+            presentedByChatId: previous.presentedByChatId,
+          }
+        : undefined,
+      initiatingChatId,
+      explicitInitiator,
+      foregroundIntent: workspace.presentationIntent,
+      preserveForeground,
+    });
+    if (plan.rememberChatSelection) {
+      const { chatId, tabId } = plan.rememberChatSelection;
+      workspace.state.selectedTabIdByChat = {
+        ...workspace.state.selectedTabIdByChat,
+        [chatId]: tabId,
+      };
+      for (const page of workspace.state.tabs) {
+        if (page.presentationChatId === chatId) page.selectedInChat = page.id === tabId;
+      }
+    }
+    // The show event tells the initiating chat which page to reveal. A
+    // background chat cannot replace the currently visible foreground guest,
+    // including an ownerless page or an ownerless reuse target.
+    if (plan.preserveForeground) return plan;
     if (previous && previous !== tab) {
       if (previous.grab) void this.stopGrab(previous, "cancelled");
-      if (previous.state.floating) {
+      if (plan.transferFloating) {
         this.floating(previous, false, false);
         this.floating(tab, true, false);
-      } else if (previous.visible) this.hide(previous);
+      } else if (plan.hidePrevious) this.hide(previous);
     }
     workspace.state.activeTabId = tab.state.id;
+    return plan;
   }
   private floating(tab: LiveTab, enabled: boolean, publish = true): void {
     if (tab.state.floating === enabled) return;
     // The renderer supplies bounds for either its sidebar slot or draggable chat overlay.
     // Keep the same sandboxed guest hidden until the destination slot is measured.
     this.hide(tab);
+    tab.fillMeasurements.invalidate();
     tab.floatingViewport =
       enabled && tab.state.viewport.mode === "fill"
         ? { ...tab.state.viewport, mode: "responsive" }
@@ -2069,8 +2181,6 @@ export class BrowserService {
     feed?.dispose();
     tab.pipLease?.();
     tab.pipLease = undefined;
-    tab.pipUnhost?.();
-    tab.pipUnhost = undefined;
     // A recording keeps its own screencast running.
     if (feed && !tab.recording && !tab.closing)
       void this.send(tab, "Page.stopScreencast").catch(() => {});
@@ -2126,6 +2236,8 @@ export class BrowserService {
     if (!pip || pip.isDestroyed() || !feed || tab.closing) return;
     tab.pipFeed = undefined;
     feed.dispose();
+    tab.pipLease?.();
+    tab.pipLease = undefined;
     this.pipCaptureLoop(tab, pip, (source) =>
       pip.webContents.executeJavaScript(`document.querySelector('img').src=${JSON.stringify(source)}`),
     );
@@ -2180,16 +2292,25 @@ export class BrowserService {
       /* A cold page shows its first screencast frame instead. */
     }
     if (!current()) return;
+    const setPipWindowThrottling = (allowed: boolean) => {
+      if (!pip.isDestroyed() && !pip.webContents.isDestroyed()) {
+        pip.webContents.setBackgroundThrottling(allowed);
+      }
+    };
+    const syncPipWindowThrottling = () => {
+      setPipWindowThrottling(!(current() && pip.isVisible() && !pip.isMinimized()));
+    };
     // Linux hosts every tab invisibly for capture; its screencast behind a
     // hidden host window is unverified, so it keeps the capture loop.
     if (process.platform === "linux") {
+      pip.on("show", syncPipWindowThrottling);
+      pip.on("restore", syncPipWindowThrottling);
+      pip.on("hide", syncPipWindowThrottling);
+      pip.on("minimize", syncPipWindowThrottling);
+      syncPipWindowThrottling();
       this.pipCaptureLoop(tab, pip, paint);
       return;
     }
-    // Keep the page rendering for the preview's lifetime, even as a hidden tab
-    // or behind a minimized window: without both, Chromium stops the screencast.
-    tab.pipLease = tab.backgroundThrottling.acquire();
-    tab.pipUnhost = this.hostWhileActive(tab);
     // Chromium encodes changed frames off the main thread; this only paints them.
     const feed = new PipFeed({
       paint: async (data) => {
@@ -2198,9 +2319,26 @@ export class BrowserService {
       ack: (sessionId) => this.ackScreencastFrame(tab, sessionId),
       viewing: () => current() && pip.isVisible() && !pip.isMinimized(),
     });
+    // Keep the page rendering only while the preview is visible and not minimized:
+    // releasing both when minimized/hidden lets Electron restore host throttling.
+    const lease = new PipSchedulingLease({
+      isViewing: () => current() && pip.isVisible() && !pip.isMinimized(),
+      acquireTab: () => tab.backgroundThrottling.acquire(),
+      acquireHost: () => this.hostWhileActive(tab),
+      setWindowBackgroundThrottling: setPipWindowThrottling,
+      onResume: () => feed.resume(),
+    });
     tab.pipFeed = feed;
-    pip.on("show", () => feed.resume());
-    pip.on("restore", () => feed.resume());
+    tab.pipLease = () => lease.dispose();
+    lease.sync();
+    const syncViewing = () => {
+      if (tab.pipFeed === feed) lease.sync();
+      else syncPipWindowThrottling();
+    };
+    pip.on("show", syncViewing);
+    pip.on("restore", syncViewing);
+    pip.on("hide", syncViewing);
+    pip.on("minimize", syncViewing);
     // A recording's screencast already feeds the preview.
     if (tab.recording) return;
     try {
@@ -2225,8 +2363,13 @@ export class BrowserService {
         backgroundThrottling: false,
       },
     });
-    // Recording outlives its start command; the recorder owns this lease.
-    const release = tab.backgroundThrottling.acquire();
+    // Recording outlives its start command; the recorder owns both leases.
+    const releaseThrottling = tab.backgroundThrottling.acquire();
+    const releaseHost = this.hostWhileActive(tab);
+    const release = () => {
+      releaseHost();
+      releaseThrottling();
+    };
     recorder.once("closed", release);
     tab.pendingRecorder = recorder;
     try {
@@ -2312,6 +2455,7 @@ export class BrowserService {
         id: `recording-${randomUUID()}`,
         started: Date.now(),
         recorder,
+        release,
         pending: Promise.resolve(),
         stopTimer: setTimeout(() => {
           const stopped = this.stopRecording(tab);
@@ -2335,6 +2479,7 @@ export class BrowserService {
         tab.recording = undefined;
         tab.state.recording = false;
         if (!recorder.isDestroyed()) recorder.destroy();
+        release();
         throw error;
       }
       tab.pendingRecorder = undefined;
@@ -2342,6 +2487,7 @@ export class BrowserService {
     } catch (error) {
       tab.pendingRecorder = undefined;
       if (!recorder.isDestroyed()) recorder.destroy();
+      release();
       throw error;
     }
   }
@@ -2418,6 +2564,7 @@ export class BrowserService {
       return result;
     } finally {
       if (!recording.recorder.isDestroyed()) recording.recorder.destroy();
+      recording.release();
       this.emit(tab.state.workspaceId);
     }
   }
@@ -2441,21 +2588,42 @@ export class BrowserService {
     const resolvedAccent = resolveGrabAccent(accent);
     const token = Symbol("browser-grab");
     const grabSource: BrowserGrabSource = source === "shortcut" ? "shortcut" : "toolbar";
-    tab.grab = { token, accent: resolvedAccent, source: grabSource, pageUrl: wc.getURL() };
-    tab.state.grabbing = true;
-    this.emit(tab.state.workspaceId);
+    const ended = new AbortController();
+    tab.grab = {
+      token,
+      accent: resolvedAccent,
+      source: grabSource,
+      pageUrl: wc.getURL(),
+      ended,
+      budget: new BrowserGrabBudget(),
+    };
 
     try {
-      const injected = await wc.executeJavaScript("typeof globalThis.__aidenGrabStart === 'function'", true);
-      if (!injected) {
-        await wc.executeJavaScript(browserGrabRuntimeSource, true);
-      }
+      // The runtime lives in Grab's isolated world, where the page can't
+      // predefine or replace it; only the person's own click produces a grab.
+      await this.grabCall(tab, browserGrabRuntimeScript(browserGrabRuntimeSource), BROWSER_GRAB_CALL_TIMEOUT_MS, ended.signal);
       if (tab.grab?.token !== token) return;
-      await wc.executeJavaScript(
-        `globalThis.__aidenGrabStart?.(${JSON.stringify({ accent: resolvedAccent })})`,
-        true,
+      // Component names and sources come from the page's own world. They are
+      // page-controlled hints, and Grab still works on the DOM without them.
+      const inspectorChannel = `aiden-grab-${randomUUID()}`;
+      await browserDeadline(
+        wc.executeJavaScript(browserGrabInspectorScript(browserGrabRuntimeSource, inspectorChannel), true),
+        BROWSER_GRAB_CALL_TIMEOUT_MS,
+        ended.signal,
+      ).catch(() => undefined);
+      if (tab.grab?.token !== token) return;
+      await this.grabCall(
+        tab,
+        browserGrabStartScript({ accent: resolvedAccent, inspectorChannel }),
+        BROWSER_GRAB_CALL_TIMEOUT_MS,
+        ended.signal,
       );
       if (tab.grab?.token !== token) return;
+      // Report the session only once the runtime takes clicks. Main reaches the
+      // isolated world over its own channel, so page scripts and input sent after
+      // `grabbing` turns on can otherwise arrive before the runtime has started.
+      tab.state.grabbing = true;
+      this.emit(tab.state.workspaceId);
       wc.focus();
       void this.runGrabLoop(tab, token);
     } catch {
@@ -2465,13 +2633,23 @@ export class BrowserService {
     }
   }
 
+  /** Runs `code` in Grab's isolated world, bounded so a page that never answers can't hold a session. */
+  private grabCall(tab: LiveTab, code: string, milliseconds: number, signal?: AbortSignal): Promise<unknown> {
+    return browserDeadline(
+      tab.view.webContents.executeJavaScriptInIsolatedWorld(BROWSER_GRAB_WORLD_ID, [{ code }], false),
+      milliseconds,
+      signal,
+    );
+  }
+
   private async stopGrab(tab: LiveTab, reason: BrowserGrabEndReason): Promise<void> {
     if (!tab.grab) return;
+    tab.grab.ended.abort();
     tab.grab = undefined;
     tab.state.grabbing = false;
     const wc = tab.view.webContents;
     if (!tab.closing && !wc.isDestroyed()) {
-      void wc.executeJavaScript("globalThis.__aidenGrabStop?.()", true).catch(() => {});
+      void this.grabCall(tab, "globalThis.__aidenGrabStop?.()", BROWSER_GRAB_CALL_TIMEOUT_MS).catch(() => {});
       if ((reason === "picked" || reason === "escape") && wc.isFocused()) {
         const owner = this.workspaces.get(tab.state.workspaceId)?.owner;
         if (owner && !owner.isDestroyed()) {
@@ -2499,41 +2677,55 @@ export class BrowserService {
   ): Promise<GrabbedElementThumbnail | undefined> {
     const wc = tab.view.webContents;
     if (tab.closing || wc.isDestroyed()) return undefined;
-    const viewport =
+    const measured =
       measuredViewport ??
-      browserMeasuredViewport(
-        await wc
-          .executeJavaScript("({width:Math.round(innerWidth),height:Math.round(innerHeight)})", true)
-          .catch(() => undefined),
-      );
+      (await wc
+        .executeJavaScript("({width:Math.round(innerWidth),height:Math.round(innerHeight)})", true)
+        .catch(() => undefined));
+    // Read the slot, viewport and zoom after that await so a resize during it cannot skew the crop.
+    const presented = this.presentationViewport(tab);
+    const pageBounds = browserPageCaptureBounds(tab.view.getBounds(), presented);
+    const viewport = browserCaptureCssViewport(pageBounds, presented.mode, wc.getZoomFactor(), measured);
     if (!viewport) return undefined;
-    const pageBounds = browserPageCaptureBounds(
-      tab.view.getBounds(),
-      this.presentationViewport(tab),
-    );
     const plan = computeGrabCropPlan(boundingBox, viewport, pageBounds);
     if (!plan) return undefined;
 
-    const sensitiveRects: CssRect[] = [...domSensitiveRects];
-    // Combine with CDP sensitive-field detection when DevTools is closed.
-    if (!wc.isDevToolsOpened()) {
-      try {
-        const pid = wc.mainFrame?.processId;
-        const remembered = typeof pid === "number" ? tab.sensitiveFields.of(pid) : undefined;
-        const scan = await sensitiveFieldBoxes(this.cdpPort(tab), viewport, remembered);
-        for (const field of scan.fields) {
-          sensitiveRects.push(field.box);
-        }
-      } catch {
-        // DOM-collected sensitive rects still mask password/credential fields.
-      }
-    }
-
+    // Fail closed like agent screenshots: no thumbnail unless the protocol scan
+    // ran before and after the capture, the document and viewport held still,
+    // and every visible frame could be inspected.
     const release = tab.backgroundThrottling.acquire();
     const unhost = this.hostWhileActive(tab);
     try {
-      const captured = await browserDeadline(wc.capturePage(plan.captureRect), 1_200);
-      return finalizeGrabThumbnail(captured, nativeImage, sensitiveRects, plan.cssCrop);
+      const captured = await captureMaskedGrabThumbnail({
+        pageRects: domSensitiveRects,
+        devToolsOpen: wc.isDevToolsOpened(),
+        scan: () => {
+          const pid = wc.mainFrame?.processId;
+          const remembered = typeof pid === "number" ? tab.sensitiveFields.of(pid) : undefined;
+          return sensitiveFieldBoxes(this.cdpPort(tab), viewport, remembered);
+        },
+        fence: async () => {
+          const measured = (await wc.executeJavaScript(
+            "[Math.round(innerWidth),Math.round(innerHeight),globalThis.visualViewport?visualViewport.scale:1,scrollX,scrollY]",
+            true,
+          )) as unknown;
+          // The crop and the field boxes are mapped through `viewport` at scale 1:
+          // a page resized or pinch-zoomed since the grab would put them in the
+          // wrong place, so refuse it like the screenshot masking boundary does.
+          if (
+            !Array.isArray(measured) ||
+            measured[0] !== viewport.width ||
+            measured[1] !== viewport.height ||
+            measured[2] !== 1
+          ) {
+            throw new Error("The page's viewport changed since the grab.");
+          }
+          return `${tab.navigationSequence}:${tab.committedNavigation}:${JSON.stringify(measured)}`;
+        },
+        capture: () => browserDeadline(wc.capturePage(plan.captureRect), 1_200),
+      });
+      if (!captured) return undefined;
+      return finalizeGrabThumbnail(captured.image, nativeImage, captured.maskRects, plan.cssCrop);
     } finally {
       unhost();
       release();
@@ -2543,9 +2735,12 @@ export class BrowserService {
   private async runGrabLoop(tab: LiveTab, token: symbol): Promise<void> {
     const wc = tab.view.webContents;
     while (tab.grab?.token === token && !tab.closing && !wc.isDestroyed()) {
+      const session = tab.grab;
       let raw: unknown;
       try {
-        raw = await wc.executeJavaScript("globalThis.__aidenGrabNext?.()", true);
+        // Waits for the person's click, but never forever: navigation can drop
+        // the pending call, and an idle session ends on its own.
+        raw = await this.grabCall(tab, "globalThis.__aidenGrabNext?.()", BROWSER_GRAB_IDLE_TIMEOUT_MS, session.ended.signal);
       } catch {
         if (tab.grab?.token === token) await this.stopGrab(tab, "cancelled");
         return;
@@ -2555,6 +2750,7 @@ export class BrowserService {
         await this.stopGrab(tab, "cancelled");
         return;
       }
+      const admission = session.budget.admit();
       const grabPageUrl = tab.grab.pageUrl;
 
       try {
@@ -2577,6 +2773,13 @@ export class BrowserService {
         if (tab.grab?.token !== token) return;
 
         const grabSource = tab.grab.source;
+        const keepGoing = sanitized.keepActive && admission !== "end";
+        // Take clicks again before the chip appears, so a click made as soon as
+        // the person sees it is not dropped while the runtime is still paused.
+        if (keepGoing) {
+          await this.grabCall(tab, "globalThis.__aidenGrabResume?.()", BROWSER_GRAB_CALL_TIMEOUT_MS, session.ended.signal);
+          if (tab.grab?.token !== token) return;
+        }
         reportAnalyticsEvent("browser_element_grabbed", {
           kind: sanitized.element.framework === "dom" ? "dom" : "react",
           source: grabSource,
@@ -2593,11 +2796,10 @@ export class BrowserService {
           },
         });
 
-        if (!sanitized.keepActive) {
+        if (!keepGoing) {
           await this.stopGrab(tab, "picked");
           return;
         }
-        await wc.executeJavaScript("globalThis.__aidenGrabResume?.()", true);
       } catch {
         if (tab.grab?.token === token) await this.stopGrab(tab, "cancelled");
         return;
@@ -2746,6 +2948,24 @@ export class BrowserService {
     browserAbort(context.signal);
     if (!command || typeof command !== "object" || typeof command.action !== "string")
       throw new Error("Invalid browser command.");
+    // Record newer foreground-chat presentation intent before awaiting workspace
+    // lookup so an already-in-flight restore from an earlier chat cannot slip past
+    // an A -> B -> A switch while this command yields.
+    if (command.action === "presentation_intent" && context.source === "user") {
+      const existing = this.workspaces.get(workspaceId);
+      const sameOwner =
+        !existing?.owner ||
+        !context.owner ||
+        (existing.owner.id === context.owner.id &&
+          existing.owner.documentId === context.owner.documentId);
+      if (existing && sameOwner) {
+        existing.presentationIntent = advanceBrowserPresentationIntent(
+          existing.presentationIntent,
+          command.intent,
+          context.presentationChatId,
+        );
+      }
+    }
     // A Bot's managed workspace is admitted once main registered it; it is
     // never one of the person's configured workspaces.
     const botWorkspace = botIdForBrowserWorkspace(workspaceId) !== undefined;
@@ -2809,7 +3029,7 @@ export class BrowserService {
             result.tabId = command.tabId;
             if (show) await this.command(workspaceId, { action: "select", tabId: command.tabId }, context);
           } else {
-            created = await this.create(workspaceId, reservation.url, undefined, show);
+            created = await this.create(workspaceId, reservation.url, undefined, show, context.presentationChatId, true);
             result.tabId = created.state.id;
             if (command.readiness !== "none") await browserDeadline(created.initialLoad!, command.timeoutMs ?? 15000, acquisitionSignal);
           }
@@ -2834,21 +3054,40 @@ export class BrowserService {
         }
         break;
       }
+      case "presentation_intent": {
+        workspace.presentationIntent = advanceBrowserPresentationIntent(
+          workspace.presentationIntent,
+          command.intent,
+          context.presentationChatId,
+        );
+        break;
+      }
       case "open_link": {
         const url = browserUrl(command.url);
-        const existing = this.workspace(workspaceId).state.tabs.find((candidate) =>
-          sameBrowserPage(candidate.url, url),
+        const existing = findReusableBrowserTab(
+          this.workspace(workspaceId).state.tabs,
+          url,
+          context.presentationChatId,
+          sameBrowserPage,
         );
         const live = existing ? this.tabs.get(existing.id) : undefined;
         if (live) {
-          this.activateTab(live);
+          this.activateTab(live, true, context.presentationChatId);
           this.emit(workspaceId);
           // `select` only emits `show` for agents; a user's link click must bring the panel forward.
           if (!live.state.floating)
-            this.emit(workspaceId, { type: "show", workspaceId, tabId: live.state.id });
+            this.emit(workspaceId, {
+              type: "show",
+              workspaceId,
+              tabId: live.state.id,
+              presentationChatId: resolveBrowserShowChatId(
+                context.presentationChatId,
+                live.state.presentationChatId,
+              ),
+            });
           result.tabId = live.state.id;
         } else {
-          const created = await this.create(workspaceId, url, undefined, true);
+          const created = await this.create(workspaceId, url, undefined, true, context.presentationChatId, true);
           result.tabId = created.state.id;
         }
         break;
@@ -2861,6 +3100,8 @@ export class BrowserService {
           typeof input.show === "boolean"
             ? input.show
             : context.source === "user" || this.defaults.autoShow,
+          context.presentationChatId,
+          true,
         );
         result.tabId = created.state.id;
         break;
@@ -2945,7 +3186,7 @@ export class BrowserService {
       case "import_cookies":
         // The person's cookies never move into a Bot's browser.
         if (isBotBrowserProfileId(command.profileId))
-          throw new Error("A Bot's browser keeps its own sign-ins. Sign in from its Browser tab instead.");
+          throw new Error("A Bot's browser keeps its own sign-ins. Sign in from its Browser view instead.");
         result.importResult = await importBrowserCookies(
           command.sourceId,
           this.browserSession(command.profileId),
@@ -2987,18 +3228,56 @@ export class BrowserService {
         // browser chrome must not interrupt automation or invalidate pending approval.
         if (command.action === "annotate" && !command.enabled && !tab.picking) break;
         if (command.action === "grab" && !command.enabled && !tab.grab) break;
+        if (command.action === "restore_selection") {
+          if (
+            canAdmitRestoreSelection({
+              activeTabId: workspace.state.activeTabId,
+              previousTabId: command.previousTabId,
+              targetPresentationChatId: tab.state.presentationChatId,
+              contextPresentationChatId: context.presentationChatId,
+              intent: command.intent,
+              currentIntent: workspace.presentationIntent,
+            })
+          ) {
+            if (command.intent !== undefined) {
+              workspace.presentationIntent = advanceBrowserPresentationIntent(
+                workspace.presentationIntent,
+                command.intent,
+                context.presentationChatId,
+              );
+            }
+            this.activateTab(tab, false, context.presentationChatId);
+            this.emit(workspaceId);
+          }
+          break;
+        }
         if (context.source === "user" && command.action !== "present") tab.queue.interrupt();
         if (command.action === "present") {
+          if (command.visible && command.intent !== undefined && context.source === "user") {
+            workspace.presentationIntent = advanceBrowserPresentationIntent(
+              workspace.presentationIntent,
+              command.intent,
+              context.presentationChatId,
+            );
+          }
           // A delayed layout report from the old tab must never cover the selected page.
           if (!command.visible || workspace.state.activeTabId === tab.state.id)
-            this.present(tab, command.visible, command.bounds);
+            this.present(tab, command.visible, command.bounds, context.presentationChatId);
           break;
         }
         if (command.action === "select") {
-          this.activateTab(tab);
+          this.activateTab(tab, Boolean(context.presentationChatId), context.presentationChatId);
           this.emit(workspaceId);
           if (context.source === "agent" && !tab.state.floating)
-            this.emit(workspaceId, { type: "show", workspaceId, tabId: tab.state.id });
+            this.emit(workspaceId, {
+              type: "show",
+              workspaceId,
+              tabId: tab.state.id,
+              presentationChatId: resolveBrowserShowChatId(
+                context.presentationChatId,
+                tab.state.presentationChatId,
+              ),
+            });
           break;
         }
         if (command.action === "close") {
@@ -3353,7 +3632,7 @@ export class BrowserService {
         }, signal, context.source);
       }
     }
-    result.state = this.getState(workspaceId);
+    result.state = this.getState(workspaceId, context.source === "agent" ? context.presentationChatId : undefined);
     return redactBrowserData(result);
   }
   private async press(
@@ -3477,3 +3756,6 @@ export class BrowserService {
 }
 
 export const browserService = new BrowserService();
+
+import { registerLoadedSubsystem } from "../../loaded-subsystems.js";
+registerLoadedSubsystem("browserService", browserService);

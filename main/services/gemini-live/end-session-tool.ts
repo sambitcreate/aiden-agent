@@ -1,3 +1,4 @@
+import { Behavior } from "@google/genai";
 import type { LiveToolPrepareInput, LiveToolProvider } from "./live-tools.js";
 
 /** The Live tool that ends the conversation when the user says goodbye. */
@@ -20,6 +21,7 @@ export function createEndSessionToolProvider(input: Pick<LiveToolPrepareInput, "
         description:
           "Ends this Live conversation after your goodbye has played. Use only when the user clearly wants to stop talking.",
         parametersJsonSchema: { type: "object", properties: {}, additionalProperties: false },
+        behavior: Behavior.NON_BLOCKING,
       },
     ],
     instructions: [INSTRUCTION],

@@ -10,7 +10,7 @@
 // legacy per-surface databases are copied forward (never moved), and rows
 // keyed by the old scope ids are duplicated into the shared scope. Legacy
 // rows are intentionally retained so a downgraded surface still sees its own
-// history — see docs/plans/aiden-cli-plan.md for the full contract.
+// history (see docs/storage.md).
 
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
