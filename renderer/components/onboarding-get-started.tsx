@@ -8,15 +8,46 @@ import {
   isGetStartedDismissed,
   ONBOARDING_GET_STARTED_CHANGE_EVENT,
 } from "../lib/onboarding-state";
-import { BotTemplatesDialog } from "../main/bots/bot-templates-dialog";
-import {
-  filterOnboardingFeatures,
-  ONBOARDING_FEATURE_GROUPS,
-  OnboardingFeatureGallery,
-  onboardingFeatures,
-  type FeatureGroupId,
-} from "./onboarding-feature-gallery";
+import type { FeatureGroupId } from "./onboarding-feature-gallery";
 import { Button, Dialog, Input, Text } from "./ui";
+
+type FeatureGalleryModule = typeof import("./onboarding-feature-gallery");
+type BotTemplatesDialogModule = typeof import("../main/bots/bot-templates-dialog");
+
+let featureGalleryModuleCache: FeatureGalleryModule | null = null;
+let featureGalleryModulePromise: Promise<FeatureGalleryModule> | null = null;
+
+function loadFeatureGalleryModule(): Promise<FeatureGalleryModule> {
+  if (featureGalleryModuleCache) return Promise.resolve(featureGalleryModuleCache);
+  featureGalleryModulePromise ??= import("./onboarding-feature-gallery")
+    .then((mod) => {
+      featureGalleryModuleCache = mod;
+      return mod;
+    })
+    .catch((error) => {
+      featureGalleryModulePromise = null;
+      throw error;
+    });
+  return featureGalleryModulePromise;
+}
+
+let botTemplatesDialogCache: BotTemplatesDialogModule["BotTemplatesDialog"] | null = null;
+let botTemplatesDialogPromise: Promise<BotTemplatesDialogModule["BotTemplatesDialog"]> | null =
+  null;
+
+function loadBotTemplatesDialog(): Promise<BotTemplatesDialogModule["BotTemplatesDialog"]> {
+  if (botTemplatesDialogCache) return Promise.resolve(botTemplatesDialogCache);
+  botTemplatesDialogPromise ??= import("../main/bots/bot-templates-dialog")
+    .then((mod) => {
+      botTemplatesDialogCache = mod.BotTemplatesDialog;
+      return mod.BotTemplatesDialog;
+    })
+    .catch((error) => {
+      botTemplatesDialogPromise = null;
+      throw error;
+    });
+  return botTemplatesDialogPromise;
+}
 
 export function useGetStartedDismissed(): boolean {
   const [dismissed, setDismissed] = React.useState(() => isGetStartedDismissed());
@@ -47,25 +78,39 @@ export function CapabilityStudioDialog({
   const capabilities = useAppCapabilities();
   const [query, setQuery] = React.useState("");
   const [selectedGroup, setSelectedGroup] = React.useState<FeatureGroupId | "all">("all");
+  const [galleryModule, setGalleryModule] = React.useState<FeatureGalleryModule | null>(
+    () => featureGalleryModuleCache,
+  );
 
   React.useEffect(() => {
     if (!open) {
       setQuery("");
       setSelectedGroup("all");
+      return;
     }
-  }, [open]);
+    if (galleryModule) return;
+    let cancelled = false;
+    void loadFeatureGalleryModule().then((mod) => {
+      if (!cancelled) setGalleryModule(mod);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [galleryModule, open]);
 
   const availableFeatures = React.useMemo(
     () =>
-      visibleOnboardingFeatures(onboardingFeatures, {
-        bots: capabilities.bots,
-        botComputers: capabilities.botComputers,
-        computerUse: capabilities.computerUse,
-        designMode: capabilities.designMode,
-        mcpServer: capabilities.mcpServer,
-        childChats: capabilities.childChats,
-        platform: capabilities.platform,
-      }),
+      galleryModule
+        ? visibleOnboardingFeatures(galleryModule.onboardingFeatures, {
+            bots: capabilities.bots,
+            botComputers: capabilities.botComputers,
+            computerUse: capabilities.computerUse,
+            designMode: capabilities.designMode,
+            mcpServer: capabilities.mcpServer,
+            childChats: capabilities.childChats,
+            platform: capabilities.platform,
+          })
+        : [],
     [
       capabilities.bots,
       capabilities.botComputers,
@@ -74,18 +119,23 @@ export function CapabilityStudioDialog({
       capabilities.designMode,
       capabilities.mcpServer,
       capabilities.platform,
+      galleryModule,
     ],
   );
 
   const filteredFeatures = React.useMemo(
     () =>
-      filterOnboardingFeatures(availableFeatures, {
-        group: selectedGroup,
-        query,
-        platform: capabilities.platform,
-      }),
-    [availableFeatures, capabilities.platform, query, selectedGroup],
+      galleryModule
+        ? galleryModule.filterOnboardingFeatures(availableFeatures, {
+            group: selectedGroup,
+            query,
+            platform: capabilities.platform,
+          })
+        : [],
+    [availableFeatures, capabilities.platform, galleryModule, query, selectedGroup],
   );
+
+  const OnboardingFeatureGallery = galleryModule?.OnboardingFeatureGallery;
 
   return (
     <Dialog
@@ -117,7 +167,7 @@ export function CapabilityStudioDialog({
           >
             All
           </Button>
-          {ONBOARDING_FEATURE_GROUPS.map((group) => {
+          {(galleryModule?.ONBOARDING_FEATURE_GROUPS ?? []).map((group) => {
             const active = selectedGroup === group.id;
             return (
               <Button
@@ -133,7 +183,12 @@ export function CapabilityStudioDialog({
           })}
         </div>
         <div className="max-h-[52vh] min-h-0 overflow-y-auto pr-1 [&_[data-onboarding-bento]]:mt-1">
-          <OnboardingFeatureGallery features={filteredFeatures} platform={capabilities.platform} />
+          {OnboardingFeatureGallery ? (
+            <OnboardingFeatureGallery
+              features={filteredFeatures}
+              platform={capabilities.platform}
+            />
+          ) : null}
         </div>
       </div>
     </Dialog>
@@ -151,8 +206,22 @@ export function OnboardingGetStartedStrip({
   const dismissed = useGetStartedDismissed();
   const [botsOpen, setBotsOpen] = React.useState(false);
   const [capabilitiesOpen, setCapabilitiesOpen] = React.useState(false);
+  const [BotTemplatesDialogComp, setBotTemplatesDialogComp] = React.useState<
+    BotTemplatesDialogModule["BotTemplatesDialog"] | null
+  >(() => botTemplatesDialogCache);
   const botsTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const capabilitiesTriggerRef = React.useRef<HTMLButtonElement | null>(null);
+
+  React.useEffect(() => {
+    if (!botsOpen || BotTemplatesDialogComp) return;
+    let cancelled = false;
+    void loadBotTemplatesDialog().then((comp) => {
+      if (!cancelled) setBotTemplatesDialogComp(() => comp);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [BotTemplatesDialogComp, botsOpen]);
 
   if (dismissed) return null;
 
@@ -205,8 +274,8 @@ export function OnboardingGetStartedStrip({
           </Button>
         </div>
       </section>
-      {capabilities.bots ? (
-        <BotTemplatesDialog
+      {capabilities.bots && BotTemplatesDialogComp ? (
+        <BotTemplatesDialogComp
           open={botsOpen}
           onOpenChange={setBotsOpen}
           returnFocus={() => botsTriggerRef.current}

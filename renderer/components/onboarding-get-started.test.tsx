@@ -112,14 +112,16 @@ test("Explore capabilities opens the searchable, filterable Capability Studio di
     ),
   );
 
+  // Command palette tile renders Linux shortcuts once the lazy gallery loads.
+  await waitFor(() => {
+    const commandTile = dialog.querySelector('[data-onboarding-feature="commands"]');
+    assert.ok(commandTile?.textContent?.includes("Ctrl+K"));
+  });
+
   // Unavailable macOS/Bot features are filtered out on Linux without Bots.
   assert.equal(dialog.querySelector('[data-onboarding-feature="computerUse"]'), null);
   assert.equal(dialog.querySelector('[data-onboarding-feature="bots"]'), null);
   assert.equal(dialog.querySelector('[data-onboarding-feature="botComputers"]'), null);
-
-  // Command palette tile renders Linux shortcuts.
-  const commandTile = dialog.querySelector('[data-onboarding-feature="commands"]');
-  assert.ok(commandTile?.textContent?.includes("Ctrl+K"));
 
   // Category buttons filter sections and update aria-pressed.
   const allButton = within(dialog).getByRole("button", { name: "All" });

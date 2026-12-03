@@ -1704,7 +1704,7 @@ type DialogProps = React.PropsWithChildren<{
   actionClassName?: string;
   busy?: boolean;
   onConfirm?: () => void | Promise<void>;
-  returnFocus?: () => HTMLElement | null;
+  returnFocus?: () => HTMLElement | null | false;
   /** "wide" fits a two-pane dialog with its own tab list; "full" fills the window (an image's full view). */
   size?: "large" | "wide" | "full";
   layer?: DialogLayer;
@@ -1780,7 +1780,12 @@ export function Dialog({
           onCloseAutoFocus={(event) => {
             const opener = openerRef.current;
             openerRef.current = null;
-            if (restoreFocus([returnFocus, opener])) event.preventDefault();
+            const target = returnFocus?.();
+            if (target === false) {
+              event.preventDefault();
+              return;
+            }
+            if (restoreFocus([target, opener])) event.preventDefault();
           }}
           onEscapeKeyDown={keepOpenWhileComposing((event) => {
             onEscapeKeyDown?.(event);
@@ -1930,7 +1935,12 @@ export function AlertDialog({
           onCloseAutoFocus={(event) => {
             const opener = openerRef.current;
             openerRef.current = null;
-            if (restoreFocus([returnFocus, opener])) event.preventDefault();
+            const target = returnFocus?.();
+            if (target === false) {
+              event.preventDefault();
+              return;
+            }
+            if (restoreFocus([target, opener])) event.preventDefault();
           }}
           onEscapeKeyDown={keepOpenWhileComposing((event) => busy && event.preventDefault())}
           className={cn(

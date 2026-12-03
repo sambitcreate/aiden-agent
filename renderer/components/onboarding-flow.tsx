@@ -2354,8 +2354,8 @@ export function OnboardingFlow({
                     <Text
                       as="h2"
                       tabIndex={-1}
-                      variant="heading2"
-                      className="block font-semibold outline-none"
+                      variant="heading1"
+                      className="block text-heading2 outline-none"
                     >
                       Welcome to Aiden
                     </Text>
@@ -2417,8 +2417,8 @@ export function OnboardingFlow({
                         <Text
                           as="h2"
                           tabIndex={-1}
-                          variant="heading2"
-                          className="block font-semibold outline-none"
+                          variant="heading1"
+                          className="block text-heading2 outline-none"
                         >
                           Connect your AI
                         </Text>
@@ -3011,7 +3011,6 @@ export function OnboardingFlow({
                                 >
                                   <InlineBuiltinAuthBody
                                     modules={onboardingModules}
-                              modules={onboardingModules}
                                     provider={provider}
                                     settings={effectiveSettings}
                                     authState={inlineAuth}
@@ -3049,8 +3048,8 @@ export function OnboardingFlow({
                     <Text
                       as="h2"
                       tabIndex={-1}
-                      variant="heading2"
-                      className="block font-semibold outline-none"
+                      variant="heading1"
+                      className="block text-heading2 outline-none"
                     >
                       Project folder &amp; safety
                     </Text>

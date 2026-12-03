@@ -833,13 +833,13 @@ test("Skip provider displays skipped banner on Step 3 and persists deferred outc
 });
 
 test("switching provider cards cancels in-flight server checks so stale errors never bleed across providers", async () => {
-  let rejectTest: ((reason: Error) => void) | null = null;
+  const rejectRef: { current: ((reason: Error) => void) | null } = { current: null };
   renderGate({
     "app:getOnboardingState": () =>
       makeSnapshot({ lastSatisfiedStep: "profile", profileReady: true }),
     "providers:test": () =>
       new Promise((_resolve, reject) => {
-        rejectTest = reject;
+        rejectRef.current = reject;
       }),
   });
   await flush();
@@ -852,7 +852,7 @@ test("switching provider cards cancels in-flight server checks so stale errors n
   fireEvent.click(screen.getByRole("button", { name: /^Ollama /u }));
   await flush();
 
-  rejectTest?.(new Error("LM Studio unreachable"));
+  rejectRef.current?.(new Error("LM Studio unreachable"));
   await flush();
   await flush();
 

@@ -159,7 +159,7 @@
     ],
     "bots-starter.spec.ts": [
       "renderer/components/bot",
-      "renderer/components/onboarding-bots",
+      "renderer/components/onboarding-get-started",
       "main/services/bot-store",
       "renderer/shared/bot-presets.ts"
     ],

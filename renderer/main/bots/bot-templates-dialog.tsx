@@ -255,7 +255,7 @@ export function BotTemplatesDialog({
       <Dialog
         open={open}
         onOpenChange={onOpenChange}
-        returnFocus={() => (openingChatRef.current ? document.body : (returnFocus?.() ?? null))}
+        returnFocus={() => (openingChatRef.current ? false : (returnFocus?.() ?? null))}
         size={preset ? undefined : "large"}
         title={preset ? preset.name : "Templates"}
         description={preset ? undefined : "Ready-made Bots. Each one starts with its own instructions, and any routine stays paused until you turn it on."}
