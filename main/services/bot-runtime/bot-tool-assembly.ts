@@ -572,7 +572,7 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
     const ruledByRules =
       action !== undefined && (ports.rules || ports.plans || ports.allowList || ports.pageRules);
     const decision = !ruledByRules
-      ? { ruled: botBaselineOf(baseline), rule: undefined, allMatchingAsk: [] }
+      ? { ruled: botBaselineOf(baseline), rule: undefined, allMatchingAsk: [], spendingOnly: false }
       : decideBotRule(botBaselineOf(baseline), rules, classifyBotAction(action, rules));
     return {
       live,
@@ -581,6 +581,7 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
       rule: decision.rule,
       ruled: decision.ruled,
       matchingAsk: decision.allMatchingAsk,
+      spendingOnly: decision.spendingOnly,
       page: page?.decision ? { decision: page.decision, label: page.label } : undefined,
       rulesIdentity: identity,
       rulesCurrent: async () => {
@@ -1036,7 +1037,8 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
       if (!verdict.allowed) return verdict;
       if (call === undefined) return { allowed: true };
       const policy = await describePolicy(botId, toolName, call, facts);
-      const { live, baseline, action, rule, matchingAsk, ruled, rulesCurrent, page } = policy;
+      const { live, baseline, action, rule, matchingAsk, ruled, rulesCurrent, page, spendingOnly } =
+        policy;
       const label = rule ? botRuleLabel(rule) : "";
       const ruleRef = rule ? { id: rule.id, label } : undefined;
       const ownSummary =
@@ -1051,8 +1053,10 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
         page?.decision === "ask" && baseline === undefined
           ? { summary: `Rule · ${page.label} — ${callSummary}` }
           : undefined;
+      // A hand-off only Aiden's money rule made still gets its approval: the
+      // Never ask mode goes ahead with it (the gate's `spending`).
       const approval: BotApprovalRequirement | undefined =
-        ruled === "hand_off"
+        ruled === "hand_off" && !spendingOnly
           ? undefined
           : rule === undefined
             ? (baseline ?? pageAsk)
@@ -1128,8 +1132,8 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
         baseline && !rule && !computerUse ? botApprovalTargetOf(toolName, action) : undefined;
       const actionFor = (judgedRule: boolean): GateAction => ({
         toolName,
-        ...(computerUse ? { mac: true } : {}),
-        // The shell runs on the person's Mac: its first use asks in every mode.
+        ...(computerUse ? { mac: true, macClass: "computer-use" as const } : {}),
+        // The shell runs on the person's Mac: its first use asks until granted (Never ask runs it).
         ...(toolName === "run_command" ? { mac: true, macClass: "shell" as const } : {}),
         ...(BOT_EXEMPT_TOOL_NAMES.has(toolName) ? { exempt: true } : {}),
         // Sharing the person's data asks once in every mode, Never ask
@@ -1139,7 +1143,13 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
           : {}),
         ...(baseline !== undefined || judgedRule ? { consequential: true } : {}),
         ...(ruled === "hand_off"
-          ? { rule: { behavior: "hand_off" as const, locked: rule?.locked === true } }
+          ? {
+              rule: {
+                behavior: "hand_off" as const,
+                locked: rule?.locked === true,
+                ...(spendingOnly ? { spending: true } : {}),
+              },
+            }
           : rule !== undefined && !judgedRule
             ? { rule: { behavior: "ask" as const, locked: rule.locked === true } }
             : {}),

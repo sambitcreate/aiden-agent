@@ -42,6 +42,8 @@ import type { ComputerUseController } from "../computer-use/controller.js";
 import { COMPUTER_USE_TOOL_NAME } from "../computer-use/tool.js";
 import { chatStore } from "../chat-store.js";
 import { configStore } from "../config-store.js";
+import { planActionGate } from "../approval-gate/gate.js";
+import { effectiveApprovalMode } from "../../../renderer/shared/approval-mode.js";
 import { app, logger } from "../../platform.js";
 import { mcpPresetKeyBinding } from "../mcp-credential-cleanup-core.js";
 import { hasOAuthTokens } from "../mcp-oauth.js";
@@ -278,18 +280,28 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
   /**
    * The Bot's Computer Use controller: platform support, the global beta, an
    * existing grant (Always allow, or the Bot chat was allowed from a desktop
-   * turn) and a ready driver. The durable runtime cannot raise the
-   * once-per-chat access card, so an ungranted Bot never gets the tool. A
+   * turn) or the Never ask mode, and a ready driver. The durable runtime
+   * cannot raise the once-per-chat access card, so outside Never ask an
+   * ungranted Bot never gets the tool. A
    * controller lives across the Bot's turns until it is no longer allowed,
    * the Bot is deleted, or the app quits.
    */
   async function computerUseGranted(botId: string): Promise<boolean> {
     const chat = await chatStore.get(await deps.canonicalChatId(botId));
     const settings = await configStore.getSettings();
+    if (!computerUseSupported() || settings.computerUseEnabled !== true) return false;
+    // The person's Mac: a grant covers it, or the mode does (Never ask).
     return (
-      computerUseSupported() &&
-      settings.computerUseEnabled === true &&
-      (settings.computerUseAlwaysAllow === true || chat?.computerUseAllowed === true)
+      planActionGate(
+        { surface: "bot", access: "ask", mode: effectiveApprovalMode(settings, true) },
+        {
+          toolName: COMPUTER_USE_TOOL_NAME,
+          mac: true,
+          macClass: "computer-use",
+          consequential: true,
+          granted: settings.computerUseAlwaysAllow === true || chat?.computerUseAllowed === true,
+        },
+      ).outcome === "allow"
     );
   }
 

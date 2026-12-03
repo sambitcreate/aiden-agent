@@ -163,3 +163,78 @@ test("all matching asks are exposed without changing the displayed winner", () =
     [custom.id],
   );
 });
+
+test("only a hand-off Aiden's money rule alone makes is a spending hand-off, which Never ask may go ahead with", () => {
+  const defaults = [...BOT_DEFAULT_RULES];
+  // A card number typed on a checkout page, and a form posting to a payment provider.
+  const card = classifyBotAction(
+    {
+      surface: "browser",
+      tool: "browser_type",
+      url: "https://shop.example/checkout",
+      field: { autocomplete: "cc-number" },
+    },
+    defaults,
+  );
+  const paymentForm = classifyBotAction(
+    {
+      surface: "browser",
+      tool: "browser_click",
+      url: "https://shop.example/checkout",
+      locator: "Continue",
+      field: { formActionHost: "checkout.stripe.com" },
+    },
+    defaults,
+  );
+  for (const [name, classified] of [
+    ["card field", card],
+    ["payment-provider form", paymentForm],
+  ] as const) {
+    const decided = decideBotRule("ask", defaults, classified);
+    assert.equal(decided.ruled, "hand_off", name);
+    assert.equal(decided.spendingOnly, true, name);
+  }
+
+  // A password field is the locked password rule's: never spending.
+  const password = classifyBotAction(
+    {
+      surface: "browser",
+      tool: "browser_type",
+      url: "https://bank.example/login",
+      field: { type: "password" },
+    },
+    defaults,
+  );
+  assert.equal(decideBotRule("ask", defaults, password).spendingOnly, false);
+  assert.equal(
+    decideBotRule("ask", defaults, classification(["money", "credentials"])).spendingOnly,
+    false,
+  );
+
+  // A purchase the person switched to Hand off to me stays theirs.
+  const purchaseHandOff = defaults.map((rule) =>
+    rule.actionClass === "purchase" ? { ...rule, behavior: "hand_off" as const } : rule,
+  );
+  assert.equal(
+    decideBotRule("ask", purchaseHandOff, classification(["money", "purchase"])).spendingOnly,
+    false,
+  );
+  assert.equal(
+    decideBotRule("ask", defaults, classification(["money", "purchase"])).spendingOnly,
+    true,
+  );
+
+  // So does a rule the person wrote that also hands this off, even though the locked rule names the card.
+  const mine: BotRule = {
+    id: "custom.00000000-0000-4000-8000-000000000001",
+    text: "pay rent",
+    behavior: "hand_off",
+    locked: false,
+  };
+  const both = decideBotRule("ask", [...defaults, mine], classification(["money"], [mine.id]));
+  assert.equal(both.ruled, "hand_off");
+  assert.equal(both.spendingOnly, false);
+
+  // A purchase alone only asks: nothing to hand off.
+  assert.equal(decideBotRule("ask", defaults, classification(["purchase"])).spendingOnly, false);
+});

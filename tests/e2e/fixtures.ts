@@ -15,6 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { describeStuckShutdown } from "../../scripts/e2e-shutdown-diagnostics.mjs";
+import { patchElectronEvaluate } from "./electron-evaluate";
 import { startFakeOpenRouter, type FakeOpenRouter } from "./fake-openrouter";
 
 export const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -781,13 +782,16 @@ async function seedWorkspace(userDataDir: string, workspaceDir: string): Promise
 }
 
 /** Wait for the one main window without assuming its initial route or title. */
-export async function firstAidenWindow(app: ElectronApplication): Promise<Page> {
+export async function firstAidenWindow(
+  app: ElectronApplication,
+  rawEvaluate?: ElectronApplication["evaluate"],
+): Promise<Page> {
   let page = app.windows()[0];
   if (!page) {
     try {
       page = await app.firstWindow();
     } catch (error) {
-      throw await withStartupMilestones(app, error);
+      throw await withStartupMilestones(app, error, rawEvaluate);
     }
   }
   await page.waitForLoadState("domcontentloaded");
@@ -818,12 +822,17 @@ type StartupMilestones = Record<
  * will-finish-launching and ready events arrived, and when Playwright released
  * the held "ready" to Aiden.
  */
-async function withStartupMilestones(app: ElectronApplication, error: unknown): Promise<unknown> {
+async function withStartupMilestones(
+  app: ElectronApplication,
+  error: unknown,
+  rawEvaluate?: ElectronApplication["evaluate"],
+): Promise<unknown> {
   if (!(error instanceof Error)) return error;
   let detail: string;
+  const evaluate = rawEvaluate ?? app.evaluate.bind(app);
   try {
     const milestones = await withTimeout(
-      app.evaluate(() => ({
+      evaluate(() => ({
         ...(globalThis as unknown as { __aidenE2eStartupMilestones: StartupMilestones })
           .__aidenE2eStartupMilestones,
         now: Math.round(process.uptime() * 1000),
@@ -1382,6 +1391,7 @@ export const test = base.extend<AidenE2eOptions & { aiden: AidenE2e }>({
           cwd: REPOSITORY_ROOT,
           env: launchEnvironment,
         });
+        const rawEvaluate = patchElectronEvaluate(launchedApp);
         app = launchedApp;
         await assertRuntimeIsolation(launchedApp, {
           userDataDir: testUserDataDir,
@@ -1394,7 +1404,7 @@ export const test = base.extend<AidenE2eOptions & { aiden: AidenE2e }>({
           runtimeProfile,
           allowedCredentialKeys: openRouter ? ["AIDEN_IMAGE_OPENROUTER_API_KEY"] : [],
         });
-        const page = await firstAidenWindow(launchedApp);
+        const page = await firstAidenWindow(launchedApp, rawEvaluate);
         if (state) {
           state.app = launchedApp;
           state.page = page;

@@ -165,7 +165,8 @@ export function ApprovalModeSettings({
         hint={
           <InfoHint topic="approval modes">
             Every Bot and workspace follows this, unless a workspace has its own in Workspace
-            settings. Purchases, passwords and money always come to you.
+            settings. Passwords and codes always come to you. Purchases and money do too, except in
+            Never ask.
           </InfoHint>
         }
       >

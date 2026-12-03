@@ -1,6 +1,6 @@
 # Shipped Feature Follow-Ups
 
-Remaining narrow deltas from mostly-shipped plans that were retired so `docs/plans/` tracks only genuinely active work. Each item notes what is already live on `main` (`v0.71.0`, Remote rev 72) and the exact remaining scope.
+Remaining narrow deltas from mostly-shipped plans that were retired so `docs/plans/` tracks only genuinely active work. Each item notes what is already live on `main` (`v0.72.0`, Remote rev 72) and the exact remaining scope.
 
 ---
 
@@ -78,5 +78,5 @@ Remaining narrow deltas from mostly-shipped plans that were retired so `docs/pla
 
 ## 11. Voice Dictation — Pill silence stop, dictionary biasing & Dictation UX
 
-- **Shipped:** On-device Parakeet / `transcribe-cpp` Metal GPU dictation with live preview (`#579`, `#581`). Saved audio history and retry: device-local dictation History with retention, starred entries and a recordings policy, Retry in the pill after a failure, and Copy/Retry/Play/Star/Delete in Settings → Voice & Speech → History (`docs/plans/dictation-upgrade-plan.md` D3/D4). Recognizer biasing: **Custom Words** plus the dictionary's written forms bias transcribe.cpp models, OpenAI and Gemini (D6).
+- **Shipped:** On-device Parakeet / `transcribe-cpp` Metal GPU dictation with live preview (`#579`, `#581`), plus the full dictation upgrade (`#1032`: `transcribe-cpp` 0.5 streaming GGUF models, Linux Vulkan/CPU dictation and paste, device-local Dictation History with retention, starred entries, audio policy, and pill/History Retry, **Custom Words** + dictionary recognizer biasing for `transcribe-cpp`, OpenAI, and Gemini, and 30-minute chunked cloud transcription).
 - **Remaining (later):** Silero-based silence auto-stop in the dictation pill, Remote dictionary/warm-up, dedicated onboarding voice setup step, and the rest of STT Sub-project 3 ("Dictation UX": mic picker, Esc cancel while recording, mute-while-recording, dedicated LLM cleanup model).

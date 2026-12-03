@@ -127,6 +127,46 @@ test("the first call in an ungranted chat raises one card offering this chat or 
   assert.deepEqual([...(d.cards[0]?.scopes ?? [])].sort(), ["always", "chat"]);
 });
 
+test("in Never ask an ungranted chat runs Computer Use with no card and saves no grant; Ask and Auto still ask", async (t) => {
+  const d = await desktop(t);
+  const chat = await d.chatStore.create({ title: "Notes" });
+  d.willAnswer(false);
+  const { gate } = d.stream(chat.id);
+
+  assert.deepEqual(await gate.authorize("call-1", undefined, "never"), { allowed: true });
+  assert.deepEqual(await gate.authorize("call-2", undefined, "never"), { allowed: true });
+  assert.equal(d.cards.length, 0);
+  assert.equal((await d.chatStore.get(chat.id))?.computerUseAllowed, undefined);
+  assert.equal(d.settings.computerUseAlwaysAllow, undefined);
+
+  // Switching to Ask or Auto mid-response asks on the very next call.
+  for (const mode of ["ask", "auto"] as const) {
+    assert.deepEqual(await d.stream(chat.id).gate.authorize(`call-${mode}`, undefined, mode), {
+      allowed: false,
+      reason: COMPUTER_USE_DECLINED_REASON,
+    });
+  }
+  assert.equal(d.cards.length, 2);
+  assert.deepEqual(await gate.authorize("call-3", undefined, "ask"), {
+    allowed: false,
+    reason: COMPUTER_USE_DECLINED_REASON,
+  });
+  assert.equal(d.cards.length, 3);
+});
+
+test("in Never ask a Mac missing its permissions asks for setup, not for access", async (t) => {
+  const d = await desktop(t);
+  const chat = await d.chatStore.create({ title: "Notes" });
+  d.setStatus(NEEDS_PERMISSIONS);
+
+  assert.deepEqual(await d.stream(chat.id).gate.authorize("call-1", undefined, "never"), {
+    allowed: false,
+    reason: COMPUTER_USE_SETUP_REASON,
+  });
+  assert.equal(d.cards.length, 0);
+  assert.equal((await d.chatStore.get(chat.id))?.computerUsePendingContinue, true);
+});
+
 test("a deny blocks, and later calls in the same response are blocked without another card", async (t) => {
   const d = await desktop(t);
   const chat = await d.chatStore.create({ title: "Notes" });

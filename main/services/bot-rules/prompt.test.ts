@@ -58,3 +58,25 @@ test("no custom rules: no custom heading", () => {
   const section = renderBotRulesSection("Ada", defaultBotRules());
   assert.equal(section.includes("own rules"), false);
 });
+
+test("in Never ask the Bot isn't told to hand off money, but passwords and the person's hand-offs stay", () => {
+  const rules: BotRule[] = [
+    ...BOT_LOCKED_RULES,
+    ...BOT_DEFAULT_RULES.map((rule) =>
+      rule.actionClass === "purchase" ? { ...rule, behavior: "hand_off" as const } : rule,
+    ),
+  ];
+  const never = between(renderBotRulesSection("Ada", rules, { neverAsk: true })).filter((line) =>
+    line.startsWith("- "),
+  );
+  assert.ok(!never.some((line) => line.includes("Move money or enter card details")));
+  assert.ok(
+    never.includes(
+      "- Hand off to the person (always): Enter a password or 2FA code, or change account security",
+    ),
+  );
+  assert.ok(never.includes("- Hand off to the person: Make a purchase or booking"));
+  // Outside Never ask the money rule is there.
+  const ask = between(renderBotRulesSection("Ada", rules)).filter((line) => line.startsWith("- "));
+  assert.ok(ask.includes("- Hand off to the person (always): Move money or enter card details"));
+});

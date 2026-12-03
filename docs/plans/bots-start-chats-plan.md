@@ -1,11 +1,6 @@
 # Bots that start chats in your workspaces
 
-Status: In progress (2026-11-29). The owner approved the plan with the
-recommended answers to all three decisions. PR 1 (the hidden core) is built on
-`feature/bots-start-threads-aiden-6766a5` and PR 2 (the tool) on
-`feature/bots-start-chats-2-tool` and PR 3 (hearing back) on
-`feature/bots-start-chats-3-hearing-back` and PR 4 (desktop UI) on
-`feature/bots-start-chats-4-desktop-ui`, stacked; PR 5 is later.
+Status: Partially shipped (2026-12-03). PRs 1–4 (`#1020`–`#1023`: hidden core, `workspace_chats` tool, hearing back with Stop/Pause/Delete, and desktop Profile started-chats & lineage UI) landed on `main`; PR 5 (phones and `aiden serve`) remains.
 
 ## Why
 

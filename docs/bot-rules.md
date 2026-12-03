@@ -19,7 +19,7 @@ Implementation invariants and runtime traps are recorded in `.memory/bots.md`.
 | Rule                                                                                                                                                             | What the Bot does                     | Can it change?                             |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- | ------------------------------------------ |
 | Enter a password or 2FA code, or change account security                                                                                                         | Hands off                             | No (locked)                                |
-| Move money or enter card details                                                                                                                                 | Hands off                             | No (locked)                                |
+| Move money or enter card details                                                                                                                                 | Hands off (goes ahead in Never ask)   | No (locked)                                |
 | Make a purchase or booking; Send a message or email to someone; Post or publish something publicly; Permanently delete something; Install software on your Mac   | Asks first                            | Ask first or Hand off to me; never removed |
 | The person's own rules, "When a Bot wants to …" (120 characters each), added on the rules page for every Bot, or kept from a Bot's old Rules screen for that Bot | Ask first, or Do it myself (hand off) | Changed or removed on the rules page       |
 
@@ -76,7 +76,7 @@ still use the Bot's own access settings; listing them does not grant a new
 connection, skill or Shell permission or narrow independently saved access.
 
 Passwords, verification codes, account security, money and card details still
-come to you. Payment-provider subdomains still ask, even when the plan names
+come to you (Never ask goes ahead with money and card details without a plan). Payment-provider subdomains still ask, even when the plan names
 their parent site. **Hand off to me** rules remain hand-offs. A plan never approves
 Computer Use on your own Mac. Changing the Bot's access, model, connected-tool
 binding or effective rules invalidates the captured approval rather than
@@ -141,10 +141,15 @@ There is no per-Bot mode.
   a step the model would ask about. Each check
   shows in usage as `approval-judge` and counts toward the Bot's spending
   limit when it costs money.
-- **Never ask**: only Block rules apply. Ask first rules and consequential
-  steps run without a card. Hand off to me rules, the locked password and
-  money rules, and the first use of the person's Mac (shell, Computer Use)
-  still come to the person; disclosure tools and schedule changes still ask.
+- **Never ask**: only Block rules apply. Ask first rules, consequential
+  steps and the person's Mac (shell, file changes, Computer Use, with no
+  first-use grant) run without a card. Aiden's own locked money rule steps
+  aside too, so purchases, payments and card details go ahead, and the Bot's
+  prompt leaves that rule out. The locked password rule, a built-in rule the
+  person switched to Hand off to me, and Hand off to me rules the person
+  wrote still come to the person; disclosure tools and schedule changes
+  still ask. A Bot's Computer Use still needs Computer Use turned on and the
+  Bot's own Computer Use access, but no Always allow or chat grant.
 
 In a workspace chat, once outside content has entered the chat, Aiden is
 more careful about where things go next. Outside content is a web page or
@@ -178,6 +183,9 @@ wake-up) has nobody to ask. Where the gate would show a card, the routine
 refuses the step and the Bot says in its reply that it needs the person's OK,
 except in Never ask. This includes a connection tool that changes something
 and Computer Use on the person's Mac, which no longer wait under Needs you.
+In Never ask a routine runs those, and a payment only the locked money rule
+covers, like any other step; another Bot's delegated work (a peer) still
+refuses them.
 
 The older **Go ahead without asking** switch (`AppSettings.botRoutinesGoAhead`)
 is no longer offered. For someone who had it on it keeps working as before and
@@ -203,8 +211,9 @@ or words ("When a Bot wants to …", Ask or Block only, never Allow).
   hand-off still comes to the person. In Ask and Auto an Ask rule shows the
   card even for a read. An Allow rule runs a consequential action without a card but never
   reaches the person's Mac (shell, file changes, Computer Use).
-- **Locked.** Passwords, 2FA codes, account security, purchases and money
-  always come to the person; the page says so and no rule changes it.
+- **Locked.** Passwords, 2FA codes and account security always come to the
+  person, and so do purchases and money outside Never ask; the page says so
+  and no rule changes it.
 - **Allowed on this Mac** ("this computer" on Linux). Grants ("Allowed in this workspace" from a
   card) and the folders a Bot may change are listed to read and remove.
 - **Also decides what runs.** Link rows open hook approvals, approved folders

@@ -132,7 +132,7 @@ test("a failed save puts the mode back", async () => {
 test("on Linux the modes and What changed name the computer, not a Mac", async () => {
   mount({ approvalMode: "ask", approvalModeOrigin: "upgrade" }, [MODEL], { platform: "linux" });
   const group = await modeGroup();
-  within(group).getByText(/First commands on your computer/u);
+  within(group).getByText(/Runs commands on your computer/u);
   const note = await screen.findByRole("note", { name: "What changed" });
   within(note).getByText(/one mode for this computer/u);
   assert.equal(screen.queryByText(/\bMac\b/u), null);
@@ -309,7 +309,7 @@ const workspace = (fields: Partial<Workspace> = {}): Workspace => ({
 test("a workspace follows the global mode until customized", async () => {
   mountWorkspace(workspace(), { approvalMode: "never" });
   await screen.findByText(
-    /^Follows Settings → Approvals\. Writes and edits workspace files without asking/u,
+    /^Follows Settings → Approvals\. Runs commands on your Mac, changes files/u,
   );
   assert.match(
     screen.getByRole("combobox", { name: "Approvals in this workspace" }).textContent ?? "",
@@ -317,10 +317,10 @@ test("a workspace follows the global mode until customized", async () => {
   );
 });
 
-test("on Linux a workspace on Never ask explains file writes and names the computer for commands", async () => {
+test("on Linux a workspace on Never ask names the computer it runs commands on", async () => {
   mountWorkspace(workspace(), { approvalMode: "never" }, "linux");
   await screen.findByText(
-    /^Follows Settings → Approvals\. Writes and edits workspace files without asking\. First commands on your computer/u,
+    /^Follows Settings → Approvals\. Runs commands on your computer, changes files/u,
   );
 });
 

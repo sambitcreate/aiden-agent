@@ -885,11 +885,12 @@ export class BrowserService {
         }
         callback({});
       });
-      const finishNavigationRequest = (details: {
-        webContentsId?: number;
-        resourceType: string;
-        id: number;
-      }) => {
+      // A request-specific terminal signal owns this navigation; a global
+      // did-stop-loading can race with an uncommitted replacement navigation.
+      const finishNavigationRequest = (
+        details: { webContentsId?: number; resourceType: string; id: number },
+        answered: boolean,
+      ) => {
         const tab = navigationTab(details);
         if (
           !tab ||
@@ -898,10 +899,12 @@ export class BrowserService {
         )
           return;
         const wc = tab.view.webContents;
-        // A request-specific terminal signal owns this navigation; a global
-        // did-stop-loading can race with an uncommitted replacement navigation.
-        // Process death also aborts requests, so preserve its recovery target.
-        if (wc.isCrashed() || wc.getOSProcessId() === 0) return;
+        // Process death also aborts requests, so a request error preserves the
+        // recovery target of a dead renderer. A server answer is never caused by
+        // process death, so it settles the target whatever the renderer's state:
+        // a replacement started on a crashed tab can be answered before Chromium
+        // has launched its new renderer, while the process id still reads 0.
+        if (!answered && (wc.isCrashed() || wc.getOSProcessId() === 0)) return;
         tab.pendingNavigationUrl = undefined;
         tab.pendingNavigationRequest = undefined;
       };
@@ -909,10 +912,12 @@ export class BrowserService {
         // These responses definitively retain the current document. Handle them
         // before the global loading-stop notification, without a timer heuristic.
         if (details.statusCode === 204 || details.statusCode === 205)
-          finishNavigationRequest(details);
+          finishNavigationRequest(details, true);
         callback({});
       });
-      browserSession.webRequest.onErrorOccurred(finishNavigationRequest);
+      browserSession.webRequest.onErrorOccurred((details) =>
+        finishNavigationRequest(details, false),
+      );
       browserSession.webRequest.onBeforeSendHeaders((details, callback) => {
         let authorization: string | undefined;
         try {

@@ -845,6 +845,8 @@ for (const scenario of [
         Object.assign(globalThis, { __failedReplacement: events });
       }, id);
       const laterCrash = scenario.startsWith("current-");
+      const abandonedAbort =
+        scenario === "queued-before-abort" || scenario === "queued-after-abort";
       if (!laterCrash)
         await aiden.app.evaluate(() =>
           (globalThis as NativeCrashGlobal).__nativeCrashProbe.crash(),
@@ -865,6 +867,22 @@ for (const scenario of [
           ),
         ).toMatchObject({ loading: true, timers: 0 });
       }
+      if (abandonedAbort) {
+        // On Linux the 204 can arrive before Chromium has launched the renderer
+        // that replaces the crashed one, so the process id still reads 0 (CI run
+        // 46324250906 saw that at the terminal stop). Hold that snapshot until the
+        // navigation ends so the abandoned target is settled in that ordering too.
+        await aiden.app.evaluate(({ webContents }, target) => {
+          const guest = webContents.fromId(target)!;
+          const getOSProcessId = guest.getOSProcessId;
+          guest.getOSProcessId = () => 0;
+          Object.assign(globalThis, {
+            __restoreOSProcessId: () => {
+              guest.getOSProcessId = getOSProcessId;
+            },
+          });
+        }, id);
+      }
       releaseFailure!();
       await expect
         .poll(() =>
@@ -883,24 +901,36 @@ for (const scenario of [
           ),
         )
         .toBe(false);
+      await aiden.app.evaluate(() =>
+        (
+          globalThis as typeof globalThis & { __restoreOSProcessId?: () => void }
+        ).__restoreOSProcessId?.(),
+      );
       // Native terminal navigation recreates a live renderer even when no normal
       // document commits (204), or commits an error page (connection reset).
-      expect(
-        await aiden.app.evaluate(
-          ({ webContents }, target) => webContents.fromId(target)?.isCrashed(),
-          id,
-        ),
-      ).toBe(false);
+      // Chromium can dispatch the terminal stop before the new renderer's process
+      // has launched, so wait for the live process rather than reading it from
+      // the stop's own snapshot.
+      await expect
+        .poll(() =>
+          aiden.app.evaluate(({ webContents }, target) => {
+            const guest = webContents.fromId(target);
+            return (
+              guest && {
+                crashed: guest.isCrashed(),
+                loading: guest.isLoadingMainFrame(),
+                live: guest.getOSProcessId() > 0,
+              }
+            );
+          }, id),
+        )
+        .toEqual({ crashed: false, loading: false, live: true });
       const terminalEvents = await aiden.app.evaluate(() =>
         (globalThis as NativeCrashGlobal).__nativeCrashProbe.events(),
       );
       expect(
         terminalEvents.some(
-          (event) =>
-            event.event === "did-stop-loading" &&
-            !event.crashed &&
-            !event.loading &&
-            event.osProcessId > 0,
+          (event) => event.event === "did-stop-loading" && !event.crashed && !event.loading,
         ),
       ).toBe(true);
       if (laterCrash) {
@@ -932,7 +962,28 @@ for (const scenario of [
       expect(
         await aiden.app.evaluate(() => (globalThis as NativeCrashGlobal).__nativeCrashProbe.fire()),
       ).toBe(laterCrash ? 1 : 0);
-      if (laterCrash) {
+      if (abandonedAbort) {
+        // The 204 kept /original, so a later genuine crash must restore it
+        // rather than retry the abandoned replacement.
+        expect({ originalRequests, replacementRequests }).toEqual({
+          originalRequests: 1,
+          replacementRequests: 1,
+        });
+        await aiden.app.evaluate(() =>
+          (globalThis as NativeCrashGlobal).__nativeCrashProbe.crash(),
+        );
+        expect(
+          await aiden.app.evaluate(() =>
+            (globalThis as NativeCrashGlobal).__nativeCrashProbe.deliver(),
+          ),
+        ).toEqual({ crashed: true, loading: false, timers: 1 });
+        expect(
+          await aiden.app.evaluate(() =>
+            (globalThis as NativeCrashGlobal).__nativeCrashProbe.fire(),
+          ),
+        ).toBe(1);
+      }
+      if (laterCrash || abandonedAbort) {
         await expect.poll(() => originalRequests === 2 || replacementRequests === 2).toBe(true);
         expect({ originalRequests, replacementRequests }).toEqual({
           originalRequests: 2,
@@ -954,6 +1005,11 @@ for (const scenario of [
           .toEqual({ crashed: false, url: `${url}/original`, title: "Original page" });
       } else expect(originalRequests).toBe(1);
     } finally {
+      await aiden.app.evaluate(() =>
+        (
+          globalThis as typeof globalThis & { __restoreOSProcessId?: () => void }
+        ).__restoreOSProcessId?.(),
+      );
       await aiden.app.evaluate(() =>
         (globalThis as NativeCrashGlobal).__nativeCrashProbe?.restore(),
       );

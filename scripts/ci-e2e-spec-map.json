@@ -37,7 +37,8 @@
     "tests/e2e/browser-initial-crash-native.ts",
     "tests/e2e/browser-throttling-native.ts",
     "tests/e2e/design-mode-helpers.ts",
-    "tests/e2e/axe-gate.ts"
+    "tests/e2e/axe-gate.ts",
+    "tests/e2e/electron-evaluate.ts"
   ],
   "specs": {
     "accessibility.spec.ts": [

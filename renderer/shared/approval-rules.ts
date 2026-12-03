@@ -11,10 +11,11 @@
 // same specificity. Natural-language rules ("When a Bot wants to …") are
 // matched by the Bot rules classifier, for Bots only.
 //
-// Rules never reach the person's Mac: shell commands, file changes and
-// Computer Use ask on first use in every mode, and only a Mac grant ("Allowed
-// in this workspace / chat") covers them. Purchases, passwords, 2FA codes and
-// money are locked and always come to the person.
+// Rules never reach the person's Mac: in Ask and Auto, shell commands, file
+// changes and Computer Use ask on first use, and only a Mac grant ("Allowed
+// in this workspace / chat") covers them; the chosen Never ask mode runs them
+// without one. Passwords and 2FA codes are locked and always come to the
+// person; purchases and money do too, except in Never ask.
 //
 // Shared by the main process (store, resolver, IPC) and the renderer (page).
 
@@ -731,13 +732,21 @@ export const APPROVAL_RULE_AIDEN_TOOLS: readonly {
   { tool: "web_search", label: "Search the web" },
   { tool: "share_image", label: "Share an image" },
   { tool: "generate_image", label: "Create an image" },
-  { tool: "run_command", label: "Run a command", description: "Your Mac still asks on first use" },
+  {
+    tool: "run_command",
+    label: "Run a command",
+    description: "Your Mac asks on first use in Ask and Auto",
+  },
   {
     tool: "write_file",
     label: "Create or replace a file",
-    description: "Your Mac still asks on first use",
+    description: "Your Mac asks on first use in Ask and Auto",
   },
-  { tool: "edit_file", label: "Edit a file", description: "Your Mac still asks on first use" },
+  {
+    tool: "edit_file",
+    label: "Edit a file",
+    description: "Your Mac asks on first use in Ask and Auto",
+  },
   { tool: "background_job", label: "Start a background job" },
   { tool: "forget_fact", label: "Forget a memory" },
 ];

@@ -734,3 +734,42 @@ test("approved folders are added and removed through main without touching works
   );
   await waitFor(() => assert.ok(absent(screen.queryByText("/Users/sam/Projects"))));
 });
+
+test("Tailscale pairing requires the local service to be running, even when Serve still owns the route", async () => {
+  const server = remoteServer(
+    snapshotWith({
+      status: status({
+        enabled: true,
+        running: false,
+        connectionMode: "both",
+        tailscaleConnected: true,
+        tailscaleRouteState: "owned",
+      }),
+      devices: [device()],
+    }),
+  );
+  mount();
+
+  const buttons = await screen.findAllByRole("button", { name: "Add device" });
+  assert.equal(buttons.length, 2);
+  // The Mobile devices shortcut stays disabled until a transport listener is actually running.
+  assert.equal((buttons[1] as HTMLButtonElement).disabled, true);
+
+  // Phone setup goes through guided setup (which starts the service) instead of calling beginPairing directly.
+  fireEvent.click(buttons[0]!);
+  const review = await screen.findByRole("dialog", { name: "Connect your phone to this Mac?" });
+  assert.equal(server.calls("remote:beginPairing").length, 0);
+
+  fireEvent.click(within(review).getByRole("button", { name: "Enable and show code" }));
+  await screen.findByRole("dialog", { name: "Pair Aiden On The Go" });
+  assert.equal(server.calls("remote:beginPairing").length, 0);
+  assert.deepEqual(
+    server.calls("remote:setupPairing").map((call) => call.args),
+    [
+      [
+        "tailscale",
+        { transport: "tailscale", instanceId: INSTANCE_ID, enabled: true, connectionMode: "both" },
+      ],
+    ],
+  );
+});

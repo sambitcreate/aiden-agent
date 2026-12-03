@@ -93,7 +93,7 @@ function ResetChatGrantsField() {
   return (
     <Field
       label="Reset chat permissions"
-      description="Every chat asks again before Aiden uses your computer, and Always allow turns off."
+      description="In Ask and Auto, every chat asks again before Aiden uses your computer, and Always allow turns off. Never ask still goes ahead."
     >
       <Button size="small" variant="transparent" onClick={() => void reset()} disabled={resetting}>
         {resetting ? "Resetting…" : "Reset"}

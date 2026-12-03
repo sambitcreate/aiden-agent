@@ -389,7 +389,7 @@ test("gate: an Allow rule runs a consequential action without a card, but never 
   assert.equal(short("ask", { ...SEND, pageRule: "allow" }), "allow:rule");
   assert.equal(short("auto", { ...SEND, pageRule: "allow" }), "allow:rule");
   assert.equal(short("ask", { ...SHELL, pageRule: "allow" }), "ask@consequential");
-  assert.equal(short("never", { ...SHELL, pageRule: "allow" }), "ask@consequential");
+  assert.equal(short("auto", { ...SHELL, pageRule: "allow" }), "ask@consequential");
   assert.equal(
     short("ask", { ...SEND, rule: { behavior: "hand_off", locked: true }, pageRule: "allow" }),
     "hand-off@money",

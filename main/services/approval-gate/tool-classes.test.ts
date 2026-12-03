@@ -83,7 +83,7 @@ test("in Ask, a connector write asks and a read runs; legacy (no mode) runs both
   );
 });
 
-test("Never ask runs connector writes; shell asks until allowed in this workspace", () => {
+test("Never ask runs connector writes and the shell; in Ask the shell asks until allowed in this workspace", () => {
   const never = (grants: ReadonlySet<"shell" | "files" | "computer-use">) => ({
     mode: "never" as const,
     macGrants: grants,
@@ -98,11 +98,25 @@ test("Never ask runs connector writes; shell asks until allowed in this workspac
     }).decision.outcome,
     "allow",
   );
+  assert.equal(
+    workspaceToolApproval({
+      toolName: "run_command",
+      args: { command: "ls" },
+      permission: "ask",
+      approval: never(new Set()),
+      workspaceId: "w1",
+    }).decision.outcome,
+    "allow",
+  );
+  const ask = (grants: ReadonlySet<"shell" | "files" | "computer-use">) => ({
+    mode: "ask" as const,
+    macGrants: grants,
+  });
   const shell = workspaceToolApproval({
     toolName: "run_command",
     args: { command: "ls" },
     permission: "ask",
-    approval: never(new Set()),
+    approval: ask(new Set()),
     workspaceId: "w1",
   });
   assert.equal(shell.decision.outcome, "ask");
@@ -112,7 +126,7 @@ test("Never ask runs connector writes; shell asks until allowed in this workspac
       toolName: "run_command",
       args: { command: "ls" },
       permission: "ask",
-      approval: never(new Set(["shell"])),
+      approval: ask(new Set(["shell"])),
       workspaceId: "w1",
     }).decision.outcome,
     "allow",
@@ -123,7 +137,7 @@ test("Never ask runs connector writes; shell asks until allowed in this workspac
       toolName: "run_command",
       args: { command: "ls" },
       permission: "ask",
-      approval: never(new Set(["files"])),
+      approval: ask(new Set(["files"])),
       workspaceId: "w1",
     }).decision.outcome === "allow",
     false,
