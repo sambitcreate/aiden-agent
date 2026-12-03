@@ -25,7 +25,7 @@ const HEIGHT = 1000;
 const html = `<!doctype html><html><head><style>
   html,body{margin:0;width:${WIDTH}px;height:${HEIGHT}px;overflow:hidden}
   body{background:radial-gradient(120% 90% at 20% 10%,#f5f7fb 0%,#e9edf5 55%,#dfe5ef 100%);position:relative}
-  .mac{position:absolute;left:36px;top:60px;width:1512px;height:945px;transform:scale(.9);transform-origin:top left;
+  .mac{position:absolute;z-index:2;left:53px;top:62px;width:1512px;height:945px;transform:scale(.9);transform-origin:top left;
     border-radius:14px;overflow:hidden;background:#fff;
     box-shadow:0 0 0 1px rgba(15,23,42,.12),0 50px 100px -30px rgba(15,23,42,.35),0 24px 48px -24px rgba(15,23,42,.25)}
   .mac img{width:100%;height:100%;display:block}
@@ -36,8 +36,8 @@ const html = `<!doctype html><html><head><style>
     box-shadow:0 0 0 1.5px #6b6f76 inset,0 40px 80px -20px rgba(15,23,42,.45),0 18px 36px -18px rgba(15,23,42,.35)}
   .screen{position:relative;border-radius:54px;overflow:hidden;background:#000}
   .screen img{width:100%;display:block}
-  .phone.bots{left:1404px;top:64px}
-  .phone.home{right:40px;bottom:48px}
+  .phone.bots{left:1728px;top:150px;z-index:1}
+  .phone.home{left:1470px;top:44px;z-index:3}
   .island{position:absolute;left:50%;top:11px;width:31%;height:3.6%;transform:translateX(-50%);background:#000;border-radius:999px}
 </style></head><body>
   <div class="mac"><img src="${desktop}">
