@@ -61,6 +61,10 @@ export const workspaceApplicationService = createWorkspaceApplicationService({
     trash: (folderPath) => shell.trashItem(folderPath),
   },
   folderMissing: (workspace) => workspaceFolderMissing(workspace),
+  beginFolderMemoryMove: async (workspaceId, previousFolderPath, nextFolderPath) => {
+    const { beginFolderMemoryMove } = await import("./folder-memory-moves-main.js");
+    return beginFolderMemoryMove(workspaceId, previousFolderPath, nextFolderPath);
+  },
   afterFolderChanged: async (workspace) => {
     // Imported late: the chat service is built on this one.
     const { chatApplicationService } = await import("./chat-application-service-main.js");

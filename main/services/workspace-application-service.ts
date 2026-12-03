@@ -94,6 +94,19 @@ export interface WorkspaceApplicationDependencies {
    * bound to the old folder and learn where they run now. Best effort.
    */
   afterFolderChanged?(workspace: Workspace, previousFolderPath: string): Promise<void>;
+  /**
+   * Workspace memory is scoped by a hash of the folder path (shared with the
+   * CLI), so a replaced folder moves its facts and index to the new scope.
+   * Durably record that the workspace's memory must follow it to a new
+   * folder, before the record is saved. Throws when that cannot be recorded.
+   * The returned finish moves the memory once the save lands (and never
+   * throws), or forgets the intent when it does not.
+   */
+  beginFolderMemoryMove?(
+    workspaceId: string,
+    previousFolderPath: string,
+    nextFolderPath: string,
+  ): Promise<{ finish(saved: boolean): Promise<void> }>;
   createId(): string;
   now(): number;
   logError(area: string, message: string, error: unknown): void;
@@ -583,7 +596,11 @@ export function createWorkspaceApplicationService(deps: WorkspaceApplicationDepe
         await deps.llmClient.cancelWorkspaceAndSettle(id);
         const finishFollowThrough = await deps.followThrough?.closeForWorkspace(id);
         let saved: Workspace | undefined;
+        let memoryMove: { finish(saved: boolean): Promise<void> } | undefined;
         try {
+          // Memory is scoped by folder, so it follows the workspace. The intent
+          // is written first, so a failed or interrupted move finishes later.
+          memoryMove = await deps.beginFolderMemoryMove?.(id, previousFolderPath, canonicalPath);
           // With folder registration, so two workspaces never claim one folder.
           saved = await serializeFolderCreation(async () => {
             if (await registeredElsewhere(canonicalPath)) {
@@ -601,6 +618,7 @@ export function createWorkspaceApplicationService(deps: WorkspaceApplicationDepe
           });
         } finally {
           await finishFollowThrough?.(saved !== undefined);
+          await memoryMove?.finish(saved !== undefined);
         }
         deps.designGrants?.revokeRoot(previousFolderPath);
         deps.onChanged?.();
