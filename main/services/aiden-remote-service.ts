@@ -1309,8 +1309,11 @@ export class AidenRemoteService {
 
   private async beginPairingInternal(transport: "lan" | "tailscale"): Promise<AidenRemoteDesktopPairing> {
     const state = await this.options.state.snapshot();
-    if (!state.enabled || !this.pairing || !this.tlsIdentity) {
+    if (!state.enabled) {
       throw new Error("Enable Aiden Remote before pairing a device.");
+    }
+    if (!this.pairing || !this.tlsIdentity) {
+      throw new Error("Aiden Remote is enabled, but its local service is not running. Check Connection settings before pairing.");
     }
     const { endpoint, serverSpkiSha256 } = await this.transportEndpoint(
       transport,
