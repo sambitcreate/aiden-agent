@@ -342,6 +342,32 @@ test("a workspace whose folder changes keeps its facts and index under the new f
   );
 });
 
+test("a moved fact replaces an expired copy of the same text at the destination", async (t) => {
+  let now = 1_000;
+  const { store } = await fixture(t, () => now);
+  await store.put({
+    id: "expiring-copy",
+    scope: otherWorkspace,
+    text: "Deploys need a second reviewer.",
+    provenance: { kind: "user_edit", sourceId: "settings" },
+    expiresAt: 2_000,
+  });
+  await store.put({
+    id: "live-fact",
+    scope: workspace,
+    text: "Deploys need a second reviewer.",
+    provenance: { kind: "chat_message", chatId: "chat-a", messageId: "message-a" },
+  });
+  now = 3_000;
+
+  assert.deepEqual(await store.moveScope(workspace, otherWorkspace), { facts: 1, documents: 0 });
+
+  assert.deepEqual(
+    (await store.recall(otherWorkspace, "second reviewer")).map(({ citation }) => citation),
+    ["memory:live-fact"],
+  );
+});
+
 test("clearing a chat's facts in one scope leaves the facts it saved in other scopes", async (t) => {
   const { store } = await fixture(t);
   await store.put({

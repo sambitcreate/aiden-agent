@@ -97,8 +97,16 @@ export interface WorkspaceApplicationDependencies {
   /**
    * Workspace memory is scoped by a hash of the folder path (shared with the
    * CLI), so a replaced folder moves its facts and index to the new scope.
+   * Durably record that the workspace's memory must follow it to a new
+   * folder, before the record is saved. Throws when that cannot be recorded.
+   * The returned finish moves the memory once the save lands (and never
+   * throws), or forgets the intent when it does not.
    */
-  moveFolderMemory?(previousFolderPath: string, nextFolderPath: string): Promise<void>;
+  beginFolderMemoryMove?(
+    workspaceId: string,
+    previousFolderPath: string,
+    nextFolderPath: string,
+  ): Promise<{ finish(saved: boolean): Promise<void> }>;
   createId(): string;
   now(): number;
   logError(area: string, message: string, error: unknown): void;
@@ -588,7 +596,11 @@ export function createWorkspaceApplicationService(deps: WorkspaceApplicationDepe
         await deps.llmClient.cancelWorkspaceAndSettle(id);
         const finishFollowThrough = await deps.followThrough?.closeForWorkspace(id);
         let saved: Workspace | undefined;
+        let memoryMove: { finish(saved: boolean): Promise<void> } | undefined;
         try {
+          // Memory is scoped by folder, so it follows the workspace. The intent
+          // is written first, so a failed or interrupted move finishes later.
+          memoryMove = await deps.beginFolderMemoryMove?.(id, previousFolderPath, canonicalPath);
           // With folder registration, so two workspaces never claim one folder.
           saved = await serializeFolderCreation(async () => {
             if (await registeredElsewhere(canonicalPath)) {
@@ -606,12 +618,9 @@ export function createWorkspaceApplicationService(deps: WorkspaceApplicationDepe
           });
         } finally {
           await finishFollowThrough?.(saved !== undefined);
+          await memoryMove?.finish(saved !== undefined);
         }
         deps.designGrants?.revokeRoot(previousFolderPath);
-        // Memory is scoped by folder, so it follows the workspace to the new one.
-        await deps.moveFolderMemory?.(previousFolderPath, canonicalPath).catch((error: unknown) => {
-          deps.logError("memory", "Could not move a workspace's memory to its replacement folder.", error);
-        });
         deps.onChanged?.();
         await deps.afterFolderChanged?.(saved, previousFolderPath).catch((error: unknown) => {
           deps.logError("workspace", "Could not refresh chats after replacing a missing folder.", error);

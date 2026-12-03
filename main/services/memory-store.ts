@@ -1230,6 +1230,20 @@ export class MemoryStore {
     database.exec("BEGIN IMMEDIATE");
     let moved = { facts: 0, documents: 0 };
     try {
+      const now = this.now();
+      // As in put(): an expired destination fact no longer counts, but it
+      // still holds the active-text index. Retire it (keeping its history) so
+      // the source's copy of that text moves in instead of being dropped.
+      this.statement(database, `
+        UPDATE memory_facts SET state = 'superseded', updated_at = ?
+        WHERE scope_kind = ? AND scope_id = ? AND state = 'active'
+          AND expires_at IS NOT NULL AND expires_at <= ?
+          AND normalized_text IN (
+            SELECT normalized_text FROM memory_facts
+            WHERE scope_kind = ? AND scope_id = ? AND state = 'active'
+          )
+      `).run(now, target.kind, target.id, now, source.kind, source.id);
+      // A text active in both scopes keeps the destination's live copy.
       const duplicates = `
         SELECT source.id FROM memory_facts AS source
         JOIN memory_facts AS target

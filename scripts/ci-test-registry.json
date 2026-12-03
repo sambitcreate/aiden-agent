@@ -199,6 +199,7 @@
         "main/services/memory-context.test.ts",
         "main/services/memory-shared.test.ts",
         "main/services/memory-store.test.ts",
+        "main/services/folder-memory-moves.test.ts",
         "main/services/memory-surface-matrix.test.ts",
         "main/services/workspace-memory-facts.test.ts",
         "main/services/model-runtime-core.test.ts",
