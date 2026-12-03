@@ -12,6 +12,32 @@ const appDir = join(pkgDir, "dist", "app");
  * the bundle: pi's config resolution walks up from the bundle file and reads
  * its piConfig. These assertions pin that contract.
  */
+test("pi packages are pinned exactly and match the desktop manifest", () => {
+	const rootManifest = JSON.parse(readFileSync(join(pkgDir, "..", "..", "package.json"), "utf-8"));
+	const cliManifest = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf-8"));
+	const pins = (manifest) =>
+		Object.entries({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.optionalDependencies }).filter(
+			([name]) => name.startsWith("@earendil-works/pi-"),
+		);
+	const rootPins = new Map(pins(rootManifest));
+	const cliPins = new Map(pins(cliManifest));
+	assert.ok(rootPins.size > 0 && cliPins.size > 0);
+	for (const [name, pin] of [...rootPins, ...cliPins]) {
+		assert.match(pin, /^\d+\.\d+\.\d+$/u, `${name} must be an exact semver pin`);
+	}
+	for (const [name, pin] of cliPins) {
+		if (rootPins.has(name)) assert.equal(rootPins.get(name), pin, `${name} must match the desktop pin`);
+	}
+});
+
+test("the CLI imports shared sources instead of vendoring advisor copies", () => {
+	const vendorDir = join(pkgDir, "src", "vendor");
+	assert.equal(existsSync(join(vendorDir, "advisor")), false, "packages/cli/src/vendor/advisor must not exist");
+	// electron-stub.ts is the one build-time facade; anything else under vendor
+	// would be a copy of main/ or renderer/ source.
+	assert.deepEqual(readdirSync(vendorDir).sort(), ["electron-stub.ts"]);
+});
+
 test("bundled app package.json carries the Aiden rebrand", () => {
 	const appPackageJson = JSON.parse(readFileSync(join(appDir, "package.json"), "utf-8"));
 	const outerPackageJson = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf-8"));
