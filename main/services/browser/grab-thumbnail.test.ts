@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { MAX_GRABBED_ELEMENT_THUMBNAIL_BYTES } from "../../../renderer/shared/browser-element-grab.js";
 import { CREDENTIAL_MASK_GRAY } from "./credential-mask.js";
+import { browserCaptureCssViewport, browserPageCaptureBounds } from "./core.js";
 import {
   computeGrabCropPlan,
   computeThumbnailResizeTarget,
@@ -38,6 +39,40 @@ test("computeGrabCropPlan pads by 8px CSS, clamps to viewport, scales for respon
     { x: 0, y: 0, width: 1280, height: 720 },
   );
   assert.equal(farNegative, null);
+});
+
+test("fill-mode Grab crops cover the element when the page has not laid out a native resize yet", () => {
+  // The native slot has grown to 912x520 while the page still reports its earlier 400x400 layout.
+  const page = browserPageCaptureBounds({ width: 912, height: 520 }, { mode: "fill", width: 400, height: 400 });
+  const element = { x: 300, y: 100, width: 200, height: 80 };
+  const plan = computeGrabCropPlan(element, browserCaptureCssViewport(page, "fill", 1, { width: 400, height: 400 })!, page);
+  assert.ok(plan);
+  // At zoom 1 the element's CSS box, padded by 8px, is its native box, and the 400px stale width does not cut it.
+  assert.deepEqual(plan.cssCrop, { x: 292, y: 92, width: 216, height: 96 });
+  assert.deepEqual(plan.captureRect, { x: 292, y: 92, width: 216, height: 96 });
+
+  // Guest zoom maps CSS to native pixels; the edge clamps to the slot, not the reading.
+  const zoomed = computeGrabCropPlan(
+    { x: 3900, y: 100, width: 200, height: 80 },
+    browserCaptureCssViewport({ width: 1000, height: 700 }, "fill", 0.25, { width: 3000, height: 2000 })!,
+    { x: 0, y: 0, width: 1000, height: 700 },
+  );
+  assert.ok(zoomed);
+  assert.deepEqual(zoomed.cssCrop, { x: 3892, y: 92, width: 108, height: 96 });
+  assert.deepEqual(zoomed.captureRect, { x: 973, y: 23, width: 27, height: 24 });
+});
+
+test("Grab crops follow the emulated layout in responsive mode and need a trusted reading", () => {
+  const page = browserPageCaptureBounds({ width: 400, height: 500 }, { mode: "responsive", width: 1280, height: 720 });
+  const viewport = browserCaptureCssViewport(page, "responsive", 1, { width: 1280, height: 720 });
+  assert.deepEqual(viewport, { width: 1280, height: 720 });
+  assert.deepEqual(computeGrabCropPlan({ x: 640, y: 360, width: 320, height: 160 }, viewport!, page)?.captureRect, {
+    x: 197, y: 110, width: 106, height: 55,
+  });
+  for (const measured of [undefined, { width: 0, height: 720 }, { width: 1280, height: Infinity }])
+    assert.equal(browserCaptureCssViewport(page, "fill", 1, measured), undefined);
+  for (const zoom of [0, NaN, -1])
+    assert.equal(browserCaptureCssViewport(page, "fill", zoom, { width: 1280, height: 720 }), undefined);
 });
 
 test("maskSensitiveFieldsInCroppedBitmap paints neutral gray over password fields inside Retina crops", () => {

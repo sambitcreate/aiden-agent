@@ -56,7 +56,9 @@ import {
   browserDisplayUrl,
   browserRedactPreviewUrls,
   browserPageCaptureBounds,
-  browserMeasuredViewport,
+  browserCropBounds,
+  browserCaptureCssViewport,
+  BrowserFillMeasurements,
   applyBrowserGuestIdentityHeaders,
   browserGuestUserAgent,
   browserLocalServers,
@@ -265,6 +267,7 @@ interface LiveTab {
   hold?: BrowserHold;
   /** Fields this tab has shown as sensitive, so a "show password" toggle can't uncover one. */
   sensitiveFields: SensitiveFieldMemory;
+  fillMeasurements: BrowserFillMeasurements;
   /** Reads the fields of a held tab while the person uses it (`watchHeldFields`). */
   heldFieldWatch?: { timer?: ReturnType<typeof setTimeout>; revision: number; observedDocument?: string; read(): void; invalidate(): void };
   /** A released document was never inspected. Later plaintext reads cannot recover its history. */
@@ -1341,6 +1344,7 @@ export class BrowserService {
         navigationSequence: 0,
         committedNavigation: 0,
         sensitiveFields: new SensitiveFieldMemory(),
+        fillMeasurements: new BrowserFillMeasurements(),
       };
       this.tabs.set(state.id, tab);
       workspace.state.tabs.push(state);
@@ -1673,6 +1677,8 @@ export class BrowserService {
       : tab.state.viewport;
   }
   private async applyEmulation(tab: LiveTab): Promise<void> {
+    // Taken before any await: a later pass or float transition supersedes this measurement.
+    const pass = tab.fillMeasurements.begin();
     const viewport = this.presentationViewport(tab);
     if (viewport.mode === "responsive")
       await this.send(tab, "Emulation.setDeviceMetricsOverride", {
@@ -1696,15 +1702,12 @@ export class BrowserService {
           ? []
           : [{ name: "prefers-color-scheme", value: tab.state.appearance }],
     });
-    if (viewport.mode === "fill") {
-      const measured = browserMeasuredViewport(
+    if (viewport.mode === "fill")
+      tab.fillMeasurements.store(
+        pass,
+        tab.state.viewport,
         await this.evaluate(tab, "({width:innerWidth,height:innerHeight})", undefined, true),
       );
-      if (measured) {
-        tab.state.viewport.width = measured.width;
-        tab.state.viewport.height = measured.height;
-      }
-    }
   }
   private async capture(
     tab: LiveTab,
@@ -1750,35 +1753,23 @@ export class BrowserService {
       };
     }
     let failure: unknown;
-    const pageBounds = browserPageCaptureBounds(
-      tab.view.getBounds(),
-      this.presentationViewport(tab),
-    );
-    let captureBounds = pageBounds;
-    if (bounds) {
-      const region = boundedBounds(bounds);
-      // Read the size in Aiden's isolated world so page-defined viewport globals can't skew crops.
-      const measured = browserMeasuredViewport(
-        await this.evaluate(tab, "({width:innerWidth,height:innerHeight})", signal, true),
-      );
-      if (!measured) throw new Error("The browser viewport cannot be measured safely. Try resizing the browser.");
-      const scaleX = pageBounds.width / measured.width,
-        scaleY = pageBounds.height / measured.height;
-      captureBounds = {
-        x: Math.max(0, Math.round(region.x * scaleX)),
-        y: Math.max(0, Math.round(region.y * scaleY)),
-        width: Math.round(region.width * scaleX),
-        height: Math.round(region.height * scaleY),
-      };
-      captureBounds.width = Math.min(captureBounds.width, pageBounds.width - captureBounds.x);
-      captureBounds.height = Math.min(captureBounds.height, pageBounds.height - captureBounds.y);
-      if (!Object.values(captureBounds).every(Number.isSafeInteger) ||
-          captureBounds.x < 0 || captureBounds.y < 0 ||
-          captureBounds.width <= 0 || captureBounds.height <= 0 ||
-          captureBounds.x + captureBounds.width > pageBounds.width ||
-          captureBounds.y + captureBounds.height > pageBounds.height)
-        throw new Error("The capture region is outside the browser viewport.");
-    }
+    const region = bounds && boundedBounds(bounds);
+    // Read the size in Aiden's isolated world so page-defined viewport globals can't skew crops.
+    const measured = region
+      ? await this.evaluate(tab, "({width:innerWidth,height:innerHeight})", signal, true)
+      : undefined;
+    // Read the slot, viewport and zoom after that await so a resize during it cannot skew the crop.
+    const viewport = this.presentationViewport(tab);
+    const pageBounds = browserPageCaptureBounds(tab.view.getBounds(), viewport);
+    const captureBounds = region
+      ? browserCropBounds(
+          region,
+          pageBounds,
+          viewport.mode,
+          tab.view.webContents.getZoomFactor(),
+          measured,
+        )
+      : pageBounds;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         let image = await browserDeadline(
@@ -2166,6 +2157,7 @@ export class BrowserService {
     // The renderer supplies bounds for either its sidebar slot or draggable chat overlay.
     // Keep the same sandboxed guest hidden until the destination slot is measured.
     this.hide(tab);
+    tab.fillMeasurements.invalidate();
     tab.floatingViewport =
       enabled && tab.state.viewport.mode === "fill"
         ? { ...tab.state.viewport, mode: "responsive" }
@@ -2678,18 +2670,16 @@ export class BrowserService {
   ): Promise<GrabbedElementThumbnail | undefined> {
     const wc = tab.view.webContents;
     if (tab.closing || wc.isDestroyed()) return undefined;
-    const viewport =
+    const measured =
       measuredViewport ??
-      browserMeasuredViewport(
-        await wc
-          .executeJavaScript("({width:Math.round(innerWidth),height:Math.round(innerHeight)})", true)
-          .catch(() => undefined),
-      );
+      (await wc
+        .executeJavaScript("({width:Math.round(innerWidth),height:Math.round(innerHeight)})", true)
+        .catch(() => undefined));
+    // Read the slot, viewport and zoom after that await so a resize during it cannot skew the crop.
+    const presented = this.presentationViewport(tab);
+    const pageBounds = browserPageCaptureBounds(tab.view.getBounds(), presented);
+    const viewport = browserCaptureCssViewport(pageBounds, presented.mode, wc.getZoomFactor(), measured);
     if (!viewport) return undefined;
-    const pageBounds = browserPageCaptureBounds(
-      tab.view.getBounds(),
-      this.presentationViewport(tab),
-    );
     const plan = computeGrabCropPlan(boundingBox, viewport, pageBounds);
     if (!plan) return undefined;
 
