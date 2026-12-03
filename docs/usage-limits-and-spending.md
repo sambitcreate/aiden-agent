@@ -37,7 +37,7 @@ A limit can cover one model (a 429 or an overload) or the whole sign-in or key (
 
 ### Automatic retries
 
-A workspace chat retries a failed request up to five times, waiting 2 to 32 seconds (see the [agent loop resilience plan](plans/agent-loop-resilience-plan.md)), and a Bot does the same through Pi Durable's retry setting. Aiden's wait sits underneath those retries, in the stream function, so a usage limit is waited out before they see it.
+A workspace chat retries a failed request up to five times, waiting 2 to 32 seconds, and a Bot does the same through Pi Durable's retry setting. Aiden's wait sits underneath those retries, in the stream function, so a usage limit is waited out before they see it.
 
 - A chat never retries a usage limit Aiden gave up on, one that outlasts the longest wait, or one turned away by the give-up rule above. The error carries a marker the chat's retry check reads, so the reply fails once with the reset time instead of showing "Trying again".
 - A Bot's stuck-run watchdog does not count a usage-limit wait against a run: it doesn't stop a routine while the request is held back. The test request that goes out when the limit clears counts as usual, so a hung one is still caught.
@@ -52,6 +52,8 @@ Spending limits stop a chat, a Bot or a routine run once it has spent a set amou
 ### What counts
 
 Only requests paid for with an **API key** count. A Claude or ChatGPT sign-in (a subscription), and models running on the computer, count as $0. A chat's helpers count toward that chat, including the summaries a helper writes to shorten its history; a helper checks the balance before each summary. Prices come from the model catalog Aiden ships; a model with no price counts as $0.
+
+The check that asks a keep-going goal's chat model whether the goal is done (`goal-review` in usage) counts toward that chat too, and is checked against the chat's limit before it is sent: a chat at its limit sends no review.
 
 Bot conversation summaries and helpers run under the originating input’s Bot and routine budget scopes. The Bot memory review and chat titles remain outside this accounting.
 
@@ -94,10 +96,13 @@ Unknown Resume requests keep the same UUID and body across page changes and rest
 
 Aiden On The Go for iPhone and Android shows the same 80% line and reached notice in a workspace chat and a Bot chat, with **Allow $X more**, when the Mac announces `spending-limits-v1`. The phone reads the status when the chat opens, after a reply settles and after a refused send. Allow more uses the status's revision, so a tap that crossed one on another device (or on the Mac) adds nothing and the phone shows what the Mac has now. Changing the limits themselves happens on the Mac. Older phones need nothing new: a send over the limit is refused with the same line. See [Spending limits, revision 47](aiden-remote-api-v1.md#spending-limits-revision-47-spending-limits-v1-provisional).
 
+Since Remote revision 71 a paired device can also read what each Bot spent this month, from the same ledger and whether or not a limit applies, with `GET /spending/bots`. iPhone **Usage** lists that spend **By Bot** from each Aiden desktop computer that answers, most spent first and with each Bot's limit; Android decodes it but doesn't show it yet. `aiden serve` keeps no ledger and doesn't offer it. See [Phone direction batch, revision 71](aiden-remote-api-v1.md#phone-direction-batch-revision-71-provisional).
+
 ## Code map
 
 - `main/services/usage-limit-core.ts`: reading a rejection (status, headers, text), wait times, and the gate that lets one test request through per limit. `usage-limit-stream.ts` wraps a Pi stream function with it; `usage-limit-service.ts` saves waits and broadcasts them; `usage-limit-main.ts` binds it to Electron.
 - `main/services/provider-failure.ts`: the existing provider-failure classifier the wait builds on.
 - `main/services/spending-core.ts`, `spending-service.ts`, `spending-main.ts`: the ledger, the meter wrapped around each request, and its Electron binding. `aiden-remote-spending.ts` is the phone projection.
+- `main/services/goal/goal-reviewer.ts`: the goal review's spending pre-check, its cost and its `goal-review` usage record.
 - `renderer/shared/usage-limits.ts` and `renderer/shared/spending.ts`: settings, parsing and the words the app shows.
 - `renderer/components/settings/limits-settings.tsx`: Settings → Context & Limits. `renderer/components/spending/` and `renderer/main/bots/bot-spending-section.tsx`: the notices and the Bot's Advanced-tab row.

@@ -184,6 +184,7 @@
     <string name="pairing_step_open">Open Aiden Agent.</string>
     <string name="pairing_step_settings">Go to Settings → Connections → Connect a device.</string>
     <string name="pairing_step_scan">Scan the code it shows, or enter its setup code.</string>
+    <string name="pairing_server_hint">On a server, aiden serve shows the code in its terminal, or run aiden remote pair lan.</string>
     <string name="pairing_tab_scan">Scan QR</string>
     <string name="pairing_tab_code">Setup code</string>
     <string name="pairing_setup_code">20-character setup code</string>
@@ -200,7 +201,10 @@
     <string name="pairing_import">Import &amp; pair</string>
     <string name="pairing_in_progress">Pairing with your desktop…</string>
     <string name="pairing_in_progress_short">Pairing…</string>
+    <string name="connection_pair_again">Pair again</string>
     <string name="pairing_failed">Couldn\'t pair with that desktop. Check the code and try again.</string>
+    <string name="pairing_desktop_unverified">Couldn\'t verify this desktop. Scan its QR code instead.</string>
+    <string name="pairing_desktop_unverified_qr">Couldn\'t verify this desktop. Open a new pairing window on it and scan again.</string>
     <string name="camera_prompt_title">Scan the pairing code</string>
     <string name="camera_prompt_body">Point your camera at the QR code Aiden Agent shows on your desktop.</string>
     <string name="camera_prompt_blocked">Camera access is off for Aiden. Turn it on in Settings, or use the setup code instead.</string>
@@ -477,6 +481,8 @@
     <!-- Workspaces: Files -->
     <string name="files_tree_limit">The loaded tree reached 4,000 entries. Refresh Files to browse another folder.</string>
     <string name="files_open_failed">This workspace file could not be opened. Browse Files to locate it.</string>
+    <string name="files_stale_folder_recovery">Files refreshed because that folder link is no longer current. Reopen the folder to continue.</string>
+    <string name="files_stale_file_recovery">Files refreshed because that file link is no longer current. Reopen the file to continue.</string>
     <string name="files_title">Workspace Files</string>
     <string name="files_offline_banner">Showing offline snapshot. Editing is disabled.</string>
     <plurals name="files_truncated_banner">
@@ -724,7 +730,6 @@
     <string name="bot_chat_activity_preview_step_edit">Edited 1 file</string>
     <string name="bot_session_queued">Queued</string>
     <string name="bot_session_queued_hint">Sends when the current reply finishes</string>
-    <string name="bot_session_sending">Sending…</string>
     <string name="bot_session_send_failed">Couldn’t send</string>
     <string name="bot_session_try_again">Try again</string>
     <!-- Joins "Couldn’t send" and "Try again" into "Couldn’t send · Try again" (copy shared with iOS). -->
@@ -781,8 +786,6 @@
     <string name="bot_issue_resume_routine">Resume routine</string>
     <string name="bot_issue_stop">Stop</string>
     <string name="bot_issue_keep_waiting">Keep waiting</string>
-    <string name="bot_issue_stale">This card changed. Pull to refresh and try again.</string>
-    <string name="bot_issue_not_sent">That didn’t reach your Mac. Please try again.</string>
     <string name="bot_files_connect">Connect to your Mac to see files.</string>
     <string name="bot_files_unavailable">Files aren’t available for this Bot right now.</string>
     <string name="bot_files_loading">Loading files</string>
@@ -985,6 +988,7 @@
 
     <!-- Chat: interactive visual viewer (contract revision 35) -->
     <string name="chat_visual_open_interactive">Open interactive</string>
+    <string name="chat_visual_open_interactive_described">Open interactive: %1$s</string>
     <string name="chat_visual_viewer_close">Close visual</string>
     <string name="chat_visual_viewer_show_image">Show snapshot image</string>
     <string name="chat_visual_viewer_loading">Loading visual</string>
@@ -1373,4 +1377,31 @@
     <string name="bot_access_always">Always for this folder</string>
     <string name="bot_issue_allow_folder">Allow this folder</string>
     <string name="bot_access_not_now">Not now</string>
+    <string name="git_commit_unavailable">Commit is unavailable for this review.</string>
+    <plurals name="git_hidden_title">
+        <item quantity="one">%1$d change hidden</item>
+        <item quantity="other">%1$d changes hidden</item>
+    </plurals>
+    <string name="git_hidden_body">The computer didn\'t share these files with this phone.</string>
+    <string name="git_hidden_commit_unavailable">Commit is unavailable because these changes are hidden.</string>
+    <string name="git_hidden_commit_unavailable_reason">Commit is unavailable because these changes are hidden. %1$s</string>
+    <!-- A settled run's folded work and the changes it made -->
+    <string name="run_fold_headline">Worked %1$s · %2$s</string>
+    <string name="run_fold_expanded">expanded</string>
+    <string name="run_fold_collapsed">collapsed</string>
+    <plurals name="run_fold_failed">
+        <item quantity="one">%1$d failed</item>
+        <item quantity="other">%1$d failed</item>
+    </plurals>
+    <plurals name="run_changes_title">
+        <item quantity="one">%1$d file changed</item>
+        <item quantity="other">%1$d files changed</item>
+    </plurals>
+    <string name="run_changes_more">and %1$d more</string>
+    <string name="run_changes_lines">%1$d lines added, %2$d removed</string>
+    <string name="run_changes_review">Review</string>
+    <string name="run_changes_commit">Commit</string>
+    <!-- The running chat's status line above the composer: task, then done of total -->
+    <string name="run_status_line">%1$s · %2$d of %3$d</string>
+    <string name="run_status_details">Details</string>
 </resources>

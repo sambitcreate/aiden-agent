@@ -293,7 +293,14 @@ data class AidenAgentStep(
     val extraction: AidenWebExtractRecap? = null,
     /** Decoded leniently: a malformed recap is dropped, never the step (revision 46). */
     @Serializable(with = AidenBrowserRecordingRecapSerializer::class)
-    val recording: AidenBrowserRecordingRecap? = null
+    val recording: AidenBrowserRecordingRecap? = null,
+    /**
+     * Contract revision 62: `true` only on a cancelled tool step the Mac
+     * cancelled because the person pressed Stop. Any other value reads as
+     * null without rejecting the step.
+     */
+    @Serializable(with = AidenTolerantTrueSerializer::class)
+    val stoppedByUser: Boolean? = null
 ) {
     @Serializable
     enum class Kind {
@@ -527,8 +534,32 @@ data class AidenGenerationTimeline(
     val cancellationOrigin: AidenGenerationCancellationOrigin? = null,
     val claimCheck: AidenGenerationClaimCheck? = null
 ) {
+    /**
+     * Display-only: a tool call the person ended with Stop. The Mac marks
+     * exactly the calls it cancelled because of Stop with `stoppedByUser`
+     * (revision 62), so the call stopping is what they asked for, not a
+     * problem to review. A call cancelled for any other reason (an earlier
+     * agent detach, app shutdown, chat deletion, a scheduled task's cancel)
+     * carries no mark and keeps the cancelled treatment, even in a run the
+     * person later stopped, and so does a call the claim check names.
+     * `isIssue` and the claim-check validation below still count every
+     * cancelled call. Matches desktop's `isStoppedByUser`.
+     */
+    fun isStoppedByUser(step: AidenAgentStep): Boolean =
+        step.kind == AidenAgentStep.Kind.TOOL &&
+            step.status == AidenAgentStepStatus.CANCELLED &&
+            step.stoppedByUser == true &&
+            claimCheck?.stepIds?.contains(step.id) != true
+
+    /** The steps [isStoppedByUser] matches, for rows drawn away from the timeline. */
+    val userStoppedStepIds: Set<String>
+        get() = steps.filter(::isStoppedByUser).mapTo(mutableSetOf()) { it.id }
+
+    /** Issues the activity header counts; calls the person stopped are not issues. */
     val issueCount: Int
-        get() = steps.count { it.kind == AidenAgentStep.Kind.TOOL && it.status?.isIssue == true }
+        get() = steps.count {
+            it.kind == AidenAgentStep.Kind.TOOL && it.status?.isIssue == true && !isStoppedByUser(it)
+        }
 
     fun isRendererSafe(contentLength: Int? = null, reasoningLength: Int? = null): Boolean {
         if (version !in 1..3 || generationId.isEmpty() || generationId.length > 128 ||
@@ -559,7 +590,10 @@ data class AidenGenerationTimeline(
                     step.status != AidenAgentStepStatus.COMPLETED ||
                     step.lineChanges.additions !in 0..100_000_000 ||
                     step.lineChanges.deletions !in 0..100_000_000
-                ))
+                )) ||
+                // Revision 62 marks stopped calls only in version 3 timelines;
+                // an older timeline carrying the mark is invalid, as on desktop.
+                (step.stoppedByUser != null && version != 3)
             ) return false
 
             if (version == 3) {
@@ -717,7 +751,20 @@ object AidenAgentActivityPresentation {
         return if (hasActiveToolStep(timeline, RENDER_ARTIFACT_TOOL_NAME)) "Visualizing" else null
     }
 
-    fun line(step: AidenAgentStep): String {
+    /** The leading mark on an activity row. */
+    enum class StepMark { DONE, ISSUE, STOPPED }
+
+    /**
+     * A call the person stopped gets a neutral stop mark instead of the
+     * issue mark every other failed, denied or cancelled call keeps.
+     */
+    fun stepMark(step: AidenAgentStep, stoppedByUser: Boolean = false): StepMark = when {
+        stoppedByUser && step.status == AidenAgentStepStatus.CANCELLED -> StepMark.STOPPED
+        step.status?.isIssue == true -> StepMark.ISSUE
+        else -> StepMark.DONE
+    }
+
+    fun line(step: AidenAgentStep, stoppedByUser: Boolean = false): String {
         if (step.kind == AidenAgentStep.Kind.THINKING) {
             return if (step.isActive) "Thinking" else "Thought ${duration(step.durationMs)}"
         }
@@ -732,7 +779,7 @@ object AidenAgentActivityPresentation {
             AidenAgentStepStatus.AWAITING_APPROVAL -> "$label needs approval"
             AidenAgentStepStatus.FAILED -> "$label failed"
             AidenAgentStepStatus.BLOCKED -> "$label denied"
-            AidenAgentStepStatus.CANCELLED -> "$label cancelled"
+            AidenAgentStepStatus.CANCELLED -> if (stoppedByUser) "$label stopped" else "$label cancelled"
             null -> label
         }
         val obj: String? = if (step.toolName == "grep" && step.detail != null && step.target != null) {
@@ -1206,7 +1253,12 @@ data class AidenChat(
     var revision: String,
     var titlePending: Boolean? = null,
     /** Set when the chat was created by Fork (revision 21). */
-    val forkedFrom: AidenChatForkLineage? = null
+    val forkedFrom: AidenChatForkLineage? = null,
+    /**
+     * Revision 70: the chat's own thinking level, sent only with its model and never on a Bot
+     * chat. Older hosts never send it.
+     */
+    var thinkingLevel: String? = null
 ) {
     val isBotChat: Boolean get() = botId != null
     val lastViewedMessageId: String? get() = messages.lastOrNull()?.id
@@ -1224,7 +1276,8 @@ data class AidenChat(
             messages.size > 10_000 ||
             !messages.all { it.isWireSafe } ||
             titlePending == false ||
-            updatedAt.isBefore(createdAt)
+            updatedAt.isBefore(createdAt) ||
+            !AidenThinkingLevels.isValidChatLevel(thinkingLevel, modelId, botId)
         ) {
             throw AidenRemoteContractException.InvalidJson("Invalid Chat model")
         }
@@ -1261,7 +1314,9 @@ data class AidenChatMessagesWindow(
     @Serializable(with = InstantIso8601Serializer::class) val createdAt: Instant? = null,
     @Serializable(with = InstantIso8601Serializer::class) val updatedAt: Instant? = null,
     /** Fork lineage (revision 21), on a fork's pages as on its whole-chat read. */
-    val forkedFrom: AidenChatForkLineage? = null
+    val forkedFrom: AidenChatForkLineage? = null,
+    /** Revision 70: the chat's own thinking level, with its model, as on a whole-chat read. */
+    val thinkingLevel: String? = null
 ) {
     init {
         if (chatId.isEmpty() || chatId.length > AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH ||
@@ -1275,7 +1330,7 @@ data class AidenChatMessagesWindow(
         // Revision-23 metadata is all-or-nothing and held to the chat
         // projection's rules: a partial set fails closed rather than leaving a
         // refresh to mix the page's title with a stale model.
-        val hasAnyMetadata = listOf(workspaceId, botId, title, titlePending, providerId, modelId, createdAt, updatedAt)
+        val hasAnyMetadata = listOf(workspaceId, botId, title, titlePending, providerId, modelId, createdAt, updatedAt, thinkingLevel)
             .any { it != null }
         if (hasAnyMetadata) chat() ?: throw AidenRemoteContractException.InvalidJson("Invalid messages window metadata")
     }
@@ -1301,7 +1356,8 @@ data class AidenChatMessagesWindow(
             updatedAt = updatedAt,
             revision = revision,
             titlePending = titlePending,
-            forkedFrom = forkedFrom
+            forkedFrom = forkedFrom,
+            thinkingLevel = thinkingLevel
         )
     }
 
@@ -1533,13 +1589,205 @@ data class AidenProvider(
 @Serializable
 data class AidenModelCatalog(
     val providers: List<AidenProvider>,
-    val defaults: Map<String, String> = emptyMap()
+    val defaults: Map<String, String> = emptyMap(),
+    /**
+     * Revision 70: the host's Agent Slider. Null from an older host, a host without a readable
+     * slider, or a slider that breaks the contract; the phone then offers only the model list.
+     */
+    @Serializable(with = AidenAgentSliderTolerantSerializer::class)
+    val agentSlider: AidenAgentSlider? = null
 ) {
     val visibleProviders: List<AidenProvider>
         get() = providers.mapNotNull { p ->
             val v = p.visibleModels
             if (v.isEmpty()) null else p.copy(models = v)
         }
+}
+
+/** The generation thinking levels (`GENERATION_THINKING_LEVELS` in `renderer/shared/generation-thinking.ts`). */
+object AidenThinkingLevels {
+    val ALL: List<String> = listOf("off", "low", "medium", "high", "xhigh", "max")
+
+    /**
+     * Revision 70: a chat's own level needs its model and is regular-chat-only. Its value is only
+     * bounded, so a level a later host adds never costs the phone the whole chat.
+     */
+    internal fun isValidChatLevel(level: String?, modelId: String?, botId: String?): Boolean =
+        level == null || (modelId != null && botId == null && level.isNotEmpty() && level.length <= 32)
+}
+
+/**
+ * Revision 70: why an Agent Slider stop can or cannot run from this phone. [UNKNOWN] stands for a
+ * value a later host adds, or a stop whose level this phone doesn't know: that stop can't be
+ * chosen, and the rest of the slider stays.
+ */
+enum class AidenAgentSliderAvailability(val rawValue: String?) {
+    READY("ready"),
+    UNASSIGNED("unassigned"),
+    PROVIDER_MISSING("provider-missing"),
+    NOT_SIGNED_IN("not-signed-in"),
+    MODEL_MISSING("model-missing"),
+    HIDDEN("hidden"),
+    /** The stop runs on the computer only, such as an agent harness or a model phones aren't sent. */
+    COMPUTER_ONLY("computer-only"),
+    UNKNOWN(null);
+
+    companion object {
+        fun fromRaw(raw: String): AidenAgentSliderAvailability =
+            entries.firstOrNull { it.rawValue == raw } ?: UNKNOWN
+    }
+}
+
+/**
+ * Revision 70: one stop of `GET /models` `agentSlider`. A stop names its provider and model, both
+ * or neither, exactly when it is ready, and a level only then. [thinkingLevel] is the level a turn
+ * on this stop runs with on the host, already fitted to the model. [providerLabel] and
+ * [modelLabel] are display names only, never ids.
+ */
+@Serializable(with = AidenAgentSliderStopSerializer::class)
+data class AidenAgentSliderStop(
+    val id: String,
+    val label: String,
+    val providerId: String? = null,
+    val modelId: String? = null,
+    val thinkingLevel: String? = null,
+    val availability: AidenAgentSliderAvailability,
+    val providerLabel: String? = null,
+    val modelLabel: String? = null
+) {
+    init {
+        val labelCodePoints = label.codePointCount(0, label.length)
+        val hasIds = providerId != null
+        if (!STOP_ID.matches(id) ||
+            label.trim() != label || labelCodePoints !in 1..LABEL_MAX || hasControl(label) ||
+            hasIds != (modelId != null) ||
+            (providerId != null && (providerId.isEmpty() || providerId.length > 256)) ||
+            (modelId != null && (modelId.isEmpty() || modelId.length > 512)) ||
+            (availability != AidenAgentSliderAvailability.UNKNOWN && hasIds != (availability == AidenAgentSliderAvailability.READY)) ||
+            (thinkingLevel != null && (availability != AidenAgentSliderAvailability.READY || thinkingLevel !in AidenThinkingLevels.ALL)) ||
+            !isDisplayName(providerLabel) || !isDisplayName(modelLabel)
+        ) {
+            throw AidenRemoteContractException.InvalidJson("Invalid Agent Slider stop")
+        }
+    }
+
+    val isReady: Boolean get() = availability == AidenAgentSliderAvailability.READY
+
+    /** What a turn sent from this stop names: exactly its provider, model and level. Null unless ready. */
+    val turnSelection: AidenChatModelSelection?
+        get() = if (isReady) AidenChatModelSelection(providerId, modelId, thinkingLevel) else null
+
+    companion object {
+        private val STOP_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
+        private const val LABEL_MAX = 24
+        private const val DISPLAY_NAME_MAX = 256
+
+        private fun hasControl(text: String): Boolean =
+            text.codePoints().anyMatch { Character.getType(it) == Character.CONTROL.toInt() }
+
+        private fun isDisplayName(text: String?): Boolean =
+            text == null || (text.isNotEmpty() && text.codePointCount(0, text.length) <= DISPLAY_NAME_MAX)
+    }
+}
+
+/** The stop as the host spells it, before an unknown availability or level is read as [AidenAgentSliderAvailability.UNKNOWN]. */
+@Serializable
+private data class AidenAgentSliderStopWire(
+    val id: String,
+    val label: String,
+    val providerId: String? = null,
+    val modelId: String? = null,
+    val thinkingLevel: String? = null,
+    val availability: String,
+    val providerLabel: String? = null,
+    val modelLabel: String? = null
+)
+
+/**
+ * Reads a stop tolerantly: an availability this phone doesn't know, or a level it doesn't know,
+ * leaves the stop's id and label but makes it [AidenAgentSliderAvailability.UNKNOWN] with no level,
+ * so it can't be chosen and the rest of the slider stays.
+ */
+object AidenAgentSliderStopSerializer : KSerializer<AidenAgentSliderStop> {
+    override val descriptor: SerialDescriptor = AidenAgentSliderStopWire.serializer().descriptor
+
+    override fun deserialize(decoder: Decoder): AidenAgentSliderStop {
+        val wire = decoder.decodeSerializableValue(AidenAgentSliderStopWire.serializer())
+        val known = AidenAgentSliderAvailability.fromRaw(wire.availability)
+        val levelKnown = wire.thinkingLevel == null || wire.thinkingLevel in AidenThinkingLevels.ALL
+        val availability = if (levelKnown) known else AidenAgentSliderAvailability.UNKNOWN
+        return AidenAgentSliderStop(
+            id = wire.id,
+            label = wire.label,
+            providerId = wire.providerId,
+            modelId = wire.modelId,
+            thinkingLevel = wire.thinkingLevel.takeIf { availability == AidenAgentSliderAvailability.READY },
+            availability = availability,
+            providerLabel = wire.providerLabel,
+            modelLabel = wire.modelLabel
+        )
+    }
+
+    override fun serialize(encoder: Encoder, value: AidenAgentSliderStop) {
+        val raw = value.availability.rawValue
+            ?: throw SerializationException("An Agent Slider stop of unknown availability is never sent")
+        encoder.encodeSerializableValue(
+            AidenAgentSliderStopWire.serializer(),
+            AidenAgentSliderStopWire(
+                value.id, value.label, value.providerId, value.modelId, value.thinkingLevel, raw,
+                value.providerLabel, value.modelLabel
+            )
+        )
+    }
+}
+
+/** Revision 70: the host's Agent Slider, 3 to 7 stops left to right, and the Reset to home stop. */
+@Serializable
+data class AidenAgentSlider(
+    val stops: List<AidenAgentSliderStop>,
+    val homeStopId: String
+) {
+    init {
+        if (stops.size !in MIN_STOPS..MAX_STOPS ||
+            stops.map { it.id }.toSet().size != stops.size ||
+            stops.none { it.id == homeStopId }
+        ) {
+            throw AidenRemoteContractException.InvalidJson("Invalid Agent Slider")
+        }
+    }
+
+    val homeStop: AidenAgentSliderStop get() = stops.first { it.id == homeStopId }
+
+    companion object {
+        const val MIN_STOPS = 3
+        const val MAX_STOPS = 7
+    }
+}
+
+/**
+ * Reads `agentSlider` without letting it cost the phone its model list: a slider that breaks the
+ * contract reads as null, as if the host had none.
+ */
+object AidenAgentSliderTolerantSerializer : KSerializer<AidenAgentSlider?> {
+    override val descriptor: SerialDescriptor = JsonElement.serializer().descriptor.nullable
+
+    override fun deserialize(decoder: Decoder): AidenAgentSlider? {
+        val json = decoder as? JsonDecoder ?: return decoder.decodeSerializableValue(AidenAgentSlider.serializer())
+        val element = json.decodeJsonElement()
+        return try {
+            json.json.decodeFromJsonElement(AidenAgentSlider.serializer(), element)
+        } catch (_: SerializationException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: AidenRemoteContractException) {
+            null
+        }
+    }
+
+    override fun serialize(encoder: Encoder, value: AidenAgentSlider?) {
+        if (value == null) encoder.encodeNull() else encoder.encodeSerializableValue(AidenAgentSlider.serializer(), value)
+    }
 }
 
 @Serializable
@@ -2423,6 +2671,23 @@ object AidenTolerantStringSerializer : KSerializer<String?> {
         val json = decoder as? JsonDecoder ?: return decoder.decodeString()
         val primitive = json.decodeJsonElement() as? JsonPrimitive ?: return null
         return if (primitive.isString) primitive.content.takeIf { it.length <= 64 } else null
+    }
+}
+
+/** A `true` marker: any other value, `false` included, reads as null. */
+object AidenTolerantTrueSerializer : KSerializer<Boolean?> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("AidenTolerantTrue", PrimitiveKind.BOOLEAN).nullable
+
+    override fun serialize(encoder: Encoder, value: Boolean?) {
+        if (value == true) encoder.encodeBoolean(true) else encoder.encodeNull()
+    }
+
+    override fun deserialize(decoder: Decoder): Boolean? {
+        val json = decoder as? JsonDecoder ?: return decoder.decodeBoolean().takeIf { it }
+        val primitive = json.decodeJsonElement() as? JsonPrimitive ?: return null
+        if (primitive.isString) return null
+        return primitive.content.toBooleanStrictOrNull()?.takeIf { it }
     }
 }
 

@@ -83,14 +83,9 @@ test("update-ready banner uses the Aiden mark and shared compact-surface motion"
   assert.match(banner, /<img src=\{AIDEN_MARK_URL\} alt="" className="size-8 shrink-0" \/>/u);
   assert.doesNotMatch(sidebar, /CircleArrowUp/u);
   assert.match(banner, /data-state=\{open \? "open" : "closed"\}/u);
-  assert.match(banner, /setTimeout\(\(\) => setPresent\(false\), APP_UPDATE_BANNER_EXIT_MS\)/u);
   assert.match(
     styles,
     /@keyframes aiden-app-update-banner-in[\s\S]*translateY\(4px\) scale\(var\(--motion-popup-scale\)\)/u,
-  );
-  assert.match(
-    styles,
-    /:root\[data-reduce-motion="false"\] \.app-update-banner\[data-state="open"\][\s\S]*150ms cubic-bezier\(0\.19, 1, 0\.22, 1\)/u,
   );
   assert.match(
     styles,
@@ -242,10 +237,10 @@ test("sidebar list items use a fill focus state instead of a focus ring", () => 
 
 test("shared controls use theme fills for text entry and focus states", () => {
   const ui = source("./ui.tsx");
-  const button = between(ui, "export const Button =", "});");
-  const input = between(ui, "export const Input =", "});");
-  const textarea = between(ui, "export const Textarea =", "type TextProps");
-  const selectTrigger = between(ui, "export const SelectTrigger =", "export const SelectContent =");
+  const button = between(ui, "export function Button", "\n\nexport function Input");
+  const input = between(ui, "export function Input", "type TextareaProps");
+  const textarea = between(ui, "export function Textarea", "type TextProps");
+  const selectTrigger = between(ui, "export function SelectTrigger", "export function SelectContent");
   assert.match(button, /focus-visible:bg-list-selection/u);
   assert.match(button, /focus-visible:bg-control-active/u);
   assert.match(button, /focus-visible:bg-fill-accent-hover/u);

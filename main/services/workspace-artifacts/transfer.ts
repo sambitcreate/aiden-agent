@@ -20,6 +20,7 @@ import { safeExportFileName } from "../chat-export.js";
 import { readRegularFile } from "../regular-file-read.js";
 import { assertArtifactFilePath } from "./file-policy.js";
 import type { WorkspaceArtifactContent } from "./store.js";
+import { isRecord } from "../../shared/guards.js";
 
 /**
  * Export and import of one workspace artifact page as a file the person keeps
@@ -110,10 +111,6 @@ export function workspaceArtifactPageFileName(title: string): string {
   return safeExportFileName(title, { fallback: "Aiden page", extension: ".aiden-page.json" });
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
 function cannotImport(reason: string): never {
   throw new Error(`This page can’t be imported: ${reason}`);
 }
@@ -128,8 +125,10 @@ function strictly<T>(parse: () => T): T {
 
 /**
  * Reads a page file strictly: an unknown format or version, or anything a
- * page Aiden saves could not hold, is refused with the reason. Keys the
- * format does not define (an approval, ids) are ignored, never kept.
+ * page Aiden saves could not hold, is refused with the reason, except an
+ * action whose placeholders the current rules refuse, which is kept turned
+ * off the way a stored page keeps one. Keys the format does not define (an
+ * approval, ids) are ignored, never kept.
  */
 export function parseWorkspaceArtifactPageFile(value: unknown): WorkspaceArtifactContent {
   if (!isRecord(value) || value.format !== WORKSPACE_ARTIFACT_FILE_FORMAT) {
@@ -151,7 +150,10 @@ export function parseWorkspaceArtifactPageFile(value: unknown): WorkspaceArtifac
   for (const source of sources) {
     if (source.kind === "file") strictly(() => assertArtifactFilePath(source.file));
   }
-  const actions = strictly(() => parseWorkspaceArtifactActions(value.actions));
+  // As a stored page loads: an action the placeholder rules now refuse (one
+  // exported before they tightened, or written by hand) stays on the page
+  // turned off, and never runs until the page's actions are rewritten.
+  const actions = strictly(() => parseWorkspaceArtifactActions(value.actions, { stored: true }));
   const refresh = strictly(() => parseWorkspaceArtifactRefresh(value.refresh));
   const raw = value.visual;
   if (!isRecord(raw)) cannotImport("it has no page.");

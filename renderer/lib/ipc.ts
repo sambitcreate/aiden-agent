@@ -1,6 +1,28 @@
+import { parseStartedChatViews, type StartedChatView } from "../shared/child-chats";
 import { parseBotRoutineModelDirectory } from "../shared/bot-routine-model-directory";
 import type { ChatInputSourceV1 } from "../shared/chat-input-source";
+import type {
+  AttachToWorkspaceRequest,
+  AttachToWorkspaceResult,
+  InspectAttachFilesResult,
+} from "../shared/chat-attach-workspace";
+import type {
+  ClaimedDesktopHandoff,
+  ClaimHandoffRequest,
+} from "../shared/chat-handoff";
+import type {
+  QuickChatExpandRequest,
+  QuickChatExpandResult,
+  QuickChatWindowMode,
+} from "../shared/quick-chat";
+import type { SettingsSection } from "../shared/settings-section";
+import type {
+  BufferedGenerationNotification,
+  GenerationStreamBuffer,
+  GenerationStreamProjection,
+} from "./generation-stream";
 import { createBotPeerApi } from "./bot-peers-api";
+import { parseBotChatPlacesView, type BotChatPlace, type BotChatPlacesView } from "../shared/bot-workspace-chats";
 import { parseBotExecutionResumeStatus } from "../shared/bot-execution-resume";
 import { parseBotRoutineModelSettings, parseBotRoutineModelCatalog, parseBotRoutineModelResult, parseBotRoutineModelRuns, type BotRoutineModelSave, type BotRoutineThinkingLevel } from "../shared/bot-routine-models";
 import type { PeerProjectSource } from "../shared/peer-project-clone";
@@ -11,10 +33,15 @@ import { BOT_PLAN_CHANNELS, type BotPlanDecision } from "../shared/bot-plans.js"
 import type { AppControlSnapshot, AppControlOperation, AppControlReceipt } from "../shared/app-controls";
 import type { InterruptedWaitV1 } from "../shared/interrupted-reply";
 import type { ChatPendingAttention } from "../shared/chat-pending-attention";
+import {
+  parseSubagentHistoryDetailWithTranscript,
+  type SubagentHistoryDetailWithTranscriptV1,
+  type SubagentTranscriptUpdateV1,
+} from "../shared/subagent-transcript";
 import type { SavedChatIntent } from "../shared/chat-intent";
 import type { CompactionEngine } from "../shared/compaction";
 import type { WorkspaceFolderPresenceResult } from "../shared/workspace-folder-presence";
-import type { ModelPaceSummary } from "../shared/model-pace";
+import { KEEP_AWAKE_CHANGED_CHANNEL, parseKeepAwakeStatus, type KeepAwakeStatus } from "../shared/keep-awake";
 import { parseWindowControlsState, type WindowControlsState } from "../shared/window-chrome";
 import {
   parseUsageLimitWaits,
@@ -79,9 +106,6 @@ import type {
 type TtsSettings = TtsSettingsV1;// Thin, typed wrappers over Aiden Agent's Electron IPC bridge plus the chat streaming helper.
 
 import type {
-  AppSettings,
-  AssistantConfig,
-  AssistantConfigSnapshot,
   ApprovalDecision,
   Attachment,
   Chat,
@@ -119,8 +143,6 @@ import type {
   McpPendingLaunchApproval,
   McpMacAppStatus,
   ModelInfo,
-  ModelInsightsActionResult,
-  ModelInsightsStatus,
   FoundationModelsConnectionStatus,
   Profile,
   Provider,
@@ -153,7 +175,6 @@ import type {
   WebSearchRouteEntry,
   WebSearchSelection,
   WebSearchExistingAuthConsentRequest,
-  WebSearchExistingAuthRendererSnapshot,
 } from "./types";
 import type { OnboardingOutcome, OnboardingSnapshot } from "../shared/onboarding";
 import type { SkillInvocationV1 } from "../shared/slash-commands";
@@ -209,13 +230,10 @@ import type {
   ChatRunInputMode,
 } from "../shared/chat-run-input";
 import type { ToolApprovalDetails } from "../shared/assistant";
-import type { ToolApprovalRuleView, ToolApprovalScope } from "../shared/tool-approval-scope";
+import type { ToolApprovalScope } from "../shared/tool-approval-scope";
 import type { ToolApprovalPreview } from "../shared/tool-approval-preview";
-import {
-  parseSubagentHistoryDetailV1,
-  type SubagentHistoryDetailV1,
-  type SubagentRunSnapshot,
-} from "../shared/subagent-runs";
+import type { CommandReading } from "../shared/command-reading";
+import type { SubagentRunSnapshot } from "../shared/subagent-runs";
 import {
   parseSubagentManagementResultV2,
   type SubagentManagementRequestV2,
@@ -232,6 +250,7 @@ import type {
   AssistantLiveRendererEvent,
   AssistantLiveSnapshot,
   AssistantLiveStartIntent,
+  LiveDisplaySources,
 } from "../shared/assistant-live";
 import {
   fallbackDetachedLifecycleStream,
@@ -248,6 +267,13 @@ import type {
   AidenRemoteBeginPairingResult,
   AidenRemoteSettingsSnapshot,
 } from "../shared/aiden-remote";
+import {
+  parseAidenMcpApps,
+  parseAidenMcpChatProvenance,
+  parseAidenMcpIssuedApp,
+  parseAidenMcpServerStatus,
+  type AidenMcpAccess,
+} from "../shared/aiden-mcp";
 import type { ChatArtifactEventV1 } from "../shared/chat-artifacts";
 import type { ModelCallRetryView } from "../shared/model-call-retry";
 import type {
@@ -258,7 +284,7 @@ import type {
   ImageModelRef,
   ImageGenerationSetModelEnabledRequest,
 } from "../shared/image-generation/types";
-import { subscribeGenerationStream } from "./generation-stream";
+import { createGenerationStreamBuffer, subscribeGenerationStream } from "./generation-stream";
 import { parseTodoSnapshotView, type TodoSnapshotViewV1 } from "../shared/todo";
 import type {
   ChatPullRequestCandidatesResult,
@@ -273,6 +299,7 @@ import type {
 } from "../shared/chat-pull-requests";
 import { parseBtwEvent, type BtwEventV1, type BtwStartReceiptV1 } from "../shared/btw";
 import { parseChatFollowThrough, type ChatFollowThroughV1 } from "../shared/follow-through";
+import { parseGoalProposal, parseGoalView, type GoalProposalView, type GoalView } from "../shared/goal";
 import type { BackgroundJobOutput } from "../shared/background-jobs";
 import {
   parseDeviceHostCheck,
@@ -344,7 +371,7 @@ import {
 } from "../shared/approval-rules";
 
 export { invoke, onNotification } from "./ipc-bridge";
-export { dictationApi, settingsApi, voiceApi } from "./ipc-voice";
+export { dictationApi, dictationHistoryApi, settingsApi, voiceApi } from "./ipc-voice";
 
 export interface AppInfo {
   name: string;
@@ -453,8 +480,6 @@ export const appApi = {
     invoke<boolean>("app:setMenuCommands", [...commandIds]),
   setCloseGuard: (guard: { dirty: boolean; gitBusy: boolean; path?: string; saving: boolean }) =>
     invoke<boolean>("app:setCloseGuard", guard),
-  setDockIcon: (preference: "aiden" | "monochrome") =>
-    invoke<boolean>("app:setDockIcon", preference),
   /** Whether the app icon shows the Inbox's Needs you count; main does the counting. */
   setInboxDockBadge: (enabled: boolean) => invoke<void>("app:setInboxDockBadge", enabled),
 };
@@ -495,8 +520,6 @@ export const providersApi = {
   normalizeArtwork: (input: { name: string; dataBase64: string }) =>
     invoke<NonNullable<Provider["artwork"]>>("providers:normalizeArtwork", input),
   remove: (id: string) => invoke<void>("providers:remove", id),
-  setKey: (id: string, key: string) =>
-    invoke<{ hasKey: boolean; provider: Provider | null }>("providers:setKey", id, key),
   refresh: (providerId?: string) =>
     invoke<ProviderCatalogRefreshResult>("providers:refresh", providerId),
   refreshIfStale: () => invoke<ProviderCatalogRefreshResult>("providers:refreshIfStale"),
@@ -572,12 +595,6 @@ export const harnessApi = {
 };
 
 
-export const assistantApi = {
-  config: () => invoke<AssistantConfigSnapshot>("assistant:get-config"),
-  setConfig: (patch: Partial<AssistantConfig>) =>
-    invoke<AssistantConfigSnapshot>("assistant:set-config", patch),
-};
-
 export const assistantLiveApi = {
   status: () => invoke<AssistantLiveSnapshot>("assistant-live:status"),
   authorizeComputerUse: () => invoke<string | null>("assistant-live:authorize-computer-use", {}),
@@ -586,7 +603,9 @@ export const assistantLiveApi = {
   stop: () => invoke<AssistantLiveSnapshot>("assistant-live:stop", {}),
   sendAudio: (sessionId: string, pcm: Uint8Array) =>
     invoke<boolean>("assistant-live:audio", { sessionId, pcm }),
-  bindDisplay: () => invoke<string | null>("assistant-live:display-bind", {}),
+  displaySources: () => invoke<LiveDisplaySources>("assistant-live:display-sources", {}),
+  bindDisplay: (sourceId?: string) =>
+    invoke<string | null>("assistant-live:display-bind", sourceId ? { sourceId } : {}),
   releaseDisplay: (bindingId: string) =>
     invoke<boolean>("assistant-live:display-release", { bindingId }),
   sendFrame: (sessionId: string, frame: Uint8Array) =>
@@ -600,13 +619,6 @@ export const assistantLiveApi = {
     ),
   onEvent: (handler: (event: AssistantLiveRendererEvent) => void) =>
     onNotification<AssistantLiveRendererEvent>("assistant-live:event", handler),
-};
-
-export const modelInsightsApi = {
-  status: () => invoke<ModelInsightsStatus>("modelInsights:status"),
-  connect: (apiKey: string) => invoke<ModelInsightsActionResult>("modelInsights:connect", apiKey),
-  refresh: () => invoke<ModelInsightsActionResult>("modelInsights:refresh"),
-  disconnect: () => invoke<ModelInsightsActionResult>("modelInsights:disconnect"),
 };
 
 /** Settings → Image Generation. Keys go in only; state is redacted. */
@@ -630,12 +642,6 @@ export const imageGenerationApi = {
   /** User-initiated only: the one network path on this page. */
   fetchModels: (provider: ImageGenerationProviderId) =>
     invoke<ImageGenerationActionResult>("imageGeneration:fetchModels", { provider }),
-};
-
-/** Device-local measured pace; reads never touch the network. */
-export const modelPaceApi = {
-  summaries: () => invoke<Record<string, ModelPaceSummary>>("modelPace:summaries"),
-  clear: () => invoke<void>("modelPace:clear"),
 };
 
 /** Replies waiting for a provider usage limit to clear, on this Mac. */
@@ -781,12 +787,27 @@ export const scheduleApi = {
     invoke<ScheduledTask>("schedule:resume", id, expectedUpdatedAt),
   runNow: (id: string, expectedUpdatedAt: number) =>
     invoke<ScheduledRun>("schedule:runNow", id, expectedUpdatedAt),
-  runs: (id: string) => invoke<ScheduledRun[]>("schedule:runs", id),
+  /** Later runs post into the task's own chat instead of the chat that made it. */
+  useOwnChat: (id: string, expectedUpdatedAt: number) =>
+    invoke<ScheduledTask>("schedule:use-own-chat", id, expectedUpdatedAt),
+  /** A new link for a link task (the old one stops working), shown once. */
+  rotateTriggerLink: (id: string) =>
+    invoke<{ url: string; secret?: string }>("schedule:trigger-link:rotate", id),
+  /** Whether the task has a link and its recent calls; never the link itself. */
+  triggerLinkState: (id: string) =>
+    invoke<{ hasLink: boolean; needsNewLink?: boolean; listenerOn: boolean; log: Array<{ at: number; outcome: string; preview: string; repeats?: number }> }>("schedule:trigger-link:state", id),
+  /** Find sources for a task that runs when a connected app has news: opaque choices, valid for 15 minutes. */
+  findTriggerConnectorSources: () =>
+    invoke<ConnectorWatch.BotConnectorWatchSourceList>("schedule:trigger-connector:find-sources"),
   preview: (cron: string, timezone: string, count = 3) =>
     invoke<number[]>("schedule:preview", cron, timezone, count),
   scripts: (workspaceId?: string) => invoke<string[]>("schedule:scripts", workspaceId),
   settings: (patch?: Partial<ScheduledTaskSettings>) =>
     invoke<ScheduledTaskSettings>("schedule:settings", patch),
+  /** What keeps this computer awake right now (Settings → Scheduled tasks → While you're away). */
+  keepAwakeStatus: async () => parseKeepAwakeStatus(await invoke<unknown>("schedule:keepAwakeStatus")),
+  onKeepAwakeChanged: (handler: (status: KeepAwakeStatus) => void) =>
+    onNotification<unknown>(KEEP_AWAKE_CHANGED_CHANNEL, (status) => handler(parseKeepAwakeStatus(status))),
 };
 
 export const profileApi = {
@@ -890,18 +911,9 @@ export const storageApi = {
     onNotification<{ kind: "scan-started" | "scan-finished" }>("storage:changed", handler),
 };
 
-// ── Exa web search ────────────────────────────────────────────────────
-export const exaApi = {
-  get: () => invoke<{ enabled: boolean; hasKey: boolean }>("exa:get"),
-  setKey: (key: string) => invoke<{ hasKey: boolean }>("exa:setKey", key),
-  setEnabled: (enabled: boolean) => invoke<AppSettings>("exa:setEnabled", enabled),
-};
-
 // ── Web Search provider registry ─────────────────────────────────────
 export const webSearchApi = {
   get: () => invoke<WebSearchRendererSnapshot>("webSearch:get"),
-  getExistingAuth: () =>
-    invoke<WebSearchExistingAuthRendererSnapshot>("webSearch:existingAuth:get"),
   consentExistingAuth: (request: WebSearchExistingAuthConsentRequest) =>
     invoke<WebSearchRendererSnapshot>("webSearch:existingAuth:consent", request),
   revokeExistingAuth: () => invoke<WebSearchRendererSnapshot>("webSearch:existingAuth:revoke"),
@@ -985,8 +997,6 @@ export const telegramApi = {
   get: () => invoke<TelegramStatus>("telegram:get"),
   setKey: (key: string) => invoke<{ hasKey: boolean }>("telegram:setKey", key),
   setEnabled: (enabled: boolean) => invoke<boolean>("telegram:setEnabled", enabled),
-  connect: () => invoke<{ connected: boolean }>("telegram:connect"),
-  disconnect: () => invoke<{ connected: boolean }>("telegram:disconnect"),
   resetPairing: () => invoke<{ reset: boolean }>("telegram:resetPairing"),
   setProvider: (providerId: string, model: string) =>
     invoke<{ providerId: string; model: string }>("telegram:setProvider", providerId, model),
@@ -1008,6 +1018,25 @@ export const telegramApi = {
     invoke<{ deleted: boolean }>("telegram:deleteProfile", profile),
   onModelSelectionChanged: (handler: (selection: { providerId: string; model: string }) => void) =>
     onNotification("telegram:model-selection-changed", handler),
+};
+
+/**
+ * Settings → Connections → Apps using Aiden. `issueApp` is the only call that
+ * returns a credential; callers keep it in component state only.
+ */
+export const aidenMcpApi = {
+  status: async () => parseAidenMcpServerStatus(await invoke<unknown>("remote:mcpStatus")),
+  setEnabled: async (enabled: boolean) =>
+    parseAidenMcpServerStatus(await invoke<unknown>("remote:mcpSetEnabled", enabled)),
+  issueApp: async (input: { name: string; access: AidenMcpAccess }) =>
+    parseAidenMcpIssuedApp(await invoke<unknown>("remote:mcpIssueApp", input)),
+  listApps: async () => parseAidenMcpApps(await invoke<unknown>("remote:mcpListApps")),
+  revokeApp: async (appId: string) => {
+    const result = await invoke<{ revoked?: unknown } | undefined>("remote:mcpRevokeApp", appId);
+    return result?.revoked === true;
+  },
+  chatProvenance: async (chatId: string) =>
+    parseAidenMcpChatProvenance(await invoke<unknown>("remote:mcpChatProvenance", chatId)),
 };
 
 export const aidenRemoteApi = {
@@ -1045,6 +1074,13 @@ export const aidenRemoteApi = {
   addApprovedRoot: () => invoke<AidenRemoteSettingsSnapshot>("remote:addApprovedRoot"),
   removeApprovedRoot: (rootId: string) =>
     invoke<AidenRemoteSettingsSnapshot>("remote:removeApprovedRoot", rootId),
+  /**
+   * Whether the Remote Access runtime module is loaded in main. Always
+   * registered and cheap: surfaces that are always mounted check it before
+   * Remote reads so a cold launch never loads Remote Access just to learn
+   * there is nothing pending.
+   */
+  runtimeLoaded: () => invoke<boolean>("remote:runtimeLoaded"),
   pendingApproval: (chatId: string) =>
     invoke<RemoteApprovalPrompt | null>("remote:getPendingApproval", chatId),
   pendingQuestion: (chatId: string) =>
@@ -1109,15 +1145,6 @@ export const shortcutApi = {
     onNotification("shortcut:changed", handler),
 };
 
-
-/** Native folder picker (uses the default-exposed dialog bridge). Returns null if cancelled. */
-export async function pickFolder(): Promise<string | null> {
-  const res = await window.aidenAPI.dialog.showOpenDialog({
-    properties: ["openDirectory", "createDirectory"],
-  });
-  if (res.canceled || !res.filePaths?.length) return null;
-  return res.filePaths[0];
-}
 
 // ── Attachments & model catalog ───────────────────────────────────────
 export const attachmentsApi = {
@@ -1218,6 +1245,12 @@ export const workspacesApi = {
   /** Whether the workspace's folder is still on disk. */
   folderPresence: (workspaceId: string) =>
     invoke<WorkspaceFolderPresenceResult>("workspaces:folderPresence", workspaceId),
+  /**
+   * Point a workspace whose folder is missing at another folder, chosen in the
+   * system folder picker. Null when the picker was cancelled.
+   */
+  changeMissingFolder: (workspaceId: string) =>
+    invoke<Workspace | null>("workspaces:changeMissingFolder", workspaceId),
   /** Put back an Aiden-managed worktree whose folder was deleted, on its branch as it stands now. */
   restoreDeletedWorktree: (workspaceId: string) =>
     invoke<Workspace>("workspaces:restoreDeletedWorktree", workspaceId),
@@ -1256,13 +1289,17 @@ export interface TerminalSnapshot {
 }
 
 export const browserApi = {
+  popupMenu: (id: string, point: { x: number; y: number }, items: import("../shared/browser").BrowserMenuItem[]) =>
+    invoke<import("../shared/browser").BrowserMenuChoice | null>("browser:popup-menu", id, point, items),
+  dismissMenu: (id: string) => invoke<void>("browser:dismiss-menu", id),
   getState: (workspaceId: string) =>
     invoke<import("../shared/browser").BrowserState>("browser:get-state", workspaceId),
-  command: (workspaceId: string, command: import("../shared/browser").BrowserCommand) =>
+  command: (workspaceId: string, command: import("../shared/browser").BrowserCommand, presentationChatId?: string | null) =>
     invoke<import("../shared/browser").BrowserCommandResult>(
       "browser:command",
       workspaceId,
       command,
+      ...(presentationChatId ? [presentationChatId] : []),
     ),
   onEvent: (callback: (event: import("../shared/browser").BrowserEvent) => void) =>
     onNotification<import("../shared/browser").BrowserEvent>("browser:event", callback),
@@ -1463,6 +1500,9 @@ export const terminalApi = {
   resize: (sessionId: string, cols: number, rows: number) =>
     invoke<void>("terminal:resize", sessionId, cols, rows),
   close: (sessionId: string) => invoke<void>("terminal:close", sessionId),
+  /** The program running in the foreground, or null when the shell is at its prompt. */
+  foregroundCommand: (sessionId: string) =>
+    invoke<string | null>("terminal:foregroundCommand", sessionId),
 };
 
 // ── Git ───────────────────────────────────────────────────────────────
@@ -1495,8 +1535,6 @@ export const gitApi = {
     invoke<Workspace>("git:createWorktree", workspaceId, name),
   deleteManagedWorktree: (workspaceId: string, options?: { force?: boolean }) =>
     invoke<{ branchDeleted: boolean }>("git:deleteManagedWorktree", workspaceId, options),
-  restoreManagedWorktree: (workspaceId: string, snapshotId: string, name?: string) =>
-    invoke<Workspace>("git:restoreManagedWorktree", workspaceId, snapshotId, name),
 };
 
 // ── Chat ↔ pull requests ──────────────────────────────────────────────
@@ -1584,6 +1622,9 @@ export const workspaceArtifactsApi = {
     invoke<WorkspaceArtifactV1>("workspaces:artifacts:importConfirm", workspaceId, token),
   importDiscard: (workspaceId: string, token: string) =>
     invoke<{ discarded: boolean }>("workspaces:artifacts:importDiscard", workspaceId, token),
+  /** Keep in Artifacts: saves a chat's native visual as a page of the chat's workspace. */
+  keepVisual: (chatId: string, messageId: string, visualId: string) =>
+    invoke<WorkspaceArtifactV1>("workspaces:artifacts:keepVisual", chatId, messageId, visualId),
   onChanged: (handler: (event: WorkspaceArtifactsChangedEvent) => void) =>
     onNotification<WorkspaceArtifactsChangedEvent>("workspaces:artifacts-changed", handler),
 };
@@ -1645,6 +1686,8 @@ export const chatsApi = {
         }
     >("chats:compact", id, engine),
   cancelCompact: (id: string) => invoke<boolean>("chats:cancelCompact", id),
+  // This window no longer shows the chat, so a settled reply stops keeping its cache warm.
+  releaseCacheWarming: (id: string) => invoke<boolean>("chats:releaseCacheWarming", id),
   // Next-request context projection for the composer meter. Pass the visible
   // draft, pending attachments, and the current model selection so the
   // projection matches what would actually be sent.
@@ -1697,7 +1740,7 @@ export const chatsApi = {
   btwCancel: (chatId: string, requestId: string) =>
     invoke<boolean>("chats:btwCancel", { chatId, requestId }),
   btwClear: (chatId: string) => invoke<void>("chats:btwClear", { chatId }),
-  // Follow-through: background jobs, followed pull requests and the done-when check.
+  // Follow-through: background jobs, followed pull requests and check-backs.
   followThrough: async (chatId: string): Promise<ChatFollowThroughV1> => {
     const value = parseChatFollowThrough(await invoke<unknown>("chats:followThrough", chatId));
     if (!value || value.chatId !== chatId) throw new Error("The follow-through response was invalid.");
@@ -1710,9 +1753,75 @@ export const chatsApi = {
   followPullRequest: (chatId: string) => invoke<void>("chats:followThroughFollowPullRequest", { chatId }),
   stopFollowingPullRequest: (chatId: string, ref: { host: string; repository: string; number: number }) =>
     invoke<void>("chats:followThroughStopFollow", { chatId, ...ref }),
-  setDoneWhenCheck: (chatId: string, command: string) =>
-    invoke<void>("chats:followThroughSetCheck", { chatId, command }),
-  clearDoneWhenCheck: (chatId: string) => invoke<void>("chats:followThroughClearCheck", { chatId }),
+  /** Read this chat's followed pull requests soon, or every chat's when `chatId` is omitted. */
+  nudgeFollowedPullRequests: (chatId?: string) =>
+    invoke<void>("chats:followThroughNudgePullRequests", chatId === undefined ? {} : { chatId }),
+  cancelCheckBack: (chatId: string, id: string) => invoke<void>("chats:followThroughCancelCheckBack", { chatId, id }),
+  // Keep-going goals: one per chat; `chats:goal-changed` carries every change.
+  goal: async (chatId: string): Promise<GoalView | null> => {
+    const value = await invoke<unknown>("chats:goal:get", chatId);
+    if (value === null) return null;
+    const goal = parseGoalView(value);
+    if (!goal || goal.chatId !== chatId) throw new Error("The goal response was invalid.");
+    return goal;
+  },
+  /** Sets the chat's goal (replacing any earlier one); send the objective as the next message after it. */
+  setGoal: async (chatId: string, objective: string, source: "slash" | "menu" | "proposal"): Promise<GoalView> => {
+    const goal = parseGoalView(await invoke<unknown>("chats:goal:set", { chatId, objective, source }));
+    if (!goal) throw new Error("The goal response was invalid.");
+    return goal;
+  },
+  /** `/until <command>`: a goal that is done when the command exits 0, checked after each answer, 5 checks at most. */
+  setGoalCheck: async (chatId: string, command: string): Promise<GoalView> => {
+    const goal = parseGoalView(await invoke<unknown>("chats:goal:set", { chatId, source: "until", check: command }));
+    if (!goal) throw new Error("The goal response was invalid.");
+    return goal;
+  },
+  pauseGoal: async (chatId: string): Promise<GoalView | null> => parseGoalView(await invoke<unknown>("chats:goal:pause", { chatId })),
+  /** Resume, or Keep going: round 1 again, and a round starts now if the chat is idle. */
+  resumeGoal: async (chatId: string): Promise<GoalView | null> => parseGoalView(await invoke<unknown>("chats:goal:resume", { chatId })),
+  clearGoal: (chatId: string) => invoke<void>("chats:goal:clear", { chatId }),
+  onGoalChanged: (handler: (chatId: string, goal: GoalView | null) => void) =>
+    onNotification<unknown>("chats:goal-changed", (payload) => {
+      const update = payload && typeof payload === "object" ? (payload as { chatId?: unknown; goal?: unknown }) : {};
+      if (typeof update.chatId !== "string" || !update.chatId) return;
+      const goal = update.goal === null ? null : parseGoalView(update.goal);
+      if (update.goal !== null && !goal) return;
+      handler(update.chatId, goal);
+    }),
+  /** The goal the agent suggested in this chat (`propose_goal`), waiting for Start or Not now. */
+  goalProposal: async (chatId: string): Promise<GoalProposalView | null> => {
+    const value = await invoke<unknown>("chats:goal:proposal", chatId);
+    if (value === null) return null;
+    const proposal = parseGoalProposal(value);
+    if (!proposal || proposal.chatId !== chatId) throw new Error("The goal suggestion response was invalid.");
+    return proposal;
+  },
+  /** Not now: the suggestion goes. */
+  dismissGoalProposal: (chatId: string) => invoke<void>("chats:goal:dismissProposal", { chatId }),
+  onGoalProposalChanged: (handler: (chatId: string, proposal: GoalProposalView | null) => void) =>
+    onNotification<unknown>("chats:goal-proposal-changed", (payload) => {
+      const update = payload && typeof payload === "object" ? (payload as { chatId?: unknown; proposal?: unknown }) : {};
+      if (typeof update.chatId !== "string" || !update.chatId) return;
+      const proposal = update.proposal === null ? null : parseGoalProposal(update.proposal);
+      if (update.proposal !== null && !proposal) return;
+      handler(update.chatId, proposal);
+    }),
+  /** This window's pane shows `chatId` (or no chat), with or without focus: where a due goal round can start. */
+  reportGoalView: (chatId: string | null, focused: boolean) => invoke<void>("chats:goal:view", { chatId, focused }),
+  /** A goal round main offered this window is due: start it here, or decline it so it runs without the window. */
+  onGoalWindowRound: (handler: (request: { chatId: string; token: string }) => void) =>
+    onNotification<unknown>("chats:goal-window-round", (payload) => {
+      const request = payload && typeof payload === "object" ? (payload as { chatId?: unknown; token?: unknown }) : {};
+      if (typeof request.chatId !== "string" || !request.chatId || typeof request.token !== "string" || !request.token) return;
+      handler({ chatId: request.chatId, token: request.token });
+    }),
+  declineGoalWindowRound: (token: string) => invoke<void>("chats:goal:declineWindowRound", { token }),
+  // Chats a lead chat started (Phase 5).
+  startedChats: async (leadChatId: string): Promise<StartedChatView[]> =>
+    parseStartedChatViews(await invoke<unknown>("chats:childChats", leadChatId)),
+  stopStartedChat: (leadChatId: string, chatId: string) => invoke<unknown>("chats:childChatsStop", { leadChatId, chatId }),
+  stopAllStartedChats: (leadChatId: string) => invoke<void>("chats:childChatsStopAll", { leadChatId }),
   onBtwEvent: (handler: (event: BtwEventV1) => void) =>
     onNotification<unknown>("chats:btw-event", (payload) => {
       const event = parseBtwEvent(payload);
@@ -1725,10 +1834,19 @@ export const chatsApi = {
     title?: string;
     /** Ignored by main: a Bot chat always lives in its managed home. */
     workspaceId?: string;
+    /** Temporary floating chat hidden from sidebar, Inbox, Memory, and Remote until saved or attached. */
+    ephemeral?: true;
     providerId?: string;
     model?: string;
+    /** The new-chat pick's effort (an Agent Slider stop), saved on the chat with its model. */
+    thinkingLevel?: import("../shared/generation-thinking").GenerationThinkingLevel;
     turnId: string;
-    message: { role: "user"; content: string; attachments?: Attachment[] };
+    message: {
+      role: "user";
+      content: string;
+      attachments?: Attachment[];
+      grabbedElements?: import("../shared/browser-element-grab").GrabbedElementContextV1[];
+    };
     skillInvocation?: SkillInvocationV1;
     /** Aiden Live sent this first message for the person ("By voice"). */
     inputSource?: ChatInputSourceV1;
@@ -1746,23 +1864,38 @@ export const chatsApi = {
     workspaceId: string;
     providerId?: string;
     model?: string;
+    thinkingLevel?: import("../shared/generation-thinking").GenerationThinkingLevel;
     turnId: string;
-    message: { role: "user"; content: string; attachments?: Attachment[] };
+    message: {
+      role: "user";
+      content: string;
+      attachments?: Attachment[];
+      grabbedElements?: import("../shared/browser-element-grab").GrabbedElementContextV1[];
+    };
     skillInvocation?: SkillInvocationV1;
     inputSource?: ChatInputSourceV1;
     worktree: FirstMessageWorktreeRequest;
-  }) => invokeChatMutation<FirstMessageWorktreeResult<Chat>>("chats:createWithFirstMessage", input),
+  }) => invokeChatMutation<FirstMessageWorktreeResult<Chat, Workspace>>("chats:createWithFirstMessage", input),
   /** Progress of the caller's own first-send worktree (fetching → creating → ready). */
   onFirstMessageWorktreeProgress: (handler: (progress: FirstMessageWorktreeProgress) => void) =>
     onNotification<FirstMessageWorktreeProgress>("chats:first-message-worktree-progress", handler),
-  createAssistant: (input: { providerId?: string; model?: string }) =>
-    invokeChatMutation<Chat>("chats:createAssistant", input),
   rename: (id: string, title: string) => invoke<void>("chats:rename", id, title),
   renameWithFoundationModels: (id: string) =>
     invoke<ChatTitleRenameResult>("chats:renameWithFoundationModels", id),
-  /** Change the model this chat answers with; other chats and new chats keep theirs. */
-  setModel: (id: string, providerId: string, model: string) =>
-    invoke<Chat | null>("chats:setModel", id, providerId, model),
+  /**
+   * Change the model this chat answers with; other chats and new chats keep
+   * theirs. A level sets the chat's own effort and `null` clears it; leaving it
+   * out keeps the chat's level only while the model stays the same.
+   */
+  setModel: (
+    id: string,
+    providerId: string,
+    model: string,
+    thinkingLevel?: import("../shared/generation-thinking").GenerationThinkingLevel | null,
+  ) =>
+    thinkingLevel === undefined
+      ? invoke<Chat | null>("chats:setModel", id, providerId, model)
+      : invoke<Chat | null>("chats:setModel", id, providerId, model, thinkingLevel),
   /** Turn design mode on or off for this chat; every window hears `chats:design-mode-changed`. */
   setDesignMode: (id: string, enabled: boolean, source?: "toggle" | "shortcut" | "slash" | "card") =>
     invoke<Chat | null>("chats:setDesignMode", id, enabled, source),
@@ -1780,6 +1913,12 @@ export const chatsApi = {
       ...(forkAt ? { messageId: forkAt.messageId, position: forkAt.position } : {}),
       ...(summary ? { summary } : {}),
     }),
+  /**
+   * Fork a chat whose workspace folder is gone, through its newest reply, into
+   * another workspace (or No workspace). The original chat is left as it is.
+   */
+  continueInNewChat: (chatId: string, workspaceId: string) =>
+    invokeChatMutation<Chat>("chats:copyVisibleHistory", { chatId, continueInWorkspaceId: workspaceId }),
   retryForkSummary: (chatId: string) => invoke<Chat>("chats:retryForkSummary", { chatId }),
   cancelForkSummary: (chatId: string) => invoke<boolean>("chats:cancelForkSummary", { chatId }),
   skipForkSummary: (chatId: string) => invoke<Chat>("chats:skipForkSummary", { chatId }),
@@ -1796,6 +1935,19 @@ export const chatsApi = {
   showSavedImage: (filePath: string) => invoke<boolean>("chats:showSavedImage", filePath),
   moveEmptyToWorkspace: (id: string, workspaceId: string) =>
     invoke<Chat>("chats:moveEmptyToWorkspace", id, workspaceId),
+  /** Save a temporary floating chat so it appears in Chats (No workspace). */
+  promoteEphemeral: (id: string) =>
+    invoke<Chat>("chats:promoteEphemeral", id),
+  /** Inspect scratch files inside a No workspace or temporary chat's private folder. */
+  inspectAttachFiles: (id: string) =>
+    invoke<InspectAttachFilesResult>("chats:inspectAttachFiles", id),
+  /**
+   * Move a chat in place to another workspace, or (`toNoWorkspace`) to a fresh
+   * No workspace folder. A No workspace or temporary chat attaching to a
+   * project can carry its scratch files with `fileAction`.
+   */
+  attachToWorkspace: (input: AttachToWorkspaceRequest) =>
+    invoke<AttachToWorkspaceResult<Chat>>("chats:attachToWorkspace", input),
   /** Clear the post-restart "continue Computer Use" callout without resuming. */
   dismissComputerUseContinue: (chatId: string) =>
     invoke<Chat>("chats:dismissComputerUseContinue", chatId),
@@ -1843,6 +1995,7 @@ export const chatsApi = {
       content: string;
       model?: string;
       attachments?: Attachment[];
+      grabbedElements?: import("../shared/browser-element-grab").GrabbedElementContextV1[];
     },
     meta: {
       providerId?: string;
@@ -1859,12 +2012,6 @@ export const chatsApi = {
     decision: ApprovalDecision,
     options?: { formFillExcludedOrders?: number[]; scope?: ToolApprovalScope },
   ) => invoke<void>("chat:approve", approvalId, decision, options),
-  /** Persisted "always allow" rules, newest first. */
-  listApprovalRules: () => invoke<ToolApprovalRuleView[]>("chat:listApprovalRules"),
-  revokeApprovalRule: (id: string) =>
-    invoke<{ revoked: boolean }>("chat:revokeApprovalRule", id),
-  revokeAllApprovalRules: () =>
-    invoke<{ revoked: number }>("chat:revokeAllApprovalRules"),
   answerQuestionnaire: (promptId: string, response: AskUserQuestionResponseV1) =>
     invoke<{ status: AskUserQuestionAnswerStatus } | undefined>(
       "chat:answerQuestionnaire",
@@ -1874,19 +2021,20 @@ export const chatsApi = {
 };
 
 export const botsApi = {
+  // Profile → Permissions → Start chats in workspaces (docs/bots-start-chats.md).
+  chatPlaces: async (botId: string): Promise<BotChatPlacesView> =>
+    parseBotChatPlacesView(await invoke<unknown>("bots:chatPlaces", botId)),
+  setChatPlaces: async (botId: string, places: BotChatPlace[]): Promise<BotChatPlacesView> =>
+    parseBotChatPlacesView(await invoke<unknown>("bots:setChatPlaces", { botId, places })),
+  startedChats: async (botId: string): Promise<StartedChatView[]> =>
+    parseStartedChatViews(await invoke<unknown>("bots:startedChats", botId)),
+  stopStartedChat: (botId: string, chatId: string) => invoke<unknown>("bots:stopStartedChat", { botId, chatId }),
   getAccessNotice: () => invoke<BotNoticeStatus>("bots:getAccessNotice"),
   acknowledgeAccessNotice: (acknowledgement: BotNoticeAcknowledgement) =>
     invoke<BotNoticeStatus>("bots:acknowledgeAccessNotice", acknowledgement),
   /** Accepts Full access unless the person chose to review it first, in one step in main. */
   acceptFirstBotAccess: (acknowledgement: BotNoticeAcknowledgement) =>
     invoke<BotNoticeStatus>("bots:acceptFirstBotAccess", acknowledgement),
-  getTelegramAccessNotice: (profile: string) =>
-    invoke<BotNoticeStatus>("bots:getTelegramAccessNotice", profile),
-  acknowledgeTelegramAccessNotice: (profile: string, acknowledgement: BotNoticeAcknowledgement) =>
-    invoke<BotNoticeStatus>("bots:acknowledgeTelegramAccessNotice", {
-      profile,
-      acknowledgement,
-    }),
   list: (includeArchived = false) => invoke<BotDefinition[]>("bots:list", includeArchived),
   get: (id: string) => invoke<BotDefinition | null>("bots:get", id),
   getCanonicalPhoto: (id: string) =>
@@ -1932,12 +2080,6 @@ export const botsApi = {
   /** Answer a Bot tool approval by its wait id; the first answer wins. */
   approve: (waitId: string, decision: "allow" | "deny", scope?: "always") =>
     invoke<{ decided: boolean }>("bots:approve", { waitId, decision, ...(scope === undefined ? {} : { scope }) }),
-  allowedList: (botId?: string) =>
-    invoke<import("../shared/tool-approval-scope").BotAllowedEntry[]>("bots:allowed:list", botId === undefined ? {} : { botId }),
-  removeAllowed: (botId: string, entryId: string) =>
-    invoke<{ removed: boolean }>("bots:allowed:remove", { botId, entryId }),
-  onAllowedChanged: (handler: (payload: { botId: string }) => void) =>
-    onNotification("bots:allowed:changed", handler),
   /**
    * Answer the Bot's A–E question by its wait id; `answered` is false once the
    * question is no longer waiting (answered elsewhere or withdrawn).
@@ -2064,7 +2206,7 @@ export const botsApi = {
     list: (botId: string) => invoke<import("../shared/bot-event-routines").BotEventRoutineView[]>("bots:eventRoutines:list", { botId }),
     create: (input: { botId: string; name: string; prompt: string; trigger: import("../shared/bot-routine-trigger").BotRoutineTrigger }) =>
       invoke<{ routine: import("../shared/bot-event-routines").BotEventRoutineView; link?: string | null; token?: string }>("bots:eventRoutines:create", input),
-    update: (input: { botId: string; id: string; enabled?: boolean; name?: string; prompt?: string; trigger?: import("../shared/bot-routine-trigger").BotRoutineTrigger }) =>
+    update: (input: { botId: string; id: string; enabled?: boolean; name?: string; prompt?: string; trigger?: import("../shared/bot-routine-trigger").BotRoutineTrigger; approveOwnerUrl?: true; expectedTrigger?: import("../shared/bot-routine-trigger").BotRoutineTrigger }) =>
       invoke<import("../shared/bot-event-routines").BotEventRoutineView>("bots:eventRoutines:update", input),
     remove: (input: { botId: string; id: string }) => invoke<{ removed: boolean }>("bots:eventRoutines:remove", input),
     rotateLink: (input: { botId: string; id: string }) =>
@@ -2169,8 +2311,8 @@ export const botsApi = {
 };
 
 export const subagentsApi = {
-  get: async (chatId: string, runId: string): Promise<SubagentHistoryDetailV1 | null> =>
-    parseSubagentHistoryDetailV1(await invoke<unknown>("subagents:get", chatId, runId)) ?? null,
+  get: async (chatId: string, runId: string): Promise<SubagentHistoryDetailWithTranscriptV1 | null> =>
+    parseSubagentHistoryDetailWithTranscript(await invoke<unknown>("subagents:get", chatId, runId)) ?? null,
   manage: async (
     chatId: string,
     request: SubagentManagementRequestV2,
@@ -2183,26 +2325,8 @@ export const subagentsApi = {
     }
     return result;
   },
-  status: (chatId: string, runId: string) =>
-    subagentsApi.manage(chatId, { version: 2, action: "status", runId }),
-  wait: (chatId: string, runId: string, timeoutMs: number) =>
-    subagentsApi.manage(chatId, {
-      version: 2,
-      action: "wait",
-      runId,
-      timeoutMs,
-    }),
   stop: (chatId: string, runId: string) =>
     subagentsApi.manage(chatId, { version: 2, action: "stop", runId }),
-  retry: (chatId: string, runId: string) =>
-    subagentsApi.manage(chatId, { version: 2, action: "retry", runId }),
-  steer: (chatId: string, runId: string, instruction: string) =>
-    subagentsApi.manage(chatId, {
-      version: 2,
-      action: "steer",
-      runId,
-      instruction,
-    }),
 };
 
 // ── Streaming generation ──────────────────────────────────────────────
@@ -2218,6 +2342,8 @@ export interface ApprovalPrompt {
   details?: ToolApprovalDetails;
   /** The exact command or file change, sent only to the desktop that owns the chat. */
   preview?: ToolApprovalPreview;
+  /** A command in plain words (the model's description) and Aiden's own tags for it. */
+  reading?: CommandReading;
   canAllow?: boolean;
   /** Allow scopes offered for this call; absent means allow once only. */
   scopes?: ToolApprovalScope[];
@@ -2237,6 +2363,8 @@ export interface RemoteApprovalPrompt {
   canAllow: boolean;
   scopes?: ToolApprovalScope[];
   details?: ToolApprovalDetails;
+  /** A command's plain words and Aiden's tags (the Mac's own view only). */
+  reading?: CommandReading;
 }
 
 export interface GenerationHandle {
@@ -2285,6 +2413,8 @@ export interface StreamCallbacks {
   onTimeline?: (timeline: GenerationTimeline) => void;
   onArtifactEvent?: (event: ChatArtifactEventV1) => void;
   onSubagents?: (snapshot: SubagentRunSnapshot) => void;
+  /** One helper's conversation changed; fold with `foldLiveSubagentTranscript`. */
+  onSubagentTranscript?: (update: SubagentTranscriptUpdateV1) => void;
   onTool?: (phase: ToolPhase, toolName: string) => void;
   onApproval?: (prompt: ApprovalPrompt) => void;
   onQuestionnaire?: (prompt: AskUserQuestionPromptV1) => void;
@@ -2308,10 +2438,28 @@ export function createChatTurnId(): string {
  * (filtered by a client-generated streamId) BEFORE kicking off the backend, so
  * no opening tokens are missed. Auto-unsubscribes on done/error.
  */
+/** What main answers a request to start a generation (`chat:start`, or a goal round's start). */
+interface GenerationStartReply {
+  streamId: string;
+  accepted: boolean;
+  started: boolean;
+  error?: string;
+}
+
+/**
+ * Starts a goal round main offered this window (`token`), as this window's
+ * own run, instead of answering a message the person sent.
+ */
+export function goalRoundStart(token: string): (streamId: string) => Promise<GenerationStartReply> {
+  return (streamId) => invoke<GenerationStartReply>("chats:goal:startWindowRound", { token, streamId });
+}
+
 export function startGeneration(
   params: ChatStartParams,
   callbacks: StreamCallbacks,
   messageTurnId: string,
+  /** Starts the run another way than `chat:start` (a goal round in this window). */
+  start?: (streamId: string) => Promise<GenerationStartReply>,
 ): GenerationHandle {
   const streamId = messageTurnId;
   rememberOwnGenerationStream(streamId);
@@ -2322,12 +2470,9 @@ export function startGeneration(
   );
   const dispose = stream.dispose;
 
-  const started: Promise<GenerationStartResult> = invoke<{
-    streamId: string;
-    accepted: boolean;
-    started: boolean;
-    error?: string;
-  }>("chat:start", streamId, params, messageTurnId).then(
+  const started: Promise<GenerationStartResult> = (
+    start ? start(streamId) : invoke<GenerationStartReply>("chat:start", streamId, params, messageTurnId)
+  ).then(
     (result) => {
       if (result.accepted) {
         if (result.error) {
@@ -2393,6 +2538,120 @@ export function startGeneration(
   };
 }
 
+export {
+  createGenerationStreamBuffer,
+  type BufferedGenerationNotification,
+  type GenerationStreamBuffer,
+};
+
+/** Claim a pending cross-window draft or live-stream handoff ticket from main. */
+export function claimChatHandoff(
+  input: ClaimHandoffRequest,
+): Promise<ClaimedDesktopHandoff | null> {
+  return invoke<ClaimedDesktopHandoff | null>("chat:claimHandoff", input);
+}
+
+export const quickChatApi = {
+  toggle: (): Promise<boolean> => invoke<boolean>("quickChat:toggle"),
+  hide: (): Promise<boolean> => invoke<boolean>("quickChat:hide"),
+  setMode: (mode: QuickChatWindowMode): Promise<boolean> =>
+    invoke<boolean>("quickChat:setMode", mode),
+  suppressBlur: (durationMs?: number): Promise<boolean> =>
+    invoke<boolean>("quickChat:suppressBlur", durationMs),
+  expandToMain: (request: QuickChatExpandRequest): Promise<QuickChatExpandResult> =>
+    invoke<QuickChatExpandResult>("quickChat:expandToMain", request),
+  openSettings: (section: SettingsSection): Promise<boolean> =>
+    invoke<boolean>("quickChat:openSettings", section),
+};
+
+/**
+ * Attach this renderer document to an already-running generation whose
+ * ownership was just transferred to it via `chat:claimHandoff`.
+ */
+export function attachGenerationStream(
+  streamId: string,
+  scope: { chatId: string; workspaceId?: string },
+  initialProjection: Partial<GenerationStreamProjection>,
+  callbacks: StreamCallbacks,
+  bufferedNotifications?: readonly BufferedGenerationNotification[],
+  onBeforeReplay?: (handle: GenerationHandle) => void,
+): GenerationHandle {
+  rememberOwnGenerationStream(streamId);
+  const stream = subscribeGenerationStream(
+    streamId,
+    scope,
+    callbacks,
+    initialProjection,
+  );
+  const dispose = stream.dispose;
+  let lifecycleDetached = false;
+  let userStopRequested = false;
+
+  const handle: GenerationHandle = {
+    streamId,
+    started: Promise.resolve({ ok: true as const }),
+    cancel: (origin) => {
+      if (origin === "lifecycle") {
+        if (lifecycleDetached || stream.settled()) return;
+        lifecycleDetached = true;
+        rememberDetachedLifecycleStream(
+          {
+            streamId,
+            chatId: scope.chatId,
+            workspaceId: scope.workspaceId ?? "default",
+          },
+          stream.projection(),
+        );
+        dispose();
+      } else {
+        if (userStopRequested) return;
+        userStopRequested = true;
+      }
+      void invoke("chat:cancel", streamId, origin).catch((error: unknown) => {
+        if (origin === "user_stop") {
+          callbacks.onError(error instanceof Error ? error.message : String(error));
+          dispose();
+        }
+      });
+    },
+  };
+  onBeforeReplay?.(handle);
+  if (bufferedNotifications && bufferedNotifications.length > 0) {
+    stream.replay(bufferedNotifications);
+  }
+  return handle;
+}
+
+/**
+ * Detach a handed-off stream if the target pane unmounted or navigated away
+ * while `claimChatHandoff` was in flight, so main does not keep sending events
+ * to a detached pane.
+ */
+export function detachHandoffStream(
+  streamId: string,
+  scope: { chatId: string; workspaceId: string },
+  projection: Partial<GenerationStreamProjection>,
+): void {
+  rememberOwnGenerationStream(streamId);
+  rememberDetachedLifecycleStream(
+    {
+      streamId,
+      chatId: scope.chatId,
+      workspaceId: scope.workspaceId,
+    },
+    {
+      content: projection.content ?? "",
+      lastTextDeltaAt: projection.lastTextDeltaAt ?? null,
+      reasoning: projection.reasoning ?? "",
+      timeline: projection.timeline ?? null,
+      artifacts: projection.artifacts ?? [],
+      uiVisuals: projection.uiVisuals ?? [],
+      subagents: projection.subagents ?? [],
+    },
+  );
+  void invoke("chat:cancel", streamId, "lifecycle").catch(() => undefined);
+}
+
 // --- Text to Speech (Read aloud) ---
 
 export interface TtsAudioReadResult {
@@ -2419,8 +2678,6 @@ export const ttsApi = {
       };
       job: TtsJobSnapshot | null;
     }>("tts:status", chatId ? { chatId } : {}),
-  getSettings: () =>
-    invoke<{ settings: TtsSettings; settingsRevision: string }>("tts:settings:get"),
   updateSettings: (expectedRevision: string, patch: unknown) =>
     invoke<{ settings: TtsSettings; settingsRevision: string }>(
       "tts:settings:update",
@@ -2433,11 +2690,6 @@ export const ttsApi = {
     invoke<Array<{ providerVoiceId: string; name: string; kind: "prebuilt" }>>(
       "tts:voices:starter",
     ),
-  listVoices: (pageToken?: string) =>
-    invoke<{
-      voices: Array<{ providerVoiceId: string; name: string; kind: "prebuilt" | "prompted" | "replicated" }>;
-      nextPageToken: string | null;
-    }>("tts:voices:list", pageToken ? { pageToken } : undefined),
   preview: () =>
     invoke<
       | { ok: true; snapshot: TtsJobSnapshot }
@@ -2481,6 +2733,18 @@ export const designCanvasApi = {
       | { ok: true }
       | { ok: false; reason: "unavailable" | "missing" | "not-found" | "ambiguous" | "unchanged" | "too-long" | "changed" }
     >("designCanvas:editText", chatId, frameId, changes, stamp),
+  /** Tweaks' Make default: writes the frame's values into the page's file. `kept` lists targets the frame keeps. */
+  bakeDesignTweaks: (chatId: string, frameId: string, values: Record<string, string> | undefined) =>
+    invoke<
+      | { ok: true; written: Record<string, string>; previous: Record<string, string>; kept: string[]; undoId: string }
+      | { ok: false; reason: "unavailable" | "missing" | "not-found" | "ambiguous" | "unchanged" | "too-long" | "changed" }
+    >("designCanvas:bakeTweaks", chatId, frameId, values ?? null),
+  /** Puts back the file as it was before the frame's last Make default, while nothing else changed it. */
+  undoBakeDesignTweaks: (chatId: string, frameId: string, undoId: string) =>
+    invoke<
+      | { ok: true }
+      | { ok: false; reason: "unavailable" | "missing" | "not-found" | "ambiguous" | "unchanged" | "too-long" | "changed" }
+    >("designCanvas:undoBakeTweaks", chatId, frameId, undoId),
   /** Saves one frame as a PNG, a PDF or its original file, through the save dialog. `theme` draws a dark artifact. */
   exportDesignFrame: (chatId: string, frameId: string, format: "png" | "pdf" | "source", theme?: unknown) =>
     invoke<{ saved: true } | { canceled: true } | { error: "unavailable" | "missing" | "failed" }>(
@@ -2491,10 +2755,28 @@ export const designCanvasApi = {
       theme,
     ),
   /** Compare-and-swap: lands only if `baseRevision` is still the stored revision. */
-  saveDesignCanvas: (chatId: string, doc: DesignCanvas, baseRevision: number) =>
-    invoke<DesignCanvasSaveResult>("designCanvas:save", chatId, doc, baseRevision),
-  onDesignCanvasUpdated: (handler: (update: { chatId: string; revision: number }) => void) =>
-    onNotification<{ chatId: string; revision: number }>("designCanvas:updated", handler),
+  /** `undone` names pages the person's undo took off, which are not remembered as removed. */
+  saveDesignCanvas: (chatId: string, doc: DesignCanvas, baseRevision: number, options?: { undone?: string[] }) =>
+    options === undefined
+      ? invoke<DesignCanvasSaveResult>("designCanvas:save", chatId, doc, baseRevision)
+      : invoke<DesignCanvasSaveResult>("designCanvas:save", chatId, doc, baseRevision, options),
+  /**
+   * Send to canvas: puts one of the chat's HTML visuals on the page on screen,
+   * placed for a canvas of `viewSize` when known. A visual already there on
+   * another page shows that page and names it.
+   */
+  placeDesignArtifact: (chatId: string, mediaId: string, viewSize?: { w: number; h: number }) =>
+    invoke<
+      | { status: "placed"; frameId: string }
+      | { status: "already"; frameId: string; page?: string }
+      | { error: "missing" | "unsafe" | "full" }
+    >("designCanvas:placeArtifact", chatId, mediaId, ...(viewSize ? [{ viewSize }] : [])),
+  /**
+   * `aidenTurn` names the reply that made the change, when Aiden made it;
+   * `step` marks the person's own change made through main (Send to canvas).
+   */
+  onDesignCanvasUpdated: (handler: (update: { chatId: string; revision: number; aidenTurn?: string; step?: string }) => void) =>
+    onNotification<{ chatId: string; revision: number; aidenTurn?: string; step?: string }>("designCanvas:updated", handler),
   /** The chat's `aiden-design://<grant>/` host for framing its workspace files. */
   getDesignCanvasGrant: (chatId: string) =>
     invoke<{ grant: string } | { error: "unavailable" }>("designCanvas:grant", chatId),

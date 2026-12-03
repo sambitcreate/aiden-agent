@@ -17,7 +17,7 @@ import {
   ListFilter,
   Search,
   Monitor,
-  ChartScatter,
+  SlidersHorizontal,
   Info,
   Clock3,
   Smartphone,
@@ -25,6 +25,7 @@ import {
   Hourglass,
   Bot,
   HardDrive,
+  MessageCircle,
   Webhook,
 } from "lucide-react";
 import { ProvidersSettings } from "../components/settings/providers-settings";
@@ -39,16 +40,19 @@ import { TtsSettings } from "../components/settings/tts-settings";
 import { ShortcutSettings } from "../components/settings/shortcut-settings";
 import { ComputerUseSettings } from "../components/settings/computer-use-settings";
 import { BotComputersSettings } from "../components/settings/bot-computers-settings";
-import { ModelDataSettings } from "../components/settings/model-data-settings";
+import { BotBubblesSettings } from "../components/settings/bot-bubbles-settings";
+import { AgentSliderSettings } from "../components/settings/agent-slider-settings";
 import { AboutSettings } from "../components/settings/about-settings";
 import { ScheduledTasksSettings } from "../components/settings/scheduled-tasks-settings";
 import { AidenLiveSettings } from "../components/settings/gemini-live-settings";
 import { RemoteAccessSettings } from "../components/settings/remote-access-settings";
 import { PeerHostsSettingsPage } from "../components/settings/peer-hosts-settings";
+import { AidenMcpSettings } from "../components/settings/aiden-mcp-settings";
 import { AppControlSettings } from "../components/settings/app-control-settings";
 import { SimulatorSettingsPage } from "../components/settings/device-workspace-settings";
 import { ApprovalRulesSettings } from "../components/settings/approval-rules-settings";
 import { ApprovalModeSettings } from "../components/settings/approval-mode-settings";
+import { isEscapeKey } from "../lib/dismiss-key";
 
 /** Settings → Approvals: the mode first, then the rules page, then Advanced (which holds Bot messaging). */
 function ApprovalsSettings() {
@@ -87,7 +91,7 @@ import { StorageSettingsPage } from "../components/settings/storage-settings";
 
 const NAV_ICONS: Record<SettingsPageId, React.ReactNode> = {
   providers: <Server className="size-5" />,
-  modelData: <ChartScatter className="size-5" />,
+  agentSlider: <SlidersHorizontal className="size-5" />,
   limits: <Hourglass className="size-5" />,
   skills: <Wand2 className="size-5" />,
   mcp: <Plug className="size-5" />,
@@ -98,6 +102,7 @@ const NAV_ICONS: Record<SettingsPageId, React.ReactNode> = {
   approvals: <Bot className="size-5" />,
   scheduledTasks: <Clock3 className="size-5" />,
   computers: <Monitor className="size-5" />,
+  botBubbles: <MessageCircle className="size-5" />,
   simulator: <TabletSmartphone className="size-5" />,
   voiceSpeech: <Mic className="size-5" />,
   connections: <Smartphone className="size-5" />,
@@ -120,12 +125,13 @@ const OWN_HEADING = new Set<SettingsPageId>([
 
 const CONTENT: Record<SettingsSection, React.ComponentType> = {
   providers: ProvidersSettings,
-  modelData: ModelDataSettings,
+  agentSlider: AgentSliderSettings,
   limits: LimitsSettings,
   skills: SkillsSettings,
   telegram: TelegramSettings,
   remoteAccess: RemoteAccessSettings,
   peerHosts: PeerHostsSettingsPage,
+  otherApps: AidenMcpSettings,
   mcp: McpSettings,
   hooks: HooksSettings,
   websearch: WebSearchSettings,
@@ -135,6 +141,7 @@ const CONTENT: Record<SettingsSection, React.ComponentType> = {
   computerUse: ComputerUseSettings,
   bots: ApprovalsSettings,
   botComputers: BotComputersSettings,
+  botBubbles: BotBubblesSettings,
   simulator: SimulatorSettingsPage,
   memory: MemorySettings,
   scheduledTasks: ScheduledTasksSettings,
@@ -156,7 +163,7 @@ const CONTENT: Record<SettingsSection, React.ComponentType> = {
 // Live can read them but never use them (portaled menus and dialogs too).
 const LIVE_USER_ONLY_SECTIONS = new Set<SettingsSection>([
   "providers",
-  "modelData",
+  "agentSlider",
   "websearch",
   "imageGeneration",
   "about",
@@ -168,6 +175,7 @@ const LIVE_USER_ONLY_SECTIONS = new Set<SettingsSection>([
   "appControls",
   "remoteAccess",
   "peerHosts",
+  "otherApps",
   "telegram",
   "bots",
   "botComputers",
@@ -198,7 +206,7 @@ function SettingsLiveGuard({ section, children }: { section: SettingsSection; ch
 /** Each section's description; `computer` names this one ("Mac" on macOS). */
 const settingsDescriptions = (computer: LocalComputerNoun): Record<SettingsSection, string> => ({
   providers: "Connect models to Aiden and manage the providers you use.",
-  modelData: "Arrange your models by capability and pace. Your map stays on this device.",
+  agentSlider: "Choose the model and effort behind each stop of the composer’s slider. Changes save as you make them.",
   limits: "Choose how long chats stay manageable, how replies wait out usage limits, and how much chats and Bots may spend.",
   skills: "Choose the reusable instructions Aiden can load in chats.",
   mcp: "Connect tools and services to extend what Aiden can do.",
@@ -206,6 +214,7 @@ const settingsDescriptions = (computer: LocalComputerNoun): Record<SettingsSecti
   telegram: "Connect your Telegram bots and choose how they respond.",
   remoteAccess: `Use Aiden on this ${computer} from your phone or another computer.`,
   peerHosts: "Pair the other computers you control from here, and manage them.",
+  otherApps: "Let apps on this computer, such as Claude Code and Codex, read your chats and work in them.",
   websearch: "Choose how Aiden searches and reads the web.",
   imageGeneration: "Connect image providers and choose the models Aiden uses to make images.",
   approvals: "Choose when Aiden asks before acting, and review what it may repeat without asking.",
@@ -213,6 +222,7 @@ const settingsDescriptions = (computer: LocalComputerNoun): Record<SettingsSecti
   computerUse: "Manage Aiden’s access to native apps and your screen.",
   bots: "Choose when Aiden asks before acting, and review what it may repeat without asking.",
   botComputers: "Give a Bot its own macOS computer to work in, apart from yours.",
+  botBubbles: "Choose whether Bot chats can shrink into floating bubbles, and where they float.",
   simulator: "Control iOS Simulator streaming, agent access, and the helper tools on this Mac.",
   memory: "Control what Aiden remembers across chats and Workspaces.",
   scheduledTasks: "Manage when Aiden works in the background.",
@@ -233,9 +243,21 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
   const descriptions = React.useMemo(() => settingsDescriptions(localComputerNoun(capabilities.platform)), [capabilities.platform]);
   const [search, setSearch] = React.useState("");
 
-  const anchorRequest = useLocation({ select: (location) => location.state.aidenSettingsAnchor });
+  // The location changes a moment before the page's search does, so for one render the page
+  // still shows the last section under the next location. A request counts only for the
+  // section it was made for; otherwise leaving the Links spot for Appearance asks for the
+  // Links row again on the way out, and that smooth scroll outlives the reset to the top.
+  const anchorRequest = useLocation({
+    select: (location) => location.search.section === initialSection
+      ? location.state.aidenSettingsAnchor ?? 0
+      : null,
+  });
   const query = search.trim().toLocaleLowerCase();
   const section = resolveSettingsSection(initialSection, capabilities);
+  const anchor = React.useMemo(
+    () => (isSettingsAnchor(section) && anchorRequest !== null ? { section, request: anchorRequest } : null),
+    [section, anchorRequest],
+  );
   const pages = availableSettingsPages(capabilities);
   const activePage = pages.find((page) => page.id === pageFor(section).id)!;
   const rows = pages.flatMap((page) => {
@@ -245,6 +267,20 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
   const open = (next: SettingsSection) =>
     void navigate({ ...settingsLocation(next), replace: true });
   const ActiveSection = CONTENT[section];
+  // Each section is its own scrollport for the router's scroll restoration, so a page, a tab
+  // or an anchor opens without the last one's offset: the router copies a saved offset only
+  // to the same ID. An anchor (Links on Appearance, Bot messaging on Approvals) gets its own
+  // ID too, so going from it to its page starts at the top; the anchor's own scroll request
+  // then moves it to its spot.
+  const scrollId = `settings-${section}`;
+  const contentRef = React.useRef<HTMLDivElement>(null);
+  // The scrollport stays mounted across tabs (so focus stays on the tab you chose), so the
+  // new tab starts at the top here. This runs before the router's own restore, which then
+  // puts Back and Forward back on the entry's own offset.
+  React.useLayoutEffect(() => {
+    const viewport = contentRef.current?.closest<HTMLElement>("[data-scroll-restoration-id]");
+    if (viewport) viewport.scrollTop = 0;
+  }, [scrollId]);
 
   return (
     <SplitView
@@ -278,7 +314,7 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === "Escape") {
+                  if (isEscapeKey(event)) {
                     event.preventDefault();
                     event.stopPropagation();
                     setSearch("");
@@ -334,15 +370,15 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
         </Sidebar>
       }
     >
-      <ScrollArea className="h-full" title="Settings">
-        <div className="settings-responsive mx-auto w-full max-w-5xl px-5 py-6">
+      <ScrollArea className="h-full" title="Settings" scrollRestorationId={scrollId}>
+        <div ref={contentRef} className="settings-responsive mx-auto w-full max-w-5xl px-5 py-6">
           <SettingsPage
             heading={!OWN_HEADING.has(activePage.id)}
             title={activePage.title}
             description={descriptions[section]}
           >
             <SettingsPageTabs page={activePage} section={section} onSelect={open}>
-              <SettingsAnchorContext.Provider value={isSettingsAnchor(section) ? { section, request: anchorRequest ?? 0 } : null}>
+              <SettingsAnchorContext.Provider value={anchor}>
                 <SettingsLiveGuard section={section}>
                   <ActiveSection />
                 </SettingsLiveGuard>

@@ -7,7 +7,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "./ui";
+import { BrowserMenuButton } from "./browser-menu-button";
 import { cn } from "../lib/ui-utils";
+import { useResizeHandle } from "../lib/use-resize-handle";
 import { useShortcutBinding, useShortcutLabel } from "../lib/command-system";
 import { ariaKeyShortcut } from "../shared/keybindings";
 import {
@@ -83,6 +85,8 @@ export interface WorkbenchTabStripProps<T extends WorkbenchTab> {
   newTab?: { label: string; onOpen: () => void };
   /** The "Open tabs" list, for strips whose tabs can overflow. Defaults to shown. */
   tabMenu?: boolean;
+  /** False once the owning surface closes or is covered; its native Open tabs menu goes with it. */
+  presented?: boolean;
   closeLabel: string;
   /** Shown as `${closeTitle} (${shortcut})` with the `environment.toggle` binding. */
   closeTitle: string;
@@ -91,6 +95,23 @@ export interface WorkbenchTabStripProps<T extends WorkbenchTab> {
 
 /** How wide the strip's edge fades, and how far a revealed tab stays clear of them. */
 const TAB_FADE_PX = 16;
+
+/**
+ * Puts focus back on the strip's selected tab once the frame after a tab action
+ * has rendered. That frame can come late (an open native menu, a busy renderer),
+ * and by then the person may have moved on: focus that has gone somewhere outside
+ * the strip stays there. Nothing focused, or focus still in the strip, is restored.
+ */
+export function focusStripTabNextFrame(activeTabRef: React.RefObject<HTMLElement | null>): void {
+  requestAnimationFrame(() => {
+    const tab = activeTabRef.current;
+    if (!tab?.isConnected) return;
+    const active = document.activeElement;
+    const strip = tab.closest("[data-workbench-strip]");
+    if (active instanceof HTMLElement && active !== document.body && strip && !strip.contains(active)) return;
+    tab.focus();
+  });
+}
 
 export function WorkbenchTabStrip<T extends WorkbenchTab>({
   tabs,
@@ -102,12 +123,14 @@ export function WorkbenchTabStrip<T extends WorkbenchTab>({
   onCloseTab,
   newTab,
   tabMenu = true,
+  presented = true,
   closeLabel,
   closeTitle,
   onClose,
 }: WorkbenchTabStripProps<T>) {
   const toggleShortcut = useShortcutLabel("environment.toggle");
   const toggleShortcutBinding = useShortcutBinding("environment.toggle");
+  const selectedBrowser = tabs.find(entry => entry.selected && entry.viewId === "browser");
   const tabMenuSelectionRef = React.useRef(false);
   const headerRef = React.useRef<HTMLElement>(null);
   const listRef = React.useRef<HTMLDivElement>(null);
@@ -149,6 +172,7 @@ export function WorkbenchTabStrip<T extends WorkbenchTab>({
   return (
     <header
       ref={headerRef}
+      data-workbench-strip
       className="drag-region flex h-13 shrink-0 items-center gap-1 border-b border-separator px-2"
       style={trailingClearance ? { paddingRight: trailingClearance + 4 } : undefined}
     >
@@ -171,7 +195,11 @@ export function WorkbenchTabStrip<T extends WorkbenchTab>({
         })}
       </div>
       {newTab ? <Button variant="transparent" size="small" iconOnly className="no-drag" disabled={busy} aria-label={newTab.label} onClick={newTab.onOpen}><Plus /></Button> : null}
-      {tabMenu ? <DropdownMenu><DropdownMenuTrigger asChild><Button variant="transparent" size="small" iconOnly className="no-drag" aria-label="Open tabs"><List /></Button></DropdownMenuTrigger><DropdownMenuContent align="end" onCloseAutoFocus={(event) => { if (tabMenuSelectionRef.current) { event.preventDefault(); tabMenuSelectionRef.current = false; requestAnimationFrame(() => activeTabRef.current?.focus()); } }}>{tabs.map((entry) => <DropdownMenuItem key={entry.id} {...entry.dataAttributes} disabled={busy} onSelect={() => { tabMenuSelectionRef.current = true; onSelectTab(entry); }}>{entry.label}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu> : null}
+      {tabMenu && selectedBrowser ? <BrowserMenuButton scope={JSON.stringify([selectedBrowser.id, presented])} iconOnly className="no-drag" aria-label="Open tabs"
+        options={tabs.map(entry => ({ label: entry.label, checked: entry.selected, disabled: busy, select: () => {
+          onSelectTab(entry);
+          focusStripTabNextFrame(activeTabRef);
+        } }))}><List /></BrowserMenuButton> : tabMenu ? <DropdownMenu><DropdownMenuTrigger asChild><Button variant="transparent" size="small" iconOnly className="no-drag" aria-label="Open tabs"><List /></Button></DropdownMenuTrigger><DropdownMenuContent align="end" onCloseAutoFocus={(event) => { if (tabMenuSelectionRef.current) { event.preventDefault(); tabMenuSelectionRef.current = false; focusStripTabNextFrame(activeTabRef); } }}>{tabs.map((entry) => <DropdownMenuItem key={entry.id} {...entry.dataAttributes} disabled={busy} onSelect={() => { tabMenuSelectionRef.current = true; onSelectTab(entry); }}>{entry.label}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu> : null}
       <Button variant="transparent" size="small" iconOnly onClick={onClose} aria-label={closeLabel} aria-keyshortcuts={ariaKeyShortcut(toggleShortcutBinding)} title={`${closeTitle} (${toggleShortcut})`} className="no-drag"><PanelRightClose /></Button>
     </header>
   );
@@ -266,61 +294,20 @@ export function WorkbenchPanel<T extends WorkbenchTab>({
   const ownSurfaceRef = React.useRef<HTMLElement | null>(null);
   const activeTabRef = providedActiveTabRef ?? ownActiveTabRef;
   const surfaceRef = providedSurfaceRef ?? ownSurfaceRef;
-  const widthRef = React.useRef(width);
-  widthRef.current = width;
-
   const resizeBounds = resolveEnvironmentPanelResizeBounds(containerWidth, inline, widthBounds);
-  const clampToResizeBounds = React.useCallback(
-    (nextWidth: number) => Math.min(resizeBounds.max, Math.max(resizeBounds.min, nextWidth)),
-    [resizeBounds.max, resizeBounds.min],
-  );
-
-  const commitWidth = React.useCallback(
-    (nextWidth: number) => onWidthCommit(clampToResizeBounds(nextWidth)),
-    [clampToResizeBounds, onWidthCommit],
-  );
-
-  const beginResize = React.useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
-      if (event.button !== 0 || !open) return;
-      event.preventDefault();
-      event.currentTarget.setPointerCapture(event.pointerId);
-      const startX = event.clientX;
-      const startWidth = widthRef.current;
-      onResizingChange(true);
-      const move = (moveEvent: PointerEvent) => {
-        onWidthChange(clampToResizeBounds(startWidth + startX - moveEvent.clientX));
-      };
-      const finish = (endEvent: PointerEvent) => {
-        commitWidth(
-          endEvent.type === "pointerup" ? startWidth + startX - endEvent.clientX : widthRef.current,
-        );
-        onResizingChange(false);
-        window.removeEventListener("pointermove", move);
-        window.removeEventListener("pointerup", finish);
-        window.removeEventListener("pointercancel", finish);
-      };
-      window.addEventListener("pointermove", move);
-      window.addEventListener("pointerup", finish);
-      window.addEventListener("pointercancel", finish);
-    },
-    [clampToResizeBounds, commitWidth, open, onResizingChange, onWidthChange],
-  );
-
-  const resizeWithKeyboard = React.useCallback(
-    (event: React.KeyboardEvent<HTMLDivElement>) => {
-      const increment = event.shiftKey ? 40 : 16;
-      let next = width;
-      if (event.key === "ArrowLeft") next += increment;
-      else if (event.key === "ArrowRight") next -= increment;
-      else if (event.key === "Home") next = resizeBounds.min;
-      else if (event.key === "End") next = resizeBounds.max;
-      else return;
-      event.preventDefault();
-      commitWidth(next);
-    },
-    [commitWidth, resizeBounds.max, resizeBounds.min, width],
-  );
+  // The panel is after the divider, so moving the divider toward the start widens it.
+  const resizeHandle = useResizeHandle({
+    orientation: "vertical",
+    panel: "end",
+    value: width,
+    min: resizeBounds.min,
+    max: resizeBounds.max,
+    disabled: !open,
+    onResize: onWidthChange,
+    onCommit: onWidthCommit,
+    onResizingChange,
+    onToggleCollapse: onClose,
+  });
 
   return (
     <aside
@@ -354,16 +341,9 @@ export function WorkbenchPanel<T extends WorkbenchTab>({
       }}
     >
       <div
-        role="separator"
+        {...resizeHandle}
         aria-label={resizeLabel}
-        aria-orientation="vertical"
-        aria-valuemin={resizeBounds.min}
-        aria-valuemax={resizeBounds.max}
-        aria-valuenow={Math.round(width)}
-        tabIndex={open ? 0 : -1}
-        onPointerDown={beginResize}
-        onKeyDown={resizeWithKeyboard}
-        className="absolute inset-y-0 left-0 z-40 -ml-1 w-2 cursor-col-resize outline-none before:absolute before:inset-y-0 before:left-1 before:w-px before:bg-separator hover:before:bg-primary/20 focus-visible:before:w-0.5 focus-visible:before:bg-accent"
+        className="absolute inset-y-0 left-0 z-40 -ml-1 w-2 cursor-col-resize outline-none before:absolute before:inset-y-0 before:left-1 before:w-px before:bg-separator hover:before:bg-primary/20 focus-visible:before:w-0.5 focus-visible:before:bg-focus-ring"
       />
 
       <WorkbenchTabStrip
@@ -376,6 +356,7 @@ export function WorkbenchPanel<T extends WorkbenchTab>({
         onCloseTab={onCloseTab}
         newTab={newTab}
         tabMenu={tabMenu}
+        presented={presented}
         closeLabel={closeLabel}
         closeTitle={closeTitle}
         onClose={onClose}

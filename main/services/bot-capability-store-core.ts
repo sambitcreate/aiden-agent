@@ -1,3 +1,4 @@
+import { hasExactKeys, isRecord } from "../shared/guards.js";
 import {
   BOT_CAPABILITY_LIMITS,
   BOT_CAPABILITY_STORE_VERSION,
@@ -164,6 +165,8 @@ export interface BotCapabilityState {
   routineModels?: string;
   /** Private named pair/delegation authority, authenticated by the same checkpoint. */
   peerMessaging?: string;
+  /** Private owner-approved URL watch source bindings, authenticated by the same checkpoint. */
+  urlWatchAuthority?: string;
 }
 
 export type BotCapabilityRevisionKind = "policy" | "chat" | "notice" | "migration";
@@ -178,6 +181,32 @@ export class BotCapabilityUnavailableError extends Error {
   constructor(message = "Bot access is unavailable and must be repaired.") {
     super(message);
     this.name = "BotCapabilityUnavailableError";
+  }
+}
+
+/**
+ * Whether a revoke must also clear the device's Bot notices. A phone's revoke
+ * fails until they are cleared, so a retry still removes the acceptance. An
+ * outside app's token is already tombstoned, so Bot storage waiting for repair
+ * (no Secret Service on Linux, say) must not keep it listed as connected.
+ */
+export type BotNoticeRevokePolicy = "required" | "when-available";
+
+/**
+ * Runs `revoke` for a revoked device's Bot notice audience. Under
+ * `when-available` a BotCapabilityUnavailableError calls `onUnavailable` and
+ * resolves; every other failure, and any failure under `required`, rejects.
+ */
+export async function revokeBotNoticeAudience(
+  revoke: () => unknown,
+  policy: BotNoticeRevokePolicy,
+  onUnavailable: () => void,
+): Promise<void> {
+  try {
+    await revoke();
+  } catch (error) {
+    if (policy === "required" || !(error instanceof BotCapabilityUnavailableError)) throw error;
+    onUnavailable();
   }
 }
 
@@ -215,22 +244,6 @@ export class BotCapabilityNoticeRequiredError extends Error {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
-}
-
-function exactKeys(
-  value: Record<string, unknown>,
-  required: readonly string[],
-  optional: readonly string[] = [],
-): boolean {
-  const allowed = new Set([...required, ...optional]);
-  return (
-    required.every((key) => Object.prototype.hasOwnProperty.call(value, key)) &&
-    Object.keys(value).every((key) => allowed.has(key))
-  );
-}
-
 function safeInteger(value: unknown, minimum = 0): value is number {
   return Number.isSafeInteger(value) && (value as number) >= minimum;
 }
@@ -264,7 +277,7 @@ function parseIncarnationNamespace(value: unknown): StoredBotCapabilityIncarnati
   return value.map((candidate) => {
     if (
       !isRecord(candidate) ||
-      !exactKeys(candidate, [
+      !hasExactKeys(candidate, [
         "partition",
         "sourceId",
         "resourceIncarnation",
@@ -304,7 +317,7 @@ function parseIncarnationNamespace(value: unknown): StoredBotCapabilityIncarnati
 }
 
 function parseIncarnations(value: unknown): StoredBotCapabilityIncarnations {
-  if (!isRecord(value) || !exactKeys(value, ["provider", "mcp", "skill"])) {
+  if (!isRecord(value) || !hasExactKeys(value, ["provider", "mcp", "skill"])) {
     throw new BotCapabilityUnavailableError("Bot capability incarnation storage is invalid.");
   }
   return {
@@ -334,12 +347,12 @@ function parseRevision(value: Record<string, unknown>, stateSequence: number): S
 function parseStoredBotModelAuthority(value: unknown): StoredBotModelAuthority {
   if (
     !isRecord(value) ||
-    !exactKeys(value, ["selection", "binding"]) ||
+    !hasExactKeys(value, ["selection", "binding"]) ||
     !isRecord(value.selection)
   ) {
     throw new BotCapabilityUnavailableError("Bot model authority storage is invalid.");
   }
-  if (!exactKeys(value.selection, ["providerId", "modelId"])) {
+  if (!hasExactKeys(value.selection, ["providerId", "modelId"])) {
     throw new BotCapabilityUnavailableError("Bot model selection storage is invalid.");
   }
   const providerId = value.selection.providerId;
@@ -402,7 +415,7 @@ function parsePolicy(value: unknown, stateSequence: number): StoredBotCapability
     "updatedAt",
   ] as const;
   if (
-    !exactKeys(
+    !hasExactKeys(
       value,
       common,
       value.accessMode === "custom"
@@ -466,7 +479,7 @@ function parseChatPolicy(value: unknown, stateSequence: number): StoredBotChatCa
     "updatedAt",
   ] as const;
   if (
-    !exactKeys(value, common, value.mode === "custom" ? ["custom"] : []) ||
+    !hasExactKeys(value, common, value.mode === "custom" ? ["custom"] : []) ||
     (value.mode !== "inherit" && value.mode !== "custom") ||
     !safeInteger(value.policyEpoch, 1) ||
     !safeTimestamp(value.createdAt) ||
@@ -493,7 +506,7 @@ function parseChatPolicy(value: unknown, stateSequence: number): StoredBotChatCa
 function parseNotice(value: unknown, stateSequence: number): StoredBotNoticeAcceptance {
   if (
     !isRecord(value) ||
-    !exactKeys(value, [
+    !hasExactKeys(value, [
       "audienceId",
       "version",
       "decision",
@@ -523,7 +536,7 @@ function parseLegacyMigration(
   if (value === undefined) return undefined;
   if (
     !isRecord(value) ||
-    !exactKeys(value, ["completedAt", "revision", "revisionSequence"]) ||
+    !hasExactKeys(value, ["completedAt", "revision", "revisionSequence"]) ||
     !safeTimestamp(value.completedAt)
   ) {
     throw new BotCapabilityUnavailableError("Bot access migration storage is invalid.");
@@ -549,10 +562,10 @@ export function emptyBotCapabilityState(): BotCapabilityState {
 export function parseBotCapabilityState(value: unknown): BotCapabilityState {
   if (
     !isRecord(value) ||
-    !exactKeys(
+    !hasExactKeys(
       value,
       ["version", "sequence", "policies", "chats", "notices", "incarnations"],
-      ["legacyMigration", "routineModels", "peerMessaging"],
+      ["legacyMigration", "routineModels", "peerMessaging", "urlWatchAuthority"],
     ) ||
     value.version !== BOT_CAPABILITY_STORE_VERSION ||
     !safeInteger(value.sequence) ||
@@ -574,6 +587,7 @@ export function parseBotCapabilityState(value: unknown): BotCapabilityState {
   const legacyMigration = parseLegacyMigration(value.legacyMigration, value.sequence as number);
   if (value.routineModels !== undefined && (typeof value.routineModels !== "string" || Buffer.byteLength(value.routineModels) > 4 * 1024 * 1024 || value.sequence === 0)) throw new BotCapabilityUnavailableError("Routine model authority storage is invalid.");
   if (value.peerMessaging !== undefined && (typeof value.peerMessaging !== "string" || Buffer.byteLength(value.peerMessaging) > 2 * 1024 * 1024 || value.sequence === 0)) throw new BotCapabilityUnavailableError("Peer messaging authority storage is invalid.");
+  if (value.urlWatchAuthority !== undefined && (typeof value.urlWatchAuthority !== "string" || Buffer.byteLength(value.urlWatchAuthority) > 1024 * 1024 || value.sequence === 0)) throw new BotCapabilityUnavailableError("URL watch authority storage is invalid.");
   if (new Set(policies.map(({ botId }) => botId)).size !== policies.length) {
     throw new BotCapabilityUnavailableError(
       "Bot access storage contains duplicate Bot identities.",
@@ -629,6 +643,7 @@ export function parseBotCapabilityState(value: unknown): BotCapabilityState {
     ...(legacyMigration ? { legacyMigration } : {}),
     ...(value.routineModels === undefined ? {} : { routineModels: value.routineModels as string }),
     ...(value.peerMessaging === undefined ? {} : { peerMessaging: value.peerMessaging as string }),
+    ...(value.urlWatchAuthority === undefined ? {} : { urlWatchAuthority: value.urlWatchAuthority as string }),
   };
 }
 

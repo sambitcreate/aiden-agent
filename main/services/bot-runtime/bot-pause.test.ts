@@ -32,6 +32,7 @@ import {
 import { suggestConnectionCandidate } from "./bot-tool-candidates.js";
 import { botDirectoryName } from "./harness-host.js";
 import { createBotLiveProjection, projectBotTranscript } from "./live-projection.js";
+import { createPromptCacheTelemetry } from "../pi-cache-telemetry.js";
 import { countingTool, fakeMemoryAuthority, recordingDeps } from "./test-support/fixtures.js";
 import {
   createFauxModels,
@@ -636,12 +637,20 @@ async function legacyChatHost() {
     "./chat-workspace-mutation-gate.js": { ChatWorkspaceMutationGate: UnusedService },
     "./chat-turn-admission.js": { ChatTurnAdmission: class { isAdmitted() { return false; } } },
     "./generation-delta-coalescer.js": { GenerationDeltaCoalescer: UnusedService },
-    "./gemini-context-cache.js": { GeminiContextCache: UnusedService },
     "./chat-run-input-admission.js": {
       createChatRunInputAdmission: (ports: { active: Map<string, LegacyGenerationEntry> }) => {
         active = ports.active;
         return {};
       },
+    },
+    "./chat-owed-turns.js": await import("../chat-owed-turns.js"),
+    "./chat-owed-turn-prompts.js": await import("../chat-owed-turn-prompts.js"),
+    // Stop discards the chat's background summary; this host keeps none.
+    "./chat-prompt-cache-state.js": {
+      chatPromptCacheTelemetry: createPromptCacheTelemetry(),
+      chatPromptGenerationStopped() {},
+      chatPromptPrefixCompacted() {},
+      forgetChatPromptCacheState() {},
     },
     "./subagents/child-agent-runtime.js": {
       subagentRuntimeRegistry: {
@@ -659,6 +668,13 @@ async function legacyChatHost() {
     "./ask-user-question-coordinator.js": { AskUserQuestionCoordinator: UnusedService },
     "./workspace-files-touched.js": { createWorkspaceFilesTouchedNotifier: () => () => {} },
     "./acp/scratch-directory.js": { createAcpScratchDirectories: () => ({ directoryFor: async () => "", forget: async () => {} }) },
+    "./desktop-stream-handoff.js": {
+      DesktopLiveStreamAccumulator: class {
+        begin() {}
+        finish() {}
+        snapshotForChat() { return null; }
+      },
+    },
   };
   const bundle = await build({
     entryPoints: [fileURLToPath(new URL("../llm-client.ts", import.meta.url))],

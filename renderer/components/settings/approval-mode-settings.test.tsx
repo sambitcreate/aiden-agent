@@ -17,6 +17,7 @@ import { WorkspaceApprovalFields } from "../workspace-settings-dialog";
 import * as React from "react";
 import { ApprovalModeSettings, ApprovalsContentSettledContext } from "./approval-mode-settings";
 import { SettingsAnchorContext } from "./settings-page";
+import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES, type AppCapabilities } from "../../lib/app-capabilities";
 
 afterEach(cleanup);
 
@@ -33,7 +34,7 @@ const MODEL: Provider = {
 function mount(
   settings: Partial<AppSettings>,
   providers: Provider[] = [MODEL],
-  options: { failSave?: boolean; anchor?: "bots"; children?: React.ReactNode } = {},
+  options: { failSave?: boolean; anchor?: "bots"; children?: React.ReactNode; platform?: AppCapabilities["platform"] } = {},
 ) {
   let current: Partial<AppSettings> = { ...settings };
   const calls = installBotTestIpc({
@@ -46,13 +47,15 @@ function mount(
     "providers:list": () => providers,
   });
   render(
-    <TooltipProvider>
-      <QueryClientProvider client={createBotTestQueryClient()}>
-        <SettingsAnchorContext.Provider value={options.anchor ? { section: options.anchor, request: 1 } : null}>
-          <ApprovalModeSettings>{options.children}</ApprovalModeSettings>
-        </SettingsAnchorContext.Provider>
-      </QueryClientProvider>
-    </TooltipProvider>,
+    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, platform: options.platform ?? "darwin" }}>
+      <TooltipProvider>
+        <QueryClientProvider client={createBotTestQueryClient()}>
+          <SettingsAnchorContext.Provider value={options.anchor ? { section: options.anchor, request: 1 } : null}>
+            <ApprovalModeSettings>{options.children}</ApprovalModeSettings>
+          </SettingsAnchorContext.Provider>
+        </QueryClientProvider>
+      </TooltipProvider>
+    </AppCapabilitiesProvider>,
   );
   const saves = () => calls.filter((call) => call.channel === "settings:set").map((call) => call.args[0]);
   return { saves, current: () => current };
@@ -95,6 +98,15 @@ test("a failed save puts the mode back", async () => {
   await waitFor(() => assert.equal(checked(group), "Ask"));
 });
 
+test("on Linux the modes and What changed name the computer, not a Mac", async () => {
+  mount({ approvalMode: "ask", approvalModeOrigin: "upgrade" }, [MODEL], { platform: "linux" });
+  const group = await modeGroup();
+  within(group).getByText(/Runs commands on your computer/u);
+  const note = await screen.findByRole("note", { name: "What changed" });
+  within(note).getByText(/one mode for this computer/u);
+  assert.equal(screen.queryByText(/\bMac\b/u), null);
+});
+
 test("an upgraded install sees What changed once; Got it hides it for good", async () => {
   const { saves } = mount({ approvalMode: "ask", approvalModeOrigin: "upgrade" });
   const note = await screen.findByRole("note", { name: "What changed" });
@@ -132,6 +144,24 @@ test("Bot messaging is one switch under Advanced: on unless turned off, and it s
   mount({ approvalMode: "ask", botMessaging: false });
   const off = await screen.findByRole("switch", { name: "Bot messaging" });
   await waitFor(() => assert.equal(off.getAttribute("aria-checked"), "false"));
+});
+
+test("Chats can start other chats is on by default under Advanced, saves childChats, and is absent where the desktop can't run it", async () => {
+  const { saves } = mount({ approvalMode: "ask" });
+  const toggle = await screen.findByRole("switch", { name: "Chats can start other chats" });
+  await waitFor(() => assert.equal(toggle.hasAttribute("disabled"), false));
+  assert.equal(toggle.getAttribute("aria-checked"), "true");
+  fireEvent.click(toggle);
+  await waitFor(() => assert.deepEqual(saves(), [{ childChats: false }]));
+  await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "false"));
+  cleanup();
+  mount({ approvalMode: "ask", childChats: false }, [MODEL], { platform: "linux" });
+  const off = await screen.findByRole("switch", { name: "Chats can start other chats" });
+  await waitFor(() => assert.equal(off.getAttribute("aria-checked"), "false"));
+  cleanup();
+  mount({ approvalMode: "ask" }, [MODEL], { platform: "other" });
+  await screen.findByRole("switch", { name: "Bot messaging" });
+  assert.equal(screen.queryByRole("switch", { name: "Chats can start other chats" }), null);
 });
 
 test("a failed Bot messaging save puts the switch back", async () => {
@@ -195,15 +225,17 @@ test("a jump to Bot messaging waits for the rules list above it to load before s
   }
 });
 
-function mountWorkspace(workspace: Workspace, settings: Partial<AppSettings>) {
+function mountWorkspace(workspace: Workspace, settings: Partial<AppSettings>, platform: AppCapabilities["platform"] = "darwin") {
   const patches: unknown[] = [];
   installBotTestIpc({ "settings:get": () => settings, "providers:list": () => [MODEL] });
   render(
-    <TooltipProvider>
-      <QueryClientProvider client={createBotTestQueryClient()}>
-        <WorkspaceApprovalFields workspace={workspace} onPatch={(patch) => void patches.push(patch)} />
-      </QueryClientProvider>
-    </TooltipProvider>,
+    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, platform }}>
+      <TooltipProvider>
+        <QueryClientProvider client={createBotTestQueryClient()}>
+          <WorkspaceApprovalFields workspace={workspace} onPatch={(patch) => void patches.push(patch)} />
+        </QueryClientProvider>
+      </TooltipProvider>
+    </AppCapabilitiesProvider>,
   );
   return patches;
 }
@@ -220,8 +252,13 @@ const workspace = (fields: Partial<Workspace> = {}): Workspace => ({
 
 test("a workspace follows the global mode until customized", async () => {
   mountWorkspace(workspace(), { approvalMode: "never" });
-  await screen.findByText(/^Follows Settings → Approvals\. Asks only before purchases/u);
+  await screen.findByText(/^Follows Settings → Approvals\. Runs commands on your Mac, changes files/u);
   assert.match(screen.getByRole("combobox", { name: "Approvals in this workspace" }).textContent ?? "", /Use Settings \(Never ask\)/u);
+});
+
+test("on Linux a workspace on Never ask names the computer it runs commands on", async () => {
+  mountWorkspace(workspace(), { approvalMode: "never" }, "linux");
+  await screen.findByText(/^Follows Settings → Approvals\. Runs commands on your computer, changes files/u);
 });
 
 test("a Full workspace reads as Never ask with commands and file changes allowed, each removable", async () => {

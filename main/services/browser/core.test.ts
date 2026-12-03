@@ -9,6 +9,9 @@ import {
   browserDisplayUrl,
   browserRedactPreviewUrls,
   browserPageCaptureBounds,
+  browserCropBounds,
+  BrowserFillMeasurements,
+  browserMeasuredViewport,
   browserPartition,
   browserDeadline,
   browserResult,
@@ -155,6 +158,17 @@ test("local preview capabilities are omitted from exported URLs without changing
     "https://example.com/?__aiden_preview=site-value",
   );
 });
+test("viewport measurements reject unsafe dimensions and retain small fill slots", () => {
+  assert.deepEqual(browserMeasuredViewport({ width: 120, height: 90 }), { width: 120, height: 90 });
+  assert.deepEqual(browserMeasuredViewport({ width: 3840, height: 2160 }), { width: 3840, height: 2160 });
+  assert.deepEqual(browserMeasuredViewport({ width: 7680, height: 4320 }), { width: 7680, height: 4320 });
+  for (const dimension of [0, -1, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1, 1e100, 1.5, "640", null, undefined]) {
+    assert.equal(browserMeasuredViewport({ width: dimension, height: 480 }), undefined);
+    assert.equal(browserMeasuredViewport({ width: 640, height: dimension }), undefined);
+  }
+  assert.equal(browserMeasuredViewport(null), undefined);
+});
+
 test("responsive captures exclude mismatched-aspect native slot letterboxing", () => {
   assert.deepEqual(
     browserPageCaptureBounds(
@@ -177,6 +191,87 @@ test("responsive captures exclude mismatched-aspect native slot letterboxing", (
     ),
     { x: 0, y: 0, width: 400, height: 500 },
   );
+});
+
+test("fill crops keep their requested size when the page has not laid out a native resize yet", () => {
+  // The native slot has grown to 912x520 but the page still reports its earlier 400x400 layout.
+  const region = { x: 20, y: 20, width: 60, height: 40 };
+  const page = browserPageCaptureBounds({ width: 912, height: 520 }, { mode: "fill", width: 400, height: 400 });
+  const stale = { width: 400, height: 400 };
+  assert.deepEqual(browserCropBounds(region, page, "fill", 1, stale), region);
+  // Any reading, fresh or stale, gives the same crop: fill maps CSS pixels through guest zoom alone.
+  assert.deepEqual(browserCropBounds(region, page, "fill", 1, { width: 912, height: 520 }), region);
+});
+
+test("zoomed fill crops scale by guest zoom and stay inside the native page", () => {
+  const page = { x: 0, y: 0, width: 1000, height: 700 };
+  const measured = { width: 4000, height: 2800 };
+  assert.deepEqual(
+    browserCropBounds({ x: 20, y: 20, width: 60, height: 40 }, page, "fill", 0.25, measured),
+    { x: 5, y: 5, width: 15, height: 10 },
+  );
+  assert.deepEqual(
+    browserCropBounds({ x: 3980, y: 2780, width: 40, height: 40 }, page, "fill", 0.25, measured),
+    { x: 995, y: 695, width: 5, height: 5 },
+  );
+  assert.throws(
+    () => browserCropBounds({ x: 4020, y: 20, width: 40, height: 40 }, page, "fill", 0.25, measured),
+    /outside the browser viewport/,
+  );
+});
+
+test("responsive crops map the emulated layout onto its scaled native page", () => {
+  // A 1280x720 preset letterboxed into a 400-wide slot shows the page at 0.3125 scale.
+  const page = browserPageCaptureBounds({ width: 400, height: 500 }, { mode: "responsive", width: 1280, height: 720 });
+  assert.deepEqual(
+    browserCropBounds({ x: 640, y: 360, width: 320, height: 160 }, page, "responsive", 1, { width: 1280, height: 720 }),
+    { x: 200, y: 113, width: 100, height: 50 },
+  );
+});
+
+test("crops fail closed when the page size or guest zoom cannot be trusted", () => {
+  const region = { x: 20, y: 20, width: 60, height: 40 };
+  const page = { x: 0, y: 0, width: 640, height: 480 };
+  for (const measured of [null, { width: 0, height: 480 }, { width: 640, height: NaN }, { width: "640", height: 480 }, { width: 1.5, height: 480 }])
+    assert.throws(() => browserCropBounds(region, page, "fill", 1, measured), /cannot be measured safely/);
+  for (const zoom of [0, -1, NaN, Infinity])
+    assert.throws(() => browserCropBounds(region, page, "fill", zoom, { width: 640, height: 480 }), /cannot be measured safely/);
+});
+
+test("only the latest fill presentation's measurement is stored, even on the same saved viewport", () => {
+  const measurements = new BrowserFillMeasurements();
+  const viewport = { mode: "fill", width: 640, height: 480 };
+  // Two present() calls share the saved viewport object; the first one's 400x400 reading lands late.
+  const first = measurements.begin();
+  const second = measurements.begin();
+  assert.equal(measurements.store(second, viewport, { width: 912, height: 520 }), true);
+  assert.equal(measurements.store(first, viewport, { width: 400, height: 400 }), false);
+  assert.deepEqual(viewport, { mode: "fill", width: 912, height: 520 });
+});
+
+test("a float transition or a switch to a responsive preset drops a fill measurement in flight", () => {
+  const measurements = new BrowserFillMeasurements();
+  const viewport = { mode: "fill", width: 640, height: 480 };
+  const docked = measurements.begin();
+  measurements.invalidate();
+  assert.equal(measurements.store(docked, viewport, { width: 560, height: 550 }), false);
+  assert.deepEqual(viewport, { mode: "fill", width: 640, height: 480 });
+  // present() started measuring the fill slot; a viewport command then chose the iPhone 12 Pro preset.
+  const fill = measurements.begin();
+  const preset = { mode: "responsive", width: 390, height: 844 };
+  measurements.begin();
+  assert.equal(measurements.store(fill, preset, { width: 560, height: 550 }), false);
+  assert.deepEqual(preset, { mode: "responsive", width: 390, height: 844 });
+});
+
+test("a fill measurement is stored only when it is a safe reading", () => {
+  const measurements = new BrowserFillMeasurements();
+  const viewport = { mode: "fill", width: 640, height: 480 };
+  for (const measured of [{ width: 0, height: 550 }, { width: 560, height: NaN }, { width: "560", height: 550 }, null])
+    assert.equal(measurements.store(measurements.begin(), viewport, measured), false);
+  assert.deepEqual(viewport, { mode: "fill", width: 640, height: 480 });
+  assert.equal(measurements.store(measurements.begin(), viewport, { width: 560, height: 550 }), true);
+  assert.deepEqual(viewport, { mode: "fill", width: 560, height: 550 });
 });
 
 test("nested accessibility and diagnostic URL properties do not expose preview capabilities", () => {
@@ -203,6 +298,64 @@ test("queued actions serialize and human intervention revokes active and already
   await assert.rejects(first, /interrupted/);
   await assert.rejects(second, /interrupted/);
   assert.equal(await queue.run(async () => 3), 3);
+});
+test("physical input preserves the person's navigation but cancels agent work", async () => {
+  const queue = new BrowserActionQueue();
+  for (const source of ["user", "agent"] as const) {
+    let release!: () => void;
+    let started!: () => void;
+    const ready = new Promise<void>((resolve) => { started = resolve; });
+    const pending = queue.run(async (check) => {
+      started();
+      await new Promise<void>((resolve) => { release = resolve; });
+      check();
+      return "loaded";
+    }, undefined, source);
+    await ready;
+    queue.interruptForHumanInput();
+    assert.equal(queue.signal?.aborted, source === "agent");
+    release();
+    if (source === "user") assert.equal(await pending, "loaded");
+    else await assert.rejects(pending, /interrupted/);
+  }
+});
+test("physical input while a person's command waits behind agent work cancels only agent work", async () => {
+  const queue = new BrowserActionQueue();
+  let releaseAgent!: () => void;
+  let agentStarted!: () => void;
+  const started = new Promise<void>((resolve) => { agentStarted = resolve; });
+  const agent = queue.run(async (check) => {
+    agentStarted();
+    await new Promise<void>((resolve) => { releaseAgent = resolve; });
+    check();
+    return "agent";
+  });
+  await started;
+  // The person's command revokes the running agent action and queues behind it.
+  queue.interrupt();
+  const person = queue.run(async (check) => { check(); return "loaded"; }, undefined, "user");
+  const laterAgent = queue.run(async () => "later agent");
+  // A click in the page before the agent action has unwound.
+  queue.interruptForHumanInput();
+  releaseAgent();
+  await assert.rejects(agent, /interrupted/);
+  assert.equal(await person, "loaded");
+  await assert.rejects(laterAgent, /interrupted/);
+  assert.equal(await queue.run(async () => "next"), "next");
+});
+test("closing a tab still cancels a user-sourced navigation", async () => {
+  const queue = new BrowserActionQueue();
+  let release!: () => void;
+  let started!: () => void;
+  const ready = new Promise<void>((resolve) => { started = resolve; });
+  const pending = queue.run(async () => {
+    started();
+    await new Promise<void>((resolve) => { release = resolve; });
+  }, undefined, "user");
+  await ready;
+  queue.interrupt();
+  release();
+  await assert.rejects(pending, /interrupted/);
 });
 test("action deadlines cancel pending operations and preserve rejection cleanup", async () => {
   const controller = new AbortController();
@@ -265,4 +418,36 @@ test("same browser page compares normalized URLs", () => {
   assert.equal(sameBrowserPage("https://example.com/a", "https://example.com/b"), false);
   assert.equal(sameBrowserPage("https://example.com/#x", "https://example.com/#y"), false);
   assert.equal(sameBrowserPage("about:blank", "nope"), false);
+});
+test("human input while a user action runs keeps epoch stable and cancels only queued agent work", async () => {
+  const queue = new BrowserActionQueue();
+  const initialEpoch = queue.epoch;
+  let userStarted!: () => void;
+  let releaseUser!: () => void;
+  const started = new Promise<void>((resolve) => { userStarted = resolve; });
+  const userRun = queue.run(async (check) => {
+    userStarted();
+    await new Promise<void>((resolve) => { releaseUser = resolve; });
+    check();
+    return "user-ok";
+  }, undefined, "user");
+  let queuedAgentRan = false;
+  const queuedAgent = queue.run(async () => {
+    queuedAgentRan = true;
+    return "agent-ran";
+  }, undefined, "agent");
+  await started;
+
+  queue.interruptForHumanInput();
+  assert.equal(queue.epoch, initialEpoch);
+  assert.equal(queue.signal?.aborted, false);
+  releaseUser();
+
+  assert.equal(await userRun, "user-ok");
+  await assert.rejects(queuedAgent, /interrupted/);
+  assert.equal(queuedAgentRan, false);
+
+  queue.interrupt();
+  assert.equal(queue.epoch, initialEpoch + 1);
+  assert.equal(await queue.run(async () => "post-interrupt"), "post-interrupt");
 });

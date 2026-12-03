@@ -1,4 +1,5 @@
 import { analyticsWorkspaceKind } from "./analytics/analytics-ids.js";
+import { filterRemoteVisibleWorkspaces } from "./visible-chat-projection.js";
 import { createAidenRemoteBotAllowList, type AidenRemoteBotAllowList } from "./aiden-remote-bot-allowed.js";
 import { botMessagingEnabled } from "../../renderer/shared/bot-messages.js";
 import { localComputerNoun } from "../../renderer/shared/computer-noun.js";
@@ -18,9 +19,13 @@ import { forkSummaryService } from "./fork-summary-service-main.js";
 import { workspaceMutationGate } from "./workspace-mutation-gate.js";
 import { workspaceFolderRemoteRefusal } from "./workspace-folder-presence.js";
 import { AidenRemoteTtsService } from "./aiden-remote-tts.js";
+import type { AidenRemoteLiveVoiceService } from "./aiden-remote-live-voice.js";
+import { createDesktopLiveVoiceService } from "./aiden-remote-live-voice-main.js";
 import { generativeUiArtifactStore } from "./generative-ui-artifact-store.js";
 import { buildVisualViewerDocument, type VisualViewerAppearance, type VisualViewerSource } from "./visual-viewer-document.js";
 import { loadVisualViewerBundle, loadVisualViewerLibraries, visualViewerInstalled } from "./visual-viewer-main.js";
+import { AidenRemoteWorkspaceArtifactService } from "./aiden-remote-workspace-artifacts.js";
+import type { AidenRemoteBotRecency } from "./aiden-remote-protocol.js";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
@@ -48,8 +53,25 @@ import {
   defaultAidenRemoteDisplayName,
   normalizeAidenRemoteStateForRuntimeProfile,
   parseAidenRemoteStateDocument,
+  type AidenRemoteAgentAccess,
+  type AidenRemoteAgentAppProjection,
   type AidenRemoteStateDocument,
 } from "./aiden-remote-state.js";
+import {
+  AIDEN_MCP_DEVELOPMENT_PORT,
+  AIDEN_MCP_PRODUCTION_PORT,
+  AidenMcpHost,
+  type AidenMcpServerStatus,
+} from "./aiden-mcp-server.js";
+import { AidenMcpToolRunner } from "./aiden-mcp-tools.js";
+import { audienceReportsAnalytics } from "./chat-orchestration/audience.js";
+import {
+  AidenMcpProvenanceLog,
+  emptyAidenMcpProvenanceDocument,
+  parseAidenMcpProvenanceDocument,
+  type AidenMcpChatProvenance,
+  type AidenMcpProvenanceDocument,
+} from "./aiden-mcp-provenance.js";
 import {
   aidenRemoteDefaultLanPort,
   aidenRemotePortCandidatesForProfile,
@@ -74,7 +96,7 @@ import {
   AidenRemoteChatService,
   type AidenRemoteRetainedBotChatAuthorizationRequest,
 } from "./aiden-remote-chats.js";
-import { AidenRemoteModelService } from "./aiden-remote-models.js";
+import { AidenRemoteModelService, readableAgentSlider } from "./aiden-remote-models.js";
 import {
   AidenRemoteStreamService,
   removeRevokedDeviceStreams,
@@ -129,7 +151,7 @@ import { usageStore } from "./usage-store.js";
 import { spending } from "./spending-main.js";
 import { AidenRemoteSpendingService } from "./aiden-remote-spending.js";
 import { AidenRemoteBackgroundJobService } from "./aiden-remote-background-jobs.js";
-import { backgroundJobs } from "./follow-through/follow-through-main.js";
+import { backgroundJobs, pullRequestBranchPushed } from "./follow-through/follow-through-main.js";
 import { AidenRemoteSpeechService } from "./aiden-remote-speech.js";
 import { scheduledTaskApplicationService } from "./scheduled-task-application-service-main.js";
 import { botStore } from "./bot-store.js";
@@ -156,6 +178,7 @@ import { botHandoffs } from "./bot-runtime/bot-handoffs-main.js";
 import { botRunStarts, botTurnIntents } from "./bot-runtime/bot-turn-intents-main.js";
 import { botMutationGate } from "./bot-mutation-gate.js";
 import { botApplicationService } from "./bot-application-service-main.js";
+import { revokeBotNoticeAudience, type BotNoticeRevokePolicy } from "./bot-capability-store-core.js";
 import {
   BOT_DESKTOP_AUDIENCE_ID,
   botRuntimeAuthority,
@@ -193,18 +216,21 @@ import {
 import { hostPlatformCapabilities } from "./host-platform-capabilities.js";
 import { electronConnectorWatchRemotePorts } from "./bot-routine-events/connector-watch-startup.js";
 import { AidenRemoteHostRunService } from "./aiden-remote-host-runs.js";
-import { AidenRemoteHostFeedService, hostFeedBotSignals } from "./aiden-remote-host-feed.js";
+import { AidenRemoteHostFeedService, createHostFeedBotSignalsCache } from "./aiden-remote-host-feed.js";
 import { createAidenRemoteHostFeedSource } from "./aiden-remote-host-feed-source.js";
 import { hostRunRegistry } from "./host-runs-main.js";
+import { AIDEN_REMOTE_STATE_FILE, AIDEN_REMOTE_STATE_MAX_BYTES } from "./aiden-remote-startup-restore.js";
 import { liveRunAttention } from "./chat-pending-attention.js";
 import { gitCachedRepositoryIdentity } from "./git.js";
 import { aidenRemoteHostPlatform, type AidenRemotePendingQuestion } from "./aiden-remote-protocol.js";
 import type { ToolApprovalScope } from "../../renderer/shared/tool-approval-scope.js";
 
-const STATE_FILE = "aiden-remote-v1.json";
+const STATE_FILE = AIDEN_REMOTE_STATE_FILE;
 const OPERATIONS_FILE = "aiden-remote-operations-v1.json";
 const STREAMS_FILE = "aiden-remote-streams-v1.json";
-const MAX_STATE_BYTES = 512 * 1_024;
+const MAX_STATE_BYTES = AIDEN_REMOTE_STATE_MAX_BYTES;
+const MCP_PROVENANCE_FILE = "aiden-mcp-chat-provenance.json";
+const MAX_MCP_PROVENANCE_BYTES = 512 * 1_024;
 const execFileAsync = promisify(execFile);
 
 async function mapWithConcurrency<Input, Output>(
@@ -306,6 +332,12 @@ export interface AidenRemoteRuntime {
   service: AidenRemoteService;
   state: AidenRemoteStateRegistry;
   approvedRoots: AidenRemoteApprovedRootService;
+  /** The loopback MCP server for outside apps; off unless the person turns it on. */
+  mcp: AidenMcpHost;
+  /** Which outside app started a chat; read only by Aiden on this computer. */
+  mcpProvenance: AidenMcpProvenanceLog;
+  /** The chat and stream services, for chats a lead chat starts (`child_chats`). */
+  chatServices(): Promise<{ chats: AidenRemoteChatService; streams: AidenRemoteStreamService }>;
   revokeDevice(deviceId: string): Promise<boolean>;
   pendingApprovalForChat(chatId: string): AidenRemotePendingApproval | null;
   pendingQuestionForChat(chatId: string): AidenRemotePendingQuestion | null;
@@ -438,6 +470,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     botAllowed?: AidenRemoteBotAllowList;
   }>();
   let activeReadAloud: AidenRemoteTtsService | undefined;
+  let activeLiveVoice: AidenRemoteLiveVoiceService | undefined;
   let activeStreams: AidenRemoteStreamService | undefined;
   let activeChats: AidenRemoteChatService | undefined;
   let activeProgress: AidenRemoteChatProgressService | undefined;
@@ -468,8 +501,12 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
       logger.warn("aiden-remote", `Connection request notification ${stage} failed.`);
     },
   });
-  const revokeDevice = async (deviceId: string): Promise<boolean> => {
+  const revokeDevice = async (
+    deviceId: string,
+    botNotices: BotNoticeRevokePolicy = "required",
+  ): Promise<boolean> => {
     activeReadAloud?.revokeDevice(deviceId);
+    activeLiveVoice?.revokeDevice(deviceId);
     activeProgress?.revokeDevice(deviceId);
     simulatorShareRelay.revokeDevice(deviceId);
     // Revocation drains host-wide subscriptions; it never cancels a run.
@@ -485,6 +522,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     // A stream or relay admitted between the first close and the revocation
     // fence is closed here.
     activeReadAloud?.revokeDevice(deviceId);
+    activeLiveVoice?.revokeDevice(deviceId);
     activeProgress?.revokeDevice(deviceId);
     simulatorShareRelay.revokeDevice(deviceId);
     activeHostFeed?.revokeDevice(deviceId);
@@ -493,10 +531,15 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     // Cleanup is intentionally idempotent: a retry after a crash between the
     // device tombstone and notice removal must still remove the acceptance.
     if (hostPlatformCapabilities().bots) {
-      await botApplicationService.revokeNoticeAudience(deviceId);
+      await revokeBotNoticeAudience(() => botApplicationService.revokeNoticeAudience(deviceId), botNotices, () =>
+        logger.warn("aiden-mcp", "revoke-bot-notices-unavailable", {}),
+      );
     }
     return revoked;
   };
+  // Assigned by `workspaceApi` below, so the MCP server and Remote Access share
+  // one set of chat and stream services whether or not Remote Access is on.
+  let remoteWorkspaceApi: ((instanceId: string) => ReturnType<typeof workspaceApis>) | undefined;
   const service = new AidenRemoteService({
     state,
     appVersion: app.getVersion(),
@@ -518,7 +561,12 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     hostPlatform: aidenRemoteHostPlatform(process.platform),
     botRoutineWebhook: async (request) =>
       (await import("./bot-routine-events/sources-main.js")).handleBotRoutineWebhook(request),
-    workspaceApi: async (instanceId) => {
+    taskTriggerWebhook: {
+      admit: async (request) => (await import("./scheduled-task-triggers-main.js")).admitTaskTriggerWebhook(request),
+      deliver: async (request) => (await import("./scheduled-task-triggers-main.js")).deliverTaskTriggerWebhook(request),
+      tooLarge: async (request) => (await import("./scheduled-task-triggers-main.js")).taskTriggerWebhookTooLarge(request),
+    },
+    workspaceApi: remoteWorkspaceApi = async (instanceId) => {
       // A failed build is retried by the next start rather than replayed.
       const api = await workspaceApis(
         instanceId,
@@ -575,15 +623,33 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           const chats = new AidenRemoteChatService({
             attachments: remoteAttachmentStore,
             // Revision 53: a phone's New worktree, through the desktop's first-message coordinator.
-            newWorktrees: createAidenRemoteNewWorktrees({
-              getWorkspace: (workspaceId) => configStore.getWorkspace(workspaceId),
-              branches: (folderPath) => gitBranches(folderPath),
-              ensure: (request, seed, owner) => firstMessageWorktrees.ensure(request, seed, owner),
-              owner: (deviceId) => workspaceOwners.owner(deviceId),
-              record: (key) => firstMessageWorktrees.record(key),
-            }),
+            newWorktrees: {
+              ...createAidenRemoteNewWorktrees({
+                getWorkspace: (workspaceId) => configStore.getWorkspace(workspaceId),
+                branches: (folderPath) => gitBranches(folderPath),
+                ensure: (request, seed, owner) => firstMessageWorktrees.ensure(request, seed, owner),
+                owner: (deviceId) => workspaceOwners.owner(deviceId),
+                record: (key) => firstMessageWorktrees.record(key),
+                listWorkspaces: () => configStore.listWorkspaces(),
+              }),
+              // The chat couldn't move into the worktree just made for it. Main
+              // removes it (no window or device owns this), never by force; the
+              // first-message record then starts over on a retry.
+              discard: async (workspaceId) => {
+                await workspaceWorktreeApplicationService.remove(
+                  { isDestroyed: () => false, onInvalidated: () => () => undefined },
+                  workspaceId,
+                  undefined,
+                  { force: false },
+                );
+              },
+            },
             application: chatApplicationService,
-            chatStore,
+            chatStore: {
+              get: (id) => chatStore.getWithImageReferences(id),
+              readImage: (sha256, size) => chatStore.readImage(sha256, size),
+              appendMessage: (id, message, meta) => chatStore.appendMessage(id, message, meta),
+            },
             generation: {
               beginChatTurn: (chatId, turnId, ownerId) =>
                 llmClient.beginChatTurn(chatId, turnId, ownerId),
@@ -661,16 +727,38 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                 device.capabilities.includes("questions:respond")
               );
             },
+            deviceIsOutsideApp: async (deviceId) =>
+              (await state.snapshot()).devices.some((candidate) => candidate.id === deviceId && candidate.type === "agent"),
+            botOfChat: async (chatId) => (await chatStore.getMeta(chatId))?.botId,
             workspaceFolderRefusal: async (workspaceId) => {
               const workspace = await configStore.getWorkspace(workspaceId);
               return workspace ? workspaceFolderRemoteRefusal(workspace) : undefined;
             },
+            // Revision 64: an opt-in, so it needs no progress-capability handshake.
+            deviceSupportsContinueInNewChat: async (deviceId) => {
+              const device = (await state.snapshot()).devices.find(
+                (candidate) => candidate.id === deviceId && candidate.revokedAt === undefined,
+              );
+              return device?.capabilities.includes("chat:continue-in-new-chat") === true;
+            },
+            // Revision 70: only a device that negotiated it keeps its turn's selection as the chat's own.
+            deviceSupportsAgentSlider: async (deviceId) => {
+              const device = (await state.snapshot()).devices.find(
+                (candidate) => candidate.id === deviceId && candidate.revokedAt === undefined,
+              );
+              return device?.capabilities.includes("chat:agent-slider") === true;
+            },
+            // A selection is saved only while the desktop keeps a readable slider.
+            hostHasAgentSlider: async () => readableAgentSlider(await configStore.getSettings()) !== undefined,
             isFolderWorkspace: async (workspaceId) =>
               analyticsWorkspaceKind(await configStore.getWorkspace(workspaceId)) !== "none",
             deviceIsPeer: async (deviceId) => {
               const device = (await state.snapshot()).devices.find((candidate) => candidate.id === deviceId);
               return device?.type === "mac" || device?.type === "linux";
             },
+            // An outside MCP app's and a lead chat's started chats are never product analytics.
+            deviceReportsAnalytics: async (deviceId) =>
+              audienceReportsAnalytics(deviceId, (await state.snapshot()).devices),
             noWorkspace: {
               // The desktop's sidebar lists a chat only once it knows the chat's workspace, so a
               // hidden record made or removed here is announced like any other workspace change.
@@ -778,13 +866,13 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                 ),
               chatMetadata: () => chatStore.listSummaryMetadata(),
               readChat: async (chatId) =>
-                (await chatStore.get(chatId)) ?? undefined,
+                (await chatStore.getWithImageReferences(chatId)) ?? undefined,
               authorizeRetainedBotChat: (input) =>
                 chats.authorizeRetainedBotChat(input),
               events: chatProgressEvents,
             }),
             readTodo: async (chatId) => {
-              const chat = await chatStore.get(chatId);
+              const chat = await chatStore.getWithImageReferences(chatId);
               if (!chat) throw new AidenRemoteServiceError("not_found", "This chat is unavailable.", 404);
               const opened = await piCompactionSessionStore.openChatIfEligible(chatId, chat);
               return (await loadDurableTodoSnapshot(chatId, opened.session)).snapshot;
@@ -793,7 +881,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             // Reuses the desktop Subagents panel stop path. The chat's
             // persisted workspace, not the run snapshot, scopes the binding.
             stopAgent: async ({ chatId, runId }) => {
-              const chat = await chatStore.get(chatId);
+              const chat = await chatStore.getWithImageReferences(chatId);
               if (!chat || chat.id !== chatId) return false;
               const result = await subagentControlMainV2.stopForChat(
                 { chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId) },
@@ -840,6 +928,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           const bots = botsSupported ? new AidenRemoteBotService({
             application: botApplicationService,
             chatStore,
+            log: (message, error) => logger.warn("aiden-remote", message, error),
             avatar: createMainBotAvatarApplicationAdapter(instanceId),
             inbox: {
               list: (deviceId, input) =>
@@ -1117,12 +1206,20 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             listWorkspaces: () => configStore.listWorkspaces(),
             idempotency,
             persistIdempotency: (snapshot) => operationStore.save(snapshot),
+            onPushed: (result) => pullRequestBranchPushed(result.pullRequestRepository),
           });
+          const { applyKeepAwakeEnabled, keepAwakeStatus } = await import("./keep-awake/keep-awake-main.js");
           const schedules = new AidenRemoteScheduleService({
             application: scheduledTaskApplicationService,
             models,
             idempotency,
             persistIdempotency: (snapshot) => operationStore.save(snapshot),
+            // Revision 71: the Scheduled tasks keep-awake switch on phones.
+            keepAwake: {
+              supported: hostPlatformCapabilities().keepAwake,
+              holding: () => keepAwakeStatus().holding,
+              apply: applyKeepAwakeEnabled,
+            },
           });
           const hostRuns = new AidenRemoteHostRunService({
             registry: hostRunRegistry,
@@ -1145,6 +1242,22 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           activeHostRuns = hostRuns;
           detachHostFeed?.();
           activeHostFeed?.close();
+          const isEphemeralOnlyNoWorkspace = async (workspace: { id: string; noWorkspace?: boolean }): Promise<boolean> => {
+            if (workspace.noWorkspace !== true || workspace.id === "default") return false;
+            const wsChats = await chatStore.list(workspace.id);
+            return wsChats.length > 0 && wsChats.every((meta) => meta.ephemeral === true);
+          };
+          const listRemoteVisibleWorkspaces = async () =>
+            filterRemoteVisibleWorkspaces(
+              await workspaceApplicationService.list(),
+              () => chatStore.list(),
+            );
+          const botSignalsCache = createHostFeedBotSignalsCache({
+            summary: async (botId) => {
+              const { botLiveProjection } = await import("./bot-runtime/bot-session-main.js");
+              return botLiveProjection().summary(botId);
+            },
+          });
           const hostFeed = new AidenRemoteHostFeedService({
             now: Date.now,
             attentionSummary: (runId) => {
@@ -1154,19 +1267,14 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             liveRuns: () => hostRunRegistry.list(),
             source: createAidenRemoteHostFeedSource({
               chats,
-              listWorkspaces: () => workspaceApplicationService.list(),
+              listWorkspaces: listRemoteVisibleWorkspaces,
               approvalMode: async () => effectiveApprovalMode(await configStore.getSettings(), true),
               repositoryIdentity: gitCachedRepositoryIdentity,
               ...(bots ? { listBots: () => bots.list() } : {}),
-              // Read runtime signals without opening conversation entries or context.
-              // Reply times are available only from an already-open live feed.
-              botSignals: async (botRows) => {
-                const { botLiveProjection } = await import("./bot-runtime/bot-session-main.js");
-                const live = botLiveProjection();
-                return new Map(await mapWithConcurrency(botRows, 4, async (bot) =>
-                  [bot.id, hostFeedBotSignals(await live.inboxSignals(bot.id).catch(() => undefined))] as const,
-                ));
-              },
+              // The same summary this Mac's own Bots list reads (revision 66), kept per
+              // Bot until that Bot's own `bots:changed` or `bots:attention` arrives, so
+              // a chat or workspace change opens no Bot conversation.
+              botSignals: (botRows) => botSignalsCache.signals(botRows),
             }),
           });
           activeHostFeed = hostFeed;
@@ -1183,7 +1291,8 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             "bots:attention",
           ]);
           const detachers = [
-            onBroadcast((channel) => {
+            onBroadcast((channel, botId) => {
+              if (channel === "bots:changed" || channel === "bots:attention") botSignalsCache.invalidate(botId);
               if (hostFeedChannels.has(channel)) hostFeed.invalidate();
             }),
             chatStore.onIndexChanged(() => hostFeed.invalidate()),
@@ -1231,6 +1340,10 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           activeReadAloud?.close();
           const readAloud = new AidenRemoteTtsService(ttsService);
           activeReadAloud = readAloud;
+          // Revision 72: calls from a paired phone, held with this computer's Google key.
+          activeLiveVoice?.close();
+          const liveVoice = createDesktopLiveVoiceService() ?? undefined;
+          activeLiveVoice = liveVoice;
           return {
             instanceId,
             workspaceBrowser,
@@ -1264,6 +1377,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             usage: usageStore,
             speech,
             readAloud,
+            ...(liveVoice ? { liveVoice } : {}),
             ...await electronConnectorWatchRemotePorts({ bots: botsSupported }, async () =>
               (await import("./bot-routine-events/sources-main.js")).botConnectorWatches),
             ...(botsSupported
@@ -1271,6 +1385,31 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                   botFiles,
                   bots,
                   botSessions,
+                  // Revision 68 (`bot:needs-you`): the same signal this Mac's own Bot rows, the host feed
+                  // and the Dock badge use, read without the transcript.
+                  botNeedsYou: async (botIds: readonly string[]) => {
+                    const { botLiveProjection } = await import("./bot-runtime/bot-session-main.js");
+                    const live = botLiveProjection();
+                    const waiting = await mapWithConcurrency(botIds, 4, async (botId) =>
+                      (await live.needsYou(botId).catch(() => false)) ? botId : null,
+                    );
+                    return new Set(waiting.filter((botId): botId is string => botId !== null));
+                  },
+                  // Revision 71 (`bot:last-active`): the sidebar row's recency, read from the same summary.
+                  botRecency: async (botIds: readonly string[]) => {
+                    const { botLiveProjection } = await import("./bot-runtime/bot-session-main.js");
+                    const live = botLiveProjection();
+                    const rows = await mapWithConcurrency(botIds, 4, async (botId) => {
+                      const summary = await live.summary(botId).catch(() => null);
+                      if (!summary) return null;
+                      const recency: AidenRemoteBotRecency = {
+                        ...(summary.updatedAt !== null ? { lastActiveAt: summary.updatedAt } : {}),
+                        ...(summary.lastTurnEnd ? { lastTurnEnd: summary.lastTurnEnd } : {}),
+                      };
+                      return [botId, recency] as const;
+                    });
+                    return new Map(rows.filter((row): row is readonly [string, AidenRemoteBotRecency] => row !== null));
+                  },
                   botOpenWork: (await import("./bot-open-work/service-main.js")).botOpenWork,
                   botRoutineModels: { ...(await import("./bot-routine-models-main.js")).botRoutineModels, resumeStatus: async (botId: string) => (await (await import("./bot-runtime/bot-session-main.js")).botSessionRuntime()).executionResumeStatus(botId) },
                   botPeers: (await import("./bot-peers/service-main.js")).botPeers,
@@ -1279,7 +1418,17 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
               : {}),
             hostFeed,
             hostRuns,
-            settle: () => { readAloud.suspend(); return streams.settlePersistence(); },
+            // Revision 71: a workspace's saved pages, opened on phones as read-only snapshots.
+            workspaceArtifacts: new AidenRemoteWorkspaceArtifactService({
+              list: async (workspaceId) => (await import("./workspace-artifacts/main.js")).workspaceArtifactStore.list(workspaceId),
+              ...(visualViewerInstalled()
+                ? {
+                    render: async (source: VisualViewerSource, appearance: VisualViewerAppearance) =>
+                      buildVisualViewerDocument(source, appearance, await loadVisualViewerBundle(), await loadVisualViewerLibraries()),
+                  }
+                : {}),
+            }),
+            settle: () => { readAloud.suspend(); liveVoice?.endAll(); return streams.settlePersistence(); },
             workspaces: new AidenRemoteWorkspaceService({
               clone: workspaceIntakeService.clone,
               application: workspaceApplicationService,
@@ -1288,6 +1437,9 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
               persistIdempotency: (snapshot) => operationStore.save(snapshot),
               notifyChanged: () => ipcMain.broadcast("workspaces:changed", {}),
               approvalMode: async () => effectiveApprovalMode(await configStore.getSettings(), true),
+              isWorkspaceHidden: isEphemeralOnlyNoWorkspace,
+              filterVisibleWorkspaces: (workspaces) =>
+                filterRemoteVisibleWorkspaces(workspaces, () => chatStore.list()),
             }),
           };
         },
@@ -1301,17 +1453,62 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     }),
     log: writeRemoteLog,
   });
+  const mcpProvenance = new AidenMcpProvenanceLog(new DataStore<AidenMcpProvenanceDocument>(
+    MCP_PROVENANCE_FILE,
+    emptyAidenMcpProvenanceDocument(),
+    () => userData,
+    {
+      maxBytes: MAX_MCP_PROVENANCE_BYTES,
+      fileMode: 0o600,
+      compact: true,
+      normalize: (value) => parseAidenMcpProvenanceDocument(value),
+    },
+  ));
+  const mcpTools = new AidenMcpToolRunner({
+    services: async () => {
+      const api = await remoteWorkspaceApi?.((await state.snapshot()).instanceId);
+      if (!api) throw new Error("Aiden's chat services are unavailable.");
+      return api;
+    },
+    acquireAuthorization: (appId, tracksMutationDrain) =>
+      state.acquireDeviceAuthorization(appId, tracksMutationDrain),
+    recordProvenance: (chatId, provenance) => mcpProvenance.record(chatId, provenance),
+    appVersion: app.getVersion(),
+    hostName: async () => (await state.snapshot()).displayName,
+  });
+  const mcp = new AidenMcpHost({
+    state,
+    tools: mcpTools,
+    supported: () => hostPlatformCapabilities().mcpServer,
+    defaultPort: runtimeProfile.id === "development" ? AIDEN_MCP_DEVELOPMENT_PORT : AIDEN_MCP_PRODUCTION_PORT,
+    revokeDevice: (appId) => revokeDevice(appId, "when-available"),
+    appVersion: app.getVersion(),
+    // Category-only: never a credential, app name, chat or path.
+    log: (event, details) => logger.info("aiden-mcp", event, details ?? {}),
+  });
   const runtime: AidenRemoteRuntime = {
     service,
     state,
     approvedRoots: new AidenRemoteApprovedRootService(state),
+    mcp,
+    mcpProvenance,
+    chatServices: async () => {
+      const api = await remoteWorkspaceApi?.((await state.snapshot()).instanceId);
+      if (!api) throw new Error("Aiden's chat services are unavailable.");
+      return api;
+    },
     revokeDevice,
-    pendingApprovalForChat: (chatId) => activeStreams?.pendingApprovalForChat(chatId) ?? null,
-    pendingQuestionForChat: (chatId) => activeStreams?.pendingQuestionForChat(chatId) ?? null,
+    // A phone turn's card first, then the card of an owed turn no window owns.
+    pendingApprovalForChat: (chatId) =>
+      activeStreams?.pendingApprovalForChat(chatId) ?? llmClient.pendingOwedTurnApproval(chatId),
+    pendingQuestionForChat: (chatId) =>
+      activeStreams?.pendingQuestionForChat(chatId) ?? llmClient.pendingOwedTurnQuestion(chatId),
     respondQuestionFromHost: (chatId, promptId, response) =>
-      activeStreams?.respondQuestionFromHost(chatId, promptId, response) ?? false,
+      activeStreams?.respondQuestionFromHost(chatId, promptId, response) ||
+      llmClient.answerOwedTurnQuestion(chatId, promptId, response),
     respondApprovalFromHost: (chatId, approvalId, decision, scope) =>
-      activeStreams?.respondApprovalFromHost(chatId, approvalId, decision, scope) ?? false,
+      activeStreams?.respondApprovalFromHost(chatId, approvalId, decision, scope) ||
+      llmClient.decideOwedTurnApproval(chatId, approvalId, decision, scope),
   };
   activeRuntime = runtime;
   return runtime;
@@ -1332,15 +1529,60 @@ export function aidenRemoteServiceKeepsApplicationAlive(): boolean {
 }
 
 export async function initializeAidenRemoteService(): Promise<void> {
-  const service = await getAidenRemoteService();
-  await service.initialize();
-}
-
-export function stopAidenRemoteService(): void {
-  void runtimePromise?.then((runtime) => runtime.service.stop());
+  const runtime = await getAidenRemoteRuntime();
+  // The MCP server is off by default and independent of Remote Access; a
+  // failure to bind is reported in its status, never thrown into startup.
+  void runtime.mcp.initialize().catch(() => logger.warn("aiden-mcp", "initialize-failed", {}));
+  await runtime.service.initialize();
 }
 
 export async function stopAidenRemoteServiceAndSettle(): Promise<void> {
   const runtime = await runtimePromise;
+  await runtime?.mcp.stop();
   await runtime?.service.stopAndSettle();
 }
+
+/** Main-process controls for Aiden's MCP server, behind Settings → Connections → Apps using Aiden. */
+export async function aidenMcpServerStatus(): Promise<AidenMcpServerStatus> {
+  return (await getAidenRemoteRuntime()).mcp.status();
+}
+
+export async function setAidenMcpServerEnabled(enabled: boolean): Promise<AidenMcpServerStatus> {
+  return (await getAidenRemoteRuntime()).mcp.setEnabled(enabled);
+}
+
+export async function issueAidenMcpApp(input: {
+  name: string;
+  access: AidenRemoteAgentAccess;
+}): Promise<{ credential: string; app: AidenRemoteAgentAppProjection }> {
+  return (await getAidenRemoteRuntime()).mcp.issueApp(input);
+}
+
+export async function listAidenMcpApps(): Promise<AidenRemoteAgentAppProjection[]> {
+  return (await getAidenRemoteRuntime()).mcp.listApps();
+}
+
+export async function revokeAidenMcpApp(appId: string): Promise<boolean> {
+  return (await getAidenRemoteRuntime()).mcp.revokeApp(appId);
+}
+
+/** The outside app that started `chatId` through the MCP server, for the chat's "Started by" label. */
+export async function aidenMcpChatProvenance(chatId: string): Promise<AidenMcpChatProvenance | undefined> {
+  return (await getAidenRemoteRuntime()).mcpProvenance.get(chatId);
+}
+
+/** The chat and stream services `child_chats` runs started chats through. */
+export async function aidenChatOrchestrationServices() {
+  return (await getAidenRemoteRuntime()).chatServices();
+}
+
+/** This computer's name as the person sees it, for "approve in Aiden on …". */
+export async function aidenHostDisplayName(): Promise<string> {
+  return (await (await getAidenRemoteRuntime()).state.snapshot()).displayName;
+}
+
+import { registerLoadedSubsystem } from "../loaded-subsystems.js";
+registerLoadedSubsystem("aidenRemote", {
+  aidenRemoteServiceKeepsApplicationAlive,
+  stopAidenRemoteServiceAndSettle,
+});

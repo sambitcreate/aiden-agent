@@ -1,4 +1,5 @@
 import { parseAppControlPanels } from "../../renderer/shared/app-controls.js";
+import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
 import type { Attachment, Chat } from "./types.js";
 import type { SkillProvenanceV1 } from "../../renderer/shared/slash-commands.js";
 import { safeStoredAttachments } from "./attachment-contract.js";
@@ -8,6 +9,10 @@ import { chatImageUrl } from "./chat-attachment-request-handler.js";
 import { parseChatHtmlArtifacts, parseChatImagePlacements, parseHtmlArtifactPlacements } from "../../renderer/shared/chat-artifacts.js";
 import { parseChatUiVisuals } from "../../renderer/shared/aiden-ui/visual.js";
 import { parseVisualSnapshots } from "../../renderer/shared/visual-snapshots.js";
+import {
+  parseGrabbedElements,
+  type GrabbedElementContextV1,
+} from "../../renderer/shared/browser-element-grab.js";
 import { parseSkillProvenanceV1 } from "../../renderer/shared/slash-commands.js";
 import { parseAgentNoticeV1, type AgentNoticeV1 } from "../../renderer/shared/agent-notices.js";
 import { hookBlockedField, type HookBlockedPromptV1 } from "./hook-blocked-prompt.js";
@@ -41,6 +46,7 @@ export interface VisibleChatMessage {
   createdAt: number;
   model?: string;
   attachments?: Attachment[];
+  grabbedElements?: GrabbedElementContextV1[];
   appPanels?: import("../../renderer/shared/app-controls.js").AppControlPanel[];
   htmlArtifacts?: import("../../renderer/shared/chat-artifacts.js").ChatHtmlArtifactV1[];
   htmlArtifactPlacements?: import("../../renderer/shared/chat-artifacts.js").HtmlArtifactPlacementV1[];
@@ -194,6 +200,10 @@ export function projectVisibleChatMessage(value: unknown): VisibleChatMessage | 
     MAX_MODEL_ID_BYTES,
     true,
   );
+  const grabbedElements =
+    message.role === "user"
+      ? parseGrabbedElements(message.grabbedElements, "stored")
+      : undefined;
   return {
     id,
     role: message.role,
@@ -201,6 +211,7 @@ export function projectVisibleChatMessage(value: unknown): VisibleChatMessage | 
     createdAt: message.createdAt as number,
     model,
     attachments: safeStoredAttachments(message.attachments),
+    ...(grabbedElements ? { grabbedElements } : {}),
     appPanels: message.role === "assistant" ? parseAppControlPanels(message.appPanels) : undefined,
     htmlArtifacts:
       message.role === "assistant"
@@ -231,4 +242,38 @@ export function projectVisibleChatMessage(value: unknown): VisibleChatMessage | 
         ? parseProviderFailureV1(message.providerFailure)
         : undefined,
   };
+}
+
+/**
+ * Filter hidden ephemeral-only No workspace entries out of the Remote/phone
+ * workspace list using at most one chat-store scan (avoiding N+1 disk reads
+ * when a user has hundreds of No workspace chats).
+ */
+export async function filterRemoteVisibleWorkspaces<
+  W extends { id: string; noWorkspace?: boolean },
+>(
+  workspaces: readonly W[],
+  listAllChats: () => Promise<readonly { workspaceId?: string; ephemeral?: true }[]>,
+): Promise<W[]> {
+  const hasCandidateNoWorkspace = workspaces.some(
+    (workspace) => workspace.noWorkspace === true && workspace.id !== "default",
+  );
+  if (!hasCandidateNoWorkspace) return [...workspaces];
+  const allChats = await listAllChats();
+  const hasAnyChat = new Set<string>();
+  const hasNonEphemeralChat = new Set<string>();
+  for (const meta of allChats) {
+    const wsId = persistedChatWorkspaceId(meta.workspaceId);
+    hasAnyChat.add(wsId);
+    if (meta.ephemeral !== true) {
+      hasNonEphemeralChat.add(wsId);
+    }
+  }
+  return workspaces.filter(
+    (workspace) =>
+      workspace.noWorkspace !== true ||
+      workspace.id === "default" ||
+      !hasAnyChat.has(workspace.id) ||
+      hasNonEphemeralChat.has(workspace.id),
+  );
 }

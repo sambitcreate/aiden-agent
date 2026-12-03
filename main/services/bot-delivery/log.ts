@@ -15,6 +15,7 @@ import path from "node:path";
 import { botSessionDirectory, createKeyedSerial } from "../bot-routine-notes.js";
 import { botIdFromDirectoryName } from "../bot-runtime/harness-host.js";
 import { writeJsonAtomic } from "../durable-fs.js";
+import { isRecord } from "../../shared/guards.js";
 
 export const BOT_DELIVERIES_FILE = "deliveries.json";
 /** Newest rows kept per Bot; older rows fall off as new ones arrive. */
@@ -56,7 +57,11 @@ export interface BotDeliveryRow {
   sentAt?: number;
   /** Sent inside one "While you were away" digest: the group counts as one notification. */
   coveredBy?: string;
-  /** The routine's notifications are off: kept for the record, never a phone alert. */
+  /**
+   * Kept for the record, never a banner or phone alert: the routine's
+   * notifications are off, the issue is only a heads-up, or the Bot's chat
+   * was open in front of the person when it arrived.
+   */
   quiet?: boolean;
   /** Display-only roots whose original owner must still exist before delayed delivery. */
   peerRootIds?: string[];
@@ -113,10 +118,6 @@ const STATUSES: ReadonlySet<string> = new Set<BotDeliveryRow["status"]>([
   "failed",
   "info",
 ]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function timestamp(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;

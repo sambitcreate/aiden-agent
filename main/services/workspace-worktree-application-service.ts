@@ -1,6 +1,7 @@
 import { reportAnalyticsEvent } from "./analytics/analytics-report.js";
 import type { FinishWorkspaceFollowThrough } from "./workspace-mutation-gate.js";
 import { workspaceCapabilityFields } from "./workspace-capabilities.js";
+import { parseApprovalMode, parseWorkspaceMacGrants } from "../../renderer/shared/approval-mode.js";
 import { MAX_PROVISIONED_BYTES } from "./managed-worktree-provisioner.js";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
@@ -26,13 +27,10 @@ import {
   ManagedWorktreeCreationError,
 } from "./managed-worktree-creation-core.js";
 import { removeManagedWorkspace } from "./managed-worktree-removal-core.js";
-import { restoreManagedWorktreeSnapshot } from "./managed-worktree-restore.js";
 import {
   captureProvisionedFile,
   persistManagedWorktreeSnapshot,
   type ProvisionedFileSnapshot,
-  requireReadyManagedWorktreeSnapshot,
-  updateManagedWorktreeSnapshotState,
 } from "./managed-worktree-snapshot.js";
 import type { Workspace, ManagedWorktree } from "./types.js";
 import type { WorkspaceEnvironmentApplicationService } from "./workspace-environment-application-service.js";
@@ -48,7 +46,11 @@ export interface WorkspaceWorktreeApplicationDependencies {
     root: string,
     branch: string,
     signal?: AbortSignal,
-    options?: { startPoint?: string; ownershipToken?: string },
+    options?: {
+      startPoint?: string;
+      ownershipToken?: string;
+      additionalAllocationBytes?: number;
+    },
   ): Promise<GitCreatedWorktree>;
   /** Validate a chosen base branch. Required only by `createFromBase`. */
   resolveWorktreeBase?(folderPath: string, baseRef: string, signal?: AbortSignal): Promise<GitWorktreeBase>;
@@ -109,35 +111,12 @@ export interface WorkspaceWorktreeApplicationDependencies {
     snapshotId: string,
     signal?: AbortSignal,
   ): Promise<ManagedWorktreeSnapshotCapture>;
-  snapshotRefCommit(repositoryPath: string, snapshotId: string): Promise<string | undefined>;
   /** Remove a published snapshot ref while it still points at `expectedCommit`. */
   deleteSnapshotRef(
     repositoryPath: string,
     snapshotId: string,
     expectedCommit: string,
   ): Promise<boolean>;
-  restoreManagedCheckout(
-    repositoryPath: string,
-    root: string,
-    worktreePath: string,
-    branch: string,
-    baseCommit: string,
-    workspaceSubpath: string,
-    signal?: AbortSignal,
-  ): Promise<GitCreatedWorktree>;
-  applyWorktreeSnapshot(
-    worktreePath: string,
-    snapshotCommit: string,
-    signal?: AbortSignal,
-  ): Promise<void>;
-  resumeManagedCheckout(
-    repositoryPath: string,
-    worktreePath: string,
-    branch: string,
-    baseCommit: string,
-    workspaceSubpath: string,
-    signal?: AbortSignal,
-  ): Promise<GitCreatedWorktree>;
   /**
    * Put back a deleted managed checkout at its recorded path and branch.
    * Required only by `restoreDeleted`.
@@ -165,7 +144,7 @@ export interface WorkspaceWorktreeApplicationDependencies {
   resumeWorkspaceSchedules(workspaceId: string): Promise<void>;
   createWorkspaceId(): string;
   now(): number;
-  notifyChanged(): void;
+  notifyChanged(createdWorkspace?: Workspace): void;
   logError(area: string, message: string, error: unknown): void;
   /**
    * Runs once a new managed worktree is saved (the `WorktreeSetup` hook).
@@ -243,6 +222,27 @@ function displayName(source: Workspace, branch: string, requested?: string): str
   return [...`${base} · ${branch}`].slice(0, 120).join("");
 }
 
+/**
+ * The workspace's own approval mode and Mac grants, present only when the
+ * person chose Customize. A workspace that follows the global mode copies
+ * nothing, so its worktree follows the global mode too.
+ */
+function workspaceApprovalFields(source: Workspace): Pick<Workspace, "approvalMode" | "macGrants"> {
+  const approvalMode = parseApprovalMode(source.approvalMode);
+  const macGrants = parseWorkspaceMacGrants(source.macGrants);
+  return {
+    ...(approvalMode ? { approvalMode } : {}),
+    ...(macGrants ? { macGrants } : {}),
+  };
+}
+
+function sameApprovalFields(left: Workspace, right: Workspace): boolean {
+  const a = workspaceApprovalFields(left);
+  const b = workspaceApprovalFields(right);
+  const grants = (fields: typeof a) => Object.keys(fields.macGrants ?? {}).sort().join(",");
+  return a.approvalMode === b.approvalMode && grants(a) === grants(b);
+}
+
 async function fileExists(target: string): Promise<boolean> {
   try {
     await fs.lstat(target);
@@ -278,10 +278,6 @@ function provisionedFilesReserve(): number {
 export function createWorkspaceWorktreeApplicationService(
   dependencies: WorkspaceWorktreeApplicationDependencies,
 ) {
-  // Restore journals live inside the snapshot directory, so concurrent
-  // restores of the same snapshot are serialized here per process.
-  const restoreLocks = new Map<string, Promise<void>>();
-
   /** The WorktreeSetup hook: never fails or rolls back the saved worktree. */
   const announceCreated = async (event: ManagedWorktreeCreatedEvent): Promise<void> => {
     if (!dependencies.onWorktreeCreated) return;
@@ -302,30 +298,26 @@ export function createWorkspaceWorktreeApplicationService(
     identity?: { workspaceId: string; ownershipToken: string },
   ): Promise<Workspace> => {
     const worktreeRoot = await dependencies.ensureWorktreeRoot();
-    // Admit checkout allocation before creating its directory or Git branch.
-    // ensureWorktreeRoot may already have created the empty managed root.
-    const estimatedBytes = await dependencies.checkoutBytes(resolved.folderPath, start?.commit);
-    // Reserve room for the `.worktreeinclude` copies too.
+    // Reserve room for `.worktreeinclude` copies too; `createWorktree` enforces
+    // the combined checkout + reserve allocation atomically inside the
+    // repository's mutation queue before creating directories or Git refs.
     const provisionedReserve = provisionedFilesReserve();
-    const repository = await dependencies.repositoryPaths(resolved.folderPath);
-    await dependencies.checkWorktreeAllocation(worktreeRoot, repository.commonDir, estimatedBytes + provisionedReserve);
+    const createOptions = {
+      ...(start ? { startPoint: start.point } : {}),
+      ...(identity ? { ownershipToken: identity.ownershipToken } : {}),
+      ...(provisionedReserve > 0 ? { additionalAllocationBytes: provisionedReserve } : {}),
+    };
     const worktree = await dependencies.createWorktree(
       resolved.folderPath,
       worktreeRoot,
       branch,
       signal,
-      ...(start || identity
-        ? [{
-            ...(start ? { startPoint: start.point } : {}),
-            ...(identity ? { ownershipToken: identity.ownershipToken } : {}),
-          }]
-        : []),
+      ...(Object.keys(createOptions).length > 0 ? [createOptions] : []),
     );
     const provisionedFiles: string[] = [];
-    let sourceRoot = repository.topLevel;
+    const sourceRoot = worktree.repositoryPath;
     try {
       await dependencies.checkCreateCapacity(worktree.path, provisionedReserve);
-      sourceRoot = (await dependencies.repositoryPaths(resolved.folderPath)).topLevel;
       await dependencies.provisionIncludedFiles({
         sourceRoot,
         worktreePath: worktree.path,
@@ -352,8 +344,10 @@ export function createWorkspaceWorktreeApplicationService(
       name: displayName(resolved.workspace, branch, requestedName),
       folderPath: worktree.workspacePath,
       permission: resolved.workspace.permission,
-      // A worktree starts with its project's skill and connector choices.
+      // A worktree starts with its project's skill and connector choices and
+      // its approval settings, so a worktree of an Ask workspace stays Ask.
       ...workspaceCapabilityFields(resolved.workspace),
+      ...workspaceApprovalFields(resolved.workspace),
       managedWorktree: {
         repositoryPath: worktree.repositoryPath,
         worktreePath: worktree.path,
@@ -376,7 +370,8 @@ export function createWorkspaceWorktreeApplicationService(
             !latest ||
             signal.aborted ||
             latest.folderPath !== resolved.folderPath ||
-            latest.workspace.permission !== resolved.workspace.permission
+            latest.workspace.permission !== resolved.workspace.permission ||
+            !sameApprovalFields(latest.workspace, resolved.workspace)
           ) {
             throw new Error("The source workspace changed while Aiden was creating the worktree.");
           }
@@ -396,7 +391,7 @@ export function createWorkspaceWorktreeApplicationService(
             provisionedIgnored: provisionedFiles,
           }),
       });
-      dependencies.notifyChanged();
+      dependencies.notifyChanged(saved);
       await announceCreated({
         workspace: saved,
         workspacePath: worktree.workspacePath,
@@ -445,54 +440,89 @@ export function createWorkspaceWorktreeApplicationService(
       throw new Error("Choose a branch name for the new worktree.");
     }
     return dependencies.environment.run(owner, sourceWorkspaceId, async (resolved, signal) => {
-      const base = await resolveWorktreeBase(resolved.folderPath, request.baseRef, signal);
-      // Start at the resolved commit itself, so what is recorded before
-      // creation is exactly what the worktree starts at.
-      let start = { point: base.commit, commit: base.commit };
-      let startPoint = base.name;
-      let baseSource: FirstMessageWorktreeBaseSource = "local";
+      const finalizeFromBase = async (
+        start: { point: string; commit: string },
+        startPoint: string,
+        baseSource: FirstMessageWorktreeBaseSource,
+        existing: string[],
+      ): Promise<WorktreeFromBaseResult> => {
+        let branch = request.branchName;
+        if (branch === undefined) {
+          branch = uniqueBranchName(autoWorktreeBranchName(request.autoName!.seed), existing);
+          if (!branch) throw new Error("Aiden could not find a free branch name for the new worktree.");
+        } else if (uniqueBranchName(branch, existing, 1) !== branch) {
+          // Refuse before anything is recorded, so a caller never associates an
+          // existing branch (or another worktree on it) with this attempt.
+          throw new Error(`Branch “${branch}” already exists.`);
+        }
+        if (signal.aborted) throw new Error("The worktree was cancelled before it was created.");
+        const identity = { workspaceId: dependencies.createWorkspaceId(), ownershipToken: randomUUID() };
+        await request.onBranchResolved?.({ branch, ...identity, baseCommit: start.commit, startPoint, baseSource });
+        request.onProgress?.({ phase: "creating", branch, startPoint });
+        const workspace = await createIn(
+          resolved,
+          signal,
+          sourceWorkspaceId,
+          branch,
+          request.requestedName,
+          start,
+          identity,
+        );
+        return {
+          workspace,
+          branch,
+          startPoint,
+          baseCommit: workspace.managedWorktree?.createdFromHead ?? start.commit,
+          baseSource,
+        };
+      };
+
+      const runPaired = async <A, B>(
+        first: (pairedSignal: AbortSignal) => Promise<A>,
+        second: (pairedSignal: AbortSignal) => Promise<B>,
+      ): Promise<[A, B]> => {
+        const controller = new AbortController();
+        const forwardAbort = () => controller.abort();
+        if (signal.aborted) controller.abort();
+        else signal.addEventListener("abort", forwardAbort, { once: true });
+        try {
+          const firstPromise = Promise.resolve().then(() => first(controller.signal));
+          const secondPromise = Promise.resolve().then(() => second(controller.signal));
+          void firstPromise.catch(() => controller.abort());
+          void secondPromise.catch(() => controller.abort());
+          const [firstOutcome, secondOutcome] = await Promise.allSettled([
+            firstPromise,
+            secondPromise,
+          ]);
+          if (firstOutcome.status === "rejected") throw firstOutcome.reason;
+          if (secondOutcome.status === "rejected") throw secondOutcome.reason;
+          return [firstOutcome.value, secondOutcome.value];
+        } finally {
+          signal.removeEventListener("abort", forwardAbort);
+        }
+      };
+
       if (request.fromOrigin) {
+        const base = await resolveWorktreeBase(resolved.folderPath, request.baseRef, signal);
+        // Start at the resolved commit itself, so what is recorded before
+        // creation is exactly what the worktree starts at.
         if (base.upstream) {
           const remoteName = `${base.upstream.remote}/${base.upstream.branch}`;
           request.onProgress?.({ phase: "fetching", startPoint: remoteName });
-          const commit = await fetchWorktreeBase(resolved.folderPath, base.upstream, signal);
-          start = { point: commit, commit };
-          startPoint = remoteName;
-          baseSource = "fetched";
-        } else {
-          baseSource = "no-upstream";
+          const [commit, existing] = await runPaired(
+            (pairedSignal) => fetchWorktreeBase(resolved.folderPath, base.upstream!, pairedSignal),
+            (pairedSignal) => localBranchNames(resolved.folderPath, pairedSignal),
+          );
+          return await finalizeFromBase({ point: commit, commit }, remoteName, "fetched", existing);
         }
+        const existing = await localBranchNames(resolved.folderPath, signal);
+        return await finalizeFromBase({ point: base.commit, commit: base.commit }, base.name, "no-upstream", existing);
       }
-      const existing = await localBranchNames(resolved.folderPath, signal);
-      let branch = request.branchName;
-      if (branch === undefined) {
-        branch = uniqueBranchName(autoWorktreeBranchName(request.autoName!.seed), existing);
-        if (!branch) throw new Error("Aiden could not find a free branch name for the new worktree.");
-      } else if (uniqueBranchName(branch, existing, 1) !== branch) {
-        // Refuse before anything is recorded, so a caller never associates an
-        // existing branch (or another worktree on it) with this attempt.
-        throw new Error(`Branch “${branch}” already exists.`);
-      }
-      if (signal.aborted) throw new Error("The worktree was cancelled before it was created.");
-      const identity = { workspaceId: dependencies.createWorkspaceId(), ownershipToken: randomUUID() };
-      await request.onBranchResolved?.({ branch, ...identity, baseCommit: start.commit, startPoint, baseSource });
-      request.onProgress?.({ phase: "creating", branch, startPoint });
-      const workspace = await createIn(
-        resolved,
-        signal,
-        sourceWorkspaceId,
-        branch,
-        request.requestedName,
-        start,
-        identity,
+      const [base, existing] = await runPaired(
+        (pairedSignal) => resolveWorktreeBase(resolved.folderPath, request.baseRef, pairedSignal),
+        (pairedSignal) => localBranchNames(resolved.folderPath, pairedSignal),
       );
-      return {
-        workspace,
-        branch,
-        startPoint,
-        baseCommit: workspace.managedWorktree?.createdFromHead ?? start.commit,
-        baseSource,
-      };
+      return await finalizeFromBase({ point: base.commit, commit: base.commit }, base.name, "local", existing);
     });
   };
 
@@ -555,7 +585,7 @@ export function createWorkspaceWorktreeApplicationService(
             );
             // Status collapses ignored directories to `dir/` records while the
             // allowlist names provisioned files — expand to file granularity.
-            // An explicit force skips recoverability classification entirely (the
+            // An explicit force skips dirty/archival-snapshot classification entirely (the
             // Git layer does the same for its own policy), so a confirmed
             // destructive removal must not be blocked here by an advisory scan
             // that a large ignored tree can push past Git's output-buffer cap.
@@ -701,9 +731,10 @@ export function createWorkspaceWorktreeApplicationService(
             if (options?.force === true) {
               lifecycle = { force: true, provisionedIgnored };
               if (needsSnapshot) {
-                // Force still preserves what it can — a successful snapshot
-                // keeps the deletion restorable — but a failed snapshot must
-                // not block an explicitly confirmed destructive removal.
+                // Force still archives what it can — a successful snapshot
+                // preserves a local Git ref and provisioned-file copy for
+                // manual recovery — but a failed snapshot must not block an
+                // explicitly confirmed destructive removal.
                 try {
                   lifecycle.snapshot = await snapshotWorktree();
                 } catch (error) {
@@ -768,123 +799,6 @@ export function createWorkspaceWorktreeApplicationService(
       }
     },
   );
-
-  const restore = async (
-    owner: WorkspaceOperationDocumentOwner,
-    sourceWorkspaceId: string,
-    snapshotId: string,
-    requestedName?: string,
-  ): Promise<Workspace> => {
-    // Capture the in-flight holder before this attempt is queued. The callback
-    // runs only after admission's own I/O, by which time the map holds this
-    // attempt, so reading it there would wait on itself and never settle.
-    const previous = restoreLocks.get(snapshotId);
-    const operation = dependencies.environment.run(
-      owner,
-      sourceWorkspaceId,
-      async (resolved, signal) => {
-        // Every caller completes ownership and workspace admission before any
-        // shared state is consulted. A concurrent restore of the same snapshot
-        // is serialized, not shared: this caller waits for the in-flight
-        // attempt, then runs its own journal-convergent restore.
-        if (previous !== undefined) {
-          await previous;
-          signal.throwIfAborted();
-        }
-        const snapshotRoot = await dependencies.ensureSnapshotRoot();
-        const snapshot = await requireReadyManagedWorktreeSnapshot(snapshotRoot, snapshotId);
-        const [initiator, target] = await Promise.all([
-          dependencies.repositoryPaths(resolved.folderPath),
-          dependencies.repositoryPaths(snapshot.repositoryPath),
-        ]);
-        // A restore may only be initiated from a checkout of the repository the
-        // snapshot belongs to — never across repositories.
-        if (initiator.commonDir !== target.commonDir) {
-          throw new Error("That snapshot belongs to a different repository.");
-        }
-        const result = await restoreManagedWorktreeSnapshot(
-          {
-            ensureWorktreeRoot: dependencies.ensureWorktreeRoot,
-            snapshotRoot: dependencies.ensureSnapshotRoot,
-            repositoryPaths: dependencies.repositoryPaths,
-            snapshotCommit: dependencies.snapshotRefCommit,
-            checkCapacity: async (root, state) => {
-              const payloadBytes = snapshot.provisionedFiles.reduce((sum, file) => sum + file.size, 0);
-              // After snapshot application, only private files remain. Do not
-              // reread checkout policy or require space on the Git volume.
-              if (state === "snapshot_applied") {
-                await dependencies.checkCreateCapacity(root, payloadBytes);
-                return;
-              }
-              const [baseBytes, snapshotBytes] = await Promise.all([
-                state === "checkout_planned"
-                  ? dependencies.checkoutBytes(snapshot.repositoryPath, snapshot.originalHead)
-                  : Promise.resolve(0),
-                dependencies.checkoutBytes(snapshot.repositoryPath, snapshot.snapshotCommit),
-              ]);
-              await dependencies.checkWorktreeAllocation(root, target.commonDir, baseBytes + snapshotBytes + payloadBytes);
-            },
-            restoreCheckout: dependencies.restoreManagedCheckout,
-            resumeCheckout: dependencies.resumeManagedCheckout,
-            applySnapshot: dependencies.applyWorktreeSnapshot,
-            managedWorktreeUsable: (repositoryPath, worktreePath, branch, gitDir, token, device, inode) =>
-              dependencies.managedWorktreeUsable({
-                repositoryPath,
-                worktreePath,
-                branch,
-                worktreeGitDir: gitDir,
-                ownershipToken: token,
-                worktreeDevice: device,
-                worktreeInode: inode,
-                createdFromHead: snapshot.originalHead,
-              }),
-            createWorkspaceId: dependencies.createWorkspaceId,
-            signal,
-          },
-          snapshotId,
-        );
-        const now = dependencies.now();
-        const workspace: Workspace = {
-          id: result.workspaceId,
-          name: displayName(resolved.workspace, snapshot.branch, requestedName),
-          folderPath: result.worktree.workspacePath,
-          permission: resolved.workspace.permission,
-          ...workspaceCapabilityFields(resolved.workspace),
-          managedWorktree: {
-            repositoryPath: result.worktree.repositoryPath,
-            worktreePath: result.worktree.path,
-            branch: snapshot.branch,
-            worktreeGitDir: result.worktree.worktreeGitDir,
-            ownershipToken: result.worktree.ownershipToken,
-            worktreeDevice: result.worktree.worktreeDevice,
-            worktreeInode: result.worktree.worktreeInode,
-            createdFromHead: result.worktree.createdFromHead,
-            provisionedFiles: result.snapshot.provisionedFiles.map((file) => file.relativePath),
-          },
-          createdAt: now,
-          updatedAt: now,
-        };
-        // Upsert by id: a crash after the save is replayed by the restore
-        // journal's stable workspaceId, so a retried restore never duplicates.
-        const saved = await dependencies.saveWorkspace(workspace);
-        await updateManagedWorktreeSnapshotState(snapshotRoot, result.snapshot, "ready");
-        // The journal stays at "complete" — it is the convergence marker a
-        // retried restore needs to return the already-saved workspace instead
-        // of attaching the recorded branch to a new path.
-        dependencies.notifyChanged();
-        return saved;
-      },
-    );
-    // The lock settles only after every earlier holder and this attempt, so an
-    // attempt refused at admission cannot let a later one overtake a running one.
-    const lock: Promise<void> = Promise.allSettled([previous, operation]).then(() => {
-      if (restoreLocks.get(snapshotId) === lock) {
-        restoreLocks.delete(snapshotId);
-      }
-    });
-    restoreLocks.set(snapshotId, lock);
-    return operation;
-  };
 
   /**
    * A managed worktree whose folder was deleted outside Aiden: put its
@@ -977,7 +891,7 @@ export function createWorkspaceWorktreeApplicationService(
     });
   };
 
-  return { create, createFromBase, discardInterruptedWorktree, remove, restore, restoreDeleted };
+  return { create, createFromBase, discardInterruptedWorktree, remove, restoreDeleted };
 }
 
 export type WorkspaceWorktreeApplicationService = ReturnType<

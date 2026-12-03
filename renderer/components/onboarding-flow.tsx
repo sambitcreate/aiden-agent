@@ -19,11 +19,6 @@ import * as React from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { LiveGuard } from "./live-guard";
 import { ProviderIcon } from "./provider-icon";
-import { ProviderEditor } from "./settings/provider-editor";
-import { CodexProviderSettings } from "./settings/codex-provider-settings";
-import { GeminiVoiceSetupDialog } from "./settings/gemini-voice-setup-dialog";
-import { HarnessRuntimeSection, useHarnessStatus } from "./settings/harness-runtime-section";
-import { ProviderModelVisibility } from "./settings/provider-model-visibility";
 import { handleRadioNavigation } from "./settings/radio-navigation";
 import { Badge, Button, Input, Text, toast } from "./ui";
 import { UsageDataNotice, UsageDataOnboardingRow } from "./usage-data";
@@ -77,6 +72,8 @@ import {
 import { availableChatModel } from "../lib/provider-chat-readiness";
 import { queryKeys, useCodexProviderStatus, useProviders, useSettings } from "../lib/queries";
 import { persistModelSelection } from "../lib/use-model-selection";
+import { seedAgentSliderForModel } from "../lib/agent-slider-seed";
+import { useLayer } from "../lib/layer-stack";
 import type {
   AppSettings,
   GeminiUsageScope,
@@ -379,6 +376,7 @@ function InlineBuiltinAuthBody({
   onRespond,
   onReviewGoogleChatAccess,
   hideMethodList = false,
+  modules,
 }: {
   provider: Provider;
   settings: ChatReadinessSettings;
@@ -388,9 +386,10 @@ function InlineBuiltinAuthBody({
   onRespond: (response: string) => void;
   onReviewGoogleChatAccess?: (trigger: HTMLButtonElement) => void;
   hideMethodList?: boolean;
+  modules: OnboardingModules;
 }) {
   const harness = isAcpHarnessProvider(provider.id);
-  const harnessState = useHarnessStatus(harness ? provider.id : undefined);
+  const harnessState = modules.useHarnessStatus(harness ? provider.id : undefined);
   const harnessStatus = harnessState.status;
   const harnessReady = !harness || harnessStatus?.runtime.status === "installed";
   const signInHint = harness ? harnessSignInHint(harnessStatus?.runtime) : undefined;
@@ -422,7 +421,7 @@ function InlineBuiltinAuthBody({
             {harnessStatus?.publisher ? `${harnessStatus.publisher}'s` : "its own"} agent on this
             computer and follows each folder&apos;s approval setting.
           </Text>
-          <HarnessRuntimeSection
+          <modules.HarnessRuntimeSection
             providerId={provider.id}
             label={provider.label}
             status={harnessStatus}
@@ -462,7 +461,7 @@ function InlineBuiltinAuthBody({
         <details className="rounded-control bg-popover p-3">
           <summary className="cursor-pointer text-small-strong">Model visibility</summary>
           <div className="mt-2">
-            <ProviderModelVisibility provider={provider} />
+            <modules.ProviderModelVisibility provider={provider} />
           </div>
         </details>
       ) : null}
@@ -650,7 +649,89 @@ function ProviderChoiceCard({
   );
 }
 
-function OnboardingDialogShell({ children }: React.PropsWithChildren) {
+type OnboardingModules = {
+  ProviderEditor: typeof import("./settings/provider-editor").ProviderEditor;
+  CodexProviderSettings: typeof import("./settings/codex-provider-settings").CodexProviderSettings;
+  GeminiVoiceSetupDialog: typeof import("./settings/gemini-voice-setup-dialog").GeminiVoiceSetupDialog;
+  HarnessRuntimeSection: typeof import("./settings/harness-runtime-section").HarnessRuntimeSection;
+  useHarnessStatus: typeof import("./settings/harness-runtime-section").useHarnessStatus;
+  ProviderModelVisibility: typeof import("./settings/provider-model-visibility").ProviderModelVisibility;
+};
+
+let onboardingModulesPromise: Promise<OnboardingModules> | null = null;
+
+function loadOnboardingModules(): Promise<OnboardingModules> {
+  onboardingModulesPromise ??= Promise.all([
+    import("./settings/provider-editor"),
+    import("./settings/codex-provider-settings"),
+    import("./settings/gemini-voice-setup-dialog"),
+    import("./settings/harness-runtime-section"),
+    import("./settings/provider-model-visibility"),
+  ])
+    .then(
+      ([
+        { ProviderEditor },
+        { CodexProviderSettings },
+        { GeminiVoiceSetupDialog },
+        { HarnessRuntimeSection, useHarnessStatus },
+        { ProviderModelVisibility },
+      ]) => ({
+        ProviderEditor,
+        CodexProviderSettings,
+        GeminiVoiceSetupDialog,
+        HarnessRuntimeSection,
+        useHarnessStatus,
+        ProviderModelVisibility,
+      }),
+    )
+    .catch((error) => {
+      onboardingModulesPromise = null;
+      throw error;
+    });
+  return onboardingModulesPromise;
+}
+
+let onboardingCheckDone = false;
+let onboardingActive = true;
+const onboardingCheckWaiters = new Set<(active: boolean) => void>();
+
+function markOnboardingCheckPending(): void {
+  onboardingCheckDone = false;
+  onboardingActive = true;
+}
+
+function settleOnboardingCheck(active: boolean): void {
+  onboardingCheckDone = true;
+  onboardingActive = active;
+  for (const resolve of onboardingCheckWaiters) resolve(active);
+  onboardingCheckWaiters.clear();
+}
+
+/**
+ * Resolves whether onboarding is actually active once the initial authoritative
+ * main-process check finishes, preventing early navigation handoffs from
+ * mistaking the fail-closed loading gate for an active onboarding flow.
+ */
+export function waitForOnboardingActiveCheck(timeoutMs = 3000): Promise<boolean> {
+  if (onboardingCheckDone) return Promise.resolve(onboardingActive);
+  return new Promise<boolean>((resolve) => {
+    const finish = (active: boolean) => {
+      clearTimeout(timer);
+      resolve(active);
+    };
+    const timer = setTimeout(() => {
+      onboardingCheckWaiters.delete(finish);
+      resolve(onboardingActive);
+    }, timeoutMs);
+    onboardingCheckWaiters.add(finish);
+  });
+}
+
+function OnboardingDialogShell({
+  children,
+  checking = false,
+}: React.PropsWithChildren<{ checking?: boolean }>) {
+  useLayer(true, "modal");
   return (
     <LiveGuard guard="you" wrap={false}>
       <DialogPrimitive.Root open>
@@ -659,6 +740,7 @@ function OnboardingDialogShell({ children }: React.PropsWithChildren) {
           <DialogPrimitive.Content
             data-slot="dialog-content"
             data-onboarding-active="true"
+            data-onboarding-checking={checking ? "true" : undefined}
             data-live-guard="you"
             onEscapeKeyDown={(event) => event.preventDefault()}
             onPointerDownOutside={(event) => event.preventDefault()}
@@ -684,6 +766,14 @@ export function OnboardingFlow({
   onOpenBotChat?(botId: string): void;
 } = {}) {
   const queryClient = useQueryClient();
+  const [onboardingModules, setOnboardingModules] = React.useState<OnboardingModules | null>(null);
+  const persistAndSeedModel = React.useCallback(
+    (providerId: string, model: string) => {
+      persistModelSelection(providerId, model);
+      void seedAgentSliderForModel(providerId, model, queryClient).catch(() => undefined);
+    },
+    [queryClient],
+  );
   const capabilities = useAppCapabilities();
   const computerNoun = localComputerNoun(capabilities.platform);
   const windowChrome = useWindowChrome();
@@ -1000,6 +1090,7 @@ export function OnboardingFlow({
     async (reopen = false) => {
       const generation = loadGenerationRef.current + 1;
       loadGenerationRef.current = generation;
+      markOnboardingCheckPending();
       setStateReady(false);
       setOnboardingLoadError(null);
       setUsageShownEnabled(false);
@@ -1028,6 +1119,7 @@ export function OnboardingFlow({
         setIndex(Math.min(reached, steps.length - 1));
         const nextOpen = shouldOpenOnboarding(snapshot.outcome);
         setOpen(nextOpen);
+        settleOnboardingCheck(nextOpen);
         setUsageNoticeEligible(!reopen && !nextOpen);
         if (snapshot.profileReady && !profileInitializedRef.current) {
           const current = await profileApi.get();
@@ -1035,6 +1127,11 @@ export function OnboardingFlow({
           profileInitializedRef.current = true;
           setName(current.name);
           queryClient.setQueryData(queryKeys.profile, current);
+        }
+        if (nextOpen) {
+          const loaded = await loadOnboardingModules();
+          if (loadGenerationRef.current !== generation) return;
+          setOnboardingModules(loaded);
         }
         setStateReady(true);
         if (reopen) clearLegacyOnboardingCompletion();
@@ -1044,6 +1141,7 @@ export function OnboardingFlow({
           error instanceof Error ? error.message : "Aiden couldn't load onboarding progress.",
         );
         setOpen(true);
+        settleOnboardingCheck(true);
       }
     },
     [queryClient, syncOnboardingSettingsCache],
@@ -1053,7 +1151,10 @@ export function OnboardingFlow({
     void loadOnboarding();
     const reopen = () => void loadOnboarding(true);
     window.addEventListener("aiden:show-onboarding", reopen);
-    return () => window.removeEventListener("aiden:show-onboarding", reopen);
+    return () => {
+      loadGenerationRef.current += 1;
+      window.removeEventListener("aiden:show-onboarding", reopen);
+    };
   }, [loadOnboarding]);
 
   React.useEffect(() => {
@@ -1277,7 +1378,7 @@ export function OnboardingFlow({
             "This connection has no available chat model. Check model visibility and chat access in Settings → Providers.",
           );
         }
-        persistModelSelection(provider.id, model);
+        persistAndSeedModel(provider.id, model);
         await completeProviderStep(provider.id);
       } catch (cause) {
         setProviderError(
@@ -1423,7 +1524,7 @@ export function OnboardingFlow({
                 );
                 return;
               }
-              persistModelSelection(refreshed.id, model);
+              persistAndSeedModel(refreshed.id, model);
               const snapshot = await appApi.setOnboardingProgress("provider", refreshed.id);
               if (!mountedRef.current || providerSelectionGenerationRef.current !== selectionGen) {
                 return;
@@ -1560,7 +1661,7 @@ export function OnboardingFlow({
             "This connection has no available chat model. Check model visibility and chat access in Settings → Providers.",
           );
         }
-        persistModelSelection(saved.id, model);
+        persistAndSeedModel(saved.id, model);
         setValidatedHosted({ choice: hostedChoice, provider: saved });
         setProviderSkipped(false);
         const snapshot = await appApi.setOnboardingProgress("provider", saved.id);
@@ -1741,7 +1842,7 @@ export function OnboardingFlow({
             );
             return;
           }
-          persistModelSelection(selectedBuiltinProvider.id, model);
+          persistAndSeedModel(selectedBuiltinProvider.id, model);
           await completeProviderStep(selectedBuiltinProvider.id);
         } catch (error) {
           setProviderError(
@@ -1767,7 +1868,7 @@ export function OnboardingFlow({
         savingRef.current = true;
         setSaving(true);
         try {
-          persistModelSelection(chatGptSelection.providerId, chatGptSelection.model);
+          persistAndSeedModel(chatGptSelection.providerId, chatGptSelection.model);
           await completeProviderStep(chatGptSelection.providerId);
         } catch (error) {
           setProviderError(
@@ -1793,7 +1894,7 @@ export function OnboardingFlow({
               );
               return;
             }
-            persistModelSelection(savedCustomProvider.id, model);
+            persistAndSeedModel(savedCustomProvider.id, model);
             await completeProviderStep(savedCustomProvider.id);
           } catch (error) {
             setProviderError(
@@ -1882,7 +1983,7 @@ export function OnboardingFlow({
             );
             return;
           }
-          persistModelSelection(saved.id, model);
+          persistAndSeedModel(saved.id, model);
           await completeProviderStep(saved.id);
           toast.success(`${saved.label} added.`);
         }
@@ -1943,6 +2044,7 @@ export function OnboardingFlow({
       markOnboardingComplete();
       clearLegacyOnboardingCompletion();
       setOpen(false);
+      settleOnboardingCheck(false);
       focusRegionWhenShown("composer");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Aiden couldn't finish onboarding.");
@@ -2140,7 +2242,7 @@ export function OnboardingFlow({
             : "Continue";
 
   return (
-    <OnboardingDialogShell>
+    <OnboardingDialogShell checking={!stateReady && !onboardingLoadError}>
       <section
         aria-busy={saving || undefined}
         aria-label="Set up Aiden"
@@ -2307,7 +2409,7 @@ export function OnboardingFlow({
                 </div>
               ) : null}
 
-              {stateReady && step === "provider" ? (
+              {stateReady && step === "provider" && onboardingModules ? (
                 <div className="space-y-3">
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-start justify-between gap-2">
@@ -2494,6 +2596,7 @@ export function OnboardingFlow({
                           />
                           {openAiLoginProvider && inlineAuth.providerId === openAiLoginProvider.id ? (
                             <InlineBuiltinAuthBody
+                              modules={onboardingModules}
                               provider={openAiLoginProvider}
                               settings={effectiveSettings}
                               authState={inlineAuth}
@@ -2506,7 +2609,7 @@ export function OnboardingFlow({
                             />
                           ) : null}
                           <div className="border-t border-separator pt-2.5">
-                            <CodexProviderSettings layer="onboarding" compact />
+                            <onboardingModules.CodexProviderSettings layer="onboarding" compact />
                           </div>
                           {codexProvider && !availableChatModel(codexProvider, effectiveSettings) ? (
                             <details className="rounded-control bg-popover p-2.5">
@@ -2514,7 +2617,7 @@ export function OnboardingFlow({
                                 Advanced model visibility
                               </summary>
                               <div className="mt-2">
-                                <ProviderModelVisibility provider={codexProvider} />
+                                <onboardingModules.ProviderModelVisibility provider={codexProvider} />
                               </div>
                             </details>
                           ) : null}
@@ -2548,6 +2651,7 @@ export function OnboardingFlow({
                           }
                         >
                           <InlineBuiltinAuthBody
+                            modules={onboardingModules}
                             provider={antigravityProvider}
                             settings={effectiveSettings}
                             authState={inlineAuth}
@@ -2629,6 +2733,7 @@ export function OnboardingFlow({
                           }
                         >
                           <InlineBuiltinAuthBody
+                            modules={onboardingModules}
                             provider={googleProvider}
                             settings={effectiveSettings}
                             authState={inlineAuth}
@@ -2667,6 +2772,7 @@ export function OnboardingFlow({
                           }
                         >
                           <InlineBuiltinAuthBody
+                            modules={onboardingModules}
                             provider={openRouterProvider}
                             settings={effectiveSettings}
                             authState={inlineAuth}
@@ -2904,6 +3010,8 @@ export function OnboardingFlow({
                                   }
                                 >
                                   <InlineBuiltinAuthBody
+                                    modules={onboardingModules}
+                              modules={onboardingModules}
                                     provider={provider}
                                     settings={effectiveSettings}
                                     authState={inlineAuth}
@@ -3155,8 +3263,8 @@ export function OnboardingFlow({
         </main>
       </section>
 
-      {customProvider ? (
-        <ProviderEditor
+      {onboardingModules && customProvider ? (
+        <onboardingModules.ProviderEditor
           provider={customProvider}
           returnFocus={returnFocus}
           open
@@ -3177,14 +3285,14 @@ export function OnboardingFlow({
               );
             }
             setSavedCustomProvider(ready);
-            persistModelSelection(ready.id, model);
+            persistAndSeedModel(ready.id, model);
             await completeProviderStep(ready.id);
           }}
         />
       ) : null}
 
-      {googleScope ? (
-        <GeminiVoiceSetupDialog
+      {onboardingModules && googleScope ? (
+        <onboardingModules.GeminiVoiceSetupDialog
           open
           layer="onboarding"
           activatesVoice={false}
@@ -3216,7 +3324,7 @@ export function OnboardingFlow({
                     "This connection has no available chat model. Check model visibility in Settings → Providers.",
                   );
                 }
-                persistModelSelection(google.id, model);
+                persistAndSeedModel(google.id, model);
                 await completeProviderStep(google.id);
               }
               setGoogleScope(null);

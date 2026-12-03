@@ -6,7 +6,15 @@ import {
   type McpTransportSendOptions,
 } from "@earendil-works/pi-mcp";
 import { mcpToolSendGuard } from "./mcp-client.js";
-import { adaptOAuthProvider, type OAuthClientProvider } from "@earendil-works/pi-mcp/oauth";
+import {
+  adaptOAuthProvider,
+  authorizeMcp,
+  McpOAuthAuthorizationRequiredError,
+  OAuthInsecureEndpointError,
+  parseWwwAuthenticate,
+  type OAuthClientProvider,
+} from "@earendil-works/pi-mcp/oauth";
+import { parseMcpOAuthEndpointUrl } from "../../renderer/shared/mcp-oauth-config.js";
 import { createMcpFetchPolicy, MAX_MCP_RESPONSE_BYTES, type McpFetchPolicyOptions } from "./mcp-fetch-policy.js";
 
 /**
@@ -20,19 +28,148 @@ export type McpRemoteOAuthProvider = OAuthClientProvider & {
   observeRefreshFailure?: (cause: Error) => void;
   /** Replace an error the OAuth recovery after a 401 ended with (for example a transient refresh failure). */
   mapAuthorizationError?: (error: unknown) => unknown;
+  /**
+   * When the tokens the last `tokens()` call returned should be refreshed
+   * before they are sent (ms since the epoch), or undefined to send them
+   * until the server rejects them.
+   */
+  tokenRefreshDueAt?: () => number | undefined;
+  /**
+   * Hold the refresh lock of the stored grant (shared with other clients and,
+   * in the CLI, other processes) from re-reading its tokens to saving new ones.
+   */
+  withRefreshLock?: <T>(operation: () => Promise<T>) => Promise<T>;
 };
 
-function adaptRemoteOAuthProvider(provider: McpRemoteOAuthProvider): AuthProvider {
+/** A refresh that needs the user (sign-in) rather than a later retry. */
+function needsSignIn(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "mcp-oauth-sign-in-required";
+}
+
+function isFatalOAuthEndpointError(error: unknown): boolean {
+  return error instanceof OAuthInsecureEndpointError ||
+    (error instanceof Error && /^OAuth (?:endpoint|metadata) URL /u.test(error.message));
+}
+
+function sanitizedEndpointText(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    parsed.username = "";
+    parsed.password = "";
+    parsed.hash = "";
+    return parsed.href;
+  } catch {
+    return "[invalid resource_metadata URL]";
+  }
+}
+
+type RefreshOptions = Partial<Pick<Parameters<typeof authorizeMcp>[1], "serverUrl" | "fetch" | "resourceMetadataUrl" | "scope">>;
+
+function challengeField(header: string | null, name: string): string | undefined {
+  if (!header) return undefined;
+  const scheme = header.trimStart().split(/\s+/u, 1)[0]?.toLowerCase();
+  if (scheme !== "bearer" && scheme !== "dpop") return undefined;
+  const match = new RegExp(`(?:^|[\\s,])${name}=(?:"([^"]*)"|([^\\s,]+))`, "iu").exec(header);
+  return match?.[1] || match?.[2] || undefined;
+}
+
+function validateChallengeResourceMetadata(header: string | null, serverUrl: string | URL): URL | undefined {
+  const challenge = parseWwwAuthenticate(header);
+  const rawResourceMetadata = challengeField(header, "resource_metadata");
+  try {
+    if (rawResourceMetadata !== undefined) {
+      parseMcpOAuthEndpointUrl(rawResourceMetadata, serverUrl);
+    }
+    if (challenge.resourceMetadataUrl !== undefined) {
+      parseMcpOAuthEndpointUrl(challenge.resourceMetadataUrl.href, serverUrl);
+    }
+  } catch (cause) {
+    const target = challenge.resourceMetadataUrl?.href ?? rawResourceMetadata ?? "";
+    const error = new OAuthInsecureEndpointError(sanitizedEndpointText(target));
+    Object.defineProperty(error, "cause", { value: cause, configurable: true, writable: true });
+    throw error;
+  }
+  return challenge.resourceMetadataUrl;
+}
+
+function adaptRemoteOAuthProvider(
+  provider: McpRemoteOAuthProvider,
+  service: { serverUrl: URL; fetch: typeof globalThis.fetch },
+): AuthProvider {
   const adapted = adaptOAuthProvider(provider);
-  if (!provider.mapAuthorizationError || !adapted.onUnauthorized) return adapted;
-  const onUnauthorized = adapted.onUnauthorized.bind(adapted);
+  const mapError = (error: unknown) => provider.mapAuthorizationError ? provider.mapAuthorizationError(error) : error;
+  if (!provider.withRefreshLock) {
+    if (!adapted.onUnauthorized) return adapted;
+    const onUnauthorized = adapted.onUnauthorized.bind(adapted);
+    return {
+      token: () => adapted.token(),
+      onUnauthorized: async (context) => {
+        try {
+          validateChallengeResourceMetadata(context.response.headers.get("www-authenticate"), context.serverUrl ?? service.serverUrl);
+          await onUnauthorized(context);
+        } catch (error) {
+          throw mapError(error);
+        }
+      },
+    };
+  }
+  let refreshing: Promise<void> | undefined;
+  /** The token an early refresh failed for transiently; it is sent until a 401. */
+  let earlyRefreshFailedFor: string | undefined;
+  /**
+   * Replace `staleToken`, the access token that expired or was rejected.
+   * Requests on this transport share one refresh; other clients of the same
+   * grant wait on the lock, then find the tokens its holder saved and use them.
+   */
+  const refresh = (staleToken: string | undefined, options: RefreshOptions = {}) => {
+    refreshing ??= provider.withRefreshLock!(async (): Promise<void> => {
+      const current = (await provider.tokens())?.access_token;
+      if (current !== undefined && current !== staleToken) return;
+      const result = await authorizeMcp(provider, {
+        ...options,
+        serverUrl: options.serverUrl ?? service.serverUrl,
+        fetch: options.fetch ?? service.fetch,
+      });
+      if (result === "REDIRECT") throw new McpOAuthAuthorizationRequiredError();
+    }).finally(() => {
+      refreshing = undefined;
+    });
+    return refreshing;
+  };
   return {
-    token: () => adapted.token(),
-    onUnauthorized: async (context) => {
+    token: async () => {
+      await refreshing?.catch(() => undefined);
+      const current = (await provider.tokens())?.access_token;
+      const dueAt = provider.tokenRefreshDueAt?.();
+      if (current === undefined || dueAt === undefined || dueAt > Date.now() || current === earlyRefreshFailedFor) return current;
       try {
-        await onUnauthorized(context);
+        await refresh(current);
       } catch (error) {
-        throw provider.mapAuthorizationError!(error);
+        // The grant is gone (invalid_grant, a dead client) or the endpoint is unsafe: fail closed.
+        if (needsSignIn(error) || isFatalOAuthEndpointError(error)) throw error;
+        // A transient failure: the token is still valid for a moment, so send
+        // it and let a 401 decide what happens next, without retrying the
+        // refresh on every request meanwhile.
+        earlyRefreshFailedFor = current;
+        return current;
+      }
+      return (await provider.tokens())?.access_token;
+    },
+    onUnauthorized: async (context) => {
+      const header = context.response.headers.get("www-authenticate");
+      const challenge = parseWwwAuthenticate(header);
+      try {
+        const resourceMetadataUrl = validateChallengeResourceMetadata(header, context.serverUrl ?? service.serverUrl);
+        // A step-up for more scope keeps the tokens; Pi's recovery handles it.
+        if (challenge.error === "insufficient_scope") return await adapted.onUnauthorized!(context);
+        await refresh(context.token, {
+          serverUrl: context.serverUrl,
+          resourceMetadataUrl,
+          scope: challenge.scope,
+          fetch: context.fetch,
+        });
+      } catch (error) {
+        throw mapError(error);
       }
     },
   };
@@ -71,7 +208,9 @@ export function createMcpRemoteFetch(options: McpRemoteFetchOptions): typeof glo
       if (transientStatus(response.status)) provider.observeRefreshFailure?.(new Error(`the token endpoint answered HTTP ${response.status}`));
       return response;
     } catch (error) {
-      provider.observeRefreshFailure?.(error instanceof Error ? error : new Error(String(error)));
+      if (!(error instanceof OAuthInsecureEndpointError)) {
+        provider.observeRefreshFailure?.(error instanceof Error ? error : new Error(String(error)));
+      }
       throw error;
     }
   };
@@ -141,34 +280,39 @@ class AidenStreamableHttpTransport extends StreamableHttpTransport {
  * children. With an OAuth provider, a 401 refreshes the stored tokens once
  * (concurrent 401s on this transport share one refresh; the fetch policy
  * coalesces identical refreshes process-wide) and a request whose sender gave
- * up meanwhile is never re-sent.
+ * up meanwhile is never re-sent. A provider with a refresh lock also refreshes
+ * a token about to expire before sending it, and a client that waited on the
+ * lock uses the tokens the holder saved instead of refreshing again.
  */
 export function createMcpRemoteTransport(
-  options: McpRemoteFetchOptions & { onTerminalFailure?: () => void; wrapFetch?: (send: typeof globalThis.fetch) => typeof globalThis.fetch },
+  options: McpRemoteFetchOptions & { onTerminalFailure?: () => void },
 ): StreamableHttpTransport {
   const lifetime = new AbortController();
   const toolSends = new Map<string | number, () => void>();
-  const fetchImpl = options.fetch ?? globalThis.fetch;
   const serviceUrl = new URL(options.serviceUrl).href;
-  const send: typeof globalThis.fetch = (input, init) => {
-    // Only the matching service RPC carries tool authority. The same client
-    // can concurrently send OAuth, SSE, cancellation and other tool requests.
-    if (toolSends.size && init?.method === "POST" && typeof init.body === "string" &&
-        String(input) === serviceUrl && new Headers(init.headers).get("content-type") === "application/json") {
-      const rpc = JSON.parse(init.body);
-      if (rpc?.method === "tools/call") toolSends.get(rpc.id)?.();
-    }
-    return fetchImpl(input, init);
-  };
   const fetch = createMcpRemoteFetch({
     ...options,
-    fetch: options.wrapFetch ? options.wrapFetch(send) : send,
+    wrapFetch: (base) => {
+      const send: typeof globalThis.fetch = (input, init) => {
+        // Only the matching service RPC carries tool authority. The same client
+        // can concurrently send OAuth, SSE, cancellation and other tool requests.
+        if (toolSends.size && init?.method === "POST" && typeof init.body === "string" &&
+            String(input) === serviceUrl && new Headers(init.headers).get("content-type") === "application/json") {
+          const rpc = JSON.parse(init.body);
+          if (rpc?.method === "tools/call") toolSends.get(rpc.id)?.();
+        }
+        return base(input, init);
+      };
+      return options.wrapFetch ? options.wrapFetch(send) : send;
+    },
     signal: options.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal,
   });
   return new AidenStreamableHttpTransport({
     url: options.serviceUrl,
     fetch,
     maxMessageBytes: MAX_MCP_RESPONSE_BYTES,
-    ...(options.authProvider ? { authProvider: adaptRemoteOAuthProvider(options.authProvider) } : {}),
+    ...(options.authProvider
+      ? { authProvider: adaptRemoteOAuthProvider(options.authProvider, { serverUrl: new URL(options.serviceUrl), fetch }) }
+      : {}),
   }, lifetime, toolSends, options.onTerminalFailure);
 }

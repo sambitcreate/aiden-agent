@@ -36,6 +36,10 @@ import {
 import { cn } from "../lib/ui-utils";
 import { dialogEnterTarget, shouldSubmitDialogOnEnter } from "../lib/dialog-enter";
 import { useCommandHandler, useShortcutBinding, useShortcutLabel } from "../lib/command-system";
+import { isComposingKey, isEscapeKey } from "../lib/dismiss-key";
+import { hasOpenLayer, isOverlayLayer, useLayer, type LayerKind } from "../lib/layer-stack";
+import { returnFocus as restoreFocus } from "../lib/focus-return";
+import { useResizeHandle } from "../lib/use-resize-handle";
 import {
   compactSidebarAutoFocusIntent,
   type CompactSidebarAutoFocusIntent,
@@ -55,9 +59,16 @@ export { toast };
 export function Toaster(props: React.ComponentProps<typeof SonnerToaster>) {
   return <SonnerToaster position="top-center" offset={52} richColors {...props} />;
 }
-export const TooltipProvider = TooltipPrimitive.Provider;
+/**
+ * Tooltips open after 300 ms of hover. For 400 ms after one closes the next
+ * opens at once, so moving along a row of icon buttons reads each label.
+ */
+export function TooltipProvider(props: React.ComponentProps<typeof TooltipPrimitive.Provider>) {
+  return <TooltipPrimitive.Provider delayDuration={300} skipDelayDuration={400} {...props} />;
+}
 
 type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
+  ref?: React.Ref<HTMLButtonElement>;
   variant?:
     | "filled"
     | "muted"
@@ -74,19 +85,17 @@ type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
   pressFeedback?: boolean;
 };
 
-export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  {
-    className,
-    variant = "filled",
-    size = "medium",
-    iconOnly,
-    asChild,
-    pressFeedback = false,
-    type = "button",
-    ...props
-  },
+export function Button({
+  className,
+  variant = "filled",
+  size = "medium",
+  iconOnly,
+  asChild,
+  pressFeedback = false,
+  type = "button",
   ref,
-) {
+  ...props
+}: ButtonProps) {
   const Component = asChild ? Slot.Root : "button";
   return (
     <Component
@@ -128,12 +137,13 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function 
       {...props}
     />
   );
-});
+}
 
-export const Input = React.forwardRef<
-  HTMLInputElement,
-  React.InputHTMLAttributes<HTMLInputElement>
->(function Input({ className, ...props }, ref) {
+export function Input({
+  className,
+  ref,
+  ...props
+}: React.InputHTMLAttributes<HTMLInputElement> & { ref?: React.Ref<HTMLInputElement> }) {
   return (
     <input
       ref={ref}
@@ -144,16 +154,14 @@ export const Input = React.forwardRef<
       {...props}
     />
   );
-});
+}
 
 type TextareaProps = React.TextareaHTMLAttributes<HTMLTextAreaElement> & {
+  ref?: React.Ref<HTMLTextAreaElement>;
   density?: "default" | "compact";
 };
 
-export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(function Textarea(
-  { className, density = "default", ...props },
-  ref,
-) {
+export function Textarea({ className, density = "default", ref, ...props }: TextareaProps) {
   return (
     <textarea
       ref={ref}
@@ -165,7 +173,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(fun
       {...props}
     />
   );
-});
+}
 
 type TextProps = React.HTMLAttributes<HTMLElement> & {
   ref?: React.Ref<HTMLElement>;
@@ -314,10 +322,12 @@ export function Status({
   );
 }
 
-export const Separator = React.forwardRef<
-  React.ElementRef<typeof SeparatorPrimitive.Root>,
-  React.ComponentPropsWithoutRef<typeof SeparatorPrimitive.Root>
->(function Separator({ className, orientation = "horizontal", ...props }, ref) {
+export function Separator({
+  className,
+  orientation = "horizontal",
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof SeparatorPrimitive.Root>) {
   return (
     <SeparatorPrimitive.Root
       ref={ref}
@@ -330,12 +340,13 @@ export const Separator = React.forwardRef<
       {...props}
     />
   );
-});
+}
 
-export const Label = React.forwardRef<
-  React.ElementRef<typeof LabelPrimitive.Root>,
-  React.ComponentPropsWithoutRef<typeof LabelPrimitive.Root>
->(function Label({ className, ...props }, ref) {
+export function Label({
+  className,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof LabelPrimitive.Root>) {
   return (
     <LabelPrimitive.Root
       ref={ref}
@@ -343,7 +354,7 @@ export const Label = React.forwardRef<
       {...props}
     />
   );
-});
+}
 
 export function FieldSet({
   title,
@@ -478,18 +489,14 @@ export function SettingsDisclosure({
   );
 }
 
-export const FieldGroup = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-  <div className={className} {...props} />
-);
-export const FieldContent = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-  <div className={className} {...props} />
-);
 export const FieldLabel = Label;
 
 const SplitContext = React.createContext<{
   collapsed: boolean;
   /** The width the sidebar takes from the content: 0 while collapsed or overlaid. */
   reservedWidth: number;
+  /** True on a narrow window, where the open sidebar slides over the content. */
+  overlaid: boolean;
   toggle: () => void;
   setCollapsed: (collapsed: boolean) => void;
   leadingAnchor: HTMLDivElement | null;
@@ -505,11 +512,6 @@ export function useSplitViewCollapsedHeaderInset(): number | undefined {
   return React.useContext(SplitContext)?.collapsed === true ? collapsedHeaderInset(chrome) : undefined;
 }
 
-/** Whether the leading sidebar is collapsed, for full-height chrome that must clear the window controls. */
-export function useSplitViewCollapsed(): boolean {
-  return React.useContext(SplitContext)?.collapsed === true;
-}
-
 /**
  * The leading sidebar's collapsed state and a setter that persists like the
  * toggle does, for layouts that collapse it for room. Null outside a SplitView.
@@ -518,13 +520,20 @@ export function useSplitViewSidebar(): {
   collapsed: boolean;
   /** The width the sidebar takes from the content: 0 while collapsed or overlaid. */
   reservedWidth: number;
+  /** True on a narrow window, where the open sidebar slides over the content. */
+  overlaid: boolean;
   setCollapsed: (collapsed: boolean) => void;
 } | null {
   const context = React.useContext(SplitContext);
   return React.useMemo(
     () =>
       context
-        ? { collapsed: context.collapsed, reservedWidth: context.reservedWidth, setCollapsed: context.setCollapsed }
+        ? {
+            collapsed: context.collapsed,
+            reservedWidth: context.reservedWidth,
+            overlaid: context.overlaid,
+            setCollapsed: context.setCollapsed,
+          }
         : null,
     [context],
   );
@@ -610,54 +619,29 @@ function SplitViewRoot({
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  const beginResize = React.useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
-      if (collapsed) return;
-      event.preventDefault();
-      const startX = event.clientX;
-      const startWidth = width;
-      document.body.style.cursor = "col-resize";
-      document.body.style.userSelect = "none";
-      const move = (moveEvent: PointerEvent) => {
-        setWidth(
-          Math.min(limits.max, Math.max(limits.min, startWidth + moveEvent.clientX - startX)),
-        );
-      };
-      const finish = (upEvent: PointerEvent) => {
-        const next = Math.min(
-          limits.max,
-          Math.max(limits.min, startWidth + upEvent.clientX - startX),
-        );
-        setWidth(next);
-        localStorage.setItem(widthKey, String(Math.round(next)));
-        document.body.style.removeProperty("cursor");
-        document.body.style.removeProperty("user-select");
-        window.removeEventListener("pointermove", move);
-        window.removeEventListener("pointerup", finish);
-      };
-      window.addEventListener("pointermove", move);
-      window.addEventListener("pointerup", finish);
+  const commitWidth = (next: number) => {
+    setWidth(next);
+    localStorage.setItem(widthKey, String(Math.round(next)));
+  };
+  // The sidebar is before the divider, so moving it toward the end widens the sidebar.
+  const resizeHandle = useResizeHandle({
+    orientation: "vertical",
+    panel: "start",
+    value: width,
+    min: limits.min,
+    max: limits.max,
+    disabled: collapsed || compact || contentModalOpen,
+    onResize: setWidth,
+    onCommit: commitWidth,
+    onToggleCollapse: () => {
+      // The divider hides with the sidebar, so focus moves to the toggle that brings it back.
+      const divider = document.activeElement;
+      toggle();
+      requestAnimationFrame(() =>
+        restoreFocus([() => leadingAnchor?.querySelector<HTMLElement>("[data-sidebar-toggle]")], { closing: divider }),
+      );
     },
-    [collapsed, limits.max, limits.min, width, widthKey],
-  );
-
-  const resizeWithKeyboard = React.useCallback(
-    (event: React.KeyboardEvent<HTMLDivElement>) => {
-      const increment = event.shiftKey ? 40 : 16;
-      let next = width;
-      if (event.key === "ArrowLeft") next = width - increment;
-      else if (event.key === "ArrowRight") next = width + increment;
-      else if (event.key === "Home") next = limits.min;
-      else if (event.key === "End") next = limits.max;
-      else return;
-
-      event.preventDefault();
-      next = Math.min(limits.max, Math.max(limits.min, next));
-      setWidth(next);
-      localStorage.setItem(widthKey, String(Math.round(next)));
-    },
-    [limits.max, limits.min, width, widthKey],
-  );
+  });
 
   const compactOpen = compact && !collapsed && !contentModalOpen;
   const renderedSidebarWidth = collapsed
@@ -666,6 +650,14 @@ function SplitViewRoot({
       ? Math.min(width, viewportWidth - 56)
       : width;
   const reservedSidebarWidth = !compact && !collapsed ? width : 0;
+
+  const compactLayer = useLayer(compactOpen, "sheet", {
+    onEscape: (event) => {
+      event.preventDefault();
+      localStorage.setItem(collapseKey, "1");
+      setCollapsed(true);
+    },
+  });
 
   React.useEffect(() => {
     if (!compactOpen) return;
@@ -681,19 +673,12 @@ function SplitViewRoot({
     const frame =
       compactSidebarFocusIntentRef.current === "first-control"
         ? requestAnimationFrame(() => {
-            if (!leadingAnchor?.contains(previousFocus)) getFocusable()[0]?.focus();
+            // A dialog that was already open keeps focus when the window narrows.
+            if (compactLayer.isTop() && !leadingAnchor?.contains(previousFocus)) getFocusable()[0]?.focus();
           })
         : null;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      if (document.querySelector('[data-slot="dialog-content"][data-state="open"]')) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        localStorage.setItem(collapseKey, "1");
-        setCollapsed(true);
-        return;
-      }
-      if (event.key !== "Tab") return;
+      if (event.defaultPrevented || event.key !== "Tab" || !compactLayer.isTop()) return;
       const focusable = getFocusable();
       if (focusable.length === 0) return;
       const first = focusable[0];
@@ -714,21 +699,22 @@ function SplitViewRoot({
     return () => {
       if (frame !== null) cancelAnimationFrame(frame);
       document.removeEventListener("keydown", onKeyDown);
-      if (!contentModalOpenRef.current && previousFocus?.isConnected)
-        requestAnimationFrame(() => previousFocus.focus());
+      if (!contentModalOpenRef.current && !hasOpenLayer(isOverlayLayer) && previousFocus)
+        requestAnimationFrame(() => restoreFocus([previousFocus], { closing: sidebarRef.current }));
     };
-  }, [collapseKey, compactOpen, leadingAnchor]);
+  }, [compactLayer, compactOpen, leadingAnchor]);
 
   const chrome = useWindowChrome();
   const splitContext = React.useMemo(
     () => ({
       collapsed,
       reservedWidth: reservedSidebarWidth,
+      overlaid: compact,
       toggle,
       setCollapsed: setPersistedCollapsed,
       leadingAnchor,
     }),
-    [collapsed, reservedSidebarWidth, toggle, setPersistedCollapsed, leadingAnchor],
+    [collapsed, reservedSidebarWidth, compact, toggle, setPersistedCollapsed, leadingAnchor],
   );
 
   return (
@@ -773,17 +759,10 @@ function SplitViewRoot({
           style={{ width: reservedSidebarWidth }}
         />
         <div
-          role="separator"
-          aria-orientation="vertical"
+          {...resizeHandle}
           aria-label="Resize sidebar"
-          aria-valuemin={limits.min}
-          aria-valuemax={limits.max}
-          aria-valuenow={Math.round(width)}
-          tabIndex={collapsed || compact || contentModalOpen ? -1 : 0}
-          onPointerDown={beginResize}
-          onKeyDown={resizeWithKeyboard}
           className={cn(
-            "relative z-20 -mx-[3px] w-[7px] shrink-0 cursor-col-resize outline-none before:absolute before:inset-y-0 before:left-[3px] before:w-px before:bg-separator hover:before:bg-primary/20 focus-visible:before:w-0.5 focus-visible:before:bg-accent",
+            "relative z-20 -mx-[3px] w-[7px] shrink-0 cursor-col-resize outline-none before:absolute before:inset-y-0 before:left-[3px] before:w-px before:bg-separator hover:before:bg-primary/20 focus-visible:before:w-0.5 focus-visible:before:bg-focus-ring",
             (collapsed || compact || contentModalOpen) && "pointer-events-none opacity-0",
           )}
         />
@@ -858,6 +837,7 @@ function SidebarToggle({ children }: { children?: React.ReactNode }) {
         size="small"
         variant="bar"
         onClick={context.toggle}
+        data-sidebar-toggle
         aria-label={context.collapsed ? "Show sidebar" : "Hide sidebar"}
         aria-keyshortcuts={ariaKeyShortcut(shortcutBinding)}
         aria-pressed={!context.collapsed}
@@ -947,7 +927,7 @@ export function Sidebar({
               value={searchValue}
               onChange={(event) => onSearchChange?.(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Escape" && searchValue) {
+                if (isEscapeKey(event) && searchValue) {
                   event.preventDefault();
                   event.stopPropagation();
                   onSearchChange?.("");
@@ -1120,7 +1100,8 @@ export function ScrollArea({
   scrollRestorationId,
   focusRegion,
   overlay,
-  bodyHidden = false,
+  bodyHidden: bodyHiddenProp = false,
+  bodyReplacement,
   className,
   children,
 }: React.PropsWithChildren<{
@@ -1130,6 +1111,13 @@ export function ScrollArea({
    * stacked layout showing the canvas in the chat's place.
    */
   bodyHidden?: boolean;
+  /**
+   * Shown below the toolbar in place of the body and footer, such as a
+   * helper's chat filling the main pane. The body and footer stay mounted but
+   * hidden from sight, focus and assistive tech, so closing it returns to the
+   * same scroll position and composer draft.
+   */
+  bodyReplacement?: React.ReactNode;
   /**
    * Marks the scrollport as the conversation F6 moves to, so arrow keys and
    * Page Up/Down scroll it once it has focus.
@@ -1172,6 +1160,8 @@ export function ScrollArea({
   scrollContentBottomOffset?: number;
   className?: string;
 }>) {
+  const replaced = bodyReplacement !== undefined && bodyReplacement !== null && bodyReplacement !== false;
+  const bodyHidden = bodyHiddenProp || replaced;
   const viewport = React.useRef<HTMLDivElement>(null);
   const content = React.useRef<HTMLDivElement>(null);
   const toolbarRef = React.useRef<HTMLDivElement>(null);
@@ -1516,119 +1506,131 @@ export function ScrollArea({
         inert={bodyHidden}
         aria-hidden={bodyHidden || undefined}
       >
-        <div
-          ref={viewport}
-          data-scroll-restoration-id={scrollRestorationId}
-          data-scroll-top={atTop}
-          data-scroll-bottom={atScrollEnd}
-          data-follow={autoScrollToBottom ? following : undefined}
-          {...(focusRegion
-            ? {
-                "data-focus-region": focusRegion,
-                "data-focus-region-entry": "",
-                role: "region",
-                "aria-label": "Conversation",
-                tabIndex: -1,
-              }
-            : {})}
-          className={cn(
-            "scroll-edge-mask relative z-0 h-full w-full overflow-y-auto overscroll-contain",
-            focusRegion && "conversation-scrollport",
-          )}
-          style={{
-            paddingTop: toolbarHeight,
-            paddingBottom: footerHeight + Math.max(0, scrollContentBottomOffset),
-            // While following, the latch owns the bottom edge; browser scroll
-            // anchoring would fight it by holding a mid-transcript node still.
-            // A reader who has scrolled away keeps anchoring, so content changing
-            // above their place does not shift what they are reading.
-            overflowAnchor: autoScrollToBottom && following ? "none" : undefined,
-          }}
-          onScroll={(event) => {
-            const element = event.currentTarget;
-            const sample = { top: element.scrollTop, height: element.scrollHeight, viewport: element.clientHeight };
-            const previous = scrollSampleRef.current;
-            const clamped = previous !== null &&
-              (sample.height < previous.height || sample.viewport !== previous.viewport);
-            // Sandboxed frame input cannot reach our wheel/touch listeners. Its
-            // chained host scroll can still reveal the reader moving upward.
-            // Fractional upward movement adds up across events, including across
-            // a streaming snap; a downward move or a jump starts over.
-            if (!previous || clamped || followRef.current.jumpPending || sample.top > previous.top) {
-              upwardDriftRef.current = 0;
-            } else {
-              upwardDriftRef.current += previous.top - sample.top;
-            }
-            const movedUp = upwardDriftRef.current > 1;
-            if (movedUp) upwardDriftRef.current = 0;
-            scrollSampleRef.current = sample;
-            if (autoScrollRef.current && movedUp && !followRef.current.jumpPending && !followRef.current.scrollbarHeld) {
-              dispatchFollow({ type: "userIntent", intent: "drag", at: performance.now(), canScrollUp: true });
-            }
-            dispatchFollow({
-              type: clamped ? "contentResize" : "settle",
-              distance: measureDistance(element),
-              scrollTop: element.scrollTop,
-            });
-          }}
-        >
-          <div ref={content} data-scroll-content className="min-h-full">
-            {children}
-          </div>
-        </div>
-        {focusRegion ? (
-          // The conversation's keyboard focus ring, drawn below the overlaid toolbar.
-          <div aria-hidden className="conversation-focus-ring pointer-events-none absolute inset-x-0 bottom-0 z-20" style={{ top: toolbarHeight }} />
-        ) : null}
-        {overlay ? (
+        <SurfaceCovered covered={bodyHidden}>
           <div
-            className="pointer-events-none absolute inset-x-0 z-30 flex justify-end px-4"
-            style={{ top: toolbarHeight + 8 }}
-          >
-            <div className="pointer-events-auto">{overlay}</div>
-          </div>
-        ) : null}
-        {showScrollToBottomButton && offerJump ? (
-          // The button floats over the scrollport like the footer, but is centred
-          // on the same chat column as the composer, so it follows the column
-          // when Quick View insets it (and through that transition) and when a
-          // classic scrollbar takes a gutter.
-          <div
-            className="pointer-events-none absolute inset-x-0 bottom-0 z-20"
-            style={alignFooterToScrollContent ? { insetInlineEnd: scrollbarGutter } : undefined}
-          >
-            <div className="aiden-dock-inset chat-content-column relative">
-              <Button
-                iconOnly
-                size="medium"
-                variant="filled"
-                onClick={() => scrollToBottom()}
-                aria-label="Scroll to bottom"
-                className="pointer-events-auto absolute left-1/2 -translate-x-1/2 bg-popover/95 shadow-popover hover:bg-popover"
-                style={{ bottom: footerHeight + 12 + Math.max(0, scrollToBottomButtonOffset) }}
-              >
-                <ArrowDownToLine />
-              </Button>
-            </div>
-          </div>
-        ) : null}
-        {footer ? (
-          // Nothing scrolls the footer, so it never grows under the toolbar; a child
-          // that opts in with min-h-0 (a tall approval) shrinks to the room left.
-          // Anything still too tall overflows through the top, keeping the
-          // composer's input and actions at the bottom in view.
-          <div
-            ref={footerRef}
-            className="absolute inset-x-0 bottom-0 z-10 flex flex-col justify-end"
+            ref={viewport}
+            data-scroll-restoration-id={scrollRestorationId}
+            data-scroll-top={atTop}
+            data-scroll-bottom={atScrollEnd}
+            data-follow={autoScrollToBottom ? following : undefined}
+            {...(focusRegion
+              ? {
+                  "data-focus-region": focusRegion,
+                  "data-focus-region-entry": "",
+                  role: "region",
+                  "aria-label": "Conversation",
+                  tabIndex: -1,
+                }
+              : {})}
+            className={cn(
+              "scroll-edge-mask relative z-0 h-full w-full overflow-y-auto overscroll-contain",
+              focusRegion && "conversation-scrollport",
+            )}
             style={{
-              maxHeight: `calc(100% - ${toolbarHeight}px)`,
-              ...(alignFooterToScrollContent ? { insetInlineEnd: scrollbarGutter } : undefined),
+              paddingTop: toolbarHeight,
+              paddingBottom: footerHeight + Math.max(0, scrollContentBottomOffset),
+              // While following, the latch owns the bottom edge; browser scroll
+              // anchoring would fight it by holding a mid-transcript node still.
+              // A reader who has scrolled away keeps anchoring, so content changing
+              // above their place does not shift what they are reading.
+              overflowAnchor: autoScrollToBottom && following ? "none" : undefined,
+            }}
+            onScroll={(event) => {
+              const element = event.currentTarget;
+              const sample = { top: element.scrollTop, height: element.scrollHeight, viewport: element.clientHeight };
+              const previous = scrollSampleRef.current;
+              const clamped = previous !== null &&
+                (sample.height < previous.height || sample.viewport !== previous.viewport);
+              // Sandboxed frame input cannot reach our wheel/touch listeners. Its
+              // chained host scroll can still reveal the reader moving upward.
+              // Fractional upward movement adds up across events, including across
+              // a streaming snap; a downward move or a jump starts over.
+              if (!previous || clamped || followRef.current.jumpPending || sample.top > previous.top) {
+                upwardDriftRef.current = 0;
+              } else {
+                upwardDriftRef.current += previous.top - sample.top;
+              }
+              const movedUp = upwardDriftRef.current > 1;
+              if (movedUp) upwardDriftRef.current = 0;
+              scrollSampleRef.current = sample;
+              if (autoScrollRef.current && movedUp && !followRef.current.jumpPending && !followRef.current.scrollbarHeld) {
+                dispatchFollow({ type: "userIntent", intent: "drag", at: performance.now(), canScrollUp: true });
+              }
+              dispatchFollow({
+                type: clamped ? "contentResize" : "settle",
+                distance: measureDistance(element),
+                scrollTop: element.scrollTop,
+              });
             }}
           >
-            {footer}
+            <div ref={content} data-scroll-content className="min-h-full">
+              {children}
+            </div>
           </div>
-        ) : null}
+          {focusRegion ? (
+            // The conversation's keyboard focus ring, drawn below the overlaid toolbar.
+            <div aria-hidden className="conversation-focus-ring pointer-events-none absolute inset-x-0 bottom-0 z-20" style={{ top: toolbarHeight }} />
+          ) : null}
+          {overlay && !replaced ? (
+            <div
+              className="pointer-events-none absolute inset-x-0 z-30 flex justify-end px-4"
+              style={{ top: toolbarHeight + 8 }}
+            >
+              <div className="pointer-events-auto">{overlay}</div>
+            </div>
+          ) : null}
+          {showScrollToBottomButton && offerJump && !replaced ? (
+            // The button floats over the scrollport like the footer, but is centred
+            // on the same chat column as the composer, so it follows the column
+            // when Quick View insets it (and through that transition) and when a
+            // classic scrollbar takes a gutter.
+            <div
+              className="pointer-events-none absolute inset-x-0 bottom-0 z-20"
+              style={alignFooterToScrollContent ? { insetInlineEnd: scrollbarGutter } : undefined}
+            >
+              <div className="aiden-dock-inset chat-content-column relative">
+                <Button
+                  iconOnly
+                  size="medium"
+                  variant="filled"
+                  onClick={() => scrollToBottom()}
+                  aria-label="Scroll to bottom"
+                  className="pointer-events-auto absolute left-1/2 -translate-x-1/2 bg-popover/95 shadow-popover hover:bg-popover"
+                  style={{ bottom: footerHeight + 12 + Math.max(0, scrollToBottomButtonOffset) }}
+                >
+                  <ArrowDownToLine />
+                </Button>
+              </div>
+            </div>
+          ) : null}
+          {footer ? (
+            // Nothing scrolls the footer, so it never grows under the toolbar; a child
+            // that opts in with min-h-0 (a tall approval) shrinks to the room left.
+            // Anything still too tall overflows through the top, keeping the
+            // composer's input and actions at the bottom in view.
+            <div
+              ref={footerRef}
+              className="absolute inset-x-0 bottom-0 z-10 flex flex-col justify-end"
+              style={{
+                maxHeight: `calc(100% - ${toolbarHeight}px)`,
+                ...(alignFooterToScrollContent ? { insetInlineEnd: scrollbarGutter } : undefined),
+              }}
+            >
+              {footer}
+            </div>
+          ) : null}
+        </SurfaceCovered>
       </div>
+      {replaced ? (
+        // Outside the hidden body, so the replacement stays visible and focusable.
+        <div
+          data-scroll-area-replacement=""
+          className="absolute inset-x-0 bottom-0 z-20 flex min-h-0 flex-col"
+          style={{ top: toolbarHeight }}
+        >
+          {bodyReplacement}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1643,6 +1645,40 @@ export function ScrollAreaFooterStack({ className, ...props }: React.HTMLAttribu
 }
 
 export type DialogLayer = "default" | "onboarding";
+
+/**
+ * Escape that cancels an input method's composition keeps the Radix layer
+ * open; any other Escape goes to `handler`.
+ */
+export function keepOpenWhileComposing(
+  handler?: (event: KeyboardEvent) => void,
+): (event: KeyboardEvent) => void {
+  return (event) => {
+    if (isComposingKey(event)) event.preventDefault();
+    else handler?.(event);
+  };
+}
+
+type OpenChangeProps = {
+  open?: boolean;
+  defaultOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
+};
+
+/** Tracks a Radix root's open state, controlled or not, and keeps it on the layer stack while open. */
+function useRootLayer({ open: openProp, defaultOpen, onOpenChange }: OpenChangeProps, kind: LayerKind) {
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen ?? false);
+  const open = openProp ?? uncontrolledOpen;
+  useLayer(open, kind);
+  const handleOpenChange = React.useCallback(
+    (next: boolean) => {
+      if (openProp === undefined) setUncontrolledOpen(next);
+      onOpenChange?.(next);
+    },
+    [onOpenChange, openProp],
+  );
+  return { open, onOpenChange: handleOpenChange };
+}
 
 type DialogProps = React.PropsWithChildren<{
   open: boolean;
@@ -1681,6 +1717,17 @@ type DialogProps = React.PropsWithChildren<{
   onEscapeKeyDown?: (event: KeyboardEvent) => void;
 }>;
 
+/** What had focus when a dialog opened, so closing can return there. */
+function useOpener(open: boolean): React.RefObject<HTMLElement | null> {
+  const openerRef = React.useRef<HTMLElement | null>(null);
+  React.useLayoutEffect(() => {
+    if (!open) return;
+    const active = document.activeElement;
+    openerRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
+  }, [open]);
+  return openerRef;
+}
+
 export function Dialog({
   open,
   onOpenChange,
@@ -1711,6 +1758,8 @@ export function Dialog({
   const dismissBlocked = Boolean(
     dismissDisabled || cancelDisabled || (busy && !allowCancelWhileBusy),
   );
+  useLayer(open, "modal");
+  const openerRef = useOpener(open);
 
   return (
     <DialogPrimitive.Root
@@ -1729,16 +1778,14 @@ export function Dialog({
           data-slot="dialog-content"
           aria-busy={busy || undefined}
           onCloseAutoFocus={(event) => {
-            const target = returnFocus?.();
-            if (target?.isConnected) {
-              event.preventDefault();
-              target.focus();
-            }
+            const opener = openerRef.current;
+            openerRef.current = null;
+            if (restoreFocus([returnFocus, opener])) event.preventDefault();
           }}
-          onEscapeKeyDown={(event) => {
+          onEscapeKeyDown={keepOpenWhileComposing((event) => {
             onEscapeKeyDown?.(event);
             if (dismissBlocked) event.preventDefault();
-          }}
+          })}
           onPointerDownOutside={(event) => dismissBlocked && event.preventDefault()}
           onKeyDown={
             submitOnEnter
@@ -1770,28 +1817,18 @@ export function Dialog({
             size === "full" && "h-[94vh] max-h-[94vh] w-[96vw]",
           )}
         >
-          <DialogPrimitive.Title className="shrink-0 text-heading2 font-semibold">
-            {title}
-          </DialogPrimitive.Title>
-          {description ? (
-            <DialogPrimitive.Description asChild>
-              <div className="mt-1.5 shrink-0 text-regular text-secondary">{description}</div>
-            </DialogPrimitive.Description>
-          ) : null}
-          <div className={cn("mt-4 min-h-0 overflow-y-auto px-0.5", size === "full" && "flex-1")}>{children}</div>
-          <div className="mt-5 flex shrink-0 justify-end gap-2">
-            {cancelKeepsOpen ? (
-              <Button
-                ref={cancelRef}
-                variant="filled"
-                className={actionClassName}
-                disabled={dismissBlocked}
-                onClick={() => void onCancel?.()}
-              >
-                {cancelLabel ?? (confirmHidden ? "Close" : "Cancel")}
-              </Button>
-            ) : (
-              <DialogPrimitive.Close asChild>
+          <UncoveredSurface>
+            <DialogPrimitive.Title className="shrink-0 text-heading2 font-semibold">
+              {title}
+            </DialogPrimitive.Title>
+            {description ? (
+              <DialogPrimitive.Description asChild>
+                <div className="mt-1.5 shrink-0 text-regular text-secondary">{description}</div>
+              </DialogPrimitive.Description>
+            ) : null}
+            <div className={cn("mt-4 min-h-0 overflow-y-auto px-0.5", size === "full" && "flex-1")}>{children}</div>
+            <div className="mt-5 flex shrink-0 justify-end gap-2">
+              {cancelKeepsOpen ? (
                 <Button
                   ref={cancelRef}
                   variant="filled"
@@ -1801,20 +1838,32 @@ export function Dialog({
                 >
                   {cancelLabel ?? (confirmHidden ? "Close" : "Cancel")}
                 </Button>
-              </DialogPrimitive.Close>
-            )}
-            {confirmHidden ? null : (
-              <Button
-                variant="accent"
-                className={actionClassName}
-                disabled={confirmDisabled || busy}
-                aria-describedby={confirmDescribedBy}
-                onClick={() => void onConfirm?.()}
-              >
-                {confirmLabel}
-              </Button>
-            )}
-          </div>
+              ) : (
+                <DialogPrimitive.Close asChild>
+                  <Button
+                    ref={cancelRef}
+                    variant="filled"
+                    className={actionClassName}
+                    disabled={dismissBlocked}
+                    onClick={() => void onCancel?.()}
+                  >
+                    {cancelLabel ?? (confirmHidden ? "Close" : "Cancel")}
+                  </Button>
+                </DialogPrimitive.Close>
+              )}
+              {confirmHidden ? null : (
+                <Button
+                  variant="accent"
+                  className={actionClassName}
+                  disabled={confirmDisabled || busy}
+                  aria-describedby={confirmDescribedBy}
+                  onClick={() => void onConfirm?.()}
+                >
+                  {confirmLabel}
+                </Button>
+              )}
+            </div>
+          </UncoveredSurface>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
@@ -1851,13 +1900,8 @@ export function AlertDialog({
   keepOpenOnConfirm?: boolean;
 }) {
   const liveGuard = useLiveGuardAttributes();
-  // Remember what had focus when the dialog opened so closing can return there.
-  const openerRef = React.useRef<HTMLElement | null>(null);
-  React.useLayoutEffect(() => {
-    if (!open) return;
-    const active = document.activeElement;
-    openerRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
-  }, [open]);
+  useLayer(open, "modal");
+  const openerRef = useOpener(open);
   const confirm = (
     <Button
       variant={confirmVariant === "destructive" ? "destructive" : "accent"}
@@ -1884,46 +1928,41 @@ export function AlertDialog({
           data-slot="dialog-content"
           aria-busy={busy}
           onCloseAutoFocus={(event) => {
-            const opener = openerRef.current?.isConnected ? openerRef.current : null;
+            const opener = openerRef.current;
             openerRef.current = null;
-            const target =
-              returnFocus?.() ??
-              opener ??
-              document.querySelector<HTMLElement>("[data-app-focus-root]");
-            if (target?.isConnected) {
-              event.preventDefault();
-              target.focus();
-            }
+            if (restoreFocus([returnFocus, opener])) event.preventDefault();
           }}
-          onEscapeKeyDown={(event) => busy && event.preventDefault()}
+          onEscapeKeyDown={keepOpenWhileComposing((event) => busy && event.preventDefault())}
           className={cn(
             "fixed left-1/2 top-1/2 w-[min(92vw,420px)] -translate-x-1/2 -translate-y-1/2 rounded-dialog bg-popover px-6 py-5 outline-none",
             layer === "onboarding" ? "z-[70] shadow-onboarding" : "z-50 shadow-modal",
           )}
         >
-          <AlertDialogPrimitive.Title className="text-heading2 font-semibold">
-            {title}
-          </AlertDialogPrimitive.Title>
-          {description ? (
-            <AlertDialogPrimitive.Description asChild>
-              <div className="mt-2 text-regular text-secondary">{description}</div>
-            </AlertDialogPrimitive.Description>
-          ) : null}
-          {children ? (
-            <div className="mt-3 max-h-[46vh] min-h-0 overflow-y-auto text-small text-primary">{children}</div>
-          ) : null}
-          <div className="mt-5 flex justify-end gap-2">
-            <AlertDialogPrimitive.Cancel asChild>
-              <Button variant="filled" disabled={busy}>
-                Cancel
-              </Button>
-            </AlertDialogPrimitive.Cancel>
-            {keepOpenOnConfirm ? (
-              confirm
-            ) : (
-              <AlertDialogPrimitive.Action asChild>{confirm}</AlertDialogPrimitive.Action>
-            )}
-          </div>
+          <UncoveredSurface>
+            <AlertDialogPrimitive.Title className="text-heading2 font-semibold">
+              {title}
+            </AlertDialogPrimitive.Title>
+            {description ? (
+              <AlertDialogPrimitive.Description asChild>
+                <div className="mt-2 text-regular text-secondary">{description}</div>
+              </AlertDialogPrimitive.Description>
+            ) : null}
+            {children ? (
+              <div className="mt-3 max-h-[46vh] min-h-0 overflow-y-auto text-small text-primary">{children}</div>
+            ) : null}
+            <div className="mt-5 flex justify-end gap-2">
+              <AlertDialogPrimitive.Cancel asChild>
+                <Button variant="filled" disabled={busy}>
+                  Cancel
+                </Button>
+              </AlertDialogPrimitive.Cancel>
+              {keepOpenOnConfirm ? (
+                confirm
+              ) : (
+                <AlertDialogPrimitive.Action asChild>{confirm}</AlertDialogPrimitive.Action>
+              )}
+            </div>
+          </UncoveredSurface>
         </AlertDialogPrimitive.Content>
       </AlertDialogPrimitive.Portal>
     </AlertDialogPrimitive.Root>
@@ -1939,12 +1978,17 @@ const destructiveHighlightClass =
 const menuItemClass =
   "relative flex min-h-7 cursor-default select-none items-center gap-2 rounded-lg px-2 py-1 text-regular outline-none transition-colors duration-(--motion-duration) ease-standard data-[highlighted]:bg-fill-accent data-[highlighted]:text-fill-accent-foreground data-[highlighted]:**:text-current data-[disabled]:pointer-events-none data-[disabled]:opacity-45";
 
-export const DropdownMenu = DropdownMenuPrimitive.Root;
+export function DropdownMenu(props: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
+  return <DropdownMenuPrimitive.Root {...props} {...useRootLayer(props, "menu")} />;
+}
 export const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger;
-export const DropdownMenuContent = React.forwardRef<
-  React.ElementRef<typeof DropdownMenuPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content>
->(function Content({ className, sideOffset = 6, onCloseAutoFocus, ...props }, ref) {
+export function DropdownMenuContent({
+  className,
+  sideOffset = 6,
+  onCloseAutoFocus,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof DropdownMenuPrimitive.Content>) {
   const liveGuard = useLiveGuardAttributes(props);
   return (
     <DropdownMenuPrimitive.Portal>
@@ -1972,7 +2016,7 @@ export const DropdownMenuContent = React.forwardRef<
       />
     </DropdownMenuPrimitive.Portal>
   );
-});
+}
 export const DropdownMenuLabel = ({
   className,
   ...props
@@ -1988,13 +2032,16 @@ export const DropdownMenuSeparator = ({
 }: React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Separator>) => (
   <DropdownMenuPrimitive.Separator className={cn("my-1 h-px bg-separator", className)} {...props} />
 );
-export const DropdownMenuItem = React.forwardRef<
-  React.ElementRef<typeof DropdownMenuPrimitive.Item>,
-  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Item> & {
-    icon?: string;
-    color?: string;
-  }
->(function Item({ className, icon: _icon, color, ...props }, ref) {
+export function DropdownMenuItem({
+  className,
+  icon: _icon,
+  color,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof DropdownMenuPrimitive.Item> & {
+  icon?: string;
+  color?: string;
+}) {
   return (
     <DropdownMenuPrimitive.Item
       ref={ref}
@@ -2005,7 +2052,7 @@ export const DropdownMenuItem = React.forwardRef<
       {...props}
     />
   );
-});
+}
 // A submenu row: its trigger highlights while the submenu is open, and its
 // chevron points the way the submenu opens.
 const menuSubTriggerClass = cn(
@@ -2014,21 +2061,26 @@ const menuSubTriggerClass = cn(
 );
 const menuSubChevron = <ChevronRight aria-hidden="true" className="ml-auto size-3.5 shrink-0 text-tertiary" />;
 export const DropdownMenuSub = DropdownMenuPrimitive.Sub;
-export const DropdownMenuSubTrigger = React.forwardRef<
-  React.ElementRef<typeof DropdownMenuPrimitive.SubTrigger>,
-  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.SubTrigger> & { icon?: string }
->(function SubTrigger({ className, icon: _icon, children, ...props }, ref) {
+export function DropdownMenuSubTrigger({
+  className,
+  icon: _icon,
+  children,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof DropdownMenuPrimitive.SubTrigger> & { icon?: string }) {
   return (
     <DropdownMenuPrimitive.SubTrigger ref={ref} className={cn(menuSubTriggerClass, className)} {...props}>
       {children}
       {menuSubChevron}
     </DropdownMenuPrimitive.SubTrigger>
   );
-});
-export const DropdownMenuSubContent = React.forwardRef<
-  React.ElementRef<typeof DropdownMenuPrimitive.SubContent>,
-  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.SubContent>
->(function SubContent({ className, sideOffset = 4, ...props }, ref) {
+}
+export function DropdownMenuSubContent({
+  className,
+  sideOffset = 4,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof DropdownMenuPrimitive.SubContent>) {
   const liveGuard = useLiveGuardAttributes(props);
   return (
     <DropdownMenuPrimitive.Portal>
@@ -2046,11 +2098,14 @@ export const DropdownMenuSubContent = React.forwardRef<
       />
     </DropdownMenuPrimitive.Portal>
   );
-});
-export const DropdownMenuCheckboxItem = React.forwardRef<
-  React.ElementRef<typeof DropdownMenuPrimitive.CheckboxItem>,
-  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.CheckboxItem> & { sublabel?: string }
->(function CheckboxItem({ className, children, sublabel, ...props }, ref) {
+}
+export function DropdownMenuCheckboxItem({
+  className,
+  children,
+  sublabel,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof DropdownMenuPrimitive.CheckboxItem> & { sublabel?: string }) {
   return (
     <DropdownMenuPrimitive.CheckboxItem
       ref={ref}
@@ -2072,13 +2127,15 @@ export const DropdownMenuCheckboxItem = React.forwardRef<
       </span>
     </DropdownMenuPrimitive.CheckboxItem>
   );
-});
+}
 export const DropdownMenuRadioGroup = DropdownMenuPrimitive.RadioGroup;
 /** Single-choice menu row; the check mark and `aria-checked` carry selection. */
-export const DropdownMenuRadioItem = React.forwardRef<
-  React.ElementRef<typeof DropdownMenuPrimitive.RadioItem>,
-  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.RadioItem>
->(function RadioItem({ className, children, ...props }, ref) {
+export function DropdownMenuRadioItem({
+  className,
+  children,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof DropdownMenuPrimitive.RadioItem>) {
   return (
     <DropdownMenuPrimitive.RadioItem
       ref={ref}
@@ -2093,18 +2150,24 @@ export const DropdownMenuRadioItem = React.forwardRef<
       {children}
     </DropdownMenuPrimitive.RadioItem>
   );
-});
+}
 
-export const CustomDropdownMenu = DropdownMenuPrimitive.Root;
+export const CustomDropdownMenu = DropdownMenu;
 export const CustomDropdownMenuTrigger = DropdownMenuPrimitive.Trigger;
 export const CustomDropdownMenuContent = DropdownMenuContent;
 
-export const Popover = PopoverPrimitive.Root;
+export function Popover(props: React.ComponentProps<typeof PopoverPrimitive.Root>) {
+  return <PopoverPrimitive.Root {...props} {...useRootLayer(props, "popover")} />;
+}
 export const PopoverTrigger = PopoverPrimitive.Trigger;
-export const PopoverContent = React.forwardRef<
-  React.ElementRef<typeof PopoverPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof PopoverPrimitive.Content>
->(function PopoverContent({ className, sideOffset = 6, ...props }, ref) {
+export function PopoverContent({
+  className,
+  sideOffset = 6,
+  onEscapeKeyDown,
+  children,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof PopoverPrimitive.Content>) {
   const liveGuard = useLiveGuardAttributes(props);
   return (
     <PopoverPrimitive.Portal>
@@ -2119,18 +2182,109 @@ export const PopoverContent = React.forwardRef<
         )}
         {...props}
         {...liveGuard}
-      />
+        onEscapeKeyDown={keepOpenWhileComposing(onEscapeKeyDown)}
+      >
+        <UncoveredSurface>{children}</UncoveredSurface>
+      </PopoverPrimitive.Content>
     </PopoverPrimitive.Portal>
   );
-});
+}
 
-export const HoverCard = HoverCardPrimitive.Root;
+const SurfaceCoveredContext = React.createContext(false);
+
+/**
+ * Marks content that is covered: hidden behind something that replaced it (an
+ * expanded helper chat over the conversation). Hover cards and tooltips
+ * anchored inside render nothing there, since one left open on a hidden anchor
+ * would float over what covers it and take the first Esc. A covered surface
+ * stays covered inside a nested one, but not inside a dialog or popover opened
+ * from it, which is a new surface of its own.
+ */
+export function SurfaceCovered({ covered, children }: { covered: boolean; children: React.ReactNode }) {
+  const parent = React.useContext(SurfaceCoveredContext);
+  return <SurfaceCoveredContext.Provider value={parent || covered}>{children}</SurfaceCoveredContext.Provider>;
+}
+
+/** Starts a new, uncovered surface: dialog and popover content. */
+function UncoveredSurface({ children }: { children: React.ReactNode }) {
+  return <SurfaceCoveredContext.Provider value={false}>{children}</SurfaceCoveredContext.Provider>;
+}
+
+/** Whether this content sits in a covered surface (see `SurfaceCovered`). */
+export function useSurfaceCovered(): boolean {
+  return React.useContext(SurfaceCoveredContext);
+}
+
+const HoverSurfaceDismissalContext = React.createContext(0);
+
+/**
+ * Closes the hover cards and tooltips open inside, once, each time `when`
+ * turns true: a side panel floating over the conversation would otherwise
+ * leave a card open over it. They open again as usual afterwards.
+ */
+export function DismissHoverSurfaces({ when, children }: { when: boolean; children: React.ReactNode }) {
+  const parent = React.useContext(HoverSurfaceDismissalContext);
+  const [state, setState] = React.useState({ when, count: 0 });
+  let count = state.count;
+  if (state.when !== when) {
+    count = when ? state.count + 1 : state.count;
+    setState({ when, count });
+  }
+  return (
+    <HoverSurfaceDismissalContext.Provider value={parent + count}>{children}</HoverSurfaceDismissalContext.Provider>
+  );
+}
+
+/**
+ * Open state for a hover card or tooltip root that closes when an enclosing
+ * `DismissHoverSurfaces` fires. Works for controlled and uncontrolled roots.
+ */
+export function useDismissibleHoverOpen({
+  open,
+  defaultOpen,
+  onOpenChange,
+}: {
+  open?: boolean;
+  defaultOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}): [boolean, (open: boolean) => void] {
+  const dismissal = React.useContext(HoverSurfaceDismissalContext);
+  const [ownOpen, setOwnOpen] = React.useState(defaultOpen ?? false);
+  const shown = open ?? ownOpen;
+  const change = React.useCallback(
+    (next: boolean) => {
+      if (open === undefined) setOwnOpen(next);
+      onOpenChange?.(next);
+    },
+    [open, onOpenChange],
+  );
+  const seenDismissalRef = React.useRef(dismissal);
+  React.useEffect(() => {
+    if (seenDismissalRef.current === dismissal) return;
+    seenDismissalRef.current = dismissal;
+    if (shown) change(false);
+  }, [dismissal, shown, change]);
+  return [shown, change];
+}
+
+export function HoverCard({
+  open,
+  defaultOpen,
+  onOpenChange,
+  ...props
+}: React.ComponentProps<typeof HoverCardPrimitive.Root>) {
+  const [shown, change] = useDismissibleHoverOpen({ open, defaultOpen, onOpenChange });
+  return <HoverCardPrimitive.Root {...props} open={shown} onOpenChange={change} />;
+}
 export const HoverCardTrigger = HoverCardPrimitive.Trigger;
-export const HoverCardContent = React.forwardRef<
-  React.ElementRef<typeof HoverCardPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof HoverCardPrimitive.Content>
->(function HoverCardContent({ className, sideOffset = 8, ...props }, ref) {
+export function HoverCardContent({
+  className,
+  sideOffset = 8,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof HoverCardPrimitive.Content>) {
   const liveGuard = useLiveGuardAttributes(props);
+  if (useSurfaceCovered()) return null;
   return (
     <HoverCardPrimitive.Portal>
       <HoverCardPrimitive.Content
@@ -2147,14 +2301,19 @@ export const HoverCardContent = React.forwardRef<
       />
     </HoverCardPrimitive.Portal>
   );
-});
+}
 
-export const ContextMenu = ContextMenuPrimitive.Root;
+export function ContextMenu(props: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
+  // A context menu opens only from its trigger, so it has no `open` prop to control.
+  const { onOpenChange } = useRootLayer(props, "menu");
+  return <ContextMenuPrimitive.Root {...props} onOpenChange={onOpenChange} />;
+}
 export const ContextMenuTrigger = ContextMenuPrimitive.Trigger;
-export const ContextMenuContent = React.forwardRef<
-  React.ElementRef<typeof ContextMenuPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof ContextMenuPrimitive.Content>
->(function ContextContent({ className, ...props }, ref) {
+export function ContextMenuContent({
+  className,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof ContextMenuPrimitive.Content>) {
   const liveGuard = useLiveGuardAttributes(props);
   return (
     <ContextMenuPrimitive.Portal>
@@ -2171,20 +2330,23 @@ export const ContextMenuContent = React.forwardRef<
       />
     </ContextMenuPrimitive.Portal>
   );
-});
+}
 export const ContextMenuSeparator = ({
   className,
   ...props
 }: React.ComponentPropsWithoutRef<typeof ContextMenuPrimitive.Separator>) => (
   <ContextMenuPrimitive.Separator className={cn("my-1 h-px bg-separator", className)} {...props} />
 );
-export const ContextMenuItem = React.forwardRef<
-  React.ElementRef<typeof ContextMenuPrimitive.Item>,
-  React.ComponentPropsWithoutRef<typeof ContextMenuPrimitive.Item> & {
-    icon?: string;
-    color?: string;
-  }
->(function ContextItem({ className, icon: _icon, color, ...props }, ref) {
+export function ContextMenuItem({
+  className,
+  icon: _icon,
+  color,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof ContextMenuPrimitive.Item> & {
+  icon?: string;
+  color?: string;
+}) {
   return (
     <ContextMenuPrimitive.Item
       ref={ref}
@@ -2195,24 +2357,29 @@ export const ContextMenuItem = React.forwardRef<
       {...props}
     />
   );
-});
+}
 
 export const ContextMenuSub = ContextMenuPrimitive.Sub;
-export const ContextMenuSubTrigger = React.forwardRef<
-  React.ElementRef<typeof ContextMenuPrimitive.SubTrigger>,
-  React.ComponentPropsWithoutRef<typeof ContextMenuPrimitive.SubTrigger> & { icon?: string }
->(function ContextSubTrigger({ className, icon: _icon, children, ...props }, ref) {
+export function ContextMenuSubTrigger({
+  className,
+  icon: _icon,
+  children,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof ContextMenuPrimitive.SubTrigger> & { icon?: string }) {
   return (
     <ContextMenuPrimitive.SubTrigger ref={ref} className={cn(menuSubTriggerClass, className)} {...props}>
       {children}
       {menuSubChevron}
     </ContextMenuPrimitive.SubTrigger>
   );
-});
-export const ContextMenuSubContent = React.forwardRef<
-  React.ElementRef<typeof ContextMenuPrimitive.SubContent>,
-  React.ComponentPropsWithoutRef<typeof ContextMenuPrimitive.SubContent>
->(function ContextSubContent({ className, sideOffset = 4, ...props }, ref) {
+}
+export function ContextMenuSubContent({
+  className,
+  sideOffset = 4,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof ContextMenuPrimitive.SubContent>) {
   const liveGuard = useLiveGuardAttributes(props);
   return (
     <ContextMenuPrimitive.Portal>
@@ -2230,13 +2397,16 @@ export const ContextMenuSubContent = React.forwardRef<
       />
     </ContextMenuPrimitive.Portal>
   );
-});
+}
 
-export const Select = SelectPrimitive.Root;
-export const SelectValue = React.forwardRef<
-  React.ElementRef<typeof SelectPrimitive.Value>,
-  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Value>
->(function SelectValue({ className, ...props }, ref) {
+export function Select(props: React.ComponentProps<typeof SelectPrimitive.Root>) {
+  return <SelectPrimitive.Root {...props} {...useRootLayer(props, "menu")} />;
+}
+export function SelectValue({
+  className,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof SelectPrimitive.Value>) {
   return (
     <SelectPrimitive.Value
       ref={ref}
@@ -2244,11 +2414,14 @@ export const SelectValue = React.forwardRef<
       {...props}
     />
   );
-});
-export const SelectTrigger = React.forwardRef<
-  React.ElementRef<typeof SelectPrimitive.Trigger>,
-  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Trigger> & { size?: "small" }
->(function SelectTrigger({ className, children, size, ...props }, ref) {
+}
+export function SelectTrigger({
+  className,
+  children,
+  size,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof SelectPrimitive.Trigger> & { size?: "small" }) {
   return (
     <SelectPrimitive.Trigger
       ref={ref}
@@ -2265,11 +2438,14 @@ export const SelectTrigger = React.forwardRef<
       </SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
   );
-});
-export const SelectContent = React.forwardRef<
-  React.ElementRef<typeof SelectPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Content>
->(function SelectContent({ className, children, position = "popper", ...props }, ref) {
+}
+export function SelectContent({
+  className,
+  children,
+  position = "popper",
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof SelectPrimitive.Content>) {
   const liveGuard = useLiveGuardAttributes(props);
   return (
     <SelectPrimitive.Portal>
@@ -2289,11 +2465,13 @@ export const SelectContent = React.forwardRef<
       </SelectPrimitive.Content>
     </SelectPrimitive.Portal>
   );
-});
-export const SelectItem = React.forwardRef<
-  React.ElementRef<typeof SelectPrimitive.Item>,
-  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Item>
->(function SelectItem({ className, children, ...props }, ref) {
+}
+export function SelectItem({
+  className,
+  children,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof SelectPrimitive.Item>) {
   return (
     <SelectPrimitive.Item ref={ref} className={cn(menuItemClass, "pl-7", className)} {...props}>
       <span className="absolute left-2">
@@ -2304,12 +2482,13 @@ export const SelectItem = React.forwardRef<
       <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
     </SelectPrimitive.Item>
   );
-});
+}
 
-export const Switch = React.forwardRef<
-  React.ElementRef<typeof SwitchPrimitive.Root>,
-  React.ComponentPropsWithoutRef<typeof SwitchPrimitive.Root>
->(function Switch({ className, ...props }, ref) {
+export function Switch({
+  className,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof SwitchPrimitive.Root>) {
   return (
     <SwitchPrimitive.Root
       ref={ref}
@@ -2322,13 +2501,15 @@ export const Switch = React.forwardRef<
       <SwitchPrimitive.Thumb className="pointer-events-none block size-5 shrink-0 translate-x-0.5 rounded-full bg-white shadow-control transition-[background-color,transform] duration-(--motion-duration) ease-standard data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-fill-accent-foreground" />
     </SwitchPrimitive.Root>
   );
-});
-export const RadioGroup = React.forwardRef<
-  React.ElementRef<typeof RadioGroupPrimitive.Root>,
-  React.ComponentPropsWithoutRef<typeof RadioGroupPrimitive.Root> & {
-    orientation?: "horizontal" | "vertical";
-  }
->(function RadioGroup({ className, orientation, ...props }, ref) {
+}
+export function RadioGroup({
+  className,
+  orientation,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof RadioGroupPrimitive.Root> & {
+  orientation?: "horizontal" | "vertical";
+}) {
   return (
     <RadioGroupPrimitive.Root
       ref={ref}
@@ -2336,11 +2517,12 @@ export const RadioGroup = React.forwardRef<
       {...props}
     />
   );
-});
-export const RadioGroupItem = React.forwardRef<
-  React.ElementRef<typeof RadioGroupPrimitive.Item>,
-  React.ComponentPropsWithoutRef<typeof RadioGroupPrimitive.Item>
->(function RadioGroupItem({ className, ...props }, ref) {
+}
+export function RadioGroupItem({
+  className,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof RadioGroupPrimitive.Item>) {
   return (
     <RadioGroupPrimitive.Item
       ref={ref}
@@ -2353,12 +2535,13 @@ export const RadioGroupItem = React.forwardRef<
       <RadioGroupPrimitive.Indicator className="size-1.5 rounded-full bg-fill-accent-foreground" />
     </RadioGroupPrimitive.Item>
   );
-});
+}
 
-export const Command = React.forwardRef<
-  React.ElementRef<typeof CommandPrimitive>,
-  React.ComponentPropsWithoutRef<typeof CommandPrimitive>
->(function Command({ className, ...props }, ref) {
+export function Command({
+  className,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof CommandPrimitive>) {
   return (
     <CommandPrimitive
       ref={ref}
@@ -2366,14 +2549,17 @@ export const Command = React.forwardRef<
       {...props}
     />
   );
-});
-export const CommandInput = React.forwardRef<
-  React.ElementRef<typeof CommandPrimitive.Input>,
-  React.ComponentPropsWithoutRef<typeof CommandPrimitive.Input> & {
-    containerClassName?: string;
-    showSeparator?: boolean;
-  }
->(function CommandInput({ className, containerClassName, showSeparator = true, ...props }, ref) {
+}
+export function CommandInput({
+  className,
+  containerClassName,
+  showSeparator = true,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof CommandPrimitive.Input> & {
+  containerClassName?: string;
+  showSeparator?: boolean;
+}) {
   return (
     <div
       className={cn(
@@ -2393,11 +2579,12 @@ export const CommandInput = React.forwardRef<
       />
     </div>
   );
-});
-export const CommandList = React.forwardRef<
-  React.ElementRef<typeof CommandPrimitive.List>,
-  React.ComponentPropsWithoutRef<typeof CommandPrimitive.List>
->(function CommandList({ className, ...props }, ref) {
+}
+export function CommandList({
+  className,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof CommandPrimitive.List>) {
   return (
     <CommandPrimitive.List
       ref={ref}
@@ -2408,7 +2595,7 @@ export const CommandList = React.forwardRef<
       {...props}
     />
   );
-});
+}
 export const CommandEmpty = ({
   className,
   ...props
@@ -2419,10 +2606,11 @@ export const CommandEmpty = ({
   />
 );
 /** A labelled run of command items; the heading names the group for assistive tech. */
-export const CommandGroup = React.forwardRef<
-  React.ElementRef<typeof CommandPrimitive.Group>,
-  React.ComponentPropsWithoutRef<typeof CommandPrimitive.Group>
->(function CommandGroup({ className, ...props }, ref) {
+export function CommandGroup({
+  className,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof CommandPrimitive.Group>) {
   return (
     <CommandPrimitive.Group
       ref={ref}
@@ -2433,11 +2621,12 @@ export const CommandGroup = React.forwardRef<
       {...props}
     />
   );
-});
-export const CommandItem = React.forwardRef<
-  React.ElementRef<typeof CommandPrimitive.Item>,
-  React.ComponentPropsWithoutRef<typeof CommandPrimitive.Item>
->(function CommandItem({ className, ...props }, ref) {
+}
+export function CommandItem({
+  className,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<typeof CommandPrimitive.Item>) {
   return (
     <CommandPrimitive.Item
       ref={ref}
@@ -2448,7 +2637,7 @@ export const CommandItem = React.forwardRef<
       {...props}
     />
   );
-});
+}
 export const CommandSeparator = ({
   className,
   ...props

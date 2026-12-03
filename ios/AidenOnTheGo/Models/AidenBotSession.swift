@@ -262,7 +262,9 @@ enum AidenBotSessionEntry: Codable, Equatable, Identifiable, Sendable {
     case notice(id: String, notice: AidenBotSessionNotice)
     case failedTurn(AidenBotFailedTurn)
     /// Revision 27 (`bot:cards`): the Bot saved something to its memory.
-    case memoryUpdate(id: String, createdAt: AidenRemoteTimestamp?)
+    /// Revision 71 (`bot:memory-text`): `text` is what it saved, when the
+    /// device holds that opt-in and the save added text.
+    case memoryUpdate(id: String, createdAt: AidenRemoteTimestamp?, text: String? = nil)
     /// Revision 27 (`bot:cards`): a routine the Bot suggested.
     case routineProposal(AidenBotRoutineProposalCard)
     /// Revision 45 (`bot:images`): an image the Bot shared.
@@ -290,7 +292,7 @@ enum AidenBotSessionEntry: Codable, Equatable, Identifiable, Sendable {
         case let .connectCard(card): card.id
         case let .notice(id, _): id
         case let .failedTurn(turn): turn.id
-        case let .memoryUpdate(id, _): id
+        case let .memoryUpdate(id, _, _): id
         case let .routineProposal(card): card.id
         case let .sharedImage(image): image.id
         case let .peer(peer): peer.id
@@ -390,10 +392,15 @@ enum AidenBotSessionEntry: Codable, Equatable, Identifiable, Sendable {
                 )
             ))
         case "memory_update":
-            try AidenBotWire.requireOnlyKeys(decoder, allowed: ["type", "id", "createdAt"])
+            try AidenBotWire.requireOnlyKeys(decoder, allowed: ["type", "id", "createdAt", "text"])
             self = .memoryUpdate(
                 id: id,
-                createdAt: try AidenBotWire.optional(AidenRemoteTimestamp.self, from: values, forKey: .createdAt)
+                createdAt: try AidenBotWire.optional(AidenRemoteTimestamp.self, from: values, forKey: .createdAt),
+                text: try AidenBotWire.optionalString(
+                    values,
+                    forKey: .text,
+                    maxLength: AidenBotMemoryWire.maxEntryLength
+                )
             )
         case "routine_proposal":
             try AidenBotWire.requireOnlyKeys(
@@ -499,10 +506,11 @@ enum AidenBotSessionEntry: Codable, Equatable, Identifiable, Sendable {
             try values.encode(turn.id, forKey: .id)
             try values.encodeIfPresent(turn.createdAt, forKey: .createdAt)
             try values.encodeIfPresent(turn.retryText, forKey: .retryText)
-        case let .memoryUpdate(id, createdAt):
+        case let .memoryUpdate(id, createdAt, text):
             try values.encode("memory_update", forKey: .type)
             try values.encode(id, forKey: .id)
             try values.encodeIfPresent(createdAt, forKey: .createdAt)
+            try values.encodeIfPresent(text, forKey: .text)
         case let .routineProposal(card):
             try values.encode("routine_proposal", forKey: .type)
             try values.encode(card.id, forKey: .id)
@@ -959,8 +967,7 @@ struct AidenRemoteBotPlan: Codable, Equatable, Sendable {
     let from: String?
     var completedSteps: Int { steps.filter { $0.status != .pending }.count }
     var expiry: Date? {
-        guard let expiresAt, let data = try? JSONEncoder().encode(expiresAt) else { return nil }
-        return (try? AidenRemoteJSONDecoder.decode(AidenRemoteTimestamp.self, from: data))?.date
+        expiresAt.flatMap(AidenRemoteTimestamp.init(rawValue:))?.date
     }
     func allows(_ decision: AidenBotPlanDecision) -> Bool {
         status == .pending ? decision != .stop : status == .active && decision == .stop

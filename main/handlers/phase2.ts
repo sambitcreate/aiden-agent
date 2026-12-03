@@ -5,7 +5,7 @@ import { buildMcpPresetStates } from "./mcp-preset-states.js";
 import { hasMcpProviderAuthGrant, setMcpProviderAuthGrant } from "../services/mcp-provider-auth.js";
 // Phase-2 IPC handlers: Skills, MCP servers, Exa web search, and voice transcription.
 
-import { app, ipcMain } from "../platform.js";
+import { app, handleIpc, ipcMain } from "../platform.js";
 import { registerComposioWatchInspection } from "./composio-watch-inspection.js";
 import { createComposioSettingsInspection, saveComposioSettingsInspection } from "../services/bot-routine-events/composio-settings-inspection.js";
 import { createComposioSettingsCalendarReadCheck, saveComposioCalendarReadCheck } from "../services/bot-routine-events/composio-settings-calendar-check.js";
@@ -13,7 +13,7 @@ import { COMPOSIO_SERVICE_SERVER_ID } from "../../renderer/shared/composio-servi
 import { configStore } from "../services/config-store.js";
 import { publishAppControlsChanged } from "../services/app-controls-events-main.js";
 import { secrets } from "../services/secrets.js";
-import { mcpManager, prewarmMcpServers, withForegroundComposioSettingsMcpClient } from "../services/mcp.js";
+import type { ForegroundComposioSettingsClientPort } from "../services/foreground-composio-settings-client.js";
 import {
   authorizeMcpServer,
   cancelMcpAuthorization,
@@ -32,7 +32,6 @@ import { mcpStdioLaunchFingerprint } from "../services/mcp-field-secrets-core.js
 import { resolveMcpConnectionCredentials } from "../services/mcp-connection-credentials.js";
 import { isMcpMacAppOpen, mcpMacAppStatus, openMcpMacApp } from "../services/mcp-mac-apps.js";
 import { mcpStdioApprovals, resolveStoredMcpFieldSecrets, storedMcpEnvForApproval } from "../services/mcp-field-secrets.js";
-import { saveConfiguredMcpServer, sealPlaintextMcpServerFields } from "../services/mcp-server-save.js";
 import type { McpOAuthOperation } from "../services/mcp-oauth-operation.js";
 import {
   mutateCredentialForConfiguredMcp,
@@ -57,8 +56,7 @@ import {
 import { skillRegistry } from "../services/skill-registry-main.js";
 import { workspaceSkillChoices } from "../services/skill-registry.js";
 import { transcribeCloud } from "../services/transcription.js";
-import { geminiLiveTranscription } from "../services/gemini-live-transcription.js";
-import { asString } from "./voice-codec.js";
+import { asString } from "../shared/guards.js";
 import { parseSkill, parseMcpServer } from "./phase2-parse.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import type { RendererDocumentOwner } from "../services/renderer-document-owner.js";
@@ -99,6 +97,49 @@ import {
   webSearchRollout,
   webSearchSettingsForRollout,
 } from "../services/web-search-rollout.js";
+
+// The MCP runtime and Gemini Live transcription are loaded on first use, so
+// a cold `skills:catalog` read (which loads this group) stays light.
+type McpModule = typeof import("../services/mcp.js");
+type GeminiLiveTranscription = typeof import("../services/gemini-live-transcription.js").geminiLiveTranscription;
+let mcpModulePromise: Promise<McpModule> | undefined;
+function loadMcp(): Promise<McpModule> {
+  mcpModulePromise ??= import("../services/mcp.js").catch((error: unknown) => {
+    mcpModulePromise = undefined;
+    throw error;
+  });
+  return mcpModulePromise;
+}
+async function loadMcpManager(): Promise<McpModule["mcpManager"]> {
+  return (await loadMcp()).mcpManager;
+}
+function prewarmMcpServers(servers?: readonly McpServer[]): void {
+  void loadMcp()
+    .then(({ prewarmMcpServers: prewarm }) => prewarm(servers))
+    .catch(() => undefined);
+}
+async function withForegroundComposioSettingsMcpClient<T>(
+  server: McpServer,
+  signal: AbortSignal,
+  operation: (port: ForegroundComposioSettingsClientPort) => Promise<T>,
+): Promise<T> {
+  return (await loadMcp()).withForegroundComposioSettingsMcpClient(server, signal, operation);
+}
+async function saveConfiguredMcpServer(
+  ...args: Parameters<typeof import("../services/mcp-server-save.js").saveConfiguredMcpServer>
+): ReturnType<typeof import("../services/mcp-server-save.js").saveConfiguredMcpServer> {
+  return (await import("../services/mcp-server-save.js")).saveConfiguredMcpServer(...args);
+}
+async function sealPlaintextMcpServerFields(
+  ...args: Parameters<typeof import("../services/mcp-server-save.js").sealPlaintextMcpServerFields>
+): Promise<void> {
+  return (await import("../services/mcp-server-save.js")).sealPlaintextMcpServerFields(...args);
+}
+let loadedGeminiLiveTranscription: GeminiLiveTranscription | undefined;
+async function loadGeminiLiveTranscription(): Promise<GeminiLiveTranscription> {
+  loadedGeminiLiveTranscription ??= (await import("../services/gemini-live-transcription.js")).geminiLiveTranscription;
+  return loadedGeminiLiveTranscription;
+}
 
 /** Credentials for a Settings draft test: never bound, saved, or borrowed across endpoints. */
 function draftCredentialResolver(credentials: McpDraftCredentials) {
@@ -418,6 +459,7 @@ export function registerPhase2Handlers(): void {
       throw new Error("This MCP preset does not accept an API key.");
     }
     const value = typeof key === "string" ? key.trim() : "";
+    const mcpManager = await loadMcpManager();
     const configured = await mutateCredentialForConfiguredMcp(
       id,
       (configured) =>
@@ -456,7 +498,7 @@ export function registerPhase2Handlers(): void {
     // values to an address the person changed there; other saves cannot.
     const fromEditor = flags.fromEditor === true;
     const saved = await saveConfiguredMcpServer(parsed, isCurrent, { approveLaunch, fromEditor });
-    if (approveLaunch) mcpManager.clearFailure(saved.id);
+    if (approveLaunch) (await loadMcpManager()).clearFailure(saved.id);
     // Saving (or enabling) connects in the background so the next turn is warm.
     prewarmMcpServers([saved]);
     return saved;
@@ -468,6 +510,7 @@ export function registerPhase2Handlers(): void {
     );
     const isCurrent = () => !owner.isDestroyed();
     const serverId = asString(id, "id");
+    const mcpManager = await loadMcpManager();
     await mutateMcpWithCredentialCleanup(
       serverId,
       (current) => pendingMcpCredentialCleanupForRemove(current, serverId),
@@ -489,6 +532,7 @@ export function registerPhase2Handlers(): void {
       () => new Error("MCP status must come from the active application document."),
     );
     const parsed = parseMcpServer(server);
+    const mcpManager = await loadMcpManager();
     let statusGeneration = 0;
     return withConfiguredMcp(
       parsed.id,
@@ -515,12 +559,12 @@ export function registerPhase2Handlers(): void {
     );
   });
   registerMcpProviderAuthHandler<Electron.IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     owner: (event) => rendererDocumentOwner(event, () => new Error("MCP credential approval requires the active application document.")),
     publish: (parsed, allowed, isCurrent) => mutateCredentialForConfiguredMcp(parsed.id, async (configured) => {
       if (!sameMcpRuntimeConnection(mcpRuntimeConnectionSnapshot(parsed), mcpRuntimeConnectionSnapshot(configured))) throw new Error("This MCP server configuration changed. Try again.");
       const admission = mcpConfigurationLeases.acquire(parsed.id);
-      await mcpManager.disconnect(parsed.id);
+      await (await loadMcpManager()).disconnect(parsed.id);
       admission.assertCurrent();
       await withMcpConfigurationPublication(parsed.id, () => {
         const publication = mcpConfigurationLeases.acquire(parsed.id);
@@ -543,7 +587,7 @@ export function registerPhase2Handlers(): void {
     publish: (result, current) => saveComposioSettingsInspection(app.getPath("userData"), result, current),
   });
   registerComposioWatchInspection<Electron.IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     owner: (event) => rendererDocumentOwner(event, () => new Error("Composio inspection needs the active application document.")),
     inspect: inspectComposio,
     checkCalendarReads: createComposioSettingsCalendarReadCheck({
@@ -553,7 +597,7 @@ export function registerPhase2Handlers(): void {
     }),
   });
   registerMcpControlHandlers<Electron.IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     owner: (event) => rendererDocumentOwner(event, () => new Error("MCP changes must come from the active application document.")),
     configured: async (serverId) => (await configStore.listMcpServers()).find((server) => server.id === serverId),
     authorize: async (parsed, isCurrent, ownerSignal) => {
@@ -563,7 +607,7 @@ export function registerPhase2Handlers(): void {
           parsed.id,
           mcpRuntimeConnectionSnapshot(parsed),
           async () => {
-            await mcpManager.disconnect(parsed.id);
+            await (await loadMcpManager()).disconnect(parsed.id);
             // Sign-in reaches the server with its stored header values and client secret.
             const result = await authorizeMcpServer(await resolveStoredMcpFieldSecrets(parsed), isCurrent, ownerSignal, reserved);
             reserved = undefined;
@@ -590,7 +634,7 @@ export function registerPhase2Handlers(): void {
           // flight fail as superseded instead of using the cleared session.
           const release = suspendMcpOAuthOperations(server.id);
           try {
-            await mcpManager.disconnect(server.id);
+            await (await loadMcpManager()).disconnect(server.id);
             await clearOAuth(server.id, isCurrent);
           } finally {
             release();
@@ -599,8 +643,10 @@ export function registerPhase2Handlers(): void {
         },
         isCurrent,
       ),
-    testDraft: (server, credentials, isCurrent) =>
-      mcpManager.status(server, isCurrent, mcpManager.statusGeneration(server.id), draftCredentialResolver(credentials)),
+    testDraft: async (server, credentials, isCurrent) => {
+      const mcpManager = await loadMcpManager();
+      return mcpManager.status(server, isCurrent, mcpManager.statusGeneration(server.id), draftCredentialResolver(credentials));
+    },
     admitSaved: (saved, operation, isCurrent) =>
       withConfiguredMcp(saved.id, mcpRuntimeConnectionSnapshot(saved), operation, isCurrent),
     signInState: (server) => mcpOAuthSignInState(server.id, server),
@@ -634,7 +680,7 @@ export function registerPhase2Handlers(): void {
         isCurrent,
       });
       if (!approved) return false;
-      mcpManager.clearFailure(server.id);
+      (await loadMcpManager()).clearFailure(server.id);
       prewarmMcpServers();
       return true;
     },
@@ -645,7 +691,7 @@ export function registerPhase2Handlers(): void {
   mcpLiveStatus.subscribe((status) => ipcMain.broadcast("mcp:statusChanged", status));
   // Force-drop all cached MCP connections so the next message reconnects fresh.
   ipcMain.handle("mcp:reconnect", async () => {
-    await mcpManager.closeAll();
+    await (await loadMcpManager()).closeAll();
     prewarmMcpServers();
   });
 
@@ -654,13 +700,6 @@ export function registerPhase2Handlers(): void {
     const owner = webSearchMutationOwner(event);
     if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
     return readWebSearchSnapshot();
-  });
-  ipcMain.handle("webSearch:existingAuth:get", async (event) => {
-    const owner = webSearchMutationOwner(event);
-    if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
-    const snapshot = await readWebSearchSnapshot();
-    if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
-    return snapshot.existingAuth;
   });
   ipcMain.handle("webSearch:existingAuth:consent", async (event, value: unknown) => {
     const owner = webSearchMutationOwner(event);
@@ -745,7 +784,7 @@ export function registerPhase2Handlers(): void {
     return readWebSearchSnapshot();
   });
   registerWebSearchKeyPoolHandlers<Electron.IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     credentials: webSearchCredentials,
     tracker: webSearchKeyPoolTracker,
     providerConfig: async (providerId) =>
@@ -761,44 +800,10 @@ export function registerPhase2Handlers(): void {
 
   // Reading web pages (`web_fetch`) and extract mode; keys use the pool above.
   registerWebFetchHandlers<Electron.IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     owner: webSearchMutationOwner,
     snapshot: () => webFetchService.snapshot(),
     update: (mutation, isCurrent) => configStore.updateWebFetchSettings(mutation, isCurrent),
-  });
-
-  // Legacy Exa aliases remain for one rollback window. They use the same
-  // fenced v2 credential path and never expose the plaintext key.
-  ipcMain.handle("exa:get", async (event) => {
-    const owner = webSearchMutationOwner(event);
-    if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
-    const settings = await configStore.getWebSearchSettings();
-    const reference = webSearchCredentials.reference("exa", settings.providerConfig.exa);
-    return { enabled: settings.enabled, hasKey: await webSearchCredentials.has(reference) };
-  });
-  ipcMain.handle("exa:setKey", async (event, key: unknown) => {
-    const owner = webSearchMutationOwner(event);
-    assertWebSearchRolloutMutationAllowed("set-credential", "exa", webSearchRollout);
-    const settings = await configStore.getWebSearchSettings();
-    const reference = webSearchCredentials.reference("exa", settings.providerConfig.exa);
-    const value = typeof key === "string" ? key.trim() : "";
-    if (value) await webSearchCredentials.set(reference, value, () => !owner.isDestroyed());
-    else {
-      await webSearchCredentials.remove(reference, () => !owner.isDestroyed());
-      await configStore.updateWebSearchSettings(
-        (current) => ({ ...current, enabled: false }),
-        () => !owner.isDestroyed(),
-      );
-      publishAppControlsChanged();
-    }
-    if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
-    return { hasKey: await webSearchCredentials.has(reference) };
-  });
-  ipcMain.handle("exa:setEnabled", async (event, enabled: unknown) => {
-    if (typeof enabled !== "boolean") throw new Error("Web Search enabled must be a boolean.");
-    assertWebSearchRolloutMutationAllowed("set-enabled", undefined, webSearchRollout);
-    await updateWebSearchSnapshot(event, (current) => ({ ...current, enabled }));
-    return configStore.getSettings();
   });
 
   // ── Voice transcription ──────────────────────────────────────────────
@@ -855,27 +860,33 @@ export function registerPhase2Handlers(): void {
       event,
       () => new Error("Voice streaming must come from the active application document."),
     );
-    return geminiLiveTranscription.start(owner);
+    return (await loadGeminiLiveTranscription()).start(owner);
   });
   ipcMain.handle("voice:streamPush", (event, sessionId: unknown, pcmBase64: unknown) => {
     const owner = rendererDocumentOwner(
       event,
       () => new Error("Voice streaming must come from the active application document."),
     );
-    geminiLiveTranscription.push(owner, asString(sessionId, "sessionId"), pcmBase64);
+    const id = asString(sessionId, "sessionId");
+    // A push follows its awaited start, so the module is normally loaded and the push stays synchronous.
+    if (loadedGeminiLiveTranscription) return loadedGeminiLiveTranscription.push(owner, id, pcmBase64);
+    return loadGeminiLiveTranscription().then((transcription) => transcription.push(owner, id, pcmBase64));
   });
   ipcMain.handle("voice:streamFinish", async (event, sessionId: unknown) => {
     const owner = rendererDocumentOwner(
       event,
       () => new Error("Voice streaming must come from the active application document."),
     );
-    return geminiLiveTranscription.finish(owner, asString(sessionId, "sessionId"));
+    const id = asString(sessionId, "sessionId");
+    return (await loadGeminiLiveTranscription()).finish(owner, id);
   });
   ipcMain.handle("voice:streamCancel", (event, sessionId: unknown) => {
     const owner = rendererDocumentOwner(
       event,
       () => new Error("Voice streaming must come from the active application document."),
     );
-    geminiLiveTranscription.cancel(owner, asString(sessionId, "sessionId"));
+    const id = asString(sessionId, "sessionId");
+    if (loadedGeminiLiveTranscription) return loadedGeminiLiveTranscription.cancel(owner, id);
+    return loadGeminiLiveTranscription().then((transcription) => transcription.cancel(owner, id));
   });
 }

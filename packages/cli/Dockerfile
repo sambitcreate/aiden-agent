@@ -1,7 +1,12 @@
 FROM mirror.gcr.io/library/node:22-bookworm AS build
 ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1 PI_TELEMETRY=0 PI_OFFLINE=1
 WORKDIR /build
-RUN apt-get update -qq && apt-get install -y --no-install-recommends libssl-dev ca-certificates openssl && rm -rf /var/lib/apt/lists/*
+# iproute2 (`ss`) verifies inherited Linux AF_UNIX stdio socketpairs for MCP orphan cleanup.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean && \
+    apt-get update -qq && \
+    apt-get install -y --no-install-recommends libssl-dev ca-certificates openssl iproute2
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts
 COPY packages/cli/package.json packages/cli/package-lock.json ./packages/cli/
@@ -19,8 +24,10 @@ RUN node scripts/build-subagent-file-mutator.mjs --test && node --test scripts/s
 
 RUN npm test --prefix packages/cli
 
-# Runtime dependencies only: the externals the bundle loads at run time
-# (chord, photon, the optional sherpa-onnx speech engine). No esbuild,
+# Runtime dependencies only: the packages the bundle loads from node_modules
+# at run time (photon, quickjs-wasi's wasm file, minimatch for the glob
+# worker, the optional sherpa-onnx speech engine). Everything else, the pi
+# packages included, is bundled and lives in devDependencies. No esbuild,
 # TypeScript, sources, or tests reach the final image.
 FROM mirror.gcr.io/library/node:22-bookworm AS runtime-deps
 WORKDIR /deps
@@ -28,7 +35,12 @@ COPY packages/cli/package.json packages/cli/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev
 
 FROM mirror.gcr.io/library/node:22-bookworm-slim
-RUN apt-get update -qq && apt-get install -y --no-install-recommends git openssl ca-certificates libssl3 avahi-utils bzip2 && rm -rf /var/lib/apt/lists/*
+# iproute2 (`ss`) verifies inherited Linux AF_UNIX stdio socketpairs for MCP orphan cleanup.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean && \
+    apt-get update -qq && \
+    apt-get install -y --no-install-recommends git openssl ca-certificates libssl3 avahi-utils bzip2 iproute2
 COPY --from=runtime-deps --chown=node:node /deps/node_modules /opt/aiden/node_modules
 COPY --from=build --chown=node:node /build/packages/cli/package.json /opt/aiden/package.json
 COPY --from=build --chown=node:node /build/packages/cli/dist/app /opt/aiden/dist/app

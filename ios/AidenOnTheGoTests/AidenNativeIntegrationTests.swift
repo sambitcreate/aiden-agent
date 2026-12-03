@@ -10,12 +10,13 @@ import XCTest
 
 final class AidenNativeIntegrationTests: XCTestCase {
     @MainActor
-    func testOfflineRecoveryKeepsSwitchingAvailableWhenRetryIsUnsafe() throws {
-        for error in [URLError(.cannotConnectToHost) as Error, AidenServerTrustError.publicKeyPinMismatch] {
+    func testOfflineRecoveryOffersSwitchingOrPairAgainWhenRetryIsUnsafe() throws {
+        let forgotten = try alertServerError(401, code: "authentication_required")
+        for error in [URLError(.cannotConnectToHost) as Error, AidenServerTrustError.publicKeyPinMismatch, forgotten] {
             let coordinator = AidenRemoteCoordinator(installationStore: AidenInstallationStore(keychain: AidenRecoveryMemoryKeychain()))
             let issue = AidenConnectionIssue.classify(error)
             let host = UIHostingController(rootView:
-                AidenConnectionRecoveryView(coordinator: coordinator, issue: issue, switchConnection: {})
+                AidenConnectionRecoveryView(coordinator: coordinator, issue: issue, switchConnection: {}, pairAgain: {})
                     .environment(AidenHapticCenter())
                     .environment(\.colorScheme, .light)
             )
@@ -39,8 +40,12 @@ final class AidenNativeIntegrationTests: XCTestCase {
             let recognition = VNRecognizeTextRequest()
             recognition.recognitionLevel = .accurate
             try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([recognition])
-            let text = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ").lowercased()
-            XCTAssertTrue(text.contains("switch connection"), "\(issue.title): \(text)")
+            let raw = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+            let text = raw.lowercased()
+            // A forgotten device offers one way back, Pair again, so VoiceOver hears no duplicate.
+            XCTAssertEqual(text.contains("switch connection"), !issue.pairAgain, "\(issue.title): \(text)")
+            // The button's capital P: the trust message also says "pair again".
+            XCTAssertEqual(raw.contains("Pair again"), issue.pairAgain, "\(issue.title): \(raw)")
             XCTAssertEqual(text.contains("retry connection"), issue.canRetry, text)
         }
     }
@@ -398,7 +403,6 @@ final class AidenNativeIntegrationTests: XCTestCase {
             startedAt: start
         )
         XCTAssertEqual(state.toolCallCount, 0)
-        XCTAssertNil(AgentRunFreshness.toolCallLabel(count: state.toolCallCount))
 
         state = AgentRunActivityStateReducer.toolStarted(name: "read_file", state: state, now: start + 1)
         state = AgentRunActivityStateReducer.toolCompleted(state: state, now: start + 2)
@@ -410,7 +414,6 @@ final class AidenNativeIntegrationTests: XCTestCase {
         state = AgentRunActivityStateReducer.clearingResponseExcerpt(state: state)
         state = AgentRunActivityStateReducer.updatingSessionTitle("Renamed", state: state)
         XCTAssertEqual(state.toolCallCount, 2)
-        XCTAssertEqual(AgentRunFreshness.toolCallLabel(count: state.toolCallCount), "2 tools")
         XCTAssertEqual(state.updatedAt, start + 7)
 
         // Status events and reconciliation update labels without extending the
@@ -471,11 +474,7 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertEqual(restarted.toolCallCount, 2)
     }
 
-    func testLiveActivityToolCallChipIsBoundedAndSingular() {
-        XCTAssertEqual(AgentRunFreshness.toolCallLabel(count: 1), "1 tool")
-        XCTAssertEqual(AgentRunFreshness.toolCallLabel(count: 99), "99 tools")
-        XCTAssertEqual(AgentRunFreshness.toolCallLabel(count: 100), "99+ tools")
-        XCTAssertNil(AgentRunFreshness.toolCallLabel(count: -3))
+    func testLiveActivityToolCallCountIsBounded() {
         let negative = AgentRunActivityAttributes.ContentState(
             sessionID: "chat-1",
             sessionTitle: "Chat",
@@ -578,6 +577,1099 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertEqual(AgentRunActivityStateReducer.stale(state: thinking).currentActivity, "Latest status shown")
     }
 
+    func testTextPresentationNamesBlockingWaitsInPlainWords() {
+        let started = Date(timeIntervalSince1970: 1_000)
+        let approval = liveState(status: .waitingForApproval, startedAt: started, updatedAt: started)
+        let p = AgentRunTextPresentation.make(state: approval, systemMarkedStale: false)
+        XCTAssertEqual(p.status, "Needs your approval")
+        XCTAssertEqual(p.compactStatus, "Needs you")
+        XCTAssertEqual(p.timing, .running(startedAt: started))
+        XCTAssertEqual(
+            AgentRunTextPresentation.make(state: liveState(status: .waitingForAnswer), systemMarkedStale: false).status,
+            "Has a question for you"
+        )
+    }
+
+    func testTextPresentationWorkingUsesTheSanitizedActivityLine() {
+        let p = AgentRunTextPresentation.make(
+            state: liveState(status: .runningCommand, activity: "Running   npm\ntest"),
+            systemMarkedStale: false
+        )
+        XCTAssertEqual(p.status, "Running npm test")
+        XCTAssertEqual(p.compactStatus, AgentRunActivityStatus.runningCommand.compactTitle)
+        XCTAssertNil(p.detail)
+        XCTAssertEqual(
+            AgentRunTextPresentation.make(state: liveState(status: .thinking, activity: ""), systemMarkedStale: false).status,
+            "Thinking"
+        )
+    }
+
+    func testTextPresentationForStaleRunsUsesLatestStatusCopy() {
+        let updated = Date(timeIntervalSince1970: 2_000)
+        let reading = AgentRunTextPresentation.make(
+            state: liveState(status: .readingFiles, updatedAt: updated),
+            systemMarkedStale: true
+        )
+        XCTAssertEqual(reading.status, "Latest status shown")
+        XCTAssertEqual(reading.compactStatus, "Latest")
+        XCTAssertEqual(reading.timing, .updated(at: updated))
+        let waiting = AgentRunTextPresentation.make(state: liveState(status: .waitingForApproval), systemMarkedStale: true)
+        XCTAssertEqual(waiting.status, "Waiting for approval · Open to answer")
+    }
+
+    func testTextPresentationFinalStates() {
+        let done = AgentRunTextPresentation.make(
+            state: liveState(status: .complete, excerpt: "All 12 tests pass.", isFinal: true),
+            systemMarkedStale: true
+        )
+        XCTAssertEqual(done.status, "Done")
+        XCTAssertEqual(done.compactStatus, "Done")
+        XCTAssertEqual(done.detail, "All 12 tests pass.")
+        XCTAssertEqual(done.timing, .none)
+        XCTAssertNil(
+            AgentRunTextPresentation.make(state: liveState(status: .complete, isFinal: true), systemMarkedStale: false).detail
+        )
+        XCTAssertEqual(
+            AgentRunTextPresentation.make(
+                state: liveState(status: .failed, error: "Mac went to sleep", isFinal: true),
+                systemMarkedStale: false
+            ).status,
+            "Mac went to sleep"
+        )
+        XCTAssertEqual(
+            AgentRunTextPresentation.make(state: liveState(status: .failed, isFinal: true), systemMarkedStale: false).status,
+            "Failed"
+        )
+        XCTAssertEqual(
+            AgentRunTextPresentation.make(state: liveState(status: .cancelled, isFinal: true), systemMarkedStale: false).status,
+            "Stopped"
+        )
+    }
+
+    func testApprovalTargetIsSetWhileWaitingAndClearedByAnyLaterTransition() {
+        let target = AgentRunApprovalTarget(approvalID: "ap-1", runID: nil)
+        let waiting = AgentRunActivityStateReducer.waitingForApproval(state: approvalBase(), target: target)
+        XCTAssertEqual(waiting.approval, target)
+        // Relabeling and going stale keep the ask the person can still answer.
+        XCTAssertEqual(AgentRunActivityStateReducer.stale(state: waiting).approval, target)
+        XCTAssertEqual(AgentRunActivityStateReducer.refreshedWaiting(state: waiting).approval, target)
+        XCTAssertEqual(AgentRunActivityStateReducer.updatingSessionTitle("Renamed", state: waiting).approval, target)
+        XCTAssertNil(AgentRunActivityStateReducer.toolStarted(name: "bash", state: waiting).approval)
+        XCTAssertNil(AgentRunActivityStateReducer.reasoning("", state: waiting).approval)
+        XCTAssertNil(
+            AgentRunActivityStateReducer.final(status: .complete, activity: "Done", state: waiting, errorSummary: nil).approval
+        )
+        let denied = AgentRunActivityStateReducer.answered(decision: .deny, state: waiting)
+        XCTAssertNil(denied.approval)
+        XCTAssertEqual(denied.status, .thinking)
+        XCTAssertEqual(denied.currentActivity, "Denied")
+    }
+
+    func testCardOffersReviewAndDenyOnlyForAFreshAnswerableApproval() {
+        let target = AgentRunApprovalTarget(approvalID: "ap-1", runID: nil)
+        let fresh = AgentRunActivityStateReducer.waitingForApproval(state: approvalBase(), target: target)
+        XCTAssertEqual(AgentRunTextPresentation.make(state: fresh, systemMarkedStale: false).actions, [.review, .deny])
+        XCTAssertEqual(AgentRunTextPresentation.make(state: fresh, systemMarkedStale: true).actions, [.review])
+        let unanswerable = AgentRunActivityStateReducer.waitingForApproval(state: approvalBase(), target: nil)
+        XCTAssertEqual(AgentRunTextPresentation.make(state: unanswerable, systemMarkedStale: false).actions, [.review])
+        let question = AgentRunActivityStateReducer.waitingForAnswer(state: approvalBase())
+        XCTAssertEqual(AgentRunTextPresentation.make(state: question, systemMarkedStale: false).actions, [.review])
+        XCTAssertEqual(AgentRunTextPresentation.make(state: approvalBase(), systemMarkedStale: false).actions, [])
+        let done = AgentRunActivityStateReducer.final(status: .complete, activity: "Done", state: fresh)
+        XCTAssertEqual(AgentRunTextPresentation.make(state: done, systemMarkedStale: false).actions, [])
+    }
+
+    func testStateWithoutApprovalTargetDecodesWithoutActions() throws {
+        // Encoded by a build before approval targets existed.
+        let json = Data("""
+        {"sessionID":"chat-1","sessionTitle":"Chat","status":"waitingForApproval",
+         "currentActivity":"Needs your approval","responseExcerpt":"","startedAt":0,
+         "updatedAt":12,"isStale":false,"isFinal":false,"toolCallCount":1}
+        """.utf8)
+        let state = try JSONDecoder().decode(AgentRunActivityAttributes.ContentState.self, from: json)
+        XCTAssertNil(state.approval)
+        XCTAssertEqual(AgentRunTextPresentation.make(state: state, systemMarkedStale: false).actions, [.review])
+
+        let target = AgentRunApprovalTarget(approvalID: "ap-1", runID: "run-1")
+        let waiting = AgentRunActivityStateReducer.waitingForApproval(state: state, target: target)
+        let roundTripped = try JSONDecoder().decode(
+            AgentRunActivityAttributes.ContentState.self,
+            from: JSONEncoder().encode(waiting)
+        )
+        XCTAssertEqual(roundTripped.approval, target)
+    }
+
+    @MainActor
+    func testResponderDeniesOnTheStreamOrRunRoute() async throws {
+        let fake = FakeAlertTransport()
+        let responder = AidenAlertActionResponder(lookup: { _ in .client(fake) })
+        let streamOutcome = await responder.run(.deny(instanceID: "mac", chatID: "c", target: .init(approvalID: "ap", runID: nil)))
+        XCTAssertEqual(streamOutcome, .done)
+        let runOutcome = await responder.run(.deny(instanceID: "mac", chatID: "c", target: .init(approvalID: "ap", runID: "r1")))
+        XCTAssertEqual(runOutcome, .done)
+        let approveOutcome = await responder.run(.approve(instanceID: "mac", chatID: "c", target: .init(approvalID: "ap2", runID: nil)))
+        XCTAssertEqual(approveOutcome, .done)
+        XCTAssertEqual(fake.calls, [
+            .streamApproval(id: "ap", decision: .deny, scope: nil),
+            .runApproval(runId: "r1", approvalId: "ap", decision: .deny, scope: nil),
+            .streamApproval(id: "ap2", decision: .allow, scope: nil),
+        ])
+        // Every attempt carries its own idempotency key.
+        XCTAssertEqual(Set(fake.idempotencyKeys).count, 3)
+    }
+
+    @MainActor
+    func testResponderTreatsResolvedApprovalAsDone() async throws {
+        for code in ["approval_resolved", "approval_already_resolved", "approval_expired",
+                     "question_already_resolved", "question_expired"] {
+            let fake = FakeAlertTransport(failure: try alertServerError(409, code: code))
+            let outcome = await AidenAlertActionResponder(lookup: { _ in .client(fake) })
+                .run(.deny(instanceID: "mac", chatID: "c", target: .init(approvalID: "ap", runID: nil)))
+            XCTAssertEqual(outcome, .alreadyResolved(winner: nil), code)
+        }
+        let other = FakeAlertTransport(failure: try alertServerError(500, code: "internal_error"))
+        let outcome = await AidenAlertActionResponder(lookup: { _ in .client(other) })
+            .run(.deny(instanceID: "mac", chatID: "c1", target: .init(approvalID: "ap", runID: nil)))
+        XCTAssertEqual(outcome, .openApp(AidenDeepLink.chatURL(instanceId: "mac", chatId: "c1")))
+    }
+
+    /// Someone answered on the Mac first: the outcome carries what they chose,
+    /// not what the phone asked for.
+    @MainActor
+    func testResponderReportsTheMacsWinningDecision() async throws {
+        for (decision, winner) in [("allow", AgentRunApprovalAnswer.allow), ("deny", .deny)] {
+            let fake = FakeAlertTransport(
+                failure: try alertServerError(409, code: "approval_resolved", details: ["decision": decision])
+            )
+            let outcome = await AidenAlertActionResponder(lookup: { _ in .client(fake) })
+                .run(.deny(instanceID: "mac", chatID: "c", target: .init(approvalID: "ap", runID: "r1")))
+            XCTAssertEqual(outcome, .alreadyResolved(winner: winner), decision)
+        }
+        let expired = FakeAlertTransport(
+            failure: try alertServerError(409, code: "approval_resolved", details: ["decision": "expired"])
+        )
+        let outcome = await AidenAlertActionResponder(lookup: { _ in .client(expired) })
+            .run(.approve(instanceID: "mac", chatID: "c", target: .init(approvalID: "ap", runID: "r1")))
+        XCTAssertEqual(outcome, .alreadyResolved(winner: nil))
+    }
+
+    func testAnswerFromElsewhereWithoutAKnownDecisionReadsNeutrally() {
+        let target = AgentRunApprovalTarget(approvalID: "ap-1", runID: nil)
+        let waiting = AgentRunActivityStateReducer.waitingForApproval(state: approvalBase(), target: target)
+        let closed = AgentRunActivityStateReducer.answered(decision: nil, state: waiting)
+        XCTAssertNil(closed.approval)
+        XCTAssertEqual(closed.currentActivity, "No longer waiting")
+    }
+
+    /// The card shows the Mac's answer when the phone's Deny lost the race:
+    /// someone allowed it on the Mac, so the card must not say "Denied".
+    @MainActor
+    func testBrokerShowsTheMacsDecisionWhenThePhonesAnswerLost() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        let mac = "broker-\(UUID().uuidString)"
+        let manager = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        defer { Task { @MainActor in await manager.endAll(forInstanceID: mac) } }
+        let target = AgentRunApprovalTarget(approvalID: "ap-\(UUID().uuidString)", runID: "r1")
+        await manager.start(instanceID: mac, chatID: "c1", title: "Fix login", streamID: "s1")
+        await manager.approvalRequired(instanceID: mac, streamID: "s1", target: target)
+        let activity = try XCTUnwrap(Activity<AgentRunActivityAttributes>.activities.first {
+            $0.attributes.instanceID == mac && $0.attributes.streamID == "s1"
+        })
+        // The card starts without an approval, so wait for the approval to land
+        // before answering; otherwise the opening state reads as "answered".
+        let waiting = await deliveredContent(of: activity, expecting: "the approval", where: { $0.approval != nil })
+        XCTAssertNotNil(waiting)
+
+        let fake = FakeAlertTransport(
+            failure: try alertServerError(409, code: "approval_resolved", details: ["decision": "allow"])
+        )
+        let perform = AidenBackgroundActionBroker.perform(lookup: { _ in .client(fake) }, liveActivities: manager)
+        let outcome = await perform(.deny(instanceID: mac, chatID: "c1", target: target))
+        XCTAssertEqual(outcome, .alreadyResolved(winner: .allow))
+        let shown = await deliveredContent(of: activity, expecting: "the answered state", where: { $0.approval == nil })
+        XCTAssertEqual(shown?.currentActivity, "Approved")
+    }
+
+    @MainActor
+    func testResponderOpensChatWhenMacUnreachable() async {
+        let outcome = await AidenAlertActionResponder(lookup: { _ in .unreachable })
+            .run(.deny(instanceID: "mac", chatID: "c1", target: .init(approvalID: "ap", runID: nil)))
+        XCTAssertEqual(outcome, .openApp(AidenDeepLink.chatURL(instanceId: "mac", chatId: "c1")))
+    }
+
+    @MainActor
+    func testResponderDropsActionForForgottenMac() async {
+        let outcome = await AidenAlertActionResponder(lookup: { _ in .forgotten })
+            .run(.deny(instanceID: "gone", chatID: "c", target: .init(approvalID: "ap", runID: nil)))
+        XCTAssertEqual(outcome, .dropped)
+    }
+
+    /// A run that already finished, or that the Mac no longer has, has nothing
+    /// left to answer: the action counts as settled instead of coming back.
+    @MainActor
+    func testResponderTreatsAFinishedOrGoneRunAsNoLongerWaiting() async throws {
+        for (status, code) in [(409, "operation_stale"), (404, "run_gone")] {
+            let fake = FakeAlertTransport(failure: try alertServerError(status, code: code))
+            let responder = AidenAlertActionResponder(lookup: { _ in .client(fake) })
+            let deny = await responder.run(.deny(instanceID: "mac", chatID: "c", target: .init(approvalID: "ap", runID: "r1")))
+            XCTAssertEqual(deny, .alreadyResolved(winner: nil), code)
+            let reply = await responder.run(.reply(instanceID: "mac", chatID: "c", promptID: "q", runID: "r1", text: "Yes"))
+            XCTAssertEqual(reply, .alreadyResolved(winner: nil), code)
+        }
+    }
+
+    /// A Mac that revoked this phone will never take the answer, so trying
+    /// again later is pointless: the action is dropped, not re-posted.
+    @MainActor
+    func testResponderDropsAnAnswerTheMacRefusesAsRevoked() async throws {
+        let fake = FakeAlertTransport(failure: try alertServerError(401, code: "credential_revoked"))
+        let outcome = await AidenAlertActionResponder(lookup: { _ in .client(fake) })
+            .run(.approve(instanceID: "mac", chatID: "c", target: .init(approvalID: "ap", runID: nil)))
+        XCTAssertEqual(outcome, .dropped)
+    }
+
+    @MainActor
+    func testTheAppDropsAnAnswerForAMacKnownToBeRevoked() async throws {
+        let coordinator = AidenDemoHosts.coordinator(.four, responder: AidenDemoResponder())
+        await coordinator.start()
+        coordinator.hosts.connection(for: "mini")?.markRevoked()
+        let perform = AidenBackgroundActionBroker.perform(
+            coordinator: coordinator,
+            liveActivities: AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        )
+        let outcome = await perform(.deny(instanceID: "mini", chatID: "c", target: .init(approvalID: "ap", runID: nil)))
+        XCTAssertEqual(outcome, .dropped)
+    }
+
+    @MainActor
+    func testResponderRepliesAsTheFirstQuestionsCustomAnswer() async {
+        let fake = FakeAlertTransport()
+        let responder = AidenAlertActionResponder(lookup: { _ in .client(fake) })
+        _ = await responder.run(.reply(instanceID: "mac", chatID: "c", promptID: "q1", runID: nil, text: "Just the App Store version"))
+        _ = await responder.run(.reply(instanceID: "mac", chatID: "c", promptID: "q2", runID: "r1", text: "Yes"))
+        XCTAssertEqual(fake.calls, [
+            .question(id: "q1", request: .init(cancelled: false, answers: [.custom(questionIndex: 0, answer: "Just the App Store version")])),
+            .runQuestion(runId: "r1", promptId: "q2", request: .init(cancelled: false, answers: [.custom(questionIndex: 0, answer: "Yes")])),
+        ])
+    }
+
+    @MainActor
+    func testBackgroundBrokerOpensTheAppUntilWired() async {
+        let broker = AidenBackgroundActionBroker()
+        let deny = AidenAlertAction.deny(instanceID: "mac", chatID: "c", target: .init(approvalID: "ap", runID: nil))
+        let unwired = await broker.run(deny)
+        XCTAssertEqual(unwired, .openApp(nil))
+        broker.perform = { _ in .done }
+        let wired = await broker.run(deny)
+        XCTAssertEqual(wired, .done)
+    }
+
+    /// Deny on the card that can't reach the Mac tells the person, with an
+    /// alert that opens the chat to answer there. A Deny that lands, or a
+    /// forgotten Mac, posts nothing.
+    @MainActor
+    func testCardDenyThatCannotReachTheMacPostsAnAlertThatOpensTheChat() async throws {
+        let center = AidenNotificationCenterFake()
+        let broker = AidenBackgroundActionBroker()
+        broker.onCardActionUnanswered = { action, link in
+            await AidenUnansweredCardAction.post(action, link: link, center: center)
+        }
+        let deny = AidenAlertAction.deny(instanceID: "mac", chatID: "c1", target: .init(approvalID: "ap", runID: nil))
+
+        for outcome in [AidenAlertActionOutcome.done, .alreadyResolved(winner: .allow), .dropped] {
+            broker.perform = { _ in outcome }
+            _ = await broker.runFromCard(deny)
+        }
+        XCTAssertTrue(center.posted.isEmpty)
+
+        let chatURL = AidenDeepLink.chatURL(instanceId: "mac", chatId: "c1")
+        broker.perform = { _ in .openApp(chatURL) }
+        let outcome = await broker.runFromCard(deny)
+        XCTAssertEqual(outcome, .openApp(chatURL))
+        XCTAssertEqual(center.posted.count, 1)
+        let posted = try XCTUnwrap(center.posted.first)
+        XCTAssertEqual(posted.content.title, "Deny didn't reach your computer")
+        XCTAssertEqual(posted.content.body, "Open the chat to answer there.")
+        let tap = await AidenNotificationPresentationDelegate.respond(
+            actionIdentifier: UNNotificationDefaultActionIdentifier,
+            userInfo: posted.content.userInfo,
+            replyText: nil,
+            broker: broker
+        )
+        XCTAssertEqual(tap, AidenNotificationTap(link: chatURL, instanceID: "mac"))
+    }
+
+    // MARK: Run alert actions
+
+    func testApprovalAlertCarriesApproveOnlyWhenThePhoneMayAllow() {
+        let target = AgentRunApprovalTarget(approvalID: "ap", runID: nil)
+        let allowed = make(.needsApproval, .approval(target: target, summary: "Run npm run test:e2e", canAllow: true))
+        XCTAssertEqual(allowed.categoryIdentifier, AidenRunAlertCategory.approval)
+        let denyOnly = make(.needsApproval, .approval(target: target, summary: "Run npm run test:e2e", canAllow: false))
+        XCTAssertEqual(denyOnly.categoryIdentifier, AidenRunAlertCategory.approvalDenyOnly)
+    }
+
+    func testAlertBodyShowsMessageTextOnlyWhenAllowed() {
+        let detail = AidenRunAlertDetail.approval(
+            target: .init(approvalID: "ap", runID: nil),
+            summary: "Run npm run test:e2e",
+            canAllow: true
+        )
+        XCTAssertEqual(make(.needsApproval, detail, showMessageText: true).body, "Run npm run test:e2e")
+        XCTAssertEqual(make(.needsApproval, detail, showMessageText: false).body, AidenRunAlertKind.needsApproval.body)
+        let question = AidenRunAlertDetail.question(promptID: "q", runID: nil, text: "Which build?\u{202E}", acceptsReply: true)
+        XCTAssertEqual(make(.needsAnswer, question).body, "Which build?")
+        XCTAssertEqual(make(.completed, nil).body, AidenRunAlertKind.completed.body)
+    }
+
+    func testAlertTitleThreadAndUrgencyStayAsBefore() {
+        let content = make(.needsAnswer, .question(promptID: "q", runID: nil, text: "Which build?", acceptsReply: true))
+        XCTAssertEqual(content.title, "Fix flaky login test")
+        XCTAssertEqual(content.threadIdentifier, "aiden.run.mac.c1")
+        XCTAssertEqual(content.interruptionLevel, .timeSensitive)
+        XCTAssertEqual(make(.completed, nil).interruptionLevel, .active)
+        XCTAssertEqual(make(.completed, nil).categoryIdentifier, "")
+    }
+
+    func testMultiQuestionPromptGetsOpenOnly() {
+        let content = make(.needsAnswer, .question(promptID: "q", runID: nil, text: "Which build?", acceptsReply: false))
+        XCTAssertEqual(content.categoryIdentifier, AidenRunAlertCategory.question)
+        let single = make(.needsAnswer, .question(promptID: "q", runID: nil, text: "Which build?", acceptsReply: true))
+        XCTAssertEqual(single.categoryIdentifier, AidenRunAlertCategory.questionReply)
+    }
+
+    func testAlertActionRoundTripsThroughUserInfo() {
+        let target = AgentRunApprovalTarget(approvalID: "ap", runID: "r1")
+        let content = make(.needsApproval, .approval(target: target, summary: "x", canAllow: true))
+        XCTAssertEqual(
+            AidenAlertAction(actionIdentifier: AidenRunAlertCategory.actionDeny, userInfo: content.userInfo, replyText: nil),
+            .deny(instanceID: "mac", chatID: "c1", target: target)
+        )
+        XCTAssertEqual(
+            AidenAlertAction(actionIdentifier: AidenRunAlertCategory.actionApprove, userInfo: content.userInfo, replyText: nil),
+            .approve(instanceID: "mac", chatID: "c1", target: target)
+        )
+        XCTAssertNil(AidenAlertAction(actionIdentifier: "unknown", userInfo: content.userInfo, replyText: nil))
+        XCTAssertNil(AidenAlertAction(actionIdentifier: AidenRunAlertCategory.actionReply, userInfo: content.userInfo, replyText: "  "))
+
+        let question = make(.needsAnswer, .question(promptID: "q", runID: "r2", text: "Which build?", acceptsReply: true))
+        XCTAssertEqual(
+            AidenAlertAction(actionIdentifier: AidenRunAlertCategory.actionReply, userInfo: question.userInfo, replyText: " staging "),
+            .reply(instanceID: "mac", chatID: "c1", promptID: "q", runID: "r2", text: "staging")
+        )
+        XCTAssertNil(AidenAlertAction(actionIdentifier: AidenRunAlertCategory.actionReply, userInfo: question.userInfo, replyText: "  "))
+        XCTAssertNil(AidenAlertAction(actionIdentifier: AidenRunAlertCategory.actionDeny, userInfo: question.userInfo, replyText: nil))
+    }
+
+    func testAlertTapOpensTheChatOnItsOwnMac() {
+        let content = make(.needsApproval, .approval(target: .init(approvalID: "ap", runID: nil), summary: "x", canAllow: true))
+        let tap = AidenNotificationTap(userInfo: content.userInfo)
+        XCTAssertEqual(tap.link, AidenDeepLink.chatURL(instanceId: "mac", chatId: "c1"))
+        XCTAssertEqual(tap.instanceID, "mac")
+    }
+
+    func testRegisteredApproveActionRequiresUnlock() {
+        let categories = AidenRunAlertCategory.all()
+        let approval = categories.first { $0.identifier == AidenRunAlertCategory.approval }!
+        let approve = approval.actions.first { $0.identifier == AidenRunAlertCategory.actionApprove }!
+        XCTAssertTrue(approve.options.contains(.authenticationRequired))
+        XCTAssertTrue(approval.actions.first { $0.identifier == AidenRunAlertCategory.actionDeny }!.options.contains(.destructive))
+        let denyOnly = categories.first { $0.identifier == AidenRunAlertCategory.approvalDenyOnly }!
+        XCTAssertFalse(denyOnly.actions.contains { $0.identifier == AidenRunAlertCategory.actionApprove })
+        let reply = categories.first { $0.identifier == AidenRunAlertCategory.questionReply }!
+        XCTAssertTrue(reply.actions.contains { $0 is UNTextInputNotificationAction })
+        XCTAssertEqual(categories.count, 4)
+        for category in categories {
+            XCTAssertFalse(category.hiddenPreviewsBodyPlaceholder.isEmpty,
+                           "\(category.identifier) has no copy for hidden previews")
+        }
+    }
+
+    @MainActor
+    func testNotificationActionAnswersInPlaceOrOpensTheChat() async {
+        let content = make(.needsApproval, .approval(target: .init(approvalID: "ap", runID: nil), summary: "x", canAllow: true))
+        let chatURL = AidenDeepLink.chatURL(instanceId: "mac", chatId: "c1")
+        let broker = AidenBackgroundActionBroker()
+        var ran: [AidenAlertAction] = []
+        broker.perform = { action in ran.append(action); return .done }
+
+        let answered = await AidenNotificationPresentationDelegate.respond(
+            actionIdentifier: AidenRunAlertCategory.actionDeny, userInfo: content.userInfo, replyText: nil, broker: broker
+        )
+        XCTAssertNil(answered)
+        XCTAssertEqual(ran, [.deny(instanceID: "mac", chatID: "c1", target: .init(approvalID: "ap", runID: nil))])
+
+        broker.perform = { _ in .openApp(nil) }
+        let failed = await AidenNotificationPresentationDelegate.respond(
+            actionIdentifier: AidenRunAlertCategory.actionDeny, userInfo: content.userInfo, replyText: nil, broker: broker
+        )
+        XCTAssertEqual(failed?.link, chatURL)
+        XCTAssertEqual(failed?.instanceID, "mac")
+
+        broker.perform = { _ in .dropped }
+        let forgotten = await AidenNotificationPresentationDelegate.respond(
+            actionIdentifier: AidenRunAlertCategory.actionDeny, userInfo: content.userInfo, replyText: nil, broker: broker
+        )
+        XCTAssertNil(forgotten)
+
+        ran = []
+        broker.perform = { action in ran.append(action); return .done }
+        let blankReply = await AidenNotificationPresentationDelegate.respond(
+            actionIdentifier: AidenRunAlertCategory.actionReply, userInfo: content.userInfo, replyText: " ", broker: broker
+        )
+        XCTAssertEqual(blankReply?.link, chatURL)
+        let tapped = await AidenNotificationPresentationDelegate.respond(
+            actionIdentifier: UNNotificationDefaultActionIdentifier, userInfo: content.userInfo, replyText: nil, broker: broker
+        )
+        XCTAssertEqual(tapped?.link, chatURL)
+        let dismissed = await AidenNotificationPresentationDelegate.respond(
+            actionIdentifier: UNNotificationDismissActionIdentifier, userInfo: content.userInfo, replyText: nil, broker: broker
+        )
+        XCTAssertNil(dismissed)
+        XCTAssertEqual(ran, [])
+    }
+
+    // MARK: Runs summary
+
+    private func row(
+        _ chatID: String,
+        _ status: AgentRunActivityStatus,
+        t: Double = 0,
+        final: Bool = false
+    ) -> AidenRunsSummaryActivityAttributes.Row {
+        AidenRunsSummaryActivityAttributes.Row(
+            streamID: "stream-\(chatID)",
+            chatID: chatID,
+            title: "Chat \(chatID)",
+            status: status,
+            updatedAt: Date(timeIntervalSince1970: t),
+            isFinal: final
+        )
+    }
+
+    func testSummaryOrdersByUrgencyThenRecency() {
+        let rows = [
+            row("a", .complete, t: 5, final: true),
+            row("b", .runningCommand, t: 4),
+            row("c", .waitingForApproval, t: 1),
+            row("d", .failed, t: 2, final: true),
+            row("e", .thinking, t: 6),
+            row("f", .waitingForAnswer, t: 3),
+        ]
+        XCTAssertEqual(AidenRunsSummaryPolicy.ordered(rows).map(\.chatID), ["f", "c", "d", "e", "b", "a"])
+        XCTAssertEqual(AidenRunsSummaryPolicy.tapChatID(rows), "f")
+        XCTAssertNil(AidenRunsSummaryPolicy.tapChatID([]))
+    }
+
+    func testSummaryHeadlineCountsRunsAndAsks() {
+        let rows = [row("a", .waitingForApproval), row("b", .thinking), row("c", .complete, final: true)]
+        let headline = AidenRunsSummaryPolicy.headline(rows: rows, machineName: "MacBook Pro")
+        XCTAssertEqual(headline.title, "3 runs on MacBook Pro")
+        XCTAssertEqual(headline.trailing, "1 needs you")
+        let two = AidenRunsSummaryPolicy.headline(
+            rows: [row("a", .waitingForApproval), row("b", .waitingForAnswer)],
+            machineName: "Mac"
+        )
+        XCTAssertEqual(two.trailing, "2 need you")
+        XCTAssertNil(AidenRunsSummaryPolicy.headline(rows: [row("b", .thinking), row("c", .thinking)], machineName: "Mac").trailing)
+    }
+
+    func testSummaryRowStatusUsesPlainWords() {
+        XCTAssertEqual(AidenRunsSummaryPolicy.rowStatus(row("a", .waitingForApproval)), "Needs approval")
+        XCTAssertEqual(AidenRunsSummaryPolicy.rowStatus(row("a", .waitingForAnswer)), "Has a question")
+        XCTAssertEqual(AidenRunsSummaryPolicy.rowStatus(row("a", .runningCommand)), AgentRunActivityStatus.runningCommand.title)
+        XCTAssertEqual(AidenRunsSummaryPolicy.rowStatus(row("a", .complete, final: true)), "Done")
+        XCTAssertEqual(AidenRunsSummaryPolicy.rowStatus(row("a", .failed, final: true)), "Failed")
+        XCTAssertEqual(AidenRunsSummaryPolicy.rowStatus(row("a", .cancelled, final: true)), "Stopped")
+    }
+
+    func testSummaryShowsThreeRowsAndCountsTheRest() {
+        let rows = (0..<5).map { row("r\($0)", .thinking, t: Double($0)) }
+        let visible = AidenRunsSummaryPolicy.visible(rows)
+        XCTAssertEqual(visible.shown.map(\.chatID), ["r4", "r3", "r2"])
+        XCTAssertEqual(visible.hiddenCount, 2)
+        XCTAssertEqual(AidenRunsSummaryPolicy.visible(Array(rows.prefix(2))).hiddenCount, 0)
+    }
+
+    /// A summary saved by the build before rows recorded staleness still
+    /// reads after an update, with its rows current; a stale row keeps its
+    /// flag through a round trip.
+    func testASummaryRowFromTheEarlierBuildStillDecodes() throws {
+        typealias Row = AidenRunsSummaryActivityAttributes.Row
+        let earlier = Data("""
+        {"streamID":"s1","chatID":"c1","title":"One","status":"thinking","updatedAt":0,"isFinal":false}
+        """.utf8)
+        let row = try JSONDecoder().decode(Row.self, from: earlier)
+        XCTAssertEqual(row.streamID, "s1")
+        XCTAssertFalse(row.isStale)
+
+        let stale = Row(streamID: "s2", chatID: "c2", title: "Two", status: .thinking,
+                        updatedAt: Date(timeIntervalSince1970: 0), isFinal: false, isStale: true)
+        let decoded = try JSONDecoder().decode(Row.self, from: JSONEncoder().encode(stale))
+        XCTAssertTrue(decoded.isStale)
+    }
+
+    /// A summary is no more trustworthy than a single card: once the app
+    /// stops updating it, it says so until every run has ended.
+    func testSummaryNotesStalenessUntilEveryRunEnds() {
+        let working = AidenRunsSummaryActivityAttributes.ContentState(rows: [
+            row("a", .runningCommand, t: 100),
+            row("b", .waitingForApproval, t: 150),
+            row("c", .complete, t: 200, final: true),
+        ])
+        XCTAssertNil(AidenRunsSummaryPolicy.staleNote(working, systemMarkedStale: false))
+        XCTAssertEqual(AidenRunsSummaryPolicy.staleNote(working, systemMarkedStale: true), "Latest status shown")
+        var marked = working
+        marked.isStale = true
+        XCTAssertEqual(AidenRunsSummaryPolicy.staleNote(marked, systemMarkedStale: false), "Latest status shown")
+
+        let allDone = AidenRunsSummaryActivityAttributes.ContentState(
+            rows: [row("c", .complete, t: 200, final: true)],
+            isStale: true
+        )
+        XCTAssertNil(AidenRunsSummaryPolicy.staleNote(allDone, systemMarkedStale: true))
+
+        // ActivityKit marks it stale once the newest unfinished run has gone
+        // as long without news as a single card would.
+        XCTAssertEqual(
+            AidenRunsSummaryPolicy.staleDate(working),
+            Date(timeIntervalSince1970: 150 + AgentRunFreshness.staleAfter)
+        )
+        XCTAssertNil(AidenRunsSummaryPolicy.staleDate(allDone))
+    }
+
+    @MainActor
+    func testLeavingTheAppMarksASummaryStaleUntilItsNextUpdate() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        let mac = "summary-stale-\(UUID().uuidString)"
+        let manager = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        defer { Task { @MainActor in await manager.endAll(forInstanceID: mac) } }
+        await manager.start(instanceID: mac, chatID: "c1", title: "One", streamID: "s1", machineName: "Mac")
+        await manager.start(instanceID: mac, chatID: "c2", title: "Two", streamID: "s2", machineName: "Mac")
+        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+            $0.attributes.instanceID == mac
+        })
+
+        await manager.markAllStale()
+        let stale = await eventually("the summary to be marked stale") { summary.content.state.isStale }
+        XCTAssertTrue(stale)
+
+        await manager.updateStatus(instanceID: mac, streamID: "s1", state: .waitingForApproval)
+        let fresh = await eventually("the next update to clear it") { !summary.content.state.isStale }
+        XCTAssertTrue(fresh)
+    }
+
+    /// A chat whose approval read never reached the Mac marks its run stale.
+    /// On a summary that reads as old too, until that run's next real update.
+    @MainActor
+    func testAStaleRunOnASummaryMarksTheSummaryStaleUntilItsNextUpdate() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        let mac = "summary-run-stale-\(UUID().uuidString)"
+        let manager = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        defer { Task { @MainActor in await manager.endAll(forInstanceID: mac) } }
+        await manager.start(instanceID: mac, chatID: "c1", title: "One", streamID: "s1", machineName: "Mac")
+        await manager.start(instanceID: mac, chatID: "c2", title: "Two", streamID: "s2", machineName: "Mac")
+        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+            $0.attributes.instanceID == mac
+        })
+        await manager.approvalRequired(instanceID: mac, streamID: "s1", target: nil)
+
+        await manager.markStale(instanceID: mac, streamID: "s1")
+        let stale = await eventually("the summary to read as old") { summary.content.state.isStale }
+        XCTAssertTrue(stale)
+
+        await manager.updateStatus(instanceID: mac, streamID: "s1", state: .waitingForApproval)
+        let fresh = await eventually("the run's next update to clear it") { !summary.content.state.isStale }
+        XCTAssertTrue(fresh)
+    }
+
+    /// After a relaunch the summary still knows which run is stale: another
+    /// run's update keeps it reading as old, and only the stale run's own
+    /// next update clears it.
+    @MainActor
+    func testAStaleRunKeepsTheSummaryStaleAcrossARelaunch() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        let mac = "summary-relaunch-stale-\(UUID().uuidString)"
+        let before = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        defer { Task { @MainActor in await before.endAll(forInstanceID: mac) } }
+        await before.start(instanceID: mac, chatID: "c1", title: "One", streamID: "s1", machineName: "Mac")
+        await before.start(instanceID: mac, chatID: "c2", title: "Two", streamID: "s2", machineName: "Mac")
+        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+            $0.attributes.instanceID == mac
+        })
+        await before.approvalRequired(instanceID: mac, streamID: "s1", target: nil)
+        await before.markStale(instanceID: mac, streamID: "s1")
+        let stale = await eventually("the summary to read as old") { summary.content.state.isStale }
+        XCTAssertTrue(stale)
+
+        let relaunched = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        await relaunched.updateStatus(instanceID: mac, streamID: "s2", state: .waitingForApproval)
+        let otherUpdated = await eventually("s2's update to land") {
+            summary.content.state.rows.first { $0.streamID == "s2" }?.status == .waitingForApproval
+        }
+        XCTAssertTrue(otherUpdated)
+        XCTAssertTrue(summary.content.state.isStale, "another run's update leaves the stale run's status old")
+
+        await relaunched.updateStatus(instanceID: mac, streamID: "s1", state: .waitingForApproval)
+        let fresh = await eventually("the stale run's own update to clear it") { !summary.content.state.isStale }
+        XCTAssertTrue(fresh)
+    }
+
+    @MainActor
+    func testSecondRunOnTheSameMacMergesIntoOneSummaryCard() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        let mac = "summary-mac-\(UUID().uuidString)"
+        let manager = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        defer { Task { @MainActor in await manager.endAll(forInstanceID: mac) } }
+        func summaries() -> [Activity<AidenRunsSummaryActivityAttributes>] {
+            Activity<AidenRunsSummaryActivityAttributes>.activities.filter {
+                $0.attributes.instanceID == mac && ($0.activityState == .active || $0.activityState == .stale)
+            }
+        }
+
+        await manager.start(instanceID: mac, chatID: "c1", title: "Fix login", streamID: "s1", machineName: "MacBook Pro")
+        let first = try XCTUnwrap(Activity<AgentRunActivityAttributes>.activities.first {
+            $0.attributes.instanceID == mac && $0.attributes.streamID == "s1"
+        })
+        XCTAssertTrue(summaries().isEmpty, "one run keeps its own card")
+
+        await manager.start(instanceID: mac, chatID: "c2", title: "Write docs", streamID: "s2", machineName: "MacBook Pro")
+        await assertDeliveredEnd(of: first)
+        XCTAssertFalse(Activity<AgentRunActivityAttributes>.activities.contains {
+            $0.attributes.instanceID == mac && ($0.activityState == .active || $0.activityState == .stale)
+        })
+        let summary = try XCTUnwrap(summaries().first)
+        XCTAssertEqual(summaries().count, 1)
+        XCTAssertEqual(summary.attributes.machineName, "MacBook Pro")
+        XCTAssertEqual(Set(summary.content.state.rows.map(\.streamID)), ["s1", "s2"])
+
+        await manager.approvalRequired(instanceID: mac, streamID: "s1", target: nil)
+        let waiting = await eventually("s1 to read Needs approval") {
+            summary.content.state.rows.first { $0.streamID == "s1" }?.status == .waitingForApproval
+        }
+        XCTAssertTrue(waiting)
+
+        await manager.finish(instanceID: mac, streamID: "s1", status: .complete, message: "Done")
+        XCTAssertEqual(summaries().count, 1, "a summary stays while any run is live")
+        await manager.finish(instanceID: mac, streamID: "s2", status: .failed, message: "Failed")
+        let ended = await eventually("the summary to end") { summaries().isEmpty }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(summary.content.state.rows.filter(\.isFinal).count, 2)
+    }
+
+    /// A run already on the summary that reattaches (the app comes back, the
+    /// stream restores) keeps its row; it doesn't go back to "Starting".
+    @MainActor
+    func testARunReattachingInsideASummaryKeepsItsRow() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        let mac = "summary-reattach-\(UUID().uuidString)"
+        let manager = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        defer { Task { @MainActor in await manager.endAll(forInstanceID: mac) } }
+        await manager.start(instanceID: mac, chatID: "c1", title: "Fix login", streamID: "s1", machineName: "Mac")
+        await manager.start(instanceID: mac, chatID: "c2", title: "Write docs", streamID: "s2", machineName: "Mac")
+        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+            $0.attributes.instanceID == mac
+        })
+        await manager.approvalRequired(instanceID: mac, streamID: "s1", target: nil)
+        let waiting = await eventually("s1 to read Needs approval") {
+            summary.content.state.rows.first { $0.streamID == "s1" }?.status == .waitingForApproval
+        }
+        XCTAssertTrue(waiting)
+
+        await manager.start(instanceID: mac, chatID: "c1", title: "Fix login", streamID: "s1", machineName: "Mac")
+        await manager.toolFinished(instanceID: mac, streamID: "s2")
+        let settled = await eventually("the summary to take the later update") {
+            summary.content.state.rows.first { $0.streamID == "s2" }?.status == .responding
+        }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(summary.content.state.rows.first { $0.streamID == "s1" }?.status, .waitingForApproval)
+        XCTAssertEqual(summary.content.state.rows.count, 2)
+    }
+
+    /// Once a Reply lands, the card stops saying the run has a question.
+    @MainActor
+    func testAReplyThatLandsTakesTheQuestionOffTheCard() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        let mac = "reply-\(UUID().uuidString)"
+        let manager = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        defer { Task { @MainActor in await manager.endAll(forInstanceID: mac) } }
+        await manager.start(instanceID: mac, chatID: "c1", title: "Fix login", streamID: "s1")
+        await manager.questionRequired(instanceID: mac, streamID: "s1")
+        let activity = try XCTUnwrap(Activity<AgentRunActivityAttributes>.activities.first {
+            $0.attributes.instanceID == mac && $0.attributes.streamID == "s1"
+        })
+        let asking = await deliveredContent(of: activity, expecting: "the question", where: { $0.status == .waitingForAnswer })
+        XCTAssertNotNil(asking)
+
+        let perform = AidenBackgroundActionBroker.perform(lookup: { _ in .client(FakeAlertTransport()) }, liveActivities: manager)
+        let outcome = await perform(.reply(instanceID: mac, chatID: "c1", promptID: "q1", runID: nil, text: "Yes"))
+        XCTAssertEqual(outcome, .done)
+        let shown = await deliveredContent(of: activity, expecting: "the answered state", where: { $0.status != .waitingForAnswer })
+        XCTAssertEqual(shown?.currentActivity, "Answered")
+    }
+
+    /// A Reply can launch a fresh app process that knows nothing of the
+    /// summary yet; the summary row still stops asking.
+    @MainActor
+    func testAReplyFromAFreshLaunchTakesTheQuestionOffTheSummary() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        let mac = "reply-relaunch-\(UUID().uuidString)"
+        let before = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        defer { Task { @MainActor in await before.endAll(forInstanceID: mac) } }
+        await before.start(instanceID: mac, chatID: "c1", title: "Fix login", streamID: "s1", machineName: "Mac")
+        await before.start(instanceID: mac, chatID: "c2", title: "Write docs", streamID: "s2", machineName: "Mac")
+        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+            $0.attributes.instanceID == mac
+        })
+        await before.questionRequired(instanceID: mac, streamID: "s1")
+        let asking = await eventually("s1 to ask") {
+            summary.content.state.rows.first { $0.streamID == "s1" }?.status == .waitingForAnswer
+        }
+        XCTAssertTrue(asking)
+
+        let relaunched = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        let perform = AidenBackgroundActionBroker.perform(lookup: { _ in .client(FakeAlertTransport()) }, liveActivities: relaunched)
+        let outcome = await perform(.reply(instanceID: mac, chatID: "c1", promptID: "q1", runID: nil, text: "Yes"))
+        XCTAssertEqual(outcome, .done)
+        let answered = await eventually("s1 to stop asking") {
+            summary.content.state.rows.first { $0.streamID == "s1" }?.status != .waitingForAnswer
+        }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(summary.content.state.rows.count, 2)
+    }
+
+    @MainActor
+    func testRunsOnDifferentMacsNeverMergeIntoOneSummary() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        let macA = "summary-a-\(UUID().uuidString)"
+        let macB = "summary-b-\(UUID().uuidString)"
+        let manager = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        await manager.start(instanceID: macA, chatID: "c1", title: "One", streamID: "s1", machineName: "Mac A")
+        await manager.start(instanceID: macB, chatID: "c2", title: "Two", streamID: "s2", machineName: "Mac B")
+        let runs = Activity<AgentRunActivityAttributes>.activities.filter {
+            ($0.attributes.instanceID == macA || $0.attributes.instanceID == macB) && $0.activityState == .active
+        }
+        XCTAssertEqual(runs.count, 2)
+        XCTAssertFalse(Activity<AidenRunsSummaryActivityAttributes>.activities.contains {
+            $0.attributes.instanceID == macA || $0.attributes.instanceID == macB
+        })
+        await manager.endAll(forInstanceID: macA)
+        await manager.endAll(forInstanceID: macB)
+    }
+
+    /// A run that finishes while its card is being merged into the summary
+    /// still counts as finished, so the summary ends once every run has.
+    @MainActor
+    func testARunFinishingDuringTheMergeStillEndsTheSummary() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        let mac = "summary-race-\(UUID().uuidString)"
+        let manager = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        defer { Task { @MainActor in await manager.endAll(forInstanceID: mac) } }
+        await manager.start(instanceID: mac, chatID: "c1", title: "One", streamID: "s1", machineName: "Mac")
+
+        // The finish runs while the merge waits on ActivityKit.
+        let merge = Task { @MainActor in
+            await manager.start(instanceID: mac, chatID: "c2", title: "Two", streamID: "s2", machineName: "Mac")
+        }
+        let finishFirst = Task { @MainActor in
+            await manager.finish(instanceID: mac, streamID: "s1", status: .complete, message: "Done")
+        }
+        await merge.value
+        await finishFirst.value
+        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+            $0.attributes.instanceID == mac
+        })
+        await manager.finish(instanceID: mac, streamID: "s2", status: .complete, message: "Done")
+
+        let ended = await eventually("the summary to end once both runs finished") {
+            summary.activityState == .ended || summary.activityState == .dismissed
+        }
+        XCTAssertTrue(ended)
+    }
+
+    @MainActor
+    func testEndAllEndsAMacsSummaryToo() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        let mac = "summary-forget-\(UUID().uuidString)"
+        let manager = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        await manager.start(instanceID: mac, chatID: "c1", title: "One", streamID: "s1", machineName: "Mac")
+        await manager.start(instanceID: mac, chatID: "c2", title: "Two", streamID: "s2", machineName: "Mac")
+        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+            $0.attributes.instanceID == mac
+        })
+        await manager.endAll(forInstanceID: mac)
+        let ended = await eventually("the summary to end") {
+            summary.activityState == .ended || summary.activityState == .dismissed
+        }
+        XCTAssertTrue(ended)
+    }
+
+    // MARK: Background grace
+
+    @MainActor
+    func testGraceBeginsOnlyWithLiveRunsAndEndsWhenTheyFinish() {
+        let host = FakeBackgroundTaskHost()
+        let grace = AidenBackgroundGrace(host: host)
+        grace.appDidEnterBackground(hasLiveRuns: false)
+        XCTAssertEqual(host.begun, 0)
+        grace.appDidEnterBackground(hasLiveRuns: true)
+        XCTAssertEqual(host.begun, 1)
+        grace.appDidEnterBackground(hasLiveRuns: true)
+        XCTAssertEqual(host.begun, 1, "never two tasks")
+        grace.liveRunsDidChange(hasLiveRuns: false)
+        XCTAssertEqual(host.ended, 1)
+    }
+
+    @MainActor
+    func testGraceEndsExactlyOnceOnExpirationOrForeground() {
+        let host = FakeBackgroundTaskHost()
+        let grace = AidenBackgroundGrace(host: host)
+        grace.appDidEnterBackground(hasLiveRuns: true)
+        host.expire()
+        grace.appWillEnterForeground()
+        grace.liveRunsDidChange(hasLiveRuns: false)
+        XCTAssertEqual(host.ended, 1)
+    }
+
+    /// The grace is for alerts too, so it counts runs even when Live
+    /// Activities are off; a run merged into a Mac's summary still counts.
+    @MainActor
+    func testLiveRunsCountStartedRunsUntilEachFinishes() async {
+        let manager = AidenRemoteLiveActivityManager(
+            drivesActivityKit: false,
+            preferences: { AidenNotificationPreferences() }
+        )
+        var changes: [Bool] = []
+        manager.onLiveRunsChange = { changes.append($0) }
+        XCTAssertFalse(manager.hasLiveRuns)
+
+        await manager.start(instanceID: "mac", chatID: "c1", title: "One", streamID: "s1")
+        await manager.start(instanceID: "mac", chatID: "c2", title: "Two", streamID: "s2")
+        XCTAssertTrue(manager.hasLiveRuns)
+        await manager.finish(instanceID: "mac", streamID: "s1", status: .complete, message: "Done")
+        XCTAssertTrue(manager.hasLiveRuns, "one run is still going")
+        await manager.updateStatus(instanceID: "mac", streamID: "s2", state: .done)
+        XCTAssertFalse(manager.hasLiveRuns)
+
+        await manager.start(instanceID: "other", chatID: "c3", title: "Three", streamID: "s3")
+        await manager.endAll(forInstanceID: "other")
+        XCTAssertFalse(manager.hasLiveRuns, "forgetting a Mac ends its runs")
+        XCTAssertEqual(changes, [true, false, true, false], "one call per change, never a repeat")
+    }
+
+
+    @MainActor
+    private func eventually(
+        _ what: String,
+        ceiling: TimeInterval = 30,
+        _ check: () -> Bool
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(ceiling)
+        while Date() < deadline {
+            if check() { return true }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        XCTFail("Timed out waiting for \(what)")
+        return false
+    }
+
+    // MARK: Notification preferences
+
+    func testPreferencesDefaultAndRoundTrip() throws {
+        let suiteName = "AidenNativeIntegrationTests.\(UUID().uuidString)"
+        let suite = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { suite.removePersistentDomain(forName: suiteName) }
+        var prefs = AidenNotificationPreferences.load(from: suite)
+        XCTAssertTrue(prefs.needsAnswer)
+        XCTAssertTrue(prefs.responseReady)
+        XCTAssertTrue(prefs.runFailed)
+        XCTAssertTrue(prefs.botNeedsMe)
+        XCTAssertTrue(prefs.showMessageText)
+        XCTAssertFalse(prefs.replyTextOnLockScreen)
+        XCTAssertTrue(prefs.quietInOpenChat)
+        prefs.responseReady = false
+        prefs.replyTextOnLockScreen = true
+        prefs.save(to: suite)
+        let loaded = AidenNotificationPreferences.load(from: suite)
+        XCTAssertFalse(loaded.responseReady)
+        XCTAssertTrue(loaded.replyTextOnLockScreen)
+        XCTAssertTrue(loaded.runFailed)
+
+        suite.set(Data("not json".utf8), forKey: AidenNotificationPreferences.defaultsKey)
+        XCTAssertEqual(AidenNotificationPreferences.load(from: suite), AidenNotificationPreferences())
+    }
+
+    func testPreferencesGateEachAlertKind() {
+        func posts(_ kind: AidenRunAlertKind, _ prefs: AidenNotificationPreferences) -> Bool {
+            AidenRunAlertPolicy.shouldPost(
+                kind: kind, appState: .background, isChatOnScreen: false,
+                alreadyAlerted: false, isAuthorized: true, preferences: prefs
+            )
+        }
+        var prefs = AidenNotificationPreferences()
+        prefs.needsAnswer = false
+        XCTAssertFalse(posts(.needsApproval, prefs))
+        XCTAssertFalse(posts(.needsAnswer, prefs))
+        XCTAssertTrue(posts(.completed, prefs))
+        XCTAssertTrue(posts(.failed, prefs))
+        prefs = AidenNotificationPreferences()
+        prefs.responseReady = false
+        XCTAssertFalse(posts(.completed, prefs))
+        XCTAssertTrue(posts(.failed, prefs))
+        prefs = AidenNotificationPreferences()
+        prefs.runFailed = false
+        XCTAssertFalse(posts(.failed, prefs))
+        XCTAssertTrue(posts(.needsApproval, prefs))
+    }
+
+    func testQuietInOpenChatOffAlertsForTheChatOnScreenWhileInactive() {
+        var prefs = AidenNotificationPreferences()
+        XCTAssertFalse(AidenRunAlertPolicy.shouldPost(
+            kind: .completed, appState: .inactive, isChatOnScreen: true,
+            alreadyAlerted: false, isAuthorized: true, preferences: prefs
+        ))
+        prefs.quietInOpenChat = false
+        XCTAssertTrue(AidenRunAlertPolicy.shouldPost(
+            kind: .completed, appState: .inactive, isChatOnScreen: true,
+            alreadyAlerted: false, isAuthorized: true, preferences: prefs
+        ))
+        XCTAssertFalse(AidenRunAlertPolicy.shouldPost(
+            kind: .completed, appState: .active, isChatOnScreen: true,
+            alreadyAlerted: false, isAuthorized: true, preferences: prefs
+        ))
+    }
+
+    func testDeniedPermissionBlocksEveryKindAndShowsOpenSettings() {
+        for kind in [AidenRunAlertKind.needsApproval, .needsAnswer, .completed, .failed] {
+            XCTAssertFalse(AidenRunAlertPolicy.shouldPost(
+                kind: kind, appState: .background, isChatOnScreen: false,
+                alreadyAlerted: false, isAuthorized: false, preferences: .init()
+            ))
+        }
+        XCTAssertEqual(AidenNotificationPermissionRow.state(for: .denied), .off(canAsk: false))
+        XCTAssertEqual(AidenNotificationPermissionRow.state(for: .notDetermined), .off(canAsk: true))
+        XCTAssertEqual(AidenNotificationPermissionRow.state(for: .authorized), .on)
+        XCTAssertEqual(AidenNotificationPermissionRow.state(for: .provisional), .on)
+    }
+
+    @MainActor
+    func testReplyTextStaysOffTheLockScreenUnlessTurnedOn() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        func finalExcerpt(replyTextOnLockScreen: Bool) async -> String? {
+            var prefs = AidenNotificationPreferences()
+            prefs.replyTextOnLockScreen = replyTextOnLockScreen
+            let id = "reply-text-\(UUID().uuidString)"
+            let manager = AidenRemoteLiveActivityManager(preferences: { prefs })
+            await manager.start(instanceID: id, chatID: id, title: "Fix flaky login test", streamID: id)
+            guard let activity = Activity<AgentRunActivityAttributes>.activities.first(where: {
+                $0.attributes.instanceID == id && $0.attributes.streamID == id
+            }) else {
+                XCTFail("ActivityKit did not create the requested Aiden Live Activity.")
+                return nil
+            }
+            await manager.appendResponse("All 12 tests pass.", instanceID: id, streamID: id)
+            await manager.finish(instanceID: id, streamID: id, status: .complete, message: "Done")
+            let final = await deliveredContent(of: activity, expecting: "the final state", where: { $0.isFinal })
+            await manager.endAll(forInstanceID: id)
+            return final?.responseExcerpt
+        }
+
+        let hidden = await finalExcerpt(replyTextOnLockScreen: false)
+        XCTAssertEqual(hidden, "")
+        XCTAssertNil(AgentRunTextPresentation.make(
+            state: liveState(status: .complete, excerpt: hidden ?? "", isFinal: true),
+            systemMarkedStale: false
+        ).detail)
+        let shown = await finalExcerpt(replyTextOnLockScreen: true)
+        XCTAssertEqual(shown, "All 12 tests pass.")
+    }
+
+    private func make(
+        _ kind: AidenRunAlertKind,
+        _ detail: AidenRunAlertDetail?,
+        showMessageText: Bool = true
+    ) -> UNMutableNotificationContent {
+        AidenRunAlertContent.make(
+            kind: kind,
+            detail: detail,
+            instanceID: "mac",
+            chatID: "c1",
+            chatTitle: "Fix flaky login test",
+            deepLink: AidenDeepLink.chatURL(instanceId: "mac", chatId: "c1")!,
+            showMessageText: showMessageText
+        )
+    }
+
+    private func approvalBase() -> AgentRunActivityAttributes.ContentState {
+        AgentRunActivityStateReducer.initialState(
+            sessionID: "chat-1",
+            sessionTitle: "Chat",
+            startedAt: Date(timeIntervalSince1970: 1_000)
+        )
+    }
+
+    private func alertServerError(
+        _ status: Int,
+        code: String,
+        details: [String: Any]? = nil
+    ) throws -> AidenRemoteClientError {
+        var envelope: [String: Any] = [
+            "code": code, "message": "Refused", "requestId": "request-1", "retryable": false,
+        ]
+        if let details { envelope["details"] = details }
+        let body = try JSONDecoder().decode(
+            AidenRemoteErrorEnvelope.Body.self,
+            from: JSONSerialization.data(withJSONObject: envelope)
+        )
+        return .server(statusCode: status, body: body)
+    }
+
+    private func liveState(
+        status: AgentRunActivityStatus,
+        activity: String = "Working",
+        excerpt: String = "",
+        error: String? = nil,
+        startedAt: Date = Date(timeIntervalSince1970: 1_000),
+        updatedAt: Date = Date(timeIntervalSince1970: 1_005),
+        isFinal: Bool = false
+    ) -> AgentRunActivityAttributes.ContentState {
+        AgentRunActivityAttributes.ContentState(
+            sessionID: "chat-1",
+            sessionTitle: "Fix the flaky test",
+            status: status,
+            currentActivity: activity,
+            responseExcerpt: excerpt,
+            startedAt: startedAt,
+            updatedAt: updatedAt,
+            isFinal: isFinal,
+            errorSummary: error
+        )
+    }
+
     @MainActor
     func testLiveActivityStateIsBoundedAndResponseExcerptDefaultsOff() throws {
         let longTitle = String(repeating: "Title ", count: 30)
@@ -596,6 +1688,18 @@ final class AidenNativeIntegrationTests: XCTestCase {
         let manager = AidenRemoteLiveActivityManager(defaults: defaults)
         XCTAssertFalse(manager.includesResponseExcerpts)
         XCTAssertEqual(initial.responseExcerpt, "")
+    }
+
+    /// Reply text reaches the Lock Screen only while alerts may show message
+    /// text too: a Live Activity shows even where iOS hides previews.
+    @MainActor
+    func testReplyTextOnLockScreenFollowsShowMessageText() {
+        var prefs = AidenNotificationPreferences()
+        prefs.replyTextOnLockScreen = true
+        let manager = AidenRemoteLiveActivityManager(drivesActivityKit: false, preferences: { prefs })
+        XCTAssertTrue(manager.includesResponseExcerpts)
+        prefs.showMessageText = false
+        XCTAssertFalse(manager.includesResponseExcerpts, "Reply text showed with message text turned off")
     }
 
     @MainActor
@@ -923,70 +2027,97 @@ final class AidenNativeIntegrationTests: XCTestCase {
         )
     }
 
-    func testPairingMethodsMirrorEveryMacConnectionChoice() {
+    func testPairingInputParserNormalizesEndpointsRejectsHTTPAndDetectsPayloads() {
         XCTAssertEqual(
-            AidenPairingMethod.primary,
-            [.scanQRCode, .nearbyMac, .privateAddress]
+            AidenPairingInputParser.normalizedEndpointURL(from: "sambits-mbp.local:49220")?.absoluteString,
+            "https://sambits-mbp.local:49220/api/aiden/v1"
         )
-        XCTAssertEqual(AidenPairingMethod.advanced, [.pastePayload])
         XCTAssertEqual(
-            Set(AidenPairingMethod.allCases),
-            [.scanQRCode, .nearbyMac, .privateAddress, .pastePayload]
+            AidenPairingInputParser.normalizedEndpointURL(from: "mac.tailnet.ts.net")?.absoluteString,
+            "https://mac.tailnet.ts.net/api/aiden/v1"
         )
-        XCTAssertEqual(AidenPairingMethod.scanQRCode.badge, "Recommended")
-        XCTAssertEqual(AidenPairingMethod.nearbyMac.badge, "Local Network")
-        XCTAssertEqual(AidenPairingMethod.privateAddress.badge, "Tailscale")
-        XCTAssertNil(AidenPairingMethod.pastePayload.badge)
         XCTAssertEqual(
-            AidenPairingMethod.primary.map(\.tabTitle),
-            ["QR", "Nearby", "Tailscale"]
+            AidenPairingInputParser.normalizedEndpointURL(from: "https://mac.tailnet.ts.net/")?.absoluteString,
+            "https://mac.tailnet.ts.net/api/aiden/v1"
         )
-        XCTAssertTrue(AidenPairingMethod.nearbyMac.detail.contains("local Wi-Fi"))
-        XCTAssertTrue(AidenPairingMethod.privateAddress.detail.contains("Tailscale"))
+        XCTAssertEqual(
+            AidenPairingInputParser.normalizedEndpointURL(from: "https://mac.local:49220/api/aiden/v1")?.absoluteString,
+            "https://mac.local:49220/api/aiden/v1"
+        )
+        XCTAssertNil(AidenPairingInputParser.normalizedEndpointURL(from: "http://mac.local:49220/api/aiden/v1"))
+        XCTAssertNil(AidenPairingInputParser.normalizedEndpointURL(from: "   "))
+        XCTAssertEqual(
+            AidenPairingInputParser.compactDisplayAddress("https://mac.local:49220/api/aiden/v1"),
+            "mac.local:49220"
+        )
     }
 
-    func testMobileOnboardingMirrorsMacCapabilityGroups() {
-        XCTAssertEqual(AidenMobileOnboardingPhase.allCases, [.build, .extend, .control])
-        XCTAssertEqual(AidenMobileOnboardingPhase.build.eyebrow, "BOTS AND WORKSPACES")
-        XCTAssertEqual(AidenMobileOnboardingPhase.extend.eyebrow, "CHOOSE AND EXTEND")
+    func testPairingInputParserFormatsManualCodeAndResolvesSubmissions() {
         XCTAssertEqual(
-            AidenMobileOnboardingPhase.control.eyebrow,
-            "AUTOMATE AND STAY IN CONTROL"
+            AidenPairingInputParser.formattedManualCodeInput("k7m29p4xv8q34r1nt6b8"),
+            "K7M2-9P4X-V8Q3-4R1N-T6B8"
         )
-        XCTAssertTrue(AidenMobileOnboardingPhase.build.detail.contains("Git"))
-        XCTAssertTrue(AidenMobileOnboardingPhase.build.detail.contains("Bots"))
-        XCTAssertTrue(AidenMobileOnboardingPhase.build.detail.contains("Workspaces"))
-        XCTAssertTrue(AidenMobileOnboardingPhase.build.detail.contains("Bots tab"))
-        XCTAssertTrue(AidenMobileOnboardingPhase.extend.detail.contains("connectors"))
-        XCTAssertTrue(AidenMobileOnboardingPhase.control.detail.contains("scheduled"))
+        let jsonPayload = "{\"kind\":\"aiden-pairing\"}"
+        XCTAssertEqual(
+            AidenPairingInputParser.formattedManualCodeInput(jsonPayload),
+            jsonPayload,
+            "Pasted JSON pairing payloads must not be rewritten as setup codes"
+        )
+
+        let manual = AidenPairingInputParser.submission(
+            address: "mac.local:49220",
+            code: "K7M2-9P4X-V8Q3-4R1N-T6B8"
+        )
+        XCTAssertEqual(
+            manual,
+            .success(.manual(
+                endpoint: URL(string: "https://mac.local:49220/api/aiden/v1")!,
+                code: "K7M2-9P4X-V8Q3-4R1N-T6B8"
+            ))
+        )
+        XCTAssertEqual(
+            AidenPairingInputParser.submission(address: "", code: jsonPayload),
+            .success(.payload(jsonPayload))
+        )
+        XCTAssertEqual(
+            AidenPairingInputParser.submission(address: jsonPayload, code: ""),
+            .success(.payload(jsonPayload))
+        )
     }
 
-    func testMobileOnboardingUsesAvailableWindowSizeAndReadableMaximums() {
-        XCTAssertEqual(AidenMobileOnboardingLayout.contentWidth(for: 390), 390)
-        XCTAssertEqual(AidenMobileOnboardingLayout.contentWidth(for: 834), 620)
-        XCTAssertEqual(AidenMobileOnboardingLayout.contentWidth(for: 320), 320)
-        XCTAssertEqual(AidenMobileOnboardingLayout.contentHeight(for: 700), 700)
-        XCTAssertEqual(AidenMobileOnboardingLayout.contentHeight(for: 1_194), 760)
-        XCTAssertLessThan(
-            AidenMobileOnboardingLayout.maximumActionWidth,
-            AidenMobileOnboardingLayout.maximumContentWidth
+    func testManualPairingReportsWhatNeedsCorrectingBeforeNetworking() {
+        let validCode = "K7M2-9P4X-V8Q3-4R1N-T6B8"
+        XCTAssertEqual(
+            AidenPairingInputParser.submission(address: " HTTP://mac.local:49220 ", code: validCode),
+            .failure(.insecureAddress)
         )
-        XCTAssertEqual(AidenMobileOnboardingLayout.actionHorizontalPadding, 24)
-        XCTAssertEqual(AidenMobileOnboardingLayout.actionBottomPadding, 12)
+        XCTAssertEqual(
+            AidenPairingInputParser.submission(address: "mac.local:not-a-port", code: validCode),
+            .failure(.invalidAddress)
+        )
+        XCTAssertEqual(AidenPairingInputParser.submission(address: "", code: validCode), .failure(.missingAddress))
+        XCTAssertEqual(AidenPairingInputParser.submission(address: "mac.local", code: ""), .failure(.missingCode))
+        XCTAssertEqual(AidenPairingInputParser.submission(address: "mac.local", code: "SHORT"), .failure(.invalidCode))
+    }
 
-        // The art tile fills a phone page between the gutters, stops growing on
-        // iPad, and keeps the vignette canvas's shape so nothing extra is cropped.
-        let canvas = AidenOnboardingArtwork.canvas
-        let phone = AidenMobileOnboardingLayout.artworkSize(for: 320)
-        XCTAssertEqual(phone.width, 272)
-        let iPad = AidenMobileOnboardingLayout.artworkSize(
-            for: AidenMobileOnboardingLayout.contentWidth(for: 834)
-        )
-        XCTAssertEqual(iPad.width, AidenMobileOnboardingLayout.maximumArtworkWidth)
-        for size in [phone, iPad] {
-            XCTAssertEqual(size.width / size.height, canvas.width / canvas.height, accuracy: 0.0001)
-        }
-        XCTAssertEqual(AidenMobileOnboardingLayout.artworkSize(for: 20), .zero)
+    @MainActor
+    func testPairingScanWindowReadsCodesAnywhereInsideTheRoundedViewfinder() {
+        let square = CGRect(x: 0, y: 0, width: 300, height: 300)
+        XCTAssertTrue(AidenPairingScanWindow.containsCode(center: CGPoint(x: 150, y: 150), in: square))
+        XCTAssertTrue(AidenPairingScanWindow.containsCode(center: CGPoint(x: 150, y: 292), in: square), "near an edge still reads")
+        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 2, y: 2), in: square), "outside the rounded corner")
+        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 150, y: 320), in: square))
+        // A preview laid out wider than tall reads only within the centred square.
+        let wide = CGRect(x: 0, y: 0, width: 360, height: 244)
+        XCTAssertTrue(AidenPairingScanWindow.containsCode(center: CGPoint(x: 180, y: 122), in: wide))
+        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 30, y: 122), in: wide))
+        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 330, y: 122), in: wide))
+    }
+
+    func testDesktopDownloadLinksPointToWebsiteForMacAndGitHubForLinuxAndServer() {
+        XCTAssertEqual(AidenDesktopDownloadLinks.macURL.absoluteString, "https://chatwithaiden.com/")
+        XCTAssertEqual(AidenDesktopDownloadLinks.linuxURL.absoluteString, "https://github.com/sambitcreate/aiden-agent")
+        XCTAssertEqual(AidenDesktopDownloadLinks.serverURL.absoluteString, "https://github.com/sambitcreate/aiden-agent")
     }
 
     func testVoiceInputModeDefaultsAndLabelsRemainStable() {
@@ -1354,13 +2485,14 @@ final class AidenNativeIntegrationTests: XCTestCase {
             navigation.open(queued.route, startsVoice: queued.startsVoice)
         }
 
-        XCTAssertEqual(navigation.inboxPath, [
-            .chat(AidenHostObjectID(instanceId: "laptop", deviceId: device, objectId: "chat_laptop_1")),
-            .machine(instanceId: "laptop"),
-        ])
-        XCTAssertEqual(navigation.botsPath, [
-            .bot(AidenHostObjectID(instanceId: "laptop", deviceId: device, objectId: "bot_fixture_01")),
-        ])
+        // Each conversation opens on its own tab; the machine's page opens over
+        // whichever tab was showing, once.
+        XCTAssertEqual(navigation.chatsPath.first,
+            .chat(AidenHostObjectID(instanceId: "laptop", deviceId: device, objectId: "chat_laptop_1")))
+        XCTAssertEqual(navigation.botsPath.first,
+            .bot(AidenHostObjectID(instanceId: "laptop", deviceId: device, objectId: "bot_fixture_01")))
+        let pages = AidenAppTab.allCases.flatMap { navigation.path(of: $0) }.filter { !$0.isConversation }
+        XCTAssertEqual(pages, [.machine(instanceId: "laptop")])
         XCTAssertEqual(coordinator.defaultInstanceId, "studio")
         XCTAssertNil(coordinator.presentedError)
     }
@@ -1422,7 +2554,7 @@ final class AidenNativeIntegrationTests: XCTestCase {
         for queued in intents.takeRoutes(openableOn: coordinator) {
             navigation.open(queued.route, startsVoice: queued.startsVoice)
         }
-        XCTAssertEqual(navigation.inboxPath, [
+        XCTAssertEqual(navigation.chatsPath, [
             .chat(AidenHostObjectID(instanceId: "studio", deviceId: device, objectId: "chat_new_studio")),
             .chat(AidenHostObjectID(instanceId: "laptop", deviceId: device, objectId: "chat_new_laptop")),
         ])
@@ -1669,7 +2801,7 @@ final class AidenNativeIntegrationTests: XCTestCase {
             navigation.open(queued.route, startsVoice: queued.startsVoice)
         }
 
-        XCTAssertEqual(navigation.inboxPath, [.chat(chat)])
+        XCTAssertEqual(navigation.chatsPath, [.chat(chat)])
         XCTAssertEqual(navigation.chatStartingVoice, chat)
 
         // Saved navigation never carries it: a relaunch must not open the microphone.
@@ -1757,13 +2889,13 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertEqual(intents.routes.map(\.route), [early], "Nothing is mounted to take it yet")
 
         let first = try showShell(coordinator, store: store, intents: intents)
-        await waitUntil { store.load().inboxPath == [early] }
-        XCTAssertEqual(store.load().inboxPath, [early])
+        await waitUntil { store.load().chatsPath == [early] }
+        XCTAssertEqual(store.load().chatsPath, [early], "A page opens over the tab the shell shows first")
         XCTAssertEqual(intents.routes, [])
 
         intents.submit(route: late)
-        await waitUntil { store.load().inboxPath == [early, late] }
-        XCTAssertEqual(store.load().inboxPath, [early, late])
+        await waitUntil { store.load().chatsPath == [early, late] }
+        XCTAssertEqual(store.load().chatsPath, [early, late])
         first.isHidden = true
         first.rootViewController = nil
 
@@ -1774,7 +2906,7 @@ final class AidenNativeIntegrationTests: XCTestCase {
             second.rootViewController = nil
         }
         try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(store.load().inboxPath, [early, late])
+        XCTAssertEqual(store.load().chatsPath, [early, late])
     }
 
     @MainActor
@@ -1953,6 +3085,56 @@ private final class AidenRecoveryMemoryKeychain: KeychainStoring {
     func delete(_ key: KeychainStore.Key, scope: String) throws {}
 }
 
+private final class FakeAlertTransport: AidenAlertActionTransport, @unchecked Sendable {
+    enum Call: Equatable {
+        case streamApproval(id: String, decision: AidenApprovalDecision, scope: AidenApprovalScope?)
+        case runApproval(runId: String, approvalId: String, decision: AidenApprovalDecision, scope: AidenApprovalScope?)
+        case question(id: String, request: AidenQuestionRespondRequest)
+        case runQuestion(runId: String, promptId: String, request: AidenQuestionRespondRequest)
+    }
+
+    private let lock = NSLock()
+    private var recorded: [Call] = []
+    private var keys: [UUID] = []
+    private let failure: AidenRemoteClientError?
+
+    init(failure: AidenRemoteClientError? = nil) {
+        self.failure = failure
+    }
+
+    var calls: [Call] { lock.withLock { recorded } }
+    var idempotencyKeys: [UUID] { lock.withLock { keys } }
+
+    private func record(_ call: Call, key: UUID) throws {
+        lock.withLock {
+            recorded.append(call)
+            keys.append(key)
+        }
+        if let failure { throw failure }
+    }
+
+    func respondToApproval(id: String, decision: AidenApprovalDecision, scope: AidenApprovalScope?, idempotencyKey: UUID) async throws -> AidenApprovalResponse {
+        try record(.streamApproval(id: id, decision: decision, scope: scope), key: idempotencyKey)
+        return AidenApprovalResponse(approvalId: id, decision: decision, scope: scope, resolvedAt: Date())
+    }
+
+    func respondToRunApproval(runId: String, approvalId: String, decision: AidenApprovalDecision, scope: AidenApprovalScope?, idempotencyKey: UUID) async throws -> AidenRemoteRunApprovalResult {
+        try record(.runApproval(runId: runId, approvalId: approvalId, decision: decision, scope: scope), key: idempotencyKey)
+        return AidenRemoteRunApprovalResult(runId: runId, approvalId: approvalId, decision: decision, scope: scope, resolvedAt: Date())
+    }
+
+    func respondToQuestion(id: String, request: AidenQuestionRespondRequest, idempotencyKey: UUID) async throws -> AidenQuestionRespondResponse {
+        try record(.question(id: id, request: request), key: idempotencyKey)
+        return AidenQuestionRespondResponse(promptId: id, resolvedAt: Date())
+    }
+
+    func respondToRunQuestion(runId: String, promptId: String, request: AidenQuestionRespondRequest, idempotencyKey: UUID) async throws -> AidenRemoteRunQuestionResult {
+        try record(.runQuestion(runId: runId, promptId: promptId, request: request), key: idempotencyKey)
+        return AidenRemoteRunQuestionResult(runId: runId, promptId: promptId, outcome: "answered", resolvedAt: Date())
+    }
+}
+
+
 /// ActivityKit echoes an app's own `update(_:)` back to its `Activity`
 /// instances asynchronously and throttles those echoes: an update issued right
 /// after `request` can take seconds to reach `content`, even though the awaited
@@ -2130,4 +3312,26 @@ private final class AidenNativeActivityURLProtocol: URLProtocol, @unchecked Send
     }
 
     override func stopLoading() {}
+}
+
+@MainActor
+private final class FakeBackgroundTaskHost: AidenBackgroundTaskHost {
+    private(set) var begun = 0
+    private(set) var ended = 0
+    private var expirationHandler: (@MainActor () -> Void)?
+
+    func beginBackgroundTask(expirationHandler: @escaping @MainActor () -> Void) -> UIBackgroundTaskIdentifier {
+        begun += 1
+        self.expirationHandler = expirationHandler
+        return UIBackgroundTaskIdentifier(rawValue: begun)
+    }
+
+    func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier) {
+        ended += 1
+    }
+
+    /// iOS calls the handler when the time runs out; the app must end the task.
+    func expire() {
+        expirationHandler?()
+    }
 }

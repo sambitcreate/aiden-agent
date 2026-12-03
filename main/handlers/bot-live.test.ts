@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { BotLiveEvent, BotLiveSnapshot } from "../../renderer/shared/bot-live.js";
 import type { BotLiveProjection, BotLiveSink } from "../services/bot-runtime/live-projection.js";
-import { registerBotLiveHandlers, type BotLiveOwner } from "./bot-live.js";
+import { isBotChatInFront, registerBotLiveHandlers, type BotChatFrontInput, type BotLiveOwner } from "./bot-live.js";
 
 class FakeDocument implements BotLiveOwner {
   readonly received: Array<{ channel: string; event: BotLiveEvent }> = [];
   private listeners = new Set<() => void>();
   private destroyed = false;
+  /** Whether this document's window is focused with the person at the Mac. */
+  focused = false;
   constructor(readonly key: string) {}
+  inFront = (_botId: string): boolean => this.focused;
   isDestroyed = () => this.destroyed;
   onInvalidated = (listener: () => void) => {
     this.listeners.add(listener);
@@ -44,6 +47,7 @@ function fakeProjection() {
       };
       return { snapshot, unsubscribe: () => sinks.delete(id) };
     },
+    observeRun: async () => ({ queued: 0, unsubscribe: () => false }),
     notifyState: () => undefined,
     refresh: async () => undefined,
     refreshQuestion: async () => undefined,
@@ -55,7 +59,6 @@ function fakeProjection() {
     cancelStopping: () => undefined,
     refreshActivity: async () => undefined,
     needsYou: async () => true,
-    inboxSignals: async () => ({ state: { kind: "idle" }, needsYou: true, lastReplyAt: null }),
     summary: async (botId) => ({
       botId,
       preview: "hi",
@@ -78,8 +81,12 @@ function fakeProjection() {
 }
 
 function register(projection: BotLiveProjection) {
+  return registerWithProbe(projection).invoke;
+}
+
+function registerWithProbe(projection: BotLiveProjection) {
   const handlers = new Map<string, (event: FakeDocument, ...args: unknown[]) => unknown>();
-  registerBotLiveHandlers<FakeDocument>({
+  const live = registerBotLiveHandlers<FakeDocument>({
     handle: (channel, handler) => handlers.set(channel, handler),
     owner: (event) => event,
     projection: () => projection,
@@ -88,7 +95,10 @@ function register(projection: BotLiveProjection) {
       return value;
     },
   });
-  return (channel: string, document: FakeDocument, ...args: unknown[]) => handlers.get(channel)!(document, ...args);
+  return {
+    live,
+    invoke: (channel: string, document: FakeDocument, ...args: unknown[]) => handlers.get(channel)!(document, ...args),
+  };
 }
 
 test("a document gets its snapshot, then only its own Bot's events", async () => {
@@ -203,4 +213,85 @@ test("two windows on one Bot each get the events, and one leaving keeps the othe
   fake.push("bot:a", 3);
   assert.deepEqual(first.received.map(({ event }) => event.seq), [2]);
   assert.deepEqual(second.received.map(({ event }) => event.seq), [2, 3]);
+});
+
+test("a Bot's chat is in front only while a focused document is subscribed to that Bot", async () => {
+  const fake = fakeProjection();
+  const { live, invoke } = registerWithProbe(fake.projection);
+  const front = new FakeDocument("window-1");
+  const behind = new FakeDocument("window-2");
+  await invoke("bots:live:subscribe", front, "bot:a");
+  await invoke("bots:live:subscribe", behind, "bot:b");
+  assert.equal(live.shownInFront("bot:a"), false, "open but not focused");
+
+  front.focused = true;
+  assert.equal(live.shownInFront("bot:a"), true);
+  assert.equal(live.shownInFront("bot:b"), false, "another Bot open in a window behind it");
+  assert.equal(live.shownInFront("bot:c"), false, "a Bot nobody has open");
+
+  await invoke("bots:live:unsubscribe", front, "bot:a");
+  assert.equal(live.shownInFront("bot:a"), false, "the person left the chat");
+
+  await invoke("bots:live:subscribe", front, "bot:a");
+  front.reload();
+  assert.equal(live.shownInFront("bot:a"), false, "a reloaded document no longer shows it");
+});
+
+test("a document holding several Bots is in front only for the Bot it says it shows", async () => {
+  // A bubble overlay subscribes to every head's Bot but shows one open mini chat.
+  const fake = fakeProjection();
+  const { live, invoke } = registerWithProbe(fake.projection);
+  const overlay = new FakeDocument("overlay-1");
+  let openBotId: string | null = "bot:b";
+  overlay.inFront = (botId) => openBotId === botId;
+  await invoke("bots:live:subscribe", overlay, "bot:a");
+  await invoke("bots:live:subscribe", overlay, "bot:b");
+  assert.equal(live.shownInFront("bot:b"), true);
+  assert.equal(live.shownInFront("bot:a"), false, "a closed head's Bot still pings");
+  openBotId = null;
+  assert.equal(live.shownInFront("bot:b"), false, "the mini chat was tucked away");
+});
+
+test("a bubble overlay counts as in front only for its open mini chat's Bot; the main window for any Bot it shows", () => {
+  const focusedOverlay: BotChatFrontInput = {
+    focusedWebContentsId: 7,
+    ownerWebContentsId: 7,
+    visible: true,
+    minimized: false,
+    idleState: "active",
+    isBubbleOverlay: true,
+    openBubbleBotId: "bot:b",
+  };
+  assert.equal(isBotChatInFront("bot:b", focusedOverlay), true);
+  assert.equal(isBotChatInFront("bot:a", focusedOverlay), false, "a closed head");
+  assert.equal(isBotChatInFront("bot:b", { ...focusedOverlay, openBubbleBotId: null }), false, "chat tucked away");
+  assert.equal(isBotChatInFront("bot:b", { ...focusedOverlay, focusedWebContentsId: 1 }), false, "another app window is focused");
+  assert.equal(isBotChatInFront("bot:b", { ...focusedOverlay, focusedWebContentsId: null }), false, "another app is focused");
+  assert.equal(isBotChatInFront("bot:b", { ...focusedOverlay, idleState: "idle" }), false, "the person is away");
+
+  const main: BotChatFrontInput = { ...focusedOverlay, isBubbleOverlay: false, openBubbleBotId: null };
+  assert.equal(isBotChatInFront("bot:a", main), true, "the main window's rule is unchanged");
+  assert.equal(isBotChatInFront("bot:a", { ...main, minimized: true }), false);
+  assert.equal(isBotChatInFront("bot:a", { ...main, visible: false }), false);
+});
+
+test("a bubble overlay stops getting a Bot's events once its head moves to another display, without unsubscribing", async () => {
+  const fake = fakeProjection();
+  const invoke = register(fake.projection);
+  const heads = { left: new Set(["bot:a"]), right: new Set<string>() };
+  const left = Object.assign(new FakeDocument("overlay-left"), { mayFollow: (botId: string) => heads.left.has(botId) });
+  const right = Object.assign(new FakeDocument("overlay-right"), { mayFollow: (botId: string) => heads.right.has(botId) });
+  await invoke("bots:live:subscribe", left, "bot:a");
+  await assert.rejects(Promise.resolve().then(() => invoke("bots:live:subscribe", right, "bot:a")), /no longer shows that Bot/);
+  fake.push("bot:a", 2);
+  // The head is dragged to the right-hand display; the left page never unsubscribes.
+  heads.left.delete("bot:a");
+  heads.right.add("bot:a");
+  await invoke("bots:live:subscribe", right, "bot:a");
+  fake.push("bot:a", 3);
+  await Promise.resolve();
+  fake.push("bot:a", 4);
+  assert.deepEqual(left.received.map(({ event }) => event.seq), [2]);
+  assert.deepEqual(right.received.map(({ event }) => event.seq), [3, 4]);
+  assert.equal(fake.live(), 1, "the left page's feed ended");
 });

@@ -31,6 +31,7 @@ import {
   type AccessibilityPermissionState,
 } from "../../lib/accessibility-permission-core";
 import { useAppCapabilities } from "../../lib/app-capabilities";
+import { DictationLinuxPasteSettings } from "./dictation-linux-paste-settings";
 import {
   DICTATION_ACTIVATION_MODES,
   isDictationActivationMode,
@@ -266,15 +267,21 @@ export function DictationShortcutSettings() {
       await settingsApi.set(next);
       await qc.invalidateQueries({ queryKey: queryKeys.settings });
     } catch {
-      toast.error("Aiden couldn’t change dictation settings. Your desktop may not support hold shortcuts or the request was cancelled.");
+      toast.error(
+        next.dictationActivationMode !== undefined
+          ? "Aiden couldn’t change dictation settings. Your desktop may not support hold shortcuts or the request was cancelled."
+          : "Couldn’t change dictation settings.",
+      );
     } finally { setHoldBusy(false); }
   };
 
   return (
-    <FieldSet title="Dictation Shortcut">
+    <FieldSet title="Dictation shortcut">
       <DictationHotkey />
       {capabilities.accessibilityPaste ? (
         <AccessibilityAccess />
+      ) : capabilities.linuxPaste ? (
+        <DictationLinuxPasteSettings />
       ) : (
         <Callout color="blue">
           <Text variant="small">
@@ -332,6 +339,7 @@ export function DictationShortcutSettings() {
           : "Press the shortcut again to stop manually."}
       >
         <Switch
+          aria-label="Stop after silence"
           checked={silenceStop}
           onCheckedChange={(value) => void patch({ dictationSilenceStop: value })}
         />
@@ -341,6 +349,7 @@ export function DictationShortcutSettings() {
         description="Optionally polish punctuation and filler words with your current chat model before pasting. That sends the transcript to the model. The original words stay if cleanup fails."
       >
         <Switch
+          aria-label="Clean up transcript"
           checked={cleanup}
           onCheckedChange={(value) => void patch({ dictationCleanup: value })}
         />
@@ -350,6 +359,7 @@ export function DictationShortcutSettings() {
         description="Short start, stop, and done cues from the dictation pill. Off by default."
       >
         <Switch
+          aria-label="Play sounds"
           checked={sounds}
           onCheckedChange={(value) => void patch({ dictationSounds: value })}
         />

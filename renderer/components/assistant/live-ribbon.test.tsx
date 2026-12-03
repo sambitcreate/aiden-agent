@@ -9,7 +9,7 @@ import { AidenLiveVoiceAndLookFields } from "../settings/aiden-live-voice-settin
 import { idleLiveController } from "./assistant-live-test-fixture";
 import { LiveRibbon, LiveRibbonMenuItems } from "./live-ribbon";
 import { AssistantDockPresentation } from "./assistant-dock";
-import { measureLiveRibbonFootprint, placeLiveRibbon } from "./use-live-ribbon-placement";
+import { liveCornerClearance, measureLiveRibbonFootprint, placeLiveRibbon } from "./use-live-ribbon-placement";
 import { useLiveVoiceEnding, waitForLivePlayback } from "./live-ribbon-session";
 import type { AidenLiveMarkState } from "./aiden-live-mark";
 import { createLivePreferenceSaver, type AidenLivePreferencesPatch } from "./use-aiden-live-preferences";
@@ -364,6 +364,33 @@ test("a ribbon dragged to a window edge keeps its captions and approval cards in
   assert.ok(corner.bottom >= 0);
 });
 
+test("the corner Live pill rises above a chat composer it would cover, and stays in the corner otherwise", () => {
+  // A 900 px tall window whose composer card runs from y 760 to 880, x 300 to 700.
+  const composer = { left: 300, right: 700, top: 760 };
+  const container = { top: 0, bottom: 900 };
+  const dock = { left: 600, right: 690, height: 32 };
+  // Over the composer's Send end: the pill's bottom edge sits above the composer's top edge.
+  const lifted = liveCornerClearance({ composer, dock, container });
+  assert.ok(container.bottom - lifted < composer.top, `pill bottom at y ${container.bottom - lifted}`);
+  assert.ok(lifted - (container.bottom - composer.top) <= 16, "and only just above it");
+  // A pill to the right of the composer's card, or no chat on screen, keeps the usual corner.
+  assert.equal(liveCornerClearance({ composer, dock: { ...dock, left: 720, right: 800 }, container }), 0);
+  assert.equal(liveCornerClearance({ composer: null, dock, container }), 0);
+  // A floating tools panel over the corner keeps the slot below it, so the pill stays there
+  // rather than rising into the panel.
+  assert.equal(liveCornerClearance({ composer, dock, container, floatingPanel: { left: 560, right: 888 } }), 0);
+});
+
+test("a composer too tall to clear never pushes the corner Live pill out of the window", () => {
+  // A short 400 px window whose composer has grown past its top edge.
+  const container = { top: 0, bottom: 400 };
+  const dock = { left: 600, right: 690, height: 120 }; // the pill with error details above it
+  const clearance = liveCornerClearance({ composer: { left: 300, right: 700, top: -40 }, dock, container });
+  const dockTop = container.bottom - clearance - dock.height;
+  assert.ok(dockTop >= container.top, `dock top at y ${dockTop}`);
+  assert.ok(clearance > 0, "still as high as it fits");
+});
+
 // ---- The Live shortcut while a session runs ----
 
 function renderDockWithShortcut(live: AssistantLiveController, activity: LiveActivity | null = null) {
@@ -373,7 +400,6 @@ function renderDockWithShortcut(live: AssistantLiveController, activity: LiveAct
   }) as unknown as NonNullable<Parameters<typeof AssistantDockPresentation>[0]["useCommand"]>;
   const view = render(
     <AssistantDockPresentation
-      chat={{ approvals: [], decidingApprovalId: null, decideApproval: async () => undefined }}
       live={live}
       activity={activity}
       useCommand={useCommand}
@@ -440,7 +466,7 @@ function EndingHarness({
   return null;
 }
 
-function endingFixture(maxWaitMs?: number, extra: { answerPending?: () => boolean } = {}) {
+function endingFixture(maxWaitMs?: number) {
   const bus = new LiveSessionBus();
   const activity = new LiveActivityStore();
   const audio = playback({ idle: true, bargeIns: 0 });
@@ -457,7 +483,7 @@ function endingFixture(maxWaitMs?: number, extra: { answerPending?: () => boolea
   render(
     <EndingHarness
       live={live}
-      options={{ bus, activity, goodbyeStartMs: 120, settleMs: 60, pollMs: 10, ...(maxWaitMs ? { maxWaitMs } : {}), ...extra }}
+      options={{ bus, activity, goodbyeStartMs: 120, settleMs: 60, pollMs: 10, ...(maxWaitMs ? { maxWaitMs } : {}) }}
     />,
   );
   return { bus, activity, audio, results, stops: () => stops };
@@ -520,18 +546,25 @@ test("an end phrase inside a longer sentence, or while an approval or confirmati
 });
 
 test("neither bye nor Live's end tool ends Live while any request waits on the user", async () => {
-  let legacyApproval = true;
-  const fixture = endingFixture(undefined, { answerPending: () => legacyApproval });
+  const fixture = endingFixture();
+  fixture.activity.set("chat-approvals", {
+    kind: "approval",
+    id: "a1",
+    title: "Run npm test?",
+    chatTitle: "Fix login",
+    voice: true,
+    allow: () => undefined,
+    deny: () => undefined,
+  });
   fixture.bus.publishVoiceInput("bye");
   await tick(250);
-  assert.equal(fixture.stops(), 0, "the dock's Computer Use approval is waiting");
+  assert.equal(fixture.stops(), 0, "an approval request is waiting");
   await fixture.bus.runToolRequest({ sessionId: "s1", requestId: "r1", name: "end_session", args: {} });
   assert.deepEqual(fixture.results[fixture.results.length - 1], {
     ok: false,
     error: { code: "answer_pending", message: "Answer the waiting request first." },
   });
 
-  legacyApproval = false;
   fixture.activity.set("chat-approvals", { kind: "confirm", id: "c1", label: "Delete", confirm: () => undefined, cancel: () => undefined });
   await fixture.bus.runToolRequest({ sessionId: "s1", requestId: "r2", name: "end_session", args: {} });
   assert.equal(fixture.results[fixture.results.length - 1]?.ok, false);
@@ -617,4 +650,116 @@ test("a Theme accent ribbon redraws in the new accent when the appearance change
     canvasPrototype.getContext = original;
     delete root.dataset.reduceMotion;
   }
+});
+
+test("LiveRibbonWave stops scheduling requestAnimationFrame while the document is hidden and resumes when visible", async () => {
+  const { LiveRibbonWave } = await import("./live-ribbon-wave");
+  const gradient = { addColorStop: () => {} };
+  const context = new Proxy({} as Record<string, unknown>, {
+    get: (target, key) => (key in target ? target[key as string] : key === "createLinearGradient" ? () => gradient : () => undefined),
+    set: (target, key, value) => ((target[key as string] = value), true),
+  });
+  const canvasPrototype = Object.getPrototypeOf(document.createElement("canvas")) as HTMLCanvasElement;
+  const originalGetContext = canvasPrototype.getContext;
+  const originalRaf = window.requestAnimationFrame;
+  const originalCancel = window.cancelAnimationFrame;
+  const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
+
+  let visibility: DocumentVisibilityState = "visible";
+  let nextId = 1;
+  const queued = new Map<number, FrameRequestCallback>();
+  let rafCalls = 0;
+
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+  canvasPrototype.getContext = (() => context) as unknown as typeof originalGetContext;
+  window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    rafCalls += 1;
+    const id = nextId++;
+    queued.set(id, cb);
+    return id;
+  }) as typeof window.requestAnimationFrame;
+  window.cancelAnimationFrame = ((id: number) => {
+    queued.delete(id);
+  }) as typeof window.cancelAnimationFrame;
+
+  const root = document.documentElement;
+  root.dataset.reduceMotion = "false";
+  try {
+    const view = render(<LiveRibbonWave motion="listening" level={() => 0.2} colors="accent" width={160} height={40} />);
+    assert.equal(queued.size, 1, "schedules initial animation frame when visible");
+
+    visibility = "hidden";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    assert.equal(queued.size, 0, "cancels pending frame when document hides");
+    const callsWhileHidden = rafCalls;
+
+    // Even if a previously queued callback runs while hidden, no new frame is scheduled.
+    visibility = "visible";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    assert.equal(queued.size, 1, "resumes scheduling frames when document becomes visible");
+    assert.ok(rafCalls > callsWhileHidden);
+
+    const [id, cb] = [...queued.entries()][0]!;
+    queued.delete(id);
+    visibility = "hidden";
+    act(() => {
+      cb(100);
+    });
+    assert.equal(queued.size, 0, "does not re-schedule rAF while hidden");
+    view.unmount();
+  } finally {
+    canvasPrototype.getContext = originalGetContext;
+    window.requestAnimationFrame = originalRaf;
+    window.cancelAnimationFrame = originalCancel;
+    if (visibilityDescriptor) Object.defineProperty(document, "visibilityState", visibilityDescriptor);
+    else delete (document as { visibilityState?: unknown }).visibilityState;
+    delete root.dataset.reduceMotion;
+  }
+});
+
+test("LiveRibbonWave caps backing DPR at 1.5 and avoids context.filter blur passes", async () => {
+  const { LiveRibbonWave } = await import("./live-ribbon-wave");
+  const gradient = { addColorStop: () => {} };
+  const filtersSet: unknown[] = [];
+  const context = new Proxy({} as Record<string, unknown>, {
+    get: (target, key) => (key in target ? target[key as string] : key === "createLinearGradient" ? () => gradient : () => undefined),
+    set: (target, key, value) => {
+      if (key === "filter") filtersSet.push(value);
+      target[key as string] = value;
+      return true;
+    },
+  });
+  const canvasPrototype = Object.getPrototypeOf(document.createElement("canvas")) as HTMLCanvasElement;
+  const originalGetContext = canvasPrototype.getContext;
+  const dprDescriptor = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+
+  Object.defineProperty(window, "devicePixelRatio", { configurable: true, get: () => 3 });
+  canvasPrototype.getContext = (() => context) as unknown as typeof originalGetContext;
+  document.documentElement.dataset.reduceMotion = "true";
+  try {
+    const { container } = render(<LiveRibbonWave motion="speaking" level={() => 0.5} colors="spectrum" width={200} height={48} />);
+    const canvas = container.querySelector("canvas")!;
+    assert.equal(canvas.width, 300, "caps 3x DPR backing store to 1.5x");
+    assert.equal(canvas.height, 72);
+    assert.equal(filtersSet.length, 0, "draws layered soft strokes without setting context.filter");
+  } finally {
+    canvasPrototype.getContext = originalGetContext;
+    if (dprDescriptor) Object.defineProperty(window, "devicePixelRatio", dprDescriptor);
+    else delete (window as { devicePixelRatio?: unknown }).devicePixelRatio;
+    delete document.documentElement.dataset.reduceMotion;
+  }
+});
+
+test("LiveOutline renders separate compositor ring and glow perimeter layers", async () => {
+  const { LiveOutline } = await import("./live-app-control-layer");
+  const { container } = render(<LiveOutline colors="accent" />);
+  const outline = container.querySelector(".live-outline");
+  assert.ok(outline);
+  assert.equal(outline.getAttribute("data-live-outline"), "accent");
+  assert.ok(outline.querySelector(".live-outline-glow"));
+  assert.ok(outline.querySelector(".live-outline-ring"));
 });

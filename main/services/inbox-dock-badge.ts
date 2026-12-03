@@ -8,7 +8,7 @@ import { latestPeerRuns, peerFeedBotAttention, peerFeedChatState } from "../../r
 import type { PeerHostFeedSnapshot, PeerHostStatus } from "../../renderer/shared/peer-host.js";
 
 /**
- * The Dock badge for the Inbox (docs/plans/inbox-sidebar-plan.md, Phase 2c):
+ * The Dock badge for the Inbox:
  * how many rows sit in Needs you, counted in the main process so the badge
  * stays right with no window open. Placement is the sidebar's own
  * (`renderer/shared/inbox-state.ts`); this file only gathers the rows.
@@ -31,7 +31,7 @@ export interface InboxBadgeLocal {
   /** Null when the markers can't be read: nothing then reads as unread. */
   markers: ChatReadMarkersSnapshot | null;
   triage: Readonly<Record<string, ChatTriageEntry>>;
-  /** What each chat waits on (`chats:pendingAttention`); only detached and interrupted waits add to the activity. */
+  /** What each chat waits on (`chats:pendingAttention`); only detached, interrupted and goal waits add to the activity. */
   pending: ReadonlyMap<string, ChatPendingAttention>;
   /** This Mac's Bots that need the person (`needsYou`). */
   botsNeedingYou: readonly string[];
@@ -84,7 +84,7 @@ export function inboxBadgeCount(input: InboxBadgeInput): number {
   for (const chat of local.chats) {
     if (!isLocalInboxChat(chat, (id) => local.workspaceIds.has(id))) continue;
     const pending = local.pending.get(chat.id);
-    const attention = pending?.kind === "detached" || pending?.kind === "interrupted" ? pending.kind : undefined;
+    const attention = pending?.kind === "detached" || pending?.kind === "interrupted" || pending?.kind === "goal" ? pending.kind : undefined;
     const signals: InboxSignals = {
       rowState: chatRowState({
         active: active.has(chat.id),
@@ -196,8 +196,8 @@ export interface InboxBadgeRequestIpc<Event> {
 /**
  * `app:setInboxDockBadge(enabled)`: a window reports whether the badge should
  * show (the Inbox is the sidebar view and its switch is on). The latest report
- * wins. Only the main window reports, as for `app:setDockIcon`; any other
- * sender is ignored and leaves the request as it was.
+ * wins. Only the main window reports; any other sender is ignored and leaves
+ * the request as it was.
  */
 export function registerInboxBadgeRequest<Event>(
   ipc: InboxBadgeRequestIpc<Event>,

@@ -7,7 +7,6 @@
 export const INVOKE_PREFIXES = [
   "analytics:",
   "app:",
-  "assistant:",
   "assistant-live:",
   "attachments:",
   "bots:",
@@ -20,7 +19,6 @@ export const INVOKE_PREFIXES = [
   "designCanvas:",
   "dictation:",
   "diagnostics:",
-  "exa:",
   "formFill:",
   "git:",
   "hooks:",
@@ -28,13 +26,12 @@ export const INVOKE_PREFIXES = [
   "imageWorkflows:",
   "localModels:",
   "localVoice:",
-  "modelInsights:",
-  "modelPace:",
   "mcp:",
   "models:",
   "providers:",
   "profile:",
   "pullRequests:",
+  "quickChat:",
   "remote:",
   "runs:",
   "schedule:",
@@ -61,7 +58,6 @@ export const NATIVE_INVOKE_CHANNELS = {
   accessibilityStatus: "aiden:accessibility:status",
   attachmentDroppedRead: "aiden:attachments:dropped-read",
   attachmentClipboardRead: "aiden:attachments:clipboard-read",
-  dialogOpen: "aiden:dialog:open",
   themeGet: "aiden:theme:get",
   themeSet: "aiden:theme:set",
   mediaStatus: "aiden:media:status",
@@ -89,6 +85,8 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "chat:reasoning-delta",
   "chat:status",
   "chat:subagent-context",
+  /** One helper's conversation changed: `{streamId, update}` (see `subagent-transcript.ts`). */
+  "chat:subagent-transcript",
   "chat:subagents",
   "chat:timeline",
   "chat:todo",
@@ -108,9 +106,16 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "bots:connections:setup",
   "bots:approval",
   "bots:approval-settled",
-  "bots:allowed:changed",
   /** A Bot's question, approval, hand-off or issue appeared or settled: `{botId}`. The Bots sidebar re-reads its row. */
   "bots:attention",
+  /** Bot bubbles changed: the full `BotBubbleState`. */
+  "bots:bubbles:changed",
+  /** Open in Aiden from a bubble: `{botId}`, show that Bot's chat. */
+  "bots:bubbles:showChat",
+  /** A shrink or grow animation for a bubble overlay (`BotBubbleTransition`); the overlay's own preload receives it. */
+  "bots:bubbles:transition",
+  /** A bubble overlay's display changed size or zoom (`BotBubbleOverlayInfo`); the overlay's own preload receives it. */
+  "bots:bubbles:overlayInfoChanged",
   "botComputers:changed",
   "browser:event",
   "devices:state",
@@ -145,10 +150,18 @@ export const NOTIFICATION_CHANNEL_VALUES = [
    * `transcript: true` means a follow-up notice was also saved into its messages.
    */
   "chats:follow-through-changed",
+  /** A chat's keep-going goal changed: `{chatId, goal}` (the goal's view, or null once cleared). */
+  "chats:goal-changed",
+  "chats:goal-window-round",
+  "chats:goal-proposal-changed",
+  /** A lead chat's started chats changed (Phase 5): `{leadChatId}`. */
+  "chats:child-chats-changed",
   "chats:settled",
   "git:changed",
   "imageWorkflows:run-changed",
   "dictation:state",
+  /** Saved dictations changed (Settings → Voice → History refreshes). */
+  "dictation:history-changed",
   "formFill:progress",
   "localModels:progress",
   "localVoice:state",
@@ -160,6 +173,9 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "providers:auth:prompt",
   "providers:auth:status-changed",
   "providers:harness:changed",
+  "quickChat:opened",
+  "quickChat:hidden",
+  "quickChat:handoff-complete",
   "remote:changed",
   "remote:peers-changed",
   "remote:approval-changed",
@@ -172,9 +188,12 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "remote:peer-discovery",
   "remote:peer-pairing-progress",
   "schedule:updated",
+  /** What keeps the computer awake changed: `KeepAwakeStatus`. */
+  "schedule:keep-awake-changed",
   "settings:appearance-changed",
   "settings:new-chat-model-changed",
   "shortcut:changed",
+  "terminal:activity",
   "terminal:data",
   "terminal:exit",
   "telegram:model-selection-changed",

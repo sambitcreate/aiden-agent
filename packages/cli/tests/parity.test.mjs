@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import fsPromises from "node:fs/promises";
 import test from "node:test";
 import { mkdtempSync, mkdirSync, existsSync, readFileSync, writeFileSync, chmodSync, rmSync, statSync, utimesSync, renameSync, readdirSync, openSync, closeSync, ftruncateSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { createServer as createNetServer, createConnection } from "node:net";
@@ -14,10 +15,10 @@ import * as api from "../dist/parity-test-api.js";
 
 const pkg = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 function temporary(t) { const dir = mkdtempSync(join(tmpdir(), "aiden-parity-")); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; }
-function extension(extension, extra = {}) {
-  const events = new Map(), commands = new Map(), tools = new Map(); let name;
-  extension.factory({ on: (event, handler) => events.set(event, handler), registerCommand: (name, command) => commands.set(name, command), registerTool: (tool) => tools.set(tool.name, tool), getSessionName: () => name, setSessionName: (value) => { name = value; }, ...extra });
-  return { events, commands, tools, name: () => name };
+function extension(extension) {
+  const events = new Map(), tools = new Map();
+  extension.factory({ on: (event, handler) => events.set(event, handler), registerTool: (tool) => tools.set(tool.name, tool) });
+  return { events, tools };
 }
 
 test("atomic stores serialize mutations, protect credentials, and reject cross-process contention/corruption", async (t) => {
@@ -121,15 +122,19 @@ test("CLI lease reclaims null owner metadata under a free guard", (t) => {
 });
 
 test("daemon approval summaries read like the desktop's without hiding any argument", () => {
-  assert.equal(api.daemonApprovalSummary("bash", { command: "npm test" }), "Run command: npm test");
-  assert.equal(api.daemonApprovalSummary("read", { path: "src/a.ts" }), "Read file: src/a.ts");
-  assert.equal(api.daemonApprovalSummary("ls", { path: "src" }), "List folder: src");
+  assert.equal(api.daemonApprovalSummary("run_command", { command: "npm test" }), "Run command: npm test");
+  assert.equal(api.daemonApprovalSummary("read_file", { path: "src/a.ts" }), "Read file: src/a.ts");
+  assert.equal(api.daemonApprovalSummary("list_dir", { path: "src" }), "List folder: src");
+  // The model's plain words ride beside the command (the card shows them); they never replace it.
+  assert.equal(api.daemonApprovalSummary("run_command", { command: "npm test", description: "Runs the tests" }), "Run command: npm test");
+  assert.equal(api.daemonApprovalSummary("run_command", { command: "npm test", description: 7 }), 'run_command: {"command":"npm test","description":7}');
+  assert.equal(api.daemonApprovalSummary("read_file", { path: "a.ts", description: "x" }), 'read_file: {"path":"a.ts","description":"x"}');
   // Any other argument, tool or shape keeps the exact request.
-  assert.equal(api.daemonApprovalSummary("bash", { command: "sleep 9", timeout: 5 }), 'bash: {"command":"sleep 9","timeout":5}');
-  assert.equal(api.daemonApprovalSummary("read", { path: "a.ts", offset: 40 }), 'read: {"path":"a.ts","offset":40}');
-  assert.equal(api.daemonApprovalSummary("ls", {}), "ls: {}");
-  assert.equal(api.daemonApprovalSummary("bash", { command: "  " }), 'bash: {"command":"  "}');
-  assert.equal(api.daemonApprovalSummary("edit", { path: "a.ts", oldText: "a", newText: "b" }), 'edit: {"path":"a.ts","oldText":"a","newText":"b"}');
+  assert.equal(api.daemonApprovalSummary("run_command", { command: "sleep 9", timeout: 5 }), 'run_command: {"command":"sleep 9","timeout":5}');
+  assert.equal(api.daemonApprovalSummary("read_file", { path: "a.ts", offset: 40 }), 'read_file: {"path":"a.ts","offset":40}');
+  assert.equal(api.daemonApprovalSummary("list_dir", {}), "list_dir: {}");
+  assert.equal(api.daemonApprovalSummary("run_command", { command: "  " }), 'run_command: {"command":"  "}');
+  assert.equal(api.daemonApprovalSummary("edit_file", { path: "a.ts", oldText: "a", newText: "b" }), 'edit_file: {"path":"a.ts","oldText":"a","newText":"b"}');
 });
 
 test("portable export and context projection include only the active branch", async (t) => {
@@ -163,16 +168,52 @@ test("headless command output survives a pipe when it exceeds the kernel pipe bu
   assert.equal(parsed.length, 1); assert.equal(parsed[0].preview, preview);
 });
 
-test("insight keys use authenticated file encryption and separate provider names", async (t) => {
+test("stored keys use authenticated file encryption and separate names", async (t) => {
   const dir = temporary(t), credentials = api.insightCredentials(dir);
-  await credentials.write("openrouter", "benchmark-secret");
-  assert.equal(await credentials.read("openrouter"), "benchmark-secret");
-  assert.equal(await credentials.read("aa"), undefined);
-  assert.ok(!readFileSync(join(dir, "credentials", "insights.json"), "utf8").includes("benchmark-secret"));
-  await credentials.delete("openrouter"); assert.equal(await credentials.read("openrouter"), undefined);
+  await credentials.write("telegram", "bot-secret");
+  assert.equal(await credentials.read("telegram"), "bot-secret");
+  assert.equal(await credentials.read("other"), undefined);
+  assert.ok(!readFileSync(join(dir, "credentials", "insights.json"), "utf8").includes("bot-secret"));
+  await credentials.delete("telegram"); assert.equal(await credentials.read("telegram"), undefined);
 });
 
-test("catalog status and insight reads never fetch, and model metadata fetch is fixed and credential-free", async (t) => {
+test("the retired insights keys and caches are deleted, other keys stay, and a second run is harmless", async (t) => {
+  const dir = temporary(t), credentials = api.insightCredentials(dir), original = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error("the cleanup must not use the network"); };
+  t.after(() => { globalThis.fetch = original; });
+  await credentials.write("aa", "aa-secret");
+  await credentials.write("openrouter", "benchmark-secret");
+  await credentials.write("telegram", "bot-secret");
+  // A retired key that no longer decrypts is still removed.
+  const file = join(dir, "credentials", "insights.json"), stored = JSON.parse(readFileSync(file, "utf8"));
+  stored.entries.aa.ciphertext = Buffer.from("not a valid ciphertext").toString("base64");
+  writeFileSync(file, JSON.stringify(stored));
+  await assert.rejects(credentials.read("aa"));
+  writeFileSync(join(dir, "aa-insights.json"), "null\n");
+  writeFileSync(join(dir, "openrouter-insights.json"), "{}\n");
+  writeFileSync(join(dir, "models-dev.json"), "{}\n");
+  await api.cleanUpRetiredInsights(dir);
+  await api.cleanUpRetiredInsights(dir);
+  assert.deepEqual(await credentials.list(), ["telegram"]);
+  assert.equal(await credentials.read("telegram"), "bot-secret");
+  assert.equal(existsSync(join(dir, "aa-insights.json")), false);
+  assert.equal(existsSync(join(dir, "openrouter-insights.json")), false);
+  assert.equal(existsSync(join(dir, "models-dev.json")), true);
+});
+
+test("`aiden insights` is refused as an unknown command", (t) => {
+  const dir = temporary(t);
+  const result = spawnSync(process.execPath, [join(pkg, "dist", "app", "cli.js"), "insights", "aa", "fetch"], {
+    encoding: "utf8", stdio: "pipe", timeout: 60_000,
+    env: { ...process.env, AIDEN_CODING_AGENT_DIR: dir, PI_OFFLINE: "1", AIDEN_AA_KEY: "aa-secret" },
+  });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /unknown command "insights"/u);
+  assert.equal(existsSync(join(dir, "aa-insights.json")), false);
+});
+
+test("catalog status never fetches, and model metadata fetch is fixed and credential-free", async (t) => {
   const dir = temporary(t), original = globalThis.fetch; let calls = 0;
   globalThis.fetch = async (url, options) => {
     calls++; assert.equal(url, "https://models.dev/api.json");
@@ -182,7 +223,6 @@ test("catalog status and insight reads never fetch, and model metadata fetch is 
   };
   t.after(() => { globalThis.fetch = original; });
   assert.equal(await api.catalogCommand(dir, ["models-dev", "status"]), null);
-  assert.equal(await api.insightsCommand(dir, ["aa", "show"]), null);
   assert.equal(calls, 0);
   await api.catalogCommand(dir, ["models-dev", "fetch"]); assert.equal(calls, 1);
   assert.ok(readFileSync(join(dir, "models-dev.json"), "utf8").includes('"schemaVersion": 1'));
@@ -199,7 +239,33 @@ test("schedule CRUD uses shared validation, preview and persisted state", async 
   assert.deepEqual(status.overdueTaskIds, []);
   assert.equal(status.pendingRoutineFires, 0);
   assert.equal((await api.scheduleCommand(dir, ["preview", "0 9 * * *", "UTC"])).length, 5);
+  // A stray extra word is refused, not ignored: nothing changes.
+  for (const args of [["remove", task.id, "now"], ["pause", task.id, "{}"], ["save", input, "again"], ["list", "all"]]) {
+    await assert.rejects(api.scheduleCommand(dir, args), /^Error: Usage: schedule /, args.join(" "));
+  }
+  assert.deepEqual((await api.scheduleCommand(dir, ["list"])).map(({ id, enabled }) => ({ id, enabled })), [{ id: task.id, enabled: false }]);
   await api.scheduleCommand(dir, ["remove", task.id]);
+  assert.deepEqual(await api.scheduleCommand(dir, ["list"]), []);
+});
+
+test("the server refuses a task that runs when something changes, from a link or from a connected app, and saves nothing", async (t) => {
+  const dir = temporary(t), input = join(dir, "input.json");
+  for (const trigger of [
+    { kind: "watch", source: { type: "url", url: "https://example.com/status" }, everyMinutes: 15 },
+    { kind: "webhook", gapMinutes: 5 },
+    {
+      kind: "connector",
+      everyMinutes: 15,
+      condition: { kind: "email", unreadOnly: true },
+      source: { providerLabel: "Mail", accountLabel: "Work", resourceLabel: "Inbox" },
+    },
+  ]) {
+    writeFileSync(input, JSON.stringify({ name: "Status", mode: "llm", cron: "", timezone: "UTC", prompt: "Tell me what changed", permission: "read-only", trigger }));
+    await assert.rejects(api.scheduleCommand(dir, ["save", input]), /run in the desktop app only/u, trigger.kind);
+  }
+  // The scheduler the Remote API saves through refuses it the same way.
+  const scheduler = api.createCliScheduler(dir);
+  await assert.rejects(scheduler.service.save({ name: "Status", mode: "llm", cron: "", timezone: "UTC", prompt: "Tell me what changed", permission: "read-only", trigger: { kind: "webhook", gapMinutes: 5 } }), /run in the desktop app only/u);
   assert.deepEqual(await api.scheduleCommand(dir, ["list"]), []);
 });
 
@@ -689,6 +755,106 @@ test("source-attributed usage is stored in the desktop ledger format", async (t)
   assert.equal(raw.buckets.reduce((total, bucket) => total + bucket.tokens.total, 0), 30);
 });
 
+test("a turn's usage recorded as one batch leaves the same ledger as recording each message, and skips a message it cannot read", async (t) => {
+  const batched = temporary(t), single = temporary(t);
+  const cost = (total) => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total });
+  const message = (overrides) => ({ role: "assistant", provider: "test", model: "one", timestamp: Date.UTC(2026, 10, 2, 12), stopReason: "stop", content: [], usage: { input: 10, output: 5, cacheRead: 2, cacheWrite: 0, totalTokens: 17, cost: cost(0.3) }, ...overrides });
+  const turn = [
+    message({}),
+    message({ model: "two", stopReason: "toolUse" }),
+    null,
+    message({ stopReason: "aborted", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: cost(0) } }),
+    message({ provider: "ollama", model: "local", stopReason: "error" }),
+    message({ stopReason: "length", timestamp: Date.UTC(2026, 10, 3, 12), usage: undefined }),
+    message({}),
+  ];
+  // Both ledgers already hold an advisor attempt, which the batch keeps.
+  for (const dir of [batched, single]) await api.recordUsageRecord(dir, { timestamp: Date.UTC(2026, 10, 1, 12), source: "advisor", providerId: "p", providerLabel: "p", modelId: "m", modelLabel: "m", local: false, status: "failed", tokens: null, costStatus: "unavailable" }, "attempt");
+  await api.recordUsages(batched, "chat", turn);
+  for (const entry of turn) await api.recordUsage(single, "chat", entry).catch(() => {});
+  const ledger = (dir) => JSON.parse(readFileSync(join(dir, "usage.json"), "utf8"));
+  assert.deepEqual(ledger(batched), ledger(single));
+  assert.equal((await api.usageSummary(batched)).totals.requests, 7, "six readable messages plus the earlier attempt");
+  assert.equal(ledger(batched).accountedAttempts.length, 1);
+  // An empty turn writes nothing.
+  const empty = temporary(t);
+  await api.recordUsages(empty, "chat", []);
+  assert.equal(existsSync(join(empty, "usage.json")), false);
+});
+
+test("a turn's usage batch survives a transient ledger failure without losing or doubling records", async (t) => {
+  const nodeFs = createRequire(import.meta.url)("node:fs");
+  const { readFileSync: originalRead, openSync: originalOpen } = nodeFs;
+  t.after(() => { nodeFs.readFileSync = originalRead; nodeFs.openSync = originalOpen; syncBuiltinESMExports(); });
+  const message = (model) => ({ role: "assistant", provider: "test", model, timestamp: Date.UTC(2026, 10, 2, 12), stopReason: "stop", content: [], usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.3 } } });
+  const turn = [message("one"), message("two"), message("three")];
+  const expected = temporary(t);
+  await api.recordUsages(expected, "chat", turn);
+  const ledger = (dir) => JSON.parse(originalRead(join(dir, "usage.json"), "utf8"));
+
+  // The batch's read fails once; every message is still recorded.
+  const readFails = temporary(t);
+  let reads = 0;
+  nodeFs.readFileSync = (path, ...rest) => {
+    if (String(path) === join(readFails, "usage.json") && ++reads === 1) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalRead(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  await api.recordUsages(readFails, "chat", turn);
+  nodeFs.readFileSync = originalRead; syncBuiltinESMExports();
+  assert.equal(reads > 1, true, "the records were retried after the failed read");
+  assert.deepEqual(ledger(readFails), ledger(expected));
+
+  // The write fails after its rename (the directory fsync); the turn is not counted twice.
+  const syncFails = temporary(t);
+  let syncs = 0;
+  nodeFs.openSync = (path, flags, ...rest) => {
+    if (String(path) === syncFails && flags === "r" && ++syncs === 1) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalOpen(path, flags, ...rest);
+  };
+  syncBuiltinESMExports();
+  await api.recordUsages(syncFails, "chat", turn);
+  nodeFs.openSync = originalOpen; syncBuiltinESMExports();
+  assert.equal(syncs, 1);
+  assert.deepEqual(ledger(syncFails), ledger(expected));
+  assert.equal((await api.usageSummary(syncFails)).totals.requests, 3);
+
+  // The directory fsync fails and so does the read that would confirm the
+  // rename; the write may have landed, so the records are not retried.
+  const unverifiable = temporary(t);
+  let unverifiableSyncs = 0, unverifiableReads = 0;
+  nodeFs.openSync = (path, flags, ...rest) => {
+    if (String(path) === unverifiable && flags === "r" && ++unverifiableSyncs === 1) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalOpen(path, flags, ...rest);
+  };
+  nodeFs.readFileSync = (path, ...rest) => {
+    if (String(path) === join(unverifiable, "usage.json") && ++unverifiableReads === 2) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalRead(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  await api.recordUsages(unverifiable, "chat", turn);
+  nodeFs.openSync = originalOpen; nodeFs.readFileSync = originalRead; syncBuiltinESMExports();
+  assert.equal(unverifiableReads, 2, "no record was retried after the unverifiable write");
+  assert.deepEqual(ledger(unverifiable), ledger(expected));
+  assert.equal((await api.usageSummary(unverifiable)).totals.requests, 3);
+
+  // Releasing the lease fails after a successful write; the turn is not counted twice.
+  const releaseFails = temporary(t);
+  const originalRemove = nodeFs.rmSync;
+  let removals = 0;
+  nodeFs.rmSync = (target, ...rest) => {
+    const result = originalRemove(target, ...rest);
+    if (String(target) === join(releaseFails, "usage-writer.lock") && ++removals === 1) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return result;
+  };
+  syncBuiltinESMExports();
+  try { await api.recordUsages(releaseFails, "chat", turn); }
+  finally { nodeFs.rmSync = originalRemove; syncBuiltinESMExports(); }
+  assert.equal(removals, 1, "no record was retried after the batch was written");
+  assert.deepEqual(ledger(releaseFails), ledger(expected));
+  assert.equal((await api.usageSummary(releaseFails)).totals.requests, 3);
+});
+
 test("portable chat import persists user-only conversations and never changes its source", async (t) => {
   const dir = temporary(t), source = join(dir, "source.aiden-chat.json");
   api.atomicJson(source, { schema: "aiden.chat.export", version: 1, chat: { title: "Imported chat", messages: [{ id: "one", role: "user", content: "Hello", createdAt: 100 }] } });
@@ -745,6 +911,8 @@ test("desktop v4 import reads through the repository port into an independent CL
   const dir = temporary(t), repository = api.createCurrentPiSessionRepository(join(dir, "desktop"));
   const session = await repository.create({ id: "desktop-chat", cwd: dir, metadata: { title: "Desktop chat" } });
   await session.appendMessage({ role: "user", content: "From desktop", timestamp: Date.now() });
+  // A design chat journals its canvas status note; it is private model context, not a conversation message.
+  await session.appendMessage({ role: "system", content: "", sections: { "design-canvas-status": "Design canvas right now: The canvas has 1 frame." }, timestamp: Date.now() });
   const metadata = await session.getMetadata(), before = readFileSync(metadata.path);
   const imported = await api.importSession(join(dir, "agent"), dir, metadata.path);
   assert.equal(imported.messages, 1); assert.equal(api.SessionManager.open(imported.path).getSessionName(), "Desktop chat");
@@ -820,6 +988,21 @@ test("Remote HTTPS serves private workspaces, persists turns once, replays SSE a
   const features = (await request("/server")).data.features;
   assert.ok(features.includes("chat-fork-v1")); assert.ok(!features.includes("chat-fork-summary-v1"));
   assert.ok(!features.includes("bot-durable-session-v1")); assert.ok(!features.includes("bot-memory-v1")); assert.ok(!features.includes("bot-proactive-v1"));
+  // The opt-in host descriptor names this server's platform, as a desktop's does.
+  const descriptor = await request("/health?detail=host");
+  assert.equal(descriptor.status, 200, JSON.stringify(descriptor));
+  assert.equal(descriptor.data.platform, { darwin: "mac", linux: "linux" }[process.platform]);
+  // The server has no skill registry, so it neither advertises skills nor grants them.
+  assert.ok(!features.includes("chat-skills-v1"));
+  // A progress-aware device paired here holds only what `/server` offers it.
+  const { bootstrap, sessionId: pairingSession } = await remote.service.beginPairing("lan");
+  const paired = await request("/pairing/exchange", "POST", { secret: bootstrap.secret, deviceName: "Progress phone", deviceType: "iphone", clientVersion: "test", acceptsBotCapabilities: true, acceptsProgressCapabilities: true });
+  assert.equal(paired.status, 200, JSON.stringify(paired));
+  // `aiden remote pair-status` reports the finished pairing, not a window still finishing.
+  assert.deepEqual(await remote.command(["pair-status"]), { sessionId: pairingSession, state: "paired", deviceId: paired.data.deviceId });
+  const pairedServer = (await request("/server", "GET", undefined, undefined, { authorization: `Bearer ${paired.data.credential}` })).data;
+  assert.deepEqual(paired.data.capabilities.filter((capability) => !pairedServer.serverCapabilities.includes(capability)), []);
+  assert.ok(!paired.data.capabilities.includes("skills:invoke"));
   const forked = await request(`/chats/${created.data.id}/fork`, "POST", { messageId: chat.data.messages.at(-1).id, position: "after" }, "fork-cli-test-000001", { "if-match": chat.data.revision });
   assert.equal(forked.status, 201, JSON.stringify(forked));
   assert.equal(forked.data.chat.forkedFrom.chatId, created.data.id);
@@ -936,6 +1119,234 @@ test("Bots retain one-shot notice, exact Custom tools, revocation and independen
   finally { await resumed.stop(); }
 });
 
+test("a paired phone sends to a default-mode Bot chat only while the server owner's notice is acknowledged", async (t) => {
+  const dir = temporary(t), requests = [];
+  const provider = createServer(async (request, response) => {
+    let body = ""; for await (const chunk of request) body += chunk;
+    requests.push(JSON.parse(body)); response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(`data: ${JSON.stringify({ id: "bot", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "Bot replied" }, finish_reason: null }] })}\n\n`);
+    response.write(`data: ${JSON.stringify({ id: "bot", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+    response.end("data: [DONE]\n\n");
+  });
+  await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
+  t.after(() => { provider.closeAllConnections(); provider.close(); });
+  api.atomicJson(join(dir, "models.json"), { providers: { "cli-test": { api: "openai-completions", baseUrl: `http://127.0.0.1:${provider.address().port}/v1`, apiKey: "test-only", models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
+  const original = process.env.AIDEN_CLI_ENTRY; process.env.AIDEN_CLI_ENTRY = join(pkg, "dist/app/cli.js");
+  t.after(() => { if (original === undefined) delete process.env.AIDEN_CLI_ENTRY; else process.env.AIDEN_CLI_ENTRY = original; });
+  const daemon = api.createDaemonChats(dir), scheduler = api.createCliScheduler(dir);
+  const remote = await api.createCliRemote(dir, daemon, scheduler, { discovery: { async start() {}, stop() {} } });
+  t.after(async () => { await remote.stop(); await scheduler.service.stopAndSettle(); });
+  await remote.start();
+  // The owner sets the Bot up on the server, as `aiden bots acknowledge|create|chat` do.
+  const owner = "cli:local", app = remote.bots.application;
+  const notice = await app.noticeStatus(owner);
+  await app.acknowledgeNotice(owner, { version: notice.version, decision: "customize_first", confirmedForeground: true });
+  const catalog = await app.capabilityCatalog(owner);
+  const model = catalog.providers.find((item) => item.label === "cli-test"); assert.ok(model, JSON.stringify(catalog.providers));
+  const custom = { providerId: model.id, modelId: model.models[0].id, fileScopeIds: [], shellEnabled: false, connectionIds: [], skillIds: [], otherCapabilityIds: [] };
+  const bot = await app.createBot({ audienceId: owner, bot: { name: "Ada", instructions: "Help briefly", avatar: { version: 1, shape: "wisp", color: "lilac" } }, access: { accessMode: "custom", catalogRevision: catalog.revision, custom } });
+  const chat = await app.createChat({ audienceId: owner, botId: bot.id, providerId: "cli-test", model: "test" });
+  const status = await remote.service.status();
+  const issued = await remote.state.issueDevice({ name: "Test phone", type: "iphone", clientVersion: "test", capabilities: ["server:read", "chat:read", "chat:write", "bot:read", "bot:write"], acceptsBotCapabilities: true });
+  const ca = readFileSync(join(dir, "remote-tls/ca-certificate.pem"));
+  const request = (path, method = "GET", body, key) => new Promise((resolve, reject) => {
+    const sent = httpsRequest({ hostname: "127.0.0.1", port: status.lanPort, ca, path: `/api/aiden/v1${path}`, method,
+      headers: { authorization: `Bearer ${issued.credential}`, "aiden-protocol-version": "1", ...(body ? { "content-type": "application/json" } : {}), ...(key ? { "idempotency-key": key } : {}) } }, (response) => {
+      let data = ""; response.on("data", (chunk) => { data += chunk; }); response.on("end", () => resolve({ status: response.statusCode, data: response.headers["content-type"]?.includes("json") ? JSON.parse(data) : data }));
+    });
+    sent.setTimeout(15000, () => sent.destroy(new Error(`Remote request timed out: ${method} ${path}`)));
+    sent.on("error", reject); sent.end(body ? JSON.stringify(body) : undefined);
+  });
+  const path = `/chats/${chat.id}/turns`;
+  assert.equal((await request(`/chats/${chat.id}`)).status, 200);
+  const turn = await request(path, "POST", { text: "Hello Ada" }, "bot-turn-from-phone-01");
+  assert.equal(turn.status, 202, JSON.stringify(turn));
+  await daemon.llmClient.waitForChatIdle(chat.id);
+  assert.equal(requests.length, 1);
+  assert.ok(JSON.stringify(requests[0].messages).includes("Help briefly"));
+  assert.equal((await request(`/chats/${chat.id}`)).data.messages.at(-1).text, "Bot replied");
+  // Withdrawing the owner's notice decision refuses the phone too, before anything runs.
+  await app.revokeNoticeAudience(owner);
+  const refused = await request(path, "POST", { text: "Still there?" }, "bot-turn-from-phone-02");
+  assert.equal(refused.status, 404, JSON.stringify(refused));
+  assert.equal(requests.length, 1);
+  // On the server, the same refusal says the notice is what is missing and how to accept it.
+  await assert.rejects(remote.bots.preflight({ audienceId: owner, botId: bot.id, chatId: chat.id, providerId: "cli-test", model: "test" }),
+    (error) => error.classification === "access_unavailable" && /access notice/u.test(error.message) && error.message.includes("aiden bots acknowledge"));
+  // Acknowledged again on the host, the phone's turns run once more.
+  await app.acknowledgeNotice(owner, { version: notice.version, decision: "customize_first", confirmedForeground: true });
+  const resumed = await request(path, "POST", { text: "Still there?" }, "bot-turn-from-phone-03");
+  assert.equal(resumed.status, 202, JSON.stringify(resumed));
+  await daemon.llmClient.waitForChatIdle(chat.id);
+  assert.equal(requests.length, 2);
+  // Let the finished stream reach the journal before the data directory goes.
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const archive = existsSync(join(dir, "remote-streams.json")) ? JSON.parse(readFileSync(join(dir, "remote-streams.json"), "utf8")) : { streams: [] };
+    if (archive.streams.some((stream) => stream.streamId === resumed.data.streamId && stream.state === "done")) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+});
+
+test("once durable Bot sessions are switched on, a paired device's old Bot chat is history only", async (t) => {
+  const dir = temporary(t);
+  // The provider is never reached: every write below is refused before a turn starts.
+  api.atomicJson(join(dir, "models.json"), { providers: { "cli-test": { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1", apiKey: "test-only", models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
+  const original = process.env.AIDEN_CLI_ENTRY; process.env.AIDEN_CLI_ENTRY = join(pkg, "dist/app/cli.js");
+  t.after(() => { if (original === undefined) delete process.env.AIDEN_CLI_ENTRY; else process.env.AIDEN_CLI_ENTRY = original; });
+  const daemon = api.createDaemonChats(dir), scheduler = api.createCliScheduler(dir);
+  const runtime = await api.createCliBots(dir, daemon);
+  const remote = await api.createCliRemote(dir, daemon, scheduler, { bots: runtime, discovery: { async start() {}, stop() {} } });
+  t.after(async () => { await remote.stop(); await scheduler.service.stopAndSettle(); await runtime.stop(); });
+  await remote.start();
+  const owner = "cli:local", app = runtime.application;
+  const notice = await app.noticeStatus(owner);
+  await app.acknowledgeNotice(owner, { version: notice.version, decision: "customize_first", confirmedForeground: true });
+  const catalog = await app.capabilityCatalog(owner);
+  const model = catalog.providers.find((item) => item.label === "cli-test"); assert.ok(model);
+  const bot = await app.createBot({ audienceId: owner, bot: { name: "Ada", instructions: "Help briefly", avatar: { version: 1, shape: "wisp", color: "lilac" } }, access: { accessMode: "custom", catalogRevision: catalog.revision,
+    custom: { providerId: model.id, modelId: model.models[0].id, fileScopeIds: [], shellEnabled: false, connectionIds: [], skillIds: [], otherCapabilityIds: [] } } });
+  const chat = await app.createChat({ audienceId: owner, botId: bot.id, providerId: "cli-test", model: "test" });
+  const status = await remote.service.status();
+  const issued = await remote.state.issueDevice({ name: "Test phone", type: "iphone", clientVersion: "test", capabilities: ["server:read", "chat:read", "chat:write", "bot:read", "bot:write"], acceptsBotCapabilities: true });
+  const ca = readFileSync(join(dir, "remote-tls/ca-certificate.pem"));
+  const request = (path, method = "GET", body, headers = {}) => new Promise((resolve, reject) => {
+    const sent = httpsRequest({ hostname: "127.0.0.1", port: status.lanPort, ca, path: `/api/aiden/v1${path}`, method,
+      headers: { authorization: `Bearer ${issued.credential}`, "aiden-protocol-version": "1", ...(body ? { "content-type": "application/json" } : {}), ...headers } }, (response) => {
+      let data = ""; response.on("data", (chunk) => { data += chunk; }); response.on("end", () => resolve({ status: response.statusCode, data: response.headers["content-type"]?.includes("json") ? JSON.parse(data) : data }));
+    });
+    sent.setTimeout(15000, () => sent.destroy(new Error(`Remote request timed out: ${method} ${path}`)));
+    sent.on("error", reject); sent.end(body ? JSON.stringify(body) : undefined);
+  });
+  const rename = async (title) => request(`/chats/${chat.id}`, "PATCH", { title }, { "if-match": (await request(`/chats/${chat.id}`)).data.revision });
+  // Legacy chats: the owner acknowledged, so the phone may write to the Bot's chat.
+  const renamed = await rename("Ada, before");
+  assert.equal(renamed.status, 200, JSON.stringify(renamed));
+  await runtime.command(["enable-durable"]);
+  // From the switch on, the old chat stays readable but takes no writes.
+  const kept = await request(`/chats/${chat.id}`);
+  assert.equal(kept.status, 200);
+  assert.equal(kept.data.title, "Ada, before");
+  const refusedRename = await rename("Ada, after");
+  assert.equal(refusedRename.status, 404, JSON.stringify(refusedRename));
+  const turn = await request(`/chats/${chat.id}/turns`, "POST", { text: "Hello Ada" }, { "idempotency-key": "bot-turn-durable-0001" });
+  assert.equal(turn.status, 404, JSON.stringify(turn));
+  const stored = await daemon.chatStore.get(chat.id);
+  assert.equal(stored.title, "Ada, before");
+  assert.equal(stored.messages.length, 0, "nothing was appended");
+});
+
+test("a Bot chat write admitted before enable-durable lands in the backup, and one arriving during the switch is refused", async (t) => {
+  const dir = temporary(t);
+  api.atomicJson(join(dir, "models.json"), { providers: { "cli-test": { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1", apiKey: "test-only", models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
+  const original = process.env.AIDEN_CLI_ENTRY; process.env.AIDEN_CLI_ENTRY = join(pkg, "dist/app/cli.js");
+  t.after(() => { if (original === undefined) delete process.env.AIDEN_CLI_ENTRY; else process.env.AIDEN_CLI_ENTRY = original; });
+  const daemon = api.createDaemonChats(dir), scheduler = api.createCliScheduler(dir);
+  const runtime = await api.createCliBots(dir, daemon);
+  const remote = await api.createCliRemote(dir, daemon, scheduler, { bots: runtime, discovery: { async start() {}, stop() {} } });
+  t.after(async () => { await remote.stop(); await scheduler.service.stopAndSettle(); await runtime.stop(); });
+  await remote.start();
+  const owner = "cli:local", app = runtime.application;
+  const notice = await app.noticeStatus(owner);
+  await app.acknowledgeNotice(owner, { version: notice.version, decision: "customize_first", confirmedForeground: true });
+  const catalog = await app.capabilityCatalog(owner);
+  const model = catalog.providers.find((item) => item.label === "cli-test"); assert.ok(model);
+  const bot = await app.createBot({ audienceId: owner, bot: { name: "Ada", instructions: "Help briefly", avatar: { version: 1, shape: "wisp", color: "lilac" } }, access: { accessMode: "custom", catalogRevision: catalog.revision,
+    custom: { providerId: model.id, modelId: model.models[0].id, fileScopeIds: [], shellEnabled: false, connectionIds: [], skillIds: [], otherCapabilityIds: [] } } });
+  const chat = await app.createChat({ audienceId: owner, botId: bot.id, providerId: "cli-test", model: "test" });
+  const status = await remote.service.status();
+  const issued = await remote.state.issueDevice({ name: "Test phone", type: "iphone", clientVersion: "test", capabilities: ["server:read", "chat:read", "chat:write", "bot:read", "bot:write"], acceptsBotCapabilities: true });
+  const ca = readFileSync(join(dir, "remote-tls/ca-certificate.pem"));
+  const request = (path, method = "GET", body, headers = {}) => new Promise((resolve, reject) => {
+    const sent = httpsRequest({ hostname: "127.0.0.1", port: status.lanPort, ca, path: `/api/aiden/v1${path}`, method,
+      headers: { authorization: `Bearer ${issued.credential}`, "aiden-protocol-version": "1", ...(body ? { "content-type": "application/json" } : {}), ...headers } }, (response) => {
+      let data = ""; response.on("data", (chunk) => { data += chunk; }); response.on("end", () => resolve({ status: response.statusCode, data: response.headers["content-type"]?.includes("json") ? JSON.parse(data) : data }));
+    });
+    sent.setTimeout(15000, () => sent.destroy(new Error(`Remote request timed out: ${method} ${path}`)));
+    sent.on("error", reject); sent.end(body ? JSON.stringify(body) : undefined);
+  });
+  const revision = (await request(`/chats/${chat.id}`)).data.revision;
+  // A device write already admitted, held open across the switch.
+  let entered, release;
+  const inside = new Promise((resolve) => { entered = resolve; });
+  const gate = new Promise((resolve) => { release = resolve; });
+  const held = runtime.legacyChatMutations.run(bot.id, async () => {
+    entered(); await gate;
+    await daemon.chatStore.appendMessage(chat.id, { role: "user", content: "Admitted before the switch" });
+  });
+  await inside;
+  const switching = runtime.command(["enable-durable"]);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(existsSync(join(dir, "bot-durable-v1.json")), false, "the switch waits for the admitted write");
+  // A write arriving now waits behind the switch, then sees it.
+  const late = request(`/chats/${chat.id}`, "PATCH", { title: "Renamed during the switch" }, { "if-match": revision });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  release();
+  await held;
+  const migrated = await switching;
+  const backup = JSON.parse(readFileSync(join(migrated.backup, "legacy-chats.json"), "utf8")).chats.find((entry) => entry.chat.id === chat.id);
+  assert.ok(backup.chat.messages.some((message) => message.content === "Admitted before the switch"), JSON.stringify(backup.chat.messages));
+  const refused = await late;
+  assert.equal(refused.status, 404, JSON.stringify(refused));
+  assert.equal((await daemon.chatStore.get(chat.id)).title, backup.chat.title);
+  assert.notEqual(backup.chat.title, "Renamed during the switch");
+});
+
+test("enable-durable gives up, changing nothing, when an admitted Bot chat write does not finish", async (t) => {
+  const dir = temporary(t), daemon = api.createDaemonChats(dir), fence = new api.LegacyBotChatFence();
+  let release;
+  const held = fence.shared(() => new Promise((resolve) => { release = resolve; }));
+  await assert.rejects(api.enableCliDurableBots(dir, daemon, fence, 50), /still saving a change to a Bot chat\. Nothing was changed/u);
+  assert.equal(existsSync(join(dir, "bot-durable-v1.json")), false);
+  assert.equal(existsSync(join(dir, "bot-migration-backups")), false);
+  release(); await held;
+  // Once the write is done, the switch goes through.
+  assert.equal((await api.enableCliDurableBots(dir, daemon, fence, 50)).enabled, true);
+});
+
+test("an unreadable durable Bot marker refuses Bot chat writes and leaves ordinary chats working", async (t) => {
+  const dir = temporary(t);
+  // The provider is never reached by a Bot turn; an ordinary turn is accepted and then fails to connect.
+  api.atomicJson(join(dir, "models.json"), { providers: { "cli-test": { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1", apiKey: "test-only", models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
+  const original = process.env.AIDEN_CLI_ENTRY; process.env.AIDEN_CLI_ENTRY = join(pkg, "dist/app/cli.js");
+  t.after(() => { if (original === undefined) delete process.env.AIDEN_CLI_ENTRY; else process.env.AIDEN_CLI_ENTRY = original; });
+  const workspace = await api.workspaceCommand(dir, ["add", dir]);
+  const daemon = api.createDaemonChats(dir), scheduler = api.createCliScheduler(dir);
+  const runtime = await api.createCliBots(dir, daemon);
+  const remote = await api.createCliRemote(dir, daemon, scheduler, { bots: runtime, discovery: { async start() {}, stop() {} } });
+  t.after(async () => { await remote.stop(); await scheduler.service.stopAndSettle(); await runtime.stop(); });
+  await remote.start();
+  const owner = "cli:local", app = runtime.application;
+  const notice = await app.noticeStatus(owner);
+  await app.acknowledgeNotice(owner, { version: notice.version, decision: "customize_first", confirmedForeground: true });
+  const catalog = await app.capabilityCatalog(owner);
+  const model = catalog.providers.find((item) => item.label === "cli-test"); assert.ok(model);
+  const bot = await app.createBot({ audienceId: owner, bot: { name: "Ada", instructions: "Help briefly", avatar: { version: 1, shape: "wisp", color: "lilac" } }, access: { accessMode: "custom", catalogRevision: catalog.revision,
+    custom: { providerId: model.id, modelId: model.models[0].id, fileScopeIds: [], shellEnabled: false, connectionIds: [], skillIds: [], otherCapabilityIds: [] } } });
+  const botChat = await app.createChat({ audienceId: owner, botId: bot.id, providerId: "cli-test", model: "test" });
+  const status = await remote.service.status();
+  const issued = await remote.state.issueDevice({ name: "Test phone", type: "iphone", clientVersion: "test", capabilities: ["server:read", "chat:read", "chat:write", "workspace:read", "bot:read", "bot:write"], acceptsBotCapabilities: true });
+  const ca = readFileSync(join(dir, "remote-tls/ca-certificate.pem"));
+  const request = (path, method = "GET", body, key) => new Promise((resolve, reject) => {
+    const sent = httpsRequest({ hostname: "127.0.0.1", port: status.lanPort, ca, path: `/api/aiden/v1${path}`, method,
+      headers: { authorization: `Bearer ${issued.credential}`, "aiden-protocol-version": "1", ...(body ? { "content-type": "application/json" } : {}), ...(key ? { "idempotency-key": key } : {}) } }, (response) => {
+      let data = ""; response.on("data", (chunk) => { data += chunk; }); response.on("end", () => resolve({ status: response.statusCode, data: response.headers["content-type"]?.includes("json") ? JSON.parse(data) : data }));
+    });
+    sent.setTimeout(15000, () => sent.destroy(new Error(`Remote request timed out: ${method} ${path}`)));
+    sent.on("error", reject); sent.end(body ? JSON.stringify(body) : undefined);
+  });
+  const created = await request("/chats", "POST", { workspaceId: workspace.id, providerId: "cli-test", modelId: "test" }, "create-marker-test-01");
+  assert.equal(created.status, 201, JSON.stringify(created));
+  writeFileSync(join(dir, "bot-durable-v1.json"), "{ not json");
+  // Ordinary chats never consult the marker's contents.
+  const ordinary = await request(`/chats/${created.data.id}/turns`, "POST", { text: "Hello" }, "turn-marker-ordinary-01");
+  assert.equal(ordinary.status, 202, JSON.stringify(ordinary));
+  await daemon.llmClient.waitForChatIdle(created.data.id);
+  // A Bot chat fails closed: the marker might mean durable sessions are on.
+  const refused = await request(`/chats/${botChat.id}/turns`, "POST", { text: "Hello Ada" }, "turn-marker-bot-0001");
+  assert.equal(refused.status, 404, JSON.stringify(refused));
+  assert.equal((await daemon.chatStore.get(botChat.id)).messages.length, 0);
+});
+
 test("a paused Bot stops its running turn, refuses new ones and runs again once unpaused", async (t) => {
   const dir = temporary(t), daemon = api.createDaemonChats(dir), requests = [];
   let holdFirst = true, held, observedFirstRequest;
@@ -1005,6 +1416,23 @@ test("a paused Bot stops its running turn, refuses new ones and runs again once 
   assert.equal(requests.length, 2);
   await assert.rejects(runtime.command(["pause", "missing-bot"]), /no longer exists/u);
   await assert.rejects(runtime.command(["pause"]), /Usage: bots pause/u);
+
+  // Commands that read a JSON file print their usage without one, and name a file that is missing or malformed.
+  for (const [args, usage] of [[["create"], /Usage: bots create </u], [["update"], /Usage: bots update </u], [["access"], /Usage: bots access </u],
+    [["chat", bot.id], /Usage: bots chat </u], [["chat"], /Usage: bots chat </u], [["chat-access"], /Usage: bots chat-access </u], [["acknowledge"], /Usage: bots acknowledge /u]]) {
+    await assert.rejects(runtime.command(args), usage, args.join(" "));
+  }
+  const missing = join(dir, "no-such-bot.json");
+  await assert.rejects(runtime.command(["create", missing]), (error) => error.message.startsWith(`No file at ${missing}.`) && /Usage: bots create/u.test(error.message));
+  await assert.rejects(runtime.command(["chat", bot.id, missing]), (error) => error.message.startsWith(`No file at ${missing}.`));
+  writeFileSync(join(dir, "broken.json"), "{ bot:");
+  await assert.rejects(runtime.command(["create", join(dir, "broken.json")]), /broken\.json is not valid JSON/u);
+  await assert.rejects(runtime.command(["acknowledge", "{ version"]), /not valid JSON\. Usage: bots acknowledge/u);
+  const before = (await app.list()).length;
+  // A real file still creates the Bot.
+  writeFileSync(join(dir, "grace.json"), JSON.stringify({ bot: { name: "Grace", instructions: "Help briefly", avatar: { version: 1, shape: "wisp", color: "lilac" } }, access: { accessMode: "custom", catalogRevision: catalog.revision, custom } }));
+  assert.equal((await runtime.command(["create", join(dir, "grace.json")])).name, "Grace");
+  assert.equal((await app.list()).length, before + 1);
 });
 
 test("isolated subagent inference executes only parent-owned tools with immutable fork context", async (t) => {
@@ -1053,7 +1481,8 @@ test("isolated subagent inference executes only parent-owned tools with immutabl
     const expectedStatus = reason === "length" ? "failed" : "completed";
     const terminal = await api.runCliSubagent(dir, { runtime: { model: runtime.getModel("cli-test", "test") }, workspaceRoot: dir, permission: "ask", thinkingLevel: "off", context: { mode: "fork", revisionHash: "terminal", messages: context }, request: { role: "scout", label: "Terminal probe", task: "Explain the fix" }, policy: { deadlineMs: 15000 } }, [], async () => {});
     assert.equal(terminal.status, expectedStatus, `${reason}: ${JSON.stringify(terminal)}`);
-    assert.equal(terminal.summary, reason === "length" ? "The subagent did not complete this investigation." : "Parent-owned tools succeeded");
+    assert.equal(terminal.summary, reason === "length" ? "" : "Parent-owned tools succeeded");
+    if (reason === "length") assert.equal(terminal.warning, "The subagent did not complete this investigation.");
     assert.equal(requests.length, before + 1, "terminal output must not trigger an automatic retry");
     const report = await botTool.execute(`bot-${reason}`, { tasks: [{ role: "scout", label: "Bot terminal", task: "Explain the fix" }] });
     const reportText = report.content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
@@ -1061,6 +1490,179 @@ test("isolated subagent inference executes only parent-owned tools with immutabl
     if (reason === "length") assert.ok(!reportText.includes("Incomplete finding"), "failed child retains the existing generic summary policy");
     assert.equal(requests.length, before + 2, "Bot child must make exactly one request with no retry");
   }
+});
+
+test("a CLI helper's conversation is recorded with its edits, and a broken recorder never stops the helper", async (t) => {
+  const dir = temporary(t), original = process.env.AIDEN_CLI_ENTRY;
+  process.env.AIDEN_CLI_ENTRY = join(pkg, "dist/app/cli.js");
+  t.after(() => { if (original === undefined) delete process.env.AIDEN_CLI_ENTRY; else process.env.AIDEN_CLI_ENTRY = original; });
+  const server = createServer(async (request, response) => {
+    let body = ""; for await (const chunk of request) body += chunk;
+    const parsed = JSON.parse(body);
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    const first = !parsed.messages.some((message) => message.role === "tool");
+    const delta = first ? { role: "assistant", tool_calls: [{ index: 0, id: "edit-test", type: "function", function: { name: "edit_file", arguments: JSON.stringify({ path: "note.txt" }) } }] } : { role: "assistant", content: "Updated the note." };
+    response.write(`data: ${JSON.stringify({ id: "test", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
+    response.write(`data: ${JSON.stringify({ id: "test", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: first ? "tool_calls" : "stop" }], usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 } })}\n\n`);
+    response.end("data: [DONE]\n\n");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  api.atomicJson(join(dir, "models.json"), { providers: { "cli-test": { api: "openai-completions", baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: "test-only", models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
+  const runtime = await api.createCliModelRuntime(dir);
+  const tools = [{
+    name: "edit_file", description: "Edit the note", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+    execute: async () => ({ content: [{ type: "text", text: "Edited note.txt" }], details: { kind: "file_line_changes", version: 1, additions: 2, deletions: 1 } }),
+  }];
+  const run = (transcript, diagnostics) => api.runCliSubagent(dir, { runtime: { model: runtime.getModel("cli-test", "test") }, workspaceRoot: dir, permission: "ask", thinkingLevel: "off", context: { mode: "fresh", revisionHash: "record", messages: [] }, request: { role: "implementer", label: "Editor", task: "Update the note" }, policy: { deadlineMs: 15000 }, transcript }, tools, async () => {}, (error) => diagnostics.push(error.message));
+
+  const saved = [];
+  const recorder = new api.SubagentTranscriptRecorder({ runId: "run-cli", task: "Update the note", sink: { persist: async (transcript, final) => { saved.push({ transcript, final }); } } });
+  const diagnostics = [];
+  const result = await run(recorder, diagnostics);
+  assert.equal(result.status, "completed", JSON.stringify({ result, diagnostics }));
+  await recorder.finish("completed");
+  const last = saved.at(-1);
+  assert.equal(last.final, true);
+  const entries = last.transcript.entries.slice(1);
+  const step = entries.flatMap((entry) => entry.steps).find((candidate) => candidate.kind === "tool");
+  assert.deepEqual(step && [step.label, step.target, step.status, step.lineChanges], ["Edit file", "note.txt", "completed", { additions: 2, deletions: 1 }]);
+  assert.equal(entries.at(-1).text, "Updated the note.");
+  assert.deepEqual(diagnostics, []);
+
+  // A recorder that throws on every call is reported once and the helper still finishes.
+  const broken = new Proxy({}, { get: () => () => { throw new Error("recorder broke"); } });
+  const brokenDiagnostics = [];
+  const brokenResult = await run(broken, brokenDiagnostics);
+  assert.equal(brokenResult.status, "completed", JSON.stringify({ brokenResult, brokenDiagnostics }));
+  assert.equal(brokenResult.summary, "Updated the note.");
+  assert.equal(brokenDiagnostics.filter((message) => /recorder broke|transcript/iu.test(message)).length, 1, JSON.stringify(brokenDiagnostics));
+});
+
+test("a CLI subagent that runs out of time hands over what it streamed, filtered and marked unverified", async (t) => {
+  const dir = temporary(t), original = process.env.AIDEN_CLI_ENTRY, secret = `ghp_${"a1B2c3D4e5".repeat(4)}`;
+  process.env.AIDEN_CLI_ENTRY = join(pkg, "dist/app/cli.js");
+  t.after(() => { if (original === undefined) delete process.env.AIDEN_CLI_ENTRY; else process.env.AIDEN_CLI_ENTRY = original; });
+  const server = createServer(async (request, response) => {
+    let body = ""; for await (const chunk of request) body += chunk;
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    if (!JSON.parse(body).messages.some((message) => message.role === "tool")) {
+      // The first turn says what it checked, with no trailing newline, then reads a file.
+      response.write(`data: ${JSON.stringify({ id: "slow", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "Checked the parser tests.", tool_calls: [{ index: 0, id: "read-slow", type: "function", function: { name: "read_file", arguments: JSON.stringify({ path: "parser.ts" }) } }] }, finish_reason: null }] })}\n\n`);
+      response.write(`data: ${JSON.stringify({ id: "slow", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })}\n\n`);
+      response.end("data: [DONE]\n\n");
+      return;
+    }
+    // The next turn streams a finding and a token, then never finishes.
+    response.write(`data: ${JSON.stringify({ id: "slow", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: `Found the bug in parser.ts\ntoken ${secret}\n` }, finish_reason: null }] })}\n\n`);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  api.atomicJson(join(dir, "models.json"), { providers: { "cli-test": { api: "openai-completions", baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: "test-only", models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
+  const runtime = await api.createCliModelRuntime(dir);
+  const result = await api.runCliSubagent(dir, { runtime: { model: runtime.getModel("cli-test", "test") }, workspaceRoot: dir, permission: "ask", thinkingLevel: "off", context: { mode: "fork", revisionHash: "slow", messages: [{ role: "user", content: "Find the bug", timestamp: 1 }] }, request: { role: "scout", label: "Slow scout", task: "Find the bug" }, policy: { deadlineMs: 3000 } }, [{
+    name: "read_file", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+    execute: async () => ({ content: [{ type: "text", text: "export function parse() {}" }], details: {} }),
+  }], async () => {});
+  assert.equal(result.status, "timed_out", JSON.stringify(result));
+  // Text from the two turns stays apart rather than running into one sentence.
+  assert.match(result.summary, /Checked the parser tests\.\s+Found the bug in parser\.ts/u);
+  assert.ok(!result.summary.includes(secret), result.summary);
+  assert.match(result.warning, /did not complete/u);
+  assert.match(result.warning, /incomplete, unverified partial findings/u);
+});
+
+test("a durable CLI Bot's helpers share one 60-minute clock across every subagent call in a turn", async (t) => {
+  const dir = temporary(t), daemon = api.createDaemonChats(dir), parentRequests = [], childRequests = [];
+  const original = process.env.AIDEN_CLI_ENTRY, realNow = performance.now;
+  process.env.AIDEN_CLI_ENTRY = join(pkg, "dist/app/cli.js");
+  t.after(() => { performance.now = realNow; if (original === undefined) delete process.env.AIDEN_CLI_ENTRY; else process.env.AIDEN_CLI_ENTRY = original; });
+  const toolResult = (parsed, id) => parsed.messages.find((message) => message.role === "tool" && message.tool_call_id === id);
+  const server = createServer(async (request, response) => {
+    let body = ""; for await (const chunk of request) body += chunk;
+    const parsed = JSON.parse(body);
+    // Children get only the parent's read tools; the Bot itself loads `subagent` on demand.
+    const parent = (parsed.tools ?? []).some((tool) => tool.function.name === "load_tools");
+    (parent ? parentRequests : childRequests).push(parsed);
+    let call;
+    if (parent && !toolResult(parsed, "load")) call = "load";
+    else if (parent && !toolResult(parsed, "helper-1")) call = "helper-1";
+    else if (parent && !toolResult(parsed, "helper-2")) {
+      // 61 minutes pass between the turn's first and second helper call.
+      const offset = 61 * 60_000; performance.now = () => realNow.call(performance) + offset;
+      call = "helper-2";
+    }
+    const invocation = call === "load" ? { name: "load_tools", arguments: { names: ["subagent"] } } : { name: "subagent", arguments: { tasks: [{ role: "scout", label: call, task: "Look around" }] } };
+    const delta = call ? { role: "assistant", tool_calls: [{ index: 0, id: call, type: "function", function: { name: invocation.name, arguments: JSON.stringify(invocation.arguments) } }] }
+      : { role: "assistant", content: parent ? "Bot finished" : "Child finding" };
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(`data: ${JSON.stringify({ id: "clock", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
+    response.write(`data: ${JSON.stringify({ id: "clock", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: call ? "tool_calls" : "stop" }] })}\n\n`);
+    response.end("data: [DONE]\n\n");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  api.atomicJson(join(dir, "models.json"), { providers: { "cli-test": { api: "openai-completions", baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: "test-only", models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
+  let host = await api.createCliBots(dir, daemon);
+  t.after(async () => { await host.stop(); await daemon.stop(); });
+  daemon.setBots(host);
+  const audienceId = "cli:local", notice = await host.application.noticeStatus(audienceId);
+  await host.application.acknowledgeNotice(audienceId, { version: notice.version, decision: "customize_first", confirmedForeground: true });
+  const catalog = await host.application.capabilityCatalog(audienceId), provider = catalog.providers.find((item) => item.label === "cli-test");
+  const subagents = catalog.otherCapabilities.find((item) => item.label === "Subagents"); assert.ok(subagents?.available, JSON.stringify(catalog.otherCapabilities));
+  const bot = await host.application.createBot({ audienceId, bot: { name: "Clocked", instructions: "Delegate", avatar: { version: 1, shape: "wisp", color: "lilac" } }, access: { accessMode: "custom", catalogRevision: catalog.revision, custom: {
+    providerId: provider.id, modelId: provider.models[0].id, fileScopeIds: catalog.fileScopes.filter((item) => item.kind === "bot_home").map((item) => item.id), shellEnabled: false, connectionIds: [], skillIds: [], otherCapabilityIds: [subagents.id] } } });
+  await host.command(["enable-durable"]); await host.stop();
+  host = await api.createCliBots(dir, daemon); daemon.setBots(host);
+  const sent = await host.durable.runtime.send(bot.id, { text: "Use two helpers", requestId: "two-helpers" });
+  assert.equal((await host.durable.runtime.awaitReply(bot.id, sent.submissionId, AbortSignal.timeout(30_000))).kind, "completed");
+  assert.equal(childRequests.length, 1, "only the first helper reaches the model");
+  const content = (message) => typeof message.content === "string" ? message.content : JSON.stringify(message.content);
+  const final = parentRequests.at(-1);
+  assert.match(content(toolResult(final, "helper-1")), /Status: completed/u);
+  assert.ok(content(toolResult(final, "helper-2")).includes(api.BOT_SUBAGENT_LIMIT_REACHED_RESULT), content(toolResult(final, "helper-2")));
+});
+
+test("an Anthropic subagent sends its whole conversation on every model round, never a message thread", async (t) => {
+  const dir = temporary(t), requests = [], headers = [], original = process.env.AIDEN_CLI_ENTRY;
+  process.env.AIDEN_CLI_ENTRY = join(pkg, "dist/app/cli.js");
+  t.after(() => { if (original === undefined) delete process.env.AIDEN_CLI_ENTRY; else process.env.AIDEN_CLI_ENTRY = original; });
+  const event = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+  const server = createServer(async (request, response) => {
+    let body = ""; for await (const chunk of request) body += chunk;
+    requests.push(JSON.parse(body)); headers.push(request.headers);
+    const first = requests.length === 1;
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(event("message_start", { message: { id: `msg_${requests.length}`, type: "message", role: "assistant", model: "test", content: [], stop_reason: null, usage: { input_tokens: 10, output_tokens: 0 } } }));
+    if (first) {
+      response.write(event("content_block_start", { index: 0, content_block: { type: "tool_use", id: "toolu_read", name: "read_file", input: {} } }));
+      response.write(event("content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify({ path: "note.txt" }) } }));
+    } else {
+      response.write(event("content_block_start", { index: 0, content_block: { type: "text", text: "" } }));
+      response.write(event("content_block_delta", { index: 0, delta: { type: "text_delta", text: "The note says apricot" } }));
+    }
+    response.write(event("content_block_stop", { index: 0 }));
+    response.write(event("message_delta", { delta: { stop_reason: first ? "tool_use" : "end_turn" }, usage: { output_tokens: 4 } }));
+    response.end(event("message_stop", {}));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  // The `anthropic` provider at a path naming api.anthropic.com gets every default Pi gives Anthropic's own endpoint, message threads included.
+  api.atomicJson(join(dir, "models.json"), { providers: { anthropic: { api: "anthropic-messages", baseUrl: `http://127.0.0.1:${server.address().port}/api.anthropic.com`, apiKey: "test-only", models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
+  const runtime = await api.createCliModelRuntime(dir), diagnostics = [];
+  const result = await api.runCliSubagent(dir, { runtime: { model: runtime.getModel("anthropic", "test") }, workspaceRoot: dir, permission: "ask", thinkingLevel: "off", context: { mode: "fresh", revisionHash: "threads", messages: [] }, request: { role: "scout", label: "Scout", task: "Read the note" }, policy: { deadlineMs: 15000 } }, [{
+    name: "read_file", description: "Read the note", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+    execute: async () => ({ content: [{ type: "text", text: "Apricot" }], details: {} }),
+  }], async () => {}, (error) => diagnostics.push(error.message));
+  assert.equal(result.status, "completed", JSON.stringify({ result, diagnostics }));
+  assert.equal(requests.length, 2);
+  for (const [index, request] of requests.entries()) {
+    assert.equal("thread" in request, false, `round ${index + 1} has no thread`);
+    assert.doesNotMatch(String(headers[index]["anthropic-beta"] ?? ""), /message-threads/u);
+  }
+  // The second round carries the task, the tool call and its result itself, not a pointer to them.
+  assert.deepEqual(requests[1].messages.map((message) => message.role), ["user", "assistant", "user"]);
+  assert.match(JSON.stringify(requests[1].messages), /toolu_read/u);
 });
 
 test("a subagent that hits its deadline during an unanswered approval settles and dismisses the gate", async (t) => {
@@ -1078,14 +1680,40 @@ test("a subagent that hits its deadline during an unanswered approval settles an
   t.after(() => { server.closeAllConnections(); server.close(); });
   api.atomicJson(join(dir, "models.json"), { providers: { "cli-test": { api: "openai-completions", baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: "test-only", models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
   const runtime = await api.createCliModelRuntime(dir); let effects = 0, gateSignal;
-  // The gate stands in for a "Subagent: allow read_file once?" prompt nobody answers.
-  const result = await api.runCliSubagent(dir, { runtime: { model: runtime.getModel("cli-test", "test") }, workspaceRoot: dir, permission: "ask", thinkingLevel: "off", context: { mode: "fresh", revisionHash: "gate", messages: [] }, request: { role: "scout", label: "Gate", task: "Read the note" }, policy: { deadlineMs: 4000 } }, [{
+  const saved = [];
+  const recorder = new api.SubagentTranscriptRecorder({ runId: "run-gate", task: "Read the note", sink: { persist: async (transcript, final) => { saved.push({ transcript, final }); } } });
+  // The gate stands in for a "Subagent: allow read_file once?" prompt nobody
+  // answers; like a real prompt, it gives up with the stop's reason.
+  const result = await api.runCliSubagent(dir, { runtime: { model: runtime.getModel("cli-test", "test") }, workspaceRoot: dir, permission: "ask", thinkingLevel: "off", context: { mode: "fresh", revisionHash: "gate", messages: [] }, request: { role: "scout", label: "Gate", task: "Read the note" }, policy: { deadlineMs: 4000 }, transcript: recorder }, [{
     name: "read_file", description: "Read the note", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
     execute: async () => { effects++; return { content: [{ type: "text", text: "Apricot" }], details: {} }; },
-  }], (_name, _id, _args, _context, signal) => { gateSignal = signal; return new Promise(() => {}); });
+  }], (_name, _id, _args, _context, signal) => { gateSignal = signal; return new Promise((_resolve, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true })); });
   assert.equal(result.status, "timed_out");
   assert.equal(effects, 0);
   assert.equal(gateSignal?.aborted, true);
+  await recorder.finish("cancelled");
+  // The saved conversation shows the stopped call as cancelled, not refused.
+  const steps = saved.at(-1).transcript.entries.flatMap((entry) => entry.steps ?? []).filter((step) => step.kind === "tool");
+  assert.deepEqual(steps.map((step) => step.status), ["cancelled"]);
+
+  // An allowed call still running at the deadline shows as cancelled even when
+  // it then succeeds, as in the main chat.
+  const runningSaved = [];
+  const runningRecorder = new api.SubagentTranscriptRecorder({ runId: "run-running", task: "Read the note", sink: { persist: async (transcript, final) => { runningSaved.push({ transcript, final }); } } });
+  let finishedAfterStop = false;
+  const running = await api.runCliSubagent(dir, { runtime: { model: runtime.getModel("cli-test", "test") }, workspaceRoot: dir, permission: "ask", thinkingLevel: "off", context: { mode: "fresh", revisionHash: "running", messages: [] }, request: { role: "scout", label: "Running", task: "Read the note" }, policy: { deadlineMs: 1500 }, transcript: runningRecorder }, [{
+    name: "read_file", description: "Read the note", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+    execute: async (_id, _args, signal) => {
+      await new Promise((resolve) => signal?.addEventListener("abort", resolve, { once: true }));
+      finishedAfterStop = true;
+      return { content: [{ type: "text", text: "Apricot" }], details: {} };
+    },
+  }], async () => {});
+  assert.equal(running.status, "timed_out");
+  assert.equal(finishedAfterStop, true);
+  await runningRecorder.finish("cancelled");
+  const runningSteps = runningSaved.at(-1).transcript.entries.flatMap((entry) => entry.steps ?? []).filter((step) => step.kind === "tool");
+  assert.deepEqual(runningSteps.map((step) => step.status), ["cancelled"]);
 });
 
 test("shared auth coordinator commits a returned credential once and suppresses a cancelled login", async () => {
@@ -1162,7 +1790,7 @@ test("scheduled inference enforces saved read-only tools and rejects revoked aut
   const result = await api.runScheduledInference(dir, dir, task, new AbortController().signal, async () => {});
   assert.equal(result, "Scheduled result");
   const names = requests[0].tools.map((tool) => tool.function.name).sort();
-  assert.deepEqual(names, ["find", "grep", "ls", "read"]);
+  assert.deepEqual(names, ["glob", "grep", "list_dir", "read_file"]);
   await assert.rejects(api.runScheduledInference(dir, dir, task, new AbortController().signal, async () => { throw new Error("authority revoked"); }), /authority revoked/);
   assert.equal(requests.length, 1);
 });
@@ -1195,7 +1823,7 @@ test("scheduled inference budgets the streamed reply size, not every cumulative 
   meter.add({ type: "text_delta", contentIndex: 0, delta: "ab", partial });
   meter.add({ type: "text_delta", contentIndex: 0, delta: "cd", partial });
   assert.equal(meter.add({ type: "text_end", contentIndex: 0, content: "abcd", partial }), 4);
-  assert.equal(meter.add({ type: "toolcall_end", contentIndex: 1, toolCall: { type: "toolCall", id: "c", name: "read", arguments: { path: "notes.md" } }, partial }), 4 + '{"path":"notes.md"}'.length);
+  assert.equal(meter.add({ type: "toolcall_end", contentIndex: 1, toolCall: { type: "toolCall", id: "c", name: "read_file", arguments: { path: "notes.md" } }, partial }), 4 + '{"path":"notes.md"}'.length);
   meter.nextMessage();
   assert.equal(meter.add({ type: "thinking_end", contentIndex: 0, content: "x".repeat(10), partial }), 33);
   const redacted = { content: [{ type: "thinking", thinking: "", redacted: true, thinkingSignature: "s".repeat(3 * 1024 * 1024) }] };
@@ -1432,7 +2060,7 @@ test("MCP startup connects servers concurrently within one budget and reports ea
   const events = new Map(), tools = new Map();
   const started = Date.now();
   const { stderr } = await captureStderr(() => api.createMcpExtension(dir, { startupBudgetMs: 1_500 }).factory({
-    on: (event, handler) => events.set(event, handler), registerCommand() {}, registerTool: (tool) => tools.set(tool.label, tool) }));
+    on: (event, handler) => events.set(event, handler), registerTool: (tool) => tools.set(tool.label, tool) }));
   assert.ok(Date.now() - started < 8_000, "a hung server cannot hold startup for its 10 s connect timeout");
   assert.deepEqual([...tools.keys()].sort(), ["good: first", "good: second"]);
   assert.match(stderr, /MCP hung unavailable \(timed out\)/);
@@ -1803,6 +2431,49 @@ test("aiden mcp login registers a fresh client on a random loopback port, and st
   assert.deepEqual(refresh.map(({ status, presentedSecret }) => ({ status, presentedSecret })), [{ status: 200, presentedSecret: true }]);
 });
 
+/** `aiden serve` and an `aiden mcp` command as separate processes: each lists one server's tools over its own pool. */
+function mcpToolsInChildProcess(dir, server) {
+  const script = `import * as api from ${JSON.stringify(pathToFileURL(join(pkg, "dist/parity-test-api.js")).href)};
+const pool = api.createCliMcpPool(process.argv[1]);
+try { process.stdout.write(JSON.stringify((await pool.inspectTools(JSON.parse(process.argv[2]))).map((tool) => tool.name))); }
+finally { await pool.close(); }`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script, dir, JSON.stringify(server)], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, AIDEN_ANALYTICS: "0" } });
+  let stdout = "", stderr = "";
+  child.stdout.on("data", (chunk) => { stdout += chunk; });
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  return new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", (code) => code === 0 ? resolve(JSON.parse(stdout)) : reject(new Error(`child exited ${code}: ${stderr}`)));
+  });
+}
+
+test("two aiden processes holding the same expired MCP token renew it once and both connect", async (t) => {
+  const dir = temporary(t), oauth = await api.startFakeOAuthServer();
+  t.after(() => oauth.close());
+  const server = { id: "remote", name: "Remote", transport: "http", url: oauth.serviceUrl, enabled: true, oauth: true };
+  api.atomicJson(join(dir, "aiden-mcp.json"), [server]);
+  const browser = fakeBrowser();
+  assert.deepEqual(await api.mcpLogin(dir, server, { openBrowser: browser.open }), { authorized: true });
+  await browser.pages[0];
+  oauth.expireAccessTokens();
+  const rejectedBefore = oauth.seen.unauthorized.length;
+  // Hold the first renewal (the refresh token is already rotated) until both processes were turned away.
+  oauth.control.beforeRefreshResponse = async () => {
+    oauth.control.beforeRefreshResponse = undefined;
+    const deadline = Date.now() + 20_000;
+    while (oauth.seen.unauthorized.length < rejectedBefore + 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  };
+  const results = await Promise.all([mcpToolsInChildProcess(dir, server), mcpToolsInChildProcess(dir, server)]);
+  assert.equal(oauth.seen.unauthorized.length, rejectedBefore + 2, "both processes presented the expired token");
+  assert.deepEqual(results, [["echo"], ["echo"]]);
+  const refresh = oauth.seen.tokenRequests.filter((request) => request.grant === "refresh_token");
+  assert.deepEqual(refresh.map(({ status, error }) => [status, error ?? null]), [[200, null]], "one renewal; the waiting process used its tokens");
+  // The sign-in is intact: a third client connects on the stored tokens without renewing.
+  const pool = api.createCliMcpPool(dir); t.after(() => pool.close());
+  assert.deepEqual((await pool.inspectTools(server)).map((tool) => tool.name), ["echo"]);
+  assert.equal(oauth.seen.tokenRequests.filter((request) => request.grant === "refresh_token").length, 1);
+});
+
 test("a pre-registered OAuth client keeps its secret encrypted and signs in without registering", async (t) => {
   const dir = temporary(t), file = join(dir, "server.json");
   const oauth = await api.startFakeOAuthServer({ registration: false, requireSecret: true, authMethods: ["client_secret_post"], preRegistered: { clientId: "registered-by-hand", clientSecret: "hand-secret-value" } });
@@ -1968,8 +2639,8 @@ test("Azure endpoint migration cannot pair a legacy deployment with a different 
 });
 
 function todoHarness(manager) {
-  const harness = extension(api.createTodoInlineExtension({ latestContext: () => undefined }));
-  const context = { sessionManager: manager, hasUI: false, mode: "rpc" };
+  const harness = extension(api.createTodoInlineExtension());
+  const context = { sessionManager: manager };
   return { ...harness, context,
     start: async (reason = "startup", ctx = context) => harness.events.get("session_start")?.({ type: "session_start", reason }, ctx),
     call: async (args) => harness.tools.get("todo").execute("test-call", args),
@@ -2040,7 +2711,7 @@ test("real SDK binding initializes todo before tool use and restores it on a res
   const dir = temporary(t), manager = api.SessionManager.inMemory(dir);
   const model = { id: "offline", name: "Offline", provider: "offline-fixture", api: "openai-completions", baseUrl: "http://127.0.0.1:1", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
   async function boot(reason) {
-    const loader = new api.DefaultResourceLoader({ cwd: dir, agentDir: dir, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, extensionFactories: [api.createTodoInlineExtension({ latestContext: () => undefined })] });
+    const loader = new api.DefaultResourceLoader({ cwd: dir, agentDir: dir, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, extensionFactories: [api.createTodoInlineExtension()] });
     await loader.reload();
     const { session } = await api.createAgentSession({ cwd: dir, agentDir: dir, model, resourceLoader: loader, sessionManager: manager, settingsManager: api.SettingsManager.inMemory({}), tools: ["todo"], sessionStartEvent: { type: "session_start", reason } });
     t.after(() => session.dispose());
@@ -2176,6 +2847,9 @@ test("durable CLI Bots can message each other", async (t) => {
     let body = ""; for await (const chunk of request) body += chunk;
     const parsed = JSON.parse(body); requests.push(parsed);
     const last = parsed.messages.at(-1), content = JSON.stringify(last.content);
+    // A reply turn is past the Bot-message chain limit: it still declares
+    // message_bot (one tool list for every turn). Its call is refused per
+    // turn; bot-tool-policy and bot-extension tests cover that refusal.
     const call = last.role === "user" && content.includes("Ask Beta for Ping")
       ? { id: "message-beta", name: "message_bot", arguments: { bot: "Beta", message: "Ping" } } : undefined;
     const text = content.includes("<bot_message") ? "Pong" : content.includes("<bot_reply") ? "Beta says Pong" : "Sent";
@@ -2205,6 +2879,7 @@ test("durable CLI Bots can message each other", async (t) => {
     if (preparingReply && botId === bots[2].id) unrelatedAvailabilityReads++;
     return readModelAuthority(botId);
   };
+  const firstTurnAt = Date.now();
   const sent = await host.durable.runtime.send(bots[0].id, { text: "Ask Beta for Ping", requestId: "ask-beta" });
   assert.equal((await host.durable.runtime.awaitReply(bots[0].id, sent.submissionId, AbortSignal.timeout(20_000))).kind, "completed");
   const entries = async (id) => api.projectBotTranscript((await (await host.durable.runtime.conversation(id)).context(api.BACKGROUND_CONTEXT)).entries);
@@ -2221,7 +2896,9 @@ test("durable CLI Bots can message each other", async (t) => {
   const reply = (await entries(bots[0].id)).find((entry) => entry.type === "bot_message" && entry.kind === "reply");
   assert.equal(reply.text, "Pong");
   assert.ok(requests[0].tools.some((tool) => tool.function.name === "message_bot"));
-  assert.ok(requests.find((request) => JSON.stringify(request.messages.at(-1).content).includes("<bot_reply")).tools.every((tool) => tool.function.name !== "message_bot"));
+  const toolNames = (request) => request.tools.map((tool) => tool.function.name);
+  const replyRequest = requests.find((request) => JSON.stringify(request.messages.at(-1).content).includes("<bot_reply"));
+  assert.deepEqual(toolNames(replyRequest), toolNames(requests[0]), "the reply turn declares the same tools as the person's turn");
   const offeredNames = new Set(requests.flatMap((request) => request.tools.map((tool) => tool.function.name)));
   assert.equal(offeredNames.has("request_access"), false, "CLI has no temporary-access cards");
   assert.equal(offeredNames.has("propose_plan"), false, "CLI does not host plan approvals");
@@ -2277,6 +2954,45 @@ test("durable CLI Bots can message each other", async (t) => {
   assert.equal(capabilities.status, 200);
   assert.equal(capabilities.data.serverCapabilities.includes("bot:allowed"), false, "CLI never advertises desktop remembered approvals");
   assert.equal((await request(modern, `/bots/${bots[0].id}/allowed`)).status, 404, "CLI supplies no remembered-approval endpoint");
+  // Revision 68: this server says which Bots wait on the person, only to a device that asked.
+  assert.ok(capabilities.data.serverCapabilities.includes("bot:needs-you"), "the server offers bot:needs-you");
+  const askedNeedsYou = await request(modern, "/device/capabilities", "POST", { accepts: ["bot:needs-you"] });
+  assert.equal(askedNeedsYou.status, 200, JSON.stringify(askedNeedsYou));
+  const pendingApprovals = host.durable.approvals.pending;
+  host.durable.approvals.pending = (id) => id === bots[0].id ? [{ botId: id }] : [];
+  try {
+    const waiting = await request(modern, "/bots");
+    assert.deepEqual(waiting.data.bots.filter((row) => row.needsYou).map((row) => row.id), [bots[0].id]);
+    assert.equal((await request(older, "/bots")).data.bots.some((row) => "needsYou" in row), false, "a device that didn't ask never sees the key");
+  } finally { host.durable.approvals.pending = pendingApprovals; }
+  // Revision 71: the server names itself, offers Bot recency and memory text, and has no keep-awake,
+  // workspace pages or spend by Bot (it keeps no spending ledger).
+  assert.equal(capabilities.data.host.kind, "server");
+  assert.ok(["darwin", "linux", "other"].includes(capabilities.data.host.platform));
+  for (const optIn of ["bot:last-active", "bot:memory-text"]) {
+    assert.ok(capabilities.data.serverCapabilities.includes(optIn), `the server offers ${optIn}`);
+  }
+  assert.equal((await request(modern, "/device/capabilities", "POST", { accepts: ["bot:last-active"] })).status, 200);
+  const recent = await request(modern, "/bots");
+  assert.equal(recent.status, 200);
+  for (const row of recent.data.bots) {
+    if (row.lastActiveAt !== undefined) assert.ok(Number.isFinite(Date.parse(row.lastActiveAt)), row.lastActiveAt);
+  }
+  // Alpha asked Beta for Ping and Beta answered: both rows carry when that was,
+  // and neither carries a turn ending, since both turns completed.
+  for (const bot of [bots[0], bots[1]]) {
+    const row = recent.data.bots.find((item) => item.id === bot.id);
+    assert.ok(row?.lastActiveAt, `${bot.name} reports when it was last active: ${JSON.stringify(row)}`);
+    const activeAt = Date.parse(row.lastActiveAt);
+    assert.ok(activeAt >= firstTurnAt - 1_000 && activeAt <= Date.now(), `${bot.name}'s recency is its turn, not another time: ${row.lastActiveAt}`);
+    assert.equal("lastTurnEnd" in row, false, `${bot.name}'s last turn completed`);
+  }
+  assert.equal((await request(older, "/bots")).data.bots.some((row) => "lastActiveAt" in row || "lastTurnEnd" in row), false, "a device that didn't ask never sees recency");
+  assert.equal((await request(modern, "/spending/bots?period=current")).status, 404);
+  const settingsPhone = await remote.state.issueDevice({ name: "Settings phone", type: "iphone", clientVersion: "test", capabilities: ["server:read", "schedule:read", "workspace:read"], acceptsBotCapabilities: true });
+  assert.equal((await request(settingsPhone, "/server/keep-awake")).status, 404);
+  assert.equal((await request(settingsPhone, "/workspaces/workspace-1/artifacts")).status, 404);
+  assert.equal((await request(settingsPhone, "/workspaces/workspace-1/artifacts/artifact_1/document")).status, 404);
   const list = await request(modern, "/bots");
   assert.equal(list.status, 200); assert.deepEqual(list.data.messaging, { enabled: true });
   assert.equal((await request(older, "/bots")).data.messaging, undefined);
@@ -2319,7 +3035,11 @@ test("durable CLI Bots can message each other", async (t) => {
   assert.equal((await post("10000000-0000-4000-8000-000000000006")).code, "unavailable");
   assert.equal(readFileSync(join(dir, "spending.json"), "utf8"), "broken");
   rmSync(join(dir, "spending.json"));
-  assert.equal(requests.length, beforeChecks, "switches, availability and spending checks never invoke a provider");
+  // A reply turn is past the chain limit: posting from it is refused outright.
+  const replyHop = await host.durable.messages.post({ fromBotId: bots[0].id, target: bots[1].id, message: "Ping",
+    deliveryId: "10000000-0000-4000-8000-000000000007", runRequestIds: [`botreply:${absentId}`] });
+  assert.equal(replyHop.code, "chain_too_deep", "a reply turn cannot start another Bot message");
+  assert.equal(requests.length, beforeChecks, "switches, availability, spending and chain checks never invoke a provider");
 
   // Public CLI approval output must omit the host's private run and input provenance.
   const pending = host.durable.approvals.requestOutcome({ botId: bots[0].id, waitId: "private-approval", toolCallId: "private-tool", toolName: "test", summary: "Allow test?", signal: undefined,
@@ -2338,9 +3058,10 @@ test("durable CLI Bot migration preserves history, dedupes across restart, and f
   const oldEntry = process.env.AIDEN_CLI_ENTRY;
   process.env.AIDEN_CLI_ENTRY = join(pkg, "dist/app/cli.js");
   t.after(() => { if (oldEntry === undefined) delete process.env.AIDEN_CLI_ENTRY; else process.env.AIDEN_CLI_ENTRY = oldEntry; });
-  let calls = 0, hold = false, scriptResult, scriptTools;
+  let calls = 0, hold = false, gate = null, scriptResult, scriptTools;
   const server = createServer(async (request, response) => {
     let body = ""; for await (const chunk of request) body += chunk;
+    if (gate) await gate.promise;
     const parsed = JSON.parse(body);
     const write = JSON.stringify(parsed.messages).includes("Write durable file") && !parsed.messages.some((message) => message.role === "tool");
     const last = parsed.messages.at(-1);
@@ -2403,6 +3124,7 @@ test("durable CLI Bot migration preserves history, dedupes across restart, and f
   assert.equal(remoteBots.botSessions.supportsAttachments, false);
   assert.equal(remoteBots.botSessions.supportsActivity, false);
   await remoteBots.botSessions.close();
+  remoteBots.signals.close();
   const routine = await host.routines.create({ botId: bot.id, name: "Read update", prompt: "Give a brief update", schedule: { kind: "daily", time: "12:00" }, timezone: "UTC" });
   const routineRun = await scheduler.service.runNow(routine.id, { runId: "stable-routine-fire" });
   assert.equal(routineRun.result, "success");
@@ -2414,6 +3136,29 @@ test("durable CLI Bot migration preserves history, dedupes across restart, and f
   const imageData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=";
   const sent = await host.durable.runtime.send(bot.id, { text: "Hello", requestId: "migration-first", attachments: [{ type: "image", mimeType: "image/png", data: imageData }] });
   assert.deepEqual(await host.durable.runtime.awaitReply(bot.id, sent.submissionId, new AbortController().signal), { kind: "completed", text: "Durable answer" });
+  // A paired desktop's Bot row and a phone's Bots list read what this server's own Bot did, as from a Mac.
+  const { signals, botSessions } = api.createCliRemoteBots(dir, "test-instance", host, daemon, {}, ledger, async () => {});
+  try {
+    const row = (await signals.botSignals([{ id: bot.id }])).get(bot.id);
+    assert.equal(row.preview, "Durable answer");
+    assert.ok(Date.parse(row.lastReplyAt) > 0, JSON.stringify(row));
+    assert.equal(row.summarized, true, "a paired Mac can tell this server reports every Bot's reply");
+    assert.equal(row.needsYou, undefined);
+    assert.equal(row.failed, undefined);
+    assert.deepEqual([...await signals.botNeedsYou([bot.id])], []);
+    let changes = 0;
+    const off = signals.onChange(() => { changes += 1; });
+    const pending = host.durable.approvals.pending;
+    host.durable.approvals.pending = (id) => id === bot.id ? [{ botId: bot.id }] : [];
+    try {
+      assert.deepEqual([...await signals.botNeedsYou([bot.id])], [bot.id], "an approval waiting on the person");
+      assert.equal((await signals.botSignals([{ id: bot.id }])).get(bot.id).needsYou, true);
+    } finally { host.durable.approvals.pending = pending; }
+    await host.command(["pause", bot.id]);
+    await host.command(["unpause", bot.id]);
+    assert.ok(changes > 0, "a pause reaches the host feed");
+    off();
+  } finally { await botSessions?.close(); await signals.close(); }
   const durableEntries = (await (await host.durable.runtime.conversation(bot.id)).context(api.BACKGROUND_CONTEXT)).entries;
   const callContext = api.cliDurableBotToolContext([...durableEntries].reverse(), { chatId: legacy.id, botId: bot.id });
   const forkSnapshot = await callContext.loadChat();
@@ -2425,8 +3170,28 @@ test("durable CLI Bot migration preserves history, dedupes across restart, and f
   forkSnapshot.messages.find((message) => message.role === "user").content = "caller mutated snapshot";
   assert.equal((await callContext.loadChat()).messages.find((message) => message.role === "user").content, "Hello", "call snapshot cannot be mutated by another consumer");
 
+  // A paired desktop's feed re-reads its rows on each change: a turn's end alone brings the row its reply.
+  const { signals: replySignals, botSessions: replySessions } = api.createCliRemoteBots(dir, "test-instance", host, daemon, {}, ledger, async () => {});
+  const before = Date.parse((await replySignals.botSignals([{ id: bot.id }])).get(bot.id).lastReplyAt);
+  const seen = [];
+  const offReply = replySignals.onChange(() => { seen.push(replySignals.botSignals([{ id: bot.id }]).then((rows) => rows.get(bot.id))); });
+  let release;
+  gate = { promise: new Promise((resolve) => { release = resolve; }) };
   const writeTurn = await host.durable.runtime.send(bot.id, { text: "Write durable file", requestId: "durable-write-once" });
-  assert.equal((await host.durable.runtime.awaitReply(bot.id, writeTurn.submissionId, new AbortController().signal)).kind, "completed");
+  try {
+    await Promise.all(seen);
+    const whileRunning = seen.length;
+    gate = null;
+    release();
+    assert.equal((await host.durable.runtime.awaitReply(bot.id, writeTurn.submissionId, new AbortController().signal)).kind, "completed");
+    let settledRow;
+    for (let attempt = 0; attempt < 100 && !settledRow; attempt += 1) {
+      settledRow = (await Promise.all(seen.slice(whileRunning))).find((value) => value?.lastReplyAt && Date.parse(value.lastReplyAt) > before);
+      if (!settledRow) await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(settledRow, "the finished turn alone reaches the host feed, with its reply");
+    assert.equal(settledRow.preview, "Durable answer");
+  } finally { gate = null; release(); offReply(); await replySessions?.close(); await replySignals.close(); }
   assert.equal(readFileSync(join((await host.managedWorkspace.resolve(bot.id)).homePath, "durable.txt"), "utf8"), "Written by the durable Bot");
   // Codemode runs in the bundle: the script's read is a nested call through the Bot's own checks.
   const scriptTurn = await host.durable.runtime.send(bot.id, { text: "Script durable file", requestId: "durable-script-once" });
@@ -2695,12 +3460,12 @@ test("CLI advisor failures and cancellation persist unknown attempts before mark
     const provider = fauxProvider({ api: "advisor-fixture", provider: "advisor-fixture", models: [{ id: "reviewer", contextWindow: 32000, maxTokens: 4096 }] });
     const model = provider.getModel();
     provider.provider.streamSimple = () => { if (mode === "cancelled") controller.abort(); throw new Error("Provider failed before response"); };
-    const ctx = { model: { ...model, id: "executor" }, scopedModels: [{ model }], hasUI: false,
+    const ctx = { model: { ...model, id: "executor" }, scopedModels: [{ model }],
       sessionManager: { getBranch: () => [{ type: "message", message: { role: "user", content: "Review this fixture", timestamp: 1 } }] },
       modelRegistry: { find: () => model, getApiKeyAndHeaders: async () => ({ ok: true }), getProvider: () => provider.provider },
     };
     const hooks = new Map(); let tool;
-    api.createAdvisorInlineExtension({ agentDir: dir, latestContext: () => ctx }).factory({ on: (name, handler) => hooks.set(name, handler), registerTool: (value) => { tool = value; } });
+    api.createAdvisorInlineExtension({ agentDir: dir }).factory({ on: (name, handler) => hooks.set(name, handler), registerTool: (value) => { tool = value; } });
     await hooks.get("before_agent_start")({ systemPrompt: "Fixture" }, ctx);
     if (mode === "persistence-failed") mkdirSync(join(dir, "usage.json"));
     await tool.execute("advisor-call", { providerId: model.provider, modelId: model.id }, controller.signal);
@@ -2725,8 +3490,8 @@ test("daemon chats run approved hooks after Aiden's own rules, and file tools ca
   const hooksFile = JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Write", hooks: [{ type: "command", command: `printf '%s' '${deny}'` }] }] } });
   writeFileSync(join(repo, ".aiden", "hooks.json"), hooksFile);
   const calls = [
-    { id: "protected-write", name: "write", arguments: { path: ".aiden/hooks.json", content: "{}" } },
-    { id: "hooked-write", name: "write", arguments: { path: "out.txt", content: "written" } },
+    { id: "protected-write", name: "write_file", arguments: { path: ".aiden/hooks.json", content: "{}" } },
+    { id: "hooked-write", name: "write_file", arguments: { path: "out.txt", content: "written" } },
   ];
   const server = createServer(async (request, response) => {
     let body = ""; for await (const chunk of request) body += chunk;
@@ -2847,9 +3612,9 @@ test("daemon chats keep hook-blocked prompts from the model, carry PreToolUse co
     PostToolUse: [{ matcher: "LS", hooks: [{ type: "command", command: `printf '%s' '${stopAfterList}'` }] }],
   } }));
   const replies = [
-    { tool: { id: "read-notes", name: "read", arguments: { path: "notes.txt" } } },
+    { tool: { id: "read-notes", name: "read_file", arguments: { path: "notes.txt" } } },
     { text: "Read them." },
-    { tool: { id: "list-folder", name: "ls", arguments: { path: "." } } },
+    { tool: { id: "list-folder", name: "list_dir", arguments: { path: "." } } },
     { text: "Forked reply." },
   ];
   const server = createServer(async (request, response) => {
@@ -2982,4 +3747,323 @@ test("daemon chats send a retried prompt once its hook lets it through, and drop
   const after = await daemon.chatStore.get("retried");
   assert.equal(after.messages.filter((message) => message.role === "user").length, 1, "the retry reused the stored message");
   assert.equal(after.messages.find((message) => message.id === stored.id)?.hookBlocked, undefined);
+});
+
+test("workspace daemon and scheduled file tools refuse outside paths and credential files", async (t) => {
+  for (const lane of ["daemon", "scheduled-full", "scheduled-read-only"]) await t.test(lane, async (t) => {
+    const dir = temporary(t), repo = join(dir, "repo"), requests = [];
+    const originalEntry = process.env.AIDEN_CLI_ENTRY;
+    process.env.AIDEN_CLI_ENTRY = join(pkg, "dist/app/cli.js");
+    t.after(() => { if (originalEntry === undefined) delete process.env.AIDEN_CLI_ENTRY; else process.env.AIDEN_CLI_ENTRY = originalEntry; });
+    mkdirSync(repo);
+    writeFileSync(join(dir, "outside.txt"), "OUTSIDE-SECRET-536");
+    writeFileSync(join(repo, ".env"), "ENV-SECRET-536");
+    writeFileSync(join(repo, "note.txt"), "Visible workspace note");
+    writeFileSync(join(repo, "id_rsa"), "CREDENTIAL-SECRET-536");
+    writeFileSync(join(repo, "id_rsa.pub"), "Visible public key");
+    writeFileSync(join(repo, "credentials.ts"), "Visible credential helper source");
+    writeFileSync(join(repo, ".env.example"), "Visible environment template");
+    writeFileSync(join(repo, ".gitignore"), "Visible ignore configuration");
+    mkdirSync(join(repo, ".ssh"));
+    writeFileSync(join(repo, ".ssh", "config"), "DIRECTORY-CREDENTIAL-SECRET-536");
+    mkdirSync(join(repo, ".github"));
+    writeFileSync(join(repo, ".github", "workflow.yml"), "Visible workflow");
+    symlinkSync("id_rsa", join(repo, "alias.txt"));
+    symlinkSync("note.txt", join(repo, "id_ed25519"));
+    symlinkSync("note.txt", join(repo, "note-alias.txt"));
+    symlinkSync(".ssh", join(repo, "alias-dir"));
+    const calls = ["../outside.txt", ".env", "note.txt", "id_rsa", "id_rsa.pub", "credentials.ts", ".env.example"].map((path) => ({ name: "read_file", arguments: { path } }));
+    calls.push(
+      ...["alias.txt", "id_ed25519", ".ssh/config", "alias-dir/config", "note-alias.txt", ".gitignore"].map((path) => ({ name: "read_file", arguments: { path } })),
+      { name: "list_dir", arguments: { path: ".github" } },
+      { name: "list_dir", arguments: { path: "." } },
+      { name: "grep", arguments: { pattern: "Visible|SECRET-536" } },
+      { name: "glob", arguments: { pattern: "id_rsa" } },
+      { name: "glob", arguments: { pattern: "**/*" } }
+    );
+    if (lane !== "scheduled-read-only") calls.push(
+      { name: "write_file", arguments: { path: "generated.txt", content: "Generated note" } },
+      { name: "edit_file", arguments: { path: "generated.txt", old_string: "Generated", new_string: "Updated" } }
+    );
+    const server = createServer(async (request, response) => {
+      let body = ""; for await (const chunk of request) body += chunk;
+      const parsed = JSON.parse(body); requests.push(parsed);
+      const step = parsed.messages.filter((message) => message.role === "tool").length;
+      const delta = step < calls.length
+        ? { role: "assistant", tool_calls: [{ index: 0, id: `read-${step}`, type: "function", function: { name: calls[step].name, arguments: JSON.stringify(calls[step].arguments) } }] }
+        : { role: "assistant", content: "Reviewed" };
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(`data: ${JSON.stringify({ id: "files", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
+      response.write(`data: ${JSON.stringify({ id: "files", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: step < calls.length ? "tool_calls" : "stop" }] })}\n\n`);
+      response.end("data: [DONE]\n\n");
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    api.atomicJson(join(dir, "models.json"), { providers: { "cli-test": { api: "openai-completions", baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: "test-only", models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
+    if (lane === "daemon") {
+      const workspace = await api.workspaceCommand(dir, ["add", repo]);
+      await api.workspaceCommand(dir, ["access", workspace.id, "full"]);
+      const daemon = api.createDaemonChats(dir); t.after(() => daemon.stop());
+      await daemon.chatStore.create({ id: "files", title: "Files", workspaceId: workspace.id });
+      await daemon.chatStore.appendMessage("files", { role: "user", content: "Read the files" });
+      const events = [];
+      const owner = { id: 0, documentId: "test", isDestroyed: () => false, onInvalidated: () => () => {}, send: (channel, value) => events.push({ channel, value }) };
+      const admission = daemon.llmClient.beginChatTurn("files", "stream", "test"); assert.ok(admission);
+      try {
+        admission.settleAsyncWork();
+        assert.equal(await daemon.llmClient.start("stream", { chatId: "files", workspaceId: workspace.id, providerId: "cli-test", model: "test", messages: [{ role: "user", content: "Read the files" }] }, owner, { usageSource: "telegram" }), true);
+        await daemon.llmClient.waitForChatIdle("files");
+      } finally { admission.release(); }
+      assert.equal(events.at(-1).channel, "chat:done", JSON.stringify(events));
+    } else {
+      assert.equal((await api.runScheduledInference(dir, repo, { providerId: "cli-test", model: "test", permission: lane === "scheduled-full" ? "full" : "read-only", prompt: "Read the files", mcpServerIds: [], mcpServerBindings: [] }, new AbortController().signal, async () => {})).trim(), "Reviewed");
+    }
+    assert.equal(requests.length, calls.length + 1);
+    if (lane === "scheduled-read-only") assert.equal(existsSync(join(repo, "generated.txt")), false);
+    else assert.equal(readFileSync(join(repo, "generated.txt"), "utf8"), "Updated note");
+    const offered = requests[0].tools.map((tool) => tool.function.name);
+    assert.ok(offered.includes("read_file"));
+    assert.ok(!offered.some((name) => ["read", "bash", "write", "edit", "find", "ls"].includes(name)));
+    const toolReplies = requests.at(-1).messages.filter((message) => message.role === "tool");
+    assert.match(JSON.stringify(toolReplies[0]), /outside the workspace/u);
+    assert.match(JSON.stringify(toolReplies[1]), /Reading \.env files is disabled/u);
+    assert.match(JSON.stringify(toolReplies[2]), /Visible workspace note/u);
+    assert.match(JSON.stringify(toolReplies[3]), /Reading credential files is disabled/u);
+    assert.match(JSON.stringify(toolReplies[4]), /Visible public key/u);
+    assert.match(JSON.stringify(toolReplies[5]), /Visible credential helper source/u);
+    assert.match(JSON.stringify(toolReplies[6]), /Visible environment template/u);
+    for (const index of [7, 8, 9, 10]) assert.match(JSON.stringify(toolReplies[index]), /Reading credential files is disabled/u);
+    assert.match(JSON.stringify(toolReplies[11]), /Visible workspace note/u);
+    assert.match(JSON.stringify(toolReplies[12]), /Visible ignore configuration/u);
+    assert.match(JSON.stringify(toolReplies[13]), /workflow\.yml/u);
+    assert.match(JSON.stringify(toolReplies[14]), /note\.txt/u);
+    assert.doesNotMatch(JSON.stringify(toolReplies[14]), /id_rsa(?!\.pub)|\.ssh/u);
+    assert.match(JSON.stringify(toolReplies[15]), /Visible workspace note/u);
+    assert.match(JSON.stringify(toolReplies[16]), /no matches/u);
+    assert.match(JSON.stringify(toolReplies[17]), /note\.txt/u);
+    assert.doesNotMatch(JSON.stringify(toolReplies[17]), /id_rsa(?!\.pub)|\.ssh/u);
+    assert.doesNotMatch(JSON.stringify(requests), /OUTSIDE-SECRET-536|ENV-SECRET-536|CREDENTIAL-SECRET-536/u);
+  });
+});
+
+test("generation watchdog resets only on model and tool activity and releases both deadlines", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const expired = [];
+  for (const type of ["message_update", "tool_execution_start", "tool_execution_update", "tool_execution_end"]) {
+    const watchdog = api.createGenerationWatchdog((reason) => expired.push(reason));
+    t.mock.timers.tick(290_000);
+    watchdog.activity({ type });
+    t.mock.timers.tick(290_000);
+    assert.equal(expired.length, 0, type);
+    watchdog.dispose();
+  }
+  const idle = api.createGenerationWatchdog((reason) => expired.push(reason));
+  t.mock.timers.tick(290_000);
+  idle.activity({ type: "turn_start" });
+  t.mock.timers.tick(10_000);
+  assert.deepEqual(expired, ["inactive"]);
+  idle.activity({ type: "message_update" });
+  t.mock.timers.tick(300_000);
+  assert.deepEqual(expired, ["inactive"]);
+
+  const bounded = api.createGenerationWatchdog((reason) => expired.push(reason));
+  for (let beat = 0; beat < 89; beat += 1) {
+    t.mock.timers.tick(240_000);
+    bounded.activity({ type: "message_update" });
+  }
+  t.mock.timers.tick(240_000);
+  assert.deepEqual(expired, ["inactive", "deadline"]);
+  bounded.dispose();
+  t.mock.timers.tick(24 * 60 * 60 * 1000);
+  assert.deepEqual(expired, ["inactive", "deadline"]);
+});
+
+test("an active daemon model stream completes beyond the former five-minute wall limit", { timeout: 15_000 }, async (t) => {
+  const dir = temporary(t), requests = [];
+  let openResponse;
+  const responseReady = new Promise((resolve) => { openResponse = resolve; });
+  const server = createServer(async (request, response) => {
+    let body = ""; for await (const chunk of request) body += chunk;
+    requests.push(JSON.parse(body));
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.flushHeaders();
+    openResponse(response);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  api.atomicJson(join(dir, "models.json"), { providers: { "cli-test": { api: "openai-completions", baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: "test-only", models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
+  const workspace = await api.workspaceCommand(dir, ["add", dir]);
+  await api.workspaceCommand(dir, ["access", workspace.id, "full"]);
+  const daemon = api.createDaemonChats(dir); t.after(() => daemon.stop());
+  await daemon.chatStore.create({ id: "long-stream", title: "Long stream", workspaceId: workspace.id });
+  await daemon.chatStore.appendMessage("long-stream", { role: "user", content: "Keep working" });
+  const events = [];
+  let nextDelta;
+  const owner = { id: 0, documentId: "test", isDestroyed: () => false, onInvalidated: () => () => {}, send(channel, value) {
+    events.push({ channel, value });
+    if (channel === "chat:delta") nextDelta?.();
+  } };
+  const admission = daemon.llmClient.beginChatTurn("long-stream", "stream", "test"); assert.ok(admission);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    admission.settleAsyncWork();
+    assert.equal(await daemon.llmClient.start("stream", { chatId: "long-stream", workspaceId: workspace.id, providerId: "cli-test", model: "test", messages: [{ role: "user", content: "Keep working" }] }, owner, { usageSource: "telegram" }), true);
+    const completion = daemon.llmClient.waitForChatIdle("long-stream");
+    const response = await responseReady;
+    for (let chunk = 0; chunk < 32; chunk += 1) {
+      t.mock.timers.tick(10_000);
+      const delivered = new Promise((resolve) => { nextDelta = resolve; });
+      response.write(`data: ${JSON.stringify({ id: "long", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "." }, finish_reason: null }] })}\n\n`);
+      await Promise.race([delivered, completion.then(() => { throw new Error(`Generation ended after ${chunk * 10} seconds.`); })]);
+    }
+    response.write(`data: ${JSON.stringify({ id: "long", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+    response.end("data: [DONE]\n\n");
+    await completion;
+    assert.equal(requests.length, 1);
+    assert.equal(events.at(-1).channel, "chat:done", JSON.stringify(events));
+    assert.equal(events.at(-1).value.content, ".".repeat(32));
+    assert.equal((await daemon.chatStore.get("long-stream")).messages.at(-1).content, ".".repeat(32));
+  } finally {
+    t.mock.timers.reset();
+    admission.release();
+  }
+});
+
+test("an active scheduled tool loop completes beyond the former five-minute wall limit", { timeout: 15_000 }, async (t) => {
+  const dir = temporary(t), requests = [], responses = [];
+  writeFileSync(join(dir, "note.txt"), "Scheduled note");
+  let nextRequest;
+  const server = createServer(async (request, response) => {
+    let body = ""; for await (const chunk of request) body += chunk;
+    requests.push(JSON.parse(body));
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.flushHeaders();
+    if (nextRequest) { const deliver = nextRequest; nextRequest = undefined; deliver(response); }
+    else responses.push(response);
+  });
+  const takeResponse = () => responses.length ? Promise.resolve(responses.shift()) : new Promise((resolve) => { nextRequest = resolve; });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  api.atomicJson(join(dir, "models.json"), { providers: { "cli-test": { api: "openai-completions", baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: "test-only", models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const controller = new AbortController();
+  const completion = api.runScheduledInference(dir, dir, { providerId: "cli-test", model: "test", permission: "read-only", prompt: "Review the note", mcpServerIds: [], mcpServerBindings: [] }, controller.signal, async () => {});
+  try {
+    for (let step = 0; step <= 16; step += 1) {
+      const response = await Promise.race([takeResponse(), completion.then(() => { throw new Error(`Schedule ended at step ${step}.`); })]);
+      t.mock.timers.tick(20_000);
+      const tool = step < 16;
+      const delta = tool
+        ? { role: "assistant", tool_calls: [{ index: 0, id: `read-${step}`, type: "function", function: { name: "read_file", arguments: '{"path":"note.txt"}' } }] }
+        : { role: "assistant", content: "Scheduled review completed" };
+      response.write(`data: ${JSON.stringify({ id: "long-schedule", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
+      response.write(`data: ${JSON.stringify({ id: "long-schedule", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: tool ? "tool_calls" : "stop" }] })}\n\n`);
+      response.end("data: [DONE]\n\n");
+    }
+    assert.equal((await completion).trim(), "Scheduled review completed");
+    assert.equal(requests.length, 17);
+    const results = requests.at(-1).messages.filter((message) => message.role === "tool");
+    assert.equal(results.length, 16);
+    assert.ok(results.every((message) => JSON.stringify(message).includes("Scheduled note")));
+  } finally {
+    controller.abort();
+    t.mock.timers.reset();
+    await completion.catch(() => {});
+  }
+});
+
+
+test("CLI credential prechecks preserve cancellation while a filesystem lookup is pending", async (t) => {
+  const dir = temporary(t);
+  writeFileSync(join(dir, "note.txt"), "Visible note");
+  mkdirSync(join(dir, "src"));
+  for (const [name, params] of [["read_file", { path: "note.txt" }], ["list_dir", { path: "src" }], ["grep", { path: "src", pattern: "note" }]]) {
+    const tool = api.cliWorkspaceCodingTools(dir, true).find((tool) => tool.name === name);
+    const originalStat = fsPromises.stat;
+    const held = Promise.withResolvers(), started = Promise.withResolvers();
+    const target = resolve(dir, params.path);
+    t.mock.method(fsPromises, "stat", async (...args) => {
+      if (resolve(String(args[0])) === target) { started.resolve(); await held.promise; }
+      return originalStat(...args);
+    });
+    syncBuiltinESMExports();
+    const controller = new AbortController();
+    const pending = tool.execute("held", params, controller.signal);
+    let outcome;
+    pending.then(() => { outcome = "completed"; }, (error) => { outcome = error.message; });
+    try {
+      await started.promise;
+      controller.abort(new Error("review cancelled"));
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(outcome, "review cancelled", name);
+    } finally {
+      held.resolve();
+      await pending.catch(() => {});
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  }
+});
+
+test("prompt-cache miss detection agrees with Pi's detectCacheMiss over a mixed session", async () => {
+  const piCacheStats = await import(pathToFileURL(join(pkg, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "core", "cache-stats.js")).href);
+  const catalog = { "acme/large": 0.3, "acme/small": 0.1 };
+  const models = { getModel: (provider, id) => ({ cost: { cacheRead: catalog[`${provider}/${id}`] ?? 0 } }) };
+  // A small deterministic generator so the sequence covers warm writes,
+  // cache reads, full misses, model switches, idle gaps, warming and compaction.
+  let seed = 7;
+  const next = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const telemetry = api.createPromptCacheTelemetry({ now: () => 0 });
+  const entries = [];
+  let clock = 1_000_000, size = 4_000, compared = 0, misses = 0;
+  for (let turn = 0; turn < 200; turn += 1) {
+    const roll = next(20);
+    clock += roll === 0 ? 6 * 60_000 : 1_000 + next(60_000);
+    if (roll === 1) {
+      entries.push({ type: "compaction" });
+      telemetry.reset("chat");
+      size = 3_000;
+      continue;
+    }
+    const id = next(10) === 0 ? "small" : "large";
+    if (roll === 2) {
+      const usage = { input: 1, output: 1, cacheRead: size, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: size * 0.3e-6, cacheWrite: 0, total: 0 } };
+      // Warms reach the telemetry only through the session entries, as `aiden serve` feeds them.
+      entries.push({ type: "usage", kind: "cache_warm", usage, provider: "acme", model: id, timestamp: new Date(clock).toISOString() });
+      continue;
+    }
+    size += next(3_000);
+    const shape = next(4);
+    const cacheRead = shape === 0 ? 0 : shape === 1 ? size - next(2_000) : Math.max(0, size - 500 - next(500));
+    const cacheWrite = shape === 3 ? 0 : next(2) * next(4_000);
+    const input = Math.max(0, size - cacheRead) + (roll === 3 ? 0 : next(200));
+    const usage = {
+      input, output: 100, cacheRead, cacheWrite, totalTokens: input + cacheRead + cacheWrite + 100,
+      cost: { input: input * 3e-6, output: 0, cacheRead: cacheRead * 0.3e-6, cacheWrite: cacheWrite * 3.75e-6, total: 0 },
+    };
+    if (roll === 4) { usage.input = 0; usage.cacheRead = 0; usage.cacheWrite = 0; }
+    const message = { role: "assistant", content: [], api: "openai-responses", provider: "acme", model: id, usage, stopReason: "stop", timestamp: clock };
+    const expected = piCacheStats.detectCacheMiss(entries, message, models);
+    // Fed before every request, so a warm already seen is offered again.
+    for (const warm of api.promptCacheWarmsSinceLastResponse(entries)) telemetry.observeWarm("chat", warm);
+    for (const warm of api.promptCacheWarmsSinceLastResponse(entries)) telemetry.observeWarm("chat", warm);
+    const actual = telemetry
+      .beginRequest("chat", { messages: [{ role: "user", content: "same", timestamp: 0 }], model: { provider: "acme", id, cost: { cacheRead: catalog[`acme/${id}`] } } })
+      .complete(message);
+    entries.push({ type: "message", message });
+    compared += 1;
+    if (expected) misses += 1;
+    assert.deepEqual(
+      actual && { missedTokens: actual.missedTokens, missedCost: actual.missedCost, idleMs: actual.idleMs, modelChanged: actual.modelChanged },
+      expected,
+      `turn ${turn}`,
+    );
+  }
+  assert.ok(compared > 100 && misses > 10, `the sequence exercised misses (${misses} of ${compared})`);
+});
+
+test("Aiden's copy of Pi's per-provider default models matches the pinned pi-coding-agent", async () => {
+  // Pi does not export this table from its package entry, so load the module file directly.
+  const resolver = await import(pathToFileURL(join(pkg, "node_modules/@earendil-works/pi-coding-agent/dist/core/model-resolver.js")).href);
+  assert.deepEqual({ ...api.PI_DEFAULT_MODEL_PER_PROVIDER }, { ...resolver.defaultModelPerProvider });
 });

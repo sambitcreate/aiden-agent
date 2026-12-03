@@ -1,7 +1,9 @@
 /** Pin-specific Pi 1.4 public RegistryReader adapter. No shared AgentDoc mutation. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
-import type { Context, JsonValue } from "@earendil-works/chord";
+import { botResponseDigest } from "./bot-response-digest.js";
+import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { createAssistantMessageEventStream, lazyStream, type Api, type AssistantMessage, type Model, type Models } from "@earendil-works/pi-ai";
 import { CompactionTask, GenerationTask, ToolTask, LiveDoc, defineDoc, defineTask, type Harness, type RegistryReader, type RegistrySnapshot, type Task, type TaskId, type TaskRuntime, type Tx, type SubmissionId } from "@earendil-works/pi-durable";
 import { withBotConnectorTaskScope, type BotConnectorExecutionRestriction } from "../bot-connector-inventory-scope.js";
@@ -61,6 +63,10 @@ export interface BotExecutionPort {
   acknowledgeUnknown?(botId: string, claim: BotExecutionClaim, expectedDispatchId?: string): Promise<boolean | "recorded">;
   hasUnknown?(botId: string, claim: BotExecutionClaim): Promise<boolean>;
   dismissed?(botId: string, claim: BotExecutionClaim): Promise<void>;
+  /** The claim's generation committed its final outcome and no new generation carries its inputs: its reply ended. */
+  settled?(botId: string, claim: BotExecutionClaim): Promise<void>;
+  /** The person resumed the claim's interrupted reply, so it starts again with fresh per-reply limits. A quiet automatic retry does not call this. */
+  resumed?(botId: string, claim: BotExecutionClaim): Promise<void>;
   verifyResponse?(facts: BotProviderResponseFacts): Promise<boolean>;
   reconcileResponseCosts?(botId: string, taskId: string, scopeId: string): Promise<void>;
   recordKnownResponse?(facts: BotProviderResponseFacts, message: AssistantMessage): Promise<void>;
@@ -107,6 +113,26 @@ export function createBotBackgroundExecutionModels(claim: BotExecutionClaim, exe
   };
   return proxyBound(execution.models, { streamSimple: stream, completeSimple: ((...args) => stream(...args).result()) as Models["completeSimple"], fetchDeferred: async () => { throw new Error("Background reviews do not submit deferred requests."); }, cancelDeferred: async () => { throw new Error("Background reviews have no deferred request to cancel."); } });
 }
+/**
+ * Pi keys per-run state (the provider session set, the close signal) by the
+ * scheduler's own runtime object, so a phase handler must receive that exact
+ * object. Install the overrides on it for the run and return their removal;
+ * `base` reads the values the overrides replaced.
+ */
+function overrideOwn<T extends object>(target: T, build: (base: T) => object): () => void {
+  const replaced = new Map<PropertyKey, PropertyDescriptor | undefined>();
+  const base = new Proxy(target, { get(object, key) {
+    const descriptor = replaced.get(key);
+    const value = !replaced.has(key) ? Reflect.get(object, key, object) as unknown : descriptor?.get ? descriptor.get.call(object) as unknown : descriptor?.value as unknown;
+    return typeof value === "function" ? value.bind(object) : value;
+  } });
+  const overrides = build(base);
+  for (const key of Reflect.ownKeys(overrides)) {
+    replaced.set(key, Object.getOwnPropertyDescriptor(target, key));
+    Object.defineProperty(target, key, { ...Object.getOwnPropertyDescriptor(overrides, key)!, configurable: true, enumerable: true });
+  }
+  return () => { for (const [key, descriptor] of replaced) { if (descriptor) Object.defineProperty(target, key, descriptor); else Reflect.deleteProperty(target, key); } };
+}
 function proxyBound<T extends object>(target: T, overrides: Record<PropertyKey, unknown>): T {
   return new Proxy(target, { get(object, key) { if (key in overrides) return overrides[key]; const value = Reflect.get(object, key, object) as unknown; return typeof value === "function" ? value.bind(object) : value; } });
 }
@@ -114,7 +140,7 @@ function responseFacts(botId: string, taskId: string, scopeId: string, memoKey: 
   if (!/^aiden\.execution\.response\.[a-f0-9]{64}$/u.test(memoKey) || !raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const receipt = raw as { version?: unknown; claimId?: unknown; requestId?: unknown; dispatchId?: unknown; message?: unknown };
   if (receipt.version !== 2 || !receipt.message || typeof receipt.message !== "object") return undefined;
-  try { return { version: 1, botId, taskId, scopeId, memoKey, claimId: parseBotRoutineModelId(receipt.claimId), requestId: parseBotRoutineModelId(receipt.requestId), dispatchId: parseBotRoutineModelId(receipt.dispatchId), envelopeDigest: fingerprint(raw), responseDigest: fingerprint(receipt.message) }; } catch { return undefined; }
+  try { return { version: 1, botId, taskId, scopeId, memoKey, claimId: parseBotRoutineModelId(receipt.claimId), requestId: parseBotRoutineModelId(receipt.requestId), dispatchId: parseBotRoutineModelId(receipt.dispatchId), envelopeDigest: fingerprint(raw), responseDigest: botResponseDigest(receipt.message as AssistantMessage) }; } catch { return undefined; }
 }
 export async function reconcileBotExecutionResponses(botId: string, taskId: string, scopeId: string, memos: Readonly<Record<string, JsonValue>> | undefined, port: BotExecutionPort): Promise<void> {
   await port.reconcileResponseCosts?.(botId,taskId,scopeId);
@@ -172,7 +198,9 @@ function executionModels<I, S, R, H extends object>(runtime: TaskRuntime<I, S, R
       if (!matching(saved) || !await verified(memoKey, saved)) throw new Error("The stored provider result has no authentic evidence for its exact request.");
       receipt = saved;
     } catch (error) { return block(error); }
-    const stored = receipt.message as AssistantMessage;
+    // Pi Durable 1.5 freezes stored values and stamps the requested thinking
+    // level onto the provider message it classifies, so hand it a copy.
+    const stored = structuredClone(receipt.message) as AssistantMessage;
     if (stored.deferred) { const key = fingerprint(stored.deferred); if (!deferred.has(key)) deferred.set(key, { dispatchId, polls: 0 }); }
     if (previousDispatch && (stored.stopReason === "error" || stored.stopReason === "aborted") && !botExecutionAccountableResponse(stored)) {
       const decision = (await runtime.snapshot(BotExecutionDoc, runtime.taskId, context))?.costDecision;
@@ -320,14 +348,14 @@ export function createBotExecutionRegistry(botId: string, registry: RegistryRead
       const selected = claim.actual === "fallback" ? claim.fallback! : claim.primary;
       const prepared = task.state.checkpoint as S & { model?: { provider: string; modelId: string }; thinkingLevel?: string };
       if (prepared.model && (prepared.model.provider !== execution.model.provider || prepared.model.modelId !== execution.model.id || prepared.thinkingLevel !== undefined && prepared.thinkingLevel !== selected.thinkingLevel)) { execution.release(); throw new Error("Prepared model settings disagree with the durable execution choice."); }
-      let settledTerminal = false;
+      let settledTerminal = false, generationEnded = false;
       const verifyCostApproval = port.verifyCostApproval ?? (async () => false);
       const boundModels = executionModels(runtime, execution, claim, original.definition.name, phase, task.state.checkpoint, context, binding.dispatchGeneration ?? 0, responseScopeId, port, block, () => { settledTerminal = true; }, verifyCostApproval);
-      const scoped = proxyBound(runtime, {
-        agent: async (at: Context) => ({ ...await runtime.agent(at), model: { provider: execution.model.provider, modelId: execution.model.id }, thinkingLevel: selected.thinkingLevel }),
+      const restoreRuntime = overrideOwn(runtime, (base) => ({
+        agent: async (at: Context) => ({ ...await base.agent(at), model: { provider: execution.model.provider, modelId: execution.model.id }, thinkingLevel: selected.thinkingLevel }),
         models: boundModels,
-        get settings() { const settings = runtime.settings; return settledTerminal ? { ...settings, retry: { ...settings.retry, enabled: false }, compaction: { ...settings.compaction, enabled: false, modelOverrides: {} } } : settings; },
-        commit: ((change, at) => runtime.commit(async (tx, current) => {
+        get settings() { const settings = base.settings; return settledTerminal ? { ...settings, retry: { ...settings.retry, enabled: false }, compaction: { ...settings.compaction, enabled: false, modelOverrides: {} } } : settings; },
+        commit: (async (change, at) => { let ends = false; const committed = await base.commit(async (tx, current) => {
           const generations: { id: TaskId; conversationId: typeof runtime.conversationId }[] = [];
           const decorated = proxyBound(tx, { createTask: (async (definition, input, options) => {
             const id = await tx.createTask(definition, input, options), kind = definition.definition.name;
@@ -336,14 +364,19 @@ export function createBotExecutionRegistry(botId: string, registry: RegistryRead
             return id;
           }) as Tx["createTask"] });
           const next = await change(decorated, current);
+          // A queued message can start its own generation in this same commit;
+          // only a generation that carries one of this claim's inputs continues its reply.
+          let continues = false;
           for (const created of generations) {
             const final = await tx.doc(LiveDoc, created.conversationId);
             if (final.run?.taskId !== created.id || !final.run.inputs.length) throw new Error("New generation has no exact staged input owner.");
             const child = await tx.doc(BotExecutionDoc, created.id); child.sourceInputs = [...final.run.inputs];
+            if (final.run.inputs.some((input) => binding!.sourceInputs?.includes(input))) continues = true;
           }
+          ends = original.definition.name === GenerationTask.definition.name && !continues && (next as { status?: unknown } | undefined)?.status === "terminal";
           return next;
-        }, at)) as TaskRuntime<I, S, R, H>["commit"],
-      });
+        }, at); if (ends) generationEnded = true; return committed; }) as TaskRuntime<I, S, R, H>["commit"],
+      }));
       let active = true;
       const helpers: BotExecutionRuntime[] = [];
       const helperNames = new Set<string>();
@@ -356,11 +389,12 @@ export function createBotExecutionRegistry(botId: string, registry: RegistryRead
         if (!execution.imageInput && original.definition.name === GenerationTask.definition.name && phase === "prepare" && !companionOffered(claim)) {
           for (const id of binding.sourceInputs ?? []) { const source = await (await harness!.submission(id as SubmissionId, context))?.status(context); const entry = source?.entry === undefined ? undefined : await runtime.entry(source.entry, context); if (entry?.model && hasUserImages(entry.model)) return block(new BotExecutionImageError()); }
         }
-        await handler(task, scoped, context);
+        await handler(task, runtime, context);
         if ((phase === "abort" || settledTerminal) && original.definition.name === GenerationTask.definition.name) await port.dismissed?.(botId, claim);
+        if (generationEnded) await port.settled?.(botId, claim);
       });
       try { await claimScope(claim, run); }
-      finally { active = false; for (const helper of helpers) helper.release(); execution.release(); }
+      finally { restoreRuntime(); active = false; for (const helper of helpers) helper.release(); execution.release(); }
     }
     const phases = Object.fromEntries(Object.entries(original.definition.phases).map(([phase, handler]) => [phase, (task: Parameters<typeof original.definition.abort>[0], runtime: TaskRuntime<I, S, R, H>, context: Context) => invoke(task, runtime, context, phase, handler as typeof original.definition.abort)])) as typeof original.definition.phases;
     return defineTask({ ...original.definition, phases, abort: async (task, runtime, context) => {
@@ -369,7 +403,9 @@ export function createBotExecutionRegistry(botId: string, registry: RegistryRead
         if (runtime.signal.aborted) throw error;
         // Revoked credentials cannot cancel a provider-side handle. Settle the
         // exact local task without consulting replacement or ambient auth.
-        await original.definition.abort(task, proxyBound(runtime, { models: proxyBound(runtime.models, { getModel: () => undefined }) }), context);
+        const restoreRuntime = overrideOwn(runtime, (base) => ({ models: proxyBound(base.models, { getModel: () => undefined }) }));
+        try { await original.definition.abort(task, runtime, context); }
+        finally { restoreRuntime(); }
         if (original.definition.name === GenerationTask.definition.name) {
           const saved = await runtime.snapshot(BotExecutionDoc, runtime.taskId, context);
           if (saved?.claimId && saved.requestId) { const claim = await port.getClaim(botId, saved.claimId, saved.requestId).catch(() => undefined); if (claim) await port.dismissed?.(botId, claim); }

@@ -11,6 +11,7 @@ import {
   activityLine,
   activityLineText,
   isCompactContextOnly,
+  isStoppedByUser,
   summarizeActivity,
   type ActivityLine,
 } from "../lib/agent-steps";
@@ -19,8 +20,8 @@ import type { WorkDetailsMode } from "../shared/appearance";
 import { workDetailsOpen } from "../lib/work-details";
 import { DisclosureCollapseBoundary } from "./disclosure-collapse-boundary";
 import { pauseWhenUnseen } from "../lib/offscreen-pause";
+import { usePresence } from "../lib/use-presence";
 
-const EXIT_MS = 180;
 /** Rows kept in the collapsed ticker. The topmost sits under the fade mask. */
 const TICKER_ROWS = 3;
 
@@ -54,8 +55,8 @@ function LineChanges({ additions, deletions }: { additions: number; deletions: n
   );
 }
 
-function StepLine({ step }: { step: AgentStep }) {
-  const line = activityLine(step);
+function StepLine({ step, stopped }: { step: AgentStep; stopped: boolean }) {
+  const line = activityLine(step, { stoppedByUser: stopped });
   return (
     <>
       <span className={`${toneClass(line.tone)} font-medium`}>{line.verb}</span>
@@ -74,7 +75,7 @@ function StepLine({ step }: { step: AgentStep }) {
 // object between updates, so only the step that changed renders again.
 
 /** A single fixed-height ticker row. Height must stay in step with the CSS shift. */
-const TickerRow = React.memo(function TickerRow({ step }: { step: AgentStep }) {
+const TickerRow = React.memo(function TickerRow({ step, stopped }: { step: AgentStep; stopped: boolean }) {
   // A pending tool step is the model still writing the call's arguments, so
   // it shimmers like any other work in progress. Approval waits do not.
   const active = !isToolStep(step)
@@ -91,13 +92,13 @@ const TickerRow = React.memo(function TickerRow({ step }: { step: AgentStep }) {
           active ? "agent-thinking-shimmer" : ""
         }`}
       >
-        <StepLine step={step} />
+        <StepLine step={step} stopped={stopped} />
       </span>
     </div>
   );
 });
 
-const TrailRow = React.memo(function TrailRow({ step }: { step: AgentStep }) {
+const TrailRow = React.memo(function TrailRow({ step, stopped }: { step: AgentStep; stopped: boolean }) {
   return (
     <div
       className="flex min-h-5 min-w-0 items-start py-px"
@@ -105,7 +106,7 @@ const TrailRow = React.memo(function TrailRow({ step }: { step: AgentStep }) {
       data-activity-stage={activityLine(step).stage}
     >
       <span className="activity-feed-detail-label min-w-0 break-words text-mini text-secondary">
-        <StepLine step={step} />
+        <StepLine step={step} stopped={stopped} />
       </span>
     </div>
   );
@@ -122,8 +123,15 @@ export function ActivityFeed({
   mode?: WorkDetailsMode;
   retainDetails?: boolean;
 }) {
-  const [visible, setVisible] = React.useState(timeline);
-  const [exiting, setExiting] = React.useState(false);
+  // The last timeline stays on screen while the feed animates out.
+  const lastTimelineRef = React.useRef(timeline);
+  if (timeline) lastTimelineRef.current = timeline;
+  const rootRef = React.useRef<HTMLElement | null>(null);
+  const { rendered, exiting } = usePresence(timeline !== null, rootRef);
+  const setRoot = React.useCallback((node: HTMLElement | null) => {
+    rootRef.current = node;
+  }, []);
+  const visible = rendered ? timeline ?? lastTimelineRef.current : null;
   const [choice, setChoice] = React.useState<boolean | null>(null);
   const attention = Boolean(visible?.claimCheck) || (visible ? activityIssueCount(visible) > 0 : false);
   const eligible = visible?.status === "running" || retainDetails;
@@ -131,34 +139,25 @@ export function ActivityFeed({
   const autoOpenKeyRef = React.useRef<string | null>(null);
   const { sectionRef, headerRef, noteCollapse, noteAutomaticCollapse, restoreAfterCollapse, onFocusCapture } =
     useStickySectionCollapse<HTMLDetailsElement, HTMLElement>();
+  const setSection = React.useCallback(
+    (node: HTMLDetailsElement | null) => {
+      sectionRef.current = node;
+      rootRef.current = node;
+    },
+    [sectionRef],
+  );
 
   React.useEffect(() => {
-    if (timeline) {
-      setVisible(timeline);
-      setExiting(false);
-      // The ticker already narrates a healthy run, so only an outcome the user
-      // has to act on forces the full trail open.
-      const attention = Boolean(timeline.claimCheck) || activityIssueCount(timeline) > 0;
-      const autoOpenKey = `${timeline.generationId}:${timeline.claimCheck ? "claim" : "issue"}`;
-      if (attention && autoOpenKeyRef.current !== autoOpenKey) {
-        autoOpenKeyRef.current = autoOpenKey;
-        setChoice(null);
-      }
-      return;
+    if (!timeline) return;
+    // The ticker already narrates a healthy run, so only an outcome the user
+    // has to act on forces the full trail open.
+    const attention = Boolean(timeline.claimCheck) || activityIssueCount(timeline) > 0;
+    const autoOpenKey = `${timeline.generationId}:${timeline.claimCheck ? "claim" : "issue"}`;
+    if (attention && autoOpenKeyRef.current !== autoOpenKey) {
+      autoOpenKeyRef.current = autoOpenKey;
+      setChoice(null);
     }
-    if (!visible) return;
-    if (document.documentElement.dataset.reduceMotion === "true") {
-      setVisible(null);
-      setExiting(false);
-      return;
-    }
-    setExiting(true);
-    const timer = window.setTimeout(() => {
-      setVisible(null);
-      setExiting(false);
-    }, EXIT_MS);
-    return () => window.clearTimeout(timer);
-  }, [timeline, visible]);
+  }, [timeline]);
 
   if (!visible?.steps.length) return null;
   const running = visible.status === "running";
@@ -180,11 +179,11 @@ export function ActivityFeed({
           data-masked={rows.length === TICKER_ROWS ? "true" : "false"}
           role={running ? "status" : undefined}
           aria-live={running ? "polite" : undefined}
-          aria-label={activityLineText(newest)}
+          aria-label={activityLineText(newest, { stoppedByUser: isStoppedByUser(visible, newest) })}
         >
           <div className="activity-feed-stack flex flex-col">
             {rows.map((step) => (
-              <TickerRow key={step.id} step={step} />
+              <TickerRow key={step.id} step={step} stopped={isStoppedByUser(visible, step)} />
             ))}
           </div>
         </div>
@@ -198,7 +197,7 @@ export function ActivityFeed({
           }`}
         >
           {stepInHeader && newest ? (
-            <StepLine step={newest} />
+            <StepLine step={newest} stopped={isStoppedByUser(visible, newest)} />
           ) : (
             summarizeActivity(visible)
           )}
@@ -215,6 +214,7 @@ export function ActivityFeed({
   if (!disclosure) {
     return (
       <div
+        ref={setRoot}
         className="activity-feed min-w-0"
         data-presence={presence}
         data-animate={animate ? "true" : "false"}
@@ -234,7 +234,7 @@ export function ActivityFeed({
   return (
     <DisclosureCollapseBoundary expanded={open} beforeCollapse={noteAutomaticCollapse} afterCollapse={restoreAfterCollapse}>
     <details
-      ref={sectionRef}
+      ref={setSection}
       onFocusCapture={onFocusCapture}
       className="transcript-sticky-section activity-feed group/activity min-w-0"
       data-presence={presence}
@@ -263,7 +263,7 @@ export function ActivityFeed({
         {stepInHeader ? null : (
           <div className="flex flex-col" role="list">
             {visible.steps.map((step) => (
-              <TrailRow key={step.id} step={step} />
+              <TrailRow key={step.id} step={step} stopped={isStoppedByUser(visible, step)} />
             ))}
           </div>
         )}

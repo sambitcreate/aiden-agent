@@ -11,12 +11,6 @@ export default defineConfig(({ command }) => {
     base: "./",
     assetsInclude: ["**/*.wasm"],
     define: { __APP_DISPLAY_NAME__: JSON.stringify(appDisplayName) },
-    resolve: {
-      alias: {
-        "@renderer": resolve(import.meta.dirname, "renderer"),
-        "@main": resolve(import.meta.dirname, "main"),
-      },
-    },
     build: {
       outDir: "build/renderer",
       emptyOutDir: true,
@@ -32,6 +26,8 @@ export default defineConfig(({ command }) => {
         input: {
           "main-window": resolve(import.meta.dirname, "main-window.html"),
           pill: resolve(import.meta.dirname, "pill.html"),
+          "quick-chat": resolve(import.meta.dirname, "quick-chat.html"),
+          "bot-bubbles": resolve(import.meta.dirname, "bot-bubbles.html"),
           "visual-snapshot": resolve(import.meta.dirname, "visual-snapshot.html"),
         },
       },

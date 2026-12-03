@@ -140,6 +140,18 @@ test("classifies stdio launch and exit failures from the real transport", async 
     { timeoutMs: 10_000 },
   ).then(() => undefined, (error: unknown) => error);
   assert.equal(classifyMcpFailure(exitError, "stdio").failure, "stdio-exit");
+  // Writing to an exited child's stdin can raise EPIPE (or a closed-pipe errno)
+  // before the close event settles; on stdio that is stdio-exit, on http it is network.
+  const brokenPipe = Object.assign(new Error("write EPIPE"), { code: "EPIPE", syscall: "write" });
+  const stdioBrokenPipe = classifyMcpFailure(brokenPipe, "stdio");
+  assert.deepEqual([stdioBrokenPipe.failure, stdioBrokenPipe.code, stdioBrokenPipe.errno], ["stdio-exit", "service-unavailable", "EPIPE"]);
+  assert.equal(classifyMcpFailure(brokenPipe, "http").failure, "network");
+  for (const code of ["EOF", "ECONNRESET", "ERR_STREAM_DESTROYED", "ERR_STREAM_WRITE_AFTER_END"]) {
+    const pipeError = Object.assign(new Error(`stdio ${code}`), { code });
+    assert.equal(classifyMcpFailure(pipeError, "stdio").failure, "stdio-exit", code);
+  }
+  assert.equal(classifyMcpFailure(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }), "http").failure, "network");
+  assert.equal(classifyMcpFailure(new McpConnectionClosedError(), "stdio").failure, "stdio-exit");
   assert.equal(classifyMcpFailure(new McpConnectionClosedError(), "http").failure, "connection-closed");
   assert.equal(classifyMcpFailure(new McpStdioApprovalRequiredError("Files"), "stdio").failure, "stdio-approval");
   assert.equal(classifyMcpFailure(new Error("MCP stdio message exceeds 1048576 bytes"), "stdio").failure, "oversized");

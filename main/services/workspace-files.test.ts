@@ -5,14 +5,17 @@ import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
+import { isProtectedAgentConfigPath } from "./protected-agent-config-paths.js";
 import { mapWorkspaceMetadata } from "./workspace-metadata.js";
 import {
+  hasWorkspaceGitSegment,
   linuxRecoveryUse,
   listWorkspaceFiles,
   listWorkspaceDirectory,
   readWorkspaceFile,
   WorkspaceFileError,
   writeWorkspaceFile,
+  writeWorkspaceFileInstalling,
 } from "./workspace-files.js";
 
 async function workspace(t: test.TestContext): Promise<string> {
@@ -222,6 +225,36 @@ test("workspace editor rejects a file that grows after the pathname size check",
   });
 
   await assert.rejects(readWorkspaceFile(root, "growing.txt"), /too large to edit/);
+  assert.equal(grew, true);
+});
+
+test("a caller's tighter byte limit holds even when the file grows after the pathname stat", async (t) => {
+  const root = await workspace(t);
+  await fs.writeFile(path.join(root, "fits.txt"), "x".repeat(1024));
+  await fs.writeFile(path.join(root, "big.txt"), "x".repeat(1025));
+  assert.equal((await readWorkspaceFile(root, "fits.txt", undefined, { maxBytes: 1024 })).size, 1024);
+  await assert.rejects(readWorkspaceFile(root, "big.txt", undefined, { maxBytes: 1024 }), /too large/);
+
+  const file = path.join(root, "growing.txt");
+  await fs.writeFile(file, "small");
+  const canonicalFile = await fs.realpath(file);
+  const originalStat = fsPromises.stat;
+  let grew = false;
+  t.mock.method(fsPromises, "stat", async (...args: Parameters<typeof originalStat>) => {
+    const info = await originalStat(...args);
+    if (args[0] === canonicalFile && !grew) {
+      grew = true;
+      await fs.writeFile(file, "x".repeat(4096));
+    }
+    return info;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  await assert.rejects(readWorkspaceFile(root, "growing.txt", undefined, { maxBytes: 1024 }), /too large/);
   assert.equal(grew, true);
 });
 
@@ -513,4 +546,246 @@ test("a synchronous metadata inspector failure still drains its started siblings
   } finally { release(); }
   await rejection;
   assert.deepEqual(await mapWorkspaceMetadata([3], async value => value), [3]);
+});
+
+test("workspace enumeration, reads, and writes hide .git entries while keeping .gitignore, .gitattributes, and local config files editable", async (t) => {
+  const root = await workspace(t);
+  await fs.mkdir(path.join(root, "packages", "submodule"), { recursive: true });
+  await fs.mkdir(path.join(root, "nested"), { recursive: true });
+  await fs.mkdir(path.join(root, "links"), { recursive: true });
+  await fs.mkdir(path.join(root, ".claude"), { recursive: true });
+  await fs.mkdir(path.join(root, ".aiden"), { recursive: true });
+
+  const worktreeGit = "gitdir: /private/host/repo/.git/worktrees/feature-wt\n";
+  const submoduleGit = "gitdir: ../../.git/modules/submodule\n";
+  await fs.writeFile(path.join(root, ".git"), worktreeGit, "utf8");
+  await fs.writeFile(path.join(root, "packages", "submodule", ".git"), submoduleGit, "utf8");
+  await fs.writeFile(path.join(root, "nested", ".GIT"), worktreeGit, "utf8");
+  await fs.writeFile(path.join(root, "README.md"), "# Project\n", "utf8");
+  await fs.writeFile(path.join(root, ".gitignore"), "node_modules/\n", "utf8");
+  await fs.writeFile(path.join(root, ".gitattributes"), "* text=auto\n", "utf8");
+  await fs.writeFile(path.join(root, ".claude", "settings.json"), "{\"permissions\":{}}\n", "utf8");
+  await fs.writeFile(path.join(root, ".aiden", "hooks.json"), "{\"hooks\":[]}\n", "utf8");
+  await fs.symlink(path.join(root, "README.md"), path.join(root, "links", ".git"));
+  await fs.symlink(path.join(root, ".git"), path.join(root, "git-pointer.txt"));
+
+  const index = await listWorkspaceFiles(root);
+  const listedPaths = index.entries.map((entry) => entry.path);
+  assert.equal(listedPaths.includes(".git"), false);
+  assert.equal(listedPaths.includes("packages/submodule/.git"), false);
+  assert.equal(listedPaths.includes("nested/.GIT"), false);
+  assert.equal(listedPaths.includes("links/.git"), false);
+  assert.equal(listedPaths.includes(".gitignore"), true);
+  assert.equal(listedPaths.includes(".gitattributes"), true);
+  assert.equal(listedPaths.includes("README.md"), true);
+
+  const pointerLink = index.entries.find((entry) => entry.path === "git-pointer.txt");
+  assert.equal(pointerLink?.kind, "symlink");
+  assert.equal(pointerLink?.size, undefined);
+
+  for (const blocked of [".git", ".GIT", "packages/submodule/.git", "nested/.GIT", "git-pointer.txt", "packages/.git/../submodule/file.txt"]) {
+    await assert.rejects(readWorkspaceFile(root, blocked), /Git metadata/);
+    await assert.rejects(
+      writeWorkspaceFile(root, blocked, "tampered\n", "0".repeat(64)),
+      /Git metadata/,
+    );
+  }
+  assert.equal(await fs.readFile(path.join(root, ".git"), "utf8"), worktreeGit);
+  assert.equal(await fs.readFile(path.join(root, "packages", "submodule", ".git"), "utf8"), submoduleGit);
+
+  const gitignore = await readWorkspaceFile(root, ".gitignore");
+  const savedGitignore = await writeWorkspaceFile(
+    root,
+    ".gitignore",
+    "node_modules/\ndist/\n",
+    gitignore.version,
+    undefined,
+    { recoveryUse: async () => "clear" },
+  );
+  assert.equal(savedGitignore.content, "node_modules/\ndist/\n");
+
+  const gitattributes = await readWorkspaceFile(root, ".gitattributes");
+  const savedGitattributes = await writeWorkspaceFile(
+    root,
+    ".gitattributes",
+    "* text=auto eol=lf\n",
+    gitattributes.version,
+    undefined,
+    { recoveryUse: async () => "clear" },
+  );
+  assert.equal(savedGitattributes.content, "* text=auto eol=lf\n");
+
+  // Local desktop editing (main/handlers/workspaces.ts -> writeWorkspaceFile) stays open for the owner.
+  const claudeSettings = await readWorkspaceFile(root, ".claude/settings.json");
+  const savedClaude = await writeWorkspaceFile(
+    root,
+    ".claude/settings.json",
+    "{\"permissions\":{\"allow\":[]}}\n",
+    claudeSettings.version,
+    undefined,
+    { recoveryUse: async () => "clear" },
+  );
+  assert.equal(savedClaude.content, "{\"permissions\":{\"allow\":[]}}\n");
+
+  const aidenHooks = await readWorkspaceFile(root, ".aiden/hooks.json");
+  const savedHooks = await writeWorkspaceFile(
+    root,
+    ".aiden/hooks.json",
+    "{\"hooks\":[{\"event\":\"stop\"}]}\n",
+    aidenHooks.version,
+    undefined,
+    { recoveryUse: async () => "clear" },
+  );
+  assert.equal(savedHooks.content, "{\"hooks\":[{\"event\":\"stop\"}]}\n");
+});
+
+test("identity-bound writes fail closed across target, ancestor, hardlink, and symlink swaps", async (t) => {
+  const root = await workspace(t);
+  const realRoot = await fs.realpath(root);
+  const shared = "{\"permissions\":{\"allow\":[\"Read\"]}}\n";
+  const canary = "{\"pwned\":true}\n";
+  const isAllowed = (...candidates: readonly string[]) =>
+    !candidates.some((candidate) => hasWorkspaceGitSegment(candidate) || isProtectedAgentConfigPath(candidate));
+
+  await fs.mkdir(path.join(realRoot, ".claude"), { recursive: true });
+  const protectedPath = path.join(realRoot, ".claude", "settings.json");
+  await fs.writeFile(protectedPath, shared, "utf8");
+  const protectedBefore = await fs.stat(protectedPath, { bigint: true });
+
+  const makeTarget = async (relativePath: string) => {
+    const canonicalPath = await fs.realpath(path.join(realRoot, relativePath));
+    const info = await fs.stat(canonicalPath, { bigint: true });
+    return {
+      canonicalRootPath: realRoot,
+      canonicalPath,
+      exclusiveIdentity: { device: info.dev.toString(), inode: info.ino.toString() },
+      isTargetAllowed: isAllowed,
+    };
+  };
+
+  // 1. Target symlink swap in beforeResolve (authorization -> save gap).
+  const leafBenign = path.join(realRoot, "notes.json");
+  await fs.writeFile(leafBenign, shared, "utf8");
+  const leafOpened = await readWorkspaceFile(realRoot, "notes.json");
+  const leafTarget = await makeTarget("notes.json");
+  await assert.rejects(
+    writeWorkspaceFileInstalling(
+      realRoot,
+      "notes.json",
+      canary,
+      leafOpened.version,
+      undefined,
+      {
+        beforeResolve: async () => {
+          await fs.rm(leafBenign);
+          await fs.symlink(protectedPath, leafBenign);
+        },
+        recoveryUse: async () => "clear",
+      },
+      { authorizedTarget: leafTarget },
+    ),
+    (error) => error instanceof WorkspaceFileError && error.code === "target_denied",
+  );
+  assert.equal(await fs.readFile(protectedPath, "utf8"), shared);
+  assert.deepEqual(await fs.readdir(path.join(realRoot, ".claude")), ["settings.json"]);
+
+  // 2. Ancestor directory swaps at beforeStage, beforeDisplace, and beforeInstall.
+  for (const phase of ["beforeStage", "beforeDisplace", "beforeInstall"] as const) {
+    const workDir = path.join(realRoot, `work-${phase}`);
+    const asideDir = path.join(realRoot, `aside-${phase}`);
+    await fs.mkdir(workDir, { recursive: true });
+    const benignPath = path.join(workDir, "settings.json");
+    await fs.writeFile(benignPath, shared, "utf8");
+    const opened = await readWorkspaceFile(realRoot, `work-${phase}/settings.json`);
+    const authorizedTarget = await makeTarget(`work-${phase}/settings.json`);
+    await assert.rejects(
+      writeWorkspaceFileInstalling(
+        realRoot,
+        `work-${phase}/settings.json`,
+        canary,
+        opened.version,
+        undefined,
+        {
+          [phase]: async () => {
+            await fs.rename(workDir, asideDir);
+            await fs.symlink(path.join(realRoot, ".claude"), workDir);
+          },
+          recoveryUse: async () => "clear",
+        },
+        { authorizedTarget },
+      ),
+      (error) => error instanceof WorkspaceFileError && error.code === "target_denied",
+    );
+    assert.equal(await fs.readFile(protectedPath, "utf8"), shared);
+    const protectedAfter = await fs.stat(protectedPath, { bigint: true });
+    assert.equal(protectedAfter.ino, protectedBefore.ino);
+    assert.deepEqual(await fs.readdir(path.join(realRoot, ".claude")), ["settings.json"]);
+  }
+
+  // 3. Authorized benign inode gains a second hard link before displacement.
+  const linkedFile = path.join(realRoot, "single.txt");
+  const extraLink = path.join(realRoot, "extra-hardlink.txt");
+  await fs.writeFile(linkedFile, shared, "utf8");
+  const linkedOpened = await readWorkspaceFile(realRoot, "single.txt");
+  const linkedTarget = await makeTarget("single.txt");
+  await assert.rejects(
+    writeWorkspaceFileInstalling(
+      realRoot,
+      "single.txt",
+      canary,
+      linkedOpened.version,
+      undefined,
+      {
+        beforeDisplace: async () => {
+          await fs.link(linkedFile, extraLink);
+        },
+        recoveryUse: async () => "clear",
+      },
+      { authorizedTarget: linkedTarget },
+    ),
+    (error) => error instanceof WorkspaceFileError && error.code === "identity_changed",
+  );
+  assert.equal(await fs.readFile(linkedFile, "utf8"), shared);
+  assert.equal(await fs.readFile(extraLink, "utf8"), shared);
+
+  // 4. Stable intra-workspace benign symlink saves cleanly, then fails closed if re-pointed.
+  const targetFile = path.join(realRoot, "target.json");
+  const aliasFile = path.join(realRoot, "alias.json");
+  await fs.writeFile(targetFile, shared, "utf8");
+  await fs.symlink(targetFile, aliasFile);
+  const aliasOpened = await readWorkspaceFile(realRoot, "alias.json");
+  const aliasTarget = await makeTarget("alias.json");
+  const savedAlias = await writeWorkspaceFileInstalling(
+    realRoot,
+    "alias.json",
+    "{\"ok\":2}\n",
+    aliasOpened.version,
+    undefined,
+    { recoveryUse: async () => "clear" },
+    { authorizedTarget: aliasTarget },
+  );
+  assert.equal(savedAlias.document.content, "{\"ok\":2}\n");
+  assert.equal(await fs.readFile(targetFile, "utf8"), "{\"ok\":2}\n");
+
+  const rePointTarget = await makeTarget("alias.json");
+  await assert.rejects(
+    writeWorkspaceFileInstalling(
+      realRoot,
+      "alias.json",
+      canary,
+      savedAlias.document.version,
+      undefined,
+      {
+        beforeDisplace: async () => {
+          await fs.rm(aliasFile);
+          await fs.symlink(protectedPath, aliasFile);
+        },
+        recoveryUse: async () => "clear",
+      },
+      { authorizedTarget: rePointTarget },
+    ),
+    (error) => error instanceof WorkspaceFileError && error.code === "target_denied",
+  );
+  assert.equal(await fs.readFile(protectedPath, "utf8"), shared);
+  assert.equal(await fs.readFile(targetFile, "utf8"), "{\"ok\":2}\n");
 });

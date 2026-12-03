@@ -44,11 +44,31 @@ actor AidenWorkspaceEnvironmentCache {
         workspaceId: String
     ) throws {
         let retained = load(instanceId: instanceId, workspaceId: workspaceId)?.documents ?? [:]
-        let validIDs = Set(index.entries.lazy.filter { $0.kind == .file }.map(\.id))
+        let documents: [String: AidenWorkspaceFileDocument]
+        if index.directoryPath != nil {
+            documents = retained
+        } else {
+            let idByPath = Dictionary(
+                uniqueKeysWithValues: index.entries.lazy.filter { $0.kind == .file }.map { ($0.displayPath, $0.id) }
+            )
+            var remapped: [String: AidenWorkspaceFileDocument] = [:]
+            for (id, document) in retained {
+                guard let currentID = idByPath[document.displayPath] else { continue }
+                remapped[currentID] = currentID == id ? document : AidenWorkspaceFileDocument(
+                    id: currentID,
+                    displayPath: document.displayPath,
+                    content: document.content,
+                    version: document.version,
+                    truncated: document.truncated,
+                    warning: document.warning
+                )
+            }
+            documents = remapped
+        }
         try persist(
             Snapshot(
                 index: index,
-                documents: index.directoryPath != nil ? retained : retained.filter { validIDs.contains($0.key) },
+                documents: documents,
                 updatedAt: Date()
             ),
             instanceId: instanceId,
@@ -133,6 +153,14 @@ actor AidenWorkspaceEnvironmentCache {
 @MainActor
 @Observable
 final class AidenWorkspaceFilesModel {
+    static let staleFolderRecoveryMessage = "Files refreshed because that folder link is no longer current. Reopen the folder to continue."
+    static let staleFileRecoveryMessage = "Files refreshed because that file link is no longer current. Reopen the file to continue."
+
+    static func isStaleHandleError(_ error: Error) -> Bool {
+        guard case let AidenRemoteClientError.server(_, body) = error else { return false }
+        return body.code.rawValue == "handle_invalid" || body.code.rawValue == "handle_expired"
+    }
+
     var index: AidenWorkspaceFileIndex?
     var document: AidenWorkspaceFileDocument?
     var draft = ""
@@ -191,7 +219,7 @@ final class AidenWorkspaceFilesModel {
         revision = UUID()
         let requestRevision = revision
         errorMessage = nil
-        defer { isLoading = false }
+        defer { if revision == requestRevision { isLoading = false } }
         if isConnected(coordinator) {
             do {
                 let value: AidenWorkspaceFileIndex
@@ -200,8 +228,7 @@ final class AidenWorkspaceFilesModel {
                 } catch AidenRemoteClientError.server(let status, _) where status == 400 || status == 404 {
                     value = try await coordinator.remoteClient(for: context).workspaceFiles(workspaceId: workspace.id)
                 }
-                guard stillHolds(context, coordinator) else { return }
-                guard revision == requestRevision else { return }
+                guard stillHolds(context, coordinator), revision == requestRevision else { return }
                 index = value
                 expanded = []
                 cursors = value.nextCursor.map { ["": $0] } ?? [:]
@@ -210,17 +237,75 @@ final class AidenWorkspaceFilesModel {
                 isOfflineIndex = false
                 try? await cache.store(index: value, instanceId: instanceId, workspaceId: workspace.id)
                 return
+            } catch let error where aidenIsCancellation(error) {
+                return
             } catch {
-                guard stillHolds(context, coordinator) else { return }
+                guard stillHolds(context, coordinator), revision == requestRevision else { return }
                 errorMessage = error.localizedDescription
             }
         }
         if let cached = await cache.load(instanceId: instanceId, workspaceId: workspace.id) {
-            guard stillHolds(context, coordinator) else { return }
+            guard stillHolds(context, coordinator), revision == requestRevision else { return }
             index = cached.index
             isOfflineIndex = true
-        } else if stillHolds(context, coordinator), errorMessage == nil {
+        } else if stillHolds(context, coordinator), revision == requestRevision, errorMessage == nil {
             errorMessage = "Connect to Aiden Agent to load workspace files."
+        }
+    }
+
+    private func recoverFromStaleHandle(
+        message: String,
+        openFence: UUID? = nil,
+        coordinator: AidenRemoteCoordinator
+    ) async {
+        guard let context = context(on: coordinator), stillHolds(context, coordinator) else { return }
+        let instanceId = context.instanceId
+        index = nil
+        expanded = []
+        cursors = [:]
+        loadedFolders = []
+        loadingFolders = []
+        if openFence == nil || openFence == openRevision {
+            errorMessage = message
+        }
+        guard !isLoading else { return }
+        isLoading = true
+        revision = UUID()
+        let recoveryRevision = revision
+        defer { if revision == recoveryRevision { isLoading = false } }
+        if isConnected(coordinator) {
+            do {
+                let value: AidenWorkspaceFileIndex
+                do {
+                    value = try await coordinator.remoteClient(for: context).workspaceFilePage(workspaceId: workspace.id)
+                } catch AidenRemoteClientError.server(let status, _) where status == 400 || status == 404 {
+                    value = try await coordinator.remoteClient(for: context).workspaceFiles(workspaceId: workspace.id)
+                }
+                guard stillHolds(context, coordinator), revision == recoveryRevision else { return }
+                index = value
+                expanded = []
+                cursors = value.nextCursor.map { ["": $0] } ?? [:]
+                loadedFolders = [""]
+                loadingFolders = []
+                isOfflineIndex = false
+                if openFence == nil || openFence == openRevision {
+                    errorMessage = message
+                }
+                try? await cache.store(index: value, instanceId: instanceId, workspaceId: workspace.id)
+                return
+            } catch let error where aidenIsCancellation(error) {
+                return
+            } catch {
+                guard stillHolds(context, coordinator), revision == recoveryRevision else { return }
+                if openFence == nil || openFence == openRevision {
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+        if let cached = await cache.load(instanceId: instanceId, workspaceId: workspace.id) {
+            guard stillHolds(context, coordinator), revision == recoveryRevision else { return }
+            index = cached.index
+            isOfflineIndex = true
         }
     }
 
@@ -259,6 +344,11 @@ final class AidenWorkspaceFilesModel {
         } catch {
             guard stillHolds(context, coordinator), revision == requestRevision, !aidenIsCancellation(error) else { return }
             expanded.remove(path)
+            if Self.isStaleHandleError(error) {
+                loadingFolders.remove(path)
+                await recoverFromStaleHandle(message: Self.staleFolderRecoveryMessage, coordinator: coordinator)
+                return
+            }
             errorMessage = error.localizedDescription
         }
     }
@@ -289,12 +379,12 @@ final class AidenWorkspaceFilesModel {
         }
     }
 
-    func open(_ entry: AidenWorkspaceFileEntry, coordinator: AidenRemoteCoordinator) async {
-        guard entry.kind == .file, let context = context(on: coordinator) else { return }
+    @discardableResult
+    func open(_ entry: AidenWorkspaceFileEntry, coordinator: AidenRemoteCoordinator) async -> Bool {
+        guard entry.kind == .file, let context = context(on: coordinator) else { return false }
         let instanceId = context.instanceId
         openRevision = UUID()
         let requestRevision = openRevision
-        document = nil
         errorMessage = nil
         if isConnected(coordinator) {
             do {
@@ -302,24 +392,36 @@ final class AidenWorkspaceFilesModel {
                     workspaceId: workspace.id,
                     fileId: entry.id
                 )
-                guard stillHolds(context, coordinator), openRevision == requestRevision else { return }
+                guard stillHolds(context, coordinator), openRevision == requestRevision else { return false }
                 document = value
                 draft = value.content
                 isOfflineDocument = false
                 try? await cache.store(document: value, instanceId: instanceId, workspaceId: workspace.id)
-                return
+                return true
+            } catch let error where aidenIsCancellation(error) {
+                return false
             } catch {
-                guard stillHolds(context, coordinator), openRevision == requestRevision else { return }
+                guard stillHolds(context, coordinator), openRevision == requestRevision else { return false }
+                if Self.isStaleHandleError(error) {
+                    await recoverFromStaleHandle(
+                        message: Self.staleFileRecoveryMessage,
+                        openFence: requestRevision,
+                        coordinator: coordinator
+                    )
+                    return false
+                }
                 errorMessage = error.localizedDescription
             }
         }
         if let cached = await cache.load(instanceId: instanceId, workspaceId: workspace.id),
-           let value = cached.documents[entry.id] {
-            guard stillHolds(context, coordinator), openRevision == requestRevision else { return }
+           let value = cached.documents[entry.id] ?? cached.documents.values.first(where: { $0.displayPath == entry.displayPath }) {
+            guard stillHolds(context, coordinator), openRevision == requestRevision else { return false }
             document = value
             draft = value.content
             isOfflineDocument = true
+            return true
         }
+        return false
     }
 
     func save(coordinator: AidenRemoteCoordinator) async -> Bool {
@@ -375,9 +477,16 @@ final class AidenWorkspaceFilesModel {
     }
 
     func reloadDocument(coordinator: AidenRemoteCoordinator) async {
-        guard let document,
-              let entry = index?.entries.first(where: { $0.id == document.id }) else { return }
-        await open(entry, coordinator: coordinator)
+        guard let document else { return }
+        let entry = index?.entries.first(where: { $0.id == document.id }) ?? AidenWorkspaceFileEntry(
+            id: document.id,
+            displayPath: document.displayPath,
+            name: (document.displayPath as NSString).lastPathComponent,
+            kind: .file,
+            size: nil,
+            language: nil
+        )
+        _ = await open(entry, coordinator: coordinator)
     }
 }
 
@@ -424,9 +533,8 @@ struct AidenWorkspaceFilesView: View {
                         Task {
                             if entry.kind == .directory {
                                 await model.toggle(entry, coordinator: coordinator)
-                            } else {
-                                await model.open(entry, coordinator: coordinator)
-                                isShowingDocument = model.document != nil
+                            } else if await model.open(entry, coordinator: coordinator) {
+                                isShowingDocument = true
                             }
                         }
                     } label: {
@@ -485,21 +593,39 @@ struct AidenWorkspaceFilesView: View {
     }
 }
 
+/// One workspace file. An `.html`/`.htm` file opens on Preview (a sandboxed,
+/// themed page of the draft, so unsaved edits show) with a Source toggle.
 private struct AidenWorkspaceFileEditorView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.aidenPalette) private var palette
     @Bindable var coordinator: AidenRemoteCoordinator
     @Bindable var model: AidenWorkspaceFilesModel
     @State private var isConfirmingDiscard = false
     @State private var isEditing = false
+    @State private var mode: AidenWorkspaceHTMLPreview.Mode
+
+    init(coordinator: AidenRemoteCoordinator, model: AidenWorkspaceFilesModel) {
+        self.coordinator = coordinator
+        self.model = model
+        _mode = State(initialValue: model.document.map(AidenWorkspaceHTMLPreview.initialMode(for:)) ?? .source)
+    }
 
     private var isDirty: Bool { model.document.map { $0.content != model.draft } ?? false }
+    private var isHTML: Bool { model.document.map { AidenWorkspaceHTMLPreview.isHTML($0.displayPath) } ?? false }
+    private var canPreview: Bool { model.document.map(AidenWorkspaceHTMLPreview.canPreview) ?? false }
+    private var showsPreview: Bool { canPreview && mode == .preview }
 
     var body: some View {
         NavigationStack {
             Group {
-                if isEditing {
+                if showsPreview {
+                    AidenWorkspaceHTMLPreviewPane(html: model.draft)
+                } else if isEditing {
                     TextEditor(text: $model.draft)
                         .disabled(!model.canEditDocument || !model.isConnected(coordinator))
+                        .scrollContentBackground(.hidden)
+                        .font(.system(.body, design: .monospaced))
+                        .padding(.horizontal, 8)
                 } else {
                     ScrollView([.vertical, .horizontal]) {
                         LazyVStack(alignment: .leading, spacing: 4) {
@@ -511,12 +637,29 @@ private struct AidenWorkspaceFileEditorView: View {
                             }
                         }.padding()
                     }
+                    // Short files start at the top, where the page did.
+                    .defaultScrollAnchor(.topLeading)
+                    .font(.system(.body, design: .monospaced))
+                    .padding(.horizontal, 8)
                 }
             }
-                .font(.system(.body, design: .monospaced))
-                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(palette.canvas.ignoresSafeArea())
                 .navigationTitle(model.document?.displayPath ?? "File")
+                // The Preview/Source switch takes the title's place, and a
+                // workspace often has several `index.html` files.
+                .navigationSubtitle(isHTML ? (model.document?.displayPath ?? "") : "")
                 .navigationBarTitleDisplayMode(.inline)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if isHTML && !canPreview {
+                        Text("This file is too large to preview.")
+                            .font(.footnote)
+                            .foregroundStyle(palette.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                    }
+                }
                 .safeAreaInset(edge: .bottom) {
                     if let message = model.errorMessage {
                         VStack(spacing: 8) {
@@ -542,9 +685,23 @@ private struct AidenWorkspaceFileEditorView: View {
                             }
                         }
                     }
+                    if isHTML {
+                        ToolbarItem(placement: .principal) {
+                            Picker("View", selection: modeSelection) {
+                                Text("Preview").tag(AidenWorkspaceHTMLPreview.Mode.preview)
+                                Text("Source").tag(AidenWorkspaceHTMLPreview.Mode.source)
+                            }
+                            .pickerStyle(.segmented)
+                            .fixedSize()
+                            .disabled(!canPreview)
+                        }
+                    }
                     ToolbarItem(placement: .confirmationAction) {
                         if !isEditing {
-                            Button("Edit") { isEditing = true }
+                            Button("Edit") {
+                                mode = .source
+                                isEditing = true
+                            }
                                 .disabled(!model.canEditDocument || !model.isConnected(coordinator))
                         } else {
                         Button("Save") { Task { _ = await model.save(coordinator: coordinator) } }
@@ -560,6 +717,121 @@ private struct AidenWorkspaceFileEditorView: View {
         .confirmationDialog("Discard unsaved changes?", isPresented: $isConfirmingDiscard) {
             Button("Discard Changes", role: .destructive) { dismiss() }
             Button("Keep Editing", role: .cancel) {}
+        }
+        .onChange(of: model.document?.id) {
+            isEditing = false
+            mode = model.document.map(AidenWorkspaceHTMLPreview.initialMode(for:)) ?? .source
+        }
+    }
+
+    /// Edit shows Source. Preview while editing shows the draft as a page and
+    /// keeps editing on, so Save stays one tap away.
+    private var modeSelection: Binding<AidenWorkspaceHTMLPreview.Mode> {
+        Binding(
+            get: { canPreview ? mode : .source },
+            set: { mode = $0 }
+        )
+    }
+}
+
+#if DEBUG
+/// The editor for the DEBUG workspace fixture; the editor itself stays private.
+struct AidenWorkspaceFileEditorFixtureHost: View {
+    let coordinator: AidenRemoteCoordinator
+    let model: AidenWorkspaceFilesModel
+
+    var body: some View {
+        AidenWorkspaceFileEditorView(coordinator: coordinator, model: model)
+    }
+}
+#endif
+
+/// A workspace page in the sandboxed preview: scripts on, no network, Aiden's
+/// theme underneath the page's own styles. It has no base URL, so relative
+/// resources (`style.css`, `img/a.png`) don't load.
+private struct AidenWorkspaceHTMLPreviewPane: View {
+    let html: String
+
+    @Environment(AidenAppearanceStore.self) private var appearance
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenCodeTypography) private var codeTypography
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.openURL) private var openURL
+    @State private var pendingLink: URL?
+    @State private var failed = false
+    @State private var reloadKey = 0
+
+    /// The sandboxed view loads once, so a new theme, draft or Retry gets a
+    /// new view.
+    private struct LoadKey: Hashable {
+        let themeCSS: String
+        let htmlHash: Int
+        let reload: Int
+    }
+
+    private var themeCSS: String {
+        AidenHTMLPreviewTheme.css(
+            palette: palette,
+            colorScheme: colorScheme,
+            uiFont: appearance.uiFont(for: colorScheme),
+            codeFont: codeTypography.font,
+            bodySize: AidenMarkdownMetrics.bodySize(for: dynamicTypeSize)
+        )
+    }
+
+    var body: some View {
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(palette.canvas.ignoresSafeArea())
+            .alert(
+                "Open link?",
+                isPresented: Binding(
+                    get: { pendingLink != nil },
+                    set: { if !$0 { pendingLink = nil } }
+                ),
+                presenting: pendingLink
+            ) { link in
+                Button("Open") {
+                    pendingLink = nil
+                    openURL(link)
+                }
+                Button("Cancel", role: .cancel) { pendingLink = nil }
+            } message: { link in
+                Text(link.host() ?? link.absoluteString)
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if failed {
+            VStack(spacing: 14) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.title2)
+                    .foregroundStyle(palette.warning)
+                    .accessibilityHidden(true)
+                Text("Couldn't display this page.")
+                    .font(.callout)
+                    .foregroundStyle(palette.foreground)
+                    .multilineTextAlignment(.center)
+                Button("Retry") {
+                    failed = false
+                    reloadKey += 1
+                }
+                .frame(minHeight: 44)
+            }
+            .padding(24)
+        } else {
+            let css = themeCSS
+            AidenSandboxedHTMLView(
+                html: html,
+                allowsScripts: true,
+                themeCSS: css,
+                scrolls: true,
+                onLinkOffer: { pendingLink = $0 },
+                onFailure: { failed = true }
+            )
+            .id(LoadKey(themeCSS: css, htmlHash: html.hashValue, reload: reloadKey))
         }
     }
 }
@@ -585,16 +857,23 @@ private enum AidenPendingGitMutation {
 final class AidenWorkspaceGitModel {
     var review: AidenGitReview?
     var reviewSnapshotId: String?
+    var commitCapability: AidenGitCapability?
     var branches: AidenGitBranches?
     var branchesSnapshotId: String?
-    var worktrees: [AidenGitWorktree] = []
     var comparison: AidenGitComparison?
     var selectedDiff: AidenGitDiff?
     var pushCapability: AidenGitPushCapability?
     var pushSnapshotId: String?
     var isLoading = false
     var errorMessage: String?
+    /// Why the last read of the review failed, kept after its alert is
+    /// dismissed so a review that never arrived never reads as a clean tree.
+    /// Nil while a read is under way and once one succeeds.
+    var loadFailure: String?
     var lastMessage: String?
+    /// Bumped by every diff request and by `dismissDiff`, so only the newest
+    /// request's answer is shown and none arrives after its sheet closed.
+    private var diffGeneration = 0
     private var pendingMutation: AidenPendingGitMutation?
     private let haptics: any AidenHapticEmitting
     private let hapticScope = UUID()
@@ -613,10 +892,35 @@ final class AidenWorkspaceGitModel {
 
     var canRetryPendingMutation: Bool { pendingMutation != nil }
 
+    var canCommitReviewedChanges: Bool {
+        commitCapability?.allowed == true && review?.files.isEmpty == false && reviewSnapshotId != nil && !isLoading
+    }
+
+    /// How many changes the computer counted but sent no file for. They exist, but this phone
+    /// can't see them, so the review is neither clean nor committable.
+    var hiddenChangeCount: Int? {
+        guard let review, review.files.isEmpty, review.uncommitted > 0 else { return nil }
+        return review.uncommitted
+    }
+
+    var commitUnavailableReason: String? {
+        guard review != nil else { return nil }
+        if hiddenChangeCount != nil {
+            if commitCapability?.allowed != true, let reason = commitCapability?.reason {
+                return String(localized: "Commit is unavailable because these changes are hidden. \(reason)")
+            }
+            return String(localized: "Commit is unavailable because these changes are hidden.")
+        }
+        guard commitCapability?.allowed != true else { return nil }
+        return commitCapability?.reason ?? String(localized: "Commit is unavailable for this review.")
+    }
+
     /// Reads Git on the target's machine, once it's connected.
     func refresh(on target: AidenWorkspaceGitTarget, workspaceId: String) async {
         guard target.isConnected else {
-            errorMessage = String(localized: "Connect to Aiden Agent to use Git.")
+            let message = String(localized: "Connect to Aiden Agent to use Git.")
+            errorMessage = message
+            loadFailure = message
             return
         }
         guard let client = target.client() else { return }
@@ -631,6 +935,7 @@ final class AidenWorkspaceGitModel {
         guard !isLoading else { return }
         isLoading = true
         errorMessage = nil
+        loadFailure = nil
         defer { isLoading = false }
         do {
             let reviewResult = try await client.gitReview(workspaceId: workspaceId)
@@ -638,6 +943,7 @@ final class AidenWorkspaceGitModel {
             if case .review(let value) = reviewResult.result {
                 review = value
                 reviewSnapshotId = reviewResult.snapshotId
+                commitCapability = reviewResult.capability
             }
             let branchResult = try await client.gitBranches(workspaceId: workspaceId)
             guard isCurrent() else { return }
@@ -645,12 +951,12 @@ final class AidenWorkspaceGitModel {
                 branches = value
                 branchesSnapshotId = branchResult.snapshotId
             }
-            let worktreeResult = try await client.gitWorktrees(workspaceId: workspaceId)
-            guard isCurrent() else { return }
-            if case .worktrees(let value) = worktreeResult.result { worktrees = value.worktrees }
+        } catch let error where aidenIsCancellation(error) {
+            return
         } catch {
             guard isCurrent() else { return }
             errorMessage = error.localizedDescription
+            loadFailure = error.localizedDescription
         }
     }
 
@@ -661,6 +967,8 @@ final class AidenWorkspaceGitModel {
         comparisonMode: Bool = false,
         isCurrent: @MainActor () -> Bool
     ) async {
+        diffGeneration += 1
+        let generation = diffGeneration
         do {
             let result = comparisonMode
                 ? try await client.gitComparisonDiff(
@@ -673,24 +981,34 @@ final class AidenWorkspaceGitModel {
                     snapshotId: reviewSnapshotId ?? "",
                     fileId: file.id
                 )
-            guard isCurrent() else { return }
+            guard isCurrent(), generation == diffGeneration else { return }
             if case .diff(let value) = result.result { selectedDiff = value }
         } catch {
-            guard isCurrent() else { return }
+            guard isCurrent(), generation == diffGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
 
-    func commit(client: AidenRemoteClient, workspaceId: String, message: String, stagedOnly: Bool, isCurrent: @escaping @MainActor () -> Bool) async {
+    /// Closes the shown diff and drops any diff still on its way.
+    func dismissDiff() {
+        diffGeneration += 1
+        selectedDiff = nil
+    }
+
+    /// True once the computer has made the commit, whether or not the
+    /// refresh after it worked.
+    @discardableResult
+    func commit(client: AidenRemoteClient, workspaceId: String, message: String, stagedOnly: Bool, isCurrent: @escaping @MainActor () -> Bool) async -> Bool {
+        guard canCommitReviewedChanges else { return false }
         let operation = AidenPendingGitMutation.commit(
             UUID(),
             snapshot: reviewSnapshotId ?? "",
             message: message,
             stagedOnly: stagedOnly
         )
-        if await execute(operation, client: client, workspaceId: workspaceId, isCurrent: isCurrent) {
-            await refresh(client: client, workspaceId: workspaceId, isCurrent: isCurrent)
-        }
+        guard await execute(operation, client: client, workspaceId: workspaceId, isCurrent: isCurrent) else { return false }
+        await refresh(client: client, workspaceId: workspaceId, isCurrent: isCurrent)
+        return true
     }
 
     func checkout(client: AidenRemoteClient, workspaceId: String, branch: String, isCurrent: @escaping @MainActor () -> Bool) async {
@@ -857,17 +1175,8 @@ final class AidenWorkspaceGitModel {
         }
     }
 
-    private func shouldRetainForReconciliation(_ error: Error) -> Bool {
-        if error is URLError { return true }
-        guard let clientError = error as? AidenRemoteClientError else { return false }
-        switch clientError {
-        case .invalidResponse, .unexpectedStatus:
-            return true
-        case .server(_, let body):
-            return body.code.rawValue == "idempotency_in_flight" || body.code.rawValue == "internal_error"
-        case .invalidEndpoint, .missingCredential, .missingTrustConfiguration, .installationChanged:
-            return false
-        }
+    func shouldRetainForReconciliation(_ error: Error) -> Bool {
+        AidenRemoteFailureClassification.isAmbiguous(error, policy: .cachedRejectionLedger)
     }
 }
 
@@ -900,383 +1209,6 @@ struct AidenWorkspaceGitTarget {
             try? await coordinator.hosts.connection(for: context.instanceId)?.refreshWorkspacesForPoll()
         } else {
             await coordinator.refreshWorkspaces()
-        }
-    }
-}
-
-struct AidenWorkspaceGitView: View {
-    @Bindable var coordinator: AidenRemoteCoordinator
-    let workspace: AidenWorkspace
-    let target: AidenWorkspaceGitTarget
-    @State private var model: AidenWorkspaceGitModel
-    @State private var commitMessage = ""
-    @State private var stagedOnly = false
-    @State private var isShowingCommit = false
-    @State private var isConfirmingCommit = false
-    @State private var isConfirmingPush = false
-    @State private var compareBase = ""
-    @State private var isShowingCompare = false
-    @State private var newBranch = ""
-    @State private var isShowingNewBranch = false
-    @State private var checkoutBranch: String?
-    @State private var worktreeBranch = ""
-    @State private var worktreeName = ""
-    @State private var isShowingNewWorktree = false
-
-    init(coordinator: AidenRemoteCoordinator, workspace: AidenWorkspace, context: AidenRemoteRequestContext) {
-        self.coordinator = coordinator
-        self.workspace = workspace
-        target = AidenWorkspaceGitTarget(coordinator: coordinator, context: context)
-        _model = State(initialValue: AidenWorkspaceGitModel(haptics: coordinator.haptics))
-    }
-
-    var body: some View {
-        gitConfirmations
-            .alert("Git", isPresented: Binding(
-                get: { model.errorMessage != nil },
-                set: { if !$0 { model.errorMessage = nil } }
-            )) {
-                Button("OK", role: .cancel) { model.errorMessage = nil }
-            } message: { Text(model.errorMessage ?? "The Git operation failed.") }
-    }
-
-    private var gitList: some View {
-        List {
-            if let review = model.review {
-                Section("Repository") {
-                    LabeledContent("Branch", value: review.branch)
-                    LabeledContent("Changes", value: "\(review.uncommitted)")
-                }
-                Section("Working changes") {
-                    if review.files.isEmpty {
-                        Label("Working tree is clean", systemImage: "checkmark.circle")
-                    }
-                    ForEach(review.files) { file in
-                        gitFileButton(file, comparisonMode: false)
-                    }
-                }
-            }
-
-            if let comparison = model.comparison {
-                Section("Compare \(comparison.base) → \(comparison.head)") {
-                    ForEach(comparison.files) { file in gitFileButton(file, comparisonMode: true) }
-                }
-            }
-
-            Section("Actions") {
-                Button("Commit reviewed changes", systemImage: "checkmark.circle") { isShowingCommit = true }
-                    .disabled(model.review?.files.isEmpty != false)
-                Button("Push reviewed commit", systemImage: "arrow.up.circle") {
-                    Task {
-                        await withRemoteContext { client, context in
-                            await model.preparePush(
-                                client: client,
-                                workspaceId: workspace.id,
-                                isCurrent: { coordinator.holds(context) }
-                            )
-                            guard coordinator.holds(context) else { return }
-                            isConfirmingPush = model.pushCapability?.allowed == true
-                        }
-                    }
-                }
-                Button("Compare branch", systemImage: "arrow.left.arrow.right") { isShowingCompare = true }
-            }
-            .disabled(!target.isConnected || model.isLoading)
-
-            if let branches = model.branches {
-                Section("Branches") {
-                    ForEach(branches.branches, id: \.self) { branch in
-                        Button {
-                            checkoutBranch = branch
-                        } label: {
-                            HStack {
-                                Text(branch)
-                                Spacer()
-                                if branch == branches.current { Image(systemName: "checkmark") }
-                            }
-                        }
-                        .disabled(branch == branches.current)
-                    }
-                    Button("New Branch", systemImage: "plus") { isShowingNewBranch = true }
-                }
-                .disabled(!target.isConnected || model.isLoading)
-            }
-
-            Section("Managed worktrees") {
-                ForEach(model.worktrees) { worktree in
-                    LabeledContent(worktree.name, value: worktree.branch)
-                }
-                Button("New Managed Worktree", systemImage: "hammer") { isShowingNewWorktree = true }
-            }
-            .disabled(!target.isConnected || model.isLoading)
-
-            if let message = model.lastMessage {
-                Section { Label(message, systemImage: "checkmark.circle") }
-            }
-            if model.canRetryPendingMutation {
-                Section {
-                    Button("Retry Last Git Operation", systemImage: "arrow.clockwise") {
-                        Task {
-                            await withRemoteContext { client, context in
-                                await model.retryPendingMutation(
-                                    client: client,
-                                    workspaceId: workspace.id,
-                                    isCurrent: { coordinator.holds(context) }
-                                )
-                            }
-                        }
-                    }
-                } footer: {
-                    Text("Reuses the original idempotency key so reconnecting cannot duplicate the mutation.")
-                }
-                .disabled(!target.isConnected || model.isLoading)
-            }
-        }
-        .navigationTitle("Git")
-        .overlay { if model.isLoading && model.review == nil { ProgressView("Loading Git…") } }
-        .refreshable { await refresh() }
-        .task { await refresh() }
-        .onAppear { model.setHapticsActive(true) }
-        .onDisappear { model.setHapticsActive(false) }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button("Refresh", systemImage: "arrow.clockwise") { Task { await refresh() } }
-            }
-        }
-    }
-
-    private var gitSheets: some View {
-        gitList
-        .sheet(isPresented: $isShowingCommit) {
-            commitSheet
-        }
-        .sheet(item: $model.selectedDiff) { diff in
-            diffSheet(diff)
-        }
-    }
-
-    private var gitAlerts: some View {
-        gitSheets
-        .alert("Compare Branch", isPresented: $isShowingCompare) {
-            TextField("Base branch", text: $compareBase)
-            Button("Compare") {
-                let base = compareBase.trimmingCharacters(in: .whitespacesAndNewlines)
-                Task {
-                    await withRemoteContext { client, context in
-                        await model.compare(
-                            client: client,
-                            workspaceId: workspace.id,
-                            baseRef: base,
-                            isCurrent: { coordinator.holds(context) }
-                        )
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
-        .alert("New Branch", isPresented: $isShowingNewBranch) {
-            TextField("Branch name", text: $newBranch)
-            Button("Create and Check Out") {
-                let value = newBranch.trimmingCharacters(in: .whitespacesAndNewlines)
-                Task {
-                    await withRemoteContext { client, context in
-                        await model.createBranch(
-                            client: client,
-                            workspaceId: workspace.id,
-                            name: value,
-                            isCurrent: { coordinator.holds(context) }
-                        )
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
-        .alert("New Managed Worktree", isPresented: $isShowingNewWorktree) {
-            TextField("Branch", text: $worktreeBranch)
-            TextField("Workspace name", text: $worktreeName)
-            Button("Create") {
-                let branch = worktreeBranch.trimmingCharacters(in: .whitespacesAndNewlines)
-                let name = worktreeName.trimmingCharacters(in: .whitespacesAndNewlines)
-                Task {
-                    await withRemoteContext { client, context in
-                        await model.createWorktree(
-                            client: client,
-                            workspaceId: workspace.id,
-                            branch: branch,
-                            name: name,
-                            isCurrent: { coordinator.holds(context) }
-                        )
-                        guard coordinator.holds(context) else { return }
-                        await target.refreshWorkspaces()
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
-    }
-
-    private var gitConfirmations: some View {
-        gitAlerts
-        .confirmationDialog("Check out \(checkoutBranch ?? "this branch")?", isPresented: Binding(
-            get: { checkoutBranch != nil },
-            set: { if !$0 { checkoutBranch = nil } }
-        )) {
-            Button("Check Out Branch") {
-                let branch = checkoutBranch
-                checkoutBranch = nil
-                Task {
-                    guard let branch else { return }
-                    await withRemoteContext { client, context in
-                        await model.checkout(
-                            client: client,
-                            workspaceId: workspace.id,
-                            branch: branch,
-                            isCurrent: { coordinator.holds(context) }
-                        )
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) { checkoutBranch = nil }
-        } message: { Text("Aiden Agent will switch the workspace to this branch.") }
-        .confirmationDialog("Push the reviewed commit?", isPresented: $isConfirmingPush) {
-            Button("Push to \(model.pushCapability?.remote ?? "remote")") {
-                Task {
-                    await withRemoteContext { client, context in
-                        await model.push(
-                            client: client,
-                            workspaceId: workspace.id,
-                            isCurrent: { coordinator.holds(context) }
-                        )
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Destination: \(model.pushCapability?.branch ?? "current branch"). Aiden never force-pushes.")
-        }
-    }
-
-    private var commitSheet: some View {
-        NavigationStack {
-            Form {
-                Section("Commit message") {
-                    TextField("Describe the change", text: $commitMessage, axis: .vertical)
-                }
-                Section { Toggle("Staged changes only", isOn: $stagedOnly) }
-            }
-            .navigationTitle("Commit Changes")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { isShowingCommit = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Review Commit") { isConfirmingCommit = true }
-                        .disabled(commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .confirmationDialog("Commit the reviewed snapshot?", isPresented: $isConfirmingCommit) {
-                Button("Commit Changes") {
-                    let message = commitMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-                    isShowingCommit = false
-                    Task {
-                        await withRemoteContext { client, context in
-                            await model.commit(
-                                client: client,
-                                workspaceId: workspace.id,
-                                message: message,
-                                stagedOnly: stagedOnly,
-                                isCurrent: { coordinator.holds(context) }
-                            )
-                        }
-                    }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Aiden Agent will create a Git commit from the exact reviewed snapshot.")
-            }
-        }
-    }
-
-    private func diffSheet(_ diff: AidenGitDiff) -> some View {
-        NavigationStack {
-            ScrollView {
-                Text(diff.diff)
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-            }
-            .navigationTitle(diff.displayPath)
-            .navigationBarTitleDisplayMode(.inline)
-            .safeAreaInset(edge: .bottom) {
-                if diff.truncated {
-                    Text("Diff truncated")
-                        .font(.footnote)
-                        .padding()
-                        .frame(maxWidth: .infinity)
-                        .background(.regularMaterial)
-                }
-            }
-        }
-    }
-
-    private func gitFileButton(_ file: AidenGitFile, comparisonMode: Bool) -> some View {
-        Button {
-            Task {
-                await withRemoteContext { client, context in
-                    await model.diff(
-                        client: client,
-                        workspaceId: workspace.id,
-                        file: file,
-                        comparisonMode: comparisonMode,
-                        isCurrent: { coordinator.holds(context) }
-                    )
-                }
-            }
-        } label: {
-            HStack {
-                Text(file.status.symbol).font(.system(.body, design: .monospaced)).foregroundStyle(file.status.tint)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(file.displayPath).foregroundStyle(.primary).lineLimit(1)
-                    if file.additions != nil || file.deletions != nil {
-                        Text("+\(file.additions ?? 0)  −\(file.deletions ?? 0)").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
-    }
-
-    private func refresh() async {
-        await model.refresh(on: target, workspaceId: workspace.id)
-    }
-
-    /// Every Git call goes to the machine Settings opened under, never to
-    /// whichever machine is selected now.
-    private func withRemoteContext(
-        _ operation: @MainActor (AidenRemoteClient, AidenRemoteRequestContext) async -> Void
-    ) async {
-        guard let client = target.client() else { return }
-        await operation(client, target.context)
-    }
-}
-
-private extension AidenGitFileStatus {
-    var symbol: String {
-        switch self {
-        case .added: "A"
-        case .modified: "M"
-        case .deleted: "D"
-        case .renamed: "R"
-        case .untracked: "?"
-        case .conflicted: "U"
-        }
-    }
-
-    var tint: Color {
-        switch self {
-        case .added, .untracked: .green
-        case .deleted, .conflicted: .red
-        case .modified, .renamed: .orange
         }
     }
 }

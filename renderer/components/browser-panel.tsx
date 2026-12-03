@@ -1,16 +1,26 @@
+import { chatBrowserState } from "../shared/browser";
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, ArrowRight, Camera, Check, ExternalLink, Globe, History, Link2, Loader2, MessageCirclePlus, Minus, MoreVertical, PictureInPicture2, Plus, RadioTower, RotateCw, Settings2, Square, Unlink2, Volume2, VolumeX, X } from "lucide-react";
-import type { BrowserAnnotation, BrowserCommand, BrowserCommandResult, BrowserImage, BrowserSnapshot, BrowserState, BrowserStylePreview, BrowserTab, BrowserViewport } from "../shared/browser";
+import { ArrowLeft, ArrowRight, ExternalLink, Globe, History, Link2, Loader2, MessageCirclePlus, MoreVertical, MousePointer2, PictureInPicture2, Plus, RadioTower, RotateCw, Square, Unlink2, Volume2, VolumeX, X } from "lucide-react";
+import type { BrowserAnnotation, BrowserCommand, BrowserCommandResult, BrowserGrabSource, BrowserImage, BrowserSnapshot, BrowserState, BrowserStylePreview, BrowserTab, BrowserViewport } from "../shared/browser";
+import { resolveGrabAccent, type GrabbedElementAccent } from "../shared/browser-element-grab";
 import { browserApi } from "../lib/ipc";
-import { acceptBrowserState, BROWSER_DEVICE_PRESETS, browserBoundsFromRect, enqueueBrowserPresentation, resizeBrowserViewport, savedBrowserScreenshotPath, validBrowserViewport, visibleBrowserNativeOccluders, browserNativeViewObstructed, browserOcclusionMutated, browserOcclusionScrolled } from "../lib/browser-ui-state";
-import { Button, DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, Input, Text, toast } from "./ui";
+import { acceptBrowserState, BROWSER_DEVICE_PRESETS, browserBoundsFromRect, enqueueBrowserPresentation, nextBrowserPresentationIntent, resizeBrowserViewport, savedBrowserScreenshotPath, validBrowserViewport, visibleBrowserNativeOccluders, browserNativeViewObstructed, browserOcclusionMutated, browserOcclusionScrolled } from "../lib/browser-ui-state";
+import { Button, Input, Text, TooltipProvider, toast } from "./ui";
+import { Kbd, Tooltip } from "./ui-primitives";
+import { BrowserMenuButton, type BrowserMenuOption } from "./browser-menu-button";
 import { BrowserSettings } from "./browser-settings";
 import { BrowserFloatingFrame } from "./browser-floating-frame";
 import { BrowserAnnotationEditor } from "./browser-annotation-editor";
 import { captureBrowserAnnotation } from "../lib/browser-annotation-capture";
 import { BROWSER_ANNOTATION_UNAVAILABLE, browserAnnotationDelivery } from "../lib/browser-annotation-delivery";
+import { BROWSER_ELEMENT_GRAB_UNAVAILABLE, browserElementGrabDelivery } from "../lib/browser-element-grab-delivery";
 import { BrowserAnnotationPreviewQueue } from "../lib/browser-annotation-preview-queue";
+import { isEscapeKey } from "../lib/dismiss-key";
+import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
+import { useLayer } from "../lib/layer-stack";
+import { pauseWhenUnseen } from "../lib/offscreen-pause";
+import { cn } from "../lib/ui-utils";
 
 /* Browser is an extension of the Environment work surface. Compact tab and
  * navigation rows follow the supplied reference; page content owns the area.
@@ -18,6 +28,17 @@ import { BrowserAnnotationPreviewQueue } from "../lib/browser-annotation-preview
 
 const ZOOM_STEPS = [.25, .33, .5, .67, .75, .8, .9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
 type RunCommand = (command: BrowserCommand) => Promise<BrowserCommandResult | null>;
+
+function readActiveThemeGrabAccent(): GrabbedElementAccent {
+  if (typeof document === "undefined" || typeof getComputedStyle !== "function") {
+    return resolveGrabAccent();
+  }
+  const styles = getComputedStyle(document.documentElement);
+  return resolveGrabAccent({
+    bg: styles.getPropertyValue("--fill-accent"),
+    fg: styles.getPropertyValue("--fill-accent-foreground"),
+  });
+}
 
 /** `bot`: a Bot's own browser, shown in its panel. */
 export type BrowserPanelVariant = "workspace" | "bot";
@@ -34,15 +55,13 @@ export function browserHoldNotice(reason: NonNullable<BrowserTab["heldForPerson"
   }
 }
 
-export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = false, onStateChange, variant = "workspace", agentName }: { workspaceId: string; active: boolean; onDock?: () => void; integratedTabs?: boolean; onStateChange?: (state: BrowserState | null) => void; variant?: BrowserPanelVariant; agentName?: string }) {
+export function BrowserPanel({ workspaceId, presentationChatId, active, onDock, integratedTabs = false, onStateChange, variant = "workspace", agentName }: { workspaceId: string; presentationChatId?: string | null; active: boolean; onDock?: () => void; integratedTabs?: boolean; onStateChange?: (state: BrowserState | null) => void; variant?: BrowserPanelVariant; agentName?: string }) {
   // A Bot's own browser: no profile choice, annotations, DevTools, capture, recording or floating.
   const bot = variant === "bot";
   const [state, setState] = React.useState<BrowserState | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = React.useState(0);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
-  const [menuOpen, setMenuOpen] = React.useState(false);
-  const [profileMenuOpen, setProfileMenuOpen] = React.useState(false);
   const [pickerActive, setPickerActive] = React.useState(false);
   const [annotation, setAnnotation] = React.useState<{ tabId: string; snapshot: BrowserSnapshot; initial?: BrowserAnnotation } | null>(null);
   const [annotationPending, setAnnotationPending] = React.useState(false);
@@ -50,12 +69,15 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
   const annotationTargetRef = React.useRef<{ workspaceId: string; tabId: string } | null>(null);
   const annotationPreviewQueueRef = React.useRef(new BrowserAnnotationPreviewQueue());
   const ownerRef = React.useRef(workspaceId);
+  const presentationChatIdRef = React.useRef(presentationChatId);
+  presentationChatIdRef.current = presentationChatId;
   const activeRef = React.useRef(active);
   const tabIdRef = React.useRef<string | null>(null);
   const mountedRef = React.useRef(true);
   const panelRef = React.useRef<HTMLDivElement>(null);
   const hostRef = React.useRef<HTMLDivElement>(null);
   const addressRef = React.useRef<HTMLInputElement>(null);
+  const grabButtonRef = React.useRef<HTMLButtonElement>(null);
   const annotateButtonRef = React.useRef<HTMLButtonElement>(null);
   const annotationOpen = Boolean(annotation);
   const annotationWasOpenRef = React.useRef(false);
@@ -72,7 +94,9 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
   const [address, setAddress] = React.useState("");
   const [addressFocused, setAddressFocused] = React.useState(false);
   ownerRef.current = workspaceId;
-  const visibleState = state?.workspaceId === workspaceId ? state : null;
+  const visibleState = React.useMemo(() => state?.workspaceId === workspaceId
+    ? presentationChatId === undefined ? state : chatBrowserState(state, presentationChatId)
+    : null, [state, workspaceId, presentationChatId]);
   React.useEffect(() => { onStateChange?.(visibleState); }, [visibleState, onStateChange]);
   const tab = visibleState?.tabs.find((item) => item.id === visibleState.activeTabId) ?? null;
   const surfaceActive = active || Boolean(tab?.floating);
@@ -82,6 +106,10 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
   const floatingLayout = React.useCallback(() => { presentationRef.current?.(); }, []);
   tabIdRef.current = tab?.id ?? null;
   const ready = Boolean(tab?.url && tab.url !== "about:blank" && !tab.error && !tab.crashed);
+  const grabActive = !bot && Boolean(tab?.grabbing);
+  const mac = isMacPlatform();
+  const grabShortcutLabel = mac ? "⇧⌘G" : "Ctrl+Shift+G";
+  const grabAriaShortcut = mac ? "Meta+Shift+G" : "Control+Shift+G";
   const cancelAnnotation = React.useCallback(() => {
     const target = annotationTargetRef.current;
     annotationTargetRef.current = null;
@@ -98,7 +126,7 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
   const run = React.useCallback<RunCommand>(async (command) => {
     const owner = workspaceId;
     try {
-      const result = await browserApi.command(owner, command);
+      const result = await browserApi.command(owner, command, presentationChatId);
       if (!mountedRef.current || ownerRef.current !== owner) return null;
       commit(result.state);
       setError(null);
@@ -107,7 +135,37 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
       if (mountedRef.current && ownerRef.current === owner) setError(cause instanceof Error ? cause.message : "The browser action could not be completed. Try again.");
       return null;
     }
-  }, [workspaceId, commit]);
+  }, [workspaceId, presentationChatId, commit]);
+
+  const presentationIntentRef = React.useRef(0);
+  React.useLayoutEffect(() => {
+    if (presentationChatId === undefined) return;
+    const intent = nextBrowserPresentationIntent();
+    presentationIntentRef.current = intent;
+    void browserApi
+      .command(workspaceId, { action: "presentation_intent", intent }, presentationChatId)
+      .catch(() => undefined);
+  }, [workspaceId, presentationChatId, active]);
+
+  // Main accepts presentation only for the active workspace guest. Select
+  // the returning chat's remembered guest before its geometry is reported.
+  const needsSelection = Boolean(active && presentationChatId !== undefined && tab && state?.activeTabId !== tab.id);
+  React.useEffect(() => {
+    if (!needsSelection || !tab?.id) return;
+    let current = true;
+    const intent = presentationIntentRef.current;
+    void enqueueBrowserPresentation(async () => {
+      if (current && presentationIntentRef.current === intent) {
+        await run({
+          action: "restore_selection",
+          tabId: tab.id,
+          previousTabId: state?.activeTabId ?? null,
+          ...(intent > 0 ? { intent } : {}),
+        });
+      }
+    });
+    return () => { current = false; };
+  }, [needsSelection, tab?.id, state?.activeTabId, run]);
 
   const previewAnnotation = React.useCallback((changes: BrowserStylePreview[]) => {
     const target = annotationTargetRef.current;
@@ -131,21 +189,49 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
   React.useEffect(() => {
     let cancelled = false;
     setState(null); setError(null); cancelAnnotation(); setPickerActive(false); setAddressFocused(false);
-    const unsubscribe = browserApi.onEvent((event) => { if (event.type === "state") commit(event.state); });
+    const unsubscribe = browserApi.onEvent((event) => {
+      if (event.type === "state") {
+        commit(event.state);
+      } else if (event.type === "grab" && !bot && event.workspaceId === workspaceId) {
+        const recipient = browserElementGrabDelivery.capture(workspaceId);
+        if (!recipient || !recipient.deliver(event.capture)) {
+          setError(BROWSER_ELEMENT_GRAB_UNAVAILABLE);
+        }
+      }
+    });
     void browserApi.getState(workspaceId).then((next) => { if (!cancelled) commit(next); }, (cause) => { if (!cancelled) setError(cause instanceof Error ? cause.message : "Could not open the browser."); });
     return () => { cancelled = true; unsubscribe(); };
-  }, [workspaceId, commit, cancelAnnotation, loadAttempt]);
+  }, [workspaceId, bot, commit, cancelAnnotation, loadAttempt]);
 
   React.useEffect(() => {
     cancelAnnotation(); setAddressFocused(false); setPickerActive(false);
-    return () => { if (tab?.id) void browserApi.command(workspaceId, { action: "annotate", tabId: tab.id, enabled: false }).catch(() => undefined); };
-  }, [workspaceId, tab?.id, cancelAnnotation]);
+    return () => {
+      if (tab?.id) {
+        void browserApi.command(workspaceId, { action: "annotate", tabId: tab.id, enabled: false }).catch(() => undefined);
+        if (!bot) void browserApi.command(workspaceId, { action: "grab", tabId: tab.id, enabled: false }).catch(() => undefined);
+      }
+    };
+  }, [workspaceId, tab?.id, bot, cancelAnnotation]);
 
   React.useEffect(() => {
     if (surfaceActive || !tab?.id) return;
     setPickerActive(false);
     void browserApi.command(workspaceId, { action: "annotate", tabId: tab.id, enabled: false }).catch(() => undefined);
-  }, [surfaceActive, workspaceId, tab?.id]);
+    if (!bot) void browserApi.command(workspaceId, { action: "grab", tabId: tab.id, enabled: false }).catch(() => undefined);
+  }, [surfaceActive, workspaceId, tab?.id, bot]);
+
+  React.useEffect(() => {
+    if (!settingsOpen || !grabActive || !tab?.id || bot) return;
+    void run({ action: "grab", tabId: tab.id, enabled: false });
+  }, [settingsOpen, grabActive, tab?.id, bot, run]);
+
+  useLayer(grabActive, "panel", {
+    name: "browser-grab",
+    onEscape: (event) => {
+      event.preventDefault();
+      if (tab) void run({ action: "grab", tabId: tab.id, enabled: false });
+    },
+  });
 
   // Main-owned page views stay alive while hidden. They must be removed from the
   // native stacking order whenever a renderer menu, dialog or annotation covers them.
@@ -157,7 +243,6 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
     let disposed = false;
     let previous = "";
     let occluders: HTMLElement[] = [];
-    const presentationKey = `${workspaceId}:${tabId}`;
     const present = () => {
       frame = 0;
       if (disposed) return;
@@ -166,12 +251,26 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
       const overlay = bounds
         ? browserNativeViewObstructed(bounds, occluders.map((element) => element.getBoundingClientRect()))
         : false;
-      const visible = surfaceActive && ready && !annotation && !settingsOpen && !menuOpen && !profileMenuOpen && !overlay && Boolean(bounds);
-      const command: BrowserCommand = { action: "present", tabId, visible, ...(bounds ? { bounds } : {}) };
-      const key = JSON.stringify(command);
+      const visible = !needsSelection && surfaceActive && ready && !annotation && !settingsOpen && !overlay && Boolean(bounds);
+      const currentChatId = presentationChatIdRef.current;
+      const intent = visible && currentChatId !== undefined && presentationIntentRef.current > 0
+        ? presentationIntentRef.current
+        : undefined;
+      const command: BrowserCommand = {
+        action: "present",
+        tabId,
+        visible,
+        ...(bounds ? { bounds } : {}),
+        ...(intent !== undefined ? { intent } : {}),
+      };
+      const key = JSON.stringify({ tabId, visible, bounds });
       if (previous === key) return;
       previous = key;
-      void enqueueBrowserPresentation(presentationKey, async () => { if (!disposed) await browserApi.command(workspaceId, command); }).catch(() => undefined);
+      void enqueueBrowserPresentation(async () => {
+        if (!disposed && previous === key) await browserApi.command(workspaceId, command, currentChatId);
+      }).catch(() => {
+        if (previous === key) previous = "";
+      });
     };
     const schedule = () => { if (!frame) frame = window.requestAnimationFrame(present); };
     presentationRef.current = schedule;
@@ -188,9 +287,9 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
       disposed = true; window.cancelAnimationFrame(frame); resize.disconnect(); overlays.disconnect();
       if (presentationRef.current === schedule) presentationRef.current = null;
       window.removeEventListener("resize", schedule); window.removeEventListener("scroll", scrolled, true); document.removeEventListener("transitionend", schedule, true);
-      void enqueueBrowserPresentation(presentationKey, () => browserApi.command(workspaceId, { action: "present", tabId, visible: false })).catch(() => undefined);
+      void enqueueBrowserPresentation(() => browserApi.command(workspaceId, { action: "present", tabId, visible: false })).catch(() => undefined);
     };
-  }, [workspaceId, tab?.id, tab?.floating, surfaceActive, ready, annotation, settingsOpen, menuOpen, profileMenuOpen]);
+  }, [workspaceId, tab?.id, tab?.floating, needsSelection, surfaceActive, ready, annotation, settingsOpen]);
 
   const submitAddress = React.useCallback((url: string) => {
     if (!url.trim()) return;
@@ -218,8 +317,26 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
       }
     }
   }, [run, tab]);
+  const toggleGrab = React.useCallback(async (source: BrowserGrabSource = "toolbar") => {
+    if (bot || !tab || !ready) return;
+    if (grabActive) {
+      await run({ action: "grab", tabId: tab.id, enabled: false });
+      return;
+    }
+    if (annotation) cancelAnnotation();
+    if (pickerActive) setPickerActive(false);
+    await run({
+      action: "grab",
+      tabId: tab.id,
+      enabled: true,
+      accent: readActiveThemeGrabAccent(),
+      source,
+    });
+  }, [bot, tab, ready, grabActive, annotation, pickerActive, cancelAnnotation, run]);
+
   const annotate = React.useCallback(async () => {
     if (!tab || !ready) return;
+    if (grabActive) await run({ action: "grab", tabId: tab.id, enabled: false });
     if (annotation) { cancelAnnotation(); return; }
     if (pickerActive) { await run({ action: "annotate", tabId: tab.id, enabled: false }); setPickerActive(false); return; }
     const tabId = tab.id;
@@ -266,10 +383,11 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
     return browserApi.onEvent((event) => {
       if (event.type !== "shortcut" || event.workspaceId !== workspaceId || event.tabId !== tab?.id) return;
       if (event.shortcut === "annotate") { if (!bot) void annotate(); }
+      else if (event.shortcut === "grab") { if (!bot) void toggleGrab("shortcut"); }
       else if (event.shortcut === "focus_address") { addressRef.current?.focus(); addressRef.current?.select(); }
       else void run({ action: "reload", tabId: event.tabId, ignoreCache: event.shortcut === "hard_reload" });
     });
-  }, [surfaceActive, workspaceId, tab?.id, annotate, run]);
+  }, [surfaceActive, workspaceId, tab?.id, bot, annotate, toggleGrab, run]);
 
   React.useEffect(() => {
     if (!surfaceActive) return;
@@ -279,13 +397,29 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
       // ⌘. marks up the page only from inside the browser; elsewhere it stops a reply.
       // Window capture runs before the app's command keys, so focus here wins.
       if (key === "." && !bot && panelRef.current?.contains(document.activeElement)) { event.preventDefault(); event.stopPropagation(); void annotate(); }
+      else if (key === "g" && event.shiftKey && !bot && panelRef.current?.contains(document.activeElement)) { event.preventDefault(); event.stopPropagation(); if (!event.repeat) void toggleGrab("shortcut"); }
       else if (key === "l" && panelRef.current?.contains(document.activeElement)) { event.preventDefault(); addressRef.current?.focus(); }
       else if (key === "r" && panelRef.current?.contains(document.activeElement) && tab) { event.preventDefault(); void run({ action: "reload", tabId: tab.id, ignoreCache: event.shiftKey }); }
     };
+    const bubbleKeyboard = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || bot || !ready) return;
+      if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.altKey) return;
+      if (event.key.toLowerCase() === "g") {
+        event.preventDefault();
+        if (!event.repeat) void toggleGrab("shortcut");
+      }
+    };
     window.addEventListener("keydown", keyboard, true);
-    return () => window.removeEventListener("keydown", keyboard, true);
-  }, [surfaceActive, annotate, tab, run]);
+    window.addEventListener("keydown", bubbleKeyboard, false);
+    return () => {
+      window.removeEventListener("keydown", keyboard, true);
+      window.removeEventListener("keydown", bubbleKeyboard, false);
+    };
+  }, [surfaceActive, bot, ready, annotate, toggleGrab, tab, run]);
 
+  // A menu belongs to the tab and surface that opened it.
+  const menuOwner = JSON.stringify([workspaceId, tab?.id, surfaceActive]);
+  const defaultProfile = tab?.profileId ?? visibleState?.defaults.profileId;
   const content = <div ref={panelRef} className="browser-panel" data-browser-workspace={workspaceId} data-live-content="web">
     <div className="browser-tab-strip">
       <div style={integratedTabs && !tab?.floating ? { display: "none" } : undefined} className="browser-tabs" role="tablist" aria-label="Browser tabs">
@@ -302,25 +436,69 @@ export function BrowserPanel({ workspaceId, active, onDock, integratedTabs = fal
         </div>)}
       </div>
       <Button variant="transparent" size="small" iconOnly aria-label="New browser tab" title="New browser tab" onClick={() => void run({ action: "create" }).then(() => addressRef.current?.focus())}><Plus /></Button>
-      {bot ? null : <DropdownMenu open={profileMenuOpen} onOpenChange={setProfileMenuOpen}>
-        <DropdownMenuTrigger asChild><Button variant="transparent" size="small" className="browser-profile-button" title="Browser profile" aria-label="Choose browser profile">{visibleState?.profiles.find((profile) => profile.id === tab?.profileId)?.name ?? "Default"}</Button></DropdownMenuTrigger>
-        <DropdownMenuContent align="end"><DropdownMenuLabel>Open a new tab in</DropdownMenuLabel>{visibleState?.profiles.map((profile) => <DropdownMenuItem key={profile.id} onSelect={() => void run({ action: "create", profileId: profile.id })}>{profile.name}{profile.id === tab?.profileId ? <Check className="ml-auto size-3.5" /> : null}</DropdownMenuItem>)}<DropdownMenuSeparator /><DropdownMenuItem onSelect={() => setSettingsOpen(true)}>Browser settings…</DropdownMenuItem></DropdownMenuContent>
-      </DropdownMenu>}
+      {bot ? null : <BrowserMenuButton scope={menuOwner} className="browser-profile-button" title="Browser profile" aria-label="Choose browser profile"
+        options={[
+          { label: "Open a new tab in" },
+          ...(visibleState?.profiles ?? []).map((profile) => ({
+            label: profile.name, checked: profile.id === defaultProfile, select: () => void run({ action: "create", profileId: profile.id }),
+          })),
+          null, { label: "Browser settings…", select: () => setSettingsOpen(true) },
+        ]}>{visibleState?.profiles.find((profile) => profile.id === defaultProfile)?.name ?? "Default"}</BrowserMenuButton>}
     </div>
-    <div className="browser-chrome" data-loading={tab?.loading ?? false}>
+    <div ref={pauseWhenUnseen} className="browser-chrome" data-loading={tab?.loading ?? false}>
       <div className="browser-control-group" role="group" aria-label="Browser navigation">
         <Button variant="transparent" size="small" iconOnly aria-label="Back" disabled={!tab?.canGoBack} onClick={() => tab && void run({ action: "back", tabId: tab.id })}><ArrowLeft /></Button>
         <Button variant="transparent" size="small" iconOnly aria-label="Forward" disabled={!tab?.canGoForward} onClick={() => tab && void run({ action: "forward", tabId: tab.id })}><ArrowRight /></Button>
         <Button variant="transparent" size="small" iconOnly aria-label={tab?.loading ? "Stop loading" : "Reload"} disabled={!tab?.url} onClick={() => tab && void run({ action: tab.loading ? "stop" : "reload", tabId: tab.id })}>{tab?.loading ? <Square /> : <RotateCw />}</Button>
       </div>
       <form className="browser-address-form" onSubmit={(event) => { event.preventDefault(); submitAddress(address); }}>
-        <Input ref={addressRef} aria-label="Search or enter URL" placeholder="Search or enter URL" spellCheck={false} autoComplete="off" value={addressFocused ? address : tab?.url === "about:blank" ? "" : tab?.url ?? ""} onChange={(event) => setAddress(event.target.value)} onFocus={() => { setAddress(tab?.url === "about:blank" ? "" : tab?.url ?? ""); setAddressFocused(true); queueMicrotask(() => addressRef.current?.select()); }} onBlur={() => setAddressFocused(false)} onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setAddressFocused(false); event.currentTarget.blur(); } }} />
+        <Input ref={addressRef} aria-label="Search or enter URL" placeholder="Search or enter URL" spellCheck={false} autoComplete="off" value={addressFocused ? address : tab?.url === "about:blank" ? "" : tab?.url ?? ""} onChange={(event) => setAddress(event.target.value)} onFocus={() => { setAddress(tab?.url === "about:blank" ? "" : tab?.url ?? ""); setAddressFocused(true); queueMicrotask(() => addressRef.current?.select()); }} onBlur={() => setAddressFocused(false)} onKeyDown={(event) => { if (isEscapeKey(event)) { event.stopPropagation(); setAddressFocused(false); event.currentTarget.blur(); } }} />
       </form>
+      {bot ? null : (
+        <TooltipProvider>
+          <Tooltip
+            content={
+              grabActive ? (
+                <span className="inline-flex items-center gap-1.5">
+                  Stop grabbing <Kbd>Esc</Kbd>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5">
+                  Grab element <Kbd>{grabShortcutLabel}</Kbd>
+                </span>
+              )
+            }
+          >
+            <Button
+              ref={grabButtonRef}
+              variant="transparent"
+              size="small"
+              iconOnly
+              className={cn(grabActive && "bg-list-selection text-accent-text hover:bg-list-selection")}
+              aria-label={grabActive ? "Stop grabbing" : "Grab element"}
+              aria-pressed={grabActive}
+              aria-keyshortcuts={grabAriaShortcut}
+              disabled={!ready}
+              onClick={() => void toggleGrab("toolbar")}
+            >
+              <MousePointer2 className="size-4" fill={grabActive ? "currentColor" : "none"} />
+            </Button>
+          </Tooltip>
+        </TooltipProvider>
+      )}
       {bot ? null : <Button ref={annotateButtonRef} variant={pickerActive || annotation ? "muted" : "transparent"} size="small" iconOnly aria-label={pickerActive || annotation ? "Cancel annotation" : "Annotate"} aria-pressed={pickerActive || Boolean(annotation)} aria-keyshortcuts="Meta+." title="Annotate ⌘." disabled={!ready} onClick={() => void annotate()}><MessageCirclePlus /></Button>}
       {integratedTabs && tab && (tab.audible || tab.muted) ? <Button variant="transparent" size="small" iconOnly aria-label={tab.muted ? "Unmute tab" : "Mute tab"} onClick={() => void run({ action: "mute", tabId: tab.id, muted: !tab.muted })}>{tab.muted ? <VolumeX /> : <Volume2 />}</Button> : null}
-      <BrowserMoreMenu bot={bot} tab={tab} state={visibleState} open={menuOpen} onOpenChange={setMenuOpen} run={run} onCapture={capture} onSettings={() => setSettingsOpen(true)} onDock={onDock} />
+      <BrowserMoreMenu scope={menuOwner} bot={bot} tab={tab} state={visibleState} run={run} onCapture={capture} onSettings={() => setSettingsOpen(true)} onDock={onDock} />
     </div>
     {tab?.viewport.mode === "responsive" ? <BrowserDeviceToolbar tab={tab} run={run} /> : null}
+    {grabActive ? (
+      <div className="browser-picker-status flex items-center justify-between gap-2" role="status">
+        <span>Click an element to grab for chat · ↑↓ parent/child · ⇧Click to add multiple · Esc to cancel</span>
+        <Button variant="transparent" size="small" onClick={() => tab && void run({ action: "grab", tabId: tab.id, enabled: false })}>
+          Cancel
+        </Button>
+      </div>
+    ) : null}
     {pickerActive ? <div className="browser-picker-status" role="status">Select an element or highlighted text. Press Esc to cancel.</div> : null}
     {tab?.agentControlling ? <div className="browser-agent-status" role="status">{agentName ?? "Aiden"} is using this browser</div> : null}
     {bot && tab?.heldForPerson ? <div className="browser-agent-status" role="status">{browserHoldNotice(tab.heldForPerson.reason, agentName)}</div> : null}
@@ -364,34 +542,53 @@ export function BrowserEmptyState({ state, loadFailed = false, onRetryLoad, onOp
   </div>;
 }
 
-function BrowserMoreMenu({ bot = false, tab, state, open, onOpenChange, run, onCapture, onSettings, onDock }: { bot?: boolean; tab: BrowserTab | null; state: BrowserState | null; open: boolean; onOpenChange: (open: boolean) => void; run: RunCommand; onCapture: (record: boolean) => Promise<void>; onSettings: () => void; onDock?: () => void }) {
-  const captureShiftRef = React.useRef(false);
-  const disabled = !tab?.url;
-  const profileId = tab?.profileId ?? state?.defaults.profileId ?? "default";
-  return <DropdownMenu open={open} onOpenChange={onOpenChange}>
-    <DropdownMenuTrigger asChild><Button variant="transparent" size="small" iconOnly aria-label="Browser menu" title="Browser menu"><MoreVertical /></Button></DropdownMenuTrigger>
-    <DropdownMenuContent align="end" className="browser-more-menu">
-      <DropdownMenuItem disabled={disabled} onSelect={() => tab && void run({ action: "open_external", tabId: tab.id })}><ExternalLink />Open in system browser</DropdownMenuItem>
-      <DropdownMenuItem disabled={disabled} onSelect={() => tab && void run({ action: "reload", tabId: tab.id, ignoreCache: true })}>Hard reload</DropdownMenuItem>
-      {bot ? null : <DropdownMenuItem disabled={disabled} onSelect={() => tab && void run({ action: "devtools", tabId: tab.id })}>Open DevTools</DropdownMenuItem>}
-      <DropdownMenuSeparator />
-      {bot ? null : <><DropdownMenuItem disabled={disabled || Boolean(tab?.error)} onPointerDown={(event) => { captureShiftRef.current = event.shiftKey; }} onKeyDown={(event) => { captureShiftRef.current = event.shiftKey; }} onSelect={() => { void onCapture(captureShiftRef.current); captureShiftRef.current = false; }}><Camera />{tab?.recording ? "Stop recording" : "Capture screenshot"}<span className="ml-auto text-mini opacity-70">⇧ record</span></DropdownMenuItem>
-      <DropdownMenuItem disabled={disabled || Boolean(tab?.error)} onSelect={() => void onCapture(true)}>{tab?.recording ? "Stop recording" : "Record browser"}</DropdownMenuItem>
-      <DropdownMenuItem disabled={disabled} onSelect={() => tab && void run({ action: "float", tabId: tab.id, floating: !tab.floating }).then((result) => { if (result && tab.floating) onDock?.(); })}><PictureInPicture2 />{tab?.floating ? "Return to Environment" : "Float browser over chat"}</DropdownMenuItem>
-      <DropdownMenuItem disabled={disabled} onSelect={() => tab && void run({ action: "picture_in_picture", tabId: tab.id, enabled: !tab.pictureInPicture })}>{tab?.pictureInPicture ? "Close separate preview window" : "Open separate preview window"}</DropdownMenuItem></>}
-      <DropdownMenuItem disabled={disabled} onSelect={() => tab && void run({ action: "viewport", tabId: tab.id, viewport: { ...tab.viewport, mode: tab.viewport.mode === "fill" ? "responsive" : "fill" } })}>{tab?.viewport.mode === "responsive" ? "Hide device toolbar" : "Show device toolbar"}</DropdownMenuItem>
-      <DropdownMenuSeparator />
-      <DropdownMenuLabel>Appearance</DropdownMenuLabel>
-      {(["system", "light", "dark"] as const).map((appearance) => <DropdownMenuCheckboxItem key={appearance} checked={tab?.appearance === appearance} disabled={disabled} onCheckedChange={() => tab && void run({ action: "appearance", tabId: tab.id, appearance })}>{appearance[0].toUpperCase() + appearance.slice(1)}</DropdownMenuCheckboxItem>)}
-      <DropdownMenuSeparator />
-      <div className="browser-zoom-row"><span>Zoom</span><Button variant="transparent" size="small" iconOnly disabled={disabled || (tab?.zoom ?? 1) <= .25} aria-label="Zoom out" onClick={() => tab && void run({ action: "zoom", tabId: tab.id, zoom: [...ZOOM_STEPS].reverse().find((value) => value < tab.zoom - .001) ?? .25 })}><Minus /></Button><button type="button" className="browser-zoom-reset" disabled={disabled} aria-label="Reset zoom" onClick={() => tab && void run({ action: "zoom", tabId: tab.id, zoom: 1 })}>{Math.round((tab?.zoom ?? 1) * 100)}%</button><Button variant="transparent" size="small" iconOnly disabled={disabled || (tab?.zoom ?? 1) >= 5} aria-label="Zoom in" onClick={() => tab && void run({ action: "zoom", tabId: tab.id, zoom: ZOOM_STEPS.find((value) => value > tab.zoom + .001) ?? 5 })}><Plus /></Button></div>
-      {bot ? null : <><DropdownMenuSeparator />
-      <DropdownMenuLabel>Profile: {state?.profiles.find((profile) => profile.id === profileId)?.name ?? "Default"}</DropdownMenuLabel>
-      <DropdownMenuItem onSelect={() => void run({ action: "clear_cookies", profileId })}>Clear cookies</DropdownMenuItem>
-      <DropdownMenuItem onSelect={() => void run({ action: "clear_cache", profileId })}>Clear cache</DropdownMenuItem>
-      <DropdownMenuSeparator /><DropdownMenuItem onSelect={onSettings}><Settings2 />Browser settings…</DropdownMenuItem></>}
-    </DropdownMenuContent>
-  </DropdownMenu>;
+function BrowserMoreMenu({ scope, bot, tab, state, run, onCapture, onSettings, onDock }: {
+  scope: string; bot: boolean; tab: BrowserTab | null; state: BrowserState | null; run: RunCommand;
+  onCapture: (record: boolean) => Promise<void>; onSettings: () => void; onDock?: () => void;
+}) {
+  const pageItem = (label: string, select: (page: BrowserTab) => void): BrowserMenuOption => ({
+    label, disabled: !tab?.url, select: () => { if (tab) select(tab); },
+  });
+  const options: BrowserMenuOption[] = [
+    pageItem("Open in system browser", page => void run({ action: "open_external", tabId: page.id })),
+    pageItem("Hard reload", page => void run({ action: "reload", tabId: page.id, ignoreCache: true })),
+  ];
+  if (!bot) {
+    options.push(pageItem("Open DevTools", page => void run({ action: "devtools", tabId: page.id })), null);
+    const canCapture = Boolean(tab?.url && !tab.error && !tab.crashed);
+    if (!tab?.recording) options.push({ label: "Capture screenshot (⇧ to record)", disabled: !canCapture, select: shift => void onCapture(shift) });
+    options.push(
+      { label: tab?.recording ? "Stop recording" : "Record browser", disabled: !tab?.recording && !canCapture, select: () => void onCapture(true) },
+      pageItem(tab?.floating ? "Return to Environment" : "Float browser over chat", async page => {
+        const result = await run({ action: "float", tabId: page.id, floating: !page.floating });
+        if (result && page.floating) onDock?.();
+      }),
+      pageItem(tab?.pictureInPicture ? "Close separate preview window" : "Open separate preview window",
+        page => void run({ action: "picture_in_picture", tabId: page.id, enabled: !page.pictureInPicture })),
+    );
+  }
+  options.push(pageItem(tab?.viewport.mode === "responsive" ? "Hide device toolbar" : "Show device toolbar",
+    page => void run({ action: "viewport", tabId: page.id, viewport: { ...page.viewport, mode: page.viewport.mode === "fill" ? "responsive" : "fill" } })),
+    null, { label: "Appearance" });
+  for (const appearance of ["system", "light", "dark"] as const) {
+    options.push({ label: appearance[0].toUpperCase() + appearance.slice(1), checked: tab?.appearance === appearance,
+      disabled: !tab?.url, select: () => tab && void run({ action: "appearance", tabId: tab.id, appearance }) });
+  }
+  const zoom = tab?.zoom ?? 1;
+  const zoomItem = (label: string, value?: number): BrowserMenuOption => ({
+    label, disabled: !tab?.url || value === undefined, select: () => { if (tab && value !== undefined) void run({ action: "zoom", tabId: tab.id, zoom: value }); },
+  });
+  options.push(null, { label: `Zoom · ${Math.round(zoom * 100)}%` },
+    zoomItem("Zoom out", [...ZOOM_STEPS].reverse().find(step => step < zoom - .001)), zoomItem("Reset zoom", 1),
+    zoomItem("Zoom in", ZOOM_STEPS.find(step => step > zoom + .001)));
+  if (!bot) {
+    const profileId = tab?.profileId ?? state?.defaults.profileId ?? "default";
+    options.push(null, { label: `Profile: ${state?.profiles.find(profile => profile.id === profileId)?.name ?? "Default"}` },
+      { label: "Clear cookies", select: () => void run({ action: "clear_cookies", profileId }) },
+      { label: "Clear cache", select: () => void run({ action: "clear_cache", profileId }) },
+      null, { label: "Browser settings…", select: onSettings });
+  }
+  return <BrowserMenuButton scope={scope} iconOnly aria-label="Browser menu" title="Browser menu" options={options}><MoreVertical /></BrowserMenuButton>;
 }
 
 export function BrowserDeviceToolbar({ tab, run }: { tab: BrowserTab; run: RunCommand }) {

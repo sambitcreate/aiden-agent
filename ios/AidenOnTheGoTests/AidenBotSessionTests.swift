@@ -122,6 +122,9 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
     private var _uploads: [AidenAttachmentUpload] = []
     private var _uploadFailures: Set<Int> = []
     private var _removedAttachmentIds: [String] = []
+    private var _lastRemoveTaskWasCancelled: Bool?
+    var ignoreUploadCancellation = false
+    var lastRemoveTaskWasCancelled: Bool? { locked { _lastRemoveTaskWasCancelled } }
     private var _streamErrors: [Error] = []
     private var _sendErrors: [Error] = []
     private var _keyErrors: [UUID: Error] = [:]
@@ -277,7 +280,9 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
             return (_uploads.count - 1, _uploadFailures.contains(_uploads.count - 1))
         }
         await uploadGate.pass()
-        try Task.checkCancellation()
+        if !ignoreUploadCancellation {
+            try Task.checkCancellation()
+        }
         if fails { throw URLError(.networkConnectionLost) }
         let (name, mimeType, kind, size): (String, String, String, Int) = switch upload {
         case let .image(name, mimeType, data): (name, mimeType, "image", data.count)
@@ -291,7 +296,11 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
     }
 
     func removeBotAttachment(botId: String, attachmentId: String) async throws {
-        locked { _removedAttachmentIds.append(attachmentId) }
+        let wasCancelled = Task.isCancelled
+        locked {
+            _lastRemoveTaskWasCancelled = wasCancelled
+            _removedAttachmentIds.append(attachmentId)
+        }
     }
 
     func resumeBotSession(botId: String, idempotencyKey: UUID) async throws -> AidenBotSessionStateView {
@@ -1392,7 +1401,14 @@ final class AidenBotSessionTests: XCTestCase {
         ]]) { $1 }))
         let memoryUpdate: [String: Any] = ["type": "memory_update", "id": "mu1", "createdAt": "2026-08-19T15:02:00.000Z"]
         XCTAssertTrue(decodes(AidenBotSession.self, base.merging(["entries": [memoryUpdate]]) { $1 }))
-        rejectsEntry("memory update extra key", memoryUpdate.merging(["text": "Prefers tea"]) { $1 })
+        rejectsEntry("memory update extra key", memoryUpdate.merging(["note": "Prefers tea"]) { $1 })
+        // Revision 71 (`bot:memory-text`): the saved text, bounded like one memory entry.
+        XCTAssertTrue(decodes(AidenBotSession.self, base.merging(["entries": [
+            memoryUpdate.merging(["text": String(repeating: "é", count: 500)]) { $1 },
+        ]]) { $1 }))
+        rejectsEntry("memory update text over one entry", memoryUpdate.merging(["text": String(repeating: "a", count: 501)]) { $1 })
+        rejectsEntry("empty memory update text", memoryUpdate.merging(["text": ""]) { $1 })
+        rejectsEntry("memory update text type", memoryUpdate.merging(["text": 7]) { $1 })
         rejectsEntry("memory update id grammar", memoryUpdate.merging(["id": "mu 1"]) { $1 })
         let card: [String: Any] = [
             "type": "connect_card", "id": "c1", "pluginId": "gmail", "name": "Gmail",
@@ -1589,7 +1605,7 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertEqual(decoded.kind, .unknownEntry(type: "poll_card"))
         XCTAssertEqual(decoded.wireType, "entry")
         var malformedKnown = frame
-        malformedKnown["payload"] = ["entry": ["type": "memory_update", "id": "x1", "text": "secret"]]
+        malformedKnown["payload"] = ["entry": ["type": "memory_update", "id": "x1", "note": "secret"]]
         XCTAssertFalse(decodes(AidenBotSessionEvent.self, malformedKnown), "known types still fail closed")
 
         let transport = FakeBotSessionTransport()
@@ -1616,7 +1632,65 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertEqual(rows.map(\.id), ["m1", "u1", "m2", "u3"])
         XCTAssertEqual(rows[1], .memoryUpdated(id: "u1"))
         XCTAssertEqual(rows[3], .memoryUpdated(id: "u3"))
-        XCTAssertEqual(AidenBotSessionCopy.memoryUpdated, "Memory updated")
+    }
+
+    /// Revision 71 (`bot:memory-text`): the line says what was saved, each
+    /// collapsed update's fact once and in order; without text (an older Mac)
+    /// it stays the plain "Saved to memory".
+    func testMemoryCaptionSaysWhatWasSavedWhenTheMacSends() throws {
+        let entries: [AidenBotSessionEntry] = [
+            message("m1", .user, "No mushrooms, and I eat early"),
+            .memoryUpdate(id: "u1", createdAt: nil, text: "No mushrooms"),
+            .memoryUpdate(id: "u2", createdAt: nil, text: "  "),
+            .memoryUpdate(id: "u3", createdAt: nil, text: "Dinner at 6"),
+            .memoryUpdate(id: "u4", createdAt: nil, text: "No mushrooms"),
+            message("m2", .assistant, "Noted."),
+            .memoryUpdate(id: "u5", createdAt: nil),
+        ]
+        let rows = AidenBotTranscriptRow.rows(for: entries)
+        XCTAssertEqual(rows.map(\.id), ["m1", "u1", "m2", "u5"])
+        guard case let .memoryUpdated(_, texts) = rows[1] else { return XCTFail("\(rows[1])") }
+        XCTAssertEqual(AidenBotTranscriptRow.memoryLine(texts), "Saved to memory: No mushrooms, Dinner at 6")
+        guard case let .memoryUpdated(_, olderTexts) = rows[3] else { return XCTFail("\(rows[3])") }
+        XCTAssertEqual(AidenBotTranscriptRow.memoryLine(olderTexts), "Saved to memory")
+
+        // A text-less update first still lets a later one in the run name its fact.
+        let late = AidenBotTranscriptRow.rows(for: [
+            .memoryUpdate(id: "a", createdAt: nil),
+            .memoryUpdate(id: "b", createdAt: nil, text: "Walks at noon"),
+        ])
+        XCTAssertEqual(late, [.memoryUpdated(id: "a", texts: ["Walks at noon"])])
+    }
+
+    private func dated(_ id: String, _ raw: String) -> AidenBotSessionEntry {
+        .message(AidenBotSessionMessage(
+            id: id, role: .assistant, text: "Hi", createdAt: AidenRemoteTimestamp(rawValue: raw), label: nil, interrupted: false
+        ))
+    }
+
+    /// The chat names its start only while the transcript reaches back to it:
+    /// not when the Mac says older messages exist, and not once the rolling
+    /// window drops the first message.
+    func testConversationStartIsHiddenOnceOlderMessagesAreOutOfView() async throws {
+        let first = "2026-11-27T17:41:00.000Z"
+        let fresh = await loadedModel(FakeBotSessionTransport(), try session(seq: 0, entries: [dated("m0", first)]))
+        XCTAssertEqual(fresh.conversationStartedAt, AidenRemoteTimestamp(rawValue: first)?.date)
+
+        let older = AidenBotSession(
+            botId: botID, epoch: "epoch_a", seq: 0, stateView: try AidenBotSessionStateView(state: .idle, blocked: nil),
+            partial: nil, entries: [dated("m40", first)], hasOlder: true
+        )
+        let windowed = await loadedModel(FakeBotSessionTransport(), older)
+        XCTAssertEqual(windowed.entries.map(\.id), ["m40"])
+        XCTAssertNil(windowed.conversationStartedAt, "the Mac holds earlier messages")
+
+        let full = [dated("m0", first)] + (1..<AidenBotSessionWire.maxEntries).map { dated("m\($0)", "2026-11-27T18:00:00.000Z") }
+        let model = await loadedModel(FakeBotSessionTransport(), try session(seq: 0, entries: full))
+        XCTAssertEqual(model.conversationStartedAt, AidenRemoteTimestamp(rawValue: first)?.date)
+        let outcome = await model.apply(event(seq: 1, .entry(dated("next", "2026-11-27T19:00:00.000Z"))))
+        XCTAssertEqual(outcome, .applied)
+        XCTAssertFalse(model.entries.contains { $0.id == "m0" }, "the window dropped the first message")
+        XCTAssertNil(model.conversationStartedAt)
     }
 
     func testAcceptingAProposalShowsTheSettledCardFromTheResponse() async throws {
@@ -1631,7 +1705,11 @@ final class AidenBotSessionTests: XCTestCase {
         let card = try XCTUnwrap(card(model.entries.last))
         XCTAssertEqual(card.status, .accepted)
         XCTAssertEqual(card.routineId, "task_9")
-        XCTAssertEqual(AidenBotSessionCopy.proposalAdded(label: card.label), "Added ✓ · Every day at 9:00 AM")
+        XCTAssertEqual(
+            AidenBotRoutineProposalPresentation(card, canRespond: true),
+            .receipt(symbol: "calendar.badge.checkmark", text: "Daily check-in turned on · Every day at 9:00 AM"),
+            "the answered card becomes a receipt line naming the routine and when it runs"
+        )
         XCTAssertTrue(model.respondingProposals.isEmpty)
         let again = await model.respondToProposal(proposalID, decision: .accept)
         XCTAssertFalse(again, "a settled card has no actions")
@@ -1772,6 +1850,38 @@ final class AidenBotSessionQuestionTests: XCTestCase {
         XCTAssertEqual(transport.answers.count, 3)
         XCTAssertEqual(transport.answers[0].key, transport.answers[1].key, "the same answer replays under one key")
         XCTAssertNotEqual(transport.answers[1].key, transport.answers[2].key, "another answer is another request")
+        XCTAssertNil(model.question)
+    }
+
+    func testReplayed409InternalErrorAfterLostQuestionAnswerReleasesSettledKeyForFreshAttempt() async throws {
+        func serverError(_ status: Int, _ code: String) throws -> AidenRemoteClientError {
+            let body = try AidenRemoteJSONDecoder.decode(
+                AidenRemoteErrorEnvelope.Body.self,
+                from: Data(#"{"code":"\#(code)","message":"This Bot request cannot be safely repeated.","requestId":"req_question_replay","retryable":false}"#.utf8)
+            )
+            return .server(statusCode: status, body: body)
+        }
+
+        let transport = QuestionTransport(snapshot: try session(question: questionJSON))
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        await model.load()
+        let blue = AidenQuestionRespondRequest(cancelled: false, answers: [.option(questionIndex: 0, answer: "Blue")])
+
+        transport.nextAnswerError = URLError(.networkConnectionLost)
+        await model.answerQuestion(blue)
+        transport.nextAnswerError = try serverError(409, "idempotency_in_flight")
+        await model.answerQuestion(blue)
+        transport.nextAnswerError = AidenRemoteClientError.unexpectedStatus(409)
+        await model.answerQuestion(blue)
+        transport.nextAnswerError = try serverError(409, "internal_error")
+        await model.answerQuestion(blue)
+        await model.answerQuestion(blue)
+
+        XCTAssertEqual(transport.answers.count, 5)
+        XCTAssertEqual(transport.answers[0].key, transport.answers[1].key, "Lost response retains key")
+        XCTAssertEqual(transport.answers[1].key, transport.answers[2].key, "409 idempotency_in_flight retains key")
+        XCTAssertEqual(transport.answers[2].key, transport.answers[3].key, "Undecodable 409 retains key")
+        XCTAssertNotEqual(transport.answers[3].key, transport.answers[4].key, "Decoded replayed 409 internal_error releases settled key so fresh attempt mints a new key")
         XCTAssertNil(model.question)
     }
 
@@ -2376,6 +2486,23 @@ final class AidenBotSessionActivityTests: XCTestCase {
             guard Date() < deadline else { return XCTFail("Timed out waiting for \(what)") }
             try await Task.sleep(for: .milliseconds(20))
         }
+    }
+
+    /// A step that waits on the person before its card loads still reads as
+    /// waiting in the chat title: amber, with no typing dots.
+    func testAWaitingStepWithNoCardWarnsInTheChatTitle() async throws {
+        let model = await loaded(FakeBotSessionTransport(), try running(AidenBotSessionActivity(phase: "reading", startedAt: started)))
+        XCTAssertEqual(
+            model.titleStatus(nowMs: started + 1_000, purpose: "Finds the signal", machine: nil),
+            AidenChatTitleStatus("Reading", tone: .accent, isActive: true)
+        )
+        _ = await model.apply(event(seq: 5, .activity(AidenBotSessionActivity(phase: "waiting", startedAt: started))))
+        XCTAssertNil(model.question)
+        XCTAssertNil(model.approval)
+        XCTAssertEqual(
+            model.titleStatus(nowMs: started + 1_000, purpose: "Finds the signal", machine: nil),
+            AidenChatTitleStatus("Waiting for you", tone: .warning)
+        )
     }
 
     // Test 1
@@ -3270,7 +3397,7 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         _ = await model.send("Plan my week.")
         try await stored(store, key, count: 1)
 
-        transport.failNextSend(with: try serverError(status: 403, code: "capability_denied"))
+        transport.failNextSend(with: try serverError(status: 401, code: "credential_revoked"))
         transport.queueSession(.success(try session(.idle, seq: 5)))
         await model.load()
         XCTAssertEqual(model.outgoing, [])
@@ -3339,6 +3466,55 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         _ = await model.apply(event(seq: 7, .activity(nil)))
         _ = await model.apply(event(seq: 8, .state(try AidenBotSessionStateView(state: .running))))
         XCTAssertEqual(model.statusLine(nowMs: started)?.display.word, "Getting ready", "the next turn never starts at Stopping")
+    }
+
+    /// The avatar sees a Stop even when the Stop and the turn's end land in one
+    /// update, so the header settles quietly instead of playing done.
+    func testAStoppedTurnsAvatarSettlesQuietlyEvenWhenTheEndLandsWithTheStop() async throws {
+        let transport = FakeBotSessionTransport()
+        let model = await loaded(transport, try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started)))
+        var settler = AidenBotAvatarStateSettler(signal: AidenBotAvatarSignal(model: model), at: 0)
+        XCTAssertEqual(settler.shown, .reading)
+        transport.queueStop(.success(try AidenBotSessionStateView(state: .running)))
+        await model.stop()
+        _ = await model.apply(event(seq: 5, .state(try AidenBotSessionStateView(state: .idle))))
+        _ = await model.apply(event(seq: 6, .activity(nil)))
+        // The settler hears of it only now, with the turn already over.
+        settler.receive(AidenBotAvatarSignal(model: model), at: 2)
+        XCTAssertEqual(settler.shown, .idle, "a stopped turn shows no done")
+        XCTAssertNil(settler.nextWake)
+
+        // The next turn is not stopped: it ends with done.
+        _ = await model.apply(event(seq: 7, .state(try AidenBotSessionStateView(state: .running))))
+        _ = await model.apply(event(seq: 8, .activity(AidenBotSessionActivity(phase: "reading", startedAt: started + 9_000))))
+        settler.receive(AidenBotAvatarSignal(model: model), at: 3)
+        settler.advance(to: 3.25)
+        XCTAssertEqual(settler.shown, .reading)
+        _ = await model.apply(event(seq: 9, .state(try AidenBotSessionStateView(state: .idle))))
+        _ = await model.apply(event(seq: 10, .activity(nil)))
+        settler.receive(AidenBotAvatarSignal(model: model), at: 5)
+        XCTAssertEqual(settler.shown, .done)
+    }
+
+    /// A queued turn that starts straight after a stopped one, with no idle
+    /// between them, is not stopped: it still ends with done.
+    func testAQueuedTurnAfterAStoppedOneWithNoIdleGapStillEndsWithDone() async throws {
+        let transport = FakeBotSessionTransport()
+        let model = await loaded(transport, try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started)))
+        var settler = AidenBotAvatarStateSettler(signal: AidenBotAvatarSignal(model: model), at: 0)
+        transport.queueStop(.success(try AidenBotSessionStateView(state: .running)))
+        await model.stop()
+        settler.receive(AidenBotAvatarSignal(model: model), at: 1)
+        // The queued follow-up replaces the run while the state stays running.
+        _ = await model.apply(event(seq: 5, .activity(AidenBotSessionActivity(phase: "editing", startedAt: started + 9_000))))
+        XCTAssertFalse(model.stopRequestedThisTurn)
+        settler.receive(AidenBotAvatarSignal(model: model), at: 2)
+        settler.advance(to: 2.25)
+        XCTAssertEqual(settler.shown, .editing)
+        _ = await model.apply(event(seq: 6, .state(try AidenBotSessionStateView(state: .idle))))
+        _ = await model.apply(event(seq: 7, .activity(nil)))
+        settler.receive(AidenBotAvatarSignal(model: model), at: 4)
+        XCTAssertEqual(settler.shown, .done, "the queued turn was never stopped")
     }
 
     func testAStopPressedAsANewRunStartsLeavesTheNewRunAlone() async throws {
@@ -3534,6 +3710,73 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         }
     }
 
+    /// F15: a refusal of this Bot chat while the pairing stands keeps what's unsent,
+    /// marked failed. Only a revoked credential (above) discards it.
+    func testACapabilityDeniedRefusalKeepsTheUnsentMessageAsFailed() async throws {
+        let key = AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID)
+        let (store, _) = temporaryStore()
+        let cache = AidenBotSessionCache()
+        let transport = FakeBotSessionTransport()
+        transport.queueSession(.success(try session(.idle)))
+        let model = model(transport, key: key, cache: cache, store: store)
+        await model.load()
+        transport.failNextSend(with: URLError(.networkConnectionLost))
+        _ = await model.send("Plan my week.")
+        try await stored(store, key, count: 1)
+
+        transport.failNextSend(with: try serverError(status: 403, code: "capability_denied"))
+        transport.queueSession(.success(try session(.idle, seq: 5)))
+        await model.load()
+        XCTAssertEqual(model.outgoing.map(\.text), ["Plan my week."])
+        XCTAssertEqual(model.outgoing.first?.status, .failed)
+        XCTAssertNotEqual(model.errorMessage, "That message wasn’t sent. Please try again.")
+        try await stored(store, key, count: 1)
+
+        // A refused feed and a refused refresh keep it too.
+        transport.queueStreamFailure(try serverError(status: 403, code: "capability_denied"))
+        let listener = Task { await model.listen() }
+        try await waitUntil({ transport.streamRequests >= 1 && model.isStreamDown }, what: "the refused feed")
+        listener.cancel()
+        await listener.value
+        transport.queueSession(.failure(try serverError(status: 403, code: "capability_denied")))
+        await model.load()
+        XCTAssertEqual(model.outgoing.map(\.text), ["Plan my week."])
+        XCTAssertNotNil(model.errorMessage, "the refusal is shown")
+        XCTAssertNotEqual(model.errorMessage, "That message wasn’t sent. Please try again.")
+        try await stored(store, key, count: 1)
+    }
+
+    func testOnlyARefusalTheMacSpelledOutSendsTryAgainOnANewKey() async throws {
+        // A decoded capability_denied answered this key without running it: Try again is new.
+        let refused = FakeBotSessionTransport()
+        let refusedModel = await loaded(refused, try session(.idle))
+        refused.failNextSend(with: try serverError(status: 403, code: "capability_denied"))
+        _ = await refusedModel.send("Plan my week.")
+        let failed = try XCTUnwrap(refusedModel.outgoing.first)
+        XCTAssertEqual(failed.status, .failed)
+        let retried = await refusedModel.retrySend(failed.id)
+        XCTAssertTrue(retried)
+        guard refused.sendKeys.count == 2 else { return XCTFail("Try again sends once: \(refused.sendKeys.count)") }
+        XCTAssertNotEqual(refused.sendKeys[1], refused.sendKeys[0], "the Mac settled the refused key")
+
+        // An unreadable 403 may not be the Mac's answer: the message stays and keeps its key.
+        let key = AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID)
+        let (store, _) = temporaryStore()
+        let unreadable = FakeBotSessionTransport()
+        unreadable.queueSession(.success(try session(.idle)))
+        let model = model(unreadable, key: key, store: store)
+        await model.load()
+        unreadable.failNextSend(with: AidenRemoteClientError.unexpectedStatus(403))
+        _ = await model.send("Plan my week.")
+        XCTAssertEqual(model.outgoing.map(\.text), ["Plan my week."])
+        XCTAssertEqual(model.look(of: try XCTUnwrap(model.outgoing.first)), .sending, "not Couldn't send")
+        try await stored(store, key, count: 1)
+        unreadable.queueSession(.success(try session(.idle, seq: 5)))
+        await model.load()
+        guard unreadable.sendKeys.count == 2 else { return XCTFail("the next load sends it again: \(unreadable.sendKeys.count)") }
+        XCTAssertEqual(unreadable.sendKeys[0], unreadable.sendKeys[1], "the same message, the same key")
+    }
+
     func testAStreamThatLosesAccessPurgesAndSaysSoWithoutTheRefreshOverwritingIt() async throws {
         let key = AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID)
         let (store, _) = temporaryStore()
@@ -3541,7 +3784,7 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         let model = model(transport, key: key, store: store)
         _ = await model.send("Plan my week.")
         try await stored(store, key, count: 1)
-        transport.queueStreamFailure(try serverError(status: 401, code: "authentication_required"))
+        transport.queueStreamFailure(try serverError(status: 401, code: "credential_revoked"))
         let listener = Task { await model.listen() }
         try await waitUntil({ model.outgoing.isEmpty }, what: "the purge")
         listener.cancel()
@@ -3549,8 +3792,8 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         XCTAssertEqual(model.errorMessage, "That message wasn’t sent. Please try again.")
         try await stored(store, key, count: 0)
 
-        transport.queueSession(.failure(try serverError(status: 401, code: "authentication_required")))
-        await model.load() // the refresh fails with 401 too: the notice stays
+        transport.queueSession(.failure(try serverError(status: 401, code: "credential_revoked")))
+        await model.load() // the refresh is refused as revoked too: the notice stays
         XCTAssertEqual(model.errorMessage, "That message wasn’t sent. Please try again.")
     }
 
@@ -3778,7 +4021,7 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         transport.failNextSend(with: URLError(.networkConnectionLost))
         _ = await closing?.send("Plan my week.")
         try await stored(store, other, count: 1)
-        transport.failNextSend(with: try serverError(status: 403, code: "capability_denied"))
+        transport.failNextSend(with: try serverError(status: 403, code: "credential_revoked"))
         transport.queueSession(.success(try session(.idle, seq: 5)))
         await closing?.load()
         closing = nil
@@ -4152,34 +4395,6 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         XCTAssertFalse(model.hasLoaded)
         XCTAssertNotNil(model.errorMessage)
         transport.sessionGate.releaseAll()
-    }
-}
-
-/// A working Bot's face follows the shared `glance` keyframes (docs/activity-marks.md).
-final class AidenBotFaceGlanceTests: XCTestCase {
-    /// R19: a working Bot always keeps a visible cue, and only a face that may move glances.
-    func testAWorkingBotAlwaysShowsACueAndOnlyAMovingFaceGlances() {
-        XCTAssertEqual(aidenBotWorkingCue(working: true, hasPhoto: false, motionAllowed: true), AidenBotWorkingCue(glances: true, badge: false))
-        XCTAssertEqual(
-            aidenBotWorkingCue(working: true, hasPhoto: false, motionAllowed: false),
-            AidenBotWorkingCue(glances: false, badge: true),
-            "under Reduce Motion or Low Power a face wears the still badge"
-        )
-        XCTAssertEqual(aidenBotWorkingCue(working: true, hasPhoto: true, motionAllowed: true), AidenBotWorkingCue(glances: false, badge: true))
-        XCTAssertEqual(aidenBotWorkingCue(working: true, hasPhoto: true, motionAllowed: false), AidenBotWorkingCue(glances: false, badge: true))
-        XCTAssertEqual(aidenBotWorkingCue(working: false, hasPhoto: false, motionAllowed: true), .none)
-        XCTAssertEqual(aidenBotWorkingCue(working: false, hasPhoto: true, motionAllowed: false), .none)
-    }
-
-    func testTheEyesLookLeftThenRightAndBlinkOnTheGlanceTimeline() {
-        XCTAssertEqual(aidenBotFaceGlancePose(at: 0), .still, "t = 0 is the still pose Reduce Motion shows")
-        // 1.28 s is 32% of the 4 s period: held at translateX −2.6 of 24.
-        XCTAssertEqual(aidenBotFaceGlancePose(at: 1.28).dx, -2.6 / 24, accuracy: 0.0005)
-        // 2.4 s is 60%: held at +2.6.
-        XCTAssertEqual(aidenBotFaceGlancePose(at: 2.4).dx, 2.6 / 24, accuracy: 0.0005)
-        // 3.6 s is 90%: the blink's lowest point.
-        XCTAssertEqual(aidenBotFaceGlancePose(at: 3.6).blink, 0.1, accuracy: 0.0005)
-        XCTAssertEqual(aidenBotFaceGlancePose(at: 4).dx, 0, accuracy: 0.0005, "the timeline loops")
     }
 }
 
@@ -4989,6 +5204,124 @@ final class AidenBotSessionAttachmentTests: XCTestCase {
         let failures = await model.attach([photo])
         XCTAssertEqual(failures, 1)
         XCTAssertTrue(transport.uploads.isEmpty)
+    }
+
+    func testStagedBotAttachmentsTrackPerItemProgressCancelAndPreviewHandoff() async throws {
+        let transport = FakeBotSessionTransport()
+        let model = try await loaded(transport)
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).image { ctx in
+            UIColor.systemTeal.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        }
+        let pngData = try XCTUnwrap(preview.pngData())
+
+        let firstStarted = expectation(description: "first staging upload started")
+        transport.uploadGate.hold()
+        defer { transport.uploadGate.releaseAll() }
+
+        let firstID = UUID()
+        let secondID = UUID()
+        let thirdID = UUID()
+
+        let firstItem = AidenAttachmentStageItem(
+            id: firstID,
+            kind: .image,
+            displayName: "first.png",
+            initialPreview: preview
+        ) { _, _ in
+            firstStarted.fulfill()
+            return .image(name: "first.png", mimeType: "image/png", data: pngData)
+        }
+        let secondItem = AidenAttachmentStageItem(
+            id: secondID,
+            kind: .file,
+            displayName: "skipped.txt"
+        ) { _, _ in
+            XCTFail("Cancelled queued item should not prepare")
+            return .text(name: "skipped.txt", mimeType: "text/plain", text: "nope")
+        }
+        let thirdItem = AidenAttachmentStageItem(
+            id: thirdID,
+            kind: .file,
+            displayName: "cancelled-inflight.txt"
+        ) { _, _ in
+            .text(name: "cancelled-inflight.txt", mimeType: "text/plain", text: "ok")
+        }
+
+        let attaching = try XCTUnwrap(model.stageAndAttach([firstItem, secondItem, thirdItem]))
+        // Synchronous insertion before any await (no race window after dismissing picker).
+        XCTAssertTrue(model.isAttaching)
+        XCTAssertEqual(model.stagingAttachments.map(\.id), [firstID, secondID, thirdID])
+        XCTAssertEqual(model.attachmentCapacity, 7)
+        XCTAssertFalse(model.canAttach)
+
+        await fulfillment(of: [firstStarted], timeout: 5)
+
+        let deadline = Date().addingTimeInterval(5)
+        while !transport.uploadGate.isHolding {
+            guard Date() < deadline else { return XCTFail("Timed out waiting for first upload gate") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        // Cancel the queued middle item before it starts.
+        model.cancelStagingAttachment(id: secondID)
+        XCTAssertEqual(model.stagingAttachments.map(\.id), [firstID, thirdID])
+
+        // Let the first upload finish; the third enters upload and pauses at the gate.
+        transport.uploadGate.release()
+        let secondDeadline = Date().addingTimeInterval(5)
+        while model.pendingAttachments.count < 1 || !transport.uploadGate.isHolding {
+            guard Date() < secondDeadline else { return XCTFail("Timed out waiting for third upload gate") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let stagedFirst = try XCTUnwrap(model.pendingAttachments.first)
+        XCTAssertNotNil(model.pendingAttachmentPreviewImage(stagedFirst.id), "preview hands off synchronously with zero flash")
+
+        // Cancel the third item while its upload response is in flight, then release the gate.
+        model.cancelStagingAttachment(id: thirdID)
+        transport.uploadGate.releaseAll()
+        let failures = await attaching.value
+
+        XCTAssertEqual(failures, 0, "user cancel is not an upload error")
+        XCTAssertEqual(model.pendingAttachments.map(\.name), ["first.png"])
+        XCTAssertTrue(model.stagingAttachments.isEmpty)
+        XCTAssertEqual(transport.uploads.count, 2, "cancelled queued middle item never left the phone")
+        XCTAssertTrue(transport.removedAttachmentIds.isEmpty, "in-flight cancel aborts cleanly and keeps already-staged photo")
+        XCTAssertTrue(model.canAttach)
+    }
+
+    func testBotStagedUploadCancelRacingServerAcceptanceDeletesInUncancelledTask() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.ignoreUploadCancellation = true
+        let model = try await loaded(transport)
+        transport.uploadGate.hold()
+        defer { transport.uploadGate.releaseAll() }
+
+        let task = try XCTUnwrap(model.stageAndAttach([
+            AidenAttachmentStageItem(kind: .file, displayName: "raced.txt") { _, _ in
+                .text(name: "raced.txt", mimeType: "text/plain", text: "ok")
+            },
+        ]))
+
+        let deadline = Date().addingTimeInterval(5)
+        while !transport.uploadGate.isHolding {
+            guard Date() < deadline else { return XCTFail("Timed out waiting for upload gate") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        model.cancelUploads()
+        transport.uploadGate.releaseAll()
+        _ = await task.value
+
+        let cleanupDeadline = Date().addingTimeInterval(2)
+        while transport.removedAttachmentIds.isEmpty, Date() < cleanupDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertTrue(model.pendingAttachments.isEmpty, "cancelled raced upload must not resurrect in pendingAttachments")
+        XCTAssertEqual(transport.removedAttachmentIds.count, 1, "server cleanup DELETE runs for raced acceptance")
+        XCTAssertEqual(transport.lastRemoveTaskWasCancelled, false, "server cleanup DELETE executes inside an uncancelled Task")
     }
 }
 
@@ -5895,7 +6228,7 @@ final class AidenBotAccessRequestsTests: XCTestCase {
     private func section() throws -> [String: Any] {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "contract", withExtension: "json"))
         let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        XCTAssertEqual(root["contractRevision"] as? Int, 61)
+        XCTAssertEqual(root["contractRevision"] as? Int, 72)
         return try XCTUnwrap(root["botAccessRequests"] as? [String: Any])
     }
     private func decode<T: Decodable>(_ type: T.Type, _ object: Any) throws -> T {
@@ -6200,6 +6533,32 @@ private struct AidenBotViewHostView: View {
     }
 }
 
+@MainActor
+@Observable
+private final class AidenBotFoldHost {
+    var besideList = false
+    var showsBot = true
+}
+
+/// A Bot's route, as the shell draws it: on its screen the shell keeps, and
+/// built again when the iPhone Duo opens or closes (`.id(besideList)`).
+private struct AidenBotFoldHostView: View {
+    let host: AidenBotFoldHost
+    let coordinator: AidenRemoteCoordinator
+    let screen: AidenChatScreens.BotScreen
+
+    var body: some View {
+        NavigationStack {
+            if host.showsBot {
+                AidenBotRouteView(coordinator: coordinator, screen: screen, initialSummary: nil)
+            } else {
+                Text("Bots")
+            }
+        }
+        .id(host.besideList)
+    }
+}
+
 /// A Bot screen another tab can cover. The tab switch ends its load, as a return
 /// from another area of the app does, while its state stays.
 private struct AidenBotTabHostView: View {
@@ -6443,7 +6802,7 @@ extension AidenBotSessionTests {
         XCTAssertTrue(taken)
         XCTAssertEqual(model.outgoing.map(\.text), ["Waits for the machine"])
         model.draft = "Not sent, not lost"
-        transport.queueSession(.failure(AidenRemoteClientError.unexpectedStatus(403)))
+        transport.queueSession(.failure(try serverError(status: 401, code: "credential_revoked", message: "Pair again.")))
 
         await model.load()
         await model.waitForDraftPersistence()
@@ -6706,6 +7065,157 @@ extension AidenBotSessionTests {
         defer { close(again) }
 
         await assertSettles({ returned.text == "Finish this later" }, timeout: 15)
+    }
+
+    /// The screen of a Bot route the shell keeps, on a machine that's started.
+    private func botFoldScreen(
+        _ coordinator: AidenRemoteCoordinator,
+        isOpen: @escaping @MainActor () -> Bool,
+        session: AidenComposerSession? = nil
+    ) async throws -> AidenChatScreens.BotScreen {
+        await coordinator.start()
+        await AidenChatDraftStore.shared.purge(instanceId: "studio")
+        addTeardownBlock { await AidenChatDraftStore.shared.purge(instanceId: "studio") }
+        let studio = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
+        let id = AidenHostObjectID(instanceId: "studio", deviceId: studio.installation.deviceId, objectId: Self.demoBot)
+        return AidenChatScreens.BotScreen(
+            route: AidenBotRouteModel(id: id),
+            chat: AidenChatScreen(isOpen: isOpen),
+            session: AidenBotSessionScreenParts(composerSession: session ?? AidenComposerSession())
+        )
+    }
+
+    /// Opening or closing an iPhone Duo builds a Bot's durable chat again. The
+    /// new screen takes over the conversation the old one had: its feed keeps
+    /// running, so the machine isn't asked for the session again, and the
+    /// draft, the staged photo and a recording under way all stay. Leaving
+    /// the chat for real still ends the feed and the recording.
+    func testAFoldKeepsADurableBotChatGoing() async throws {
+        var studio = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")
+        studio.serverFeatures.append(AidenBotHostFeature.attachments)
+        let (coordinator, responder) = demoCoordinator(studio)
+        let staged = try JSONSerialization.data(withJSONObject: [
+            "id": "att_" + String(repeating: "b", count: 43), "name": "receipt.png", "mimeType": "image/png",
+            "kind": "image", "size": 4, "expiresAt": "2099-01-01T00:00:00.000Z",
+        ])
+        responder.reply(instanceId: "studio", method: "POST", path: "/bots/\(Self.demoBot)/attachments", status: 201, json: staged)
+        let voice = AidenComposerFakeVoice()
+        let session = AidenComposerSession(voice: voice)
+        var open = true
+        let screen = try await botFoldScreen(coordinator, isOpen: { open }, session: session)
+        let host = AidenBotFoldHost()
+        let window = try await show(AidenBotFoldHostView(host: host, coordinator: coordinator, screen: screen))
+        defer { close(window) }
+        await assertSettles({ self.model(of: session)?.hasLoaded == true }, "The Bot never loaded", timeout: 15)
+        let model = try XCTUnwrap(model(of: session))
+        session.text = "Plan my week"
+        let failures = await model.attach([{ .image(name: "receipt.png", mimeType: "image/png", data: Data([0x89, 0x50, 0x4e, 0x47])) }])
+        XCTAssertEqual(failures, 0)
+        await session.toggleVoice()
+        XCTAssertTrue(voice.isListening)
+        func sessionLoads() -> Int {
+            responder.requests(instanceId: "studio").filter { $0 == "GET /bots/\(Self.demoBot)/session" }.count
+        }
+        let loads = sessionLoads()
+
+        screen.chat.rebuilding()
+        host.besideList = true
+        await assertSettles({ screen.chat.isShowing && !screen.chat.isRebuilding }, "The new screen never appeared")
+        await settle()
+
+        XCTAssertTrue(self.model(of: session) === model, "A new conversation took over the composer")
+        XCTAssertEqual(sessionLoads(), loads, "The rebuilt screen asked for the session again")
+        XCTAssertEqual(session.text, "Plan my week")
+        XCTAssertEqual(model.pendingAttachments.map(\.name), ["receipt.png"])
+        XCTAssertTrue(voice.isListening, "The fold ended the recording")
+        XCTAssertEqual(voice.discards, 0)
+        XCTAssertTrue(screen.session.model === model, "The fold ended the feed")
+
+        open = false
+        host.showsBot = false
+        await assertSettles({ !voice.isListening }, "Leaving the chat left the recording running")
+        XCTAssertEqual(voice.discards, 1)
+        XCTAssertNil(screen.session.model, "Leaving the chat left its feed running")
+    }
+
+    /// A Bot on a machine from before durable sessions opens its newest chat.
+    /// Opening or closing an iPhone Duo builds that chat's screen again, on
+    /// the parts it had: the same chat, draft and staged attachment, and the
+    /// Bot isn't looked up again from scratch.
+    func testAFoldKeepsALegacyBotChatsScreen() async throws {
+        var older = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")
+        older.serverFeatures.removeAll { $0 == "bot-durable-session-v1" }
+        let (coordinator, responder) = demoCoordinator(older)
+        let chat = try JSONSerialization.data(withJSONObject: [
+            "id": "chat_bot_scout", "workspaceId": "workspace_app", "botId": Self.demoBot, "title": "Scout",
+            "createdAt": "2026-11-05T09:00:00.000Z", "updatedAt": "2026-11-05T09:00:01.000Z", "revision": "r1",
+            "messages": [[
+                "id": "m1", "role": "assistant", "text": "Flagged the flaky upload test again this week",
+                "createdAt": "2026-11-05T09:00:00.000Z",
+            ]],
+        ])
+        responder.reply(instanceId: "studio", path: "/chats/chat_bot_scout", status: 200, json: chat)
+        let screen = try await botFoldScreen(coordinator, isOpen: { true })
+        let host = AidenBotFoldHost()
+        let window = try await show(AidenBotFoldHostView(host: host, coordinator: coordinator, screen: screen))
+        defer { close(window) }
+        await assertSettles({ screen.chat.parts != nil && screen.chat.isShowing }, "The Bot's chat never opened", timeout: 15)
+        let parts = try XCTUnwrap(screen.chat.parts)
+        XCTAssertEqual(parts.model.chat.id, "chat_bot_scout")
+        parts.composerSession.text = "Ask about the upload test"
+        parts.model.pendingAttachments = [AidenDemoStagedAttachment.reference]
+        func conversationLookups() -> Int {
+            responder.requests(instanceId: "studio").filter { $0 == "GET /bot-conversations" }.count
+        }
+        let lookups = conversationLookups()
+
+        screen.chat.rebuilding()
+        host.besideList = true
+        await assertSettles({ screen.chat.isShowing && !screen.chat.isRebuilding }, "The new screen never appeared")
+        await settle()
+
+        XCTAssertTrue(screen.chat.parts === parts, "The rebuilt chat made new parts")
+        XCTAssertEqual(conversationLookups(), lookups, "The rebuilt route looked the Bot's chat up again")
+        XCTAssertEqual(parts.composerSession.text, "Ask about the upload test")
+        XCTAssertTrue(parts.composerSession.holdsAttachments)
+        guard case .chat(let shown, _) = screen.route.state else { return XCTFail("\(screen.route.state)") }
+        XCTAssertEqual(shown.id, "chat_bot_scout")
+    }
+
+    /// A feed ends by itself once its machine's pairing is gone, and its
+    /// conversation is released. A rebuilt screen then finds nothing running
+    /// to take over, so it opens a new conversation and feed of its own.
+    func testABotChatWhoseFeedEndedOpensAFreshOneOnTheNextBuild() async throws {
+        var live = true
+        let parts = AidenBotSessionScreenParts()
+        let ended = draftModel(drafts: temporaryDrafts(), isOwnerLive: { live })
+        let feed = parts.run(ended, for: "studio|0")
+        XCTAssertTrue(parts.runningModel(for: "studio|0") === ended)
+
+        live = false
+        await feed.value
+
+        XCTAssertNil(parts.runningModel(for: "studio|0"), "A rebuilt screen would take over a released conversation")
+        XCTAssertNil(parts.model)
+        let fresh = draftModel(drafts: temporaryDrafts())
+        let next = parts.run(fresh, for: "studio|0")
+        defer { parts.stop() }
+        XCTAssertTrue(parts.runningModel(for: "studio|0") === fresh)
+        XCTAssertNotNil(next)
+    }
+
+    /// A feed another start replaced finishes after the new one opened. It
+    /// leaves the new feed's conversation running.
+    func testAReplacedBotFeedFinishingLateLeavesTheNewFeedRunning() async throws {
+        let parts = AidenBotSessionScreenParts()
+        let first = parts.run(draftModel(drafts: temporaryDrafts()), for: "studio|0")
+        let second = draftModel(drafts: temporaryDrafts())
+        parts.run(second, for: "studio|1")
+        defer { parts.stop() }
+
+        await first.value
+
+        XCTAssertTrue(parts.runningModel(for: "studio|1") === second)
     }
 
     /// A machine that revokes this phone while its Bot chat is open keeps its

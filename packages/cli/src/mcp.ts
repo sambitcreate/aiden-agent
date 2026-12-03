@@ -1,4 +1,4 @@
-import { validateMcpServerMetadata } from "../../../renderer/shared/mcp-oauth-config.js";
+import { parseMcpOAuthEndpointUrl, validateMcpServerMetadata } from "../../../renderer/shared/mcp-oauth-config.js";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { isMcpFieldSecretMarker, MCP_FIELD_SECRET_PREFIX } from "../../../renderer/shared/mcp-field-secrets.js";
 import { mcpServerOffersTools, mcpToolsOfferedToModel } from "../../../renderer/shared/mcp-exposure.js";
@@ -15,6 +15,7 @@ import { mcpOAuthSignInState, parseMcpOAuthSession, type McpOAuthSession } from 
 import {
   authorizeMcpServerWithRuntime,
   createBackgroundMcpOAuthProvider,
+  McpOAuthRefreshUnavailableError,
   type McpOAuthAuthorizationResult,
   type McpOAuthRuntime,
   type McpOAuthSessionStore,
@@ -23,7 +24,7 @@ import type { McpClient } from "@earendil-works/pi-mcp";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { VERSION, type InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { McpServer } from "../../../main/services/types.js";
 import { MCP_PRESETS, getMcpPreset, serverFromPreset, assertMcpPresetServer } from "../../../main/services/mcp-presets.js";
@@ -36,7 +37,7 @@ import { tagMcpAgentTool } from "../../../main/services/mcp-agent-tool-descripto
 import { createComposioServiceAgentTool, isComposioServiceServer, projectComposioServiceInventory } from "../../../main/services/composio-service-tool.js";
 import { callMcpTool, createMcpToolCallGuard, createMcpToolInventoryCache, listMcpToolInventory, listMcpToolPage, readGuardedMcpInventory } from "../../../main/services/mcp-tool-inventory.js";
 import { JsonStore, readJson } from "./state.ts";
-import { insightCredentials } from "./credentials.ts";
+import { insightCredentials, withCredentialWriterLease } from "./credentials.ts";
 
 import { isRetiredMcpServerEntry, withoutRetiredMcpServers } from "../../../renderer/shared/mcp-retired-servers.js";
 import { migrateAidenMcpConfig } from "./mcp-config-migration.ts";
@@ -222,17 +223,6 @@ export async function mcpCredentialSignature(agentDir: string, server: McpServer
   return createHash("sha256").update(JSON.stringify({ connection: mcpAuthorityConnectionSnapshot(server), oauth })).digest("hex");
 }
 
-/** Values a delegated MCP operation must never echo: header values, OAuth tokens, and client secrets. */
-export async function mcpCredentialSecrets(agentDir: string, server: McpServer): Promise<string[]> {
-  const values: unknown[] = [...Object.values(server.headers ?? {})];
-  if (server.oauth) {
-    const session = await readOAuthSession(agentDir, server).catch(() => ({}) as McpOAuthSession);
-    values.push(...Object.values(session.tokens ?? {}), ...Object.values(session.clientInformation ?? {}));
-    values.push(isMcpFieldSecretMarker(server.oauthClientSecret) ? (await withClientSecret(agentDir, server).catch(() => server)).oauthClientSecret : server.oauthClientSecret);
-  }
-  return values.filter((value): value is string => typeof value === "string" && value.length >= 4 && !isMcpFieldSecretMarker(value));
-}
-
 /** One gate per process: a sign-in supersedes background writers of the same server. */
 const oauthOperations = new McpOAuthOperationGate();
 const SIGN_IN_TIMEOUT_MS = 180_000;
@@ -273,7 +263,10 @@ function cliOAuthRuntime(agentDir: string, server: McpServer, options: { openBro
     store,
     gate: oauthOperations,
     status: noLiveStatus,
-    openBrowser: async (url) => { await (options.openBrowser ?? printSignInUrl)(url); },
+    openBrowser: async (url) => {
+      const checked = parseMcpOAuthEndpointUrl(url, server.url);
+      await (options.openBrowser ?? printSignInUrl)(checked);
+    },
     // Info and warnings repeat what the caller already returns or throws; errors
     // (a sign-in that could not be rolled back) have no other channel.
     log: { info() {}, warn() {}, error: (message, error) => { process.stderr.write(`aiden: MCP sign-in: ${message}${error ? ` (${errorText(error)})` : ""}\n`); } },
@@ -281,8 +274,24 @@ function cliOAuthRuntime(agentDir: string, server: McpServer, options: { openBro
     loopback: options.loopback ?? cliMcpOAuthLoopback(server),
     clientMetadataUrl: AIDEN_MCP_CLIENT_METADATA_URL,
     publish: (_serverId, operation) => operation(),
+    // One refresh of this grant at a time across `aiden` processes: a client
+    // that waited finds the rotated tokens the holder saved. The lease is per
+    // server and taken before the credential writer lease, never inside it.
+    withRefreshLock: async (_serverId, operation) => {
+      try {
+        return await withCredentialWriterLease(join(agentDir, "credentials", `${id}-refresh`), operation, REFRESH_LEASE_WAIT_MS);
+      } catch (error) {
+        if (error instanceof Error && error.message.startsWith("Another Aiden process owns")) {
+          throw new McpOAuthRefreshUnavailableError(new Error("another Aiden process is renewing this sign-in"));
+        }
+        throw error;
+      }
+    },
   };
 }
+
+/** How long a refresh waits for another process's refresh of the same sign-in. */
+const REFRESH_LEASE_WAIT_MS = 30_000;
 
 /**
  * `aiden mcp login <id>`: the desktop's attended sign-in (discovery, a
@@ -471,7 +480,7 @@ export function createCliMcpPool(agentDir: string, options: { child?: boolean } 
           ? createMcpStdioTransport({ command: server.command!, args: server.args ?? [], env: server.env ?? {}, stderr: "pipe" })
           : createMcpRemoteTransport({
             serviceUrl: server.url!, serviceHeaders: server.headers,
-            ...(options.child ? { fetch: createBoundedSubagentMcpFetch(), maximumBytes: MAX_SUBAGENT_MCP_RAW_RESPONSE_BYTES } : {}),
+            ...(options.child ? { wrapFetch: (send) => createBoundedSubagentMcpFetch(send), maximumBytes: MAX_SUBAGENT_MCP_RAW_RESPONSE_BYTES } : {}),
             // Stored tokens only: refreshes them, never registers or opens a browser.
             authProvider: server.oauth ? createBackgroundMcpOAuthProvider(cliOAuthRuntime(agentDir, server), resolved) : undefined,
             // A server that proved the session gone retires this connection; the next call reconnects.
@@ -554,7 +563,9 @@ export function createCliMcpPool(agentDir: string, options: { child?: boolean } 
         current.guard.assertCallable(tool.name);
         return executeMcpAgentTool(async () => {
           const result = await callMcpTool(current.client, { name: tool.name, arguments: input as Record<string, unknown> }, { signal, timeoutMs: 60_000, beforeSend: () => current.guard.assertCallable(tool.name) });
-          current.guard.validateResult(tool.name, result);
+          // Advisory, as on the desktop: the call already ran, so the model gets the result as received.
+          const diagnostic = current.guard.validateResult(tool.name, result, "advisory");
+          if (diagnostic !== undefined) process.stderr.write(`aiden: ${diagnostic}\n`);
           return result;
         });
       },

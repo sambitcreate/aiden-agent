@@ -245,6 +245,28 @@ test("the review can only add", async () => {
   }
 });
 
+test("while the Bot has routines, the review can't save a note that it can't schedule", async () => {
+  const script = scripted([
+    () =>
+      fauxAssistantMessage(
+        [fauxToolCall("bot_memory", { target: "memory", operations: [{ action: "add", content: "I cannot self-schedule; suggest a calendar nudge." }] })],
+        { stopReason: "toolUse" },
+      ),
+    nothing,
+  ]);
+  const asked: string[] = [];
+  const { harness, review, personTurns, userFile } = await setup(script.steps, { canSchedule: async (botId) => { asked.push(botId); return true; } });
+  try {
+    await personTurns(10);
+    assert.deepEqual(await review.runNow(BOT), { kind: "reviewed", added: 0, targets: [] });
+    assert.deepEqual(asked, [BOT]);
+    assert.match(JSON.stringify(script.reviewRequests[1]), /routines tool/u, "the refusal is shown to the model");
+    assert.throws(() => readFileSync(path.join(path.dirname(userFile), "MEMORY.md"), "utf8"), /ENOENT/u, "nothing was saved");
+  } finally {
+    await harness.close(ctx);
+  }
+});
+
 test("a failed review still writes a marker, so the next try waits another ten inputs", async () => {
   const script = scripted([
     () => {
@@ -476,6 +498,27 @@ test("a stranded Bot notice preserves person memory while later Bot inputs remai
       assert.deepEqual(history.filter(e => e.model?.[0]?.role === "user" || e.kind === "pi.assistant").map(e => ownership.get(e.id)), ["person", "person", "unattended", "unattended"]);
       assert.deepEqual(projectPersonTurns(history, ownership), {personInputs: 1, transcript: "[Person]: My name is Sam and I like tea\n\n[Bot]: answer"});
     }
+  } finally {
+    await harness.close(ctx);
+  }
+});
+
+test("only a review's last round skips the prompt cache, since every earlier round's prefix is resent", async () => {
+  const retention: Array<string | undefined> = [];
+  const step: FauxResponseStep = (context, options) => {
+    if (!isReviewRequest(context.messages)) return fauxAssistantMessage("ok");
+    retention.push(options?.cacheRetention);
+    return addFact(`Fact ${retention.length}.`)();
+  };
+  const { harness, review, personTurns, errors } = await setup(Array.from({ length: 60 }, () => step));
+  try {
+    await personTurns(10);
+    const result = await review.runNow(BOT);
+    assert.equal(result.kind, "reviewed");
+    assert.equal(retention.length, 3, "the review used every round it is allowed");
+    assert.equal(retention[retention.length - 1], "none", "nothing reads the last round again");
+    for (const earlier of retention.slice(0, -1)) assert.notEqual(earlier, "none", "the next round reads this round's prefix");
+    assert.deepEqual(errors, []);
   } finally {
     await harness.close(ctx);
   }

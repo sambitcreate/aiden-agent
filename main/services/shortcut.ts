@@ -68,6 +68,11 @@ export function initDictationShortcut(trigger: () => void): void {
   handlers.set("dictation.toggle", trigger);
 }
 
+/** Called once at startup with the callback that toggles the floating Quick Chat window. */
+export function initQuickChatShortcut(trigger: () => void): void {
+  handlers.set("quickChat.toggle", trigger);
+}
+
 /** Called once at startup with the callback that opens the in-window Aiden dock. */
 export function initAssistantShortcut(trigger: () => void): void {
   handlers.set("assistant.open", trigger);
@@ -83,12 +88,6 @@ export function initShortcutBindingsChanged(
 /** Whether a global dictation shortcut (or the Linux portal hold shortcut) is live. */
 export function isDictationShortcutActive(): boolean {
   return registered.has("dictation.toggle") || activeLinuxDictationHoldShortcut();
-}
-
-/** Whether the exact requested Aiden accelerator is currently registered. */
-export function isAssistantShortcutActive(accelerator?: string): boolean {
-  const active = registered.get("assistant.open")?.accelerator;
-  return accelerator ? active === accelerator : Boolean(active);
 }
 
 function canonicalKeybindings(settings: AppSettings) {
@@ -200,14 +199,6 @@ async function applyNow(settings: AppSettings): Promise<KeybindingSnapshot> {
   onBindingsChanged?.(canonicalSettings, !recordingSuspended);
   lastAppliedSettings = canonicalSettings;
   return shortcutSnapshot(canonicalSettings);
-}
-
-/**
- * Apply a proposed settings document without persisting it. Calls are
- * serialized so rapid recordings cannot interleave unregister/register work.
- */
-export function applyShortcutSettings(settings: AppSettings): Promise<KeybindingSnapshot> {
-  return transactions.run(() => applyNow(settings));
 }
 
 /** Temporarily release global accelerators while the recorder captures a chord. */

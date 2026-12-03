@@ -161,6 +161,28 @@ data class AidenAgentInterruptFixture(
     val response: AidenChatAgentRoster
 )
 
+/** Revision 65: stream recovery (`reason: "gap" | "reset"`) and legacy reason-less gap snapshot. */
+@Serializable
+data class AidenStreamRecoveryFixture(
+    val capability: AidenRemoteCapability,
+    val gapEvents: List<JsonObject>,
+    val legacyGapSnapshot: JsonObject,
+    val resetEvents: List<JsonObject>
+)
+
+/**
+ * Revision 70 (`chat:agent-slider`): a `GET /models` body carrying the slider, the turn a ready
+ * stop sends, and the chat it leaves. The models body and chat stay raw so tests decode them
+ * through the client, as the live routes are.
+ */
+@Serializable
+data class AidenAgentSliderFixture(
+    val capability: AidenRemoteCapability,
+    val models: JsonObject,
+    val turnRequest: AidenTurnStart,
+    val chat: JsonObject
+)
+
 @Serializable
 data class AidenRemoteContractFixture(
     val contractRevision: Int,
@@ -210,6 +232,8 @@ data class AidenRemoteContractFixture(
     val chatProgressEvents: List<AidenRemoteStreamEvent> = emptyList(),
     val streamInput: AidenStreamInputFixture? = null,
     val streamStatus: AidenStreamStatus? = null,
+    val streamRecovery: AidenStreamRecoveryFixture? = null,
+    val agentSlider: AidenAgentSliderFixture? = null,
     val question: AidenQuestionFixture? = null,
     /** Raw catalog wire object; tests decode it through the strict codec so
      * the shared fixture exercises the same bounds as the live route. */

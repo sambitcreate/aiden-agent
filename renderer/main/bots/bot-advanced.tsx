@@ -12,7 +12,7 @@
 
 import * as React from "react";
 import { ChevronRight, Link2, RotateCcw, Unlink } from "lucide-react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { BotAvatar } from "../../components/bot-avatar";
 import { MemoryCardIcon } from "../../components/memory-card-icon";
@@ -107,9 +107,13 @@ import { BotOpenWorkRow } from "./bot-open-work-page";
 import { BotPageSkeleton } from "./bot-page-shell";
 import { useBotPanelActions, type BotPanelSectionRequest } from "./bot-panel-context";
 import { BotPeerManagerDialog } from "./bot-peers";
+import { BotChatPlacesDialog, botChatPlacesKey, botChatPlacesSummary } from "./bot-chat-places";
 import { botRoutinesKey } from "./bot-routines";
 import { BotSpendingSection } from "./bot-spending-section";
 import { botMemoryCount, botMemoryCountLabel, useBotMemory } from "./use-bot-memory";
+import { useAppCapabilities } from "../../lib/app-capabilities";
+import { localComputerNoun } from "../../shared/computer-noun";
+import { isEscapeKey } from "../../lib/dismiss-key";
 
 /**
  * How much the Bot's model thinks. The choices are the levels the model picked
@@ -330,6 +334,7 @@ function AccessSection({
   const [picking, setPicking] = React.useState(false);
   const { on, off } = botToolsOf(catalog, draft);
   const full = draft.usesFullAccess;
+  const computer = localComputerNoun(useAppCapabilities().platform);
   return (
     <>
       <FieldSet
@@ -342,7 +347,7 @@ function AccessSection({
       >
         <Field
           description={full
-            ? "Everything Aiden can use on this Mac, including apps you connect later. Approvals and rules still apply."
+            ? `Everything Aiden can use on this ${computer}, including apps you connect later. Approvals and rules still apply.`
             : "Everything except the tools below. Apps you connect later start off for this Bot."}
         />
         {off.map((tool) => (
@@ -713,7 +718,7 @@ function IdentityHeader({
                 event.preventDefault();
                 finishEditing();
               }
-              if (event.key === "Escape") {
+              if (isEscapeKey(event)) {
                 event.preventDefault();
                 // Escape closes the edit only, never the panel.
                 event.stopPropagation();
@@ -806,8 +811,8 @@ function memorySummary(view: BotMemoryView | undefined): string | null {
 }
 
 /**
- * Permissions: the Bot's own check-ins, Bot messaging, its approved pairs, and
- * a link to the rules every Bot follows.
+ * Permissions: the Bot's own check-ins, Bot messaging, its approved pairs, the
+ * workspaces it may start chats in, and a link to the rules every Bot follows.
  * Bot messaging shows on only when the Bot both sends and receives; turning
  * it on turns both on.
  */
@@ -817,6 +822,8 @@ function PermissionsSection({ bot }: { bot: BotDefinition }) {
   const settings = useSettings();
   const [saving, setSaving] = React.useState<"wakeUps" | "messaging" | null>(null);
   const [pairsOpen, setPairsOpen] = React.useState(false);
+  const [chatPlacesOpen, setChatPlacesOpen] = React.useState(false);
+  const chatPlaces = useQuery({ queryKey: botChatPlacesKey(bot.id), queryFn: () => botsApi.chatPlaces(bot.id) });
   const messagingAllowed = botMessagingEnabled(settings.data);
   const save = async (key: "wakeUps" | "messaging", patch: Parameters<typeof updateBotIdentity>[2]) => {
     setSaving(key);
@@ -863,11 +870,17 @@ function PermissionsSection({ bot }: { bot: BotDefinition }) {
         onClick={() => setPairsOpen(true)}
       />
       <ChevronRow
+        label="Start chats in workspaces"
+        description={botChatPlacesSummary(chatPlaces.data)}
+        onClick={() => setChatPlacesOpen(true)}
+      />
+      <ChevronRow
         label="Approvals"
         description={`What ${bot.name} may do without asking, in Settings`}
         onClick={() => void navigate(settingsLocation("approvals"))}
       />
       {pairsOpen ? <BotPeerManagerDialog key={bot.id} botId={bot.id} botName={bot.name} onClose={() => setPairsOpen(false)} /> : null}
+      {chatPlacesOpen ? <BotChatPlacesDialog key={bot.id} botId={bot.id} botName={bot.name} onClose={() => setChatPlacesOpen(false)} /> : null}
     </FieldSet>
   );
 }

@@ -199,7 +199,7 @@ const storedTask = (patch: Partial<ScheduledTask>): ScheduledTask => ({
 });
 const scheduledSettings: ScheduledTaskSettings = {
   enabled: true, defaultMode: "llm", defaultPermission: "full", defaultMcpEnabled: true,
-  defaultNotify: true, defaultTimezone: "UTC",
+  defaultNotify: true, defaultTimezone: "UTC", keepAwakeWhileWorking: true, chatCheckBacks: true,
 };
 
 /** The detail panel's Edit button (the task row's menu has its own). */
@@ -213,7 +213,6 @@ async function mountView(tasks: ScheduledTask[], mcpList: () => unknown) {
     "schedule:list": () => tasks,
     "schedule:settings": () => scheduledSettings,
     "schedule:preview": () => [NOW + 60_000],
-    "schedule:runs": () => [],
     "settings:get": () => ({}),
     "providers:list": () => [],
     "workspaces:list": () => [],

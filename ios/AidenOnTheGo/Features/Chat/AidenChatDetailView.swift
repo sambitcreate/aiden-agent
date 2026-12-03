@@ -2,26 +2,6 @@ import Photos
 import SwiftUI
 import UniformTypeIdentifiers
 
-private struct AidenBotHeaderNameGlassModifier: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.aidenPalette) private var palette
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if reduceTransparency {
-            content.background(palette.raised, in: Capsule())
-        } else {
-            content.glassEffect(.regular.interactive(), in: Capsule())
-        }
-    }
-}
-
-private extension View {
-    func aidenBotHeaderNameGlass() -> some View {
-        modifier(AidenBotHeaderNameGlassModifier())
-    }
-}
-
 enum AidenChatAttachmentCoordinateSpace {
     static let name = "aiden-chat-attachment-coordinate-space"
 }
@@ -43,11 +23,233 @@ struct AidenChatHoldsAttachmentsKey: PreferenceKey {
     }
 }
 
+/// The reader's place in a transcript, kept across a rebuild of its views:
+/// the row they're reading and how far into it, and where the rows built
+/// now are, so a rebuilt screen can scroll back there.
+@MainActor
+class AidenTranscriptPlace {
+    /// Where the reader is while scrolled away from the latest; nil while
+    /// following the latest.
+    var readingPlace: AidenReadingPlace?
+    /// Where the rows built now are in the transcript's content
+    /// (`AidenTranscriptRowSpace`), and how tall the part the transcript
+    /// shows clear of the bars and the composer is: the reading place when a
+    /// scroll settles. A layout change alone never moves the reading place.
+    private(set) var rowFrames: [String: CGRect] = [:]
+    var visibleHeight: CGFloat = 0
+    /// Which screen's rows each frame came from (`setRowFrame`).
+    private var rowFrameScreens: [String: UUID] = [:]
+    /// The screen that appeared most recently, and the ones it replaced.
+    private var shownScreen: UUID?
+    private var replacedScreens: Set<UUID> = []
+
+    /// A row's frame as the screen `screen` built it, or nil as that row
+    /// leaves. A fold builds the new screen's rows before the old screen's
+    /// leave, so a leaving row only takes back a frame its own screen gave:
+    /// the frames are in the content's space and don't move with scrolling,
+    /// so a row the new screen already measured wouldn't report again.
+    /// Returns true when the row the reading place is in took a new height:
+    /// the anchor that brought the reader back was worked out from the old
+    /// one, so it has to be worked out again.
+    @discardableResult
+    func setRowFrame(_ frame: CGRect?, for id: String, from screen: UUID) -> Bool {
+        // A screen a newer one replaced is on its way out: whatever its rows
+        // report, late, is at the width it had.
+        guard !replacedScreens.contains(screen) else { return false }
+        let heldRowHeight = readingPlace?.rowID == id ? rowFrames[id]?.height : nil
+        if let frame {
+            rowFrames[id] = frame
+            rowFrameScreens[id] = screen
+        } else if rowFrameScreens[id] == screen {
+            rowFrames[id] = nil
+            rowFrameScreens[id] = nil
+        }
+        guard readingPlace?.rowID == id, let height = rowFrames[id]?.height else { return false }
+        return heldRowHeight.map { abs($0 - height) > 0.5 } ?? true
+    }
+
+    /// `screen` appeared, so only its rows' frames count from now on. Its rows
+    /// may have reported before it appeared, so those stay; frames from the
+    /// screen it replaces go.
+    func screenAppeared(_ screen: UUID) {
+        guard screen != shownScreen else { return }
+        if let shownScreen { replacedScreens.insert(shownScreen) }
+        shownScreen = screen
+        replacedScreens.remove(screen)
+        for (id, owner) in rowFrameScreens where replacedScreens.contains(owner) {
+            rowFrames[id] = nil
+            rowFrameScreens[id] = nil
+        }
+    }
+}
+
+/// What a chat screen keeps across a rebuild of its views: the transcript and
+/// its model, the composer with its draft, attachments and voice, the
+/// attachment picker, and the reader's place.
+@MainActor
+final class AidenChatScreenParts: AidenTranscriptPlace {
+    let model: AidenChatViewModel
+    let composerSession: AidenComposerSession
+    let follow: AidenTranscriptFollowController
+    let attachmentPicker: AidenAttachmentPickerState
+    let botToolsModel: AidenBotChatToolsModel?
+
+    init(
+        model: AidenChatViewModel,
+        composerSession: AidenComposerSession? = nil,
+        botToolsModel: AidenBotChatToolsModel?
+    ) {
+        self.model = model
+        self.composerSession = composerSession ?? AidenComposerSession(draftOwner: model, attachmentOwner: model)
+        follow = AidenTranscriptFollowController()
+        attachmentPicker = AidenAttachmentPickerState()
+        self.botToolsModel = botToolsModel
+        super.init()
+    }
+}
+
+/// One chat's screen state, held by the shell rather than by its views
+/// (`AidenChatScreens`). Opening or closing an iPhone Duo swaps the shell's
+/// containers, which builds the screen's views again: SwiftUI reports the old
+/// ones gone and new ones there. The new views take the same parts, so the
+/// reader stays in the same chat at the same place with the same draft,
+/// attachments and voice. For the moment of the swap both views can hold the
+/// same parts, the composer's session included; only the one on screen takes
+/// input.
+///
+/// Nothing here waits to find out what happened. The shell says when it's
+/// about to swap (`rebuilding()`), so a view that leaves then is coming back
+/// and the screen stays live. Any other leave hides it at once: it stops
+/// listening and saves the draft. Once its chat is also on no tab, which the
+/// paths say, it lets its attachments go and the shell forgets it.
+@MainActor
+final class AidenChatScreen {
+    private(set) var parts: AidenChatScreenParts?
+    private var appearances = 0
+    /// Set from the shell's swap until a view of this screen comes back.
+    private(set) var isRebuilding = false
+    /// What a hidden screen lets go of once its chat has left every tab,
+    /// from the view that hid it.
+    private var letGo: (@MainActor () -> Void)?
+    /// What a view that left during a swap would have done had it not been
+    /// a swap, for the backstop.
+    private var heldHide: (@MainActor () -> Void)?
+    private var backstop: Task<Void, Never>?
+    /// Home's Send, for the chat's model once a view makes it.
+    private var launchSend: AidenLaunchSend?
+    private let isOpen: @MainActor () -> Bool
+    private let onLeft: @MainActor () -> Void
+    private let pause: @MainActor (Duration) async -> Void
+
+    /// How long a swap may take before a view that left during it counts as
+    /// gone. Only a backstop: the next view's appearance is what normally
+    /// ends a swap.
+    static let rebuildBackstop = Duration.seconds(2)
+
+    init(
+        isOpen: @escaping @MainActor () -> Bool,
+        onLeft: @escaping @MainActor () -> Void = {},
+        pause: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    ) {
+        self.isOpen = isOpen
+        self.onLeft = onLeft
+        self.pause = pause
+    }
+
+    var isShowing: Bool { appearances > 0 }
+
+    /// The parts the first view made, or `make`'s.
+    func parts(_ make: () -> AidenChatScreenParts) -> AidenChatScreenParts {
+        if let parts { return parts }
+        let made = make()
+        parts = made
+        return made
+    }
+
+    /// Holds Home's words for this chat to send as soon as it opens.
+    func queueLaunchSend(_ launch: AidenLaunchSend) {
+        if let parts { parts.model.queueLaunchSend(launch) } else { launchSend = launch }
+    }
+
+    /// Home's Send is still waiting for a view to make the chat's model.
+    /// The shell keeps such a screen even with its chat on no tab, so
+    /// opening the chat later still sends the words.
+    var hasLaunchSend: Bool { launchSend != nil }
+
+    /// The held send, once.
+    func takeLaunchSend() -> AidenLaunchSend? {
+        defer { launchSend = nil }
+        return launchSend
+    }
+
+    /// The shell is about to swap its containers. A screen on screen now gets
+    /// a new view, so the old one leaving isn't the reader leaving.
+    func rebuilding() {
+        guard isShowing else { return }
+        isRebuilding = true
+    }
+
+    func appeared() {
+        appearances += 1
+        isRebuilding = false
+        heldHide = nil
+        backstop?.cancel()
+        backstop = nil
+    }
+
+    /// A view of this screen left. With no view left it's hidden at once,
+    /// unless the shell is swapping its containers, and let go if its chat
+    /// is on no tab. Returns the backstop while a swap holds the hide, for
+    /// tests.
+    @discardableResult
+    func disappeared(
+        hidden: @escaping @MainActor () -> Void,
+        left: @escaping @MainActor () -> Void
+    ) -> Task<Void, Never>? {
+        appearances = max(0, appearances - 1)
+        letGo = left
+        guard appearances == 0 else { return nil }
+        guard isRebuilding else {
+            hidden()
+            leaveIfClosed()
+            return nil
+        }
+        heldHide = hidden
+        let backstop = Task { @MainActor [pause] in
+            await pause(Self.rebuildBackstop)
+            guard !Task.isCancelled else { return }
+            self.endRebuild()
+        }
+        self.backstop = backstop
+        return backstop
+    }
+
+    /// The swap never brought a view back: what it held runs now.
+    private func endRebuild() {
+        guard isRebuilding, appearances == 0 else { return }
+        isRebuilding = false
+        heldHide?()
+        heldHide = nil
+        leaveIfClosed()
+    }
+
+    /// The paths changed. A hidden screen whose chat is on no tab lets go
+    /// and the shell forgets it.
+    func leaveIfClosed() {
+        guard !isShowing, !isRebuilding, !isOpen() else { return }
+        letGo?()
+        letGo = nil
+        onLeft()
+    }
+}
+
 struct AidenChatDetailView: View {
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.aidenPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
     @State private var model: AidenChatViewModel
+    /// What a Bot chat's header avatar shows, spoken by the title capsule.
+    @State private var settledBotAvatar: AidenBotAvatarState = .idle
     /// Lives here, not in the composer, so a question card taking the composer's
     /// place leaves dictation and attachment preparation running.
     @State private var composerSession: AidenComposerSession
@@ -55,20 +257,27 @@ struct AidenChatDetailView: View {
     @State private var chatLoadEpoch = 0
     /// The message to scroll back to once a page of earlier messages is laid out.
     @State private var keptPlaceID: String?
+    /// This screen's rows, as against those of the screen a fold replaces.
+    @State private var rowFrameScreen = UUID()
     @State private var botToolsModel: AidenBotChatToolsModel?
     @State private var botSheet: AidenBotChatSheet?
     @State private var isConfirmingBotDelete = false
     @Environment(\.dismiss) private var dismissChat
+    @Environment(\.aidenConversationMachine) private var conversationMachine
     @State private var workspaceFileReference: String?
     @State private var showsWorkspaceFile = false
+    /// The latest run's Review or Commit, opened over the chat.
+    @State private var runGitSheet: AidenRunGitSheet?
     @State private var progressSheet: AidenProgressSheet?
-    @State private var follow = AidenTranscriptFollowController()
+    @State private var follow: AidenTranscriptFollowController
     /// The one settled message whose footer a tap has shown.
     @State private var footerReveal = AidenMessageFooterReveal()
-    @State private var attachmentPicker = AidenAttachmentPickerState()
+    @State private var attachmentPicker: AidenAttachmentPickerState
+    /// Everything above that outlives these views, and the reader's place.
+    @State private var parts: AidenChatScreenParts
     @State private var isFileImporterPresented = false
     @State private var attachmentButtonCenter: CGPoint?
-    @Namespace private var attachmentMotionNamespace
+    @State private var composerTopY: CGFloat?
     @State private var coordinator: AidenRemoteCoordinator?
     @State private var forkSummaryRequest: AidenForkSummaryRequest?
     @State private var simulators = AidenChatSimulatorsModel()
@@ -77,68 +286,112 @@ struct AidenChatDetailView: View {
     @State private var spending = AidenSpendingNoticeModel()
     @State private var backgroundJobs = AidenBackgroundJobsModel()
     @State private var showsBackgroundJobs = false
+    @State private var isChoosingContinueWorkspace = false
     @State private var showsSessionSheet = false
     /// Runs once the sheet has closed, so what it opens has the screen to itself.
     @State private var pendingSessionAction: AidenSessionAction?
     @State private var isRenaming = false
     @State private var renameTitle = ""
     let autoStartVoice: Bool
+    let autoStartCamera: Bool
     let allowsMutations: Bool
     /// Opens a chat this one was forked into. Nil hides the fork actions,
     /// for surfaces that cannot navigate to a new Workspace chat.
     private let onOpenChat: (@MainActor (AidenChat) -> Void)?
     /// The machine this chat stays on when the default moves.
     private let pinnedOwner: String?
+    /// The shell's hold on this chat's screen, when it keeps one.
+    private let screen: AidenChatScreen?
 
     init(
         coordinator: AidenRemoteCoordinator,
         chat: AidenChat,
         owner: AidenRemoteRequestContext,
         autoStartVoice: Bool = false,
+        autoStartCamera: Bool = false,
         allowsMutations: Bool = true,
         onChatUpdated: @escaping @MainActor (AidenChat) -> Void = { _ in },
         onChatActivityChanged: @escaping @MainActor (String, AidenChatSummaryActivity) -> Void = { _, _ in },
         onOpenChat: (@MainActor (AidenChat) -> Void)? = nil,
-        composerSession: AidenComposerSession? = nil
+        composerSession: AidenComposerSession? = nil,
+        screen: AidenChatScreen? = nil
     ) {
         _coordinator = State(initialValue: coordinator)
         self.onOpenChat = onOpenChat
         pinnedOwner = owner.instanceId
-        let model = AidenChatViewModel(
-            coordinator: coordinator,
-            chat: chat,
-            owner: owner,
-            allowsMutations: allowsMutations,
-            onChatUpdated: onChatUpdated,
-            onChatActivityChanged: onChatActivityChanged
-        )
-        _model = State(initialValue: model)
-        _composerSession = State(
-            initialValue: composerSession ?? AidenComposerSession(draftOwner: model, attachmentOwner: model)
-        )
-        _botToolsModel = State(initialValue: chat.botId.map {
-            AidenBotChatToolsModel(chatID: chat.id, botID: $0, machine: owner.instanceId)
-        })
+        self.screen = screen
+        let make = {
+            AidenChatScreenParts(
+                model: AidenChatViewModel(
+                    coordinator: coordinator,
+                    chat: chat,
+                    owner: owner,
+                    allowsMutations: allowsMutations,
+                    onChatUpdated: onChatUpdated,
+                    onChatActivityChanged: onChatActivityChanged
+                ),
+                composerSession: composerSession,
+                botToolsModel: chat.botId.map {
+                    AidenBotChatToolsModel(chatID: chat.id, botID: $0, machine: owner.instanceId)
+                }
+            )
+        }
+        let parts = screen?.parts(make) ?? make()
+        if let launch = screen?.takeLaunchSend() { parts.model.queueLaunchSend(launch) }
+        _parts = State(initialValue: parts)
+        _model = State(initialValue: parts.model)
+        _composerSession = State(initialValue: parts.composerSession)
+        _follow = State(initialValue: parts.follow)
+        _attachmentPicker = State(initialValue: parts.attachmentPicker)
+        _botToolsModel = State(initialValue: parts.botToolsModel)
         self.autoStartVoice = autoStartVoice
+        self.autoStartCamera = autoStartCamera
         self.allowsMutations = allowsMutations
     }
 
 #if DEBUG
     init(readOnlyFixture chat: AidenChat) {
         _coordinator = State(initialValue: nil)
-        let model = AidenChatViewModel(readOnlyFixture: chat)
-        _model = State(initialValue: model)
-        _composerSession = State(initialValue: AidenComposerSession(draftOwner: model, attachmentOwner: model))
+        let parts = AidenChatScreenParts(model: AidenChatViewModel(readOnlyFixture: chat), botToolsModel: nil)
+        _parts = State(initialValue: parts)
+        _model = State(initialValue: parts.model)
+        _composerSession = State(initialValue: parts.composerSession)
+        _follow = State(initialValue: parts.follow)
+        _attachmentPicker = State(initialValue: parts.attachmentPicker)
         _botToolsModel = State(initialValue: nil)
         autoStartVoice = false
+        autoStartCamera = false
         allowsMutations = false
         onOpenChat = nil
         pinnedOwner = nil
+        screen = nil
     }
 #endif
 
     private var workspace: AidenWorkspace? {
         model.ownerWorkspace
+    }
+
+    /// Review, and Commit with `git:write`, under the latest run's edits: a
+    /// workspace chat with a folder on a Mac that shares Git, between runs.
+    /// Once the Mac reports a clean working tree (after a commit, here or on
+    /// the Mac) the card has nothing left to offer and goes.
+    private var runChangesActions: AidenRunChangesActions? {
+        guard coordinator != nil, model.chat.botId == nil, workspace?.hasFolder == true,
+              !model.isStreaming, workspace?.git?.uncommitted != 0,
+              let capabilities = model.ownerServer?.capabilities, capabilities.contains(.gitRead) else { return nil }
+        let canCommit = allowsMutations && !model.isReadOnlyPresentation && capabilities.contains(.gitWrite)
+        return AidenRunChangesActions(
+            onReview: { runGitSheet = .review },
+            onCommit: canCommit ? { runGitSheet = .commit } : nil
+        )
+    }
+
+    /// `./relative` links open the chat's workspace file only in a workspace
+    /// chat with a folder. The agent's `relativePath` is relative to that same
+    /// folder (also for a managed worktree, which is its own workspace).
+    private var opensWorkspaceFileLinks: Bool {
+        model.chat.botId == nil && workspace?.hasFolder == true
     }
 
     private var botToolsSessionIdentity: AidenBotChatToolsSessionIdentity? {
@@ -166,6 +419,10 @@ struct AidenChatDetailView: View {
     }
 
     var body: some View {
+        chatLifecycleStack
+    }
+
+    private var chatConfiguredStack: some View {
         chatStack
         .background(palette.canvas.ignoresSafeArea())
         .onChange(of: effectiveAllowsMutations, initial: true) { _, allowed in
@@ -186,7 +443,10 @@ struct AidenChatDetailView: View {
             attachmentPicker.dismiss()
         }
         .onChange(of: model.isStreaming) { _, isStreaming in
-            guard isStreaming else { return }
+            guard isStreaming else {
+                Task { await model.refreshOwnerWorkspacesAfterRun() }
+                return
+            }
             attachmentPicker.dismiss()
         }
         .onChange(of: dockContent.keepsComposer) { _, keepsComposer in
@@ -194,9 +454,10 @@ struct AidenChatDetailView: View {
             composerSession.putAwayKeyboard()
             attachmentPicker.dismiss()
         }
-        .navigationTitle(presentationStyle == .botMessages ? "" : model.chat.displayTitle)
+        .navigationTitle(screenTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { chatToolbar }
+        .aidenPrefersToolbarItems()
         .task(id: backgroundJobsRefreshKey) {
             // Not pushed: read after each reply settles, and every few seconds
             // while something runs or the list is open. Only while the app
@@ -237,9 +498,10 @@ struct AidenChatDetailView: View {
             botToolsModel.resetForSessionChange()
             await botToolsModel.load(coordinator: coordinator)
         }
+        .environment(\.aidenOpensWorkspaceFileLinks, opensWorkspaceFileLinks)
         .environment(\.openURL, OpenURLAction { url in
             let raw = url.relativeString
-            if AidenWorkspaceFileLink.path(raw) != nil, model.chat.botId == nil, workspace?.hasFolder == true {
+            if AidenWorkspaceFileLink.path(raw) != nil, opensWorkspaceFileLinks {
                 workspaceFileReference = raw
                 showsWorkspaceFile = true
                 return .handled
@@ -247,9 +509,25 @@ struct AidenChatDetailView: View {
             if url.isFileURL || raw.hasPrefix("/") || raw.hasPrefix("./") || raw.hasPrefix("../") || raw.hasPrefix("~/") { return .discarded }
             return .systemAction
         })
+    }
+
+    private var chatPresentedStack: some View {
+        chatConfiguredStack
         .sheet(isPresented: $showsWorkspaceFile) {
             if let coordinator, let workspace {
                 NavigationStack { AidenWorkspaceFilesView(coordinator: coordinator, workspace: workspace, owner: model.owner, initialReference: workspaceFileReference) }
+            }
+        }
+        .sheet(item: $runGitSheet) { sheet in
+            if let coordinator, let workspace {
+                NavigationStack {
+                    AidenWorkspaceGitView(
+                        coordinator: coordinator,
+                        workspace: workspace,
+                        context: model.owner,
+                        opensCommitWhenReady: sheet == .commit
+                    )
+                }
             }
         }
         .sheet(item: $botSheet) { botSheetContent($0) }
@@ -279,6 +557,10 @@ struct AidenChatDetailView: View {
             Button("Cancel", role: .cancel) {}
             Button("Save") { Task { await model.rename(to: renameTitle) } }
         }
+    }
+
+    private var chatTasksAndAlertsStack: some View {
+        chatPresentedStack
         .task(id: simulatorRefreshKey) {
             // Once when the chat opens, again after each return to the
             // foreground (chatLoadEpoch) and when the viewer closes. No polling.
@@ -300,10 +582,35 @@ struct AidenChatDetailView: View {
             get: { model.presentedError != nil || model.readAloud.errorMessage != nil },
             set: { if !$0 { model.presentedError = nil; model.readAloud.errorMessage = nil } }
         )) {
+            if onOpenChat != nil, model.offersContinueInNewChat {
+                Button("Continue in a New Chat") {
+                    model.presentedError = nil
+                    model.continueInNewChatError = nil
+                    isChoosingContinueWorkspace = true
+                }
+            }
             Button("OK", role: .cancel) { model.presentedError = nil; model.readAloud.errorMessage = nil }
         } message: {
             Text(model.presentedError ?? model.readAloud.errorMessage ?? "The operation could not be completed.")
         }
+        .sheet(isPresented: $isChoosingContinueWorkspace, onDismiss: {
+            model.continueInNewChatError = nil
+        }) {
+            AidenContinueInNewChatSheet(
+                workspaces: model.continueInNewChatWorkspaces,
+                isContinuing: model.isContinuingInNewChat,
+                errorMessage: model.continueInNewChatError,
+                onCancel: { isChoosingContinueWorkspace = false },
+                onChoose: performContinueInNewChat(workspaceID:)
+            )
+        }
+    }
+
+    private var chatLifecycleStack: some View {
+        chatTasksAndAlertsStack
+        .environment(\.aidenChatScreen, screen)
+        // `/server` can grant the slider after the catalog loaded.
+        .onChange(of: model.agentSlider != nil) { model.reconcileAgentSliderAvailability() }
         .aidenBotDeleteConfirmation(
             isPresented: $isConfirmingBotDelete,
             botName: botToolsModel?.bot?.name ?? model.chat.title
@@ -311,11 +618,21 @@ struct AidenChatDetailView: View {
             deleteBotFromChat()
         }
         .onAppear {
+            screen?.appeared()
+            parts.screenAppeared(rowFrameScreen)
             model.setViewPresent(true)
             model.setHapticsActive(true)
             model.setChatForegrounded(true)
             model.setSceneActive(scenePhase == .active)
             if scenePhase == .background { _ = sceneRefreshGate.transition(to: .background) }
+        }
+        .task {
+            // Consumed even when it can't open now, so a later remount never
+            // surprises the person with the camera.
+            model.startCameraForLaunch(if: autoStartCamera) {
+                guard scenePhase == .active else { return }
+                openCameraForLaunch()
+            }
         }
         .onChange(of: model.readAloudCandidateID) { _, candidate in
             if let active = model.readAloud.activeMessageID, active != candidate { model.readAloud.stop() }
@@ -352,33 +669,51 @@ struct AidenChatDetailView: View {
 #endif
         .preference(key: AidenChatHoldsAttachmentsKey.self, value: composerSession.holdsAttachments)
         .onDisappear {
-            Task { await model.saveDraftNow() }
-            model.setViewPresent(false)
-            model.readAloud.stop()
-            model.setHapticsActive(false)
-            model.setChatForegrounded(false)
-            model.stopProgressObservation()
-            attachmentPicker.reset()
-            composerSession.stopVoice()
-            composerSession.discardAttachments()
+            let hidden = { [model, composerSession] in
+                Task { await model.saveDraftNow() }
+                model.setViewPresent(false)
+                // A real leave closes the slider; a Duo fold keeps it open.
+                model.isAgentSliderPresented = false
+                model.readAloud.stop()
+                model.setHapticsActive(false)
+                model.setChatForegrounded(false)
+                model.stopProgressObservation()
+                composerSession.stopVoice()
+            }
+            let left = { [attachmentPicker, composerSession] in
+                attachmentPicker.reset()
+                composerSession.discardAttachments()
+            }
+            // A screen the shell keeps knows whether this is its containers
+            // being swapped or the reader leaving (`AidenChatScreen`).
+            if let screen {
+                screen.disappeared(hidden: hidden, left: left)
+            } else {
+                hidden()
+                left()
+            }
         }
     }
 
     private var chatStack: some View {
         ZStack(alignment: .bottom) {
-            AidenTranscriptScaffold(dock: dock) { transcript }
+            AidenTranscriptScaffold(dock: dock, showsMachineSubtitle: !showsTitleCapsule) { transcript }
+                // A Bot's name hangs under its avatar in the bar. Always applied,
+                // empty elsewhere, so the transcript isn't rebuilt when it loads.
+                .safeAreaBar(edge: .top, spacing: 0) { stackedBotTitle }
             AidenAttachmentPickerOverlay(
                 picker: attachmentPicker,
-                motionNamespace: attachmentMotionNamespace,
                 attachmentCapacity: attachmentCapacity,
                 canChoosePhotos: model.acceptsImageAttachments,
                 isBotChat: model.chat.isBotChat,
                 isBusy: attachmentControlsAreBusy,
                 attachmentButtonCenter: attachmentButtonCenter,
+                composerTopY: composerTopY,
                 onUnavailableBotPhotos: { model.requestBotVisionSetup() },
                 onChooseFiles: { isFileImporterPresented = true },
                 onCaptureCameraPhoto: commitCapturedPhoto,
-                onCommitPhotos: commitSelectedPhotos
+                onCommitPhotos: commitSelectedPhotos,
+                onPickQuickPhoto: commitQuickPhoto
             )
             .allowsHitTesting(attachmentPicker.isPresented)
             .accessibilityHidden(!attachmentPicker.isPresented)
@@ -386,23 +721,19 @@ struct AidenChatDetailView: View {
         }
         .coordinateSpace(name: AidenChatAttachmentCoordinateSpace.name)
         .onPreferenceChange(AidenAttachmentButtonCenterPreferenceKey.self) { center in
+            guard attachmentButtonCenter != center else { return }
             attachmentButtonCenter = center
         }
-        .animation(
-            AidenAttachmentPickerPresentationMotion.transition(
-                isPresented: attachmentPicker.isPresented,
-                reduceMotion: reduceMotion
-            ),
-            value: attachmentPicker.isPresented
-        )
+        .onPreferenceChange(AidenComposerTopYPreferenceKey.self) { topY in
+            guard composerTopY != topY else { return }
+            composerTopY = topY
+        }
         .fileImporter(
             isPresented: $isFileImporterPresented,
             allowedContentTypes: allowedAttachmentContentTypes,
             allowsMultipleSelection: true
         ) { result in
-            model.prepareAttachments(result) { url in
-                try await AidenAttachmentPreparation.fileUploadAsync(url: url)
-            }
+            commitImportedFiles(result)
         }
     }
 
@@ -410,6 +741,7 @@ struct AidenChatDetailView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 messageList(proxy)
+                    .coordinateSpace(.named(AidenTranscriptRowSpace.name))
                     .background {
                         AidenChatScrollObserver(
                             onFollowEvent: { follow.handle($0) },
@@ -426,6 +758,41 @@ struct AidenChatDetailView: View {
                 for: .sizeChanges
             )
             .scrollDismissesKeyboard(.interactively)
+            .onScrollPhaseChange { _, phase, context in
+                // Only the reader moves the reading place, not a layout pass
+                // on the way back to it.
+                guard phase == .idle, !follow.holdsPlace else { return }
+                parts.readingPlace = follow.isFollowing ? nil : place(in: context.geometry) ?? parts.readingPlace
+            }
+            .onChange(of: follow.isFollowing) { _, following in
+                if following { parts.readingPlace = nil }
+            }
+            // A rebuilt screen (an iPhone Duo opening or closing) starts at
+            // the latest, and a resized one keeps its offset over reflowed
+            // rows. Either way the reader goes back to their place, and again
+            // each time the rows' height changes as they measure, until they
+            // scroll or ask for the latest (`AidenTranscriptFollowController.holdsPlace`).
+            // Whatever size the rows settle at, they settle at the place.
+            .onAppear { startReturningToReadingPlace(proxy) }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in
+                startReturningToReadingPlace(proxy)
+            }
+            .onScrollGeometryChange(for: CGSize.self) { $0.contentSize } action: { _, _ in
+                guard follow.holdsPlace else { return }
+                returnToReadingPlace(proxy)
+            }
+            // The part the transcript shows, clear of the bars and the
+            // composer over it. The container is already that part: its
+            // height leaves out the content insets (iOS 27.1, iPhone Duo
+            // closed: 318 points of a 678-point screen with 82 and 277 of
+            // insets), so taking them off again would leave it negative.
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.containerSize.height
+            } action: { _, height in
+                parts.visibleHeight = height
+                // The anchor depends on this height too.
+                if follow.holdsPlace { returnToReadingPlace(proxy) }
+            }
             .aidenReportsTranscriptFit(to: follow)
             .aidenKeepsPlaceOnPrepend(anchorID: $keptPlaceID, proxy: proxy)
             .aidenOnComposerInsetChange { followLatest(proxy, animated: false) }
@@ -521,7 +888,16 @@ struct AidenChatDetailView: View {
                 onVisualPrompt: model.isReadOnlyPresentation ? nil : { (prompt: String) -> Void in
                     _ = model.appendVisualPrompt(prompt)
                 },
-                browserRecordingsAvailable: model.supportsBrowserRecordings
+                browserRecordingsAvailable: model.supportsBrowserRecordings,
+                runChangesActions: runChangesActions,
+                onRowFrame: { [parts, rowFrameScreen] id, frame in
+                    // The place's row measured at a new height after the
+                    // reader was brought back: bring them back again, or an
+                    // anchor worked out for the old height lands elsewhere.
+                    if parts.setRowFrame(frame, for: id, from: rowFrameScreen), follow.holdsPlace {
+                        returnToReadingPlace(proxy)
+                    }
+                }
             )
             .equatable()
             if model.showsLiveResponse {
@@ -553,6 +929,16 @@ struct AidenChatDetailView: View {
             ) else { return }
             // The fork lives on this chat's machine, and goes on opening there.
             onOpenChat(forked)
+        }
+    }
+
+    private func performContinueInNewChat(workspaceID: String) {
+        guard let onOpenChat else { return }
+        Task { @MainActor in
+            guard let continued = await model.continueInNewChat(workspaceId: workspaceID) else { return }
+            isChoosingContinueWorkspace = false
+            // The new chat lives on this chat's machine, and opens there.
+            onOpenChat(continued)
         }
     }
 
@@ -655,9 +1041,9 @@ struct AidenChatDetailView: View {
                         session: composerSession,
                         autoStartVoice: autoStartVoice,
                         attachmentPicker: attachmentPicker,
-                        motionNamespace: attachmentMotionNamespace,
                         canToggleAttachments: canToggleAttachmentPicker,
                         onToggleAttachmentPicker: toggleAttachmentPicker,
+                        onLongPressAttachmentButton: canQuickPickPhotos ? openQuickPhotos : nil,
                         placeholder: config.placeholder
                     )
                     .disabled(model.isReadOnlyPresentation)
@@ -716,6 +1102,7 @@ struct AidenChatDetailView: View {
             canReadAgents: model.canReadAgentRoster,
             taskIsStale: model.isTaskProgressStale,
             agentIsStale: model.isAgentRosterStale,
+            isRunning: model.isStreaming,
             openTasks: { progressSheet = .tasks },
             openAgents: { progressSheet = .agents }
         )
@@ -729,7 +1116,9 @@ struct AidenChatDetailView: View {
     }
 
     private var attachmentCapacity: Int {
-        AidenAttachmentPickerPolicy.availableCapacity(pendingCount: model.pendingAttachments.count)
+        AidenAttachmentPickerPolicy.availableCapacity(
+            pendingCount: model.pendingAttachments.count + model.stagingAttachments.count
+        )
     }
 
     private var attachmentControlsAreBusy: Bool {
@@ -741,9 +1130,13 @@ struct AidenChatDetailView: View {
             isReadOnly: model.isReadOnlyPresentation,
             isStreaming: model.isStreaming,
             isUploading: model.isUploadingAttachment,
-            isPreparing: model.isPreparingAttachments,
+            isPreparing: model.isPreparingAttachments || !model.stagingAttachments.isEmpty,
             capacity: attachmentCapacity
         )
+    }
+
+    private var canQuickPickPhotos: Bool {
+        canToggleAttachmentPicker && model.isConnected && model.acceptsImageAttachments
     }
 
     private var allowedAttachmentContentTypes: [UTType] {
@@ -761,18 +1154,37 @@ struct AidenChatDetailView: View {
         }
     }
 
+    private func openQuickPhotos() {
+        guard canQuickPickPhotos else { return }
+        composerSession.putAwayKeyboard()
+        if model.chat.isBotChat && !model.acceptsImageAttachments {
+            model.requestBotVisionSetup()
+            return
+        }
+        guard model.acceptsImageAttachments else { return }
+        attachmentPicker.openQuickPhotos()
+    }
+
+    private func openCameraForLaunch() {
+        guard canToggleAttachmentPicker, model.acceptsImageAttachments else { return }
+        composerSession.putAwayKeyboard()
+        attachmentPicker.beginShowingCamera()
+    }
+
+    private func commitQuickPhoto(_ selection: AidenQuickPhotoSelection) {
+        attachmentPicker.dismiss()
+        guard !attachmentControlsAreBusy, attachmentCapacity > 0,
+              model.acceptsImageAttachments else { return }
+        model.stageAndUploadAttachments([.quickPhoto(selection)])
+    }
+
     private func commitSelectedPhotos() {
         guard !attachmentControlsAreBusy else { return }
         let commit = attachmentPicker.beginCommit(pendingCount: model.pendingAttachments.count)
         guard let commit else { return }
 
-        let preparation = model.prepareAttachments(Result<[PHAsset], Error>.success(commit.assets)) { asset in
-            let picked = try await AidenPhotoLibraryImageLoader.pickedImage(for: asset)
-            return try await AidenAttachmentPreparation.imageUploadAsync(
-                data: picked.data,
-                name: picked.name
-            )
-        }
+        let items = commit.assets.map(AidenAttachmentStageItem.photoAsset)
+        let preparation = model.stageAndUploadAttachments(items)
         guard let preparation else {
             attachmentPicker.finishCommit(commit.id)
             return
@@ -787,23 +1199,85 @@ struct AidenChatDetailView: View {
         guard !attachmentControlsAreBusy, attachmentCapacity > 0,
               model.acceptsImageAttachments else { return }
         attachmentPicker.dismiss()
-        model.prepareAttachments(.success([data])) { capturedData in
-            try await AidenAttachmentPreparation.imageUploadAsync(
-                data: capturedData,
-                name: "Camera Photo.jpg"
-            )
+        model.stageAndUploadAttachments([.cameraCapture(data)])
+    }
+
+    private func commitImportedFiles(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard !urls.isEmpty else { return }
+            model.stageAndUploadAttachments(urls.map(AidenAttachmentStageItem.fileURL))
+        case .failure(let error):
+            guard !aidenIsCancellation(error), (error as? CocoaError)?.code != .userCancelled else { return }
+            model.presentedError = String(localized: "One selected attachment could not be added. Other attachments are still ready to send.")
         }
     }
 
+    /// A Bot's header pill takes the title's place in a bar along the top. A
+    /// side rail can't hold it, so there the title names the Bot.
+    private var screenTitle: String {
+        guard presentationStyle == .botMessages else { return model.chat.displayTitle }
+        return botToolsModel?.bot?.name ?? model.chat.title
+    }
+
+    /// Whether the bar holds the title capsule, which names the machine itself.
+    private var showsTitleCapsule: Bool {
+        coordinator != nil && (botToolsModel != nil || model.chat.botId == nil)
+    }
+
+    /// Telegram's chat header: the title over a status line in the middle, and
+    /// the other side's avatar on the right.
     @ToolbarContentBuilder
     private var chatToolbar: some ToolbarContent {
         if let coordinator, let botToolsModel {
             ToolbarItem(placement: .principal) {
-                botHeaderPill(coordinator: coordinator, model: botToolsModel)
+                botAvatarHeader(coordinator: coordinator, model: botToolsModel)
             }
             ToolbarItem(placement: .topBarTrailing) { sessionSheetButton }
         } else if model.chat.botId == nil, coordinator != nil {
-            ToolbarItem(placement: .topBarTrailing) { sessionSheetButton }
+            ToolbarItem(placement: .principal) {
+                AidenChatTitleCapsule(
+                    title: model.chat.displayTitle,
+                    status: workspaceTitleStatus,
+                    accessibilityHint: "Shows this chat’s actions"
+                ) {
+                    showsSessionSheet = true
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) { workspaceAvatarButton }
+        }
+    }
+
+    /// What the agent is doing, or where the chat lives.
+    private var workspaceTitleStatus: AidenChatTitleStatus? {
+        AidenChatTitleStatus.workspace(
+            isStreaming: model.isStreaming,
+            streamState: model.streamState,
+            runningToolName: model.tools.last(where: { $0.status == nil })?.name,
+            hasLiveText: !model.liveText.isEmpty,
+            workspaceName: workspace.flatMap { $0.noWorkspace ? nil : $0.name },
+            branch: workspace?.branchName,
+            machine: conversationMachine
+        )
+    }
+
+    /// The workspace as the chat's avatar. Like the title, it opens this chat's
+    /// actions, and keeps "More" as its name. A chat with no workspace has no
+    /// avatar and no More button: its title opens the same actions. A bar draws
+    /// a Label's title unless its icon is an Image, so the avatar is the label.
+    @ViewBuilder
+    private var workspaceAvatarButton: some View {
+        if let workspace, !workspace.noWorkspace {
+            Button {
+                showsSessionSheet = true
+            } label: {
+                AidenWorkspaceInitialsAvatar(name: workspace.name, size: 34)
+                    .contentShape(Circle())
+            }
+            .buttonBorderShape(.circle)
+            .accessibilityLabel("More")
+            .accessibilityHint("\(workspace.name). Shows this chat’s actions")
+            .accessibilityIdentifier("chat-avatar")
         }
     }
 
@@ -811,12 +1285,12 @@ struct AidenChatDetailView: View {
         Button {
             showsSessionSheet = true
         } label: {
-            Image(systemName: AidenChromeSymbols.overflowMenu)
+            // A title as well as the symbol, for the side rail's overflow.
+            Label("More", systemImage: AidenChromeSymbols.overflowMenu)
                 .font(.body.weight(.semibold))
                 .contentShape(Circle())
         }
         .buttonBorderShape(.circle)
-        .accessibilityLabel("More")
     }
 
     private var sessionSheetConfig: AidenSessionSheetConfig {
@@ -876,43 +1350,81 @@ struct AidenChatDetailView: View {
         }
     }
 
-    /// A small avatar and the Bot's name. Tapping it opens the Profile.
+    /// The Bot's name capsule under its avatar, once the Bot's tools are known.
+    @ViewBuilder
+    private var stackedBotTitle: some View {
+        if let coordinator, let botToolsModel {
+            AidenChatStackedTitle(capsule: botHeaderPill(coordinator: coordinator, model: botToolsModel))
+        }
+    }
+
+    /// The Bot's name over what it is doing. Tapping it opens the Profile.
     private func botHeaderPill(
         coordinator: AidenRemoteCoordinator,
         model botModel: AidenBotChatToolsModel
-    ) -> some View {
-        Button {
+    ) -> AidenChatTitleCapsule {
+        AidenChatTitleCapsule(
+            title: botModel.bot?.name ?? model.chat.title,
+            status: legacyBotTitleStatus(botModel.bot),
+            accessibilityHint: "Opens the Bot’s profile",
+            settledAvatar: botModel.bot == nil ? nil : settledBotAvatar
+        ) {
             openBotProfile(coordinator: coordinator, model: botModel)
-        } label: {
-            HStack(spacing: 8) {
-                if let bot = botModel.bot {
+        }
+    }
+
+    /// A Bot chat opened as a chat runs like a Workspace chat: its live reply
+    /// says what it is doing, and otherwise the line says what the Bot is for.
+    private func legacyBotTitleStatus(_ bot: AidenBotDetail?) -> AidenChatTitleStatus {
+        if model.isStreaming || model.streamState == .waitingForApproval,
+           let live = AidenChatTitleStatus.workspace(
+               isStreaming: model.isStreaming,
+               streamState: model.streamState,
+               runningToolName: model.tools.last(where: { $0.status == nil })?.name,
+               hasLiveText: !model.liveText.isEmpty,
+               workspaceName: nil
+           ) {
+            return live
+        }
+        return .bot(
+            state: nil, statusWord: nil, waitsForYou: false, purpose: bot?.purpose, machine: conversationMachine
+        )
+    }
+
+    /// The Bot's face in the middle of the bar, over its name; like the name,
+    /// it opens the Profile. It plays what the reply is doing; a pending
+    /// approval or question waits on the person, as in a Bot chat.
+    private func botAvatarHeader(
+        coordinator: AidenRemoteCoordinator,
+        model botModel: AidenBotChatToolsModel
+    ) -> some View {
+        AidenChatHeaderAvatar {
+            openBotProfile(coordinator: coordinator, model: botModel)
+        } avatar: {
+            if let bot = botModel.bot {
+                AidenBotSettledAvatarState(
+                    signal: AidenBotAvatarSignal(
+                        stream: model.streamState,
+                        isStopping: model.isStopping,
+                        awaitingPerson: model.pendingApproval != nil || model.pendingQuestion != nil
+                    ),
+                    onShownChange: { settledBotAvatar = $0 }
+                ) { state in
                     AidenBotCanonicalAvatarView(
                         coordinator: coordinator,
                         machine: pinnedOwner,
                         botID: bot.id,
                         avatar: bot.avatar,
                         name: bot.name,
-                        size: 26
+                        size: AidenChatHeaderAvatar<EmptyView>.size,
+                        state: state == .idle ? nil : state
                     )
-                } else {
-                    Circle()
-                        .fill(palette.raised)
-                        .frame(width: 26, height: 26)
                 }
-                Text(botModel.bot?.name ?? model.chat.title)
-                    .font(.headline)
-                    .foregroundStyle(palette.foreground)
-                    .lineLimit(1)
+            } else {
+                Circle().fill(palette.raised)
             }
-            .padding(.leading, 4)
-            .padding(.trailing, 12)
-            .frame(minHeight: 34)
-            .aidenBotHeaderNameGlass()
-            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(botModel.bot?.name ?? model.chat.title)
-        .accessibilityHint("Opens the Bot’s profile")
+        .accessibilityIdentifier("chat-avatar")
     }
 
     @ViewBuilder
@@ -960,23 +1472,23 @@ struct AidenChatDetailView: View {
         }
     }
 
+    /// Deletes at once (R15): the chat closes and the Bot leaves the Bots
+    /// list while the delete goes to its Mac. A refusal brings the Bot back
+    /// and the app-wide alert says so, since this chat is gone by then.
     private func deleteBotFromChat() {
         guard let coordinator, let bot = botToolsModel?.bot else { return }
-        Task {
-            do {
-                try await AidenBotDeletion.delete(
-                    botID: bot.id,
-                    revision: bot.revision,
-                    coordinator: coordinator,
-                    machine: pinnedOwner
-                )
-                dismissChat()
-            } catch is CancellationError {
-                return
-            } catch {
-                model.presentedError = "\(bot.name) wasn’t deleted. Please try again."
+        let botID = bot.id
+        let revision = bot.revision
+        let machine = pinnedOwner
+        coordinator.deleteBotInBackground(
+            botID: botID,
+            name: bot.name,
+            machine: machine,
+            operation: { [coordinator] in
+                try await AidenBotDeletion.delete(botID: botID, revision: revision, coordinator: coordinator, machine: machine)
             }
-        }
+        )
+        dismissChat()
     }
 
     private func openBotFiles(
@@ -1009,6 +1521,43 @@ struct AidenChatDetailView: View {
                   // The reader may have jumped to latest, sent, or scrolled while the page loaded.
                   follow.keepsPlace(ticket) else { return }
             keptPlaceID = model.renderID(forMessageID: anchorID)
+        }
+    }
+
+    /// Where the reader is now, from the rows built: the first row across
+    /// the visible top, below the bars, in the content's space.
+    private func place(in geometry: ScrollGeometry) -> AidenReadingPlace? {
+        let rows = AidenTranscriptRowIdentity.rows(for: model.chat.messages, renderIDs: model.messageRenderIDs)
+            .compactMap { row in parts.rowFrames[row.id].map { (id: row.id, frame: $0) } }
+        return AidenReadingPlace.at(top: geometry.contentOffset.y + geometry.contentInsets.top, rows: rows)
+    }
+
+    /// Scrolls back to where the reader was, once the rows are laid out at
+    /// this size. Nothing to do while following the latest.
+    private func startReturningToReadingPlace(_ proxy: ScrollViewProxy) {
+        // The place is cleared whenever the reader follows the latest, so a
+        // place here means they were away from it, whatever a rebuilt scroll
+        // view starting at the bottom has told the latch since.
+        guard parts.readingPlace != nil else { return }
+        follow.handle(.holdPlace)
+        returnToReadingPlace(proxy)
+    }
+
+    private func returnToReadingPlace(_ proxy: ScrollViewProxy) {
+        guard let place = parts.readingPlace, !follow.isFollowing else { return }
+        Task { @MainActor in
+            await Task.yield()
+            guard parts.readingPlace == place, !follow.isFollowing else { return }
+            // The place's message was deleted or isn't loaded: nothing to go
+            // back to, so follow may turn on at the bottom again.
+            guard AidenTranscriptRowIdentity.rows(for: model.chat.messages, renderIDs: model.messageRenderIDs)
+                .contains(where: { $0.id == place.rowID }) else {
+                parts.readingPlace = nil
+                follow.handle(.releasePlace)
+                return
+            }
+            let anchor = place.anchor(rowHeight: parts.rowFrames[place.rowID]?.height, viewHeight: parts.visibleHeight)
+            proxy.scrollTo(place.rowID, anchor: anchor)
         }
     }
 
@@ -1116,12 +1665,82 @@ private struct AidenChatJumpToLatestGlassModifier: ViewModifier {
     @Environment(\.aidenPalette) private var palette
     let reduceTransparency: Bool
 
+    /// It floats over the transcript, white user bubbles included, so it
+    /// carries the raised fill under its glass and a soft lift: clear glass
+    /// over a white bubble left a bare arrow on top of the bubble's text.
     @ViewBuilder
     func body(content: Content) -> some View {
-        if reduceTransparency {
-            content.background(palette.raised, in: Circle())
-        } else {
-            content.glassEffect(.regular.interactive(), in: Circle())
+        Group {
+            if reduceTransparency {
+                content
+                    .background(palette.raised, in: Circle())
+                    .overlay(Circle().stroke(palette.foreground.opacity(0.14), lineWidth: 0.5))
+            } else {
+                content.glassEffect(.regular.tint(palette.raised.opacity(0.85)).interactive(), in: Circle())
+            }
         }
+        .shadow(color: palette.foreground.opacity(0.16), radius: 8, y: 3)
+    }
+}
+
+/// Revision 64: choose another workspace to continue a chat whose folder is
+/// gone. Rows name the workspace, its permission and branch, never a path.
+struct AidenContinueInNewChatSheet: View {
+    let workspaces: [AidenWorkspace]
+    let isContinuing: Bool
+    let errorMessage: String?
+    let onCancel: () -> Void
+    let onChoose: (String) -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(workspaces) { workspace in
+                        Button {
+                            onChoose(workspace.id)
+                        } label: {
+                            AidenWorkspaceRow(workspace: workspace)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isContinuing)
+                    }
+                } header: {
+                    Text("Workspaces")
+                } footer: {
+                    Text("Aiden copies this whole chat into a new chat in the workspace you choose. This chat stays as it is.")
+                }
+                if let errorMessage {
+                    Section {
+                        Label {
+                            Text(errorMessage)
+                                .foregroundStyle(.primary)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+            .navigationTitle("Continue in a New Chat")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: onCancel)
+                }
+                if isContinuing {
+                    ToolbarItem(placement: .confirmationAction) {
+                        ProgressView()
+                            .accessibilityLabel("Continuing in a new chat")
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(isContinuing)
     }
 }

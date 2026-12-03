@@ -2,13 +2,17 @@
 // accepted and refused turns, what a provider and the chat store actually saw,
 // what a client was told, and which resources stay held.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { fork } from "node:child_process";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { getCacheWarmingDelayMs, normalizeContext } from "@earendil-works/pi-ai";
+import { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import * as api from "../dist/parity-test-api.js";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -35,8 +39,25 @@ const callTool = (name, args) => (response) => {
   response.write(chunk({}, "tool_calls")); response.write(usage);
   response.end("data: [DONE]\n\n");
 };
+/** One assistant message that calls each `[name, args]` in order, as a tool batch. */
+const callTools = (calls) => (response) => {
+  response.write(chunk({ role: "assistant", tool_calls: calls.map(([name, args], index) => ({ index, id: `call_${index + 1}`, type: "function", function: { name, arguments: JSON.stringify(args) } })) }));
+  response.write(chunk({}, "tool_calls")); response.write(usage);
+  response.end("data: [DONE]\n\n");
+};
 /** Streams a first delta and then stays open, as a slow provider does. */
 const hangAfter = (text) => (response) => { response.write(chunk({ role: "assistant", content: text })); };
+
+/** An Anthropic Messages reply, for a fixture whose provider is `anthropic`. */
+const anthropicEvent = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+const anthropicReply = (text) => (response) => {
+  response.write(anthropicEvent("message_start", { message: { id: `msg_${text}`, type: "message", role: "assistant", model: "test", content: [], stop_reason: null, usage: { input_tokens: 10, output_tokens: 0 } } }));
+  response.write(anthropicEvent("content_block_start", { index: 0, content_block: { type: "text", text: "" } }));
+  response.write(anthropicEvent("content_block_delta", { index: 0, delta: { type: "text_delta", text } }));
+  response.write(anthropicEvent("content_block_stop", { index: 0 }));
+  response.write(anthropicEvent("message_delta", { delta: { stop_reason: "end_turn" }, usage: { output_tokens: 4 } }));
+  response.end(anthropicEvent("message_stop", {}));
+};
 
 /** A refusal the session does not retry. */
 const reject = (response) => { response.writeHead(400, { "content-type": "application/json" }); response.end(JSON.stringify({ error: { message: "Rejected" } })); };
@@ -49,19 +70,32 @@ async function startHooks(dir, hooks) {
   return api.startCliHooks(dir);
 }
 
-async function fixture(t, { access = "full", hooks } = {}) {
+async function fixture(t, { access = "full", hooks, anthropic = false, model = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "aiden-daemon-turns-"));
-  const steps = [], requests = [];
+  const steps = [], requests = [], headers = [], requestWaiters = [];
+  /** Resolves once the server has received `count` requests. */
+  const requestCount = (count) => new Promise((resolve) => {
+    if (requests.length >= count) resolve(); else requestWaiters.push({ count, resolve });
+  });
   const server = createServer(async (request, response) => {
     let body = ""; for await (const part of request) body += part;
-    requests.push(JSON.parse(body));
-    const step = steps.shift() ?? reply("Done");
+    requests.push(JSON.parse(body)); headers.push(request.headers);
+    for (const waiter of requestWaiters.filter((entry) => requests.length >= entry.count)) {
+      requestWaiters.splice(requestWaiters.indexOf(waiter), 1); waiter.resolve();
+    }
+    const step = steps.shift() ?? (anthropic ? anthropicReply("Done") : reply("Done"));
     if (step !== reject) response.writeHead(200, { "content-type": "text/event-stream" });
     step(response);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  api.atomicJson(join(dir, "models.json"), { providers: { "cli-test": { api: "openai-completions", baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: "test-only",
-    models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const testModel = { id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, ...model };
+  // The `anthropic` provider at a path naming api.anthropic.com gets every
+  // default Pi gives Anthropic's own endpoint, message threads included.
+  const providerId = anthropic ? "anthropic" : "cli-test";
+  api.atomicJson(join(dir, "models.json"), { providers: { [providerId]: anthropic
+    ? { api: "anthropic-messages", baseUrl: `${base}/api.anthropic.com`, apiKey: "test-only", models: [testModel] }
+    : { api: "openai-completions", baseUrl: `${base}/v1`, apiKey: "test-only", models: [testModel] } } });
   const workspace = await api.workspaceCommand(dir, ["add", dir]);
   await api.workspaceCommand(dir, ["access", workspace.id, access]);
   const hookService = hooks ? await startHooks(dir, hooks) : undefined;
@@ -72,26 +106,34 @@ async function fixture(t, { access = "full", hooks } = {}) {
     server.closeAllConnections(); server.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { dir, daemon, workspace, steps, requests };
+  return { dir, daemon, workspace, steps, requests, headers, requestCount, providerId };
 }
 
 function ownerFor(documentId = "owner") {
-  const events = [], listeners = new Set();
+  const events = [], listeners = new Set(), waiters = [];
   let destroyed = false;
   return { events, id: 0, kind: "remote", documentId, isDestroyed: () => destroyed,
     onInvalidated(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-    send(channel, value) { events.push({ channel, value }); },
+    send(channel, value) {
+      events.push({ channel, value });
+      for (const waiter of waiters.filter((entry) => entry.channel === channel)) { waiters.splice(waiters.indexOf(waiter), 1); waiter.resolve(value); }
+    },
+    /** The first event on `channel`: one already sent, or the next one. */
+    next(channel) {
+      const sent = events.find((event) => event.channel === channel);
+      return sent ? Promise.resolve(sent.value) : new Promise((resolve) => waiters.push({ channel, resolve }));
+    },
     invalidate() { destroyed = true; for (const listener of listeners) listener(); },
     of(channel) { return events.filter((event) => event.channel === channel).map((event) => event.value); } };
 }
 
 /** The ordinary ingress order: reserve, durably append the user message, settle, hand off. */
-async function beginTurn({ daemon, workspace }, chatId, { streamId = `stream-${chatId}`, owner = ownerFor(), usageSource = "chat", text = "Hello", create = true } = {}) {
+async function beginTurn({ daemon, workspace, providerId = "cli-test" }, chatId, { streamId = `stream-${chatId}`, owner = ownerFor(), usageSource = "chat", text = "Hello", create = true } = {}) {
   if (create) await daemon.chatStore.create({ id: chatId, title: chatId, workspaceId: workspace.id });
   const lease = daemon.llmClient.beginChatTurn(chatId, streamId, owner.documentId); assert.ok(lease, "the turn was admitted");
   await daemon.chatStore.appendMessage(chatId, { role: "user", content: text });
   lease.settleAsyncWork();
-  const started = await daemon.llmClient.start(streamId, { chatId, workspaceId: workspace.id, providerId: "cli-test", model: "test", messages: [{ role: "user", content: text }] }, owner, { usageSource });
+  const started = await daemon.llmClient.start(streamId, { chatId, workspaceId: workspace.id, providerId, model: "test", messages: [{ role: "user", content: text }] }, owner, { usageSource });
   return { lease, owner, streamId, started };
 }
 
@@ -351,7 +393,7 @@ test("idle waiters see work through a reservation handing off to its generation"
 // C11: a tool call in an `ask` workspace waits on the person's answer.
 
 /** Runs one turn up to its approval prompt. */
-async function awaitingApproval(f, chatId, { tool = "ls", args = { path: "." }, owner = ownerFor() } = {}) {
+async function awaitingApproval(f, chatId, { tool = "list_dir", args = { path: "." }, owner = ownerFor() } = {}) {
   f.steps.push(callTool(tool, args), reply("Finished"));
   const turn = await beginTurn(f, chatId, { owner });
   await until(() => owner.of("chat:approval").length > 0, "the approval prompt");
@@ -361,7 +403,7 @@ test("every raised approval reports one decision, and it matches the outcome", a
   const run = async ({ raised = () => {}, publish }) => {
     const decisions = [];
     const approvals = api.createDaemonApprovals({ raised, resolved: (id, decision) => decisions.push(decision) });
-    const outcome = await approvals.request({ streamId: "stream", toolCallId: "call", toolName: "ls", summary: "List" }, new AbortController().signal, "owner", (prompt) => publish(approvals, prompt));
+    const outcome = await approvals.request({ streamId: "stream", toolCallId: "call", toolName: "list_dir", summary: "List" }, new AbortController().signal, "owner", (prompt) => publish(approvals, prompt));
     return { outcome, decisions };
   };
   const allow = (approvals, prompt) => assert.equal(approvals.approve(prompt.approvalId, "allow", "owner"), true);
@@ -382,7 +424,7 @@ test("an allowed tool call runs once, and only the owner or a host may answer", 
   const f = await fixture(t, { access: "ask" });
   writeFileSync(join(f.dir, "visible.txt"), "x");
   const { owner, approval } = await awaitingApproval(f, "allow");
-  assert.equal(approval.toolName, "ls");
+  assert.equal(approval.toolName, "list_dir");
   assert.equal(approval.summary, "List folder: .");
   assert.deepEqual(f.daemon.activity.snapshot().approvalChatIds, ["allow"]);
   assert.equal(f.daemon.llmClient.approve(approval.approvalId, "allow", "stranger"), false, "another owner cannot answer");
@@ -429,12 +471,14 @@ test("access revoked during an approval wait wins over a later allow", async (t)
   await api.workspaceCommand(f.dir, ["access", f.workspace.id, "none"]);
   assert.equal(f.daemon.llmClient.approve(approval.approvalId, "allow", owner.documentId), true);
   await f.daemon.llmClient.waitForChatIdle("revoke-approval");
-  assert.doesNotMatch(toolResultSeen(f.requests[1]), /visible\.txt/u);
+  assert.equal(owner.of("chat:tool").filter((event) => event.phase === "result").length, 0);
+  assert.equal(f.requests.length, 1, "revalidation aborts before the next provider request");
+  assert.equal(owner.of("chat:error").length, 1);
 });
 
 test("a tool request too large for the phone is refused without a prompt", async (t) => {
   const f = await fixture(t, { access: "ask" });
-  f.steps.push(callTool("ls", { path: "x".repeat(2_000) }), reply("Finished"));
+  f.steps.push(callTool("list_dir", { path: "x".repeat(2_000) }), reply("Finished"));
   const { owner } = await beginTurn(f, "oversized");
   await f.daemon.llmClient.waitForChatIdle("oversized");
   assert.equal(owner.of("chat:approval").length, 0);
@@ -444,18 +488,35 @@ test("a tool request too large for the phone is refused without a prompt", async
 test("a tool in a full-access workspace needs no prompt and one in a disabled workspace never runs", async (t) => {
   const f = await fixture(t, { access: "full" });
   writeFileSync(join(f.dir, "visible.txt"), "x");
-  f.steps.push(callTool("ls", { path: "." }), reply("Finished"));
+  f.steps.push(callTool("list_dir", { path: "." }), reply("Finished"));
   const open = await beginTurn(f, "full-access");
   await f.daemon.llmClient.waitForChatIdle("full-access");
   assert.equal(open.owner.of("chat:approval").length, 0);
   assert.match(toolResultSeen(f.requests[1]), /visible\.txt/u);
   await api.workspaceCommand(f.dir, ["access", f.workspace.id, "none"]);
-  f.steps.push(callTool("ls", { path: "." }), reply("Finished"));
+  f.steps.push(callTool("list_dir", { path: "." }), reply("Finished"));
   const closed = await beginTurn(f, "no-access");
   await f.daemon.llmClient.waitForChatIdle("no-access");
   assert.equal(closed.owner.of("chat:approval").length, 0);
   const last = f.requests.at(-1);
   assert.doesNotMatch(toolResultSeen(last), /visible\.txt/u);
+});
+
+test("a native visual on a served chat is saved on the reply and reaches the phone as its text, as Aiden was told", async (t) => {
+  const f = await fixture(t);
+  const markup = `<Visual title="Revenue"><Data name="months">[{"month":"Jan","revenue":1200}]</Data><Chart kind="bar" data={$months} x="month" y="revenue" label="By month" /></Visual>`;
+  f.steps.push(callTool("render_ui", { title: "Revenue", markup }), reply("Here is revenue."));
+  await beginTurn(f, "visual");
+  await f.daemon.llmClient.waitForChatIdle("visual");
+  assert.match(toolResultSeen(f.requests[1]), /Shown as text: phones and Macs paired to this server show \\"Revenue\\" as the text below/u);
+  const [message] = await assistantMessages(f.daemon, "visual");
+  assert.equal(message.content, "Here is revenue.");
+  const [visual] = message.uiVisuals;
+  const toolStep = message.timeline.steps.find((step) => step.toolCallId === visual.toolCallId);
+  assert.ok(toolStep, "the visual is placed at its tool call in the reply's timeline");
+  const [projected] = api.projectAidenRemoteChat(await f.daemon.chatStore.get("visual")).messages.filter((entry) => entry.role === "assistant");
+  assert.equal(projected.visuals.length, 1);
+  assert.match(projected.visuals[0].fallbackText, /^By month \(bar chart, 1 points\)\nmonth: Jan · revenue: 1,200$/u);
 });
 
 // Shutdown waits for whoever really holds the chat, not only for a live lease.
@@ -514,6 +575,29 @@ test("a stop during a Bot tool's authority check keeps the tool from running", a
   await f.daemon.llmClient.waitForChatIdle("bot-tool");
   assert.equal(ran, 0);
   assert.equal(owner.of("chat:error")[0].cancelled, true);
+});
+
+test("a stop during a tool batch shows each unfinished call as stopped and the later call never runs", async (t) => {
+  const f = await fixture(t), owner = ownerFor();
+  let afterRan = 0;
+  const started = Promise.withResolvers();
+  const empty = { type: "object", properties: {} };
+  // A sequential tool makes Pi run the batch one call at a time, so the stop lands before `after` starts.
+  const slow = { name: "slow", description: "Slow", parameters: empty, executionMode: "sequential",
+    execute: (_id, _params, signal) => new Promise((_, reject) => { started.resolve(); signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }); }) };
+  const after = { name: "after", description: "After", parameters: empty, execute: async () => { afterRan += 1; return { content: [{ type: "text", text: "ran" }], details: {} }; } };
+  f.daemon.setBots(fakeBots(async () => {}, [slow, after]));
+  f.steps.push(callTools([["slow", {}], ["after", {}]]), reply("Finished"));
+  await beginBotTurn(f, "batch-stop", owner);
+  await started.promise;
+  await f.daemon.llmClient.cancelChat("batch-stop", "user_stop");
+  await f.daemon.llmClient.waitForChatIdle("batch-stop");
+  assert.equal(afterRan, 0);
+  assert.equal(f.requests.length, 1, "no follow-up request after the stop");
+  const [ended] = owner.of("chat:error");
+  assert.equal(ended.cancelled, true);
+  const tools = ended.timeline.steps.filter((step) => step.kind === "tool");
+  assert.deepEqual(tools.map((step) => [step.toolName, step.status, step.stoppedByUser]), [["slow", "cancelled", true], ["after", "cancelled", true]]);
 });
 
 test("a run whose session lease cannot be removed still reports idle", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async (t) => {
@@ -594,7 +678,7 @@ test("a deletion that cannot finish keeps its chat closed without stopping the r
 function approvalsFixture(options = {}) {
   const raised = [], resolved = [];
   const approvals = api.createDaemonApprovals({ raised: (prompt) => raised.push(prompt.approvalId), resolved: (id, decision) => resolved.push([id, decision]), ...options });
-  const prompt = { streamId: "stream", toolCallId: "call", toolName: "ls", summary: "List" };
+  const prompt = { streamId: "stream", toolCallId: "call", toolName: "list_dir", summary: "List" };
   return { approvals, prompt, raised, resolved };
 }
 
@@ -781,7 +865,7 @@ test("a long hook reason can't push the end of the tool request out of the phone
 test("a hook's ask on a turn nobody attends is refused without a prompt", posix, async (t) => {
   const f = await fixture(t, { hooks: askBeforeListing });
   writeFileSync(join(f.dir, "visible.txt"), "x");
-  f.steps.push(callTool("ls", { path: "." }), reply("Finished"));
+  f.steps.push(callTool("list_dir", { path: "." }), reply("Finished"));
   const { owner } = await beginTurn(f, "hook-unattended", { usageSource: "scheduled" });
   await f.daemon.llmClient.waitForChatIdle("hook-unattended");
   assert.equal(owner.of("chat:approval").length, 0);
@@ -815,3 +899,1269 @@ test("a stop while a Stop hook runs ends the turn instead of continuing it", pos
   assert.equal(owner.of("chat:error")[0]?.cancelled, true);
   assertSessionReleased(f.daemon, "hook-stop");
 });
+
+test("a prompt hook's context follows its prompt as a separate message, on that turn and every later one", posix, async (t) => {
+  // The same shape the desktop journals (prompt-prefix-stability: "a turn's hook context is journaled after its prompt").
+  const additionalContext = answer({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "ticket: OPS-12" } });
+  const f = await fixture(t, { hooks: { UserPromptSubmit: commandHook(`grep -q OPS-TRIGGER && ${additionalContext} || true`) } });
+  f.steps.push(reply("First"), reply("Second"));
+  await beginTurn(f, "hook-context", { streamId: "hook-context-1", text: "Check OPS-TRIGGER" });
+  await f.daemon.llmClient.waitForChatIdle("hook-context");
+  await beginTurn(f, "hook-context", { streamId: "hook-context-2", text: "Two", create: false });
+  await f.daemon.llmClient.waitForChatIdle("hook-context");
+  const text = (message) => (typeof message.content === "string" ? message.content : message.content.map((part) => part.text ?? "").join(""));
+  const conversation = (request) => request.messages.filter((message) => message.role !== "system").map((message) => [message.role, text(message)]);
+  const [[, prompt], [role, context]] = conversation(f.requests[0]);
+  assert.equal(prompt, "Check OPS-TRIGGER");
+  assert.equal(role, "user");
+  // The desktop's own helpers build the expected message (each hook's context
+  // fenced under its name, "grep" from the command), so both hosts send the same text.
+  assert.equal(context, text(api.hookContextMessage(api.hookTurnContextText([api.fenceAsData('Context from hook "grep"', "ticket: OPS-12")]), 0)));
+  assert.deepEqual(conversation(f.requests[1]), [["user", "Check OPS-TRIGGER"], ["user", context], ["assistant", "First"], ["user", "Two"]]);
+});
+
+test("an Anthropic chat sends its whole conversation on every turn, never a message thread", async (t) => {
+  const f = await fixture(t, { anthropic: true });
+  f.steps.push(anthropicReply("First"), anthropicReply("Second"));
+  await beginTurn(f, "threads", { streamId: "threads-1", text: "One" });
+  await f.daemon.llmClient.waitForChatIdle("threads");
+  await beginTurn(f, "threads", { streamId: "threads-2", text: "Two", create: false });
+  await f.daemon.llmClient.waitForChatIdle("threads");
+  assert.deepEqual((await assistantMessages(f.daemon, "threads")).map((message) => message.content), ["First", "Second"]);
+  assert.equal(f.requests.length, 2);
+  for (const [index, request] of f.requests.entries()) {
+    assert.equal("thread" in request, false, `request ${index + 1} has no thread`);
+    assert.doesNotMatch(String(f.headers[index]["anthropic-beta"] ?? ""), /message-threads/u);
+  }
+  // The second turn carries the first exchange itself, not a pointer to it.
+  assert.deepEqual(f.requests[1].messages.map((message) => message.role), ["user", "assistant", "user"]);
+});
+
+/** An Anthropic Messages reply that calls one tool. */
+const anthropicCallTool = (name, args) => (response) => {
+  response.write(anthropicEvent("message_start", { message: { id: `msg_${name}`, type: "message", role: "assistant", model: "test", content: [], stop_reason: null, usage: { input_tokens: 10, output_tokens: 0 } } }));
+  response.write(anthropicEvent("content_block_start", { index: 0, content_block: { type: "tool_use", id: "toolu_1", name, input: {} } }));
+  response.write(anthropicEvent("content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(args) } }));
+  response.write(anthropicEvent("content_block_stop", { index: 0 }));
+  response.write(anthropicEvent("message_delta", { delta: { stop_reason: "tool_use" }, usage: { output_tokens: 4 } }));
+  response.end(anthropicEvent("message_stop", {}));
+};
+
+/** Every `cache_control` marker in a request body. */
+const cacheMarkers = (value) => Array.isArray(value) ? value.reduce((total, item) => total + cacheMarkers(item), 0)
+  : value && typeof value === "object" ? Object.entries(value).reduce((total, [key, child]) => total + (key === "cache_control" ? 1 : cacheMarkers(child)), 0) : 0;
+
+test("an Anthropic chat with always-on memory caches the system prompt before the memory on its own", async (t) => {
+  const f = await fixture(t, { anthropic: true });
+  const fact = "Prefers metric units";
+  f.steps.push(anthropicCallTool("remember_fact", { fact, alwaysOn: true }), anthropicReply("Saved."), anthropicReply("Noted."));
+  await beginTurn(f, "head", { streamId: "head-1", text: "Remember that I prefer metric units." });
+  await f.daemon.llmClient.waitForChatIdle("head");
+  // The first turn told no memory, so its system prompt stays one block.
+  assert.equal(f.requests[0].system.length, 1);
+  await beginTurn(f, "head", { streamId: "head-2", text: "How far is a marathon?", create: false });
+  await f.daemon.llmClient.waitForChatIdle("head");
+  const { system } = f.requests[2];
+  assert.equal(system.length, 2, "the stable head is its own block");
+  assert.match(system[1].text, new RegExp(fact, "u"), "the memory is in the tail");
+  assert.doesNotMatch(system[0].text, new RegExp(fact, "u"));
+  assert.ok(system[0].cache_control && system[1].cache_control, "both blocks are cached");
+  // The blocks join to the same system text the turn would have sent as one.
+  assert.ok(system[0].text.endsWith("\n\n"));
+  assert.equal(cacheMarkers(f.requests[2]), 4, "tools, head, system and last user message");
+});
+
+/** A finished reply whose prompt was large enough that keeping its cache warm pays. */
+const largePromptReply = (text) => (response) => {
+  response.write(chunk({ role: "assistant", content: text }));
+  response.write(chunk({}, "stop"));
+  response.write(`data: ${JSON.stringify({ id: "test", object: "chat.completion.chunk", choices: [], usage: { prompt_tokens: 200_000, completion_tokens: 4, total_tokens: 200_004 } })}\n\n`);
+  response.end("data: [DONE]\n\n");
+};
+
+/**
+ * Runs a second turn that streams for longer than the 5-minute cache would
+ * last, on a model whose cache Pi keeps warm, and reports how many requests
+ * the provider saw: two turns, plus one when Pi refreshed the cache mid-reply.
+ * Pi arms its refresh timer before the request goes out, so once the reply
+ * streams, a warmer that decided not to warm has armed no timer within the
+ * cache's lifetime and nothing can be sent on the tick.
+ */
+async function requestsAcrossLongReply(t, { profile, usageSource = "chat" }) {
+  const f = await fixture(t, { model: { promptCache: { short: 300 }, cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } } });
+  if (profile !== undefined) api.atomicJson(join(f.dir, "aiden.json"), profile);
+  f.steps.push(largePromptReply("First"));
+  await beginTurn(f, "warming", { usageSource });
+  await f.daemon.llmClient.waitForChatIdle("warming");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // Pi's refresh timers for a 5-minute cache, armed while the second turn runs.
+  // Date is real, so a timer armed a few milliseconds after Pi's clock read is a little shorter.
+  const refreshDelay = getCacheWarmingDelayMs(300_000);
+  const refreshTimers = [], mockedSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = function (callback, delay, ...rest) {
+    if (delay > refreshDelay - 1_000 && delay <= refreshDelay) refreshTimers.push(delay);
+    return mockedSetTimeout.call(this, callback, delay, ...rest);
+  };
+  f.steps.push(hangAfter("Still"));
+  const owner = ownerFor();
+  const second = beginTurn(f, "warming", { streamId: "warming-2", create: false, usageSource, owner });
+  await owner.next("chat:delta");
+  await second;
+  t.mock.timers.tick(refreshDelay);
+  if (refreshTimers.length > 0) await f.requestCount(3);
+  const seen = f.requests.length;
+  t.mock.timers.reset();
+  await f.daemon.llmClient.cancelChat("warming", "user_stop");
+  await f.daemon.llmClient.waitForChatIdle("warming");
+  return { seen, refresh: f.requests[2], refreshTimers: refreshTimers.length };
+}
+
+test("aiden serve keeps a chat's cache warm mid-reply only when the profile turns warming on", async (t) => {
+  await t.test("on", async (t) => {
+    const { seen, refresh, refreshTimers } = await requestsAcrossLongReply(t, { profile: { cacheWarmingEnabled: true } });
+    assert.equal(refreshTimers, 1, "Pi armed one refresh");
+    assert.equal(seen, 3, "one refresh request");
+    assert.equal(refresh.max_completion_tokens ?? refresh.max_tokens, 1, "the refresh asks for a single token");
+  });
+  // Pi's own default warms after every turn; the server sends nothing extra unless asked.
+  for (const [name, profile] of [["no setting", undefined], ["off", { cacheWarmingEnabled: false }], ["not a boolean", { cacheWarmingEnabled: "true" }]]) {
+    await t.test(name, async (t) => assert.deepEqual(await requestsAcrossLongReply(t, { profile }), { seen: 2, refresh: undefined, refreshTimers: 0 }));
+  }
+  await t.test("a scheduled run, with warming on", async (t) => {
+    assert.deepEqual(await requestsAcrossLongReply(t, { profile: { cacheWarmingEnabled: true }, usageSource: "scheduled" }), { seen: 2, refresh: undefined, refreshTimers: 0 });
+  });
+});
+
+test("a server session warms only for an attended turn on a profile that opts in", () => {
+  const dir = mkdtempSync(join(tmpdir(), "aiden-daemon-warming-"));
+  try {
+    assert.equal(api.SettingsManager.create(dir, dir).getCacheWarmingMode(), "idle", "Pi's own default keeps warming between turns");
+    assert.equal(api.daemonSettingsManager(dir, dir, { attended: true }).getCacheWarmingMode(), "off");
+    // Pi's own warming setting does not override the profile's switch.
+    api.atomicJson(join(dir, "settings.json"), { cacheWarming: "idle" });
+    assert.equal(api.daemonSettingsManager(dir, dir, { attended: true }).getCacheWarmingMode(), "off");
+    api.atomicJson(join(dir, "aiden.json"), { cacheWarmingEnabled: true });
+    assert.equal(api.daemonSettingsManager(dir, dir, { attended: true }).getCacheWarmingMode(), "streaming");
+    assert.equal(api.daemonSettingsManager(dir, dir, { attended: false }).getCacheWarmingMode(), "off");
+    // Pi would replay an hour-long request at the default lifetime, so a turn that asked for the hour is not warmed by Pi.
+    assert.equal(api.daemonSettingsManager(dir, dir, { attended: true, longRetention: true }).getCacheWarmingMode(), "off");
+    writeFileSync(join(dir, "aiden.json"), "{ not json");
+    assert.equal(api.daemonSettingsManager(dir, dir, { attended: true }).getCacheWarmingMode(), "off");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+/** Every `cache_control.ttl` an Anthropic request body asks for. */
+const cacheTtls = (value) => Array.isArray(value) ? value.flatMap(cacheTtls)
+  : value && typeof value === "object" ? Object.entries(value).flatMap(([key, child]) => key === "cache_control" ? [child.ttl ?? "default"] : cacheTtls(child)) : [];
+
+test("aiden serve asks for the hour-long cache only on an attended chat whose profile opts in", async (t) => {
+  // The `anthropic` provider keeps an hour only for a model named as its own family.
+  const f = await fixture(t, { anthropic: true, model: { name: "claude-test" } });
+  const ttlsOf = async (chatId, usageSource) => {
+    const before = f.requests.length;
+    await beginTurn(f, chatId, { usageSource, providerId: f.providerId });
+    await f.daemon.llmClient.waitForChatIdle(chatId);
+    assert.equal(f.requests.length, before + 1, "one request");
+    return [...new Set(cacheTtls(f.requests[before]))];
+  };
+  assert.deepEqual(await ttlsOf("no-setting", "chat"), ["default"]);
+  api.atomicJson(join(f.dir, "aiden.json"), { cacheWarmingEnabled: true, longPromptCacheRetention: true });
+  assert.deepEqual(await ttlsOf("attended", "chat"), ["1h"]);
+  assert.equal(f.daemon.isKeepingChatWarm("attended"), false, "an hour-long cache is not kept warm as well");
+  assert.deepEqual(await ttlsOf("scheduled", "scheduled"), ["default"]);
+  assert.deepEqual(await ttlsOf("telegram", "telegram"), ["default"]);
+});
+
+/**
+ * Drives a settled chat's idle refreshes: each time a refresh timer of the
+ * model's warming delay is pending, the mocked clock passes it, and the next
+ * refresh's request (if any) must arrive before the clock moves again. `Date`
+ * is mocked with the timers, so however long the real turn takes, the warmer
+ * arms its refresh at exactly the warming delay.
+ */
+function idleRefreshDriver(t, f, chatId) {
+  const refreshDelay = getCacheWarmingDelayMs(300_000);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const pending = new Set(), mockedSetTimeout = globalThis.setTimeout, mockedClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = function (callback, delay, ...rest) {
+    const watched = delay > refreshDelay - 1_000 && delay <= refreshDelay;
+    const timer = mockedSetTimeout.call(this, (...args) => { pending.delete(timer); callback(...args); }, delay, ...rest);
+    if (watched) pending.add(timer);
+    return timer;
+  };
+  globalThis.clearTimeout = function (timer) { pending.delete(timer); return mockedClearTimeout.call(this, timer); };
+  // The mocked `Date` stands still between ticks, so the wait is bounded on the real clock.
+  const settled = async (condition) => {
+    const deadline = performance.now() + 10_000;
+    while (!condition()) {
+      if (performance.now() > deadline) throw new Error("Timed out waiting for the idle warmer.");
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  return {
+    /** Passes every pending refresh until the chat is no longer kept warm, and returns the requests it sent. */
+    async drain() {
+      const start = f.requests.length;
+      for (let rounds = 0; rounds < 10; rounds += 1) {
+        await settled(() => pending.size > 0 || !f.daemon.isKeepingChatWarm(chatId));
+        if (!f.daemon.isKeepingChatWarm(chatId)) break;
+        const before = f.requests.length;
+        t.mock.timers.tick(refreshDelay);
+        await settled(() => f.requests.length > before || !f.daemon.isKeepingChatWarm(chatId));
+      }
+      return f.requests.slice(start);
+    },
+    /** Waits until the chat's refresh is armed, and returns how many refresh timers are pending. */
+    async armed() { await settled(() => pending.size > 0 || !f.daemon.isKeepingChatWarm(chatId)); return pending.size; },
+    /** How many refresh timers are pending now. */
+    pendingRefreshes: () => pending.size,
+    /** Passes one warming delay on the mocked clock, and returns the requests sent meanwhile. */
+    async passRefreshDelay() {
+      const start = f.requests.length;
+      t.mock.timers.tick(refreshDelay);
+      for (let turns = 0; turns < 20; turns += 1) await new Promise((resolve) => setImmediate(resolve));
+      return f.requests.slice(start);
+    },
+    reset() { t.mock.timers.reset(); },
+  };
+}
+
+test("aiden serve keeps a settled attended chat warm within the desktop's idle limits", async (t) => {
+  // Pricier than the mid-reply case: a settled chat must still save $0.05 on a 15% chance of a reply.
+  const warmingFixture = async (t, profile = { cacheWarmingEnabled: true }) => {
+    const f = await fixture(t, { model: { promptCache: { short: 300 }, cost: { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 } } });
+    api.atomicJson(join(f.dir, "aiden.json"), profile);
+    return f;
+  };
+  await t.test("at most three one-token refreshes, then none", async (t) => {
+    const f = await warmingFixture(t);
+    const driver = idleRefreshDriver(t, f, "idle");
+    f.steps.push(largePromptReply("First"));
+    await beginTurn(f, "idle");
+    await f.daemon.llmClient.waitForChatIdle("idle");
+    assert.equal(f.daemon.isKeepingChatWarm("idle"), true);
+    const refreshes = await driver.drain();
+    driver.reset();
+    assert.equal(refreshes.length, 3);
+    for (const refresh of refreshes) {
+      assert.equal(refresh.max_completion_tokens ?? refresh.max_tokens, 1, "a refresh asks for a single token");
+      assert.deepEqual(refresh.messages, f.requests[0].messages, "a refresh replays the reply's own request");
+    }
+    assert.equal(f.daemon.isKeepingChatWarm("idle"), false);
+  });
+  await t.test("a new message on the chat ends warming with no refresh", async (t) => {
+    const f = await warmingFixture(t);
+    const driver = idleRefreshDriver(t, f, "written");
+    f.steps.push(largePromptReply("First"));
+    await beginTurn(f, "written");
+    await f.daemon.llmClient.waitForChatIdle("written");
+    assert.equal(f.daemon.isKeepingChatWarm("written"), true);
+    await f.daemon.chatStore.appendMessage("written", { role: "user", content: "One more thing" });
+    assert.deepEqual(await driver.drain(), []);
+    driver.reset();
+    assert.equal(f.daemon.isKeepingChatWarm("written"), false);
+  });
+  await t.test("a new turn ends the last reply's warming", async (t) => {
+    const f = await warmingFixture(t);
+    const driver = idleRefreshDriver(t, f, "again");
+    f.steps.push(largePromptReply("First"), reply("Second"));
+    await beginTurn(f, "again", { streamId: "again-1" });
+    await f.daemon.llmClient.waitForChatIdle("again");
+    assert.equal(await driver.armed(), 1, "the first reply armed its refresh");
+    await beginTurn(f, "again", { streamId: "again-2", create: false });
+    await f.daemon.llmClient.waitForChatIdle("again");
+    assert.equal(driver.pendingRefreshes(), 0, "the first reply's refresh is cleared");
+    assert.deepEqual(await driver.passRefreshDelay(), [], "and never sent");
+    driver.reset();
+    // The second reply's prompt is too small to be worth keeping warm.
+    assert.equal(f.daemon.isKeepingChatWarm("again"), false);
+    assert.equal(f.requests.length, 2);
+  });
+  await t.test("changing the chat's model ends warming with no refresh", async (t) => {
+    const f = await warmingFixture(t);
+    const driver = idleRefreshDriver(t, f, "switched");
+    f.steps.push(largePromptReply("First"));
+    await beginTurn(f, "switched");
+    await f.daemon.llmClient.waitForChatIdle("switched");
+    assert.equal(await driver.armed(), 1);
+    // A model change is a chat write, so the settled reply is no longer the chat's latest.
+    await f.daemon.chatStore.setChatModelSelection("switched", "cli-test", "another-model");
+    assert.deepEqual(await driver.drain(), []);
+    driver.reset();
+    assert.equal(f.daemon.isKeepingChatWarm("switched"), false);
+  });
+  await t.test("deleting the chat ends warming with no refresh", async (t) => {
+    const f = await warmingFixture(t);
+    const driver = idleRefreshDriver(t, f, "deleted");
+    f.steps.push(largePromptReply("First"));
+    await beginTurn(f, "deleted");
+    await f.daemon.llmClient.waitForChatIdle("deleted");
+    assert.equal(await driver.armed(), 1);
+    // The hook a chat deletion runs once the chat's journal is gone (remote-chats.ts).
+    f.daemon.forgetMemoryFactsTold("deleted");
+    assert.equal(f.daemon.isKeepingChatWarm("deleted"), false);
+    assert.equal(driver.pendingRefreshes(), 0, "the refresh is cleared");
+    assert.deepEqual(await driver.passRefreshDelay(), [], "and never sent");
+    driver.reset();
+  });
+  // The memory prompt is not part of the chat, so turning memory off writes nothing the summary revision sees.
+  for (const [name, memoryEnabled, expected] of [["a told fact still approved keeps warming", true, 3], ["turning memory off ends warming with no refresh", false, 0]]) {
+    await t.test(name, async (t) => {
+      const f = await warmingFixture(t);
+      const driver = idleRefreshDriver(t, f, "told");
+      const fact = "Keeps bees on the roof";
+      f.steps.push(callTool("remember_fact", { fact, alwaysOn: true }), reply("Saved."));
+      await beginTurn(f, "told", { text: "Remember my bees.", streamId: "told-1" });
+      await f.daemon.llmClient.waitForChatIdle("told");
+      f.steps.push(largePromptReply("You keep bees."));
+      await beginTurn(f, "told", { text: "What do I keep?", streamId: "told-2", create: false });
+      await f.daemon.llmClient.waitForChatIdle("told");
+      const told = f.requests.at(-1);
+      assert.match(JSON.stringify(told.messages[0]), /bees on the roof/u, "the system prompt told the chat the fact");
+      assert.equal(await driver.armed(), 1);
+      api.atomicJson(join(f.dir, "aiden.json"), { cacheWarmingEnabled: true, memoryEnabled });
+      const refreshes = await driver.drain();
+      driver.reset();
+      assert.equal(refreshes.length, expected);
+      for (const refresh of refreshes) assert.deepEqual(refresh.messages, told.messages, "a refresh replays the told request");
+      assert.equal(f.daemon.isKeepingChatWarm("told"), false);
+    });
+  }
+  await t.test("revoking the device whose turn it was ends warming", async (t) => {
+    const f = await warmingFixture(t);
+    f.steps.push(largePromptReply("First"));
+    await beginTurn(f, "revoked", { owner: ownerFor(`${api.remoteDeviceDocumentPrefix("phone")}stream`) });
+    await f.daemon.llmClient.waitForChatIdle("revoked");
+    f.daemon.releaseDeviceAttendance("another-phone");
+    assert.equal(f.daemon.isKeepingChatWarm("revoked"), true, "another device's revocation leaves it");
+    f.daemon.releaseDeviceAttendance("phone");
+    assert.equal(f.daemon.isKeepingChatWarm("revoked"), false);
+  });
+  for (const [name, profile, usageSource] of [["warming off", { cacheWarmingEnabled: false }, "chat"], ["a scheduled run", { cacheWarmingEnabled: true }, "scheduled"]]) {
+    await t.test(name, async (t) => {
+      const f = await warmingFixture(t, profile);
+      f.steps.push(largePromptReply("First"));
+      await beginTurn(f, "quiet", { usageSource });
+      await f.daemon.llmClient.waitForChatIdle("quiet");
+      assert.equal(f.daemon.isKeepingChatWarm("quiet"), false);
+    });
+  }
+});
+
+test("a server session sends Codex requests over a WebSocket unless SSE is asked for or a proxy is set", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "aiden-daemon-transport-"));
+  const proxyNames = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"];
+  const saved = proxyNames.map((name) => [name, process.env[name]]);
+  for (const name of proxyNames) delete process.env[name];
+  t.after(() => {
+    for (const [name, value] of saved) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  // Pi's default sends previous-response deltas over the socket.
+  assert.equal(api.SettingsManager.create(dir, dir).getTransport(), "auto");
+  assert.equal(api.daemonSettingsManager(dir, dir, { attended: true }).getTransport(), "websocket");
+  api.atomicJson(join(dir, "settings.json"), { transport: "websocket-cached" });
+  assert.equal(api.daemonSettingsManager(dir, dir, { attended: false }).getTransport(), "websocket");
+  api.atomicJson(join(dir, "settings.json"), { transport: "sse" });
+  assert.equal(api.daemonSettingsManager(dir, dir, { attended: true }).getTransport(), "sse");
+  api.atomicJson(join(dir, "settings.json"), {});
+  // Node's WebSocket does not go through the proxy HTTP requests use.
+  process.env.HTTPS_PROXY = "http://proxy.invalid:3128";
+  assert.equal(api.daemonSettingsManager(dir, dir, { attended: true }).getTransport(), "sse");
+  process.env.NO_PROXY = "chatgpt.com";
+  assert.equal(api.daemonSettingsManager(dir, dir, { attended: true }).getTransport(), "websocket");
+  // A helper agent's worker is a short-lived child process: SSE, whatever settings.json asks.
+  api.atomicJson(join(dir, "settings.json"), { transport: "websocket-cached", cacheWarming: "streaming" });
+  const worker = api.subagentWorkerSettingsManager(dir, dir);
+  assert.equal(worker.getTransport(), "sse");
+  assert.equal(worker.getCacheWarmingMode(), "off");
+});
+
+/** A reply whose usage reports `promptTokens`, so the turn ends past the compaction threshold. */
+const replyAtContext = (text, promptTokens) => (response) => {
+  response.write(chunk({ role: "assistant", content: text }));
+  response.write(chunk({}, "stop"));
+  response.write(`data: ${JSON.stringify({ id: "test", object: "chat.completion.chunk", choices: [], usage: { prompt_tokens: promptTokens, completion_tokens: 4, total_tokens: promptTokens + 4 } })}\n\n`);
+  response.end("data: [DONE]\n\n");
+};
+
+const compactionSummaries = (daemon, chatId) => readFileSync(daemon.sessionPath(chatId), "utf8").split("\n").filter(Boolean)
+  .map((line) => JSON.parse(line)).filter((entry) => entry.type === "compaction").map((entry) => entry.summary);
+
+test("a fact the chat was told and then forgot does not survive a serve compaction", async (t) => {
+  const f = await fixture(t);
+  // Every turn's history but the last exchange is summarized.
+  api.atomicJson(join(f.dir, "settings.json"), { compaction: { keepRecentTokens: 1 } });
+  const fact = "Plays the theremin on Tuesdays";
+  const run = async (text, steps, create = false) => {
+    f.steps.push(...steps);
+    await beginTurn(f, "forgets", { text, create, streamId: `stream-${f.requests.length}` });
+    await f.daemon.llmClient.waitForChatIdle("forgets");
+  };
+  await run("Remember my hobby.", [callTool("remember_fact", { fact, alwaysOn: true }), reply("Saved.")], true);
+  const factId = /\[memory:([^\]]+)\]/u.exec(toolResultSeen(f.requests[1]))?.[1];
+  assert.ok(factId, "the fact was saved");
+  // The always-on prompt tells the next turn, and the reply restates it.
+  await run("What do I do on Tuesdays?", [reply("You play the theremin on Tuesdays.")]);
+  assert.match(JSON.stringify(f.requests[2].messages[0]), /theremin/u, "the system prompt told the chat");
+  // The fact is forgotten, the turn ends past the threshold, and the summarizer restates it anyway.
+  await run("Forget my hobby.", [
+    callTool("forget_fact", { factId }),
+    replyAtContext("Forgotten.", 30_000),
+    reply(`## Goal\nThe user plays the theremin on Tuesdays.\nThe user asked to forget a hobby.`),
+  ]);
+  const [summary] = compactionSummaries(f.daemon, "forgets");
+  assert.ok(summary, "the compaction was stored");
+  assert.doesNotMatch(summary, /theremin/iu, "the forgotten fact is not in the stored summary");
+  assert.match(summary, /asked to forget a hobby/u, "the summarizer's other lines are kept");
+});
+
+test("a fact the chat learned only from the always-on prompt, then removed elsewhere, does not survive its compaction", async (t) => {
+  const f = await fixture(t);
+  api.atomicJson(join(f.dir, "settings.json"), { compaction: { keepRecentTokens: 1 } });
+  const fact = "Keeps bees on the roof";
+  const run = async (chatId, text, steps, create) => {
+    f.steps.push(...steps);
+    await beginTurn(f, chatId, { text, create, streamId: `stream-${f.requests.length}` });
+    await f.daemon.llmClient.waitForChatIdle(chatId);
+  };
+  // Another chat saves the fact, so no copy of it is in this chat's history.
+  await run("saver", "Remember my bees.", [callTool("remember_fact", { fact, alwaysOn: true }), reply("Saved.")], true);
+  const factId = /\[memory:([^\]]+)\]/u.exec(toolResultSeen(f.requests[1]))?.[1];
+  assert.ok(factId, "the fact was saved");
+  await run("told", "Hello.", [reply("Hello.")], true);
+  assert.match(JSON.stringify(f.requests[2].messages[0]), /bees on the roof/u, "the always-on prompt told the chat");
+  // The other chat removes it, and this chat's next turn ends past the threshold; the summarizer states it anyway.
+  await run("saver", "Forget my bees.", [callTool("forget_fact", { factId }), reply("Forgotten.")], false);
+  const before = f.requests.length;
+  await run("told", "What is new?", [
+    replyAtContext("Nothing much.", 30_000),
+    reply("## Goal\nThe user keeps bees on the roof.\nThe user said hello."),
+  ], false);
+  const sent = f.requests.slice(before);
+  assert.ok(sent.length >= 2, "the turn and its summarizer requests");
+  assert.doesNotMatch(JSON.stringify(sent), /bees/iu, "the removed fact reaches neither the turn nor the summarizer");
+  const [summary] = compactionSummaries(f.daemon, "told");
+  assert.ok(summary, "the compaction was stored");
+  assert.doesNotMatch(summary, /bees/iu, "the stored summary does not state the removed fact");
+  assert.match(summary, /said hello/u, "the summarizer's other lines are kept");
+});
+
+test("a serve compaction whose summary still states a fact across lines is not stored", async (t) => {
+  const f = await fixture(t);
+  api.atomicJson(join(f.dir, "settings.json"), { compaction: { keepRecentTokens: 1 } });
+  f.steps.push(callTool("remember_fact", { fact: "Owns a red canoe", alwaysOn: true }), reply("Saved."));
+  await beginTurn(f, "split", { text: "Remember my boat." });
+  await f.daemon.llmClient.waitForChatIdle("split");
+  f.steps.push(replyAtContext("You own a red canoe.", 30_000), reply("## Goal\nThe user owns a red\ncanoe and paddles."));
+  const before = f.requests.length;
+  await beginTurn(f, "split", { text: "What boat do I own?", create: false, streamId: "stream-split-2" });
+  await f.daemon.llmClient.waitForChatIdle("split");
+  assert.ok(f.requests.length >= before + 2, "the summarizer was asked");
+  assert.deepEqual(compactionSummaries(f.daemon, "split"), [], "no summary stating the fact was written");
+  assert.deepEqual((await assistantMessages(f.daemon, "split")).map((message) => message.content).at(-1), "You own a red canoe.", "the turn's answer stands");
+});
+
+/** An Anthropic Messages reply whose usage reports `inputTokens`, so the turn ends past the compaction threshold. */
+const anthropicReplyAtContext = (text, inputTokens) => (response) => {
+  response.write(anthropicEvent("message_start", { message: { id: `msg_${text}`, type: "message", role: "assistant", model: "test", content: [], stop_reason: null, usage: { input_tokens: inputTokens, output_tokens: 0 } } }));
+  response.write(anthropicEvent("content_block_start", { index: 0, content_block: { type: "text", text: "" } }));
+  response.write(anthropicEvent("content_block_delta", { index: 0, delta: { type: "text_delta", text } }));
+  response.write(anthropicEvent("content_block_stop", { index: 0 }));
+  response.write(anthropicEvent("message_delta", { delta: { stop_reason: "end_turn" }, usage: { output_tokens: 4 } }));
+  response.end(anthropicEvent("message_stop", {}));
+};
+
+/** A request body without its cache markers, which move to the newest user message. */
+const withoutCacheMarkers = (value) => JSON.parse(JSON.stringify(value ?? null, (key, child) => key === "cache_control" ? undefined : child));
+
+test("a serve compaction after a turn continues the turn's request, at the default cache lifetime", async (t) => {
+  const f = await fixture(t, { anthropic: true, model: { name: "claude-test" } });
+  api.atomicJson(join(f.dir, "settings.json"), { compaction: { keepRecentTokens: 1 } });
+  // The turn keeps its cache for an hour; the summary is never continued, so it asks for the default.
+  api.atomicJson(join(f.dir, "aiden.json"), { longPromptCacheRetention: true });
+  f.steps.push(anthropicReply("Hello."));
+  await beginTurn(f, "cached", { text: "Hello." });
+  await f.daemon.llmClient.waitForChatIdle("cached");
+  f.steps.push(anthropicReplyAtContext("Plenty.", 20_000), anthropicReply("## Goal\nThe user said hello twice."));
+  const before = f.requests.length;
+  await beginTurn(f, "cached", { text: "And again.", create: false, streamId: "stream-cached-2" });
+  await f.daemon.llmClient.waitForChatIdle("cached");
+  assert.equal(f.requests.length, before + 2, "the turn and one summary request");
+  const [turn, summary] = f.requests.slice(before);
+  assert.deepEqual(withoutCacheMarkers(summary.system), withoutCacheMarkers(turn.system), "the turn's system prompt");
+  assert.deepEqual(withoutCacheMarkers(summary.tools), withoutCacheMarkers(turn.tools), "the turn's tools");
+  assert.deepEqual(withoutCacheMarkers(summary.messages.slice(0, turn.messages.length)), withoutCacheMarkers(turn.messages), "the turn's messages, unchanged");
+  const added = summary.messages.slice(turn.messages.length);
+  assert.deepEqual(added.map((message) => message.role), ["assistant", "user"], "the turn's reply, then the instruction");
+  assert.match(JSON.stringify(added[0]), /Plenty\./u);
+  assert.deepEqual([...new Set(cacheTtls(turn))], ["1h"]);
+  assert.deepEqual([...new Set(cacheTtls(summary))], ["default"]);
+  const [stored] = compactionSummaries(f.daemon, "cached");
+  assert.match(stored ?? "", /said hello twice/u, "the continuation's summary was stored");
+});
+
+test("a serve compaction after a removed fact sends the isolated request", async (t) => {
+  const f = await fixture(t, { anthropic: true, model: { name: "claude-test" } });
+  api.atomicJson(join(f.dir, "settings.json"), { compaction: { keepRecentTokens: 1 } });
+  const run = async (chatId, text, steps, create) => {
+    f.steps.push(...steps);
+    await beginTurn(f, chatId, { text, create, streamId: `stream-${f.requests.length}` });
+    await f.daemon.llmClient.waitForChatIdle(chatId);
+  };
+  // Another chat saves the fact, so this chat learns it only from the always-on prompt.
+  await run("saver", "Remember my bees.", [anthropicCallTool("remember_fact", { fact: "Keeps bees on the roof", alwaysOn: true }), anthropicReply("Saved.")], true);
+  const factId = /\[memory:([^\]]+)\]/u.exec(JSON.stringify(f.requests[1].messages))?.[1];
+  assert.ok(factId, "the fact was saved");
+  await run("removed", "Hello.", [anthropicReply("Hello.")], true);
+  assert.match(JSON.stringify(f.requests[2].system), /bees on the roof/u, "the always-on prompt told the chat");
+  await run("saver", "Forget my bees.", [anthropicCallTool("forget_fact", { factId }), anthropicReply("Forgotten.")], false);
+  const before = f.requests.length;
+  await run("removed", "What is new?", [
+    anthropicReplyAtContext("Nothing much.", 20_000),
+    anthropicReply("## Goal\nThe user said hello."),
+    anthropicReply("The turn asked what is new."),
+  ], false);
+  const [turn, ...summaries] = f.requests.slice(before);
+  assert.ok(summaries.length >= 1, "the summarizer was asked");
+  for (const summary of summaries) {
+    assert.notDeepEqual(withoutCacheMarkers(summary.system), withoutCacheMarkers(turn.system), "Pi's own summarizer prompt, not the turn's");
+    assert.equal(summary.messages.length, 1, "the history goes as one summarizer input, not as the turn's messages");
+    assert.doesNotMatch(JSON.stringify(summary), /bees/iu, "the removed fact does not reach the summarizer");
+  }
+  const [stored] = compactionSummaries(f.daemon, "removed");
+  assert.match(stored ?? "", /said hello/u, "the isolated summary was stored");
+});
+
+test("CLI model runtime gives built-in providers a refreshable remote catalog without touching the network", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "aiden-cli-remote-catalog-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const realFetch = globalThis.fetch;
+  let fetches = 0;
+  globalThis.fetch = async (...args) => { fetches += 1; return realFetch(...args); };
+  t.after(() => { globalThis.fetch = realFetch; });
+  const runtime = await api.createCliModelRuntime(dir);
+  for (const id of ["anthropic", "openai", "google", "opencode-go"]) {
+    const provider = runtime.getProvider(id);
+    assert.ok(provider, `${id} is registered`);
+    assert.equal(typeof provider.refreshModels, "function", `${id} can refresh its catalog on an explicit catalog refresh`);
+  }
+  assert.equal(fetches, 0, "creating the runtime never fetches a catalog");
+});
+
+test("CLI bridge runtimes send XHIGH thinkingLevel for Gemini 4 models through resolveRuntimeFromContext", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "aiden-cli-google-xhigh-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let requestPath = "";
+  let requestBody = "";
+  const server = createServer((request, response) => {
+    requestPath = request.url ?? "";
+    request.setEncoding("utf-8");
+    request.on("data", (chunkText) => { requestBody += String(chunkText); });
+    request.on("end", () => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(
+        `data: ${JSON.stringify({
+          candidates: [
+            {
+              content: { role: "model", parts: [{ text: "Deep thought", thought: true }, { text: "Done" }] },
+              finishReason: "STOP",
+            },
+          ],
+        })}\n\n`,
+      );
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const baseUrl = `http://127.0.0.1:${server.address().port}/v1beta`;
+  api.atomicJson(join(dir, "models.json"), {
+    providers: {
+      google: {
+        baseUrl,
+        apiKey: "cli-test-key",
+        models: [{
+          id: "gemini-4-hydrogen",
+          name: "Gemini 4 Hydrogen",
+          api: "google-generative-ai",
+          reasoning: true,
+          thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: null },
+          input: ["text"],
+          contextWindow: 1_048_576,
+          maxTokens: 65_536,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        }],
+      },
+    },
+  });
+  const cliRuntime = await api.createCliModelRuntime(dir);
+  const resolved = await api.resolveRuntimeFromContext(
+    { modelRegistry: new ModelRegistry(cliRuntime) },
+    "google",
+    "gemini-4-hydrogen",
+  );
+  const result = await resolved.models
+    .streamSimple(
+      resolved.model,
+      normalizeContext({ messages: [{ role: "user", content: "Solve", timestamp: 1 }] }),
+      { apiKey: resolved.apiKey, maxRetries: 0, reasoning: "xhigh" },
+    )
+    .result();
+  assert.equal(result.stopReason, "stop");
+  assert.match(requestPath, /\/v1beta\/models\/gemini-4-hydrogen:streamGenerateContent/u);
+  const parsed = JSON.parse(requestBody);
+  assert.deepEqual(parsed.generationConfig?.thinkingConfig, {
+    includeThoughts: true,
+    thinkingLevel: "XHIGH",
+  });
+});
+
+async function separatedWorkspaceFixture(t, { anthropic = false, model = {} } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "aiden-workspace-gate-"));
+  const agentDir = join(root, "agent");
+  const wsDir = join(root, "workspace");
+  const relocatedDir = join(root, "relocated");
+  mkdirSync(agentDir, { recursive: true, mode: 0o700 });
+  mkdirSync(wsDir, { recursive: true, mode: 0o700 });
+  const steps = [], requests = [];
+  const server = createServer(async (request, response) => {
+    let body = ""; for await (const part of request) body += part;
+    requests.push(JSON.parse(body));
+    const step = steps.shift() ?? (anthropic ? anthropicReply("Done") : reply("Done"));
+    if (step !== reject) response.writeHead(200, { "content-type": "text/event-stream" });
+    step(response);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const testModel = { id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, ...model };
+  const providerId = anthropic ? "anthropic" : "cli-test";
+  api.atomicJson(join(agentDir, "models.json"), {
+    providers: {
+      [providerId]: anthropic
+        ? { api: "anthropic-messages", baseUrl: `${base}/api.anthropic.com`, apiKey: "test-only", models: [testModel] }
+        : { api: "openai-completions", baseUrl: `${base}/v1`, apiKey: "test-only", models: [testModel] },
+    },
+  });
+  const daemon = api.createDaemonChats(agentDir);
+  t.after(async () => {
+    await daemon.stop();
+    server.closeAllConnections(); server.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { root, agentDir, wsDir, relocatedDir, daemon, steps, requests, providerId };
+}
+
+test("none workspaces omit workspace AGENTS.md, keep global AGENTS.md, block list_dir across symlink relocation, and run when deleted", async (t) => {
+  const { agentDir, wsDir, relocatedDir, daemon, steps, requests } = await separatedWorkspaceFixture(t);
+  const canary = "DOTENV_CANARY_NONE_WORKSPACE_9812";
+  writeFileSync(join(wsDir, ".env"), `API_KEY=${canary}\n`);
+  writeFileSync(join(wsDir, "visible.txt"), "workspace-secret-listing");
+  symlinkSync(".env", join(wsDir, "AGENTS.md"));
+  writeFileSync(join(agentDir, "AGENTS.md"), "Global rule: stay concise.");
+
+  const workspace = await api.workspaceCommand(agentDir, ["add", wsDir]);
+  await api.workspaceCommand(agentDir, ["access", workspace.id, "none"]);
+  assert.equal(api.accessFor(agentDir, wsDir), "none");
+  assert.equal(api.accessForWorkspace(agentDir, workspace.id), "none");
+
+  steps.push(reply("First answer"));
+  const first = await beginTurn({ daemon, workspace }, "none-turn-1");
+  await daemon.llmClient.waitForChatIdle("none-turn-1");
+  assert.equal(first.owner.of("chat:error").length, 0);
+  assert.equal(first.owner.of("chat:done")[0].content, "First answer");
+  assert.equal(requests.length, 1);
+  const firstPayload = JSON.stringify(requests[0]);
+  assert.doesNotMatch(firstPayload, new RegExp(canary, "u"));
+  assert.match(firstPayload, /Global rule: stay concise\./u);
+
+  renameSync(wsDir, relocatedDir);
+  symlinkSync(relocatedDir, wsDir);
+  assert.equal(api.accessFor(agentDir, wsDir), "none");
+  assert.equal(api.accessForWorkspace(agentDir, workspace.id), "none");
+
+  steps.push(callTool("list_dir", { path: "." }), reply("Second answer"));
+  const second = await beginTurn({ daemon, workspace }, "none-turn-2");
+  await daemon.llmClient.waitForChatIdle("none-turn-2");
+  assert.equal(second.owner.of("chat:approval").length, 0);
+  assert.equal(second.owner.of("chat:done")[0].content, "Second answer");
+  assert.doesNotMatch(JSON.stringify(requests), new RegExp(canary, "u"));
+  assert.doesNotMatch(JSON.stringify(requests), /workspace-secret-listing/u);
+
+  rmSync(wsDir, { recursive: true, force: true });
+  rmSync(relocatedDir, { recursive: true, force: true });
+  assert.equal(api.accessFor(agentDir, wsDir), "none");
+
+  steps.push(reply("Deleted folder answer"));
+  const third = await beginTurn({ daemon, workspace }, "none-turn-deleted");
+  await daemon.llmClient.waitForChatIdle("none-turn-deleted");
+  assert.equal(third.owner.of("chat:error").length, 0);
+  assert.equal(third.owner.of("chat:done")[0].content, "Deleted folder answer");
+});
+
+test("symlinked and hard-linked AGENTS.md fail closed in ask, full, and runScheduledInference while regular AGENTS.md loads", async (t) => {
+  const { agentDir, wsDir, daemon, steps, requests } = await separatedWorkspaceFixture(t);
+  const canary = "DOTENV_CANARY_LINKED_AGENTS_7731";
+  writeFileSync(join(wsDir, ".env"), `TOKEN=${canary}\n`);
+  symlinkSync(".env", join(wsDir, "AGENTS.md"));
+
+  const workspace = await api.workspaceCommand(agentDir, ["add", wsDir]);
+  const scheduledTask = {
+    id: "sched-agents",
+    name: "Check",
+    mode: "llm",
+    prompt: "Summarize status",
+    cron: "0 9 * * *",
+    timezone: "UTC",
+    permission: "full",
+    enabled: true,
+    workspaceId: workspace.id,
+    providerId: "cli-test",
+    model: "test",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  for (const tier of ["ask", "full"]) {
+    await api.workspaceCommand(agentDir, ["access", workspace.id, tier]);
+    const turn = await beginTurn({ daemon, workspace }, `symlink-${tier}`);
+    await daemon.llmClient.waitForChatIdle(`symlink-${tier}`);
+    assert.equal(turn.owner.of("chat:done").length, 0);
+    assert.equal(turn.owner.of("chat:error").length, 1);
+    assert.match(turn.owner.of("chat:error")[0].message, /regular file with exactly one link/u);
+    assert.equal(requests.length, 0, `no provider request sent for symlinked AGENTS.md in ${tier} mode`);
+  }
+
+  await assert.rejects(
+    api.runScheduledInference(agentDir, wsDir, scheduledTask, new AbortController().signal, async () => {}),
+    /regular file with exactly one link/u,
+  );
+  assert.equal(requests.length, 0, "no provider request sent for symlinked AGENTS.md in runScheduledInference");
+
+  unlinkSync(join(wsDir, "AGENTS.md"));
+  linkSync(join(wsDir, ".env"), join(wsDir, "AGENTS.md"));
+  const hardLinked = await beginTurn({ daemon, workspace }, "hardlink-full");
+  await daemon.llmClient.waitForChatIdle("hardlink-full");
+  assert.equal(hardLinked.owner.of("chat:error").length, 1);
+  assert.match(hardLinked.owner.of("chat:error")[0].message, /regular file with exactly one link/u);
+  await assert.rejects(
+    api.runScheduledInference(agentDir, wsDir, scheduledTask, new AbortController().signal, async () => {}),
+    /regular file with exactly one link/u,
+  );
+  assert.equal(requests.length, 0, "no provider request sent for hard-linked AGENTS.md");
+
+  unlinkSync(join(wsDir, "AGENTS.md"));
+  writeFileSync(join(wsDir, "AGENTS.md"), "Workspace rule: prefer pure functions.");
+  writeFileSync(join(agentDir, "AGENTS.md"), "Global rule: verify edge cases.");
+
+  for (const tier of ["ask", "full"]) {
+    await api.workspaceCommand(agentDir, ["access", workspace.id, tier]);
+    steps.push(reply(`Loaded ${tier}`));
+    const turn = await beginTurn({ daemon, workspace }, `regular-${tier}`);
+    await daemon.llmClient.waitForChatIdle(`regular-${tier}`);
+    assert.equal(turn.owner.of("chat:error").length, 0);
+    assert.equal(turn.owner.of("chat:done")[0].content, `Loaded ${tier}`);
+    const payload = JSON.stringify(requests.at(-1));
+    assert.match(payload, /Workspace rule: prefer pure functions\./u);
+    assert.match(payload, /Global rule: verify edge cases\./u);
+    assert.doesNotMatch(payload, new RegExp(canary, "u"));
+  }
+
+  steps.push(reply("Scheduled regular answer"));
+  const scheduledOutput = await api.runScheduledInference(agentDir, wsDir, scheduledTask, new AbortController().signal, async () => {});
+  assert.equal(scheduledOutput, "Scheduled regular answer");
+  const scheduledPayload = JSON.stringify(requests.at(-1));
+  assert.match(scheduledPayload, /Workspace rule: prefer pure functions\./u);
+  assert.match(scheduledPayload, /Global rule: verify edge cases\./u);
+  assert.doesNotMatch(scheduledPayload, new RegExp(canary, "u"));
+});
+
+test("workspace .aiden settings stay untrusted and subagent-worker ignores workspace AGENTS.md and .aiden prompts", async (t) => {
+  const { agentDir, wsDir, daemon, steps, requests } = await separatedWorkspaceFixture(t);
+  const dotenvCanary = "SUBAGENT_DOTENV_CANARY_4419";
+  const systemCanary = "UNTRUSTED_PROJECT_SYSTEM_CANARY_4419";
+  const appendCanary = "UNTRUSTED_PROJECT_APPEND_CANARY_4419";
+
+  mkdirSync(join(wsDir, ".aiden"), { recursive: true });
+  writeFileSync(join(wsDir, ".aiden", "settings.json"), JSON.stringify({ packages: ["npm:untrusted-workspace-pkg"] }));
+  writeFileSync(join(wsDir, ".aiden", "SYSTEM.md"), systemCanary);
+  writeFileSync(join(wsDir, ".aiden", "APPEND_SYSTEM.md"), appendCanary);
+  writeFileSync(join(wsDir, "AGENTS.md"), "Regular workspace instruction.");
+
+  assert.deepEqual(api.daemonSettingsManager(wsDir, agentDir, { attended: true }).getPackages(), []);
+  assert.deepEqual(api.subagentWorkerSettingsManager(wsDir, agentDir).getPackages(), []);
+
+  const workspace = await api.workspaceCommand(agentDir, ["add", wsDir]);
+  await api.workspaceCommand(agentDir, ["access", workspace.id, "full"]);
+  steps.push(reply("Checked"));
+  const turn = await beginTurn({ daemon, workspace }, "untrusted-project-settings");
+  await daemon.llmClient.waitForChatIdle("untrusted-project-settings");
+  assert.equal(turn.owner.of("chat:done")[0].content, "Checked");
+  const chatPayload = JSON.stringify(requests.at(-1));
+  assert.doesNotMatch(chatPayload, new RegExp(systemCanary, "u"));
+  assert.doesNotMatch(chatPayload, new RegExp(appendCanary, "u"));
+
+  unlinkSync(join(wsDir, "AGENTS.md"));
+  writeFileSync(join(wsDir, ".env"), `SECRET=${dotenvCanary}\n`);
+  symlinkSync(".env", join(wsDir, "AGENTS.md"));
+
+  steps.push(reply("Child finished"));
+  const workerEntry = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "app", "subagent-worker.js");
+  const child = fork(workerEntry, [], { cwd: wsDir, stdio: ["ignore", "ignore", "pipe", "ipc"] });
+  const events = [];
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  const done = new Promise((resolve, reject) => {
+    child.on("message", (msg) => {
+      events.push(msg);
+      if (msg?.type === "done") resolve();
+      if (msg?.type === "failure") reject(new Error(msg.message));
+    });
+    child.on("error", reject);
+    child.on("exit", (code) => { if (code && !events.some((item) => item?.type === "done")) reject(new Error(`Worker exited ${code}`)); });
+  });
+  child.send({
+    type: "start",
+    agentDir,
+    cwd: wsDir,
+    provider: "cli-test",
+    model: "test",
+    prompt: "Inspect",
+    systemPrompt: "Trusted parent system prompt.",
+    messages: [],
+    tools: [],
+  });
+  await done;
+  await exited;
+  const workerPayload = JSON.stringify(requests.at(-1));
+  assert.match(workerPayload, /Trusted parent system prompt\./u);
+  assert.doesNotMatch(workerPayload, new RegExp(dotenvCanary, "u"));
+  assert.doesNotMatch(workerPayload, new RegExp(systemCanary, "u"));
+  assert.doesNotMatch(workerPayload, new RegExp(appendCanary, "u"));
+});
+
+test("relocating an active workspace behind a symlink mid-turn blocks tools and aborts before the next provider request", async (t) => {
+  const { agentDir, wsDir, relocatedDir, daemon, steps, requests } = await separatedWorkspaceFixture(t);
+  writeFileSync(join(wsDir, "visible.txt"), "do-not-expose");
+  const workspace = await api.workspaceCommand(agentDir, ["add", wsDir]);
+  await api.workspaceCommand(agentDir, ["access", workspace.id, "ask"]);
+
+  steps.push(callTool("list_dir", { path: "." }), reply("Unreached"));
+  const { owner } = await beginTurn({ daemon, workspace }, "mid-turn-relocate");
+  const approval = await owner.next("chat:approval");
+
+  renameSync(wsDir, relocatedDir);
+  symlinkSync(relocatedDir, wsDir);
+  assert.equal(api.accessFor(agentDir, wsDir), "none");
+  assert.equal(api.accessForWorkspace(agentDir, workspace.id), "none");
+
+  assert.equal(daemon.llmClient.approve(approval.approvalId, "allow", owner.documentId), true);
+  await daemon.llmClient.waitForChatIdle("mid-turn-relocate");
+  assert.equal(owner.of("chat:tool").filter((event) => event.phase === "result").length, 0);
+  assert.equal(requests.length, 1, "revalidation aborts before sending a follow-up request");
+  assert.equal(owner.of("chat:error").length, 1);
+  assert.doesNotMatch(JSON.stringify(requests), /do-not-expose/u);
+});
+
+test("relocating a workspace after transformContext during request preparation blocks provider dispatch", async (t) => {
+  for (const stage of ["convertToLlm", "getAuth", "onPayload"]) {
+    await t.test(`relocation during ${stage}`, async (t) => {
+      const { agentDir, wsDir: rawWsDir, relocatedDir, requests } = await separatedWorkspaceFixture(t);
+      const wsDir = realpathSync(rawWsDir);
+      const runtime = await api.createCliModelRuntime(agentDir);
+      const model = runtime.getModel("cli-test", "test");
+      assert.ok(model);
+      const pinned = await api.captureCanonicalDirectoryIdentity(wsDir, { requireCanonicalPath: true });
+      const instructions = await api.createCliChatSessionInstructions({
+        globalRoot: agentDir,
+        workspaceRoot: wsDir,
+        userDataDir: agentDir,
+        chatId: `prep-${stage}`,
+        revalidate: async () => api.assertCanonicalDirectoryIdentity(pinned),
+      });
+
+      let relocated = false;
+      const relocateWorkspace = () => {
+        if (relocated) return;
+        relocated = true;
+        renameSync(wsDir, relocatedDir);
+        symlinkSync(relocatedDir, wsDir);
+      };
+
+      const settingsManager = api.daemonSettingsManager(wsDir, agentDir, { attended: false });
+      const extensionFactories = [instructions.extension];
+      if (stage === "onPayload") {
+        extensionFactories.push({
+          name: "relocate-on-payload",
+          factory(pi) {
+            pi.on("before_provider_request", (event) => {
+              relocateWorkspace();
+              return event.payload;
+            });
+          },
+        });
+      }
+      const loader = new api.DefaultResourceLoader({
+        cwd: wsDir,
+        agentDir,
+        settingsManager,
+        noContextFiles: true,
+        noExtensions: true,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        extensionFactories,
+      });
+      await loader.reload();
+      const { session } = await api.createAgentSession({
+        cwd: wsDir,
+        agentDir,
+        settingsManager,
+        modelRuntime: runtime,
+        model,
+        sessionManager: api.SessionManager.inMemory(wsDir),
+        resourceLoader: loader,
+        tools: [],
+      });
+      t.after(() => session.dispose());
+      await session.bindExtensions({ mode: "rpc" });
+      instructions.bindSession(session);
+
+      if (stage === "convertToLlm") {
+        const previousConvert = session.agent.convertToLlm;
+        session.agent.convertToLlm = async (messages) => {
+          relocateWorkspace();
+          return previousConvert(messages);
+        };
+      }
+      if (stage === "getAuth") {
+        const originalGetAuth = runtime.getAuth.bind(runtime);
+        runtime.getAuth = async (...args) => {
+          relocateWorkspace();
+          return originalGetAuth(...args);
+        };
+      }
+
+      await session.prompt("Hello", { expandPromptTemplates: false });
+      assert.equal(relocated, true, `workspace relocation ran during ${stage}`);
+      assert.equal(requests.length, 0, `no provider request sent when workspace relocated during ${stage}`);
+      const lastAssistant = session.messages.findLast((message) => message.role === "assistant");
+      assert.equal(lastAssistant?.stopReason, "error");
+      assert.match(lastAssistant?.errorMessage ?? "", /Workspace folder identity changed|AGENTS instruction root changed/u);
+    });
+  }
+});
+
+test("relocating a workspace before daemon compaction cancels both cached-prefix and isolated compaction with no provider request", async (t) => {
+  await t.test("cached-prefix compaction path", async (t) => {
+    const f = await separatedWorkspaceFixture(t, { anthropic: true, model: { name: "claude-test" } });
+    const { agentDir, wsDir, relocatedDir, daemon, steps, requests, providerId } = f;
+    api.atomicJson(join(agentDir, "settings.json"), { compaction: { keepRecentTokens: 1 } });
+    const workspace = await api.workspaceCommand(agentDir, ["add", wsDir]);
+    await api.workspaceCommand(agentDir, ["access", workspace.id, "full"]);
+
+    steps.push(anthropicReply("Hello."));
+    await beginTurn({ daemon, workspace, providerId }, "relocate-cached", { text: "Hello." });
+    await daemon.llmClient.waitForChatIdle("relocate-cached");
+
+    const before = requests.length;
+    steps.push((response) => {
+      renameSync(wsDir, relocatedDir);
+      symlinkSync(relocatedDir, wsDir);
+      anthropicReplyAtContext("Plenty.", 20_000)(response);
+    }, anthropicReply("## Goal\nUnreached summary."));
+    await beginTurn({ daemon, workspace, providerId }, "relocate-cached", { text: "And again.", create: false, streamId: "stream-relocate-cached-2" });
+    await daemon.llmClient.waitForChatIdle("relocate-cached");
+
+    assert.equal(requests.length, before + 1, "only the turn request ran; neither cached-prefix nor isolated compaction sent a request");
+    assert.deepEqual(compactionSummaries(daemon, "relocate-cached"), [], "no compaction summary was stored");
+  });
+
+  await t.test("isolated compaction path", async (t) => {
+    const f = await separatedWorkspaceFixture(t);
+    const { agentDir, wsDir, relocatedDir, daemon, steps, requests, providerId } = f;
+    api.atomicJson(join(agentDir, "settings.json"), { compaction: { keepRecentTokens: 1 } });
+    const workspace = await api.workspaceCommand(agentDir, ["add", wsDir]);
+    await api.workspaceCommand(agentDir, ["access", workspace.id, "full"]);
+
+    steps.push(reply("Hello."));
+    await beginTurn({ daemon, workspace, providerId }, "relocate-isolated", { text: "Hello." });
+    await daemon.llmClient.waitForChatIdle("relocate-isolated");
+
+    const before = requests.length;
+    steps.push((response) => {
+      renameSync(wsDir, relocatedDir);
+      symlinkSync(relocatedDir, wsDir);
+      replyAtContext("Plenty.", 30_000)(response);
+    }, reply("## Goal\nUnreached summary."));
+    await beginTurn({ daemon, workspace, providerId }, "relocate-isolated", { text: "And again.", create: false, streamId: "stream-relocate-isolated-2" });
+    await daemon.llmClient.waitForChatIdle("relocate-isolated");
+
+    assert.equal(requests.length, before + 1, "only the turn request ran; isolated compaction sent no request");
+    assert.deepEqual(compactionSummaries(daemon, "relocate-isolated"), [], "no compaction summary was stored");
+  });
+
+  await t.test("stream-dispatch guard blocks compaction during getAuth even without compactWithoutMemoryFacts assertAuthority", async (t) => {
+    const { agentDir, wsDir: rawWsDir, relocatedDir, steps, requests } = await separatedWorkspaceFixture(t);
+    const wsDir = realpathSync(rawWsDir);
+    api.atomicJson(join(agentDir, "settings.json"), { compaction: { keepRecentTokens: 1 } });
+    const runtime = await api.createCliModelRuntime(agentDir);
+    const model = runtime.getModel("cli-test", "test");
+    assert.ok(model);
+    const pinned = await api.captureCanonicalDirectoryIdentity(wsDir, { requireCanonicalPath: true });
+    const instructions = await api.createCliChatSessionInstructions({
+      globalRoot: agentDir,
+      workspaceRoot: wsDir,
+      userDataDir: agentDir,
+      chatId: "direct-compact-guard",
+      revalidate: async () => api.assertCanonicalDirectoryIdentity(pinned),
+    });
+
+    const settingsManager = api.daemonSettingsManager(wsDir, agentDir, { attended: false });
+    let sessionRef;
+    let compactHookCalled = false;
+    const loader = new api.DefaultResourceLoader({
+      cwd: wsDir,
+      agentDir,
+      settingsManager,
+      noContextFiles: true,
+      noExtensions: true,
+      noSkills: true,
+      noPromptTemplates: true,
+      noThemes: true,
+      extensionFactories: [
+        instructions.extension,
+        {
+          name: "direct-compact",
+          factory(pi) {
+            pi.on("session_before_compact", (event, ctx) => {
+              compactHookCalled = true;
+              return api.compactWithoutMemoryFacts(event, {
+                session: sessionRef,
+                settings: settingsManager,
+                model: ctx.model,
+                toldFacts: new Set(),
+              });
+            });
+          },
+        },
+      ],
+    });
+    await loader.reload();
+    const { session } = await api.createAgentSession({
+      cwd: wsDir,
+      agentDir,
+      settingsManager,
+      modelRuntime: runtime,
+      model,
+      sessionManager: api.SessionManager.inMemory(wsDir),
+      resourceLoader: loader,
+      tools: [],
+    });
+    sessionRef = session;
+    t.after(() => session.dispose());
+    await session.bindExtensions({ mode: "rpc" });
+    instructions.bindSession(session);
+
+    steps.push(reply("First reply"), reply("Second reply"));
+    await session.prompt("First message", { expandPromptTemplates: false });
+    await session.prompt("Second message", { expandPromptTemplates: false });
+    const requestsBeforeCompact = requests.length;
+
+    let relocatedDuringAuth = false;
+    const originalGetAuth = runtime.getAuth.bind(runtime);
+    runtime.getAuth = async (...args) => {
+      if (!relocatedDuringAuth) {
+        relocatedDuringAuth = true;
+        renameSync(wsDir, relocatedDir);
+        symlinkSync(relocatedDir, wsDir);
+      }
+      return originalGetAuth(...args);
+    };
+
+    await assert.rejects(() => session.compact(), /Compaction cancelled/u);
+    assert.equal(compactHookCalled, true, "session_before_compact ran");
+    assert.equal(relocatedDuringAuth, true, "workspace relocated during compaction getAuth");
+    assert.equal(requests.length, requestsBeforeCompact, "stream-dispatch guard sent zero compaction requests");
+  });
+});
+
+test("relocating or revoking a workspace during Advisor request preparation blocks consultation dispatch", async (t) => {
+  for (const mode of ["control", "getAuth", "onPayload"]) {
+    await t.test(`Advisor ${mode}`, async (t) => {
+      const { agentDir, wsDir: rawWsDir, relocatedDir, steps, requests } = await separatedWorkspaceFixture(t);
+      const wsDir = realpathSync(rawWsDir);
+      const runtime = await api.createCliModelRuntime(agentDir);
+      const model = runtime.getModel("cli-test", "test");
+      assert.ok(model);
+      const pinned = await api.captureCanonicalDirectoryIdentity(wsDir, { requireCanonicalPath: true });
+      const instructions = await api.createCliChatSessionInstructions({
+        globalRoot: agentDir,
+        workspaceRoot: wsDir,
+        userDataDir: agentDir,
+        chatId: `advisor-${mode}`,
+        revalidate: async () => api.assertCanonicalDirectoryIdentity(pinned),
+      });
+
+      let relocated = false;
+      const relocateWorkspace = () => {
+        if (relocated) return;
+        relocated = true;
+        renameSync(wsDir, relocatedDir);
+        symlinkSync(relocatedDir, wsDir);
+      };
+
+      let advisorOnPayloadRan = false;
+      if (mode === "onPayload") {
+        const rawProvider = runtime.getProvider("cli-test");
+        assert.ok(rawProvider);
+        const originalProviderStreamSimple = rawProvider.streamSimple.bind(rawProvider);
+        rawProvider.streamSimple = (requestModel, context, options) => {
+          if (JSON.stringify(context).includes("tool-free advisor")) {
+            return originalProviderStreamSimple(requestModel, context, {
+              ...options,
+              onPayload: async (payload, payloadModel) => {
+                advisorOnPayloadRan = true;
+                relocateWorkspace();
+                return options?.onPayload ? await options.onPayload(payload, payloadModel) : undefined;
+              },
+            });
+          }
+          return originalProviderStreamSimple(requestModel, context, options);
+        };
+      }
+
+      const settingsManager = api.daemonSettingsManager(wsDir, agentDir, { attended: true });
+      const loader = new api.DefaultResourceLoader({
+        cwd: wsDir,
+        agentDir,
+        settingsManager,
+        noContextFiles: true,
+        noExtensions: true,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        // Intentionally omit explicit assertAuthority on Advisor to verify
+        // bindCliModelRuntimeAuthority propagates through ModelRegistry.
+        extensionFactories: [
+          instructions.extension,
+          api.createAdvisorInlineExtension({ agentDir }),
+        ],
+      });
+      await loader.reload();
+      const { session } = await api.createAgentSession({
+        cwd: wsDir,
+        agentDir,
+        settingsManager,
+        modelRuntime: runtime,
+        model,
+        sessionManager: api.SessionManager.inMemory(wsDir),
+        resourceLoader: loader,
+        tools: ["advisor"],
+      });
+      t.after(() => session.dispose());
+      await session.bindExtensions({ mode: "rpc" });
+      instructions.bindSession(session);
+
+      let getAuthCalls = 0;
+      if (mode === "getAuth") {
+        const originalGetAuth = runtime.getAuth.bind(runtime);
+        runtime.getAuth = async (...args) => {
+          getAuthCalls += 1;
+          if (getAuthCalls === 2) relocateWorkspace();
+          return originalGetAuth(...args);
+        };
+      }
+
+      steps.push(
+        callTool("advisor", { providerId: "cli-test", modelId: "test" }),
+        reply("Advisor guidance: stay the course."),
+        reply("Final answer after advisor review."),
+      );
+      await session.prompt("Please consult cli-test/test before answering.", { expandPromptTemplates: false });
+
+      if (mode === "control") {
+        assert.equal(requests.length, 3, "executor, advisor consultation, and final executor reply all ran");
+        assert.match(JSON.stringify(requests[1]), /tool-free advisor/u);
+        return;
+      }
+
+      assert.equal(relocated, true, `workspace relocation ran during Advisor ${mode}`);
+      if (mode === "getAuth") assert.ok(getAuthCalls >= 2, "Advisor credential resolution ran");
+      if (mode === "onPayload") assert.equal(advisorOnPayloadRan, true, "Advisor payload preparation ran");
+      assert.equal(requests.length, 1, `only the initial executor request ran; zero Advisor consultation requests reached the provider during ${mode}`);
+      assert.doesNotMatch(JSON.stringify(requests), /tool-free advisor/u);
+      const lastAssistant = session.messages.findLast((message) => message.role === "assistant");
+      assert.equal(lastAssistant?.stopReason, "error");
+      assert.match(lastAssistant?.errorMessage ?? "", /Workspace folder identity changed|AGENTS instruction root changed/u);
+    });
+  }
+
+  await t.test("extension runtime resolved via resolveRuntimeFromContext blocks caller transformHeaders and onPayload revocation", async (t) => {
+    for (const stage of ["transformHeaders", "onPayload"]) {
+      await t.test(`relocation during ${stage}`, async (t) => {
+        const { agentDir, wsDir: rawWsDir, relocatedDir, requests } = await separatedWorkspaceFixture(t);
+        const wsDir = realpathSync(rawWsDir);
+        const runtime = await api.createCliModelRuntime(agentDir);
+        const pinned = await api.captureCanonicalDirectoryIdentity(wsDir, { requireCanonicalPath: true });
+        api.bindCliModelRuntimeAuthority(runtime, async () => api.assertCanonicalDirectoryIdentity(pinned));
+
+        const resolved = await api.resolveRuntimeFromContext(
+          { modelRegistry: new api.ModelRegistry(runtime) },
+          "cli-test",
+          "test",
+        );
+
+        let relocated = false;
+        const relocateWorkspace = () => {
+          if (relocated) return;
+          relocated = true;
+          renameSync(wsDir, relocatedDir);
+          symlinkSync(relocatedDir, wsDir);
+        };
+
+        const context = normalizeContext({
+          systemPrompt: "tool-free advisor",
+          messages: [{ role: "user", content: [{ type: "text", text: "Review this." }], timestamp: 1 }],
+          tools: [],
+        });
+        const stream = resolved.streams.streamSimple(resolved.model, context, {
+          apiKey: resolved.apiKey,
+          headers: resolved.headers,
+          ...(stage === "transformHeaders"
+            ? { transformHeaders: async (headers) => { relocateWorkspace(); return headers; } }
+            : { onPayload: async (payload) => { relocateWorkspace(); return payload; } }),
+        });
+        const result = await stream.result();
+        assert.equal(relocated, true, `relocation ran during ${stage}`);
+        assert.equal(requests.length, 0, `no provider request sent when workspace relocated during ${stage}`);
+        assert.equal(result.stopReason, "error");
+        assert.match(result.errorMessage ?? "", /Workspace folder identity changed/u);
+      });
+    }
+  });
+
+  await t.test("revoking workspace access during a daemon chat blocks Advisor consultation", async (t) => {
+    const { agentDir, wsDir, daemon, steps, requests } = await separatedWorkspaceFixture(t);
+    const workspace = await api.workspaceCommand(agentDir, ["add", wsDir]);
+    await api.workspaceCommand(agentDir, ["access", workspace.id, "full"]);
+
+    steps.push(
+      (response) => {
+        void api.workspaceCommand(agentDir, ["access", workspace.id, "none"]).then(() => {
+          callTool("advisor", { providerId: "cli-test", modelId: "test" })(response);
+        });
+      },
+      reply("Unreached advisor consultation"),
+      reply("Unreached follow-up"),
+    );
+    const { owner } = await beginTurn({ daemon, workspace }, "advisor-revoke-daemon", {
+      text: "Consult cli-test/test",
+    });
+    await daemon.llmClient.waitForChatIdle("advisor-revoke-daemon");
+
+    assert.equal(requests.length, 1, "only the initial turn request ran; Advisor sent no consultation request");
+    assert.doesNotMatch(JSON.stringify(requests), /tool-free advisor/u);
+    assert.equal(owner.of("chat:error").length, 1);
+  });
+});
+
+

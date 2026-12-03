@@ -8,7 +8,7 @@ import type {
   BrowserCommandResult,
   BrowserState,
 } from "../../renderer/shared/browser";
-import { E2E_WORKSPACE_ID, expect, finishLmStudioOnboarding, test } from "./fixtures";
+import { composerPrimaryButton, E2E_WORKSPACE_ID, expect, finishLmStudioOnboarding, test } from "./fixtures";
 
 test.use({ workspaceSeed: true });
 type BrowserTestWindow = Window & {
@@ -62,7 +62,7 @@ test("renderer owner reload releases managed previews and scrubs echoed capabili
   ).toBe(true);
   await page.reload();
   await expect.poll(() => listenerAvailable(tab.url)).toBe(false);
-  await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
+  await expect(composerPrimaryButton(page)).toBeVisible();
   const state = await page.evaluate(
     (id) =>
       (window as unknown as BrowserTestWindow).aidenAPI.ipc.invoke<BrowserState>(
@@ -582,6 +582,7 @@ for (const scenario of ["queued-before-abort", "queued-before-network-error", "q
         Object.assign(globalThis, { __failedReplacement: events });
       }, id);
       const laterCrash = scenario.startsWith("current-");
+      const abandonedAbort = scenario === "queued-before-abort" || scenario === "queued-after-abort";
       if (!laterCrash) await aiden.app.evaluate(() => (globalThis as NativeCrashGlobal).__nativeCrashProbe.crash());
       await command(aiden.page, { action: "navigate", tabId: opened.tabId!, url: `${url}/replacement`, readiness: "none" });
       await expect.poll(() => Boolean(releaseFailure)).toBe(true);
@@ -589,14 +590,33 @@ for (const scenario of ["queued-before-abort", "queued-before-network-error", "q
       if (scenario.startsWith("queued-before-")) {
         expect(await aiden.app.evaluate(() => (globalThis as NativeCrashGlobal).__nativeCrashProbe.deliver())).toMatchObject({ loading: true, timers: 0 });
       }
+      if (abandonedAbort) {
+        // On Linux the 204 can arrive before Chromium has launched the renderer
+        // that replaces the crashed one, so the process id still reads 0 (CI run
+        // 46324250906 saw that at the terminal stop). Hold that snapshot until the
+        // navigation ends so the abandoned target is settled in that ordering too.
+        await aiden.app.evaluate(({ webContents }, target) => {
+          const guest = webContents.fromId(target)!;
+          const getOSProcessId = guest.getOSProcessId;
+          guest.getOSProcessId = () => 0;
+          Object.assign(globalThis, { __restoreOSProcessId: () => { guest.getOSProcessId = getOSProcessId; } });
+        }, id);
+      }
       releaseFailure!();
       await expect.poll(() => aiden.app.evaluate(() => (globalThis as typeof globalThis & { __failedReplacement: string[] }).__failedReplacement.includes("did-stop-loading"))).toBe(true);
       await expect.poll(() => aiden.app.evaluate(({ webContents }, target) => webContents.fromId(target)?.isLoadingMainFrame(), id)).toBe(false);
+      await aiden.app.evaluate(() => (globalThis as typeof globalThis & { __restoreOSProcessId?: () => void }).__restoreOSProcessId?.());
       // Native terminal navigation recreates a live renderer even when no normal
       // document commits (204), or commits an error page (connection reset).
-      expect(await aiden.app.evaluate(({ webContents }, target) => webContents.fromId(target)?.isCrashed(), id)).toBe(false);
+      // Chromium can dispatch the terminal stop before the new renderer's process
+      // has launched, so wait for the live process rather than reading it from
+      // the stop's own snapshot.
+      await expect.poll(() => aiden.app.evaluate(({ webContents }, target) => {
+        const guest = webContents.fromId(target);
+        return guest && { crashed: guest.isCrashed(), loading: guest.isLoadingMainFrame(), live: guest.getOSProcessId() > 0 };
+      }, id)).toEqual({ crashed: false, loading: false, live: true });
       const terminalEvents = await aiden.app.evaluate(() => (globalThis as NativeCrashGlobal).__nativeCrashProbe.events());
-      expect(terminalEvents.some((event) => event.event === "did-stop-loading" && !event.crashed && !event.loading && event.osProcessId > 0)).toBe(true);
+      expect(terminalEvents.some((event) => event.event === "did-stop-loading" && !event.crashed && !event.loading)).toBe(true);
       if (laterCrash) {
         expect(await aiden.app.evaluate(({ webContents }, target) => webContents.fromId(target)?.getURL(), id)).toBe(`${url}/original`);
         await aiden.app.evaluate(() => (globalThis as NativeCrashGlobal).__nativeCrashProbe.crash());
@@ -607,7 +627,15 @@ for (const scenario of ["queued-before-abort", "queued-before-network-error", "q
         expect(await aiden.app.evaluate(() => (globalThis as NativeCrashGlobal).__nativeCrashProbe.deliver())).toEqual({ crashed: laterCrash, loading: false, timers: laterCrash ? 1 : 0 });
       }
       expect(await aiden.app.evaluate(() => (globalThis as NativeCrashGlobal).__nativeCrashProbe.fire())).toBe(laterCrash ? 1 : 0);
-      if (laterCrash) {
+      if (abandonedAbort) {
+        // The 204 kept /original, so a later genuine crash must restore it
+        // rather than retry the abandoned replacement.
+        expect({ originalRequests, replacementRequests }).toEqual({ originalRequests: 1, replacementRequests: 1 });
+        await aiden.app.evaluate(() => (globalThis as NativeCrashGlobal).__nativeCrashProbe.crash());
+        expect(await aiden.app.evaluate(() => (globalThis as NativeCrashGlobal).__nativeCrashProbe.deliver())).toEqual({ crashed: true, loading: false, timers: 1 });
+        expect(await aiden.app.evaluate(() => (globalThis as NativeCrashGlobal).__nativeCrashProbe.fire())).toBe(1);
+      }
+      if (laterCrash || abandonedAbort) {
         await expect.poll(() => originalRequests === 2 || replacementRequests === 2).toBe(true);
         expect({ originalRequests, replacementRequests }).toEqual({ originalRequests: 2, replacementRequests: 1 });
         await expect.poll(() => aiden.app.evaluate(({ webContents }, target) => {
@@ -616,6 +644,7 @@ for (const scenario of ["queued-before-abort", "queued-before-network-error", "q
         }, id)).toEqual({ crashed: false, url: `${url}/original`, title: "Original page" });
       } else expect(originalRequests).toBe(1);
     } finally {
+      await aiden.app.evaluate(() => (globalThis as typeof globalThis & { __restoreOSProcessId?: () => void }).__restoreOSProcessId?.());
       await aiden.app.evaluate(() => (globalThis as NativeCrashGlobal).__nativeCrashProbe?.restore());
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -718,6 +747,10 @@ for (const replacement of ["different-URL renderer", "same-URL renderer", "same-
       const opened = await command(aiden.page, { action: "create", url: `${base}/original` });
       await expect.poll(() => aiden.app.evaluate(({ webContents }, url) => webContents.getAllWebContents().some((guest) => guest.getURL() === url && guest.getTitle() === "Original document"), `${base}/original`)).toBe(true);
       const id = await aiden.app.evaluate(({ webContents }, url) => webContents.getAllWebContents().find((guest) => guest.getURL() === url)!.id, `${base}/original`);
+      // The stubbed loadURL below creates no pending request, which Chromium would
+      // count as loading. A stop still due from the original document would then
+      // read as the command's own navigation ending, so let that document stop first.
+      await expect.poll(() => aiden.app.evaluate(({ webContents }, id) => webContents.fromId(id)!.isLoading(), id)).toBe(false);
       await installNativeCrashProbe(aiden, id);
       await holdNavigationDeadline(aiden);
       await aiden.app.evaluate(({ webContents }, { id, target, replacement }) => {
@@ -877,3 +910,83 @@ for (const navigation of ["direct", "redirect", "beforeunload"] as const) {
     }
   });
 }
+
+
+test("incognito cycles reuse the native session after clearing private site data", async ({ aiden }) => {
+  await finishLmStudioOnboarding(aiden.page);
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "Content-Type": "text/html" });
+    response.end("<!doctype html><title>Private lifecycle fixture</title>");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/private-lifecycle`;
+  try {
+    for (let cycle = 0; cycle < 3; cycle++) {
+      const opened = await command(aiden.page, { action: "create", url, profileId: "incognito" });
+      const tabId = opened.tabId!;
+      await expect.poll(async () => {
+        const state = await aiden.page.evaluate((id) =>
+          (window as unknown as BrowserTestWindow).aidenAPI.ipc.invoke<BrowserState>("browser:get-state", id),
+        E2E_WORKSPACE_ID);
+        return state.tabs.find((tab) => tab.id === tabId)?.title;
+      }).toBe("Private lifecycle fixture");
+      const sameSession = await aiden.app.evaluate(({ webContents }, url) => {
+        const current = webContents.getAllWebContents().find((contents) => contents.getURL() === url)!;
+        const state = globalThis as typeof globalThis & { privateLifecycleSession?: typeof current.session };
+        state.privateLifecycleSession ??= current.session;
+        return state.privateLifecycleSession === current.session;
+      }, url);
+      expect(sameSession).toBe(true);
+      expect((await command(aiden.page, { action: "evaluate", tabId,
+        expression: "({cookie:document.cookie, saved:localStorage.getItem('private')})",
+      })).value).toEqual({ cookie: "", saved: null });
+      await command(aiden.page, { action: "evaluate", tabId,
+        expression: "document.cookie='private=secret; path=/'; localStorage.setItem('private','secret')",
+      });
+      await command(aiden.page, { action: "close", tabId });
+    }
+  } finally {
+    await aiden.app.evaluate(() => {
+      delete (globalThis as typeof globalThis & { privateLifecycleSession?: unknown }).privateLifecycleSession;
+    });
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+test("a physical click during the person's pending navigation does not interrupt it", async ({ aiden }) => {
+  await finishLmStudioOnboarding(aiden.page);
+  let received!: () => void;
+  const requested = new Promise<void>((resolve) => { received = resolve; });
+  let finish: (() => void) | undefined;
+  const server = createServer((request, response) => {
+    const send = () => {
+      response.writeHead(200, { "Content-Type": "text/html" });
+      response.end(`<!doctype html><title>${request.url === "/held" ? "Navigation finished" : "Navigation start"}</title>`);
+    };
+    if (request.url === "/held") { finish = () => { finish = undefined; send(); }; received(); }
+    else send();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const opened = await command(aiden.page, { action: "create", url: `${base}/start` });
+    const tabId = opened.tabId!;
+    await expect.poll(() => aiden.app.evaluate(({ webContents }, url) =>
+      webContents.getAllWebContents().some((contents) => contents.getURL() === url), `${base}/start`)).toBe(true);
+    const navigation = command(aiden.page, { action: "navigate", tabId, url: `${base}/held` })
+      .then(() => "finished", (error: unknown) => String(error));
+    await requested;
+    await aiden.app.evaluate(({ webContents }, url) => {
+      const contents = webContents.getAllWebContents().find((contents) => contents.getURL() === url)!;
+      // Deliver an unmatched physical mouse event through BrowserService's real listener.
+      contents.emit("before-mouse-event", {}, { type: "mouseDown", button: "left" });
+    }, `${base}/start`);
+    finish!();
+    expect(await navigation).toBe("finished");
+    expect((await command(aiden.page, { action: "evaluate", tabId, expression: "document.title" })).value)
+      .toBe("Navigation finished");
+  } finally {
+    finish?.();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});

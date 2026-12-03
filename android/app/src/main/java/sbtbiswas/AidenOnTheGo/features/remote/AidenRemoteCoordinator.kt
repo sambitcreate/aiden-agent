@@ -28,6 +28,7 @@ import sbtbiswas.AidenOnTheGo.persistence.AidenUsageCache
 import sbtbiswas.AidenOnTheGo.persistence.AidenWorkspaceArchiveStore
 import sbtbiswas.AidenOnTheGo.persistence.AidenWorkspaceEnvironmentCache
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteContractException
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteProtocol
 import kotlinx.serialization.builtins.ListSerializer
@@ -35,13 +36,27 @@ import okhttp3.OkHttpClient
 import java.io.File
 import java.util.UUID
 
-data class AidenConnectionIssue(val title: String, val message: String, val canRetry: Boolean) {
+/**
+ * Why the active computer can't be reached. [pairAgain] offers the pairing screen: the pairing is
+ * kept, but only a new one can reach this computer again.
+ */
+data class AidenConnectionIssue(val title: String, val message: String, val canRetry: Boolean, val pairAgain: Boolean = false) {
     companion object {
-        fun classify(error: Throwable): AidenConnectionIssue = when (error) {
-            is javax.net.ssl.SSLException, AidenRemoteClientException.MissingTrustConfiguration ->
+        private val pairingRequired =
+            AidenConnectionIssue("Pairing required", "Open Connections on the computer and pair this device again.", canRetry = false, pairAgain = true)
+
+        fun classify(error: Throwable): AidenConnectionIssue = when {
+            error is javax.net.ssl.SSLException || error === AidenRemoteClientException.MissingTrustConfiguration ->
                 AidenConnectionIssue("Verify this computer", "The computer's secure identity could not be verified. Check it on the desktop and pair again if its identity changed.", false)
-            AidenRemoteClientException.MissingCredential ->
-                AidenConnectionIssue("Pairing required", "Open Connections on the computer and pair this device again.", false)
+            error === AidenRemoteClientException.MissingCredential -> pairingRequired
+            // The computer no longer knows this device (its records were reset or pruned). Retrying
+            // can't help, and only a decoded answer says so: an unreadable 401 stays retryable.
+            error is AidenRemoteClientException.Server && error.statusCode == 401 && error.isDecodedEnvelope &&
+                error.body.code == sbtbiswas.AidenOnTheGo.protocol.AidenRemoteErrorCode.AUTHENTICATION_REQUIRED -> pairingRequired
+            else -> classifyTransport(error)
+        }
+
+        private fun classifyTransport(error: Throwable): AidenConnectionIssue = when (error) {
             is sbtbiswas.AidenOnTheGo.protocol.AidenRemoteContractException ->
                 AidenConnectionIssue("Update required", "The computer returned data this app cannot use. Update Aiden on both devices, then retry.", true)
             is java.net.SocketTimeoutException ->
@@ -163,6 +178,37 @@ internal suspend fun aidenRequestBotUxCapability(
     )
 }
 
+/**
+ * Revision 69: `approval:plain-words`, asked for alone after the revision-61
+ * opt-ins when the Mac lists it. The Mac adds the words only beside `approval:cards`, so a refusal
+ * leaves the typed card as it was.
+ */
+internal suspend fun aidenRequestApprovalPlainWords(
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.APPROVAL_PLAIN_WORDS, server, installation)) {
+        listOf(AidenRemoteCapability.APPROVAL_PLAIN_WORDS)
+    } else emptyList(),
+    client, stillCurrent
+)
+
+/**
+ * Revision 71: `bot:last-active` or `bot:memory-text`, asked for alone after `approval:plain-words`
+ * when the Mac lists it and [installation] doesn't hold it. A Mac that refuses it (400 or 404)
+ * leaves the pairing as it was; its Bot list and memory cards then come as before.
+ */
+internal suspend fun aidenRequestRevision71Capability(
+    capability: AidenRemoteCapability,
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (capability in AidenRemoteCapability.PHONE_REVISION_71 &&
+        aidenShouldRequestSoloCapability(capability, server, installation)
+    ) listOf(capability) else emptyList(),
+    client, stillCurrent
+)
+
 internal fun aidenShouldRequestBotAccessRequests(server: AidenServer, installation: AidenInstallation): Boolean =
     aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_ACCESS_REQUESTS, server, installation)
 
@@ -197,6 +243,27 @@ internal fun aidenShouldRequestRawUploads(server: AidenServer, installation: Aid
  */
 internal fun aidenShouldRequestChatNewWorktree(server: AidenServer, installation: AidenInstallation): Boolean =
     aidenShouldRequestSoloCapability(AidenRemoteCapability.CHAT_NEW_WORKTREE, server, installation)
+
+/**
+ * Revision 64: a Mac that offers `chat:continue-in-new-chat` in `serverCapabilities` is asked for
+ * it, in a call of its own after `chat:new-worktree`, unless [installation] already holds it.
+ */
+internal fun aidenShouldRequestChatContinueInNewChat(server: AidenServer, installation: AidenInstallation): Boolean =
+    aidenShouldRequestSoloCapability(AidenRemoteCapability.CHAT_CONTINUE_IN_NEW_CHAT, server, installation)
+
+/**
+ * Revision 65: a Mac that offers `stream:snapshot-reasons` in `serverCapabilities` is asked for it
+ * alone after `chat:continue-in-new-chat`, unless [installation] already holds it.
+ */
+internal fun aidenShouldRequestStreamSnapshotReasons(server: AidenServer, installation: AidenInstallation): Boolean =
+    aidenShouldRequestSoloCapability(AidenRemoteCapability.STREAM_SNAPSHOT_REASONS, server, installation)
+
+/**
+ * Revision 68: a Mac that offers `bot:needs-you` in `serverCapabilities` is asked for it alone
+ * after `stream:snapshot-reasons`, unless [installation] already holds it.
+ */
+internal fun aidenShouldRequestBotNeedsYou(server: AidenServer, installation: AidenInstallation): Boolean =
+    aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_NEEDS_YOU, server, installation)
 
 private fun aidenShouldRequestSoloCapability(
     capability: AidenRemoteCapability,
@@ -354,6 +421,60 @@ internal suspend fun aidenRequestChatNewWorktree(
         stillCurrent
     )
 
+/**
+ * Revision 64: asks [server] for `chat:continue-in-new-chat` alone. A Mac that refuses it (400 or
+ * 404) leaves the pairing as it was; a chat whose folder is gone then shows only the Mac's reason.
+ */
+internal suspend fun aidenRequestChatContinueInNewChat(
+    client: AidenRemoteClient,
+    server: AidenServer,
+    installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? =
+    aidenRequestCapabilitiesAlone(
+        if (aidenShouldRequestChatContinueInNewChat(server, installation)) {
+            listOf(AidenRemoteCapability.CHAT_CONTINUE_IN_NEW_CHAT)
+        } else emptyList(),
+        client,
+        stillCurrent
+    )
+
+/**
+ * Revision 65: asks [server] for `stream:snapshot-reasons` alone. A Mac that refuses it (400 or
+ * 404) leaves the pairing as it was; snapshots then carry the legacy three-key payload.
+ */
+internal suspend fun aidenRequestStreamSnapshotReasons(
+    client: AidenRemoteClient,
+    server: AidenServer,
+    installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? =
+    aidenRequestCapabilitiesAlone(
+        if (aidenShouldRequestStreamSnapshotReasons(server, installation)) {
+            listOf(AidenRemoteCapability.STREAM_SNAPSHOT_REASONS)
+        } else emptyList(),
+        client,
+        stillCurrent
+    )
+
+/**
+ * Revision 68: asks [server] for `bot:needs-you` alone. A Mac that refuses it (400 or 404) leaves
+ * the pairing as it was; its Bot list then never says a Bot needs the person.
+ */
+internal suspend fun aidenRequestBotNeedsYou(
+    client: AidenRemoteClient,
+    server: AidenServer,
+    installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? =
+    aidenRequestCapabilitiesAlone(
+        if (aidenShouldRequestBotNeedsYou(server, installation)) {
+            listOf(AidenRemoteCapability.BOT_NEEDS_YOU)
+        } else emptyList(),
+        client,
+        stillCurrent
+    )
+
 internal suspend fun aidenRequestBotMessaging(
     client: AidenRemoteClient,
     server: AidenServer,
@@ -489,7 +610,7 @@ class AidenRemoteCoordinator(
     private var activationGeneration: Long = 0
     private var pinnedHttp: Pair<PinnedHttpKey, OkHttpClient>? = null
 
-    private data class PinnedHttpKey(val serverSpkiSha256: String, val trust: AidenPairingTrust?)
+    private data class PinnedHttpKey(val serverSpkiSha256: String, val trust: AidenPairingTrust?, val endpoint: String)
 
     /**
      * One OkHttp client per pinned trust anchor. Retrying or re-activating the
@@ -497,9 +618,9 @@ class AidenRemoteCoordinator(
      * sessions instead of building a fresh client each time.
      */
     private fun pinnedHttpClient(installation: AidenInstallation): OkHttpClient {
-        val key = PinnedHttpKey(installation.serverSpkiSha256, installation.pairingTrust)
+        val key = PinnedHttpKey(installation.serverSpkiSha256, installation.pairingTrust, installation.endpoint)
         pinnedHttp?.let { (cachedKey, cached) -> if (cachedKey == key) return cached }
-        return AidenRemoteClient.createOkHttpClient(key.serverSpkiSha256, key.trust)
+        return AidenRemoteClient.createOkHttpClient(key.serverSpkiSha256, key.trust, key.endpoint)
             .also { pinnedHttp = key to it }
     }
 
@@ -674,7 +795,7 @@ class AidenRemoteCoordinator(
 
         scope.launch {
             try {
-                val server = newClient.server()
+                val server = newClient.server().requireInstance(installation)
                 if (!isCurrent(generation, installation.id, newClient)) return@launch
                 _connectionState.value = AidenConnectionState.CONNECTED
                 val serverCapabilities = server.serverCapabilities ?: server.capabilities
@@ -762,10 +883,34 @@ class AidenRemoteCoordinator(
                     server = rawUploadsServer,
                     request = ::aidenRequestChatNewWorktree
                 )
+                // Revision 64: `chat:continue-in-new-chat` goes alone too.
+                val continueServer = negotiateSoloCapability(
+                    generation = generation,
+                    installation = installation,
+                    client = newClient,
+                    server = worktreeServer,
+                    request = ::aidenRequestChatContinueInNewChat
+                )
+                // Revision 65: `stream:snapshot-reasons` goes alone too.
+                val snapshotReasonsServer = negotiateSoloCapability(
+                    generation = generation,
+                    installation = installation,
+                    client = newClient,
+                    server = continueServer,
+                    request = ::aidenRequestStreamSnapshotReasons
+                )
+                // Revision 68: `bot:needs-you` goes alone too.
+                val needsYouServer = negotiateSoloCapability(
+                    generation = generation,
+                    installation = installation,
+                    client = newClient,
+                    server = snapshotReasonsServer,
+                    request = ::aidenRequestBotNeedsYou
+                )
                 // Revision 59: `bot:watches` goes alone, without another feature token.
                 val watchesServer = negotiateSoloCapability(
                     generation = generation, installation = installation, client = newClient,
-                    server = worktreeServer, request = ::aidenRequestBotWatches
+                    server = needsYouServer, request = ::aidenRequestBotWatches
                 )
                 val openWorkServer = negotiateSoloCapability(generation = generation, installation = installation,
                     client = newClient, server = watchesServer, request = ::aidenRequestBotOpenWork)
@@ -785,6 +930,14 @@ class AidenRemoteCoordinator(
                 for (capability in AidenRemoteCapability.BOT_UX) {
                     negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer) { c, s, i, current ->
                         aidenRequestBotUxCapability(capability, c, s, i, current)
+                    }
+                }
+                // Revision 69: the command's plain words, alone, after the card itself.
+                negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestApprovalPlainWords)
+                // Revision 71: Bot recency and memory text, each alone.
+                for (capability in AidenRemoteCapability.PHONE_REVISION_71) {
+                    negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer) { c, s, i, current ->
+                        aidenRequestRevision71Capability(capability, c, s, i, current)
                     }
                 }
                 if (!isCurrent(generation, installation.id, newClient)) return@launch
@@ -834,7 +987,7 @@ class AidenRemoteCoordinator(
         return try {
             val completeCapabilities = client.updateDeviceCapabilities(requested)
             if (!isCurrent(generation, installation.id, client)) return server
-            val refreshed = client.server()
+            val refreshed = client.server().requireInstance(installation)
             if (!isCurrent(generation, installation.id, client)) return server
             // The legacy aggregate can keep Bot/chat clients working, but it
             // is not proof that the new progress grant was accepted. Require
@@ -864,6 +1017,9 @@ class AidenRemoteCoordinator(
                 throw error
             }
             server
+        } catch (error: AidenRemoteContractException.InvalidPairingExchange) {
+            // `/server` answered for another desktop instance: stop, never carry on with it.
+            throw error
         } catch (_: Exception) {
             server
         }
@@ -884,8 +1040,8 @@ class AidenRemoteCoordinator(
         val outcome = request(client, server, installation) {
             isCurrent(generation, installation.id, client)
         } ?: return server
-        val granted = outcome.granted ?: return outcome.server
-        val refreshed = outcome.server
+        val refreshed = outcome.server.requireInstance(installation)
+        val granted = outcome.granted ?: return refreshed
         installationStore.updateServerCapabilities(
             instanceId = installation.instanceId,
             serverCapabilities = refreshed.serverCapabilities ?: refreshed.capabilities,
@@ -997,6 +1153,15 @@ class AidenRemoteCoordinator(
 
     private fun cachedWorkspaces(instanceId: String): List<AidenWorkspace> =
         readSnapshotCache.load(instanceId, AidenReadSnapshotKeys.WORKSPACES, workspaceListSerializer).orEmpty()
+
+    /**
+     * A `/server` answer from another desktop instance never stands in for this pairing's, even
+     * over the same pin: the connection stops, as on iOS (`AidenHostConnection.load`).
+     */
+    private fun AidenServer.requireInstance(installation: AidenInstallation): AidenServer {
+        if (instanceId != installation.instanceId) throw AidenRemoteContractException.InvalidPairingExchange
+        return this
+    }
 
     private fun isCurrent(generation: Long, installationId: String, client: AidenRemoteClient): Boolean =
         activationGeneration == generation &&

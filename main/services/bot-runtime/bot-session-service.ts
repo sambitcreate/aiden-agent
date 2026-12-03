@@ -5,9 +5,12 @@ import { BOT_PERSON_INPUT_KIND, BOT_PEER_INPUT_KIND, BOT_ROUTINE_INPUT_KIND, isI
 import { BOT_EXECUTION_INPUT_KEY, BotExecutionDoc, botExecutionScope, botCostApprovalFacts, createBotExecutionRegistry, reconcileBotExecutionResponses, stampBotExecutionTask, withBotExecutionAdmission, type BotExecutionPort } from "./bot-execution.js";
 import type { BotExecutionClaim } from "../bot-routine-models.js";
 import { botConnectorExecutionRestriction, botConnectorInventoryServer } from "../bot-connector-inventory-scope.js";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { botResponseDigest } from "./bot-response-digest.js";
 import { botCostReceiptScope, consumeBotResumeOperation } from "./bot-resume-operations.js";
 import type { BotExecutionResumeStatus, BotResumeAcknowledgement } from "../../../renderer/shared/bot-execution-resume.js";
+/** Resume options: the person's cost acknowledgement, plus an in-process flag for quiet retries. Never parsed from IPC. */
+export type BotResumeOptions = BotResumeAcknowledgement & { automatic?: true };
 import { reportChatMessageSent } from "../analytics/analytics-feature-reports.js";
 import { botMessageTurnOf, isBotMessageRequestId } from "../../../renderer/shared/bot-messages.js";
 import { BOT_MESSAGE_INPUT_KIND, type BotMessageInputMetadata } from "./bot-input-entry.js";
@@ -35,7 +38,7 @@ import { BOT_MESSAGE_INPUT_KIND, type BotMessageInputMetadata } from "./bot-inpu
 
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { JsonValue } from "@earendil-works/chord";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { AssistantMessage, ImageContent, Models, TextContent } from "@earendil-works/pi-ai";
 import {
@@ -49,6 +52,7 @@ import {
   HarnessInspection,
   HarnessSettings,
   ModelRef,
+  SessionFailed,
   type SettledSubmissionRecord,
   SubmissionId,
   SubmissionRecord,
@@ -223,23 +227,32 @@ export interface BotSessionService {
   canRetryRoutineRequest(botId: string, requestId: string): Promise<boolean>;
   submissionForRequest(botId: string, requestId: string): Promise<string | undefined>;
   send(botId: string, input: BotSendInput): Promise<{ submissionId: string; deduped: boolean }>;
-  resume(botId: string, requestId: string, options?: BotResumeAcknowledgement): Promise<BotSessionState>;
+  /**
+   * Resume an interrupted reply. `automatic` marks a quiet retry made with no
+   * person involved: it resumes the same way but keeps the reply's helper
+   * clock, so only a person's Resume gives helpers a fresh 60 minutes.
+   */
+  resume(botId: string, requestId: string, options?: BotResumeOptions): Promise<BotSessionState>;
   executionResumeStatus(botId: string): Promise<BotExecutionResumeStatus>;
   dismiss(botId: string, requestId: string): Promise<BotSessionState>;
   /**
    * Stop the reply that is running now (the composer's Stop). What was already
    * written stays in the transcript and queued follow-ups are withdrawn. A
-   * paused (interrupted) turn is left for Resume or Dismiss.
+   * paused (interrupted) turn is left for Resume or Dismiss. When
+   * `expectedSubmissionId` is set, a different running submission is spared.
    */
-  stop(botId: string): Promise<BotSessionState>;
+  stop(botId: string, options?: { expectedSubmissionId?: string }): Promise<BotSessionState>;
   inspectLinkedWork(botId: string, submissionId: string): Promise<BotLinkedWorkInspection>;
   readLinkedWorkEvidence(botId: string, submissionId: string, kind: "source" | "result", publication?: BotPeerPublication): Promise<BotLinkedWorkEvidence | undefined>;
   stopLinkedWork(botId: string, submissionId: string, intentId?: string, publication?: BotPeerPublication): Promise<BotLinkedWorkStopOutcome>;
   /**
    * Withdraw one queued message before its turn starts (Pi's
    * `abortSubmission`). A message already placed in a turn keeps running.
+   * `personOnly`: only the person's own message may be taken back; a routine's
+   * input, the self-intro or an id this Bot doesn't hold is `gone`. That check
+   * runs in the Bot's lane, so a send that allocates the id first is seen.
    */
-  withdraw(botId: string, submissionId: string): Promise<BotWithdrawResult>;
+  withdraw(botId: string, submissionId: string, options?: { personOnly?: boolean }): Promise<BotWithdrawResult>;
   state(botId: string): Promise<BotSessionState>;
   deleteBot(botId: string): Promise<void>;
   /**
@@ -750,7 +763,7 @@ export async function createBotSessionService(deps: BotSessionServiceDeps): Prom
       const base = { submissionId: String(record.id), ...(record.entry === undefined ? {} : { entryId: String(record.entry) }) };
       if (record.status === "queued") return { ...base, state: "queued" };
       if (record.status === "unanswered") return { ...base, state: record.reason === "aborted" ? "cancelled" : "failed" };
-      if (record.status === "done") { const answer = await opened.conversation.commit((tx) => tx.entry(record.answer), ctx), message = answer?.model?.[0]; return { ...base, state: "completed", resultEntryId: String(record.answer), ...(message?.role === "assistant" ? { responseDigest: createHash("sha256").update(JSON.stringify(message)).digest("hex") } : {}) }; }
+      if (record.status === "done") { const answer = await opened.conversation.commit((tx) => tx.entry(record.answer), ctx), message = answer?.model?.[0]; return { ...base, state: "completed", resultEntryId: String(record.answer), ...(message?.role === "assistant" ? { responseDigest: botResponseDigest(message) } : {}) }; }
       const host = await requireHost().open(botId), exact = await inspectLinkedBotWork(host.harness, opened.conversation.id, String(record.id));
       return { ...base, state: exact.kind === "running" ? "running" : exact.kind === "queued" ? "queued" : "interrupted" };
     },
@@ -955,7 +968,9 @@ export async function createBotSessionService(deps: BotSessionServiceDeps): Prom
       return { requiresUnknownCostAcknowledgement: false, interruptedSubmissionId: before.submissionId };
     },
 
-    resume(botId, requestId, options) {
+    resume(botId, requestId, resumeOptions) {
+      const { automatic, ...acknowledgement } = resumeOptions ?? {};
+      const options: BotResumeAcknowledgement | undefined = resumeOptions ? acknowledgement : undefined;
       return serialize(botId, async () => {
         const { conversation: controlConversation } = await openBot(botId);
         const current = await currentState(botId, false);
@@ -984,6 +999,7 @@ export async function createBotSessionService(deps: BotSessionServiceDeps): Prom
             if (receipt?.costReceiptId !== options.expectedCostReceiptId && !prior) throw new BotSessionError("spending_unconfirmed", "The unknown provider cost changed. Review the current receipt before resuming.");
           }
           const waitingForCostOwner: TaskId[] = [];
+          const resumedClaims = new Map<string, BotExecutionClaim>();
           for (const item of bindings) {
             let binding = item.binding;
             if (!binding?.claimId && item.kind === GenerationTask.definition.name && live?.run?.taskId === item.id && live.run.inputs.length === 1) {
@@ -998,6 +1014,7 @@ export async function createBotSessionService(deps: BotSessionServiceDeps): Prom
             if (!binding?.claimId || !binding.requestId) throw new BotSessionError("access_changed", "This unfinished task has no saved model choice. Dismiss it and send the request again.");
             const claim = await deps.execution.getClaim(botId, binding.claimId, binding.requestId);
             await withBotExecutionAdmission(botId, claim, deps.execution, () => registry.refresh());
+            resumedClaims.set(claim.id, claim);
             const unknown = deps.execution.hasUnknown ? await deps.execution.hasUnknown(botId, claim) : binding.blocked?.kind === "spending_unknown";
             let consent = binding.costConsent;
             if (consent && !await verifiedConsent({ ...item, binding }, consent)) { if (options?.acknowledgeUnknownCost !== true) throw new BotSessionError("spending_unconfirmed", "The saved cost decision has no protected owner approval. Review the current receipt before resuming."); consent = undefined; }
@@ -1027,6 +1044,7 @@ export async function createBotSessionService(deps: BotSessionServiceDeps): Prom
             } else if (binding.blocked) await conversation.commit(async (tx) => { delete (await tx.doc(BotExecutionDoc, item.id)).blocked; }, ctx);
           }
           for (const taskId of waitingForCostOwner) await conversation.commit(async (tx) => { delete (await tx.doc(BotExecutionDoc, taskId)).blocked; }, ctx);
+          if (automatic !== true) for (const claim of resumedClaims.values()) await deps.execution.resumed?.(botId, claim);
           blocked.delete(botId); opened.harness.resume(); deps.onResumed?.(botId); requireHost().touch(botId);
           return publish(botId, await currentState(botId, false));
         }
@@ -1063,10 +1081,13 @@ export async function createBotSessionService(deps: BotSessionServiceDeps): Prom
       });
     },
 
-    stop(botId) {
+    stop(botId, options) {
       return serialize(botId, async () => {
         const before = await currentState(botId);
         if (before.kind !== "running") return before;
+        if (options?.expectedSubmissionId !== undefined && before.submissionId !== options.expectedSubmissionId) {
+          return before;
+        }
         const { conversation } = await openBot(botId), host = await requireHost().open(botId), live = await host.harness.snapshot(LiveDoc, conversation.id, ctx), sources = await Promise.all((live?.run?.inputs ?? []).map(async (id) => (await (await host.harness.submission(id, ctx))?.status(ctx))?.requestId));
         const requestIds = sources.filter((id):id is string=>id!==undefined);
         if (live?.run && live.run.inputs.length !== 1 && await deps.hasPeerSource?.(botId,requestIds)) throw new BotSessionError("access_changed","This peer task shares inputs. Use its linked exchange Stop to preserve the other work.");
@@ -1110,13 +1131,17 @@ export async function createBotSessionService(deps: BotSessionServiceDeps): Prom
       });
     },
 
-    withdraw(botId, submissionId) {
+    withdraw(botId, submissionId, options = {}) {
       return serialize(botId, async () => {
         const id = Number(submissionId);
         // A rounded id could name a different submission.
         if (!Number.isSafeInteger(id)) return "gone";
         await openBot(botId);
         const opened = await requireHost().open(botId);
+        if (options.personOnly) {
+          const record = (await requireHost().inspect(botId)).submissions.find((candidate) => Number(candidate.id) === id);
+          if (record === undefined || isQuietSubmission(record)) return "gone";
+        }
         const result = await opened.harness.abortSubmission(
           id as SubmissionId,
           ctx,
@@ -1191,8 +1216,8 @@ export async function createBotSessionService(deps: BotSessionServiceDeps): Prom
               if (!task || task.state.status === "completing") resolve(true);
             };
             check(watch.value);
-            watch.start(async (graph) => {
-              check(graph);
+            watch.start(async (call) => {
+              if (call.kind === "value") check(call.value);
             });
             void watch.closed.then(() => resolve(false));
           });
@@ -1233,7 +1258,15 @@ export async function createBotSessionService(deps: BotSessionServiceDeps): Prom
       } finally {
         signal.removeEventListener("abort", onAbort);
       }
-      return settledOutcome(opened.conversation, settled);
+      try {
+        return await settledOutcome(opened.conversation, settled);
+      } catch (error) {
+        // Pi Durable 1.5 settles a wait from the adopted commit while it is still
+        // being stored, so the store can fail after the wait returned: read the
+        // answer back from the reopened session, as for a wait the failure ended.
+        if (!(error instanceof SessionFailed)) throw error;
+        return await replyAfterFailedWait(botId, id, opened.harness);
+      }
     },
 
     compact(botId) {
@@ -1247,7 +1280,7 @@ export async function createBotSessionService(deps: BotSessionServiceDeps): Prom
           await conversation.commit(async (tx) => {
             const taskId = await tx.createTask(CompactionTask, { reason: "manual" as const, ...(deps.compactionInstructions ? { instructions: deps.compactionInstructions } : {}) }, { ownership: { kind: "conversation" }, conversationId: conversation.id });
             await stampBotExecutionTask(tx, taskId, execution);
-            const live = await tx.doc(LiveDoc, conversation.id); live.compactions = [...live.compactions ?? [], { taskId, reason: "manual" as const, blocking: false, attempt: 1 }].sort((a, b) => a.taskId - b.taskId);
+            const live = await tx.doc(LiveDoc, conversation.id); live.compactions = [...live.compactions ?? [], { taskId, trigger: "manual" as const, blocking: false, attempt: 1 }].sort((a, b) => a.taskId - b.taskId);
           }, ctx);
           (await requireHost().open(botId)).harness.resume();
         } else {

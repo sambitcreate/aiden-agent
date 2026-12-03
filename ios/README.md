@@ -2,11 +2,15 @@
 
 Aiden On The Go is the native SwiftUI companion for Aiden Agent on macOS and Linux. The paired desktop owns execution, persistence, providers, workspaces, and permissions; iPhone and iPad provide an authenticated remote control surface over a local network or Tailscale.
 
+Choose **Add Computer** from any tab to pair your first computer. In the scanner, center the QR code inside the viewfinder. To pair by hand, copy the address and setup code shown on the computer. The app points out invalid input below the field that needs attention.
+
 Opening a chat already running on another device restores available reply text, reasoning and tool activity from a revision 58 host. The phone resumes live updates from the same point. Earlier hosts use their retained run events.
+
+An HTML visual whose snapshot is missing shows its title with **Open interactive** when the Mac offers the visual viewer (revision 35's `chat-visual-viewer-v1`), and the “Can't view on this device” card only when it doesn't.
 
 If the selected computer is unavailable, choose **Switch connection** in the recovery panel to select another paired computer or pair another Aiden Agent. This remains available when a secure-identity failure prevents retrying.
 
-Public new-chat links wait through connection readiness, then require confirmation of their installation and workspace and never start dictation. iOS App Intents use a one-shot foreground action inside the app process, so the intentional voice shortcut remains available. Existing-chat widget and notification links only navigate. Unsent composer drafts and unresolved-send records remain protected device-only storage and are excluded from backups, including stores from older versions during app startup without opening a chat; backup restore does not migrate them.
+Public new-chat links wait through connection readiness, then require confirmation of their installation and workspace and never start dictation. iOS App Intents, the Ask Aiden Home Screen widget (small and medium, bundled in `AidenLiveActivityWidget`), and Home Screen Quick Actions (**New Chat**, **Start Voice**, **Workspaces**, and **Bots**) use a one-shot foreground action inside the app process, so intentional voice dictation and camera-attachment launch shortcuts remain available without bypassing public URL safeguards. Existing-chat widget and notification links only navigate. Unsent composer drafts and unresolved-send records remain protected device-only storage and are excluded from backups, including stores from older versions during app startup without opening a chat; backup restore does not migrate them.
 
 On hosts that offer and grant `bot:watches`, open a Bot’s profile → **Watches** to discover sources, create or edit a watch, pause or resume it, test a check, delete it, or explicitly **Run now**. Sources use host-produced provider, account and resource labels; connector bindings and credentials stay on the host. Discovery happens only when you tap **Discover sources** or **Refresh sources**. The host reports unavailable templates and repair guidance. Composio Calendar watches bind an exact account and calendar on Mac and Linux Electron hosts; iMCP Mail stays Mac-only. The standalone CLI does not offer watch management.
 
@@ -31,7 +35,7 @@ Bot messages use the existing labelled transcript rows, including a saved answer
 The product and protocol sources of truth are:
 
 - [`PROJECT_SPEC.md`](PROJECT_SPEC.md)
-- [`../docs/plans/aiden-on-the-go-plan.md`](../docs/plans/aiden-on-the-go-plan.md)
+- [`../docs/aiden-on-the-go-remote-access.md`](../docs/aiden-on-the-go-remote-access.md)
 - [`../docs/aiden-remote-api-v1.md`](../docs/aiden-remote-api-v1.md)
 - [`../protocol/aiden-remote/v1/openapi.json`](../protocol/aiden-remote/v1/openapi.json)
 
@@ -63,15 +67,22 @@ Hosts that offer Remote revision 56's `bot:plans` are asked for it in a separate
 
 Hosts offering Remote revision 57’s `bot:allowed` are asked for that capability alone. When it is held, Bot profiles show **Allowed without asking**, with a count from the complete paginated rule-and-folder list. Remove keeps the row disabled until the host returns a fresh list; failures retain the row and show an error. Stale or foreign cursors restart from the first page. Rule rows show usage; folder rows show only their added date. Host-offered approval counts enable **Always allow for <Bot>**. B folder counts require both `bot:access-requests` and `bot:allowed`. Unknown outcomes retain the exact wait, decision and scope key/body; another scope or decision uses another key. **Always allow requested.** acknowledges the choice, while the host confirms saved access. Earlier hosts retain their existing UI.
 
-A Mac offering provisional Remote revision 61 is asked for `approval:cards`, `approvals:settings`, `bot:settings-changes`, `bot:suggestions` and `bot:templates`, one call each; the phone keeps today's screens for any it does not hold. With `approval:cards`, chat, run and Bot approvals render the Mac's typed card (title, arguments, body and what it replaces, rows, notes, then the buttons with Deny first) and send only the decision and scope of the tapped button; a Deny-only card says to allow it on the Mac, and a scheduled task still offers Deny on a device without schedule write access. The answered line ("Allowed once", or "Denied" with a cross) shows at once and goes if the answer doesn't land; the card returns while the Mac still waits. Bot chats show held settings changes with the full instructions and a diff (Apply / Dismiss), applied changes as receipts with Undo, and skill, lesson and memory tidy-up cards answered through their own routes; a truncated skill offers Not now only, and a 404 removes the card. `bot:templates` adds **Templates** with each version and **Open** for a template that already made a Bot (a 409 reloads the list), and New Bot becomes the single **Name your Bot** field. `approvals:settings` (with `approval:respond`) adds **Settings → Approvals**: the Mac's mode, with Auto disabled until the Mac has an approval model, and its rules grouped as on the Mac, each with Allow / Ask / Block and Remove, plus **Add Rule** from the Mac's picker. Mode and rule changes are optimistic and roll back on failure. On the same Mac, hand-offs take two steps (**Take Control**, then **I’m Done**, Skip or Open Again), Advanced offers **Disable a Tool**, and Bot chats show tool steps only with the per-device **Show tool activity** switch in Settings.
+A Mac offering Remote revision 61 is asked for `approval:cards`, `approvals:settings`, `bot:settings-changes`, `bot:suggestions` and `bot:templates`, one call each; the phone keeps today's screens for any it does not hold. With `approval:cards`, chat, run and Bot approvals render the Mac's typed card (title, arguments, body and what it replaces, rows, notes, then the buttons with Deny first) and send only the decision and scope of the tapped button; a Deny-only card says to allow it on the Mac, and a scheduled task still offers Deny on a device without schedule write access. The answered line ("Allowed once", or "Denied" with a cross) shows at once and goes if the answer doesn't land; the card returns while the Mac still waits. Bot chats show held settings changes with the full instructions and a diff (Apply / Dismiss), applied changes as receipts with Undo, and skill, lesson and memory tidy-up cards answered through their own routes; a truncated skill offers Not now only, and a 404 removes the card. `bot:templates` adds **Templates** with each version and **Open** for a template that already made a Bot (a 409 reloads the list), lists the same presets under **Start from a template** at the foot of the Bots gallery, and New Bot becomes the single **Name your Bot** field (or **Meet your Bot** on iPhone). `approvals:settings` (with `approval:respond`) adds **Settings → Approvals**: the Mac's mode, with Auto disabled until the Mac has an approval model, and its rules grouped as on the Mac, each with Allow / Ask / Block and Remove, plus **Add Rule** from the Mac's picker. Mode and rule changes are optimistic and roll back on failure. On the same Mac, hand-offs take two steps (**Take Control**, then **I’m Done**, Skip or Open Again), Advanced offers **Disable a Tool**, and Bot chats show tool steps only with the per-device **Show tool activity** switch in Settings.
+
+On hosts at Remote revisions 68–72, iOS additionally negotiates:
+- `bot:needs-you` (rev 68): Bots waiting on you show **Waiting for you** on the Bots list and surface under **Needs you** in the unified Inbox.
+- `approval:plain-words` (rev 69): shell approval cards open on the plain-words explanation and risk/calm tags with a flip button to view the exact command.
+- `chat:agent-slider` (rev 70): the composer model chip opens the desktop's configured Agent Slider stops and per-chat `thinkingLevel`, persisting explicit picks on send (`saveSelection: true`).
+- `bot:last-active` & `bot:memory-text` (rev 71, provisional): Bot recency (`lastActiveAt`, `lastTurnEnd`), saved memory entry text, `server.host` platform/kind, keep-awake (`GET`/`PATCH /server/keep-awake`), per-Bot monthly spend (`GET /spending/bots?period=current`), calendar-month usage (`range=month`), and read-only workspace pages (`GET /workspaces/{id}/artifacts`).
+- `live:voice` (rev 72, provisional): Home composer **Live** calls relayed through a paired desktop holding its own Google API key.
 
 For focused allowed-list, approval and protocol regression tests from the repository root, use an explicitly selected simulator and a new result path for each run:
 
 ```sh
-DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer xcodebuild test \
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild test \
   -project ios/AidenOnTheGo.xcodeproj -scheme AidenOnTheGo \
-  -destination 'platform=iOS Simulator,id=2FBB28DB-0E20-495C-B964-5A678C417E89' \
-  -derivedDataPath /tmp/aiden-bot-messaging-ios-derived \
+  -destination 'platform=iOS Simulator,id=<simulator-udid>' \
+  -derivedDataPath /tmp/aiden-ios-derived \
   -resultBundlePath "/tmp/aiden-bot-allowed-$(date +%s).xcresult" \
   -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
   -collect-test-diagnostics never \
@@ -86,3 +97,40 @@ DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer xcodebuild test \
 Use an installed Xcode and simulator destination appropriate to your machine. Simulator XCTest with signing disabled verifies compilation and behavior, not physical-device, Keychain, entitlement, or release acceptance.
 
 Bot notification polls retain the fetch's original negotiated visibility through system permission and notification posting. Losing Bot/chat read, messaging, issue, access-request or peer visibility keeps the cursor and delivered IDs unchanged until a fresh authorized poll; issue rows do not expose their private subtype. Host support alone never grants visibility. Older hosts without a separate support inventory retain the existing Bot/chat read baseline for routine notifications only. A system banner already accepted before access changed cannot be withdrawn by this notifier.
+
+Git review uses the host’s commit capability. Commit stays disabled when the host refuses the review, and the phone shows the host’s reason, including when a changed file could not be shown. A missing capability also keeps Commit disabled. A permitted review still needs visible changes and a snapshot; Android also waits for a fresh review before enabling Commit. When the host counts uncommitted changes but shares none of their files, the phone says the changes are hidden instead of calling the working tree clean, and says Commit is unavailable because of that.
+
+## Previews
+
+A finished `svg` code block in a reply has **View** beside **Copy**. It opens the drawing in a sheet, on a white card in light and dark mode, with pinch-zoom. The SVG is drawn as an image, with no scripts and no network access. View appears only once the block's closing fence has arrived. A very long reply (over 80,000 characters or 2,000 lines) is shown as plain text, so its code blocks have no View button. Source that isn't a well-formed SVG shows "Couldn't draw this SVG." and the code block stays as it was.
+
+### HTML previews
+
+An HTML preview starts from a style sheet built from your Appearance settings, so a page with no styles of its own looks like the rest of Aiden: the theme's canvas, text and accent colors, your interface and code fonts, and your text size. Every rule sits under `:where()`, which has zero specificity, so any style the page sets for itself wins. Changing the theme reloads the preview. The variables have the same names as on the desktop:
+
+| Variable | Value |
+| --- | --- |
+| `--surface-background` | The theme's canvas |
+| `--surface-popover` | The raised surface |
+| `--text-primary` | Primary text |
+| `--text-secondary` | Secondary text |
+| `--border-separator` | Primary text at 8.7% opacity |
+| `--accent` | The accent, for links and marks |
+| `--fill-accent` | The accent fill for labelled buttons |
+| `--fill-accent-foreground` | Text on `--fill-accent` |
+| `--font-ui-family` | The interface font (System, Rounded or Humanist) |
+| `--font-code-family` | The code font (SF Mono, Menlo or Monaco) |
+| `--ui-font-size` | The body text size, which follows Dynamic Type |
+
+To have an agent make pages that follow your theme, you can tell it:
+
+> When you make an HTML page for me, send it as one `.html` file. Style it with `--surface-background`, `--text-primary`, `--text-secondary`, `--border-separator`, `--accent`, `--font-ui-family` and `--font-code-family` instead of fixed colors and fonts. Inline images, styles and scripts; nothing loads from the network.
+
+#### Workspace files
+
+An `.html` or `.htm` file opened from a workspace's **Files** opens on **Preview**, with a **Preview** / **Source** switch at the top and the file's path under it. The preview runs the page's scripts, uses the theme style sheet above, and never reaches the network: a remote image, style sheet, `fetch` or WebSocket simply doesn't load. It shows the text you're editing, so unsaved changes appear. **Edit** switches to Source; choosing Preview while editing shows your draft as a page, and **Save** stays available. A tapped `https` link asks "Open link?" with the site's name before it opens. A file cached for offline use previews too, since nothing needs the computer.
+
+- A file over the workspace size limit arrives cut short, so it opens on Source with "This file is too large to preview." and the switch is off.
+- The page has no address of its own, so relative resources such as `style.css` or `img/a.png` don't load. Inline styles, scripts and images instead.
+- If the page can't be shown, the sheet says "Couldn't display this page." with a **Retry** button.
+- In a workspace chat with a folder, tapping an activity line's "File written" or "File edited" opens that file here, so a page the agent wrote opens on Preview. In a Bot chat, or for a name the file link can't carry (such as one with a colon), the line stays plain text.

@@ -1,5 +1,5 @@
 /**
- * Aiden hooks for desktop workspace chats (docs/plans/aiden-hooks-plan.md §7).
+ * Aiden hooks for desktop workspace chats (docs/hooks.md).
  *
  * llm-client wires these into one ordinary chat generation: PreToolUse in the
  * host `beforeToolCall`, PostToolUse and per-turn context through the
@@ -26,6 +26,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage, AgentTool, AfterToolCallContext, AfterToolCallResult } from "@earendil-works/pi-agent-core";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import { fenceAsData } from "../../renderer/shared/agent-notices.js";
+import { isRecord } from "../shared/guards.js";
 import { getHookDispatcher } from "./hooks/index.js";
 import type {
   HookDispatchContext,
@@ -125,14 +126,17 @@ export interface WorkspaceChatHooks {
   /** The harness `onStop` callback: a Stop hook may keep the turn going. */
   onStop(event: PiRuntimeStopEvent): Promise<PiRuntimeStopDecision | undefined>;
   /**
-   * PostToolUse plus per-turn context (UserPromptSubmit and SessionStart),
-   * placed after the current prompt and never saved as the person's words.
-   * PreToolUse context rides on its tool's result, and a hook's stop ends the
-   * turn after the tool batch it came from.
+   * PostToolUse context, plus per-turn context (UserPromptSubmit and
+   * SessionStart) that could not be journaled, placed after the current
+   * prompt and never saved as the person's words. A turn with a new prompt
+   * journals its context instead (`hookContextMessage`), so `turnContext`
+   * answers only a turn without one. PreToolUse context rides on its tool's
+   * result, and a hook's stop ends the turn after the tool batch it came from.
    */
   extension(options: {
     /** The current prompt's timestamp; without one the last user message carries the context. */
     promptTimestamp(): number | undefined;
+    /** Turn context that is not journaled, added to this turn's requests only. */
     turnContext(): string | undefined;
     /** UserPromptSubmit context for the mid-flight input this user message is, on that message only. */
     inputContext?(message: { timestamp: number; text: string }): string | undefined;
@@ -199,8 +203,26 @@ export function hookTurnContextText(parts: readonly (string | undefined)[]): str
   return `[Aiden hook] Context from the person's hooks for this turn:\n\n${present.join("\n\n")}`;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+/** The Pi custom type of a turn's hook context, journaled right after the prompt it belongs to. */
+export const HOOK_CONTEXT_CUSTOM_TYPE = "aiden-hook-context";
+
+/**
+ * A turn's hook context as Pi custom-message fields. Both the desktop and the
+ * server save it right after the prompt it belongs to, hidden from the
+ * transcript, so every later request repeats the same history and the
+ * provider's cached prefix holds.
+ */
+export function hookContextCustomMessage(text: string): {
+  customType: typeof HOOK_CONTEXT_CUSTOM_TYPE;
+  content: string;
+  display: false;
+} {
+  return { customType: HOOK_CONTEXT_CUSTOM_TYPE, content: text, display: false };
+}
+
+/** `hookContextCustomMessage` as the journaled message that follows the prompt sent at `timestamp`. */
+export function hookContextMessage(text: string, timestamp: number): AgentMessage {
+  return { role: "custom", ...hookContextCustomMessage(text), timestamp };
 }
 
 /** Replace `target`'s own keys with `next`'s, keeping the same object the tool will run with. */
@@ -222,21 +244,27 @@ function appendText(message: AgentMessage, text: string): AgentMessage {
  * One run's mid-flight UserPromptSubmit context. Each entry is keyed by its
  * queued input's timestamp (admission keeps those unique within a run) and
  * answers only a user message with that input's exact text, so another
- * message that shares the millisecond never picks it up.
+ * message that shares the millisecond never picks it up. `forMessage` finds
+ * the context by the input's saved message id, for input the run ended
+ * before Pi read, so the chat's owed next turn can carry it instead.
  */
 export function createRunInputContexts(): {
-  attach(input: { timestamp: number; text: string }, context: string): void;
+  attach(input: { timestamp: number; text: string; messageId?: string }, context: string): void;
   lookup(message: { timestamp: number; text: string }): string | undefined;
+  forMessage(messageId: string): string | undefined;
 } {
   const entries = new Map<number, { text: string; context: string }>();
+  const byMessage = new Map<string, string>();
   return {
-    attach: ({ timestamp, text }, context) => {
+    attach: ({ timestamp, text, messageId }, context) => {
       entries.set(timestamp, { text, context });
+      if (messageId) byMessage.set(messageId, context);
     },
     lookup: ({ timestamp, text }) => {
       const entry = entries.get(timestamp);
       return entry && entry.text === text ? entry.context : undefined;
     },
+    forMessage: (messageId) => byMessage.get(messageId),
   };
 }
 
@@ -505,6 +533,25 @@ export async function preCompactSummaryInstructions(
   return context ? `Keep what the person's PreCompact hooks point out:\n\n${context}` : undefined;
 }
 
+/**
+ * The compaction options for a chat that runs hooks: PreCompact context as
+ * summary instructions, and whether a PreCompact hook is configured now. A
+ * chat with one never writes a background summary, since the hook speaks at
+ * compaction time.
+ */
+export function preCompactCompactionOptions(
+  hooks: Pick<WorkspaceChatHooks, "has" | "dispatch">,
+  trigger: "manual" | "auto",
+): {
+  summaryInstructions: (reason: string, signal: AbortSignal) => Promise<string | undefined>;
+  hasSummaryInstructions: () => boolean;
+} {
+  return {
+    summaryInstructions: (reason, signal) => preCompactSummaryInstructions(hooks, { trigger, reason, signal }),
+    hasSummaryInstructions: () => hooks.has("PreCompact"),
+  };
+}
+
 /** The person's prompt; `id` is its stored message, when the chat store holds one. */
 export interface PromptIntakeMessage {
   id?: string;
@@ -522,6 +569,13 @@ export interface PromptIntakeInput {
   hasPriorMessages: boolean;
   /** The stored prompt this turn sends, when there is one. */
   prompt: PromptIntakeMessage | undefined;
+  /**
+   * The prompt UserPromptSubmit already accepted while an earlier run was
+   * going, which this turn answers because that run ended before reading it.
+   * When it is this turn's prompt, UserPromptSubmit does not run again and
+   * `context` (what the hooks said then) is this turn's prompt context.
+   */
+  screenedPrompt?: { messageId: string; context?: string };
   store: PromptHookBlockStore;
   idempotencyKeys: { sessionStart?: string; userPromptSubmit: string };
   signal?: AbortSignal;
@@ -540,6 +594,12 @@ export interface PromptIntakeInput {
  */
 export async function runPromptIntakeHooks(input: PromptIntakeInput): Promise<string | undefined> {
   const { dispatch, prompt } = input;
+  // Input the hooks already accepted while an earlier run was going is not
+  // screened twice; what they said then is this turn's prompt context.
+  const screened =
+    prompt?.id !== undefined && input.screenedPrompt?.messageId === prompt.id
+      ? input.screenedPrompt
+      : undefined;
   let context: string | undefined;
   if (dispatch) {
     const source = workspaceChatSessionStartSource(input.target.chatId, input.hasPriorMessages);
@@ -557,7 +617,7 @@ export async function runPromptIntakeHooks(input: PromptIntakeInput): Promise<st
     if (source) markWorkspaceChatSessionStarted(input.target);
     // A follow-up turn starts from Aiden's own notice, not the person's words,
     // so it isn't screened (as a notice queued mid-run isn't either).
-    const promptSubmit = prompt && prompt.notice === undefined
+    const promptSubmit = prompt && prompt.notice === undefined && !screened
       ? await dispatch(
           "UserPromptSubmit",
           { prompt: prompt.content },
@@ -580,6 +640,9 @@ export async function runPromptIntakeHooks(input: PromptIntakeInput): Promise<st
     }
     context = hookTurnContextText([sessionStart?.additionalContext, promptSubmit?.additionalContext]);
   }
+  // The screened context already says it came from the hooks for this message.
+  const screenedContext = screened?.context?.trim();
+  if (screenedContext) context = context ? `${context}\n\n${screenedContext}` : screenedContext;
   if (prompt?.id && isHookBlockedPrompt({ ...prompt, role: "user" })) {
     // Hooks don't run on this turn at all, so nothing has looked at it again.
     if (!dispatch) throw new Error(hookBlockedField({ ...prompt, role: "user" }).hookBlocked?.reason);

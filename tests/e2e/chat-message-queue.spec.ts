@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import {
+  composerPrimaryButton,
   expect,
   expectSquircleButtons,
   finishLmStudioOnboarding,
@@ -373,7 +374,7 @@ test("Steer queues text guidance without stopping the active response", async ({
   await expect.poll(() => lmStudio.requests.some((request) =>
     JSON.stringify(request.body).includes("Use a shorter answer"),
   )).toBe(true);
-  await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
+  await expect(composerPrimaryButton(page)).toBeVisible();
   await expect(page.getByText("Use a shorter answer", { exact: true })).toHaveCount(1);
 });
 
@@ -412,7 +413,7 @@ test("Steer on a queued message adds it to the running response once", async ({ 
   await expect.poll(() => lmStudio.requests.some((request) =>
     lastUserText(request) === "Stay queued for later",
   )).toBe(true);
-  await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
+  await expect(composerPrimaryButton(page)).toBeVisible();
   await expect(page.getByText("Prefer bullet points", { exact: true })).toHaveCount(1);
 });
 
@@ -480,6 +481,44 @@ test("rejected and unknown Steer receipts keep the draft without replaying it", 
     JSON.stringify(request.body).includes("Keep this guidance"),
   ).length).toBe(1);
   await expect(composer).toHaveValue("Keep this guidance");
+});
+
+test("a Steer that misses the finishing response is sent once as the next turn", async ({ aiden }) => {
+  const { page, lmStudio } = aiden;
+  await finishLmStudioOnboarding(page);
+  lmStudio.holdCompletions!();
+  const composer = page.locator("textarea");
+  await composer.fill("First response before late guidance");
+  await composer.press("Enter");
+  await expect(page.getByRole("button", { name: "Stop generating" })).toBeVisible();
+  // The run is past taking input (finishing up after agent_end): main
+  // refuses guidance as run_not_active and saves nothing.
+  await aiden.app.evaluate(({ ipcMain }) => {
+    const handlers = (ipcMain as unknown as {
+      _invokeHandlers: Map<string, (event: Electron.IpcMainInvokeEvent, ...args: unknown[]) => unknown>;
+    })._invokeHandlers;
+    handlers.set("chat:admitRunInput", async () => ({
+      admitted: false,
+      reason: "run_not_active",
+      committed: false,
+    }));
+  });
+  await composer.fill("Late guidance becomes the next turn");
+  await page.getByRole("button", { name: "Choose message action" }).click();
+  await page.getByRole("menuitemradio", { name: /^Steer/u }).click();
+  lmStudio.releaseCompletions!();
+  await expect(page.getByText(/It will send as your next message/u)).toBeVisible();
+  await expect(composer).toHaveValue("");
+  await expect.poll(() => lmStudio.requests.filter((request) =>
+    JSON.stringify(request.body).includes("Late guidance becomes the next turn"),
+  ).length).toBe(1);
+  await expect(page.getByRole("button", { name: "Stop generating" })).toHaveCount(0);
+  await expect(page.getByText("Late guidance becomes the next turn", { exact: true })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: /queued message/u })).toHaveCount(0);
+  // Settled with an empty queue: still exactly one provider request carried it.
+  expect(lmStudio.requests.filter((request) =>
+    JSON.stringify(request.body).includes("Late guidance becomes the next turn"),
+  ).length).toBe(1);
 });
 
 test("a response finishing while the queue editor is open waits for the saved edit", async ({
@@ -894,7 +933,7 @@ test("Escape in an empty composer stops the response, but not while a draft or m
   await composer.focus();
   await composer.press("Escape");
   await expect(stop).toBeHidden();
-  await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
+  await expect(composerPrimaryButton(page)).toBeVisible();
 });
 
 test("a blocked send explains itself beside the composer and clears when the draft changes", async ({

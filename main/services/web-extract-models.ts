@@ -6,10 +6,8 @@
  * and a factory here; the tool and the page checks do not change.
  */
 
-import {
-  WEB_EXTRACT_MODELS,
-  type WebExtractModelId,
-} from "../../renderer/shared/web-fetch-settings.js";
+import type { WebExtractModelId } from "../../renderer/shared/web-fetch-settings.js";
+import { isRecord } from "../shared/guards.js";
 import { WebSearchError, webSearchError } from "./web-search-core.js";
 import {
   runWithWebSearchKeyPool,
@@ -33,10 +31,6 @@ export type WebExtractModelFactory = (context: WebExtractModelContext) => WebExt
 /** Clairic accepts 64k tokens; pi-web-access found 200,000 characters reliable. */
 const CLAIRIC_MAX_PAGE_CHARS = 200_000;
 const CLAIRIC_MAX_RESPONSE_BYTES = 1024 * 1024;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 /** Pool failures use Web Search's error kinds; the tool reports extraction kinds. */
 function extractErrorFrom(error: unknown, signal: AbortSignal): unknown {
@@ -118,7 +112,3 @@ export const WEB_EXTRACT_MODEL_FACTORIES: Readonly<Record<WebExtractModelId, Web
   Object.freeze({
     "cloudflare-clairic": createClairicExtractModel,
   });
-
-export function webExtractCredentialId(modelId: WebExtractModelId) {
-  return WEB_EXTRACT_MODELS[modelId].credentialId;
-}

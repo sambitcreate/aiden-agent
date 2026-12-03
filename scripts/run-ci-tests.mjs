@@ -12,6 +12,7 @@ import {
   readRegistry,
   validateRegistry,
 } from "./ci-test-registry.mjs";
+import { readTestSelection } from "./ci-e2e-shards.mjs";
 
 const require = createRequire(import.meta.url);
 const tsxCli = require.resolve("tsx/cli");
@@ -30,8 +31,9 @@ Unit lanes:
   --lane <name>       Run one unit lane (repeatable); core/runtime/renderer are aliases
 
 Execution:
-  --parallel          Run the selected unit lanes concurrently after their
-                      prerequisites, then the preserved commands one at a time
+  --parallel          Run the selected prerequisites concurrently, then the
+                      unit lanes concurrently, then the preserved commands one
+                      at a time
 
 Preserved modes:
   --preserved         Run all preserved commands (lane selection includes its assigned modes)
@@ -170,6 +172,12 @@ function unitCommands(lane, options, laneCount) {
   }];
 }
 
+export function applyUnitSelection(files, selection) {
+  if (!selection || selection.unit?.mode !== "related") return files;
+  const allowed = new Set(selection.unit.files ?? []);
+  return files.filter((file) => allowed.has(file));
+}
+
 export function buildPlan(registry, options) {
   const lanesByName = new Map((registry.lanes ?? []).map((lane) => [lane.name, lane]));
   const preservedById = new Map((registry.preserved ?? []).map((entry) => [entry.id, entry]));
@@ -182,11 +190,22 @@ export function buildPlan(registry, options) {
     if (!lanesByName.has(name)) throw new Error(`Unknown CI unit lane: ${name}`);
   }
 
-  const selectedLanes = laneNames.map((name) => lanesByName.get(name));
+  const selection = options.selection ?? readTestSelection();
+  const selectedLanes = laneNames.map((name) => {
+    const lane = lanesByName.get(name);
+    return { ...lane, files: applyUnitSelection(lane.files ?? [], selection) };
+  });
   const lanePreservedIds = selectedLanes.flatMap((lane) => lane.preserved ?? []);
-  const preservedIds = options.allPreserved || options.defaultAll
+  const skipUnreachableCli =
+    selection?.cli?.run === false &&
+    !options.allPreserved &&
+    !options.preserved.includes("cli-package");
+  const rawPreservedIds = options.allPreserved || options.defaultAll
     ? [...preservedById.keys()]
     : [...new Set([...lanePreservedIds, ...options.preserved])];
+  const preservedIds = skipUnreachableCli
+    ? rawPreservedIds.filter((id) => id !== "cli-package")
+    : rawPreservedIds;
   for (const id of preservedIds) {
     if (!preservedById.has(id)) throw new Error(`Unknown preserved CI command: ${id}`);
   }
@@ -205,7 +224,10 @@ export function buildPlan(registry, options) {
     lanes: selectedLanes,
     preserved: selectedPreserved,
     prerequisites,
-    unitCommands: selectedLanes.map((lane) => unitCommands(lane, options, selectedLanes.length)).flat(),
+    unitCommands: selectedLanes
+      .filter((lane) => lane.files.length > 0)
+      .map((lane) => unitCommands(lane, options, selectedLanes.length))
+      .flat(),
   };
 }
 
@@ -246,6 +268,7 @@ function printPlan(plan, options, validation) {
   }
   for (const lane of summary.lanes) {
     console.log(`[lane:${lane.name}] ${lane.files} files (${lane.ts} ts/tsx, ${lane.node} node tests)`);
+    if (lane.files === 0) console.log(`[lane:${lane.name}] no files selected; skipping node --test`);
     if (options.list) {
       const selected = plan.lanes.find((candidate) => candidate.name === lane.name);
       for (const file of selected.files) console.log(`  ${file}`);
@@ -303,7 +326,28 @@ async function timedRun(command, options, timings, runOptions) {
   }
 }
 
+/**
+ * Runs a group of independent commands: concurrently with each output line
+ * prefixed when `--parallel` is set, one at a time otherwise. A concurrent
+ * group lets every command finish before reporting all of its failures.
+ */
+async function runGroup(commands, options, timings, prefix) {
+  if (!options.parallel) {
+    for (const command of commands) await timedRun(command, options, timings);
+    return;
+  }
+  const results = await Promise.allSettled(commands.map((command) =>
+    timedRun(command, options, timings, { prefix: prefix(command) })));
+  const failures = results.filter((result) => result.status === "rejected");
+  if (failures.length > 0) throw new Error(failures.map((failure) => failure.reason.message).join("; "));
+}
+
 export async function executePlan(plan, options) {
+  for (const lane of plan.lanes ?? []) {
+    if (lane.files.length === 0) {
+      console.log(`[lane:${lane.name}] no files selected; skipping node --test`);
+    }
+  }
   const timings = [];
   const prerequisites = plan.prerequisites.map((entry) => ({
     id: `prerequisite:${entry.id}`,
@@ -318,17 +362,12 @@ export async function executePlan(plan, options) {
     command: resolveCommand(entry.command),
   }));
   try {
-    for (const command of prerequisites) await timedRun(command, options, timings);
-    if (options.parallel) {
-      // Lanes share no build step, so they can overlap. Preserved commands
-      // (browsers, coverage thresholds, Rust, the CLI package) stay serial.
-      const results = await Promise.allSettled(plan.unitCommands.map((command) =>
-        timedRun(command, options, timings, { prefix: `[${command.lane}]` })));
-      const failures = results.filter((result) => result.status === "rejected");
-      if (failures.length > 0) throw new Error(failures.map((failure) => failure.reason.message).join("; "));
-    } else {
-      for (const command of plan.unitCommands) await timedRun(command, options, timings);
-    }
+    // Each prerequisite builds its own helper into its own output (and stamp)
+    // with no shared temp directory or npm pre-hook, so they can overlap.
+    await runGroup(prerequisites, options, timings, (command) => `[${command.id}]`);
+    // Lanes share no build step, so they can overlap too. Preserved commands
+    // (browsers, coverage thresholds, Rust, the CLI package) stay serial.
+    await runGroup(plan.unitCommands, options, timings, (command) => `[${command.lane}]`);
     for (const command of preserved) await timedRun(command, options, timings);
   } finally {
     if (!options.dryRun) printFailureDigests(plan.unitCommands);

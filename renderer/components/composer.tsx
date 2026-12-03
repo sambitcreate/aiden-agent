@@ -22,6 +22,7 @@ import { ProviderIcon } from "./provider-icon";
 import { cn } from "../lib/ui-utils";
 import {
   ArrowUp,
+  AudioLines,
   FileText,
   Folder,
   ListPlus,
@@ -42,10 +43,17 @@ import { AidenIcon } from "./aiden-icon";
 import { BusySendButton, type BusySendMode } from "./busy-send-button";
 import { useAppearancePreference } from "../lib/use-appearance-preference";
 import { ComposerContextBar, useAutoHideComposerContext } from "./composer-context-bar";
-import { commentCrop, designCommentAttachments, useDesignCommentTray } from "../design/comment-tray-store";
+import {
+  commentCrop,
+  designCommentAttachments,
+  useDesignCommentTray,
+  type DesignCommentSend,
+} from "../design/comment-tray-store";
 import { DesignCommentTray } from "../design/design-comment-tray";
 import { useComposerContextChips } from "./use-composer-context-chips";
 import { FollowThroughChips } from "./follow-through-chips";
+import { StartedChatsChip } from "./started-chats-chip";
+import { ChatTaskChip } from "./chat-task-chips";
 import { ChatPullRequestsChip } from "./chat-pull-requests";
 import { GitBranchPicker, type GitBranchPickerDraft } from "./git-branch-picker";
 import { isWorktreeSendCancelled } from "../lib/draft-worktree-send";
@@ -59,18 +67,70 @@ import {
 } from "../lib/gemini-recorded-retry";
 import { attachmentsApi, browserApi, chatsApi } from "../lib/ipc";
 import { browserAnnotationAttachments, browserAnnotationContext } from "../lib/browser-annotation-context";
+import { terminalContextAttachment, terminalContextDelivery, type TerminalContextSelection } from "../lib/terminal-context";
 import { browserAnnotationDelivery } from "../lib/browser-annotation-delivery";
+import {
+  browserElementGrabDelivery,
+  materializeGrabbedElementDraft,
+} from "../lib/browser-element-grab-delivery";
 import { composerImageAttach } from "../lib/composer-attach";
 import type { BrowserAnnotation } from "../shared/browser";
-import { applyDictationDictionary, parseDictationDictionary } from "../shared/dictation-dictionary";
-import { useDiscoveredSkills, useProviders, useSettings } from "../lib/queries";
-import { isUsable } from "../lib/model-picker-data";
-import { openWorkspaceSettings } from "./workspace-settings-dialog";
-import { aidenLivePreferences } from "../shared/aiden-live-settings";
 import {
-  APPROVAL_MODE_HELP,
+  grabbedElementDedupKey,
+  grabbedElementThumbnailId,
+  MAX_GRABBED_ELEMENTS_PER_MESSAGE,
+  withoutGrabbedElementThumbnails,
+  type GrabbedElementCapture,
+  type GrabbedElementContextV1,
+} from "../shared/browser-element-grab";
+import { GrabbedElementChips } from "./grabbed-element-chip";
+import { applyDictationDictionary, parseDictationDictionary } from "../shared/dictation-dictionary";
+import { useDiscoveredSkills, useProviders, useSettings, useWorkspaceFileIndex } from "../lib/queries";
+import {
+  addMention,
+  findMentionTrigger,
+  messageWithMentions,
+  rankMentionCandidates,
+  removeMentionTrigger,
+  type ComposerMention,
+  type MentionCandidate,
+} from "../lib/composer-mentions";
+import { hasOpenLayer, isOverlayLayer, useLayer } from "../lib/layer-stack";
+import {
+  COMPOSER_MENTION_PICKER_ID,
+  ComposerMentionChips,
+  ComposerMentionPicker,
+  mentionOptionId,
+} from "./composer-mention-picker";
+import {
+  CLOSED_COMPOSER_HISTORY,
+  composerHistoryFromMessages,
+  detachComposerHistory,
+  dismissComposerHistory,
+  openComposerHistory,
+  reconcileComposerHistory,
+  resolveComposerHistoryIndex,
+  selectComposerHistoryEntry,
+  stepComposerHistoryDown,
+  stepComposerHistoryUp,
+  type ComposerHistoryEntry,
+  type ComposerHistoryState,
+} from "../lib/composer-history";
+import {
+  COMPOSER_HISTORY_POPOVER_ID,
+  ComposerHistoryPopover,
+  ComposerHistoryPopoverPresence,
+  historyOptionId,
+} from "./composer-history-popover";
+import { isUsable } from "../lib/model-picker-data";
+import { openWorkspaceSettings } from "../lib/workspace-settings-dialog-state";
+import { aidenLivePreferences } from "../shared/aiden-live-settings";
+import { parseGoalCommand } from "../shared/goal";
+import { goalBarView } from "../lib/goal-bar-view";
+import {
   APPROVAL_MODE_LABELS,
   APPROVAL_MODES,
+  approvalModeHelp,
   effectiveApprovalMode,
   workspaceApprovalPolicy,
   type ApprovalMode,
@@ -117,13 +177,17 @@ import { useDesignModeControls } from "../lib/design-mode";
 import { useExpiredCacheReturn } from "../lib/use-expired-cache-return";
 import {
   loadComposerDraft,
+  loadComposerDraftGrabbedElements,
+  loadComposerDraftGrabbedThumbnails,
   markComposerSubmission,
   mergeRestoredGuidance,
+  saveComposerDraftGrabbedElements,
   saveComposerDraftText,
   settleComposerSubmission,
   subscribeGuidanceRestore,
   subscribeRestoredUnsentMessage,
   subscribeStagedComposerText,
+  mergeStagedComposerText,
   takeComposerAttachmentSeed,
 } from "../lib/composer-draft-store";
 import {
@@ -154,7 +218,16 @@ import { escapeStopsGeneration } from "../lib/composer-type-focus";
 import { isNoWorkspace, NO_WORKSPACE_LABEL } from "../lib/no-workspace";
 
 import { useAppCapabilities } from "../lib/app-capabilities";
+import { composerPrimaryAction, liveLauncher } from "../lib/live-launcher";
+import {
+  composerLiveLabel,
+  pressComposerLive,
+  useLiveLaunchState,
+  useSettledPrimaryAction,
+} from "./composer-live-button";
 import { localComputerNoun } from "../shared/computer-noun";
+import { isComposingKey, isEscapeKey } from "../lib/dismiss-key";
+
 const CLIPBOARD_IMAGE_MIME_TYPES = new Set([
   "image/png",
   "image/jpeg",
@@ -198,12 +271,23 @@ interface ComposerProps {
     text: string,
     attachments: Attachment[],
     skillInvocation?: SkillInvocationV1,
-    options?: { visualize?: boolean; btw?: boolean },
+    /** `goal`: set this chat's keep-going goal once the message is saved, before its answer starts. */
+    options?: {
+      visualize?: boolean;
+      btw?: boolean;
+      goal?: string;
+      grabbedElements?: GrabbedElementContextV1[];
+    },
   ) => Promise<void>;
   onQueue?: ComposerProps["onSend"];
   onSteer?: ComposerProps["onSend"];
   queuedMessages?: React.ReactNode;
   hasQueuedMessages?: boolean;
+  /**
+   * An ordinary chat: with an empty draft, Send's place starts Aiden Live.
+   * Bot, remote and feature chats leave it off, since Live can't use them.
+   */
+  offerLive?: boolean;
   /** Queue-owned compaction hold, retained across Composer remounts. */
   compactionHeld?: boolean;
   /** This fork's summary is pending or failed; sends queue until it settles. */
@@ -266,7 +350,11 @@ interface ComposerProps {
    */
   contextHistoryPressure?: ChatContextPressureV1 | null;
   /** Draft text/attachment changes so ambient projections (context pressure) can refresh. */
-  onDraftChange?: (text: string, attachments: Attachment[]) => void;
+  onDraftChange?: (
+    text: string,
+    attachments: Attachment[],
+    grabbedElements?: GrabbedElementContextV1[],
+  ) => void;
   currentChatTitle?: string;
   latestAssistantResponse?: string;
   slashNavigationBlockedReason?: string;
@@ -319,6 +407,11 @@ interface ComposerProps {
   machinePicker?: React.ReactNode;
   /** The context bar for a chat whose project lives on another Mac. */
   remoteContext?: React.ReactNode;
+  /**
+   * Past user prompts paired with their replies (oldest → newest) for ↑ history.
+   * When omitted, derived from `sessionChat.messages`.
+   */
+  historyEntries?: readonly ComposerHistoryEntry[];
 }
 
 /** A skill catalog the composer offers after `$`, scoped to one chat or project. */
@@ -365,6 +458,24 @@ function skillSourceLabel(source: SkillSource): string {
   return source === "configured" ? "Configured" : source === "workspace" ? "Workspace" : "Global";
 }
 
+function mergeFailedSendGrabbedElements(
+  submitted: readonly GrabbedElementContextV1[],
+  current: readonly GrabbedElementContextV1[],
+): GrabbedElementContextV1[] {
+  if (submitted.length === 0) return [...current];
+  if (current.length === 0) return [...submitted];
+  const merged: GrabbedElementContextV1[] = [];
+  const seen = new Set<string>();
+  for (const element of [...submitted, ...current]) {
+    const key = grabbedElementDedupKey(element);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(element);
+    if (merged.length >= MAX_GRABBED_ELEMENTS_PER_MESSAGE) break;
+  }
+  return merged;
+}
+
 interface ComposerDraftState {
   text: string;
   slashTracker: SlashSessionTracker;
@@ -408,6 +519,7 @@ export function Composer({
   onSteer,
   queuedMessages,
   hasQueuedMessages = false,
+  offerLive = false,
   compactionHeld = false,
   forkSummaryHold,
   isGenerating,
@@ -469,8 +581,11 @@ export function Composer({
   hostSkills,
   machinePicker,
   remoteContext,
+  historyEntries,
 }: ComposerProps) {
   const { platform } = useAppCapabilities();
+  const fallbackInputRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const resolvedInputRef = inputRef ?? fallbackInputRef;
   const restoredText = React.useMemo(
     () => initialText || loadComposerDraft(chatId).text,
     [chatId, initialText],
@@ -499,62 +614,147 @@ export function Composer({
   const markSlashInteraction = React.useCallback(() => {
     slashInteractionRevisionRef.current += 1;
   }, []);
-  const setText = React.useCallback((value: React.SetStateAction<string>) => {
-    const current = draftRef.current;
-    const text = typeof value === "function" ? value(current.text) : value;
-    draftRef.current = {
-      text,
-      slashTracker: updateSlashSessionTracker(current.slashTracker, text),
-    };
-    slashInteractionRevisionRef.current += 1;
-    textRevisionRef.current += 1;
-    dispatchDraft({ type: "update", value: text });
-    saveComposerDraftText(chatId, text);
-  }, [chatId]);
+  const setText = React.useCallback(
+    (value: React.SetStateAction<string>, options?: { persist?: boolean }) => {
+      const current = draftRef.current;
+      const text = typeof value === "function" ? value(current.text) : value;
+      draftRef.current = {
+        text,
+        slashTracker: updateSlashSessionTracker(current.slashTracker, text),
+      };
+      slashInteractionRevisionRef.current += 1;
+      textRevisionRef.current += 1;
+      dispatchDraft({ type: "update", value: text });
+      if (options?.persist !== false) saveComposerDraftText(chatId, text);
+    },
+    [chatId],
+  );
+  const [historyState, setHistoryState] = React.useState<ComposerHistoryState>(
+    CLOSED_COMPOSER_HISTORY,
+  );
+  const historyStateRef = React.useRef<ComposerHistoryState>(CLOSED_COMPOSER_HISTORY);
+  const historyCaretRafRef = React.useRef<number | null>(null);
+  const cancelHistoryCaretRaf = React.useCallback(() => {
+    if (historyCaretRafRef.current !== null) {
+      cancelAnimationFrame(historyCaretRafRef.current);
+      historyCaretRafRef.current = null;
+    }
+  }, []);
+  React.useEffect(() => cancelHistoryCaretRaf, [cancelHistoryCaretRaf]);
+  const updateHistoryState = React.useCallback((next: ComposerHistoryState) => {
+    historyStateRef.current = next;
+    setHistoryState(next);
+  }, []);
+  const closeHistoryForExternalUpdate = React.useCallback((): string | null => {
+    if (!historyStateRef.current.open) return null;
+    cancelHistoryCaretRaf();
+    const restored = historyStateRef.current.savedDraft;
+    updateHistoryState(CLOSED_COMPOSER_HISTORY);
+    return restored;
+  }, [cancelHistoryCaretRaf, updateHistoryState]);
+  // The `@` whose picker Escape or a blur closed; typing on in that token keeps it closed.
+  const [mentionDismissedAt, setMentionDismissedAt] = React.useState<number | null>(null);
   React.useEffect(
     () =>
-      subscribeStagedComposerText(chatId, (staged, { notice }) => {
-        setText((current) => mergeRestoredGuidance(current, [staged]));
+      subscribeStagedComposerText(chatId, (staged, { notice, once }) => {
+        const base = closeHistoryForExternalUpdate();
+        setText((current) => mergeStagedComposerText(base ?? current, staged, once));
         const message = notice === undefined ? "A visual added a follow-up to your draft." : notice;
         if (message) toast.info(message);
       }),
-    [chatId, setText],
+    [chatId, closeHistoryForExternalUpdate, setText],
   );
   React.useEffect(
     () =>
       subscribeGuidanceRestore(chatId, (guidance) => {
-        setText((current) => mergeRestoredGuidance(current, guidance));
+        const base = closeHistoryForExternalUpdate();
+        setText((draft) => {
+          const current = base ?? draft;
+          return mergeRestoredGuidance(current, guidance);
+        });
         toast.info("The response ended before Aiden read your guidance. It's back in your draft.");
       }),
-    [chatId, setText],
+    [chatId, closeHistoryForExternalUpdate, setText],
   );
   const dismissSlash = React.useCallback(() => {
     slashInteractionRevisionRef.current += 1;
     dispatchDraft({ type: "dismiss-slash" });
   }, []);
+  const dismissActiveTriggersFor = React.useCallback(
+    (nextText: string, caret: number) => {
+      dismissSlash();
+      const trigger = findMentionTrigger(nextText, caret);
+      if (trigger) setMentionDismissedAt(trigger.start);
+    },
+    [dismissSlash],
+  );
   const [attachments, setAttachments] = React.useState<Attachment[]>([]);
+  const [grabbedElements, setGrabbedElements] = React.useState<GrabbedElementContextV1[]>(() =>
+    loadComposerDraftGrabbedElements(chatId),
+  );
+  // `@` mentions picked into chips above the text; send writes them first, as `@path`.
+  const [mentions, setMentions] = React.useState<ComposerMention[]>([]);
   const attachmentsRef = React.useRef<Attachment[]>([]);
+  const grabbedElementsRef = React.useRef<GrabbedElementContextV1[]>(grabbedElements);
+  const grabbedElementsRevisionRef = React.useRef(0);
   const updateAttachments = React.useCallback((value: React.SetStateAction<Attachment[]>) => {
     const next = typeof value === "function" ? value(attachmentsRef.current) : value;
     attachmentsRef.current = next;
     setAttachments(next);
   }, []);
+  const updateGrabbedElements = React.useCallback(
+    (
+      value: React.SetStateAction<GrabbedElementContextV1[]>,
+      thumbnails?: readonly Attachment[],
+    ) => {
+      const next = typeof value === "function" ? value(grabbedElementsRef.current) : value;
+      grabbedElementsRef.current = next;
+      setGrabbedElements(next);
+      saveComposerDraftGrabbedElements(chatId, next, thumbnails ?? attachmentsRef.current);
+    },
+    [chatId],
+  );
+  const visibleAttachments = React.useMemo(
+    () => withoutGrabbedElementThumbnails(attachments),
+    [attachments],
+  );
   React.useEffect(() => {
-    const seed = takeComposerAttachmentSeed(chatId);
-    if (seed) updateAttachments(seed);
+    const seed = takeComposerAttachmentSeed(chatId) ?? [];
+    const savedThumbnails = loadComposerDraftGrabbedThumbnails(chatId);
+    const seedIds = new Set(seed.map((attachment) => attachment.id));
+    const merged = [
+      ...seed,
+      ...savedThumbnails.filter((attachment) => !seedIds.has(attachment.id)),
+    ];
+    if (merged.length > 0) {
+      updateAttachments(merged);
+      if (grabbedElementsRef.current.length > 0) {
+        saveComposerDraftGrabbedElements(chatId, grabbedElementsRef.current, merged);
+      }
+    }
   }, [chatId, updateAttachments]);
   // An unsent message handed back after this composer opened (a cancelled
-  // worktree send the user came back to): its text and its attachments.
+  // worktree send the user came back to): its text, attachments, and grabbed elements.
   React.useEffect(
     () =>
       subscribeRestoredUnsentMessage(chatId, (restored) => {
-        setText((current) => failedSendDraft(restored.text, current));
+        const base = closeHistoryForExternalUpdate();
+        setText((current) => failedSendDraft(restored.text, base ?? current));
+        let nextAttachments = attachmentsRef.current;
         if (restored.attachments.length > 0) {
           attachmentRevisionRef.current += 1;
-          updateAttachments((current) => failedSendAttachments(restored.attachments, current));
+          nextAttachments = failedSendAttachments(restored.attachments, attachmentsRef.current);
+          updateAttachments(nextAttachments);
+        }
+        if (restored.grabbedElements && restored.grabbedElements.length > 0) {
+          grabbedElementsRevisionRef.current += 1;
+          updateGrabbedElements(
+            (current) => mergeFailedSendGrabbedElements(restored.grabbedElements!, current),
+            nextAttachments,
+          );
         }
       }),
-    [chatId, setText, updateAttachments],
+    [chatId, closeHistoryForExternalUpdate, setText, updateAttachments, updateGrabbedElements],
   );
   // Ambient projections (context pressure) follow the draft on a quiet cadence.
   const onDraftChangeRef = React.useRef(onDraftChange);
@@ -562,20 +762,24 @@ export function Composer({
     onDraftChangeRef.current = onDraftChange;
   }, [onDraftChange]);
   React.useEffect(() => {
-    onDraftChangeRef.current?.(text, attachments);
-  }, [text, attachments]);
+    onDraftChangeRef.current?.(text, attachments, grabbedElements);
+  }, [text, attachments, grabbedElements]);
   const [skillSelection, dispatchSkillSelection] = React.useReducer(selectedSkillComposerReducer, {
     selected: undefined,
     revision: 0,
   });
   const selectedSkill = skillSelection.selected;
-  const busyMode = effectiveBusySendMode(busyChoice ?? busyDefault, Boolean(onSteer) && attachments.length === 0 && !selectedSkill);
+  const busyMode = effectiveBusySendMode(
+    busyChoice ?? busyDefault,
+    Boolean(onSteer) && attachments.length === 0 && grabbedElements.length === 0 && !selectedSkill,
+  );
   // A blocked send explains itself beside the composer, not in a toast, and the
-  // hint lasts only while the draft, attachments, skill, and send mode are unchanged.
+  // hint lasts only while the draft, attachments, grabbed elements, skill, and send mode are unchanged.
   const [blockedSend, setBlockedSend] = React.useState<{
     reason: string;
     text: string;
     attachments: Attachment[];
+    grabbedElements: GrabbedElementContextV1[];
     skill: typeof selectedSkill;
     busyMode: typeof busyMode;
     generating: boolean;
@@ -596,7 +800,8 @@ export function Composer({
       const comment = annotation.comment.trim();
       const fallback = result.attachments.some((item) => item.kind === "text") ? "" : browserAnnotationContext(annotation);
       const addition = [comment || "Use this browser annotation as context.", fallback].filter(Boolean).join("\n\n");
-      setText((current) => [current.trimEnd(), addition].filter(Boolean).join("\n\n"));
+      const base = closeHistoryForExternalUpdate();
+      setText((current) => [(base ?? current).trimEnd(), addition].filter(Boolean).join("\n\n"));
       if (result.attachments.length) {
         attachmentRevisionRef.current += 1;
         updateAttachments((current) => [...current, ...result.attachments]);
@@ -605,12 +810,66 @@ export function Composer({
       inputRef?.current?.focus({ preventScroll: true });
       return true;
     };
+    const receiveTerminalContext = (selection: TerminalContextSelection) => {
+      if (firstSendPendingRef.current || sendPendingRef.current || !available()) return false;
+      const attachment = terminalContextAttachment(selection, attachmentsRef.current, crypto.randomUUID());
+      if (!attachment) return false;
+      attachmentRevisionRef.current += 1;
+      updateAttachments((current) => [...current, attachment]);
+      setAttachmentStatus("Terminal selection added to this message.");
+      inputRef?.current?.focus({ preventScroll: true });
+      return true;
+    };
+    const receiveGrabbedElement = (capture: GrabbedElementCapture) => {
+      if (firstSendPendingRef.current || sendPendingRef.current || !available()) return false;
+      const result = materializeGrabbedElementDraft(
+        capture,
+        grabbedElementsRef.current,
+        attachmentsRef.current,
+      );
+      if (!result.accepted) {
+        const message =
+          result.reason === "limit"
+            ? `Up to ${MAX_GRABBED_ELEMENTS_PER_MESSAGE} browser elements per message.`
+            : "This message has reached the browser element data limit.";
+        setAttachmentStatus(message);
+        toast.info(message);
+        return true;
+      }
+      grabbedElementsRevisionRef.current += 1;
+      attachmentRevisionRef.current += 1;
+      updateAttachments(result.attachments);
+      updateGrabbedElements(result.elements, result.attachments);
+      setAttachmentStatus(
+        result.replaced
+          ? `Updated ${result.element.label} in this message.`
+          : result.thumbnailSkipped
+            ? `Added ${result.element.label} without a screenshot because of attachment limits.`
+            : `Added ${result.element.label} to this message.`,
+      );
+      if (!capture.keepActive) {
+        inputRef?.current?.focus({ preventScroll: true });
+      }
+      return true;
+    };
     const unregister = browserAnnotationDelivery.register({ workspaceId: workspace.id, chatId, available, receive });
+    const unregisterGrabbedElement = browserElementGrabDelivery.register({
+      workspaceId: workspace.id,
+      chatId,
+      available,
+      receive: receiveGrabbedElement,
+    });
+    const unregisterTerminalContext = terminalContextDelivery.register({ workspaceId: workspace.id, chatId, available, receive: receiveTerminalContext });
     const unsubscribe = browserApi.onEvent((event) => {
       if (event.type === "annotation" && event.workspaceId === workspace.id) receive(event.annotation);
     });
-    return () => { unregister(); unsubscribe(); };
-  }, [workspace?.id, chatId, inputRef, visionSupported, setText, updateAttachments]);
+    return () => {
+      unregister();
+      unregisterGrabbedElement();
+      unregisterTerminalContext();
+      unsubscribe();
+    };
+  }, [workspace?.id, chatId, inputRef, visionSupported, closeHistoryForExternalUpdate, setText, updateAttachments, updateGrabbedElements]);
   const attachmentOperationRef = React.useRef(new ComposerAttachmentOperation());
   const attachmentVisionRef = React.useRef(visionSupported);
   React.useLayoutEffect(() => {
@@ -624,6 +883,8 @@ export function Composer({
   const sendBlockedId = React.useId();
   const [sending, setSending] = React.useState(false);
   const sendPendingRef = React.useRef(false);
+  /** Set while a send's design comments are being marked sent, before the send itself claims `sendPendingRef`. */
+  const commentSendPendingRef = React.useRef(false);
   const firstSendPending = firstMessageSaving || (freezeWhileSending && sending);
   firstSendPendingRef.current = firstSendPending;
   const [permissionSaving, setPermissionSaving] = React.useState(false);
@@ -786,11 +1047,40 @@ export function Composer({
   // While live words show, the draft on screen is not the draft that would be
   // sent, so sending waits for the final text.
   const canSend =
-    (text.trim().length > 0 || attachments.length > 0 || commentTray !== null) &&
+    (text.trim().length > 0 ||
+      attachments.length > 0 ||
+      grabbedElements.length > 0 ||
+      mentions.length > 0 ||
+      commentTray !== null) &&
     submissionAllowed &&
     !composing &&
     !dictationPreviewing &&
     (!selectedSkillState || selectedSkillState.state === "valid");
+
+  // With an empty draft, Send's place starts Aiden Live; anything to send,
+  // a running turn or dictation keeps Send (or Stop).
+  const liveLaunch = useLiveLaunchState();
+  const primaryAction = useSettledPrimaryAction(
+    composerPrimaryAction({
+      liveOffered: offerLive && liveLaunch.offered,
+      liveSessionActive: liveLaunch.sessionActive,
+      draftHasContent:
+        text.trim().length > 0 ||
+        attachments.length > 0 ||
+        grabbedElements.length > 0 ||
+        attaching ||
+        commentTray !== null ||
+        Boolean(selectedSkill) ||
+        dictationPreviewing,
+      running: isGenerating || sending || firstSendPending,
+      dictating: voice.recording || voice.transcribing,
+    }),
+  );
+  // Live and dictation never listen at once: starting Live (from here, the
+  // shortcut or /assistant) finishes a recording first, keeping its words,
+  // cancels one still opening the microphone, and waits for the release.
+  const { releaseMicrophone } = voice;
+  React.useEffect(() => liveLauncher.onBeforeStart(() => releaseMicrophone()), [releaseMicrophone]);
 
   React.useLayoutEffect(() => {
     slashPaletteBlockedRef.current = slashPaletteBlocked;
@@ -803,13 +1093,117 @@ export function Composer({
     return forkTurnEligibility(sessionChat.messages, { editInFork: !sessionChat.botId });
   }, [sessionChat]);
   const completedForkTurns = forkEligibility.turns;
-  // The latest prompt, when it has a finished reply and can be edited in a fork.
-  const lastPromptForkId = React.useMemo(() => {
-    if (!onForkChat || !sessionChat) return null;
-    const lastPrompt = [...sessionChat.messages].reverse().find((message) => message.role === "user");
-    const lastTurn = completedForkTurns[completedForkTurns.length - 1];
-    return lastPrompt && lastTurn?.userMessageId === lastPrompt.id ? lastPrompt.id : null;
+  const forkableUserIds = React.useMemo(() => {
+    if (!onForkChat || !sessionChat) return undefined;
+    const ids = new Set<string>();
+    for (const turn of completedForkTurns) {
+      if (turn.userMessageId) ids.add(turn.userMessageId);
+    }
+    return ids;
   }, [completedForkTurns, onForkChat, sessionChat]);
+  const effectiveHistoryEntries = React.useMemo(
+    () =>
+      historyEntries ??
+      (sessionChat ? composerHistoryFromMessages(sessionChat.messages, forkableUserIds) : []),
+    [forkableUserIds, historyEntries, sessionChat],
+  );
+  const reconciledHistory = React.useMemo(
+    () => reconcileComposerHistory(effectiveHistoryEntries, historyState),
+    [effectiveHistoryEntries, historyState],
+  );
+  React.useLayoutEffect(() => {
+    historyStateRef.current = reconciledHistory;
+  }, [reconciledHistory]);
+  const historyOpen = reconciledHistory.open;
+  const activeHistoryIndex = resolveComposerHistoryIndex(
+    effectiveHistoryEntries,
+    reconciledHistory,
+  );
+  const activeHistoryEntry =
+    activeHistoryIndex >= 0 ? effectiveHistoryEntries[activeHistoryIndex] : undefined;
+  const canForkActiveHistory = Boolean(
+    onForkChat &&
+      !isGenerating &&
+      !sending &&
+      !sessionCommandBusy &&
+      !attaching &&
+      !forkEligibility.cloneBlocked &&
+      !slashSessionBlockedReason &&
+      activeHistoryEntry?.forkMessageId,
+  );
+  const applyHistoryText = React.useCallback(
+    (nextText: string, options?: { persist?: boolean; focus?: boolean }) => {
+      cancelHistoryCaretRaf();
+      setText(nextText, { persist: options?.persist ?? false });
+      const caret = nextText.length;
+      setSelection({ start: caret, end: caret });
+      historyCaretRafRef.current = requestAnimationFrame(() => {
+        historyCaretRafRef.current = null;
+        const textarea = resolvedInputRef.current;
+        if (!textarea) return;
+        if (options?.focus) textarea.focus({ preventScroll: true });
+        if (document.activeElement !== textarea) return;
+        textarea.setSelectionRange(caret, caret);
+      });
+    },
+    [cancelHistoryCaretRaf, resolvedInputRef, setText],
+  );
+  const detachHistory = React.useCallback(
+    (caret: number, persistText = true) => {
+      cancelHistoryCaretRaf();
+      updateHistoryState(detachComposerHistory());
+      const currentText = draftRef.current.text;
+      if (persistText) saveComposerDraftText(chatId, currentText);
+      dismissActiveTriggersFor(currentText, caret);
+    },
+    [cancelHistoryCaretRaf, chatId, dismissActiveTriggersFor, updateHistoryState],
+  );
+  React.useEffect(() => {
+    if (!historyState.open) return;
+    if (!reconciledHistory.open) {
+      const dismissed = dismissComposerHistory(historyState);
+      updateHistoryState(dismissed.state);
+      applyHistoryText(dismissed.text, { persist: false });
+      return;
+    }
+    if (reconciledHistory.activeId !== historyState.activeId) {
+      updateHistoryState(reconciledHistory);
+      const next = effectiveHistoryEntries.find(
+        (entry) => entry.id === reconciledHistory.activeId,
+      );
+      if (next) applyHistoryText(next.prompt, { persist: false });
+    }
+  }, [applyHistoryText, effectiveHistoryEntries, historyState, reconciledHistory, updateHistoryState]);
+  const historyBlocked =
+    slashPaletteBlocked ||
+    composerInputLocked ||
+    firstSendPending ||
+    dictationPreviewing ||
+    voice.recording ||
+    voice.transcribing ||
+    renameDialogOpen ||
+    forkDialogOpen ||
+    sessionDialogOpen ||
+    logoutChooserOpen ||
+    logoutConfirmOpen ||
+    permissionMenuOpen;
+  React.useEffect(() => {
+    if (historyState.open && historyBlocked) {
+      const dismissed = dismissComposerHistory(reconciledHistory);
+      updateHistoryState(dismissed.state);
+      applyHistoryText(dismissed.text, { persist: false });
+    }
+  }, [applyHistoryText, historyBlocked, historyState.open, reconciledHistory, updateHistoryState]);
+  useLayer(historyOpen, "popover", {
+    name: "composer-history",
+    onEscape: (event) => {
+      if (!reconciledHistory.open) return;
+      event.preventDefault();
+      const dismissed = dismissComposerHistory(reconciledHistory);
+      updateHistoryState(dismissed.state);
+      applyHistoryText(dismissed.text, { persist: false });
+    },
+  });
   const forkSummaryTurnIds = React.useMemo(
     () => (sessionChat && onForkWithSummary ? forkSummaryRows(sessionChat.messages) : null),
     [onForkWithSummary, sessionChat],
@@ -821,6 +1215,7 @@ export function Composer({
   const slashSession = React.useMemo(() => {
     const session =
       !skillsOffered ||
+      historyOpen ||
       slashPaletteBlocked ||
       renameDialogOpen ||
       forkDialogOpen ||
@@ -843,6 +1238,7 @@ export function Composer({
       surfaces.slashCommands,
       composing,
       forkDialogOpen,
+      historyOpen,
       logoutChooserOpen,
       logoutConfirmOpen,
       permissionMenuOpen,
@@ -910,6 +1306,7 @@ export function Composer({
           : workspace.permission === "none"
             ? "Turn on folder access for this chat first."
             : undefined,
+      goalBlockedReason: surfaces.localContext ? undefined : `Available in chats on this ${localComputerNoun(platform)}.`,
       chatCloneBlockedReason: forkEligibility.cloneBlocked
         ? "This chat has too many messages to clone safely. Fork from an earlier turn instead."
         : undefined,
@@ -931,14 +1328,19 @@ export function Composer({
         : undefined,
       payloadAfterToken: slashSession
         ? Boolean(
-            consumeSlashToken(text, slashSession).trim() || attachments.length > 0 || selectedSkill,
+            consumeSlashToken(text, slashSession).trim() ||
+              attachments.length > 0 ||
+              grabbedElements.length > 0 ||
+              selectedSkill,
           )
-        : Boolean(text.trim() || attachments.length > 0 || selectedSkill),
-      hasAttachmentsOrSelectedSkill: attachments.length > 0 || Boolean(selectedSkill),
+        : Boolean(text.trim() || attachments.length > 0 || grabbedElements.length > 0 || selectedSkill),
+      hasAttachmentsOrSelectedSkill:
+        attachments.length > 0 || grabbedElements.length > 0 || Boolean(selectedSkill),
       designModeAvailable: designCommandOffered,
     }),
     [
       attachments.length,
+      grabbedElements.length,
       designCommandOffered,
       attaching,
       commandSystem.canExecute,
@@ -996,6 +1398,103 @@ export function Composer({
       ? activeSlashId
       : selectableSlashIds[0]
     : undefined;
+
+  // `@` lists this workspace's files; the folder must be readable, as it is for the Files panel.
+  const mentionWorkspaceId =
+    surfaces.localContext &&
+    workspace?.folderPath &&
+    !isNoWorkspace(workspace) &&
+    workspace.permission !== "none"
+      ? workspace.id
+      : undefined;
+  React.useEffect(() => {
+    setMentions((current) => (current.length ? [] : current));
+  }, [mentionWorkspaceId]);
+  const [activeMentionIndex, setActiveMentionIndex] = React.useState(0);
+  const [mentionAnnouncement, setMentionAnnouncement] = React.useState("");
+  const mentionTrigger = React.useMemo(() => {
+    if (
+      !mentionWorkspaceId ||
+      historyOpen ||
+      slashSession ||
+      slashPaletteBlocked ||
+      composing ||
+      composerInputLocked ||
+      dictationPreviewing ||
+      selection.start !== selection.end ||
+      // A slash command (/btw, /visualize, …) is sent without the chips, so `@` stays text there.
+      (surfaces.slashCommands && parseSubmittedSlashCommand(text, slashCommands))
+    )
+      return null;
+    const trigger = findMentionTrigger(text, selection.start);
+    return trigger && trigger.start !== mentionDismissedAt ? trigger : null;
+  }, [
+    composerInputLocked,
+    composing,
+    dictationPreviewing,
+    historyOpen,
+    mentionDismissedAt,
+    mentionWorkspaceId,
+    selection.end,
+    selection.start,
+    slashCommands,
+    slashPaletteBlocked,
+    slashSession,
+    surfaces.slashCommands,
+    text,
+  ]);
+  // Deleting the `@` forgets its Escape, so a new one there opens the picker.
+  React.useEffect(() => {
+    if (mentionDismissedAt !== null && findMentionTrigger(text, mentionDismissedAt + 1)?.start !== mentionDismissedAt) {
+      setMentionDismissedAt(null);
+    }
+  }, [mentionDismissedAt, text]);
+  const mentionFiles = useWorkspaceFileIndex(mentionWorkspaceId, Boolean(mentionTrigger));
+  const mentionQuery = mentionTrigger?.query;
+  const mentionCandidates = React.useMemo(
+    () =>
+      mentionQuery !== undefined && mentionFiles.data
+        ? rankMentionCandidates(
+            mentionFiles.data.entries.filter(
+              (entry) => !mentions.some((mention) => mention.path === entry.path),
+            ),
+            mentionQuery,
+          )
+        : [],
+    [mentionFiles.data, mentionQuery, mentions],
+  );
+  React.useEffect(() => {
+    setActiveMentionIndex(0);
+  }, [mentionQuery, mentionTrigger?.start]);
+  const effectiveMentionIndex = Math.min(activeMentionIndex, mentionCandidates.length - 1);
+  const activeMention = effectiveMentionIndex >= 0 ? mentionCandidates[effectiveMentionIndex] : undefined;
+  useLayer(Boolean(mentionTrigger), "popover", {
+    name: "composer-mentions",
+    onEscape: (event) => {
+      if (!mentionTrigger) return;
+      event.preventDefault();
+      setMentionDismissedAt(mentionTrigger.start);
+    },
+  });
+  // A pick takes the typed `@query` out of the text and becomes one chip.
+  const pickMention = (candidate: MentionCandidate) => {
+    if (!mentionTrigger) return;
+    const next = removeMentionTrigger(text, mentionTrigger);
+    setText(next.text);
+    setSelection({ start: next.caret, end: next.caret });
+    setMentions((current) => addMention(current, { path: candidate.entry.path, kind: candidate.entry.kind }));
+    setMentionAnnouncement(`Mentioned ${candidate.entry.path}.`);
+    requestAnimationFrame(() => {
+      const textarea = inputRef?.current;
+      if (!textarea) return;
+      textarea.focus({ preventScroll: true });
+      textarea.setSelectionRange(next.caret, next.caret);
+    });
+  };
+  const removeMention = (path: string) => {
+    setMentions((current) => current.filter((mention) => mention.path !== path));
+    setMentionAnnouncement(`Removed ${path}.`);
+  };
 
   const requestRename = React.useCallback(
     (initialTitle?: string) => {
@@ -1123,11 +1622,12 @@ export function Composer({
   settleExpiredCacheRef.current = expiredCacheReturn.settle;
   const typedRef = React.useRef(false);
   React.useEffect(() => {
-    // Starting to type is a return too, unless it is a slash command.
+    // Starting to type is a return too, unless it is a slash command or transient history browsing.
+    if (historyOpen) return;
     const typed = text.trim().length > 0;
     if (typed && !typedRef.current && !text.trimStart().startsWith("/")) expiredCacheReturn.markReturned();
     typedRef.current = typed;
-  }, [expiredCacheReturn.markReturned, text]);
+  }, [expiredCacheReturn.markReturned, historyOpen, text]);
 
   const createWorktreeFromSlash = React.useCallback(
     async (branchName?: string) => {
@@ -1206,13 +1706,18 @@ export function Composer({
       draftText: string;
       sendText: string;
       attachments: Attachment[];
+      grabbedElements?: GrabbedElementContextV1[];
       selectedSkill?: SelectedSkillInvocation;
       skillRevision: number;
       visualize?: boolean;
       btw?: boolean;
+      /** The message is a goal's objective: the chat's goal is set before its answer starts. */
+      goal?: string;
       mode?: BusySendMode;
       afterCompaction?: boolean;
       afterForkSummary?: boolean;
+      /** Chips already written into `sendText`; they clear, and come back as chips if the send fails. */
+      mentions?: readonly ComposerMention[];
     }): Promise<boolean> => {
       // React state does not close the same-tick Enter + click window. Claim
       // the send synchronously before making any optimistic UI changes.
@@ -1221,7 +1726,8 @@ export function Composer({
       firstSendPendingRef.current = freezeWhileSending;
       setSending(true);
       try {
-        markComposerSubmission(chatId, payload.draftText);
+        // Reload recovery has only text, so it keeps the mentions as `@path`.
+        markComposerSubmission(chatId, messageWithMentions(payload.mentions ?? [], payload.draftText));
       } catch (error) {
         sendPendingRef.current = false;
         firstSendPendingRef.current = false;
@@ -1230,10 +1736,16 @@ export function Composer({
       }
 
       setText("");
+      const submittedMentions = payload.mentions ?? [];
+      if (submittedMentions.length) setMentions([]);
+      const submittedGrabbedElements = payload.grabbedElements ?? [];
       const optimisticTextRevision = textRevisionRef.current;
       attachmentRevisionRef.current += 1;
       const optimisticAttachmentRevision = attachmentRevisionRef.current;
       updateAttachments([]);
+      grabbedElementsRevisionRef.current += 1;
+      const optimisticGrabbedRevision = grabbedElementsRevisionRef.current;
+      updateGrabbedElements([], []);
       const optimisticSkillRevision = payload.skillRevision + 1;
       dispatchSkillSelection({
         type: "send-started",
@@ -1254,13 +1766,22 @@ export function Composer({
               ? onQueue
               : onSend;
         }
+        const sendOptions =
+          payload.visualize || payload.btw || payload.goal || submittedGrabbedElements.length > 0
+            ? {
+                ...(payload.visualize ? { visualize: payload.visualize } : {}),
+                ...(payload.btw ? { btw: payload.btw } : {}),
+                ...(payload.goal ? { goal: payload.goal } : {}),
+                ...(submittedGrabbedElements.length > 0
+                  ? { grabbedElements: submittedGrabbedElements }
+                  : {}),
+              }
+            : undefined;
         await submit(
           payload.sendText,
           payload.attachments,
           payload.selectedSkill?.invocation,
-          payload.visualize || payload.btw
-            ? { visualize: payload.visualize, btw: payload.btw }
-            : undefined,
+          sendOptions,
         );
         if (payload.mode === "queue") {
           toast.info(
@@ -1290,12 +1811,32 @@ export function Composer({
           payload.attachments,
           currentAttachments,
         );
+        let finalAttachments = currentAttachments;
         if (
           attachmentRevisionRef.current === optimisticAttachmentRevision ||
           restoredAttachments.length !== currentAttachments.length
         ) {
           attachmentRevisionRef.current += 1;
+          finalAttachments = restoredAttachments;
           updateAttachments(restoredAttachments);
+        }
+        if (submittedGrabbedElements.length > 0) {
+          const currentGrabbed = grabbedElementsRef.current;
+          const restoredGrabbed = mergeFailedSendGrabbedElements(
+            submittedGrabbedElements,
+            currentGrabbed,
+          );
+          if (
+            grabbedElementsRevisionRef.current === optimisticGrabbedRevision ||
+            restoredGrabbed.length !== currentGrabbed.length
+          ) {
+            grabbedElementsRevisionRef.current += 1;
+            updateGrabbedElements(restoredGrabbed, finalAttachments);
+          }
+        }
+        // Chips, not `@path` text: as text the `@` would reopen the picker.
+        if (submittedMentions.length) {
+          setMentions((current) => current.reduce(addMention, [...submittedMentions]));
         }
         dispatchSkillSelection({
           type: "send-failed",
@@ -1311,7 +1852,18 @@ export function Composer({
         setSending(false);
       }
     },
-    [chatId, onSend, onQueue, onSteer, isGenerating, hasQueuedMessages, freezeWhileSending, setText, updateAttachments],
+    [
+      chatId,
+      onSend,
+      onQueue,
+      onSteer,
+      isGenerating,
+      hasQueuedMessages,
+      freezeWhileSending,
+      setText,
+      updateAttachments,
+      updateGrabbedElements,
+    ],
   );
 
   const copyLatestResponse = React.useCallback(async () => {
@@ -1440,11 +1992,59 @@ export function Composer({
               toast.info("Add the check after /until, for example /until npm test.");
               return false;
             }
-            await chatsApi.setDoneWhenCheck(chatId, argument);
-            toast.success(`Aiden runs ${argument} after each answer until it passes, 5 checks at most.`);
+            await chatsApi.setGoalCheck(chatId, argument);
             return true;
           } catch (error) {
             toast.error(error instanceof Error ? error.message : "That could not be set up.");
+            return false;
+          }
+        },
+        goal: async (argument) => {
+          const command = parseGoalCommand(argument ? `/goal ${argument}` : "/goal");
+          if (!command) return false;
+          try {
+            switch (command.kind) {
+              case "invalid":
+                toast.info(command.message);
+                return false;
+              case "show": {
+                const goal = await chatsApi.goal(chatId);
+                if (!goal) toast.info("This chat has no goal. Type /goal and what Aiden should finish.");
+                else {
+                  const view = goalBarView(goal);
+                  toast.info(`${view.title}: ${view.detail}`);
+                }
+                return true;
+              }
+              case "pause":
+                if (!(await chatsApi.pauseGoal(chatId))) toast.info("This chat has no goal to pause.");
+                return true;
+              case "resume":
+                if (!(await chatsApi.resumeGoal(chatId))) toast.info("This chat has no goal to resume.");
+                return true;
+              case "clear":
+                await chatsApi.clearGoal(chatId);
+                return true;
+              case "set": {
+                if (isGenerating || sending || hasQueuedMessages) {
+                  toast.info("Finish the current answer first, then set the goal.");
+                  return false;
+                }
+                // The objective is the person's message. The pane sets the goal once it is
+                // saved (creating the chat first in a draft), before the answer starts, so
+                // the kickoff note rides on that answer.
+                return sendComposerPayload({
+                  draftText: text,
+                  sendText: command.objective,
+                  attachments,
+                  selectedSkill,
+                  skillRevision: skillSelection.revision,
+                  goal: command.objective,
+                });
+              }
+            }
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : "The goal could not be changed.");
             return false;
           }
         },
@@ -1458,8 +2058,8 @@ export function Composer({
             toast.info(missingPromptMessage);
             return false;
           }
-          if (instruction === "btw" && (attachments.length > 0 || selectedSkill)) {
-            toast.info("Remove attachments and the selected skill before asking a side question.");
+          if (instruction === "btw" && (attachments.length > 0 || grabbedElements.length > 0 || selectedSkill)) {
+            toast.info("Remove attachments, browser elements, and the selected skill before asking a side question.");
             return false;
           }
           if (selectedSkillState && selectedSkillState.state !== "valid") {
@@ -1467,12 +2067,14 @@ export function Composer({
             return false;
           }
           const submittedAttachments = attachments;
+          const submittedGrabbedElements = grabbedElements;
           const submittedSkillRevision = skillSelection.revision;
           if (instruction === "visualize") {
             return sendComposerPayload({
               draftText: text,
               sendText: nextPrompt,
               attachments: submittedAttachments,
+              grabbedElements: submittedGrabbedElements,
               selectedSkill,
               skillRevision: submittedSkillRevision,
               visualize: true,
@@ -1482,6 +2084,7 @@ export function Composer({
             draftText: text,
             sendText: nextPrompt,
             attachments: submittedAttachments,
+            grabbedElements: submittedGrabbedElements,
             selectedSkill,
             skillRevision: submittedSkillRevision,
             btw: true,
@@ -1589,6 +2192,7 @@ export function Composer({
       onOpenSettings,
       sendComposerPayload,
       attachments,
+      grabbedElements,
       selectedSkill,
       selectedSkillState,
       skillSelection.revision,
@@ -1767,6 +2371,7 @@ export function Composer({
   useCommandHandler("chat.stop", onStop, isGenerating && canStopGeneration);
   const attachBinding = commandSystem.binding("composer.attach");
   const stopBinding = commandSystem.binding("chat.stop");
+  const liveBinding = commandSystem.binding("assistant.open");
 
   const readDroppedAttachments = async (files: File[]) => {
     const token = beginAttachmentRead("Dropped files are loading before sending.");
@@ -1902,6 +2507,9 @@ export function Composer({
 
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
     if (firstSendPendingRef.current) { event.preventDefault(); return; }
+    if (historyOpen) {
+      detachHistory(event.currentTarget.selectionStart ?? text.length);
+    }
     // Without attachments, a paste is plain text only.
     if (!surfaces.attachments) return;
     const images = Array.from(event.clipboardData.items).flatMap((item) => {
@@ -1935,10 +2543,25 @@ export function Composer({
     updateAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
+  const removeGrabbedElement = (id: string) => {
+    if (firstSendPendingRef.current) return;
+    const removed = grabbedElementsRef.current.find((element) => element.id === id);
+    if (!removed) return;
+    const thumbId = removed.thumbnailAttachmentId ?? grabbedElementThumbnailId(removed.id);
+    attachmentRevisionRef.current += 1;
+    grabbedElementsRevisionRef.current += 1;
+    const nextAttachments = attachmentsRef.current.filter((attachment) => attachment.id !== thumbId);
+    const nextElements = grabbedElementsRef.current.filter((element) => element.id !== id);
+    updateAttachments(nextAttachments);
+    updateGrabbedElements(nextElements, nextAttachments);
+    setAttachmentStatus(`Removed ${removed.label}.`);
+  };
+
   const sendBlockedReason =
     blockedSend &&
     blockedSend.text === text &&
     blockedSend.attachments === attachments &&
+    blockedSend.grabbedElements === grabbedElements &&
     blockedSend.skill === selectedSkill &&
     blockedSend.busyMode === busyMode &&
     blockedSend.generating === isGenerating &&
@@ -1950,6 +2573,7 @@ export function Composer({
       reason,
       text,
       attachments,
+      grabbedElements,
       skill: selectedSkill,
       busyMode,
       generating: isGenerating,
@@ -1957,7 +2581,11 @@ export function Composer({
     });
 
   const submit = async (busyModeOverride?: BusySendMode) => {
-    if (sendPendingRef.current || composing) return;
+    if (historyOpen) {
+      cancelHistoryCaretRaf();
+      updateHistoryState(detachComposerHistory());
+    }
+    if (sendPendingRef.current || commentSendPendingRef.current || composing) return;
     if (dictationPreviewing) {
       blockSend("Wait for dictation to finish before sending.");
       return;
@@ -1970,12 +2598,17 @@ export function Composer({
       blockSend("Wait for the current Git operation to finish before sending.");
       return;
     }
-    const trimmed = text.trim();
+    const trimmed = messageWithMentions(mentions, text.trim());
     if (new TextEncoder().encode(trimmed).byteLength > MAX_CHAT_MESSAGE_CONTENT_BYTES) {
       blockSend("Message text exceeds the 1 MB limit.");
       return;
     }
-    if ((!trimmed && attachments.length === 0 && !commentTray) || !submissionAllowed) return;
+    if (
+      (!trimmed && attachments.length === 0 && grabbedElements.length === 0 && !commentTray) ||
+      !submissionAllowed
+    ) {
+      return;
+    }
     // Surfaces without Aiden's slash commands (remote hosts) send the text as written.
     const submittedCommand = surfaces.slashCommands ? parseSubmittedSlashCommand(text, slashCommands) : null;
     if (submittedCommand) {
@@ -2000,8 +2633,8 @@ export function Composer({
       : hasQueuedMessages || queueDuringCompaction || queueForForkSummary
         ? "queue"
         : undefined;
-    if (mode === "steer" && (attachments.length > 0 || selectedSkill)) {
-      blockSend("Steer accepts text only. Remove attachments and the selected skill first.");
+    if (mode === "steer" && (attachments.length > 0 || grabbedElements.length > 0 || selectedSkill)) {
+      blockSend("Steer accepts text only. Remove attachments, browser elements, and the selected skill first.");
       return;
     }
     if (selectedSkillState && selectedSkillState.state !== "valid") {
@@ -2010,7 +2643,7 @@ export function Composer({
     }
     if (
       visionSupported === false &&
-      attachments.some((attachment) => attachment.kind === "image")
+      visibleAttachments.some((attachment) => attachment.kind === "image")
     ) {
       blockSend("Switch to a vision-capable model before sending these images.");
       return;
@@ -2022,7 +2655,7 @@ export function Composer({
     if (trayComments) {
       const extra = designCommentAttachments({
         block: trayComments.block,
-        pictures: trayComments.comments.map((comment) => commentCrop(chatId, comment.id)),
+        comments: trayComments.comments.map((comment) => ({ id: comment.id, picture: commentCrop(chatId, comment.id) })),
         existing: attachments,
         supportsImages: visionSupported !== false,
         id: crypto.randomUUID(),
@@ -2038,22 +2671,40 @@ export function Composer({
             ? "Please make the change in my design comment."
             : "Please make the changes in my design comments.";
       }
-    } else if (!trimmed && attachments.length === 0) {
+    } else if (!trimmed && attachments.length === 0 && grabbedElements.length === 0) {
       return;
+    }
+    // Marked sent and saved before the message goes, so Aiden's turn finds them sent.
+    let commentSend: DesignCommentSend | null = null;
+    if (trayComments) {
+      commentSendPendingRef.current = true;
+      try {
+        commentSend = await trayComments.markSent(trayComments.comments.map((comment) => comment.id));
+      } finally {
+        commentSendPendingRef.current = false;
+      }
+      if (!commentSend) {
+        blockSend("Couldn't save your design comments, so nothing was sent. Try again.");
+        return;
+      }
     }
     try {
       const sent = await sendComposerPayload({
         draftText: text,
         sendText,
         attachments: sendAttachments,
+        grabbedElements,
         selectedSkill,
         skillRevision: skillSelection.revision,
         mode,
         afterCompaction: !isGenerating && queueDuringCompaction,
         afterForkSummary: !isGenerating && !queueDuringCompaction && queueForForkSummary,
+        mentions,
       });
-      if (sent && trayComments) trayComments.markSent(trayComments.comments.map((comment) => comment.id));
+      if (sent) commentSend?.done();
+      else commentSend?.undo();
     } catch (error) {
+      commentSend?.undo();
       // Cancelling a worktree send puts the text back without an error.
       if (isWorktreeSendCancelled(error)) return;
       toast.error(error instanceof Error ? error.message : "Couldn't send this message.");
@@ -2061,7 +2712,46 @@ export function Composer({
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (slashSession && !event.nativeEvent.isComposing) {
+    const plainKey = !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey;
+    // Backspace at the very start of the text takes the last chip, whole (mentions first, then grabbed elements).
+    if (
+      event.key === "Backspace" &&
+      plainKey &&
+      (mentions.length > 0 || grabbedElements.length > 0) &&
+      !isComposingKey(event) &&
+      !event.currentTarget.readOnly &&
+      event.currentTarget.selectionStart === 0 &&
+      event.currentTarget.selectionEnd === 0
+    ) {
+      event.preventDefault();
+      if (mentions.length > 0) {
+        removeMention(mentions[mentions.length - 1]!.path);
+      } else {
+        removeGrabbedElement(grabbedElements[grabbedElements.length - 1]!.id);
+      }
+      return;
+    }
+    if (mentionTrigger && !isComposingKey(event)) {
+      if ((event.key === "ArrowDown" || event.key === "ArrowUp") && mentionCandidates.length > 0) {
+        event.preventDefault();
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        const count = mentionCandidates.length;
+        setActiveMentionIndex((Math.max(effectiveMentionIndex, 0) + step + count) % count);
+        return;
+      }
+      if ((event.key === "Enter" || event.key === "Tab") && plainKey && activeMention) {
+        event.preventDefault();
+        event.stopPropagation();
+        pickMention(activeMention);
+        return;
+      }
+      // Until the files arrive, Enter waits rather than sending the half-typed `@query`.
+      if (event.key === "Enter" && plainKey && !activeMention && mentionFiles.isLoading) {
+        event.preventDefault();
+        return;
+      }
+    }
+    if (slashSession && !isComposingKey(event)) {
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -2124,26 +2814,94 @@ export function Composer({
         }
       }
     }
-    // ↑ in an empty message box brings the last prompt back in a fork, to fix and send again.
+    // Active composer history: ↑/↓ browse & live-fill, ↩ commits to the box,
+    // ⌥↩ edits the highlighted turn in a fork, caret-movement keys detach for editing.
+    if (historyOpen && !isComposingKey(event)) {
+      if (event.key === "ArrowUp" && plainKey) {
+        event.preventDefault();
+        const stepped = stepComposerHistoryUp(effectiveHistoryEntries, reconciledHistory);
+        if (stepped) {
+          updateHistoryState(stepped.state);
+          applyHistoryText(stepped.text, { persist: false });
+        }
+        return;
+      }
+      if (event.key === "ArrowDown" && plainKey) {
+        event.preventDefault();
+        const stepped = stepComposerHistoryDown(effectiveHistoryEntries, reconciledHistory);
+        if (stepped) {
+          updateHistoryState(stepped.state);
+          applyHistoryText(stepped.text, { persist: false });
+        }
+        return;
+      }
+      if (event.key === "Enter" && plainKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        const committedText = activeHistoryEntry ? activeHistoryEntry.prompt : text;
+        cancelHistoryCaretRaf();
+        updateHistoryState(detachComposerHistory());
+        if (committedText !== text) {
+          applyHistoryText(committedText, { persist: true });
+        } else {
+          saveComposerDraftText(chatId, committedText);
+        }
+        dismissActiveTriggersFor(committedText, committedText.length);
+        return;
+      }
+      if (
+        event.key === "Enter" &&
+        event.altKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.shiftKey
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (canForkActiveHistory && activeHistoryEntry?.forkMessageId) {
+          const dismissed = dismissComposerHistory(reconciledHistory);
+          updateHistoryState(dismissed.state);
+          applyHistoryText(dismissed.text, { persist: false });
+          void forkFromTurn(activeHistoryEntry.forkMessageId, "before");
+        }
+        return;
+      }
+      if (
+        event.key === "ArrowLeft" ||
+        event.key === "ArrowRight" ||
+        event.key === "Home" ||
+        event.key === "End" ||
+        event.key === "PageUp" ||
+        event.key === "PageDown" ||
+        ((event.key === "ArrowUp" || event.key === "ArrowDown") && !plainKey)
+      ) {
+        detachHistory(event.currentTarget.selectionStart ?? text.length);
+      }
+    }
+    // ↑ in an empty message box opens sent-message history and shows its paired reply.
     if (
+      !historyOpen &&
       event.key === "ArrowUp" &&
-      !event.altKey &&
-      !event.metaKey &&
-      !event.ctrlKey &&
-      !event.shiftKey &&
+      plainKey &&
       !event.repeat &&
-      !event.nativeEvent.isComposing &&
+      !isComposingKey(event) &&
+      !event.currentTarget.readOnly &&
+      !historyBlocked &&
+      !hasOpenLayer(isOverlayLayer) &&
       text === "" &&
       attachments.length === 0 &&
+      grabbedElements.length === 0 &&
+      mentions.length === 0 &&
       !selectedSkill &&
-      !isGenerating &&
-      // Capture and its final decode own words that have not reached `text` yet.
-      !voice.recording &&
-      !voice.transcribing &&
-      lastPromptForkId
+      commentTray === null &&
+      effectiveHistoryEntries.length > 0
     ) {
       event.preventDefault();
-      void forkFromTurn(lastPromptForkId, "before");
+      const opened = openComposerHistory(effectiveHistoryEntries, text);
+      if (opened) {
+        updateHistoryState(opened.state);
+        applyHistoryText(opened.text, { persist: false });
+      }
       return;
     }
     if (
@@ -2152,8 +2910,13 @@ export function Composer({
         defaultPrevented: event.defaultPrevented,
         isComposing: event.nativeEvent.isComposing,
         repeat: event.repeat,
-        canStop: isGenerating && canStopGeneration,
-        draftEmpty: !text.trim() && attachments.length === 0 && !selectedSkill,
+        canStop: isGenerating && canStopGeneration && !historyOpen,
+        draftEmpty:
+          !text.trim() &&
+          attachments.length === 0 &&
+          grabbedElements.length === 0 &&
+          mentions.length === 0 &&
+          !selectedSkill,
       })
     ) {
       event.preventDefault();
@@ -2194,16 +2957,19 @@ export function Composer({
   const approvalsLabel = approvalChoiceLabel(chipChoice);
   const ApprovalsIcon = APPROVAL_CHOICE_ICONS[chipChoice].icon;
   const approvalsHelp =
-    chipChoice === "chat-only" ? "The agent can't read or change this folder." : APPROVAL_MODE_HELP[chipChoice];
+    chipChoice === "chat-only" ? "The agent can't read or change this folder." : approvalModeHelp(chipChoice, localComputerNoun(platform));
+  const neverAskDescriptionId = `${permissionOptionsId}-never-description`;
   const folderName = noWorkspace
     ? NO_WORKSPACE_LABEL
     : workspace?.folderPath
       ? workspace.folderPath.split("/").filter(Boolean).pop()
       : workspace?.name;
+  // The chip's name starts with the name it shows (WCAG 2.5.3, Label in Name).
+  const workspaceChipLabel = folderName ?? "Workspace";
   const WorkspaceChipIcon = noWorkspace ? MessageCircle : Folder;
   const hasUserMessages =
     sessionChat?.messages.some((message) => message.role === "user") ?? hasMessages;
-  const { chips: contextChips, pullRequestAnnouncement } = useComposerContextChips({
+  const { chips: contextChips, pullRequestAnnouncement, postingTasks, startedChats } = useComposerContextChips({
     chatId,
     started: hasUserMessages,
     workspace,
@@ -2263,6 +3029,7 @@ export function Composer({
             {slashSession ? (
               <ComposerSlashPalette
                 mode={slashSession.kind}
+                query={slashSession.query}
                 results={rankedSlashResults.results}
                 activeId={effectiveActiveSlashId}
                 skillsLoading={skillCatalog.isLoading}
@@ -2282,6 +3049,37 @@ export function Composer({
               />
             ) : null}
           </ComposerSlashPalettePresence>
+          {mentionTrigger ? (
+            <ComposerMentionPicker
+              candidates={mentionCandidates}
+              activeIndex={effectiveMentionIndex}
+              loading={mentionFiles.isLoading}
+              error={mentionFiles.isError}
+              onActiveIndexChange={setActiveMentionIndex}
+              onPick={pickMention}
+            />
+          ) : null}
+          <ComposerHistoryPopoverPresence
+            present={historyOpen}
+            immediate={historyBlocked}
+          >
+            {historyOpen ? (
+              <ComposerHistoryPopover
+                entries={effectiveHistoryEntries}
+                activeIndex={activeHistoryIndex}
+                canForkActive={canForkActiveHistory}
+                useShortcutLabel={prettyAccelerator("Return")}
+                forkShortcutLabel={prettyAccelerator("Alt+Return")}
+                onSelect={(entry) => {
+                  const picked = selectComposerHistoryEntry(effectiveHistoryEntries, entry.id);
+                  if (!picked) return;
+                  updateHistoryState(picked.state);
+                  applyHistoryText(picked.text, { persist: true, focus: true });
+                  dismissActiveTriggersFor(picked.text, picked.text.length);
+                }}
+              />
+            ) : null}
+          </ComposerHistoryPopoverPresence>
           {queuedMessages}
           {commentTray ? (
             <DesignCommentTray tray={commentTray} disabled={sending || !submissionAllowed} onSend={() => void submit()} />
@@ -2291,7 +3089,8 @@ export function Composer({
           <ComposerContextBar mode={contextChips.barMode} inputRef={inputRef}>
           <div
             className={cn(
-              "relative z-0 mx-3 flex min-w-0 items-center gap-0.5 rounded-t-xl bg-context-bar px-1.5 backdrop-blur-md transition-[padding,min-height] duration-200 ease-out",
+              "relative z-0 mx-3 flex min-w-0 items-center gap-0.5 rounded-t-xl bg-context-bar px-1.5 transition-[padding,min-height] duration-200 ease-out",
+              contextChips.barMode !== "hidden" && "backdrop-blur-md",
               contextChips.barMode === "summary" ? "min-h-7 pb-1.5 pt-0.5" : "min-h-8 pb-2 pt-1",
             )}
           >
@@ -2325,12 +3124,12 @@ export function Composer({
                     }
                     aria-label={
                       workspaceChangeBlockedReason
-                        ? `Workspace unavailable: ${workspaceChangeBlockedReason}`
-                        : "Choose a workspace"
+                        ? `${workspaceChipLabel}. Workspace unavailable: ${workspaceChangeBlockedReason}`
+                        : `${workspaceChipLabel}. Choose a workspace.`
                     }
                   >
                     <WorkspaceChipIcon className="size-4 shrink-0" />
-                    <span className="max-w-[16rem] truncate">{folderName ?? "Workspace"}</span>
+                    <span className="max-w-[16rem] truncate">{workspaceChipLabel}</span>
                   </Button>
                 }
               />
@@ -2341,10 +3140,14 @@ export function Composer({
                 className="composer-workspace-trigger h-7 min-w-0 max-w-[16rem] flex-1 shrink gap-1.5 px-2 text-secondary max-[520px]:max-w-[9rem]"
                 onClick={onOpenFolder}
                 disabled={!workspace?.folderPath}
-                aria-label={workspace?.folderPath ? "Open folder in file manager" : "Workspace"}
+                aria-label={
+                  workspace?.folderPath
+                    ? `${workspaceChipLabel}. Open folder in file manager.`
+                    : workspaceChipLabel
+                }
               >
                 <WorkspaceChipIcon className="size-4 shrink-0" />
-                <span className="max-w-[16rem] truncate">{folderName ?? "Workspace"}</span>
+                <span className="max-w-[16rem] truncate">{workspaceChipLabel}</span>
               </Button>
             )}
             {/* Execution location: shown only when a paired Mac could run this new chat. */}
@@ -2379,7 +3182,17 @@ export function Composer({
                 <ChatPullRequestsChip chatId={chatId} />
               </span>
             ) : null}
+            {contextChips.startedChats ? (
+              <span className="composer-context-chip-enter flex shrink-0">
+                <StartedChatsChip leadChatId={chatId} views={startedChats} />
+              </span>
+            ) : null}
             {contextChips.followThrough ? <FollowThroughChips chatId={chatId} /> : null}
+            {contextChips.tasks ? (
+              <span className="composer-context-chip-enter flex shrink-0">
+                <ChatTaskChip tasks={postingTasks} />
+              </span>
+            ) : null}
             {/* Polite, focus-free notice when the PR chip appears mid-chat. */}
             <span role="status" className="sr-only">
               {pullRequestAnnouncement}
@@ -2388,7 +3201,12 @@ export function Composer({
           </ComposerContextBar>
           ) : remoteContext ? (
             <ComposerContextBar mode={autoHideContext && hasMessages ? "hidden" : "full"} inputRef={inputRef}>
-              <div className="relative z-0 mx-3 flex min-h-8 min-w-0 items-center gap-0.5 rounded-t-xl bg-context-bar px-1.5 pb-2 pt-1 backdrop-blur-md">
+              <div
+                className={cn(
+                  "relative z-0 mx-3 flex min-h-8 min-w-0 items-center gap-0.5 rounded-t-xl bg-context-bar px-1.5 pb-2 pt-1",
+                  !(autoHideContext && hasMessages) && "backdrop-blur-md",
+                )}
+              >
                 {remoteContext}
               </div>
             </ComposerContextBar>
@@ -2472,9 +3290,31 @@ export function Composer({
                 </span>
               </div>
             ) : null}
-            {attachments.length > 0 ? (
+            <ComposerMentionChips
+              mentions={mentions}
+              disabled={composerInputLocked}
+              onRemove={(path) => {
+                removeMention(path);
+                requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }));
+              }}
+            />
+            <span className="sr-only" role="status" aria-live="polite">
+              {mentionAnnouncement}
+            </span>
+            <GrabbedElementChips
+              elements={grabbedElements}
+              attachments={attachments}
+              mode="composer"
+              disabled={composerInputLocked}
+              textOnlyModel={visionSupported === false}
+              onRemove={(id) => {
+                removeGrabbedElement(id);
+                requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }));
+              }}
+            />
+            {visibleAttachments.length > 0 ? (
               <div className="mb-1.5 flex flex-wrap gap-2 px-1.5">
-                {attachments.map((a) => (
+                {visibleAttachments.map((a) => (
                   <div
                     key={a.id}
                     className="group relative flex min-h-10 items-center gap-1.5 rounded-control bg-control pl-1.5 pr-0"
@@ -2503,24 +3343,43 @@ export function Composer({
               </div>
             ) : null}
             <Textarea
-              ref={inputRef}
+              ref={resolvedInputRef}
               // Approval keys stay off while this holds a draft, wherever focus is; the
               // value marks staged attachments or a skill that the text alone doesn't show.
-              data-message-draft={attachments.length > 0 || selectedSkill ? "attached" : ""}
+              data-message-draft={
+                attachments.length > 0 ||
+                grabbedElements.length > 0 ||
+                mentions.length > 0 ||
+                selectedSkill
+                  ? "attached"
+                  : ""
+              }
               data-focus-region-entry
               value={composerValue}
               readOnly={composerInputLocked || firstSendPending || dictationPreviewing}
               aria-busy={composerInputLocked || firstSendPending || dictationPreviewing || undefined}
               onChange={(event) => {
                 if (firstSendPendingRef.current || dictationPreviewing) return;
+                const detachingHistory = historyOpen;
+                if (detachingHistory) {
+                  cancelHistoryCaretRaf();
+                  updateHistoryState(detachComposerHistory());
+                }
                 setText(event.target.value);
                 updateSelection({
                   start: event.target.selectionStart,
                   end: event.target.selectionEnd,
                 });
+                // A recalled `/command`, `$skill` or `@mention` stays plain text on the first edit.
+                if (detachingHistory) dismissActiveTriggersFor(event.target.value, event.target.selectionStart);
                 // Until live words appear, dictation follows the caret.
                 if (dictationAnchorRef.current) {
                   setDictationAnchor({ start: event.target.selectionStart, end: event.target.selectionEnd });
+                }
+              }}
+              onPointerDown={(event) => {
+                if (historyOpen) {
+                  detachHistory(event.currentTarget.selectionStart ?? text.length);
                 }
               }}
               onKeyDown={handleKeyDown}
@@ -2536,8 +3395,11 @@ export function Composer({
                   setDictationAnchor({ start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd });
                 }
               }}
-              onCompositionStart={() => {
+              onCompositionStart={(event) => {
                 markSlashInteraction();
+                if (historyOpen) {
+                  detachHistory(event.currentTarget.selectionStart ?? text.length);
+                }
                 setComposing(true);
               }}
               onCompositionEnd={(event) => {
@@ -2548,18 +3410,41 @@ export function Composer({
                   end: event.currentTarget.selectionEnd,
                 });
               }}
-              onBlur={() => {
+              onBlur={(event) => {
                 if (slashSession && !sessionCommandBusyRef.current) dismissSlash();
+                if (mentionTrigger) setMentionDismissedAt(mentionTrigger.start);
+                if (historyOpen) {
+                  detachHistory(event.currentTarget.selectionStart ?? text.length);
+                }
               }}
-              onFocus={markSlashInteraction}
-              aria-autocomplete={slashSession ? "list" : undefined}
+              onFocus={() => {
+                markSlashInteraction();
+                setMentionDismissedAt(null);
+              }}
+              aria-autocomplete={slashSession || mentionTrigger || historyOpen ? "list" : undefined}
               aria-describedby={
                 [surfaces.attachments ? attachmentDescriptionId : null, sendBlockedReason ? sendBlockedId : null]
                   .filter(Boolean)
                   .join(" ") || undefined
               }
-              aria-controls={slashSession ? COMPOSER_SLASH_PALETTE_ID : undefined}
-              aria-activedescendant={slashSession ? effectiveActiveSlashId : undefined}
+              aria-controls={
+                slashSession
+                  ? COMPOSER_SLASH_PALETTE_ID
+                  : mentionTrigger
+                    ? COMPOSER_MENTION_PICKER_ID
+                    : historyOpen
+                      ? COMPOSER_HISTORY_POPOVER_ID
+                      : undefined
+              }
+              aria-activedescendant={
+                slashSession
+                  ? effectiveActiveSlashId
+                  : mentionTrigger && activeMention
+                    ? mentionOptionId(effectiveMentionIndex)
+                    : historyOpen && activeHistoryIndex >= 0
+                      ? historyOptionId(activeHistoryIndex)
+                      : undefined
+              }
               placeholder={
                 ready && placeholder
                   ? placeholder
@@ -2694,7 +3579,7 @@ export function Composer({
                     }
                   }}
                   onKeyDown={(event) => {
-                    if (event.key !== "Escape") return;
+                    if (!isEscapeKey(event)) return;
                     event.preventDefault();
                     setPermissionMenuOpen(false);
                     inputRef?.current?.focus();
@@ -2784,7 +3669,8 @@ export function Composer({
                                 ? `Approvals: ${label}. Finish or stop the current response to change approvals.`
                                 : `Approvals: ${label}`
                           }
-                          title={value === "settings" || value === "chat-only" ? undefined : APPROVAL_MODE_HELP[value]}
+                          aria-describedby={value === "never" && !noWorkspace ? neverAskDescriptionId : undefined}
+                          title={value === "settings" || value === "chat-only" ? undefined : approvalModeHelp(value, localComputerNoun(platform))}
                           tabIndex={selected ? 0 : -1}
                           aria-disabled={disabled || undefined}
                           onClick={(event) => {
@@ -2821,14 +3707,21 @@ export function Composer({
                             radios?.[nextIndex]?.focus();
                           }}
                           className={cn(
-                            "flex h-8 w-full items-center gap-2 overflow-hidden whitespace-nowrap rounded-control px-3 text-regular outline-none transition-[background-color,box-shadow,color] duration-100 ease-out focus-visible:outline-none aria-disabled:cursor-default",
+                            "flex min-h-8 flex-none items-start gap-2 rounded-control px-3 py-1.5 text-left text-regular outline-none transition-[background-color,box-shadow,color] duration-100 ease-out focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring aria-disabled:cursor-default",
                             selected
                               ? "bg-popover shadow-control"
                               : "hover:bg-list-hover active:bg-list-selection focus-visible:bg-list-selection",
                           )}
                         >
-                          <Icon className={cn("size-4 shrink-0", meta.className)} />
-                          <span className="truncate">{label}</span>
+                          <Icon className={cn("mt-0.5 size-4 shrink-0", meta.className)} />
+                          <span className="min-w-0">
+                            <span className="block truncate">{label}</span>
+                            {value === "never" && !noWorkspace ? (
+                              <Text id={neverAskDescriptionId} as="span" variant="small" color="secondary" className="block w-44 text-pretty">
+                                Runs commands, changes files and uses Computer Use without asking. Your block rules and hooks apply.
+                              </Text>
+                            ) : null}
+                          </span>
                         </button>
                       );
                     })}
@@ -2855,7 +3748,14 @@ export function Composer({
                   variant={voice.recording ? "destructive" : "transparent"}
                   size="small"
                   iconOnly
-                  disabled={voice.transcribing || (isGenerating && !onQueue) || sending || composerInputLocked}
+                  disabled={
+                    voice.transcribing ||
+                    (isGenerating && !onQueue) ||
+                    sending ||
+                    composerInputLocked ||
+                    (liveLaunch.sessionActive && !voice.recording)
+                  }
+                  title={liveLaunch.sessionActive && !voice.recording ? "Aiden Live is using the microphone" : undefined}
                   onClick={() => (voice.recording ? voice.stop() : voice.start())}
                   aria-label={voice.recording ? "Stop recording" : "Start voice input"}
                 >
@@ -2869,7 +3769,12 @@ export function Composer({
                   <BusySendButton
                     mode={busyMode}
                     canSubmit={canSend}
-                    steerAvailable={Boolean(onSteer) && attachments.length === 0 && !selectedSkill}
+                    steerAvailable={
+                      Boolean(onSteer) &&
+                      attachments.length === 0 &&
+                      grabbedElements.length === 0 &&
+                      !selectedSkill
+                    }
                     onModeChange={setBusyMode}
                     onSubmit={(mode) => void submit(mode)}
                   />
@@ -2890,6 +3795,27 @@ export function Composer({
                     }
                   >
                     <Square className="fill-current" />
+                  </Button>
+                ) : primaryAction.action === "live" ? (
+                  <Button
+                    variant="filled"
+                    size="small"
+                    iconOnly
+                    // A solid, inverted fill tells voice apart from the accent Send it replaces.
+                    className="bg-primary text-background hover:bg-primary/85 active:bg-primary/75 focus-visible:bg-primary/85"
+                    // Live never presses its own start button from inside a session.
+                    data-live-guard="you"
+                    aria-label={composerLiveLabel(liveLaunch.needsSetup)}
+                    aria-haspopup={liveLaunch.needsSetup ? "dialog" : undefined}
+                    aria-keyshortcuts={ariaKeyShortcut(liveBinding)}
+                    title={
+                      liveBinding
+                        ? `${composerLiveLabel(liveLaunch.needsSetup)} (${prettyAccelerator(liveBinding)})`
+                        : composerLiveLabel(liveLaunch.needsSetup)
+                    }
+                    onClick={() => void pressComposerLive(primaryAction.shownAt)}
+                  >
+                    <AudioLines />
                   </Button>
                 ) : (
                   <Button

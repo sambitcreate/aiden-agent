@@ -195,6 +195,7 @@ struct AidenLiveResponseView: View {
                 AidenChronologicalTranscript(
                     rows: chronologicalRows,
                     active: model.isLiveReplyUnsettled,
+                    stoppedStepIDs: model.activityTimeline?.userStoppedStepIDs ?? [],
                     loadRecording: liveRecordingLoader,
                     imageSlotContent: { call in
                         AnyView(ForEach(imageGenerationItems.filter { $0.id == call }) { item in
@@ -250,11 +251,11 @@ struct AidenLiveResponseView: View {
                         hasRequiredWriteCapability: approval.hasRequiredWriteCapability,
                         canAllow: card.canAllow
                     )?.text,
+                    answersEnabled: !(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || model.isStopping),
                     onAnswer: { button in
                         Task { await model.respondToApproval(button: button, approvalID: approval.id) }
                     }
                 )
-                .disabled(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || model.isStopping)
                 .id(approval.id)
             } else if model.pendingApproval == nil, let answered = model.approvalAnsweredButton {
                 AidenApprovalAnsweredLine(button: answered)

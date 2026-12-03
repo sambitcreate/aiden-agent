@@ -1,15 +1,31 @@
 import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
-import { lstat, stat } from "node:fs/promises";
+import { lstat, realpath, stat } from "node:fs/promises";
 import type { Workspace } from "./types.js";
 import { readConfinedWorkspaceFile, editConfinedWorkspaceFile, ManagedWorktreeFileIoError,
   type ConfinedWorkspaceFileIdentity } from "./managed-worktree-file-io.js";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
 import {
+  assertRemoteMayWriteTarget,
+  FILE_HANDLE_TTL_MS,
+  languageFor,
+  mapSnapshotReadError,
+  mapSnapshotWriteError,
+  parseWrite,
+  projectedFileEntry,
+  projectedFileIndex,
+  readSnapshotFile,
+  safeDisplayPath,
+  writeSnapshotFile,
+  type AidenRemoteFileDocument,
+  type AidenRemoteFileEntry,
+  type AidenRemoteFileIndex,
+} from "./aiden-remote-file-helpers.js";
+import {
   AidenOpaqueHandleError,
   AidenOpaqueHandleStore,
   inspectAidenFilesystemIdentity,
-  rebindAidenFileHandleToSavedFile,
+  mapAidenOpaqueHandleError,
   type AidenOpaqueHandleClaims,
 } from "./aiden-remote-opaque-handles.js";
 import { mapWorkspaceMetadata, WORKSPACE_METADATA_CONCURRENCY } from "./workspace-metadata.js";
@@ -20,137 +36,18 @@ import {
   listWorkspaceFiles,
   listWorkspaceDirectory,
   decodeWorkspaceFileText,
-  readWorkspaceFile,
-  WorkspaceFileError,
-  writeWorkspaceFileInstalling,
-  type WorkspaceFileDocument,
   type WorkspaceFileEntry,
 } from "./workspace-files.js";
 
-const FILE_HANDLE_TTL_MS = 10 * 60_000;
-const MAX_DISPLAY_PATH_LENGTH = 4_096;
-const MAX_WIRE_FILE_SIZE = 5 * 1_048_576;
-
-export interface AidenRemoteFileEntry {
-  id: string;
-  displayPath: string;
-  name: string;
-  kind: "file" | "directory" | "symlink";
-  size?: number;
-  language?: string;
-}
-
-export interface AidenRemoteFileIndex {
-  snapshotId: string;
-  entries: AidenRemoteFileEntry[];
-  truncated: boolean;
-  maxEntries: 4_000;
-  maxDepth: 20;
-  directoryPath?: string;
-  nextCursor?: string;
-}
-
-export interface AidenRemoteFileDocument {
-  id: string;
-  displayPath: string;
-  content: string;
-  version: string;
-  truncated: false;
-  warning?: string;
-}
-
-function languageFor(entry: WorkspaceFileEntry): string | undefined {
-  if (entry.kind !== "file") return undefined;
-  const extension = path.extname(entry.name).slice(1).toLowerCase();
-  const names: Record<string, string> = {
-    c: "C", cc: "C++", cpp: "C++", css: "CSS", go: "Go", h: "C Header",
-    html: "HTML", java: "Java", js: "JavaScript", json: "JSON", jsx: "JSX",
-    kt: "Kotlin", md: "Markdown", mjs: "JavaScript", py: "Python", rb: "Ruby",
-    rs: "Rust", sh: "Shell", swift: "Swift", ts: "TypeScript", tsx: "TSX",
-    yaml: "YAML", yml: "YAML",
-  };
-  return names[extension];
-}
-
-function safeDisplayPath(value: string): string {
-  if (
-    !value ||
-    value.length > MAX_DISPLAY_PATH_LENGTH ||
-    path.isAbsolute(value) ||
-    value.split("/").some((part) => part === "..") ||
-    [...value].some((character) => {
-      const code = character.codePointAt(0) ?? 0;
-      return code <= 0x1f || code === 0x7f;
-    })
-  ) {
-    throw new AidenRemoteServiceError(
-      "workspace_unavailable",
-      "A workspace file could not be projected safely.",
-      409,
-    );
-  }
-  return value;
-}
-
-function mapHandleError(error: unknown): never {
-  if (!(error instanceof AidenOpaqueHandleError)) throw error;
-  const status = error.code === "handle_wrong_device"
-    ? 403
-    : error.code === "handle_expired"
-      ? 410
-      : error.code === "handle_capacity"
-        ? 429
-        : error.code === "root_policy_changed" ||
-            error.code === "filesystem_identity_changed" ||
-            error.code === "path_outside_root"
-          ? 409
-          : 400;
-  throw new AidenRemoteServiceError(
-    error.code,
-    error.code === "handle_expired"
-      ? "This file link expired. Refresh Files and try again."
-      : error.code === "handle_capacity"
-        ? "Aiden's file-handle capacity is temporarily full."
-        : "This file link is no longer valid. Refresh Files and try again.",
-    status,
-    error.code === "handle_capacity",
-  );
-}
-
-function parseWrite(value: unknown): { content: string; expectedVersion: string } {
-  const record = value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-  if (
-    !record ||
-    Object.keys(record).length !== 2 ||
-    typeof record.content !== "string" ||
-    Buffer.byteLength(record.content, "utf8") > 1_500_000 ||
-    typeof record.expectedVersion !== "string" ||
-    !/^[0-9a-f]{64}$/u.test(record.expectedVersion)
-  ) {
-    throw new AidenRemoteServiceError("invalid_request", "The file save request is invalid.", 400);
-  }
-  return { content: record.content, expectedVersion: record.expectedVersion };
-}
-
-function projectedDocument(
-  fileId: string,
-  displayPath: string,
-  document: WorkspaceFileDocument,
-): AidenRemoteFileDocument {
-  return {
-    id: fileId,
-    displayPath,
-    content: document.content,
-    version: document.version,
-    truncated: false,
-    ...(document.warning ? { warning: [...document.warning].slice(0, 500).join("") } : {}),
-  };
-}
+export type {
+  AidenRemoteFileDocument,
+  AidenRemoteFileEntry,
+  AidenRemoteFileIndex,
+} from "./aiden-remote-file-helpers.js";
 
 export class AidenRemoteFileService {
   private readonly pages = new Map<string, {
+    scope: string;
     claims: AidenOpaqueHandleClaims;
     entries: WorkspaceFileEntry[];
     truncated: boolean;
@@ -239,7 +136,7 @@ export class AidenRemoteFileService {
             index.entries.slice(offset, offset + WORKSPACE_METADATA_CONCURRENCY),
             async (entry) => {
               try {
-                const displayPath = safeDisplayPath(entry.path);
+                const displayPath = safeDisplayPath(entry.path, "workspace");
                 const claims = await this.claims(
                   deviceId, workspaceId, folderPath, revision, displayPath, snapshotId,
                 );
@@ -255,32 +152,22 @@ export class AidenRemoteFileService {
             if (!result) continue;
             const { entry, displayPath, claims } = result;
             try {
-              entries.push({
-                id: this.handles.issue("file", claims, { listing }),
-                displayPath,
-                name: [...entry.name].slice(0, 255).join(""),
-                kind: entry.kind,
-                ...(entry.size !== undefined && entry.size <= MAX_WIRE_FILE_SIZE
-                  ? { size: entry.size }
-                  : {}),
-                ...(languageFor(entry) ? { language: languageFor(entry)! } : {}),
-              });
+              entries.push(
+                projectedFileEntry(
+                  this.handles.issue("file", claims, { listing }),
+                  displayPath,
+                  entry,
+                ),
+              );
             } catch (error) {
               if (error instanceof AidenOpaqueHandleError && error.code === "handle_capacity") {
-                mapHandleError(error);
+                mapAidenOpaqueHandleError(error, "file");
               }
               omitted = true;
             }
           }
         }
-        const projection: AidenRemoteFileIndex = {
-          snapshotId,
-          entries,
-          truncated: index.truncated || omitted,
-          maxEntries: 4_000,
-          maxDepth: 20,
-        };
-        return projection;
+        return projectedFileIndex(snapshotId, entries, index.truncated || omitted);
       },
     ).catch((error: unknown) => {
       if (error instanceof AidenRemoteServiceError) throw error;
@@ -299,6 +186,7 @@ export class AidenRemoteFileService {
     cursor?: string,
   ): Promise<AidenRemoteFileIndex> {
     if (process.platform !== "darwin") throw new AidenRemoteServiceError("not_found", "Lazy workspace files require the Mac directory helper.", 404);
+    const batch = this.handles.beginBatch([directoryId, cursor]);
     try {
       return await this.options.application.run(
         this.options.owners.owner(deviceId), workspaceId,
@@ -315,13 +203,24 @@ export class AidenRemoteFileService {
             const current = await this.claims(deviceId, workspaceId, folderPath, revision, stored.displayPath, stored.snapshotId ?? "");
             current.confinedRootDevice = rootIdentity.device;
             current.confinedRootInode = rootIdentity.inode;
-            this.handles.resolve(directoryId, "file", current);
+            this.handles.resolve(directoryId, "file", current, { navigation: true });
             directoryPath = stored.displayPath;
             directoryClaims = stored;
+          }
+          const directoryIdentity = directoryClaims
+            ? { device: directoryClaims.filesystemDevice, inode: directoryClaims.filesystemInode }
+            : rootIdentity;
+          const lazyScope = `lazy\u0000${deviceId}\u0000${workspaceId}\u0000${rootIdentity.device}:${rootIdentity.inode}\u0000${directoryIdentity.device}:${directoryIdentity.inode}`;
+          for (const [key, value] of this.pages) {
+            if (value.claims.expiresAt <= this.now()) {
+              this.pages.delete(key);
+              this.handles.retireGeneration(key);
+            }
           }
           let snapshotId: string;
           let offset = 0;
           let snapshot: { claims: AidenOpaqueHandleClaims; entries: WorkspaceFileEntry[]; truncated: boolean };
+          let isFreshListing = false;
           if (cursor) {
             const stored = this.handles.claimsFor(cursor, "cur");
             if (stored.workspaceId !== workspaceId || stored.displayPath !== directoryPath) {
@@ -331,18 +230,19 @@ export class AidenRemoteFileService {
             current.cursorOffset = stored.cursorOffset;
             current.confinedRootDevice = rootIdentity.device;
             current.confinedRootInode = rootIdentity.inode;
-            this.handles.resolve(cursor, "cur", current);
+            this.handles.resolve(cursor, "cur", current, { navigation: true });
             snapshotId = stored.snapshotId!;
             const cached = this.pages.get(snapshotId);
-            if (!cached || cached.claims.expiresAt <= this.now()) throw new AidenOpaqueHandleError("handle_expired");
+            if (!cached || cached.claims.expiresAt <= this.now()) {
+              if (cached) {
+                this.pages.delete(snapshotId);
+                this.handles.retireGeneration(snapshotId);
+              }
+              throw new AidenOpaqueHandleError("handle_expired");
+            }
             snapshot = cached;
             offset = stored.cursorOffset!;
           } else {
-            for (const [key, value] of this.pages) {
-              if (value.claims.expiresAt <= this.now()) this.pages.delete(key);
-            }
-            // Evict the oldest abandoned inventory; its cursor fails closed as expired.
-            if (this.pages.size >= 16) this.pages.delete(this.pages.keys().next().value!);
             snapshotId = `files_${randomBytes(24).toString("base64url")}`;
             const claims = directoryClaims
               ? { ...directoryClaims, snapshotId, expiresAt: this.now() + FILE_HANDLE_TTL_MS }
@@ -352,19 +252,25 @@ export class AidenRemoteFileService {
                   confinedRootDevice: rootIdentity.device, confinedRootInode: rootIdentity.inode };
             const index = await listWorkspaceDirectory(folderPath, directoryPath, signal, {
               root: rootIdentity,
-              directory: directoryClaims
-                ? { device: directoryClaims.filesystemDevice, inode: directoryClaims.filesystemInode }
-                : rootIdentity,
+              directory: directoryIdentity,
             });
+            if (signal.aborted) throw new Error("Cancelled");
+            for (const [key, value] of this.pages) {
+              if (value.scope === lazyScope) {
+                this.pages.delete(key);
+                this.handles.retireGeneration(key);
+              }
+            }
+            this.handles.supersedeListing(lazyScope);
             snapshot = { claims, entries: index.entries, truncated: index.truncated };
-            this.pages.set(snapshotId, snapshot);
+            isFreshListing = true;
           }
           const entries: AidenRemoteFileEntry[] = [];
           let omitted = false;
           for (const entry of snapshot.entries.slice(offset, offset + 200)) {
             if (signal.aborted) throw new Error("Cancelled");
             try {
-              const displayPath = safeDisplayPath(entry.path);
+              const displayPath = safeDisplayPath(entry.path, "workspace");
               if (!entry.filesystemDevice || !entry.filesystemInode) throw new AidenOpaqueHandleError("handle_invalid");
               const claims: AidenOpaqueHandleClaims = {
                 instanceId: this.options.instanceId, deviceId, workspaceId, rootId: workspaceId,
@@ -375,8 +281,13 @@ export class AidenRemoteFileService {
                 kind: entry.kind === "directory" ? "directory" : "file", displayPath,
                 snapshotId, expiresAt: snapshot.claims.expiresAt,
               };
-              entries.push({ id: this.handles.issue("file", claims), displayPath, name: entry.name, kind: entry.kind,
-                ...(languageFor(entry) ? { language: languageFor(entry) } : {}) });
+              entries.push({
+                id: batch.issue("file", claims, { listing: lazyScope, generation: snapshotId, lazyPage: true }),
+                displayPath,
+                name: entry.name,
+                kind: entry.kind,
+                ...(languageFor(entry) ? { language: languageFor(entry) } : {}),
+              });
             } catch (error) {
               if (error instanceof AidenOpaqueHandleError && error.code === "handle_capacity") throw error;
               omitted = true;
@@ -384,21 +295,37 @@ export class AidenRemoteFileService {
           }
           const nextOffset = offset + 200;
           const nextCursor = nextOffset < snapshot.entries.length
-            ? this.handles.issue("cur", { ...snapshot.claims, cursorOffset: nextOffset }) : undefined;
-          // Completed pages do not retain directory inventories in server memory.
-          if (!nextCursor) this.pages.delete(snapshotId);
+            ? batch.issue("cur", { ...snapshot.claims, cursorOffset: nextOffset }, { listing: lazyScope, generation: snapshotId, lazyPage: true })
+            : undefined;
           const after = await this.assertRoot(workspace, folderPath);
           if (after.device !== rootIdentity.device || after.inode !== rootIdentity.inode) {
             throw new AidenOpaqueHandleError("filesystem_identity_changed");
           }
+          if (nextCursor) {
+            if (isFreshListing) {
+              // Evict the oldest abandoned inventory; its cursor fails closed as expired and its generation is retired.
+              if (this.pages.size >= 16) {
+                const evicted = this.pages.keys().next().value!;
+                this.pages.delete(evicted);
+                this.handles.retireGeneration(evicted);
+              }
+              this.pages.set(snapshotId, { scope: lazyScope, ...snapshot });
+            }
+          } else {
+            // Completed pages do not retain directory inventories in server memory.
+            this.pages.delete(snapshotId);
+          }
+          batch.commit();
           return { snapshotId, entries, truncated: snapshot.truncated || omitted,
             maxEntries: 4_000, maxDepth: 20, directoryPath, ...(nextCursor ? { nextCursor } : {}) };
         },
       );
     } catch (error) {
-      if (error instanceof AidenOpaqueHandleError) mapHandleError(error);
+      if (error instanceof AidenOpaqueHandleError) mapAidenOpaqueHandleError(error, "file");
       if (error instanceof AidenRemoteServiceError) throw error;
       throw new AidenRemoteServiceError("workspace_unavailable", "This folder cannot currently be listed. Refresh Files and try again.", 409);
+    } finally {
+      batch.dispose();
     }
   }
 
@@ -410,67 +337,68 @@ export class AidenRemoteFileService {
       input: { folderPath: string; displayPath: string; signal: AbortSignal; confinement?: ConfinedWorkspaceFileIdentity; claims: AidenOpaqueHandleClaims },
     ) => Promise<T>,
   ): Promise<T> {
-    let stored: AidenOpaqueHandleClaims;
+    const release = this.handles.pin(fileId);
     try {
-      stored = this.handles.claimsFor(fileId, "file");
-    } catch (error) {
-      mapHandleError(error);
-    }
-    try {
-      return await this.options.application.run(
-        this.options.owners.owner(deviceId),
-        workspaceId,
-        async ({ folderPath, workspace }, signal) => {
-          if (!stored.displayPath || stored.workspaceId !== workspaceId) {
-            throw new AidenOpaqueHandleError("handle_wrong_device");
-          }
-          let confinement: ConfinedWorkspaceFileIdentity | undefined;
-          if (stored.confinedRootDevice && stored.confinedRootInode) {
-            const root = await this.assertRoot(workspace, folderPath);
-            if (root.device !== stored.confinedRootDevice || root.inode !== stored.confinedRootInode || root.path !== stored.canonicalRootPath) {
-              throw new AidenOpaqueHandleError("filesystem_identity_changed");
+      let stored: AidenOpaqueHandleClaims;
+      try {
+        stored = this.handles.claimsFor(fileId, "file");
+      } catch (error) {
+        mapAidenOpaqueHandleError(error, "file");
+      }
+      try {
+        return await this.options.application.run(
+          this.options.owners.owner(deviceId),
+          workspaceId,
+          async ({ folderPath, workspace }, signal) => {
+            if (!stored.displayPath || stored.workspaceId !== workspaceId) {
+              throw new AidenOpaqueHandleError("handle_wrong_device");
             }
-            confinement = { root, file: { device: stored.filesystemDevice, inode: stored.filesystemInode } };
-          }
-          const current = confinement ? {
-            ...stored, instanceId: this.options.instanceId, deviceId, workspaceId,
-            policyRevision: projectAidenRemoteWorkspace(workspace).revision,
-          } : await this.claims(
-            deviceId, workspaceId, folderPath, projectAidenRemoteWorkspace(workspace).revision,
-            stored.displayPath, stored.snapshotId ?? "",
-          );
-          current.expiresAt = stored.expiresAt;
-          this.handles.resolve(fileId, "file", current);
-          return operation({ folderPath, displayPath: stored.displayPath, signal, confinement, claims: stored });
-        },
-      );
-    } catch (error) {
-      if (error instanceof AidenOpaqueHandleError) mapHandleError(error);
-      throw error;
+            let confinement: ConfinedWorkspaceFileIdentity | undefined;
+            if (stored.confinedRootDevice && stored.confinedRootInode) {
+              const root = await this.assertRoot(workspace, folderPath);
+              if (root.device !== stored.confinedRootDevice || root.inode !== stored.confinedRootInode || root.path !== stored.canonicalRootPath) {
+                throw new AidenOpaqueHandleError("filesystem_identity_changed");
+              }
+              confinement = { root, file: { device: stored.filesystemDevice, inode: stored.filesystemInode } };
+            }
+            const current = confinement ? {
+              ...stored, instanceId: this.options.instanceId, deviceId, workspaceId,
+              policyRevision: projectAidenRemoteWorkspace(workspace).revision,
+            } : await this.claims(
+              deviceId, workspaceId, folderPath, projectAidenRemoteWorkspace(workspace).revision,
+              stored.displayPath, stored.snapshotId ?? "",
+            );
+            current.expiresAt = stored.expiresAt;
+            this.handles.resolve(fileId, "file", current);
+            return await operation({ folderPath, displayPath: stored.displayPath, signal, confinement, claims: stored });
+          },
+        );
+      } catch (error) {
+        if (error instanceof AidenOpaqueHandleError) mapAidenOpaqueHandleError(error, "file");
+        throw error;
+      }
+    } finally {
+      release();
     }
   }
 
   read(deviceId: string, workspaceId: string, fileId: string): Promise<AidenRemoteFileDocument> {
     return this.withResolvedFile(deviceId, workspaceId, fileId, async (input) => {
-      try {
-        if (input.confinement) {
-          const buffer = await readConfinedWorkspaceFile(input.confinement, input.displayPath, input.signal);
-          return { id: fileId, displayPath: input.displayPath, content: decodeWorkspaceFileText(buffer, input.displayPath),
-            version: createHash("sha256").update(buffer).digest("hex"), truncated: false };
-        }
-        return projectedDocument(
+      if (!input.confinement) {
+        return readSnapshotFile({
           fileId,
-          input.displayPath,
-          await readWorkspaceFile(input.folderPath, input.displayPath, input.signal, {
-            exclusiveIdentity: { device: input.claims.filesystemDevice, inode: input.claims.filesystemInode },
-          }),
-        );
+          folderPath: input.folderPath,
+          displayPath: input.displayPath,
+          signal: input.signal,
+          identity: { device: input.claims.filesystemDevice, inode: input.claims.filesystemInode },
+        });
+      }
+      try {
+        const buffer = await readConfinedWorkspaceFile(input.confinement, input.displayPath, input.signal);
+        return { id: fileId, displayPath: input.displayPath, content: decodeWorkspaceFileText(buffer, input.displayPath),
+          version: createHash("sha256").update(buffer).digest("hex"), truncated: false };
       } catch {
-        throw new AidenRemoteServiceError(
-          "workspace_unavailable",
-          "This file cannot currently be read as bounded UTF-8 text.",
-          409,
-        );
+        mapSnapshotReadError();
       }
     });
   }
@@ -483,48 +411,58 @@ export class AidenRemoteFileService {
   ): Promise<AidenRemoteFileDocument> {
     const input = parseWrite(value);
     return this.withResolvedFile(deviceId, workspaceId, fileId, async (resolved) => {
+      if (!resolved.confinement) {
+        return writeSnapshotFile({
+          handles: this.handles,
+          fileId,
+          folderPath: resolved.folderPath,
+          displayPath: resolved.displayPath,
+          canonicalRootPath: resolved.claims.canonicalRootPath,
+          canonicalPath: resolved.claims.canonicalPath,
+          identity: {
+            device: resolved.claims.filesystemDevice,
+            inode: resolved.claims.filesystemInode,
+          },
+          content: input.content,
+          expectedVersion: input.expectedVersion,
+          signal: resolved.signal,
+        });
+      }
       try {
-        if (resolved.confinement) {
-          const buffer = Buffer.from(input.content, "utf8");
-          decodeWorkspaceFileText(buffer, resolved.displayPath);
-          const id = this.handles.issue("file", { ...resolved.claims, expiresAt: this.now() + FILE_HANDLE_TTL_MS });
-          try {
-            const saved = await editConfinedWorkspaceFile(resolved.confinement, resolved.displayPath, buffer, input.expectedVersion, resolved.signal);
-            this.handles.updateReservedFileIdentity(id, saved.device, saved.inode);
-            return { id, displayPath: resolved.displayPath, content: input.content,
-              version: createHash("sha256").update(buffer).digest("hex"), truncated: false,
-              warning: `Saved your draft. The previous version remains at ${saved.recoveryName}. Up to 16 recovery copies are retained per folder; review and remove them on your computer when no longer needed.` };
-          } catch (error) {
-            this.handles.discard(id);
-            throw error;
-          }
-        }
-        const { document, installed } = await writeWorkspaceFileInstalling(
-          resolved.folderPath,
+        const lexicalTargetPath = path.join(resolved.folderPath, resolved.displayPath);
+        const canonicalTargetPath = await realpath(lexicalTargetPath).catch(() => resolved.claims.canonicalPath);
+        assertRemoteMayWriteTarget(
           resolved.displayPath,
-          input.content,
-          input.expectedVersion,
-          resolved.signal,
+          lexicalTargetPath,
+          canonicalTargetPath,
+          resolved.claims.canonicalPath,
         );
-        await rebindAidenFileHandleToSavedFile(this.handles, fileId, resolved.folderPath, resolved.displayPath, installed);
-        return projectedDocument(fileId, resolved.displayPath, document);
+        const buffer = Buffer.from(input.content, "utf8");
+        decodeWorkspaceFileText(buffer, resolved.displayPath);
+        const id = this.handles.issue("file", { ...resolved.claims, expiresAt: this.now() + FILE_HANDLE_TTL_MS }, { protectedDocument: true });
+        try {
+          const saved = await editConfinedWorkspaceFile(resolved.confinement, resolved.displayPath, buffer, input.expectedVersion, resolved.signal);
+          this.handles.updateReservedFileIdentity(id, saved.device, saved.inode);
+          return { id, displayPath: resolved.displayPath, content: input.content,
+            version: createHash("sha256").update(buffer).digest("hex"), truncated: false,
+            warning: `Saved your draft. The previous version remains at ${saved.recoveryName}. Up to 16 recovery copies are retained per folder; review and remove them on your computer when no longer needed.` };
+        } catch (error) {
+          this.handles.discard(id);
+          throw error;
+        }
       } catch (error) {
+        if (error instanceof AidenRemoteServiceError) throw error;
         if (error instanceof ManagedWorktreeFileIoError && error.code === "recovery_limit") {
           throw new AidenRemoteServiceError("workspace_unavailable", "Review and remove unneeded .aiden-recovery files in this folder on your computer before saving again.", 409);
         }
-        if ((error instanceof WorkspaceFileError && error.code === "changed_on_disk") ||
-            (error instanceof ManagedWorktreeFileIoError && ["source_changed", "destination_exists"].includes(error.code))) {
+        if (error instanceof ManagedWorktreeFileIoError && ["source_changed", "destination_exists"].includes(error.code)) {
           throw new AidenRemoteServiceError(
             "revision_conflict",
             "This file changed on your computer. Reload it before saving.",
             409,
           );
         }
-        throw new AidenRemoteServiceError(
-          "workspace_unavailable",
-          "Aiden could not safely save this file on your computer.",
-          409,
-        );
+        mapSnapshotWriteError(error);
       }
     });
   }

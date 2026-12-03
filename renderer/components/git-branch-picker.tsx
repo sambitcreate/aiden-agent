@@ -69,6 +69,39 @@ function statusSummary(
   return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
+/**
+ * Puts focus back on the branch menu's origin once the frame after closing has
+ * rendered. Close animations or a busy renderer can delay unmount or the next
+ * animation frame; by then focus that has moved somewhere outside the closing
+ * menu (such as the composer) stays where it was put.
+ */
+function restoreBranchPickerFocusNextFrame(
+  returnTarget: HTMLElement | null | undefined,
+  closingMenu: HTMLElement | null,
+): void {
+  const focusMovedOutsideMenu = () => {
+    const active = document.activeElement;
+    return (
+      active instanceof HTMLElement &&
+      active.isConnected &&
+      active !== document.body &&
+      active !== document.documentElement &&
+      !active.hasAttribute("data-app-focus-root") &&
+      !closingMenu?.contains(active)
+    );
+  };
+  if (focusMovedOutsideMenu()) return;
+  requestAnimationFrame(() => {
+    if (focusMovedOutsideMenu()) return;
+    if (
+      returnTarget?.isConnected &&
+      !(returnTarget instanceof HTMLButtonElement && returnTarget.disabled)
+    ) {
+      returnTarget.focus();
+    }
+  });
+}
+
 export function GitBranchPicker({
   workspaceId,
   branch,
@@ -103,9 +136,14 @@ export function GitBranchPicker({
   const [busy, setBusy] = React.useState(false);
 
   const draftNewWorktree = draft?.gitMode === "worktree";
+  // New worktree and an existing worktree replace the branch list with their own settings.
+  const showBranchList =
+    !draft ||
+    (draft.gitMode !== "worktree" && !(draft.workIn.selectedWorktreeId && draft.workIn.source));
   // A New worktree draft reads branches while closed too, to resolve its base.
   const branches = useGitBranches(workspaceId, open || draftNewWorktree);
-  const worktrees = useGitWorktrees(workspaceId, open);
+  // Only fetch the worktree list when the branch list rows that display worktree badges are visible.
+  const worktrees = useGitWorktrees(workspaceId, open && showBranchList && !createMode);
   const detached = branches.data?.detached ?? detachedProp;
   const unborn = branches.data?.unborn ?? unbornProp;
   const currentRef = branches.data?.current ?? branch;
@@ -147,10 +185,6 @@ export function GitBranchPicker({
   // On a draft, uncommitted changes keep this checkout on its branch: the
   // escape hatch is a new worktree, which starts clean.
   const draftDirty = Boolean(draft) && uncommitted > 0;
-  // New worktree and an existing worktree replace the branch list with their own settings.
-  const showBranchList =
-    !draft ||
-    (draft.gitMode !== "worktree" && !(draft.workIn.selectedWorktreeId && draft.workIn.source));
 
   const refresh = () =>
     Promise.all([
@@ -328,18 +362,14 @@ export function GitBranchPicker({
         className={cn("p-0", draft ? "w-80" : "w-72")}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          requestAnimationFrame(() => {
-            const returnTarget = programmaticOriginRef.current
-              ? programmaticReturnFocusRef?.current
-              : triggerRef.current;
-            programmaticOriginRef.current = false;
-            if (
-              returnTarget?.isConnected &&
-              !(returnTarget instanceof HTMLButtonElement && returnTarget.disabled)
-            ) {
-              returnTarget.focus();
-            }
-          });
+          const returnTarget = programmaticOriginRef.current
+            ? programmaticReturnFocusRef?.current
+            : triggerRef.current;
+          programmaticOriginRef.current = false;
+          restoreBranchPickerFocusNextFrame(
+            returnTarget,
+            event.currentTarget instanceof HTMLElement ? event.currentTarget : null,
+          );
         }}
       >
         {draft && !createMode ? (

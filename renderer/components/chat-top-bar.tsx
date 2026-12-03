@@ -1,10 +1,11 @@
 // Chat top bar pieces: the chat title menu, the workspace chip beside it, and
 // the compact workspace tool buttons on the trailing side.
 
-import { openWorkspaceSettings } from "./workspace-settings-dialog";
+import { openWorkspaceSettings } from "../lib/workspace-settings-dialog-state";
 import { workspaceHasOwnSettings } from "../lib/workspace-settings-view";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowRightLeft,
   ChevronDown,
   Copy,
   Ellipsis,
@@ -12,13 +13,13 @@ import {
   Folder,
   FolderGit2,
   FolderOpen,
+  FolderPlus,
   GitBranch,
   MessageCircle,
   Pencil,
   PencilRuler,
   Settings2,
   SquareTerminal,
-  Users,
 } from "lucide-react";
 import * as React from "react";
 import { workspacesApi } from "../lib/ipc";
@@ -27,8 +28,8 @@ import type { GitInfo, Workspace } from "../lib/types";
 import { cn } from "../lib/ui-utils";
 import { githubRepositoryUrl } from "../lib/workspace-chip";
 import type { EnvironmentPanelTab } from "../lib/environment-panel-state";
-import { isSubagentRunViewStateActive, type SubagentRunView } from "../lib/subagent-view-state";
 import { useEnvironmentPanel } from "./environment-panel";
+import { ToolbarPresence, ToolbarPresenceScopeContext } from "./toolbar-presence";
 import { useLinkOpener } from "../lib/link-opener";
 import {
   Button,
@@ -45,7 +46,7 @@ import {
 import { WORKSPACE_TOOLS } from "./workspace-tool-launcher";
 import { useCommandHandler, useShortcutBinding, useShortcutLabel } from "../lib/command-system";
 import { useDesignModeControls } from "../lib/design-mode";
-import { useDesignPane, type DesignPane } from "../design/design-layout";
+import { useDesignPane, type DesignPane } from "../design/design-shell";
 import { Segmented } from "./ui-primitives";
 import { ariaKeyShortcut } from "../shared/keybindings";
 
@@ -187,11 +188,16 @@ export function WorkspaceChip({
   git,
   canOpenTerminal,
   onOpenTerminal,
+  onAttachToWorkspace,
+  attachDisabledReason,
 }: {
   workspace: Workspace;
   git: GitInfo | undefined;
   canOpenTerminal: boolean;
   onOpenTerminal: () => void;
+  /** Attach to workspace… for a No workspace chat, Move to workspace… for any other. */
+  onAttachToWorkspace?: () => void;
+  attachDisabledReason?: string | null;
 }) {
   const qc = useQueryClient();
   const { openLink } = useLinkOpener();
@@ -271,6 +277,28 @@ export function WorkspaceChip({
           ) : null}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
+        {onAttachToWorkspace ? (
+          <>
+            <DropdownMenuItem
+              disabled={Boolean(attachDisabledReason)}
+              title={attachDisabledReason ?? undefined}
+              onSelect={onAttachToWorkspace}
+            >
+              {workspace.noWorkspace === true ? (
+                <>
+                  <FolderPlus aria-hidden="true" className="size-4" />
+                  Attach to workspace…
+                </>
+              ) : (
+                <>
+                  <ArrowRightLeft aria-hidden="true" className="size-4" />
+                  Move to workspace…
+                </>
+              )}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
         {accessible ? (
           <>
             <DropdownMenuItem
@@ -378,100 +406,6 @@ function useToolbarDensity(anchor: React.RefObject<HTMLElement | null>): Toolbar
 }
 
 /**
- * Shown only while this chat has subagents at work: how many, in the soft
- * status fill the sidebar uses for a working chat, and the way to the
- * Subagents tool. Waiting on the person turns it to the warning fill.
- */
-function SubagentsRunningButton({
-  runs,
-  pressed,
-  disabled,
-  onActivate,
-}: {
-  runs: readonly SubagentRunView[];
-  pressed: boolean;
-  disabled: boolean;
-  onActivate: () => void;
-}) {
-  const active = runs.filter((run) => isSubagentRunViewStateActive(run.state));
-  if (active.length === 0) return null;
-  return (
-    <SubagentsRunningBadge
-      count={active.length}
-      attention={active.filter((run) => run.state === "needs_attention").length}
-      pressed={pressed}
-      disabled={disabled}
-      onActivate={onActivate}
-    />
-  );
-}
-
-function SubagentsRunningBadge({
-  count,
-  attention,
-  pressed,
-  disabled,
-  onActivate,
-}: {
-  count: number;
-  attention: number;
-  pressed: boolean;
-  disabled: boolean;
-  onActivate: () => void;
-}) {
-  const buttonRef = React.useRef<HTMLButtonElement>(null);
-  // The badge leaves when the work it was opened to watch ends, often while it
-  // still has keyboard focus. Hand focus to the overflow menu beside it (or,
-  // without a usable menu, another toolbar button) rather than dropping it on
-  // the document, unless the whole toolbar is going too.
-  React.useLayoutEffect(() => {
-    const button = buttonRef.current;
-    return () => {
-      if (!button || document.activeElement !== button) return;
-      const toolbar = button.closest<HTMLElement>("[data-workspace-tool-buttons]");
-      queueMicrotask(() => {
-        if (!toolbar?.isConnected) return;
-        if (document.activeElement && document.activeElement !== document.body) return;
-        (
-          toolbar.querySelector<HTMLElement>("[data-workspace-tools-menu]:not(:disabled)") ??
-          toolbar.querySelector<HTMLElement>("button:not(:disabled)")
-        )?.focus();
-      });
-    };
-  }, []);
-  const label = `${count} subagent${count === 1 ? "" : "s"} running${
-    attention > 0 ? `, ${attention} waiting on you` : ""
-  }`;
-  return (
-    <Button
-      ref={buttonRef}
-      size="small"
-      variant="bar"
-      data-subagents-running={attention > 0 ? "attention" : "active"}
-      aria-label={`${pressed ? "Hide" : "Show"} Subagents. ${label}.`}
-      aria-pressed={pressed}
-      aria-controls="environment-panel"
-      title={label}
-      disabled={disabled}
-      onClick={onActivate}
-      className="px-1.5"
-    >
-      <span
-        className={cn(
-          "inline-flex h-5 items-center gap-1 rounded-full px-1.5 text-mini font-medium tabular-nums",
-          attention > 0
-            ? "bg-status-warning-surface text-status-warning"
-            : "bg-status-accent-surface text-status-accent",
-        )}
-      >
-        <Users aria-hidden="true" className="size-3.5" />
-        {count}
-      </span>
-    </Button>
-  );
-}
-
-/**
  * Puts this chat into design mode, or takes it out. Shown only while the chat
  * can use design mode; the layout follows at once and saves in the background.
  */
@@ -531,6 +465,11 @@ export interface FoldableToolbarAction {
   onSelect(): void;
   disabled?: boolean;
   active?: boolean;
+  /**
+   * False while this chat can't use the action (Terminal with no folder or with
+   * workspace access off). It is then left out of the header and the menu.
+   */
+  available?: boolean;
   /** Shown with the `leading` controls rather than with the tools. */
   placement?: "leading" | "tools";
 }
@@ -539,9 +478,14 @@ export interface FoldableToolbarAction {
  * One quiet button per workspace tool. Each opens the Environment panel on its
  * tab and shows as pressed while that tab is visible; pressing it again hides
  * the panel. Tools a workspace cannot use are left out rather than disabled:
- * Changes needs a Git repository, Files needs a folder, and a chat with no
- * workspace gets none. `leading` sits before the tools and `end` after the
- * overflow menu; both stay visible when the tools fold into that menu.
+ * Changes needs a Git repository, Files a folder with workspace access, and a
+ * chat with no workspace gets none. A tool that becomes usable while the chat
+ * is open slides in, and one that stops being usable slides out
+ * (`ToolbarPresence`). A Git operation keeps the buttons and dims them only once
+ * it has run for `GIT_BUSY_DIM_DELAY_MS`. `leading` sits before the tools and
+ * `end` after the overflow menu; both stay visible when the tools fold into that
+ * menu. `trailing` sits between the tools and the menu and brings its own
+ * divider, so a trailing control that renders nothing leaves none behind.
  * `foldable` actions (Quick View, Terminal) sit at the start of the tools and
  * fold into the menu as well once the header is tight in design mode.
  */
@@ -557,7 +501,7 @@ export function WorkspaceToolButtons({
   trailing,
   end,
 }: {
-  /** The chat this header belongs to; the running-subagents badge counts only its runs. */
+  /** The chat this header belongs to. */
   chatId: string;
   hasWorkspace: boolean;
   hasFolder: boolean;
@@ -579,23 +523,26 @@ export function WorkspaceToolButtons({
   const tight = density === "tight" && designOn;
   const available = (id: EnvironmentPanelTab): boolean => {
     if (!hasWorkspace) return false;
-    if (id === "review") return hasFolder && isRepo;
-    if (id === "files") return hasFolder;
+    if (id === "review") return hasFolder && hasFolderAccess && isRepo;
+    if (id === "files") return hasFolder && hasFolderAccess;
     if (id === "devices") return panel.devicesEnabled;
     if (id === "subagents") return panel.subagentsEnabled;
     return true;
   };
-  const blockedReason = (id: EnvironmentPanelTab): string | undefined =>
-    id === "files" && !hasFolderAccess ? "Workspace access is off for this folder" : undefined;
   const showing = (id: EnvironmentPanelTab) => panel.toolsPresented && panel.tab === id;
+  // The buttons dim only after GIT_BUSY_DIM_DELAY_MS, but a running Git operation
+  // refuses them from its first moment, as the ⌘K commands below do.
   const activate = (id: EnvironmentPanelTab) => {
+    if (panel.gitOperationBusy) return;
     if (showing(id)) panel.closeTools();
     else panel.showTools(id);
   };
+  const openFromMenu = (id: EnvironmentPanelTab) => {
+    if (!panel.gitOperationBusy) panel.showTools(id);
+  };
   const buttons = TOOL_BUTTON_ORDER.filter(available);
   // ⌘K "Open Files" and friends open the same tabs the buttons do, while those tools exist here.
-  const commandReady = (id: EnvironmentPanelTab) =>
-    available(id) && !blockedReason(id) && !panel.gitOperationBusy;
+  const commandReady = (id: EnvironmentPanelTab) => available(id) && !panel.gitOperationBusy;
   useCommandHandler("tools.review", () => panel.showTools("review"), commandReady("review"));
   useCommandHandler("tools.files", () => panel.showTools("files"), commandReady("files"));
   useCommandHandler("tools.browser", () => panel.showTools("browser"), commandReady("browser"));
@@ -610,123 +557,117 @@ export function WorkspaceToolButtons({
   const menuTools: EnvironmentPanelTab[] = hasWorkspace
     ? [...(compact ? buttons : []), "context", ...(available("subagents") ? (["subagents"] as const) : [])]
     : [];
-  const menuActions = tight ? foldable : [];
+  const menuActions = tight ? foldable.filter((action) => action.available !== false) : [];
   const shownActions = (placement: "leading" | "tools") =>
     tight
       ? null
       : foldable
           .filter((action) => (action.placement ?? "tools") === placement)
-          .map((action) => <React.Fragment key={action.key}>{action.button}</React.Fragment>);
+          .map((action) => (
+            <ToolbarPresence key={action.key} present={action.available !== false}>
+              {action.button}
+            </ToolbarPresence>
+          ));
 
   return (
-    <div ref={anchorRef} className="flex items-center gap-0.5" data-workspace-tool-buttons>
-      {leading || foldable.some((action) => action.placement === "leading") ? (
-        <>
-          {/* The separator goes when everything leading has folded away or renders nothing. */}
-          <span className="peer/leading flex items-center gap-0.5 empty:hidden">
-            {leading}
-            {shownActions("leading")}
-          </span>
-          <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-separator peer-empty/leading:hidden" />
-        </>
-      ) : null}
-      {shownActions("tools")}
-      {terminalButton}
-      {compact
-        ? null
-        : buttons.map((id) => {
-            const tool = toolDefinition(id);
-            if (!tool) return null;
-            const ToolIcon = tool.icon;
-            const reason = blockedReason(id);
-            const pressed = showing(id);
-            return (
-              <Button
-                key={id}
-                iconOnly
-                size="small"
-                variant="bar"
-                data-workspace-tool={id}
-                aria-label={pressed ? `Hide ${tool.label}` : `Show ${tool.label}`}
-                aria-pressed={pressed}
-                aria-controls="environment-panel"
-                title={reason ?? tool.label}
-                disabled={Boolean(reason) || panel.gitOperationBusy}
-                onClick={() => activate(id)}
-              >
-                <ToolIcon />
-              </Button>
-            );
-          })}
-      {trailing ? (
-        <>
-          <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-separator" />
-          {trailing}
-        </>
-      ) : null}
-      {available("subagents") ? (
-        <SubagentsRunningButton
-          // The panel rebuilds its views for a new chat after the switch renders.
-          runs={panel.subagents.chatId === chatId ? panel.subagentViews : []}
-          pressed={showing("subagents")}
-          disabled={panel.gitOperationBusy}
-          onActivate={() => activate("subagents")}
-        />
-      ) : null}
-      {menuTools.length > 0 || menuActions.length > 0 ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              iconOnly
-              size="small"
-              variant="bar"
-              aria-label="More workspace tools"
-              title="More workspace tools"
-              data-workspace-tools-menu
-              disabled={panel.gitOperationBusy}
-            >
-              <Ellipsis />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="min-w-48">
-            {menuActions.map((action) => {
-              const ActionIcon = action.icon;
-              return (
-                <DropdownMenuItem
-                  key={action.key}
-                  disabled={action.disabled}
-                  className={cn(action.active && "text-primary")}
-                  data-folded-toolbar-action={action.key}
-                  onSelect={action.onSelect}
-                >
-                  <ActionIcon aria-hidden="true" className="size-4" />
-                  <span className="min-w-0 flex-1">{action.label}</span>
-                </DropdownMenuItem>
-              );
-            })}
-            {menuActions.length > 0 && menuTools.length > 0 ? <DropdownMenuSeparator /> : null}
-            {menuTools.map((id) => {
+    <ToolbarPresenceScopeContext.Provider value={chatId}>
+      <div
+        ref={anchorRef}
+        className="flex items-center gap-0.5"
+        data-workspace-tool-buttons
+        data-toolbar-presence-bar
+      >
+        {leading || foldable.some((action) => action.placement === "leading") ? (
+          <>
+            {/* The separator goes when everything leading has folded away or renders nothing. */}
+            <span className="peer/leading flex items-center gap-0.5 empty:hidden">
+              {leading}
+              {shownActions("leading")}
+            </span>
+            <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-separator peer-empty/leading:hidden" />
+          </>
+        ) : null}
+        {shownActions("tools")}
+        {terminalButton}
+        {compact
+          ? null
+          : TOOL_BUTTON_ORDER.map((id) => {
               const tool = toolDefinition(id);
               if (!tool) return null;
               const ToolIcon = tool.icon;
-              const reason = blockedReason(id);
+              const pressed = showing(id);
               return (
-                <DropdownMenuItem
-                  key={id}
-                  disabled={Boolean(reason)}
-                  title={reason}
-                  className={cn(showing(id) && "text-primary")}
-                  onSelect={() => panel.showTools(id)}
-                >
-                  <ToolIcon aria-hidden="true" className="size-4" />
-                  <span className="min-w-0 flex-1">{tool.label}</span>
-                </DropdownMenuItem>
+                <ToolbarPresence key={id} present={available(id)}>
+                  <Button
+                    iconOnly
+                    size="small"
+                    variant="bar"
+                    data-workspace-tool={id}
+                    aria-label={pressed ? `Hide ${tool.label}` : `Show ${tool.label}`}
+                    aria-pressed={pressed}
+                    aria-controls="environment-panel"
+                    title={tool.label}
+                    disabled={panel.gitOperationDimmed}
+                    onClick={() => activate(id)}
+                  >
+                    <ToolIcon />
+                  </Button>
+                </ToolbarPresence>
               );
             })}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
-      {end}
-    </div>
+        {trailing}
+        {menuTools.length > 0 || menuActions.length > 0 ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                iconOnly
+                size="small"
+                variant="bar"
+                aria-label="More workspace tools"
+                title="More workspace tools"
+                data-workspace-tools-menu
+                disabled={panel.gitOperationDimmed}
+              >
+                <Ellipsis />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-48">
+              {menuActions.map((action) => {
+                const ActionIcon = action.icon;
+                return (
+                  <DropdownMenuItem
+                    key={action.key}
+                    disabled={action.disabled}
+                    className={cn(action.active && "text-primary")}
+                    data-folded-toolbar-action={action.key}
+                    onSelect={action.onSelect}
+                  >
+                    <ActionIcon aria-hidden="true" className="size-4" />
+                    <span className="min-w-0 flex-1">{action.label}</span>
+                  </DropdownMenuItem>
+                );
+              })}
+              {menuActions.length > 0 && menuTools.length > 0 ? <DropdownMenuSeparator /> : null}
+              {menuTools.map((id) => {
+                const tool = toolDefinition(id);
+                if (!tool) return null;
+                const ToolIcon = tool.icon;
+                return (
+                  <DropdownMenuItem
+                    key={id}
+                    className={cn(showing(id) && "text-primary")}
+                    onSelect={() => openFromMenu(id)}
+                  >
+                    <ToolIcon aria-hidden="true" className="size-4" />
+                    <span className="min-w-0 flex-1">{tool.label}</span>
+                  </DropdownMenuItem>
+                );
+              })}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
+        {end}
+      </div>
+    </ToolbarPresenceScopeContext.Provider>
   );
 }

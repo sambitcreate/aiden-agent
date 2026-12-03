@@ -9,17 +9,19 @@ import {
   AIDEN_REMOTE_BOT_SESSION_BLOCKED_REASONS,
   AIDEN_REMOTE_BOT_SESSION_STATES,
   AIDEN_REMOTE_PROTOCOL_VERSION,
+  parseAidenRemoteBotAccessRequest,
   parseAidenRemoteBotApproval,
   parseAidenRemoteBotHandoff,
+  parseAidenRemoteBotPlan,
   parseAidenRemoteBotQuestion,
-  parseAidenRemoteBotSession,
   parseAidenRemoteBotSessionActivity,
   parseAidenRemoteBotSessionEntry,
+  parseAidenRemoteBotSessionEntryId,
   parseAidenRemoteBotSessionEvent,
   parseAidenRemoteBotQueuedList,
-  type AidenRemoteBotSession,
   type AidenRemoteBotSessionEvent,
 } from "./aiden-remote-protocol.js";
+import { isRecord } from "../shared/guards.js";
 
 const SESSION_KEYS = [
   "botId",
@@ -36,11 +38,9 @@ const SESSION_KEYS = [
   "activity",
   "queued",
   "handoff",
+  "accessRequest",
+  "plan",
 ] as const;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function has(value: Record<string, unknown>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(value, key);
@@ -82,6 +82,13 @@ export function peerBotSessionCompat(value: unknown): unknown {
   if (has(session, "handoff") && session.handoff !== null && !parses(parseAidenRemoteBotHandoff, session.handoff)) {
     session.handoff = null;
   }
+  // A folder request or plan card this client cannot read is answered on the host.
+  for (const [key, parse] of [
+    ["accessRequest", parseAidenRemoteBotAccessRequest],
+    ["plan", parseAidenRemoteBotPlan],
+  ] as const) {
+    if (has(session, key) && session[key] !== null && !parses(parse, session[key])) session[key] = null;
+  }
   if (
     has(session, "activity") &&
     session.activity !== null &&
@@ -92,8 +99,24 @@ export function peerBotSessionCompat(value: unknown): unknown {
   return session;
 }
 
-export function parsePeerBotSession(value: unknown): AidenRemoteBotSession {
-  return parseAidenRemoteBotSession(peerBotSessionCompat(value));
+/** One page of older entries as this client can read it: an entry it cannot read is left out. */
+export function peerBotSessionPageCompat(value: unknown): unknown {
+  if (!isRecord(value) || !Array.isArray(value.entries)) return value;
+  return { ...value, entries: value.entries.filter((entry) => parses(parseAidenRemoteBotSessionEntry, entry)) };
+}
+
+/**
+ * Where the next older page starts: the oldest entry the host sent, read or
+ * not. Paging from the oldest entry this client kept would ask for the same
+ * page again when the oldest ones (or the whole page) are of a kind it can't
+ * show, and never reach the history before them.
+ */
+export function peerBotSessionPageCursor(value: unknown): string | undefined {
+  if (!isRecord(value) || !Array.isArray(value.entries)) return undefined;
+  for (const entry of value.entries) {
+    if (isRecord(entry) && parses(parseAidenRemoteBotSessionEntryId, entry.id)) return entry.id as string;
+  }
+  return undefined;
 }
 
 /** An event this client cannot apply: the session must be read again. */

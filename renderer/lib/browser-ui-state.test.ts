@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Window } from "happy-dom";
 import { acceptBrowserState, BROWSER_DEVICE_PRESETS, BROWSER_NATIVE_OCCLUDER_SELECTOR, browserAnnotationRegion, browserOcclusionMutated, browserOcclusionScrolled, browserBoundsFromRect, browserElementAtPoint, browserNativeViewObstructed, enqueueBrowserPresentation, resizeBrowserViewport, savedBrowserScreenshotPath, validBrowserViewport, visibleBrowserNativeOccluders } from "./browser-ui-state.js";
-import type { BrowserElement, BrowserState } from "../shared/browser.js";
+import { chatBrowserState, type BrowserElement, type BrowserState } from "../shared/browser.js";
 import { browserAnnotationCropBounds } from "./browser-annotation-capture.js";
 
 test("browser updates reject another workspace and an older revision", () => {
@@ -11,6 +11,37 @@ test("browser updates reject another workspace and an older revision", () => {
   assert.equal(acceptBrowserState(current, { workspaceId: "a", revision: 4 } as BrowserState, "a"), current);
   const next = { workspaceId: "a", revision: 6 } as BrowserState;
   assert.equal(acceptBrowserState(current, next, "a"), next);
+});
+
+test("a chat restores its selected live browser guest while another chat uses the workspace browser", () => {
+  const state = {
+    activeTabId: "b",
+    tabs: [
+      { id: "a1", presentationChatId: "first" },
+      { id: "a2", presentationChatId: "first", selectedInChat: true },
+      { id: "b", presentationChatId: "second" },
+    ],
+  } as BrowserState;
+  const first = chatBrowserState(state, "first");
+  assert.deepEqual(first.tabs.map((tab) => tab.id), ["a1", "a2"]);
+  assert.equal(first.activeTabId, "a2");
+  assert.equal(chatBrowserState(state, "third").activeTabId, null);
+  assert.equal(chatBrowserState(state, "second").activeTabId, "b");
+
+  // A chat remembers its own selection even when another chat is actively viewing a shared ownerless page,
+  // and can also remember a reused shared ownerless page without taking ownership of it.
+  const sharedState = {
+    activeTabId: "shared",
+    selectedTabIdByChat: { first: "shared", second: "b" },
+    tabs: [
+      { id: "shared" },
+      { id: "a1", presentationChatId: "first" },
+      { id: "b", presentationChatId: "second", selectedInChat: true },
+    ],
+  } as unknown as BrowserState;
+  assert.equal(chatBrowserState(sharedState, "first").activeTabId, "shared");
+  assert.equal(chatBrowserState(sharedState, "second").activeTabId, "b");
+  assert.equal(chatBrowserState(sharedState, "third").activeTabId, "shared");
 });
 
 test("device dimensions have bounded area and lock ratio without accepting invalid edits", () => {
@@ -153,13 +184,16 @@ test("an old view's delayed hide cannot overtake its replacement's show", async 
   const calls: string[] = [];
   let release!: () => void;
   const blocked = new Promise<void>((resolve) => { release = resolve; });
-  const old = enqueueBrowserPresentation("owner:tab", async () => { calls.push("old-show"); await blocked; });
-  const hide = enqueueBrowserPresentation("owner:tab", async () => { calls.push("old-hide"); });
-  const next = enqueueBrowserPresentation("owner:tab", async () => { calls.push("new-show"); });
-  await Promise.resolve(); release(); await Promise.all([old, hide, next]);
+  const old = enqueueBrowserPresentation(async () => { await blocked; calls.push("old-show"); });
+  const hide = enqueueBrowserPresentation(async () => { calls.push("old-hide"); });
+  const next = enqueueBrowserPresentation(async () => { calls.push("new-show"); });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 0, "the replacement waits for the in-flight presentation to settle");
+  release();
+  await Promise.all([old, hide, next]);
   assert.deepEqual(calls, ["old-show", "old-hide", "new-show"]);
-  await assert.rejects(enqueueBrowserPresentation("owner:tab", async () => { throw new Error("gone"); }));
-  await enqueueBrowserPresentation("owner:tab", async () => { calls.push("retry"); });
+  await assert.rejects(enqueueBrowserPresentation(async () => { throw new Error("gone"); }));
+  await enqueueBrowserPresentation(async () => { calls.push("retry"); });
   assert.equal(calls[calls.length - 1], "retry");
 });
 

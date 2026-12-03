@@ -62,13 +62,17 @@ export function CapabilityStudioDialog({
         botComputers: capabilities.botComputers,
         computerUse: capabilities.computerUse,
         designMode: capabilities.designMode,
+        mcpServer: capabilities.mcpServer,
+        childChats: capabilities.childChats,
         platform: capabilities.platform,
       }),
     [
       capabilities.bots,
       capabilities.botComputers,
+      capabilities.childChats,
       capabilities.computerUse,
       capabilities.designMode,
+      capabilities.mcpServer,
       capabilities.platform,
     ],
   );

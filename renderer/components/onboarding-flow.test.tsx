@@ -1122,7 +1122,7 @@ test("the capability bento gallery renders grouped shipped capabilities with alw
   for (const title of [
     "Workspace Agent",
     "Computer Use",
-    "Native Subagents",
+    "Helpers",
     "Design Mode",
     "Files & Text Editor",
     "Review & Diffs",
@@ -1130,8 +1130,7 @@ test("the capability bento gallery renders grouped shipped capabilities with alw
     "Git Workflows",
     "Workspaces & Worktrees",
     "Model Freedom",
-    "Personal Model Pad",
-    "Thinking Controls",
+    "Agent Slider",
     "Attachments & Vision",
     "Web Search",
     "Reusable Skills",
@@ -1144,6 +1143,7 @@ test("the capability bento gallery renders grouped shipped capabilities with alw
     "Models for each routine",
     "Bot messaging",
     "Scheduled Automations",
+    "Keep Going Until Done",
     "Voice & Dictation",
     "Command Palette",
     "Private Usage Profile",
@@ -1173,23 +1173,14 @@ test("the capability bento gallery renders grouped shipped capabilities with alw
     featurePresentation,
     /Ask Aiden in any chat to schedule recurring work, review its unattended access/u,
   );
-  assert.match(
-    featurePresentation,
-    /benchmark-only OpenRouter key never imports its model catalog/u,
-  );
-  assert.match(
-    featurePresentation,
-    /Connected services may also provide guidance for using those tools\./u,
-  );
-  assert.match(featurePresentation, /read the resources they share/u);
-  assert.match(
-    featurePresentation,
-    /global and workspace AGENTS\.md guidance, refreshing it between model turns/u,
-  );
-  assert.match(
-    featurePresentation,
-    /On your phone, expand folders on demand and preview source before editing\./u,
-  );
+  assert.match(featurePresentation, /Live catalog checks happen only when you choose/u);
+  assert.match(featurePresentation, /ordinary browsing stays offline/u);
+  assert.match(featurePresentation, /On-device models keep audio on this Mac/u);
+  assert.match(featurePresentation, /explicitly connect cloud transcription/u);
+  assert.match(featurePresentation, /Browser & Annotations/u);
+  assert.match(featurePresentation, /Browser profiles keep their own local sign-ins/u);
+  assert.match(featurePresentation, /Incognito is temporary/u);
+  assert.doesNotMatch(featurePresentation, /Designer Mode|Image Generation|Proactive nudges/u);
 });
 
 test("every tour tile draws its own themed illustration without raster assets", () => {

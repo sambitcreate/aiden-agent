@@ -1,7 +1,9 @@
+import { existsSync, readFileSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
+import type { Page } from "@playwright/test";
 import {
   E2E_WORKSPACE_ID,
   expect,
@@ -10,7 +12,115 @@ import {
   waitForToastsToClear,
 } from "./fixtures";
 
+import { observeNextBrowserMenu } from "./browser-native-menu";
+
 test.use({ workspaceSeed: true });
+
+test("switching chats restores each Environment browser and shows the launcher for an empty chat", async ({
+  aiden,
+}) => {
+  const { app, lmStudio, page } = aiden;
+  const server = createServer((request, response) => {
+    const title = request.url === "/background" ? "First chat background page"
+      : request.url === "/first" ? "First chat page" : "Second chat page";
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end(`<title>${title}</title><h1>${title}</h1>`);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const firstUrl = `${baseUrl}/first`;
+  const secondUrl = `${baseUrl}/second`;
+  try {
+    await finishLmStudioOnboarding(page);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1600, 900));
+    const composer = page.locator("textarea");
+    const sidebar = page.locator("[data-sidebar]");
+    const titleMenu = page.locator("[data-chat-title-menu]");
+    const chatButton = (title: string) => sidebar.getByRole("button", { name: new RegExp(`^${title}(?:,|$)`, "u") });
+    const createChat = async (title: string) => {
+      const prompt = `Create ${title} for the Environment test`;
+      const reply = `Ready in ${title}.`;
+      lmStudio.enqueueToolScenario!({ prompt, calls: [], finalText: reply });
+      await composer.fill(prompt);
+      await composer.press("Enter");
+      await expect(page.getByText(reply, { exact: true })).toBeVisible();
+      await titleMenu.click();
+      await page.getByRole("menuitem", { name: "Rename…" }).click();
+      const dialog = page.getByRole("dialog", { name: "Rename chat" });
+      await dialog.getByRole("textbox", { name: "Chat name" }).fill(title);
+      await dialog.getByRole("button", { name: "Save" }).click();
+      await expect(dialog).toBeHidden();
+      await expect(chatButton(title)).toBeVisible();
+    };
+    await createChat("First Environment chat");
+    await page.getByRole("button", { name: "New Agent", exact: true }).click();
+    await createChat("Second Environment chat");
+    await waitForToastsToClear(page);
+
+    const switchTo = async (title: string) => {
+      await chatButton(title).click();
+      await expect(titleMenu).toContainText(title);
+    };
+    const panel = page.getByRole("complementary", { name: "Environment work surface" });
+    const launcher = panel.getByRole("tabpanel", { name: "New tab" });
+    const address = launcher.getByRole("textbox", { name: "Open a URL" });
+    const visibleFixturePages = () => app.evaluate(({ BrowserWindow }, origin) =>
+      BrowserWindow.getAllWindows().flatMap((window) =>
+        window.contentView.children.flatMap((child) => {
+          if (!("webContents" in child) || !child.getVisible()) return [];
+          const url = (child as Electron.WebContentsView).webContents.getURL();
+          return url.startsWith(origin) ? [url] : [];
+        }),
+      ), baseUrl);
+    const openPage = async (url: string) => {
+      await address.fill(url);
+      await address.press("Enter");
+    };
+    const expectPage = async (title: string, url: string, otherTitle: string) => {
+      await expect(panel.getByRole("tab", { name: title, exact: true })).toHaveAttribute("aria-selected", "true");
+      await expect(panel.getByRole("tab", { name: otherTitle, exact: true })).toHaveCount(0);
+      await expect.poll(visibleFixturePages).toEqual([url]);
+    };
+
+    await switchTo("First Environment chat");
+    await page.locator("[data-environment-toggle]").click();
+    await openPage(firstUrl);
+    await expectPage("First chat page", firstUrl, "Second chat page");
+
+    await switchTo("Second Environment chat");
+    await expect(launcher).toBeVisible();
+    await expect(panel.getByRole("tab")).toHaveCount(1);
+    await expect.poll(visibleFixturePages).toEqual([]);
+    await openPage(secondUrl);
+    await expectPage("Second chat page", secondUrl, "First chat page");
+
+    await switchTo("First Environment chat");
+    await expectPage("First chat page", firstUrl, "Second chat page");
+    await switchTo("Second Environment chat");
+    await expectPage("Second chat page", secondUrl, "First chat page");
+
+    const chats = JSON.parse(readFileSync(path.join(aiden.userDataDir, "chats", "index.json"), "utf8")) as Array<{
+      id: string;
+      title: string;
+      workspaceId: string;
+    }>;
+    const firstChat = chats.find((chat) => chat.title === "First Environment chat");
+    expect(firstChat?.workspaceId).toBe(E2E_WORKSPACE_ID);
+    expect(chats.find((chat) => chat.title === "Second Environment chat")?.workspaceId).toBe(E2E_WORKSPACE_ID);
+    const backgroundUrl = `${baseUrl}/background`;
+    await page.evaluate(async ({ workspaceId, chatId, url }) => {
+      const ipc = (window as unknown as { aidenAPI: { ipc: { invoke(channel: string, ...args: unknown[]): Promise<unknown> } } }).aidenAPI.ipc;
+      await ipc.invoke("browser:command", workspaceId, { action: "create", url, show: true }, chatId);
+    }, { workspaceId: E2E_WORKSPACE_ID, chatId: firstChat!.id, url: backgroundUrl });
+    await expectPage("Second chat page", secondUrl, "First chat background page");
+    await switchTo("First Environment chat");
+    await expectPage("First chat background page", backgroundUrl, "Second chat page");
+    await expect(panel.getByRole("tab", { name: "First chat page", exact: true })).toBeVisible();
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
 
 test("workspace launcher opens tools on demand and returns after closing the last tab", async ({
   aiden,
@@ -127,11 +237,74 @@ test("a file the Files panel couldn't open opens once the agent writes it", asyn
   await expect(panel.getByRole("textbox", { name: "Edit notes.md" })).toHaveValue("rewritten\n");
 });
 
+test("Never ask writes and edits files on first use without saving a grant", async ({ aiden }) => {
+  const { page, lmStudio, workspaceDir } = aiden;
+  await finishLmStudioOnboarding(page);
+  await page.evaluate(async (workspaceId) => {
+    const { ipc } = (window as unknown as {
+      aidenAPI: { ipc: { invoke(channel: string, ...args: unknown[]): Promise<unknown> } };
+    }).aidenAPI;
+    await ipc.invoke("workspaces:update", workspaceId, { approvalMode: "never", clearMacGrants: true });
+    await ipc.invoke("chat:approvalRules:add", {
+      target: { kind: "tool", tool: "write_file" },
+      decision: "ask",
+    });
+  }, E2E_WORKSPACE_ID);
+  const mode = page.getByRole("button", { name: /^Approvals: Never ask/u });
+  const card = page.getByRole("region", { name: "Change files on your Mac?" });
+  await expect(mode).toBeVisible();
+  const send = async (prompt: string) => {
+    await page.locator("textarea").first().fill(prompt);
+    await page.getByRole("button", { name: "Send message" }).click();
+  };
+  const created = lmStudio.enqueueToolScenario!({
+    prompt: "Create hello.txt with a greeting.",
+    calls: [{ name: "write_file", arguments: { path: "hello.txt", content: "Hello\n" } }],
+    finalText: "The file is ready.",
+  });
+  await send("Create hello.txt with a greeting.");
+  await expect(page.getByText("The file is ready.").first()).toBeVisible();
+  expect(created.error).toBeUndefined();
+  expect(readFileSync(path.join(workspaceDir, "hello.txt"), "utf8")).toBe("Hello\n");
+  await expect(card).toHaveCount(0);
+
+  const edited = lmStudio.enqueueToolScenario!({
+    prompt: "Change the greeting in hello.txt.",
+    calls: [{ name: "edit_file", arguments: { path: "hello.txt", old_string: "Hello", new_string: "Hi" } }],
+    finalText: "The greeting is updated.",
+  });
+  await send("Change the greeting in hello.txt.");
+  await expect(page.getByText("The greeting is updated.").first()).toBeVisible();
+  expect(edited.error).toBeUndefined();
+  expect(readFileSync(path.join(workspaceDir, "hello.txt"), "utf8")).toBe("Hi\n");
+  await expect(card).toHaveCount(0);
+
+  await mode.click();
+  await page.getByRole("radio", { name: "Approvals: Ask", exact: true }).click();
+  await expect(page.getByRole("button", { name: /^Approvals: Ask\./u })).toBeVisible();
+  const declined = lmStudio.enqueueToolScenario!({
+    prompt: "Change the greeting again.",
+    calls: [{ name: "edit_file", arguments: { path: "hello.txt", old_string: "Hi", new_string: "Hello again" } }],
+    finalText: "Handled the decision.",
+  });
+  await send("Change the greeting again.");
+  await expect(card.getByRole("button", { name: /Allow once/u })).toBeVisible();
+  await card.getByRole("button", { name: /Deny/u }).click();
+  await expect.poll(() => declined.completed).toBe(true);
+  expect(declined.error).toBeUndefined();
+  expect(readFileSync(path.join(workspaceDir, "hello.txt"), "utf8")).toBe("Hi\n");
+});
+
 test("Environment keeps its tabs, width and open state across a relaunch and answers its toggle command", async ({
   aiden,
 }) => {
   let page = aiden.page;
   await finishLmStudioOnboarding(page);
+  const composer = page.locator("textarea");
+  await composer.fill("Remember the Environment tools in this saved chat.");
+  await composer.press("Enter");
+  await expect(page.locator("[data-chat-title-menu]")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop generating" })).toBeHidden();
   const setWindowWidth = (width: number) =>
     aiden.app.evaluate(
       ({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setSize(width, 900),
@@ -168,9 +341,9 @@ test("Environment keeps its tabs, width and open state across a relaunch and ans
   await expect(page.locator("#environment-panel")).toHaveAttribute("data-state", "open");
   await expect(panel.getByRole("tab", { name: "Files", exact: true })).toHaveCount(1);
   await expect(panel.getByRole("tab", { name: "Context", exact: true })).toHaveCount(1);
-  await expect(panel.getByRole("tabpanel", { name: "New tab" })).toBeVisible();
+  await expect(panel.getByRole("tabpanel", { name: "Context" })).toBeVisible();
   await expect(separator).toHaveAttribute("aria-valuenow", "544");
-  await expect.poll(tabNames).toEqual(["Files", "Context", "New tab"]);
+  await expect.poll(tabNames).toEqual(["Files", "Context"]);
 
   // Select a real tab so reopening on the launcher is a real oracle.
   await panel.getByRole("tab", { name: "Files", exact: true }).click();
@@ -303,6 +476,227 @@ test("terminal docking retains the same live surface, screen state and shell", a
   await expect(drawer.locator("canvas")).toHaveCount(2);
 });
 
+test("terminal screen reaches every edge of its area in both placements", async ({
+  aiden,
+}) => {
+  const { page } = aiden;
+  await finishLmStudioOnboarding(page);
+  await page
+    .getByRole("button", { name: "Show terminal", exact: true })
+    .click();
+  const drawer = page.locator(".terminal-drawer");
+  await expect(drawer.getByRole("log", { name: "Terminal output" })).toHaveText(/\S/u);
+  // A short canvas leaves an empty band below it, and a tall one hides its last
+  // rows past the drawer edge: either way the shell's grid is not what's visible.
+  const edgeGaps = () =>
+    drawer.evaluate((surface) => {
+      const area = surface.getBoundingClientRect();
+      const header = surface.querySelector("header")!.getBoundingClientRect();
+      const screen = surface.querySelector("canvas")!.getBoundingClientRect();
+      return {
+        top: Math.round(screen.top - header.bottom),
+        right: Math.round(area.right - screen.right),
+        bottom: Math.round(area.bottom - screen.bottom),
+        left: Math.round(screen.left - area.left),
+      };
+    });
+  const flush = { top: 0, right: 0, bottom: 0, left: 0 };
+  await expect.poll(edgeGaps).toEqual(flush);
+  // With no saved height, the first open uses the default, not the minimum.
+  await expect
+    .poll(() => drawer.evaluate((surface) => surface.getBoundingClientRect().height))
+    .toBe(232);
+  await drawer
+    .getByRole("button", { name: "Move terminal to side panel" })
+    .click();
+  await expect(drawer).toHaveAttribute("data-placement", "side");
+  await expect.poll(edgeGaps).toEqual(flush);
+});
+
+async function openTerminal(page: Page) {
+  await finishLmStudioOnboarding(page);
+  await page.getByRole("button", { name: "Show terminal", exact: true }).click();
+  const drawer = page.locator(".terminal-drawer");
+  const output = drawer.getByRole("log", { name: "Terminal output" });
+  await expect(output).toHaveText(/\S/u);
+  await expect(drawer.locator(".ghostty-input")).toBeFocused();
+  const run = async (command: string) => {
+    await page.keyboard.type(command);
+    await page.keyboard.press("Enter");
+  };
+  return { drawer, output, run };
+}
+
+test("a program's synchronized redraw appears whole, and an unfinished one still appears", async ({
+  aiden,
+}) => {
+  const { page } = aiden;
+  const { output, run } = await openTerminal(page);
+  // The transcript follows every painted frame, so it records any half-drawn one.
+  await output.evaluate((log) => {
+    const frames: string[] = [];
+    (window as unknown as { terminalFrames: string[] }).terminalFrames = frames;
+    new MutationObserver(() => frames.push(log.textContent ?? "")).observe(log, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+  });
+  // Built at runtime so the typed command line cannot satisfy the checks below.
+  await run(`M=frame; printf "\\033[?2026h$M-begun"; sleep 0.25; printf " $M-finished\\033[?2026l\\n"`);
+  await expect(output).toContainText("frame-begun frame-finished");
+  const frames = await page.evaluate(
+    () => (window as unknown as { terminalFrames: string[] }).terminalFrames,
+  );
+  expect(frames.filter((frame) => frame.includes("frame-begun") && !frame.includes("frame-finished"))).toEqual([]);
+
+  await run(`M=stuck; printf "\\033[?2026h$M-output\\n"`);
+  await expect(output).toContainText("stuck-output");
+});
+
+test("back-to-back synchronized redraws still reach the screen", async ({ aiden }) => {
+  const { page } = aiden;
+  const { output, run } = await openTerminal(page);
+  // Every chunk closes one group and opens the next, so no frame lands between groups.
+  await run(
+    `M=tick; printf "\\033[?2026h"; for i in $(seq 1 40); do sleep 0.05; printf "$M-$i\\n\\033[?2026l\\033[?2026h"; done`,
+  );
+  await expect(output).toContainText("tick-3", { timeout: 1_900 });
+});
+
+test("a hidden terminal keeps its output and shows it when revealed", async ({ aiden }) => {
+  const { page } = aiden;
+  const { drawer, output, run } = await openTerminal(page);
+  await run(`M=caught; sleep 0.8; echo "$M-up"`);
+  await drawer.getByRole("button", { name: "Hide terminal" }).click();
+  await expect(drawer).toBeHidden();
+  await page.waitForTimeout(1_200);
+  await page.getByRole("button", { name: "Show terminal", exact: true }).click();
+  await expect(output).toContainText("caught-up");
+});
+
+test("scrollback keys move through history without reaching the shell", async ({ aiden }) => {
+  const { page } = aiden;
+  const { output, run } = await openTerminal(page);
+  // The echoed command line already holds "300", so wait for a line only the command's output prints before paging:
+  // with no scrollback yet there is nothing to page through. The sleep keeps the prompt from printing afterwards.
+  await run(`M=lines; seq 1 300; echo "$M-done"; sleep 60`);
+  await expect(output).toContainText("lines-done");
+  await page.keyboard.press("Shift+PageUp");
+  await expect(output).not.toContainText(/\b300\b/u);
+  await page.keyboard.press("Shift+PageDown");
+  await expect(output).toContainText(/\b300\b/u);
+  const jump = process.platform === "darwin" ? "Meta" : "Control";
+  await page.keyboard.press(`${jump}+Shift+Home`);
+  await expect(output).toContainText("seq 1 300");
+  await page.keyboard.press(`${jump}+Shift+End`);
+  await expect(output).toContainText(/\b300\b/u);
+});
+
+test("selected terminal output reaches the composer as an attachment", async ({ aiden }) => {
+  const { page } = aiden;
+  const { drawer, output, run } = await openTerminal(page);
+  await run(`M=build; echo "$M-failed"`);
+  await expect(output).toContainText("build-failed");
+  const action = drawer.getByRole("button", { name: "Add to chat" });
+  await expect(action).toHaveCount(0);
+
+  // The prompt can still print after the echo, and new output retires the action.
+  const attachment = page.getByText(/^Terminal 1 lines? \d+(-\d+)?\.txt$/u);
+  await expect(async () => {
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+Shift+A");
+    await action.click({ timeout: 1_000 });
+  }).toPass();
+  await expect(attachment).toBeVisible();
+  await expect(page.locator("textarea").first()).toBeFocused();
+  await expect(action).toHaveCount(0);
+
+  // The menu offers the same action, and only once there is a selection to add.
+  const canvas = drawer.locator("canvas");
+  await canvas.click({ button: "right" });
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem", { name: "Add to chat" })).toBeDisabled();
+  await menu.getByRole("menuitem", { name: "Select all" }).click();
+  await canvas.click({ button: "right" });
+  await page.getByRole("menu").getByRole("menuitem", { name: "Add to chat" }).click();
+  await expect(attachment).toHaveCount(2);
+  await expect(page.locator("textarea").first()).toBeFocused();
+});
+
+test("a terminal program that reports the mouse keeps right-click", async ({ aiden }) => {
+  const { page } = aiden;
+  const { drawer, output, run } = await openTerminal(page);
+  await run(`M=mouse; printf "\\033[?1000h$M-on\\n"`);
+  await expect(output).toContainText("mouse-on");
+  await drawer.locator("canvas").click({ button: "right" });
+  await page.waitForTimeout(200);
+  await expect(page.getByRole("menu")).toHaveCount(0);
+});
+
+test("the selection action leaves when its text moves or goes away", async ({ aiden }) => {
+  const { page } = aiden;
+  const { drawer, output, run } = await openTerminal(page);
+  const selectAll = process.platform === "darwin" ? "Meta+A" : "Control+Shift+A";
+  const action = drawer.getByRole("button", { name: "Add to chat" });
+  // New output retires the action, so the selection waits for the last line the command prints: the echoed command
+  // line never contains "lines-done", and the sleep holds back the prompt that would otherwise follow it.
+  await run(`M=lines; seq 1 300; echo "$M-done"; sleep 60`);
+  await expect(output).toContainText("lines-done");
+
+  await page.keyboard.press(selectAll);
+  await expect(action).toBeVisible();
+  await page.keyboard.press("Shift+PageUp");
+  await expect(action).toHaveCount(0);
+
+  await page.keyboard.press(selectAll);
+  await expect(action).toBeVisible();
+  await drawer.getByRole("button", { name: "Clear terminal view" }).click();
+  await expect(action).toHaveCount(0);
+});
+
+test("closing a terminal asks first only while a program is running", async ({ aiden }) => {
+  // Cua Spaces run on gVisor, whose TTYs never report a foreground process group.
+  test.skip(
+    existsSync("/proc/version") && readFileSync("/proc/version", "utf8").includes("gvisor"),
+    "gVisor has no terminal foreground process group",
+  );
+  const { page } = aiden;
+  const { drawer, run } = await openTerminal(page);
+  const tab = drawer.getByRole("button", { name: /^Terminal 1/u });
+  const closeTab = drawer.getByRole("button", { name: "Close Terminal 1" });
+  await run("sleep 60");
+  await expect(tab).toContainText("sleep");
+
+  await closeTab.click();
+  const dialog = page.getByRole("alertdialog", { name: "Close Terminal 1?" });
+  await expect(dialog).toContainText("sleep is still running");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(tab).toContainText("sleep");
+
+  await drawer.locator("canvas").click();
+  await page.keyboard.press("Control+C");
+  await expect(tab).not.toContainText("sleep");
+  await run("sleep 60");
+  await expect(tab).toContainText("sleep");
+  await closeTab.click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Close terminal" }).click();
+  await expect(tab).toHaveCount(0);
+
+  await drawer.getByRole("button", { name: "New terminal" }).first().click();
+  await expect(tab).toBeVisible();
+  await expect(drawer.locator("canvas")).toHaveCount(1);
+  // Closed at once, while its shell may still be running its startup files:
+  // nobody has typed into it, so nothing of theirs is running and it closes
+  // without a question. The restored scrollback says nothing about this shell,
+  // so nothing here waits for output.
+  await closeTab.click();
+  // An open question hides the drawer from the accessibility tree, so the tab
+  // would read as gone either way. Its close button leaving the DOM proves the
+  // terminal closed, and only then does no dialog prove there was no question.
+  await expect(drawer.locator('[aria-label="Close Terminal 1"]')).toHaveCount(0);
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+});
+
 test("context is available with the composer meter hidden and preference survives restart", async ({
   aiden,
 }) => {
@@ -330,9 +724,21 @@ test("context is available with the composer meter hidden and preference survive
   ).toHaveCount(0);
   await page.locator("[data-environment-toggle]").click();
   await page.getByRole("button", { name: "Context", exact: true }).click();
-  await expect(page.getByRole("tabpanel", { name: "Context" })).toContainText(
-    "Recorded usage",
-  );
+  const contextTab = page.getByRole("tabpanel", { name: "Context" });
+  await expect(contextTab).toContainText("Recorded usage");
+  const tileGrid = contextTab.getByRole("img", { name: /Free space/u });
+  const categoryList = contextTab.getByRole("list", {
+    name: "Context by category",
+  });
+  await expect(tileGrid).toBeVisible();
+  await expect(categoryList).toBeVisible();
+  const [gridBox, listBox] = await Promise.all([
+    tileGrid.boundingBox(),
+    categoryList.boundingBox(),
+  ]);
+  expect(gridBox).not.toBeNull();
+  expect(listBox).not.toBeNull();
+  expect(Math.abs(gridBox!.width - listBox!.width)).toBeLessThanOrEqual(2);
   page = await aiden.relaunch();
   await expect(
     page.getByRole("button", { name: /^Context usage,/ }),
@@ -456,8 +862,11 @@ test("browser creation and background selection preserve address focus while str
   await expect(tabs.first()).toBeFocused();
   await page.keyboard.press("End");
   await expect(tabs.last()).toBeFocused();
+  const tabMenu = await observeNextBrowserMenu(aiden.app);
+  const firstTitle = (await tabs.first().innerText()).trim();
   await panel.getByRole("button", { name: "Open tabs", exact: true }).click();
-  await page.getByRole("menuitem").first().click();
+  await tabMenu.waitForOpen();
+  await tabMenu.close(firstTitle);
   await expect(tabs.first()).toBeFocused();
   await address.focus();
   await page.evaluate(async (workspaceId) => {

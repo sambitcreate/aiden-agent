@@ -12,7 +12,9 @@
  *    intentionally unchanged — they point at the vendored engine docs that
  *    ship with the bundle.
  *  - telemetry: pi's install ping call sites and endpoint are stripped and
- *    its settings default turned off, wherever that code still ships.
+ *    its settings default turned off. The ping lives in interactive-mode.js,
+ *    which the bundle no longer includes (see the virtual-modules stub in
+ *    build.mjs); the patch stays as a cheap guard in case it ever returns.
  *
  * Aiden has no interactive terminal UI, so pi's startup header, logo and
  * theme defaults are not patched.
@@ -62,29 +64,20 @@ const patches = [
 	{
 		file: join(piAgentDir, "dist", "core", "system-prompt.js"),
 		replacements: [
+			// Pi 1.5 rewrote the default prompt: the identity sentence and the
+			// docs heading changed, and its other pi mentions were dropped
+			// upstream.
 			{
-				from: "You are an expert coding assistant operating inside pi, a coding agent harness.",
-				to: "You are an expert coding assistant operating inside Aiden, a coding agent harness.",
+				from: "You are a coding assistant running inside pi, a coding agent harness.",
+				to: "You are a coding assistant running inside Aiden, a coding agent harness.",
 			},
 			{
-				from: "Pi documentation (read only when the user asks about pi itself, its SDK, extensions, themes, skills, or TUI):",
+				from: "Pi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):",
 				to: "Engine documentation (read only when the user asks about Aiden's engine itself, its SDK, extensions, themes, skills, or TUI):",
 			},
 			{
 				from: "- When reading pi docs or examples, resolve",
 				to: "- When reading engine docs or examples, resolve",
-			},
-			{
-				from: "custom providers (docs/custom-provider.md), adding models (docs/models.md), pi packages (docs/packages.md)",
-				to: "custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md)",
-			},
-			{
-				from: "- When working on pi topics, read the docs and examples, and follow",
-				to: "- When working on engine topics, read the docs and examples, and follow",
-			},
-			{
-				from: "- Always read pi .md files completely",
-				to: "- Always read documentation .md files completely",
 			},
 		],
 	},
@@ -104,15 +97,13 @@ const patches = [
 let applied = 0;
 for (const patch of patches) {
 	let contents = readFileSync(patch.file, "utf-8");
-	for (const { from, to, appliedMarker } of patch.replacements) {
+	for (const { from, to } of patch.replacements) {
 		if (contents.includes(from)) {
 			contents = contents.replaceAll(from, to);
 			applied += 1;
-		} else if (contents.includes(appliedMarker ?? to)) {
+		} else if (contents.includes(to)) {
 			// Already applied on a previous build (npm operations restore the
 			// pristine dist, so this is the common re-run path, not an error).
-			// appliedMarker covers replacements whose `to` text itself changes
-			// between patch revisions (e.g. the banner rows).
 			applied += 1;
 		} else {
 			throw new Error(

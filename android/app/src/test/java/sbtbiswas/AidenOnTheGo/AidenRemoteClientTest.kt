@@ -13,6 +13,9 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -33,9 +36,13 @@ import org.junit.Test
 import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.diagnostics.*
 import sbtbiswas.AidenOnTheGo.features.chat.AidenChatForkErrors
+import sbtbiswas.AidenOnTheGo.features.remote.aidenProgressCapabilitiesToRequest
+import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestStreamSnapshotReasons
+import sbtbiswas.AidenOnTheGo.features.remote.aidenShouldRequestStreamSnapshotReasons
 import sbtbiswas.AidenOnTheGo.networking.AidenHostQuery
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteRunEvent
+import sbtbiswas.AidenOnTheGo.networking.AidenSSEParser
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteContractException
@@ -58,7 +65,7 @@ class AidenRemoteClientTest {
         val endpoint = "https://desktop.test/api/aiden/v1"
         val expires = Instant.now().plusSeconds(120).truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
         val payload = AidenPairingPayload(bootstrap = AidenPairingBootstrap(instanceId = "desktop", endpoint = endpoint,
-            serverSpkiSha256 = "sha256/" + "A".repeat(43) + "=", secret = "S".repeat(32), expiresAt = expires), trust = AidenPairingTrust("system"))
+            serverSpkiSha256 = "sha256/" + "A".repeat(43) + "=", secret = "S".repeat(42) + "A", expiresAt = expires), trust = AidenPairingTrust("system"))
         val code = "0123456789ABCDEFGHJK"
         val sessionId = "pairing_" + "P".repeat(32)
         val salt = ByteArray(32) { it.toByte() }
@@ -70,12 +77,14 @@ class AidenRemoteClientTest {
         val key = mac.doFinal(("aiden-manual-pairing-v1\n$sessionId").toByteArray() + byteArrayOf(1))
         val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"), javax.crypto.spec.GCMParameterSpec(128, nonce))
-        cipher.updateAAD("aiden-manual-pairing-v1\n$sessionId\n$expires".toByteArray())
+        // The desktop writes millisecond timestamps (`toISOString`), and the AAD binds that text.
+        val wireExpires = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(java.time.ZoneOffset.UTC).format(expires)
+        cipher.updateAAD("aiden-manual-pairing-v1\n$sessionId\n$wireExpires".toByteArray())
         val encrypted = cipher.doFinal(Json.encodeToString(payload).toByteArray())
         fun b64(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
         val sealed = AidenManualPairingBootstrap(sessionId = sessionId, expiresAt = expires, salt = b64(salt), nonce = b64(nonce),
             ciphertext = b64(encrypted.dropLast(16).toByteArray()), tag = b64(encrypted.takeLast(16).toByteArray()))
-        val exchange = AidenPairingExchange(instanceId = "desktop", deviceId = "phone", credential = "credential", capabilities = emptyList(), endpoint = endpoint, serverSpkiSha256 = payload.bootstrap.serverSpkiSha256)
+        val exchange = AidenPairingExchange(instanceId = "desktop", deviceId = "phone", credential = "C".repeat(42) + "A", capabilities = emptyList(), endpoint = endpoint, serverSpkiSha256 = payload.bootstrap.serverSpkiSha256)
         for (manual in listOf(false, true)) for (oldHost in listOf(false, true)) {
             val requests = mutableListOf<Pair<String, String>>()
             val transport = OkHttpClient.Builder().addInterceptor { chain ->
@@ -1608,4 +1617,266 @@ class AidenRemoteClientTest {
         assertNull(server.takeRequest(100, TimeUnit.MILLISECONDS))
     }
 
+    @Test
+    fun streamSnapshotReasonsDecodeSharedFixtureRejectInvalidReasonsAndNegotiateSolo() = runBlocking {
+        val fixture = contractFixture()
+        assertEquals(72, fixture.getValue("contractRevision").jsonPrimitive.int)
+        val section = fixture.getValue("streamRecovery").jsonObject
+        assertEquals("stream:snapshot-reasons", section.getValue("capability").jsonPrimitive.content)
+
+        val gapEvents = section.getValue("gapEvents").jsonArray.map {
+            AidenSSEParser.decodeStreamEvent(it.toString().toByteArray())
+        }
+        assertEquals(listOf(4097, 4098, 4099), gapEvents.map { it.sequence })
+        assertEquals(AidenRemoteEventType.SNAPSHOT, gapEvents[0].type)
+        assertEquals("gap", gapEvents[0].payload?.reason)
+        assertEquals(4098L, gapEvents[0].payload?.nextSequence)
+        assertEquals(AidenRemoteEventType.DONE, gapEvents[2].type)
+
+        val legacy = section.getValue("legacyGapSnapshot").jsonObject
+        val decodedLegacy = AidenSSEParser.decodeStreamEvent(legacy.toString().toByteArray())
+        assertEquals(AidenRemoteEventType.SNAPSHOT, decodedLegacy.type)
+        assertNull(decodedLegacy.payload?.reason)
+        assertEquals(4098L, decodedLegacy.payload?.nextSequence)
+
+        val resetEvents = section.getValue("resetEvents").jsonArray.map {
+            AidenSSEParser.decodeStreamEvent(it.toString().toByteArray())
+        }
+        assertEquals("reset", resetEvents[1].payload?.reason)
+        assertEquals(3L, resetEvents[1].payload?.nextSequence)
+
+        for (badReason in listOf(JsonPrimitive(""), JsonPrimitive("other"), JsonPrimitive(1), JsonPrimitive(true))) {
+            val badPayload = kotlinx.serialization.json.JsonObject(
+                section.getValue("gapEvents").jsonArray[0].jsonObject.getValue("payload").jsonObject + ("reason" to badReason)
+            )
+            val badEvent = kotlinx.serialization.json.JsonObject(
+                section.getValue("gapEvents").jsonArray[0].jsonObject + ("payload" to badPayload)
+            )
+            assertThrows(AidenRemoteContractException::class.java) {
+                AidenSSEParser.decodeStreamEvent(badEvent.toString().toByteArray())
+            }
+        }
+        val extraKeyPayload = kotlinx.serialization.json.JsonObject(
+            section.getValue("gapEvents").jsonArray[0].jsonObject.getValue("payload").jsonObject + ("extra" to JsonPrimitive(true))
+        )
+        val extraKeyEvent = kotlinx.serialization.json.JsonObject(
+            section.getValue("gapEvents").jsonArray[0].jsonObject + ("payload" to extraKeyPayload)
+        )
+        assertThrows(AidenRemoteContractException::class.java) {
+            AidenSSEParser.decodeStreamEvent(extraKeyEvent.toString().toByteArray())
+        }
+
+        // Solo capability negotiation for stream:snapshot-reasons
+        val base = listOf(AidenRemoteCapability.SERVER_READ, AidenRemoteCapability.CHAT_READ)
+        val withReason = base + AidenRemoteCapability.STREAM_SNAPSHOT_REASONS
+        fun mac(caps: List<AidenRemoteCapability>, offers: List<AidenRemoteCapability>) =
+            AidenServer(instanceId = "inst_65", name = "Mac", capabilities = caps, serverCapabilities = (caps + offers).distinct())
+        fun installation(held: List<AidenRemoteCapability>) = AidenInstallation(
+            instanceId = "inst_65", deviceId = "dev_65", name = "Mac",
+            endpoint = "https://aiden.test/api/aiden/v1", serverSpkiSha256 = "sha256/test",
+            deviceCapabilities = held, serverCapabilities = held, createdAt = Instant.parse("2026-11-18T12:00:00Z")
+        )
+        val offering = mac(base, listOf(AidenRemoteCapability.STREAM_SNAPSHOT_REASONS))
+        assertTrue(aidenShouldRequestStreamSnapshotReasons(offering, installation(base)))
+        assertFalse(aidenProgressCapabilitiesToRequest(offering, installation(base)).contains(AidenRemoteCapability.STREAM_SNAPSHOT_REASONS))
+        assertFalse(aidenShouldRequestStreamSnapshotReasons(mac(base, emptyList()), installation(base)))
+        assertFalse(aidenShouldRequestStreamSnapshotReasons(mac(withReason, listOf(AidenRemoteCapability.STREAM_SNAPSHOT_REASONS)), installation(withReason)))
+
+        val listed = JsonArray(withReason.map { JsonPrimitive(it.rawValue) })
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"capabilities":$listed}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"protocolVersion":1,"instanceId":"inst_65","name":"Mac","appVersion":"1.0.0","connectionMode":"lan","serverTime":"2026-11-18T12:00:00.000Z","capabilities":$listed,"serverCapabilities":$listed}"""
+        ))
+        val granted = requireNotNull(aidenRequestStreamSnapshotReasons(client, offering, installation(base)))
+        val ask = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("/api/aiden/v1/device/capabilities", ask.path)
+        assertEquals(
+            listOf("stream:snapshot-reasons"),
+            Json.parseToJsonElement(ask.body.readUtf8()).jsonObject.getValue("accepts").jsonArray.map { it.jsonPrimitive.content }
+        )
+        assertEquals(withReason, granted.granted)
+
+        server.enqueue(MockResponse().setResponseCode(400).setBody(
+            """{"error":{"code":"invalid_request","message":"Unknown capability.","requestId":"req_65","retryable":false}}"""
+        ))
+        assertNull(aidenRequestStreamSnapshotReasons(client, offering, installation(base)))
+    }
+
+    private fun agentSliderFixture(): AidenAgentSliderFixture =
+        Json { ignoreUnknownKeys = true }.decodeFromJsonElement(contractFixture().getValue("agentSlider"))
+
+    @Test
+    fun agentSliderModelsTurnAndChatDecodeTheSharedFixtureThroughTheClient() = runBlocking {
+        val fixture = agentSliderFixture()
+        assertEquals(AidenRemoteCapability.CHAT_AGENT_SLIDER, fixture.capability)
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody(fixture.models.toString()))
+        val catalog = client.modelCatalog()
+        assertEquals("/api/aiden/v1/models", server.takeRequest().path)
+        assertEquals("provider_fixture", catalog.defaults["providerId"])
+        assertEquals("model_fixture", catalog.defaults["modelId"])
+        assertEquals("high", catalog.defaults["thinkingLevel"])
+        val slider = requireNotNull(catalog.agentSlider)
+        assertEquals(6, slider.stops.size)
+        assertEquals("stop_1b2c3d4e", slider.homeStopId)
+        assertEquals("Balanced", slider.homeStop.label)
+        assertEquals(listOf("Instant", "Balanced", "Deep", "Elsewhere", "Agent", "Choose a model"), slider.stops.map { it.label })
+        assertEquals("Fixture Provider", slider.stops[2].providerLabel)
+        assertEquals("Fixture Model", slider.stops[2].modelLabel)
+
+        val elsewhere = slider.stops[3]
+        assertEquals(AidenAgentSliderAvailability.NOT_SIGNED_IN, elsewhere.availability)
+        assertEquals("Other Provider", elsewhere.providerLabel)
+        assertEquals("Other Model", elsewhere.modelLabel)
+        assertNull("a stop that can't run here names no ids", elsewhere.modelId)
+        assertNull(elsewhere.thinkingLevel)
+        assertNull("a stop that can't run here sends nothing", elsewhere.turnSelection)
+        val agent = slider.stops[4]
+        assertEquals(AidenAgentSliderAvailability.COMPUTER_ONLY, agent.availability)
+        assertNull(agent.providerLabel)
+        assertNull(agent.turnSelection)
+        val unassigned = slider.stops[5]
+        assertEquals(AidenAgentSliderAvailability.UNASSIGNED, unassigned.availability)
+        assertNull(unassigned.modelId)
+        assertNull(unassigned.turnSelection)
+        assertNull("the quick stop has no level of its own", slider.stops[0].thinkingLevel)
+
+        // The fixture's turn is exactly one ready stop's selection.
+        val request = fixture.turnRequest
+        val sent = AidenChatModelSelection(request.providerId, request.modelId, request.thinkingLevel)
+        assertEquals(listOf("stop_2c3d4e5f"), slider.stops.filter { it.turnSelection == sent }.map { it.id })
+
+        // The phone sends that turn as the fixture spells it, level included. It doesn't hold
+        // `chat:agent-slider`, so it never asks the host to save the selection.
+        val message = Json.parseToJsonElement(fixture.chat.getValue("messages").jsonArray[0].toString())
+        server.enqueue(MockResponse().setResponseCode(202).setBody(
+            """{"turnId":"turn_slider_01","streamId":"stream_slider_01","status":"running","message":$message}"""
+        ))
+        val chatId = fixture.chat.getValue("id").jsonPrimitive.content
+        client.startTurn(chatId, request)
+        val turn = server.takeRequest()
+        assertEquals("/api/aiden/v1/chats/$chatId/turns", turn.path)
+        assertEquals(
+            kotlinx.serialization.json.JsonObject(
+                contractFixture().getValue("agentSlider").jsonObject.getValue("turnRequest").jsonObject - "saveSelection"
+            ),
+            Json.parseToJsonElement(turn.body.readUtf8())
+        )
+
+        // The chat afterwards carries the stop's level as its own.
+        server.enqueue(MockResponse().setResponseCode(200).setBody(fixture.chat.toString()))
+        val chat = client.chat(chatId)
+        assertEquals("high", chat.thinkingLevel)
+        assertEquals(sent, AidenChatModelSelection(chat.providerId, chat.modelId, chat.thinkingLevel))
+
+        // A messages page carries the same level in its revision-23 metadata.
+        val window = kotlinx.serialization.json.JsonObject(
+            fixture.chat.filterKeys { it != "id" } +
+                ("chatId" to JsonPrimitive(chatId)) + ("hasOlder" to JsonPrimitive(false))
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody(window.toString()))
+        assertEquals("high", client.messagesWindow(chatId).chat()?.thinkingLevel)
+    }
+
+    @Test
+    fun aStopOfUnknownAvailabilityOrLevelCantBeChosenAndTheRestOfTheSliderStays() = runBlocking {
+        val models = agentSliderFixture().models
+        val slider = models.getValue("agentSlider").jsonObject
+        val stops = slider.getValue("stops").jsonArray.mapIndexed { index, stop ->
+            when (index) {
+                // A level a later host adds: the stop keeps its id and label but can't be chosen.
+                0 -> kotlinx.serialization.json.JsonObject(stop.jsonObject + ("thinkingLevel" to JsonPrimitive("turbo")))
+                // An availability a later host adds.
+                3 -> kotlinx.serialization.json.JsonObject(stop.jsonObject + ("availability" to JsonPrimitive("queued-elsewhere")))
+                else -> stop
+            }
+        }
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            kotlinx.serialization.json.JsonObject(
+                models + ("agentSlider" to kotlinx.serialization.json.JsonObject(slider + ("stops" to JsonArray(stops))))
+            ).toString()
+        ))
+        val decoded = requireNotNull(client.modelCatalog().agentSlider)
+        assertEquals(6, decoded.stops.size)
+        val turbo = decoded.stops[0]
+        assertEquals("stop_0a1b2c3d", turbo.id)
+        assertEquals("Instant", turbo.label)
+        assertEquals(AidenAgentSliderAvailability.UNKNOWN, turbo.availability)
+        assertNull("an unknown level is dropped", turbo.thinkingLevel)
+        assertNull(turbo.turnSelection)
+        assertEquals(AidenAgentSliderAvailability.UNKNOWN, decoded.stops[3].availability)
+        assertNull(decoded.stops[3].turnSelection)
+        assertEquals(listOf("stop_1b2c3d4e", "stop_2c3d4e5f"), decoded.stops.filter { it.isReady }.map { it.id })
+    }
+
+    @Test
+    fun agentSliderIsNullFromAnOlderHostOrABrokenSliderAndTheModelListSurvives() = runBlocking {
+        val models = agentSliderFixture().models
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            kotlinx.serialization.json.JsonObject(models - "agentSlider").toString()
+        ))
+        val older = client.modelCatalog()
+        assertNull(older.agentSlider)
+        assertEquals(listOf("model_fixture_quick", "model_fixture"), older.providers.single().models.map { it.id })
+
+        val slider = models.getValue("agentSlider").jsonObject
+        val broken = listOf(
+            slider + ("homeStopId" to JsonPrimitive("stop_missing")),
+            slider + ("stops" to JsonArray(slider.getValue("stops").jsonArray.take(2))),
+            slider + ("stops" to JsonArray(slider.getValue("stops").jsonArray.mapIndexed { index, stop ->
+                // An assigned stop that claims to be unassigned breaks the contract.
+                if (index == 0) kotlinx.serialization.json.JsonObject(stop.jsonObject + ("availability" to JsonPrimitive("unassigned"))) else stop
+            })),
+            slider + ("stops" to JsonArray(slider.getValue("stops").jsonArray.mapIndexed { index, stop ->
+                // A stop that can't run here never names ids.
+                if (index == 4) kotlinx.serialization.json.JsonObject(
+                    stop.jsonObject + ("providerId" to JsonPrimitive("provider_fixture")) + ("modelId" to JsonPrimitive("model_fixture"))
+                ) else stop
+            })),
+            slider + ("stops" to JsonArray(slider.getValue("stops").jsonArray.mapIndexed { index, stop ->
+                if (index == 2) kotlinx.serialization.json.JsonObject(stop.jsonObject + ("modelLabel" to JsonPrimitive(""))) else stop
+            }))
+        )
+        for (bad in broken) {
+            server.enqueue(MockResponse().setResponseCode(200).setBody(
+                kotlinx.serialization.json.JsonObject(models + ("agentSlider" to kotlinx.serialization.json.JsonObject(bad))).toString()
+            ))
+            val catalog = client.modelCatalog()
+            assertNull(catalog.agentSlider)
+            assertEquals(2, catalog.providers.single().models.size)
+        }
+    }
+
+    @Test
+    fun aChatsOwnThinkingLevelNeedsItsModelAndOlderChatsStillRead() = runBlocking {
+        val chat = agentSliderFixture().chat
+        val withoutModel = kotlinx.serialization.json.JsonObject(chat - "providerId" - "modelId")
+        server.enqueue(MockResponse().setResponseCode(200).setBody(withoutModel.toString()))
+        val failure = runCatching { client.chat(chat.getValue("id").jsonPrimitive.content) }.exceptionOrNull()
+        assertTrue("a level without its model fails closed, got $failure", failure is AidenRemoteContractException)
+
+        val older = kotlinx.serialization.json.JsonObject(chat - "thinkingLevel")
+        server.enqueue(MockResponse().setResponseCode(200).setBody(older.toString()))
+        val decoded = client.chat(chat.getValue("id").jsonPrimitive.content)
+        assertNull(decoded.thinkingLevel)
+        assertEquals("model_fixture", decoded.modelId)
+    }
+
+    @Test
+    fun agentSliderCapabilityIsNotAskedForEvenFromAMacThatOffersIt() {
+        val base = listOf(AidenRemoteCapability.SERVER_READ, AidenRemoteCapability.CHAT_READ, AidenRemoteCapability.CHAT_WRITE)
+        val offering = AidenServer(
+            instanceId = "inst_66", name = "Mac", capabilities = base,
+            serverCapabilities = base + AidenRemoteCapability.CHAT_AGENT_SLIDER
+        )
+        val installation = AidenInstallation(
+            instanceId = "inst_66", deviceId = "dev_66", name = "Mac",
+            endpoint = "https://aiden.test/api/aiden/v1", serverSpkiSha256 = "sha256/test",
+            deviceCapabilities = base, serverCapabilities = base, createdAt = Instant.parse("2026-11-24T12:00:00Z")
+        )
+        // Android turns don't carry the chat's own level yet, so saving them would move the chat
+        // off the stop chosen on the computer.
+        assertFalse(aidenProgressCapabilitiesToRequest(offering, installation).contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
+        assertFalse(AidenRemoteCapability.NEGOTIABLE.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
+    }
 }

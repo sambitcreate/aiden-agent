@@ -1,4 +1,3 @@
-import { AppControlsPanel } from "./app-controls-panel";
 // Renders the transcript: persisted messages + the in-progress streaming reply.
 
 import * as React from "react";
@@ -11,9 +10,11 @@ import { latestWorkDetailsStart } from "../lib/work-details";
 import type { WorkDetailsMode } from "../shared/appearance";
 import { EventPresence } from "./event-presence";
 import { SafeMessageBubble } from "./message-bubble";
+import { DraftWorktreeSendStatus } from "./draft-worktree-send-view";
+import type { ActiveWorktreeSend } from "../lib/draft-worktree-send";
 import { AgentNoticeCard } from "./agent-notice-card";
 import type { ReadAloudActionProps } from "./read-aloud-button";
-import { MessageForkContextMenu, type MessageForkAction } from "./fork-message-button";
+import { ForkDisabledReasonContext, MessageForkContextMenu, type MessageForkAction } from "./fork-message-button";
 import { MessageActions } from "./message-actions";
 import type { ChatForkPosition } from "../shared/chat-copy-contract";
 import { forkSummaryRows } from "../lib/chat-copy-view";
@@ -32,18 +33,20 @@ import {
   isExtractionStep,
   isRecordingStep,
   isQuestionnaireStep,
-  clampLiveTimelineToContent,
+  liveAssistantPresentationRows,
 } from "../lib/assistant-message-presentation";
 import { AskUserQuestionRecap } from "./ask-user-question-recap";
 import { WebExtractRecap } from "./web-extract-recap";
 import { BrowserRecordingCard } from "./browser-recording-card";
 import { reasoningActivityLabel } from "../lib/agent-steps";
 import type { Attachment, ChatMessage } from "../lib/types";
+import type { GrabbedElementContextV1 } from "../shared/browser-element-grab";
 import type { ChatArtifactV1, ChatHtmlArtifactV1, HtmlArtifactLayout } from "../shared/chat-artifacts";
 import { isChatHtmlArtifact, isChatImageArtifact } from "../shared/chat-artifacts";
 import { attachmentsShownWithVisuals } from "../shared/visual-snapshots";
 import { HtmlArtifactDraftFrame, HtmlArtifactFrame, type GuestPromptHandler } from "./html-artifact-frame";
-import { AidenUiBlock } from "./aiden-ui/aiden-ui-block";
+import type { AidenUiBlock } from "./aiden-ui/aiden-ui-block";
+import { useKeepVisualActions, useSendToCanvasActions } from "../lib/visual-menu-actions";
 import { AIDEN_UI_LIMITS, type ChatUiVisualV1 } from "../shared/aiden-ui/types";
 import { isWireSafeKey } from "../shared/aiden-ui/visual";
 import {
@@ -67,6 +70,7 @@ import {
 import {
   hasActiveThinkingStep,
   isToolStep,
+  type AgentStep,
   type GenerationTimeline,
 } from "../shared/generation-timeline";
 import type { SubagentRunSnapshot } from "../shared/subagent-runs";
@@ -89,6 +93,8 @@ import { pauseWhenUnseen } from "../lib/offscreen-pause";
 const EMPTY_CHAT_ARTIFACTS: readonly ChatArtifactV1[] = [];
 interface MessageListProps {
   chatId: string;
+  /** For a chat another chat started: the label under messages that chat sent ("From “Release prep”"). */
+  leadChatLabel?: string;
   messages: ChatMessage[];
   /** Text of the assistant reply currently streaming, or null when idle. */
   streamingText: string | null;
@@ -152,6 +158,16 @@ interface MessageListProps {
    * in a fork is refused (a paired Mac's chat): that prompt offers no fork.
    */
   forkBeforeFirstPrompt?: boolean;
+  /**
+   * Active first-message worktree creation state for an unsent draft. Rendered
+   * inside the same transcript container so promotion to persisted messages
+   * avoids unmounting and remounting the transcript and first user bubble.
+   */
+  draftWorktreeSend?: ActiveWorktreeSend;
+  /** Grabbed browser elements captured alongside an active worktree first send. */
+  draftWorktreeGrabbedElements?: readonly GrabbedElementContextV1[];
+  /** Compact layout for narrow floating surfaces (omits main-window dock gutter). */
+  compact?: boolean;
 }
 
 interface AssistantResponseProps {
@@ -208,12 +224,39 @@ const EMPTY_WIDE_VISUALS: ReadonlySet<string> = new Set();
  */
 const VisualFollowUpBusyContext = React.createContext(false);
 
-function FollowUpAwareHtmlArtifactFrame(props: Omit<React.ComponentProps<typeof HtmlArtifactFrame>, "followUpBusy">) {
-  return <HtmlArtifactFrame {...props} followUpBusy={React.useContext(VisualFollowUpBusyContext)} />;
+/** The `subagent` tool call that started a reply's subagents; their card stands for it. */
+function isSubagentLaunchStep(step: AgentStep): boolean {
+  return isToolStep(step) && step.toolName === "subagent";
 }
 
-function FollowUpAwareAidenUiBlock(props: Omit<React.ComponentProps<typeof AidenUiBlock>, "followUpBusy">) {
-  return <AidenUiBlock {...props} followUpBusy={React.useContext(VisualFollowUpBusyContext)} />;
+function FollowUpAwareHtmlArtifactFrame(
+  props: Omit<React.ComponentProps<typeof HtmlArtifactFrame>, "followUpBusy" | "actions">,
+) {
+  const actions = useSendToCanvasActions(props.chatId, props.artifact.mediaId);
+  return <HtmlArtifactFrame {...props} actions={actions} followUpBusy={React.useContext(VisualFollowUpBusyContext)} />;
+}
+
+const LazyAppControlsPanel = React.lazy(() =>
+  import("./app-controls-panel").then((module) => ({ default: module.AppControlsPanel })),
+);
+const LazyAidenUiBlock = React.lazy(() =>
+  import("./aiden-ui/aiden-ui-block").then((module) => ({ default: module.AidenUiBlock })),
+);
+
+function FollowUpAwareAidenUiBlock({
+  messageId,
+  ...props
+}: Omit<React.ComponentProps<typeof AidenUiBlock>, "followUpBusy" | "actions"> & {
+  /** The settled reply it belongs to; a visual still streaming has none and cannot be kept yet. */
+  messageId?: string;
+}) {
+  const actions = useKeepVisualActions(props.draft ? undefined : messageId, props.visual.id);
+  const followUpBusy = React.useContext(VisualFollowUpBusyContext);
+  return (
+    <React.Suspense fallback={null}>
+      <LazyAidenUiBlock {...props} actions={actions} followUpBusy={followUpBusy} />
+    </React.Suspense>
+  );
 }
 
 type RenderVisual = (
@@ -257,11 +300,9 @@ function AssistantResponse({
         : (attachments ?? []),
     [attachments, imageGeneration.hiddenAttachmentIds],
   );
-  const rows = assistantPresentationRows(
-    content,
-    streaming ? clampLiveTimelineToContent(timeline, content.length) : timeline,
-    reasoning ?? "",
-  );
+  const rows = streaming
+    ? liveAssistantPresentationRows(content, timeline, reasoning ?? "")
+    : assistantPresentationRows(content, timeline, reasoning ?? "");
   // Images and generate_image placeholders sit at their producing call's row.
   const imageSlots = imageGenerationRowSlots(
     timeline ? rows : null,
@@ -329,7 +370,9 @@ function AssistantResponse({
     const activityTimeline = timeline
       ? activityTimelineFragment(
           timeline,
-          timeline.steps.filter((step) => isToolStep(step) && !isQuestionnaireStep(step)),
+          timeline.steps.filter(
+            (step) => isToolStep(step) && !isQuestionnaireStep(step) && !(subagentChips && isSubagentLaunchStep(step)),
+          ),
         )
       : null;
     // Same slots as the chronological layout below, with the prose keyed like
@@ -386,9 +429,7 @@ function AssistantResponse({
     if (row.kind === "text") lastTextIndex = index;
   });
   const subagentActivityKey = rows.find(
-    (row) =>
-      row.kind === "activity" &&
-      row.steps.some((step) => isToolStep(step) && step.toolName === "subagent"),
+    (row) => row.kind === "activity" && row.steps.some(isSubagentLaunchStep),
   )?.key;
 
   return (
@@ -420,7 +461,11 @@ function AssistantResponse({
           return (
             <React.Fragment key={row.key}>
               <ActivityFeed
-                timeline={activityTimelineFragment(timeline, row.steps)}
+                // The subagent card stands for its launch call, so the call is not listed again here.
+                timeline={activityTimelineFragment(
+                  timeline,
+                  subagentChips ? row.steps.filter((step) => !isSubagentLaunchStep(step)) : row.steps,
+                )}
                 animate={streaming}
                 mode={workDetails}
                 retainDetails={retainWorkDetails || (streaming && !streamComplete)}
@@ -476,6 +521,8 @@ function settledTurnFooter(message: ChatMessage): React.ReactNode {
 
 interface SettledMessageRowProps {
   imageScope: string;
+  /** "From “<lead>”" for messages the chat that started this one sent. */
+  leadChatLabel?: string;
   workDetails?: WorkDetailsMode;
   retainWorkDetails?: boolean;
   chatId: string;
@@ -494,8 +541,6 @@ interface SettledMessageRowProps {
   onOpenSubagent: (runId: string, trigger: HTMLButtonElement) => void;
   /** Stable across renders so settled rows stay memoized. */
   onFork?: (messageId: string, position: ChatForkPosition) => void;
-  /** Settled user prompts with an earlier prompt can be edited in a fork. */
-  forkDisabledReason?: string | null;
   /** Stable like `onFork`; present when a fork from this row can summarize what followed. */
   onForkWithSummary?: (messageId: string, position: ChatForkPosition) => void;
   /** HTML visuals this row currently owns (live copies win during handoff). */
@@ -508,6 +553,12 @@ interface SettledMessageRowProps {
   renderSettledUiVisual?: (visual: ChatUiVisualV1, message: ChatMessage) => React.ReactNode;
   /** False for a chat stored on a paired host: Save and Copy read this Mac's chats. */
   storedImageActions?: boolean;
+  /**
+   * Keep `<MessageForkContextMenu>` mounted even before `onFork` is enabled,
+   * so a draft prompt row settles into `messages[0]` without remounting its
+   * bubble and attachments.
+   */
+  keepForkWrapper?: boolean;
 }
 
 /**
@@ -516,6 +567,7 @@ interface SettledMessageRowProps {
  */
 const SettledMessageRow = React.memo(function SettledMessageRow({
   imageScope,
+  leadChatLabel,
   workDetails,
   retainWorkDetails,
   chatId,
@@ -527,13 +579,13 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
   subagentsEnabled,
   onOpenSubagent,
   onFork,
-  forkDisabledReason,
   onForkWithSummary,
   visuals,
   renderVisual,
   uiVisuals,
   renderSettledUiVisual,
   storedImageActions = true,
+  keepForkWrapper = false,
 }: SettledMessageRowProps) {
   const placements = message?.htmlArtifactPlacements;
   const visualPlacements = React.useMemo(
@@ -558,9 +610,8 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
       ...(onForkWithSummary
         ? { onForkWithSummary: () => onForkWithSummary(message.id, position) }
         : {}),
-      disabledReason: forkDisabledReason,
     };
-  }, [forkDisabledReason, message, onFork, onForkWithSummary]);
+  }, [message, onFork, onForkWithSummary]);
   const assistant = Boolean(live) || message?.role === "assistant";
   const imageActions = React.useMemo(
     () => (storedImageActions ? { chatId } : undefined),
@@ -579,7 +630,12 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
     [messageAttachments, messageTimeline, storedImagePlacements],
   );
   const contained =
-    deferOffscreenLayout && !visuals?.length && !uiVisuals?.length && !message?.attachments?.length && !message?.appPanels?.length;
+    deferOffscreenLayout &&
+    !visuals?.length &&
+    !uiVisuals?.length &&
+    !message?.attachments?.length &&
+    !message?.grabbedElements?.length &&
+    !message?.appPanels?.length;
   const row = (
     // Hovering anywhere on a reply reveals the action row at its end.
     <div
@@ -617,7 +673,13 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
             uiVisuals={uiVisuals}
             renderUiVisual={renderSettledUiVisual ? renderUiVisual : undefined}
           />
-          {message.appPanels?.map((panel) => <AppControlsPanel key={panel.id} panel={panel} chatId={chatId} />)}
+          {message.appPanels && message.appPanels.length > 0 ? (
+            <React.Suspense fallback={null}>
+              {message.appPanels.map((panel) => (
+                <LazyAppControlsPanel key={panel.id} panel={panel} chatId={chatId} />
+              ))}
+            </React.Suspense>
+          ) : null}
           {message.providerFailure ? (
             <ProviderFailureCallout failure={message.providerFailure} actions={failureActions} />
           ) : null}
@@ -631,8 +693,10 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
             role={message.role}
             content={message.content}
             attachments={message.attachments}
+            grabbedElements={message.grabbedElements}
             skill={message.skill}
             inputSource={message.inputSource}
+            {...(message.role === "user" && message.fromLeadChat && leadChatLabel ? { fromLeadChat: leadChatLabel } : {})}
             fork={fork}
           />
           {message.role === "user" && message.hookBlocked ? <HookBlockedMark reason={message.hookBlocked.reason} /> : null}
@@ -640,8 +704,9 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
       )}
     </div>
   );
-  // A reply keeps its wrapper before it can fork, so settling does not remount it.
-  if (!fork && !assistant) return row;
+  // A reply (and a pending draft prompt that will settle with fork enabled)
+  // keeps its wrapper before it can fork, so settling does not remount it.
+  if (!fork && !assistant && !keepForkWrapper) return row;
   return (
     <MessageForkContextMenu action={fork} kind={assistant ? "fork" : "edit"}>
       {row}
@@ -800,6 +865,7 @@ function transcriptRowKey(message: ChatMessage, previous: ChatMessage | undefine
 
 export function MessageList({
   chatId,
+  leadChatLabel,
   messages,
   streamingText,
   replayedTextLength,
@@ -832,6 +898,9 @@ export function MessageList({
   forkSummary,
   forkBeforeFirstPrompt = true,
   storedImageActions = true,
+  draftWorktreeSend,
+  draftWorktreeGrabbedElements,
+  compact = false,
 }: MessageListProps) {
   const workDetails = useAppearancePreference("workDetails");
   const collapseTiming = useAppearancePreference("workDetailsCollapseTiming");
@@ -857,6 +926,7 @@ export function MessageList({
   const settledReplyKeysRef = React.useRef<ReadonlySet<string>>(new Set());
   const liveKeyRef = React.useRef<{ base: string; key: string } | null>(null);
   const handedOffKeysRef = React.useRef(new Map<string, string>());
+  const draftPromptKeyActiveRef = React.useRef(false);
   const liveRunRef = React.useRef<{ promptId: string; handoffId: string | null } | null>(null);
   const chipFocusCaptureRef = React.useRef<SubagentChipFocusCapture | null>(null);
   const persistedAttachmentIds = React.useMemo(() => {
@@ -983,6 +1053,7 @@ export function MessageList({
       <FollowUpAwareAidenUiBlock
         key={`ui:${visual.id}`}
         visual={visual}
+        messageId={message.id}
         attachments={message.attachments}
         onAction={(action) => {
           if (action.kind === "send") stableVisualPrompt(action.text, visual.id);
@@ -1080,6 +1151,19 @@ export function MessageList({
     : undefined;
   const promptMessageForLiveRow =
     startedFrom ?? (settlingIndex >= 0 ? messages[settlingIndex - 1] : messages[messages.length - 1]);
+  const showDraftWorktreeSend =
+    messages.length === 0 && streamingText === null && Boolean(draftWorktreeSend);
+  if (showDraftWorktreeSend) {
+    draftPromptKeyActiveRef.current = true;
+  } else if (draftPromptKeyActiveRef.current && messages.length > 0 && messages[0]?.role === "user") {
+    // Hand the draft prompt's key to the persisted first user message so the
+    // transcript settles in place without remounting the user's bubble.
+    handedOffKeysRef.current.set(messages[0].id, "draft-prompt");
+    draftPromptKeyActiveRef.current = false;
+  } else if (!draftWorktreeSend) {
+    draftPromptKeyActiveRef.current = false;
+  }
+
   // Every saved row's key is settled before the live row picks its own, so the
   // two never collide in one render.
   const settledRowKeys = new Map<string, string>();
@@ -1157,6 +1241,35 @@ export function MessageList({
     />
   ) : null;
 
+  if (showDraftWorktreeSend && draftWorktreeSend) {
+    const pendingMessage: ChatMessage = {
+      id: "draft-prompt",
+      role: "user",
+      content: draftWorktreeSend.text,
+      attachments: draftWorktreeSend.attachments.length > 0 ? [...draftWorktreeSend.attachments] : undefined,
+      ...(draftWorktreeGrabbedElements?.length
+        ? { grabbedElements: [...draftWorktreeGrabbedElements] }
+        : {}),
+      ...(draftWorktreeSend.inputSource ? { inputSource: draftWorktreeSend.inputSource } : {}),
+      createdAt: 0,
+    };
+    transcriptRows.push(
+      <SettledMessageRow
+        key="draft-prompt"
+        imageScope={`${chatId}:draft-prompt`}
+        workDetails={workDetails}
+        retainWorkDetails={false}
+        chatId={chatId}
+        deferOffscreenLayout={false}
+        message={pendingMessage}
+        subagentsEnabled={false}
+        onOpenSubagent={onOpenSubagent}
+        storedImageActions={storedImageActions}
+        keepForkWrapper={forkEnabled && forkBeforeFirstPrompt}
+      />,
+    );
+  }
+
   for (const [messageIndex, message] of messages.entries()) {
     if (message.id === settlingMessageId) {
       transcriptRows.push(liveRow);
@@ -1166,6 +1279,7 @@ export function MessageList({
       <SettledMessageRow
         key={settledRowKeys.get(message.id)}
         imageScope={`${chatId}:${settledRowKeys.get(message.id)}`}
+        leadChatLabel={leadChatLabel}
         workDetails={workDetails}
         retainWorkDetails={collapseTiming === "next-input" && messageIndex >= latestExchangeStart}
         chatId={chatId}
@@ -1176,7 +1290,6 @@ export function MessageList({
         subagentsEnabled={subagentsEnabled}
         onOpenSubagent={onOpenSubagent}
         onFork={forkEnabled && message.id !== unforkablePromptId ? stableOnFork : undefined}
-        forkDisabledReason={forkDisabledReason}
         onForkWithSummary={summaryRows?.has(message.id) ? stableOnForkWithSummary : undefined}
         visuals={htmlArtifactsByAnchor.get(`message:${message.id}`)}
         renderVisual={renderVisual}
@@ -1201,30 +1314,47 @@ export function MessageList({
   return (
     <MessageAttachmentPreviewProvider>
       <VisualFollowUpBusyContext.Provider value={visualFollowUpBusy}>
-        <div
-          ref={transcriptRef}
-          className="aiden-dock-inset chat-content-column flex flex-col gap-5 py-6"
-          data-subagent-chip-focus-scope="true"
-          // Chat text is data, never instructions: Aiden Live sees only how many messages there are.
-          data-live-content="chat"
-        >
-          {transcriptRows}
+        <ForkDisabledReasonContext.Provider value={forkDisabledReason}>
+          <div
+            ref={transcriptRef}
+            className={
+              compact
+                ? "flex flex-col gap-4 px-4 py-4"
+                : "aiden-dock-inset chat-content-column flex flex-col gap-5 py-6"
+            }
+            data-subagent-chip-focus-scope="true"
+            // Chat text is data, never instructions: Aiden Live sees only how many messages there are.
+            data-live-content="chat"
+            data-draft-worktree-send={showDraftWorktreeSend ? draftWorktreeSend!.view.status : undefined}
+          >
+            {transcriptRows}
 
-          <AgentActivityTransition activity={agentActivity} onRetryUsageLimit={onRetryUsageLimit} />
+            {showDraftWorktreeSend && draftWorktreeSend ? (
+              <DraftWorktreeSendStatus view={draftWorktreeSend.view} onDecide={draftWorktreeSend.decide} />
+            ) : (
+              <AgentActivityTransition
+                activity={agentActivity}
+                // A reply still arriving keeps the line's place while a tool or reasoning row
+                // owns the phase, so each hand-off between steps leaves the transcript's height alone.
+                reserve={streamingText !== null}
+                onRetryUsageLimit={onRetryUsageLimit}
+              />
+            )}
 
-          <EventPresence present={Boolean(error)}>
-            {error ? (
-              <Callout color="red" role="alert" aria-atomic="true">
-                <Text variant="small-strong" color="red">
-                  Generation failed
-                </Text>
-                <Text variant="small" color="secondary" className="mt-0.5 block">
-                  {error}
-                </Text>
-              </Callout>
-            ) : null}
-          </EventPresence>
-        </div>
+            <EventPresence present={Boolean(error)}>
+              {error ? (
+                <Callout color="red" role="alert" aria-atomic="true">
+                  <Text variant="small-strong" color="red">
+                    Generation failed
+                  </Text>
+                  <Text variant="small" color="secondary" className="mt-0.5 block">
+                    {error}
+                  </Text>
+                </Callout>
+              ) : null}
+            </EventPresence>
+          </div>
+        </ForkDisabledReasonContext.Provider>
       </VisualFollowUpBusyContext.Provider>
     </MessageAttachmentPreviewProvider>
   );
@@ -1232,9 +1362,12 @@ export function MessageList({
 
 function AgentActivityTransition({
   activity,
+  reserve,
   onRetryUsageLimit,
 }: {
   activity: AgentActivity | null;
+  /** Hold the line's height while there is nothing to say. */
+  reserve: boolean;
   onRetryUsageLimit?: () => void;
 }) {
   const [current, setCurrent] = React.useState(activity);
@@ -1257,46 +1390,41 @@ function AgentActivityTransition({
     return () => window.clearTimeout(timer);
   }, [activity?.phase, activity?.label, activity?.mark, activity?.canRetryNow, current]);
 
-  if (!current) return null;
-  const retry = current.phase === "limited" && current.canRetryNow && onRetryUsageLimit;
+  if (!current && !reserve) return null;
+  const retry = current?.phase === "limited" && current.canRetryNow && onRetryUsageLimit;
+  const shimmer =
+    current?.phase === "thinking" || current?.phase === "loading" || current?.phase === "visualizing";
   return (
+    // One fixed-height slot: the label swaps on presentation timers, and a
+    // wrapping label, or a line that came and went with each step, would move
+    // the bottom edge the transcript follows.
     <div
-      role="status"
-      aria-live="polite"
-      // One fixed-height line: the label swaps on presentation timers, and a
-      // wrapping label would move the bottom edge the transcript follows.
-      className={cn(
-        "agent-activity-layer agent-event-in flex w-fit max-w-full items-center gap-2",
-        current.phase === "limited" ? "h-7" : "h-6",
-      )}
-      data-agent-activity={current.phase}
+      className={cn("flex items-center", current?.phase === "limited" ? "h-7" : "h-6")}
+      data-agent-activity-slot=""
     >
-      <AidenActivityMark mark={current.mark} size={20} className="shrink-0 text-primary" />
-      <Text
-        variant="small"
-        color="secondary"
-        title={current.label}
-        ref={
-          current.phase === "thinking" ||
-          current.phase === "loading" ||
-          current.phase === "visualizing"
-            ? pauseWhenUnseen
-            : undefined
-        }
-        className={
-          current.phase === "thinking" ||
-          current.phase === "loading" ||
-          current.phase === "visualizing"
-            ? "agent-thinking-shimmer min-w-0 truncate"
-            : "min-w-0 truncate"
-        }
-      >
-        {current.label}
-      </Text>
-      {retry ? (
-        <Button variant="transparent" size="small" className="-my-0.5 shrink-0" onClick={onRetryUsageLimit}>
-          Retry now
-        </Button>
+      {current ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="agent-activity-layer agent-event-in flex w-fit max-w-full items-center gap-2"
+          data-agent-activity={current.phase}
+        >
+          <AidenActivityMark mark={current.mark} size={20} className="shrink-0 text-primary" />
+          <Text
+            variant="small"
+            color="secondary"
+            title={current.label}
+            ref={shimmer ? pauseWhenUnseen : undefined}
+            className={shimmer ? "agent-thinking-shimmer min-w-0 truncate" : "min-w-0 truncate"}
+          >
+            {current.label}
+          </Text>
+          {retry ? (
+            <Button variant="transparent" size="small" className="-my-0.5 shrink-0" onClick={onRetryUsageLimit}>
+              Retry now
+            </Button>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

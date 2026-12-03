@@ -1,9 +1,9 @@
 /* global Buffer, process */
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, link, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, link, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -88,7 +88,7 @@ test("source read stays on an opened directory when its pathname becomes an outs
   await writeFile(path.join(source, "inside", "secret.txt"), "inside\n");
   await writeFile(path.join(outside, "secret.txt"), "outside\n");
   const args = ["copy", ...await identity(source), "inside/secret.txt",
-    ...await identity(destination), "copied.txt", "4096", "-", "source"];
+    ...await identity(destination), "copied.txt", "4096", "source"];
   const result = await runWithCheckpoints(args, async (marker) => {
     if (marker === "S") {
       await rename(path.join(source, "inside"), path.join(source, "moved"));
@@ -99,26 +99,41 @@ test("source read stays on an opened directory when its pathname becomes an outs
   assert.equal(await readFile(path.join(destination, "copied.txt"), "utf8"), "inside\n");
 });
 
-test("restore writes through its opened parent when the pathname becomes an outside symlink", async (t) => {
+test("copy writes through its opened destination parent when the pathname becomes an outside symlink", async (t) => {
   if (process.platform !== "darwin") return;
   const source = await directory(t);
   const destination = await directory(t);
   const outside = await directory(t);
   await mkdir(path.join(destination, "inside"));
-  const bytes = Buffer.from("captured\n");
-  const digest = createHash("sha256").update(bytes).digest("hex");
-  await writeFile(path.join(source, "blob"), bytes);
+  await writeFile(path.join(source, "blob"), "captured\n");
   await writeFile(path.join(outside, "file.txt"), "outside\n");
-  const args = ["restore", ...await identity(source), "blob",
-    ...await identity(destination), "inside/file.txt", String(bytes.length), digest, "384"];
-  await runWithCheckpoints(args, async (marker) => {
+  const args = ["copy", ...await identity(source), "blob",
+    ...await identity(destination), "inside/file.txt", "4096", "384"];
+  const result = await runWithCheckpoints(args, async (marker) => {
     if (marker === "D") {
       await rename(path.join(destination, "inside"), path.join(destination, "moved"));
       await symlink(outside, path.join(destination, "inside"));
     }
   });
+  assert.match(result, /^9 384 \d+ [0-9a-f]{64}\n$/u);
   assert.equal(await readFile(path.join(destination, "moved", "file.txt"), "utf8"), "captured\n");
   assert.equal(await readFile(path.join(outside, "file.txt"), "utf8"), "outside\n");
+});
+
+test("removed restore operation is rejected with invalid_input", async (t) => {
+  if (process.platform !== "darwin") return;
+  const source = await directory(t);
+  const destination = await directory(t);
+  const bytes = Buffer.from("captured\n");
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  await writeFile(path.join(source, "blob"), bytes);
+  const result = await runEditor([
+    "restore", ...await identity(source), "blob",
+    ...await identity(destination), "file.txt", String(bytes.length), digest, "384",
+  ]);
+  assert.notEqual(result.code, 0);
+  assert.equal(result.stderr.trim(), "invalid_input");
+  assert.equal((await readdir(destination)).length, 0);
 });
 
 test("directory listing stays on its held descriptor through a swap and swap-back", async (t) => {
@@ -275,9 +290,9 @@ test("editor refuses a seventeenth retained recovery before changing the source"
   assert.deepEqual((await readdir(source)).sort(), before);
 });
 
-test("transfers reject root and ancestor substitutions after path canonicalization", async (t) => {
+test("copy rejects source and destination root or ancestor substitutions after path canonicalization", async (t) => {
   if (process.platform !== "darwin") return;
-  for (const operation of ["copy", "restore"]) {
+  for (const side of ["source", "destination"]) {
     for (const replacement of ["root", "ancestor"]) {
       const base = await directory(t);
       const parent = path.join(base, "parent");
@@ -289,9 +304,9 @@ test("transfers reject root and ancestor substitutions after path canonicalizati
       // Identity paths are canonicalized before the local actor swaps them.
       const targetIdentity = await identity(target);
       const otherIdentity = await identity(other);
-      const args = operation === "copy"
-        ? [operation, ...targetIdentity, "file", ...otherIdentity, "result", "4096", "-", "384"]
-        : [operation, ...otherIdentity, "file", ...targetIdentity, "result", "8", createHash("sha256").update("original").digest("hex"), "384"];
+      const args = side === "source"
+        ? ["copy", ...targetIdentity, "file", ...otherIdentity, "result", "4096", "384"]
+        : ["copy", ...otherIdentity, "file", ...targetIdentity, "result", "4096", "384"];
       if (replacement === "root") {
         await rename(target, path.join(parent, "held"));
         await mkdir(target);
@@ -308,7 +323,7 @@ test("transfers reject root and ancestor substitutions after path canonicalizati
         child.on("close", resolve);
       });
       assert.notEqual(code, 0);
-      assert.equal(stderr.trim(), operation === "copy" ? "unsafe_source" : "unsafe_destination");
+      assert.equal(stderr.trim(), side === "source" ? "unsafe_source" : "unsafe_destination");
       assert.equal((await readdir(target)).includes("result"), false);
       assert.equal((await readdir(other)).includes("result"), false);
     }
@@ -410,4 +425,219 @@ test("private file creation uses mode 0600 and refuses an existing environment f
   const existing = await runEditor(["create-private", ...rootId, ".env", "3"], Buffer.from("new"));
   assert.notEqual(existing.code, 0);
   assert.equal(await readFile(path.join(folder, ".env"), "utf8"), input.toString());
+});
+
+test("provision batch copies nested files, preserves rwx modes, strips setuid/sticky and BSD uchg flags", async (t) => {
+  if (process.platform !== "darwin") return;
+  const source = await directory(t);
+  const destination = await directory(t);
+  await mkdir(path.join(source, "config", "nested"), { recursive: true });
+  await writeFile(path.join(source, ".env"), "SECRET=1\n");
+  await chmod(path.join(source, ".env"), 0o600);
+  await writeFile(path.join(source, "config", "nested", "run.sh"), "#!/bin/sh\necho ok\n");
+  await chmod(path.join(source, "config", "nested", "run.sh"), 0o4755);
+  await writeFile(path.join(source, "locked.txt"), "immutable-source\n");
+  execFileSync("/usr/bin/chflags", ["uchg", path.join(source, "locked.txt")]);
+  try {
+    const payload = Buffer.from(".env\0config/nested/run.sh\0locked.txt\0", "utf8");
+    const result = await runEditor(
+      ["provision", ...await identity(source), ...await identity(destination), String(1024 * 1024)],
+      payload,
+    );
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.stdout.toString(), "p 0 9\np 1 18\np 2 17\ndone\n");
+    assert.equal(await readFile(path.join(destination, ".env"), "utf8"), "SECRET=1\n");
+    assert.equal((await stat(path.join(destination, ".env"))).mode & 0o7777, 0o600);
+    const scriptStat = await stat(path.join(destination, "config", "nested", "run.sh"));
+    assert.equal(scriptStat.mode & 0o7777, 0o755, "setuid bit must be stripped");
+    assert.equal(await readFile(path.join(destination, "locked.txt"), "utf8"), "immutable-source\n");
+    // Destination copy must NOT inherit UF_IMMUTABLE — verify it can be removed cleanly.
+    await rm(path.join(destination, "locked.txt"));
+  } finally {
+    try { execFileSync("/usr/bin/chflags", ["nouchg", path.join(source, "locked.txt")]); } catch { /* ignore */ }
+  }
+});
+
+test("provision enforces cumulative byte limits and emits progress for files installed before failure", async (t) => {
+  if (process.platform !== "darwin") return;
+  const source = await directory(t);
+  const destination = await directory(t);
+  await writeFile(path.join(source, "a.txt"), "12345");
+  await writeFile(path.join(source, "b.txt"), "12345");
+  await writeFile(path.join(source, "c.txt"), "12345");
+
+  const payload = Buffer.from("a.txt\0b.txt\0c.txt\0", "utf8");
+  const result = await runEditor(
+    ["provision", ...await identity(source), ...await identity(destination), "10"],
+    payload,
+  );
+  assert.notEqual(result.code, 0);
+  assert.equal(result.stderr.trim(), "too_many_bytes");
+  assert.equal(result.stdout.toString(), "p 0 5\np 1 5\n");
+  assert.equal(await readFile(path.join(destination, "a.txt"), "utf8"), "12345");
+  assert.equal(await readFile(path.join(destination, "b.txt"), "utf8"), "12345");
+  await assert.rejects(() => stat(path.join(destination, "c.txt")));
+});
+
+test("provision stays on held descriptors through source and destination symlink swaps", async (t) => {
+  if (process.platform !== "darwin") return;
+  const source = await directory(t);
+  const destination = await directory(t);
+  const outside = await directory(t);
+  await mkdir(path.join(source, "sub"));
+  await mkdir(path.join(destination, "sub"));
+  await writeFile(path.join(source, "sub", "a.txt"), "inside-source");
+  await writeFile(path.join(outside, "a.txt"), "outside-secret");
+
+  const result = await runEditor(
+    ["provision", ...await identity(source), ...await identity(destination), "4096"],
+    Buffer.from("sub/a.txt\0", "utf8"),
+    async (marker) => {
+      if (marker === "S") {
+        await rename(path.join(source, "sub"), path.join(source, "moved-src"));
+        await symlink(outside, path.join(source, "sub"));
+      } else if (marker === "D") {
+        await rename(path.join(destination, "sub"), path.join(destination, "moved-dst"));
+        await symlink(outside, path.join(destination, "sub"));
+      }
+    },
+  );
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(await readFile(path.join(destination, "moved-dst", "a.txt"), "utf8"), "inside-source");
+  assert.equal(await readFile(path.join(outside, "a.txt"), "utf8"), "outside-secret");
+});
+
+test("provision refuses existing destination, symlinks, self-copy, and malformed stdin", async (t) => {
+  if (process.platform !== "darwin") return;
+  const source = await directory(t);
+  const destination = await directory(t);
+  await writeFile(path.join(source, "a.txt"), "aaa");
+  await writeFile(path.join(destination, "a.txt"), "existing");
+  await symlink(path.join(source, "a.txt"), path.join(source, "link.txt"));
+
+  const existsRes = await runEditor(
+    ["provision", ...await identity(source), ...await identity(destination), "4096"],
+    Buffer.from("a.txt\0", "utf8"),
+  );
+  assert.notEqual(existsRes.code, 0);
+  assert.equal(existsRes.stderr.trim(), "destination_exists");
+  assert.equal(await readFile(path.join(destination, "a.txt"), "utf8"), "existing");
+
+  const symlinkRes = await runEditor(
+    ["provision", ...await identity(source), ...await identity(destination), "4096"],
+    Buffer.from("link.txt\0", "utf8"),
+  );
+  assert.notEqual(symlinkRes.code, 0);
+  assert.equal(symlinkRes.stderr.trim(), "unsafe_source");
+
+  const selfRes = await runEditor(
+    ["provision", ...await identity(source), ...await identity(source), "4096"],
+    Buffer.from("a.txt\0", "utf8"),
+  );
+  assert.notEqual(selfRes.code, 0);
+  assert.equal(selfRes.stderr.trim(), "unsafe_source");
+
+  const unterminatedRes = await runEditor(
+    ["provision", ...await identity(source), ...await identity(destination), "4096"],
+    Buffer.from("a.txt", "utf8"),
+  );
+  assert.notEqual(unterminatedRes.code, 0);
+  assert.equal(unterminatedRes.stderr.trim(), "invalid_input");
+
+  const escapeRes = await runEditor(
+    ["provision", ...await identity(source), ...await identity(destination), "4096"],
+    Buffer.from("../a.txt\0", "utf8"),
+  );
+  assert.notEqual(escapeRes.code, 0);
+  assert.equal(escapeRes.stderr.trim(), "invalid_input");
+
+  const emptyEntryRes = await runEditor(
+    ["provision", ...await identity(source), ...await identity(destination), "4096"],
+    Buffer.from("a.txt\0\0a.txt\0", "utf8"),
+  );
+  assert.notEqual(emptyEntryRes.code, 0);
+  assert.equal(emptyEntryRes.stderr.trim(), "invalid_input");
+});
+
+test("provision handles >64 unique parent directories without leaking FDs", async (t) => {
+  if (process.platform !== "darwin") return;
+  const source = await directory(t);
+  const destination = await directory(t);
+  const paths = [];
+  for (let i = 0; i < 70; i += 1) {
+    const dir = `d${String(i).padStart(2, "0")}`;
+    await mkdir(path.join(source, dir));
+    await writeFile(path.join(source, dir, "f.txt"), `v${i}`);
+    paths.push(`${dir}/f.txt`);
+  }
+  const result = await runEditor(
+    ["provision", ...await identity(source), ...await identity(destination), String(1024 * 1024)],
+    Buffer.from(`${paths.join("\0")}\0`, "utf8"),
+  );
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(await readFile(path.join(destination, "d00", "f.txt"), "utf8"), "v0");
+  assert.equal(await readFile(path.join(destination, "d69", "f.txt"), "utf8"), "v69");
+});
+
+test("list omits .git entries of any type case-insensitively and editor rejects .git segments while keeping .gitignore editable", async (t) => {
+  if (process.platform !== "darwin") return;
+  const source = await directory(t);
+  const sub = path.join(source, "sub");
+  const links = path.join(source, "links");
+  await mkdir(sub);
+  await mkdir(links);
+  await writeFile(path.join(source, ".git"), "gitdir: /private/host/worktree\n");
+  await writeFile(path.join(sub, ".GIT"), "gitdir: /private/host/sub\n");
+  await symlink(path.join(source, ".gitignore"), path.join(links, ".Git"));
+  await writeFile(path.join(source, ".gitignore"), "dist/\n");
+  await writeFile(path.join(source, ".gitattributes"), "* text=auto\n");
+
+  const rootId = await identity(source);
+  const rootListing = await runWithCheckpoints(["list", ...rootId, "", ...rootId.slice(1)], async () => {});
+  const gitignoreHex = Buffer.from(".gitignore").toString("hex");
+  const gitattributesHex = Buffer.from(".gitattributes").toString("hex");
+  const dotGitHex = Buffer.from(".git").toString("hex");
+  assert.match(rootListing, new RegExp(` ${gitignoreHex}\\n`, "u"));
+  assert.match(rootListing, new RegExp(` ${gitattributesHex}\\n`, "u"));
+  assert.equal(rootListing.includes(` ${dotGitHex}\n`), false);
+
+  const subId = await identity(sub);
+  const subListing = await runWithCheckpoints(["list", ...rootId, "sub", ...subId.slice(1)], async () => {});
+  assert.equal(subListing, "c\n");
+
+  const linksId = await identity(links);
+  const linksListing = await runWithCheckpoints(["list", ...rootId, "links", ...linksId.slice(1)], async () => {});
+  assert.equal(linksListing, "c\n");
+
+  const gitFileId = await identity(path.join(source, ".git"));
+  const expectedGitHash = createHash("sha256").update("gitdir: /private/host/worktree\n").digest("hex");
+  for (const relative of [".git", "sub/.GIT", "links/.Git", ".git/config"]) {
+    const readRes = await runEditor(["read", ...rootId, relative, ...gitFileId.slice(1)]);
+    assert.notEqual(readRes.code, 0, relative);
+    assert.equal(readRes.stdout.length, 0, relative);
+    const editRes = await runEditor(
+      ["edit", ...rootId, relative, ...gitFileId.slice(1), expectedGitHash, "4"],
+      Buffer.from("bad\n"),
+    );
+    assert.notEqual(editRes.code, 0, relative);
+    assert.equal(editRes.stdout.length, 0, relative);
+  }
+  assert.equal(await readFile(path.join(source, ".git"), "utf8"), "gitdir: /private/host/worktree\n");
+
+  const gitignoreId = await identity(path.join(source, ".gitignore"));
+  const readIgnore = await runEditor(["read", ...rootId, ".gitignore", ...gitignoreId.slice(1)]);
+  assert.equal(readIgnore.code, 0, readIgnore.stderr);
+  const editIgnore = await runEditor(
+    [
+      "edit",
+      ...rootId,
+      ".gitignore",
+      ...gitignoreId.slice(1),
+      createHash("sha256").update("dist/\n").digest("hex"),
+      "11",
+    ],
+    Buffer.from("dist/\ntmp/\n"),
+  );
+  assert.equal(editIgnore.code, 0, editIgnore.stderr);
+  assert.equal(await readFile(path.join(source, ".gitignore"), "utf8"), "dist/\ntmp/\n");
 });

@@ -20,19 +20,19 @@ import {
   settingsTabLabel,
 } from "./settings-section.js";
 
-const APPLE_SILICON = { computerUse: true, devices: true, botComputers: true, hooks: true };
-const INTEL_MAC = { computerUse: true, devices: true, botComputers: false, hooks: true };
-const LINUX = { computerUse: false, devices: false, botComputers: false, hooks: true };
+const APPLE_SILICON = { computerUse: true, devices: true, botComputers: true, hooks: true, mcpServer: true };
+const INTEL_MAC = { computerUse: true, devices: true, botComputers: false, hooks: true, mcpServer: true };
+const LINUX = { computerUse: false, devices: false, botComputers: false, hooks: true, mcpServer: true };
 
 test("capability-aware settings destinations hide Computer Use everywhere", () => {
   assert.equal(
-    availableSettingsDestinations({ computerUse: false, devices: true, botComputers: true, hooks: true }).some(
+    availableSettingsDestinations({ computerUse: false, devices: true, botComputers: true, hooks: true, mcpServer: true }).some(
       (destination) => destination.id === "computerUse",
     ),
     false,
   );
   assert.equal(
-    availableSettingsDestinations({ computerUse: true, devices: true, botComputers: true, hooks: true }).some(
+    availableSettingsDestinations({ computerUse: true, devices: true, botComputers: true, hooks: true, mcpServer: true }).some(
       (destination) => destination.id === "computerUse",
     ),
     true,
@@ -40,11 +40,11 @@ test("capability-aware settings destinations hide Computer Use everywhere", () =
 });
 
 test("capability-aware settings destinations hide Simulator without the devices capability", () => {
-  const ids = (capabilities: { computerUse: boolean; devices: boolean; botComputers: boolean; hooks: boolean }) =>
+  const ids = (capabilities: Parameters<typeof availableSettingsDestinations>[0]) =>
     availableSettingsDestinations(capabilities).map((destination) => destination.id);
-  assert.equal(ids({ computerUse: true, devices: false, botComputers: true, hooks: true }).includes("simulator"), false);
-  assert.equal(ids({ computerUse: true, devices: true, botComputers: true, hooks: true }).includes("simulator"), true);
-  const linux = ids({ computerUse: false, devices: false, botComputers: false, hooks: true });
+  assert.equal(ids({ computerUse: true, devices: false, botComputers: true, hooks: true, mcpServer: true }).includes("simulator"), false);
+  assert.equal(ids({ computerUse: true, devices: true, botComputers: true, hooks: true, mcpServer: true }).includes("simulator"), true);
+  const linux = ids({ computerUse: false, devices: false, botComputers: false, hooks: true, mcpServer: true });
   assert.equal(linux.includes("simulator"), false);
   assert.equal(linux.includes("computerUse"), false);
   assert.equal(linux.includes("botComputers"), false);
@@ -53,7 +53,7 @@ test("capability-aware settings destinations hide Simulator without the devices 
 
 test("Bot computers appear only on Apple silicon and are found by VM words", () => {
   const ids = (botComputers: boolean) =>
-    availableSettingsDestinations({ computerUse: true, devices: true, botComputers, hooks: true }).map((destination) => destination.id);
+    availableSettingsDestinations({ computerUse: true, devices: true, botComputers, hooks: true, mcpServer: true }).map((destination) => destination.id);
   assert.equal(ids(false).includes("botComputers"), false, "an Intel Mac has Computer Use but no Bot computers");
   assert.equal(ids(true).includes("botComputers"), true);
   const destination = SETTINGS_DESTINATIONS.find((entry) => entry.id === "botComputers");
@@ -69,7 +69,7 @@ test("Bot computers appear only on Apple silicon and are found by VM words", () 
 
 test("Hooks appear only where the host can run them", () => {
   const ids = (hooks: boolean) =>
-    availableSettingsDestinations({ computerUse: true, devices: true, botComputers: true, hooks }).map((destination) => destination.id);
+    availableSettingsDestinations({ computerUse: true, devices: true, botComputers: true, hooks, mcpServer: true }).map((destination) => destination.id);
   assert.equal(ids(false).includes("hooks"), false, "a host without process-group support has no Hooks page");
   assert.equal(ids(true).includes("hooks"), true);
   // Only Hooks goes; every other page stays.
@@ -79,8 +79,59 @@ test("Hooks appear only where the host can run them", () => {
   );
 });
 
+test("Apps using Aiden appears only where the host offers the MCP server", () => {
+  const capabilities = (mcpServer: boolean) => ({ ...APPLE_SILICON, mcpServer });
+  const ids = (mcpServer: boolean) =>
+    availableSettingsDestinations(capabilities(mcpServer)).map((destination) => destination.id);
+  assert.equal(ids(false).includes("otherApps"), false);
+  assert.equal(ids(true).includes("otherApps"), true);
+  assert.deepEqual(ids(true).filter((id) => id !== "otherApps"), ids(false), "only Apps using Aiden goes");
+
+  // It is a Connections tab; without the server the page keeps its other tabs.
+  const connections = (mcpServer: boolean) =>
+    availableSettingsPages(capabilities(mcpServer)).find((page) => page.id === "connections");
+  assert.equal(connections(true)?.tabs.includes("otherApps"), true);
+  assert.equal(connections(false)?.tabs.includes("otherApps"), false);
+  assert.equal(connections(false)?.title, "Connections");
+
+  // A deep link on a host without it lands on the page's first tab, not an empty page.
+  assert.equal(resolveSettingsSection("otherApps", capabilities(true)), "otherApps");
+  assert.equal(resolveSettingsSection("otherApps", capabilities(false)), "remoteAccess");
+  for (const term of ["mcp server", "claude code", "codex", "model context protocol"]) {
+    assert.ok(searchIds(term).includes("otherApps"), term);
+  }
+  assert.equal(assistantSettingsPages(capabilities(false)).join().includes("Apps using Aiden"), false);
+  assert.equal(assistantSettingsPages(capabilities(true)).join().includes("Apps using Aiden"), true);
+});
+
+test("Aiden Live appears only where the host has it", () => {
+  const capabilities = (geminiLive: boolean) => ({ ...APPLE_SILICON, geminiLive });
+  const ids = (geminiLive: boolean) =>
+    availableSettingsDestinations(capabilities(geminiLive)).map((destination) => destination.id);
+  assert.equal(ids(false).includes("geminiLive"), false);
+  assert.equal(ids(true).includes("geminiLive"), true);
+  assert.deepEqual(ids(true).filter((id) => id !== "geminiLive"), ids(false), "only Aiden Live goes");
+
+  // Voice & Speech keeps its other tabs and its name.
+  const voiceSpeech = (geminiLive: boolean) =>
+    availableSettingsPages(capabilities(geminiLive)).find((page) => page.id === "voiceSpeech");
+  assert.deepEqual(voiceSpeech(false)?.tabs, ["voice", "tts"]);
+  assert.equal(voiceSpeech(false)?.title, "Voice & Speech");
+  assert.equal(voiceSpeech(true)?.tabs.includes("geminiLive"), true);
+
+  // A link to Aiden Live (such as Live's own toast) lands on the page's first tab instead.
+  assert.equal(resolveSettingsSection("geminiLive", capabilities(true)), "geminiLive");
+  assert.equal(resolveSettingsSection("geminiLive", capabilities(false)), "voice");
+  assert.equal(assistantSettingsPages(capabilities(false)).join().includes("Aiden Live"), false);
+  assert.equal(assistantSettingsPages(capabilities(true)).join().includes("Aiden Live"), true);
+  // A caller that doesn't know about Live keeps the tab.
+  assert.equal(availableSettingsDestinations(APPLE_SILICON).some((entry) => entry.id === "geminiLive"), true);
+});
+
 test("accepts known settings deep links and rejects arbitrary search values", () => {
-  assert.equal(parseSettingsSection("modelData"), "modelData");
+  assert.equal(parseSettingsSection("agentSlider"), "agentSlider");
+  // The retired Model Pad section is no longer a destination.
+  assert.equal(parseSettingsSection("modelData"), undefined);
   assert.equal(parseSettingsSection("computerUse"), "computerUse");
   assert.equal(parseSettingsSection("scheduledTasks"), "scheduledTasks");
   assert.equal(parseSettingsSection("geminiLive"), "geminiLive");
@@ -89,9 +140,9 @@ test("accepts known settings deep links and rejects arbitrary search values", ()
   assert.equal(parseSettingsSection("memory"), "memory");
   assert.equal(parseSettingsSection("about"), "about");
   assert.equal(parseSettingsSection("unknown"), undefined);
-  assert.equal(parseSettingsSection(["modelData"]), undefined);
-  assert.deepEqual(parseSettingsSearch({ section: "modelData", ignored: "value" }), {
-    section: "modelData",
+  assert.equal(parseSettingsSection(["agentSlider"]), undefined);
+  assert.deepEqual(parseSettingsSearch({ section: "agentSlider", ignored: "value" }), {
+    section: "agentSlider",
   });
   assert.deepEqual(parseSettingsSearch({ section: "unknown" }), {});
 });
@@ -172,6 +223,12 @@ test("settings search matches every term in any order across title and keywords"
   assert.equal(searchIds("phone zzqx").length, 0);
 });
 
+test("settings search finds the check-back switch by what it does", () => {
+  for (const term of ["check back", "come back later", "check-backs"]) {
+    assert.ok(searchIds(term).includes("scheduledTasks"), term);
+  }
+});
+
 test("settings search finds About by update, diagnostics, logs, and reset terms", () => {
   for (const term of ["update", "diagnostics", "logs", "reset onboarding"]) {
     assert.ok(searchIds(term).includes("about"), term);
@@ -200,7 +257,7 @@ test("Image Generation is reachable by deep link and model names", () => {
   }
   // Every platform shows it; no capability gates image generation.
   assert.ok(
-    availableSettingsDestinations({ computerUse: false, devices: false, botComputers: false, hooks: false }).some(
+    availableSettingsDestinations({ computerUse: false, devices: false, botComputers: false, hooks: false, mcpServer: false }).some(
       (entry) => entry.id === "imageGeneration",
     ),
   );
@@ -255,6 +312,7 @@ test("Connections names its tabs for what they do", () => {
   assert.deepEqual(pageFor("remoteAccess").tabs.map(settingsTabLabel), [
     "Control this device",
     "Control other devices",
+    "Apps using Aiden",
     "Telegram",
   ]);
 });
@@ -281,7 +339,7 @@ test("a section this host can't show opens the next tab on its page, then Provid
 test("the assistant names pages as people see them, and none this host hides", () => {
   const pages = assistantSettingsPages(APPLE_SILICON);
   assert.ok(pages.includes("Approvals (Approvals, Controls in chat, Bot messaging)"));
-  assert.ok(pages.includes("Connections (Control this device, Control other devices, Telegram)"));
+  assert.ok(pages.includes("Connections (Control this device, Control other devices, Apps using Aiden, Telegram)"));
   assert.ok(pages.includes("Appearance (Links)"));
   assert.ok(pages.includes("Memory"));
   assert.ok(assistantSettingsPages(INTEL_MAC).includes("Computer Use"));
@@ -332,4 +390,24 @@ test("an empty sidebar search opens each page's first tab", () => {
 
 test("sidebar search can't open a hidden tab", () => {
   assert.equal(searchSidebar("lume", INTEL_MAC).length, 0);
+});
+
+test("sleep words find the keep-awake row on Scheduled tasks", () => {
+  for (const term of ["awake", "sleep", "caffeinate", "keep awake"]) {
+    assert.deepEqual(searchSidebar(term), [{ page: "scheduledTasks", target: "scheduledTasks" }], term);
+  }
+});
+
+test("Bots → Bubbles is its own page under Autonomy & Devices, found by bubble words, and only where Bots run", () => {
+  const page = availableSettingsPages(LINUX).find((entry) => entry.id === "botBubbles");
+  assert.equal(page?.title, "Bots");
+  assert.equal(page?.group, "Autonomy & Devices");
+  assert.deepEqual(page?.tabs, ["botBubbles"]);
+  for (const term of ["bubbles", "chat heads", "float over apps"]) {
+    assert.deepEqual(searchSidebar(term, LINUX), [{ page: "botBubbles", target: "botBubbles" }], term);
+  }
+  assert.equal(parseSettingsSection("botBubbles"), "botBubbles");
+  const noBots = { ...LINUX, bots: false };
+  assert.equal(availableSettingsPages(noBots).some((entry) => entry.id === "botBubbles"), false);
+  assert.equal(resolveSettingsSection("botBubbles", noBots), "providers");
 });

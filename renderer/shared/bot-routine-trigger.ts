@@ -10,7 +10,16 @@ export type BotWatchSource = { type: "url"; url: string } | { type: "script"; sc
 export type BotRoutineTrigger =
   | { kind: "file_change"; folder: string; pattern?: string }
   | { kind: "webhook" }
-  | { kind: "watch"; source: BotWatchSource; everyMinutes: number };
+  | {
+      kind: "watch";
+      source: BotWatchSource;
+      everyMinutes: number;
+      /**
+       * True when a Bot proposed this URL watch (checked with botPublicOnlyFetch);
+       * omitted for owner-authored sources recorded in protected Bot authority.
+       */
+      agentProposed?: true;
+    };
 
 export type BotRoutineTriggerKind = BotRoutineTrigger["kind"];
 
@@ -72,7 +81,8 @@ export function parseBotWatchUrl(value: unknown): string | undefined {
 }
 
 function parseWatch(record: Record<string, unknown>): BotRoutineTrigger | undefined {
-  if (!Object.keys(record).every((key) => key === "kind" || key === "source" || key === "everyMinutes")) return undefined;
+  if (!Object.keys(record).every((key) => key === "kind" || key === "source" || key === "everyMinutes" || key === "agentProposed")) return undefined;
+  if (record.agentProposed !== undefined && record.agentProposed !== true) return undefined;
   const every = record.everyMinutes;
   if (typeof every !== "number" || !Number.isInteger(every)) return undefined;
   if (every < BOT_WATCH_LIMITS.minMinutes || every > BOT_WATCH_LIMITS.maxMinutes) return undefined;
@@ -82,8 +92,16 @@ function parseWatch(record: Record<string, unknown>): BotRoutineTrigger | undefi
   if (fields.type === "url") {
     if (Object.keys(fields).length !== 2 || !("url" in fields)) return undefined;
     const url = parseBotWatchUrl(fields.url);
-    return url ? { kind: "watch", source: { type: "url", url }, everyMinutes: every } : undefined;
+    return url
+      ? {
+          kind: "watch",
+          source: { type: "url", url },
+          everyMinutes: every,
+          ...(record.agentProposed === true ? { agentProposed: true as const } : {}),
+        }
+      : undefined;
   }
+  if (record.agentProposed !== undefined) return undefined;
   if (fields.type === "connector") {
     if (Object.keys(fields).length !== 2 || typeof fields.watchId !== "string" || !/^[a-f0-9-]{36}$/iu.test(fields.watchId) || ![15, 30, 60].includes(every)) return undefined;
     return { kind: "watch", source: { type: "connector", watchId: fields.watchId }, everyMinutes: every };
@@ -133,12 +151,26 @@ function shortened(text: string, limit: number): string {
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
 }
 
+/**
+ * A watch address for a label: the whole host, always, and only the path
+ * shortened, so an approval card can't hide where an address points.
+ */
+export function watchAddressLabel(value: string, options: { scheme: boolean; query: boolean; pathChars: number }): string {
+  try {
+    const url = new URL(value);
+    const path = `${url.pathname === "/" ? "" : url.pathname}${options.query ? url.search : ""}`;
+    return `${options.scheme ? `${url.protocol}//` : ""}${url.host}${shortened(path, options.pathChars)}`;
+  } catch {
+    return shortened(value, 120);
+  }
+}
+
 export function formatBotRoutineTriggerLabel(trigger: BotRoutineTrigger): string {
   if (trigger.kind === "webhook") return "When this routine's link is called";
   if (trigger.kind === "watch") {
     if (trigger.source.type === "connector") return `Every ${formatBotWatchInterval(trigger.everyMinutes)}, when its connector watch changes`;
     const what = trigger.source.type === "url"
-      ? shortened(trigger.source.url, 80)
+      ? watchAddressLabel(trigger.source.url, { scheme: true, query: true, pathChars: 60 })
       : `the output of ${shortened(trigger.source.script, 60)}`;
     return `Every ${formatBotWatchInterval(trigger.everyMinutes)}, when ${what} changes`;
   }

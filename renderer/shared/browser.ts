@@ -1,3 +1,5 @@
+import type { GrabbedElementAccent, GrabbedElementCapture } from "./browser-element-grab";
+
 /** The desktop browser is shared by the visible Environment surface and agent tools. */
 export type BrowserAppearance = "system" | "light" | "dark";
 export type BrowserLinkOpening = "ask" | "browser" | "external";
@@ -54,6 +56,9 @@ export function resolveBrowserAgentAccess(
   return (override === "inherit" ? globalAccess : override) === "allow";
 }
 export interface BrowserTab {
+  /** Desktop panel navigation only. Browser permissions and storage belong to the workspace. */
+  presentationChatId?: string;
+  selectedInChat?: boolean;
   id: string;
   workspaceId: string;
   profileId: string;
@@ -71,6 +76,7 @@ export interface BrowserTab {
   appearance: BrowserAppearance;
   zoom: number;
   recording: boolean;
+  grabbing?: boolean;
   agentControlling: boolean;
   floating: boolean;
   pictureInPicture?: boolean;
@@ -96,12 +102,20 @@ export interface BrowserState {
   revision: number;
   tabs: BrowserTab[];
   activeTabId: string | null;
+  /** Per-chat remembered page selection, including shared ownerless pages. */
+  selectedTabIdByChat?: Record<string, string>;
   profiles: BrowserProfile[];
   defaults: BrowserDefaults;
   agentAccessOverride: BrowserAgentAccessOverride;
   agentAccessAllowed: boolean;
   history: BrowserHistoryEntry[];
   servers: BrowserServer[];
+}
+/** Renderer labels only. A native menu returns the index in this invocation, or null on dismissal. */
+export type BrowserMenuItem = { label: string; enabled: boolean; checked?: boolean } | null;
+export interface BrowserMenuChoice {
+  index: number;
+  shiftKey: boolean;
 }
 export interface BrowserBounds {
   x: number;
@@ -185,6 +199,8 @@ export interface BrowserAnnotation {
   image?: BrowserImage;
 }
 
+export type BrowserGrabSource = "toolbar" | "shortcut";
+
 export type BrowserCommand =
   | { action: "agent_access"; access: BrowserAgentAccessOverride }
   | { action: "open_link"; url: string }
@@ -197,6 +213,8 @@ export type BrowserCommand =
       readiness?: "none" | "domContentLoaded" | "load";
       timeoutMs?: number;
     }
+  | { action: "presentation_intent"; intent: number }
+  | { action: "restore_selection"; tabId: string; previousTabId: string | null; intent?: number }
   | { action: "create"; url?: string; profileId?: string; show?: boolean }
   | {
       action:
@@ -218,7 +236,7 @@ export type BrowserCommand =
       timeoutMs?: number;
     }
   | { action: "reload"; tabId: string; ignoreCache?: boolean }
-  | { action: "present"; tabId: string; visible: boolean; bounds?: BrowserBounds }
+  | { action: "present"; tabId: string; visible: boolean; bounds?: BrowserBounds; intent?: number }
   | { action: "viewport"; tabId: string; viewport: BrowserViewport }
   | { action: "appearance"; tabId: string; appearance: BrowserAppearance }
   | { action: "zoom"; tabId: string; zoom: number }
@@ -294,6 +312,13 @@ export type BrowserCommand =
       timeoutMs?: number;
     }
   | { action: "annotate"; tabId: string; enabled: boolean }
+  | {
+      action: "grab";
+      tabId: string;
+      enabled: boolean;
+      accent?: GrabbedElementAccent;
+      source?: BrowserGrabSource;
+    }
   | { action: "annotation_preview"; tabId: string; changes: BrowserStylePreview[] }
   | { action: "annotation_reset"; tabId: string }
   | {
@@ -315,16 +340,26 @@ export interface BrowserCommandResult {
   importResult?: BrowserImportResult;
   value?: unknown;
 }
+export type BrowserGrabEndReason =
+  | "picked"
+  | "escape"
+  | "cancelled"
+  | "navigation"
+  | "crash"
+  | "closed";
+
 export type BrowserEvent =
   | { type: "state"; state: BrowserState }
-  | { type: "show"; workspaceId: string; tabId: string }
+  | { type: "show"; workspaceId: string; tabId: string; presentationChatId?: string }
   | {
       type: "shortcut";
       workspaceId: string;
       tabId: string;
-      shortcut: "annotate" | "focus_address" | "reload" | "hard_reload";
+      shortcut: "annotate" | "grab" | "focus_address" | "reload" | "hard_reload";
     }
   | { type: "annotation"; workspaceId: string; tabId: string; annotation: BrowserAnnotation }
+  | { type: "grab"; workspaceId: string; tabId: string; capture: GrabbedElementCapture }
+  | { type: "grab-ended"; workspaceId: string; tabId: string; reason: BrowserGrabEndReason }
   | { type: "link-preference"; linkOpening: BrowserLinkOpening };
 
 export const DEFAULT_BROWSER_SETTINGS: BrowserDefaults = {
@@ -342,3 +377,19 @@ export const BUILT_IN_BROWSER_PROFILES: BrowserProfile[] = [
   { id: "default", name: "Default", kind: "persistent" },
   { id: "incognito", name: "Incognito", kind: "incognito" },
 ];
+
+/** Project workspace-owned guests into the chat's tab strip and presenter. */
+export function chatBrowserState(state: BrowserState, chatId: string | null): BrowserState {
+  const tabs = state.tabs.filter((tab) => !tab.presentationChatId || tab.presentationChatId === chatId);
+  const remembered = chatId ? state.selectedTabIdByChat?.[chatId] : undefined;
+  const rememberedTab = remembered && tabs.some((tab) => tab.id === remembered) ? remembered : undefined;
+  const activeTab = tabs.find((tab) => tab.id === state.activeTabId);
+  const activeTabId =
+    activeTab && (!rememberedTab || activeTab.presentationChatId === chatId)
+      ? activeTab.id
+      : rememberedTab
+        ?? tabs.find((tab) => tab.selectedInChat)?.id
+        ?? (state.activeTabId ? tabs[0]?.id : null)
+        ?? null;
+  return { ...state, tabs, activeTabId };
+}

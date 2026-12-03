@@ -2,9 +2,11 @@
 // on (it is, unless AIDEN_DESIGN_MODE=0), and every handler re-checks it the
 // way `chats:setDesignMode` does.
 
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import * as fs from "node:fs/promises";
 import {
+  DESIGN_CANVAS_LIMITS,
   isDesignRelativePath,
   type DesignCanvas,
   type DesignPaper,
@@ -18,14 +20,24 @@ import {
   type DesignExportFormat,
 } from "../../renderer/shared/design-canvas/frame-export.js";
 import { designUrl } from "../../renderer/shared/design-canvas/url.js";
-import { designTweakState, withDesignTweakQuery } from "../../renderer/shared/design-canvas/tweaks.js";
+import {
+  bakeDesignTweakDefaults,
+  designTweakState,
+  parseDesignTweakValues,
+  withDesignTweakQuery,
+} from "../../renderer/shared/design-canvas/tweaks.js";
 import {
   DESIGN_TEXT_EDIT_LIMITS,
   planDesignTextEdit,
-  stampLine,
   type DesignTextChange,
 } from "../../renderer/shared/design-canvas/text-edit.js";
+import { canvasView, parseDesignViewState } from "../../renderer/shared/design-canvas/canvas-summary.js";
+import { showPage } from "../../renderer/shared/design-canvas/pages.js";
+import { placeFrame } from "../../renderer/shared/design-canvas/placement.js";
+import { isHtmlArtifactMediaId } from "../../renderer/shared/generative-ui.js";
+import { ARTIFACT_FRAME_BOX } from "../services/design-canvas/artifact-frames.js";
 import type { DesignGrantRegistry } from "../services/design-canvas/grants.js";
+import { validateGenerativeUiHtml } from "../services/generative-ui-html.js";
 import { replaceWorkspaceText } from "../services/design-canvas/text-write.js";
 import { resolveDesignFile } from "../services/design-canvas/resolve-core.js";
 import type { DesignFileWatcher } from "../services/design-canvas/watch.js";
@@ -36,14 +48,32 @@ import {
 } from "../services/design-canvas/store.js";
 import type { ChatMeta } from "../services/types.js";
 
-/** Broadcast on `designCanvas:updated` after a save or an Aiden edit lands. */
-export type DesignCanvasUpdated = { chatId: string; revision: number };
+/**
+ * Broadcast on `designCanvas:updated` after a save or an Aiden edit lands.
+ * `aidenTurn` names the reply whose change it was, so an open canvas can
+ * undo all of one reply's canvas changes as one step. `step` marks a change
+ * the person made through main (a Send to canvas that placed a frame): an
+ * open canvas makes it an undo step of its own, so Cmd+Z takes it back.
+ */
+export type DesignCanvasUpdated = { chatId: string; revision: number; aidenTurn?: string; step?: string };
 
 /** The chat fields the canvas handlers decide on. */
 export type DesignCanvasChat = Pick<
   ChatMeta,
   "id" | "workspaceId" | "designMode" | "botId" | "owner"
 >;
+
+/**
+ * `designCanvas:placeArtifact` reply. `already` names the frame that shows the
+ * visual and, when it was on another page, that page's name (the canvas now
+ * shows that page); `missing` means the chat no longer has it, `unsafe` that
+ * its HTML no longer passes the visual checks, and `full` that the canvas
+ * holds no more frames.
+ */
+export type DesignCanvasPlaceArtifactResult =
+  | { status: "placed"; frameId: string }
+  | { status: "already"; frameId: string; page?: string }
+  | { error: "missing" | "unsafe" | "full" };
 
 /** `designCanvas:grant` reply: an `aiden-design://<grant>/` host, or no access. */
 export type DesignCanvasGrantResult = { grant: string } | { error: "unavailable" };
@@ -122,9 +152,25 @@ function withFileLock<T>(file: string, task: () => Promise<T>): Promise<T> {
   return run;
 }
 
-export type DesignCanvasEditTextResult =
-  | { ok: true }
-  | { ok: false; reason: "unavailable" | "missing" | "not-found" | "ambiguous" | "unchanged" | "too-long" | "changed" };
+export type DesignCanvasFileRewriteFailure =
+  | "unavailable"
+  | "missing"
+  | "not-found"
+  | "ambiguous"
+  | "unchanged"
+  | "too-long"
+  | "changed"
+  | "words";
+
+export type DesignCanvasEditTextResult = { ok: true } | { ok: false; reason: DesignCanvasFileRewriteFailure };
+
+/**
+ * `designCanvas:bakeTweaks` reply: `kept` names the targets whose words couldn't be placed in the page,
+ * and `undoId` names this Make default, so its Undo can't undo a later one.
+ */
+export type DesignCanvasBakeTweaksResult =
+  | { ok: true; written: Record<string, string>; previous: Record<string, string>; kept: string[]; undoId: string }
+  | { ok: false; reason: DesignCanvasFileRewriteFailure };
 
 /** What the hidden export window draws: a page at its width, as a picture or a PDF. */
 export type DesignFrameRenderRequest = {
@@ -152,10 +198,25 @@ export const DESIGN_CAPTURE_MAX_SIDE = 1024;
 export const DESIGN_CANVAS_UPDATED_CHANNEL = "designCanvas:updated";
 const UNAVAILABLE = "Design mode is not available.";
 
+/** The pages a save says the person's undo took off; anything malformed is refused. */
+function saveUndone(options: unknown): string[] {
+  if (options === undefined || options === null) return [];
+  const undone = typeof options === "object" && !Array.isArray(options) ? (options as { undone?: unknown }).undone : null;
+  if (undone === undefined) return [];
+  if (
+    !Array.isArray(undone) ||
+    undone.length > DESIGN_CANVAS_LIMITS.frames ||
+    !undone.every((entry) => typeof entry === "string" && isDesignRelativePath(entry))
+  ) {
+    throw new Error("Invalid canvas save options.");
+  }
+  return undone as string[];
+}
+
 export function registerDesignCanvasHandlers<Event>(deps: {
   enabled: () => boolean;
   handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
-  store: Pick<DesignCanvasStore, "get" | "save">;
+  store: Pick<DesignCanvasStore, "get" | "save" | "update">;
   broadcast(update: DesignCanvasUpdated): void;
   getChat(chatId: string): Promise<DesignCanvasChat | null>;
   grants: Pick<DesignGrantRegistry, "issue" | "revokeChat">;
@@ -176,12 +237,24 @@ export function registerDesignCanvasHandlers<Event>(deps: {
   exportArtifactSource(event: Event, chatId: string, mediaId: string): Promise<{ saved: boolean; canceled: boolean }>;
   /** An artifact's own HTML, or undefined when it is gone. */
   artifactHtml(chatId: string, mediaId: string): Promise<string | undefined>;
+  /** An artifact's title, or undefined when this chat has no such artifact. */
+  artifactTitle(chatId: string, mediaId: string): Promise<string | undefined>;
+  /** New frame ids; tests pin them. */
+  newId?: () => string;
 }): void {
   if (!deps.enabled()) return;
 
   // Only an attended desktop chat has a canvas: Bot and routine chats never
   // enter design mode, so they never get a canvas file either.
   const attended = (chat: DesignCanvasChat): boolean => !chat.botId && !chat.owner;
+  /**
+   * Each frame's last Make default, by chat and frame, for its Undo: the file
+   * before, and a hash of what was written to tell whether it changed since.
+   * Only the most recent few are kept; an older Undo finds nothing to put back.
+   */
+  const tweakDefaultsUndo = new Map<string, { id: string; before: string; after: string }>();
+  const TWEAK_UNDO_LIMIT = 16;
+  const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
   // Reading and saving do not require design mode to still be on: turning it
   // off unmounts the canvas, and the edit that unmount flushes may land after
@@ -200,7 +273,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     return deps.store.get(chat.id);
   });
 
-  deps.handle("designCanvas:save", async (_event, chatId, doc, baseRevision) => {
+  deps.handle("designCanvas:save", async (_event, chatId, doc, baseRevision, options) => {
     if (
       typeof baseRevision !== "number" ||
       !Number.isSafeInteger(baseRevision) ||
@@ -208,10 +281,77 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     ) {
       throw new Error("Invalid canvas revision.");
     }
+    const undone = saveUndone(options);
     const chat = await requireChat(chatId);
-    const result = await deps.store.save(chat.id, doc as DesignCanvas, baseRevision);
+    const result = await deps.store.save(chat.id, doc as DesignCanvas, baseRevision, { undone });
     if (result.ok) deps.broadcast({ chatId: chat.id, revision: result.revision });
     return result;
+  });
+
+  // The person's Send to canvas on a visual in the chat: puts that visual on
+  // the page on screen as a frame of their own, beside the frames in view, the
+  // way Add would. It needs no design mode (the renderer turns it on after),
+  // only an attended chat that still holds the visual and HTML that still
+  // passes the visual checks. `options.viewSize` is the canvas's size on
+  // screen, when the renderer knows it; a size that does not parse is ignored.
+  const UNCHANGED = Symbol("unchanged");
+  deps.handle("designCanvas:placeArtifact", async (_event, chatId, mediaId, options): Promise<DesignCanvasPlaceArtifactResult> => {
+    const chat = await requireChat(chatId);
+    if (!isHtmlArtifactMediaId(mediaId)) throw new Error("Invalid visual.");
+    const viewSize =
+      typeof options === "object" && options !== null && "viewSize" in options
+        ? parseDesignViewState({ selection: [], viewSize: (options as { viewSize: unknown }).viewSize })?.viewSize
+        : undefined;
+    const [title, html] = await Promise.all([
+      deps.artifactTitle(chat.id, mediaId),
+      deps.artifactHtml(chat.id, mediaId),
+    ]);
+    if (title === undefined || html === undefined) return { error: "missing" };
+    try {
+      validateGenerativeUiHtml(html);
+    } catch {
+      return { error: "unsafe" };
+    }
+    const frameTitle = title.trim().slice(0, DESIGN_CANVAS_LIMITS.titleChars) || "Visual";
+    let outcome: DesignCanvasPlaceArtifactResult = { error: "full" };
+    // Only a placed frame is the person's undo step; showing the page a frame is on is not.
+    let placedFrame = false as boolean;
+    try {
+      const saved = await deps.store.update(chat.id, (doc) => {
+        const existing = doc.frames.find((frame) => frame.kind === "artifact" && frame.mediaId === mediaId);
+        if (existing) {
+          if (existing.pageId === doc.activePageId) {
+            outcome = { status: "already", frameId: existing.id };
+            throw UNCHANGED;
+          }
+          // It is on another page: show that page, so the person sees it.
+          const page = doc.pages.find((entry) => entry.id === existing.pageId)?.name;
+          outcome = { status: "already", frameId: existing.id, ...(page ? { page } : {}) };
+          return showPage(doc, existing.pageId);
+        }
+        const placed = placeFrame(
+          doc,
+          { kind: "artifact", title: frameTitle, mediaId, createdBy: "person", ...ARTIFACT_FRAME_BOX },
+          canvasView(doc, viewSize),
+          deps.newId ?? randomUUID,
+        );
+        if ("error" in placed) {
+          outcome = { error: "full" };
+          throw UNCHANGED;
+        }
+        outcome = { status: "placed", frameId: placed.id };
+        placedFrame = true;
+        return placed.doc;
+      });
+      deps.broadcast({
+        chatId: chat.id,
+        revision: saved.revision,
+        ...(placedFrame ? { step: `send-to-canvas:${saved.revision}` } : {}),
+      });
+    } catch (error) {
+      if (error !== UNCHANGED) throw error;
+    }
+    return outcome;
   });
 
   // Only an attended desktop chat in design mode may frame its own workspace
@@ -396,6 +536,62 @@ export function registerDesignCanvasHandlers<Event>(deps: {
   // file is written only while the chat may still frame its folder. The canvas
   // already shows the new words, or reloads the page itself, so the watcher
   // does not report this write back to it.
+  /**
+   * Rewrites a page frame's file with `plan`, one write per file at a time.
+   * Like export, the frame comes from the stored canvas and the file is
+   * written only while the chat may still frame its folder. The canvas
+   * already shows the change, or reloads the page itself, so the watcher does
+   * not report this write back to it.
+   */
+  async function rewriteFrameFile<T extends { ok: true; source: string }>(
+    chatId: string,
+    frameId: string,
+    plan: (source: string, framePath: string) => T | { ok: false; reason: DesignCanvasFileRewriteFailure },
+  ): Promise<T | { ok: false; reason: DesignCanvasFileRewriteFailure }> {
+    const chat = await deps.getChat(chatId);
+    if (!chat || !attended(chat)) return { ok: false, reason: "unavailable" };
+    const doc = await deps.store.get(chat.id);
+    const frame = doc.frames.find((entry) => entry.id === frameId);
+    if (frame?.kind !== "file" || !frame.path) return { ok: false, reason: "unavailable" };
+    const root = canFrame(chat) ? await deps.workspaceRoot(chat) : null;
+    if (!root) return { ok: false, reason: "unavailable" };
+    const resolved = await resolveDesignFile(root, frame.path.split("/").map(encodeURIComponent).join("/"));
+    if (!resolved.ok) return { ok: false, reason: "missing" };
+    if (!resolved.mimeType.startsWith("text/html")) return { ok: false, reason: "unavailable" };
+    const framePath = frame.path;
+    // One edit of a file at a time, so two quick edits each plan from what the other wrote.
+    return withFileLock(resolved.absolute, async () => {
+      let source: string;
+      try {
+        source = await fs.readFile(resolved.absolute, "utf8");
+      } catch {
+        return { ok: false as const, reason: "missing" as const };
+      }
+      const planned = plan(source, framePath);
+      if (!planned.ok) return planned;
+      const next = planned.source;
+      // Another writer (an editor, Aiden) may have changed the file since it was read.
+      const current = await fs.readFile(resolved.absolute, "utf8").catch(() => null);
+      if (current === null) return { ok: false as const, reason: "missing" as const };
+      if (current !== source) return { ok: false as const, reason: "changed" as const };
+      const settle = deps.watcher.ownWrite(chat.id, framePath, next);
+      let written: Awaited<ReturnType<typeof replaceWorkspaceText>> = "failed";
+      try {
+        written = await replaceWorkspaceText(resolved.absolute, next, source);
+      } finally {
+        settle(written === "written");
+      }
+      if (written === "written") {
+        tweakDefaultsUndo.delete(`${chat.id}\n${frameId}`);
+        return planned;
+      }
+      return { ok: false as const, reason: written === "changed" ? ("changed" as const) : ("missing" as const) };
+    });
+  }
+
+  // Editing a page's words in place: a plain text change is written into the
+  // page's own file, only where its old words are found exactly once (see
+  // text-edit.ts).
   deps.handle(
     "designCanvas:editText",
     async (_event, chatId, frameId, changes, stamp): Promise<DesignCanvasEditTextResult> => {
@@ -407,43 +603,73 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       const parsed = parseTextChanges(changes);
       if (!parsed) throw new Error("Invalid text change.");
       if (stamp !== undefined && (typeof stamp !== "string" || stamp.length > 1024)) throw new Error("Invalid stamp.");
-      const chat = await deps.getChat(chatId);
-      if (!chat || !attended(chat)) return { ok: false, reason: "unavailable" };
-      const doc = await deps.store.get(chat.id);
-      const frame = doc.frames.find((entry) => entry.id === frameId);
-      if (frame?.kind !== "file" || !frame.path) return { ok: false, reason: "unavailable" };
-      const root = canFrame(chat) ? await deps.workspaceRoot(chat) : null;
-      if (!root) return { ok: false, reason: "unavailable" };
-      const resolved = await resolveDesignFile(root, frame.path.split("/").map(encodeURIComponent).join("/"));
-      if (!resolved.ok) return { ok: false, reason: "missing" };
-      if (!resolved.mimeType.startsWith("text/html")) return { ok: false, reason: "unavailable" };
-      const framePath = frame.path;
-      // One edit of a file at a time, so two quick edits each plan from what the other wrote.
-      return withFileLock(resolved.absolute, async (): Promise<DesignCanvasEditTextResult> => {
-        let source: string;
-        try {
-          source = await fs.readFile(resolved.absolute, "utf8");
-        } catch {
-          return { ok: false, reason: "missing" };
-        }
-        const plan = planDesignTextEdit(source, parsed, stampLine(stamp as string | undefined, framePath));
-        if (!plan.ok) return plan;
-        // Another writer (an editor, Aiden) may have changed the file since it was read.
-        const current = await fs.readFile(resolved.absolute, "utf8").catch(() => null);
-        if (current === null) return { ok: false, reason: "missing" };
-        if (current !== source) return { ok: false, reason: "changed" };
-        const settle = deps.watcher.ownWrite(chat.id, framePath, plan.source);
-        let written: Awaited<ReturnType<typeof replaceWorkspaceText>> = "failed";
-        try {
-          written = await replaceWorkspaceText(resolved.absolute, plan.source, source);
-        } finally {
-          settle(written === "written");
-        }
-        if (written === "written") return { ok: true };
-        return { ok: false, reason: written === "changed" ? "changed" : "missing" };
+      const result = await rewriteFrameFile(chatId, frameId, (source, framePath) => {
+        const plan = planDesignTextEdit(source, parsed, { stamp: stamp as string | undefined, path: framePath });
+        return plan.ok ? { ok: true as const, source: plan.source } : plan;
       });
+      return result.ok ? { ok: true } : (result as DesignCanvasEditTextResult);
     },
   );
+
+  // Tweaks' Make default: the frame's values become the page's defaults in
+  // its file (see bakeDesignTweakDefaults). A text control's words change in
+  // its marked elements, or where they stand once in the page; any that
+  // can't be placed are listed in `kept` and left as they were, for the
+  // frame to keep. Undo puts back the file as it was, while nothing else
+  // has changed it since.
+  deps.handle(
+    "designCanvas:bakeTweaks",
+    async (_event, chatId, frameId, values): Promise<DesignCanvasBakeTweaksResult> => {
+      if (!deps.enabled()) throw new Error(UNAVAILABLE);
+      assertDesignCanvasChatId(chatId);
+      if (typeof frameId !== "string" || frameId.length === 0 || frameId.length > 128) {
+        throw new Error("Invalid design frame.");
+      }
+      const tweaks = parseDesignTweakValues(values);
+      if (values !== undefined && values !== null && !tweaks) throw new Error("Invalid tweak values.");
+      let before = "";
+      const result = await rewriteFrameFile<{
+        ok: true;
+        source: string;
+        written: Record<string, string>;
+        previous: Record<string, string>;
+        kept: string[];
+      }>(
+        chatId,
+        frameId,
+        (source) => {
+          const baked = bakeDesignTweakDefaults(source, tweaks);
+          if (baked.ok) before = source;
+          return baked;
+        },
+      );
+      if (!result.ok) return result;
+      const undoId = randomUUID();
+      const key = `${chatId}\n${frameId}`;
+      tweakDefaultsUndo.delete(key);
+      tweakDefaultsUndo.set(key, { id: undoId, before, after: digest(result.source) });
+      while (tweakDefaultsUndo.size > TWEAK_UNDO_LIMIT) tweakDefaultsUndo.delete(tweakDefaultsUndo.keys().next().value as string);
+      return { ok: true, written: result.written, previous: result.previous, kept: result.kept, undoId };
+    },
+  );
+
+  deps.handle("designCanvas:undoBakeTweaks", async (_event, chatId, frameId, undoId): Promise<DesignCanvasEditTextResult> => {
+    if (!deps.enabled()) throw new Error(UNAVAILABLE);
+    assertDesignCanvasChatId(chatId);
+    if (typeof frameId !== "string" || frameId.length === 0 || frameId.length > 128) {
+      throw new Error("Invalid design frame.");
+    }
+    if (typeof undoId !== "string" || undoId.length === 0 || undoId.length > 64) throw new Error("Invalid undo.");
+    const key = `${chatId}\n${frameId}`;
+    const saved = tweakDefaultsUndo.get(key);
+    if (!saved) return { ok: false, reason: "unchanged" };
+    // An older Make default's Undo: a later one has changed the file since.
+    if (saved.id !== undoId) return { ok: false, reason: "changed" };
+    const result = await rewriteFrameFile(chatId, frameId, (source) =>
+      digest(source) === saved.after ? { ok: true as const, source: saved.before } : { ok: false as const, reason: "changed" as const },
+    );
+    return result.ok ? { ok: true } : (result as DesignCanvasEditTextResult);
+  });
 
   // Snapshots a frame's rectangle of the asking window's own page, so a frame
   // that leaves the live set keeps a picture instead of going blank. A window

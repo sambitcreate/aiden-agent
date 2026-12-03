@@ -25,7 +25,10 @@ struct AidenActivityFeed: View {
     }
     private var headline: String {
         if stepInHeader, let last = visibleSteps.last {
-            return AidenAgentActivityPresentation.line(for: last)
+            return AidenAgentActivityPresentation.line(
+                for: last,
+                stoppedByUser: timeline.isStoppedByUser(last)
+            )
         }
         return AidenAgentActivityPresentation.summary(timeline)
     }
@@ -37,7 +40,11 @@ struct AidenActivityFeed: View {
                 VStack(alignment: .leading, spacing: 4) {
                     if !stepInHeader {
                         ForEach(visibleSteps) { step in
-                            AidenActivityStepLine(step: step, shimmer: isRunning && step.isActive)
+                            AidenActivityStepLine(
+                                step: step,
+                                stoppedByUser: timeline.isStoppedByUser(step),
+                                shimmer: isRunning && step.isActive
+                            )
                         }
                     }
                     if let progressText, !progressText.isEmpty {
@@ -91,7 +98,11 @@ struct AidenActivityFeed: View {
                 if showsCollapsedTicker {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(rows) { step in
-                            AidenActivityStepLine(step: step, shimmer: step.id == rows.last?.id && step.isActive)
+                            AidenActivityStepLine(
+                                step: step,
+                                stoppedByUser: timeline.isStoppedByUser(step),
+                                shimmer: step.id == rows.last?.id && step.isActive
+                            )
                                 .frame(height: 24)
                                 .id(step.id)
                                 .transition(.opacity)
@@ -99,6 +110,8 @@ struct AidenActivityFeed: View {
                     }
                     .frame(height: CGFloat(rows.count) * 24, alignment: .bottom)
                     .clipped()
+                    // The ticker sits inside the disclosure button; it opens nothing.
+                    .environment(\.aidenOpensWorkspaceFileLinks, false)
                 } else {
                     Text(headline)
                         .font(.caption.weight(.semibold))
@@ -125,27 +138,77 @@ struct AidenActivityFeed: View {
     }
 }
 
+extension EnvironmentValues {
+    /// True where a `./relative` link opens the chat's workspace file (a
+    /// workspace chat with a folder), so "File written" lines can open it.
+    @Entry var aidenOpensWorkspaceFileLinks = false
+}
+
 struct AidenActivityStepLine: View {
-    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenOpensWorkspaceFileLinks) private var opensWorkspaceFileLinks
+    @Environment(\.openURL) private var openURL
     let step: AidenAgentStep
+    /// The person ended this call with Stop: it reads "stopped" in the neutral tone.
+    var stoppedByUser = false
+    let shimmer: Bool
+
+    private var fileLink: URL? {
+        opensWorkspaceFileLinks ? step.producedFile?.workspaceLink : nil
+    }
+
+    var body: some View {
+        if let fileLink {
+            Button {
+                openURL(fileLink)
+            } label: {
+                AidenActivityStepLineContent(step: step, stoppedByUser: stoppedByUser, shimmer: shimmer)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(AidenActivityFileLinkButtonStyle())
+            .accessibilityHint("Opens the file")
+            .accessibilityAction(named: "Open file") { openURL(fileLink) }
+        } else {
+            AidenActivityStepLineContent(step: step, stoppedByUser: stoppedByUser, shimmer: shimmer)
+        }
+    }
+}
+
+/// Keeps the line's own look and underlines the file name while pressed.
+private struct AidenActivityFileLinkButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.environment(\.aidenActivityFileLinkPressed, configuration.isPressed)
+    }
+}
+
+private extension EnvironmentValues {
+    @Entry var aidenActivityFileLinkPressed = false
+}
+
+private struct AidenActivityStepLineContent: View {
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenActivityFileLinkPressed) private var pressed
+    let step: AidenAgentStep
+    var stoppedByUser = false
     let shimmer: Bool
 
     private var tone: Color {
-        switch step.status {
-        case .failed: palette.danger
-        case .blocked, .cancelled, .awaitingApproval: palette.warning
-        default: palette.secondary
+        switch AidenAgentActivityPresentation.tone(for: step, stoppedByUser: stoppedByUser) {
+        case .danger: palette.danger
+        case .warning: palette.warning
+        case .normal: palette.secondary
         }
     }
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(AidenAgentActivityPresentation.line(for: step))
+            Text(AidenAgentActivityPresentation.line(for: step, stoppedByUser: stoppedByUser))
                 .lineLimit(1)
                 .truncationMode(.tail)
             if let file = step.producedFile {
                 Text("File \(file.operation) · \(file.relativePath.components(separatedBy: "/").last ?? file.relativePath)")
                     .font(.caption2)
+                    .underline(pressed)
                     .lineLimit(1)
                     .accessibilityLabel("File \(file.operation): \(file.relativePath)")
             }

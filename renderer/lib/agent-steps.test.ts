@@ -17,12 +17,14 @@ import {
   formatThinkingDuration,
   isActiveStep,
   isCompactContextOnly,
+  isStoppedByUser,
   reasoningActivityLabel,
   summarizeActivity,
 } from "./agent-steps.js";
 import {
   activityTimelineFragment,
   assistantPresentationRows,
+  liveAssistantPresentationRows,
 } from "./assistant-message-presentation.js";
 
 function step(
@@ -89,7 +91,11 @@ function thinking(id: string, order: number, durationMs?: number): AgentThinking
   };
 }
 
-function timeline(status: GenerationTimeline["status"], steps: AgentStep[]): GenerationTimeline {
+function timeline(
+  status: GenerationTimeline["status"],
+  steps: AgentStep[],
+  extra: Partial<GenerationTimeline> = {},
+): GenerationTimeline {
   return {
     version: 3,
     generationId: "generation-1",
@@ -97,6 +103,7 @@ function timeline(status: GenerationTimeline["status"], steps: AgentStep[]): Gen
     startedAt: 1,
     ...(status === "running" ? {} : { finishedAt: 2 }),
     steps,
+    ...extra,
   };
 }
 
@@ -341,6 +348,32 @@ test("assistant presentation fails closed for legacy or invalid offsets", () => 
   );
 });
 
+test("a live reply keeps its chronological rows while streamed reasoning and text trail the timeline", () => {
+  const settled = { ...thinking("think-1", 0, 500), contentOffset: 0, reasoningStartOffset: 0, reasoningEndOffset: 11 };
+  const tool = positionedTool(1, 7);
+  const next = { ...thinking("think-2", 2), contentOffset: 7, reasoningStartOffset: 13 };
+  const kinds = (rows: ReturnType<typeof liveAssistantPresentationRows>) =>
+    rows?.map((row) => [row.kind, "content" in row ? row.content : null]);
+
+  // The step settled at the full reasoning length one frame before its last delta is shown.
+  assert.deepEqual(
+    kinds(liveAssistantPresentationRows("", timeline("running", [settled]), "First")),
+    [["reasoning", "First"]],
+  );
+  // A later step opened past the shown reasoning and the shown text.
+  assert.deepEqual(
+    kinds(liveAssistantPresentationRows("Bef", timeline("running", [settled, tool, next]), "First")),
+    [["reasoning", "First"], ["text", "Bef"], ["activity", null], ["reasoning", ""]],
+  );
+  // Once the deltas land, each row holds its own span.
+  assert.deepEqual(
+    kinds(liveAssistantPresentationRows("Before.", timeline("running", [settled, tool, next]), "First think\n\nSecond")),
+    [["reasoning", "First think"], ["text", "Before."], ["activity", null], ["reasoning", "Second"]],
+  );
+  // A stored reply is never repaired: offsets past its reasoning stay malformed.
+  assert.equal(assistantPresentationRows("", timeline("completed", [settled]), "First"), null);
+});
+
 test("the active prose segment keeps a stable key while streaming grows", () => {
   const positioned = timeline("running", [positionedTool(0, 7)]);
   const first = assistantPresentationRows("Before.A", positioned);
@@ -544,6 +577,42 @@ test("issues surface for review without reopening a healthy trail", () => {
   ]);
   assert.equal(activityIssueCount(failed), 2);
   assert.equal(activityTrailNeedsAttention(failed), true);
+});
+
+test("a call the person stopped is not an issue; other cancellations are", () => {
+  const stoppedStep = step("run", 1, "run_command", "cancelled", { stoppedByUser: true });
+  const steps = [step("edit", 0, "edit_file", "completed"), stoppedStep];
+  const stopped = timeline("cancelled", steps, { cancellationOrigin: "user_stop" });
+  assert.equal(isStoppedByUser(stopped, stoppedStep), true);
+  assert.equal(isStoppedByUser(stopped, steps[0]!), false);
+  assert.equal(activityIssueCount(stopped), 0);
+  assert.equal(activityTrailNeedsAttention(stopped), false);
+  assert.deepEqual(activityLine(stoppedStep, { stoppedByUser: true }), {
+    verb: "run_command stopped",
+    object: undefined,
+    tone: "normal",
+  });
+
+  // The rule is the step's own mark, not the generation's: a call cancelled
+  // earlier for another reason stays an issue after a later Stop.
+  const detached = step("permit", 2, "edit_file", "cancelled");
+  const mixed = timeline("cancelled", [...steps, detached], { cancellationOrigin: "user_stop" });
+  assert.equal(isStoppedByUser(mixed, detached), false);
+  assert.equal(activityIssueCount(mixed), 1);
+  assert.equal(activityTrailNeedsAttention(mixed), true);
+
+  for (const origin of ["application_shutdown", "chat_deletion", "scheduled_task_cancel"] as const) {
+    const unmarked = [steps[0]!, step("run", 1, "run_command", "cancelled")];
+    const other = timeline("cancelled", unmarked, { cancellationOrigin: origin });
+    assert.equal(isStoppedByUser(other, unmarked[1]!), false, origin);
+    assert.equal(activityIssueCount(other), 1, origin);
+    assert.equal(activityTrailNeedsAttention(other), true, origin);
+  }
+  // A failure in a stopped run is still a failure.
+  const failedStop = timeline("cancelled", [step("edit", 0, "edit_file", "failed")], {
+    cancellationOrigin: "user_stop",
+  });
+  assert.equal(activityIssueCount(failedStop), 1);
 });
 
 test("active thinking and named tool helpers match live timeline steps", () => {

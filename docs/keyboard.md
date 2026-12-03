@@ -18,6 +18,7 @@ one starts unassigned.
 | Key | Does |
 | --- | --- |
 | `⌘K` | Command palette: commands, chats, models, providers, Settings, appearance, Bots |
+| `⇧⌘Space` | Toggle Floating Quick Chat (global hotkey — works from any app while Aiden is running) |
 | `⌘/` | Keyboard shortcuts: every key as set in Settings plus the built-in ones, searchable |
 | `⌘N` / `⇧⌘N` | New chat / New chat in… |
 | `⇧⌘F` | Search chats |
@@ -30,6 +31,7 @@ one starts unassigned.
 | `⌘B` | Toggle sidebar |
 | `⌘O` / `⇧⌘O` | Open workspace in preferred editor / Open folder… |
 | `⌘J` / `⇧⌘E` | Toggle terminal / Toggle Environment |
+| `⌥⌘B` | Bubble this Bot: shrink the open Bot chat into a floating head ([Bot bubbles](bot-bubbles.md)); does nothing elsewhere, while that Bot is already bubbled or with bubbles turned off |
 | `⌘S` | Save file (Files editor) |
 
 ## Moving around the window
@@ -39,14 +41,29 @@ one starts unassigned.
 | `F6` / `⇧F6` | Move to the next / previous area: sidebar, conversation, message box, side panel |
 | `↑` `↓` | Move between chats or Bots in the sidebar |
 | `Home` / `End` | First / last row in the sidebar |
-| `←` / `→` | In the sidebar, close / open a project folder; `←` on a chat goes to its folder |
+| `←` / `→` | In the sidebar, close / open a project folder; `←` on a chat goes to its folder (swapped in a right-to-left layout) |
+| Letters | In the sidebar, go to the next row whose title starts with what you type |
+| `⇧↑` / `⇧↓` | Select a run of chats in the sidebar from the focused one; `Esc` clears the selection |
+| `←` `→` / `↑` `↓` | On a focused divider (the sidebar's, the Environment or Bot panel's, the design chat's, the terminal drawer's), move it 16 px; with `⇧`, 40 px (left and right swap in a right-to-left layout) |
+| `Home` / `End` | On a focused divider, make the panel as small / as large as it goes |
+| `↩` | On a focused divider, hide the sidebar or close the Environment panel, Bot panel or terminal |
 
 `F6` lands on the sidebar's open chat, on the conversation itself (scroll it
 with the arrow keys, Page Up and Page Down), in the message box, or on the
 side panel's selected tab. Areas that are hidden or closed are skipped, and
 `F6` does nothing while a menu or dialog is open. The sidebar list is a
 single `Tab` stop: `Tab` reaches the open chat (and its `•••`), then leaves the
-list. ⌘K also has **Focus sidebar**, **Focus conversation** and **Focus side
+list. Typed letters search the list only once you are moving through it with
+the keyboard (`Tab`, the arrow keys); after a click on a chat, typing goes to
+the message box as before. When the focused row is deleted, focus moves to the
+row that took its place, or the one before it when it was last.
+
+To work on several chats at once, `⌘`-click them (Ctrl-click on Linux),
+Shift-click to select a run, or use `⇧↑` / `⇧↓`. With two or more selected, a
+bar under the list shows the count and **Delete**, which asks once for all of
+them. A plain click or `↩` still opens a chat (and clears the selection).
+Selection is for this computer's chats in the Workspaces and Recent views; the Inbox
+keeps its own triage actions. ⌘K also has **Focus sidebar**, **Focus conversation** and **Focus side
 panel**, which can be given their own keys in Settings.
 
 Saved shortcuts take priority over the built-in focus keys (`⇧F6` and
@@ -59,7 +76,7 @@ claims it.
 The chat keys (`⌘1`–`⌘9`, `⇧⌘[` / `⇧⌘]`) also work while typing in the
 message box.
 
-Global keys (`⌥⌘Space` focus composer, `⇧⌘D` dictation, `⌥⌘A` open Aiden)
+Global keys (`⇧⌘Space` quick chat, `⌥⌘Space` focus composer, `⇧⌘D` dictation, `⌥⌘A` open Aiden)
 work while Aiden is in the background.
 
 ## In a chat
@@ -69,12 +86,18 @@ work while Aiden is in the background.
 | `⌘.` | Stop the reply (`Esc` also works from the message box) |
 | `⌘U` | Attach files |
 | `⌘F` | Find in this chat: `↩` / `⇧↩` (or `⌘G` / `⇧⌘G`) next / previous match, `Esc` closes |
-| `↑` | In an empty message box, bring back your last message to fix and send again |
+| `↑` / `↓` | In an empty message box, browse your earlier prompts with each paired reply (`↩` keeps it in the box, `Esc` restores, `⌥↩` edits a settled turn in a fork) |
 | `⌥↑` / `⌥↓` | Step to the previous / next reply and its Copy and Fork buttons |
 | `⌘↩` | Allow once, while an approval is waiting and the message box is empty |
 | `⌘⌫` | Deny, under the same conditions |
 | `/` | Slash commands in the message box |
+| `@` | Mention a file or folder of the chat's workspace: `↑` / `↓` choose, `↩` or `⇥` adds it as a chip, `Esc` closes; `⌫` at the start of the text removes the last chip |
+| `⌥⌘[` / `⌥⌘]` | Move this chat one Agent Slider stop down / up, skipping stops that can't run. Rebindable in Settings → Keyboard; does nothing in a Bot's chat or while a reply is running. Works in Quick Chat too |
+| `←` / `→`, `Home` / `End` | On the Agent Slider (the composer's model button opens it), move between stops that can run, or to the first / last one. Typing a letter opens the full model list filtered by it |
+| `⌘L` | In the composer's model popover, open **Other models…** (the full, searchable list). `Esc` in the list goes back to the slider; `Esc` again closes it |
+| `⇧⌘P` | In a model list, pin the highlighted model (again to undo). The row's pin icon does the same with the mouse |
 | `⇧⌘L` | Design mode on / off for this chat (`/design` and `/design off` do the same; gone while `AIDEN_DESIGN_MODE=0` turns design mode off). `Esc` never leaves design mode |
+| `⇧⌘\` | In design mode, expand the canvas (the sidebar folds away and the chat stays on the left) or minimize it again; the same as the **Expand canvas** / **Minimize canvas** button beside Present. Not offered in a window too narrow to keep the sidebar beside the chat |
 
 On the design canvas (with the canvas focused, not a note or an entered
 page): `⌘Z` / `⇧⌘Z` undo and redo, `⌘D` duplicates the selection, `⌫` or
@@ -86,7 +109,9 @@ element's parent; in the comment box `↩` saves and `Esc` closes; `Esc` again
 leaves the tool), `F2` renames the selected frame (as does a double-click on
 its title; `↩` keeps the name, `Esc` cancels), `M` shows the minimap and
 `I` shows or hides the side panel (in its Layers list, `F2` renames a row and
-`⌥↑` / `⌥↓` bring the item forward or send it back).
+`⌥↑` / `⌥↓` bring the item forward or send it back; on a row's grip, `Space`
+picks the item up, `↑` / `↓`, `Home` and `End` move it, `Space` or `↩` drops
+it and `Esc` puts it back).
 The drawing tools: `T` text, `F` an artboard, `R` a rectangle, `O` an oval,
 `L` a line, `⇧L` an arrow, `P` the pencil and `⇧P` the pen (hold `⇧` while
 dragging for a square box or a 45° line; `↩`, `Esc` or a double-click
@@ -107,11 +132,7 @@ entered page edits them: `↩` or **Done** finishes, `Esc` puts them back, and
 `⌘B`, `⌘I` and `⌘U` work while editing. Back on the canvas, `⌘Z` puts the
 page file's old words back and `⇧⌘Z` writes them again.
 
-`↑` works like **Edit in fork**: it forks the chat just before your last
-message and puts that message back in the box, so the original chat stays as
-it was. It needs that message to have a finished reply, and does nothing while
-a reply is coming, in a Bot chat, when the box holds anything, or while voice
-input is recording or waiting for its final transcript. `⌥↑` works
+`↑` in an empty message box opens message history above the composer, fills the box with your latest sent prompt, and shows its paired reply beneath the list. Press `↑` and `↓` to step through earlier prompts (moving `↓` past the latest entry restores the empty box), `↩` or click a row to keep that prompt in the box for editing or sending, `Esc` to close and restore the box, or `⌥↩` (`Alt+Enter` on Linux and Windows) on a settled turn to open **Edit in fork** just before that prompt. Moving the caret or typing detaches history so arrow keys edit normally. It does nothing when the box already holds text, attachments, mentions, or a skill, or while voice input is recording or waiting for its final transcript. `⌥↑` works
 from the conversation or an empty message box; `⌥↓` past the latest reply
 returns to the message box. Find in chat searches the conversation on screen,
 ignoring case, and keeps counting as replies stream in. A word split by
@@ -127,6 +148,10 @@ approval appears, screen readers announce it.
 During an Aiden Live session the open chat's approval can also be answered by
 voice: say allow or deny (Settings → Voice & Speech → Aiden Live → Answer approvals by voice).
 Voice allow is allow once, the same as `⌘↩`.
+
+In Quick View, a card's grip (**Move** at its right edge) reorders it:
+`Space` or `↩` picks the card up, `↑` / `↓`, `Home` and `End` move it, `Space`
+or `↩` drops it where it is, and `Esc` (or moving focus away) puts it back.
 
 In the Browser panel, `⌘.` starts page markup instead of stopping the reply,
 but only while focus is inside the browser.
@@ -166,9 +191,9 @@ key. You can give any of them one in Settings.
 - **Workspace tools:** Open Changes, Files, Browser, Device, Context,
   Subagents and Artifacts.
 - **Chat actions:** Rename chat…, Duplicate chat, Delete chat…, Export chat,
-  Compact chat, Fork chat…, Copy last reply, Chat details, Change folder
-  access. These use the same rules as the matching slash commands and appear
-  only while the open chat can run them.
+  Compact chat, Fork chat…, Move to workspace…, Copy last reply, Chat details,
+  Change folder access. These use the same rules as the matching slash
+  commands and appear only while the open chat can run them.
 
 ## Menus on rows and messages
 

@@ -1,7 +1,5 @@
-import { botMessageChainOf, botMessagingEnabled } from "../../../renderer/shared/bot-messages.js";
-import { botMessages, botMessageRoster } from "../bot-messages/messages-main.js";
-import { messageBotCandidate } from "../bot-messages/candidate.js";
-import { isBotMessageRequestId } from "../../../renderer/shared/bot-messages.js";
+import { BOT_WORKSPACE_CHATS_TOOL_NAME } from "../../../renderer/shared/bot-workspace-chats.js";
+import { botMessageOffer } from "../bot-messages/messages-main.js";
 import { botFullComputerLabel } from "../../../renderer/shared/bot-capabilities.js";
 // Production candidate tools for durable Bot turns, built by the same legacy
 // factories and gates `llm-client.ts` used for Bot generations:
@@ -38,6 +36,8 @@ import type { ComputerUseController } from "../computer-use/controller.js";
 import { COMPUTER_USE_TOOL_NAME } from "../computer-use/tool.js";
 import { chatStore } from "../chat-store.js";
 import { configStore } from "../config-store.js";
+import { planActionGate } from "../approval-gate/gate.js";
+import { effectiveApprovalMode } from "../../../renderer/shared/approval-mode.js";
 import { app, logger } from "../../platform.js";
 import { mcpPresetKeyBinding } from "../mcp-credential-cleanup-core.js";
 import { hasOAuthTokens } from "../mcp-oauth.js";
@@ -50,6 +50,8 @@ import { inheritedSubagentReadToolCeiling } from "../subagents/capability-profil
 import { subagentsAllowedForGeneration } from "../subagents/eligibility.js";
 import { subagentHealthMetrics } from "../subagents/subagent-health-metrics.js";
 import { SubagentSupervisor } from "../subagents/subagent-supervisor.js";
+import { subagentTranscriptStore } from "../subagents/subagent-run-store.js";
+import { createSubagentTranscriptFactory } from "../subagents/subagent-transcript-store.js";
 import { botSurfaceHooks } from "../agent-surface-hooks.js";
 import { createSubagentTool } from "../subagents/subagent-tool.js";
 import { buildAgentTools } from "../tools.js";
@@ -88,6 +90,7 @@ import { BOT_COMPUTER_SHELL_TOOL_NAME, BOT_COMPUTER_TOOL_NAME } from "../bot-com
 import { botOwnWrites } from "../bot-routine-events/own-writes.js";
 import { botFileCandidates } from "./bot-file-candidates.js";
 import { botExecutionScope } from "./bot-execution.js";
+import { botSubagentReplyClocks } from "./bot-subagent-reply-clocks.js";
 import { createBotRunAccess } from "./bot-run-access.js";
 import { botAccessRequestCandidate, botSavedLocationForCall } from "./bot-access-request-tool.js";
 import { botAccessRequests } from "./bot-access-requests-main.js";
@@ -243,19 +246,27 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
   /**
    * The Bot's Computer Use controller: platform support, the global beta, an
    * existing grant (Always allow, or the Bot chat was allowed from a desktop
-   * turn) and a ready driver. The durable runtime cannot raise the
-   * once-per-chat access card, so an ungranted Bot never gets the tool. A
+   * turn) or the Never ask mode, and a ready driver. The durable runtime
+   * cannot raise the once-per-chat access card, so outside Never ask an
+   * ungranted Bot never gets the tool. A
    * controller lives across the Bot's turns until it is no longer allowed,
    * the Bot is deleted, or the app quits.
    */
   async function computerUseGranted(botId: string): Promise<boolean> {
     const chat = await chatStore.get(await deps.canonicalChatId(botId));
     const settings = await configStore.getSettings();
-    return (
-      computerUseSupported() &&
-      settings.computerUseEnabled === true &&
-      (settings.computerUseAlwaysAllow === true || chat?.computerUseAllowed === true)
-    );
+    if (!computerUseSupported() || settings.computerUseEnabled !== true) return false;
+    // The person's Mac: a grant covers it, or the mode does (Never ask).
+    return planActionGate(
+      { surface: "bot", access: "ask", mode: effectiveApprovalMode(settings, true) },
+      {
+        toolName: COMPUTER_USE_TOOL_NAME,
+        mac: true,
+        macClass: "computer-use",
+        consequential: true,
+        granted: settings.computerUseAlwaysAllow === true || chat?.computerUseAllowed === true,
+      },
+    ).outcome === "allow";
   }
 
   async function computerUseFor(botId: string, supportsImages: boolean): Promise<ComputerUseController | undefined> {
@@ -307,9 +318,18 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
               permission: "full",
               inheritedCeiling: authority.files.botHome ? inheritedSubagentReadToolCeiling(undefined) : [],
               healthMetrics: subagentHealthMetrics,
+              // The tools are rebuilt for every task phase, so the clock is held
+              // per execution claim: every helper call in this reply shares 60
+              // minutes from the first launch.
+              policy: { timeLimit: "bot", replyClock: botSubagentReplyClocks.clockFor(botId) },
               // SubagentStop runs the Bot's hooks, in the Bot's folder.
               stopHooks: botSurfaceHooks(botId, authority.workingDirectory, undefined, {
                 report: (lines) => logger.info("hooks", `Bot ${botId} hook messages.`, lines),
+              }),
+              // Each helper's conversation is saved under the Bot's chat and
+              // removed with it. Nothing is streamed: no window owns this run.
+              transcripts: createSubagentTranscriptFactory(subagentTranscriptStore, {
+                onError: (error) => logger.warn("subagents", "Could not save a Bot helper conversation.", error),
               }),
             });
             return createSubagentTool(supervisor).execute(toolCallId, params, signal, onUpdate);
@@ -361,19 +381,18 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
     async candidates(botId, admission, facts, turn: BotTurnContext): Promise<BotCandidateSet> {
       const authority = admission.authority;
       const production = facts as ProductionFacts;
+      // The candidates are one fixed set per chat, whatever this turn's
+      // ingress: a routine, Telegram, Bot-message or peer turn declares the
+      // same tools as a person's turn, so the provider's cached tool list
+      // survives a change of ingress. Each call is checked against the run it
+      // serves (`botIngressAllowsTool`, `botToolVerdict`) before it runs.
       const routineRun = turn.requestId?.startsWith("routine:") ?? false;
       const peerRun = botExecutionScope(botId)?.claim.peer !== undefined;
-      const messageTurn = isBotMessageRequestId(turn.requestId);
-      const telegram = turn.requestId?.startsWith("tg:") ?? false;
       const has = (kind: string) => authority.otherCapabilities.some((grant) => grant.kind === kind);
       const workspace = { id: authority.managedHome.workspaceId, folderPath: authority.workingDirectory };
       const skillSnapshot = await production.skillSnapshot();
       const subagentsAllowed =
         has("subagents") &&
-        !messageTurn &&
-        !routineRun &&
-        !peerRun &&
-        !telegram &&
         subagentsAllowedForGeneration({
           assistantMode: false,
           providerId: authority.provider.sourceProviderId,
@@ -422,16 +441,18 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
           granted: has("computer"),
           hasComputer: facts.hasComputer,
           supportsImages: facts.supportsImages,
-          routine: routineRun || peerRun,
-          telegram: telegram || messageTurn,
+          // Declared as for an attended turn; each call runs as the tool of the run it serves.
+          routine: false,
+          telegram: false,
           computers: async () => (await botComputerServices()).botComputers(),
           state: (control) => (botComputerToolState ??= createBotComputerToolState(control)),
           botName: async (id) => (await deps.botName?.(id).catch(() => undefined)) ?? "The Bot",
         })),
       );
-      // The Bot's own browser. Never on routine or Telegram turns: nobody is
-      // there to approve a click or use a held tab (blueprint G12).
-      if (has("browser") && !messageTurn && !routineRun && !peerRun && !telegram) {
+      // The Bot's own browser. Declared on every turn, but refused on routine
+      // and Telegram turns: nobody is there to approve a click or use a held
+      // tab (blueprint G12, `UNATTENDED_WITHHELD`).
+      if (has("browser")) {
         tools.push(
           ...(await botBrowser.candidates(botId, {
             workspaceId: workspace.id,
@@ -530,20 +551,21 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
           },
         }),
       );
-      // Routine and Telegram turns are filtered out by the offer-time verdict (bot-tool-policy.ts).
+      // A routine or Telegram turn's question call is refused (bot-tool-policy.ts).
       tools.push(botQuestionCandidate(botId, botQuestions));
-      // Only in turns a person started (ingress also withholds it on routine,
-      // catch-up, wake-up and intro runs), and only while the person's per-Bot
-      // switch is on.
-      if (!messageTurn && !routineRun && !peerRun && (await (await wakeUpServices()).botSelfWakeUpsEnabled(botId))) {
+      // While the person's per-Bot switch is on. Only a turn a person started
+      // may set one; the call is refused on routine, catch-up, wake-up and
+      // intro runs.
+      if (await (await wakeUpServices()).botSelfWakeUpsEnabled(botId)) {
         tools.push(wakeUpCandidate(botId, lazyWakeUps));
       }
-      if (!peerRun && botMessageChainOf([turn.requestId]).canSend && botMessagingEnabled(await configStore.getSettings())) {
-        const roster = await botMessageRoster();
-        if (roster.find(b => b.id === botId)?.sendsMessages && roster.some(b => b.id !== botId && b.acceptsMessages)) {
-          tools.push(await messageBotCandidate(botId, {post: input => botMessages().post(input), roster: botMessageRoster}));
-        }
-      }
+      // From the messaging switch and this Bot's own send setting; the other
+      // Bots are read by `list` and when sending (candidate.ts).
+      const messageBot = await botMessageOffer(botId);
+      if (messageBot) tools.push(messageBot);
+      // Chats in the person's workspaces, led by this Bot's own conversation (docs/bots-start-chats.md).
+      const workspaceChats = await (await import("../bot-workspace-chats/tool-main.js")).botWorkspaceChatsOffer(botId, authority.chatId);
+      if (workspaceChats) tools.push(workspaceChats);
       const signInOnComputer = has("computer") && facts.hasComputer;
       // A step in the Bot's own browser or on its computer: Open brings that forward, and phones finish it on the Mac.
       tools.push(botHandoffCandidate(botId, botHandoffs, { targets: { browser: has("browser"), computer: signInOnComputer } }));
@@ -598,6 +620,9 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
         // A guest shell command: allowed, and not something the rules can read.
         case BOT_COMPUTER_SHELL_TOOL_NAME:
           return undefined;
+        // A start asks only where the Bot's list says Ask each time (docs/bots-start-chats.md).
+        case BOT_WORKSPACE_CHATS_TOOL_NAME:
+          return (await import("../bot-workspace-chats/tool-main.js")).botWorkspaceChatsApprovalFor(botId, call);
         default:
           // The browser gateway and tools: the live tab, page and targeted field.
           if (toolName === BOT_BROWSER_GATEWAY_TOOL || isBrowserToolName(toolName)) {
@@ -620,6 +645,7 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
 
     async forgetBot(botId) {
       botRunAccess.clearBot(botId);
+      botSubagentReplyClocks.forgetBot(botId);
       await closeController(botId);
       // The host deletes the Bot's computer on its own Delete Bot step.
       botComputerToolState?.forget(botId);

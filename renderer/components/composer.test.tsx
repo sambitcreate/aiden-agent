@@ -190,10 +190,6 @@ test("chat surfaces share the responsive centered chat-column contract", () => {
     styles,
     /\.chat-content-column\s*\{[\s\S]*width:\s*100%;[\s\S]*max-width:\s*var\(--chat-content-max-width\);[\s\S]*margin-inline:\s*auto;/u,
   );
-  assert.match(
-    styles,
-    /\.aiden-dock-inset\s*\{\s*padding-inline:\s*var\(--aiden-dock-gutter\);\s*\}/u,
-  );
 });
 
 test("composer slash palette is an overlaid textarea-owned accessible listbox", () => {
@@ -252,7 +248,7 @@ test("composer slash palette is an overlaid textarea-owned accessible listbox", 
   assert.match(composer, /type: "send-started"/u);
   assert.match(composer, /failedSendDraft\(payload\.draftText, currentDraft\)/u);
   assert.match(composer, /failedSendAttachments\([\s\S]{0,160}payload\.attachments/u);
-  assert.match(composer, /markComposerSubmission\(chatId, payload\.draftText\)/u);
+  assert.match(composer, /markComposerSubmission\(chatId, messageWithMentions\(payload\.mentions \?\? \[\], payload\.draftText\)\)/u);
   assert.match(composer, /settleComposerSubmission\(chatId, true, draftRef\.current\.text\)/u);
   assert.match(
     composer,
@@ -312,42 +308,6 @@ test("workspace picker closes and exposes a persistent reason when workspace cha
   assert.match(composer, /blockedReason=\{workspaceChangeBlockedReason\}/u);
   assert.match(composer, /key=\{workspaceChangeBlockedReason \? "blocked" : "available"\}/u);
   assert.match(composer, /Workspace unavailable: \$\{workspaceChangeBlockedReason\}/u);
-});
-
-test("model picker details sit beside the menu without overlapping the pad", () => {
-  const modelPicker = source("./model-picker.tsx");
-  const pad = source("./model-picker-pad.tsx");
-  const styles = source("../styles.css");
-
-  assert.match(
-    modelPicker,
-    /className="flex w-max max-w-\[calc\(100vw-1\.5rem\)\] items-start gap-2 overflow-visible bg-transparent p-0 shadow-none"/u,
-  );
-  assert.match(
-    modelPicker,
-    /className="relative w-\[min\(19\.75rem,calc\(100vw-1\.5rem\)\)\] overflow-hidden rounded-popover bg-popover shadow-popover"/u,
-  );
-  assert.match(
-    modelPicker,
-    /className="pointer-events-auto flex h-\[min\(22\.5rem,70vh\)\] w-56 shrink-0 flex-col overflow-hidden rounded-popover bg-popover p-3 text-primary shadow-popover"/u,
-  );
-  assert.doesNotMatch(modelPicker, /left-\[calc\(100%\+0\.5rem\)\]/u);
-  assert.doesNotMatch(modelPicker, /right: showExternalDetails/u);
-  assert.doesNotMatch(pad, /focus-visible:bg-list-selection/u);
-  assert.match(
-    styles,
-    /\.model-pad:focus-visible\s*\{\s*outline: none !important;\s*box-shadow:\s*inset 0 0 0 2px var\(--focus-ring\)/u,
-  );
-  assert.match(pad, /import \{ ProviderIcon \} from "\.\/provider-icon"/u);
-  assert.match(pad, /artwork=\{puckPoint\.providerArtwork\}/u);
-  assert.match(
-    styles,
-    /\.model-pad-knob\s*\{[^}]*color: var\(--model-pad-knob-foreground\)/u,
-  );
-  assert.match(
-    styles,
-    /\.model-pad-knob\[data-confirmed="true"\]\s*\{[^}]*color: var\(--fill-accent-foreground\)/u,
-  );
 });
 
 test("first-send draft freeze blocks edits and browser annotation delivery until commit", () => {
@@ -478,6 +438,10 @@ test("a customized workspace shows its mode, and Use Settings hands it back to t
     "Approvals: Ask",
     "Approvals: Never ask (on)",
   ]);
+  assert.ok(screen.getByRole("radio", {
+    name: "Approvals: Never ask",
+    description: "Runs commands, changes files and uses Computer Use without asking. Your block rules and hooks apply.",
+  }));
   fireEvent.click(screen.getByRole("radio", { name: "Approvals: Ask" }));
   // Choices wait while a change is saving.
   await waitFor(() => assert.equal(screen.getByRole("button", { name: /^Approvals:/u }).textContent, "Never ask"));

@@ -28,7 +28,7 @@ struct AidenApprovalSettingsView: View {
                         } header: {
                             Text(AidenApprovalSettingsCopy.groupTitle(.mac))
                         } footer: {
-                            Text("Commands, file changes and Computer Use you allowed for a workspace, a Bot or a chat. Remove one to be asked again.")
+                            Text("Commands, file changes and Computer Use you allowed for a workspace, a Bot or a chat. Remove one to be asked again in Ask and Auto; Never ask goes ahead without them.")
                         }
                     }
                 }

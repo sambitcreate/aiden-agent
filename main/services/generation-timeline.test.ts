@@ -9,6 +9,7 @@ import { terminalAssistantThinkingSegments } from "./generation-runtime.js";
 import { markMcpAgentTool, mcpToolActivityLabel } from "./mcp-tool-identity.js";
 import { mcpAgentToolPresentation } from "./mcp-tool-result.js";
 import { assistantPresentationRows } from "../../renderer/lib/assistant-message-presentation.js";
+import { activityLineText } from "../../renderer/lib/agent-steps.js";
 import {
   isToolStep,
   parseGenerationTimeline,
@@ -332,6 +333,71 @@ test("explicit tool cancellation remains cancelled at generation settlement", ()
 
   const final = projector.finish("cancelled");
   assert.equal(toolSteps(final)[0]?.status, "cancelled");
+});
+
+test("Stop marks exactly the steps it cancels, and the mark survives a reload", () => {
+  const projector = new GenerationTimelineProjector("generation-stop", () => {});
+  projector.toolStarted("done", "read_file", { path: "README.md" });
+  projector.toolFinished("done", "completed");
+  // Cancelled earlier for another reason: no mark, even after a later Stop.
+  projector.toolStarted("earlier", "edit_file", { path: "a.ts" });
+  projector.toolFinished("earlier", "cancelled");
+  // The tool that ended after the person pressed Stop.
+  projector.toolStarted("ended", "run_command", { command: "private" });
+  projector.toolRunning("ended");
+  projector.toolFinished("ended", "cancelled", undefined, { stoppedByUser: true });
+  // Still running when the generation settles: swept by the Stop.
+  projector.toolStarted("swept", "grep", { pattern: "x" });
+  projector.toolRunning("swept");
+  // A completed call is never marked, whatever the caller says.
+  projector.toolStarted("late", "list_dir", { path: "." });
+  projector.toolFinished("late", "completed", undefined, { stoppedByUser: true });
+
+  const final = projector.finish("cancelled", "user_stop");
+  const marks = toolSteps(final).map((step) => [step.toolName, step.status, step.stoppedByUser]);
+  assert.deepEqual(marks, [
+    ["read_file", "completed", undefined],
+    ["edit_file", "cancelled", undefined],
+    ["run_command", "cancelled", true],
+    ["grep", "cancelled", true],
+    ["list_dir", "completed", undefined],
+  ]);
+  const reloaded = parseGenerationTimeline(JSON.parse(JSON.stringify(final)));
+  assert.deepEqual(reloaded, final);
+});
+
+test("cancellations from any other origin, or none, never carry the Stop mark", () => {
+  for (const origin of [undefined, "application_shutdown", "chat_deletion", "scheduled_task_cancel"] as const) {
+    const projector = new GenerationTimelineProjector("generation-other", () => {});
+    projector.toolStarted("swept", "grep", { pattern: "x" });
+    projector.toolRunning("swept");
+    const final = projector.finish("cancelled", origin);
+    assert.equal(toolSteps(final)[0]?.status, "cancelled", String(origin));
+    assert.equal(toolSteps(final)[0]?.stoppedByUser, undefined, String(origin));
+  }
+  const failed = new GenerationTimelineProjector("generation-failed", () => {});
+  failed.toolStarted("swept", "grep", { pattern: "x" });
+  assert.equal(toolSteps(failed.finish("failed"))[0]?.stoppedByUser, undefined);
+});
+
+test("a stored Stop mark is accepted only on a cancelled current-version step", () => {
+  const projector = new GenerationTimelineProjector("generation-stored", () => {});
+  projector.toolStarted("swept", "grep", { pattern: "x" });
+  const final = JSON.parse(JSON.stringify(projector.finish("cancelled", "user_stop")));
+  const parsed = parseGenerationTimeline(final);
+  assert.ok(parsed);
+  assert.equal(toolSteps(parsed)[0]?.stoppedByUser, true);
+  const withStep = (patch: Record<string, unknown>, version = final.version) => ({
+    ...final,
+    version,
+    steps: [{ ...final.steps[0], ...patch }],
+  });
+  assert.equal(parseGenerationTimeline(withStep({ status: "failed" })), undefined);
+  assert.equal(parseGenerationTimeline(withStep({ stoppedByUser: false })), undefined);
+  assert.equal(parseGenerationTimeline(withStep({ stoppedByUser: "yes" })), undefined);
+  assert.equal(parseGenerationTimeline(withStep({}, 2)), undefined);
+  const unmarked = parseGenerationTimeline(withStep({ stoppedByUser: undefined }));
+  assert.equal(unmarked && toolSteps(unmarked)[0]?.stoppedByUser, undefined);
 });
 
 test("terminal steps and timelines ignore replayed lifecycle events", () => {
@@ -1203,4 +1269,38 @@ test("a run that writes a line before every call still keeps a timeline past the
   const rows = assistantPresentationRows(content, final)!;
   assert.equal(rows.filter((row) => row.kind === "text").map((row) => row.content).join(""), content);
   assert.equal(toolSteps(final)[0]?.target, "src/file-30.ts");
+});
+
+test("a started-chats row names the action and how many chats, never a task or message", () => {
+  const projector = new GenerationTimelineProjector("generation-child-chats", () => {}, () => Date.UTC(2026, 10, 22, 14, 50));
+  projector.toolStarted("start", "child_chats", {
+    action: "start",
+    chats: [
+      { title: "Docs", task: "private task about the release" },
+      { title: "Tests", task: "another private task" },
+    ],
+  });
+  projector.toolStarted("send", "child_chats", { action: "send", chat_id: "c1", text: "private follow-up" });
+  projector.toolStarted("wait", "child_chats", { action: "wait", chat_ids: ["c1"] });
+  projector.toolStarted("result", "submit_result", { result: { summary: "private result" } });
+  const [start, send, wait, result] = toolSteps(projector.snapshot());
+  assert.equal(result!.label, "Submit result");
+  assert.equal(start!.label, "Start chats");
+  assert.equal(start!.detail, "2 chats");
+  assert.equal(send!.label, "Send to a started chat");
+  assert.equal(wait!.label, "Wait for started chats");
+  assert.doesNotMatch(JSON.stringify(projector.snapshot()), /private/u);
+});
+
+test("a check-back row names its time once set, and never the note", () => {
+  const projector = new GenerationTimelineProjector("generation-check-back", () => {}, () => Date.UTC(2026, 10, 22, 14, 50));
+  projector.toolStarted("set", "check_back", { action: "set", in_minutes: 20, note: "private note about the deploy" });
+  projector.toolStarted("list", "check_back", { action: "list" });
+  projector.toolFinished("set", "completed", { checkBack: { fireAt: Date.UTC(2026, 10, 22, 15, 10) } });
+  projector.toolFinished("list", "completed", {});
+  const [set, list] = toolSteps(projector.snapshot());
+  assert.equal(activityLineText(set!), `Will check back ${set!.detail}`);
+  assert.match(set!.detail ?? "", /^(at|tomorrow at) \d{1,2}:\d{2} [AP]M$/u);
+  assert.equal(activityLineText(list!), "List check-backs");
+  assert.doesNotMatch(JSON.stringify(projector.snapshot()), /private note/u);
 });

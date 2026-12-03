@@ -1,8 +1,10 @@
-// The global approval mode (docs/plans/bot-ux-simplification.md §3.1, §7).
+// The global approval mode (docs/bot-rules.md).
 //
 // One mode for the whole Mac: Ask, Auto or Never ask. Every Bot follows it. A
 // workspace follows it too, unless the person chose Customize in Workspace
 // settings. Shared by the main process, the CLI daemon and the renderer.
+
+import type { LocalComputerNoun } from "./computer-noun.js";
 
 export const APPROVAL_MODES = ["auto", "ask", "never"] as const;
 export type ApprovalMode = (typeof APPROVAL_MODES)[number];
@@ -17,13 +19,19 @@ export const APPROVAL_MODE_LABELS: Readonly<Record<ApprovalMode, string>> = {
   never: "Never ask",
 };
 
-export const APPROVAL_MODE_HELP: Readonly<Record<ApprovalMode, string>> = {
-  auto: "A model approves routine actions and asks you about the rest.",
-  ask: "Asks before sending, spending or changing anything.",
-  never: "Asks only before purchases, sharing your data and the first use of your Mac. Only Block rules apply.",
-};
+/** What a mode does, including what still comes to the person in Never ask. */
+export function approvalModeHelp(mode: ApprovalMode, computer: LocalComputerNoun): string {
+  switch (mode) {
+    case "auto":
+      return "A model approves routine actions and asks you about the rest.";
+    case "ask":
+      return "Asks before sending, spending or changing anything.";
+    case "never":
+      return `Runs commands on your ${computer}, changes files, uses Computer Use and goes ahead with purchases without asking. Passwords and codes still come to you, and your block rules, hand-off rules and approval hooks apply.`;
+  }
+}
 
-/** The parts of the person's Mac whose first use asks in every mode (§3.3). */
+/** The parts of the person's Mac for which a workspace can save a first-use grant. */
 export const MAC_GRANT_CLASSES = ["shell", "files", "computer-use"] as const;
 export type MacGrantClass = (typeof MAC_GRANT_CLASSES)[number];
 

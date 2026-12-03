@@ -153,6 +153,8 @@ export function visibleOnboardingFeatures<
     botComputers: boolean;
     platform: string;
     designMode?: boolean;
+    mcpServer?: boolean;
+    childChats?: boolean;
   },
 ): (T & { description: string })[] {
   return features
@@ -161,6 +163,10 @@ export function visibleOnboardingFeatures<
         (capabilities.computerUse || feature.id !== "computerUse") &&
         // Only AIDEN_DESIGN_MODE=0 turns design mode off.
         (capabilities.designMode !== false || feature.id !== "designMode") &&
+        // Apps using Aiden exists only where the desktop can host the MCP server.
+        (capabilities.mcpServer === true || feature.id !== "otherApps") &&
+        // Chats start other chats only where the desktop can run them (Mac and Linux).
+        (capabilities.childChats === true || feature.id !== "chatsRunChats") &&
         (capabilities.bots || feature.id !== "bots") &&
         (capabilities.bots || feature.id !== "botOpenWork") &&
         (capabilities.bots || feature.id !== "botRoutineModels") &&

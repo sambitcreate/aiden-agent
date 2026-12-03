@@ -5,6 +5,12 @@
 
 import type { CommandCapability } from "./keybindings";
 
+/**
+ * Opens the model list from the composer's model popover. Not ⇧⌘M: that is
+ * Change model (the command palette), which the app catches first.
+ */
+export const OTHER_MODELS_SHORTCUT = "Command+L";
+
 export type BuiltInKeySection = "Moving around" | "In a chat" | "Design canvas";
 
 export interface BuiltInKey {
@@ -31,8 +37,15 @@ export const BUILT_IN_KEYS: readonly BuiltInKey[] = [
   {
     id: "rows",
     title: "Move through the sidebar",
-    description: "Chats or Bots; Home and End jump to the first and last.",
+    description: "Chats or Bots; Home and End jump to the first and last. Type a title's first letters to go to it.",
     keys: ["Up", "Down"],
+    section: "Moving around",
+  },
+  {
+    id: "select-rows",
+    title: "Select several chats",
+    description: "In the sidebar, from the focused chat. ⌘-click (Ctrl-click on Linux) adds or removes one, Shift-click selects a run, Esc clears.",
+    keys: ["Shift+Up", "Shift+Down"],
     section: "Moving around",
   },
   {
@@ -71,10 +84,17 @@ export const BUILT_IN_KEYS: readonly BuiltInKey[] = [
     section: "In a chat",
   },
   {
+    id: "mention",
+    title: "Mention a workspace file",
+    description: "Type @ in the message box; Return or Tab adds it as a chip, Backspace at the start removes the last one.",
+    keys: ["@"],
+    section: "In a chat",
+  },
+  {
     id: "edit-last",
-    title: "Fix and resend your last message",
-    description: "In an empty message box after a finished reply; pauses during dictation.",
-    keys: ["Up"],
+    title: "Browse sent message history",
+    description: "In an empty message box, shows earlier prompts with each paired reply; Down steps back, Return keeps the prompt, Esc restores the box, and Option+Return (Alt+Enter off macOS) edits a settled turn in a fork.",
+    keys: ["Up", "Down"],
     section: "In a chat",
   },
   {
@@ -104,6 +124,27 @@ export const BUILT_IN_KEYS: readonly BuiltInKey[] = [
     title: "Deny",
     description: "Turn down the waiting approval, under the same conditions as Allow once.",
     keys: ["Command+Backspace"],
+    section: "In a chat",
+  },
+  {
+    id: "model-row-actions",
+    title: "Pin a model",
+    description: "On the highlighted model in a model list; pressed again, unpins it.",
+    keys: ["Command+Shift+P"],
+    section: "In a chat",
+  },
+  {
+    id: "agent-slider",
+    title: "Move the Agent Slider",
+    description: "With the slider focused in the model popover; skips stops that can't run, and Home and End go to the first and last. Typing a letter opens the model list with it filled in.",
+    keys: ["Left", "Right"],
+    section: "In a chat",
+  },
+  {
+    id: "agent-slider-other-models",
+    title: "Other models",
+    description: "In the model popover, opens the full model list.",
+    keys: [OTHER_MODELS_SHORTCUT],
     section: "In a chat",
   },
   {
@@ -181,7 +222,7 @@ export const BUILT_IN_KEYS: readonly BuiltInKey[] = [
   {
     id: "canvas-side-panel",
     title: "Show / hide the side panel",
-    description: "Properties, Layers and Code. In Layers, Option+Up and Option+Down reorder; F2 renames.",
+    description: "Properties, Layers and Code. In Layers, Option+Up and Option+Down reorder, or Space on a row's grip picks it up; F2 renames.",
     keys: ["I"],
     section: "Design canvas",
     requiresCapability: "designMode",

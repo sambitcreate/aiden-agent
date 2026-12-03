@@ -1,4 +1,4 @@
-// Templates (docs/plans/bot-ux-simplification.md §4.3): the four ready-made
+// Templates: the four ready-made
 // Bots in a grid, each card with a faded sample of what it writes. A card
 // opens its detail: Create bot (or Open, when this template's Bot exists),
 // the sample, what it Adds (instructions, and a routine that stays paused

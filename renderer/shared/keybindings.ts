@@ -9,6 +9,7 @@ export type CommandCapability = StudioFeature | "designMode";
 
 export const COMMAND_IDS = [
   "composer.focus",
+  "quickChat.toggle",
   "dictation.toggle",
   "assistant.open",
   "commandPalette.toggle",
@@ -27,6 +28,8 @@ export const COMMAND_IDS = [
   "chat.jump.8",
   "chat.jump.9",
   "model.change",
+  "agentSlider.previous",
+  "agentSlider.next",
   "provider.manage",
   "settings.search",
   "settings.open",
@@ -38,12 +41,14 @@ export const COMMAND_IDS = [
   "environment.toggle",
   "quick-view.toggle",
   "design.toggle",
+  "design.expand",
   "subagents.toggleTray",
   "file.save",
   "navigate.back",
   "navigate.forward",
   "bots.open",
   "bots.search",
+  "bots.bubble",
   "scheduled.open",
   "profile.open",
   "focus.sidebar",
@@ -62,6 +67,7 @@ export const COMMAND_IDS = [
   "chat.export",
   "chat.compact",
   "chat.fork",
+  "chat.moveToWorkspace",
   "chat.copyLatest",
   "chat.details",
   "chat.stop",
@@ -110,6 +116,19 @@ export const COMMANDS = [
     category: "Aiden",
     keywords: ["write", "message", "input"],
     defaultBinding: "Command+Alt+Space",
+    scope: "global",
+    global: true,
+    allowInEditable: true,
+    showInPalette: true,
+    showInSettings: true,
+  }),
+  command({
+    id: "quickChat.toggle",
+    title: "Toggle Quick Chat",
+    description: "Open or hide the floating chat starter from anywhere.",
+    category: "Aiden",
+    keywords: ["floating", "quick", "starter", "ask", "spotlight", "hotkey"],
+    defaultBinding: "Command+Shift+Space",
     scope: "global",
     global: true,
     allowInEditable: true,
@@ -246,6 +265,34 @@ export const COMMANDS = [
     scope: "app",
     global: false,
     allowInEditable: true,
+    showInPalette: true,
+    showInSettings: true,
+  }),
+  command({
+    id: "agentSlider.previous",
+    title: "Previous Agent Slider stop",
+    description: "Move the open chat to the Agent Slider's previous stop, skipping stops that can't run.",
+    category: "Chat",
+    keywords: ["model", "effort", "thinking", "slower", "faster", "agent"],
+    defaultBinding: "Command+Alt+[",
+    scope: "chat",
+    global: false,
+    allowInEditable: true,
+    paletteWhenAvailable: true,
+    showInPalette: true,
+    showInSettings: true,
+  }),
+  command({
+    id: "agentSlider.next",
+    title: "Next Agent Slider stop",
+    description: "Move the open chat to the Agent Slider's next stop, skipping stops that can't run.",
+    category: "Chat",
+    keywords: ["model", "effort", "thinking", "smarter", "agent"],
+    defaultBinding: "Command+Alt+]",
+    scope: "chat",
+    global: false,
+    allowInEditable: true,
+    paletteWhenAvailable: true,
     showInPalette: true,
     showInSettings: true,
   }),
@@ -391,6 +438,22 @@ export const COMMANDS = [
     showInSettings: true,
   }),
   command({
+    id: "design.expand",
+    title: "Expand design canvas",
+    description: "Collapse the sidebar so the chat and canvas fill the window, or bring the sidebar back.",
+    category: "Tools",
+    keywords: ["design", "canvas", "expand", "minimize", "maximize", "full", "sidebar"],
+    // Figma's "minimize UI" chord. Claimed only while design mode is on.
+    defaultBinding: "Command+Shift+\\",
+    scope: "app",
+    global: false,
+    allowInEditable: true,
+    requiresCapability: "designMode",
+    paletteWhenAvailable: true,
+    showInPalette: true,
+    showInSettings: true,
+  }),
+  command({
     id: "subagents.toggleTray",
     title: "Show running subagents",
     description: "Open or close the subagent tray above the composer while subagents are shown.",
@@ -467,6 +530,20 @@ export const COMMANDS = [
     category: "Navigate",
     keywords: ["bots", "agents", "find", "switch"],
     defaultBinding: null,
+    scope: "app",
+    global: false,
+    allowInEditable: true,
+    paletteWhenAvailable: true,
+    showInPalette: true,
+    showInSettings: true,
+  }),
+  command({
+    id: "bots.bubble",
+    title: "Bubble this Bot",
+    description: "Shrink the open Bot's chat into a floating bubble.",
+    category: "Navigate",
+    keywords: ["bots", "bubble", "head", "float", "chat head", "minimize"],
+    defaultBinding: "Command+Alt+B",
     scope: "app",
     global: false,
     allowInEditable: true,
@@ -557,6 +634,7 @@ export const COMMANDS = [
       ["chat.export", "Export chat", "Save the open chat as an Aiden chat file.", ["save", "file", "download"]],
       ["chat.compact", "Compact chat", "Summarize this chat's context with the engine chosen in Settings.", ["context", "summarize", "tokens"]],
       ["chat.fork", "Fork chat…", "Start a new chat from a completed turn, with or without a summary.", ["branch", "fork", "turn"]],
+      ["chat.moveToWorkspace", "Move to workspace…", "Move the open chat, with its history, to another workspace or No workspace.", ["move", "project", "folder", "attach"]],
       ["chat.copyLatest", "Copy last reply", "Copy Aiden's latest reply in this chat.", ["clipboard", "response", "answer"]],
       ["chat.details", "Chat details", "Review stored details for the open chat.", ["session", "info", "details"]],
       ["workspace.access", "Change folder access", "Choose how much this chat may do in its folder.", ["permission", "access", "approval", "full"]],
@@ -781,11 +859,18 @@ export function prettyAccelerator(value: string | null | undefined): string {
 
 export type KeyboardPlatform = "darwin" | "linux" | "other";
 
+type NavigatorWithUserAgentData = Navigator & {
+  readonly userAgentData?: {
+    readonly platform?: string;
+  };
+};
+
 export function detectedKeyboardPlatform(): KeyboardPlatform {
   if (typeof navigator === "undefined") return "darwin";
-  const identity = `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`;
+  const browser = navigator as NavigatorWithUserAgentData;
+  const identity = browser.userAgentData?.platform?.trim() || browser.userAgent || "";
   if (/linux/iu.test(identity)) return "linux";
-  if (/mac|iphone|ipad/iu.test(identity)) return "darwin";
+  if (/mac|ios|iphone|ipad/iu.test(identity)) return "darwin";
   return "other";
 }
 
@@ -869,6 +954,20 @@ export interface KeyboardEventLike {
   shiftKey: boolean;
 }
 
+const PUNCTUATION_KEY_BY_CODE: Record<string, string | undefined> = {
+  BracketLeft: "[",
+  BracketRight: "]",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+  Semicolon: ";",
+  Quote: "'",
+  Backslash: "\\",
+  Minus: "-",
+  Equal: "=",
+  Backquote: "`",
+};
+
 export function acceleratorFromKeyboardEvent(
   event: KeyboardEventLike,
   platform: KeyboardPlatform = detectedKeyboardPlatform(),
@@ -878,20 +977,7 @@ export function acceleratorFromKeyboardEvent(
   else if (event.code?.startsWith("Key") && event.code.length === 4) key = event.code.slice(3);
   else if (event.code?.startsWith("Digit") && event.code.length === 6) key = event.code.slice(5);
   else if (event.code) {
-    key =
-      {
-        BracketLeft: "[",
-        BracketRight: "]",
-        Comma: ",",
-        Period: ".",
-        Slash: "/",
-        Semicolon: ";",
-        Quote: "'",
-        Backslash: "\\",
-        Minus: "-",
-        Equal: "=",
-        Backquote: "`",
-      }[event.code] ?? null;
+    key = PUNCTUATION_KEY_BY_CODE[event.code] ?? null;
   }
   if (!key) key = normalizeBaseKey(event.key);
   if (!key) return null;
@@ -1192,7 +1278,12 @@ export function migrateLegacyKeybindings(
 
   const next = normalizeKeybindingOverrides(currentValue);
   const claimed = new Map<string, CommandId>();
-  for (const definition of COMMANDS.filter((item) => item.global)) {
+  const introducedGlobalIds = new Set<CommandId>(INTRODUCED_DEFAULT_COMMANDS);
+  const globalCommands = [
+    ...COMMANDS.filter((item) => item.global && !introducedGlobalIds.has(item.id)),
+    ...COMMANDS.filter((item) => item.global && introducedGlobalIds.has(item.id)),
+  ];
+  for (const definition of globalCommands) {
     let binding = effectiveBindingFromNormalized(definition.id, undefined, legacy);
     if (binding && (RESERVED_BINDINGS.has(binding) || claimed.has(binding))) {
       const fallback = defaultBinding(definition.id);
@@ -1230,6 +1321,11 @@ const INTRODUCED_DEFAULT_COMMANDS: readonly CommandId[] = [
   "shortcuts.show",
   "workspace.settings",
   "design.toggle",
+  "design.expand",
+  "quickChat.toggle",
+  "agentSlider.previous",
+  "agentSlider.next",
+  "bots.bubble",
 ];
 
 function yieldIntroducedDefaults(next: KeybindingOverridesV1): void {

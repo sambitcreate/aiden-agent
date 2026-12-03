@@ -9,7 +9,7 @@ import { botCapabilityCatalog, botCapabilityStore } from "../bot-capability-serv
 import { setBotRoutineAfterPersonFailure } from "../bot-routine-recovery-main.js";
 import { scheduleStore } from "../schedule-store.js";
 import { providerFailureFromLegacyPiMessage } from "../provider-failure.js";
-import { runBotHealthChecks, type BotHealthCheckDeps } from "./checks.js";
+import { modelBindingAfterAdmissionFailure, runBotHealthChecks, type BotHealthCheckDeps } from "./checks.js";
 import { createBotHealthReports, createBotRoutinePreflight, reconcileHealthIssues } from "./preflight.js";
 
 /** How often the timers are re-read from the schedule (local file only). */
@@ -28,8 +28,7 @@ const checks: BotHealthCheckDeps = {
       await probeBotAdmission(botId);
       return "current";
     } catch (error) {
-      // Only a real authority drift is the person's to fix; anything else is unknown.
-      return error instanceof Error && error.name === "BotRuntimeAuthorityError" ? "drifted" : "unknown";
+      return modelBindingAfterAdmissionFailure(error);
     }
   },
   providerAuth: async (botId, signal) => {
@@ -108,6 +107,7 @@ let onResume: (() => void) | undefined;
 export function startBotHealth(): void {
   if (preflight) return;
   void import("../bot-delivery/funnel-main.js").then(({ startBotDeliveryFlush }) => startBotDeliveryFlush());
+  void import("../bot-issues/service-main.js").then(({ startBotIssueReminders }) => startBotIssueReminders());
   void import("../bot-routine-events/sources-main.js").then(({ startBotEventRoutines }) => startBotEventRoutines());
   preflight = createBotRoutinePreflight({
     routines: () => scheduleStore.list(),
@@ -156,6 +156,7 @@ export async function stopBotHealth(): Promise<void> {
   // Awaited, so shutdown closes the stores only after nothing can still flush or rearm.
   const stopped = Promise.allSettled([
     import("../bot-delivery/funnel-main.js").then(({ stopBotDeliveryFlush }) => stopBotDeliveryFlush()),
+    import("../bot-issues/service-main.js").then(({ stopBotIssueReminders }) => stopBotIssueReminders()),
     import("../bot-routine-events/sources-main.js").then(({ stopBotEventRoutines }) => stopBotEventRoutines()),
   ]);
   let deadline: ReturnType<typeof setTimeout> | undefined;

@@ -17,8 +17,12 @@ final class AidenWorkspaceChatsModel {
     private let onChatRemoved: @MainActor (String) -> Void
     private(set) var chats: [AidenChat] = []
     private(set) var isLoading = false
+    /// Set once a first read has finished, whatever it found. Until then an
+    /// empty list is still on its way, not a workspace without chats.
+    private(set) var hasLoaded = false
     private(set) var isMutating = false
     var presentedError: String?
+    @ObservationIgnored private var inFlightRead: Task<Void, Never>?
 
     init(
         coordinator: AidenRemoteCoordinator,
@@ -61,7 +65,23 @@ final class AidenWorkspaceChatsModel {
         upsert(chat)
     }
 
+    /// Reads the list. A read already under way is joined rather than
+    /// started again, and it isn't a caller's to cancel: a screen whose task
+    /// restarts while the list is on its way (as a push can) would otherwise
+    /// cancel the read it began and see the next one turned away, leaving the
+    /// list empty.
     func load() async {
+        if let inFlightRead { return await inFlightRead.value }
+        let read = Task {
+            await self.read()
+            self.hasLoaded = true
+            self.inFlightRead = nil
+        }
+        inFlightRead = read
+        await read.value
+    }
+
+    private func read() async {
         guard let context = try? requestContext() else { return }
         let instanceId = context.instanceId
         let metadataWriteToken = cache.reserveChatWrite()
@@ -74,7 +94,6 @@ final class AidenWorkspaceChatsModel {
             guard coordinator.holds(context) else { return }
             chats = Self.sorted(presented)
         }
-        guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
         do {
@@ -95,6 +114,13 @@ final class AidenWorkspaceChatsModel {
             }
             guard coordinator.holds(context) else { return }
             chats = Self.sorted(presented)
+        } catch where Task.isCancelled || error is CancellationError {
+            // The read was called off, not refused. Nothing was kept, so the
+            // next appearance or refresh reads it again. No caller cancels the
+            // shared read, so a `URLError.cancelled` here is the session
+            // refusing the request, as a rejected certificate pin does, and is
+            // reported below like any other failure.
+            return
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: context) { return }
             guard coordinator.holds(context) else { return }

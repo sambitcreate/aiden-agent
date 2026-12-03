@@ -1,3 +1,4 @@
+import { hasExactKeys, isRecord } from "../../main/shared/guards.js";
 import type { CompactionEngine } from "./compaction";
 import type { CommandId } from "./keybindings";
 import type { SettingsSection } from "./settings-section";
@@ -71,6 +72,7 @@ export type SlashCommandIcon =
   | "environment"
   | "export"
   | "fork"
+  | "goal"
   | "hotkeys"
   | "mcp"
   | "model"
@@ -100,6 +102,8 @@ export type SlashCommandAction =
     }
   | { kind: "composer-instruction"; instruction: "visualize" | "btw" }
   | { kind: "follow-through"; action: "until" | "follow" }
+  /** `/goal <objective>` sets a keep-going goal; bare `/goal` shows it; `pause`, `resume` and `clear` act on it. */
+  | { kind: "goal" }
   /** Turns the chat's design mode on, or off with "off" after the command. */
   | { kind: "design-mode" };
 
@@ -118,7 +122,9 @@ export type SlashCommandAvailability =
   /** A chat in a workspace with folder access, on the desktop. */
   | "workspace-chat"
   /** A local project or No workspace chat that can use design mode. */
-  | "design-chat";
+  | "design-chat"
+  /** A chat on this computer, new ones included; main refuses the chats a goal can't run in (Bots, agent harnesses). */
+  | "goal-chat";
 
 export interface SlashCommandDefinition {
   name: string;
@@ -562,10 +568,23 @@ export const SLASH_COMMANDS = Object.freeze([
     draftPolicy: "preserve",
   }),
   define({
+    name: "goal",
+    aliases: ["keep-going"],
+    title: "Keep going until done",
+    description: "Aiden keeps working in new rounds until the goal is done, up to 50. Type /goal pause, resume or clear to change it.",
+    keywords: ["goal", "loop", "keep going", "until done", "autonomous", "objective"],
+    icon: "goal",
+    action: { kind: "goal" },
+    behavior: "argument",
+    availability: "goal-chat",
+    argument: "optional-prompt",
+    draftPolicy: "preserve",
+  }),
+  define({
     name: "until",
     aliases: ["done-when"],
     title: "Until a check passes",
-    description: "Run a check, such as your tests, after each answer; the agent keeps fixing until it passes, 5 checks at most.",
+    description: "Keep going until a check, such as your tests, passes: Aiden runs it after each answer and keeps fixing, 5 checks at most.",
     keywords: ["test", "check", "loop", "done when", "ci"],
     icon: "check",
     action: { kind: "follow-through", action: "until" },
@@ -602,28 +621,12 @@ export const SLASH_COMMANDS = Object.freeze([
   }),
 ] satisfies readonly SlashCommandDefinition[]);
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
 const OPAQUE_SKILL_INVOCATION_ID = /^sk1_[A-Za-z0-9_-]{43}$/u;
 
 const UNSAFE_DISPLAY_CHARACTER = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
 
 function hasUnsafeDisplayCharacter(value: string): boolean {
   return UNSAFE_DISPLAY_CHARACTER.test(value);
-}
-
-function exactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
-  const expectedKeys = new Set(expected);
-  let count = 0;
-  for (const key in value) {
-    if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
-    count += 1;
-    if (count > expected.length || !expectedKeys.has(key)) return false;
-  }
-  if (count !== expected.length) return false;
-  return expected.every((key) => Object.prototype.hasOwnProperty.call(value, key));
 }
 
 export function normalizeSafeSkillText(
@@ -654,7 +657,7 @@ export function parseSkillInvocationV1(value: unknown): SkillInvocationV1 {
   if (!isRecord(value) || value.version !== 1 || !isSkillSource(value.source)) {
     throw new SkillInvocationError("invalid_reference", "Invalid skill invocation reference.");
   }
-  if (!exactKeys(value, ["displayName", "invocationId", "source", "version"])) {
+  if (!hasExactKeys(value, ["displayName", "invocationId", "source", "version"])) {
     throw new SkillInvocationError("invalid_reference", "Invalid skill invocation fields.");
   }
   if (!isOpaqueSkillInvocationId(value.invocationId)) {
@@ -678,7 +681,7 @@ export function parseSkillCatalogEntry(value: unknown): SkillCatalogEntry {
   }
   const expected = ["available", "description", "invocationId", "name", "source"];
   if (value.unavailableReason !== undefined) expected.push("unavailableReason");
-  if (!exactKeys(value, expected) || !isOpaqueSkillInvocationId(value.invocationId)) {
+  if (!hasExactKeys(value, expected) || !isOpaqueSkillInvocationId(value.invocationId)) {
     throw new SkillInvocationError("invalid_reference", "Invalid skill catalog fields.");
   }
   if (value.available && value.unavailableReason !== undefined) {
@@ -734,7 +737,7 @@ export function skillProvenance(name: string, source: SkillSource): SkillProvena
 
 export function parseSkillProvenanceV1(value: unknown): SkillProvenanceV1 | undefined {
   if (!isRecord(value) || value.version !== 1 || !isSkillSource(value.source)) return undefined;
-  if (!exactKeys(value, ["name", "source", "version"])) return undefined;
+  if (!hasExactKeys(value, ["name", "source", "version"])) return undefined;
   try {
     return skillProvenance(value.name as string, value.source);
   } catch {

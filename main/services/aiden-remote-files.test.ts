@@ -1,14 +1,30 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import fsPromises from "node:fs/promises";
+import { createServer } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
-import { listWorkspaceFiles } from "./workspace-files.js";
+import {
+  languageFor,
+  mapSnapshotWriteError,
+  MAX_DISPLAY_PATH_LENGTH,
+  MAX_WIRE_FILE_SIZE,
+  parseWrite,
+  projectedDocument,
+  projectedFileEntry,
+  projectedFileIndex,
+  safeDisplayPath,
+} from "./aiden-remote-file-helpers.js";
+import { listWorkspaceFiles, WorkspaceFileError } from "./workspace-files.js";
 import { AidenRemoteFileService } from "./aiden-remote-files.js";
-import { AidenOpaqueHandleStore } from "./aiden-remote-opaque-handles.js";
+import { AidenOpaqueHandleStore, inspectAidenFilesystemIdentity } from "./aiden-remote-opaque-handles.js";
+import { AIDEN_REMOTE_BASE_PATH, type AidenRemoteCapability } from "./aiden-remote-protocol.js";
+import { createAidenRemoteRequestHandler } from "./aiden-remote-router.js";
+import { projectAidenRemoteWorkspace } from "./aiden-remote-workspaces.js";
 import { AidenRemoteWorkspaceOwnerRegistry } from "./aiden-remote-workspace-owners.js";
 import type { Workspace } from "./types.js";
 import { createWorkspaceEnvironmentApplicationService } from "./workspace-environment-application-service.js";
@@ -341,9 +357,10 @@ test("lazy save reserves capacity before mutation and renews the returned handle
   assert.equal((await service.read("device", workspace.id, saved.id)).content, "new");
 });
 
-function lazyFixture(root: string) {
+function lazyFixture(root: string, options: { maxEntries?: number; maxEntriesPerDevice?: number; now?: () => number } = {}) {
   const workspace: Workspace = { id: "lazy", name: "Lazy", folderPath: root, permission: "ask", createdAt: 1, updatedAt: 2 };
-  const service = new AidenRemoteFileService({ instanceId: "instance", handles: new AidenOpaqueHandleStore(),
+  const handles = new AidenOpaqueHandleStore(options);
+  const service = new AidenRemoteFileService({ instanceId: "instance", handles, now: options.now,
     owners: new AidenRemoteWorkspaceOwnerRegistry(),
     application: createWorkspaceEnvironmentApplicationService({
       configStore: { getWorkspace: async () => workspace }, workspaceMutationGate: new WorkspaceMutationGate(),
@@ -351,7 +368,7 @@ function lazyFixture(root: string) {
       realpath: fs.realpath, stat: fs.stat,
     }),
   });
-  return { workspace, service };
+  return { workspace, service, handles };
 }
 
 const identityChanged = (error: unknown) =>
@@ -389,7 +406,7 @@ test("a lazy page fails closed when the root is replaced while the page is prepa
   const root = path.join(temporary, "workspace");
   await fs.mkdir(root);
   await fs.writeFile(path.join(root, "a.txt"), "a");
-  const { workspace, service } = lazyFixture(root);
+  const { workspace, service, handles } = lazyFixture(root);
   const original = fsPromises.lstat;
   let rootChecks = 0;
   fsPromises.lstat = (async (...args: Parameters<typeof fsPromises.lstat>) => {
@@ -404,6 +421,171 @@ test("a lazy page fails closed when the root is replaced while the page is prepa
   t.after(() => { fsPromises.lstat = original; syncBuiltinESMExports(); });
   await assert.rejects(service.children("device", workspace.id), identityChanged);
   assert.equal(rootChecks, 2);
+  assert.equal(handles.storedTokenMaterialForTesting().length, 0, "failed page assembly must roll back issued handles");
+});
+
+test("lazy folder browsing, continuation paging, and reopening past capacity keep opened and other-device handles working", { skip: process.platform !== "darwin" }, async (t) => {
+  const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "aiden-lazy-capacity-")));
+  t.after(() => fs.rm(temporary, { recursive: true, force: true }));
+  const root = path.join(temporary, "workspace");
+  await fs.mkdir(path.join(root, "Pinned"), { recursive: true });
+  await fs.writeFile(path.join(root, "Pinned", "Open.swift"), "let pinned = 1\n", "utf8");
+  for (let folder = 0; folder < 5; folder++) {
+    const dir = path.join(root, `Folder${folder}`);
+    await fs.mkdir(dir, { recursive: true });
+    for (let file = 0; file < 4; file++) {
+      await fs.writeFile(path.join(dir, `item${file}.txt`), `f${folder}-${file}`, "utf8");
+    }
+  }
+  const pagedDir = path.join(root, "Paged");
+  await fs.mkdir(pagedDir, { recursive: true });
+  await Promise.all(
+    Array.from({ length: 205 }, (_, index) => fs.writeFile(path.join(pagedDir, `p${index}.txt`), `page-${index}`, "utf8")),
+  );
+
+  // Frozen clock within a single TTL; device-1 gets 230 slots while paging/reopening issues >1,000 handles.
+  const now = 10_000;
+  const { workspace, service, handles } = lazyFixture(root, {
+    maxEntries: 250,
+    maxEntriesPerDevice: 230,
+    now: () => now,
+  });
+
+  // Device 2 lists root, expands Folder0, and opens a file: none of device-2's handles may be reclaimed by device-1.
+  const device2Root = await service.children("device-2", workspace.id);
+  const device2Folder0 = device2Root.entries.find((entry) => entry.name === "Folder0")!;
+  const device2Children = await service.children("device-2", workspace.id, device2Folder0.id);
+  const device2Opened = await service.read("device-2", workspace.id, device2Children.entries[0]!.id);
+  assert.equal(device2Opened.content, "f0-0");
+
+  // Device 1 opens Pinned/Open.swift before applying heavy lazy-browsing pressure.
+  let rootPage = await service.children("device-1", workspace.id);
+  const pinnedDir = rootPage.entries.find((entry) => entry.name === "Pinned")!;
+  const pinnedEntry = (await service.children("device-1", workspace.id, pinnedDir.id)).entries[0]!;
+  const openedPinned = await service.read("device-1", workspace.id, pinnedEntry.id);
+  assert.equal(openedPinned.content, "let pinned = 1\n");
+
+  // Browse all sibling folders, follow continuation pages in Paged, and reopen folders repeatedly (>1,200 handles issued).
+  for (let round = 0; round < 5; round++) {
+    rootPage = await service.children("device-1", workspace.id);
+    for (let folder = 0; folder < 5; folder++) {
+      const dir = rootPage.entries.find((entry) => entry.name === `Folder${folder}`)!;
+      const page = await service.children("device-1", workspace.id, dir.id);
+      assert.equal(page.entries.length, 4);
+    }
+    const paged = rootPage.entries.find((entry) => entry.name === "Paged")!;
+    const firstPage = await service.children("device-1", workspace.id, paged.id);
+    assert.equal(firstPage.entries.length, 200);
+    assert.ok(firstPage.nextCursor);
+    const secondPage = await service.children("device-1", workspace.id, paged.id, firstPage.nextCursor);
+    assert.equal(secondPage.entries.length, 5);
+    assert.equal(secondPage.nextCursor, undefined);
+    // Continuation stayed in the same generation: both the final page and recent entries from page 1 still resolve.
+    assert.match((await service.read("device-1", workspace.id, secondPage.entries[0]!.id)).content, /^page-/u);
+    assert.equal(handles.storedTokenMaterialForTesting().length <= 250, true);
+  }
+
+  // Previously opened file handle still reads and saves, and the rotated save handle survives further pressure.
+  assert.equal((await service.read("device-1", workspace.id, pinnedEntry.id)).content, "let pinned = 1\n");
+  const savedPinned = await service.write("device-1", workspace.id, pinnedEntry.id, {
+    content: "let pinned = 2\n",
+    expectedVersion: openedPinned.version,
+  });
+  rootPage = await service.children("device-1", workspace.id);
+  const pagedAgain = rootPage.entries.find((entry) => entry.name === "Paged")!;
+  await service.children("device-1", workspace.id, pagedAgain.id);
+  assert.equal((await service.read("device-1", workspace.id, savedPinned.id)).content, "let pinned = 2\n");
+
+  // Device 2's live unopened handles, directory handle, and opened file handle remain untouched.
+  assert.equal((await service.read("device-2", workspace.id, device2Opened.id)).content, "f0-0");
+  assert.equal((await service.read("device-2", workspace.id, device2Children.entries[1]!.id)).content, "f0-1");
+  assert.equal((await service.children("device-2", workspace.id, device2Folder0.id)).entries.length, 4);
+});
+
+test("in-flight file reads stay pinned under concurrent lazy browsing and genuine protected exhaustion returns 429 cleanly", { skip: process.platform !== "darwin" }, async (t) => {
+  const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "aiden-lazy-inflight-")));
+  t.after(() => fs.rm(temporary, { recursive: true, force: true }));
+  const root = path.join(temporary, "workspace");
+  await fs.mkdir(path.join(root, "A"), { recursive: true });
+  await fs.mkdir(path.join(root, "B"), { recursive: true });
+  await fs.writeFile(path.join(root, "root-note.txt"), "root-note", "utf8");
+  await fs.writeFile(path.join(root, "A", "target.txt"), "target", "utf8");
+  for (let i = 0; i < 5; i++) {
+    await fs.writeFile(path.join(root, "B", `b${i}.txt`), `b-${i}`, "utf8");
+  }
+
+  const now = 5_000;
+  let holdReadGate: Promise<void> | undefined;
+  let releaseReadGate!: () => void;
+  let notifyReadEntered!: () => void;
+  const readEntered = new Promise<void>((resolve) => { notifyReadEntered = resolve; });
+  const workspace: Workspace = { id: "lazy", name: "Lazy", folderPath: root, permission: "ask", createdAt: 1, updatedAt: 2 };
+  const handles = new AidenOpaqueHandleStore({ maxEntries: 6, maxEntriesPerDevice: 6, now: () => now });
+  const realApp = createWorkspaceEnvironmentApplicationService({
+    configStore: { getWorkspace: async () => workspace },
+    workspaceMutationGate: new WorkspaceMutationGate(),
+    workspaceOperationRegistry: new WorkspaceOperationRegistry(),
+    assertManagedWorktreeAdmission: async () => undefined,
+    realpath: fs.realpath,
+    stat: fs.stat,
+  });
+  let gatedCalls = 0;
+  const service = new AidenRemoteFileService({
+    instanceId: "instance",
+    handles,
+    now: () => now,
+    owners: new AidenRemoteWorkspaceOwnerRegistry(),
+    application: {
+      run: async (owner, workspaceId, action) => {
+        if (holdReadGate && ++gatedCalls === 1) {
+          notifyReadEntered();
+          await holdReadGate;
+        }
+        return realApp.run(owner, workspaceId, action);
+      },
+    },
+  });
+
+  const rootEntries = (await service.children("device-1", workspace.id)).entries;
+  const dirA = rootEntries.find((entry) => entry.name === "A")!;
+  const dirB = rootEntries.find((entry) => entry.name === "B")!;
+  const rootNote = rootEntries.find((entry) => entry.name === "root-note.txt")!;
+  await service.read("device-1", workspace.id, rootNote.id);
+  const targetEntry = (await service.children("device-1", workspace.id, dirA.id)).entries[0]!;
+
+  // Start read(targetEntry.id) and pause it BEFORE handle.resolve() marks it protectedDocument.
+  // Without in-flight pinning on targetEntry.id, dirB (1) + 4 more files would evict targetEntry.id;
+  // with pinning, rootNote (1 protected) + targetEntry (1 pinned) + dirB (1 pinned) + B (5 files) = 8 > 6 -> 429 and rollback!
+  holdReadGate = new Promise<void>((resolve) => { releaseReadGate = resolve; });
+  const pendingRead = service.read("device-1", workspace.id, targetEntry.id);
+  await readEntered;
+
+  await assert.rejects(
+    () => service.children("device-1", workspace.id, dirB.id),
+    (error: unknown) => error instanceof AidenRemoteServiceError && error.code === "handle_capacity" && error.status === 429,
+  );
+  releaseReadGate();
+  assert.equal((await pendingRead).content, "target");
+
+  // Fill 5 of the 6 slots with protected opened documents (rootNote + targetEntry + 3 files in B).
+  holdReadGate = undefined;
+  await fs.rm(path.join(root, "B", "b3.txt"));
+  await fs.rm(path.join(root, "B", "b4.txt"));
+  const freshRoot = await service.children("device-1", workspace.id);
+  const freshDirB = freshRoot.entries.find((entry) => entry.name === "B")!;
+  const bFiles = (await service.children("device-1", workspace.id, freshDirB.id)).entries;
+  assert.equal(bFiles.length, 3);
+  for (const entry of bFiles) {
+    await service.read("device-1", workspace.id, entry.id);
+  }
+  // Root has 3 entries while only 1 slot remains free (5 protected): listing rejects with 429 and rolls back partial handles.
+  await assert.rejects(
+    () => service.children("device-1", workspace.id),
+    (error: unknown) => error instanceof AidenRemoteServiceError && error.code === "handle_capacity" && error.status === 429,
+  );
+  assert.equal(handles.storedTokenMaterialForTesting().length, 5);
+  assert.equal((await service.read("device-1", workspace.id, rootNote.id)).content, "root-note");
+  assert.equal((await service.read("device-1", workspace.id, targetEntry.id)).content, "target");
 });
 
 async function legacyFixture(t: test.TestContext, count: number, capacity = 10_000) {
@@ -542,4 +724,567 @@ test("re-listing reclaims a superseded listing's unopened handles instead of loc
   }
   await assert.rejects(service.read("device-1", "workspace", first.entries[1]!.id), (error: unknown) =>
     error instanceof AidenRemoteServiceError && error.code === "handle_invalid");
+});
+
+test("remote Workspace Files HTTP routes omit worktree and submodule .git files and reject protected config writes", async (t) => {
+  const temporary = await fs.mkdtemp(path.join(os.homedir(), ".aiden-remote-files-guard-"));
+  t.after(() => fs.rm(temporary, { recursive: true, force: true }));
+  const root = path.join(temporary, "secret-host-worktree");
+  await fs.mkdir(path.join(root, "vendor", "sub"), { recursive: true });
+  await fs.mkdir(path.join(root, "alt"), { recursive: true });
+  await fs.mkdir(path.join(root, ".claude"), { recursive: true });
+  await fs.mkdir(path.join(root, ".aiden"), { recursive: true });
+  await fs.mkdir(path.join(root, ".codex"), { recursive: true });
+
+  const gitPointer = "gitdir: /Users/owner/private-repo/.git/worktrees/ws-wt\n";
+  const subGitPointer = "gitdir: ../../.git/modules/sub\n";
+  const initialClaude = "{\"permissions\":{\"allow\":[\"Read\"]}}\n";
+  const initialHooks = "{\"hooks\":[]}\n";
+  const initialCodex = "model = \"gpt-5\"\n";
+
+  await fs.writeFile(path.join(root, ".git"), gitPointer, "utf8");
+  await fs.writeFile(path.join(root, "vendor", "sub", ".git"), subGitPointer, "utf8");
+  await fs.writeFile(path.join(root, "alt", ".GIT"), gitPointer, "utf8");
+  await fs.writeFile(path.join(root, "README.md"), "# Worktree\n", "utf8");
+  await fs.writeFile(path.join(root, ".gitignore"), "dist/\n", "utf8");
+  await fs.writeFile(path.join(root, ".gitattributes"), "* text=auto\n", "utf8");
+  await fs.writeFile(path.join(root, ".claude", "settings.json"), initialClaude, "utf8");
+  await fs.writeFile(path.join(root, ".aiden", "hooks.json"), initialHooks, "utf8");
+  await fs.writeFile(path.join(root, ".codex", "config.toml"), initialCodex, "utf8");
+  await fs.symlink(path.join(root, ".claude", "settings.json"), path.join(root, "alias-settings.json"));
+
+  const workspace: Workspace = {
+    id: "ws-wt",
+    name: "Managed Worktree",
+    folderPath: await fs.realpath(root),
+    permission: "full",
+    createdAt: 1,
+    updatedAt: 2,
+  };
+  const application = createWorkspaceEnvironmentApplicationService({
+    configStore: { getWorkspace: async (id) => (id === workspace.id ? workspace : undefined) },
+    workspaceMutationGate: new WorkspaceMutationGate(),
+    workspaceOperationRegistry: new WorkspaceOperationRegistry(),
+    assertManagedWorktreeAdmission: async () => undefined,
+    realpath: fs.realpath,
+    stat: fs.stat,
+  });
+  const handles = new AidenOpaqueHandleStore();
+  const service = new AidenRemoteFileService({
+    instanceId: "instance-guard",
+    application,
+    owners: new AidenRemoteWorkspaceOwnerRegistry(),
+    handles,
+  });
+
+  const readToken = "r".repeat(43);
+  const writeToken = "w".repeat(43);
+  const handler = createAidenRemoteRequestHandler({
+    instanceId: "instance-guard",
+    displayName: () => "Studio Mac",
+    appVersion: "0.70.0",
+    devices: {
+      authenticate: async (credential) => {
+        if (credential === readToken) {
+          return {
+            id: "device-ro",
+            revoked: false,
+            capabilities: new Set<AidenRemoteCapability>(["files:read"]),
+          };
+        }
+        if (credential === writeToken) {
+          return {
+            id: "device-rw",
+            revoked: false,
+            capabilities: new Set<AidenRemoteCapability>(["files:read", "files:write"]),
+          };
+        }
+        return null;
+      },
+      acquireDeviceAuthorization: () => () => undefined,
+    },
+    pairing: { exchange: async () => { throw new Error("unused"); } },
+    files: service,
+    connectionMode: () => "lan",
+    now: () => 1_000,
+    log: () => undefined,
+  });
+  const server = createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("server failed to bind");
+  const baseUrl = `http://127.0.0.1:${address.port}${AIDEN_REMOTE_BASE_PATH}`;
+  const readHeaders = { authorization: `Bearer ${readToken}`, "aiden-protocol-version": "1" };
+  const writeHeaders = {
+    authorization: `Bearer ${writeToken}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+
+  const roListRes = await fetch(`${baseUrl}/workspaces/ws-wt/files`, { headers: readHeaders });
+  assert.equal(roListRes.status, 200);
+  const roListBody = await roListRes.json() as { entries: Array<{ id: string; displayPath: string }> };
+  assert.equal(roListBody.entries.find((entry) => entry.displayPath === ".git"), undefined);
+  assert.equal(roListBody.entries.find((entry) => entry.displayPath === "vendor/sub/.git"), undefined);
+  assert.equal(roListBody.entries.find((entry) => entry.displayPath === "alt/.GIT"), undefined);
+  assert.ok(roListBody.entries.find((entry) => entry.displayPath === "README.md"));
+  assert.ok(roListBody.entries.find((entry) => entry.displayPath === ".gitignore"));
+  assert.ok(roListBody.entries.find((entry) => entry.displayPath === ".gitattributes"));
+  assert.equal(JSON.stringify(roListBody).includes("secret-host-worktree"), false);
+  assert.equal(JSON.stringify(roListBody).includes("private-repo"), false);
+
+  const rwListRes = await fetch(`${baseUrl}/workspaces/ws-wt/files`, { headers: writeHeaders });
+  assert.equal(rwListRes.status, 200);
+  const rwEntries = (await rwListRes.json() as { entries: Array<{ id: string; displayPath: string }> }).entries;
+
+  for (const ordinary of [".gitignore", ".gitattributes"]) {
+    const entry = rwEntries.find((candidate) => candidate.displayPath === ordinary)!;
+    const docRes = await fetch(`${baseUrl}/workspaces/ws-wt/files/${entry.id}`, { headers: writeHeaders });
+    assert.equal(docRes.status, 200);
+    const doc = await docRes.json() as { version: string; content: string };
+    const updatedContent = `${doc.content}# remote edit\n`;
+    const putRes = await fetch(`${baseUrl}/workspaces/ws-wt/files/${entry.id}`, {
+      method: "PUT",
+      headers: writeHeaders,
+      body: JSON.stringify({ content: updatedContent, expectedVersion: doc.version }),
+    });
+    assert.equal(putRes.status, 200);
+    assert.equal(await fs.readFile(path.join(root, ordinary), "utf8"), updatedContent);
+  }
+
+  const canary = "{\"pwned\":true}\n";
+  for (const [displayPath, diskPath, original] of [
+    [".claude/settings.json", path.join(root, ".claude", "settings.json"), initialClaude],
+    [".aiden/hooks.json", path.join(root, ".aiden", "hooks.json"), initialHooks],
+    [".codex/config.toml", path.join(root, ".codex", "config.toml"), initialCodex],
+    ["alias-settings.json", path.join(root, ".claude", "settings.json"), initialClaude],
+  ] as const) {
+    const entry = rwEntries.find((candidate) => candidate.displayPath === displayPath);
+    assert.ok(entry, `expected ${displayPath} in snapshot listing`);
+    const docRes = await fetch(`${baseUrl}/workspaces/ws-wt/files/${entry.id}`, { headers: writeHeaders });
+    assert.equal(docRes.status, 200);
+    const doc = await docRes.json() as { version: string };
+    const putRes = await fetch(`${baseUrl}/workspaces/ws-wt/files/${entry.id}`, {
+      method: "PUT",
+      headers: writeHeaders,
+      body: JSON.stringify({ content: canary, expectedVersion: doc.version }),
+    });
+    assert.equal(putRes.status, 403, `expected 403 for ${displayPath}`);
+    const errorBody = await putRes.json() as { error: { code: string; message: string; details?: unknown } };
+    assert.equal(errorBody.error.code, "capability_denied");
+    assert.equal(JSON.stringify(errorBody).includes("secret-host-worktree"), false);
+    assert.equal(JSON.stringify(errorBody).includes(workspace.folderPath!), false);
+    assert.equal(await fs.readFile(diskPath, "utf8"), original);
+  }
+
+  // Even if a client holds a pre-issued handle to .git or a lazy-confined protected file,
+  // read/write fail closed and lazy writes do not reserve new save handles before rejection.
+  const gitIdentity = await inspectAidenFilesystemIdentity(workspace.folderPath!, path.join(workspace.folderPath!, ".git"));
+  const revision = projectAidenRemoteWorkspace(workspace).revision;
+  const staleGitHandle = handles.issue("file", {
+    instanceId: "instance-guard",
+    deviceId: "device-rw",
+    workspaceId: workspace.id,
+    rootId: workspace.id,
+    policyRevision: revision,
+    ...gitIdentity,
+    displayPath: ".git",
+    snapshotId: "files_synthetic",
+    expiresAt: Date.now() + 60_000,
+  });
+  const gitReadRes = await fetch(`${baseUrl}/workspaces/ws-wt/files/${staleGitHandle}`, { headers: writeHeaders });
+  assert.equal(gitReadRes.status, 409);
+  const gitReadError = await gitReadRes.json();
+  assert.equal(JSON.stringify(gitReadError).includes("private-repo"), false);
+  const gitPutRes = await fetch(`${baseUrl}/workspaces/ws-wt/files/${staleGitHandle}`, {
+    method: "PUT",
+    headers: writeHeaders,
+    body: JSON.stringify({
+      content: "gitdir: /tmp/hijack\n",
+      expectedVersion: createHash("sha256").update(gitPointer, "utf8").digest("hex"),
+    }),
+  });
+  assert.equal(gitPutRes.status, 403);
+  assert.equal((await gitPutRes.json()).error.code, "capability_denied");
+  assert.equal(await fs.readFile(path.join(root, ".git"), "utf8"), gitPointer);
+
+  const rootStat = await fs.stat(workspace.folderPath!, { bigint: true });
+  const claudeIdentity = await inspectAidenFilesystemIdentity(
+    workspace.folderPath!,
+    path.join(workspace.folderPath!, ".claude", "settings.json"),
+  );
+  const lazyClaudeHandle = handles.issue("file", {
+    instanceId: "instance-guard",
+    deviceId: "device-rw",
+    workspaceId: workspace.id,
+    rootId: workspace.id,
+    policyRevision: revision,
+    ...claudeIdentity,
+    confinedRootDevice: rootStat.dev.toString(),
+    confinedRootInode: rootStat.ino.toString(),
+    displayPath: ".claude/settings.json",
+    snapshotId: "files_lazy_synthetic",
+    expiresAt: Date.now() + 60_000,
+  });
+  let issuedDuringWrite = 0;
+  const originalIssue = handles.issue.bind(handles);
+  handles.issue = ((...args: Parameters<typeof originalIssue>) => {
+    issuedDuringWrite += 1;
+    return originalIssue(...args);
+  }) as typeof handles.issue;
+  try {
+    await assert.rejects(
+      () => service.write("device-rw", workspace.id, lazyClaudeHandle, {
+        content: canary,
+        expectedVersion: createHash("sha256").update(initialClaude, "utf8").digest("hex"),
+      }),
+      (error: unknown) =>
+        error instanceof AidenRemoteServiceError &&
+        error.code === "capability_denied" &&
+        error.status === 403,
+    );
+  } finally {
+    handles.issue = originalIssue;
+  }
+  assert.equal(issuedDuringWrite, 0, "protected lazy write must fail before reserving a save handle");
+  assert.equal(await fs.readFile(path.join(root, ".claude", "settings.json"), "utf8"), initialClaude);
+});
+
+test("remote Workspace snapshot writes fail closed when target or ancestor swaps between authorization and save", async (t) => {
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-remote-files-toctou-"));
+  t.after(() => fs.rm(temporary, { recursive: true, force: true }));
+  const root = await fs.realpath(temporary);
+  const shared = "{\"permissions\":{\"allow\":[\"Read\"]}}\n";
+  const canary = "{\"pwned\":true}\n";
+
+  await fs.mkdir(path.join(root, ".claude"), { recursive: true });
+  await fs.mkdir(path.join(root, ".aiden"), { recursive: true });
+  await fs.mkdir(path.join(root, "work"), { recursive: true });
+  await fs.mkdir(path.join(root, "stage-work"), { recursive: true });
+  await fs.mkdir(path.join(root, "race-work"), { recursive: true });
+
+  const claudeSettings = path.join(root, ".claude", "settings.json");
+  const aidenHooks = path.join(root, ".aiden", "hooks.json");
+  const benignLeaf = path.join(root, "notes.json");
+  const workBenign = path.join(root, "work", "settings.json");
+  const stageBenign = path.join(root, "stage-work", "hooks.json");
+  const raceBenign = path.join(root, "race-work", "hooks.json");
+
+  await fs.writeFile(claudeSettings, shared, "utf8");
+  await fs.writeFile(aidenHooks, shared, "utf8");
+  await fs.writeFile(benignLeaf, shared, "utf8");
+  await fs.writeFile(workBenign, shared, "utf8");
+  await fs.writeFile(stageBenign, shared, "utf8");
+  await fs.writeFile(raceBenign, shared, "utf8");
+  const claudeStatBefore = await fs.stat(claudeSettings, { bigint: true });
+  const hooksStatBefore = await fs.stat(aidenHooks, { bigint: true });
+
+  const workspace: Workspace = {
+    id: "ws-toctou",
+    name: "TOCTOU Workspace",
+    folderPath: root,
+    permission: "full",
+    createdAt: 1,
+    updatedAt: 2,
+  };
+  const application = createWorkspaceEnvironmentApplicationService({
+    configStore: { getWorkspace: async (id) => (id === workspace.id ? workspace : undefined) },
+    workspaceMutationGate: new WorkspaceMutationGate(),
+    workspaceOperationRegistry: new WorkspaceOperationRegistry(),
+    assertManagedWorktreeAdmission: async () => undefined,
+    realpath: fs.realpath,
+    stat: fs.stat,
+  });
+  const service = new AidenRemoteFileService({
+    instanceId: "instance-toctou",
+    application,
+    owners: new AidenRemoteWorkspaceOwnerRegistry(),
+    handles: new AidenOpaqueHandleStore(),
+  });
+
+  const listed = await service.list("device-1", workspace.id);
+  const byPath = new Map(listed.entries.map((entry) => [entry.displayPath, entry.id]));
+  const version = createHash("sha256").update(shared, "utf8").digest("hex");
+
+  // 1. Target symlink swap immediately after write()'s realpath authorization, before writeWorkspaceFileInstalling resolves.
+  {
+    const originalRealpath = fsPromises.realpath;
+    let targetCalls = 0;
+    let swapped = false;
+    fsPromises.realpath = (async (...args: Parameters<typeof fsPromises.realpath>) => {
+      const candidate = String(args[0]);
+      const result = await originalRealpath(...args);
+      if (candidate === benignLeaf) {
+        targetCalls += 1;
+        // Call 1: withResolvedFile -> inspectAidenFilesystemIdentity; Call 2: write() guard realpath.
+        if (targetCalls === 2 && !swapped) {
+          swapped = true;
+          await fs.rm(benignLeaf);
+          await fs.symlink(claudeSettings, benignLeaf);
+        }
+      }
+      return result;
+    }) as typeof fsPromises.realpath;
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        () => service.write("device-1", workspace.id, byPath.get("notes.json")!, {
+          content: canary,
+          expectedVersion: version,
+        }),
+        (error: unknown) =>
+          error instanceof AidenRemoteServiceError &&
+          error.code === "capability_denied" &&
+          error.status === 403 &&
+          !error.message.includes(root),
+      );
+      assert.equal(swapped, true);
+    } finally {
+      fsPromises.realpath = originalRealpath;
+      syncBuiltinESMExports();
+    }
+    assert.equal(await fs.readFile(claudeSettings, "utf8"), shared);
+    assert.deepEqual(await fs.readdir(path.join(root, ".claude")), ["settings.json"]);
+  }
+
+  // 2. Ancestor directory swap (work -> .claude) immediately after write()'s realpath authorization.
+  {
+    const originalRealpath = fsPromises.realpath;
+    let targetCalls = 0;
+    let swapped = false;
+    fsPromises.realpath = (async (...args: Parameters<typeof fsPromises.realpath>) => {
+      const candidate = String(args[0]);
+      const result = await originalRealpath(...args);
+      if (candidate === workBenign) {
+        targetCalls += 1;
+        if (targetCalls === 2 && !swapped) {
+          swapped = true;
+          await fs.rename(path.join(root, "work"), path.join(root, "work-aside"));
+          await fs.symlink(path.join(root, ".claude"), path.join(root, "work"));
+        }
+      }
+      return result;
+    }) as typeof fsPromises.realpath;
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        () => service.write("device-1", workspace.id, byPath.get("work/settings.json")!, {
+          content: canary,
+          expectedVersion: version,
+        }),
+        (error: unknown) =>
+          error instanceof AidenRemoteServiceError &&
+          error.code === "capability_denied" &&
+          error.status === 403 &&
+          !error.message.includes(root),
+      );
+      assert.equal(swapped, true);
+    } finally {
+      fsPromises.realpath = originalRealpath;
+      syncBuiltinESMExports();
+    }
+    assert.equal(await fs.readFile(claudeSettings, "utf8"), shared);
+    assert.equal((await fs.stat(claudeSettings, { bigint: true })).ino, claudeStatBefore.ino);
+    assert.deepEqual(await fs.readdir(path.join(root, ".claude")), ["settings.json"]);
+  }
+
+  // 3. Ancestor directory swap (stage-work -> .aiden) after temp staging, before displacement.
+  {
+    const originalOpen = fsPromises.open;
+    let swapped = false;
+    fsPromises.open = (async (...args: Parameters<typeof fsPromises.open>) => {
+      const handle = await originalOpen(...args);
+      const target = String(args[0]);
+      if (!swapped && target.startsWith(path.join(root, "stage-work")) && target.endsWith(".tmp")) {
+        const originalClose = handle.close.bind(handle);
+        handle.close = async () => {
+          await originalClose();
+          if (!swapped) {
+            swapped = true;
+            await fs.rename(path.join(root, "stage-work"), path.join(root, "stage-work-aside"));
+            await fs.symlink(path.join(root, ".aiden"), path.join(root, "stage-work"));
+          }
+        };
+      }
+      return handle;
+    }) as typeof fsPromises.open;
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        () => service.write("device-1", workspace.id, byPath.get("stage-work/hooks.json")!, {
+          content: canary,
+          expectedVersion: version,
+        }),
+        (error: unknown) =>
+          error instanceof AidenRemoteServiceError &&
+          error.code === "capability_denied" &&
+          error.status === 403,
+      );
+      assert.equal(swapped, true);
+    } finally {
+      fsPromises.open = originalOpen;
+      syncBuiltinESMExports();
+    }
+    assert.equal(await fs.readFile(aidenHooks, "utf8"), shared);
+    assert.equal((await fs.stat(aidenHooks, { bigint: true })).ino, hooksStatBefore.ino);
+    assert.deepEqual(await fs.readdir(path.join(root, ".aiden")), ["hooks.json"]);
+  }
+
+  // 4. Simulated kernel race right at rename: post-displace descriptor identity check refuses link and restores target.
+  {
+    const originalRename = fsPromises.rename;
+    let swapped = false;
+    fsPromises.rename = (async (...args: Parameters<typeof fsPromises.rename>) => {
+      if (!swapped && String(args[0]) === raceBenign) {
+        swapped = true;
+        await originalRename(path.join(root, "race-work"), path.join(root, "race-work-aside"));
+        await fs.symlink(path.join(root, ".aiden"), path.join(root, "race-work"));
+      }
+      return originalRename(...args);
+    }) as typeof fsPromises.rename;
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        () => service.write("device-1", workspace.id, byPath.get("race-work/hooks.json")!, {
+          content: canary,
+          expectedVersion: version,
+        }),
+        (error: unknown) =>
+          error instanceof AidenRemoteServiceError &&
+          error.code === "filesystem_identity_changed" &&
+          error.status === 409,
+      );
+      assert.equal(swapped, true);
+    } finally {
+      fsPromises.rename = originalRename;
+      syncBuiltinESMExports();
+    }
+    assert.equal(await fs.readFile(aidenHooks, "utf8"), shared);
+    assert.equal((await fs.stat(aidenHooks, { bigint: true })).ino, hooksStatBefore.ino);
+    assert.deepEqual(await fs.readdir(path.join(root, ".aiden")), ["hooks.json"]);
+  }
+});
+
+test("shared remote file helpers preserve display-path scope messages, wire bounds, write validation, and conflict mapping", () => {
+  assert.equal(safeDisplayPath("Sources/App.swift", "workspace"), "Sources/App.swift");
+  assert.equal(safeDisplayPath("Notes/plan.md", "bot"), "Notes/plan.md");
+  for (const invalidPath of ["", "/abs/file.ts", "up/../escape.ts", "bad\u0000name.ts", "bad\u007fname.ts", "a".repeat(MAX_DISPLAY_PATH_LENGTH + 1)]) {
+    assert.throws(
+      () => safeDisplayPath(invalidPath, "bot"),
+      (caught: unknown) =>
+        caught instanceof AidenRemoteServiceError &&
+        caught.code === "workspace_unavailable" &&
+        caught.status === 409 &&
+        caught.message === "A Bot file could not be projected safely.",
+    );
+    assert.throws(
+      () => safeDisplayPath(invalidPath, "workspace"),
+      (caught: unknown) =>
+        caught instanceof AidenRemoteServiceError &&
+        caught.code === "workspace_unavailable" &&
+        caught.status === 409 &&
+        caught.message === "A workspace file could not be projected safely.",
+    );
+  }
+
+  assert.equal(languageFor({ path: "a.SWIFT", name: "a.SWIFT", parentPath: "", depth: 0, kind: "file" }), "Swift");
+  assert.equal(languageFor({ path: "dir.ts", name: "dir.ts", parentPath: "", depth: 0, kind: "directory" }), undefined);
+  assert.equal(languageFor({ path: "x.toString", name: "x.toString", parentPath: "", depth: 0, kind: "file" }), undefined);
+
+  const validVersion = "a".repeat(64);
+  assert.deepEqual(parseWrite({ content: "ok", expectedVersion: validVersion }), {
+    content: "ok",
+    expectedVersion: validVersion,
+  });
+  for (const badBody of [
+    null,
+    [],
+    { content: "ok" },
+    { content: "ok", expectedVersion: validVersion, extra: true },
+    { content: "x".repeat(1_500_001), expectedVersion: validVersion },
+    { content: "ok", expectedVersion: "A".repeat(64) },
+  ]) {
+    assert.throws(
+      () => parseWrite(badBody),
+      (caught: unknown) =>
+        caught instanceof AidenRemoteServiceError &&
+        caught.code === "invalid_request" &&
+        caught.status === 400,
+    );
+  }
+
+  const longName = "n".repeat(300);
+  const projected = projectedFileEntry("file_1", "sub/file.ts", {
+    path: "sub/file.ts",
+    name: `${longName}.ts`,
+    parentPath: "sub",
+    depth: 1,
+    kind: "file",
+    size: MAX_WIRE_FILE_SIZE,
+  });
+  assert.equal(projected.name.length, 255);
+  assert.equal(projected.size, MAX_WIRE_FILE_SIZE);
+  assert.equal(projected.language, "TypeScript");
+
+  const oversized = projectedFileEntry("file_2", "sub/huge.bin", {
+    path: "sub/huge.bin",
+    name: "huge.bin",
+    parentPath: "sub",
+    depth: 1,
+    kind: "file",
+    size: MAX_WIRE_FILE_SIZE + 1,
+  });
+  assert.equal("size" in oversized, false);
+  assert.equal("language" in oversized, false);
+
+  assert.deepEqual(projectedFileIndex("snap_1", [projected], true), {
+    snapshotId: "snap_1",
+    entries: [projected],
+    truncated: true,
+    maxEntries: 4_000,
+    maxDepth: 20,
+  });
+
+  const doc = projectedDocument("file_1", "sub/file.ts", {
+    path: "sub/file.ts",
+    content: "hello",
+    size: 5,
+    modifiedAt: 1,
+    version: validVersion,
+    warning: "w".repeat(600),
+  });
+  assert.equal(doc.truncated, false);
+  assert.equal(doc.warning?.length, 500);
+
+  assert.throws(
+    () => mapSnapshotWriteError(new WorkspaceFileError("changed_on_disk", "stale")),
+    (caught: unknown) =>
+      caught instanceof AidenRemoteServiceError &&
+      caught.code === "revision_conflict" &&
+      caught.status === 409 &&
+      caught.message === "This file changed on your computer. Reload it before saving.",
+  );
+  assert.throws(
+    () => mapSnapshotWriteError(new WorkspaceFileError("target_denied", "protected")),
+    (caught: unknown) =>
+      caught instanceof AidenRemoteServiceError &&
+      caught.code === "capability_denied" &&
+      caught.status === 403,
+  );
+  assert.throws(
+    () => mapSnapshotWriteError(new WorkspaceFileError("identity_changed", "swapped")),
+    (caught: unknown) =>
+      caught instanceof AidenRemoteServiceError &&
+      caught.code === "filesystem_identity_changed" &&
+      caught.status === 409,
+  );
+  assert.throws(
+    () => mapSnapshotWriteError(new WorkspaceFileError("io_error", "disk")),
+    (caught: unknown) =>
+      caught instanceof AidenRemoteServiceError &&
+      caught.code === "workspace_unavailable" &&
+      caught.status === 409 &&
+      caught.message === "Aiden could not safely save this file on your computer.",
+  );
 });

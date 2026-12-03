@@ -6,6 +6,8 @@ struct AidenChronologicalTranscript: View {
     @Environment(\.aidenPalette) private var palette
     let rows: [AidenChronologicalRow]
     let active: Bool
+    /// Tool calls the person ended with Stop; see `AidenGenerationTimeline.isStoppedByUser`.
+    var stoppedStepIDs: Set<String> = []
     /// Draws a committed message's visual rows; the live stream has none.
     var visualContent: ((AidenChatVisual) -> AnyView)? = nil
     /// Present while the Mac serves browser recordings (revision 46).
@@ -18,17 +20,38 @@ struct AidenChronologicalTranscript: View {
     /// Tells one run's groups from another's in the expansion state: the run's
     /// generation ID, which is the same for the live reply and the settled one.
     let groupScope: String
+    /// A settled coding reply folds its work into one line above the answer
+    /// (`AidenRunFold`); the live reply never folds.
+    var foldsRun = false
+    /// How long the settled run took, from the Mac's timeline.
+    var workedSeconds: TimeInterval? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(rows.groupedForDisplay(scope: groupScope, active: active)) { block in
-                switch block {
-                case .row(let row):
-                    rowView(row)
-                case .toolGroup(let group):
-                    AidenToolStepGroupView(group: group, active: active)
-                        .equatable()
+            if let fold = runFold {
+                AidenRunFoldView(fold: fold) {
+                    ForEach(fold.folded) { row in rowView(row) }
                 }
+                blocks(fold.rest)
+            } else {
+                blocks(rows)
+            }
+        }
+    }
+
+    private var runFold: AidenRunFold? {
+        guard foldsRun, !active else { return nil }
+        return AidenRunFold.make(rows: rows, workedSeconds: workedSeconds, scope: groupScope)
+    }
+
+    private func blocks(_ rows: [AidenChronologicalRow]) -> some View {
+        ForEach(rows.groupedForDisplay(scope: groupScope, active: active)) { block in
+            switch block {
+            case .row(let row):
+                rowView(row)
+            case .toolGroup(let group):
+                AidenToolStepGroupView(group: group, active: active, stoppedStepIDs: stoppedStepIDs)
+                    .equatable()
             }
         }
     }
@@ -49,7 +72,7 @@ struct AidenChronologicalTranscript: View {
                 }
             }
         case .tool:
-            AidenToolStepBox(steps: row.steps, active: active)
+            AidenToolStepBox(steps: row.steps, active: active, stoppedStepIDs: stoppedStepIDs)
         case .questionnaire:
             if let recap = row.steps.first?.questionnaire {
                 AidenQuestionnaireRecapView(recap: recap)
@@ -94,16 +117,25 @@ final class AidenToolStepGroupExpansion {
     }
 
     func isExpanded(_ group: AidenToolStepGroup) -> Bool {
-        if opened.contains(group.id) { return true }
-        if closed.contains(group.id) { return false }
-        return group.hasFailure
+        isExpanded(id: group.id, byDefault: group.hasFailure)
+    }
+
+    /// The reader's choice for `id`, or `byDefault` when they made none.
+    func isExpanded(id: String, byDefault: Bool) -> Bool {
+        if opened.contains(id) { return true }
+        if closed.contains(id) { return false }
+        return byDefault
     }
 
     /// The reader's tap.
     func toggle(_ group: AidenToolStepGroup) {
-        let expanded = !isExpanded(group)
+        toggle(id: group.id, byDefault: group.hasFailure)
+    }
+
+    func toggle(id: String, byDefault: Bool) {
+        let expanded = !isExpanded(id: id, byDefault: byDefault)
         onToggle?()
-        setExpanded(expanded, for: group.id)
+        setExpanded(expanded, for: id)
     }
 
     func setExpanded(_ expanded: Bool, for id: String) {
@@ -133,11 +165,16 @@ private struct AidenToolStepBox: View {
     @Environment(\.aidenPalette) private var palette
     let steps: [AidenAgentStep]
     let active: Bool
+    var stoppedStepIDs: Set<String> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(steps) { step in
-                AidenActivityStepLine(step: step, shimmer: active && step.isActive)
+                AidenActivityStepLine(
+                    step: step,
+                    stoppedByUser: stoppedStepIDs.contains(step.id),
+                    shimmer: active && step.isActive
+                )
             }
         }
         .padding(.horizontal, 12)
@@ -158,9 +195,10 @@ struct AidenToolStepGroupView: View, Equatable {
     @State private var toggles = 0
     let group: AidenToolStepGroup
     let active: Bool
+    var stoppedStepIDs: Set<String> = []
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.group == rhs.group && lhs.active == rhs.active
+        lhs.group == rhs.group && lhs.active == rhs.active && lhs.stoppedStepIDs == rhs.stoppedStepIDs
     }
 
     private var expansion: AidenToolStepGroupExpansion { sharedExpansion ?? ownExpansion }
@@ -171,7 +209,7 @@ struct AidenToolStepGroupView: View, Equatable {
         VStack(alignment: .leading, spacing: 4) {
             header(isExpanded: isExpanded)
             if isExpanded {
-                AidenToolStepBox(steps: group.steps.flatMap(\.steps), active: active)
+                AidenToolStepBox(steps: group.steps.flatMap(\.steps), active: active, stoppedStepIDs: stoppedStepIDs)
                     .transition(.opacity)
             }
         }

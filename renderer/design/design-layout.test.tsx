@@ -12,7 +12,7 @@ import {
   type EnvironmentPanelContextValue,
 } from "../components/environment-panel";
 import { WorkspaceTerminalProvider } from "../components/terminal-drawer";
-import { SplitView } from "../components/ui";
+import { SplitView, useSplitViewSidebar } from "../components/ui";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-capabilities";
 import { CommandSystemProvider } from "../lib/command-system";
 import { applyDesignModeToCache, useDesignModeControls } from "../lib/design-mode";
@@ -78,6 +78,7 @@ beforeEach(() => {
     chat("design-chat", { designMode: true }),
     chat("second-design-chat", { designMode: true }),
     chat("plain-chat"),
+    chat("second-plain-chat"),
     chat("bot-chat", { botId: "bot-1" }),
   ];
   installBotTestIpc({
@@ -93,6 +94,10 @@ beforeEach(() => {
     "chats:setDesignMode": (id, enabled) => {
       savedDesignModes.push([id as string, enabled as boolean]);
       const saved = chats.find((entry) => entry.id === id);
+      if (saved) {
+        if (enabled === true) saved.designMode = true;
+        else delete saved.designMode;
+      }
       return saved ? { ...saved, designMode: enabled === true } : null;
     },
     "app:widenForDesign": () => {
@@ -119,6 +124,13 @@ afterEach(() => {
 
 function PanelProbe() {
   panel = useEnvironmentPanel();
+  return null;
+}
+
+/** The sidebar's own show and hide, the way the person's Show sidebar and Hide sidebar buttons use it. */
+let sidebar: ReturnType<typeof useSplitViewSidebar>;
+function SidebarProbe() {
+  sidebar = useSplitViewSidebar();
   return null;
 }
 
@@ -158,6 +170,7 @@ function Shell({ chatId, designMode = true }: { chatId: string; designMode?: boo
             <EnvironmentPanelProvider>
               <PanelProbe />
               <SplitView storageKey="aiden-agent" sidebar={<nav aria-label="Chats" />}>
+                <SidebarProbe />
                 <DesignChat chatId={chatId} />
               </SplitView>
             </EnvironmentPanelProvider>
@@ -516,13 +529,13 @@ test("dragging the divider saves the design chat width and leaves the panel widt
   });
   const divider = screen.getByRole("separator", { name: "Resize chat" });
   await act(async () => {
-    fireEvent.pointerDown(divider, { button: 0, clientX: 420, pointerId: 1 });
-    window.dispatchEvent(new PointerEvent("pointermove", { clientX: 470 }));
+    fireEvent.pointerDown(divider, { button: 0, clientX: 420, pointerId: 1, isPrimary: true });
+    window.dispatchEvent(new PointerEvent("pointermove", { clientX: 470, pointerId: 1 }));
   });
   assert.equal(chatColumn()?.style.width, "470px", "the column follows the drag");
   assert.equal(localStorage.getItem(DESIGN_CHAT_WIDTH_KEY), null, "nothing is saved mid-drag");
   await act(async () => {
-    window.dispatchEvent(new PointerEvent("pointerup", { clientX: 900 }));
+    window.dispatchEvent(new PointerEvent("pointerup", { clientX: 900, pointerId: 1 }));
   });
   assert.equal(localStorage.getItem(DESIGN_CHAT_WIDTH_KEY), "560", "the drag stops at the 560 px maximum");
   assert.equal(chatColumn()?.style.width, "560px");
@@ -604,4 +617,171 @@ test("⌘⇧L is left alone while the flag is off or the chat is a Bot's", async
     view.unmount();
   }
   assert.deepEqual(savedDesignModes, []);
+});
+
+/** ⌘⇧\ as a US keyboard reports it (Shift turns the key into "|"); true when Aiden took it. */
+function pressExpandShortcut(): boolean {
+  const event = new KeyboardEvent("keydown", {
+    key: "|",
+    code: "Backslash",
+    metaKey: true,
+    shiftKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  document.body.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+test("Expand collapses the sidebar so the chat and canvas fill the window, and Minimize brings it back", async () => {
+  await act(async () => {
+    render(<Shell chatId="design-chat" />);
+  });
+  const expand = await screen.findByRole("button", { name: "Expand canvas" });
+  assert.equal(expand.getAttribute("aria-pressed"), null, "the label says what a press does, so no pressed state");
+  await act(async () => {
+    fireEvent.click(expand);
+  });
+  await waitFor(() => assert.equal(localStorage.getItem(SIDEBAR_COLLAPSED_KEY), "1"));
+  assert.equal(layoutState(), "split", "the chat stays on the left of the canvas");
+  assert.equal(widenCalls, 0, "a window wide enough to split is left alone");
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Minimize canvas" }));
+  });
+  await waitFor(() => assert.equal(localStorage.getItem(SIDEBAR_COLLAPSED_KEY), "0"));
+  assert.ok(screen.getByRole("button", { name: "Expand canvas" }));
+});
+
+test("design mode left expanded starts expanded on the person's next entry and gives the sidebar back on exit", async () => {
+  await act(async () => {
+    render(<Shell chatId="design-chat" />);
+  });
+  await act(async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Expand canvas" }));
+  });
+  await waitFor(() => assert.equal(localStorage.getItem(SIDEBAR_COLLAPSED_KEY), "1"));
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Design mode" }));
+  });
+  await waitFor(() => assert.equal(layoutState(), "off"));
+  assert.equal(localStorage.getItem(SIDEBAR_COLLAPSED_KEY), "0", "leaving design mode reopens the sidebar");
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Design mode" }));
+  });
+  await waitFor(() => assert.equal(localStorage.getItem(SIDEBAR_COLLAPSED_KEY), "1"));
+  assert.ok(await screen.findByRole("button", { name: "Minimize canvas" }));
+
+  // Minimize is remembered too: the next entry on this wide window keeps the sidebar.
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Minimize canvas" }));
+  });
+  await waitFor(() => assert.equal(localStorage.getItem(SIDEBAR_COLLAPSED_KEY), "0"));
+  for (let press = 0; press < 2; press += 1) {
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Design mode" }));
+    });
+    await waitFor(() => assert.equal(layoutState() === "off", press === 0));
+  }
+  await act(async () => undefined);
+  assert.equal(localStorage.getItem(SIDEBAR_COLLAPSED_KEY), "0");
+});
+
+test("a sidebar the person hid by hand after undoing Expand stays hidden when design mode turns off", async () => {
+  await act(async () => {
+    render(<Shell chatId="design-chat" />);
+  });
+  await act(async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Expand canvas" }));
+  });
+  await waitFor(() => assert.equal(localStorage.getItem(SIDEBAR_COLLAPSED_KEY), "1"));
+  await act(async () => sidebar!.setCollapsed(false));
+  await waitFor(() => assert.equal(localStorage.getItem(SIDEBAR_COLLAPSED_KEY), "0"));
+  await act(async () => sidebar!.setCollapsed(true));
+  await waitFor(() => assert.equal(localStorage.getItem(SIDEBAR_COLLAPSED_KEY), "1"));
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Design mode" }));
+  });
+  await waitFor(() => assert.equal(layoutState(), "off"));
+  await act(async () => undefined);
+  assert.equal(localStorage.getItem(SIDEBAR_COLLAPSED_KEY), "1", "the person's own collapse is theirs to undo");
+});
+
+test("a narrow window, where the sidebar slides over the canvas, offers no Expand", async () => {
+  containerWidth = 600;
+  setWindowWidth(600);
+  await act(async () => {
+    render(<Shell chatId="design-chat" />);
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("radio", { name: "Canvas" }));
+  });
+  await waitFor(() => screen.getByRole("region", { name: "Design canvas" }));
+  assert.ok(screen.getByRole("button", { name: /side panel/ }), "the canvas's other actions show");
+  assert.equal(screen.queryByRole("button", { name: /^(Expand|Minimize) canvas$/ }), null);
+  assert.equal(pressExpandShortcut(), false, "and the shortcut passes through");
+});
+
+test("⌘⇧\\ expands and minimizes in design mode and is left alone outside it", async () => {
+  const view = render(<Shell chatId="plain-chat" />);
+  await act(async () => undefined);
+  let taken = true;
+  await act(async () => {
+    taken = pressExpandShortcut();
+  });
+  assert.equal(taken, false, "outside design mode the key passes through");
+  assert.equal(localStorage.getItem(SIDEBAR_COLLAPSED_KEY), null);
+  view.unmount();
+
+  await act(async () => {
+    render(<Shell chatId="design-chat" />);
+  });
+  await screen.findByRole("button", { name: "Expand canvas" });
+  await act(async () => {
+    taken = pressExpandShortcut();
+  });
+  assert.equal(taken, true);
+  await waitFor(() => assert.equal(localStorage.getItem(SIDEBAR_COLLAPSED_KEY), "1"));
+  await act(async () => {
+    pressExpandShortcut();
+  });
+  await waitFor(() => assert.equal(localStorage.getItem(SIDEBAR_COLLAPSED_KEY), "0"));
+});
+
+test("visiting a normal chat while in design mode keeps each chat's own Environment tab on exit", async () => {
+  const view = render(<Shell chatId="plain-chat" />);
+  await act(async () => panel.setActiveChat("plain-chat", WORKSPACE.id));
+  await act(async () => panel.showTools("files"));
+  assert.deepEqual([panel.toolsOpen, panel.tab], [true, "files"]);
+
+  // Enter design mode through the real toggle (persisting designMode on the chat),
+  // switch to another chat (which has no saved tabs), return, and exit design mode.
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Design mode" }));
+  });
+  await waitFor(() => assert.equal(layoutState(), "split"));
+  assert.equal(panel.toolsOpen, false);
+
+  await act(async () => {
+    view.rerender(<Shell chatId="second-plain-chat" />);
+    panel.setActiveChat("second-plain-chat", WORKSPACE.id);
+  });
+  await waitFor(() => assert.equal(layoutState(), "off"));
+  assert.deepEqual([panel.toolsOpen, panel.tab], [true, "new-tab"], "the other chat keeps its own launcher tab");
+
+  await act(async () => {
+    view.rerender(<Shell chatId="plain-chat" />);
+    panel.setActiveChat("plain-chat", WORKSPACE.id);
+  });
+  await waitFor(() => assert.equal(layoutState(), "split"));
+  assert.equal(panel.toolsOpen, false);
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Design mode" }));
+  });
+  await waitFor(() => assert.equal(layoutState(), "off"));
+  assert.deepEqual([panel.toolsOpen, panel.tab], [true, "files"], "exiting design mode restores this chat's Files tab");
 });

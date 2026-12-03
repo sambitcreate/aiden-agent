@@ -3,6 +3,7 @@ import test, { afterEach } from "node:test";
 import {
   acceleratorFromKeyboardEvent,
   applyKeybindingMutation,
+  detectedKeyboardPlatform,
   effectiveBinding,
   effectiveBindings,
   electronAcceleratorForPlatform,
@@ -11,6 +12,7 @@ import {
   migrateLegacyKeybindings,
   normalizeAccelerator,
   normalizeKeybindingOverrides,
+  prettyAccelerator,
   prettyAcceleratorForPlatform,
   repairKeybindingOverrides,
   setUnavailableCommandCapabilities,
@@ -141,6 +143,92 @@ test("Linux uses Control as the portable primary modifier", () => {
   );
 });
 
+function withNavigator(stub: unknown, run: () => void): void {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  if (stub === undefined) {
+    Reflect.deleteProperty(globalThis, "navigator");
+  } else {
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      writable: true,
+      value: stub,
+    });
+  }
+  try {
+    run();
+  } finally {
+    if (previous) {
+      Object.defineProperty(globalThis, "navigator", previous);
+    } else {
+      Reflect.deleteProperty(globalThis, "navigator");
+    }
+  }
+}
+
+test("detectedKeyboardPlatform reads navigator.userAgentData.platform, falls back to userAgent, and defaults to darwin without navigator", () => {
+  withNavigator(
+    {
+      userAgentData: { platform: "macOS" },
+      userAgent: "Mozilla/5.0 (X11; Linux x86_64)",
+    },
+    () => {
+      assert.equal(detectedKeyboardPlatform(), "darwin");
+      assert.equal(prettyAccelerator("Command+K"), "⌘K");
+    },
+  );
+
+  withNavigator({ userAgentData: { platform: "iOS" }, userAgent: "" }, () => {
+    assert.equal(detectedKeyboardPlatform(), "darwin");
+  });
+
+  withNavigator(
+    {
+      userAgentData: { platform: "Linux" },
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    },
+    () => {
+      assert.equal(detectedKeyboardPlatform(), "linux");
+      assert.equal(prettyAccelerator("Command+K"), "Ctrl+K");
+    },
+  );
+
+  withNavigator({ userAgentData: { platform: "Windows" }, userAgent: "" }, () => {
+    assert.equal(detectedKeyboardPlatform(), "other");
+  });
+
+  withNavigator(
+    { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36" },
+    () => {
+      assert.equal(detectedKeyboardPlatform(), "darwin");
+    },
+  );
+
+  withNavigator(
+    {
+      userAgentData: { platform: "" },
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
+    },
+    () => {
+      assert.equal(detectedKeyboardPlatform(), "darwin");
+    },
+  );
+
+  withNavigator(
+    {
+      userAgentData: { platform: "" },
+      userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+    },
+    () => {
+      assert.equal(detectedKeyboardPlatform(), "linux");
+    },
+  );
+
+  withNavigator(undefined, () => {
+    assert.equal(detectedKeyboardPlatform(), "darwin");
+    assert.equal(prettyAccelerator("Command+K"), "⌘K");
+  });
+});
+
 test("legacy global settings remain effective until overridden", () => {
   assert.equal(effectiveBinding("composer.focus", undefined, {}), "Command+Alt+Space");
   assert.equal(effectiveBinding("assistant.open", undefined, {}), "Command+Alt+A");
@@ -267,6 +355,29 @@ test("back, forward, stop and attach get their keys unless a saved shortcut alre
   // Attach can then take a free shortcut instead.
   const rebound = applyKeybindingMutation(repaired, { commandId: "composer.attach", binding: "Command+Shift+U" });
   assert.equal(effectiveBinding("composer.attach", rebound), "Command+Shift+U");
+});
+
+test("the Agent Slider steps get ⌥⌘[ and ⌥⌘] unless a saved shortcut already uses them", () => {
+  const defaults = effectiveBindings(undefined);
+  assert.deepEqual(
+    [defaults["agentSlider.previous"], defaults["agentSlider.next"]],
+    ["Command+Alt+[", "Command+Alt+]"],
+  );
+  // Distinct from back/forward and the chat-switching keys on the same brackets.
+  assert.doesNotThrow(() => validateEffectiveBindings(defaults));
+
+  // Saved by an earlier build: the person put Search chats on ⌥⌘].
+  const repaired = repairKeybindingOverrides({
+    version: 1,
+    commands: { "chat.search": { binding: "Command+Alt+]" } },
+  });
+  assert.equal(effectiveBinding("chat.search", repaired), "Command+Alt+]");
+  assert.equal(effectiveBinding("agentSlider.next", repaired), null);
+  assert.equal(effectiveBinding("agentSlider.previous", repaired), "Command+Alt+[");
+
+  // Both are rebindable like any other command.
+  const rebound = applyKeybindingMutation(undefined, { commandId: "agentSlider.next", binding: "Command+Alt+N" });
+  assert.equal(effectiveBinding("agentSlider.next", rebound), "Command+Alt+N");
 });
 
 test("Find in chat gets Command+F unless a saved shortcut already uses it", () => {
@@ -615,4 +726,30 @@ test("explicit replacement disables the previous owner atomically", () => {
 
   assert.equal(effectiveBinding("terminal.toggle", replaced), "Command+N");
   assert.equal(effectiveBinding("chat.new", replaced), null);
+});
+
+test("quickChat.toggle defaults to Command+Shift+Space but yields to legacy global bindings and V1 custom overrides", () => {
+  assert.equal(effectiveBinding("quickChat.toggle", undefined), "Command+Shift+Space");
+
+  // Legacy dictation / assistant chords claiming Command+Shift+Space must win over newly introduced quickChat.toggle.
+  const migratedDictation = migrateLegacyKeybindings(undefined, {
+    dictationEnabled: true,
+    dictationAccelerator: "Command+Shift+Space",
+  });
+  assert.equal(effectiveBinding("dictation.toggle", migratedDictation), "Command+Shift+Space");
+  assert.equal(effectiveBinding("quickChat.toggle", migratedDictation), null);
+
+  const migratedAssistant = migrateLegacyKeybindings(undefined, {
+    assistant: { hotkeyEnabled: true, hotkeyAccelerator: "Command+Shift+Space" },
+  });
+  assert.equal(effectiveBinding("assistant.open", migratedAssistant), "Command+Shift+Space");
+  assert.equal(effectiveBinding("quickChat.toggle", migratedAssistant), null);
+
+  // Saved V1 override using Command+Shift+Space also wins over quickChat.toggle.
+  const repairedV1 = repairKeybindingOverrides({
+    version: 1,
+    commands: { "chat.search": { binding: "Command+Shift+Space" } },
+  });
+  assert.equal(effectiveBinding("chat.search", repairedV1), "Command+Shift+Space");
+  assert.equal(effectiveBinding("quickChat.toggle", repairedV1), null);
 });

@@ -1,7 +1,6 @@
 import type { ChatPendingAttention } from "../../renderer/shared/chat-pending-attention.js";
 import { isFailedBotSession, isLocalInboxChat } from "../../renderer/shared/inbox-state.js";
 import { app, ipcMain, logger, onBroadcast } from "../platform.js";
-import { botApplicationService } from "./bot-application-service-main.js";
 import { chatActivityRegistry } from "./chat-activity.js";
 import { pendingAttentionForChat, readInterruptedRunWaits } from "./chat-pending-attention.js";
 import { detachedPromptLog } from "./chat-pending-attention-main.js";
@@ -23,7 +22,7 @@ import {
   type InboxBadgePeer,
 } from "./inbox-dock-badge.js";
 import { interruptedWaits } from "./interrupted-waits-main.js";
-import { peekPeerHostManager } from "./peer-host-manager-main.js";
+import { peekPeerHostManager } from "./peer-host-manager-peek.js";
 import { piRuntimeEffectStore } from "./pi-runtime-effect-store.js";
 
 /** Whatever changes a row's Needs you placement. */
@@ -48,6 +47,7 @@ const botFailures = distinctFailureReporter((error) =>
 
 async function botsNeedingYou(): Promise<string[]> {
   if (!hostPlatformCapabilities().bots) return [];
+  const { botApplicationService } = await import("./bot-application-service-main.js");
   const bots = await botApplicationService.list();
   if (bots.length === 0) return [];
   const { botLiveProjection, botSessionRuntime } = await import("./bot-runtime/bot-session-main.js");
@@ -102,12 +102,14 @@ async function readLocal(): Promise<InboxBadgeLocal> {
       onError: (error) => logger.warn("inbox", "Could not read interrupted waits for the Dock badge.", error),
     },
   );
+  const { goalNeedsYou } = await import("./goal/goal-main.js");
   const pending = new Map<string, ChatPendingAttention>();
   for (const chat of listed) {
     const attention = pendingAttentionForChat(chat.id, {
       runs: hostRunRegistry,
       detached: detachedPromptLog,
       interrupted: interrupted.get(chat.id),
+      goal: goalNeedsYou(chat.id),
     });
     if (attention) pending.set(chat.id, attention);
   }

@@ -78,7 +78,8 @@ class AidenChatViewModel(
     private val visualSnapshotRefresh: AidenVisualSnapshotRefreshPolicy = AidenVisualSnapshotRefreshPolicy(),
     private val clock: () -> Instant = Instant::now,
     private val foreignRunAttach: AidenForeignRunAttachPolicy = AidenForeignRunAttachPolicy(),
-    private val recoveryClock: () -> Long = SystemClock::elapsedRealtime
+    private val recoveryClock: () -> Long = SystemClock::elapsedRealtime,
+    private val titleRefreshDelay: suspend (Long) -> Unit = { delay(it) }
 ) : ViewModel() {
     enum class ProgressConnectionState {
         IDLE, CONNECTING, LIVE, LAST_KNOWN, UNAVAILABLE
@@ -283,8 +284,10 @@ class AidenChatViewModel(
     }
     private val _hasActiveStream = MutableStateFlow(false)
     val hasActiveStream: StateFlow<Boolean> = _hasActiveStream.asStateFlow()
+    private var gapRecoveryStreamId: String? = null
     private var activeStreamId: String? = null
         set(value) {
+            if (value != gapRecoveryStreamId) gapRecoveryStreamId = null
             field = value
             _hasActiveStream.value = value != null
         }
@@ -508,6 +511,16 @@ class AidenChatViewModel(
     val forkSource: StateFlow<AidenChatForkSource?> = _forkSource.asStateFlow()
 
     private var forkAttempt: Pair<AidenChatForkAttempt, UUID>? = null
+
+    private val _continueInNewChatOffer = MutableStateFlow<AidenContinueInNewChatOffer?>(null)
+    /**
+     * Revision 64: the Mac refused the last send because this chat's folder is gone and offers to
+     * continue the whole chat in a new chat elsewhere. Null without that offer.
+     */
+    val continueInNewChatOffer: StateFlow<AidenContinueInNewChatOffer?> = _continueInNewChatOffer.asStateFlow()
+
+    /** The last Continue request (revision, workspace); an unknown outcome replays its key. */
+    private var continueAttempt: Pair<Pair<String, String>, UUID>? = null
     private var forkSummaryPollJob: Job? = null
     private var forkSourceJob: Job? = null
     private var resolvedForkSourceId: String? = null
@@ -609,6 +622,50 @@ class AidenChatViewModel(
                 if (!AidenChatForkErrors.isOutcomeUnknown(e)) forkAttempt = null
                 if (activeClient() !== client) return@launch
                 _presentedError.value = AidenChatForkErrors.forkMessage(e)
+                if (AidenChatForkErrors.isRevisionConflict(e)) loadChat()
+            } finally {
+                _isForking.value = false
+            }
+        }
+    }
+
+    /**
+     * Revision 64: continues this chat, whose folder is gone, in a new chat in [workspaceId]. Once
+     * the Mac created it, this caches the new chat and publishes it to [forkNavigation]; this chat
+     * stays as it is. A failure shows the Mac's own sentence. A retry whose outcome is unknown
+     * reuses its idempotency key, so it cannot make a second chat.
+     */
+    fun continueInNewChat(workspaceId: String) {
+        if (_isForking.value || _continueInNewChatOffer.value == null || !canWriteChats()) return
+        val client = activeClient() ?: return
+        val source = _chat.value ?: return
+        if (source.isBotChat || workspaceId == source.workspaceId) return
+        val pairingCreatedAt = pairingCreatedAt() ?: return
+        val writeToken = chatCache.reserveChatWrite()
+        val attempt = source.revision to workspaceId
+        val idempotencyKey = continueAttempt?.takeIf { it.first == attempt }?.second ?: UUID.randomUUID()
+        continueAttempt = attempt to idempotencyKey
+        _isForking.value = true
+        viewModelScope.launch {
+            try {
+                val result = client.continueChatInNewChat(chatId, source.revision, workspaceId, idempotencyKey)
+                continueAttempt = null
+                val created = result.chat
+                fun handoffRetained() = activeClient() === client &&
+                    isPairingRetained(pairingCreatedAt) &&
+                    chatCache.isChatWriteRetained(instanceId, created.id, writeToken)
+                if (!handoffRetained()) return@launch
+                withContext(ioDispatcher) { runCatching { chatCache.saveChat(created, instanceId, writeToken) } }
+                if (!handoffRetained()) return@launch
+                _continueInNewChatOffer.value = null
+                _presentedError.value = null
+                _forkNavigation.value = created.id
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (!AidenChatForkErrors.isOutcomeUnknown(e)) continueAttempt = null
+                if (activeClient() !== client) return@launch
+                if (!AidenContinueInNewChat.offerSurvives(e)) _continueInNewChatOffer.value = null
+                _presentedError.value = AidenContinueInNewChat.failureMessage(e)
                 if (AidenChatForkErrors.isRevisionConflict(e)) loadChat()
             } finally {
                 _isForking.value = false
@@ -1019,8 +1076,7 @@ class AidenChatViewModel(
 
     private fun isProgressCredentialRevoked(error: Throwable): Boolean {
         val serverError = error as? sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException.Server ?: return false
-        return serverError.statusCode == 401 ||
-            serverError.body.code == sbtbiswas.AidenOnTheGo.protocol.AidenRemoteErrorCode.CREDENTIAL_REVOKED
+        return serverError.isCredentialRevoked
     }
 
     private fun isProgressCapabilityDenied(error: Throwable): Boolean {
@@ -1687,6 +1743,7 @@ class AidenChatViewModel(
         cancelVisualSnapshotRefresh()
         _isStarting.value = true
         _presentedError.value = null
+        _continueInNewChatOffer.value = null
         if (retryAttempt == null || _draft.value == text) _draft.value = ""
         val clearStoredDraft = if (_draft.value.isEmpty()) draftWriter?.reserveWrite("") else null
         _pendingAttachments.value = if (retryAttempt == null) emptyList() else _pendingAttachments.value.filter { attachment -> submittedAttachments.none { it.id == attachment.id } }
@@ -1814,12 +1871,13 @@ class AidenChatViewModel(
                         scheduleRateLimitedSendRetry(attempt, e, session)) {
                         // The Mac was only busy: keep the send and try it again.
                     } else {
-                        if (e is AidenRemoteClientException.Server && AidenDraftSendReconciliation.refusalSettlesSend(e.statusCode, e.body.code)) {
+                        if (e is AidenRemoteClientException.Server && e.isDecodedEnvelope && AidenDraftSendReconciliation.refusalSettlesSend(e.statusCode, e.body.code)) {
                             session?.let { withContext(ioDispatcher) { draftStore.settlePendingSend(attempt.key, it) } }
                             _pendingSend.value = null
                             _isPendingSendRefusedBecauseBusy.value = false
                             turnAttempts.reset()
                             rateLimitedSendRetries = 0
+                            _continueInNewChatOffer.value = AidenContinueInNewChat.offer(e, _chat.value)
                         }
                         if (_pendingSend.value == null && e !is AidenNewWorktreeCanceled) _presentedError.value = e.localizedMessage
                     }
@@ -2056,8 +2114,11 @@ class AidenChatViewModel(
                         if (event.streamId != stream.streamId) return@firstOrNull false
                         clearRecoveryWarning()
                         if (event.sequence <= stream.lastSequence) return@firstOrNull false
-                        if (event.sequence != stream.lastSequence + 1) reconcileChat()
-                        apply(event)
+                        val hasSequenceGap = event.sequence != stream.lastSequence + 1
+                        if (event.type != AidenRemoteEventType.SNAPSHOT && hasSequenceGap) {
+                            reconcileChat()
+                        }
+                        apply(event, hasSequenceGap = hasSequenceGap)
                         // A terminal frame ends transport even if the authoritative
                         // transcript fetch failed and needs independent retries.
                         if (event.terminal || activeStreamId != stream.streamId) return@firstOrNull true
@@ -2129,22 +2190,35 @@ class AidenChatViewModel(
         }
     }
 
-    private suspend fun apply(event: AidenRemoteStreamEvent) {
+    private suspend fun apply(event: AidenRemoteStreamEvent, hasSequenceGap: Boolean = false) {
         if (activeStreamId != event.streamId) return
         val isDelta = event.type == AidenRemoteEventType.TEXT_DELTA || event.type == AidenRemoteEventType.REASONING_DELTA
         // Timeline offsets and terminal states describe the text received so far,
-        // so everything received is shown first, including a held word.
-        if (!isDelta) {
+        // so everything received is shown first, including a held word. Snapshots
+        // replace or suppress live text, so queued fragments must be dropped instead.
+        if (!isDelta && event.type != AidenRemoteEventType.SNAPSHOT && gapRecoveryStreamId != event.streamId) {
             liveTranscript.flush()
             liveReveal.flush()
         }
         when (event.type) {
             AidenRemoteEventType.SNAPSHOT -> {
-                _streamState.value = AidenStreamState.RECONCILING
-                if (_chat.value?.isBotChat == true) {
-                    liveTranscript.reset()
+                val alreadyInGapRecovery = gapRecoveryStreamId == event.streamId
+                val isReset = event.payload?.reason == "reset" && !hasSequenceGap && !alreadyInGapRecovery
+                liveTranscript.reset()
+                liveReveal.reset()
+                if (isReset) {
+                    _streamState.value = AidenStreamState.RECONCILING
+                    reconcileChat()
+                } else {
+                    gapRecoveryStreamId = event.streamId
+                    if (!alreadyInGapRecovery) {
+                        _tools.value = emptyList()
+                        _activityTimeline.value = null
+                        _streamState.value = AidenStreamState.RECONCILING
+                        reconcileChat()
+                        recoverGapStreamAuthority(event.streamId)
+                    }
                 }
-                reconcileChat()
             }
             AidenRemoteEventType.STATUS -> {
                 val stateStr = event.payload?.state
@@ -2154,6 +2228,11 @@ class AidenChatViewModel(
                 if (state != null) {
                     if (state == AidenStreamState.WAITING_FOR_APPROVAL) {
                         restorePendingApproval(event.streamId)
+                    } else if (gapRecoveryStreamId == event.streamId && (_pendingApproval.value != null || _pendingQuestion.value != null)) {
+                        restorePendingApproval(event.streamId)
+                        if (_pendingApproval.value == null && _pendingQuestion.value == null && _streamState.value?.isTerminal != true) {
+                            _streamState.value = state
+                        }
                     } else {
                         _streamState.value = state
                         _pendingApproval.value = null
@@ -2162,13 +2241,21 @@ class AidenChatViewModel(
                 }
             }
             AidenRemoteEventType.TEXT_DELTA -> {
-                val delta = event.payload?.text ?: ""
-                liveTranscript.appendText(delta)
-                _streamState.value = AidenStreamState.RUNNING
+                if (gapRecoveryStreamId == event.streamId) {
+                    if (_pendingApproval.value == null && _pendingQuestion.value == null) {
+                        _streamState.value = AidenStreamState.RUNNING
+                    }
+                } else {
+                    val delta = event.payload?.text ?: ""
+                    liveTranscript.appendText(delta)
+                    _streamState.value = AidenStreamState.RUNNING
+                }
             }
             AidenRemoteEventType.REASONING_DELTA -> {
-                val delta = event.payload?.text ?: ""
-                liveTranscript.appendReasoning(delta)
+                if (gapRecoveryStreamId != event.streamId) {
+                    val delta = event.payload?.text ?: ""
+                    liveTranscript.appendReasoning(delta)
+                }
             }
             AidenRemoteEventType.TOOL_STARTED -> {
                 val id = event.payload?.toolId
@@ -2225,12 +2312,43 @@ class AidenChatViewModel(
             AidenRemoteEventType.DONE -> {
                 _pendingApproval.value = null
                 _pendingQuestion.value = null
+                if (gapRecoveryStreamId == event.streamId) {
+                    val messageId = event.payload?.messageId
+                    if (messageId != null && _chat.value?.messages?.any { it.id == messageId } == true) {
+                        liveTranscript.reset()
+                        liveReveal.reset()
+                        _tools.value = emptyList()
+                        _activityTimeline.value = null
+                    }
+                }
                 _streamState.value = AidenStreamState.DONE
                 endedReply = event.payload?.messageId?.let { EndedReply(event.streamId, it) }
                 finishStream(event.streamId)
             }
             AidenRemoteEventType.HEARTBEAT -> {}
             else -> {}
+        }
+    }
+
+    private suspend fun recoverGapStreamAuthority(streamId: String) {
+        val client = activeClient() ?: return
+        if (activeStreamId != streamId || _streamState.value?.isTerminal == true) return
+        try {
+            val status = client.streamStatus(chatId, streamId)
+            if (activeClient() !== client || activeStreamId != streamId ||
+                status.streamId != streamId || status.chatId != chatId ||
+                _streamState.value?.isTerminal == true
+            ) return
+            if (status.state.isTerminal) {
+                _pendingApproval.value = null
+                _pendingQuestion.value = null
+                return
+            }
+            apply(status, streamId)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            // Gap authority probes are best-effort: the stream's replayed tail
+            // and normal disconnect recovery still run if the status read fails.
         }
     }
 
@@ -3751,7 +3869,7 @@ class AidenChatViewModel(
             val client = activeClient() ?: return@launch
             for (delayMs in AidenChatTitleReconciliation.retryMilliseconds) {
                 try {
-                    delay(delayMs)
+                    titleRefreshDelay(delayMs)
                     if (_isStarting.value) continue
                     val generation = transcriptGeneration
                     val writeToken = chatCache.reserveChatWrite()

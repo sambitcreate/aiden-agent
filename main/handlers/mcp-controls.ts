@@ -5,7 +5,7 @@
 // Dependencies are injected so the IPC contract is exercised without Electron.
 
 import { parseMcpServer } from "./phase2-parse.js";
-import { asString } from "./voice-codec.js";
+import { asString } from "../shared/guards.js";
 import { assertMcpPresetServer, getMcpPreset, type MacAppMcpPreset } from "../services/mcp-presets.js";
 import {
   mcpCredentialConnectionSnapshot,

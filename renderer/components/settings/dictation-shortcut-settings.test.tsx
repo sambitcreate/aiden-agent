@@ -12,20 +12,27 @@ import {
 import { installBotTestIpc } from "../../main/bots/test-dom";
 import { createBotTestQueryClient } from "../../main/bots/test-providers";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES, type AppCapabilities } from "../../lib/app-capabilities";
+import { Toaster, toast } from "../ui";
 import { DictationShortcutSettings } from "./dictation-shortcut-settings";
 
-afterEach(cleanup);
+afterEach(() => {
+  toast.dismiss();
+  cleanup();
+});
 
 async function mount(
   capabilities: Partial<AppCapabilities>,
   settings: Record<string, unknown> = {},
   saveGate?: Promise<void>,
+  saveFails = false,
+  linuxPasteStatus: unknown = null,
 ) {
   let stored = { ...settings };
   const calls = installBotTestIpc({
     "settings:get": () => stored,
     "settings:set": async (patch: unknown) => {
       await saveGate;
+      if (saveFails) throw new Error("Save cancelled");
       const next = patch as Record<string, unknown>;
       stored = { ...stored, ...next };
       // Main keeps the release-events flag in step with the chosen behavior.
@@ -33,11 +40,13 @@ async function mount(
       return stored;
     },
     "shortcut:get": () => ({ effective: {}, global: [] }),
+    "dictation:linuxPasteStatus": () => linuxPasteStatus,
   });
   const root = createRootRoute({
     component: () => (
       <QueryClientProvider client={createBotTestQueryClient()}>
         <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, ...capabilities }}>
+          <Toaster />
           <DictationShortcutSettings />
         </AppCapabilitiesProvider>
       </QueryClientProvider>
@@ -115,4 +124,101 @@ test("a desktop that assigns the hold shortcut keeps saying so while Press to to
     screen.queryByText(/let your desktop assign a hold shortcut for this session/u),
     null,
   );
+});
+
+test("each dictation switch is named by its row and saves its own setting", async () => {
+  const calls = await mount({});
+  const saves = () => calls.filter((call) => call.channel === "settings:set").map((call) => call.args[0]);
+  fireEvent.click(screen.getByRole("switch", { name: "Stop after silence" }));
+  fireEvent.click(screen.getByRole("switch", { name: "Clean up transcript" }));
+  fireEvent.click(screen.getByRole("switch", { name: "Play sounds" }));
+  await waitFor(() =>
+    assert.deepEqual(saves(), [
+      { dictationSilenceStop: true },
+      { dictationCleanup: true },
+      { dictationSounds: true },
+    ]),
+  );
+});
+
+test("a failed switch save says so without blaming hold shortcuts", async () => {
+  await mount({}, {}, undefined, true);
+  fireEvent.click(screen.getByRole("switch", { name: "Play sounds" }));
+  await screen.findByText("Couldn’t change dictation settings.");
+  assert.equal(screen.queryByText(/hold shortcuts/u), null);
+});
+
+test("a failed behavior change explains that hold shortcuts may be unsupported", async () => {
+  await mount({ dictationHoldToTalk: true }, {}, undefined, true);
+  const trigger = await screen.findByRole("combobox", { name: "Dictation shortcut behavior" });
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("option", { name: "Tap or hold" }));
+  await screen.findByText(/Your desktop may not support hold shortcuts/u);
+});
+
+const pasteMethod = () => screen.queryByRole("combobox", { name: "Dictation paste method" });
+
+test("Linux shows the paste method and the tool main found instead of the copy-only note", async () => {
+  await mount({ platform: "linux", linuxPaste: true }, {}, undefined, false, {
+    session: "x11",
+    desktop: "other",
+    installed: ["xdotool", "ydotool"],
+    tool: "xdotool",
+    installHint: null,
+  });
+  await waitFor(() => assert.equal(pasteMethod()?.textContent?.includes("Ctrl+V"), true));
+  await screen.findByText("xdotool");
+  assert.notEqual(screen.queryByText("Found xdotool, ydotool for this X11 session. If a tool fails, Aiden tries the next, then copies the transcript."), null);
+  assert.equal(screen.queryByText("Completed transcripts are copied to the clipboard so you can paste them into any app."), null);
+});
+
+test("with no tool for a GNOME Wayland session Settings names one to install", async () => {
+  await mount({ platform: "linux", linuxPaste: true }, {}, undefined, false, {
+    session: "wayland",
+    desktop: "gnome",
+    installed: ["wtype"],
+    tool: null,
+    installHint: "dotool",
+  });
+  await screen.findByText("None found");
+  assert.notEqual(
+    screen.queryByText(
+      "Install dotool to paste automatically on this Wayland session; until then transcripts are copied. GNOME and KDE on Wayland need dotool or ydotool (with ydotoold running).",
+    ),
+    null,
+  );
+});
+
+test("choosing Copy only saves it and hides the tool row", async () => {
+  const calls = await mount({ platform: "linux", linuxPaste: true }, {}, undefined, false, {
+    session: "x11",
+    desktop: "other",
+    installed: ["xdotool"],
+    tool: "xdotool",
+    installHint: null,
+  });
+  await screen.findByText("xdotool");
+  const trigger = await screen.findByRole("combobox", { name: "Dictation paste method" });
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("option", { name: "Copy only" }));
+  await waitFor(() =>
+    assert.deepEqual(
+      calls.find((call) => call.channel === "settings:set")?.args[0],
+      { dictationLinuxPasteMethod: "copy" },
+    ),
+  );
+  await screen.findByText("Only copies the transcript. Paste it yourself with Ctrl+V.");
+  assert.equal(screen.queryByText("Paste tool"), null);
+});
+
+test("a host without Linux paste shows no method and never asks for the tool status", async () => {
+  const calls = await mount({ platform: "other" });
+  assert.equal(pasteMethod(), null);
+  assert.equal(calls.some((call) => call.channel === "dictation:linuxPasteStatus"), false);
+});
+
+test("a malformed tool status reads as unchecked rather than claiming a tool", async () => {
+  await mount({ platform: "linux", linuxPaste: true }, {}, undefined, false, { session: "mir", tool: "xdotool" });
+  await screen.findByText("Aiden couldn’t check for keystroke tools. Transcripts are copied when pasting fails.");
+  await screen.findByText("None found");
 });

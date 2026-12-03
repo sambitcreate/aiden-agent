@@ -26,6 +26,7 @@ import {
   elementLabel,
   locateAnchor,
   markCommentsSent,
+  unmarkCommentsSent,
   queuedComments,
   reopenComment,
   resolveComment,
@@ -40,6 +41,7 @@ import type { DesignNode } from "./canvas-adapter-core";
 import { commentNumbers, marksFromCanvas, marksOnCanvas, pinPlace, type FrameScroll } from "./comment-geometry";
 import { forgetCommentCrops, publishDesignCommentTray, rememberCommentCrop } from "./comment-tray-store";
 import { DESIGN_DEFAULT_WIDTH } from "./nodes/design-node-context";
+import { isEscapeKey } from "../lib/dismiss-key";
 
 /** How long a page has to answer a pick. */
 const PICK_TIMEOUT_MS = 1500;
@@ -60,6 +62,8 @@ type CommentsInput = {
   chatId: string;
   doc: DesignCanvas;
   change(mutate: Mutation, options?: { record?: boolean }): void;
+  /** Saves pending edits now rather than after the debounce. */
+  flush(): Promise<boolean>;
   flow: React.RefObject<ReactFlowInstance<DesignNode> | null>;
   wrapper: React.RefObject<HTMLDivElement | null>;
   live: ReadonlySet<string>;
@@ -89,7 +93,7 @@ function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
-export function useDesignComments({ chatId, doc, change, flow, wrapper, live, versionOf }: CommentsInput) {
+export function useDesignComments({ chatId, doc, change, flush, flow, wrapper, live, versionOf }: CommentsInput) {
   const [active, setActiveState] = React.useState(false);
   const [draft, setDraft] = React.useState<CommentDraft | null>(null);
   const [openId, setOpenId] = React.useState<string | null>(null);
@@ -279,14 +283,14 @@ export function useDesignComments({ chatId, doc, change, flow, wrapper, live, ve
     if (frame.kind === "file" && live.has(frame.id)) {
       void pickAt(frame, clientX, clientY, altKey).then((picked) => {
         if (picked?.element) {
-          const { selector, text, tag, rect, sourcePath } = picked.element;
+          const { selector, text, tag, rect, sourcePath, html } = picked.element;
           startDraft({
             id: crypto.randomUUID(),
             place: {
               frameId: frame.id,
               x,
               y,
-              anchor: { selector, text, tag, rect, point: picked.point, ...(sourcePath ? { sourcePath } : {}) },
+              anchor: { selector, text, tag, rect, point: picked.point, ...(sourcePath ? { sourcePath } : {}), ...(html ? { html } : {}) },
             },
             label: `${frame.title} › ${elementLabel(picked.element)}`,
           });
@@ -319,12 +323,12 @@ export function useDesignComments({ chatId, doc, change, flow, wrapper, live, ve
   const elementPlace = (frame: DesignFrame, element: DesignPageElement): DesignCommentPlace => {
     const scale = frame.w / (frame.designWidth ?? DESIGN_DEFAULT_WIDTH);
     const point: [number, number] = [Math.round(element.rect.x + element.rect.w / 2), Math.round(element.rect.y)];
-    const { selector, text, tag, rect, sourcePath } = element;
+    const { selector, text, tag, rect, sourcePath, html } = element;
     return {
       frameId: frame.id,
       x: Math.min(frame.w, Math.max(0, point[0] * scale)),
       y: Math.min(frame.h, Math.max(0, point[1] * scale)),
-      anchor: { selector, text, tag, rect, point, ...(sourcePath ? { sourcePath } : {}) },
+      anchor: { selector, text, tag, rect, point, ...(sourcePath ? { sourcePath } : {}), ...(html ? { html } : {}) },
     };
   };
   const commentOnElement = React.useCallback((frameId: string, element: DesignPageElement) => {
@@ -343,6 +347,25 @@ export function useDesignComments({ chatId, doc, change, flow, wrapper, live, ve
       if (!frame) return false;
       const id = crypto.randomUUID();
       const place = elementPlace(frame, element);
+      let added = false;
+      change((latest) => {
+        const next = addComment(latest, { id, place, note, createdAt: new Date().toISOString(), queued: true });
+        added = next !== null;
+        return next ?? latest;
+      });
+      if (added) void captureSpotRef.current(id, place);
+      return added;
+    },
+    [change],
+  );
+
+  /** Queues a note on a whole frame, pinned at its top right, for the next message (Tweaks' Send to Aiden). */
+  const queueOnFrame = React.useCallback(
+    (frameId: string, note: string): boolean => {
+      const frame = docRef.current.frames.find((entry) => entry.id === frameId);
+      if (!frame) return false;
+      const id = crypto.randomUUID();
+      const place: DesignCommentPlace = { frameId: frame.id, x: Math.max(0, frame.w - 8), y: 8 };
       let added = false;
       change((latest) => {
         const next = addComment(latest, { id, place, note, createdAt: new Date().toISOString(), queued: true });
@@ -527,21 +550,33 @@ export function useDesignComments({ chatId, doc, change, flow, wrapper, live, ve
         ? null
         : {
             comments: queued.map((comment) => ({ id: comment.id, label: commentLabel(doc, comment), note: comment.note })),
-            block: designCommentsBlock(doc, queued),
+            block: (pictures) => designCommentsBlock(doc, queued, pictures),
             remove: (id) => change((latest) => setCommentQueued(latest, id, false)),
-            markSent: (ids) => {
+            markSent: async (ids) => {
               for (const id of ids) {
                 const comment = docRef.current.comments.find((entry) => entry.id === id);
                 const frame = comment?.frameId ? docRef.current.frames.find((entry) => entry.id === comment.frameId) : undefined;
                 sentVersions.current.set(id, versionOfRef.current(frame?.path));
               }
-              change((latest) => markCommentsSent(latest, ids, new Date().toISOString()));
-              forgetCommentCrops(chatId, ids);
+              const sentAt = new Date().toISOString();
+              change((latest) => markCommentsSent(latest, ids, sentAt));
+              const undo = () => {
+                for (const id of ids) sentVersions.current.delete(id);
+                change((latest) => unmarkCommentsSent(latest, ids, sentAt));
+                void flush().catch(() => undefined);
+              };
+              // Saved before the message goes, so Aiden's canvas_comment finds them sent rather than still drafts.
+              // A save that failed would leave Aiden reading drafts, so the comments go back and nothing is sent.
+              if (!(await flush().catch(() => false))) {
+                undo();
+                return null;
+              }
+              return { done: () => forgetCommentCrops(chatId, ids), undo };
             },
             open: (id) => openRef.current(id),
           },
     );
-  }, [chatId, doc, change]);
+  }, [chatId, doc, change, flush]);
   React.useEffect(() => () => publishDesignCommentTray(chatId, null), [chatId]);
 
   const layer = (
@@ -589,6 +624,7 @@ export function useDesignComments({ chatId, doc, change, flow, wrapper, live, ve
     commentOn,
     commentOnElement,
     queueOnElement,
+    queueOnFrame,
     layer,
   };
 }
@@ -859,7 +895,7 @@ function CommentBox({
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
-        if (event.key === "Escape") {
+        if (isEscapeKey(event)) {
           event.preventDefault();
           event.stopPropagation();
           onClose();
@@ -900,6 +936,12 @@ function CommentBox({
       ) : (
         <p className="whitespace-pre-wrap break-words px-1 text-regular">{comment?.note}</p>
       )}
+      {comment?.reply ? (
+        <section aria-label="Aiden's reply" className="mt-2 rounded-button bg-control px-2 py-1.5">
+          <p className="text-small text-secondary">Aiden</p>
+          <p className="whitespace-pre-wrap break-words text-regular text-primary">{comment.reply.text}</p>
+        </section>
+      ) : null}
       <div className="mt-2 flex items-center gap-1">
         {editable ? (
           <CommentMic

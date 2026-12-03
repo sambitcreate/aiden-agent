@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import UIKit
 import UserNotifications
 
@@ -39,9 +40,71 @@ final class AidenNotificationPresentationDelegate: NSObject, UNUserNotificationC
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
-        let tap = AidenNotificationTap(userInfo: response.notification.request.content.userInfo)
-        await MainActor.run { Self.openTap?(tap) }
+        let identifier = response.actionIdentifier
+        let request = response.notification.request
+        let tap = AidenNotificationTap(userInfo: request.content.userInfo)
+        let action = AidenAlertAction(
+            actionIdentifier: identifier,
+            userInfo: request.content.userInfo,
+            replyText: (response as? UNTextInputNotificationResponse)?.userText
+        )
+        let opens = await Self.respond(
+            actionIdentifier: identifier,
+            action: action,
+            tap: tap,
+            broker: nil
+        )
+        guard let opens else { return }
+        await MainActor.run { Self.openTap?(opens) }
+        // An answer from the notification that didn't land puts the ask back,
+        // so it isn't mistaken for answered. Opening the app lands in the chat.
+        if identifier != UNNotificationDefaultActionIdentifier, identifier != AidenRunAlertCategory.actionOpen {
+            try? await center.add(UNNotificationRequest(identifier: request.identifier, content: request.content, trigger: nil))
+        }
+    }
+
+    /// What a notification response should open, if anything. Approve, Deny
+    /// and Reply answer through the broker without opening the app; a blank
+    /// reply, or an answer that didn't land, opens the chat instead.
+    @MainActor
+    static func respond(
+        actionIdentifier: String,
+        userInfo: [AnyHashable: Any],
+        replyText: String?,
+        broker: AidenBackgroundActionBroker
+    ) async -> AidenNotificationTap? {
+        await respond(
+            actionIdentifier: actionIdentifier,
+            action: AidenAlertAction(actionIdentifier: actionIdentifier, userInfo: userInfo, replyText: replyText),
+            tap: AidenNotificationTap(userInfo: userInfo),
+            broker: broker
+        )
+    }
+
+    /// `broker` nil means the app's shared broker.
+    @MainActor
+    private static func respond(
+        actionIdentifier: String,
+        action: AidenAlertAction?,
+        tap: AidenNotificationTap,
+        broker: AidenBackgroundActionBroker?
+    ) async -> AidenNotificationTap? {
+        switch actionIdentifier {
+        case UNNotificationDismissActionIdentifier:
+            return nil
+        case UNNotificationDefaultActionIdentifier, AidenRunAlertCategory.actionOpen:
+            return tap
+        default:
+            break
+        }
+        guard let action else { return tap }
+        switch await (broker ?? .shared).run(action) {
+        case .done, .alreadyResolved, .dropped:
+            return nil
+        case let .openApp(url):
+            guard let url else { return tap }
+            return AidenNotificationTap(link: url, instanceID: action.instanceID)
+        }
     }
 }
 
@@ -53,6 +116,11 @@ struct AidenNotificationTap: Equatable, Sendable {
     init(userInfo: [AnyHashable: Any]) {
         link = AidenRunAlertNotifier.deepLink(from: userInfo)
         instanceID = userInfo[AidenRunAlertNotifier.instanceUserInfoKey] as? String
+    }
+
+    init(link: URL?, instanceID: String?) {
+        self.link = link
+        self.instanceID = instanceID
     }
 
     /// Queues a route to the notification's own machine. A machine that's gone
@@ -172,9 +240,12 @@ final class AidenScheduledRunNotifier {
         self.center = center
     }
 
-    /// Install once at app launch so foregrounded polls still alert.
+    /// Install once at app launch so foregrounded polls still alert, and run
+    /// alerts carry their Approve, Deny and Reply actions.
     static func installPresentationDelegate() {
-        UNUserNotificationCenter.current().delegate = presentationDelegate
+        let center = UNUserNotificationCenter.current()
+        center.delegate = presentationDelegate
+        center.setNotificationCategories(AidenRunAlertCategory.all())
     }
 
     private func cursorKey(_ instanceId: String) -> String {
@@ -270,6 +341,198 @@ protocol AidenBotRoutineNotificationTransport: Sendable {
 
 extension AidenRemoteClient: AidenBotRoutineNotificationTransport {}
 
+/// The recent routine feed per machine, shared by the notifier and Home's
+/// "From your Bots" card so a refresh asks each machine once. Recording never
+/// touches the notifier's cursor or delivered ids: Home reading a run never
+/// stops its banner.
+@MainActor
+@Observable
+final class AidenBotRoutineFeedReader {
+    static let shared = AidenBotRoutineFeedReader()
+
+    /// The newest items kept per machine.
+    static let windowSize = 20
+    /// A window younger than this answers Home without asking the machine.
+    static let freshness: Duration = .seconds(60)
+
+    struct Window: Equatable, Sendable {
+        var notifications: [AidenBotRoutineNotification]
+        var recordedAt: ContinuousClock.Instant
+        /// The grants the items were read under. A pairing that later sees
+        /// less starts the window over rather than keep what it can't see.
+        var grants: Set<AidenRemoteCapability>
+        /// The machine's own clock at the reader's last full read, so the next
+        /// read asks only for what's newer. Nil until the reader has read the
+        /// whole window itself (the notifier's pages start from its own cursor).
+        var cursor: String?
+    }
+
+    enum Outcome: Equatable, Sendable {
+        /// The window answers: read just now, fresh, or read by a fetch
+        /// already on its way.
+        case read
+        /// Not asked: the pairing can't read Bots and chats, or the machine
+        /// stopped being current.
+        case skipped
+        /// The machine didn't answer.
+        case failed
+    }
+
+    private(set) var windows: [String: Window] = [:]
+    @ObservationIgnored private var generations: [String: Int] = [:]
+    /// Machines with a feed read on its way, and who waits for it.
+    @ObservationIgnored private var inFlight: [String: [UUID: CheckedContinuation<Void, Never>]] = [:]
+    @ObservationIgnored private let clock = ContinuousClock()
+
+    init() {}
+
+    /// What the machine's window holds that `grants` still allow, newest first.
+    /// Nothing at all once the pairing can't read Bots and chats.
+    func notifications(for instanceId: String, grants: Set<AidenRemoteCapability>) -> [AidenBotRoutineNotification] {
+        guard Self.readGrants.isSubset(of: grants) else { return [] }
+        return notifications(for: instanceId).filter { Self.isVisible($0, grants: grants) }
+    }
+
+    func notifications(for instanceId: String) -> [AidenBotRoutineNotification] {
+        windows[instanceId]?.notifications ?? []
+    }
+
+    /// Merges a fetched page into the machine's window, newest first. `grants`
+    /// are the ones the page was read under; `cursor` is set only by a read
+    /// that covers the whole window.
+    func record(
+        _ notifications: [AidenBotRoutineNotification],
+        instanceId: String,
+        grants: Set<AidenRemoteCapability>,
+        cursor: String? = nil
+    ) {
+        var kept = windows[instanceId]
+        if let window = kept, !window.grants.isSubset(of: grants) { kept = nil }
+        var byId: [String: AidenBotRoutineNotification] = [:]
+        for item in (kept?.notifications ?? []) + notifications { byId[item.id] = item }
+        let merged = byId.values.sorted {
+            $0.finishedAt.date != $1.finishedAt.date ? $0.finishedAt.date > $1.finishedAt.date : $0.id < $1.id
+        }
+        windows[instanceId] = Window(
+            notifications: Array(merged.prefix(Self.windowSize)),
+            recordedAt: clock.now,
+            grants: kept.map { $0.grants.intersection(grants) } ?? grants,
+            cursor: cursor ?? kept?.cursor
+        )
+    }
+
+    /// Forgets a machine that was unpaired, revoked or switched away from, and
+    /// fences any fetch still in flight for it.
+    func forget(instanceId: String) {
+        windows[instanceId] = nil
+        generations[instanceId, default: 0] &+= 1
+    }
+
+    /// True once the reader itself has read the machine's whole window. The
+    /// notifier's pages start from its own cursor, so they add rows but never
+    /// count as Home's read.
+    func hasFullRead(_ instanceId: String) -> Bool { windows[instanceId]?.cursor != nil }
+
+    func isFresh(_ instanceId: String) -> Bool {
+        guard let window = windows[instanceId], window.cursor != nil else { return false }
+        return window.recordedAt.duration(to: clock.now) < Self.freshness
+    }
+
+    /// True while a feed read for the machine is on its way.
+    func isFetching(_ instanceId: String) -> Bool { inFlight[instanceId] != nil }
+
+    /// Marks a feed read for the machine as on its way, so a second reader
+    /// waits for it instead of asking again. False if one already is; the
+    /// caller then must not `endFetch`.
+    func beginFetch(_ instanceId: String) -> Bool {
+        guard inFlight[instanceId] == nil else { return false }
+        inFlight[instanceId] = [:]
+        return true
+    }
+
+    func endFetch(_ instanceId: String) {
+        inFlight.removeValue(forKey: instanceId)?.values.forEach { $0.resume() }
+    }
+
+    /// Waits for the read on its way, or until the waiting task is cancelled.
+    func waitForFetch(_ instanceId: String) async {
+        guard inFlight[instanceId] != nil else { return }
+        let waiter = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled || inFlight[instanceId] == nil {
+                    continuation.resume()
+                } else {
+                    inFlight[instanceId]?[waiter] = continuation
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.stopWaiting(waiter, for: instanceId) }
+        }
+    }
+
+    private func stopWaiting(_ waiter: UUID, for instanceId: String) {
+        inFlight[instanceId]?.removeValue(forKey: waiter)?.resume()
+    }
+
+    /// Reads the machine's recent feed unless a fresh window already holds it,
+    /// or waits for a read already on its way (the notifier's, or another
+    /// screen's). `force` reads even a fresh window, for pull to refresh.
+    /// Items the pairing's grants don't cover are left out, and a pairing that
+    /// can no longer read Bots forgets the window. A response that lands after
+    /// the machine stopped being current (`isCurrent`), or after `forget`, is
+    /// dropped, so a switch mid-fetch never writes the old machine's rows.
+    @discardableResult
+    func refreshIfStale(
+        instanceId: String,
+        transport: any AidenBotRoutineNotificationTransport,
+        grants: Set<AidenRemoteCapability>,
+        force: Bool = false,
+        isCurrent: @escaping @MainActor () -> Bool
+    ) async -> Outcome {
+        guard Self.readGrants.isSubset(of: grants) else {
+            if windows[instanceId] != nil { forget(instanceId: instanceId) }
+            return .skipped
+        }
+        if let window = windows[instanceId], !window.grants.isSubset(of: grants) { forget(instanceId: instanceId) }
+        // Wait for any read on its way (the notifier's, or another screen's).
+        // Only a full read answers; the notifier's page from its own cursor
+        // doesn't, so Home then reads the whole window itself.
+        var waited = false
+        while isFetching(instanceId) {
+            await waitForFetch(instanceId)
+            guard !Task.isCancelled else { return .skipped }
+            waited = true
+        }
+        if waited, hasFullRead(instanceId) { return .read }
+        guard force || !isFresh(instanceId) else { return .read }
+        guard isCurrent(), beginFetch(instanceId) else { return .skipped }
+        defer { endFetch(instanceId) }
+        let generation = generations[instanceId, default: 0]
+        let cursor = windows[instanceId]?.cursor
+        guard let feed = try? await transport.botRoutineNotifications(since: cursor) else { return .failed }
+        guard generations[instanceId, default: 0] == generation, isCurrent() else { return .skipped }
+        record(
+            feed.notifications.filter { Self.isVisible($0, grants: grants) },
+            instanceId: instanceId,
+            grants: grants,
+            cursor: feed.now.rawValue
+        )
+        return .read
+    }
+
+    static let readGrants: Set<AidenRemoteCapability> = [.botRead, .chatRead]
+
+    static func isVisible(_ item: AidenBotRoutineNotification, grants: Set<AidenRemoteCapability>) -> Bool {
+        switch item.kind {
+        case .routine: true
+        case .peer: grants.contains(.botPeers)
+        case .message: grants.contains(.botMessaging)
+        case .issue: grants.contains(.botIssues)
+        }
+    }
+}
+
 /// The Bot variant of the scheduled-run feed: `GET /bots/routine-notifications`
 /// turned into local notifications that open the Bot's chat. Polling-only,
 /// like schedules: it runs on app foreground and on Bots home refresh. The
@@ -288,16 +551,19 @@ final class AidenBotRoutineNotifier {
     private let defaults: UserDefaults
     private let center: AidenRunAlertCenter
     private let isEnabled: Bool
+    private let feedReader: AidenBotRoutineFeedReader
     private var polling: Set<String> = []
 
     init(
         isEnabled: Bool = true,
         defaults: UserDefaults = .standard,
-        center: AidenRunAlertCenter = UNUserNotificationCenter.current()
+        center: AidenRunAlertCenter = UNUserNotificationCenter.current(),
+        feedReader: AidenBotRoutineFeedReader? = nil
     ) {
         self.defaults = defaults
         self.center = center
         self.isEnabled = isEnabled
+        self.feedReader = feedReader ?? .shared
     }
 
     static func cursorKey(_ instanceId: String) -> String {
@@ -350,6 +616,12 @@ final class AidenBotRoutineNotifier {
         // does not reveal whether it required access-request visibility.
         let fetchedGrants = currentGrants()
         guard isCurrent(), Set([AidenRemoteCapability.botRead, .chatRead]).isSubset(of: fetchedGrants) else { return }
+        // Home waits for this read rather than ask the same machine again.
+        var claimed = feedReader.beginFetch(instanceId)
+        func finishFetch() {
+            if claimed { claimed = false; feedReader.endFetch(instanceId) }
+        }
+        defer { finishFetch() }
         let feed: AidenBotRoutineNotificationFeed
         do {
             feed = try await transport.botRoutineNotifications(since: cursor)
@@ -368,6 +640,8 @@ final class AidenBotRoutineNotifier {
             }
         }
         guard scopeAllowsProgress() else { return }
+        feedReader.record(feed.notifications, instanceId: instanceId, grants: fetchedGrants)
+        finishFetch()
         var deliveredOrder = defaults.stringArray(forKey: Self.deliveredKey(instanceId)) ?? []
         var delivered = Set(deliveredOrder)
         func markDelivered(_ id: String) {
@@ -472,14 +746,155 @@ enum AidenRunAlertKind: String, Equatable, Sendable {
 
     var isBlocking: Bool { self == .needsApproval || self == .needsAnswer }
 
-    /// Lock-screen body. Fixed copy only: prompt text, tool arguments, and
-    /// replies never leave the app through a notification.
+    /// Fixed lock-screen body. A blocking alert shows the approval summary or
+    /// question instead while message text is allowed; replies and tool
+    /// output never leave the app through a notification.
     var body: String {
         switch self {
         case .needsApproval: String(localized: "Needs your approval")
         case .needsAnswer: String(localized: "Needs your answer")
         case .completed: String(localized: "Response complete")
         case .failed: String(localized: "Response failed")
+        }
+    }
+}
+
+/// What a blocking run alert can answer from the notification itself.
+enum AidenRunAlertDetail: Equatable, Sendable {
+    case approval(target: AgentRunApprovalTarget, summary: String, canAllow: Bool)
+    /// `acceptsReply` only for a single question: a reply is its custom answer.
+    case question(promptID: String, runID: String?, text: String, acceptsReply: Bool)
+}
+
+/// Run alert categories and their actions. Approve asks for Face ID or the
+/// passcode; Deny works from the Lock Screen; Reply needs an unlocked phone
+/// because its words reach the agent.
+enum AidenRunAlertCategory {
+    static let approval = "aiden.run.approval"
+    static let approvalDenyOnly = "aiden.run.approval.deny"
+    static let questionReply = "aiden.run.question.reply"
+    static let question = "aiden.run.question"
+    static let actionApprove = "aiden.action.approve"
+    static let actionDeny = "aiden.action.deny"
+    static let actionReply = "aiden.action.reply"
+    static let actionOpen = "aiden.action.open"
+
+    static func all() -> Set<UNNotificationCategory> {
+        let approve = UNNotificationAction(
+            identifier: actionApprove,
+            title: String(localized: "Approve"),
+            options: [.authenticationRequired]
+        )
+        let deny = UNNotificationAction(identifier: actionDeny, title: String(localized: "Deny"), options: [.destructive])
+        let open = UNNotificationAction(identifier: actionOpen, title: String(localized: "Open chat"), options: [.foreground])
+        let reply = UNTextInputNotificationAction(
+            identifier: actionReply,
+            title: String(localized: "Reply"),
+            options: [.authenticationRequired],
+            textInputButtonTitle: String(localized: "Send"),
+            textInputPlaceholder: String(localized: "Your answer")
+        )
+        // With iOS Show Previews off, the hidden body reads as fixed copy
+        // rather than the approval summary or question.
+        func category(_ identifier: String, _ actions: [UNNotificationAction]) -> UNNotificationCategory {
+            UNNotificationCategory(
+                identifier: identifier,
+                actions: actions,
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: String(localized: "Aiden needs you"),
+                options: []
+            )
+        }
+        return [
+            category(approval, [approve, deny, open]),
+            category(approvalDenyOnly, [deny, open]),
+            category(questionReply, [reply, open]),
+            category(question, [open]),
+        ]
+    }
+}
+
+/// Builds a run alert's content. Only ids travel in `userInfo`, never what
+/// is being approved.
+enum AidenRunAlertContent {
+    static let chatIDKey = "aiden.chatID"
+    static let approvalIDKey = "aiden.approvalID"
+    static let runIDKey = "aiden.runID"
+    static let promptIDKey = "aiden.promptID"
+
+    static func make(
+        kind: AidenRunAlertKind,
+        detail: AidenRunAlertDetail?,
+        instanceID: String,
+        chatID: String,
+        chatTitle: String,
+        deepLink: URL,
+        showMessageText: Bool
+    ) -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        content.title = AidenScheduledRunNotifier.displaySafe(
+            AgentRunActivitySanitizer.sessionTitle(chatTitle),
+            limit: 120
+        )
+        content.body = kind.body
+        content.threadIdentifier = "aiden.run.\(instanceID).\(chatID)"
+        content.interruptionLevel = kind.isBlocking ? .timeSensitive : .active
+        if kind.isBlocking { content.sound = .default }
+        var userInfo: [AnyHashable: Any] = [
+            AidenRunAlertNotifier.deepLinkUserInfoKey: deepLink.absoluteString,
+            AidenRunAlertNotifier.instanceUserInfoKey: instanceID,
+            chatIDKey: chatID,
+        ]
+        let messageText: String
+        switch detail {
+        case nil:
+            messageText = ""
+        case let .approval(target, summary, canAllow):
+            userInfo[approvalIDKey] = target.approvalID
+            userInfo[runIDKey] = target.runID
+            content.categoryIdentifier = canAllow ? AidenRunAlertCategory.approval : AidenRunAlertCategory.approvalDenyOnly
+            messageText = summary
+        case let .question(promptID, runID, text, acceptsReply):
+            userInfo[promptIDKey] = promptID
+            userInfo[runIDKey] = runID
+            content.categoryIdentifier = acceptsReply ? AidenRunAlertCategory.questionReply : AidenRunAlertCategory.question
+            messageText = text
+        }
+        let shown = AidenScheduledRunNotifier.displaySafe(
+            messageText.trimmingCharacters(in: .whitespacesAndNewlines),
+            limit: 180
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        if showMessageText, !shown.isEmpty { content.body = shown }
+        content.userInfo = userInfo
+        return content
+    }
+}
+
+extension AidenAlertAction {
+    /// The answer a run alert's action stands for; nil for Open chat, an
+    /// unknown action, an alert without the ids it needs, or a blank reply.
+    init?(actionIdentifier: String, userInfo: [AnyHashable: Any], replyText: String?) {
+        func value(_ key: String) -> String? {
+            guard let value = userInfo[key] as? String, !value.isEmpty else { return nil }
+            return value
+        }
+        guard let instanceID = value(AidenRunAlertNotifier.instanceUserInfoKey),
+              let chatID = value(AidenRunAlertContent.chatIDKey) else { return nil }
+        let runID = value(AidenRunAlertContent.runIDKey)
+        switch actionIdentifier {
+        case AidenRunAlertCategory.actionApprove, AidenRunAlertCategory.actionDeny:
+            guard let approvalID = value(AidenRunAlertContent.approvalIDKey) else { return nil }
+            let target = AgentRunApprovalTarget(approvalID: approvalID, runID: runID)
+            self = actionIdentifier == AidenRunAlertCategory.actionApprove
+                ? .approve(instanceID: instanceID, chatID: chatID, target: target)
+                : .deny(instanceID: instanceID, chatID: chatID, target: target)
+        case AidenRunAlertCategory.actionReply:
+            guard let promptID = value(AidenRunAlertContent.promptIDKey),
+                  let text = replyText?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty else { return nil }
+            self = .reply(instanceID: instanceID, chatID: chatID, promptID: promptID, runID: runID, text: text)
+        default:
+            return nil
         }
     }
 }
@@ -497,18 +912,55 @@ enum AidenRunAlertPolicy {
     /// the user is away. An active app already shows the prompt or result in
     /// app. Quiet Open Chat: a transient overlay over the chat that is on
     /// screen returns straight to that chat, so it stays silent too.
+    /// The person's notification preferences can turn a kind off, and
+    /// Quiet Open Chat off.
     static func shouldPost(
+        kind: AidenRunAlertKind,
         appState: AidenRunAlertAppState,
         isChatOnScreen: Bool,
         alreadyAlerted: Bool,
-        isAuthorized: Bool
+        isAuthorized: Bool,
+        preferences: AidenNotificationPreferences
+    ) -> Bool {
+        preferences.allows(kind) && isAway(
+            appState: appState,
+            isChatOnScreen: isChatOnScreen,
+            alreadyAlerted: alreadyAlerted,
+            isAuthorized: isAuthorized,
+            quietInOpenChat: preferences.quietInOpenChat
+        )
+    }
+
+    /// A Bot hand-off alert, which "A Bot hands me a step" can turn off.
+    static func shouldPostBotHandoff(
+        appState: AidenRunAlertAppState,
+        isChatOnScreen: Bool,
+        alreadyAlerted: Bool,
+        isAuthorized: Bool,
+        preferences: AidenNotificationPreferences
+    ) -> Bool {
+        preferences.botNeedsMe && isAway(
+            appState: appState,
+            isChatOnScreen: isChatOnScreen,
+            alreadyAlerted: alreadyAlerted,
+            isAuthorized: isAuthorized,
+            quietInOpenChat: preferences.quietInOpenChat
+        )
+    }
+
+    private static func isAway(
+        appState: AidenRunAlertAppState,
+        isChatOnScreen: Bool,
+        alreadyAlerted: Bool,
+        isAuthorized: Bool,
+        quietInOpenChat: Bool
     ) -> Bool {
         guard isAuthorized, !alreadyAlerted else { return false }
         switch appState {
         case .active:
             return false
         case .inactive:
-            return !isChatOnScreen
+            return !(quietInOpenChat && isChatOnScreen)
         case .background:
             return true
         }
@@ -577,7 +1029,7 @@ final class AidenRunAlertNotifier {
 
     nonisolated static let identifierPrefix = "aiden.run."
     nonisolated static let deepLinkUserInfoKey = "aidenURL"
-    /// On every scheduled-run and Bot routine notification. See
+    /// On every scheduled-run, Bot routine and run alert notification. See
     /// `AidenNotificationIdentifierMigration`.
     nonisolated static let instanceUserInfoKey = "aidenInstance"
     static let permissionRequestedKey = "aiden.runAlerts.permissionRequested"
@@ -611,13 +1063,15 @@ final class AidenRunAlertNotifier {
     }
 
     /// `id` is the prompt id for blocking kinds and the stream id otherwise.
+    /// `detail` lets a blocking alert be answered from the notification.
     func notify(
         _ kind: AidenRunAlertKind,
         id: String,
         instanceID: String,
         chatID: String,
         chatTitle: String,
-        isChatOnScreen: Bool
+        isChatOnScreen: Bool,
+        detail: AidenRunAlertDetail? = nil
     ) async {
         guard isEnabled else { return }
         var status = await center.currentAuthorizationStatus()
@@ -634,23 +1088,25 @@ final class AidenRunAlertNotifier {
         }
         let key = AidenRunAlertPolicy.dedupeKey(kind: kind, instanceID: instanceID, id: id)
         var alerted = defaults.stringArray(forKey: Self.alertedKeysKey) ?? []
+        let preferences = AidenNotificationPreferences.load(from: defaults)
         guard AidenRunAlertPolicy.shouldPost(
+            kind: kind,
             appState: appState(),
             isChatOnScreen: isChatOnScreen,
             alreadyAlerted: alerted.contains(key),
-            isAuthorized: AidenRunAlertPolicy.isAuthorized(status)
+            isAuthorized: AidenRunAlertPolicy.isAuthorized(status),
+            preferences: preferences
         ), let url = AidenDeepLink.chatURL(instanceId: instanceID, chatId: chatID) else { return }
 
-        let content = UNMutableNotificationContent()
-        content.title = AidenScheduledRunNotifier.displaySafe(
-            AgentRunActivitySanitizer.sessionTitle(chatTitle),
-            limit: 120
+        let content = AidenRunAlertContent.make(
+            kind: kind,
+            detail: detail,
+            instanceID: instanceID,
+            chatID: chatID,
+            chatTitle: chatTitle,
+            deepLink: url,
+            showMessageText: preferences.showMessageText
         )
-        content.body = kind.body
-        content.threadIdentifier = "aiden.run.\(instanceID).\(chatID)"
-        content.userInfo = [Self.deepLinkUserInfoKey: url.absoluteString]
-        content.interruptionLevel = kind.isBlocking ? .timeSensitive : .active
-        if kind.isBlocking { content.sound = .default }
         let request = UNNotificationRequest(
             identifier: "\(Self.identifierPrefix)\(kind.rawValue).\(instanceID).\(id)",
             content: content,
@@ -679,11 +1135,12 @@ final class AidenRunAlertNotifier {
         let status = await center.currentAuthorizationStatus()
         let key = "\(instanceID)|handoff|\(botID)|\(waitID)"
         var alerted = defaults.stringArray(forKey: Self.alertedKeysKey) ?? []
-        guard AidenRunAlertPolicy.shouldPost(
+        guard AidenRunAlertPolicy.shouldPostBotHandoff(
             appState: appState(),
             isChatOnScreen: isChatOnScreen,
             alreadyAlerted: alerted.contains(key),
-            isAuthorized: AidenRunAlertPolicy.isAuthorized(status)
+            isAuthorized: AidenRunAlertPolicy.isAuthorized(status),
+            preferences: AidenNotificationPreferences.load(from: defaults)
         ), let url = AidenDeepLink.botChatURL(instanceId: instanceID, botId: botID) else { return }
 
         let content = UNMutableNotificationContent()

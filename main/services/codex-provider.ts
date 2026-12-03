@@ -14,17 +14,22 @@ import type {
 } from "@earendil-works/pi-ai";
 import { cleanupSessionResources, lazyStream, normalizeContext } from "@earendil-works/pi-ai";
 import { isCodexAuthenticationFailure } from "./codex-auth-failure.js";
+import { inProcessCodexTransport } from "./codex-transport.js";
 import {
   codexThinkingLevelsForModel,
   isCodexThinkingLevel,
   type CodexThinkingLevel,
 } from "../../renderer/shared/codex-thinking.js";
+import {
+  OPENAI_CODEX_PROVIDER_ID,
+  type CodexModelSummary,
+  type CodexProviderSnapshot,
+} from "../../renderer/shared/ipc-provider-contracts.js";
 import type { ModelInfo } from "./types.js";
 
-export const OPENAI_CODEX_PROVIDER_ID = "openai-codex";
+export { OPENAI_CODEX_PROVIDER_ID, type CodexModelSummary, type CodexProviderSnapshot };
 export const OPENAI_CODEX_PROVIDER_LABEL = "ChatGPT / Codex";
 export const OPENAI_CODEX_BASE_URL = "https://chatgpt.com/backend-api";
-export const OPENAI_CODEX_DEFAULT_MODEL = "gpt-5.4";
 
 export type CodexRuntimeErrorCode =
   | "model_unavailable"
@@ -42,28 +47,6 @@ export class CodexRuntimeError extends Error {
   ) {
     super(message);
   }
-}
-
-export interface CodexModelSummary {
-  id: string;
-  name: string;
-  api: "openai-codex-responses";
-  reasoning: boolean;
-  vision: boolean;
-  contextWindow: number;
-  maxTokens: number;
-  thinkingLevels: CodexThinkingLevel[];
-}
-
-export interface CodexProviderSnapshot {
-  id: typeof OPENAI_CODEX_PROVIDER_ID;
-  name: string;
-  authName: string;
-  /** Configuration-only status. Request-time refresh may still require re-login. */
-  configured: boolean;
-  /** Set only after request-time auth resolution proves the stored sign-in needs repair. */
-  needsAttention: boolean;
-  models: CodexModelSummary[];
 }
 
 export interface PreparedCodexIsolatedStream {
@@ -802,7 +785,10 @@ export class CodexProviderService {
       const provider = this.models.getProvider(OPENAI_CODEX_PROVIDER_ID);
       if (!provider) throw new Error("OpenAI Codex provider is unavailable.");
       const prepared = await this.prepareIsolatedStream(model, options);
-      const source = provider.streamSimple(prepared.model, normalizeContext(context), prepared.options);
+      const source = provider.streamSimple(prepared.model, normalizeContext(context), {
+        ...prepared.options,
+        transport: inProcessCodexTransport(options?.transport, { baseUrl: prepared.model.baseUrl, env: prepared.options.env }),
+      });
       void source
         .result()
         .then(prepared.observeResult)

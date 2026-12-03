@@ -1,5 +1,7 @@
 import type { ServerResponse } from "node:http";
+import { CHAT_AUDIENCE_PROMPT_LIFETIME_MS, isChatAudience } from "./chat-orchestration/audience.js";
 import { approvalCardAllows, buildApprovalCard, type ApprovalCard } from "../../renderer/shared/approval-card-model.js";
+import { parseCommandReading, type CommandReading } from "../../renderer/shared/command-reading.js";
 import type { NotificationChannel } from "../../renderer/preload-channels.js";
 import type { ToolApprovalDetails } from "../../renderer/shared/assistant.js";
 import {
@@ -48,11 +50,11 @@ import {
   isCoalescibleDelta,
   MAX_COALESCED_DELTA_EVENT_BYTES,
   mergeDeltaPayload,
-  ownRecord,
   projectApprovalDetails,
   projectRunContentNotification,
   type RunProjectionState,
 } from "./run-event-projection.js";
+import { hasExactKeys, isRecord } from "../shared/guards.js";
 import {
   AidenIdempotencyLedger,
   type AidenIdempotencySnapshot,
@@ -77,6 +79,15 @@ const IMMEDIATE_PERSIST_EVENT_TYPES: ReadonlySet<string> = new Set([
 ]);
 const APPROVAL_LIFETIME_MS = 5 * 60 * 1_000;
 const QUESTION_LIFETIME_MS = 5 * 60 * 1_000;
+
+/**
+ * How long an approval or question stays open for this audience: 5 minutes
+ * for a phone, a paired computer or an outside app, 30 minutes for a lead
+ * chat's started chat (answer 22a), which nobody is watching from a device.
+ */
+function promptLifetimeMs(deviceId: string, deviceLifetimeMs: number): number {
+  return isChatAudience(deviceId) ? CHAT_AUDIENCE_PROMPT_LIFETIME_MS : deviceLifetimeMs;
+}
 const MAX_ACTIVITY_PROJECTION_CHATS = 200;
 export const MAX_AIDEN_REMOTE_STREAM_SNAPSHOT_BYTES = 16 * 1_024 * 1_024;
 
@@ -143,6 +154,8 @@ export interface AidenRemotePendingApproval {
   card?: ApprovalCard;
   /** Exact renderer-safe facts are host-only and never enter the mobile wire contract. */
   details?: ToolApprovalDetails;
+  /** Host-only: a command's plain words, which reach a phone only inside its card (revision 69). */
+  reading?: CommandReading;
 }
 
 export type AidenRemoteChatActivityProjection =
@@ -181,6 +194,13 @@ export interface AidenRemoteStreamSnapshot {
 interface StreamSubscriber {
   flush(): void;
   close(): void;
+  /** True for a status observer that delivers no journal replay. */
+  observer?: boolean;
+}
+
+function hasReplaySubscriber(stream: { subscribers: Set<StreamSubscriber> }): boolean {
+  for (const subscriber of stream.subscribers) if (!subscriber.observer) return true;
+  return false;
 }
 
 interface StreamRecord {
@@ -222,6 +242,8 @@ interface ApprovalRecord {
   canAllow: boolean;
   scopes?: ToolApprovalScope[];
   details?: ToolApprovalDetails;
+  /** A command's plain words and Aiden's tags, re-validated from the host's prompt. */
+  reading?: CommandReading;
   expiresAt: number;
   expiry: ReturnType<typeof setTimeout>;
 }
@@ -258,10 +280,10 @@ function approvalIsHostOnly(details: ToolApprovalDetails | undefined): boolean {
  */
 export function projectPhoneStreamApproval(
   approval: AidenRemotePendingApproval,
-  options: { scheduleCard?: boolean; card?: boolean } = {},
+  options: { scheduleCard?: boolean; card?: boolean; plainWords?: boolean } = {},
 ): AidenRemotePendingApproval {
-  const { details: _hostOnly, scopes, ...mobile } = approval;
-  const card = options.card === true ? streamApprovalCard(approval) : undefined;
+  const { details: _hostOnly, reading: _reading, scopes, ...mobile } = approval;
+  const card = options.card === true ? streamApprovalCard(approval, options.plainWords === true) : undefined;
   const canAllow = card ? approvalCardAllows(card) : approvalIsHostOnly(approval.details) ? false : approval.canAllow;
   const offered = card && scopes ? scopes.filter((scope) => approvalCardAllows(card, scope)) : scopes;
   const schedule = options.scheduleCard === true ? approvalScheduleCard(approval.details) : undefined;
@@ -275,13 +297,17 @@ export function projectPhoneStreamApproval(
 }
 
 /** The typed card for a phone's own stream approval (revision 61), from the one card model. */
-function streamApprovalCard(approval: Pick<ApprovalRecord, "toolName" | "summary" | "canAllow" | "scopes" | "details">): ApprovalCard {
+function streamApprovalCard(
+  approval: Pick<ApprovalRecord, "toolName" | "summary" | "canAllow" | "scopes" | "details" | "reading">,
+  plainWords = false,
+): ApprovalCard {
   return buildApprovalCard({
     toolName: approval.toolName,
     summary: approval.summary,
     canAllow: approval.canAllow,
     ...(approval.scopes ? { scopes: approval.scopes } : {}),
     ...(approval.details ? { details: approval.details } : {}),
+    ...(plainWords && approval.reading ? { reading: approval.reading, plainWords: true } : {}),
   });
 }
 
@@ -295,9 +321,10 @@ function terminal(state: AidenRemoteStreamState): boolean {
  * current Remote wire contract or relaxing validation for any other field.
  */
 function normalizeLegacyTimelineEvent(value: unknown): unknown {
-  const event = ownRecord(value);
-  const payload = ownRecord(event?.payload);
-  if (event?.type !== "timeline" || !payload || !("label" in payload)) return value;
+  if (!isRecord(value) || value.type !== "timeline" || !isRecord(value.payload)) return value;
+  const event = value;
+  const payload = value.payload;
+  if (!("label" in payload)) return value;
 
   const keys = Object.keys(payload);
   if (
@@ -362,7 +389,7 @@ function normalizeLegacyTimelineEvent(value: unknown): unknown {
 }
 
 function parseSnapshot(value: unknown): AidenRemoteStreamSnapshot {
-  const record = ownRecord(value);
+  const record = isRecord(value) ? value : null;
   if (
     !record ||
     record.version !== 1 ||
@@ -375,11 +402,10 @@ function parseSnapshot(value: unknown): AidenRemoteStreamSnapshot {
   const streamIds = new Set<string>();
   const streams: AidenRemoteStreamSnapshot["streams"] = [];
   for (const raw of record.streams) {
-    const stream = ownRecord(raw);
+    const stream = isRecord(raw) ? raw : null;
     if (
       !stream ||
-      Object.keys(stream).some((key) => !["streamId", "chatId", "turnId", "deviceId", "state", "updatedAt", "events"].includes(key)) ||
-      !["streamId", "chatId", "turnId", "deviceId", "state", "updatedAt", "events"].every((key) => Object.prototype.hasOwnProperty.call(stream, key)) ||
+      !hasExactKeys(stream, ["streamId", "chatId", "turnId", "deviceId", "state", "updatedAt", "events"]) ||
       typeof stream.streamId !== "string" ||
       !/^[A-Za-z0-9._:-]{1,128}$/u.test(stream.streamId) ||
       streamIds.has(stream.streamId) ||
@@ -402,8 +428,8 @@ function parseSnapshot(value: unknown): AidenRemoteStreamSnapshot {
     let previous = 0;
     const events = stream.events.map((rawEvent) => {
       const normalizedEvent = normalizeLegacyTimelineEvent(rawEvent);
-      const event = ownRecord(normalizedEvent);
-      const payload = ownRecord(event?.payload);
+      const event = isRecord(normalizedEvent) ? normalizedEvent : null;
+      const payload = isRecord(event?.payload) ? event.payload : null;
       if (
         !event ||
         !payload ||
@@ -445,10 +471,10 @@ function parseSnapshot(value: unknown): AidenRemoteStreamSnapshot {
     }
     const indexed = new Set<string>();
     for (const rawEntry of record.turnIndex) {
-      const entry = ownRecord(rawEntry);
+      const entry = isRecord(rawEntry) ? rawEntry : null;
       if (
         !entry ||
-        Object.keys(entry).some((key) => !["streamId", "chatId", "turnId"].includes(key)) ||
+        !hasExactKeys(entry, [], ["streamId", "chatId", "turnId"]) ||
         typeof entry.streamId !== "string" ||
         !identifier.test(entry.streamId) ||
         indexed.has(entry.streamId) ||
@@ -573,6 +599,17 @@ function turnIndexEntryBytes(streamId: string, chatId: string, turnId: string): 
 
 function sseFrame(event: AidenRemoteStreamEvent): string {
   return `id: ${event.sequence}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+}
+
+function projectStreamEventForAudience(
+  event: AidenRemoteStreamEvent,
+  snapshotReasons: boolean,
+): AidenRemoteStreamEvent {
+  if (event.type !== "snapshot" || snapshotReasons || !("reason" in event.payload)) {
+    return event;
+  }
+  const { reason: _omitted, ...legacyPayload } = event.payload;
+  return { ...event, payload: legacyPayload };
 }
 
 export class AidenRemoteStreamService {
@@ -937,6 +974,7 @@ export class AidenRemoteStreamService {
       canAllow: entry.canAllow,
       ...(entry.canAllow && entry.scopes ? { scopes: [...entry.scopes] } : {}),
       ...(entry.details ? { details: structuredClone(entry.details) } : {}),
+      ...(entry.reading ? { reading: structuredClone(entry.reading) } : {}),
     };
   }
 
@@ -1218,7 +1256,7 @@ export class AidenRemoteStreamService {
       .filter((entry) => entry.streamId !== currentStreamId && terminal(entry.state))
       .sort((left, right) => left.updatedAt - right.updatedAt);
     for (const entry of terminalStreams) {
-      if (entry.subscribers.size > 0 || entry.evictAfterDelivery) {
+      if (hasReplaySubscriber(entry) || entry.evictAfterDelivery) {
         // Keep accepted terminal bytes and replay state until delivery settles.
         // A disconnected or timed-out subscriber may not have received it.
         // Defer until successful delivery or normal retention expiry, even if
@@ -1249,6 +1287,7 @@ export class AidenRemoteStreamService {
         payload: {
           chatId: candidate.chatId,
           turnId: candidate.turnId,
+          reason: "gap",
           nextSequence: retained.sequence + 1,
         },
       };
@@ -1262,7 +1301,7 @@ export class AidenRemoteStreamService {
     channel: NotificationChannel,
     rawPayload: unknown,
   ): void {
-    const payload = ownRecord(rawPayload) ?? {};
+    const payload = isRecord(rawPayload) ? rawPayload : {};
     if (channel === "chat:approval") {
       const approvalId = boundedText(payload.approvalId, 128);
       if (!approvalId) return;
@@ -1272,14 +1311,17 @@ export class AidenRemoteStreamService {
       const toolCallId = boundedText(payload.toolCallId, 128) || "remote-tool";
       const toolName = boundedText(payload.toolName, 120) || "Tool";
       const details = projectApprovalDetails(payload.details);
-      const claimsStructuredDetails = ownRecord(payload.details)?.kind !== undefined;
+      const claimsStructuredDetails = isRecord(payload.details) && payload.details.kind !== undefined;
       const scopes = offeredScopes(payload.scopes);
-      const expiresAt = this.options.now() + APPROVAL_LIFETIME_MS;
+      // Only the plain words cross from the host's prompt, never its preview.
+      const reading = parseCommandReading(payload.reading);
+      const approvalLifetimeMs = promptLifetimeMs(stream.deviceId, APPROVAL_LIFETIME_MS);
+      const expiresAt = this.options.now() + approvalLifetimeMs;
       const expiry = setTimeout(() => {
         const current = this.approvals.get(approvalId);
         if (!current || current.expiresAt !== expiresAt) return;
         this.resolveApproval(approvalId, "deny");
-      }, APPROVAL_LIFETIME_MS);
+      }, approvalLifetimeMs);
       expiry.unref?.();
       this.approvals.set(approvalId, {
         streamId: stream.streamId,
@@ -1294,6 +1336,7 @@ export class AidenRemoteStreamService {
         canAllow: toolName !== "classify" && toolName !== "generate_image" && (!claimsStructuredDetails || details !== undefined),
         ...(scopes ? { scopes } : {}),
         ...(details ? { details } : {}),
+        ...(reading ? { reading } : {}),
         expiresAt,
         expiry,
       });
@@ -1335,9 +1378,10 @@ export class AidenRemoteStreamService {
       const now = this.options.now();
       const agentDeadline =
         typeof payload.expiresAt === "string" ? Date.parse(payload.expiresAt) : Number.NaN;
+      const questionLifetimeMs = promptLifetimeMs(stream.deviceId, QUESTION_LIFETIME_MS);
       const expiresAt = Number.isFinite(agentDeadline)
-        ? Math.min(Math.max(agentDeadline, now), now + QUESTION_LIFETIME_MS)
-        : now + QUESTION_LIFETIME_MS;
+        ? Math.min(Math.max(agentDeadline, now), now + questionLifetimeMs)
+        : now + questionLifetimeMs;
       const expiry = setTimeout(() => {
         const current = this.questions.get(promptId);
         if (!current || current.expiresAt !== expiresAt) return;
@@ -1517,7 +1561,7 @@ export class AidenRemoteStreamService {
   pendingApproval(
     deviceId: string,
     streamId: string,
-    options: { scheduleCard?: boolean; card?: boolean } = {},
+    options: { scheduleCard?: boolean; card?: boolean; plainWords?: boolean } = {},
   ): AidenRemotePendingApproval | null {
     const stream = this.requireStream(deviceId, streamId);
     const approval = this.pendingApprovalForStream(stream.streamId);
@@ -1838,6 +1882,8 @@ export class AidenRemoteStreamService {
               mode: parsed.mode,
               text: parsed.text,
               ownerDocumentId: stream.owner.owner.documentId,
+              // A lead chat's message to a chat it started is not the person writing (Phase 5).
+              ...(isChatAudience(deviceId) ? { fromLeadChat: true as const } : {}),
             });
             // A queued input while a prompt is pending does not resume the
             // run — emitting running would clobber waiting_for_approval and
@@ -1974,26 +2020,52 @@ export class AidenRemoteStreamService {
     }
   }
 
-  openEvents(deviceId: string, streamId: string, after: number, response: ServerResponse): void {
+  /**
+   * Observe one owned stream without reading its journal. `onChange` runs after
+   * every appended or coalesced event; `onClose` runs once when the owning
+   * device is revoked. The returned function detaches the observer. Watching
+   * never defers terminal eviction, because it delivers no replay.
+   */
+  watch(
+    deviceId: string,
+    streamId: string,
+    handlers: { onChange(): void; onClose(): void },
+  ): () => void {
+    const stream = this.requireStream(deviceId, streamId);
+    let attached = true;
+    const subscriber: StreamSubscriber = {
+      observer: true,
+      flush: () => {
+        if (attached) handlers.onChange();
+      },
+      close: () => {
+        if (!attached) return;
+        attached = false;
+        handlers.onClose();
+      },
+    };
+    stream.subscribers.add(subscriber);
+    return () => {
+      attached = false;
+      stream.subscribers.delete(subscriber);
+    };
+  }
+
+  openEvents(
+    deviceId: string,
+    streamId: string,
+    after: number,
+    response: ServerResponse,
+    options: { snapshotReasons?: boolean } = {},
+  ): void {
     const stream = this.requireStream(deviceId, streamId);
     const lastSequence = stream.events[stream.events.length - 1]?.sequence ?? 0;
     if (after > lastSequence) {
       throw new AidenRemoteServiceError("invalid_request", "The stream cursor is ahead of Aiden.", 400);
     }
-    const earliest = stream.events[0]?.sequence ?? 1;
-    if (after < earliest - 1) {
-      const snapshot = this.append(
-        stream,
-        "snapshot",
-        {
-          chatId: stream.chatId,
-          turnId: stream.turnId,
-          nextSequence: (stream.events[stream.events.length - 1]?.sequence ?? 0) + 2,
-        },
-        false,
-      );
-      after = snapshot.sequence - 1;
-    }
+    const snapshotReasons = options.snapshotReasons === true;
+    let cursor = after;
+    let needsGapSnapshot = cursor < (stream.events[0]?.sequence ?? 1) - 1;
     // The retained journal is also the pending-output queue: the shared pump
     // pulls one event at a time and stops while Node's writable buffer is
     // blocked, so a slow client holds at most one frame past the high-water
@@ -2007,15 +2079,35 @@ export class AidenRemoteStreamService {
     handle = openCursorSse(response, {
       pull: () => {
         const firstSequence = stream.events[0]?.sequence ?? 1;
-        // The client fell behind retention. Reconnect uses the existing
-        // snapshot recovery path instead of silently skipping events.
-        if (after < firstSequence - 1) return { abort: true };
-        const event = stream.events[Math.max(0, after - firstSequence + 1)];
+        if (needsGapSnapshot) {
+          needsGapSnapshot = false;
+          const sequence = firstSequence - 1;
+          cursor = sequence;
+          const gap: AidenRemoteStreamEvent = {
+            protocolVersion: AIDEN_REMOTE_PROTOCOL_VERSION,
+            streamId: stream.streamId,
+            sequence,
+            timestamp: new Date(stream.updatedAt).toISOString(),
+            type: "snapshot",
+            terminal: false,
+            payload: {
+              chatId: stream.chatId,
+              turnId: stream.turnId,
+              ...(snapshotReasons ? { reason: "gap" } : {}),
+              nextSequence: firstSequence,
+            },
+          };
+          return { frames: [sseFrame(gap)] };
+        }
+        // The client fell behind retention mid-pump. Reconnect uses the
+        // reader-local snapshot recovery path instead of silently skipping events.
+        if (cursor < firstSequence - 1) return { abort: true };
+        const event = stream.events[Math.max(0, cursor - firstSequence + 1)];
         if (!event) return { frames: [], end: terminal(stream.state) };
-        after = event.sequence;
+        cursor = event.sequence;
         // Once sent, an event is final; later deltas take a new sequence.
         if (stream.openDelta?.sequence === event.sequence) stream.openDelta = undefined;
-        return { frames: [sseFrame(event)] };
+        return { frames: [sseFrame(projectStreamEventForAudience(event, snapshotReasons))] };
       },
       onClose: (finished) => {
         stream.subscribers.delete(subscriber);
@@ -2024,7 +2116,7 @@ export class AidenRemoteStreamService {
         if (
           finished &&
           stream.evictAfterDelivery &&
-          stream.subscribers.size === 0 &&
+          !hasReplaySubscriber(stream) &&
           this.streams.get(streamId) === stream
         ) {
           stream.owner.invalidate();

@@ -6,11 +6,17 @@ export interface AppCapabilities {
   subagents: boolean;
   bots: boolean;
   appUpdates: boolean;
+  /** Installing a downloaded update asks for the person's password (Linux .deb/.rpm). */
+  appUpdateNeedsPassword: boolean;
   computerUse: boolean;
   /** A macOS VM per Bot (Apple silicon only). */
   botComputers: boolean;
   /** Settings → Hooks (macOS and Linux). */
   hooks: boolean;
+  /** Aiden's own MCP server for outside apps such as Claude Code and Codex. */
+  mcpServer: boolean;
+  /** Chats can start other chats (macOS and Linux). */
+  childChats: boolean;
   dockIcon: boolean;
   /** A Needs you count on the app icon (Dock on macOS, launcher on Linux). */
   badgeCount: boolean;
@@ -18,6 +24,8 @@ export interface AppCapabilities {
   dictationHoldToTalk: boolean;
   dictationHoldSetup: boolean;
   dictationHoldTrigger: string | null;
+  /** Dictation pastes with a Linux keystroke tool (xdotool, wtype, dotool, ydotool). */
+  linuxPaste: boolean;
   nativeShare: boolean;
   /** Connectors served by a separate Mac app, such as iMCP. */
   macAppConnectors: boolean;
@@ -34,15 +42,19 @@ export const DISABLED_APP_CAPABILITIES: AppCapabilities = Object.freeze({
   subagents: false,
   bots: false,
   appUpdates: false,
+  appUpdateNeedsPassword: false,
   computerUse: false,
   botComputers: false,
   hooks: false,
+  mcpServer: false,
+  childChats: false,
   dockIcon: false,
   badgeCount: false,
   accessibilityPaste: false,
   dictationHoldToTalk: false,
   dictationHoldSetup: false,
   dictationHoldTrigger: null,
+  linuxPaste: false,
   nativeShare: false,
   macAppConnectors: false,
   appleFoundationModels: false,
@@ -63,15 +75,19 @@ export function parseAppCapabilities(value: unknown): AppCapabilities {
     subagents: record.subagents === true,
     bots: record.bots === true,
     appUpdates: record.appUpdates === true,
+    appUpdateNeedsPassword: record.appUpdateNeedsPassword === true,
     computerUse: record.computerUse === true,
     botComputers: record.botComputers === true,
     hooks: record.hooks === true,
+    mcpServer: record.mcpServer === true,
+    childChats: record.childChats === true,
     dockIcon: record.dockIcon === true,
     badgeCount: record.badgeCount === true,
     accessibilityPaste: record.accessibilityPaste === true,
     dictationHoldToTalk: record.dictationHoldToTalk === true,
     dictationHoldSetup: record.dictationHoldSetup === true,
     dictationHoldTrigger: typeof record.dictationHoldTrigger === "string" ? record.dictationHoldTrigger.slice(0, 128) : null,
+    linuxPaste: record.linuxPaste === true,
     nativeShare: record.nativeShare === true,
     macAppConnectors: record.macAppConnectors === true,
     appleFoundationModels: record.appleFoundationModels === true,

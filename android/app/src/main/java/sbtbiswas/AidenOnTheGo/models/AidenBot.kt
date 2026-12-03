@@ -12,6 +12,7 @@ import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.descriptors.buildClassSerialDescriptor
 import kotlinx.serialization.descriptors.element
+import kotlinx.serialization.descriptors.nullable
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonDecoder
@@ -272,6 +273,36 @@ internal fun aidenValidateBotIssueCount(issueCount: Int?, field: String) {
     }
 }
 
+/** Revision 71: how a Bot's last turn ended, when it did not finish cleanly. */
+enum class AidenBotLastTurnEnd(val wire: String) {
+    FAILED("failed"),
+    STOPPED("stopped");
+
+    companion object {
+        fun fromWire(value: String): AidenBotLastTurnEnd? = entries.firstOrNull { it.wire == value }
+    }
+}
+
+/** Reads an ending a later Mac adds as null, rather than failing the whole Bot list. */
+object AidenBotLastTurnEndSerializer : KSerializer<AidenBotLastTurnEnd?> {
+    @OptIn(ExperimentalSerializationApi::class)
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("AidenBotLastTurnEnd", PrimitiveKind.STRING).nullable
+
+    @OptIn(ExperimentalSerializationApi::class)
+    override fun serialize(encoder: Encoder, value: AidenBotLastTurnEnd?) {
+        if (value == null) encoder.encodeNull() else encoder.encodeString(value.wire)
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    override fun deserialize(decoder: Decoder): AidenBotLastTurnEnd? {
+        if (decoder.decodeNotNullMark()) {
+            return AidenBotLastTurnEnd.fromWire(decoder.decodeString())
+        }
+        return decoder.decodeNull()
+    }
+}
+
 @Serializable
 data class AidenBotSummary(
     val id: String,
@@ -298,7 +329,29 @@ data class AidenBotSummary(
     val issueCount: Int? = null,
     @Serializable(with = InstantIso8601Serializer::class) val createdAt: Instant,
     @Serializable(with = InstantIso8601Serializer::class) val updatedAt: Instant,
-    val revision: String
+    val revision: String,
+    /**
+     * Revision 68 (`bot:needs-you` devices only, on `GET /bots`): an approval, a question, a
+     * hand-off or an open issue waits on the person. The Mac sends it only as `true`; a missing
+     * flag reads as false and is never written back.
+     */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @Serializable(with = AidenStrictBooleanSerializer::class) val needsYou: Boolean = false,
+    /**
+     * Revision 71 (`bot:last-active` devices only, on `GET /bots`): when the Bot last did
+     * something (a message, a turn, a routine run).
+     */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @Serializable(with = InstantIso8601Serializer::class) val lastActiveAt: Instant? = null,
+    /**
+     * Revision 71 (`bot:last-active`): how the Bot's last turn ended when it did not finish
+     * cleanly. An ending this phone doesn't know reads as null.
+     */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @Serializable(with = AidenBotLastTurnEndSerializer::class) val lastTurnEnd: AidenBotLastTurnEnd? = null
 ) {
     init {
         AidenBotWire.validateIdentifier(id, "id", AidenRemoteProtocol.MAX_BOT_IDENTIFIER_LENGTH)

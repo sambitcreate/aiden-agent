@@ -26,6 +26,8 @@
         "main/handlers/ipc-contract.test.ts",
         "main/handlers/phase2-parse.test.ts",
         "main/handlers/voice-codec.test.ts",
+        "main/handlers/settings-patch.test.ts",
+        "main/handlers/dictation-history.test.ts",
         "main/handlers/web-search-contract.test.ts",
         "main/handlers/web-search-key-pool.test.ts",
         "main/handlers/workspace-intake.test.ts",
@@ -56,9 +58,12 @@
         "main/services/inbox-dock-badge.test.ts",
         "renderer/lib/inbox-triage.test.ts",
         "main/services/chat-run-input-admission.test.ts",
+        "main/services/chat-owed-turns.test.ts",
+        "main/services/chat-owed-turn-prompts.test.ts",
         "main/services/chat-session-copy.test.ts",
         "main/services/chat-fork-service.test.ts",
         "main/services/chat-store-core.test.ts",
+        "main/services/chat-thinking-level-reconcile.test.ts",
         "main/services/chat-title-policy.test.ts",
         "main/services/chat-title-routing.test.ts",
         "main/services/chat-turn-admission.test.ts",
@@ -87,8 +92,33 @@
         "main/services/dictation-voice-check.test.ts",
         "main/services/follow-through/background-job-tool.test.ts",
         "main/services/follow-through/background-jobs.test.ts",
+        "main/services/keep-awake/keep-awake-core.test.ts",
+        "main/services/keep-awake/keep-awake-inputs.test.ts",
+        "main/services/goal/goal-core.test.ts",
+        "main/services/goal/goal-verdict.test.ts",
+        "main/services/goal/goal-prompts.test.ts",
+        "main/services/goal/goal-loop.test.ts",
+        "main/services/goal/goal-window-rounds.test.ts",
+        "main/services/goal/goal-proposals.test.ts",
+        "main/services/goal/goal-round-start.test.ts",
+        "main/services/goal/goal-round-starter.test.ts",
+        "main/handlers/goals.test.ts",
+        "renderer/components/goal-bar.test.tsx",
+        "renderer/lib/goal-notification.test.ts",
+        "main/services/chat-orchestration/links.test.ts",
+        "main/services/chat-orchestration/audience.test.ts",
+        "main/services/chat-orchestration/child-chats.test.ts",
+        "main/services/chat-orchestration/completion-delivery.test.ts",
+        "main/services/chat-orchestration/result-schema.test.ts",
+        "renderer/components/started-chats-chip.test.tsx",
+        "main/services/bot-workspace-chats/places.test.ts",
+        "main/services/bot-workspace-chats/tool.test.ts",
+        "renderer/main/bots/bot-chat-places.test.tsx",
+        "main/services/follow-through/chat-settlement.test.ts",
+        "main/services/follow-through/answering-runs.test.ts",
         "main/services/follow-through/listening-ports.test.ts",
         "main/services/follow-through/done-when.test.ts",
+        "main/services/follow-through/check-backs.test.ts",
         "main/services/follow-through/notice-delivery.test.ts",
         "main/services/follow-through/pull-request-follow-github.test.ts",
         "main/services/follow-through/pull-request-follow.test.ts",
@@ -112,6 +142,7 @@
         "main/services/dev-log.test.ts",
         "main/services/dictation-cleanup-core.test.ts",
         "main/services/dictation-coordinator.test.ts",
+        "main/services/dictation-history-core.test.ts",
         "main/services/dictation-hold-settings.test.ts",
         "main/services/dictation-hotkey.test.ts",
         "main/services/dictation-key-state.test.ts",
@@ -124,10 +155,10 @@
         "main/services/external-editors.test.ts",
         "main/services/foundation-models-connection-core.test.ts",
         "main/services/foundation-models-connection.test.ts",
-        "main/services/gemini-context-cache.test.ts",
         "main/services/gemini-live-transcription-core.test.ts",
         "main/services/generation-bound-connection-cache.test.ts",
         "main/services/generation-context.test.ts",
+        "main/services/screenshot-trimming.test.ts",
         "main/services/prompt-cache-lifetimes.test.ts",
         "main/services/generation-emergency-outcome.test.ts",
         "main/services/generation-git-context.test.ts",
@@ -168,6 +199,7 @@
         "main/services/memory-context.test.ts",
         "main/services/memory-shared.test.ts",
         "main/services/memory-store.test.ts",
+        "main/services/folder-memory-moves.test.ts",
         "main/services/memory-surface-matrix.test.ts",
         "main/services/workspace-memory-facts.test.ts",
         "main/services/model-runtime-core.test.ts",
@@ -254,6 +286,8 @@
         "main/services/spending-dispatch-ledger.test.ts",
         "renderer/shared/usage-limits.test.ts",
         "renderer/shared/spending.test.ts",
+        "renderer/shared/keep-awake.test.ts",
+        "renderer/shared/goal.test.ts",
         "main/services/provider-key-policy.test.ts",
         "main/services/provider-list-core.test.ts",
         "main/services/pull-request-create-reconciliation.test.ts",
@@ -272,7 +306,10 @@
         "main/services/rpiv-todo/replay.test.ts",
         "main/services/rpiv-todo/snapshot.test.ts",
         "main/services/schedule-service-core.test.ts",
+        "main/services/schedule-chat-delivery.test.ts",
         "main/services/schedule-store.test.ts",
+        "main/services/scheduled-task-triggers.test.ts",
+        "main/services/public-only-fetch.test.ts",
         "main/services/schedule-tool.test.ts",
         "main/services/scheduled-bot-routines.test.ts",
         "main/services/scheduled-chat-creation.test.ts",
@@ -317,9 +354,11 @@
         "main/services/workspace-schedule-restoration.test.ts",
         "main/shared/bounded-body.test.ts",
         "main/shared/guards.test.ts",
+        "main/shared/plain-record.test.ts",
         "main/shared/path-containment.test.ts",
         "main/shared/redaction.test.ts",
         "main/shared/process-group.test.ts",
+        "main/shared/strict-json.test.ts",
         "main/windows/pill-window-security.test.ts",
         "main/windows/design-window-core.test.ts",
         "main/services/design-canvas/store.test.ts",
@@ -329,12 +368,16 @@
         "main/services/design-canvas/protocol.test.ts",
         "main/services/design-canvas/watch.test.ts",
         "main/services/design-canvas/canvas-tools.test.ts",
+        "main/services/design-canvas/inspect.test.ts",
+        "main/services/design-canvas/zoom-gate.test.ts",
         "main/services/design-canvas/frame-navigation.test.ts",
         "main/services/design-canvas/text-write.test.ts",
         "main/services/close-guard-prompt.test.ts",
         "main/services/design-canvas/artifact-frames.test.ts",
         "main/services/design-canvas/written-pages.test.ts",
         "main/services/design-canvas/skill.test.ts",
+        "main/services/design-canvas/design-system.test.ts",
+        "main/services/design-canvas/design-system-offers.test.ts",
         "main/services/design-canvas/design-mode-tool.test.ts",
         "main/services/design-canvas/canvas-snapshots.test.ts",
         "main/native-ipc-core.test.ts",
@@ -342,13 +385,20 @@
         "scripts/check-ci-policy.test.mjs",
         "scripts/pullfrog-locked-runtime.test.mjs",
         "scripts/ci-changes.test.mjs",
+        "scripts/e2e-shutdown-diagnostics.test.mjs",
         "scripts/ci-e2e-shards.test.mjs",
+        "scripts/ci-e2e-timings.test.mjs",
+        "scripts/ci-related-tests.test.mjs",
         "scripts/cua-space-e2e.test.mjs",
         "scripts/ci-required.test.mjs",
         "scripts/safe-test-reporter.test.mjs",
         "scripts/ci-test-registry.test.mjs",
         "scripts/run-ci-tests.test.mjs",
         "scripts/ci-timings.test.mjs",
+        "scripts/check-aiden-rules.test.mjs",
+        "scripts/eslint-config.test.mjs",
+        "tests/e2e/axe-gate.test.ts",
+        "tests/e2e/electron-evaluate.test.ts",
         "main/services/generation-delta-coalescer.test.ts",
         "main/services/bot-connection-dismissals.test.ts",
         "main/services/bot-connection-setup-core.test.ts",
@@ -364,14 +414,9 @@
         "renderer/shared/image-generation/placeholder-spec.test.ts",
         "main/services/chat-image-actions.test.ts",
         "main/services/chat-image-storage.test.ts",
-        "main/services/openrouter-benchmark.test.ts",
-        "main/services/model-pace.test.ts",
-        "main/handlers/model-pace.test.ts",
-        "main/services/artificial-analysis-cache.test.ts",
-        "main/services/artificial-analysis-runtime-core.test.ts",
-        "main/services/artificial-analysis-catalog-core.test.ts",
         "main/services/anthropic-provider.test.ts",
         "main/services/appearance-preview-core.test.ts",
+        "main/services/dock-icon.test.ts",
         "main/services/concentrate-provider.test.ts",
         "main/services/google-provider.test.ts",
         "main/services/legacy-pi-credential-migration-core.test.ts",
@@ -393,6 +438,8 @@
         "main/services/workspace-artifacts/tool-run.test.ts",
         "main/handlers/workspace-artifacts.test.ts",
         "main/services/workspace-artifacts/runner.test.ts",
+        "main/services/workspace-artifacts/argv-runner.test.ts",
+        "main/services/workspace-artifacts/data-shape.test.ts",
         "main/services/workspace-artifacts/file-policy.linux.test.ts",
         "main/services/web-fetch.test.ts",
         "main/services/web-extract-core.test.ts",
@@ -502,10 +549,16 @@
         "main/services/aiden-remote-revocation.test.ts",
         "main/services/aiden-remote-sealed-envelope.test.ts",
         "main/services/aiden-remote-router.test.ts",
+        "main/services/aiden-remote-live-voice.test.ts",
         "main/services/aiden-remote-schedules.test.ts",
         "main/services/aiden-remote-service.test.ts",
         "main/services/aiden-remote-simulators.test.ts",
         "main/services/aiden-remote-speech.test.ts",
+        "main/services/aiden-mcp-server.test.ts",
+        "main/services/chat-orchestration/run-core.test.ts",
+        "main/handlers/aiden-mcp.test.ts",
+        "renderer/components/settings/aiden-mcp-settings.test.tsx",
+        "renderer/shared/aiden-mcp-token-env.test.ts",
         "main/services/aiden-remote-state.test.ts",
         "main/services/aiden-remote-streams.test.ts",
         "main/services/aiden-remote-tailscale-route.test.ts",
@@ -553,6 +606,7 @@
         "main/services/bot-settings-changes/ports.test.ts",
         "main/services/bot-settings-changes/tool.test.ts",
         "main/services/bot-runtime/live-projection.test.ts",
+        "main/services/bot-runtime/active-transcript-watch.test.ts",
         "main/services/bot-runtime/bot-attention.test.ts",
         "main/services/bot-runtime/bot-activity-detail.test.ts",
         "main/services/bot-runtime/bot-extension.test.ts",
@@ -646,6 +700,14 @@
         "main/services/bot-system-prompt.test.ts",
         "main/services/bot-tool-authority.test.ts",
         "main/services/chat-application-service.test.ts",
+        "main/services/chat-attach-workspace.test.ts",
+        "main/services/desktop-stream-handoff.test.ts",
+        "main/windows/quick-chat-window-core.test.ts",
+        "main/handlers/quick-chat.test.ts",
+        "renderer/quick-chat-preload-channels.test.ts",
+        "renderer/quick-chat/floating-chat-app.test.tsx",
+        "renderer/components/settings/quick-chat-settings.test.tsx",
+        "renderer/components/attach-workspace-dialog.test.tsx",
         "main/services/chat-first-message-commit.test.ts",
         "main/services/chat-generation-owner.test.ts",
         "main/services/chat-generation-start.test.ts",
@@ -694,6 +756,7 @@
         "main/services/gemini-live/computer-use-bridge.test.ts",
         "main/services/gemini-live/display-capture-acceptance-core.test.ts",
         "main/services/gemini-live/display-media-contract.test.ts",
+        "main/services/gemini-live/display-source-picker.test.ts",
         "main/services/gemini-live/feature-flag.test.ts",
         "main/services/gemini-live/live-chat-tools.test.ts",
         "main/services/gemini-live/live-tool-providers.test.ts",
@@ -730,6 +793,17 @@
         "main/services/peer-run-subscriptions.test.ts",
         "main/services/peer-transport.test.ts",
         "main/services/pi-cache-warming.test.ts",
+        "main/services/pi-cache-telemetry.test.ts",
+        "main/services/prompt-prefix-stability.test.ts",
+        "main/services/prompt-cache-breakpoints.test.ts",
+        "main/services/side-call-prefix.test.ts",
+        "main/services/goal/goal-reviewer.test.ts",
+        "main/services/compaction-cached-prefix.test.ts",
+        "main/services/chat-frozen-state.test.ts",
+        "main/services/chat-prompt-sections.test.ts",
+        "main/services/chat-turn-tool-policy.test.ts",
+        "main/services/prompt-section-secret.test.ts",
+        "main/services/chat-prompt-assembly.test.ts",
         "main/services/pi-model-tools.test.ts",
         "main/services/pi-local-classifier.test.ts",
         "main/services/repository-identity.test.ts",
@@ -783,6 +857,8 @@
         "main/services/subagents/subagent-shell.test.ts",
         "main/services/subagents/subagent-supervisor.test.ts",
         "main/services/subagents/subagent-tool-schema.test.ts",
+        "main/services/subagents/subagent-transcript-recorder.test.ts",
+        "main/services/subagents/subagent-transcript-store.test.ts",
         "main/services/subagents/subagent-web-proxy.test.ts",
         "main/services/tool-approval-rules.test.ts",
         "main/services/tool-approval.test.ts",
@@ -793,6 +869,7 @@
         "main/services/approval-gate/gate-modes.test.ts",
         "main/services/approval-gate/workspace-tool-approval.test.ts",
         "main/services/approval-gate/run-taint.test.ts",
+        "main/services/approval-gate/run-approval.test.ts",
         "main/services/approval-gate/tool-classes.test.ts",
         "main/services/approval-judge/judge.test.ts",
         "main/services/approval-judge/replay.test.ts",
@@ -848,6 +925,7 @@
         "main/services/bot-routine-events/imcp-mail-host.test.ts",
         "main/services/aiden-remote-bot-allowed.test.ts",
         "main/services/aiden-remote-bot-ux.test.ts",
+        "main/services/aiden-remote-approval-plain-words.test.ts",
         "main/services/bot-runtime/bot-approval-tallies.test.ts",
         "main/services/bot-runtime/bot-allow-target.test.ts",
         "main/services/bot-runtime/bot-approvals.test.ts",
@@ -873,10 +951,16 @@
         "main/handlers/bot-access-requests.test.ts",
         "renderer/components/bots/access-request-card.test.tsx",
         "renderer/main/bots/use-bot-access-request-actions.test.tsx",
-        "main/services/bot-runtime/bot-access-request-tool.test.ts"
+        "main/services/bot-runtime/bot-access-request-tool.test.ts",
+        "main/services/bot-bubbles/bot-bubbles-core.test.ts",
+        "main/services/bot-bubbles/bot-bubbles-service.test.ts",
+        "main/handlers/bot-bubbles.test.ts",
+        "main/windows/bot-bubbles-window-core.test.ts",
+        "main/windows/bot-bubbles-window-security.test.ts",
+        "main/windows/bot-bubbles-overlay-access.test.ts",
+        "renderer/bot-bubbles-preload-channels.test.ts"
       ],
-      "preserved": [
-      ]
+      "preserved": []
     },
     {
       "name": "renderer-other",
@@ -906,6 +990,10 @@
         "renderer/components/settings/voice-settings.test.tsx",
         "renderer/lib/focus-regions.test.tsx",
         "renderer/lib/roving-rows.test.tsx",
+        "renderer/lib/range-selection.test.ts",
+        "renderer/lib/focus-recovery.test.ts",
+        "renderer/components/sidebar/chat-list-selection.test.tsx",
+        "renderer/lib/approval-shortcuts.test.ts",
         "renderer/lib/shortcut-sheet.test.ts",
         "renderer/lib/slow-model-load.test.ts",
         "renderer/pill/pill-app.test.tsx",
@@ -914,11 +1002,13 @@
         "renderer/lib/use-voice-recorder.test.tsx",
         "renderer/shared/acp-harness.test.ts",
         "main/services/display-image-artifact-store.test.ts",
+        "main/services/staged-artifact-startup-recovery.test.ts",
         "main/services/display-image-extension.test.ts",
         "main/services/generation-timeline.test.ts",
         "main/services/memory-policy.test.ts",
         "main/services/onboarding-provider-validation.test.ts",
         "main/services/onboarding-reset-core.test.ts",
+        "main/services/retired-model-scoring-cleanup-core.test.ts",
         "main/services/onboarding-reset-lifecycle.test.ts",
         "main/services/onboarding-state-core.test.ts",
         "main/services/profile-share-core.test.ts",
@@ -963,7 +1053,9 @@
         "renderer/components/ask-user-question-recap.test.tsx",
         "renderer/components/assistant/assistant-ui.test.tsx",
         "renderer/components/assistant/live-ribbon.test.tsx",
+        "renderer/components/composer-live-button.test.tsx",
         "renderer/components/assistant/use-assistant-live.test.tsx",
+        "renderer/components/assistant/live-screen-source-picker.test.tsx",
         "renderer/components/assistant/use-live-chat-voice-approvals.test.tsx",
         "renderer/components/btw-card.test.tsx",
         "renderer/components/chat-row-context.test.tsx",
@@ -977,6 +1069,8 @@
         "renderer/components/chat-sidebar.test.tsx",
         "renderer/components/composer-attachments-mounted.test.tsx",
         "renderer/components/composer-slash-palette.test.tsx",
+        "renderer/components/composer-mentions.test.tsx",
+        "renderer/lib/composer-mentions.test.ts",
         "renderer/components/composer.test.tsx",
         "renderer/components/context-meter.test.tsx",
         "renderer/components/device-host-diagnostics.test.tsx",
@@ -1004,10 +1098,13 @@
         "renderer/components/settings/connections-settings.test.tsx",
         "renderer/components/settings/live-chat-access-settings.test.tsx",
         "renderer/components/settings/dictation-dictionary-settings.test.tsx",
+        "renderer/components/settings/dictation-vocabulary-settings.test.tsx",
+        "renderer/components/settings/dictation-history-settings.test.tsx",
         "renderer/components/settings/gemini-voice-setup.test.tsx",
         "renderer/components/settings/mcp-preset-icons.test.ts",
         "renderer/components/settings/mcp-settings.test.tsx",
         "renderer/components/settings/limits-settings.test.tsx",
+        "renderer/components/settings/chat-check-backs-settings.test.tsx",
         "renderer/components/settings/memory-settings.test.tsx",
         "renderer/components/settings/remote-access-settings.test.tsx",
         "renderer/components/settings/settings-design.test.tsx",
@@ -1016,6 +1113,13 @@
         "renderer/components/settings/dictation-shortcut-settings.test.tsx",
         "renderer/components/settings/telegram-settings.test.tsx",
         "renderer/components/settings/settings-page.test.tsx",
+        "renderer/components/settings/scheduled-tasks-settings.test.tsx",
+        "renderer/component-sink/component-sink.test.tsx",
+        "renderer/components/settings/appearance-settings.test.tsx",
+        "renderer/components/settings/shortcut-settings.test.tsx",
+        "renderer/components/settings/provider-editor.test.tsx",
+        "renderer/components/workspace-settings-dialog.test.tsx",
+        "renderer/lib/scroll-into-view.test.ts",
         "renderer/components/settings/sidebar-view-picker.test.tsx",
         "renderer/components/spending/spending-limit-notice.test.tsx",
         "renderer/main/bots/bot-spending-section.test.tsx",
@@ -1039,6 +1143,10 @@
         "renderer/components/sidebar-remote.test.tsx",
         "renderer/components/subagent-shell-approval.test.tsx",
         "renderer/components/subagents-panel.test.tsx",
+        "renderer/components/subagent-helper-chat.test.tsx",
+        "renderer/lib/subagent-helper-chat-state.test.ts",
+        "renderer/lib/subagent-helper-chat-store.test.ts",
+        "renderer/lib/subagent-transcript-reader.test.ts",
         "renderer/components/terminal-drawer.test.tsx",
         "renderer/components/scroll-area-follow.test.tsx",
         "renderer/components/message-list-settle.test.tsx",
@@ -1100,8 +1208,13 @@
         "renderer/lib/compaction-command-admission.test.ts",
         "renderer/lib/composer-attach.test.ts",
         "renderer/lib/composer-attachment-operation.test.ts",
+        "renderer/lib/composer-history.test.ts",
         "renderer/lib/composer-placeholder.test.ts",
         "renderer/lib/composer-type-focus.test.ts",
+        "renderer/lib/dismiss-key.test.ts",
+        "renderer/lib/layer-stack.test.tsx",
+        "renderer/lib/focus-return.test.tsx",
+        "renderer/lib/reorder-draft.test.tsx",
         "renderer/lib/composer-submission.test.ts",
         "renderer/lib/context-pressure-feed.test.ts",
         "renderer/lib/expired-cache-return.test.ts",
@@ -1159,11 +1272,14 @@
         "renderer/design/rich-text-dom.test.ts",
         "renderer/shared/design-canvas/frame-export.test.ts",
         "renderer/design/layers-core.test.ts",
+        "renderer/design/design-side-panel-layers.test.tsx",
         "renderer/shared/design-canvas/tweaks.test.ts",
         "renderer/shared/design-canvas/text-edit.test.ts",
         "main/services/design-canvas/bridge-source.test.ts",
         "renderer/design/comment-geometry.test.ts",
         "renderer/design/design-mode-consent.test.tsx",
+        "renderer/design/tweak-versions.test.ts",
+        "renderer/design/design-tweaks-panel.test.tsx",
         "renderer/lib/quick-view-layout.test.ts",
         "renderer/lib/environment-panel-state.test.ts",
         "renderer/components/workbench-panel.test.tsx",
@@ -1174,6 +1290,8 @@
         "renderer/components/subagent-composer-pill.test.tsx",
         "renderer/components/subagent-chips.test.tsx",
         "renderer/components/chat-top-bar-subagents.test.tsx",
+        "renderer/components/chat-top-bar-presence.test.tsx",
+        "renderer/lib/subagent-group-visibility.test.ts",
         "renderer/components/environment-panel-focus.test.tsx",
         "renderer/components/quick-view-cards.test.tsx",
         "renderer/lib/gemini-live-media-core.test.ts",
@@ -1181,8 +1299,11 @@
         "renderer/lib/generation-stream.test.ts",
         "renderer/lib/ghostty-terminal/core.test.ts",
         "renderer/lib/ghostty-terminal/keyCodes.test.ts",
+        "renderer/lib/ghostty-terminal/renderer.test.ts",
         "renderer/lib/ghostty-terminal/runtime.test.ts",
         "renderer/lib/ghostty-terminal/surface.test.ts",
+        "renderer/lib/terminal-context.test.ts",
+        "renderer/lib/terminal-close-request.test.tsx",
         "renderer/lib/git-query-sync.test.ts",
         "renderer/lib/workspace-files-sync.test.ts",
         "renderer/lib/github-pause.test.ts",
@@ -1213,6 +1334,7 @@
         "renderer/lib/profile-share-data.test.ts",
         "renderer/lib/query-client.test.ts",
         "renderer/lib/remote-approval.test.ts",
+        "renderer/lib/remote-bot-seen.test.ts",
         "renderer/lib/remote-connection-status.test.ts",
         "renderer/lib/remote-pairing-lifecycle.test.ts",
         "renderer/lib/remote-settings-polling.test.ts",
@@ -1246,7 +1368,9 @@
         "renderer/lib/use-inbox-triage.test.tsx",
         "renderer/lib/use-mark-chat-read.test.ts",
         "renderer/lib/use-sidebar-view.test.tsx",
+        "renderer/lib/use-resize-handle.test.tsx",
         "renderer/lib/voice-recorder-core.test.ts",
+        "renderer/lib/cloud-transcription-chunks.test.ts",
         "renderer/lib/wav-audio.test.ts",
         "renderer/lib/workspace-file-open-error.test.ts",
         "renderer/lib/workspace-path-display.test.ts",
@@ -1305,6 +1429,7 @@
         "renderer/main/live-chat-controller.test.ts",
         "renderer/main/studio-capability-route.test.tsx",
         "renderer/pill/pill-copied-notice.test.tsx",
+        "renderer/pill/pill-error-notice.test.tsx",
         "renderer/shared/advisor.test.ts",
         "renderer/shared/aiden-live-settings.test.ts",
         "renderer/shared/appearance.test.ts",
@@ -1331,7 +1456,10 @@
         "renderer/shared/device-ssh-hosts.test.ts",
         "renderer/shared/devices.test.ts",
         "renderer/shared/dictation-dictionary.test.ts",
+        "renderer/shared/dictation-history.test.ts",
+        "renderer/shared/dictation-vocabulary.test.ts",
         "renderer/shared/dictation-preferences.test.ts",
+        "main/services/dictation-paste-linux-core.test.ts",
         "renderer/shared/follow-through.test.ts",
         "renderer/shared/gemini-usage-scope.test.ts",
         "renderer/shared/onboarding.test.ts",
@@ -1341,6 +1469,7 @@
         "renderer/shared/studio-routes.test.ts",
         "renderer/shared/subagent-management-v2.test.ts",
         "renderer/shared/subagent-runs-v2.test.ts",
+        "renderer/shared/subagent-transcript.test.ts",
         "renderer/shared/todo.test.ts",
         "renderer/shared/tts.test.ts",
         "renderer/shared/voice-models.test.ts",
@@ -1378,31 +1507,30 @@
         "renderer/components/bots/wake-up-chip.test.tsx",
         "renderer/shared/bot-connections.test.ts",
         "renderer/shared/bot-presets.test.ts",
+        "renderer/shared/bot-sprite.test.ts",
+        "renderer/components/bot-avatar.test.tsx",
         "renderer/components/aiden-activity-mark.test.tsx",
         "renderer/components/ui-info-hint.test.tsx",
-        "renderer/components/settings/model-pad/model-pad-settings.test.tsx",
-        "renderer/components/settings/model-pad/model-pad-autosave.test.tsx",
-        "renderer/components/settings/model-pad/model-pad-first-visit.test.tsx",
-        "renderer/components/settings/model-pad/model-pad-siblings.test.tsx",
-        "renderer/components/settings/model-pad/model-pad-measured-pace.test.tsx",
-        "renderer/components/settings/model-pad/model-pad-add-popover.test.tsx",
-        "renderer/components/settings/model-pad/model-pad-tray.test.tsx",
-        "renderer/components/settings/model-pad/model-pad-data-rows.test.tsx",
-        "renderer/components/model-pad-markers.test.tsx",
-        "renderer/components/model-picker-pad.test.tsx",
         "renderer/components/model-picker.test.tsx",
         "renderer/components/model-hover-details.test.tsx",
         "renderer/lib/model-details.test.ts",
         "renderer/lib/google-provider-migration.test.ts",
-        "renderer/lib/model-pad-layout.test.ts",
-        "renderer/lib/model-pad-pace.test.ts",
-        "renderer/shared/model-pad-preferences.test.ts",
-        "renderer/lib/model-pad-preferences.test.tsx",
+        "renderer/shared/model-preferences.test.ts",
+        "renderer/shared/agent-slider.test.ts",
+        "renderer/lib/agent-slider-view.test.ts",
+        "renderer/components/agent-model-popover.test.tsx",
+        "renderer/lib/agent-slider-editor.test.ts",
+        "renderer/components/settings/agent-slider-settings.test.tsx",
+        "renderer/shared/chat-metadata-update.test.ts",
+        "renderer/lib/turn-thinking-level.test.ts",
+        "renderer/lib/model-preferences.test.tsx",
         "renderer/lib/reduced-motion.test.ts",
-        "renderer/lib/model-pace-queries.test.ts",
+        "renderer/lib/use-presence.test.tsx",
         "renderer/components/reasoning-block.test.tsx",
         "renderer/components/reasoning-visibility-control.test.tsx",
+        "renderer/components/chat-task-chips.test.ts",
         "renderer/components/scheduled-task-editor.test.tsx",
+        "renderer/components/scheduled-task-connector-fields.test.tsx",
         "renderer/components/scheduled-task-editor-models.test.tsx",
         "renderer/components/settings/providers-settings.test.tsx",
         "renderer/components/thinking-control.test.tsx",
@@ -1411,6 +1539,10 @@
         "renderer/lib/button-appearance-contract.test.ts",
         "renderer/lib/codex-auth-view-state.test.ts",
         "renderer/lib/command-palette-contract.test.ts",
+        "renderer/lib/command-palette-results.test.ts",
+        "renderer/lib/text-match.test.ts",
+        "renderer/lib/reveal-in-list.test.ts",
+        "renderer/components/command-palette.test.tsx",
         "renderer/lib/command-palette-recent.test.ts",
         "renderer/lib/new-chat-workspaces.test.ts",
         "renderer/lib/pill-appearance.test.ts",
@@ -1427,6 +1559,7 @@
         "renderer/shared/google-thinking.test.ts",
         "renderer/shared/keybindings.test.ts",
         "renderer/components/workspace-picker.test.tsx",
+        "renderer/components/workspace-folder-missing-notice.test.tsx",
         "renderer/lib/no-workspace-send.test.ts",
         "renderer/lib/workspace-menu.test.ts",
         "renderer/lib/draft-workspace-menu.test.ts",
@@ -1442,9 +1575,12 @@
         "renderer/lib/switch-to-auto.test.tsx",
         "renderer/shared/tool-approval-preview.test.ts",
         "renderer/shared/approval-card-model.test.ts",
+        "renderer/shared/command-reading.test.ts",
         "main/services/transcript-image-fetch.test.ts",
         "main/handlers/transcript-images.test.ts",
         "renderer/components/transcript-image.test.tsx",
+        "renderer/lib/svg-fence-preview.test.ts",
+        "renderer/components/code-block.test.tsx",
         "renderer/lib/work-details.test.ts",
         "renderer/components/chat-preferences.test.tsx",
         "renderer/main/bots/bot-open-work-page.test.tsx",
@@ -1454,7 +1590,16 @@
         "renderer/components/bots/plan-card.test.tsx",
         "renderer/shared/bot-plans.test.ts",
         "renderer/shared/bot-messages.test.ts",
-        "renderer/components/settings/storage-settings.test.ts"
+        "renderer/components/settings/storage-settings.test.ts",
+        "renderer/shared/browser-element-grab.test.ts",
+        "renderer/components/grabbed-element-chip.test.tsx",
+        "renderer/components/composer-browser-grab.test.tsx",
+        "renderer/bot-bubbles/head-layout.test.ts",
+        "renderer/bot-bubbles/bot-bubble-heads.test.tsx",
+        "renderer/bot-bubbles/overlay-transition.test.tsx",
+        "renderer/main/bots/bot-bubble-card.test.tsx",
+        "renderer/main/bots/bot-approvals.test.tsx",
+        "renderer/components/settings/bot-bubbles-settings.test.tsx"
       ],
       "preserved": [
         "ios-release-policy",
@@ -1812,10 +1957,14 @@
         "run",
         "test:cli"
       ],
-      "reason": "Install, bundle, and test the standalone packages/cli workspace in one command."
+      "reason": "Install, type-check, bundle, and test the standalone packages/cli workspace in one command."
     }
   ],
   "workflowScripts": [
+    {
+      "script": "build:native",
+      "reason": "ci.yml build job compiles both required macOS Swift helpers into the desktop production artifact."
+    },
     {
       "script": "test:diagnostics",
       "reason": "ci.yml verify job and release.yml run the diagnostics privacy and storage contracts."
@@ -1835,6 +1984,50 @@
     {
       "script": "test:linux-native",
       "reason": "ci.yml Linux jobs build and test the Linux native helpers."
+    },
+    {
+      "script": "test:pi-extensions",
+      "reason": "ci.yml Linux and Fedora RPM jobs exercise the desktop Pi extensions."
+    },
+    {
+      "script": "test:secret-service-integration",
+      "reason": "ci.yml Linux job runs the Secret Service D-Bus integration harness."
+    },
+    {
+      "script": "test:foreground-file-tools:electron",
+      "reason": "ci.yml verify job smokes foreground file tools in pinned Electron."
+    },
+    {
+      "script": "test:subagent-worker-smoke:run",
+      "reason": "ci.yml verify job and release.yml smoke the bundled subagent inference worker in pinned Electron."
+    },
+    {
+      "script": "test:native",
+      "reason": "ci.yml apple job and release.yml run the Apple Foundation Models Swift package tests."
+    },
+    {
+      "script": "test:form-fill:native",
+      "reason": "ci.yml apple job and release.yml run the CUA-S1 form-fill Swift package tests."
+    },
+    {
+      "script": "test:e2e",
+      "reason": "release.yml runs the deterministic Playwright Electron E2E gate (ci.yml shards it via scripts/ci-e2e-shards.mjs)."
+    },
+    {
+      "script": "test:e2e:diagnostics:production",
+      "reason": "release.yml verifies the production-profile diagnostics support workflow."
+    },
+    {
+      "script": "test:e2e:diagnostics:production:run",
+      "reason": "ci.yml verify job runs production-profile diagnostics against the restored build."
+    },
+    {
+      "script": "test:e2e:diagnostics:packaged",
+      "reason": "release.yml verifies diagnostics in the signed packaged macOS app."
+    },
+    {
+      "script": "test:subagents:migration:packaged",
+      "reason": "release.yml verifies reboot-safe subagent migration in the signed packaged macOS app."
     }
   ],
   "manual": [
@@ -1843,16 +2036,452 @@
       "reason": "Timing budget; run on demand with npm run test:create-images:perf."
     },
     {
+      "file": "main/services/memory-store.perf.test.ts",
+      "reason": "Timing budget; run on demand with npm run test:memory:perf."
+    },
+    {
       "file": "scripts/stt-smoke.test.ts",
       "reason": "Needs downloaded local speech models; npm run test:stt-smoke sets AIDEN_STT_SMOKE=1."
     },
     {
-      "file": "scripts/subagent-inference-worker-smoke.test.mjs",
-      "reason": "Needs a full Electron build; run with npm run test:subagent-worker-smoke."
-    },
-    {
       "file": "scripts/secret-service-authority.integration.test.mjs",
       "reason": "Linux D-Bus integration; ci.yml runs it through test:secret-service-integration (scripts/run-secret-service-integration.mjs)."
+    }
+  ],
+  "manualScripts": [
+    {
+      "script": "test:bot-computers:packaged",
+      "reason": "Requires a locally packaged macOS app and Apple Virtualization Lume VM restore image."
+    },
+    {
+      "script": "test:compaction:evaluate",
+      "reason": "Manual Pi upgrade replay evaluation harness."
+    },
+    {
+      "script": "test:compaction:packaged",
+      "reason": "Requires a locally packaged app for Pi session restart acceptance."
+    },
+    {
+      "script": "test:computer-use:packaged",
+      "reason": "Requires a locally packaged macOS app with Accessibility and Screen Recording permissions."
+    },
+    {
+      "script": "test:create-images:perf",
+      "reason": "Local timing budget benchmark for main/services/create-images/run-ledger.perf.test.ts."
+    },
+    {
+      "script": "test:e2e:list",
+      "reason": "Developer inspection helper that lists Playwright specs without executing tests."
+    },
+    {
+      "script": "test:e2e:live:lmstudio",
+      "reason": "Requires a local LM Studio server with a loaded model."
+    },
+    {
+      "script": "test:e2e:space",
+      "reason": "Local macOS wrapper that runs window-opening E2E suites inside a Cua Space Linux VM."
+    },
+    {
+      "script": "test:gemini-live:electron",
+      "reason": "Interactive Gemini Live Electron spike requiring live credentials and local audio devices."
+    },
+    {
+      "script": "test:gemini-live:google:acceptance",
+      "reason": "Live Google Gemini API acceptance harness requiring external credentials."
+    },
+    {
+      "script": "test:gemini-live:packaged",
+      "reason": "Interactive packaged macOS Gemini Live spike."
+    },
+    {
+      "script": "test:gemini-live:packaged:authorized",
+      "reason": "Requires macOS TCC screen and microphone authorization on a physical Mac."
+    },
+    {
+      "script": "test:memory:perf",
+      "reason": "Local timing budget benchmark for main/services/memory-store.perf.test.ts."
+    },
+    {
+      "script": "test:stt-smoke",
+      "reason": "Requires downloaded local speech models via AIDEN_STT_SMOKE=1."
+    },
+    {
+      "script": "test:subagents:packaged",
+      "reason": "Long-running packaged subagent soak harness run on demand."
+    },
+    {
+      "script": "test:tailscale-live",
+      "reason": "Requires an authenticated live Tailscale daemon and tailnet."
+    }
+  ],
+  "manualIosUiTests": [
+    {
+      "test": "AidenBotLifecycleUITests",
+      "reason": "Extended Bot lifecycle and memory UI walk deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenBotProfileUITests",
+      "reason": "Extended Bot profile UI walk and screenshot capture deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenBotUXUITests",
+      "reason": "Screenshot-capture UI walks for light and dark Bot UX screens; deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenComputerDetailUITests",
+      "reason": "Extended Computer detail and Run-on UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenDockRecentsUITests",
+      "reason": "Extended dock recents and new-chat UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenInboxPromptsUITests",
+      "reason": "Extended Inbox prompt card and accessibility UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenLiveVoiceUITests",
+      "reason": "Extended Live voice call UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenNewChatUITests",
+      "reason": "Extended New chat sheet UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenTabSwitchUITests",
+      "reason": "Extended tab-switching latency and state UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenUsageUITests",
+      "reason": "Extended Usage screen UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenWorkspaceDetailRunUITests",
+      "reason": "Extended Workspace detail, Artifacts, and run-summary UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenWorkspacesGitUITests",
+      "reason": "Extended Workspaces and Git review UI walk deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAccessoryAppearsOnlyWhileRunning",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAccessoryWithSeveralRunningChatsOpensASheet",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAChatNamesItsMachineWithSeveralMachines",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAChatWithoutAWorkspaceCanBeDeletedFromTheInbox",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAllThreeTabsExistInEveryScenario",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testALongChatOpensOnItsLatestWords",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAMachineOpensFromSettingsAndBackRetracesTheWay",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAMessageShowsItsTimeAndCopyOnlyOnTap",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAnApprovalThatArrivesWhileTypingInAChatPutsTheKeyboardAway",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAnApprovalThatArrivesWhileTypingPutsTheKeyboardAway",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAnApprovalUnderASheetLeavesTheSheetsKeyboardUp",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAnEdgeSwipeOpensTheDrawerOnlyAtATabsRoot",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAnOpenChatSurvivesAResize",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAPinnedBotOpensFromTheDrawerUntilItIsUnpinned",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAPushedChatHidesTheTabBarUntilItIsLeft",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAPushedRouteHidesTheTabBarAndBackReturnsIt",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testARowsLeadingSwipeAndATapAtItsEdgeStillReachTheRow",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAShortChatStaysAtTheTop",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAskingAboutAMessageBringsTheKeyboardUp",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testATapOutsideHomesComposerPutsTheKeyboardAway",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testBotsTabDoesNotExplainAnythingWhenBotsAreAvailable",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testBotsTabStaysSelectableWhenBotsAreUnavailable",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testCaptureMachineChromeScreens",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testCaptureRunningAccessoryAndCatchUp",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testCaptureSearchScreens",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testCaptureTabDestinations",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testCaptureTabShellScreens",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testCaptureTheAccessibilityPass",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testCatchUpWalksEveryMachineThenFinishes",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testCompactWidthUsesTabs",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testDraftTextSurvivesNext",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testDraggingTheResultsPutsTheKeyboardAwayAndKeepsTheQuery",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testEveryMainScreenPassesTheAudit",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testEveryOldHomeDestinationIsReachable",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testHomeAmbientBackgroundShowsItsPhase",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testHomeComposerChoosesWhereTheChatRuns",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testHomeExplainsEmptyOfflineAndLoading",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testHomeGreetsShowsBotsDigestAndComposer",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testHomeSendEmptiesTheFieldAndGivesTheWordsBackIfNoChatStarts",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testHomeSendStartsAChat",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testInboxShowsNeedsYouUpdatesEarlierInOrder",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testIPadUsesASidebar",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testLoadEarlierKeepsTheReaderOnTheMessageTheyWereReading",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testNextAsksBeforeLeavingAttachmentsBehind",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testNextShowsOnlyDuringCatchUp",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testOneMachineHasNoStrip",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testOnlyTheDrawerHasASearchField",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testOpeningTheDrawerSlidesHomeAsideAndTheSliceClosesIt",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testPairAMachineOpensFromPushedSettings",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testRightToLeftHomeSlidesTheOtherWayForTheDrawer",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testRowMenusMatchTheirSwipes",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testRunOnListsEveryComputerAndAPickHolds",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testSearchFindsAChatAndABotConversationAndOpensTheChat",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testSearchFindsChatsOnAMachineThatIsNotSelected",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testSearchNamesTheMachinesItCouldNotSearch",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testSearchSaysItCoversLoadedChatsWhenNothingMatches",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testSearchShowsTheNameThisPhoneGaveTheMachine",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testShowAllChatsPutsTheChatListOnScreen",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testSidewaysHomeMovesClearOfTheWholeDrawer",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheChatsFilterSwitchesToTheInboxAndTheTabKeepsIt",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheClosedDuosSideRailAndTheDockShareTheScreen",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheDockStaysInReachWhileTheListScrollsUnderIt",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheDockStepsAsideForTheKeyboard",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheDrawerInARegularWidthLeavesAWayBackToTheOtherTabs",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheEmptyStatesScrollClearOfTheField",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheFootersOwnCopyAndReadAloudLeaveItShown",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheInboxSaysWhileItsMachineConnects",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheKeyboardGoesAwayInABotChatAndKeepsTheDraft",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheKeyboardGoesAwayInAChatAndKeepsTheDraft",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheLastRowScrollsClearOfTheDock",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheMachinePageCountsItsOpenChats",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheMenuButtonOpensTheDrawerAndItsPages",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheRecoveryBannerSitsAboveTheTabsAndOpensMachines",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheScopesNarrowSearchToChatsOrBots",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheSearchKeyPutsTheKeyboardAwayAndKeepsTheQuery",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheStatusItemCountsMachinesAndOpensThem",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheStripNarrowsTheInboxToOneMachine",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testUnpairedShellFirstRunWalksDesktopCheckDownloadLinksAndAddComputer",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testWorkspacesComposeStartsOnAHiddenMachineItIsFilteredTo",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testWorkspacesComposeStartsOnThePickerAtTheFilteredMachine",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     }
   ]
 }

@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { colorContrastRatio, getPresetVariant, resolveThemeTokens } from "../../renderer/shared/appearance";
-import { chooseFolderlessWorkspace, expect, expectSquircleButtons, finishLmStudioOnboarding, test, type AidenE2e } from "./fixtures";
+import { chooseFolderlessWorkspace, composerPrimaryButton, expect, expectSquircleButtons, finishLmStudioOnboarding, test, type AidenE2e } from "./fixtures";
 
 const PASTED_IMAGE_NAME = "Pasted image.png";
 const PRIMARY_MODIFIER = process.platform === "darwin" ? "Meta" : "Control";
@@ -33,12 +35,18 @@ test("chat shell keeps local interactions isolated and keyboard-accessible", asy
   const modelPicker = page.getByRole("button", { name: /^Selected model:/u });
   await modelPicker.focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("tablist", { name: "Model picker view" })).toBeVisible();
-  await page.getByRole("tab", { name: "List" }).click();
+  // The popover opens on the Agent Slider, focused on its thumb.
+  const agentSlider = page.getByRole("slider", { name: "Agent Slider" });
+  await expect(agentSlider).toBeFocused();
+  await page.getByRole("button", { name: /^Other models…/u }).click();
   const modelFilter = page.getByRole("combobox", { name: "Chat model" });
   await expect(modelFilter).toBeFocused();
+  // Escape steps back from the list to the slider, then closes the popover.
   await page.keyboard.press("Escape");
   await expect(modelFilter).toBeHidden();
+  await expect(agentSlider).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(agentSlider).toBeHidden();
   await expect(modelPicker).toBeFocused();
 
   await composer.fill("/");
@@ -117,9 +125,8 @@ test("chat shell keeps local interactions isolated and keyboard-accessible", asy
     BrowserWindow.getAllWindows()[0].setSize(1280, 800);
   });
 
-  const terminal = page.getByRole("button", { name: "Show terminal" });
-  await expect(terminal).toBeDisabled();
-  await expect(terminal).toHaveAttribute("aria-pressed", "false");
+  // Without a folder the header leaves Terminal out; the New tab above still lists it with the reason.
+  await expect(page.getByRole("button", { name: "Show terminal" })).toHaveCount(0);
 
   // A workspace that follows Settings → Approvals shows no approvals chip;
   // the chip's own interactions are covered "with a workspace" below.
@@ -615,6 +622,9 @@ test.describe("with a workspace", () => {
     const useSettings = options.getByRole("radio", { name: /^Approvals: Use Settings \(/u });
     const ask = options.getByRole("radio", { name: "Approvals: Ask", exact: true });
     const neverAsk = options.getByRole("radio", { name: "Approvals: Never ask", exact: true });
+    const neverAskHelp = "Runs commands, changes files and uses Computer Use without asking. Your block rules and hooks apply.";
+    await expect(neverAsk.getByText(neverAskHelp)).toBeVisible();
+    await expect(neverAsk).toHaveAccessibleDescription(neverAskHelp);
     await expect(permission).toHaveAttribute("aria-expanded", "true");
     await expect(permission).not.toHaveAttribute("aria-haspopup");
     await expect(options).toHaveAttribute("id", await permission.getAttribute("aria-controls") as string);
@@ -665,7 +675,7 @@ test.describe("with a workspace", () => {
       permission,
       page.getByRole("button", { name: /^Selected model: /u }),
       page.getByRole("button", { name: "Start voice input" }),
-      page.getByRole("button", { name: /^(Send|Queue) message$/u }),
+      composerPrimaryButton(page),
     ];
     for (const width of [900, 600, 520, 420]) {
       await composer.evaluate((element, px) => {
@@ -909,15 +919,18 @@ test("holding Command reveals chat shortcuts and typing outside a field lands in
   const modelPicker = page.getByRole("button", { name: /^Selected model:/u });
   await modelPicker.focus();
   await page.keyboard.press("Space");
-  await expect(page.getByRole("tablist", { name: "Model picker view" })).toBeVisible();
-  await page.getByRole("tab", { name: "List" }).click();
+  const agentSlider = page.getByRole("slider", { name: "Agent Slider" });
+  await expect(agentSlider).toBeFocused();
+  // Typing on the slider opens the model list with the key already in its filter.
+  await page.keyboard.type("zz");
   const modelFilter = page.getByRole("combobox", { name: "Chat model" });
   await expect(modelFilter).toBeFocused();
-  await page.keyboard.type("zz");
   await expect(modelFilter).toHaveValue("zz");
   await expect(composer).toHaveValue("hi there");
   await page.keyboard.press("Escape");
   await expect(modelFilter).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(agentSlider).toBeHidden();
 
   // Disclosure summaries (activity feed, subagent detail) toggle on Space too.
   await page.evaluate(() => {
@@ -932,6 +945,54 @@ test("holding Command reveals chat shortcuts and typing outside a field lands in
   await page.keyboard.press("Space");
   await expect(disclosure).toHaveAttribute("open", "");
   await expect(composer).toHaveValue("hi there");
+});
+
+test("an Agent Slider stop sets the model the next message runs on", async ({ aiden }) => {
+  const { page, lmStudio } = aiden;
+  await finishLmStudioOnboarding(page);
+  type Ipc = { invoke<T>(channel: string, ...args: unknown[]): Promise<T> };
+  // A second ready model to put on a stop.
+  await page.evaluate(async () => {
+    const ipc = (window as unknown as { aidenAPI: { ipc: Ipc } }).aidenAPI.ipc;
+    const providers = await ipc.invoke<{ id: string; models: string[] }[]>("providers:list");
+    const lmStudioProvider = providers.find((provider) => provider.id === "custom:lmstudio")!;
+    await ipc.invoke("providers:save", {
+      ...lmStudioProvider,
+      models: [...lmStudioProvider.models, "aiden-e2e-second"],
+    });
+  });
+  // The composer read the providers before the save; read them again.
+  await page.reload();
+  await expect(page.locator("textarea")).toBeVisible();
+
+  // Onboarding seeded Fast / Balanced / Smart around the connected model.
+  const modelPicker = page.getByRole("button", { name: /^Selected model:/u });
+  await expect(modelPicker).toHaveAttribute("aria-label", /, Balanced on the Agent Slider\. Choose a model\.$/u);
+  await modelPicker.click();
+  const agentSlider = page.getByRole("slider", { name: "Agent Slider" });
+  await expect(agentSlider).toHaveAttribute("aria-valuenow", "2");
+
+  // Smart has no model yet: choosing it asks for one instead of moving the chat.
+  await page.locator('[data-agent-slider-stop="2"]').click();
+  await expect(page.getByRole("heading", { name: "Choose a model for Smart" })).toBeVisible();
+  await page
+    .getByRole("listbox", { name: "Suggestions" })
+    .getByRole("option")
+    .filter({ hasText: /second/iu })
+    .first()
+    .click();
+  await expect(modelPicker).toHaveAttribute("aria-label", /Smart on the Agent Slider/u);
+
+  const prompt = "Agent Slider test: which model answers this?";
+  const reply = lmStudio.enqueueToolScenario!({ prompt, calls: [], finalText: "The Smart stop's model." });
+  await page.locator("textarea").first().fill(prompt);
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect.poll(() => reply.completed).toBe(true);
+  const completion = lmStudio.requests
+    .filter((request) => request.method === "POST" && request.url === "/v1/chat/completions")
+    .pop();
+  expect((completion?.body as { model?: string } | null)?.model).toBe("aiden-e2e-second");
+  await expect(modelPicker).toHaveAttribute("aria-label", /Smart on the Agent Slider/u);
 });
 
 test("sent user prompts can be selected with the pointer", async ({ aiden }) => {
@@ -1070,6 +1131,78 @@ test("F6 moves between areas, arrows move through the chat list, and Command+F f
   await page.keyboard.press("Escape");
   await expect(find).toBeHidden();
   await expect(message).toBeFocused();
+});
+
+test("the chat list searches by typing, selects a run with Shift+arrows and deletes it from the bulk bar", async ({ aiden }) => {
+  const { app, page } = aiden;
+  await finishLmStudioOnboarding(page);
+  const workspaceId = await page.evaluate(() => localStorage.getItem("aiden-agent.workspaceId"));
+  expect(workspaceId).toBeTruthy();
+  await app.evaluate(({ ipcMain }, workspaceId) => {
+    const chats = ["Kilo plan", "Lima notes", "Mike draft", "Nova review"].map((title, index) => ({
+      id: `collection-chat-${index}`,
+      workspaceId,
+      title,
+      createdAt: 1_800_000_000_000 - index * 60_000,
+      updatedAt: 1_800_000_000_000 - index * 60_000,
+      messages: [{ id: `collection-message-${index}`, role: "user", content: `Opened ${title}`, createdAt: 1_800_000_000_000 }],
+    }));
+    ipcMain.removeHandler("chats:list");
+    ipcMain.handle("chats:list", () => chats);
+    ipcMain.removeHandler("chats:get");
+    ipcMain.handle("chats:get", (_event, id) => ({
+      chat: chats.find((chat) => chat.id === id) ?? null,
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    }));
+    ipcMain.removeHandler("chats:remove");
+    ipcMain.handle("chats:remove", (_event, id) => {
+      const index = chats.findIndex((chat) => chat.id === id);
+      if (index >= 0) chats.splice(index, 1);
+    });
+  }, workspaceId);
+  await page.reload();
+  const message = page.locator("textarea");
+  await expect(message).toBeVisible();
+  await message.focus();
+  await page.keyboard.press(`${PRIMARY_MODIFIER}+1`);
+  await expect(page.getByText("Opened Kilo plan", { exact: true })).toBeVisible();
+
+  // From the message box to the conversation, then the sidebar's open chat.
+  await message.focus();
+  await page.keyboard.press("Shift+F6");
+  await page.keyboard.press("Shift+F6");
+  const focusedRow = page.locator("aside button[data-roving-item]:focus");
+  await expect(focusedRow).toHaveText(/Kilo plan/u);
+
+  // Typing a title's first letter moves to it instead of the message box.
+  await page.keyboard.press("m");
+  await expect(focusedRow).toHaveText(/Mike draft/u);
+  await expect(message).toHaveValue("");
+
+  // ⇧↓ selects from the focused chat; two or more show the bar, Esc clears it.
+  const bar = page.getByRole("group", { name: "Selected chats" });
+  await page.keyboard.press("Shift+ArrowDown");
+  await expect(focusedRow).toHaveText(/Nova review/u);
+  await expect(bar.getByRole("status")).toHaveText("2 selected");
+  await page.keyboard.press("Escape");
+  await expect(bar).toBeHidden();
+  await page.keyboard.press("Shift+ArrowUp");
+  await expect(bar.getByRole("status")).toHaveText("2 selected");
+  await expect(page.locator("aside [data-in-selection='true']")).toHaveText([/Mike draft/u, /Nova review/u]);
+
+  await bar.getByRole("button", { name: "Delete" }).click();
+  const confirm = page.getByRole("alertdialog", { name: "Delete 2 chats?" });
+  await expect(confirm).toContainText("Mike draft");
+  await expect(confirm).toContainText("Nova review");
+  await confirm.getByRole("button", { name: "Delete" }).click();
+  await expect(confirm).toBeHidden();
+  await expect(page.locator("aside button[data-roving-item]", { hasText: "Mike draft" })).toHaveCount(0);
+  await expect(page.locator("aside button[data-roving-item]", { hasText: "Nova review" })).toHaveCount(0);
+  await expect(bar).toBeHidden();
+  // The deleted run was last, so focus lands on the chat before it.
+  await expect(focusedRow).toHaveText(/Lima notes/u);
 });
 
 test("saved focus-navigation shortcuts take priority and disabling restores the built-in key", async ({ aiden }) => {
@@ -1247,12 +1380,9 @@ test("command palette selects each chat with identical labels independently", as
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toHaveText(/Zebra orchard renamed/u);
   await expect(rows.first()).toHaveAttribute("aria-selected", "true");
+  // Chats match on title only: a date string finds nothing.
   await search.fill(await page.evaluate((time) => new Date(time).toLocaleString(), updatedAt));
-  await expect(rows).toHaveCount(1);
-  await expect(rows.first()).toHaveText(/Zebra orchard renamed/u);
-  await search.fill(await page.evaluate(() => new Date(1_800_000_000_000).toLocaleString()));
-  await expect(rows).toHaveCount(1);
-  await expect(rows.first()).toHaveText(/Repeated palette title/u);
+  await expect(rows).toHaveCount(0);
   await search.fill("palette-chat");
   await expect(rows).toHaveCount(0);
   await search.fill("Zebra orchard renamed");
@@ -1783,4 +1913,103 @@ test("a long prompt wraps inside its column, folds behind a chevron, and copies 
   expect(copyBox.y - bubbleBox.y).toBeLessThanOrEqual(12);
   await copy.click();
   await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toBe(prompt);
+});
+
+// A fresh install starts in No workspace; mentions need a workspace folder.
+test.describe("mentions in a workspace", () => {
+  test.use({ workspaceSeed: true });
+
+  test("@ in the composer picks a workspace file into one chip that Backspace removes whole", async ({ aiden }) => {
+    const { page } = aiden;
+    await writeFile(path.join(aiden.workspaceDir, "mention-target.md"), "# Notes\n");
+    await finishLmStudioOnboarding(page);
+    const composer = page.locator("textarea");
+    const files = page.getByRole("listbox", { name: "Workspace files" });
+
+    await composer.fill("see @mention-ta");
+    await expect(files.getByRole("option", { name: /^mention-target\.md/u })).toBeVisible();
+    await composer.press("Escape");
+    await expect(files).toBeHidden();
+    await expect(composer).toHaveValue("see @mention-ta");
+
+    await composer.fill("");
+    await composer.fill("see @mention-ta");
+    await expect(files.getByRole("option", { name: /^mention-target\.md/u })).toHaveAttribute("aria-selected", "true");
+    await composer.press("Enter");
+    await expect(files).toBeHidden();
+    await expect(composer).toHaveValue("see ");
+    await expect(composer).toBeFocused();
+    const chips = page.getByRole("list", { name: "Mentioned files" });
+    await expect(chips.getByRole("listitem")).toHaveText(["@mention-target.md"]);
+
+    await composer.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(0, 0));
+    await composer.press("Backspace");
+    await expect(chips).toHaveCount(0);
+    await expect(composer).toHaveValue("see ");
+  });
+});
+
+test("↑ in an empty composer shows message history with each previous reply and recalls prompts", async ({ aiden }) => {
+  const { app, page } = aiden;
+  await finishLmStudioOnboarding(page);
+  const workspaceId = await page.evaluate(() => localStorage.getItem("aiden-agent.workspaceId"));
+  expect(workspaceId).toBeTruthy();
+  await app.evaluate(({ ipcMain }, workspaceId) => {
+    const seededChat = {
+      id: "history-chat-1",
+      workspaceId,
+      title: "History demo",
+      createdAt: 1_800_000_000_000,
+      updatedAt: 1_800_000_120_000,
+      messages: [
+        { id: "h-u1", role: "user", content: "Plan the release", createdAt: 1_800_000_000_000 },
+        { id: "h-a1", role: "assistant", content: "First reply with milestones.", createdAt: 1_800_000_010_000 },
+        { id: "h-u2", role: "user", content: "Make it shorter", createdAt: 1_800_000_060_000 },
+        { id: "h-a2", role: "assistant", content: "Compact two-step release summary.", createdAt: 1_800_000_070_000 },
+      ],
+    };
+    ipcMain.removeHandler("chats:list");
+    ipcMain.handle("chats:list", () => [seededChat]);
+    ipcMain.removeHandler("chats:get");
+    ipcMain.handle("chats:get", (_event, id) => ({
+      chat: id === seededChat.id ? seededChat : null,
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    }));
+  }, workspaceId);
+  await page.reload();
+  const composer = page.locator("textarea");
+  await expect(composer).toBeVisible();
+  await expect(page.getByRole("complementary").getByRole("button", { name: "History demo", exact: true })).toBeVisible();
+  await composer.focus();
+  await page.keyboard.press(`${PRIMARY_MODIFIER}+1`);
+  await expect(page.getByText("Compact two-step release summary.")).toBeVisible();
+
+  await composer.focus();
+  await composer.press("ArrowUp");
+  const history = page.getByRole("listbox", { name: "Message history" });
+  const replyPreview = page.locator("[data-composer-history-reply]");
+  await expect(history).toBeVisible();
+  await expect(composer).toHaveValue("Make it shorter");
+  await expect(replyPreview).toContainText("Previous reply");
+  await expect(replyPreview).toContainText("Compact two-step release summary.");
+
+  // Stepping up moves to the older prompt and updates the paired reply preview.
+  await composer.press("ArrowUp");
+  await expect(composer).toHaveValue("Plan the release");
+  await expect(replyPreview).toContainText("First reply with milestones.");
+
+  // Escape closes history and restores the empty composer.
+  await composer.press("Escape");
+  await expect(history).toBeHidden();
+  await expect(composer).toHaveValue("");
+
+  // Reopen, step to the older prompt, and press Enter to keep it in the composer without sending.
+  await composer.press("ArrowUp");
+  await composer.press("ArrowUp");
+  await composer.press("Enter");
+  await expect(history).toBeHidden();
+  await expect(composer).toHaveValue("Plan the release");
+  await expect(composer).toBeFocused();
 });

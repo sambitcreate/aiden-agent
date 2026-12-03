@@ -16,6 +16,8 @@ final class AidenRemoteClientTests: XCTestCase {
     override func tearDown() {
         AidenRemoteMockURLProtocol.handler = nil
         AidenRemoteMockURLProtocol.hold = nil
+        // Ends this test's epoch, which fails any request it left held.
+        AidenRemoteMockURLProtocol.epoch = UUID().uuidString
         super.tearDown()
     }
 
@@ -1376,6 +1378,427 @@ final class AidenRemoteClientTests: XCTestCase {
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenBackgroundJobs.self, from: twice))
     }
 
+    /// Revision 64: a missing-folder refusal says why and whether the chat can
+    /// continue elsewhere. Older Macs send no details, and a reason this build
+    /// doesn't know reads as nil instead of failing the whole error.
+    func testMissingFolderRefusalDetailsDecodeAndOnlyAnOfferedRefusalCanContinue() throws {
+        func decode(_ data: Data) throws -> (AidenRemoteErrorEnvelope.Body, AidenContinueInNewChatRefusal?) {
+            let body = try AidenRemoteJSONDecoder.decode(AidenRemoteErrorEnvelope.self, from: data).error
+            return (body, AidenContinueInNewChatRefusal(error: AidenRemoteClientError.server(statusCode: 409, body: body)))
+        }
+        let refusedData = try botFixtureData(at: ["continueInNewChat", "refused"])
+        let (refused, offer) = try decode(refusedData)
+        XCTAssertEqual(refused.code.rawValue, "workspace_unavailable")
+        XCTAssertEqual(refused.details?.reason, .folderMissing)
+        XCTAssertEqual(refused.details?.canContinueInNewChat, true)
+        XCTAssertEqual(offer?.reason, .folderMissing)
+        XCTAssertTrue(offer?.message.contains("folder is missing on your computer") == true, "the host's own sentence")
+
+        let (plain, plainOffer) = try decode(botFixtureData(at: ["continueInNewChat", "plainRefusal"]))
+        XCTAssertNil(plain.details)
+        XCTAssertNil(plainOffer, "an older Mac never offers the action")
+
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: refusedData) as? [String: Any])
+        var error = try XCTUnwrap(raw["error"] as? [String: Any])
+        error["details"] = ["reason": "drive_unplugged", "canContinueInNewChat": true]
+        raw["error"] = error
+        let (unknown, unknownOffer) = try decode(JSONSerialization.data(withJSONObject: raw))
+        XCTAssertEqual(unknown.details?.canContinueInNewChat, true)
+        XCTAssertNil(unknown.details?.reason)
+        XCTAssertNotNil(unknownOffer)
+
+        error["details"] = ["reason": "worktree_missing", "canContinueInNewChat": false]
+        raw["error"] = error
+        let (declined, declinedOffer) = try decode(JSONSerialization.data(withJSONObject: raw))
+        XCTAssertEqual(declined.details?.reason, .worktreeMissing)
+        XCTAssertNil(declinedOffer, "a chat the Mac cannot continue is not offered")
+    }
+
+    /// Revision 64: the capability is an opt-in asked for alone, because older
+    /// phones refuse detail keys they don't know.
+    func testContinueInNewChatIsAnOptInNegotiatedAlone() async throws {
+        let section = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: botFixtureData(at: ["continueInNewChat"])) as? [String: Any]
+        )
+        let capability = try XCTUnwrap(section["capability"] as? String)
+        XCTAssertEqual(AidenRemoteCapability(rawValue: capability), .chatContinueInNewChat)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.chatContinueInNewChat))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.chatContinueInNewChat))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.chatContinueInNewChat]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], [capability])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["chat:read","chat:write","chat:continue-in-new-chat"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.chatContinueInNewChat])
+        XCTAssertTrue(grants.contains(.chatContinueInNewChat))
+    }
+
+    /// Revision 70: the Agent Slider is an opt-in asked for alone, because a Mac
+    /// saves a sent selection only for a phone that holds it.
+    func testAgentSliderIsAnOptInNegotiatedAlone() async throws {
+        let section = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: botFixtureData(at: ["agentSlider"])) as? [String: Any]
+        )
+        let capability = try XCTUnwrap(section["capability"] as? String)
+        XCTAssertEqual(AidenRemoteCapability(rawValue: capability), .chatAgentSlider)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.chatAgentSlider))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.chatAgentSlider))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.chatAgentSlider]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], [capability])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["chat:read","chat:write","chat:agent-slider"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.chatAgentSlider])
+        XCTAssertTrue(grants.contains(.chatAgentSlider))
+    }
+
+    // MARK: Revision 71, the phone direction batch
+
+    private func phoneDirectionObject(_ key: String) throws -> [String: Any] {
+        try XCTUnwrap(
+            JSONSerialization.jsonObject(with: botFixtureData(at: ["phoneDirection", key])) as? [String: Any]
+        )
+    }
+
+    private func decodeJSON<Value: Decodable>(_ type: Value.Type, _ object: Any) throws -> Value {
+        try AidenRemoteJSONDecoder.decode(type, from: JSONSerialization.data(withJSONObject: object))
+    }
+
+    /// `bot:last-active` and `bot:memory-text` are opt-ins a Mac before
+    /// revision 71 refuses by name, so each is asked for alone.
+    func testPhoneDirectionOptInsAreNegotiatedAlone() async throws {
+        let names = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: botFixtureData(at: ["phoneDirection", "capabilities"])) as? [String]
+        )
+        XCTAssertEqual(names.map(AidenRemoteCapability.init(rawValue:)), [.botLastActive, .botMemoryText])
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        for capability in [AidenRemoteCapability.botLastActive, .botMemoryText] {
+            XCTAssertFalse(AidenRemoteCapability.v1Known.contains(capability))
+            XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(capability))
+            XCTAssertTrue(askedForAlone.contains([capability]), capability.rawValue)
+            AidenRemoteMockURLProtocol.handler = { request in
+                XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+                XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], [capability.rawValue])
+                return Self.response(
+                    for: request,
+                    status: 200,
+                    json: #"{"capabilities":["bot:read","\#(capability.rawValue)"]}"#
+                )
+            }
+            let grants = try await makeClient().updateDeviceCapabilities(accepts: [capability])
+            XCTAssertTrue(grants.contains(capability))
+        }
+    }
+
+    func testServerNamesItsHostAndAnUnreadableHostNeverFailsTheRead() throws {
+        let server: AidenServer = try botFixtureValue(at: ["server"])
+        XCTAssertEqual(server.host, AidenServerHost(platform: .darwin, kind: .desktop))
+        XCTAssertEqual(server.host?.isMac, true)
+        XCTAssertEqual(server.host?.isHeadlessServer, false)
+
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: botFixtureData(at: ["server"])) as? [String: Any])
+        raw["host"] = ["platform": "linux", "kind": "server"]
+        XCTAssertEqual(try decodeJSON(AidenServer.self, raw).host, AidenServerHost(platform: .linux, kind: .server))
+        raw["host"] = ["platform": "freebsd", "kind": "server"]
+        XCTAssertEqual(try decodeJSON(AidenServer.self, raw).host?.platform, .other)
+        raw["host"] = ["platform": "darwin", "kind": "toaster"]
+        XCTAssertNil(try decodeJSON(AidenServer.self, raw).host)
+        raw["host"] = "darwin"
+        XCTAssertNil(try decodeJSON(AidenServer.self, raw).host)
+        raw["host"] = nil
+        let older = try decodeJSON(AidenServer.self, raw)
+        XCTAssertNil(older.host)
+        XCTAssertEqual(older.instanceId, server.instanceId)
+    }
+
+    func testBotSummaryCarriesRecencyOnlyWhenTheMacSendsIt() throws {
+        let raw = try phoneDirectionObject("botSummary")
+        let summary = try decodeJSON(AidenBotSummary.self, raw)
+        XCTAssertEqual(summary.lastActiveAt, try Self.remoteDate("2026-08-18T18:44:00.000Z"))
+        XCTAssertEqual(summary.lastTurnEnd, .failed)
+
+        var stopped = raw
+        stopped["lastTurnEnd"] = "stopped"
+        XCTAssertEqual(try decodeJSON(AidenBotSummary.self, stopped).lastTurnEnd, .stopped)
+        // An ending a later Mac adds reads as no ending, not as a broken list.
+        var newer = raw
+        newer["lastTurnEnd"] = "timed_out"
+        let newerSummary = try decodeJSON(AidenBotSummary.self, newer)
+        XCTAssertNil(newerSummary.lastTurnEnd)
+        XCTAssertTrue(newerSummary.lastTurnEndedUncleanly, "an unknown ending is still not a clean finish")
+
+        var plain = raw
+        plain["lastActiveAt"] = nil
+        plain["lastTurnEnd"] = nil
+        let older = try decodeJSON(AidenBotSummary.self, plain)
+        XCTAssertNil(older.lastActiveAt)
+        XCTAssertNil(older.lastTurnEnd)
+        XCTAssertFalse(older.lastTurnEndedUncleanly)
+
+        var malformed = raw
+        malformed["lastActiveAt"] = "yesterday"
+        XCTAssertThrowsError(try decodeJSON(AidenBotSummary.self, malformed))
+    }
+
+    func testMemoryUpdateCarriesTheSavedText() throws {
+        let entry = try decodeJSON(AidenBotSessionEntry.self, phoneDirectionObject("memoryUpdate"))
+        guard case let .memoryUpdate(id, createdAt, text) = entry else {
+            return XCTFail("Expected a memory update, got \(entry).")
+        }
+        XCTAssertEqual(id, "entry_20")
+        XCTAssertEqual(createdAt?.rawValue, "2026-08-19T15:02:00.000Z")
+        XCTAssertEqual(text, "Prefers the weekly digest on Monday mornings.")
+        // The text survives the session cache's round trip.
+        let cached = try AidenRemoteJSONDecoder.decode(AidenBotSessionEntry.self, from: JSONEncoder().encode(entry))
+        XCTAssertEqual(cached, entry)
+    }
+
+    func testKeepAwakeReadsAndSetsWithTheSwitchsRevision() async throws {
+        let status = try decodeJSON(AidenKeepAwakeStatus.self, phoneDirectionObject("keepAwake"))
+        XCTAssertEqual(status, AidenKeepAwakeStatus(revision: "keep_awake_revision_2", supported: true, enabled: true, active: false))
+        let unsupported = try decodeJSON(AidenKeepAwakeStatus.self, phoneDirectionObject("keepAwakeUnsupported"))
+        XCTAssertFalse(unsupported.supported)
+        XCTAssertFalse(unsupported.enabled)
+        XCTAssertNil(unsupported.active)
+        var impossible = try phoneDirectionObject("keepAwakeUnsupported")
+        impossible["enabled"] = true
+        XCTAssertThrowsError(try decodeJSON(AidenKeepAwakeStatus.self, impossible))
+
+        let expectedBody = try phoneDirectionObject("keepAwakeUpdate") as NSDictionary
+        let answer = String(decoding: try botFixtureData(at: ["phoneDirection", "keepAwakeUnsupported"]), as: UTF8.self)
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/server/keep-awake")
+            if request.httpMethod == "GET" {
+                XCTAssertNil(request.value(forHTTPHeaderField: "If-Match"))
+            } else {
+                XCTAssertEqual(request.httpMethod, "PATCH")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "If-Match"), "keep_awake_revision_2")
+                XCTAssertEqual(try Self.jsonBody(request) as NSDictionary, expectedBody)
+            }
+            return Self.response(for: request, status: 200, json: answer)
+        }
+        let client = makeClient()
+        let read = try await client.keepAwake()
+        XCTAssertFalse(read.supported)
+        _ = try await client.updateKeepAwake(revision: status.revision, enabled: false)
+        do {
+            _ = try await client.updateKeepAwake(revision: "", enabled: true)
+            XCTFail("An empty revision must not be sent.")
+        } catch {
+            guard case .invalidResponse? = error as? AidenRemoteClientError else { return XCTFail("Unexpected \(error)") }
+        }
+    }
+
+    func testBotSpendingListsEachBotThatSpentThisPeriod() async throws {
+        let raw = try phoneDirectionObject("botSpending")
+        let list = try decodeJSON(AidenBotSpendingList.self, raw)
+        XCTAssertEqual(list.periodStart, try Self.remoteDate("2026-10-15T00:00:00.000Z"))
+        XCTAssertEqual(list.bots.map(\.botId), ["bot_fixture_01", "bot_fixture_02"])
+        let capped = try XCTUnwrap(list.row(forBot: "bot_fixture_01"))
+        XCTAssertEqual(capped.spentUsd, 20.4, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(capped.limitUsd), 20, accuracy: 0.0001)
+        XCTAssertEqual(capped.periodEnd, try Self.remoteDate("2026-11-15T00:00:00.000Z"))
+        XCTAssertNil(try XCTUnwrap(list.row(forBot: "bot_fixture_02")).limitUsd)
+        XCTAssertNil(list.row(forBot: "bot_without_spend"))
+
+        let rows = try XCTUnwrap(raw["bots"] as? [[String: Any]])
+        func rejects(_ label: String, _ change: (inout [String: Any]) -> Void) {
+            var row = rows[0]
+            change(&row)
+            XCTAssertThrowsError(try decodeJSON(AidenBotSpendingList.self, ["bots": [row]]), label)
+        }
+        rejects("no spend") { $0["spentUsd"] = 0 }
+        rejects("negative spend") { $0["spentUsd"] = -1 }
+        rejects("limit left out") { $0["limitUsd"] = nil }
+        rejects("period ends first") { $0["periodEnd"] = "2026-10-01T00:00:00.000Z" }
+        XCTAssertThrowsError(try decodeJSON(AidenBotSpendingList.self, ["bots": [rows[0], rows[0]]]))
+        XCTAssertEqual(try decodeJSON(AidenBotSpendingList.self, ["bots": []]).bots, [])
+
+        let answer = String(decoding: try botFixtureData(at: ["phoneDirection", "botSpending"]), as: UTF8.self)
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.absoluteString, "https://aiden.test/api/aiden/v1/spending/bots?period=current")
+            XCTAssertEqual(request.httpMethod, "GET")
+            return Self.response(for: request, status: 200, json: answer)
+        }
+        let read = try await makeClient().botSpending()
+        XCTAssertEqual(read, list)
+    }
+
+    func testWorkspaceArtifactsListPagesAndOpenOneAsADocument() async throws {
+        let raw = try phoneDirectionObject("workspaceArtifacts")
+        let list = try decodeJSON(AidenWorkspaceArtifactList.self, raw)
+        XCTAssertEqual(list.artifacts.map(\.title), ["Release checklist", "Weekly metrics"])
+        XCTAssertEqual(list.artifacts.first?.kind, .page)
+        XCTAssertEqual(list.artifacts.first?.updatedAt, try Self.remoteDate("2026-08-19T14:00:00.000Z"))
+        XCTAssertFalse(list.truncated)
+
+        let pages = try XCTUnwrap(raw["artifacts"] as? [[String: Any]])
+        var board = pages[0]
+        board["kind"] = "board"
+        let newer = try decodeJSON(AidenWorkspaceArtifactList.self, ["artifacts": [board], "truncated": true])
+        XCTAssertEqual(newer.artifacts.first?.kind.rawValue, "board")
+        XCTAssertTrue(newer.truncated)
+        var pathLike = pages[0]
+        pathLike["id"] = "../notes"
+        XCTAssertThrowsError(try decodeJSON(AidenWorkspaceArtifactList.self, ["artifacts": [pathLike]]))
+        var longTitle = pages[0]
+        longTitle["title"] = String(repeating: "t", count: 119) + "é"
+        XCTAssertEqual(try decodeJSON(AidenWorkspaceArtifactList.self, ["artifacts": [longTitle]]).artifacts.first?.title.count, 120)
+        longTitle["title"] = String(repeating: "t", count: 121)
+        XCTAssertThrowsError(try decodeJSON(AidenWorkspaceArtifactList.self, ["artifacts": [longTitle]]))
+        XCTAssertThrowsError(try decodeJSON(AidenWorkspaceArtifactList.self, ["artifacts": [pages[0], pages[0]]]))
+
+        let answer = String(decoding: try botFixtureData(at: ["phoneDirection", "workspaceArtifacts"]), as: UTF8.self)
+        let html = "<!doctype html><title>Release checklist</title>"
+        AidenRemoteMockURLProtocol.handler = { request in
+            let components = try XCTUnwrap(URLComponents(url: request.url!, resolvingAgainstBaseURL: false))
+            if components.path.hasSuffix("/document") {
+                XCTAssertEqual(components.path, "/api/aiden/v1/workspaces/workspace-1/artifacts/artifact_fixture_02/document")
+                XCTAssertEqual(components.queryItems, [
+                    URLQueryItem(name: "scheme", value: "dark"),
+                    URLQueryItem(name: "theme", value: "aiden"),
+                ])
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "text/html")
+                return (
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/html; charset=utf-8"])!,
+                    Data(html.utf8)
+                )
+            }
+            XCTAssertEqual(components.path, "/api/aiden/v1/workspaces/workspace-1/artifacts")
+            return Self.response(for: request, status: 200, json: answer)
+        }
+        let client = makeClient()
+        let listed = try await client.workspaceArtifacts(workspaceId: "workspace-1")
+        XCTAssertEqual(listed, list)
+        let document = try await client.workspaceArtifactDocument(
+            workspaceId: "workspace-1",
+            artifactId: "artifact_fixture_02",
+            scheme: "dark",
+            theme: "aiden"
+        )
+        XCTAssertEqual(document, html)
+
+        // An id or appearance the route can't carry never leaves the phone.
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTFail("Unexpected request \(request.url?.absoluteString ?? "")")
+            return Self.response(for: request, status: 500, json: "{}")
+        }
+        for (artifactId, scheme) in [("a/b", "dark"), ("artifact_1", "sepia")] {
+            do {
+                _ = try await client.workspaceArtifactDocument(
+                    workspaceId: "workspace-1", artifactId: artifactId, scheme: scheme, theme: "aiden"
+                )
+                XCTFail("Expected \(artifactId) in \(scheme) to be refused.")
+            } catch {
+                guard case .invalidResponse? = error as? AidenRemoteClientError else { return XCTFail("Unexpected \(error)") }
+            }
+        }
+    }
+
+    func testUsageReadsTheCalendarMonth() async throws {
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.absoluteString, "https://aiden.test/api/aiden/v1/usage?range=month")
+            return Self.response(for: request, status: 500, json: #"{"error":{"code":"internal_error","message":"Stop here.","requestId":"request-1","retryable":false}}"#)
+        }
+        do {
+            _ = try await makeClient().usage(range: "month")
+            XCTFail("The stub answers 500.")
+        } catch let AidenRemoteClientError.server(statusCode, _) {
+            XCTAssertEqual(statusCode, 500)
+        }
+    }
+
+    /// Revision 65: `stream:snapshot-reasons` is negotiated solo so older phones
+    /// with closed snapshot decoders keep receiving the legacy 3-key payload.
+    func testStreamSnapshotReasonsIsAnOptInNegotiatedAlone() async throws {
+        let section = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: botFixtureData(at: ["streamRecovery"])) as? [String: Any]
+        )
+        let capability = try XCTUnwrap(section["capability"] as? String)
+        XCTAssertEqual(AidenRemoteCapability(rawValue: capability), .streamSnapshotReasons)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.streamSnapshotReasons))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.streamSnapshotReasons))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.streamSnapshotReasons]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], [capability])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["server:read","chat:read","stream:snapshot-reasons"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.streamSnapshotReasons])
+        XCTAssertTrue(grants.contains(.streamSnapshotReasons))
+    }
+
+    /// Revision 68: `bot:needs-you` is negotiated alone, because a Mac before
+    /// revision 68 refuses the name, and only its holders' Bot lists carry `needsYou`.
+    func testBotNeedsYouIsAnOptInNegotiatedAlone() async throws {
+        XCTAssertEqual(AidenRemoteCapability(rawValue: "bot:needs-you"), .botNeedsYou)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.botNeedsYou))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.botNeedsYou))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.botNeedsYou]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], ["bot:needs-you"])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["server:read","bot:read","bot:needs-you"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.botNeedsYou])
+        XCTAssertTrue(grants.contains(.botNeedsYou))
+    }
+
+    /// Revision 64: Continue in a new chat posts only the destination workspace
+    /// to the fork route, with the chat's revision and a key, and accepts only a
+    /// new chat in that workspace that records this chat as its source.
+    func testContinueInNewChatPostsTheWorkspaceToTheForkRouteAndChecksTheNewChat() async throws {
+        let encoded = try JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(AidenRemoteClient.ChatContinueInNewChatRequest(workspaceId: "workspace_fixture_02"))
+        ) as? NSDictionary
+        let expected = try JSONSerialization.jsonObject(with: botFixtureData(at: ["continueInNewChat", "request"])) as? NSDictionary
+        XCTAssertEqual(encoded, expected)
+
+        let created = try botFixtureData(at: ["continueInNewChat", "response"])
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: created) as? [String: Any])
+        var chat = try XCTUnwrap(raw["chat"] as? [String: Any])
+        chat["workspaceId"] = "workspace_fixture_01"
+        raw["chat"] = chat
+        let replies: [(Int, Data)] = [(201, created), (201, try JSONSerialization.data(withJSONObject: raw))]
+        let key = UUID()
+        var requests = 0
+        AidenRemoteMockURLProtocol.handler = { request in
+            defer { requests += 1 }
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/chats/chat_fixture_missing_folder_01/fork")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "If-Match"), "chat_revision_missing_1")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Idempotency-Key"), key.uuidString.lowercased())
+            XCTAssertEqual(try Self.jsonBody(request) as NSDictionary, ["continueIn": ["workspaceId": "workspace_fixture_02"]])
+            let (status, data) = replies[requests]
+            return Self.response(for: request, status: status, data: data)
+        }
+        let client = makeClient()
+        func continueChat() async throws -> AidenChatForkResult {
+            try await client.continueChatInNewChat(
+                chatId: "chat_fixture_missing_folder_01",
+                revision: "chat_revision_missing_1",
+                workspaceId: "workspace_fixture_02",
+                idempotencyKey: key
+            )
+        }
+        let result = try await continueChat()
+        XCTAssertEqual(result.chat.id, "chat_fixture_continue_01")
+        XCTAssertEqual(result.chat.workspaceId, "workspace_fixture_02")
+        XCTAssertEqual(result.chat.title, "Parser cleanup (fork)")
+        XCTAssertEqual(result.chat.messages.count, 2)
+        XCTAssertEqual(result.chat.forkedFrom?.chatId, "chat_fixture_missing_folder_01")
+        XCTAssertNil(result.prefill)
+        // A chat in any other workspace is not what the phone asked for.
+        await assertInvalidResponse { try await continueChat() }
+        XCTAssertEqual(requests, 2)
+    }
+
     /// Revision 53: New worktree posts the first message's text with the chat's
     /// revision and a key, and accepts only the still-empty chat it asked about.
     func testNewWorktreeMovesTheEmptyChatAndRefusesAnythingElse() async throws {
@@ -1884,7 +2307,23 @@ final class AidenRemoteClientTests: XCTestCase {
             key
         )
         XCTAssertTrue(aidenBotConversationCreateFailureIsAmbiguous(AidenRemoteClientError.invalidResponse))
-        XCTAssertFalse(aidenBotConversationCreateFailureIsAmbiguous(AidenRemoteClientError.unexpectedStatus(409)))
+        XCTAssertTrue(aidenBotConversationCreateFailureIsAmbiguous(AidenRemoteClientError.unexpectedStatus(409)))
+        let conflictBody = try AidenRemoteJSONDecoder.decode(
+            AidenRemoteErrorEnvelope.Body.self,
+            from: Data(#"{"code":"revision_conflict","message":"Changed.","requestId":"req_test_1","retryable":false}"#.utf8)
+        )
+        XCTAssertFalse(aidenBotConversationCreateFailureIsAmbiguous(AidenRemoteClientError.server(statusCode: 409, body: conflictBody)))
+        let inFlightBody = try AidenRemoteJSONDecoder.decode(
+            AidenRemoteErrorEnvelope.Body.self,
+            from: Data(#"{"code":"idempotency_in_flight","message":"In flight.","requestId":"req_test_2","retryable":true}"#.utf8)
+        )
+        XCTAssertTrue(aidenBotConversationCreateFailureIsAmbiguous(AidenRemoteClientError.server(statusCode: 409, body: inFlightBody)))
+        let internalErrorBody = try AidenRemoteJSONDecoder.decode(
+            AidenRemoteErrorEnvelope.Body.self,
+            from: Data(#"{"code":"internal_error","message":"This Bot request cannot be safely repeated.","requestId":"req_test_3","retryable":false}"#.utf8)
+        )
+        XCTAssertTrue(aidenBotConversationCreateFailureIsAmbiguous(AidenRemoteClientError.server(statusCode: 500, body: internalErrorBody)))
+        XCTAssertFalse(aidenBotConversationCreateFailureIsAmbiguous(AidenRemoteClientError.server(statusCode: 409, body: internalErrorBody)))
     }
 
     func testBotFileRoutesUseBoundedFilePayloadsAndValidateCanonicalResponses() async throws {
@@ -4457,6 +4896,33 @@ final class AidenRemoteClientTests: XCTestCase {
     }
 
     @MainActor
+    func testAComputerThatForgotThisDeviceAsksToPairAgainAndKeepsThePairing() async throws {
+        for (status, body, pairAgain) in [
+            (401, #"{"error":{"code":"authentication_required","message":"Pair this device.","requestId":"r","retryable":false}}"#, true),
+            (401, "not json", false),
+        ] {
+            let store = AidenInstallationStore(keychain: AidenRemoteMemoryKeychain())
+            _ = try store.savePairing(
+                makeExchange(instanceId: "forgot", deviceId: "device", credential: "credential"),
+                trust: makeSystemTrust(), name: "Studio Mac"
+            )
+            let session = makeSession()
+            AidenRemoteMockURLProtocol.handler = { request in Self.response(for: request, status: status, json: body) }
+            let coordinator = AidenRemoteCoordinator(installationStore: store, clientFactory: { installation, credential in
+                AidenRemoteClient(endpoint: installation.endpoint, credential: credential, session: session)
+            })
+
+            await coordinator.connectActiveInstallation()
+
+            let issue = try XCTUnwrap(coordinator.connectionIssue, body)
+            XCTAssertEqual(issue.pairAgain, pairAgain, body)
+            XCTAssertEqual(issue.canRetry, !pairAgain, "retrying a forgotten device can never succeed: \(body)")
+            XCTAssertEqual(issue.title, pairAgain ? "Pairing required" : "Computer unavailable", body)
+            XCTAssertEqual(store.installations.map(\.id), ["forgot"], "only a revoked credential forgets the pairing: \(body)")
+        }
+    }
+
+    @MainActor
     func testInstallationStoreKeepsCredentialsScopedAndSwitchesWithoutLeakage() throws {
         let keychain = AidenRemoteMemoryKeychain()
         let store = AidenInstallationStore(keychain: keychain)
@@ -5164,6 +5630,75 @@ final class AidenRemoteClientTests: XCTestCase {
             XCTAssertEqual(installation.deviceCapabilities.contains(.tasksRead), outcome == "success", outcome)
             XCTAssertEqual(installation.deviceCapabilities.contains(.agentsRead), outcome == "success", outcome)
             XCTAssertTrue(Set(installation.deviceCapabilities).isSubset(of: Set(installation.serverCapabilities ?? [])), outcome)
+        }
+    }
+
+    /// A `/server` answer for another instance after a grant call stops the
+    /// connection, as the first check does: it goes offline, keeps the pairing,
+    /// saves none of the grants and asks for nothing more.
+    @MainActor
+    func testAForeignServerAnswerAfterAGrantCallTakesTheConnectionOffline() async throws {
+        // After the progress batch, and after a grant asked for alone.
+        for afterProgressBatch in [true, false] {
+            let keychain = AidenRemoteMemoryKeychain()
+            let store = AidenInstallationStore(keychain: keychain)
+            _ = try store.savePairing(
+                makeExchange(instanceId: "instance-own", deviceId: "device-own", credential: "credential-own"),
+                trust: makeSystemTrust(),
+                name: "Own Mac"
+            )
+            let session = makeSession()
+            var serverRequests = 0
+            var accepts: [[String]] = []
+            AidenRemoteMockURLProtocol.handler = { request in
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/api/aiden/v1/server"):
+                    serverRequests += 1
+                    let serverObject: [String: Any] = [
+                        "protocolVersion": 1,
+                        "instanceId": serverRequests == 1 ? "instance-own" : "instance-other",
+                        "name": "Own Mac",
+                        "appVersion": "1.0.0",
+                        "capabilities": ["server:read", "workspace:read"],
+                        "serverCapabilities": ["server:read", "workspace:read", "tasks:read", "bot:handoffs"],
+                        "features": afterProgressBatch ? ["chat-tasks-v1"] : [],
+                        "connectionMode": "lan",
+                        "serverTime": "2026-09-14T12:00:00.000Z",
+                    ]
+                    return Self.response(for: request, status: 200, data: try JSONSerialization.data(withJSONObject: serverObject))
+                case ("GET", "/api/aiden/v1/workspaces"):
+                    return Self.response(for: request, status: 200, json: "{\"workspaces\":[]}")
+                case ("PATCH", "/api/aiden/v1/device/identity"):
+                    let name = try XCTUnwrap(try Self.jsonBody(request)["name"] as? String)
+                    return Self.response(for: request, status: 200, data: try JSONSerialization.data(withJSONObject: ["name": name]))
+                case ("POST", "/api/aiden/v1/device/capabilities"):
+                    let asked = try XCTUnwrap(try Self.jsonBody(request)["accepts"] as? [String])
+                    accepts.append(asked)
+                    let granted = ["server:read", "workspace:read"] + asked
+                    return Self.response(for: request, status: 200, data: try JSONSerialization.data(withJSONObject: ["capabilities": granted]))
+                default:
+                    XCTFail("Unexpected request: \(request.httpMethod ?? "nil") \(request.url?.path ?? "nil")")
+                    return Self.response(for: request, status: 500, json: "{}")
+                }
+            }
+            let coordinator = AidenRemoteCoordinator(
+                installationStore: store,
+                clientFactory: { installation, credential in
+                    AidenRemoteClient(endpoint: installation.endpoint, credential: credential, session: session)
+                }
+            )
+            await coordinator.start()
+
+            let label = afterProgressBatch ? "after the progress batch" : "after a grant asked for alone"
+            guard case .offline = coordinator.connectionState else {
+                return XCTFail("\(label): expected offline, got \(coordinator.connectionState)")
+            }
+            XCTAssertEqual(accepts, [afterProgressBatch ? ["tasks:read"] : ["bot:handoffs"]], "\(label): nothing more is asked for")
+            let reloaded = AidenInstallationStore(keychain: keychain)
+            XCTAssertEqual(reloaded.installations.map(\.id), ["instance-own"], "\(label): the pairing stays")
+            let installation = try XCTUnwrap(reloaded.activeInstallation)
+            XCTAssertFalse(installation.deviceCapabilities.contains(.tasksRead), label)
+            XCTAssertFalse(installation.deviceCapabilities.contains(.botHandoffs), label)
         }
     }
 
@@ -7681,12 +8216,17 @@ private final class AidenRemoteMockURLProtocol: URLProtocol, @unchecked Sendable
         }
         if let gate = Self.hold?(request) {
             let request = request
+            let epoch = Self.epoch
             DispatchQueue.global().async {
-                // A gate never opened is a test that went wrong: fail the
-                // request rather than answer as if it had been let go.
-                guard gate.wait(timeout: .now() + 5) == .success else {
-                    self.client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
-                    return
+                // The test opens the gate when its scenario is ready, however
+                // long a busy runner takes to get there. A gate its test never
+                // opened is a test that went wrong: the request fails once that
+                // test has ended, rather than answer as if it had been let go.
+                while gate.wait(timeout: .now() + 0.1) == .timedOut {
+                    guard Self.epoch == epoch else {
+                        self.client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+                        return
+                    }
                 }
                 self.answer(request, with: handler)
             }

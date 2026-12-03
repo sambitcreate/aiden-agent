@@ -680,10 +680,15 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     /// Contract revision 59 adds `bot:open-work`, asked for alone.
     /// Contract revision 59 adds `bot:routine-models`, asked for alone.
     /// Contract revision 59 adds `bot:peers`, asked for alone.
+    /// Contract revision 64 adds `chat:continue-in-new-chat`, asked for alone.
+    /// Contract revision 68 adds `bot:needs-you`, asked for alone.
+    /// Contract revision 70 adds `chat:agent-slider`, asked for alone.
+    /// Contract revision 71 adds `bot:last-active` and `bot:memory-text`, each alone.
 
     /// Contract revision 61 adds `approval:cards`, `approvals:settings`,
     /// `bot:settings-changes`, `bot:suggestions` and `bot:templates`, each alone.
     /// Contract revision 54 adds `bot:messaging`, also asked for alone.
+    /// Contract revision 69 adds `approval:plain-words`, asked for alone after `approval:cards`.
     static let phoneNegotiable: [Self] = v1Known + [
         Self(rawValue: "runs:observe"), Self(rawValue: "runs:control"),
         Self(rawValue: "simulators:mobile"), Self(rawValue: "bot:cards"),
@@ -695,10 +700,18 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "chat:jobs"),
         Self(rawValue: "attachments:raw"),
         Self(rawValue: "chat:new-worktree"),
+        Self(rawValue: "chat:continue-in-new-chat"),
+        Self(rawValue: "stream:snapshot-reasons"),
+        Self(rawValue: "bot:needs-you"),
+        Self(rawValue: "chat:agent-slider"),
+        Self(rawValue: "bot:last-active"),
+        Self(rawValue: "bot:memory-text"),
         Self(rawValue: "bot:watches"),
         Self(rawValue: "bot:open-work"),
         Self(rawValue: "bot:routine-models"),
         Self(rawValue: "bot:peers"),
+        Self(rawValue: "approval:plain-words"),
+        Self(rawValue: "live:voice"),
     ] + botUX
 
     /// Revision 27: the device renders `memory_update` and `routine_proposal`
@@ -765,6 +778,40 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     /// (`POST /chats/{chatId}/worktree`). A Mac on an earlier revision refuses
     /// the name, so the device asks for it alone.
     static let chatNewWorktree = Self(rawValue: "chat:new-worktree")
+
+    /// Revision 64: a `workspace_unavailable` refusal carries why the chat's
+    /// folder is gone and whether the whole chat can continue in a new chat,
+    /// and `POST /chats/{chatId}/fork` accepts `{"continueIn":{"workspaceId"}}`.
+    /// The Mac sends those details only to a device that holds this, because
+    /// older phones refuse detail keys they don't know, so it is asked for alone.
+    static let chatContinueInNewChat = Self(rawValue: "chat:continue-in-new-chat")
+
+    /// Revision 65: `/streams/{streamId}/events` `snapshot` payloads carry
+    /// `reason` (`gap` | `reset`), distinguishing retention gaps from provider
+    /// resets. Asked for alone so older hosts do not reject the progress batch.
+    static let streamSnapshotReasons = Self(rawValue: "stream:snapshot-reasons")
+
+    /// Revision 68: `GET /bots` summaries carry `needsYou: true` for a Bot
+    /// waiting on the person (an approval, a question, a hand-off or an open
+    /// issue). It grants no authority. A Mac on an earlier revision refuses the
+    /// name, so the device asks for it alone.
+    static let botNeedsYou = Self(rawValue: "bot:needs-you")
+
+    /// Revision 70: a turn this device sends saves its model and thinking level
+    /// as the chat's own, as a turn sent from the Mac's composer does, so the
+    /// Agent Slider on `GET /models` matches what the next turn runs. Asked for
+    /// alone so older hosts do not reject the progress batch.
+    static let chatAgentSlider = Self(rawValue: "chat:agent-slider")
+
+    /// Revision 71: `GET /bots` summaries carry `lastActiveAt` and, when the
+    /// Bot's last turn did not finish cleanly, `lastTurnEnd`. It grants no
+    /// authority. Asked for alone so older hosts do not reject the batch.
+    static let botLastActive = Self(rawValue: "bot:last-active")
+
+    /// Revision 71: `memory_update` Bot session entries carry the saved
+    /// `text`, alongside `bot:cards`. It grants no authority. Asked for alone
+    /// so older hosts do not reject the batch.
+    static let botMemoryText = Self(rawValue: "bot:memory-text")
 
     /// Revision 42: the device receives the Bot session `issues` list and
     /// `issues` frames, a summary `issueCount`, and issue items in the routine
@@ -912,6 +959,12 @@ struct AidenRemoteErrorCode: RawRepresentable, Codable, Hashable, Sendable {
     }
 }
 
+/// Why a chat's workspace folder is gone (revision 64).
+enum AidenWorkspaceUnavailableReason: String, Codable, Equatable, Sendable {
+    case folderMissing = "folder_missing"
+    case worktreeMissing = "worktree_missing"
+}
+
 struct AidenRemoteErrorEnvelope: Codable, Equatable, Sendable {
     struct Details: Codable, Equatable, Sendable {
         let currentRevision: String?
@@ -925,6 +978,12 @@ struct AidenRemoteErrorEnvelope: Codable, Equatable, Sendable {
         /// The winning outcome a run-control loser receives with `question_already_resolved`.
         let outcome: String?
         let resolvedAt: Date?
+        /// Revision 64, with `workspace_unavailable`: why the chat's folder is
+        /// gone. A reason this build doesn't know reads as nil.
+        let reason: AidenWorkspaceUnavailableReason?
+        /// Revision 64, with `workspace_unavailable`: whether the Mac can copy
+        /// the whole chat into a new chat in another workspace.
+        let canContinueInNewChat: Bool?
 
         private static let decisions: Set<String> = ["allow", "deny", "expired", "cancelled"]
         private static let outcomes: Set<String> = ["answered", "expired", "cancelled"]
@@ -982,11 +1041,14 @@ struct AidenRemoteErrorEnvelope: Codable, Equatable, Sendable {
                 throw AidenRemoteContractError.unsafePayloadField("outcome")
             }
             resolvedAt = try decodeOptionalNonNull(values, Date.self, forKey: .resolvedAt)
+            reason = try decodeOptionalNonNull(values, String.self, forKey: .reason)
+                .flatMap(AidenWorkspaceUnavailableReason.init(rawValue:))
+            canContinueInNewChat = try decodeOptionalNonNull(values, Bool.self, forKey: .canContinueInNewChat)
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
             case currentRevision, retryAfterSeconds, chatId, minimumClientVersion, limit, field
-            case decision, outcome, resolvedAt
+            case decision, outcome, resolvedAt, reason, canContinueInNewChat
         }
     }
 
@@ -1349,9 +1411,15 @@ struct AidenQuestionRespondResponse: Codable, Equatable, Sendable {
     let resolvedAt: Date
 }
 
+enum AidenSnapshotReason: String, Codable, Equatable, Sendable {
+    case gap
+    case reset
+}
+
 struct AidenRemoteEventPayload: Codable, Equatable, Sendable {
     let chatId: String?
     let turnId: String?
+    let reason: AidenSnapshotReason?
     let nextSequence: Int?
     let state: String?
     let text: String?
@@ -1393,6 +1461,14 @@ struct AidenRemoteEventPayload: Codable, Equatable, Sendable {
             maxLength: AidenRemoteProtocol.maxIdentifierLength,
             field: "turnId"
         )
+        if let rawReason = try boundedString(values, forKey: .reason, maxLength: 16, field: "reason") {
+            guard let parsed = AidenSnapshotReason(rawValue: rawReason) else {
+                throw AidenRemoteContractError.unsafePayloadField("reason")
+            }
+            reason = parsed
+        } else {
+            reason = nil
+        }
         nextSequence = try decodeOptionalNonNull(values, Int.self, forKey: .nextSequence)
         state = try boundedString(values, forKey: .state, maxLength: 64, field: "state")
         text = try boundedString(
@@ -1454,7 +1530,7 @@ struct AidenRemoteEventPayload: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case chatId, turnId, nextSequence, state, text, toolId, name, status, label, timeline
+        case chatId, turnId, reason, nextSequence, state, text, toolId, name, status, label, timeline
         case approvalId, summary, expiresAt, messageId, code, message, source
     }
 }
@@ -1613,25 +1689,26 @@ struct AidenRemoteStreamEvent: Decodable, Equatable, Sendable {
             return
         }
         let decodedPayload = try values.decode(AidenRemoteEventPayload.self, forKey: .payload)
-        let allowedKeys: Set<String>
+        let requiredKeys: Set<String>
         switch type {
-        case .snapshot: allowedKeys = ["chatId", "turnId", "nextSequence"]
-        case .status: allowedKeys = ["state"]
-        case .textDelta, .reasoningDelta: allowedKeys = ["text"]
-        case .toolStarted: allowedKeys = ["toolId", "name"]
-        case .toolFinished: allowedKeys = ["toolId", "status"]
-        case .timeline: allowedKeys = ["timeline"]
-        case .approvalRequired: allowedKeys = ["approvalId", "summary", "expiresAt"]
-        case .done: allowedKeys = ["messageId"]
-        case .error: allowedKeys = ["code", "message"]
-        case .cancelled: allowedKeys = ["source"]
-        case .heartbeat: allowedKeys = []
-        default: allowedKeys = []
+        case .snapshot: requiredKeys = ["chatId", "turnId", "nextSequence"]
+        case .status: requiredKeys = ["state"]
+        case .textDelta, .reasoningDelta: requiredKeys = ["text"]
+        case .toolStarted: requiredKeys = ["toolId", "name"]
+        case .toolFinished: requiredKeys = ["toolId", "status"]
+        case .timeline: requiredKeys = ["timeline"]
+        case .approvalRequired: requiredKeys = ["approvalId", "summary", "expiresAt"]
+        case .done: requiredKeys = ["messageId"]
+        case .error: requiredKeys = ["code", "message"]
+        case .cancelled: requiredKeys = ["source"]
+        case .heartbeat: requiredKeys = []
+        default: requiredKeys = []
         }
+        let allowedKeys = type == .snapshot ? requiredKeys.union(["reason"]) : requiredKeys
         if let unsupported = decodedPayload.presentKeys.subtracting(allowedKeys).first {
             throw AidenRemoteContractError.unsafePayloadField(unsupported)
         }
-        guard decodedPayload.presentKeys == allowedKeys else {
+        guard requiredKeys.isSubset(of: decodedPayload.presentKeys) else {
             throw AidenRemoteContractError.unsafePayloadField("missing-required-field")
         }
         if type == .status,
@@ -3056,6 +3133,8 @@ struct AidenChatMessagesWindow: Decodable, Equatable, Sendable {
         var modelId: String?
         var createdAt: Date
         var updatedAt: Date
+        /// Revision 70: the chat's own thinking level, with its model.
+        var thinkingLevel: String? = nil
     }
 
     let chatId: String
@@ -3100,7 +3179,8 @@ struct AidenChatMessagesWindow: Decodable, Equatable, Sendable {
             updatedAt: metadata.updatedAt,
             revision: revision,
             titlePending: metadata.titlePending,
-            forkedFrom: forkedFrom
+            forkedFrom: forkedFrom,
+            thinkingLevel: metadata.thinkingLevel
         )
     }
 
@@ -3132,6 +3212,7 @@ struct AidenChatMessagesWindow: Decodable, Equatable, Sendable {
 
     private static let metadataKeys: [CodingKeys] = [
         .workspaceId, .botId, .title, .titlePending, .providerId, .modelId, .createdAt, .updatedAt,
+        .thinkingLevel,
     ]
 
     /// Revision-23 metadata is all-or-nothing and held to the chat
@@ -3176,6 +3257,10 @@ struct AidenChatMessagesWindow: Decodable, Equatable, Sendable {
         guard AidenRemoteTimestamp.isOrdered(createdAt: createdAt, updatedAt: updatedAt) else {
             throw invalid(.updatedAt, "updatedAt cannot precede createdAt.")
         }
+        let thinkingLevel = try aidenDecodeOptionalNonNull(String.self, from: values, forKey: .thinkingLevel)
+        guard AidenChatThinkingLevel.isValid(thinkingLevel, modelId: modelId, botId: botId) else {
+            throw invalid(.thinkingLevel, "A chat's thinking level needs its model and is regular-chat-only.")
+        }
         return Metadata(
             workspaceId: workspaceId,
             botId: botId,
@@ -3184,13 +3269,15 @@ struct AidenChatMessagesWindow: Decodable, Equatable, Sendable {
             providerId: providerId,
             modelId: modelId,
             createdAt: createdAt.date,
-            updatedAt: updatedAt.date
+            updatedAt: updatedAt.date,
+            thinkingLevel: thinkingLevel
         )
     }
 
     private enum CodingKeys: String, CodingKey {
         case chatId, revision, messages, hasOlder
         case workspaceId, botId, title, titlePending, providerId, modelId, createdAt, updatedAt
+        case thinkingLevel
         case forkedFrom
     }
 }
@@ -3402,6 +3489,14 @@ struct AidenRemoteTimestamp: Decodable, Equatable, Sendable {
                 debugDescription: "Expected a strict RFC 3339 timestamp."
             )
         }
+        self.date = date
+    }
+
+    /// Validates a wire string that was already decoded elsewhere, with the
+    /// same strict RFC 3339 rules as `init(from:)`.
+    init?(rawValue: String) {
+        guard let date = AidenStrictRFC3339Date.date(from: rawValue) else { return nil }
+        self.rawValue = rawValue
         self.date = date
     }
 

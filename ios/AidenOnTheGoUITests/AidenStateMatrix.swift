@@ -13,6 +13,9 @@ enum AidenStateMatrix {
         case one, four, empty, busy
         case offlineMix = "offline-mix"
         case oldHost = "old-host"
+        /// Every screen has data: two Bots (one running), an archived
+        /// workspace, usage, scheduled tasks, Bot memory and git.
+        case full
     }
 
     enum Appearance: String, CaseIterable {
@@ -40,25 +43,29 @@ enum AidenStateMatrix {
     }
 
     /// Launches the app. `theme` is a preset id (`aiden`, `slate`, ...) applied
-    /// to both appearances; nil keeps the app default.
+    /// to both appearances; nil keeps the app default. `startingTab` is the
+    /// tab's saved name (`chats`, `inbox`, `bots`, `workspaces`); nil starts
+    /// where a first launch does.
     static func launch(
         scenario: Scenario,
         appearance: Appearance = .light,
         contentSize: ContentSize = .large,
         theme: String? = nil,
+        startingTab: String? = "inbox",
         extraArguments: [String] = []
     ) -> XCUIApplication {
         let app = XCUIApplication()
         var arguments = [
             "-AidenDemoScenario", scenario.rawValue,
             "-aiden.appearance.mode", appearance.rawValue,
-            // The first-run tour is not what these tests are about.
-            "-aiden.mobileOnboarding.v1.complete", "YES",
             // Every launch starts on the shell's default area with no chat open. The
             // app stores its navigation as Data, so a string here reads as "nothing
             // saved" and the stored value from an earlier launch is ignored.
             "-aiden.product-navigation.v1", "reset",
             "-aiden.product-navigation.v2", "reset",
+            "-aiden.product-navigation.v3", navigationArgument(startingTab: startingTab),
+            // No drawer pins left from an earlier launch: the store reads Data.
+            "-aiden.drawer-pins.v1", "reset",
             // Keep the simulator in the same language as the strings the tests look for.
             "-AppleLanguages", "(en)",
             "-AppleLocale", "en_US",
@@ -69,22 +76,95 @@ enum AidenStateMatrix {
         if let theme {
             arguments += ["-aiden.appearance.lightPreset", theme, "-aiden.appearance.darkPreset", theme]
         }
+        // The ambient background stays off unless a test turns it on, so
+        // screenshots and element queries are not affected by its motion.
+        if !extraArguments.contains("-aiden.appearance.aurora") {
+            arguments += ["-aiden.appearance.aurora", "off"]
+        }
         app.launchArguments = arguments + extraArguments
         app.launch()
         return app
     }
 
-    /// What shows once the first screen is up.
-    static func firstScreen(in app: XCUIApplication) -> XCUIElement {
-        tab("Inbox", in: app)
+    /// The saved navigation a launch starts from: only a tab, no chat open.
+    /// Data in a launch argument is written `<hex>`; nil reads as nothing
+    /// saved, as on a first launch.
+    static func navigationArgument(startingTab: String?) -> String {
+        guard let startingTab else { return "reset" }
+        let json = Data("{\"tab\":\"\(startingTab)\"}".utf8)
+        return "<" + json.map { String(format: "%02x", $0) }.joined() + ">"
     }
 
-    /// A tab, in a bottom bar or a sidebar.
+    /// What shows once the first screen is up.
+    static func firstScreen(in app: XCUIApplication) -> XCUIElement {
+        tab("Chats", in: app)
+    }
+
+    /// Chats' root: Home's own header at compact width, where the navigation
+    /// bar is hidden, or the Chats list's navigation bar beside the list.
+    static func homeRoot(in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ OR (elementType == %d AND identifier == %@)",
+            "aiden.home.menu", XCUIElement.ElementType.navigationBar.rawValue, "Chats"
+        )).firstMatch
+    }
+
+    /// What shows at a tab's root: for Chats and its Inbox, the chosen
+    /// segment of the Chats tab's filter, or beside the list that list's
+    /// navigation bar; else the tab's navigation bar.
+    static func tabRoot(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        guard let filter = chatsFilterIdentifier(title) else { return app.navigationBars[title] }
+        return app.descendants(matching: .any).matching(NSPredicate(
+            format: "(identifier == %@ AND selected == true) OR (elementType == %d AND identifier == %@)",
+            filter, XCUIElement.ElementType.navigationBar.rawValue, title
+        )).firstMatch
+    }
+
+    /// The Chats tab shows all chats or, filtered, its Inbox: the chats that
+    /// need the person and what's new. Neither is a tab of its own.
+    static func chatsFilterIdentifier(_ title: String) -> String? {
+        switch title {
+        case "Chats": "aiden.chatsFilter.chats"
+        case "Inbox": "aiden.chatsFilter.inbox"
+        default: nil
+        }
+    }
+
+    /// A segment of the Chats tab's All / Inbox filter.
+    static func chatsFilter(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons[chatsFilterIdentifier(title) ?? title].firstMatch
+    }
+
+    /// The compact-width dock Aiden draws in place of the system tab bar.
+    static func dock(in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)["aiden.dock"].firstMatch
+    }
+
+    /// A tab in the dock, by its name. Found by identifier, since the Inbox's
+    /// name carries how many chats need the person ("Inbox, 3 chats need you").
+    static func dockTab(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons["aiden.dock.\(title.lowercased())"].firstMatch
+    }
+
+    /// The tabs' bar along the bottom: the dock at compact width, else
+    /// whatever system tab bar there is.
+    static func bottomTabs(in app: XCUIApplication) -> XCUIElement {
+        let dock = dock(in: app)
+        return dock.exists ? dock : app.tabBars.firstMatch
+    }
+
+    /// A tab, in the dock, a system bottom bar or a sidebar. Before any of
+    /// them shows, a button that will be the tab once it does.
     static func tab(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        let inDock = dockTab(title, in: app)
+        if inDock.exists { return inDock }
         let inBar = app.tabBars.buttons[title].firstMatch
         if inBar.exists { return inBar }
         let inSidebar = sidebarRow(title, in: app)
-        return inSidebar.exists ? inSidebar : app.buttons[title].firstMatch
+        if inSidebar.exists { return inSidebar }
+        return app.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "aiden.dock.\(title.lowercased())", title
+        )).firstMatch
     }
 
     /// A tab's row in the list a regular-width window shows the tabs in.
@@ -99,9 +179,39 @@ enum AidenStateMatrix {
         app.windows.allElementsBoundByIndex.last ?? app.windows.firstMatch
     }
 
-    /// Taps beside an open popover, inside the window.
+    /// Taps beside an open popover, inside the window: low on the leading
+    /// edge, where no popover reaches. A popover hung from a closed iPhone
+    /// Duo's side rail runs down most of the window, over the middle.
     static func tapOutsidePopover(in app: XCUIApplication) {
-        window(of: app).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).tap()
+        window(of: app).coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.96)).tap()
+    }
+
+    /// The New chat sheet's workspace row whose name starts with `name`.
+    static func newChatWorkspace(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "newchat.choice.workspace.", name
+        )).firstMatch
+    }
+
+    /// In an open New chat sheet: picks the workspace and starts the chat there.
+    static func startNewChat(inWorkspace name: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let start = app.buttons["newchat.start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5), "New chat did not open", file: file, line: line)
+        let workspace = newChatWorkspace(name, in: app)
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5), "New chat doesn't offer \(name)", file: file, line: line)
+        workspace.tap()
+        XCTAssertTrue(workspace.isSelected, "\(name) wasn't picked", file: file, line: line)
+        start.tap()
+    }
+
+    /// Closes the New chat sheet with Cancel.
+    static func cancelNewChat(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let cancel = app.buttons["newchat.cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "New chat has no Cancel", file: file, line: line)
+        cancel.tap()
+        let gone = NSPredicate(format: "exists == false")
+        let closed = XCTNSPredicateExpectation(predicate: gone, object: app.buttons["newchat.start"])
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed, "New chat didn't close", file: file, line: line)
     }
 
     /// Drags a bottom corner of the window to `x`, as a person resizes one.
@@ -154,19 +264,73 @@ enum AidenStateMatrix {
         app.buttons["aiden.catch-up"].firstMatch
     }
 
-    /// The Search tab folds the tab bar away while its field is up, and Close
-    /// brings it back.
-    static func leaveSearch(in app: XCUIApplication) {
-        guard app.searchFields.firstMatch.exists else { return }
-        let close = app.buttons["Close"].firstMatch
-        if close.exists { close.tap() }
+    /// Search's field, on the page the drawer's search entry opens. Only
+    /// that page has one.
+    static func drawerSearchField(in app: XCUIApplication) -> XCUIElement {
+        app.textFields["Search chats and Bots"].firstMatch
     }
 
-    /// Switches to a tab.
+    /// The drawer's search entry, which opens the Search page.
+    static func drawerSearchEntry(in app: XCUIApplication) -> XCUIElement {
+        app.buttons["aiden.drawer.search"].firstMatch
+    }
+
+    /// Opens the drawer from the showing tab's menu button, which sits in the
+    /// list's bar. A chat chosen in a list laid over the detail (an iPad in
+    /// portrait) put the list away, and the detail's column toggle brings it
+    /// back. An open sidebar over the page takes the first tap, so a tap that
+    /// doesn't open the drawer is tried once more.
+    @discardableResult
+    static func openDrawer(in app: XCUIApplication) -> Bool {
+        let close = app.buttons["Close menu"].firstMatch
+        if close.exists { return true }
+        let menu = app.buttons["Open menu"].firstMatch
+        let showList = app.buttons["Show Sidebar"].firstMatch
+        if !menu.waitForExistence(timeout: 3), showList.exists { showList.tap() }
+        guard menu.waitForExistence(timeout: 10) else { return false }
+        for _ in 0..<2 {
+            menu.tap()
+            if close.waitForExistence(timeout: 2) { return true }
+        }
+        return close.exists
+    }
+
+    /// Closes the drawer if it's open.
+    static func closeDrawer(in app: XCUIApplication) {
+        // The Search page lies over the drawer; Back returns to it.
+        let back = app.buttons["aiden.search.back"].firstMatch
+        if back.exists, back.isHittable {
+            back.tap()
+            _ = back.waitForNonExistence(timeout: 3)
+        }
+        let close = app.buttons["Close menu"].firstMatch
+        guard close.exists else { return }
+        close.tap()
+        _ = close.waitForNonExistence(timeout: 3)
+    }
+
+    /// Switches to a tab, or returns the chosen one to its list. With the
+    /// chosen tab's list already showing it does nothing: a tap there opens
+    /// the dock's recents instead.
+    /// Opens a tab at its root. Chats and Inbox open the Chats tab, then
+    /// choose that segment of its filter.
     static func openArea(_ title: String, in app: XCUIApplication) {
-        leaveSearch(in: app)
-        let tab = tab(title, in: app)
-        if tab.waitForExistence(timeout: 10) { tab.tap() }
+        closeDrawer(in: app)
+        let isChats = chatsFilterIdentifier(title) != nil
+        let tabTitle = isChats ? "Chats" : title
+        let tab = tab(tabTitle, in: app)
+        guard tab.waitForExistence(timeout: 10) else { return }
+        // A second tap on the chosen dock tab at its root opens its recents.
+        let atRoot = isChats ? homeRoot(in: app).exists : tabRoot(title, in: app).exists
+        if !(tab.identifier.hasPrefix("aiden.dock.") && tab.isSelected && atRoot) { tab.tap() }
+        guard isChats else { return }
+        let filter = chatsFilter(title, in: app)
+        if filter.waitForExistence(timeout: 10), !filter.isSelected { filter.tap() }
+    }
+
+    /// The recents the dock's chosen tab opens when it's tapped again.
+    static func dockRecents(in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)["aiden.dockRecents"].firstMatch
     }
 
     /// Attaches a screenshot of the whole screen. It stays in the `.xcresult`

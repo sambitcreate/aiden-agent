@@ -14,7 +14,8 @@ import { recordUsage, recordUsageRecord } from "../usage-ledger.ts";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { join } from "node:path";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { Type, type Api, type Model } from "@earendil-works/pi-ai";
+import { type Api, type Model } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { AdvisorAttemptStore } from "../../../../main/services/advisor-attempt-store.js";
 import type {
 	AdvisorCandidate,
@@ -28,7 +29,11 @@ import {
 	resolveRuntimeFromContext,
 	type ModelRuntimeContext,
 } from "../pi-bridge/model-runtime.ts";
-import type { CapturedContext } from "../pi-bridge/adapt-aiden-extension.ts";
+import {
+	composeCliAuthorityChecks,
+	getCliModelRuntimeAuthority,
+	type CliAuthorityCheck,
+} from "../cli-agents-instructions.ts";
 
 const DEFAULT_EFFORTS = GENERATION_THINKING_LEVELS.filter((level) => level !== "off");
 
@@ -58,15 +63,18 @@ interface VendorAdvisorRuntime {
 }
 
 export function createAdvisorInlineExtension(context: {
-	latestContext(): CapturedContext | undefined;
 	agentDir: string;
+	assertAuthority?: CliAuthorityCheck;
 }): { name: string; factory: ExtensionFactory } {
 	const attempts = new AdvisorAttemptStore({ root: () => join(context.agentDir, "advisor") });
 	let runtime: VendorAdvisorRuntime | undefined;
-	// Daemon sessions pass no captured context, so each turn's
-	// before_agent_start ctx is retained as the resolution source.
+	// Each turn's before_agent_start ctx is the resolution source.
 	let turnContext: ModelRuntimeContext | undefined;
-	const runtimeContext = () => context.latestContext() ?? turnContext;
+	const effectiveAuthority = () =>
+		composeCliAuthorityChecks(
+			getCliModelRuntimeAuthority(turnContext?.modelRegistry),
+			context.assertAuthority,
+		);
 	const ensureRuntime = async (): Promise<VendorAdvisorRuntime> => {
 		if (runtime) return runtime;
 		// Loaded on first use so sessions that never consult the advisor skip
@@ -77,13 +85,14 @@ export function createAdvisorInlineExtension(context: {
 		runtime = new module.AdvisorRuntime({
 			attempts,
 			listCandidates: async () => {
-				const ctx = runtimeContext();
-				return ctx ? candidatesFromContext(asModelRuntimeContext(ctx)) : [];
+				return turnContext ? candidatesFromContext(turnContext) : [];
 			},
-			resolveRuntime: async (providerId: string, modelId: string) => {
-				const ctx = runtimeContext();
-				if (!ctx) throw new Error("The session context is unavailable.");
-				return resolveRuntimeFromContext(asModelRuntimeContext(ctx), providerId, modelId);
+			resolveRuntime: async (providerId: string, modelId: string, signal?: AbortSignal) => {
+				if (!turnContext) throw new Error("The session context is unavailable.");
+				return resolveRuntimeFromContext(turnContext, providerId, modelId, {
+					assertAuthority: context.assertAuthority,
+					signal,
+				});
 			},
 			recordUsage: async (message: AssistantMessage, _runtime: ResolvedModelRuntime, attemptId: string) => recordUsage(context.agentDir, "advisor", message, attemptId),
 			recordUnreportedUsage: async (runtime: ResolvedModelRuntime, status: "failed" | "cancelled", attemptId: string) => recordUsageRecord(context.agentDir, {
@@ -138,7 +147,7 @@ export function createAdvisorInlineExtension(context: {
 			name: "advisor",
 			label: "Advisor",
 			description:
-				"Request one tool-free second opinion from another model. Pass providerId and modelId only when the user explicitly named the reviewer; otherwise omit them and Aiden will ask the user to choose.",
+				"Request one tool-free second opinion from another model. Call it only when the user explicitly named the reviewer, and pass both providerId and modelId. This server cannot ask the user to choose: a call without both IDs returns without a consultation.",
 			parameters: Type.Object({
 				providerId: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
 				modelId: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
@@ -149,6 +158,8 @@ export function createAdvisorInlineExtension(context: {
 			}),
 			executionMode: "sequential" as const,
 			execute: async (toolCallId, params, signal) => {
+				const assertAuthority = effectiveAuthority();
+				await assertAuthority?.(signal);
 				const turn = currentTurn;
 				if (!turn) {
 					return {
@@ -156,10 +167,12 @@ export function createAdvisorInlineExtension(context: {
 						details: { status: "blocked" },
 					};
 				}
-				return turn.tool.execute(toolCallId, params, signal) as Promise<{
+				const result = await turn.tool.execute(toolCallId, params, signal) as {
 					content: Array<{ type: "text"; text: string }>;
 					details: unknown;
-				}>;
+				};
+				await assertAuthority?.(signal);
+				return result;
 			},
 		});
 	};

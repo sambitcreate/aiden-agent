@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Observation
+import UIKit
 
 /// Host feature tokens added in contract revision 25.
 enum AidenBotHostFeature {
@@ -54,7 +55,7 @@ func aidenBotActivitySupported(server: AidenServer?, installation: AidenInstalla
 /// the chat reopens a feed that opened without one
 /// (`AidenBotSessionModel.reopenFeed()`; Android parity).
 func aidenBotSessionFeedGrants(_ installation: AidenInstallation?) -> Set<AidenRemoteCapability> {
-    Set([AidenRemoteCapability.botCards, .botActivity, .botHandoffs, .botHandoffNotes, .botHandoffOnMac, .botImages, .botPeers, .botIssues, .botAccessRequests, .botPlans, .botAllowed, .approvalCards, .botSettingsChanges, .botSuggestions].filter { installation?.hasNegotiatedAccess(to: $0) == true })
+    Set([AidenRemoteCapability.botCards, .botActivity, .botHandoffs, .botHandoffNotes, .botHandoffOnMac, .botImages, .botPeers, .botIssues, .botAccessRequests, .botPlans, .botAllowed, .approvalCards, .approvalPlainWords, .botSettingsChanges, .botSuggestions].filter { installation?.hasNegotiatedAccess(to: $0) == true })
 }
 
 /// How a Bot chat is opened. A host advertising `bot-durable-session-v1`
@@ -275,6 +276,11 @@ enum AidenBotSessionCopy {
     /// Revision 37: the person paused the Bot.
     static let pausedSubtitle = "Paused"
     static let needsModel = "Needs an AI model"
+    /// Revision 68: an approval, a question or a hand-off waits on the person.
+    static let waitingForYou = "Waiting for you"
+    /// A run waits on an approval this phone may answer, or only the Mac can.
+    static let needsYourOK = "Needs your OK"
+    static let waitingForYourOKOnMac = "Waiting for your OK on your Mac"
     static let needsModelHint = "Set up on your computer"
     static let setUp = "Set up"
     static let queued = "Queued"
@@ -335,15 +341,14 @@ enum AidenBotSessionCopy {
     static let issueStale = "This card changed. Pull to refresh and try again."
     static let issueNotSent = "That didn’t reach your computer. Please try again."
 
-    static let memoryUpdated = "Memory updated"
-    static let proposalTitle = "Add a routine?"
-    static let addRoutine = "Add routine"
+    /// The memory line; what was saved isn't on the wire yet.
+    static let memoryUpdated = "Saved to memory"
+    static let addRoutine = "Turn on"
     static let notNow = "Not now"
-    static let notAdded = "Not added"
     static let proposalFailed = "That didn’t reach your computer. Please try again."
 
-    static func proposalBody(name: String, label: String) -> String { "\(name) · \(label)" }
-    static func proposalAdded(label: String) -> String { "Added ✓ · \(label)" }
+    static func proposalAdded(name: String, label: String) -> String { "\(name) turned on · \(label)" }
+    static func proposalNotAdded(name: String) -> String { "\(name) not added" }
 }
 
 /// The status line's words and marks (spec §5). Kept in step with
@@ -534,14 +539,6 @@ struct AidenBotOutgoingMessage: Equatable, Identifiable, Sendable {
         echoSubmissionID = nil
     }
 
-    /// A message on its way looks sent at once; "Sending…" shows only once it
-    /// has waited this long for the Mac (offline, or a slow Mac).
-    static let sendingCaptionDelay: TimeInterval = 2
-
-    static func showsSendingCaption(sentAt: Date, now: Date) -> Bool {
-        now.timeIntervalSince(sentAt) >= sendingCaptionDelay
-    }
-
     /// Whether the Mac may hold it, so its echo can stand in for it.
     fileprivate var mayHaveReachedMac: Bool {
         guard request != nil else { return false }
@@ -580,7 +577,7 @@ func aidenBotOutboxFailureStep(
 
 /// How the chat draws an outgoing message (R14).
 enum AidenBotOutgoingLook: Equatable {
-    /// On its way: drawn as sent, with "Sending…" once it has waited a moment.
+    /// On its way: drawn as sent; the status line carries the wait.
     case sending
     /// The Mac took it; its own entry replaces it shortly.
     case sent
@@ -600,6 +597,8 @@ final class AidenBotSessionCache {
     static let capacity = 16
 
     private var transcripts: [AidenBotSessionKey: [AidenBotSessionEntry]] = [:]
+    /// Chats whose stored transcript starts after the conversation did.
+    private var startsLate: Set<AidenBotSessionKey> = []
     private var order: [AidenBotSessionKey] = []
     private var outboxes: [AidenBotSessionKey: [AidenBotOutgoingMessage]] = [:]
     /// The model that writes each chat's outbox; an older one left open never overwrites it.
@@ -607,11 +606,19 @@ final class AidenBotSessionCache {
 
     func transcript(for key: AidenBotSessionKey) -> [AidenBotSessionEntry]? { transcripts[key] }
 
-    func store(_ transcript: [AidenBotSessionEntry], for key: AidenBotSessionKey) {
+    /// Whether the Mac holds messages older than the stored transcript.
+    func transcriptHasOlder(for key: AidenBotSessionKey) -> Bool { startsLate.contains(key) }
+
+    func store(_ transcript: [AidenBotSessionEntry], for key: AidenBotSessionKey, hasOlder: Bool = false) {
         transcripts[key] = transcript
+        if hasOlder { startsLate.insert(key) } else { startsLate.remove(key) }
         order.removeAll { $0 == key }
         order.append(key)
-        while order.count > Self.capacity { transcripts[order.removeFirst()] = nil }
+        while order.count > Self.capacity {
+            let evicted = order.removeFirst()
+            transcripts[evicted] = nil
+            startsLate.remove(evicted)
+        }
     }
 
     /// The chat's unsent messages, now written by `owner` only.
@@ -1055,36 +1062,54 @@ actor AidenBotOutboxStore {
 }
 
 /// One row of the durable Bot transcript. Consecutive `memory_update` entries
-/// collapse into one quiet "Memory updated" caption.
+/// collapse into one quiet "Saved to memory" line, which carries what each
+/// saved when the Mac said (revision 71, `bot:memory-text`).
 enum AidenBotTranscriptRow: Equatable, Identifiable {
     case entry(AidenBotSessionEntry)
-    case memoryUpdated(id: String)
+    case memoryUpdated(id: String, texts: [String] = [])
 
     var id: String {
         switch self {
         case let .entry(entry): entry.id
-        case let .memoryUpdated(id): id
+        case let .memoryUpdated(id, _): id
         }
     }
 
     static func rows(for entries: [AidenBotSessionEntry]) -> [Self] {
         var rows: [Self] = []
         for entry in entries {
-            if case let .memoryUpdate(id, _) = entry {
-                if case .memoryUpdated = rows.last { continue }
-                rows.append(.memoryUpdated(id: id))
+            if case let .memoryUpdate(id, _, text) = entry {
+                let saved = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if case let .memoryUpdated(firstId, texts) = rows.last {
+                    guard !saved.isEmpty, !texts.contains(saved) else { continue }
+                    rows[rows.count - 1] = .memoryUpdated(id: firstId, texts: texts + [saved])
+                } else {
+                    rows.append(.memoryUpdated(id: id, texts: saved.isEmpty ? [] : [saved]))
+                }
             } else {
                 rows.append(.entry(entry))
             }
         }
         return rows
     }
+
+    /// The line a memory row reads: "Saved to memory: no mushrooms", or just
+    /// "Saved to memory" when an older Mac sent no text.
+    static func memoryLine(_ texts: [String]) -> String {
+        guard !texts.isEmpty else { return AidenBotSessionCopy.memoryUpdated }
+        return "\(AidenBotSessionCopy.memoryUpdated): \(texts.joined(separator: ", "))"
+    }
 }
 
 /// True when a request failure may have reached the Mac, so a retry of the
-/// same logical action must reuse its Idempotency-Key.
+/// same logical action must reuse its Idempotency-Key. A genuinely decoded
+/// `409 internal_error` is a replayed settled rejection from the durable Bot
+/// ledger and releases the key so a fresh attempt can mint a new one.
 func aidenBotSessionFailureIsAmbiguous(_ error: Error) -> Bool {
-    aidenBotEditorCreateFailureIsAmbiguous(error)
+    AidenRemoteFailureClassification.isAmbiguous(
+        error,
+        policy: .durableBotLedgerBeforeEffectRefusal
+    )
 }
 
 /// One Bot's durable conversation: a snapshot from `GET /session`, kept
@@ -1282,6 +1307,15 @@ final class AidenBotSessionModel {
     @ObservationIgnored private let speech: (any AidenMacSpeechTransport)?
 
     private(set) var entries: [AidenBotSessionEntry] = []
+    /// The Mac holds messages older than `entries`: its snapshot said so, or
+    /// the rolling window has since dropped the oldest.
+    private(set) var hasOlderEntries = false
+    /// When the conversation began: its first dated message, while `entries`
+    /// still reaches back to it. Nil once older messages are out of view, so
+    /// the chat never names a later message's time as the start.
+    var conversationStartedAt: Date? {
+        hasOlderEntries ? nil : AidenBotIntroCopy.startedAt(entries)
+    }
     /// The streamed answer so far, as the Mac last sent it.
     private(set) var partial: String? {
         didSet { if partial != oldValue { pacePartialReveal() } }
@@ -1332,6 +1366,10 @@ final class AidenBotSessionModel {
     var attachmentsSupported = false
     /// Photos and files staged on the Mac for the next message, in the order they were added.
     private(set) var pendingAttachments: [AidenAttachmentReference] = []
+    /// Shared staging store keeping in-flight cards and zero-flash preview handoffs.
+    let attachmentStagingStore = AidenAttachmentStagingStore()
+    var stagingAttachments: [AidenStagingAttachment] { attachmentStagingStore.items }
+    @ObservationIgnored private var activeAttachBatchID: UUID?
     /// Attachments are being prepared or uploaded; the + and Send wait for them.
     private(set) var isAttaching = false
     /// Revision 50: the phone holds `attachments:raw`, so pictures go as their own bytes.
@@ -1362,6 +1400,10 @@ final class AidenBotSessionModel {
     }
     /// Stop was pressed: the line says "Stopping" until the Mac speaks or the turn ends.
     private var stopIntent: Intent = .none
+    /// Stop was pressed during this turn. Unlike `isStopping` it outlasts the
+    /// turn's end, until the next turn starts, so the avatar settles quietly
+    /// even when the Stop and the end land in one update.
+    private(set) var stopRequestedThisTurn = false
     /// Resume was pressed: the line says "Picking up where it left off" until the Mac speaks (R18).
     private var resumeIntent: Intent = .none
     var errorMessage: String?
@@ -1479,6 +1521,7 @@ final class AidenBotSessionModel {
         self.now = now
         if let cacheKey {
             entries = cache.transcript(for: cacheKey) ?? []
+            hasOlderEntries = cache.transcriptHasOlder(for: cacheKey)
             let now = now()
             outbox = cache.adoptOutbox(for: cacheKey, owner: ObjectIdentifier(self)).map { Self.adopted($0, now: now) }
         }
@@ -1514,7 +1557,7 @@ final class AidenBotSessionModel {
         inFlight.remove(.answerApproval)
         approvalSuccessNotice = nil
         invalidatePlanResponses()
-        attachTask?.cancel()
+        cancelUploads()
         backoffTask?.cancel()
         flushTask?.cancel()
         sharedImages.removeAll()
@@ -1634,6 +1677,24 @@ final class AidenBotSessionModel {
     /// Phases with no tool running: while the reply's words stream in them, the
     /// words are the signal (§5.2), as on the Mac.
     private static let replyPhases: Set<String> = ["writing", "thinking"]
+
+    /// The Bot can't go on without the person: a question, approval or hand-off
+    /// card, or a running step that says it is waiting before any card arrives.
+    var waitsForPerson: Bool {
+        question != nil || approval != nil || handoff != nil || (isRunning && activity?.phase == "waiting")
+    }
+
+    /// The chat title's status line: what the Bot is doing, why it can't answer,
+    /// or what it is for. Waiting on the person is a warning, never typing dots.
+    func titleStatus(nowMs: Int, purpose: String?, machine: String?) -> AidenChatTitleStatus {
+        .bot(
+            state: isPaused ? .paused : state,
+            statusWord: statusLine(nowMs: nowMs)?.display.word,
+            waitsForYou: waitsForPerson,
+            purpose: purpose,
+            machine: machine
+        )
+    }
 
     /// The line can show, so its clock ticks (FR-m1): an idle chat runs no timer.
     var statusLineTicks: Bool { activitySupported && (isRunning || isAwaitingTurn) }
@@ -1809,6 +1870,7 @@ final class AidenBotSessionModel {
                 entries.append(entry)
                 if entries.count > AidenBotSessionWire.maxEntries {
                     entries.removeFirst(entries.count - AidenBotSessionWire.maxEntries)
+                    hasOlderEntries = true
                 }
                 // A new assistant answer replaces the streamed partial. Other
                 // entries leave it alone; the host clears it with `partial ""`.
@@ -1841,6 +1903,7 @@ final class AidenBotSessionModel {
             if stopIntent == .acknowledged || (next != nil && (stopStartedAt == nil || next?.startedAt != stopStartedAt)) {
                 stopIntent = .none
             }
+            if let next, let stopStartedAt, next.startedAt != stopStartedAt { stopRequestedThisTurn = false }
             // Any frame after the tap is the Mac's word on the resumed run.
             if next != nil { resumeIntent = .none }
         case let .queued(next):
@@ -1932,6 +1995,7 @@ final class AidenBotSessionModel {
         epoch = session.epoch
         seq = session.seq
         entries = session.entries
+        hasOlderEntries = session.hasOlder
         partial = session.partial.flatMap { $0.isEmpty ? nil : $0 }
         // A snapshot is the state to show now, not new text to reveal.
         revealPartialNow()
@@ -1964,6 +2028,7 @@ final class AidenBotSessionModel {
     /// what waited to go to it.
     private func setStateView(_ view: AidenBotSessionStateView?) {
         let wasBlocked = stateView?.blocked == .accessChanged
+        if view?.state == .running, stateView?.state != .running { stopRequestedThisTurn = false }
         stateView = view
         stateWrites += 1
         // A finished or interrupted turn retires the last approval's answered line.
@@ -2058,7 +2123,7 @@ final class AidenBotSessionModel {
 
     private func storeTranscript() {
         guard let cacheKey, isOwnerLive() else { return }
-        cache.store(entries, for: cacheKey)
+        cache.store(entries, for: cacheKey, hasOlder: hasOlderEntries)
     }
 
     // MARK: The outbox
@@ -2297,20 +2362,22 @@ final class AidenBotSessionModel {
     }
 
     /// Whether a message request may have reached the Mac. A request the Mac is
-    /// still working on (`409 idempotency_in_flight`) keeps its key too.
+    /// still working on (`409 idempotency_in_flight`) keeps its key too; a
+    /// replayed settled rejection (`409 internal_error`) does not.
     static func messageFailureIsAmbiguous(_ error: Error) -> Bool {
-        if case let AidenRemoteClientError.server(409, body) = error, body.code.rawValue == "idempotency_in_flight" {
-            return true
-        }
-        return aidenBotSessionFailureIsAmbiguous(error)
+        AidenRemoteFailureClassification.isAmbiguous(
+            error,
+            policy: .durableBotLedgerBeforeEffectRefusal
+        )
     }
 
-    /// 401 or 403, or a pairing that's gone: this phone no longer reaches this Bot.
+    /// The pairing itself is gone: a revoked credential, a missing one, or another
+    /// installation now active. Only this discards what waited to go to the Bot.
     private static func isAccessLoss(_ error: Error) -> Bool {
         guard let error = error as? AidenRemoteClientError else { return false }
         switch error {
-        case let .server(status, _), let .unexpectedStatus(status):
-            return status == 401 || status == 403
+        case .server:
+            return error.isCredentialRevoked
         case .missingCredential, .installationChanged:
             return true
         default:
@@ -2330,6 +2397,10 @@ final class AidenBotSessionModel {
         approvalSuccessNotice = nil
         invalidatePlanResponses()
         adoptPlan(nil)
+        cancelUploads()
+        pendingAttachments = []
+        attachmentImages = [:]
+        attachmentStagingStore.resetAll()
         restoreTask?.cancel()
         outbox = []
         if let cacheKey {
@@ -2407,9 +2478,11 @@ final class AidenBotSessionModel {
     }
 
     /// The scopes `POST /approvals/{waitId}/respond` takes for a Bot approval:
-    /// once, and Always only with `bot:allowed` and the Mac's approval count.
+    /// once, and Always only with `bot:allowed` when the Mac offers it, either
+    /// on the typed card (any eligible card) or with the older approval count.
     func sendableScopes(for approval: AidenRemoteBotApproval) -> Set<AidenApprovalScope> {
-        allowedSupported && approval.alwaysCount != nil ? [.once, .always] : [.once]
+        let cardOffersAlways = approval.card?.buttons.contains { $0.decision == .allow && $0.offeredScope == .always } == true
+        return allowedSupported && (approval.alwaysCount != nil || cardOffersAlways) ? [.once, .always] : [.once]
     }
 
     /// Revision 61: answers with one of the card's buttons, exactly as offered.
@@ -2785,11 +2858,14 @@ final class AidenBotSessionModel {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         // The staged photos and files go with it, and only with it.
         let attachments = pendingAttachments
-        guard canSend, !composerHeldForPlan, !isAttaching,
+        guard canSend, !composerHeldForPlan, !isPreparingAttachments,
               (try? AidenBotMessageRequest(text: text, attachmentIds: attachments.map(\.id))) != nil,
               enqueue(text, mode: offersBusyModes ? mode ?? .queue : nil, retryOf: nil, attachments: attachments) else { return false }
         pendingAttachments = []
-        for attachment in attachments { attachmentImages[attachment.id] = nil }
+        for attachment in attachments {
+            attachmentImages[attachment.id] = nil
+            attachmentStagingStore.removePendingMetadata(for: attachment.id)
+        }
         // A new turn retires the last approval's answered line.
         approvalAnsweredButton = nil
         await runFlush()
@@ -2800,17 +2876,21 @@ final class AidenBotSessionModel {
 
     /// Room for more photos and files on the next message.
     var attachmentCapacity: Int {
-        AidenAttachmentPickerPolicy.availableCapacity(pendingCount: pendingAttachments.count)
+        AidenAttachmentPickerPolicy.availableCapacity(
+            pendingCount: pendingAttachments.count + attachmentStagingStore.count
+        )
     }
 
     /// Whether the + can open now: the Mac takes attachments and nothing is uploading.
-    var canAttach: Bool { attachmentsSupported && canSend && handoff == nil && !isAttaching && attachmentCapacity > 0 }
+    var canAttach: Bool { attachmentsSupported && canSend && handoff == nil && !isPreparingAttachments && attachmentCapacity > 0 }
 
     /// Prepares each picked item and stages it on the Mac, in order, up to the
     /// room left. Returns how many couldn't be added; the rest stay ready to send.
     @discardableResult
     func attach(_ items: [@MainActor () async throws -> AidenAttachmentUpload]) async -> Int {
         guard canAttach, !items.isEmpty else { return items.count }
+        let batchID = UUID()
+        activeAttachBatchID = batchID
         isAttaching = true
         let task = Task { await performAttach(items) }
         attachTask = task
@@ -2819,18 +2899,56 @@ final class AidenBotSessionModel {
         } onCancel: {
             task.cancel()
         }
-        attachTask = nil
-        isAttaching = false
+        if activeAttachBatchID == batchID {
+            activeAttachBatchID = nil
+            attachTask = nil
+            isAttaching = false
+        }
         return failures
+    }
+
+    /// Synchronously inserts optimistic staging cards and starts preparing/uploading
+    /// each item sequentially with per-card circular progress and per-item cancel.
+    @discardableResult
+    func stageAndAttach(_ items: [AidenAttachmentStageItem]) -> Task<Int, Never>? {
+        guard canAttach, !items.isEmpty else { return nil }
+        let capacity = attachmentCapacity
+        let accepted = Array(items.prefix(capacity))
+        let overflowFailures = max(0, items.count - capacity)
+        let batchID = UUID()
+        activeAttachBatchID = batchID
+        isAttaching = true
+        attachmentStagingStore.beginBatch(accepted)
+        let task = Task { [weak self] () -> Int in
+            guard let self else { return items.count }
+            defer {
+                if activeAttachBatchID == batchID {
+                    activeAttachBatchID = nil
+                    attachTask = nil
+                    isAttaching = false
+                    attachmentStagingStore.finishBatch()
+                }
+            }
+            return await performStagedAttach(accepted, overflowFailures: overflowFailures)
+        }
+        attachTask = task
+        return task
+    }
+
+    /// Cancels one in-flight or queued staging card while preserving already-staged attachments.
+    func cancelStagingAttachment(id: UUID) {
+        attachmentStagingStore.cancelItem(id: id)
     }
 
     /// Stop on the progress bar: the upload in flight is dropped; what already
     /// reached the Mac stays ready to send.
     func cancelUploads() {
+        attachmentStagingStore.cancelAll()
         attachTask?.cancel()
+        isAttaching = false
     }
 
-    var isPreparingAttachments: Bool { isAttaching }
+    var isPreparingAttachments: Bool { isAttaching || !attachmentStagingStore.isEmpty }
 
     func cancelAttachmentPreparation() {
         cancelUploads()
@@ -2841,6 +2959,163 @@ final class AidenBotSessionModel {
         guard uploadProgressID == id, let current = uploadProgress, current.index == index,
               let next = current.advanced(to: fraction) else { return }
         uploadProgress = next
+    }
+
+    private func performStagedAttach(_ batch: [AidenAttachmentStageItem], overflowFailures: Int) async -> Int {
+        let progressID = UUID()
+        uploadProgressID = progressID
+        defer {
+            if uploadProgressID == progressID {
+                uploadProgressID = nil
+                uploadProgress = nil
+            }
+        }
+        let rawImages = rawImageUploads
+        var failures = overflowFailures
+        for (index, item) in batch.enumerated() {
+            if Task.isCancelled || released { return batch.count }
+            if attachmentStagingStore.isCancelled(item.id) {
+                attachmentStagingStore.removeStagingItem(id: item.id)
+                continue
+            }
+            attachmentStagingStore.setPhase(.preparing, for: item.id)
+
+            let prepareCancelBox = AidenStageCancelBox()
+            let prepareTask = Task { @MainActor [weak self] in
+                try await item.prepare(
+                    { progress in
+                        prepareCancelBox.attach(progress: progress)
+                    },
+                    { preview in
+                        self?.attachmentStagingStore.setPreview(preview, for: item.id)
+                    }
+                )
+            }
+            prepareCancelBox.attach { prepareTask.cancel() }
+            attachmentStagingStore.registerActiveCancel(for: item.id, box: prepareCancelBox)
+
+            let upload: AidenAttachmentUpload
+            do {
+                upload = try await withTaskCancellationHandler {
+                    try await prepareTask.value
+                } onCancel: {
+                    prepareCancelBox.cancel()
+                }
+            } catch let error where aidenIsCancellation(error) {
+                attachmentStagingStore.clearActiveCancel(for: item.id)
+                if attachmentStagingStore.isCancelled(item.id) {
+                    attachmentStagingStore.removeStagingItem(id: item.id)
+                    continue
+                }
+                return batch.count
+            } catch {
+                attachmentStagingStore.clearActiveCancel(for: item.id)
+                attachmentStagingStore.removeStagingItem(id: item.id)
+                if attachmentStagingStore.isCancelled(item.id) { continue }
+                if Task.isCancelled || released { return batch.count }
+                failures += 1
+                continue
+            }
+            attachmentStagingStore.clearActiveCancel(for: item.id)
+
+            if attachmentStagingStore.isCancelled(item.id) {
+                attachmentStagingStore.removeStagingItem(id: item.id)
+                continue
+            }
+            if Task.isCancelled || released { return batch.count }
+
+            uploadProgress = AidenUploadProgress(index: index, count: batch.count, fraction: 0)
+            attachmentStagingStore.setPhase(.uploading(0), for: item.id)
+            let percentGate = AidenMonotonicPercentGate()
+            let progress: @Sendable (Double) -> Void = { [weak self] fraction in
+                guard let acceptedFraction = percentGate.accept(fraction) else { return }
+                Task { @MainActor in
+                    self?.recordUploadProgress(acceptedFraction, index: index, id: progressID)
+                    self?.attachmentStagingStore.setPhase(.uploading(acceptedFraction), for: item.id)
+                }
+            }
+
+            let uploadCancelBox = AidenStageCancelBox()
+            let itemUploadTask = Task { [transport, botID, requestLimit] in
+                try await aidenBotWithin(max(requestLimit, .seconds(60))) {
+                    let reference = try await transport.uploadBotAttachment(
+                        botId: botID,
+                        upload: upload,
+                        rawImages: rawImages,
+                        progress: progress
+                    )
+                    if Task.isCancelled {
+                        Task { try? await transport.removeBotAttachment(botId: botID, attachmentId: reference.id) }
+                        throw CancellationError()
+                    }
+                    return reference
+                }
+            }
+            uploadCancelBox.attach { itemUploadTask.cancel() }
+            attachmentStagingStore.registerActiveCancel(for: item.id, box: uploadCancelBox)
+
+            do {
+                let reference = try await withTaskCancellationHandler {
+                    try await itemUploadTask.value
+                } onCancel: {
+                    uploadCancelBox.cancel()
+                }
+                attachmentStagingStore.clearActiveCancel(for: item.id)
+                guard reference.isValid(now: now()) else { throw AidenRemoteClientError.invalidResponse }
+
+                if attachmentStagingStore.isCancelled(item.id) {
+                    attachmentStagingStore.removeStagingItem(id: item.id)
+                    await removeBotAttachmentDetached(reference.id)
+                    continue
+                }
+                if Task.isCancelled || released {
+                    await removeBotAttachmentDetached(reference.id)
+                    return batch.count
+                }
+
+                var fallbackPreview: UIImage?
+                if attachmentStagingStore.item(for: item.id)?.previewImage == nil,
+                   case let .image(_, _, data) = upload {
+                    fallbackPreview = await AidenPickedPhotoItemLoader.makeThumbnailAsync(from: data)
+                }
+                if attachmentStagingStore.isCancelled(item.id) {
+                    attachmentStagingStore.removeStagingItem(id: item.id)
+                    await removeBotAttachmentDetached(reference.id)
+                    continue
+                }
+                if Task.isCancelled || released {
+                    await removeBotAttachmentDetached(reference.id)
+                    return batch.count
+                }
+
+                if case let .image(_, _, data) = upload { attachmentImages[reference.id] = data }
+                attachmentStagingStore.promote(
+                    stagingID: item.id,
+                    to: reference.id,
+                    fallbackPreview: fallbackPreview
+                )
+                pendingAttachments.append(reference)
+            } catch let error where aidenIsCancellation(error) {
+                attachmentStagingStore.clearActiveCancel(for: item.id)
+                if attachmentStagingStore.isCancelled(item.id) {
+                    attachmentStagingStore.removeStagingItem(id: item.id)
+                    continue
+                }
+                return batch.count
+            } catch {
+                attachmentStagingStore.clearActiveCancel(for: item.id)
+                attachmentStagingStore.removeStagingItem(id: item.id)
+                if attachmentStagingStore.isCancelled(item.id) { continue }
+                if Task.isCancelled || released { return batch.count }
+                failures += 1
+            }
+        }
+        if failures > 0 {
+            errorMessage = failures == 1
+                ? "One attachment couldn’t be added. The others are ready to send."
+                : "\(failures) attachments couldn’t be added. The others are ready to send."
+        }
+        return failures
     }
 
     private func performAttach(_ items: [@MainActor () async throws -> AidenAttachmentUpload]) async -> Int {
@@ -2861,26 +3136,51 @@ final class AidenBotSessionModel {
                 let upload = try await prepare()
                 if Task.isCancelled || released { return items.count }
                 uploadProgress = AidenUploadProgress(index: index, count: batch.count, fraction: 0)
+                let percentGate = AidenMonotonicPercentGate()
                 let progress: @Sendable (Double) -> Void = { [weak self] fraction in
+                    guard let acceptedFraction = percentGate.accept(fraction) else { return }
                     Task { @MainActor in
-                        self?.recordUploadProgress(fraction, index: index, id: progressID)
+                        self?.recordUploadProgress(acceptedFraction, index: index, id: progressID)
                     }
                 }
                 // A photo can take longer than a message on a slow connection.
                 let reference = try await aidenBotWithin(max(requestLimit, .seconds(60))) { [transport, botID] in
-                    try await transport.uploadBotAttachment(
+                    let uploaded = try await transport.uploadBotAttachment(
                         botId: botID,
                         upload: upload,
                         rawImages: rawImages,
                         progress: progress
                     )
+                    if Task.isCancelled {
+                        Task { try? await transport.removeBotAttachment(botId: botID, attachmentId: uploaded.id) }
+                        throw CancellationError()
+                    }
+                    return uploaded
                 }
                 guard reference.isValid(now: now()) else { throw AidenRemoteClientError.invalidResponse }
-                if case let .image(_, _, data) = upload { attachmentImages[reference.id] = data }
+                if Task.isCancelled || released {
+                    await removeBotAttachmentDetached(reference.id)
+                    return items.count
+                }
+                var preview: UIImage?
+                if case let .image(_, _, data) = upload {
+                    preview = await AidenPickedPhotoItemLoader.makeThumbnailAsync(from: data)
+                }
+                if Task.isCancelled || released {
+                    await removeBotAttachmentDetached(reference.id)
+                    return items.count
+                }
+                if case let .image(_, _, data) = upload {
+                    attachmentImages[reference.id] = data
+                    if let preview {
+                        attachmentStagingStore.rememberPreview(preview, for: reference.id)
+                    }
+                }
                 pendingAttachments.append(reference)
             } catch let error where aidenIsCancellation(error) {
                 return items.count
             } catch {
+                if Task.isCancelled || released { return items.count }
                 failures += 1
             }
         }
@@ -2892,11 +3192,23 @@ final class AidenBotSessionModel {
         return failures
     }
 
+    /// Sends best-effort server cleanup in a fresh uncancelled `Task` so a
+    /// cancelled upload task never aborts the `DELETE` before it hits the wire.
+    private func removeBotAttachmentDetached(_ id: String) async {
+        let cleanup = Task { [transport, botID] in
+            try? await transport.removeBotAttachment(botId: botID, attachmentId: id)
+        }
+        if !released {
+            await cleanup.value
+        }
+    }
+
     /// Takes a staged photo or file off the next message, and off the Mac.
     func removeAttachment(_ id: String) async {
         guard pendingAttachments.contains(where: { $0.id == id }) else { return }
         pendingAttachments.removeAll { $0.id == id }
         attachmentImages[id] = nil
+        attachmentStagingStore.removePendingMetadata(for: id)
         // Best effort: an upload left behind expires on the Mac within minutes.
         try? await transport.removeBotAttachment(botId: botID, attachmentId: id)
     }
@@ -2904,6 +3216,10 @@ final class AidenBotSessionModel {
     /// A staged photo's bytes, for its thumbnail in the composer.
     func attachmentImageData(_ id: String) -> Data? {
         attachmentImages[id]
+    }
+
+    func pendingAttachmentPreviewImage(_ id: String) -> UIImage? {
+        attachmentStagingStore.previewImage(for: id)
     }
 
     static let outboxFull = "Too many messages are waiting. Send or remove some, then try again."
@@ -3101,12 +3417,14 @@ final class AidenBotSessionModel {
     func stop() async {
         guard isRunning, !inFlight.contains(.stop) else { return }
         stopIntent = .requested
+        stopRequestedThisTurn = true
         stopStartedAt = activity?.startedAt
         let stopped = await perform(.stop) { [transport, botID] key in
             try await transport.stopBotSession(botId: botID, idempotencyKey: key)
         }
         if !stopped {
             stopIntent = .none
+            stopRequestedThisTurn = false
         } else if stopIntent == .requested {
             stopIntent = .acknowledged
         }

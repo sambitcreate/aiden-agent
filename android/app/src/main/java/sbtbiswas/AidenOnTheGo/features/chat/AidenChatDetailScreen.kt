@@ -58,6 +58,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -84,6 +85,8 @@ import sbtbiswas.AidenOnTheGo.features.bots.AidenBotDeleter
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotFilesSheet
 import sbtbiswas.AidenOnTheGo.features.bots.aidenBotChatPlaceholder
 import sbtbiswas.AidenOnTheGo.features.bots.aidenBotDeleteAvailable
+import sbtbiswas.AidenOnTheGo.features.bots.aidenBotStreamAvatarTarget
+import sbtbiswas.AidenOnTheGo.features.bots.rememberAidenBotAvatarState
 import sbtbiswas.AidenOnTheGo.features.bots.rememberAidenBotChatIdentity
 import sbtbiswas.AidenOnTheGo.navigation.LocalAidenIsCommittedDestination
 import sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation
@@ -135,6 +138,8 @@ fun AidenChatDetailScreen(
     onNavigateToChat: (String) -> Unit = {},
     onNavigateToBotProfile: (String) -> Unit = {},
     botDeleter: AidenBotDeleter? = null,
+    /** Opens the workspace's Git review; `opensCommit` opens its commit sheet once the review is fresh. */
+    onNavigateToGit: ((workspaceId: String, opensCommit: Boolean) -> Unit)? = null,
     onNavigateBack: () -> Unit
 ) {
     val palette = AidenTheme.palette
@@ -185,6 +190,11 @@ fun AidenChatDetailScreen(
     val pendingApproval by viewModel.pendingApproval.collectAsStateWithLifecycle()
     val answeredApproval by viewModel.answeredApproval.collectAsStateWithLifecycle()
     val isStopping by viewModel.isStopping.collectAsStateWithLifecycle()
+    // isStopping clears once the cancel request returns, often before the turn ends, so the
+    // avatar remembers the stop until the next turn starts and lets the stopped turn end quietly.
+    var stopRequestedThisTurn by remember(chatId) { mutableStateOf(false) }
+    LaunchedEffect(isStopping) { if (isStopping) stopRequestedThisTurn = true }
+    LaunchedEffect(isStreaming) { if (isStreaming && !isStopping) stopRequestedThisTurn = false }
     val isSubmittingRunInput by viewModel.isSubmittingRunInput.collectAsStateWithLifecycle()
     val runInputMode by viewModel.runInputMode.collectAsStateWithLifecycle()
     val runInputReceipt by viewModel.runInputReceipt.collectAsStateWithLifecycle()
@@ -230,12 +240,16 @@ fun AidenChatDetailScreen(
     val forkSource by viewModel.forkSource.collectAsStateWithLifecycle()
     val isUpdatingForkSummary by viewModel.isUpdatingForkSummary.collectAsStateWithLifecycle()
     var forkWithSummaryMessageId by remember(chatId) { mutableStateOf<String?>(null) }
+    // Revision 64: a chat whose folder is gone may continue in a new chat in another workspace.
+    val continueInNewChatOffer by viewModel.continueInNewChatOffer.collectAsStateWithLifecycle()
+    var showsContinueInNewChatPicker by rememberSaveable(chatId) { mutableStateOf(false) }
     val currentOnNavigateToChat by rememberUpdatedState(onNavigateToChat)
 
     // A created fork opens in place of the menu that asked for it.
     LaunchedEffect(forkNavigation) {
         val forkId = forkNavigation ?: return@LaunchedEffect
         forkWithSummaryMessageId = null
+        showsContinueInNewChatPicker = false
         viewModel.consumeForkNavigation(forkId)
         currentOnNavigateToChat(forkId)
     }
@@ -282,6 +296,18 @@ fun AidenChatDetailScreen(
         )
     LaunchedEffect(chatId, chat?.workspaceId, serverInfo?.supportsNewWorktrees, readAloudClient) {
         viewModel.refreshNewWorktreeRepository()
+    }
+    // The run-changes card trusts the workspace list's uncommitted count, which a run
+    // that just settled may have made stale: a tree the list saw clean can hold edits
+    // now. So the list is read again when a run in a folder workspace ends.
+    var wasStreaming by remember(chatId) { mutableStateOf(false) }
+    LaunchedEffect(isStreaming) {
+        val settled = wasStreaming && !isStreaming
+        wasStreaming = isStreaming
+        if (settled && chat?.isBotChat != true &&
+            knownWorkspaces.firstOrNull { it.id == chat?.workspaceId }?.hasFolder == true &&
+            serverInfo?.capabilities?.contains(AidenRemoteCapability.GIT_READ) == true
+        ) coordinator.refreshWorkspaces()
     }
     val readAloud = remember(readAloudClient, chatId) {
         AidenReadAloudPlayback(context.applicationContext, scope, readAloudClient, chatId) {
@@ -546,7 +572,9 @@ fun AidenChatDetailScreen(
                     onOpenProfile = { onNavigateToBotProfile(botId) },
                     onOpenFiles = { showBotFiles = true },
                     canDelete = canDeleteBot,
-                    onDelete = { confirmingBotDelete = true }
+                    onDelete = { confirmingBotDelete = true },
+                    // A legacy Bot chat knows only its reply stream.
+                    avatarState = rememberAidenBotAvatarState(botId, aidenBotStreamAvatarTarget(streamState, stopRequestedThisTurn))
                 )
             } else {
                 TopAppBar(
@@ -716,22 +744,16 @@ fun AidenChatDetailScreen(
                     exit = aidenBannerExit(reduceMotion)
                 ) {
                     (presentedError ?: readAloud.error)?.let { err ->
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
-                            colors = CardDefaults.cardColors(containerColor = palette.danger.copy(alpha = 0.12f)),
-                            shape = MaterialTheme.shapes.medium
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(10.dp)
-                            ) {
-                                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = palette.danger, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(text = err, style = MaterialTheme.typography.bodySmall, color = palette.danger)
-                            }
-                        }
+                        AidenChatErrorBanner(
+                            message = err,
+                            onContinueInNewChat = if (continueInNewChatOffer != null && presentedError != null) {
+                                {
+                                    coordinator.refreshWorkspaces()
+                                    showsContinueInNewChatPicker = true
+                                }
+                            } else null,
+                            continueEnabled = !isForking
+                        )
                     }
                 }
 
@@ -790,7 +812,8 @@ fun AidenChatDetailScreen(
                         onAgentsClick = { progressSheet = "agents" },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        isRunning = isStreaming
                     )
                 }
 
@@ -965,6 +988,19 @@ fun AidenChatDetailScreen(
         val onOpenVisual: ((AidenVisualViewerRequest) -> Unit)? =
             if (canOpenInteractiveVisuals) openVisualViewer else null
         val canForkMessages = viewModel.canFork && !isForking
+        // Under the latest reply between runs: what that run edited, with Review, and
+        // Commit with `git:write`, in a workspace chat with a folder on a Mac sharing Git.
+        // Once the Mac reports a clean tree (after a commit, here or on the Mac) it goes.
+        val runChangesWorkspaceId = chat?.workspaceId?.takeIf { id ->
+            onNavigateToGit != null && !isStreaming && !isBotChat &&
+                AidenRunChanges.mayHoldEdits(knownWorkspaces.firstOrNull { it.id == id }) &&
+                serverInfo?.capabilities?.contains(AidenRemoteCapability.GIT_READ) == true
+        }
+        val latestRunChanges = remember(rawMessages, runChangesWorkspaceId) {
+            if (runChangesWorkspaceId == null) null else AidenRunChanges.latest(rawMessages)
+        }
+        val canCommitRunChanges = !viewModel.isReadOnlyPresentation &&
+            serverInfo?.capabilities?.contains(AidenRemoteCapability.GIT_WRITE) == true
         val canForkMessagesWithSummary = canForkMessages && viewModel.canForkWithSummary
         val forkLineage = chat?.forkedFrom
         val forkSummary = forkLineage?.summary
@@ -1137,7 +1173,14 @@ fun AidenChatDetailScreen(
                                 imageArrivalRevealGenerationId = message.timeline?.generationId
                                     ?.takeIf { it in imageArrivalRevealIds },
                                 onImageArrivalRevealed = viewModel::finishImageArrivalReveal,
-                                onOpenVisual = onOpenVisual
+                                onOpenVisual = onOpenVisual,
+                                runChanges = latestRunChanges?.takeIf { it.messageId == message.id }?.changes,
+                                onReviewChanges = {
+                                    runChangesWorkspaceId?.let { onNavigateToGit?.invoke(it, false) }
+                                },
+                                onCommitChanges = if (canCommitRunChanges) ({
+                                    runChangesWorkspaceId?.let { onNavigateToGit?.invoke(it, true) }
+                                }) else null
                             )
                         }
                         // The summary stands where the copied conversation ends.
@@ -1308,6 +1351,31 @@ fun AidenChatDetailScreen(
         )
     }
 
+    // The offer goes with the refusal: a new send, a success or a final failure closes the picker.
+    LaunchedEffect(continueInNewChatOffer) {
+        if (continueInNewChatOffer == null) showsContinueInNewChatPicker = false
+    }
+    val continueSource = chat
+    if (showsContinueInNewChatPicker && continueInNewChatOffer != null && continueSource != null) {
+        val workspaces by coordinator.workspaces.collectAsStateWithLifecycle()
+        val archivedWorkspaceIds by coordinator.archiveStore.workspaceIDsByInstance.collectAsStateWithLifecycle()
+        val instanceId = coordinator.activeInstanceId
+        val destinations = remember(workspaces, archivedWorkspaceIds, instanceId, continueSource.workspaceId) {
+            AidenContinueInNewChat.destinations(workspaces, continueSource.workspaceId) { workspaceId ->
+                coordinator.archiveStore.isArchived(workspaceId, instanceId)
+            }
+        }
+        AidenContinueInNewChatPicker(
+            destinations = destinations,
+            isContinuing = isForking,
+            onPick = { workspace ->
+                showsContinueInNewChatPicker = false
+                viewModel.continueInNewChat(workspace.id)
+            },
+            onDismiss = { showsContinueInNewChatPicker = false }
+        )
+    }
+
 }
 
 private fun aidenBannerEnter(reduceMotion: Boolean): EnterTransition =
@@ -1459,7 +1527,12 @@ private fun AssistantMessageRow(
     imageArrivalRevealGenerationId: String? = null,
     onImageArrivalRevealed: (String) -> Unit = {},
     /** Opens a visual in the interactive viewer; null keeps snapshot taps on the image viewer. */
-    onOpenVisual: ((AidenVisualViewerRequest) -> Unit)? = null
+    onOpenVisual: ((AidenVisualViewerRequest) -> Unit)? = null,
+    /** What this reply's run edited, on the chat's latest reply between runs; see AidenRunChanges. */
+    runChanges: AidenRunChanges? = null,
+    onReviewChanges: () -> Unit = {},
+    /** Null without `git:write`: the card then offers Review alone. */
+    onCommitChanges: (() -> Unit)? = null
 ) {
     val projection = if (isBotChat) {
         AidenBotReplyProjection.resolve(message.text, message.timeline, isActive = false)
@@ -1467,8 +1540,9 @@ private fun AssistantMessageRow(
 
     val displayText = projection?.finalText ?: message.text
     val visuals = message.visuals.orEmpty()
-    // Rows for the visuals that render; an html visual without a snapshot is left to its notice.
-    val rowVisuals = aidenVisualsWithRows(message)
+    // Rows for the visuals that render. Without the viewer, an html visual with no
+    // snapshot is left to its notice.
+    val rowVisuals = aidenVisualsWithRows(message, viewerAvailable = onOpenVisual != null)
     val progressText = projection?.progressText ?: ""
     // Visual snapshots render inside their visual rows, never as ordinary attachments.
     val attachments = aidenVisibleMessageAttachments(message.attachments.orEmpty(), visuals)
@@ -1479,6 +1553,11 @@ private fun AssistantMessageRow(
     val chronologicalRows = if (isBotChat) null else
         AidenChronologicalProjection.rows(message.text, message.reasoning.orEmpty(), message.timeline, rowVisuals, eligibleImages)
     val placedImageIds = chronologicalRows?.let(AidenChronologicalProjection::placedImageIds).orEmpty()
+    // A settled run's reads, edits and commands fold into one line above its answer.
+    val runFold = remember(chronologicalRows, message.id) {
+        if (chronologicalRows == null || message.timeline?.status == AidenGenerationTimelineStatus.RUNNING) null
+        else AidenRunFold.make(chronologicalRows, AidenTurnElapsed.completedSeconds(message), message.id)
+    }
     val imageAttachments = eligibleImages.filterNot { it.id in placedImageIds }
     val revealAttachmentId = imageArrivalRevealGenerationId?.let {
         AidenImageGenerationPlaceholderState.arrivalRevealAttachmentId(message)
@@ -1515,10 +1594,12 @@ private fun AssistantMessageRow(
                     rows = chronologicalRows,
                     active = false,
                     palette = palette,
+                    stoppedStepIds = message.timeline?.userStoppedStepIds.orEmpty(),
                     onCopy = onCopy,
                     onOpenUrl = onOpenUrl,
                     renderVisual = renderVisual,
-                    renderImages = renderImages
+                    renderImages = renderImages,
+                    fold = runFold
                 )
             }
         } else {
@@ -1657,8 +1738,9 @@ private fun AssistantMessageRow(
         message.appPanels.orEmpty().filter { it.isWireSafe }.forEach { panel ->
             key(panel.id) { appControlsCache?.let { NativeAppControlPanel(panel, appControlsAvailable, palette, it, loadAppControls, applyAppControl) } }
         }
-        // An html artifact whose visual has a snapshot is already shown; the rest stay "view on Mac".
-        aidenUnsupportedHtmlArtifacts(message).forEach { artifact ->
+        // An html artifact whose visual has a row (a snapshot, or the viewer to open it) is
+        // already shown; the rest stay "view on Mac".
+        aidenUnsupportedHtmlArtifacts(message, viewerAvailable = onOpenVisual != null).forEach { artifact ->
             Spacer(modifier = Modifier.height(8.dp))
             Surface(
                 color = palette.raised,
@@ -1679,13 +1761,24 @@ private fun AssistantMessageRow(
                 }
             }
         }
+        if (runChanges != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            AidenRunChangesCard(
+                changes = runChanges,
+                palette = palette,
+                onReview = onReviewChanges,
+                onCommit = onCommitChanges
+            )
+        }
         if (isLastInCluster || onReadAloud != null) {
             AidenMessageFooter(
                 message = message,
                 palette = palette,
                 onCopy = if (displayText.isNotEmpty()) ({ onCopy(displayText) }) else null,
                 onReadAloud = onReadAloud,
-                readAloudActive = readAloudActive
+                readAloudActive = readAloudActive,
+                // The fold's line already says how long the run worked.
+                showsWorkedFor = runFold == null
             )
         }
 
@@ -1710,29 +1803,37 @@ internal fun aidenVisualDisplay(visual: AidenChatVisual, attachments: List<Aiden
 
 /**
  * The html artifacts that still need the "view in Aiden Agent" notice: those
- * without an html visual whose snapshot the message carries.
+ * without an html visual this message can show, by its snapshot or, when the
+ * Mac offers the visual viewer ([viewerAvailable]), interactively.
  */
-internal fun aidenUnsupportedHtmlArtifacts(message: AidenChatMessage): List<AidenHtmlArtifact> {
+internal fun aidenUnsupportedHtmlArtifacts(message: AidenChatMessage, viewerAvailable: Boolean): List<AidenHtmlArtifact> {
     val attachments = message.attachments.orEmpty()
     val shown = message.visuals.orEmpty()
-        .filter { it.kind == AidenChatVisual.KIND_HTML && aidenVisualDisplay(it, attachments).snapshot != null }
+        .filter { it.kind == AidenChatVisual.KIND_HTML && aidenVisualHasRow(it, attachments, viewerAvailable) }
         .mapTo(HashSet()) { it.id }
     return message.htmlArtifacts.orEmpty().filterNot { it.id in shown }
 }
 
 /**
- * Whether [visual] gets its own row. An html visual without a usable snapshot
+ * Whether [visual] gets its own row. An html visual gets one when the message
+ * carries its usable snapshot, or when the Mac offers the visual viewer
+ * ([viewerAvailable]): its title row then carries Open interactive. Otherwise it
  * has nothing to show beyond its title, which the "view in Aiden Agent" notice
  * already carries, so only that notice represents it. ui visuals always get a
  * row (snapshot, else fallback text, else title).
  */
-internal fun aidenVisualHasRow(visual: AidenChatVisual, attachments: List<AidenMessageAttachment>): Boolean =
-    visual.kind != AidenChatVisual.KIND_HTML || aidenVisualDisplay(visual, attachments).snapshot != null
+internal fun aidenVisualHasRow(
+    visual: AidenChatVisual,
+    attachments: List<AidenMessageAttachment>,
+    viewerAvailable: Boolean
+): Boolean =
+    visual.kind != AidenChatVisual.KIND_HTML || viewerAvailable ||
+        aidenVisualDisplay(visual, attachments).snapshot != null
 
 /** The message's visuals that render as rows, in reply order. */
-internal fun aidenVisualsWithRows(message: AidenChatMessage): List<AidenChatVisual> {
+internal fun aidenVisualsWithRows(message: AidenChatMessage, viewerAvailable: Boolean): List<AidenChatVisual> {
     val attachments = message.attachments.orEmpty()
-    return message.visuals.orEmpty().filter { aidenVisualHasRow(it, attachments) }
+    return message.visuals.orEmpty().filter { aidenVisualHasRow(it, attachments, viewerAvailable) }
 }
 
 private const val VISUAL_FALLBACK_COLLAPSED_LINES = 6
@@ -1740,7 +1841,8 @@ private const val VISUAL_FALLBACK_COLLAPSED_LINES = 6
 /**
  * One inline visual of a committed reply. Phones show the Mac's snapshot,
  * described by the visual's title, with any fallback text beneath; without a
- * snapshot, the fallback text alone; with neither, the title.
+ * snapshot, the fallback text alone; with neither, the title. Without a
+ * snapshot, [onOpenInteractive] adds an Open interactive action beneath.
  */
 @Composable
 internal fun AidenVisualRow(
@@ -1769,16 +1871,46 @@ internal fun AidenVisualRow(
         }
         return
     }
-    Surface(color = palette.raised, shape = MaterialTheme.shapes.medium, modifier = modifier) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-            val fallback = display.text.takeUnless { visual.fallbackText.isNullOrBlank() }
-            if (fallback != null) {
-                AidenVisualFallbackText(text = fallback, visualId = visual.id, palette = palette)
-            } else {
-                Text(text = visual.title, style = MaterialTheme.typography.labelLarge, color = palette.foreground)
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Surface(color = palette.raised, shape = MaterialTheme.shapes.medium) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                val fallback = display.text.takeUnless { visual.fallbackText.isNullOrBlank() }
+                if (fallback != null) {
+                    AidenVisualFallbackText(text = fallback, visualId = visual.id, palette = palette)
+                } else {
+                    Text(text = visual.title, style = MaterialTheme.typography.labelLarge, color = palette.foreground)
+                }
             }
         }
+        if (onOpenInteractive != null) {
+            AidenVisualOpenInteractiveButton(
+                title = visual.title,
+                palette = palette,
+                onClick = { onOpenInteractive(AidenVisualViewerRequest(visual = visual, snapshot = null)) }
+            )
+        }
     }
+}
+
+/** The text action under a snapshot-less visual that opens it in the interactive viewer. */
+@Composable
+private fun AidenVisualOpenInteractiveButton(
+    title: String,
+    palette: sbtbiswas.AidenOnTheGo.config.AidenPalette,
+    onClick: () -> Unit
+) {
+    val label = stringResource(R.string.chat_visual_open_interactive)
+    val description = stringResource(R.string.chat_visual_open_interactive_described, title)
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium,
+        color = palette.accent,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clickable(onClickLabel = label, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description }
+            .padding(vertical = 4.dp)
+    )
 }
 
 @Composable
@@ -1869,6 +2001,7 @@ internal fun ActiveStreamingCard(
                     rows = chronologicalRows,
                     active = isActive,
                     palette = palette,
+                    stoppedStepIds = activityTimeline?.userStoppedStepIds.orEmpty(),
                     live = true,
                     onCopy = onCopyMessage,
                     onOpenUrl = onOpenMessageUrl,
@@ -1921,7 +2054,12 @@ internal fun ActiveStreamingCard(
 
             // Tool activity: the timeline's calls once it has any, else the stream's live rows.
             if (fallbackToolSteps.isNotEmpty()) {
-                AidenToolStepsCard(steps = fallbackToolSteps, active = true, palette = palette)
+                AidenToolStepsCard(
+                    steps = fallbackToolSteps,
+                    active = true,
+                    palette = palette,
+                    stoppedStepIds = activityTimeline?.userStoppedStepIds.orEmpty()
+                )
                 Spacer(modifier = Modifier.height(8.dp))
             } else if (showsLiveToolRows) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2067,6 +2205,8 @@ private fun AidenChronologicalTranscript(
     rows: List<AidenChronologicalRow>,
     active: Boolean,
     palette: sbtbiswas.AidenOnTheGo.config.AidenPalette,
+    // Tool calls the person ended with Stop; see AidenGenerationTimeline.isStoppedByUser.
+    stoppedStepIds: Set<String> = emptySet(),
     // The live card renders its text in streaming chunks; a settled one is one message.
     live: Boolean = active,
     onCopy: (String) -> Unit,
@@ -2077,11 +2217,12 @@ private fun AidenChronologicalTranscript(
     // A live generate_image placeholder beneath its step.
     renderImageSlot: @Composable (String) -> Unit = {},
     // Step ids of recaps already shown in this live reply; null for a settled message.
-    enteredRecaps: MutableSet<String>? = null
+    enteredRecaps: MutableSet<String>? = null,
+    // A settled run's work folded into one line above the answer; see AidenRunFold.
+    fold: AidenRunFold? = null
 ) {
     val lastTextId = rows.lastOrNull { it.kind == AidenChronologicalRow.Kind.TEXT }?.id
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        rows.forEach { row ->
+    val renderRow: @Composable (AidenChronologicalRow) -> Unit = { row ->
             key(row.id) {
                 when (row.kind) {
                     AidenChronologicalRow.Kind.TEXT -> {
@@ -2106,7 +2247,12 @@ private fun AidenChronologicalTranscript(
                         )
                     }
                     AidenChronologicalRow.Kind.TOOL -> {
-                        AidenToolStepsCard(steps = row.steps, active = active, palette = palette)
+                        AidenToolStepsCard(
+                            steps = row.steps,
+                            active = active,
+                            palette = palette,
+                            stoppedStepIds = stoppedStepIds
+                        )
                     }
                     AidenChronologicalRow.Kind.QUESTIONNAIRE -> {
                         row.questionnaire?.let { recap ->
@@ -2127,6 +2273,28 @@ private fun AidenChronologicalTranscript(
                     AidenChronologicalRow.Kind.IMAGE_SLOT -> row.imageSlot?.let { renderImageSlot(it) }
                 }
             }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (fold == null) {
+            rows.forEach { renderRow(it) }
+        } else {
+            // Collapsed by default; the reader's choice survives the list recycling the row.
+            var expanded by rememberSaveable(fold.id) { mutableStateOf(false) }
+            val reduceMotion = aidenReduceMotion()
+            AidenRunFoldHeader(fold = fold, expanded = expanded, onToggle = { expanded = !expanded }, palette = palette)
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn(AidenMotion.nonSpatial(reduceMotion)) + expandVertically(AidenMotion.spatial(reduceMotion)),
+                exit = fadeOut(AidenMotion.nonSpatial(reduceMotion)) + shrinkVertically(AidenMotion.spatial(reduceMotion))
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(start = 8.dp)
+                ) {
+                    fold.folded.forEach { renderRow(it) }
+                }
+            }
+            fold.rest.forEach { renderRow(it) }
         }
     }
 }
@@ -2136,14 +2304,15 @@ private fun AidenChronologicalTranscript(
 private fun AidenToolStepsCard(
     steps: List<AidenAgentStep>,
     active: Boolean,
-    palette: sbtbiswas.AidenOnTheGo.config.AidenPalette
+    palette: sbtbiswas.AidenOnTheGo.config.AidenPalette,
+    stoppedStepIds: Set<String> = emptySet()
 ) {
     Surface(color = palette.raised, shape = MaterialTheme.shapes.medium) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             steps.forEach { step ->
                 key(step.id) {
                     AidenActivityShimmerLabel(
-                        label = AidenAgentActivityPresentation.line(step),
+                        label = AidenAgentActivityPresentation.line(step, stoppedByUser = step.id in stoppedStepIds),
                         active = active && step.isActive,
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.secondary
@@ -2308,7 +2477,9 @@ private fun AidenTimelineCollapsibleCard(
     val compactOnly = AidenAgentActivityPresentation.isCompactContextOnly(timeline.steps)
     val allowsDisclosure = !compactOnly || timeline.issueCount > 0
     val headline = if (compactOnly && !allowsDisclosure) {
-        timeline.steps.lastOrNull()?.let { AidenAgentActivityPresentation.line(it) }
+        timeline.steps.lastOrNull()?.let {
+            AidenAgentActivityPresentation.line(it, stoppedByUser = timeline.isStoppedByUser(it))
+        }
             ?: AidenAgentActivityPresentation.summary(timeline)
     } else {
         AidenAgentActivityPresentation.summary(timeline)
@@ -2336,10 +2507,21 @@ private fun AidenTimelineCollapsibleCard(
                         else Modifier
                     )
             ) {
+                // A run the person stopped, with nothing else wrong, gets a neutral
+                // stop mark: they asked for it, so it is neither a warning nor a success.
+                val stoppedRun = timeline.issueCount == 0 && timeline.userStoppedStepIds.isNotEmpty()
                 Icon(
-                    imageVector = if (timeline.issueCount > 0) Icons.Default.Warning else Icons.Default.CheckCircle,
+                    imageVector = when {
+                        timeline.issueCount > 0 -> Icons.Default.Warning
+                        stoppedRun -> Icons.Default.StopCircle
+                        else -> Icons.Default.CheckCircle
+                    },
                     contentDescription = null,
-                    tint = if (timeline.issueCount > 0) palette.warning else palette.success,
+                    tint = when {
+                        timeline.issueCount > 0 -> palette.warning
+                        stoppedRun -> palette.secondary
+                        else -> palette.success
+                    },
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
@@ -2367,16 +2549,26 @@ private fun AidenTimelineCollapsibleCard(
 
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     for (step in timeline.steps) {
+                        val stoppedByUser = timeline.isStoppedByUser(step)
+                        val mark = AidenAgentActivityPresentation.stepMark(step, stoppedByUser)
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                             Icon(
-                                imageVector = if (step.status?.isIssue == true) Icons.Default.ErrorOutline else Icons.Default.Check,
+                                imageVector = when (mark) {
+                                    AidenAgentActivityPresentation.StepMark.ISSUE -> Icons.Default.ErrorOutline
+                                    AidenAgentActivityPresentation.StepMark.STOPPED -> Icons.Default.StopCircle
+                                    AidenAgentActivityPresentation.StepMark.DONE -> Icons.Default.Check
+                                },
                                 contentDescription = null,
-                                tint = if (step.status?.isIssue == true) palette.danger else palette.success,
+                                tint = when (mark) {
+                                    AidenAgentActivityPresentation.StepMark.ISSUE -> palette.danger
+                                    AidenAgentActivityPresentation.StepMark.STOPPED -> palette.secondary
+                                    AidenAgentActivityPresentation.StepMark.DONE -> palette.success
+                                },
                                 modifier = Modifier.size(12.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = AidenAgentActivityPresentation.line(step),
+                                text = AidenAgentActivityPresentation.line(step, stoppedByUser),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.foreground,
                                 modifier = Modifier.weight(1f)
@@ -2417,6 +2609,56 @@ internal fun aidenMessageBodyStyle(palette: sbtbiswas.AidenOnTheGo.config.AidenP
 
 internal val CODE_BLOCK_REGEX = Regex("```([a-zA-Z0-9_-]*)\\n?([\\s\\S]*?)```")
 
+/** One piece of a reply: formatted prose, or a fenced code block. */
+private sealed interface RichMessageSegment {
+    data class Prose(val formatted: AnnotatedString) : RichMessageSegment
+    data class Code(val code: String, val language: String?) : RichMessageSegment
+}
+
+/** Splits [text] at fenced code blocks and formats the prose around them, dropping blank prose. */
+private fun richMessageSegments(
+    text: String,
+    palette: sbtbiswas.AidenOnTheGo.config.AidenPalette
+): List<RichMessageSegment> {
+    val segments = mutableListOf<RichMessageSegment>()
+    fun addProse(raw: String) {
+        val prose = raw.trim()
+        if (prose.isNotEmpty()) {
+            segments += RichMessageSegment.Prose(buildAidenFormattedMessage(text = prose, palette = palette, isUser = false))
+        }
+    }
+    var lastIndex = 0
+    for (match in CODE_BLOCK_REGEX.findAll(text)) {
+        val start = match.range.first
+        if (start > lastIndex) addProse(text.substring(lastIndex, start))
+        segments += RichMessageSegment.Code(
+            code = match.groupValues[2].trim(),
+            language = match.groupValues[1].trim().ifEmpty { null }
+        )
+        lastIndex = match.range.last + 1
+    }
+    if (lastIndex < text.length) addProse(text.substring(lastIndex))
+    return segments
+}
+
+@Composable
+private fun RichProseText(
+    formatted: AnnotatedString,
+    palette: sbtbiswas.AidenOnTheGo.config.AidenPalette,
+    onOpenUrl: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    ClickableText(
+        text = formatted,
+        style = aidenMessageBodyStyle(palette),
+        modifier = modifier,
+        onClick = { offset ->
+            formatted.getStringAnnotations(tag = AidenAnnotationTag.LINK.name, start = offset, end = offset)
+                .firstOrNull()?.let { onOpenUrl(it.item) }
+        }
+    )
+}
+
 @Composable
 internal fun RichFormattedMessage(
     text: String,
@@ -2425,65 +2667,25 @@ internal fun RichFormattedMessage(
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val matches = remember(text) { CODE_BLOCK_REGEX.findAll(text).toList() }
-
-    if (matches.isEmpty()) {
-        val formatted = buildAidenFormattedMessage(text = text, palette = palette, isUser = false)
-        ClickableText(
-            text = formatted,
-            style = aidenMessageBodyStyle(palette),
-            modifier = modifier,
-            onClick = { offset ->
-                formatted.getStringAnnotations(tag = AidenAnnotationTag.LINK.name, start = offset, end = offset)
-                    .firstOrNull()?.let { onOpenUrl(it.item) }
-            }
-        )
+    // The formatted segments depend only on the text and the palette; the
+    // handlers are read at click time, and the body style is applied at draw.
+    val hasCodeBlock = remember(text) { CODE_BLOCK_REGEX.containsMatchIn(text) }
+    if (!hasCodeBlock) {
+        val formatted = remember(text, palette) {
+            buildAidenFormattedMessage(text = text, palette = palette, isUser = false)
+        }
+        RichProseText(formatted, palette, onOpenUrl, modifier)
     } else {
-        var lastIndex = 0
+        val segments = remember(text, palette) { richMessageSegments(text, palette) }
         Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (match in matches) {
-                val start = match.range.first
-                val end = match.range.last + 1
-
-                if (start > lastIndex) {
-                    val leading = text.substring(lastIndex, start).trim()
-                    if (leading.isNotEmpty()) {
-                        val formatted = buildAidenFormattedMessage(text = leading, palette = palette, isUser = false)
-                        ClickableText(
-                            text = formatted,
-                            style = aidenMessageBodyStyle(palette),
-                            onClick = { offset ->
-                                formatted.getStringAnnotations(tag = AidenAnnotationTag.LINK.name, start = offset, end = offset)
-                                    .firstOrNull()?.let { onOpenUrl(it.item) }
-                            }
-                        )
-                    }
-                }
-
-                val language = match.groupValues[1].trim()
-                val codeContent = match.groupValues[2].trim()
-
-                AidenCodeBlock(
-                    code = codeContent,
-                    language = language.ifEmpty { null },
-                    palette = palette,
-                    onCopy = onCopy
-                )
-
-                lastIndex = end
-            }
-
-            if (lastIndex < text.length) {
-                val trailing = text.substring(lastIndex).trim()
-                if (trailing.isNotEmpty()) {
-                    val formatted = buildAidenFormattedMessage(text = trailing, palette = palette, isUser = false)
-                    ClickableText(
-                        text = formatted,
-                        style = aidenMessageBodyStyle(palette),
-                        onClick = { offset ->
-                            formatted.getStringAnnotations(tag = AidenAnnotationTag.LINK.name, start = offset, end = offset)
-                                .firstOrNull()?.let { onOpenUrl(it.item) }
-                        }
+            for (segment in segments) {
+                when (segment) {
+                    is RichMessageSegment.Prose -> RichProseText(segment.formatted, palette, onOpenUrl)
+                    is RichMessageSegment.Code -> AidenCodeBlock(
+                        code = segment.code,
+                        language = segment.language,
+                        palette = palette,
+                        onCopy = onCopy
                     )
                 }
             }
@@ -2548,5 +2750,42 @@ private suspend fun readContentUriBounded(
             output.write(buffer, 0, read)
         }
         output.toByteArray()
+    }
+}
+
+/**
+ * The error above the composer. [onContinueInNewChat] adds the revision 64 Continue action, for a
+ * refusal whose host offered to continue the chat in another workspace.
+ */
+@Composable
+internal fun AidenChatErrorBanner(
+    message: String,
+    onContinueInNewChat: (() -> Unit)? = null,
+    continueEnabled: Boolean = true
+) {
+    val palette = AidenTheme.palette
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        colors = CardDefaults.cardColors(containerColor = palette.danger.copy(alpha = 0.12f)),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(10.dp)
+        ) {
+            Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = palette.danger, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(text = message, style = MaterialTheme.typography.bodySmall, color = palette.danger)
+        }
+        if (onContinueInNewChat != null) {
+            // Lines up with the message, past the icon and its gap.
+            AidenContinueInNewChatAction(
+                enabled = continueEnabled,
+                onClick = onContinueInNewChat,
+                modifier = Modifier.padding(start = 34.dp, end = 10.dp, bottom = 10.dp)
+            )
+        }
     }
 }

@@ -1,6 +1,6 @@
 export const SETTINGS_SECTIONS = [
   "providers",
-  "modelData",
+  "agentSlider",
   "limits",
   "skills",
   "mcp",
@@ -10,11 +10,13 @@ export const SETTINGS_SECTIONS = [
   "telegram",
   "remoteAccess",
   "peerHosts",
+  "otherApps",
   "approvals",
   "appControls",
   "computerUse",
   "bots",
   "botComputers",
+  "botBubbles",
   "simulator",
   "memory",
   "scheduledTasks",
@@ -39,19 +41,18 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
 }> = [
   { id: "providers", title: "Providers", keywords: ["models", "api", "keys", "connect my ai", "chatgpt", "lm studio", "ollama", "custom provider"] },
   {
-    id: "modelData",
-    title: "Model Pad",
+    id: "agentSlider",
+    title: "Agent Slider",
     keywords: [
-      "personal",
       "models",
-      "arrange",
-      "rank",
-      "capability",
-      "speed",
-      "pace",
-      "artificial analysis",
-      "openrouter",
-      "benchmark insights",
+      "model and effort",
+      "effort",
+      "reasoning",
+      "thinking",
+      "stops",
+      "home stop",
+      "local to cloud",
+      "effort ladder",
     ],
   },
   {
@@ -135,9 +136,14 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
     keywords: ["control other computers", "other devices", "multiple computers", "paired computers", "add device", "tailscale", "pairing"],
   },
   {
+    id: "otherApps",
+    title: "Apps using Aiden",
+    keywords: ["mcp server", "model context protocol", "claude code", "codex", "other apps", "outside apps", "connect an app", "access token", "localhost"],
+  },
+  {
     id: "scheduledTasks",
     title: "Scheduled tasks",
-    keywords: ["automation", "cron", "recurring", "background", "scripts", "notifications", "do this every day", "run later"],
+    keywords: ["automation", "cron", "recurring", "background", "scripts", "notifications", "do this every day", "run later", "awake", "sleep", "caffeinate", "keep awake", "check back", "check-backs", "come back later", "while you're away"],
   },
   {
     id: "geminiLive",
@@ -145,6 +151,7 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
     keywords: [
       "live",
       "voice assistant",
+      "send button",
       "orb",
       "hotkey",
       "shortcut",
@@ -170,6 +177,9 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
       "revoke",
       "commands",
       "stop asking me",
+      "chats can start other chats",
+      "started chats",
+      "child chats",
     ],
   },
   {
@@ -191,6 +201,11 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
     id: "botComputers",
     title: "Bot computers",
     keywords: ["virtual machine", "vm", "lume", "macos", "bot computer", "disk space", "apple silicon"],
+  },
+  {
+    id: "botBubbles",
+    title: "Bots",
+    keywords: ["bubble", "bubbles", "chat heads", "heads", "floating", "float over apps", "on top", "mini chat", "edge"],
   },
   {
     id: "simulator",
@@ -234,7 +249,19 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   {
     id: "appearance",
     title: "Appearance",
-    keywords: ["theme", "light", "dark", "mode", "system", "chat width", "layout", "wide", "narrow"],
+    keywords: [
+      "theme",
+      "light",
+      "dark",
+      "mode",
+      "system",
+      "chat width",
+      "layout",
+      "wide",
+      "narrow",
+      "quick chat",
+      "floating",
+    ],
   },
   {
     id: "storage",
@@ -284,7 +311,7 @@ export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
 
 export type SettingsPageId =
   | "providers"
-  | "modelData"
+  | "agentSlider"
   | "limits"
   | "skills"
   | "mcp"
@@ -295,6 +322,7 @@ export type SettingsPageId =
   | "approvals"
   | "scheduledTasks"
   | "computers"
+  | "botBubbles"
   | "simulator"
   | "voiceSpeech"
   | "connections"
@@ -316,7 +344,7 @@ export type SettingsPageEntry = {
 /** The sidebar. `section` stays the only URL state; these pages group sections into tabs. */
 export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
   { id: "providers", title: "Providers", group: "Models & Context", tabs: ["providers"] },
-  { id: "modelData", title: "Model Pad", group: "Models & Context", tabs: ["modelData"] },
+  { id: "agentSlider", title: "Agent Slider", group: "Models & Context", tabs: ["agentSlider"] },
   { id: "limits", title: "Context & Limits", group: "Models & Context", tabs: ["limits"] },
   { id: "skills", title: "Skills", group: "Capabilities", tabs: ["skills"] },
   { id: "mcp", title: "Connectors", group: "Capabilities", tabs: ["mcp"] },
@@ -327,9 +355,10 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
   { id: "approvals", title: "Approvals", group: "Autonomy & Devices", tabs: ["approvals", "appControls"], anchors: ["bots"] },
   { id: "scheduledTasks", title: "Scheduled tasks", group: "Autonomy & Devices", tabs: ["scheduledTasks"] },
   { id: "computers", title: "Computers & VMs", group: "Autonomy & Devices", tabs: ["computerUse", "botComputers"] },
+  { id: "botBubbles", title: "Bots", group: "Autonomy & Devices", tabs: ["botBubbles"] },
   { id: "simulator", title: "Simulator", group: "Autonomy & Devices", tabs: ["simulator"] },
   { id: "voiceSpeech", title: "Voice & Speech", group: "Voice & Channels", tabs: ["voice", "tts", "geminiLive"] },
-  { id: "connections", title: "Connections", group: "Voice & Channels", tabs: ["remoteAccess", "peerHosts", "telegram"] },
+  { id: "connections", title: "Connections", group: "Voice & Channels", tabs: ["remoteAccess", "peerHosts", "otherApps", "telegram"] },
   { id: "appearance", title: "Appearance", group: "App", tabs: ["appearance"], anchors: ["links"] },
   { id: "shortcut", title: "Keyboard shortcuts", group: "App", tabs: ["shortcut"] },
   { id: "storage", title: "Storage", group: "App", tabs: ["storage"] },
@@ -342,6 +371,15 @@ export type SettingsCapabilities = {
   devices: boolean;
   botComputers: boolean;
   hooks: boolean;
+  /** Aiden's own MCP server for outside apps (Settings → Connections → Apps using Aiden). */
+  mcpServer: boolean;
+  /**
+   * Aiden Live (Voice & Speech → Aiden Live), off when the AIDEN_GEMINI_LIVE flag is.
+   * Callers that don't know it leave it out, and the tab stays.
+   */
+  geminiLive?: boolean;
+  /** Bots on this host (Settings → Bots). Callers that don't know it leave it out, and the page stays. */
+  bots?: boolean;
 };
 
 function isSettingsSectionAvailable(
@@ -352,7 +390,10 @@ function isSettingsSectionAvailable(
     (section !== "computerUse" || capabilities.computerUse) &&
     (section !== "simulator" || capabilities.devices) &&
     (section !== "botComputers" || capabilities.botComputers) &&
-    (section !== "hooks" || capabilities.hooks)
+    (section !== "hooks" || capabilities.hooks) &&
+    (section !== "otherApps" || capabilities.mcpServer) &&
+    (section !== "geminiLive" || capabilities.geminiLive !== false) &&
+    (section !== "botBubbles" || capabilities.bots !== false)
   );
 }
 

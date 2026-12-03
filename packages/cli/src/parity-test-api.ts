@@ -9,23 +9,26 @@ export * from "./sessions.ts";
 export * from "./providers.ts";
 export * from "./credentials.ts";
 export * from "./schedules.ts";
-export * from "./schedule-tool-approval.ts";
 export * from "./serve.ts";
 export * from "./serve-lifecycle.ts";
 export * from "./serve-lifetime.ts";
 export * from "./serve-ownership.ts";
 export * from "./telegram.ts";
 export * from "./daemon-chats.ts";
+export { daemonSettingsManager, subagentWorkerSettingsManager } from "./daemon-session-settings.ts";
+export { remoteDeviceDocumentPrefix } from "../../../main/services/chat-generation-owner.js";
 export * from "./daemon-turn-lifecycle.ts";
 export * from "./daemon-approvals.ts";
 export * from "./speech.ts";
 export * from "./remote.ts";
+export { aidenMcpClientSnippets, renderAppConnection } from "./apps-display.ts";
 export { daemonRemoteSummary, showStartupPairing } from "./serve-command.ts";
+export { renderPairingTerminal, renderQrRows } from "./pairing-display.ts";
 export { resolveTailscaleBinary } from "../../../main/services/aiden-remote-tailscale.js";
-export { AidenRemoteSpeechServiceCore } from "../../../main/services/aiden-remote-speech-core.js";
 export * from "./usage-ledger.ts";
 export * from "./extensions/artifacts.ts";
-export { SessionManager, ModelRegistry, SettingsManager } from "@earendil-works/pi-coding-agent";
+export { PI_DEFAULT_MODEL_PER_PROVIDER } from "../../../main/services/pi-default-models.js";
+export { ModelRegistry, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 export { liveMessages, resolveRuntimeFromContext } from "./pi-bridge/model-runtime.ts";
 
 export { mcpCommand, mcpLogin, validateMcpServer, createMcpExtension, mcpCredentialId, mcpCredentialSignature, cliMcpOAuthLoopback } from "./mcp.ts";
@@ -33,11 +36,13 @@ export { mcpOAuthBindingForServer } from "../../../main/services/mcp-oauth-ident
 export { startFakeOAuthServer } from "../../../main/services/mcp-oauth-test-server.js";
 
 export { importSession } from "./session-import.ts";
+export { CLI_COMMANDS } from "./commands.ts";
 export { createCurrentPiSessionRepository } from "../../../main/services/pi-session-repository-port.js";
 
 export * from "./bots.ts";
 
 export { runCliSubagent } from "./subagent-process.ts";
+export { SubagentTranscriptRecorder } from "../../../main/services/subagents/subagent-transcript-recorder.js";
 export { createCliAuthCoordinator } from "./auth.ts";
 
 export { createCliBotAvatars } from "./bot-avatars.ts";
@@ -49,9 +54,12 @@ export { createCliProviderCredentials } from "./provider-credentials.ts";
 export { createReplyMeter, runScheduledInference } from "./scheduled-inference.ts";
 
 export { createBotSubagentTool } from "./bot-subagents.ts";
+export { BOT_SUBAGENT_LIMIT_REACHED_RESULT } from "../../../main/services/subagents/subagent-supervisor-core.js";
 
 export * from "./app-controls.ts";
 export { readAidenHelp } from "../../../main/services/aiden-app-knowledge.js";
+export { hookContextMessage, hookTurnContextText } from "../../../main/services/workspace-chat-hooks.js";
+export { fenceAsData } from "../../../renderer/shared/agent-notices.js";
 export { migrateAidenMcpConfig } from "./mcp-config-migration.ts";
 
 export { migrateCliAzureConfig } from "./azure-config-migration.ts";
@@ -67,11 +75,28 @@ export { cliDurableBotToolContext } from "./bot-durable.ts";
 export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 export { capturePersistedSubagentContext } from "../../../main/services/subagents/forked-context.js";
 export { createAdvisorInlineExtension } from "./extensions/advisor.ts";
-export { LAUNCHD_LABEL, chooseNetwork, installService, launchdPlist, parseInstallFlags, reachableNetwork, releaseTailscaleRoute, restoreService, runsUnderServiceManager, savedNetwork, serviceCommand, serviceFile, serviceStatus, systemdUnit, uninstallService } from "./service.ts";
-export { formatChecklist, looksLikeCloudServer, networkQuestion, probeAidenHealth, readSystemTailscaleFacts, readTailscaleFacts, recommendNetwork, remoteCheckCommand, serverChecklist, tailscaleChecklist, tailscaleReady, waitForTailscaleAddress } from "./reachability.ts";
+export { LAUNCHD_LABEL, chooseNetwork, installService, launchdPlist, parseInstallFlags, reachableNetwork, releaseTailscaleRoute, runsUnderServiceManager, savedNetwork, serviceCommand, serviceFile, serviceStatus, systemdUnit, uninstallService } from "./service.ts";
+export { looksLikeCloudServer, networkQuestion, probeAidenHealth, readSystemTailscaleFacts, readTailscaleFacts, recommendNetwork, remoteCheckCommand, serverChecklist, tailscaleChecklist, tailscaleReady, waitForTailscaleAddress } from "./reachability.ts";
 export { hooksCommand, hooksAdminCommand, startCliHooks, stopCliHooks } from "./hooks.ts";
 export { createCliChatForks } from "./daemon-forks.ts";
 export { AIDEN_REMOTE_LEGACY_CAPABILITIES, AIDEN_REMOTE_HOST_CAPABILITIES } from "../../../main/services/aiden-remote-protocol.js";
 
 export { projectBotTranscript } from "../../../main/services/bot-runtime/live-projection.js";
 export { createCliBotSpending } from "./bot-spending.ts";
+
+export { createGenerationWatchdog } from "./generation-watchdog.ts";
+
+export { cliWorkspaceCodingTools } from "./workspace-coding-tools.ts";
+export * from "./server-visuals.ts";
+export { projectAidenRemoteChat } from "../../../main/services/aiden-remote-chats.js";
+
+export { createPromptCacheTelemetry, promptCacheWarmsSinceLastResponse } from "../../../main/services/pi-cache-telemetry.js";
+export { LegacyBotChatFence } from "./legacy-bot-chat-fence.ts";
+export {
+  assertCanonicalDirectoryIdentity,
+  bindCliModelRuntimeAuthority,
+  bindCliSessionAuthority,
+  captureCanonicalDirectoryIdentity,
+  createCliChatSessionInstructions,
+} from "./cli-agents-instructions.ts";
+export { compactWithoutMemoryFacts } from "./daemon-compaction-memory.ts";

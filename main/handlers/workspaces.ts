@@ -2,7 +2,9 @@
 
 import * as fs from "node:fs/promises";
 import type { IpcMainInvokeEvent, OpenDialogOptions } from "electron";
-import { BrowserWindow, dialog, ipcMain, shell } from "../platform.js";
+import { BrowserWindow, dialog, handleIpc, ipcMain, shell } from "../platform.js";
+import { asString } from "../shared/guards.js";
+import type { createWorkspaceMemoryFacts } from "../services/workspace-memory-facts.js";
 import { listExternalEditors, openFolderInExternalEditor } from "../services/external-editors.js";
 import {
   gitBranches,
@@ -26,6 +28,7 @@ import {
   type GitPushInput,
 } from "../services/git.js";
 import { githubCurrentPullRequest } from "../services/github/github-runtime-main.js";
+import { pullRequestBranchPushed } from "../services/follow-through/follow-through-main.js";
 import { workspaceGitWatcher as gitRepoWatcher } from "../services/workspace-git-watcher-main.js";
 import { workspaceApplicationService } from "../services/workspace-application-service-main.js";
 import {
@@ -51,13 +54,6 @@ import { workspaceIntakeService } from "../services/workspace-intake-main.js";
 import { workspaceEnvironmentApplicationService } from "../services/workspace-environment-application-service-main.js";
 import type { WorkspaceEnvironmentDirectory } from "../services/workspace-environment-application-service.js";
 import { workspaceWorktreeApplicationService } from "../services/workspace-worktree-application-service-main.js";
-
-function asString(value: unknown, name: string): string {
-  if (typeof value !== "string" || value.length === 0) {
-    throw new Error(`Expected non-empty string for "${name}".`);
-  }
-  return value;
-}
 
 function asText(value: unknown, name: string): string {
   if (typeof value !== "string") throw new Error(`Expected text for "${name}".`);
@@ -165,17 +161,28 @@ function observeGitRepository(resolved: WorkspaceEnvironmentDirectory | undefine
   void gitRepoWatcher.observe(resolved.workspace.id, resolved.folderPath);
 }
 
+type WorkspaceMemoryFacts = ReturnType<typeof createWorkspaceMemoryFacts>;
+
 export function registerWorkspaceHandlers(): void {
   ipcMain.handle("workspaces:list", async () => workspaceApplicationService.list());
 
   // Settings → Memory: what Aiden remembers in a workspace, and deleting a fact.
-  const memoryFacts = async () => {
-    const [{ createWorkspaceMemoryFacts }, { memoryStore }, { configStore }] = await Promise.all([
-      import("../services/workspace-memory-facts.js"),
-      import("../services/memory-store-main.js"),
-      import("../services/config-store.js"),
-    ]);
-    return createWorkspaceMemoryFacts({ getWorkspace: (id) => configStore.getWorkspace(id), store: memoryStore });
+  // The facts service holds no state of its own, so it is built once. A failed
+  // import clears the cache so the next call tries again.
+  let memoryFactsService: Promise<WorkspaceMemoryFacts> | undefined;
+  const memoryFacts = (): Promise<WorkspaceMemoryFacts> => {
+    memoryFactsService ??= (async () => {
+      const [{ createWorkspaceMemoryFacts }, { memoryStore }, { configStore }] = await Promise.all([
+        import("../services/workspace-memory-facts.js"),
+        import("../services/memory-store-main.js"),
+        import("../services/config-store.js"),
+      ]);
+      return createWorkspaceMemoryFacts({ getWorkspace: (id) => configStore.getWorkspace(id), store: memoryStore });
+    })().catch((error: unknown) => {
+      memoryFactsService = undefined;
+      throw error;
+    });
+    return memoryFactsService;
   };
   ipcMain.handle("workspaces:memoryFacts", async (_event, workspaceId: unknown) =>
     (await memoryFacts()).list(workspaceId),
@@ -207,7 +214,7 @@ export function registerWorkspaceHandlers(): void {
 
   // Workspace menu: typed paths and repository clones.
   registerWorkspaceIntakeHandlers<IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     owner: (event) => {
       const owner = rendererDocumentOwner(
         event,
@@ -228,9 +235,11 @@ export function registerWorkspaceHandlers(): void {
     workspaceApplicationService.createScratch(),
   );
 
-  ipcMain.handle("workspaces:createNoWorkspace", async () =>
-    workspaceApplicationService.createNoWorkspace(),
-  );
+  ipcMain.handle("workspaces:createNoWorkspace", async () => {
+    const workspace = await workspaceApplicationService.createNoWorkspace();
+    ipcMain.broadcast("workspaces:changed", {});
+    return workspace;
+  });
 
   ipcMain.handle("workspaces:update", async (_event, id: unknown, patch: unknown) =>
     workspaceApplicationService.update(asString(id, "id"), patch),
@@ -341,11 +350,14 @@ export function registerWorkspaceHandlers(): void {
     }),
   );
 
-  ipcMain.handle("git:push", async (event, workspaceId: unknown, input: unknown) =>
-    withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
+  ipcMain.handle("git:push", async (event, workspaceId: unknown, input: unknown) => {
+    const result = await withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
       gitPush(resolved.folderPath, asGitPushInput(input), signal),
-    ),
-  );
+    );
+    // A followed pull request on this repository may have news: read it soon.
+    pullRequestBranchPushed(result.pullRequestRepository);
+    return result;
+  });
 
   ipcMain.handle("git:compare", async (event, workspaceId: unknown, targetRef: unknown) =>
     withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
@@ -414,25 +426,6 @@ export function registerWorkspaceHandlers(): void {
     },
   );
 
-  ipcMain.handle(
-    "git:restoreManagedWorktree",
-    async (event, workspaceId: unknown, snapshotId: unknown, name: unknown) => {
-      const id = asString(workspaceId, "workspaceId");
-      const snapshot = asString(snapshotId, "snapshotId");
-      if (
-        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(snapshot)
-      ) {
-        throw new Error("The snapshot identifier is invalid.");
-      }
-      const requestedName = name === undefined ? undefined : asString(name, "name");
-      const owner = rendererDocumentOwner(
-        event,
-        () => new Error("Workspace access requires the active renderer document."),
-      );
-      return workspaceWorktreeApplicationService.restore(owner, id, snapshot, requestedName);
-    },
-  );
-
   // Whether the workspace's folder is still on disk, so the composer can say it
   // was moved or deleted before a send fails inside a tool.
   ipcMain.handle("workspaces:folderPresence", async (_event, workspaceId: unknown) => {
@@ -468,6 +461,31 @@ export function registerWorkspaceHandlers(): void {
     } satisfies WorkspaceFolderPresenceResult;
   });
 
+  // Point a workspace whose folder is missing at another folder. The folder
+  // comes only from this picker, never from renderer input.
+  ipcMain.handle("workspaces:changeMissingFolder", async (event, workspaceId: unknown) => {
+    const id = asString(workspaceId, "workspaceId");
+    rendererDocumentOwner(
+      event,
+      () => new Error("Workspace access requires the active renderer document."),
+    );
+    // Refuse before the picker opens: a folder that is still there, or one Aiden manages.
+    const workspace = await workspaceApplicationService.assertMissingFolderReplaceable(id);
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    const options: OpenDialogOptions = {
+      title: `Choose the folder for “${workspace.name}”`,
+      buttonLabel: "Use Folder",
+      properties: ["openDirectory", "createDirectory"],
+    };
+    const result = parent
+      ? await dialog.showOpenDialog(parent, options)
+      : await dialog.showOpenDialog(options);
+    if (result.canceled || !result.filePaths[0]) return null;
+    const saved = await workspaceApplicationService.changeMissingFolder(id, result.filePaths[0]);
+    ipcMain.broadcast("workspaces:changed", {});
+    return saved;
+  });
+
   // Put back a managed worktree whose folder was deleted outside Aiden.
   ipcMain.handle("workspaces:restoreDeletedWorktree", async (event, workspaceId: unknown) => {
     const id = asString(workspaceId, "workspaceId");
@@ -498,3 +516,6 @@ export function registerWorkspaceHandlers(): void {
       }),
   );
 }
+
+import { registerLoadedSubsystem } from "../loaded-subsystems.js";
+registerLoadedSubsystem("workspaceGitWatchers", { disposeWorkspaceGitWatchers });

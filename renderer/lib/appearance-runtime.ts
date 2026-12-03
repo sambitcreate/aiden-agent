@@ -181,11 +181,14 @@ function systemUsesReducedMotion(): boolean {
     && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 }
 
-/** True when Aiden's applied Reduce Motion setting or the system asks for reduced motion. */
+/**
+ * Aiden's applied Reduce Motion (`:root[data-reduce-motion]`). The attribute already folds
+ * in the system preference when the setting is System, so an explicit On or Off wins over
+ * the OS. Before the first appearance is applied the system preference stands in.
+ */
 export function prefersReducedMotion(): boolean {
-  return (typeof document !== "undefined"
-    && document.documentElement.dataset.reduceMotion === "true")
-    || systemUsesReducedMotion();
+  const applied = typeof document === "undefined" ? undefined : document.documentElement.dataset.reduceMotion;
+  return applied === undefined ? systemUsesReducedMotion() : applied === "true";
 }
 
 export function effectiveAppearanceScheme(
@@ -195,6 +198,21 @@ export function effectiveAppearanceScheme(
   if (config.mode === "light") return "light";
   if (config.mode === "dark") return "dark";
   return nativeUsesDarkColors ? "dark" : "light";
+}
+
+/** The scheme this window is drawn in right now, from `:root[data-appearance-scheme]`; the system's before any appearance is applied. */
+export function readAppliedAppearanceScheme(): AppearanceScheme {
+  const applied = typeof document === "undefined" ? undefined : document.documentElement.dataset.appearanceScheme;
+  if (applied === "light" || applied === "dark") return applied;
+  return systemUsesDarkColors() ? "dark" : "light";
+}
+
+/** Calls `onChange` whenever the window's applied light or dark scheme attribute changes. */
+export function subscribeAppliedAppearanceScheme(onChange: () => void): () => void {
+  if (typeof document === "undefined" || typeof MutationObserver === "undefined") return () => undefined;
+  const observer = new MutationObserver(onChange);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-appearance-scheme"] });
+  return () => observer.disconnect();
 }
 
 export function readCachedAppearance(): AppearanceConfig | null {

@@ -17,6 +17,7 @@ import {
   type DesignCanvasCaptureWindow,
   type DesignCanvasChat,
   type DesignCanvasPickOptions,
+  type DesignCanvasPlaceArtifactResult,
   type DesignCanvasSaveOptions,
   type DesignCanvasUpdated,
   type DesignFrameRenderRequest,
@@ -55,6 +56,7 @@ async function fixture(
     renderFrame?: (request: DesignFrameRenderRequest) => Promise<Uint8Array>;
     artifacts?: Record<string, string>;
     artifactHtml?: Record<string, string>;
+    artifactTitles?: Record<string, string>;
   } = {},
 ) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-design-canvas-handlers-"));
@@ -123,6 +125,11 @@ async function fixture(
       return src ? { src } : undefined;
     },
     artifactHtml: async (_chatId, mediaId) => options.artifactHtml?.[mediaId],
+    artifactTitle: async (_chatId, mediaId) => options.artifactTitles?.[mediaId],
+    newId: (() => {
+      let next = 0;
+      return () => `placed-${++next}`;
+    })(),
     exportArtifactSource: async (_event, chatId, mediaId) => {
       artifactExports.push(`${chatId}/${mediaId}`);
       return { saved: true, canceled: false };
@@ -175,6 +182,28 @@ test("a successful save broadcasts the new revision and get reads it back", asyn
   );
 });
 
+test("a page a save takes off is remembered as removed, unless the save says the person's undo took it off", async (t) => {
+  const { invoke } = await fixture(t);
+  const page = (path: string) => ({
+    id: path,
+    kind: "file" as const,
+    title: path,
+    path,
+    x: 0,
+    y: 0,
+    w: 640,
+    h: 436,
+    designWidth: 1280 as const,
+    pageId: "page-1",
+    createdBy: "aiden" as const,
+  });
+  await invoke("designCanvas:save", "chat-1", { ...note, frames: [...note.frames, page("design/a.html"), page("design/b.html")] }, 0);
+  await invoke("designCanvas:save", "chat-1", { ...note, frames: [...note.frames, page("design/b.html")] }, 1, { undone: ["design/a.html"] });
+  assert.equal(((await invoke("designCanvas:get", "chat-1")) as DesignCanvas).removedPagePaths, undefined);
+  await invoke("designCanvas:save", "chat-1", note, 2);
+  assert.deepEqual(((await invoke("designCanvas:get", "chat-1")) as DesignCanvas).removedPagePaths, ["design/b.html"]);
+});
+
 test("a conflicting or invalid save broadcasts nothing", async (t) => {
   const { invoke, broadcasts } = await fixture(t);
   await invoke("designCanvas:save", "chat-1", note, 0);
@@ -198,6 +227,9 @@ test("malformed parameters are rejected before the store is used", async (t) => 
   await assert.rejects(invoke("designCanvas:save", "chat-1", note, 1.5));
   await assert.rejects(invoke("designCanvas:save", "chat-1", note, "0"));
   await assert.rejects(invoke("designCanvas:save", undefined, note, 0));
+  await assert.rejects(invoke("designCanvas:save", "chat-1", note, 0, { undone: "design/a.html" }), /save options/u);
+  await assert.rejects(invoke("designCanvas:save", "chat-1", note, 0, { undone: ["../outside.html"] }), /save options/u);
+  await assert.rejects(invoke("designCanvas:save", "chat-1", note, 0, { undone: [42] }), /save options/u);
   assert.deepEqual(await fs.readdir(root), []);
   assert.deepEqual(broadcasts, []);
 });
@@ -661,6 +693,60 @@ test("a plain text change is written into the page's file only where it is found
   });
 });
 
+test("make default writes a frame's values into its page, keeps words it can't place, and undoes only an untouched file", async (t) => {
+  const { invoke, site } = await exportCanvas(t);
+  const file = path.join(site, "design", "hero page.html");
+  const page = `<html><head><script type="application/aiden-tweaks">[
+  { "id": "radius", "type": "number", "min": 0, "max": 24, "unit": "px", "default": 8, "var": "--radius" },
+  { "id": "title", "type": "text", "default": "Hi", "attr": "data-title" },
+  { "id": "cta", "type": "text", "default": "Go", "attr": "data-cta" }
+]</script></head><body><h1 data-aiden-text="title">Hi</h1><a data-aiden-text="cta"><i>Go</i></a><b>Go</b></body></html>`;
+  await fs.writeFile(file, page);
+  const values = { "--radius": "16px", "data-title": "Hello", "data-cta": "Start" };
+  const bake = async (next: Record<string, string> | undefined) => {
+    const answer = (await invoke("designCanvas:bakeTweaks", "chat-1", "page", next)) as {
+      ok: boolean;
+      written?: Record<string, string>;
+      kept?: string[];
+      undoId?: string;
+    };
+    if (answer.ok) assert.equal(typeof answer.undoId, "string");
+    return answer;
+  };
+  const first = await bake(values);
+  assert.deepEqual(first.kept, ["data-cta"]);
+  assert.deepEqual(first.written, { "--radius": "16px", "data-title": "Hello" });
+  const baked = await fs.readFile(file, "utf8");
+  assert.match(baked, /<style data-aiden-tweaks>\n:root:root:root \{ --radius: 16px; \}/u);
+  assert.match(baked, /<h1 data-aiden-text="title">Hello<\/h1>/u);
+  assert.match(baked, /<a data-aiden-text="cta"><i>Go<\/i><\/a><b>Go<\/b>/u, "words that can't be placed stay for the frame to keep");
+  assert.match(baked, /"default": "Go"/u, "and the file still says its old words");
+  assert.doesNotMatch(baked, /data-cta=/u);
+  assert.match(baked, /"default": 16/u);
+
+  assert.deepEqual(await invoke("designCanvas:undoBakeTweaks", "chat-1", "page", first.undoId), { ok: true });
+  assert.equal(await fs.readFile(file, "utf8"), page);
+  assert.deepEqual(await invoke("designCanvas:undoBakeTweaks", "chat-1", "page", first.undoId), { ok: false, reason: "unchanged" }, "one undo per make default");
+
+  // An older Make default's Undo leaves a later one alone; the later one's Undo still works.
+  const older = await bake(values);
+  const newer = await bake({ "--radius": "20px" });
+  assert.match(await fs.readFile(file, "utf8"), /--radius: 20px;/u);
+  assert.deepEqual(await invoke("designCanvas:undoBakeTweaks", "chat-1", "page", older.undoId), { ok: false, reason: "changed" });
+  assert.match(await fs.readFile(file, "utf8"), /--radius: 20px;/u);
+  assert.deepEqual(await invoke("designCanvas:undoBakeTweaks", "chat-1", "page", newer.undoId), { ok: true });
+  assert.match(await fs.readFile(file, "utf8"), /--radius: 16px;/u);
+
+  const again = await bake({ "--radius": "12px" });
+  await fs.writeFile(file, `${await fs.readFile(file, "utf8")}<!-- edited -->`);
+  assert.deepEqual(await invoke("designCanvas:undoBakeTweaks", "chat-1", "page", again.undoId), { ok: false, reason: "changed" }, "a file changed since is left alone");
+
+  assert.deepEqual(await invoke("designCanvas:bakeTweaks", "chat-1", "page", undefined), { ok: false, reason: "unchanged" });
+  await fs.writeFile(file, "<p>No tweaks here</p>");
+  assert.deepEqual(await invoke("designCanvas:bakeTweaks", "chat-1", "page", values), { ok: false, reason: "not-found" });
+  await assert.rejects(invoke("designCanvas:bakeTweaks", "chat-1", "page", { color: "red" }));
+});
+
 test("text edits of one page made at once all land in its file", async (t) => {
   const { invoke, site } = await exportCanvas(t);
   const file = path.join(site, "design", "hero page.html");
@@ -727,4 +813,114 @@ test("the Code tab reads a page's file or an artifact's HTML, cut at 512 KiB, an
   const big = (await invoke("designCanvas:source", "chat-1", "page")) as { text: string; truncated: boolean };
   assert.equal(big.truncated, true);
   assert.equal(big.text.length, DESIGN_SOURCE_MAX_BYTES);
+});
+
+test("Send to canvas puts a chat visual on the page on screen as the person's frame, once", async (t) => {
+  const { invoke, broadcasts } = await fixture(t, {
+    // Not in design mode yet: the person's action turns it on after the frame lands.
+    chats: { "chat-1": { id: "chat-1", workspaceId: "workspace-1" } },
+    artifactTitles: { "media-1": "  Revenue mockup  " },
+    artifactHtml: { "media-1": "<main><h1>Revenue</h1></main>" },
+  });
+  const placed = (await invoke("designCanvas:placeArtifact", "chat-1", "media-1")) as DesignCanvasPlaceArtifactResult;
+  assert.deepEqual(placed, { status: "placed", frameId: "placed-1" });
+  // Announced as the person's own step, so an open canvas can undo it.
+  assert.deepEqual(broadcasts, [{ chatId: "chat-1", revision: 1, step: "send-to-canvas:1" }]);
+  const doc = (await invoke("designCanvas:get", "chat-1")) as DesignCanvas;
+  const frame = doc.frames.find((entry) => entry.id === "placed-1");
+  assert.ok(frame);
+  assert.equal(frame.kind, "artifact");
+  assert.equal(frame.title, "Revenue mockup");
+  assert.equal(frame.createdBy, "person");
+  assert.equal(frame.pageId, doc.activePageId);
+  assert.ok(frame.kind === "artifact" && frame.mediaId === "media-1");
+
+  // Sending it again shows the frame already there and changes nothing.
+  assert.deepEqual(await invoke("designCanvas:placeArtifact", "chat-1", "media-1"), {
+    status: "already",
+    frameId: "placed-1",
+  });
+  assert.equal(broadcasts.length, 1);
+  assert.equal(((await invoke("designCanvas:get", "chat-1")) as DesignCanvas).revision, 1);
+});
+
+test("Send to canvas centres a visual in the canvas the person sees, and shows the page a sent visual is already on", async (t) => {
+  const { invoke, store, broadcasts } = await fixture(t, {
+    chats: { "chat-1": { id: "chat-1", workspaceId: "workspace-1" } },
+    artifactTitles: { "media-1": "Wide", "media-2": "Default" },
+    artifactHtml: { "media-1": "<p>wide</p>", "media-2": "<p>default</p>" },
+  });
+  // A 3000 x 2000 canvas on screen at zoom 1: the frame lands in its middle.
+  await invoke("designCanvas:placeArtifact", "chat-1", "media-1", { viewSize: { w: 3000, h: 2000 } });
+  // A size that does not parse is ignored, not refused.
+  await invoke("designCanvas:placeArtifact", "chat-1", "media-2", { viewSize: { w: -5, h: "tall" } });
+  let doc = (await invoke("designCanvas:get", "chat-1")) as DesignCanvas;
+  const wide = doc.frames.find((frame) => frame.kind === "artifact" && frame.mediaId === "media-1");
+  assert.ok(wide);
+  assert.deepEqual([wide.x + wide.w / 2, wide.y + wide.h / 2], [1500, 1000]);
+  assert.ok(doc.frames.some((frame) => frame.kind === "artifact" && frame.mediaId === "media-2"));
+
+  // The person moves to another page; sending the visual again takes them back to it.
+  await store.update("chat-1", (current) => ({
+    ...current,
+    pages: [...current.pages, { id: "page-2", name: "Ideas", viewport: { x: 0, y: 0, zoom: 1 } }],
+    activePageId: "page-2",
+  }));
+  const before = broadcasts.length;
+  assert.deepEqual(await invoke("designCanvas:placeArtifact", "chat-1", "media-1"), {
+    status: "already",
+    frameId: wide.id,
+    page: "Page 1",
+  });
+  doc = (await invoke("designCanvas:get", "chat-1")) as DesignCanvas;
+  assert.equal(doc.activePageId, wide.pageId);
+  assert.equal(doc.frames.length, 2, "nothing new is placed");
+  assert.equal(broadcasts.length, before + 1);
+  assert.equal(broadcasts[broadcasts.length - 1]?.step, undefined, "showing another page is no undo step of its own");
+});
+
+test("Send to canvas refuses a visual the chat no longer has, or HTML that fails the visual checks", async (t) => {
+  const { invoke, broadcasts } = await fixture(t, {
+    artifactTitles: { "media-1": "Gone", "media-2": "Remote image" },
+    artifactHtml: { "media-2": '<img src="https://evil.test/x.png">' },
+  });
+  assert.deepEqual(await invoke("designCanvas:placeArtifact", "chat-1", "media-1"), { error: "missing" });
+  assert.deepEqual(await invoke("designCanvas:placeArtifact", "chat-1", "media-9"), { error: "missing" });
+  assert.deepEqual(await invoke("designCanvas:placeArtifact", "chat-1", "media-2"), { error: "unsafe" });
+  await assert.rejects(invoke("designCanvas:placeArtifact", "chat-1", "../media"), /Invalid visual/u);
+  await assert.rejects(invoke("designCanvas:placeArtifact", "chat-1", 7), /Invalid visual/u);
+  assert.deepEqual(broadcasts, []);
+  assert.deepEqual(((await invoke("designCanvas:get", "chat-1")) as DesignCanvas).frames, []);
+});
+
+test("Send to canvas is refused in a Bot or routine chat and reports a full canvas", async (t) => {
+  const { invoke, store } = await fixture(t, {
+    chats: {
+      "chat-1": { id: "chat-1", workspaceId: "workspace-1", designMode: true },
+      bot: { id: "bot", workspaceId: "workspace-1", designMode: true, botId: "bot-1" },
+      routine: { id: "routine", workspaceId: "workspace-1", designMode: true, owner: { kind: "routine" } as unknown as DesignCanvasChat["owner"] },
+    },
+    artifactTitles: { "media-1": "Chart" },
+    artifactHtml: { "media-1": "<p>chart</p>" },
+  });
+  await assert.rejects(invoke("designCanvas:placeArtifact", "bot", "media-1"), /not available/u);
+  await assert.rejects(invoke("designCanvas:placeArtifact", "routine", "media-1"), /not available/u);
+  await assert.rejects(invoke("designCanvas:placeArtifact", "missing-chat", "media-1"), /no longer available/u);
+
+  await store.update("chat-1", (doc) => ({
+    ...doc,
+    frames: Array.from({ length: 400 }, (_, index) => ({
+      id: `n${index}`,
+      kind: "note" as const,
+      title: "Note",
+      x: index * 10,
+      y: 0,
+      w: 200,
+      h: 120,
+      text: "",
+      pageId: doc.activePageId,
+      createdBy: "person" as const,
+    })),
+  }));
+  assert.deepEqual(await invoke("designCanvas:placeArtifact", "chat-1", "media-1"), { error: "full" });
 });

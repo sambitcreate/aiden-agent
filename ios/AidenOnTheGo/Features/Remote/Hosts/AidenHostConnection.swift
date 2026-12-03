@@ -87,7 +87,7 @@ final class AidenHostConnection {
     /// How an attempt reaches the machine. A person waits on `interactive`, and
     /// its failure is theirs to see. `probe` is a background check: it gives up
     /// rather than waits, and it never touches the app-wide error.
-    enum ConnectRoute {
+    enum ConnectRoute: Equatable, Sendable {
         case interactive
         case probe
     }
@@ -104,41 +104,34 @@ final class AidenHostConnection {
         let client: AidenRemoteClient
     }
 
-    private struct ConnectInFlight {
+    private struct ConnectInFlightTask {
         let attempt: Int
-        let route: ConnectRoute
         let work: Task<Void, Never>
-    }
-
-    /// Where the machine stood before an attempt, so stopping that attempt
-    /// doesn't leave it saying "Connecting".
-    private struct SettledState {
-        let connectionState: AidenRemoteConnectionState
-        let connectionIssue: AidenConnectionIssue?
     }
 
     let instanceId: String
     private(set) var installation: AidenInstallation
-    private(set) var connectionState: AidenRemoteConnectionState = .connecting
-    private(set) var connectionIssue: AidenConnectionIssue?
+    private(set) var lifecycle: AidenHostConnectionLifecycle
+    var connectionState: AidenRemoteConnectionState { lifecycle.connectionState }
+    var connectionIssue: AidenConnectionIssue? { lifecycle.connectionIssue }
     private(set) var server: AidenServer?
     private(set) var workspaces: [AidenWorkspace] = []
     /// The activation lease every request context carries. A reconnect leaves
     /// it alone, so contexts survive a dropped network. Each arrival of the
     /// selection moves it, so A -> B -> A can't make an old context current
     /// again.
-    private(set) var generation: Int
+    var generation: Int { lifecycle.generation }
     /// The machine's own lease, which `isLive` compares. Only a re-pairing,
     /// `disconnect()`, or a revocation moves it. The selection never does, so
     /// owner work survives the selection leaving and coming back.
-    private(set) var hostGeneration: Int
+    var hostGeneration: Int { lifecycle.hostGeneration }
     /// Moves on every connect attempt, so a late answer from an earlier attempt
     /// is dropped.
-    private(set) var connectionGeneration: Int
-    private(set) var isRevoked = false
+    var connectionGeneration: Int { lifecycle.connectionGeneration }
+    var isRevoked: Bool { lifecycle.isRevoked }
     /// Revoked with its cached data still in place, because a view is showing
     /// it. `completeRevokedPurge(instanceId:)` ends this.
-    private(set) var isPurgePending = false
+    var isPurgePending: Bool { lifecycle.isPurgePending }
     @ObservationIgnored weak var delegate: (any AidenHostConnectionDelegate)?
 
     private let loadCredential: () throws -> String
@@ -146,8 +139,12 @@ final class AidenHostConnection {
     private let probeClientFactory: AidenRemoteCoordinator.ClientFactory
     private var cachedClient: CachedClient?
     private var cachedProbeClient: CachedClient?
-    private var connectInFlight: ConnectInFlight?
-    private var settledState: SettledState?
+    @ObservationIgnored private var connectInFlightTask: ConnectInFlightTask?
+    /// Waits out a connect's `timeout`. A test replaces it to say when the
+    /// deadline passes, rather than racing a real one.
+    @ObservationIgnored var waitForDeadline: @MainActor (TimeInterval) async -> Void = { timeout in
+        try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+    }
 
     /// `probeClientFactory` defaults to `clientFactory`, so a test's one fake
     /// transport carries both.
@@ -165,30 +162,27 @@ final class AidenHostConnection {
         loadCredential = credential
         self.clientFactory = clientFactory
         self.probeClientFactory = probeClientFactory ?? clientFactory
-        self.generation = generation
-        self.hostGeneration = hostGeneration
-        self.connectionGeneration = connectionGeneration
+        self.lifecycle = AidenHostConnectionLifecycle(
+            generation: generation,
+            hostGeneration: hostGeneration,
+            connectionGeneration: connectionGeneration
+        )
     }
 
     /// `timeout` bounds the whole attempt. Past it, a machine that hasn't
     /// answered goes offline and whatever is still running stops.
     func connect(over route: ConnectRoute = .interactive, timeout: TimeInterval? = nil) async {
-        guard !isRevoked else { return }
-        connectionGeneration &+= 1
-        let attempt = connectionGeneration
-        if connectionState != .connecting {
-            settledState = SettledState(connectionState: connectionState, connectionIssue: connectionIssue)
-        }
-        connectionState = .connecting
-        connectionIssue = nil
-        if route == .interactive {
+        guard let started = lifecycle.beginConnect(over: route) else { return }
+        let attempt = started.attempt
+        if started.notifyWillConnect {
             delegate?.hostConnectionWillConnect(self)
         }
         let work = Task { await run(attempt: attempt, over: route) }
-        connectInFlight = ConnectInFlight(attempt: attempt, route: route, work: work)
+        connectInFlightTask = ConnectInFlightTask(attempt: attempt, work: work)
+        let waitForDeadline = waitForDeadline
         let deadline = timeout.map { timeout in
             Task {
-                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                await waitForDeadline(timeout)
                 // An attempt that ended can still be running, such as a revocation
                 // finishing its purge.
                 guard !Task.isCancelled, isCurrent(attempt: attempt) else { return }
@@ -202,39 +196,25 @@ final class AidenHostConnection {
             work.cancel()
         }
         deadline?.cancel()
-        if connectInFlight?.attempt == attempt {
-            connectInFlight = nil
+        lifecycle.finishConnect(attempt: attempt)
+        if connectInFlightTask?.attempt == attempt {
+            connectInFlightTask = nil
         }
     }
 
     /// Offline, or checking again after being offline. Each probe passes through
     /// `.connecting`, and that isn't news of the machine coming back.
-    var isKnownOffline: Bool {
-        switch connectionState {
-        case .offline: true
-        case .connecting:
-            if case .offline = settledState?.connectionState { true } else { false }
-        default: false
-        }
-    }
+    var isKnownOffline: Bool { lifecycle.isKnownOffline }
 
     /// Connected, or checking again after being connected. A machine that
     /// hasn't answered since launch isn't known online, whatever its saved rows
     /// say.
-    var isKnownOnline: Bool {
-        switch connectionState {
-        case .connected: true
-        case .connecting: settledState?.connectionState == .connected
-        default: false
-        }
-    }
+    var isKnownOnline: Bool { lifecycle.isKnownOnline }
 
     /// True while the newest attempt is running. `connectionState` can't say:
     /// it starts at `.connecting`, and `disconnect()` returns it there, with
     /// nothing in flight either time.
-    var isConnectInFlight: Bool {
-        connectInFlight?.attempt == connectionGeneration
-    }
+    var isConnectInFlight: Bool { lifecycle.isConnectInFlight }
 
     /// Stops the attempt in flight and puts the machine back where it stood
     /// before it. Only `connectionGeneration` moves, so every live context stays
@@ -246,30 +226,21 @@ final class AidenHostConnection {
     /// `.probe`, so an interactive connect that took over from its probe isn't
     /// cut short by the app leaving the foreground.
     func cancelConnect(over route: ConnectRoute? = nil) {
-        guard isConnectInFlight else { return }
-        if let route, connectInFlight?.route != route { return }
-        connectInFlight?.work.cancel()
-        connectInFlight = nil
-        connectionGeneration &+= 1
-        if connectionState == .connecting, let settledState {
-            connectionState = settledState.connectionState
-            connectionIssue = settledState.connectionIssue
+        guard let cancelled = lifecycle.cancelConnect(over: route) else { return }
+        if connectInFlightTask?.attempt == cancelled.cancelledAttempt {
+            connectInFlightTask?.work.cancel()
+            connectInFlightTask = nil
         }
     }
 
     /// Ends this connection's lease: contexts and answers from before this
     /// call go stale. The state returns to where a new connection starts.
     func disconnect() {
-        generation &+= 1
-        hostGeneration &+= 1
-        connectionGeneration &+= 1
+        lifecycle.disconnect()
         cachedClient = nil
         cachedProbeClient = nil
-        settledState = nil
         server = nil
         workspaces = []
-        connectionIssue = nil
-        connectionState = .connecting
     }
 
     func requestContext(
@@ -328,7 +299,7 @@ final class AidenHostConnection {
     /// dropped.
     func handlePollError(_ error: Error, sinceConnect generation: Int) async -> Bool {
         let isRevocation = (error as? AidenRemoteClientError)?.isCredentialRevoked == true
-        guard isRevocation || (connectionGeneration == generation && !isConnectInFlight) else { return false }
+        guard lifecycle.acceptsPollError(sinceConnect: generation, isRevocation: isRevocation) else { return false }
         await record(error, over: .probe)
         return true
     }
@@ -359,13 +330,16 @@ final class AidenHostConnection {
     /// Existing pairings predate the progress opt-in field. Upgrade them only
     /// after the authenticated server advertises the matching feature. A
     /// failed additive negotiation is non-fatal and leaves progress hidden.
+    /// A `/server` answer for another instance is not: the connection goes
+    /// offline, as on the first check, and this returns false.
+    @discardableResult
     func negotiateProgressCapabilitiesIfNeeded(
         server: AidenServer,
         client: AidenRemoteClient,
         attempt: Int,
         over route: ConnectRoute = .interactive
-    ) async {
-        guard isCurrent(attempt: attempt) else { return }
+    ) async -> Bool {
+        guard isCurrent(attempt: attempt) else { return true }
         var requested: [AidenRemoteCapability] = []
         if server.supportsChatTasks { requested.append(.tasksRead) }
         if server.supportsChatAgents { requested.append(.agentsRead) }
@@ -376,26 +350,31 @@ final class AidenHostConnection {
         if server.supportsBotCards { requested.append(.botCards) }
         if server.offersBotActivity { requested.append(.botActivity) }
         if server.features.contains("chat-ui-panels-enabled-v1") { requested.append(contentsOf: [.appControlsRead, .appControlsRespond]) }
-        guard !requested.isEmpty, let installation = savedInstallation else { return }
+        guard !requested.isEmpty, let installation = savedInstallation else { return true }
         let missing = requested.filter {
             !installation.deviceCapabilities.contains($0)
                 || installation.serverCapabilities?.contains($0) != true
         }
-        guard !missing.isEmpty else { return }
+        guard !missing.isEmpty else { return true }
         do {
             let negotiatedCapabilities = try await client.updateDeviceCapabilities(accepts: missing)
-            guard isCurrent(attempt: attempt) else { return }
+            guard isCurrent(attempt: attempt) else { return true }
             let refreshedServer = try await client.server()
-            guard isCurrent(attempt: attempt), refreshedServer.instanceId == instanceId else { return }
+            guard isCurrent(attempt: attempt) else { return true }
+            guard refreshedServer.instanceId == instanceId else {
+                await record(AidenRemoteContractError.invalidPairingExchange, over: route)
+                return false
+            }
             try delegate?.hostConnection(self, didNegotiate: negotiatedCapabilities, confirmedBy: refreshedServer)
             self.server = refreshedServer
         } catch let error where aidenIsCancellation(error) {
-            return
+            return true
         } catch {
             // Feature discovery and the device-capability update are additive;
             // older Macs remain connected with the existing feature set.
             await handleRevocationDuringNegotiation(error, attempt: attempt, over: route)
         }
+        return true
     }
 
     // MARK: Writes from the owner
@@ -407,15 +386,13 @@ final class AidenHostConnection {
     }
 
     func adopt(connectionState: AidenRemoteConnectionState) {
-        self.connectionState = connectionState
-        settledState = nil
-        if connectionState == .needsPairing {
+        if lifecycle.adopt(connectionState: connectionState) {
             delegate?.hostConnectionNeedsPairing(self)
         }
     }
 
     func adopt(connectionIssue: AidenConnectionIssue?) {
-        self.connectionIssue = connectionIssue
+        lifecycle.adopt(connectionIssue: connectionIssue)
     }
 
     func adopt(server: AidenServer?) {
@@ -427,36 +404,34 @@ final class AidenHostConnection {
     }
 
     func advanceGeneration() {
-        generation &+= 1
+        lifecycle.advanceGeneration()
     }
 
     /// A new pairing replaced the one earlier contexts were issued under.
     func advanceHostGeneration() {
-        hostGeneration &+= 1
+        lifecycle.advanceHostGeneration()
     }
 
     func advanceConnectionGeneration() {
-        connectionGeneration &+= 1
+        lifecycle.advanceConnectionGeneration()
     }
 
     /// A revoked connection stays revoked: its credential is gone for good, so
     /// it issues no context or client and never connects again.
     func markRevoked() {
-        isRevoked = true
-        hostGeneration &+= 1
+        lifecycle.markRevoked()
     }
 
     /// Revoked, with the purge held back until the views showing this machine
     /// have gone. Nothing here reconnects it, so it stops at `.needsPairing`.
     func markRevokedWithPurgePending() {
-        markRevoked()
-        isPurgePending = true
-        connectionIssue = nil
-        adopt(connectionState: .needsPairing)
+        if lifecycle.markRevokedWithPurgePending() {
+            delegate?.hostConnectionNeedsPairing(self)
+        }
     }
 
     func purgeStarted() {
-        isPurgePending = false
+        lifecycle.purgeStarted()
     }
 
     var isSelected: Bool {
@@ -482,7 +457,7 @@ final class AidenHostConnection {
     /// Every attempt lands on this machine's own connection, selected or not.
     /// The selection leaving stops a running attempt through `cancelConnect()`.
     private func isCurrent(attempt: Int) -> Bool {
-        connectionGeneration == attempt
+        lifecycle.isCurrent(attempt: attempt)
     }
 
     private func run(attempt: Int, over route: ConnectRoute) async {
@@ -500,8 +475,7 @@ final class AidenHostConnection {
     }
 
     private func expire(attempt: Int, over route: ConnectRoute) async {
-        guard isCurrent(attempt: attempt), connectionState == .connecting else { return }
-        connectionGeneration &+= 1
+        guard lifecycle.expireConnect(attempt: attempt) else { return }
         await record(URLError(.timedOut), over: route)
     }
 
@@ -514,21 +488,24 @@ final class AidenHostConnection {
                     await delegate.hostConnectionWasRevokedInBackground(self)
                 }
             } else {
-                markRevoked()
-                disconnect()
-                connectionState = .needsPairing
+                lifecycle.revokeStandalone()
+                cachedClient = nil
+                cachedProbeClient = nil
+                server = nil
+                workspaces = []
             }
             return
         }
-        if let clientError = error as? AidenRemoteClientError,
-           case .server = clientError, connectionState != .connecting {
-            connectionIssue = nil
-            connectionState = .connected
+        let isServerError: Bool
+        if let clientError = error as? AidenRemoteClientError, case .server = clientError {
+            isServerError = true
         } else {
-            let issue = AidenConnectionIssue.classify(error)
-            connectionIssue = issue
-            connectionState = .offline(message: issue.message)
+            isServerError = false
         }
+        guard lifecycle.recordNonRevocationFailure(
+            isServerError: isServerError,
+            issue: AidenConnectionIssue.classify(error)
+        ) else { return }
         if route == .interactive {
             delegate?.hostConnection(self, didFailWith: error)
         }
@@ -569,14 +546,13 @@ final class AidenHostConnection {
         }
         guard isCurrent(attempt: attempt) else { return }
         try delegate?.hostConnection(self, didReceive: server)
+        guard lifecycle.markConnected(attempt: attempt) else { return }
         self.server = server
         applyWorkspaceSnapshot(workspaces)
-        connectionIssue = nil
-        connectionState = .connected
         await refreshDeviceIdentity(using: client, currentName: server.deviceName)
-        await negotiateProgressCapabilitiesIfNeeded(server: server, client: client, attempt: attempt, over: route)
+        guard await negotiateProgressCapabilitiesIfNeeded(server: server, client: client, attempt: attempt, over: route) else { return }
         for capabilities in Self.capabilitiesAskedForAlone {
-            await negotiateCapabilityAloneIfNeeded(capabilities, client: client, attempt: attempt, over: route)
+            guard await negotiateCapabilityAloneIfNeeded(capabilities, client: client, attempt: attempt, over: route) else { return }
         }
     }
 
@@ -600,9 +576,14 @@ final class AidenHostConnection {
     /// `schedule:cards` (revision 39), then `bot:images` (revision 45), then
     /// `bot:issues` (revision 42), then `chat:jobs` (revision 49), then
     /// `attachments:raw` (revision 50), then `chat:new-worktree` (revision 53),
-    /// then continuity watches, Open work, routine models and peers (revision 59),
+    /// then `chat:continue-in-new-chat` (revision 64), then
+    /// `stream:snapshot-reasons` (revision 65), then `bot:needs-you` (revision
+    /// 68), then `chat:agent-slider` (revision 70), then `bot:last-active` and
+    /// `bot:memory-text` (revision 71), then continuity watches, Open work, routine models and peers (revision 59),
     /// followed by messaging, access requests, plans and allowed lists (revisions 54–57),
-    /// then the five revision-61 Bot UX opt-ins, one call each.
+    /// then the five revision-61 Bot UX opt-ins, one call each, then
+    /// `approval:plain-words` (revision 69), which needs `approval:cards`,
+    /// then `live:voice` (revision 72), which a Mac offers only to phones.
     static let capabilitiesAskedForAlone: [[AidenRemoteCapability]] = [
         [.botHandoffs, .botHandoffNotes, .botHandoffOnMac],
         [.scheduleCards],
@@ -611,6 +592,12 @@ final class AidenHostConnection {
         [.chatJobs],
         [.attachmentsRaw],
         [.chatNewWorktree],
+        [.chatContinueInNewChat],
+        [.streamSnapshotReasons],
+        [.botNeedsYou],
+        [.chatAgentSlider],
+        [.botLastActive],
+        [.botMemoryText],
         [.botWatches],
         [.botOpenWork],
         [.botRoutineModels],
@@ -624,6 +611,8 @@ final class AidenHostConnection {
         [.botSettingsChanges],
         [.botSuggestions],
         [.botTemplates],
+        [.approvalPlainWords],
+        [.liveVoice],
     ]
 
     /// Contract revisions 37 and 39: `bot:handoffs` and `schedule:cards` are
@@ -641,32 +630,38 @@ final class AidenHostConnection {
         client: AidenRemoteClient,
         attempt: Int,
         over route: ConnectRoute
-    ) async {
+    ) async -> Bool {
         guard isCurrent(attempt: attempt),
               let server = self.server, server.instanceId == instanceId,
               let first = capabilities.first, server.serverCapabilities?.contains(first) == true,
               let installation = savedInstallation else {
-            return
+            return true
         }
         let missing = capabilities.filter {
             server.serverCapabilities?.contains($0) == true && !installation.hasNegotiatedAccess(to: $0)
         }
-        guard !missing.isEmpty else { return }
+        guard !missing.isEmpty else { return true }
         do {
             let negotiatedCapabilities = try await client.updateDeviceCapabilities(accepts: missing)
-            guard isCurrent(attempt: attempt) else { return }
+            guard isCurrent(attempt: attempt) else { return true }
             let refreshedServer = try await client.server()
-            guard isCurrent(attempt: attempt), refreshedServer.instanceId == instanceId else { return }
+            guard isCurrent(attempt: attempt) else { return true }
+            guard refreshedServer.instanceId == instanceId else {
+                // Another instance answered: stop, as the first check does.
+                await record(AidenRemoteContractError.invalidPairingExchange, over: route)
+                return false
+            }
             try delegate?.hostConnection(self, didNegotiate: negotiatedCapabilities, confirmedBy: refreshedServer)
             self.server = refreshedServer
         } catch let error where aidenIsCancellation(error) {
-            return
+            return true
         } catch {
             // A Mac without the route, or a refusal (400 or 404), keeps the
             // grants the device already has: hand-offs stay on the Mac, and
             // scheduled-task approvals keep the summary card.
             await handleRevocationDuringNegotiation(error, attempt: attempt, over: route)
         }
+        return true
     }
 
     private func handleRevocationDuringNegotiation(_ error: Error, attempt: Int, over route: ConnectRoute) async {

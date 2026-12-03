@@ -1,4 +1,5 @@
-import { parseMcpOAuthMetadataUrl } from "../../renderer/shared/mcp-oauth-config.js";
+import { parseMcpOAuthEndpointUrl, parseMcpOAuthMetadataUrl } from "../../renderer/shared/mcp-oauth-config.js";
+import { isRecord } from "../shared/guards.js";
 import {
   type OAuthClientInformationMixed,
   type OAuthDiscoveryState,
@@ -28,6 +29,13 @@ export interface McpOAuthSession {
    * `sessionWithRefreshedMcpTokens`.
    */
   rejectedRefresh?: McpRejectedRefresh;
+  /**
+   * When `tokens.access_token` expires (ms since the epoch), from the
+   * `expires_in` of the response that issued it. Background connections
+   * refresh shortly before it. Sessions saved before Aiden recorded it, and
+   * tokens issued without a lifetime, have none: they refresh after a 401.
+   */
+  expiresAt?: number;
 }
 
 export interface McpRejectedRefresh {
@@ -50,10 +58,6 @@ export const MCP_REJECTED_REFRESH_RESTORE_MS = 5 * 60_000;
 
 function refreshTokenHash(refreshToken: string): string {
   return createHash("sha256").update(refreshToken).digest("hex");
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
 /** Validate decrypted session structure while retaining compatible future fields. */
@@ -86,6 +90,10 @@ export function parseMcpOAuthSession(value: unknown): McpOAuthSession {
     ) {
       delete session.rejectedRefresh;
     }
+  }
+  // Advisory too: a malformed expiry is dropped, and the token refreshes after a 401.
+  if (session.expiresAt !== undefined && !(typeof session.expiresAt === "number" && Number.isFinite(session.expiresAt) && session.expiresAt >= 0)) {
+    delete session.expiresAt;
   }
   if (session.clientInformation !== undefined) {
     if (
@@ -140,7 +148,7 @@ export function mcpAuthorizationBinding(url: string, authServerMetadataUrl?: str
   parsed.hash = "";
   parsed.pathname = parsed.pathname.replace(/\/+$/, "") || "/";
   const resource = parsed.toString();
-  return authServerMetadataUrl === undefined && clientIdentity === undefined ? resource : JSON.stringify([resource, authServerMetadataUrl === undefined ? null : parseMcpOAuthMetadataUrl(authServerMetadataUrl), clientIdentity ?? null]);
+  return authServerMetadataUrl === undefined && clientIdentity === undefined ? resource : JSON.stringify([resource, authServerMetadataUrl === undefined ? null : parseMcpOAuthMetadataUrl(authServerMetadataUrl, resource), clientIdentity ?? null]);
 }
 
 export function sessionMatchesMcpBinding(session: McpOAuthSession, binding: string): boolean {
@@ -223,15 +231,36 @@ export function sessionWithSavedMcpTokens(
   binding: string,
   tokens: OAuthTokens,
   requestedScope?: string,
+  nowMs: number = Date.now(),
 ): McpOAuthSession {
   const grantedScope = tokens.scope || requestedScope || session.tokens?.scope || session.grantedScope;
-  const { rejectedRefresh: _supersededByNewTokens, ...rest } = session;
+  const { rejectedRefresh: _supersededByNewTokens, expiresAt: _previousTokensExpiry, ...rest } = session;
+  const lifetime = tokens.expires_in;
   return {
     ...rest,
     authorizationBinding: binding,
     tokens,
     ...(grantedScope ? { grantedScope } : {}),
+    ...(typeof lifetime === "number" && Number.isFinite(lifetime) && lifetime >= 0 ? { expiresAt: nowMs + lifetime * 1000 } : {}),
   };
+}
+
+/** Access tokens this close to expiry are refreshed before they are sent. */
+export const MCP_TOKEN_REFRESH_SKEW_MS = 30_000;
+
+/**
+ * When a background connection should refresh the stored access token
+ * instead of sending it (ms since the epoch): 30 s before it expires, or at
+ * half its lifetime for one that short, so every token is used for a while.
+ * Undefined when the expiry is unknown (an older record, or a token issued
+ * without `expires_in`) or nothing could refresh it; such tokens refresh
+ * after a 401.
+ */
+export function mcpTokenRefreshDueAt(session: McpOAuthSession): number | undefined {
+  const { tokens, expiresAt } = session;
+  if (!tokens?.refresh_token || expiresAt === undefined) return undefined;
+  const lifetimeMs = typeof tokens.expires_in === "number" ? tokens.expires_in * 1000 : Number.POSITIVE_INFINITY;
+  return expiresAt - Math.min(MCP_TOKEN_REFRESH_SKEW_MS, lifetimeMs / 2);
 }
 
 /**
@@ -276,7 +305,7 @@ export function sessionWithRefreshedMcpTokens(
       !mayRestoreRejectedRefresh(session, observed, nowMs)) {
     return undefined;
   }
-  return sessionWithSavedMcpTokens(session, binding, tokens, requestedScope);
+  return sessionWithSavedMcpTokens(session, binding, tokens, requestedScope, nowMs);
 }
 
 function normalizedScope(scope: string | undefined): string | null {
@@ -400,6 +429,7 @@ export function sessionAfterTokenInvalidation(
   const next = structuredClone(session);
   if (stored.scope) next.grantedScope = stored.scope;
   delete next.tokens;
+  delete next.expiresAt;
   // Remember which refresh token was given up on, so a concurrent client's
   // rotation of that same token can still land (sessionWithRefreshedMcpTokens).
   if (stored.refresh_token) {
@@ -430,9 +460,25 @@ export class McpOAuthAuthorizationFlow {
    */
   responseIssuer?: string;
 
+  constructor(private readonly serviceUrl?: string) {}
+
   saveDiscovery(state: OAuthDiscoveryState): void {
+    parseMcpOAuthEndpointUrl(state.authorizationServerUrl, this.serviceUrl);
+    if (state.resourceMetadataUrl !== undefined) {
+      parseMcpOAuthEndpointUrl(state.resourceMetadataUrl, this.serviceUrl);
+    }
+    for (const server of state.resourceMetadata?.authorization_servers ?? []) {
+      parseMcpOAuthEndpointUrl(server, this.serviceUrl);
+    }
     const metadata = state.authorizationServerMetadata;
-    if (metadata && !sameMcpOAuthIssuer(metadata.issuer, state.authorizationServerUrl)) throw new Error("OAuth metadata issuer does not match the selected authorization server.");
+    if (metadata) {
+      for (const endpoint of [metadata.issuer, metadata.authorization_endpoint, metadata.token_endpoint, metadata.registration_endpoint]) {
+        if (endpoint !== undefined) parseMcpOAuthEndpointUrl(endpoint, this.serviceUrl);
+      }
+      if (!sameMcpOAuthIssuer(metadata.issuer, state.authorizationServerUrl)) {
+        throw new Error("OAuth metadata issuer does not match the selected authorization server.");
+      }
+    }
     this.discovery = structuredClone(state);
   }
 
@@ -446,6 +492,7 @@ export class McpOAuthAuthorizationFlow {
 
   authorizationUrl(url: URL, grantedScope?: string): URL {
     if (url.searchParams.get("state") !== this.state) throw new Error("MCP OAuth state was not bound to this sign-in.");
+    parseMcpOAuthEndpointUrl(url.href, this.serviceUrl);
     const result = new URL(url);
     const scopes = mcpScopeTokens(grantedScope, result.searchParams.get("scope"));
     this.requestedScope = scopes.join(" ") || undefined;
@@ -454,6 +501,7 @@ export class McpOAuthAuthorizationFlow {
     // Pi asks for consent when its own scope includes offline_access; a
     // granted scope merged in here can add it, so apply the same rule.
     if (scopes.includes("offline_access") && !result.searchParams.has("prompt")) result.searchParams.set("prompt", "consent");
+    parseMcpOAuthEndpointUrl(result.href, this.serviceUrl);
     const metadata = this.discovery?.authorizationServerMetadata;
     this.expectedIssuer = metadata?.issuer ?? this.discovery?.authorizationServerUrl;
     this.issuerRequired = metadata !== undefined && "authorization_response_iss_parameter_supported" in metadata &&

@@ -36,8 +36,6 @@ import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.config.AidenSolidFill
 import sbtbiswas.AidenOnTheGo.features.shared.activitymarks.AidenActivityMark
 import sbtbiswas.AidenOnTheGo.features.shared.activitymarks.AidenActivityMarkKind
-import sbtbiswas.AidenOnTheGo.features.shared.activitymarks.AidenActivityMarkProperty
-import sbtbiswas.AidenOnTheGo.features.shared.activitymarks.spec
 import sbtbiswas.AidenOnTheGo.models.AidenBotChatActivity
 import sbtbiswas.AidenOnTheGo.models.AidenBotChatActivityWording
 import sbtbiswas.AidenOnTheGo.models.AidenBotDetail
@@ -132,18 +130,6 @@ fun aidenBotNextAnnouncement(current: AidenBotAnnouncement?, text: String, nowMs
     return AidenBotAnnouncementStep(current, gapMs - (nowMs - current.atMs))
 }
 
-/** The canonical face's glance (docs/activity-marks.md `glance`): [dxFraction] of the avatar's size; [blink] scales the eyes. */
-data class AidenBotFaceGlance(val dxFraction: Float, val blink: Float)
-
-private val GLANCE = AidenActivityMarkKind.GLANCE.spec()
-
-fun aidenBotFaceGlance(timeMs: Long): AidenBotFaceGlance {
-    val dx = GLANCE.groups[0].track(AidenActivityMarkProperty.TRANSLATE_X)?.valueAt(timeMs) ?: 0f
-    val blink = GLANCE.shapes[0].track(AidenActivityMarkProperty.SCALE_Y)?.valueAt(timeMs) ?: 1f
-    // The mark's view box is 24 wide.
-    return AidenBotFaceGlance(dx / 24f, blink)
-}
-
 /**
  * A Bot's Chat activity as this phone may use it: only while the Mac announces
  * `bot-activity-v1` and this phone holds `bot:activity` now. A detail cached from another
@@ -190,7 +176,7 @@ fun aidenBotSkeletonLook(ui: AidenBotSessionUiState): AidenBotSkeletonLook = whe
 }
 
 /** The small line under a bubble the Mac's transcript doesn't hold yet. */
-enum class AidenBotPendingCaption { QUEUED, SENDING, FAILED }
+enum class AidenBotPendingCaption { QUEUED, FAILED }
 
 /** How a waiting bubble draws: [faded] for one not yet in the reply, with an optional caption. */
 data class AidenBotPendingBubble(val faded: Boolean, val caption: AidenBotPendingCaption?)
@@ -200,16 +186,12 @@ fun aidenBotQueuedBubble(mode: AidenStreamInputMode): AidenBotPendingBubble =
     if (mode == AidenStreamInputMode.QUEUE) AidenBotPendingBubble(true, AidenBotPendingCaption.QUEUED)
     else AidenBotPendingBubble(false, null)
 
-/** A message on its way looks sent at once; "Sending…" shows once it has waited this long for the Mac. */
-const val AIDEN_BOT_SENDING_CAPTION_DELAY_MS = 2_000L
-
-/** [waitedMs]: how long the message has waited since it was sent, for "Sending…" (offline, or a slow Mac). */
-fun aidenBotOutgoingBubble(look: AidenBotOutgoingLook, waitedMs: Long = 0L): AidenBotPendingBubble = when (look) {
-    AidenBotOutgoingLook.Sending -> AidenBotPendingBubble(
-        false,
-        if (waitedMs >= AIDEN_BOT_SENDING_CAPTION_DELAY_MS) AidenBotPendingCaption.SENDING else null
-    )
-    AidenBotOutgoingLook.Sent -> AidenBotPendingBubble(false, null)
+/**
+ * A message on its way looks sent at once and stays that way while the Mac takes it: the
+ * status line carries the wait, and only a send that fails says so.
+ */
+fun aidenBotOutgoingBubble(look: AidenBotOutgoingLook): AidenBotPendingBubble = when (look) {
+    AidenBotOutgoingLook.Sending, AidenBotOutgoingLook.Sent -> AidenBotPendingBubble(false, null)
     is AidenBotOutgoingLook.Queued -> aidenBotQueuedBubble(look.mode)
     AidenBotOutgoingLook.Failed -> AidenBotPendingBubble(false, AidenBotPendingCaption.FAILED)
 }
@@ -276,12 +258,11 @@ fun aidenBotBusyMode(current: AidenStreamInputMode, isRunning: Boolean): AidenSt
     if (isRunning) current else AidenStreamInputMode.QUEUE
 
 /**
- * How a Bot's avatar says it is working (R8, R19). A canonical face glances; a photo can't,
- * and a face held still by Reduce Motion or battery saver can't either, so both wear the
- * glance badge instead, which holds its still pose when motion is off. Nothing moves while
- * the app isn't in front.
+ * How a Bot's avatar says it is working (R8, R19). A sprite plays its state's motion; a photo
+ * can't, so it wears the activity badge instead. Reduce Motion and battery saver hold both on
+ * their still pose, and nothing moves while the app isn't in front.
  */
-data class AidenBotFaceMotion(val glances: Boolean, val badge: Boolean, val badgeAnimates: Boolean)
+data class AidenBotFaceMotion(val animates: Boolean, val badge: Boolean, val badgeAnimates: Boolean)
 
 fun aidenBotFaceMotion(
     working: Boolean,
@@ -290,10 +271,9 @@ fun aidenBotFaceMotion(
     powerSave: Boolean,
     resumed: Boolean
 ): AidenBotFaceMotion {
-    if (!working) return AidenBotFaceMotion(glances = false, badge = false, badgeAnimates = false)
-    val still = reduceMotion || powerSave
-    val badge = photo || still
-    return AidenBotFaceMotion(glances = !photo && !still && resumed, badge = badge, badgeAnimates = badge && !still && resumed)
+    if (!working) return AidenBotFaceMotion(animates = false, badge = false, badgeAnimates = false)
+    val moving = !(reduceMotion || powerSave) && resumed
+    return AidenBotFaceMotion(animates = !photo && moving, badge = photo, badgeAnimates = photo && moving)
 }
 
 /** True while the app is in front; marks, faces and shimmers hold still otherwise. */
@@ -441,7 +421,7 @@ private fun AidenBotQueuedLook(text: String, mode: AidenStreamInputMode) {
 
 /**
  * A message the person sent from this phone, before the Mac's transcript shows it (R14):
- * drawn as sent at once ("Sending…" only once it has waited a moment), Queued while the Bot
+ * drawn as sent at once (the status line carries the wait), Queued while the Bot
  * works, or "Couldn't send" with Try again and remove, each a full touch target.
  */
 @Composable
@@ -457,7 +437,7 @@ fun AidenBotOutgoingBubble(
         AidenBotQueuedLook(message.text, look.mode)
         return
     }
-    val bubble = aidenBotOutgoingBubble(look, rememberAidenBotSendWaitMs(message.createdAtMs, look == AidenBotOutgoingLook.Sending))
+    val bubble = aidenBotOutgoingBubble(look)
     val text = aidenBotChatTextColors(MaterialTheme.colorScheme)
     when (bubble.caption) {
         AidenBotPendingCaption.FAILED -> {
@@ -493,28 +473,8 @@ fun AidenBotOutgoingBubble(
                 }
             }
         }
-        AidenBotPendingCaption.SENDING -> AidenBotPendingBubbleView(
-            message.text,
-            faded = bubble.faded,
-            modifier = Modifier.semantics(mergeDescendants = true) {}
-        ) {
-            AidenBotPendingCaptionText(stringResource(R.string.bot_session_sending))
-        }
         else -> AidenBotPendingBubbleView(message.text, faded = bubble.faded)
     }
-}
-
-/** How long a message still on its way has waited, updated once it passes [AIDEN_BOT_SENDING_CAPTION_DELAY_MS]. */
-@Composable
-private fun rememberAidenBotSendWaitMs(createdAtMs: Long, sending: Boolean): Long {
-    var waitedMs by remember(createdAtMs) { mutableLongStateOf(System.currentTimeMillis() - createdAtMs) }
-    LaunchedEffect(createdAtMs, sending) {
-        if (!sending) return@LaunchedEffect
-        val remaining = AIDEN_BOT_SENDING_CAPTION_DELAY_MS - (System.currentTimeMillis() - createdAtMs)
-        if (remaining > 0) delay(remaining)
-        waitedMs = System.currentTimeMillis() - createdAtMs
-    }
-    return waitedMs
 }
 
 /**

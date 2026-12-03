@@ -9,6 +9,7 @@ import { markHostCommandObservation } from "./pi-host-command-observation.js";
 // Tool inputs use typebox schemas (pi's AgentTool.parameters), matching tools.ts.
 
 import { isImageAspectRatio } from "../../renderer/shared/image-generation/aspect-ratio.js";
+import { describeImageSave } from "./pi-model-tools.js";
 import { processGroupStillRuns } from "../shared/process-group.js";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -29,7 +30,7 @@ import {
 import * as fs from "fs/promises";
 import * as path from "path";
 import { assertPathInside } from "../shared/path-containment.js";
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { RE2 as RE2Matcher } from "re2-wasm";
 import { declarePiRuntimeReplay } from "./pi-runtime-tool.js";
@@ -667,7 +668,11 @@ export function summarizeToolCall(toolName: string, args: unknown): string {
     case "background_job":
       return `Run in the background: ${String(a.command ?? "?")}`;
     case "generate_image":
-      return `Send an image prompt to ${String(a.provider ?? "?")}/${String(a.model ?? "?")}${isImageAspectRatio(a.aspectRatio) ? ` at ${a.aspectRatio}` : ""} (may incur charges). Complete prompt (JSON-quoted): ${JSON.stringify(String(a.prompt ?? "?"))}`;
+      return `Send an image prompt to ${String(a.provider ?? "?")}/${String(a.model ?? "?")}${isImageAspectRatio(a.aspectRatio) ? ` at ${a.aspectRatio}` : ""} (may incur charges).${
+        typeof a.savePath === "string"
+          ? ` ${describeImageSave(a.savePath)}${a.placeOnCanvas === true ? " Put the saved image on the design canvas." : ""}`
+          : ""
+      } Complete prompt (JSON-quoted): ${JSON.stringify(String(a.prompt ?? "?"))}`;
     case "classify":
       return `Send structured data and questions to ${String(a.provider ?? "?")}/${String(a.model ?? "?")} for classification (may incur charges)`;
     case "share_image":
@@ -896,6 +901,111 @@ async function commitPinnedWrite(input: {
   });
 }
 
+/**
+ * The file a write would replace, read without following a final symlink:
+ * its preimage for the native writer's conflict check, or undefined when
+ * nothing is there yet. Refuses hard-linked, non-regular or oversized files.
+ */
+async function readReplacedFile(
+  full: string,
+  suppliedPath: string,
+  signal: AbortSignal | undefined,
+): Promise<{
+  source: { sha256: string; lines: number; text?: string };
+  preimage: { identity: PinnedWorkspaceRootIdentity; sha256: string };
+} | undefined> {
+  let handle: fs.FileHandle;
+  try {
+    handle = await fs.open(full, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n) {
+      throw new Error(`Path "${suppliedPath}" is not an exclusively linked regular file.`);
+    }
+    // The native writer refuses to replace anything larger; say why up front.
+    if (stat.size > BigInt(MAX_PARENT_EDIT_BYTES)) {
+      throw new Error(
+        `${suppliedPath} is larger than write_file's ${MAX_PARENT_EDIT_BYTES / 1024 / 1024} MiB limit for replacing a file; remove or truncate it with run_command first.`,
+      );
+    }
+    const source = await readWritePreimage(handle, signal);
+    return {
+      source,
+      preimage: { identity: { device: stat.dev.toString(), inode: stat.ino.toString() }, sha256: source.sha256 },
+    };
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Writes bytes (a generated image) to a path in the workspace with
+ * write_file's protections: the path stays inside the folder, symlinks out of
+ * it and dangling links are refused, Aiden's protected config paths are never
+ * written, and an existing file is replaced only if it is an exclusively
+ * linked regular file nobody changed meanwhile, and never with `replace: false`
+ * (that refusal carries the code "EEXIST").
+ * Stricter than write_file, since the approval names a picture's path: the
+ * named file must not itself be a link (one to src/app.ts would turn source
+ * into image bytes), and the folder it really lands in, after following any
+ * linked folder, must not be or sit inside a hidden folder such as `.git`.
+ * Returns the path relative to the folder, with forward slashes.
+ */
+export async function writeWorkspaceBinaryFile(
+  root: string,
+  suppliedPath: string,
+  bytes: Buffer,
+  options: { signal?: AbortSignal; fileMutatorBinary?: string; replace?: boolean } = {},
+): Promise<string> {
+  const { signal } = options;
+  const workspace = pinWorkspaceRoot(root);
+  const full = await resolveWritableInRoot(workspace, suppliedPath, signal);
+  assertAgentMayWriteConfigPath(suppliedPath, full);
+  // The named file itself is never followed. The native writer gets the real
+  // path and refuses a link that appears there later.
+  if (await isSymbolicLink(resolveInRoot(workspace.lexical, suppliedPath))) {
+    throw new Error(`${suppliedPath} is a link, and a generated image is only written to a real file, never through a link.`);
+  }
+  const existing = await readReplacedFile(full, suppliedPath, signal);
+  // A create-only write never replaces a file; the native writer's "new" mode
+  // also refuses one that appears after this check.
+  if (existing && options.replace === false) {
+    throw Object.assign(
+      new Error(`${suppliedPath} already exists, and only the file the approval named may be replaced.`),
+      { code: "EEXIST" },
+    );
+  }
+  throwIfAborted(signal, "File write cancelled.");
+  const realRoot = await verifyWorkspaceRoot(workspace, signal);
+  const relativePath = path.relative(realRoot, full).split(path.sep).join("/");
+  // A linked folder can lead into .git or .ssh even when the named path has no hidden folder.
+  if (relativePath.split("/").slice(0, -1).some((segment) => segment.startsWith("."))) {
+    throw new Error(`${suppliedPath} leads into a hidden folder (one whose name starts with a dot), where a generated image is never written.`);
+  }
+  await commitPinnedWrite({
+    ...(options.fileMutatorBinary ? { binary: options.fileMutatorBinary } : {}),
+    root: realRoot,
+    rootIdentity: workspace.exactIdentity!,
+    relativePath,
+    ...(existing ? { before: existing.preimage } : {}),
+    updated: bytes,
+  });
+  return relativePath;
+}
+
+async function isSymbolicLink(fullPath: string): Promise<boolean> {
+  try {
+    return (await fs.lstat(fullPath)).isSymbolicLink();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
 function makeWriteFile(workspace: WorkspaceRootGuard, binary?: string): AgentTool {
   return {
     name: "write_file",
@@ -913,34 +1023,9 @@ function makeWriteFile(workspace: WorkspaceRootGuard, binary?: string): AgentToo
       const { path: p, content } = params as { path: string; content: string };
       const full = await resolveWritableInRoot(activeWorkspace, p, signal);
       assertAgentMayWriteConfigPath(p, full);
-      let before: { text?: string; lines: number } = { text: "", lines: 0 };
-      let preimage: { identity: PinnedWorkspaceRootIdentity; sha256: string } | undefined;
-      try {
-        const handle = await fs.open(full, fsConstants.O_RDONLY |
-          (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
-        try {
-          const stat = await handle.stat({ bigint: true });
-          if (!stat.isFile() || stat.nlink !== 1n) {
-            throw new Error(`Path "${p}" is not an exclusively linked regular file.`);
-          }
-          // The native writer refuses to replace anything larger; say why up front.
-          if (stat.size > BigInt(MAX_PARENT_EDIT_BYTES)) {
-            throw new Error(
-              `${p} is larger than write_file's ${MAX_PARENT_EDIT_BYTES / 1024 / 1024} MiB limit for replacing a file; remove or truncate it with run_command first.`,
-            );
-          }
-          const source = await readWritePreimage(handle, signal);
-          before = source;
-          preimage = {
-            identity: { device: stat.dev.toString(), inode: stat.ino.toString() },
-            sha256: source.sha256,
-          };
-        } finally {
-          await handle.close();
-        }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
+      const existing = await readReplacedFile(full, p, signal);
+      const before: { text?: string; lines: number } = existing?.source ?? { text: "", lines: 0 };
+      const preimage = existing?.preimage;
       throwIfAborted(signal, "File write cancelled.");
       const details: FileMutationDetailsV1 = before.text === undefined
         // Too large to diff: count the replacement as whole-file.
@@ -1796,6 +1881,8 @@ export interface RunCommandLeftovers {
   begin(): {
     signal?: AbortSignal;
     release?(): void;
+    /** After each command, however it ended (a cancelled push may still have landed); e.g. to notice a push. */
+    finished?(command: string): void;
     env: Record<string, string>;
     /**
      * Returns a line for the tool result, if any. `output` is what they still
@@ -1833,6 +1920,14 @@ function untrackedLeftoversNote(group: number): string {
   return `[Aiden: this command left processes running that Aiden could not take over, so they are not tracked or shown to the person and keep running after this chat. If they should not keep running, stop them yourself with: kill -- -${group}]`;
 }
 
+/**
+ * How `run_command` asks for its `description`: the plain-words line the
+ * approval card shows a person who may not read shell, so it names what the
+ * command touches. Aiden adds its own tags from the command text beside it.
+ */
+export const RUN_COMMAND_DESCRIPTION_GUIDANCE =
+  'Required. One short, plain-language sentence for someone who does not read code, saying what the command will do and naming the files, folders and websites it touches, e.g. "Runs the unit tests" or "Makes a bf-out folder, points fetch.py at it and runs it". Be accurate and complete: the person approves the command from this line, and Aiden shows the exact command beside it.';
+
 function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOptions = {}): AgentTool {
   const root = workspace.lexical;
   return {
@@ -1840,16 +1935,17 @@ function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOption
     label: "Run Command",
     description:
       "Run a shell command with the workspace folder as the working directory. Returns combined stdout/stderr (capped). Use for builds, tests, git, package managers, etc.",
-    // `description` is what the activity feed shows; the command itself is
-    // never written to the timeline or to chat history.
+    // `description` is what the activity feed shows and what the approval
+    // card says in plain words; the command itself is never written to the
+    // timeline or to chat history. It is required so every card can explain
+    // the command; the card still keeps the exact command one flip away.
     parameters: Type.Object({
       command: Type.String({ description: "The shell command to run." }),
-      description: Type.Optional(
-        Type.String({
-          description:
-            'A short present-tense description of what the command does, in 5-10 words, e.g. "Run the unit test suite".',
-        }),
-      ),
+      // At least one visible character: a blank line would leave the card with nothing to say.
+      description: Type.String({
+        pattern: "\\S",
+        description: RUN_COMMAND_DESCRIPTION_GUIDANCE,
+      }),
     }),
     execute: async (_id, params, signal): Promise<AgentToolResult<null>> => {
       const { command, description } = params as { command: string; description?: string };
@@ -1906,6 +2002,11 @@ function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOption
         }, result);
       } finally {
         leftovers?.release?.();
+        try {
+          leftovers?.finished?.(command);
+        } catch {
+          // Noticing what the command did never fails the command.
+        }
       }
     },
   };

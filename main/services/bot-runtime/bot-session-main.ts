@@ -29,7 +29,8 @@ import { createBotPlanLifecycle } from "../bot-plans/lifecycle.js";
 // schedules the background review, and compaction flushes memory and steers
 // its summary.
 
-import { app, BrowserWindow, ipcMain, logger, Notification, powerMonitor } from "../../platform.js";
+import { app, ipcMain, logger, Notification, powerMonitor } from "../../platform.js";
+import { isAidenAppWindowFocused } from "../../windows/bot-bubbles-overlay-registry.js";
 import { requestAppPath } from "../app-navigation.js";
 import { setBotFileToolProtectedRoots, setBotFileToolTemporaryPrivateRoots } from "../bot-file-tool-router.js";
 import { botAccessPrivateRoots, resolveBotAccessTarget } from "./bot-access-target.js";
@@ -74,7 +75,7 @@ import { assertBoundBotProviderModelCurrent } from "../bot-capability-bindings.j
 import type { BotRoutineThinkingLevel } from "../../../renderer/shared/bot-routine-models.js";
 import { acknowledgeBotExecutionUnknown, botExecutionAccountableResponse, botExecutionInputSpendingRefusal, botExecutionSpendingOwner, botExecutionUnknownCostReceipt, isBotExecutionDispatchSettled, recordKnownBotExecutionResponse, recordKnownBotExecutionCost } from "./bot-execution-spending.js";
 import { botStore } from "../bot-store.js";
-import { botRoutineGuidance, botSettingsGuidance, withBotManagedWorkspace, withBotPersona, type BotWorkspacePromptAuthority } from "../bot-system-prompt.js";
+import { composeBotSystemSections, type BotWorkspacePromptAuthority } from "../bot-system-prompt.js";
 import { buildSystemPrompt } from "../chat-system-prompt.js";
 import { runtimeSupportsImages } from "../generation-runtime.js";
 import { resolveBotModelRuntime, resolveModelRuntime, type ResolvedModelRuntime } from "../model-runtime.js";
@@ -107,7 +108,7 @@ import { createBotHandoffNotifier, watchBotAccessRequests, watchBotHandoffs } fr
 import { wireBotLiveTurnIntents } from "./bot-turn-intents.js";
 import { botRunStarts, botTurnIntents } from "./bot-turn-intents-main.js";
 import type { BotExtensionDeps } from "./bot-extension.js";
-import { renderBotOpenWork } from "../bot-open-work/prompt.js";
+import { botOpenWorkPromptTail } from "../bot-open-work/prompt.js";
 import { createBotRuntimeModels, type BotModelRuntime } from "./bot-models.js";
 import type { BotReplySilenceOptions } from "./bot-reply-silence.js";
 import type { Models } from "@earendil-works/pi-ai";
@@ -122,7 +123,7 @@ import { botRunAccess, botFileLocations, createBotToolSources, isConnected, rule
 import { botRunEnded } from "./bot-run-access.js";
 import { botMemory as memory } from "../bot-memory/bot-memory-main.js";
 import { BOT_COMPACTION_FOCUS, createBotCompactionSteering } from "../bot-memory/compaction.js";
-import { renderBotMemorySection } from "../bot-memory/prompt.js";
+import { renderBotMemorySection, withBotMemoryEdits } from "../bot-memory/prompt.js";
 import { renderBotRulesSection } from "../bot-rules/prompt.js";
 import { botRules } from "../bot-rules/store-main.js";
 import { approvalRules } from "../approval-rules/store-main.js";
@@ -132,10 +133,10 @@ import { createBotMemoryReview, type BotMemoryAdmission } from "../bot-memory/re
 import { BOT_MEMORY_TOOL_NAME, botMemoryToolEntry, withBotMemoryIngress } from "../bot-memory/tool.js";
 import { BOT_RECALL_TOOL_NAME, botRecallToolEntry } from "../bot-memory/recall.js";
 
-import { BOT_CONNECT_CARD_ENTRY_KIND, createBotLiveProjection, type BotLiveProjection } from "./live-projection.js";
-import { botIngressAllowsTool, botTurnAttended } from "./bot-tool-policy.js";
+import { createBotLiveProjection, projectNewestBotTurnEntries, type BotLiveProjection } from "./live-projection.js";
+import { botIngressAllowsTool, botIngressRefusal, botTurnAttended } from "./bot-tool-policy.js";
+import { botSubagentReplyClocks } from "./bot-subagent-reply-clocks.js";
 
-export { BOT_CONNECT_CARD_ENTRY_KIND };
 const MODEL_CACHE_MS = 30_000;
 
 const profileDir = () => app.getPath("userData");
@@ -199,9 +200,6 @@ export async function probeBotAdmission(botId: string): Promise<{ providerId: st
   }));
 }
 
-/** Host-owned connector read admission; this does not run a turn or grant new access. */
-export function admitBotConnectorWork(botId: string): Promise<BotRuntimeAuthorityAdmission> { return admit(botId); }
-
 /**
  * Shell access for one host process started outside a turn (a watch script):
  * admitted and revalidated right before it starts. `signal` aborts when the
@@ -225,6 +223,11 @@ export async function admitBotShellWork(botId: string): Promise<{ signal: AbortS
     return { error: "Aiden couldn't confirm this Bot's access." };
   }
   return { signal: admission.signal, release: () => admission.release() };
+}
+
+/** Whether the Bot has routines now (Schedules in its access), for the memory guard. */
+async function botCanSchedule(botId: string): Promise<boolean> {
+  return withAdmission(botId, async ({ authority }) => authority.otherCapabilities.some((grant) => grant.kind === "schedules"));
 }
 
 /** Admit the Bot's current authority for one step and release it right away. */
@@ -434,6 +437,7 @@ const memoryReview = createBotMemoryReview({
     const howTo = howToReviewExtras(botId);
     return { tools: [...followUps.tools, ...howTo.tools], instructions: [...followUps.instructions, ...howTo.instructions] };
   },
+  canSchedule: botCanSchedule,
   reserve: (botId) => botLearningBudget.reserve(botId, "review", 3_072),
   snapshot: (botId) => memorySnapshotText(botId),
   recordChange: (botId, before, result) =>
@@ -493,7 +497,7 @@ const executionIssues = createBotExecutionIssues(botIssues, spending, {
     const before = await service.state(botId);
     if (before.kind !== "interrupted" || before.blocked) return "moot";
     try {
-      const after = await service.resume(botId, `auto-retry:${claim.id}:${attempt}`);
+      const after = await service.resume(botId, `auto-retry:${claim.id}:${attempt}`, { automatic: true });
       return after.kind === "running" ? "resumed" : after.kind === "interrupted" ? "failed" : "moot";
     } catch {
       return "failed";
@@ -537,7 +541,8 @@ async function reconcileBotPendingKnownCost(claim: BotExecutionClaim):Promise<vo
   const proof=await botRoutineModels.responseCostForDispatch(claim,pending);
   if(proof)await recordKnownBotExecutionCost(spending,proof.dispatch,proof.reportedCostUsd);
 }
-const execution: BotExecutionPort = {
+// Each claim's helper clock is dropped when its reply ends or is dismissed.
+const execution: BotExecutionPort = botSubagentReplyClocks.releasingWith({
   async reconcileResponseCosts(botId,taskId,scopeId) { for(const proof of await botRoutineModels.responseCosts(botId,taskId,scopeId)) await recordKnownBotExecutionCost(spending,proof.dispatch,proof.reportedCostUsd); },
   verifyResponse: async (facts) => Boolean(await botRoutineModels.responseEvidence(facts)),
   async recordKnownResponse(facts, message) { const dispatch = await botRoutineModels.responseEvidence(facts); if (dispatch) await recordKnownBotExecutionResponse(spending, facts.botId, dispatch.dispatchId, message, dispatch, facts.responseDigest); },
@@ -613,7 +618,7 @@ const execution: BotExecutionPort = {
 
     } catch (error) { admission.release(); peerLease?.release(); throw error; }
   },
-};
+});
 
 const helperRuntimeBindings = new WeakMap<ResolvedModelRuntime, { owner: NonNullable<ReturnType<typeof botExecutionScope>>; execution: BotExecutionRuntime }>();
 
@@ -699,32 +704,34 @@ const extension: BotExtensionDeps = {
         tools.skillSnapshot(bot.id),
         toolNames,
       );
-      let openWorkSummary = "";
-      if (toolNames.has("open_work")) {
-        try { openWorkSummary = renderBotOpenWork(await (await import("../bot-open-work/service-main.js")).botOpenWork.toolSnapshot(bot.id)); }
-        catch { openWorkSummary = "Open work could not be read. Keep its existing records intact and report that the list is unavailable."; }
-      }
-      return [
+      return composeBotSystemSections({
         base,
-        withBotPersona("", bot).trim(),
-        [withBotManagedWorkspace("", workspace, fileAuthority).trim(), renderBotRulesSection(bot.name, await promptRules(bot.id))]
-          .filter((part) => part.length > 0)
-          .join("\n\n"),
-        [
-          botRoutineGuidance(toolNames),
-          botSettingsGuidance(toolNames, bot),
-          openWorkSummary,
-          tools.guidance(bot.id, offered.toolNames),
-          // How-to lessons from the person's corrections: below authority, as data.
-          renderBotLessons(await botLessons.list(bot.id, { scope: { kind: "bot" }, status: "active" })),
-        ].filter(Boolean).join("\n\n"),
-      ];
+        bot,
+        workspace,
+        fileAuthority,
+        rules: renderBotRulesSection(bot.name, await promptRules(bot.id), {
+          neverAsk: effectiveApprovalMode(await configStore.getSettings(), true) === "never",
+        }),
+        offeredToolNames: toolNames,
+        toolGuidance: tools.guidance(bot.id, offered.toolNames),
+        lessons: renderBotLessons(await botLessons.list(bot.id, { scope: { kind: "bot" }, status: "active" })),
+      });
     });
   },
+  // Open work and the person's memory edits change between turns, so they
+  // follow the person's input rather than rewriting the system sections (the
+  // head of the cached prefix).
+  promptTail: async (botId, offered) => withBotMemoryEdits(
+    await botOpenWorkPromptTail(
+      offered.toolNames,
+      async () => (await import("../bot-open-work/service-main.js")).botOpenWork.toolSnapshot(botId),
+    ),
+    memory.takeEdits(botId),
+  ),
   memorySection: async (botId, offer) => renderBotMemorySection(await memory.snapshot(botId), offer),
   currentTools: async (bot, turn) => [
     ...(await tools.currentTools(bot.id, turn)),
-    botMemoryToolEntry(bot.id, memory),
+    botMemoryToolEntry(bot.id, memory, { canSchedule: () => botCanSchedule(bot.id) }),
     botRecallToolEntry(),
   ],
   // `bot_memory` writes only this Bot's own memory and `bot_recall` reads only
@@ -736,6 +743,7 @@ const extension: BotExtensionDeps = {
   // Per run: the self-intro uses no tools; routine and Telegram turns get no
   // question card; routine and self-intro turns never save memory.
   turnAllows: withBotMemoryIngress(botIngressAllowsTool),
+  turnRefusal: botIngressRefusal,
   peerReply: async (botId,message,taskId) => (await import("../bot-peers/host-main.js")).observeBotPeerReply(botId,message,taskId),
   afterReply: (botId) => withoutBotExecutionScope(() => memoryReview.afterReply(botId)),
   beforeCompact: compactionSteering,
@@ -827,6 +835,8 @@ async function stopLegacyChatWork(botId: string): Promise<void> {
 const afterBotPaused = runBotPauseSteps(
   [
     { run: stopLegacyChatWork },
+    // The chats it started in the person's workspaces stop with it (docs/bots-start-chats.md).
+    { run: async (botId) => (await import("../chat-orchestration/child-chats-main.js")).botStopped(botId) },
     // The Bot's computer starts stopping now, after its run, and a start still
     // waiting for a slot gives up. A graceful stop can take half a minute, so
     // the pause answers without waiting for it.
@@ -945,7 +955,8 @@ const planLifecycle = createBotPlanLifecycle({
 // A card that opens while no Aiden window is focused also says so in a Mac
 // notification ("Ada needs you to: …"); clicking it opens the Bot's chat.
 const handoffNotifier = createBotHandoffNotifier({
-  isAppFocused: () => BrowserWindow.getFocusedWindow() !== null,
+  // A focused bubble mini chat isn't the app in front: the main window may be hidden.
+  isAppFocused: isAidenAppWindowFocused,
   show: ({ title, body, onClick }) => {
     if (!Notification.isSupported()) return;
     const notification = new Notification({ title, body });
@@ -962,7 +973,8 @@ const handoffNotifier = createBotHandoffNotifier({
 watchBotHandoffs(botHandoffs, handoffNotifier);
 
 const accessRequestNotifier = createBotHandoffNotifier({
-  isAppFocused: () => BrowserWindow.getFocusedWindow() !== null,
+  // A focused bubble mini chat isn't the app in front: the main window may be hidden.
+  isAppFocused: isAidenAppWindowFocused,
   show: ({ title, body, onClick }) => {
     if (!Notification.isSupported()) return;
     const notification = new Notification({ title, body });
@@ -1001,6 +1013,14 @@ const stopBotAttention = wireBotAttention({
 // back to the work, and "Picking up where it left off". Remote projectors
 // listen to the same emitter (`aiden-remote-service-main.ts`).
 wireBotLiveTurnIntents({ intents: botTurnIntents, projection: botLiveProjection });
+// The person's Stop, from any surface, stops the chats the Bot started too (docs/bots-start-chats.md).
+// The watchdog's stop of a stalled run announces nothing, so it leaves them running.
+botTurnIntents.onIntent((botId, intent) => {
+  if (intent !== "stopping") return;
+  void import("../chat-orchestration/child-chats-main.js")
+    .then(({ botStopped }) => botStopped(botId))
+    .catch((error: unknown) => logger.warn("bots", `Bot ${botId}'s started chats could not be stopped.`, error));
+});
 
 // Stuck-run watchdog (spec §5 S4). Progress is any live event for the running
 // turn (a new entry, streamed text, an activity change); the run's start counts
@@ -1011,6 +1031,8 @@ interface WatchedRun {
   quiet: boolean | null;
   /** The person's messages waiting behind this turn; a stop would withdraw them. */
   queued: number;
+  /** The progress watch never started, so `at` can't advance: never stop this run as stalled. */
+  unobserved?: boolean;
   unsubscribe?: () => void;
 }
 const watchedRuns = new Map<string, WatchedRun>();
@@ -1047,19 +1069,20 @@ function watchRun(botId: string, state: BotSessionState): void {
     })
     .catch(() => undefined);
   void botLiveProjection()
-    .subscribe(botId, {
-      send: (event) => {
-        run.at = Date.now();
-        if (event.type === "queued") run.queued = event.queued.length;
-        if (event.type === "snapshot") run.queued = event.snapshot.queued.length;
-      },
+    .observeRun(botId, ({ queued }) => {
+      run.at = Date.now();
+      run.queued = queued;
     })
-    .then((subscription) => {
-      run.queued = subscription.snapshot.queued.length;
-      if (watchedRuns.get(botId) === run) run.unsubscribe = () => subscription.unsubscribe();
-      else subscription.unsubscribe();
+    .then((observation) => {
+      run.queued = observation.queued;
+      if (watchedRuns.get(botId) === run) run.unsubscribe = () => observation.unsubscribe();
+      else observation.unsubscribe();
     })
-    .catch((error: unknown) => logger.warn("bots", `Bot ${botId} run watch did not start.`, error));
+    .catch((error: unknown) => {
+      // Without the watch, `at` never advances and a healthy run would look stuck.
+      run.unobserved = true;
+      logger.warn("bots", `Bot ${botId} run watch did not start.`, error);
+    });
 }
 stateListeners.add(watchRun);
 
@@ -1069,6 +1092,8 @@ const runWatchdog = createBotRunWatchdog({
   // Unknown until the request id is read; an unknown run is never stopped.
   runKind: (botId) => {
     const run = watchedRuns.get(botId);
+    // A run whose progress can't be seen is unknown, and an unknown run is never stopped.
+    if (run?.unobserved) return null;
     // A routine with the person's messages waiting is left running, never stopped.
     if (run?.quiet === true) return run.queued > 0 ? "attended" : "routine";
     return run?.quiet === false ? "attended" : null;
@@ -1099,18 +1124,15 @@ const runWatchdog = createBotRunWatchdog({
 });
 
 /**
- * The claim check on a Bot's newest turn, read from its projected transcript.
- * Connector tools are told by the Bot's real MCP tool names.
+ * The claim check on a Bot's newest turn, read from its bounded descending
+ * turn slice. Connector tools are told by the Bot's real MCP tool names.
  */
 export async function botTurnClaims(botId: string): Promise<{ stepIds: string[]; toolNames: string[] } | undefined> {
-  const subscription = await botLiveProjection().subscribe(botId, { send: () => undefined });
-  try {
-    const connectors = toolSources.mcpToolNames(botId);
-    const result = checkBotTurnClaims(subscription.snapshot.entries, { isConnectorTool: (name) => connectors.has(name) });
-    return result ? { stepIds: result.claimCheck.stepIds, toolNames: result.toolNames } : undefined;
-  } finally {
-    subscription.unsubscribe();
-  }
+  const conversation = await (await botSessionRuntime()).conversation(botId);
+  const entries = await projectNewestBotTurnEntries(conversation);
+  const connectors = toolSources.mcpToolNames(botId);
+  const result = checkBotTurnClaims(entries, { isConnectorTool: (name) => connectors.has(name) });
+  return result ? { stepIds: result.claimCheck.stepIds, toolNames: result.toolNames } : undefined;
 }
 
 /** Keep waiting on a stuck-run card: another full window before asking again. */
@@ -1187,7 +1209,7 @@ export function botSessionRuntime(): Promise<BotSessionRuntime> {
     onUnpaused: afterBotUnpaused,
     hasPeerSource: async (botId,requestIds)=>(await import("../bot-peers/host-main.js")).botPeerHost.hasSource(botId,requestIds),
     onSourceStop: async (botId, requestIds) => { const peers = await import("../bot-peers/host-main.js"); const owned = await peers.botPeerHost.stopSource(botId,requestIds); peers.wakeBotPeers(); return owned; },
-    beforeDelete: async (botId) => { await (await import("../bot-peers/host-main.js")).botPeerHost.forgetBot(botId); await botRoutineModels.forgetBot(botId); await (await import("../bot-open-work/service-main.js")).botOpenWork.forgetBot(botId); },
+    beforeDelete: async (botId) => { await (await import("../bot-peers/host-main.js")).botPeerHost.forgetBot(botId); await botRoutineModels.forgetBot(botId); await (await import("../bot-open-work/service-main.js")).botOpenWork.forgetBot(botId); await (await import("../bot-routine-events/sources-main.js")).botUrlWatchAuthority.forgetBot(botId); },
     deleteEffects: [
       // Open chats of the deleted Bot stop receiving its live view.
       async (botId) => liveProjection?.close(botId),
@@ -1216,6 +1238,9 @@ export function botSessionRuntime(): Promise<BotSessionRuntime> {
       // Its computer stops and its VM is deleted before its home (the shared folder) goes.
       async (botId) => (await import("../bot-computers/bot-computers-main.js")).deleteBotComputer(botId),
       (botId) => dismissals.forgetBot(botId),
+      // The workspaces it could start chats in, and the chats it started, which stop and stay (docs/bots-start-chats.md).
+      async (botId) => (await import("../bot-workspace-chats/places-main.js")).botChatPlaces.forget(botId),
+      async (botId) => (await import("../chat-orchestration/child-chats-main.js")).stopDeletedBotChats(botId),
       unbindTelegram,
       eraseBotData,
     ],
@@ -1300,3 +1325,6 @@ export async function shutdownBotSessionRuntime(): Promise<void> {
 }
 
 export { BOT_NOTICE_ENTRY_KIND };
+
+import { registerLoadedSubsystem } from "../../loaded-subsystems.js";
+registerLoadedSubsystem("botSessionRuntime", { shutdownBotSessionRuntime });

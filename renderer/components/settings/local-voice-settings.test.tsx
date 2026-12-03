@@ -84,10 +84,10 @@ test("Load in advance is on by default and can be turned off", async () => {
   );
 });
 
-test("Free memory when idle defaults to 30 minutes", async () => {
+test("Free memory when idle defaults to 10 minutes", async () => {
   mount({});
   const trigger = await screen.findByRole("combobox", { name: "Unload the on-device model" });
-  assert.match(trigger.textContent ?? "", /After 30 minutes/u);
+  assert.match(trigger.textContent ?? "", /After 10 minutes/u);
 });
 
 test("off Apple silicon, Parakeet v3 has no faster build to offer", async () => {
@@ -130,4 +130,27 @@ test("a model without a faster build gets no offer, even on Apple silicon", asyn
   mount({ localVoiceModel: "whisper-turbo" }, localModelsTestCatalog(["parakeet-v3", "whisper-turbo"], { appleSilicon: true }));
   await screen.findByText("Whisper Large v3 Turbo");
   assert.equal(screen.queryByRole("button", { name: /Download and Use/ }), null);
+});
+
+test("Download and Use keeps the faster build chosen when the model list answers after settings", async () => {
+  let installed = ["parakeet-v3"];
+  let downloaded = false;
+  const models = () => {
+    const list = localModelsTestCatalog(installed, { appleSilicon: true });
+    // After the download, main is slow to list models while settings answer at once.
+    return downloaded ? new Promise<LocalVoiceModel[]>((resolve) => setTimeout(() => resolve(list), 60)) : list;
+  };
+  const calls = mount({ localVoiceModel: "parakeet-v3" }, models as () => LocalVoiceModel[], {
+    "localModels:download": (id: unknown) => {
+      installed = [...installed, id as string];
+      downloaded = true;
+    },
+  });
+  fireEvent.click(await screen.findByRole("button", { name: /Download and Use/ }));
+  await screen.findByText("Parakeet TDT 0.6B v3 · Metal");
+  // Let any late effect run against the settled lists.
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  const patches = calls.filter((call) => call.channel === "settings:set").map((call) => call.args[0]);
+  assert.deepEqual(patches, [{ localVoiceModel: "parakeet-v3-metal" }]);
+  screen.getByText("Parakeet TDT 0.6B v3 · Metal");
 });

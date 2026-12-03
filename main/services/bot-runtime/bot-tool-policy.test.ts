@@ -73,6 +73,19 @@ test("the Composio allowance never starts connection setup on unattended or mixe
   assert.ok(await botToolApprovalSummary("composio", connect, facts), "the normal mutating action approval remains required");
 });
 
+test("a Composio approval card names the app actions the call runs", async () => {
+  const descriptor = composioServiceToolDescriptor();
+  const facts = { ...bareFacts(), mcpTools: async () => new Map([["composio", botMcpLiveToolGrantFacts(descriptor)!]]), mcpToolDescriptor: async () => descriptor };
+  const run = (...slugs: string[]) => ({ action: "call", tool: "COMPOSIO_MULTI_EXECUTE_TOOL", arguments: { tools: slugs.map((tool_slug) => ({ tool_slug, arguments: {} })) } });
+  assert.equal(await botToolApprovalSummary("composio", run("GMAIL_SEND_EMAIL"), facts), "Composio · Gmail: Send email");
+  assert.equal(
+    await botToolApprovalSummary("composio", run("GOOGLECALENDAR_EVENTS_LIST", "SLACK_SEND_MESSAGE", "NOTION_CREATE_PAGE", "GMAIL_FETCH_EMAILS"), facts),
+    "Composio · Google Calendar: Events list, Slack: Send message, Notion: Create page, and 1 more",
+  );
+  assert.equal(await botToolApprovalSummary("composio", { action: "call", tool: "COMPOSIO_MANAGE_CONNECTIONS", arguments: {} }, facts), "Composio · Connect or manage an app account");
+  assert.equal(await botToolApprovalSummary("composio", run("not a slug!"), facts), "Composio · Run app actions");
+});
+
 /** [request ids of the run's inputs, whether a person is there to answer a card]. */
 const RUNS: Array<[string, readonly (string | undefined)[], boolean]> = [
   ["a message from the Mac", [DESK], true],
@@ -175,6 +188,56 @@ test("the skill tool is offered when any skill is granted, and a call runs only 
   assert.equal((await botToolVerdict("skill", facts(["skill_meal_notes"]), {}, { name: "Unknown" })).allowed, false);
 });
 
+test("routines is offered with schedules access, while proposing or revising a URL watch also needs Web search or Browser", async () => {
+  const withCapabilities = (...kinds: Array<"schedules" | "web" | "browser">): BotToolFacts => ({
+    ...bareFacts(),
+    authority: {
+      ...bareFacts().authority,
+      otherCapabilities: kinds.map((kind) => ({ kind })),
+    } as unknown as BotRuntimeEffectiveAuthority,
+  });
+
+  const schedulesOnly = withCapabilities("schedules");
+  const schedulesAndWeb = withCapabilities("schedules", "web");
+  const schedulesAndBrowser = withCapabilities("schedules", "browser");
+
+  const urlWatchTrigger = { kind: "watch", source: { type: "url", url: "https://status.example.com/api" }, everyMinutes: 15 };
+  const scriptWatchTrigger = { kind: "watch", source: { type: "script", script: "scripts/check.sh" }, everyMinutes: 15 };
+
+  // Offer time (`args === undefined`) and non-URL actions stay available with `schedules` alone.
+  assert.deepEqual(await botToolVerdict("routines", schedulesOnly, {}), { allowed: true });
+  for (const args of [
+    { action: "list" },
+    { action: "pause", id: "r-1" },
+    { action: "propose", name: "Morning brief", prompt: "Summarize.", schedule: { kind: "daily", time: "09:00" } },
+    { action: "revise", proposalId: "p-1", name: "Morning brief", prompt: "Summarize.", schedule: { kind: "daily", time: "09:30" } },
+    { action: "propose", name: "Webhook", prompt: "Handle.", trigger: { kind: "webhook" } },
+    { action: "propose", name: "Inbox folder", prompt: "Check.", trigger: { kind: "file_change", folder: "inbox" } },
+    { action: "propose", name: "CI check", prompt: "Check.", trigger: scriptWatchTrigger },
+    { action: "revise", proposalId: "p-1", name: "CI check", prompt: "Check.", trigger: scriptWatchTrigger },
+  ]) {
+    assert.deepEqual(await botToolVerdict("routines", schedulesOnly, {}, args), { allowed: true }, JSON.stringify(args));
+  }
+
+  // `propose` and `revise` with a URL watch are refused without `web` or `browser`, and allowed with either.
+  for (const args of [
+    { action: "propose", name: "Status watch", prompt: "Summarize.", trigger: urlWatchTrigger },
+    { action: "revise", proposalId: "p-1", name: "Status watch", prompt: "Summarize.", trigger: urlWatchTrigger },
+  ]) {
+    const denied = await botToolVerdict("routines", schedulesOnly, {}, args);
+    assert.equal(denied.allowed, false, JSON.stringify(args));
+    if (!denied.allowed) assert.match(denied.reason, /Web search|Browser/u);
+    assert.deepEqual(await botToolVerdict("routines", schedulesAndWeb, {}, args), { allowed: true });
+    assert.deepEqual(await botToolVerdict("routines", schedulesAndBrowser, {}, args), { allowed: true });
+  }
+
+  // Unattended turns and Bots without `schedules` remain refused even when `web` and `browser` are enabled.
+  assert.equal((await botToolVerdict("routines", withCapabilities("web", "browser"), {})).allowed, false);
+  for (const turn of [{ routine: true }, { telegram: true }]) {
+    assert.equal((await botToolVerdict("routines", schedulesAndWeb, turn, { action: "propose", name: "Status", prompt: "Check.", trigger: urlWatchTrigger })).allowed, false);
+  }
+});
+
 test("a Bot sets its own wake-ups only in turns a person started, and never from a routine, catch-up or wake-up run", async () => {
   const WAKE_UP = "wake_up";
   const cases: Array<[string, readonly (string | undefined)[], boolean]> = [
@@ -257,4 +320,28 @@ test("approved-peer inputs cannot obtain shipping messaging, plan approval or wi
     assert.equal((await botToolVerdict(tool, facts, { peer: true })).allowed, false, tool);
   }
   assert.equal(botRunUnattended(["peer:accepted"]), true);
+});
+
+test("workspace_chats is off for Telegram and peer words, and another Bot's message may follow chats but not start them", async () => {
+  const tool = "workspace_chats";
+  for (const turn of [{ telegram: true }, { peer: true }]) {
+    assert.deepEqual(await botToolVerdict(tool, bareFacts(), turn, { action: "list" }), { allowed: false, reason: "Chats in workspaces are off on Telegram and peer turns." });
+  }
+  assert.deepEqual(await botToolVerdict(tool, bareFacts(), { botMessage: true }, { action: "start" }), { allowed: false, reason: "A Bot-message turn can't start chats." });
+  for (const action of ["places", "list", "wait", "read", "send", "stop"]) {
+    assert.deepEqual(await botToolVerdict(tool, bareFacts(), { botMessage: true }, { action }), { allowed: true }, action);
+  }
+  // A routine may start chats; the tool itself keeps it to Always-allow workspaces.
+  for (const turn of [{}, { routine: true }]) assert.deepEqual(await botToolVerdict(tool, bareFacts(), turn, { action: "start" }), { allowed: true });
+});
+
+test("a turn reporting that started chats ended runs unattended like a routine, but owns no routine's notepad", async () => {
+  const { botRoutineTaskIdOf } = await import("../scheduled-bot-routines.js");
+  const ending = "routine:chatdone:0123456789abcdef0123456789abcdef";
+  assert.equal(botIngressAllowsTool("routine_notes", [ending]), false);
+  assert.equal(botIngressAllowsTool("routine_notes", ["routine:task-1:1700000000000"]), true, "a real routine keeps its notes");
+  assert.equal(botRoutineTaskIdOf(ending), undefined);
+  assert.equal(botRoutineTaskIdOf("routine:task-1:1700000000000"), "task-1");
+  assert.equal(botRunUnattended([ending]), true);
+  assert.equal(botIngressAllowsTool("ask_user_question", [ending]), false, "nobody is there to answer");
 });

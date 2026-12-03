@@ -27,7 +27,7 @@ import {
 } from "../../lib/sidebar-inbox-view";
 
 /**
- * The Inbox sidebar view (docs/plans/inbox-sidebar-plan.md, Phases 1b and 2a):
+ * The Inbox sidebar view (see .memory/ui-and-design-gotchas.md):
  * Needs you, Pinned, Updates and Earlier, then the collapsible Working shelf. The list holds
  * still while the person uses it (see `useListInUse`), and rows slide when they
  * move outside a freeze.
@@ -588,6 +588,7 @@ function useFlip(
       const from = Math.max(-FLIP_MAX_OFFSET_PX, Math.min(FLIP_MAX_OFFSET_PX, offset));
       row.animate(
         [{ transform: `translateY(${from}px)` }, { transform: "translateY(0)" }],
+        // check-aiden-rules: allow literal-motion Web Animations cannot read a CSS token; the reorder glide keeps its own emphasized curve
         { duration: FLIP_DURATION_MS, easing: "cubic-bezier(0.2, 0, 0, 1)" },
       );
     }

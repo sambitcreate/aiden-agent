@@ -22,7 +22,7 @@ import { AIDEN_MCP_CLIENT_NAME, connectMcpClient, createMcpClient } from "./mcp-
 import { createMcpStdioTransport } from "./mcp-stdio-transport.js";
 import { imcpLauncherPath } from "./imcp-launcher-path.js";
 import { desktopStdioLaunch, isMcpMacAppOpen } from "./mcp-mac-apps.js";
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { projectDiagnosticError } from "./diagnostics-contract.js";
 import { logger } from "../platform.js";
@@ -215,6 +215,7 @@ export async function withIsolatedSubagentMcpClient<T>(
           configuredOperation,
           isCurrent,
         ),
+      reportOutputSchemaDiagnostic: reportMcpOutputSchemaDiagnostic,
     },
   });
 }
@@ -238,6 +239,11 @@ export const productionSubagentMcpReadHost: SubagentMcpReadHost = Object.freeze(
 /** A listed tool left out because its input schema root is unusable. */
 function reportSkippedMcpTool(toolName: string, reason: string): void {
   logger.warn("mcp", `Skipped MCP tool "${toolName.slice(0, 128)}": ${reason}.`);
+}
+
+/** An agent-facing tool result that broke its output schema and was used as received. */
+function reportMcpOutputSchemaDiagnostic(diagnostic: string): void {
+  logger.warn("mcp", diagnostic);
 }
 
 function botMcpRequestOptions(signal: AbortSignal) {
@@ -714,9 +720,10 @@ class McpManager {
     const callLive = (live: McpClient, params: Parameters<typeof callMcpTool>[1], options?: McpToolCallOptions) => {
       const signal = AbortSignal.any([lease.signal, ...(options?.signal ? [options.signal] : [])]);
       const needsFreshList = live.serverCapabilities?.tools?.listChanged !== true;
+      // The model reads this result; a schema mismatch is logged, not thrown after the side effect.
       return callMcpToolOnLiveClient(
         callGuard, live, (client) => this.cachedInventory(server, generation, client, signal, needsFreshList),
-        params, { ...options, signal },
+        params, { ...options, signal, outputSchema: "advisory", onOutputSchemaDiagnostic: reportMcpOutputSchemaDiagnostic },
       );
     };
     const client: Parameters<typeof createMcpResourceTool>[1] & {
@@ -999,13 +1006,10 @@ export function withBotConnectorMcpClient<T>(server: McpServer, signal: AbortSig
     ? { ...raw, list: () => raw.list(COMPOSIO_WATCH_INVENTORY_LIMITS) } : raw));
 }
 
-/** Background reads never refresh inventory or create/repair an MCP connection. */
-export function withCachedBotConnectorMcpClient<T>(server:McpServer,signal:AbortSignal,operation:(port:BotConnectorMcpClientPort)=>Promise<T>):Promise<T>{
-  if(!isComposioServiceServer(server))throw new Error("Unsupported cached connector transport.");
-  return mcpManager.withExistingConnectorClient(server,signal,raw=>operation({...raw,list:async()=>{if(!raw.cached)throw new Error("Cached connector metadata is unavailable.");return raw.cached();}}));
-}
-
 /** Explicit foreground Settings checks only; no agent-cache warming or background repair. */
 export function withForegroundComposioSettingsMcpClient<T>(server: McpServer, signal: AbortSignal, operation: (port: ForegroundComposioSettingsClientPort) => Promise<T>): Promise<T> {
   return mcpManager.withForegroundComposioSettingsClient(server, signal, operation);
 }
+
+import { registerLoadedSubsystem } from "../loaded-subsystems.js";
+registerLoadedSubsystem("mcpManager", mcpManager);

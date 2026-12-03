@@ -52,7 +52,7 @@ await patchPiOAuthBranding(resolve(pkgDir, "../.."), piAiPkg);
 const banner = {
 	js: 'import { createRequire as __piCreateRequire } from "node:module"; const require = __piCreateRequire(import.meta.url);',
 };
-// Durable Bots explicitly pin chord and pi-durable to the desktop 1.4.0 line.
+// Durable Bots explicitly pin chord and pi-durable to the desktop 1.6.0 line.
 // Both are bundled; no Pi runtime package is allowed as an external.
 const allowedExternalPackages = new Set([
 	"@silvia-odwyer/photon-node",
@@ -109,6 +109,25 @@ const credentialStorePlugin = {
   },
 };
 
+// Pi's extension loader resolves imports of file-based extensions against
+// VIRTUAL_MODULES, a map of namespace imports of Pi's whole public index (main,
+// InteractiveMode, print and RPC modes) and pi-tui. Namespace imports defeat
+// tree-shaking, so they bundled Pi's interactive CLI. Aiden never loads
+// file-based extensions (every DefaultResourceLoader passes noExtensions), so
+// the map is empty. A Pi upgrade that renames the export fails the build here.
+const piVirtualModulesStubPlugin = {
+	name: "aiden-pi-virtual-modules-stub",
+	setup(build) {
+		build.onLoad({ filter: /pi-coding-agent\/dist\/core\/extensions\/virtual-modules\.js$/ }, (args) => {
+			const source = readFileSync(args.path, "utf8");
+			if (!/^export const VIRTUAL_MODULES = \{/mu.test(source)) {
+				throw new Error("Pi's extension virtual modules changed; review the Aiden stub in scripts/build.mjs.");
+			}
+			return { contents: "export const VIRTUAL_MODULES = Object.freeze({});\n", loader: "js" };
+		});
+	},
+};
+
 const aidenRelativeTsRewritePlugin = {
 	name: "aiden-relative-ts-rewrite",
 	setup(build) {
@@ -118,13 +137,24 @@ const aidenRelativeTsRewritePlugin = {
 		// external inside this graph. Finish the remap deterministically for repo
 		// sources, which is what lets the CLI bundle main/services originals
 		// directly instead of vendoring copies.
+		// The source tree does not change during one build, so each path is
+		// checked once.
+		const exists = new Map();
+		const cachedExists = (path) => {
+			let found = exists.get(path);
+			if (found === undefined) {
+				found = existsSync(path);
+				exists.set(path, found);
+			}
+			return found;
+		};
 		build.onResolve({ filter: /^\.{1,2}\/.+\.(js|ts)$/ }, (args) => {
 			if (!args.resolveDir) return undefined;
 			let candidate = resolve(args.resolveDir, args.path);
-			if (!existsSync(candidate) && candidate.endsWith(".js")) {
+			if (!cachedExists(candidate) && candidate.endsWith(".js")) {
 				candidate = `${candidate.slice(0, -3)}.ts`;
 			}
-			return existsSync(candidate) ? { path: candidate } : undefined;
+			return cachedExists(candidate) ? { path: candidate } : undefined;
 		});
 	},
 };
@@ -279,6 +309,7 @@ function commonBuildOptions() {
 		platform: "node",
 		plugins: [
 			credentialStorePlugin,
+			piVirtualModulesStubPlugin,
 			aidenRelativeTsRewritePlugin,
 			lazyJitiPlugin,
 			httpsProxyAgentNamedExportPlugin,
@@ -528,18 +559,10 @@ writeFileSync(
 	)}\n`,
 );
 
-// pi resolves built-in assets relative to the app package dir, expecting them
-// under src/ when a src directory exists. Mirror the published layout. Pi's
-// own dark/light themes stay: its session HTML export reads them.
-const builtinThemeDir = join(appDir, "src", "modes", "interactive", "theme");
-mkdirSync(builtinThemeDir, { recursive: true });
-for (const name of ["dark.json", "light.json"]) {
-	cpSync(join(piAgentPkg, "dist", "modes", "interactive", "theme", name), join(builtinThemeDir, name));
-}
-
-const exportDir = join(appDir, "src", "core", "export-html");
-mkdirSync(exportDir, { recursive: true });
-cpSync(join(piAgentPkg, "dist", "core", "export-html"), exportDir, { recursive: true });
+// Pi's dark/light theme JSON and session HTML export templates are not
+// shipped: the server never initializes a terminal theme or calls
+// exportToHtml (resource loaders pass noThemes, and `aiden export` writes
+// Aiden's own chat JSON).
 
 // pi's auth/model guidance prints absolute paths into these docs. Their
 // screenshots are only <img> illustrations for a browser and never read by
@@ -582,7 +605,7 @@ function patchPiDoc(name, patches) {
 	writeFileSync(file, text);
 }
 patchPiDoc("cli.md", [
-	["pi mcp <list|login|logout> [options]\n", "aiden mcp <list|presets|add|preset|login|logout|remove>\n"],
+	["pi mcp <add|remove|list|login|logout> [options]\n", "aiden mcp <list|presets|add|preset|login|logout|remove>\n"],
 	["Loads an extension file or directory, or a built-in extension such as `builtin:mcp`, and is repeatable.", "Loads an extension file or directory, and is repeatable. Aiden turns Pi's built-in MCP extension off; see [MCP Servers](mcp.md)."],
 	["Disables discovered, configured, and built-in extensions. Explicit `-e` paths still load, so `pi -ne -e builtin:mcp` keeps only the built-in MCP support.", "Disables discovered, configured, and built-in extensions. Explicit `-e` paths still load."],
 	["Disables the built-in MCP support for this run: no servers connect, and there are no MCP tools or `/mcp`. It does not affect an extension that replaces the built-in MCP support.", "Pi's built-in MCP support is always off in Aiden. Aiden's own MCP servers (`aiden-mcp.json`) are not affected."],

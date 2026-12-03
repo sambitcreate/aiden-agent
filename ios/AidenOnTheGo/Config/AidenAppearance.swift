@@ -205,11 +205,13 @@ enum AidenUIFontID: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
+    /// The font at exactly `size`, at every Dynamic Type size. Callers scale
+    /// `size` first (`@ScaledMetric`), so a custom face must not scale again.
     func font(size: CGFloat) -> Font {
         switch self {
         case .system: .system(size: size)
         case .rounded: .system(size: size, design: .rounded)
-        case .humanist: .custom("Avenir Next", size: size)
+        case .humanist: .custom("Avenir Next", fixedSize: size)
         }
     }
 }
@@ -273,10 +275,17 @@ struct AidenPalette: Equatable, Sendable {
     let successHex: String
     let warningHex: String
     let dangerHex: String
+    /// The hue of live work (a run, a listening mic) in the ambient background.
+    /// A blue, kept at least 30° of hue away from the status colours so
+    /// "working" never reads as done, waiting or failed.
+    let activityHex: String
     /// Status colours safe for text, worked out once here so rows only read them.
     let successTextHex: String
     let warningTextHex: String
     let dangerTextHex: String
+    /// The accent for text in an accent-tinted chip, where the raw accent can
+    /// miss 4.5:1 on its own tint.
+    let accentTextHex: String
 
     init(
         canvasHex: String,
@@ -287,7 +296,8 @@ struct AidenPalette: Equatable, Sendable {
         accentHex: String,
         successHex: String,
         warningHex: String,
-        dangerHex: String
+        dangerHex: String,
+        activityHex: String? = nil
     ) {
         self.canvasHex = canvasHex
         self.sidebarHex = sidebarHex
@@ -298,12 +308,16 @@ struct AidenPalette: Equatable, Sendable {
         self.successHex = successHex
         self.warningHex = warningHex
         self.dangerHex = dangerHex
+        self.activityHex = activityHex ?? (Color.relativeLuminance(canvasHex) > 0.179
+            ? Self.defaultLightActivityHex
+            : Self.defaultDarkActivityHex)
         func grounds(_ statusHex: String) -> [String] {
             Self.statusTextGrounds(statusHex, canvasHex: canvasHex, raisedHex: raisedHex)
         }
         successTextHex = Self.textSafeHex(successHex, on: grounds(successHex))
         warningTextHex = Self.textSafeHex(warningHex, on: grounds(warningHex))
         dangerTextHex = Self.textSafeHex(dangerHex, on: grounds(dangerHex))
+        accentTextHex = Self.textSafeHex(accentHex, on: grounds(accentHex))
     }
 
     var canvas: Color { Color(aidenHex: canvasHex) }
@@ -317,6 +331,18 @@ struct AidenPalette: Equatable, Sendable {
     var success: Color { Color(aidenHex: successHex) }
     var warning: Color { Color(aidenHex: warningHex) }
     var danger: Color { Color(aidenHex: dangerHex) }
+    var activity: Color { Color(aidenHex: activityHex) }
+
+    static let defaultLightActivityHex = "#006AD6"
+    static let defaultDarkActivityHex = "#3E97F6"
+
+    /// Dims what's under a modal surface that lays over it, such as the
+    /// drawer. The same in every preset, so the surface reads as raised.
+    var scrim: Color { Color.black.opacity(0.32) }
+
+    /// The neutral keyboard focus ring for non-text controls, as the desktop's
+    /// `--focus-ring` (primary text). Never an accent, and never on text entry.
+    var focusRing: Color { foreground }
 
     /// Solid accent fill for labelled controls: send buttons, prominent
     /// buttons, selected chips, accent bubbles, swipe actions.
@@ -326,10 +352,7 @@ struct AidenPalette: Equatable, Sendable {
 
     var fillAccent: Color { Color(aidenHex: accentSolidFill.fillHex) }
     var onFillAccent: Color { Color(aidenHex: accentSolidFill.contentHex) }
-    var fillAccentPressed: Color { Color(aidenHex: accentSolidFill.pressedHex) }
     var fillDanger: Color { Color(aidenHex: dangerSolidFill.fillHex) }
-    var onFillDanger: Color { Color(aidenHex: dangerSolidFill.contentHex) }
-    var fillDangerPressed: Color { Color(aidenHex: dangerSolidFill.pressedHex) }
 
     func applyingContrast(_ contrast: Int, baseline: Int) -> AidenPalette {
         guard contrast != baseline else { return self }
@@ -386,6 +409,49 @@ struct AidenSolidFill: Equatable, Sendable {
     }
 }
 
+/// A switch's on-track. The accent, unless the accent is so close to the
+/// switch's white thumb that the thumb vanishes into it (the near-white
+/// accents of Aiden and Monochrome in dark); then the success green, as the
+/// system's own switch uses.
+extension AidenPalette {
+    static let switchThumbHex = "#FFFFFF"
+    static let minimumSwitchThumbContrast = 1.5
+
+    var switchOnTrackHex: String {
+        Color.contrastRatio(accentHex, Self.switchThumbHex) >= Self.minimumSwitchThumbContrast ? accentHex : successHex
+    }
+}
+
+/// A switch on its palette's on-track. Applied to each switch with
+/// `aidenSwitchStyle()`, never at the root: a menu takes any custom toggle
+/// style as an opaque view, so a menu of toggles (the machine picker) broke
+/// apart into one item per piece of each toggle's label.
+struct AidenSwitchToggleStyle: ToggleStyle {
+    let onTrack: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        Toggle(configuration)
+            .toggleStyle(.switch)
+            .tint(onTrack)
+    }
+}
+
+private struct AidenSwitchStyleModifier: ViewModifier {
+    @Environment(\.aidenPalette) private var palette
+
+    func body(content: Content) -> some View {
+        content.toggleStyle(AidenSwitchToggleStyle(onTrack: Color(aidenHex: palette.switchOnTrackHex)))
+    }
+}
+
+extension View {
+    /// Draws the toggles inside as switches on the palette's on-track. For
+    /// switches only; a toggle in a menu keeps the menu's checkmark style.
+    func aidenSwitchStyle() -> some View {
+        modifier(AidenSwitchStyleModifier())
+    }
+}
+
 /// Status colours that are safe for text. The palette's `successHex`,
 /// `warningHex` and `dangerHex` stay as they are for fills, dots and icons.
 /// Text moves each one away from the ground (toward black on a light theme,
@@ -397,7 +463,6 @@ struct AidenSolidFill: Equatable, Sendable {
 extension AidenPalette {
     static let minimumTextContrast = 4.5
 
-    var successText: Color { Color(aidenHex: successTextHex) }
     var warningText: Color { Color(aidenHex: warningTextHex) }
     var dangerText: Color { Color(aidenHex: dangerTextHex) }
 
@@ -522,14 +587,21 @@ private struct AidenSolidFillButtonBody<Label: View, S: Shape>: View {
 }
 
 enum AidenThemeCatalog {
+    /// The palette a theme tile in Settings shows. Every theme has a light and a dark look
+    /// and the mode picks which one the app uses, so the tile shows the look this theme
+    /// would have right now: System follows the phone's scheme.
+    static func tilePreview(preset: AidenThemePresetID, mode: AidenAppearanceMode, systemScheme: ColorScheme) -> AidenPalette {
+        palette(preset: preset, scheme: mode.colorScheme ?? systemScheme)
+    }
+
     static func palette(preset: AidenThemePresetID, scheme: ColorScheme) -> AidenPalette {
         palettes[preset]![scheme == .dark ? 1 : 0]
     }
 
     static let palettes: [AidenThemePresetID: [AidenPalette]] = [
         .aiden: [
-            .init(canvasHex: "#F6F7F9", sidebarHex: "#EEF0F3", raisedHex: "#FFFFFF", foregroundHex: "#3D3F41", secondaryHex: "#6B7280", accentHex: "#006AD6", successHex: "#30D158", warningHex: "#FF9F0A", dangerHex: "#FF453A"),
-            .init(canvasHex: "#181B21", sidebarHex: "#20242C", raisedHex: "#292E37", foregroundHex: "#D1D4DA", secondaryHex: "#9AA3AE", accentHex: "#3E97F6", successHex: "#32D17A", warningHex: "#FFB020", dangerHex: "#FF5E57"),
+            .init(canvasHex: "#F6F7F9", sidebarHex: "#EEF0F3", raisedHex: "#FFFFFF", foregroundHex: "#3D3F41", secondaryHex: "#6B7280", accentHex: "#1F2228", successHex: "#30D158", warningHex: "#FF9F0A", dangerHex: "#FF453A"),
+            .init(canvasHex: "#181B21", sidebarHex: "#20242C", raisedHex: "#292E37", foregroundHex: "#D1D4DA", secondaryHex: "#9AA3AE", accentHex: "#E4E7EC", successHex: "#32D17A", warningHex: "#FFB020", dangerHex: "#FF5E57"),
         ],
         .slate: [
             .init(canvasHex: "#F2F5F9", sidebarHex: "#E6EBF2", raisedHex: "#FFFFFF", foregroundHex: "#3A434E", secondaryHex: "#637083", accentHex: "#087581", successHex: "#2DB67D", warningHex: "#E0A72E", dangerHex: "#E24D5B"),
@@ -564,8 +636,8 @@ enum AidenThemeCatalog {
             .init(canvasHex: "#141826", sidebarHex: "#1B2133", raisedHex: "#262D42", foregroundHex: "#D2D8E6", secondaryHex: "#94A0BC", accentHex: "#7FA0F0", successHex: "#32D17A", warningHex: "#FFB020", dangerHex: "#FF5E57"),
         ],
         .monochrome: [
-            .init(canvasHex: "#FFFFFF", sidebarHex: "#F5F5F5", raisedHex: "#FFFFFF", foregroundHex: "#000000", secondaryHex: "#525252", accentHex: "#000000", successHex: "#00906C", warningHex: "#B58A00", dangerHex: "#D70022"),
-            .init(canvasHex: "#0A0A0A", sidebarHex: "#141414", raisedHex: "#1F1F1F", foregroundHex: "#FFFFFF", secondaryHex: "#A3A3A3", accentHex: "#FFFFFF", successHex: "#2FBF8F", warningHex: "#FFD60A", dangerHex: "#FF4D5E"),
+            .init(canvasHex: "#FFFFFF", sidebarHex: "#F5F5F5", raisedHex: "#FFFFFF", foregroundHex: "#000000", secondaryHex: "#525252", accentHex: "#000000", successHex: "#00906C", warningHex: "#B58A00", dangerHex: "#D70022", activityHex: "#525252"),
+            .init(canvasHex: "#0A0A0A", sidebarHex: "#141414", raisedHex: "#1F1F1F", foregroundHex: "#FFFFFF", secondaryHex: "#A3A3A3", accentHex: "#FFFFFF", successHex: "#2FBF8F", warningHex: "#FFD60A", dangerHex: "#FF4D5E", activityHex: "#A3A3A3"),
         ],
     ]
 }
@@ -604,6 +676,8 @@ final class AidenAppearanceStore {
         static let uiFontSize = "aiden.appearance.uiFontSize"
         static let codeFontSize = "aiden.appearance.codeFontSize"
         static let diffMarkers = "aiden.appearance.diffMarkers"
+        static let aurora = "aiden.appearance.aurora"
+        static let auroraFollowsActivity = "aiden.appearance.auroraFollowsActivity"
     }
 
     private let defaults: UserDefaults
@@ -622,6 +696,10 @@ final class AidenAppearanceStore {
     var uiFontSize: Int { didSet { defaults.set(Self.clamp(uiFontSize, to: 12...18), forKey: Key.uiFontSize) } }
     var codeFontSize: Int { didSet { defaults.set(Self.clamp(codeFontSize, to: 10...18), forKey: Key.codeFontSize) } }
     var diffMarkers: AidenDiffMarkerPreference { didSet { defaults.set(diffMarkers.rawValue, forKey: Key.diffMarkers) } }
+    /// Settings → Appearance → Ambient background. Subtle on a fresh install.
+    var auroraLevel: AidenAuroraLevel { didSet { defaults.set(auroraLevel.rawValue, forKey: Key.aurora) } }
+    /// Off keeps the ambient background idle, except while the mic listens.
+    var auroraFollowsActivity: Bool { didSet { defaults.set(auroraFollowsActivity, forKey: Key.auroraFollowsActivity) } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -637,9 +715,13 @@ final class AidenAppearanceStore {
         lightTranslucentSidebar = defaults.object(forKey: Key.lightTranslucentSidebar) == nil ? true : defaults.bool(forKey: Key.lightTranslucentSidebar)
         darkTranslucentSidebar = defaults.object(forKey: Key.darkTranslucentSidebar) == nil ? true : defaults.bool(forKey: Key.darkTranslucentSidebar)
         reduceMotion = AidenReduceMotionPreference(rawValue: defaults.string(forKey: Key.reduceMotion) ?? "") ?? .system
-        uiFontSize = defaults.object(forKey: Key.uiFontSize) == nil ? 14 : Self.clamp(defaults.integer(forKey: Key.uiFontSize), to: 12...18)
+        uiFontSize = defaults.object(forKey: Key.uiFontSize) == nil ? AidenSettingsTokens.defaultUIFontSize : Self.clamp(defaults.integer(forKey: Key.uiFontSize), to: 12...18)
         codeFontSize = defaults.object(forKey: Key.codeFontSize) == nil ? 12 : Self.clamp(defaults.integer(forKey: Key.codeFontSize), to: 10...18)
         diffMarkers = AidenDiffMarkerPreference(rawValue: defaults.string(forKey: Key.diffMarkers) ?? "") ?? .symbols
+        auroraLevel = AidenAuroraLevel(rawValue: defaults.string(forKey: Key.aurora) ?? "") ?? .subtle
+        auroraFollowsActivity = defaults.object(forKey: Key.auroraFollowsActivity) == nil
+            ? true
+            : defaults.bool(forKey: Key.auroraFollowsActivity)
     }
 
     func palette(for scheme: ColorScheme, systemHighContrast: Bool = false) -> AidenPalette {
@@ -682,6 +764,8 @@ private struct AidenReduceMotionEnvironmentKey: EnvironmentKey { static let defa
 private struct AidenLowPowerModeEnvironmentKey: EnvironmentKey { static let defaultValue = false }
 private struct AidenDiffMarkerEnvironmentKey: EnvironmentKey { static let defaultValue = AidenDiffMarkerPreference.symbols }
 private struct AidenSidebarTranslucencyEnvironmentKey: EnvironmentKey { static let defaultValue = true }
+private struct AidenUIFontEnvironmentKey: EnvironmentKey { static let defaultValue = AidenUIFontID.system }
+private struct AidenUIFontSizeEnvironmentKey: EnvironmentKey { static let defaultValue = AidenSettingsTokens.defaultUIFontSize }
 private struct AidenCodeTypographyEnvironmentKey: EnvironmentKey {
     static let defaultValue = AidenCodeTypography(font: .sfMono, size: 12)
 }
@@ -730,6 +814,18 @@ extension EnvironmentValues {
         set { self[AidenSidebarTranslucencyEnvironmentKey.self] = newValue }
     }
 
+    /// The in-app UI font, for `.aidenType(_:)`.
+    var aidenUIFont: AidenUIFontID {
+        get { self[AidenUIFontEnvironmentKey.self] }
+        set { self[AidenUIFontEnvironmentKey.self] = newValue }
+    }
+
+    /// The in-app Text size (`uiFontSize`), for `.aidenType(_:)`.
+    var aidenUIFontSize: Int {
+        get { self[AidenUIFontSizeEnvironmentKey.self] }
+        set { self[AidenUIFontSizeEnvironmentKey.self] = newValue }
+    }
+
     var aidenCodeTypography: AidenCodeTypography {
         get { self[AidenCodeTypographyEnvironmentKey.self] }
         set { self[AidenCodeTypographyEnvironmentKey.self] = newValue }
@@ -760,8 +856,12 @@ struct AidenAppearanceRoot<Content: View>: View {
             .environment(\.aidenReduceMotion, appearance.resolvedReduceMotion(system: systemReduceMotion))
             .environment(\.aidenLowPowerMode, lowPowerMode)
             .environment(\.aidenDiffMarkers, appearance.diffMarkers)
+            .environment(\.aidenAuroraLevel, appearance.auroraLevel)
+            .environment(\.aidenAuroraFollowsActivity, appearance.auroraFollowsActivity)
             .environment(\.aidenSidebarTranslucent, appearance.translucentSidebar(for: effectiveScheme))
             .environment(\.aidenCodeTypography, AidenCodeTypography(font: appearance.codeFont(for: effectiveScheme), size: appearance.codeFontSize))
+            .environment(\.aidenUIFont, appearance.uiFont(for: effectiveScheme))
+            .environment(\.aidenUIFontSize, appearance.uiFontSize)
             .modifier(AidenUITypographyModifier(font: appearance.uiFont(for: effectiveScheme), size: appearance.uiFontSize))
             .preferredColorScheme(appearance.mode.colorScheme)
             .tint(palette.accent)
@@ -771,125 +871,6 @@ struct AidenAppearanceRoot<Content: View>: View {
                     lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
                 }
             }
-    }
-}
-
-struct AidenAppearanceSettingsView: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.aidenPalette) private var palette
-    @Bindable var appearance: AidenAppearanceStore
-    @AppStorage(AidenRemoteLiveActivityManager.responseExcerptPreferenceKey)
-    private var showsLiveActivityResponseExcerpts = false
-
-    private var selectedPreset: AidenThemePresetID? {
-        appearance.lightPreset == appearance.darkPreset ? appearance.lightPreset : nil
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Appearance") {
-                    Picker("Mode", selection: $appearance.mode) {
-                        ForEach(AidenAppearanceMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                }
-
-                Section {
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 100), spacing: 10)],
-                        spacing: 16
-                    ) {
-                        ForEach(AidenThemePresetID.allCases) { preset in
-                            themeTile(for: preset)
-                        }
-                    }
-                    .padding(.vertical, 6)
-                    .listRowSeparator(.hidden)
-                } header: {
-                    Text("Themes")
-                } footer: {
-                    Text("Current theme: \(selectedPreset?.title ?? "Custom")")
-                }
-
-                Section {
-                    Toggle("Show response excerpts on Lock Screen", isOn: $showsLiveActivityResponseExcerpts)
-                } header: {
-                    Text("Privacy")
-                } footer: {
-                    Text("Off by default. Live Activities otherwise show only the chat title and bounded status.")
-                }
-            }
-            .navigationTitle("Appearance")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-    }
-
-    private func themeTile(for preset: AidenThemePresetID) -> some View {
-        let preview = AidenThemeCatalog.palette(preset: preset, scheme: preset.tileSignatureScheme)
-        let selected = preset == selectedPreset
-        return Button {
-            appearance.selectTheme(preset)
-        } label: {
-            VStack(spacing: 7) {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(preview.canvas)
-                    .aspectRatio(1.52, contentMode: .fit)
-                    .overlay {
-                        Text("Aa")
-                            .font(.system(size: 30, weight: .medium))
-                            .foregroundStyle(preview.foreground)
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        Circle()
-                            .fill(preview.accent)
-                            .overlay(Circle().stroke(.white.opacity(0.55), lineWidth: 1))
-                            .frame(width: 11, height: 11)
-                            .padding(8)
-                    }
-                    .overlay(alignment: .topTrailing) {
-                        if selected {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(palette.accent)
-                                .frame(width: 21, height: 21)
-                                .background(palette.raised, in: Circle())
-                                .overlay(Circle().stroke(palette.foreground.opacity(0.18), lineWidth: 0.5))
-                                .offset(x: 7, y: -7)
-                        }
-                    }
-                    .accessibilityHidden(true)
-                Text(preset.title)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(selected ? palette.foreground : palette.secondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
-                    .background(
-                        selected ? palette.accent.opacity(0.12) : .clear,
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    )
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(preset.title)
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
-    }
-}
-
-private extension AidenThemePresetID {
-    /// The scheme that visually defines each preset on its tile.
-    var tileSignatureScheme: ColorScheme {
-        switch self {
-        case .graphite, .dusk, .midnight: .dark
-        default: .light
-        }
     }
 }
 

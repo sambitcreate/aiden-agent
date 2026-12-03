@@ -296,23 +296,34 @@ enum AidenChatVisualPresentation {
         return attachment
     }
 
-    /// The visuals that get an inline row, in reply order. An html visual
-    /// without a usable snapshot gets none: its "Can't view on this device"
+    /// The visuals that get an inline row, in reply order. An html visual gets
+    /// one when the message carries its usable snapshot, or when the Mac offers
+    /// the visual viewer (`viewerAvailable`), whose title card opens it
+    /// interactively. Otherwise it gets none: its "Can't view on this device"
     /// card already represents it. Other kinds always get a row, falling back
     /// from snapshot to description to title.
-    static func rowVisuals(in message: AidenChatMessage) -> [AidenChatVisual] {
+    static func rowVisuals(in message: AidenChatMessage, viewerAvailable: Bool) -> [AidenChatVisual] {
         (message.visuals ?? []).filter { visual in
-            visual.kind != .html || snapshotAttachment(for: visual, in: message) != nil
+            visual.kind != .html || replacesHtmlArtifactCard(visual, in: message, viewerAvailable: viewerAvailable)
         }
     }
 
     /// HTML artifacts that still need the "Can't view on this device" card:
-    /// those without a visual whose snapshot this message can show.
-    static func unviewableHtmlArtifacts(in message: AidenChatMessage) -> [AidenHtmlArtifact] {
+    /// those without a visual this message can show, either by its snapshot or,
+    /// when the Mac offers the viewer, interactively.
+    static func unviewableHtmlArtifacts(in message: AidenChatMessage, viewerAvailable: Bool) -> [AidenHtmlArtifact] {
         let replaced = Set((message.visuals ?? []).compactMap { visual in
-            snapshotAttachment(for: visual, in: message) == nil ? nil : visual.id
+            replacesHtmlArtifactCard(visual, in: message, viewerAvailable: viewerAvailable) ? visual.id : nil
         })
         return (message.htmlArtifacts ?? []).filter { !replaced.contains($0.id) }
+    }
+
+    private static func replacesHtmlArtifactCard(
+        _ visual: AidenChatVisual,
+        in message: AidenChatMessage,
+        viewerAvailable: Bool
+    ) -> Bool {
+        snapshotAttachment(for: visual, in: message) != nil || (viewerAvailable && visual.kind == .html)
     }
 }
 
@@ -395,6 +406,20 @@ struct AidenProducedFile: Codable, Equatable, Sendable {
             && !relativePath.unicodeScalars.contains { $0.value < 32 || $0.value == 127 || $0 == "\\" }
             && !relativePath.components(separatedBy: "/").contains { $0.isEmpty || $0 == "." || $0 == ".." }
             && (0...1_000_000_000).contains(bytes)
+    }
+}
+
+extension AidenProducedFile {
+    private static let linkPathCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~/")
+
+    /// A `./relative` link the chat's workspace link routing opens, or nil
+    /// when that routing would refuse this path (a colon, `?`, `#`, too deep
+    /// or too long), so the activity line stays plain text.
+    var workspaceLink: URL? {
+        guard let encoded = relativePath.addingPercentEncoding(withAllowedCharacters: Self.linkPathCharacters) else { return nil }
+        let raw = "./" + encoded
+        guard AidenWorkspaceFileLink.path(raw) == relativePath else { return nil }
+        return URL(string: raw)
     }
 }
 
@@ -935,6 +960,10 @@ struct AidenAgentStep: Codable, Identifiable, Equatable, Sendable {
     let extraction: AidenWebExtractRecap?
     /// Present only on a completed `browser_recording_stop` step (revision 46).
     let recording: AidenBrowserRecordingRecap?
+    /// Contract revision 62: `true` only on a cancelled tool step Aiden
+    /// cancelled because the person pressed Stop. Any other value, or the key
+    /// on a step that did not end cancelled, decodes as `nil`.
+    let stoppedByUser: Bool?
 
     init(
         id: String,
@@ -957,7 +986,8 @@ struct AidenAgentStep: Codable, Identifiable, Equatable, Sendable {
         producedFile: AidenProducedFile? = nil,
         questionnaire: AidenQuestionnaireRecap? = nil,
         extraction: AidenWebExtractRecap? = nil,
-        recording: AidenBrowserRecordingRecap? = nil
+        recording: AidenBrowserRecordingRecap? = nil,
+        stoppedByUser: Bool? = nil
     ) {
         self.id = id
         self.order = order
@@ -980,6 +1010,7 @@ struct AidenAgentStep: Codable, Identifiable, Equatable, Sendable {
         self.questionnaire = questionnaire
         self.extraction = extraction
         self.recording = recording
+        self.stoppedByUser = stoppedByUser
     }
 
     init(from decoder: Decoder) throws {
@@ -1043,12 +1074,19 @@ struct AidenAgentStep: Codable, Identifiable, Equatable, Sendable {
         } else {
             recording = nil
         }
+        if kind == .tool, status == .cancelled,
+           (try? values.decodeIfPresent(Bool.self, forKey: .stoppedByUser)) == true {
+            stoppedByUser = true
+        } else {
+            stoppedByUser = nil
+        }
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, order, kind, toolCallId, toolName, label, status, startedAt, updatedAt
         case finishedAt, contentOffset, reasoningStartOffset, reasoningEndOffset
         case durationMs, target, detail, lineChanges, producedFile, questionnaire, extraction, recording
+        case stoppedByUser
     }
 
     var isActive: Bool {
@@ -1424,8 +1462,30 @@ struct AidenGenerationTimeline: Codable, Equatable, Sendable {
         case cancellationOrigin, claimCheck
     }
 
+    /// Display-only: a tool call the person ended with Stop. The Mac marks
+    /// exactly the calls it cancelled because of Stop with `stoppedByUser`
+    /// (revision 62), so the call stopping is what they asked for, not a
+    /// problem to review. A call cancelled for any other reason (an earlier
+    /// agent detach, app shutdown, chat deletion, a scheduled task's cancel)
+    /// carries no mark and keeps the cancelled treatment, even in a run the
+    /// person later stopped, and so does a call the claim check names.
+    /// `isIssue` and the claim-check validation below still count every
+    /// cancelled call. Matches desktop's `isStoppedByUser`.
+    func isStoppedByUser(_ step: AidenAgentStep) -> Bool {
+        step.kind == .tool
+            && step.status == .cancelled
+            && step.stoppedByUser == true
+            && claimCheck?.stepIds.contains(step.id) != true
+    }
+
+    /// The steps `isStoppedByUser` matches, for rows drawn away from the timeline.
+    var userStoppedStepIDs: Set<String> {
+        Set(steps.filter(isStoppedByUser).map(\.id))
+    }
+
+    /// Issues the activity header counts; calls the person stopped are not issues.
     var issueCount: Int {
-        steps.filter { $0.kind == .tool && $0.status?.isIssue == true }.count
+        steps.filter { $0.kind == .tool && $0.status?.isIssue == true && !isStoppedByUser($0) }.count
     }
 
     var isRendererSafe: Bool {
@@ -1485,7 +1545,11 @@ struct AidenGenerationTimeline: Codable, Equatable, Sendable {
                           && step.status == .completed
                           && (0...100_000_000).contains(changes.additions)
                           && (0...100_000_000).contains(changes.deletions)
-                  }) ?? true else {
+                  }) ?? true,
+                  // Revision 62 marks stopped calls only in version 3
+                  // timelines; an older timeline carrying the mark is
+                  // invalid, as on desktop.
+                  step.stoppedByUser == nil || version == 3 else {
                 return false
             }
 
@@ -1747,7 +1811,24 @@ enum AidenAgentActivityPresentation {
             && questionnaireSteps(timeline).isEmpty
     }
 
-    static func line(for step: AidenAgentStep) -> String {
+    /// How an activity row is tinted. A call the person stopped reads as
+    /// ordinary secondary text, like desktop's neutral tone.
+    enum Tone: Equatable {
+        case normal
+        case warning
+        case danger
+    }
+
+    static func tone(for step: AidenAgentStep, stoppedByUser: Bool = false) -> Tone {
+        switch step.status {
+        case .failed: return .danger
+        case .cancelled: return stoppedByUser ? .normal : .warning
+        case .blocked, .awaitingApproval: return .warning
+        default: return .normal
+        }
+    }
+
+    static func line(for step: AidenAgentStep, stoppedByUser: Bool = false) -> String {
         if step.kind == .thinking {
             return step.isActive ? "Thinking" : "Thought \(duration(step.durationMs))"
         }
@@ -1769,7 +1850,7 @@ enum AidenAgentActivityPresentation {
         case .blocked:
             verb = "\(label) denied"
         case .cancelled:
-            verb = "\(label) cancelled"
+            verb = stoppedByUser ? "\(label) stopped" : "\(label) cancelled"
         case nil:
             verb = label
         }
@@ -2343,6 +2424,9 @@ struct AidenChat: Codable, Identifiable, Equatable, Sendable {
     var titlePending: Bool? = nil
     /// Additive in contract revision 21: present on a chat created by Fork.
     var forkedFrom: AidenChatForkLineage? = nil
+    /// Additive in contract revision 70: the chat's own thinking level, only
+    /// with its model and never on a Bot chat. Nil means the model's own setting.
+    var thinkingLevel: String? = nil
 
     // Presentation-only receipt overlay; excluded from the canonical wire/cache encoding.
     var localTitleOverride: String? = nil
@@ -2363,7 +2447,8 @@ struct AidenChat: Codable, Identifiable, Equatable, Sendable {
         updatedAt: Date,
         revision: String,
         titlePending: Bool? = nil,
-        forkedFrom: AidenChatForkLineage? = nil
+        forkedFrom: AidenChatForkLineage? = nil,
+        thinkingLevel: String? = nil
     ) {
         self.id = id
         self.workspaceId = workspaceId
@@ -2377,6 +2462,7 @@ struct AidenChat: Codable, Identifiable, Equatable, Sendable {
         self.revision = revision
         self.titlePending = titlePending
         self.forkedFrom = forkedFrom
+        self.thinkingLevel = thinkingLevel
     }
 
     init(from decoder: Decoder) throws {
@@ -2401,6 +2487,7 @@ struct AidenChat: Codable, Identifiable, Equatable, Sendable {
         // Additive lineage: absent on older Macs; an invalid value is dropped
         // rather than rejecting the chat.
         forkedFrom = try? values.decodeIfPresent(AidenChatForkLineage.self, forKey: .forkedFrom)
+        thinkingLevel = try aidenDecodeOptionalNonNull(String.self, from: values, forKey: .thinkingLevel)
 
         try Self.requireIdentifier(id, forKey: .id, in: values)
         try Self.requireIdentifier(workspaceId, forKey: .workspaceId, in: values)
@@ -2444,6 +2531,13 @@ struct AidenChat: Codable, Identifiable, Equatable, Sendable {
                 allowEmpty: false,
                 forKey: .modelId,
                 in: values
+            )
+        }
+        guard AidenChatThinkingLevel.isValid(thinkingLevel, modelId: modelId, botId: botId) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .thinkingLevel,
+                in: values,
+                debugDescription: "A chat's thinking level needs its model and is regular-chat-only."
             )
         }
         guard messages.count <= 10_000 else {
@@ -2529,7 +2623,16 @@ struct AidenChat: Codable, Identifiable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, workspaceId, botId, title, providerId, modelId, messages
-        case createdAt, updatedAt, revision, titlePending, forkedFrom
+        case createdAt, updatedAt, revision, titlePending, forkedFrom, thinkingLevel
+    }
+}
+
+/// Revision 70: the rule a chat's own thinking level is held to. Its value is
+/// only bounded, so a level a later Mac adds never costs the phone the chat.
+enum AidenChatThinkingLevel {
+    static func isValid(_ level: String?, modelId: String?, botId: String?) -> Bool {
+        guard let level else { return true }
+        return modelId != nil && botId == nil && !level.isEmpty && level.unicodeScalars.count <= 32
     }
 }
 
@@ -2992,6 +3095,207 @@ extension AidenProvider {
 struct AidenModelCatalog: Codable, Equatable, Sendable {
     let providers: [AidenProvider]
     let defaults: [String: String]
+    /// Revision 70: the Mac's Agent Slider. Nil from an older Mac, a Mac with
+    /// no readable slider, or a slider that breaks the contract; the composer
+    /// then offers only the model menu.
+    var agentSlider: AidenAgentSlider? = nil
+    /// True when the Mac sent a slider this phone couldn't read, so Settings
+    /// says so instead of asking the person to set one up.
+    var agentSliderUnreadable = false
+}
+
+extension AidenModelCatalog {
+    private enum CodingKeys: String, CodingKey {
+        case providers, defaults, agentSlider, agentSliderUnreadable
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        providers = try values.decode([AidenProvider].self, forKey: .providers)
+        defaults = try values.decode([String: String].self, forKey: .defaults)
+        // A slider that breaks the contract must not cost the phone its model list.
+        let sent = values.contains(.agentSlider) && (try? values.decodeNil(forKey: .agentSlider)) == false
+        agentSlider = try? values.decodeIfPresent(AidenAgentSlider.self, forKey: .agentSlider)
+        agentSliderUnreadable = (sent && agentSlider == nil)
+            || ((try? values.decodeIfPresent(Bool.self, forKey: .agentSliderUnreadable)) ?? nil) == true
+    }
+
+    /// The saved catalog carries only what the Mac sent, plus the unreadable
+    /// mark when there is one, so a catalog with no slider encodes as before.
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(providers, forKey: .providers)
+        try container.encode(defaults, forKey: .defaults)
+        try container.encodeIfPresent(agentSlider, forKey: .agentSlider)
+        if agentSliderUnreadable { try container.encode(true, forKey: .agentSliderUnreadable) }
+    }
+}
+
+/// Revision 70: why an Agent Slider stop can or cannot run from this phone.
+/// The Mac decides; the phone never substitutes another model.
+enum AidenAgentSliderAvailability: String, Codable, Equatable, Sendable {
+    case ready
+    case unassigned
+    case providerMissing = "provider-missing"
+    case notSignedIn = "not-signed-in"
+    case modelMissing = "model-missing"
+    case hidden
+    /// The stop runs on the Mac, but on a provider or model the Mac keeps off
+    /// phones (an agent harness, for one). It carries no provider or model.
+    case computerOnly = "computer-only"
+    /// A reason a newer Mac sends, or a level this phone doesn't know: the
+    /// stop can't be chosen here, and the rest of the slider stays.
+    case unknown
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? .unknown
+    }
+}
+
+/// Revision 70: one stop of `GET /models` `agentSlider`. Provider and model
+/// come together and only on a stop that can run; a level only with a model.
+/// `providerLabel` and `modelLabel` are the Mac's display names, so the phone
+/// never shows an id. `thinkingLevel` is the level a turn on this stop runs
+/// with on the Mac, already fitted to the model.
+struct AidenAgentSliderStop: Codable, Equatable, Identifiable, Sendable {
+    static let labelMaximum = 24
+    /// `GENERATION_THINKING_LEVELS` in `renderer/shared/generation-thinking.ts`.
+    static let thinkingLevels = ["off", "low", "medium", "high", "xhigh", "max"]
+
+    let id: String
+    let label: String
+    let providerId: String?
+    let modelId: String?
+    /// The provider's display name on the Mac; nil when the Mac doesn't know it.
+    let providerLabel: String?
+    /// The model's display name on the Mac; nil for a stop with no model.
+    let modelLabel: String?
+    let thinkingLevel: String?
+    let availability: AidenAgentSliderAvailability
+
+    init(
+        id: String,
+        label: String,
+        providerId: String? = nil,
+        modelId: String? = nil,
+        providerLabel: String? = nil,
+        modelLabel: String? = nil,
+        thinkingLevel: String? = nil,
+        availability: AidenAgentSliderAvailability
+    ) {
+        self.id = id
+        self.label = label
+        self.providerId = providerId
+        self.modelId = modelId
+        self.providerLabel = providerLabel
+        self.modelLabel = modelLabel
+        self.thinkingLevel = thinkingLevel
+        self.availability = availability
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        label = try values.decode(String.self, forKey: .label)
+        providerId = try aidenDecodeOptionalNonNull(String.self, from: values, forKey: .providerId)
+        modelId = try aidenDecodeOptionalNonNull(String.self, from: values, forKey: .modelId)
+        // Display names are words only: a bad one is dropped, never the stop.
+        providerLabel = Self.displayName(try? values.decodeIfPresent(String.self, forKey: .providerLabel))
+        modelLabel = Self.displayName(try? values.decodeIfPresent(String.self, forKey: .modelLabel))
+        let level = try aidenDecodeOptionalNonNull(String.self, from: values, forKey: .thinkingLevel)
+        let sent = try values.decode(AidenAgentSliderAvailability.self, forKey: .availability)
+        guard Self.isValidID(id),
+              Self.isValidLabel(label),
+              (providerId == nil) == (modelId == nil),
+              providerId.map({ !$0.isEmpty && $0.unicodeScalars.count <= 256 }) ?? true,
+              modelId.map({ !$0.isEmpty && $0.unicodeScalars.count <= 512 }) ?? true,
+              sent != .ready || modelId != nil,
+              // Ids and a level go only with a ready stop. A reason this phone
+              // doesn't know is left to the Mac's newer contract.
+              sent == .ready || sent == .unknown || (modelId == nil && level == nil) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .id,
+                in: values,
+                debugDescription: "Invalid Agent Slider stop."
+            )
+        }
+        // A level this phone doesn't know can't be sent as the stop's own, so
+        // the stop can't be chosen here; the rest of the slider stays.
+        if let level, !Self.thinkingLevels.contains(level) {
+            thinkingLevel = nil
+            availability = .unknown
+        } else {
+            thinkingLevel = modelId == nil ? nil : level
+            availability = sent
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, label, providerId, modelId, providerLabel, modelLabel, thinkingLevel, availability
+    }
+
+    private static func displayName(_ value: String??) -> String? {
+        guard let value = value ?? nil else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || trimmed.unicodeScalars.count > 256 ? nil : trimmed
+    }
+
+    static func isValidID(_ value: String) -> Bool {
+        !value.isEmpty && value.unicodeScalars.count <= 64 && value.unicodeScalars.allSatisfy { scalar in
+            switch scalar.value {
+            case 48...57, 65...90, 97...122, 45, 95: true
+            default: false
+            }
+        }
+    }
+
+    /// The desktop's label rule (`agentSliderLabelProblem`): trimmed, 1 to 24
+    /// code points, and no control, separator or bidi-control characters.
+    static func isValidLabel(_ value: String) -> Bool {
+        let scalars = value.unicodeScalars
+        guard value.trimmingCharacters(in: .whitespacesAndNewlines) == value,
+              (1...labelMaximum).contains(scalars.count) else { return false }
+        return !scalars.contains { scalar in
+            let code = scalar.value
+            return code < 0x20 || (0x7F...0x9F).contains(code) || code == 0x2028 || code == 0x2029
+                || (0x202A...0x202E).contains(code) || (0x2066...0x2069).contains(code)
+        }
+    }
+}
+
+/// Revision 70: the Mac's Agent Slider, 3 to 7 stops left to right, and the
+/// stop Reset to home returns to.
+struct AidenAgentSlider: Codable, Equatable, Sendable {
+    static let minimumStops = 3
+    static let maximumStops = 7
+
+    let stops: [AidenAgentSliderStop]
+    let homeStopId: String
+
+    init(stops: [AidenAgentSliderStop], homeStopId: String) {
+        self.stops = stops
+        self.homeStopId = homeStopId
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        stops = try values.decode([AidenAgentSliderStop].self, forKey: .stops)
+        homeStopId = try values.decode(String.self, forKey: .homeStopId)
+        guard (Self.minimumStops...Self.maximumStops).contains(stops.count),
+              Set(stops.map(\.id)).count == stops.count,
+              stops.contains(where: { $0.id == homeStopId }) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .stops,
+                in: values,
+                debugDescription: "Invalid Agent Slider."
+            )
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case stops, homeStopId
+    }
 }
 
 extension AidenModelCatalog {
@@ -3080,6 +3384,13 @@ struct AidenTurnStart: Codable, Equatable, Sendable {
     let thinkingLevel: String?
     let attachmentIds: [String]?
     let skill: AidenSkillInvocation?
+    /// Revision 70: true when the Mac should keep this provider, model and
+    /// level as the chat's own: the phone holds the Agent Slider and either
+    /// the person picked a stop or model for this chat that hasn't been sent
+    /// yet, or this is a new chat's first send. A Mac that offers
+    /// `chat:agent-slider` then keeps the level; otherwise the level is for
+    /// this turn alone. Absent, never false, on the wire.
+    let saveSelection: Bool?
 
     init(
         text: String,
@@ -3087,7 +3398,8 @@ struct AidenTurnStart: Codable, Equatable, Sendable {
         modelId: String? = nil,
         thinkingLevel: String? = nil,
         attachmentIds: [String]? = nil,
-        skill: AidenSkillInvocation? = nil
+        skill: AidenSkillInvocation? = nil,
+        saveSelection: Bool = false
     ) {
         self.text = text
         self.providerId = providerId
@@ -3095,6 +3407,7 @@ struct AidenTurnStart: Codable, Equatable, Sendable {
         self.thinkingLevel = thinkingLevel
         self.attachmentIds = attachmentIds
         self.skill = skill
+        self.saveSelection = saveSelection && providerId != nil && modelId != nil ? true : nil
     }
 }
 
@@ -3383,6 +3696,10 @@ struct AidenPendingApproval: Identifiable, Equatable, Sendable {
     /// Contract revision 61 (`approval:cards`): the typed card. With it, the
     /// buttons are the card's and only what they offer is ever sent.
     var card: AidenApprovalCardModel? = nil
+
+    /// Whether a run alert may offer Approve. Its Approve sends a one-time
+    /// allow, so a card must offer Allow once; without a card it always may.
+    var alertCanAllow: Bool { canAllow && (card?.offers(.allow, scope: .once) ?? true) }
 }
 
 enum AidenApprovalKind: Equatable, Sendable {
@@ -4048,13 +4365,6 @@ struct AidenForeignRunProjection: Equatable, Sendable {
         locallyAnswered.remove(promptId)
     }
 
-    /// Drops a prompt another surface resolved first (a 409 loser).
-    mutating func dropPrompt(_ promptId: String) {
-        approvals.removeAll { $0.approvalId == promptId }
-        questions.removeAll { $0.promptId == promptId }
-        refreshWaitingState()
-    }
-
     mutating func apply(_ event: AidenRemoteRunEvent) -> [Effect] {
         guard event.runId == runId, !isEnded else { return [] }
         if case .snapshot = event.kind {
@@ -4221,7 +4531,7 @@ enum AidenTranscriptWindowing {
 }
 // Inert descriptors share the desktop vocabulary. No model-authored view tree,
 // URLs, credentials or action callbacks are interpreted by native clients.
-private let aidenControlIDs: Set<String> = ["appearance.mode", "appearance.chatWidth", "appearance.reduceMotion", "appearance.terminalTheme", "memory.enabled", "memory.workspace", "webSearch.enabled", "skills.enabled"]
+private let aidenControlIDs: Set<String> = ["appearance.mode", "appearance.chatWidth", "appearance.reduceMotion", "memory.enabled", "memory.workspace", "webSearch.enabled", "skills.enabled"]
 private func aidenControlToken(_ value: String) -> Bool {
     !value.isEmpty && value.utf8.count <= 128 && value.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }
 }

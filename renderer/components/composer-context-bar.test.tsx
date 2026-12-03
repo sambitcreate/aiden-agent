@@ -125,7 +125,7 @@ function pullRequestChip() {
 }
 
 function workspaceButton() {
-  return screen.queryByRole("button", { name: "Open folder in file manager" });
+  return screen.queryByRole("button", { name: /\. Open folder in file manager\.$/u });
 }
 
 function status(): string {
@@ -204,6 +204,18 @@ test("after the first message a plain folder hides the bar", async () => {
   assert.ok(bar().getAttribute("data-mode") === "hidden");
   assert.ok(bar().getAttribute("aria-hidden") === "true");
   assert.ok(bar().hasAttribute("inert"));
+  assert.equal(bar().querySelector(".backdrop-blur-md"), null, "a collapsed bar omits backdrop-blur-md");
+});
+
+test("visible composer context bar keeps backdrop-blur-md in full and summary modes", async () => {
+  const fullView = await mount({ chat: DRAFT, gitStatus: CLEAN_REPO });
+  assert.equal(bar().getAttribute("data-mode"), "full");
+  assert.ok(bar().querySelector(".backdrop-blur-md") !== null);
+  fullView.unmount();
+
+  await mount({ chat: STARTED, gitStatus: CLEAN_REPO });
+  assert.equal(bar().getAttribute("data-mode"), "summary");
+  assert.ok(bar().querySelector(".backdrop-blur-md") !== null);
 });
 
 test("focus on a chip that leaves with the first message returns to the composer input", async () => {

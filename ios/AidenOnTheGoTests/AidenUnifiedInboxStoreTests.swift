@@ -1363,6 +1363,29 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         store.stop()
     }
 
+    /// Run on lists every computer, so a machine the Inbox filters out or
+    /// hides still says what's running on it.
+    func testAMachineOutOfTheInboxStillCountsItsRunningChats() async throws {
+        let coordinator = coordinator("studio", "laptop")
+        serve([running("here", age: 3)], on: "studio")
+        serve([running("there", age: 3), running("also", age: 5), row("done", age: 60)], on: "laptop")
+        await connectAll(coordinator)
+        let store = makeStore(coordinator)
+        await startAndSettle(store, machines: 2)
+
+        store.filter = .machine("studio")
+        XCTAssertEqual(store.inbox.running.map(\.id.objectId), ["here"])
+        XCTAssertEqual(store.runningChatCount(on: "laptop"), 2)
+
+        store.filter = .all
+        preferences.update("laptop") { $0.isHidden = true }
+        await waitUntil("the laptop to leave the Inbox") { rowIDs(store.inbox, on: "laptop").isEmpty && store.inbox.running.count == 1 }
+        XCTAssertEqual(store.runningChatCount(on: "laptop"), 2)
+        XCTAssertEqual(store.runningChatCount(on: "studio"), 1)
+        XCTAssertEqual(store.runningChatCount(on: "nowhere"), 0)
+        store.stop()
+    }
+
     func testARunThatEndsTakesTheAccessoryWithIt() async throws {
         let coordinator = coordinator("studio")
         serve([running("run", age: 3)], on: "studio")
@@ -1582,13 +1605,17 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         await waitUntil("the poll") { polls("studio") == 2 }
 
         await studio.connect(over: .probe)
+        // Only the held poll fails: the release answers it then and there. The
+        // connect makes the machine due again, and when the poller wakes after
+        // the held poll is done, its poll is a new one, which the machine answers.
         responder.fail(instanceId: "studio", path: "/chat-summaries", code: .notConnectedToInternet)
         release()
+        serve([row("rows", age: 1)], on: "studio")
         await refresh.value
-        await untilAsleep(1)
 
         XCTAssertEqual(studio.connectionState, .connected)
-        serve([row("rows", age: 1)], on: "studio")
+        await untilAsleep(1)
+        XCTAssertEqual(studio.connectionState, .connected)
         let pollsBefore = polls("studio")
         clock.advance(by: .seconds(15))
         await waitUntil("the next poll, with no backoff") { polls("studio") == pollsBefore + 1 }
@@ -1747,14 +1774,14 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         store.stop()
     }
 
-    func testMachinesGetTheirColoursWhenTheyLoadNotFromAView() async throws {
+    func testMachinesGetTheirFinishesWhenTheyLoadNotFromAView() async throws {
         let coordinator = coordinator("studio", "laptop")
 
         _ = makeStore(coordinator)
 
         // Pairing order, whatever is asked for first afterwards.
-        XCTAssertEqual(preferences.preferences(for: "laptop").color, .teal)
-        XCTAssertEqual(preferences.preferences(for: "studio").color, .blue)
+        XCTAssertEqual(preferences.preferences(for: "laptop").finish, .orange)
+        XCTAssertEqual(preferences.preferences(for: "studio").finish, .blue)
     }
 
     // MARK: Reading the Inbox
@@ -2045,6 +2072,77 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         XCTAssertEqual(archived.first { $0.instanceId == "laptop" }?.rows.contains { $0.workspace.id == first.workspace.id }, false)
         store.filter = .machine("laptop")
         XCTAssertEqual(store.workspaceSections { _, _ in false }.map(\.instanceId), ["laptop"])
+        store.stop()
+    }
+
+    /// A cold launch with two Macs both still connecting: under All neither
+    /// has a section yet, and the list holds skeletons, not "No Workspaces".
+    func testTheWorkspacesTabWaitsWithSkeletonsUnderAllWhileEveryMachineConnects() async throws {
+        // A cold launch: neither machine has brought a list yet.
+        let coordinator = coordinator("studio", "laptop")
+        let store = makeStore(coordinator)
+        await startAndSettle(store, machines: 2)
+        let studio = try connection("studio", in: coordinator)
+        let laptop = try connection("laptop", in: coordinator)
+        XCTAssertTrue(studio.workspaces.isEmpty && laptop.workspaces.isEmpty, "A machine already had its list")
+        let releaseStudio = responder.hold(instanceId: "studio", path: "/server")
+        let releaseLaptop = responder.hold(instanceId: "laptop", path: "/server")
+        let connects = [studio, laptop].map { host in Task { await host.connect(over: .probe) } }
+        await waitUntil("both connects to start") {
+            studio.connectionState == .connecting && laptop.connectionState == .connecting
+        }
+        let archive = AidenWorkspaceArchiveStore(defaults: AidenDemoHosts.isolatedDefaults())
+
+        let waiting = AidenWorkspacesTabMachines(store: store, archive: archive, refresh: {})
+        XCTAssertEqual(store.filter, .all)
+        XCTAssertTrue(waiting.sections.isEmpty, "No machine has rows to list yet")
+        XCTAssertEqual(waiting.placeholder(for: .active), .loading)
+        XCTAssertEqual(waiting.placeholder(for: .archived), .empty(.archived), "Nothing is archived on this phone")
+
+        releaseStudio()
+        releaseLaptop()
+        for connect in connects { await connect.value }
+        await waitUntil("both lists to arrive") { !studio.workspaces.isEmpty && !laptop.workspaces.isEmpty }
+        let loaded = AidenWorkspacesTabMachines(store: store, archive: archive, refresh: {})
+        XCTAssertEqual(Set(loaded.sections.map(\.instanceId)), ["studio", "laptop"])
+        XCTAssertEqual(loaded.placeholder(for: .active), .none)
+        store.stop()
+    }
+
+    /// Archived lists what this device archived on every shown machine, each
+    /// under its own machine, and the filter narrows it as it does Active.
+    func testTheWorkspacesTabListsEachMachinesArchivedWorkspacesUnderTheFilter() async throws {
+        let coordinator = coordinator("studio", "laptop")
+        await connectAll(coordinator)
+        let store = makeStore(coordinator)
+        await startAndSettle(store, machines: 2)
+        let archive = AidenWorkspaceArchiveStore(defaults: AidenDemoHosts.isolatedDefaults())
+        let studioFirst = try XCTUnwrap(AidenNoWorkspace.choices(try connection("studio", in: coordinator).workspaces).first)
+        let laptopFirst = try XCTUnwrap(AidenNoWorkspace.choices(try connection("laptop", in: coordinator).workspaces).first)
+        archive.archive(workspaceID: studioFirst.id, instanceID: "studio")
+        archive.archive(workspaceID: laptopFirst.id, instanceID: "laptop")
+
+        let all = AidenWorkspacesTabMachines(store: store, archive: archive, refresh: {})
+        XCTAssertEqual(all.archivedSections.map(\.instanceId), ["studio", "laptop"])
+        XCTAssertEqual(
+            all.archivedSections.flatMap(\.rows).map(\.id),
+            [
+                AidenHostObjectID(instanceId: "studio", deviceId: "demo-device", objectId: studioFirst.id),
+                AidenHostObjectID(instanceId: "laptop", deviceId: "demo-device", objectId: laptopFirst.id),
+            ]
+        )
+        XCTAssertFalse(all.sections.flatMap(\.rows).contains { $0.id.instanceId == "studio" && $0.workspace.id == studioFirst.id })
+        XCTAssertFalse(all.sections.flatMap(\.rows).contains { $0.id.instanceId == "laptop" && $0.workspace.id == laptopFirst.id })
+        XCTAssertEqual(all.placeholder(for: .archived), .none)
+
+        store.filter = .machine("laptop")
+        let laptopOnly = AidenWorkspacesTabMachines(store: store, archive: archive, refresh: {})
+        XCTAssertEqual(laptopOnly.archivedSections.flatMap(\.rows).map(\.id.instanceId), ["laptop"])
+
+        archive.unarchive(workspaceID: laptopFirst.id, instanceID: "laptop")
+        let nothingOnLaptop = AidenWorkspacesTabMachines(store: store, archive: archive, refresh: {})
+        XCTAssertFalse(nothingOnLaptop.hasArchivedWorkspaces, "Studio's archive isn't the laptop's")
+        XCTAssertEqual(nothingOnLaptop.placeholder(for: .archived), .empty(.archived))
         store.stop()
     }
 

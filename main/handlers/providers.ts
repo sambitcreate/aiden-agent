@@ -1,10 +1,11 @@
-import { parseAidenLiveSettingsPatch } from "../../renderer/shared/aiden-live-settings.js";
+import { syncQuickChatSettings } from "../windows/quick-chat-window.js";
+import { createPendingLastWorkspaceTracker } from "../windows/quick-chat-window-core.js";
 import { customModelThinkingLevels } from "../../renderer/shared/custom-model-options.js";
-import { isCompactionEngine, parseCompactionModelOverrides } from "../../renderer/shared/compaction.js";
-import { parseModelPadPreferencesPatch } from "../../renderer/shared/model-pad-preferences.js";
+import { parseCompactionModelOverrides } from "../../renderer/shared/compaction.js";
 // Provider configuration + API key IPC handlers. Thin — logic lives in services.
 
-import { ipcMain } from "../platform.js";
+import { handleIpc, ipcMain, logger } from "../platform.js";
+import { hostPlatformCapabilities } from "../services/host-platform-capabilities.js";
 import { activeLinuxDictationHoldShortcut, bindLinuxDictationHoldShortcut, disableLinuxDictationHoldShortcut } from "../services/shortcut.js";
 import { DictationHoldSettingsTransaction } from "../services/dictation-hold-settings.js";
 import { configStore } from "../services/config-store.js";
@@ -22,22 +23,26 @@ import { providerRegistry } from "../services/provider-registry.js";
 import { projectPiCatalogRefreshErrors } from "../services/pi-catalog-refresh.js";
 import { isCustomProviderId } from "../services/custom-provider-id.js";
 import { GOOGLE_PROVIDER_ID, parseGoogleThinkingSelection } from "../services/google-provider.js";
-import { parseAnthropicThinkingSelection } from "../services/anthropic-provider.js";
+import { ANTHROPIC_PROVIDER_ID, parseAnthropicThinkingSelection } from "../services/anthropic-provider.js";
 import {
   assertMutableProviderId,
   forwardCodexProviderStatusChanges,
 } from "../services/provider-list-core.js";
-import { appearancePreview, applySettingsEffects } from "../services/settings-application-effects.js";
+import {
+  appearanceEvents,
+  appearancePreview,
+  applySettingsEffects,
+} from "../services/settings-application-effects.js";
 import {
   removeProviderWithCredentialCleanup,
   saveProviderWithCredentialRotation,
-  setProviderKeyWithCredentialRotation,
 } from "../services/provider-credential-rotation.js";
 import {
   normalizeProviderCredentialInput,
   providerConnectionSnapshot,
 } from "../services/provider-credential-rotation-core.js";
 import { listConfiguredProviders } from "../services/provider-list-main.js";
+import { revealFutureProviderModelsOnce } from "../services/model-visibility-migration.js";
 import { mcpProviderKeySharingIds, setMcpProviderKeySharing } from "../services/mcp-provider-auth.js";
 import { registerProviderKeySharingHandler } from "./mcp-provider-auth.js";
 import { invalidateBotRuntimeInventoryAuthority } from "../services/bot-runtime-inventory-lease.js";
@@ -45,7 +50,9 @@ import { modelsDevCacheRuntime, modelsDevCacheStatus } from "../services/models-
 import { providerModelInfo } from "../services/provider-model-info.js";
 import { listProvidersWithLegacyPiCredentialMigration } from "../services/legacy-pi-credential-migration.js";
 import { registerProviderCatalogHandlers } from "./provider-catalog-handlers.js";
-import { asProviderId, asString, createProviderPayloadParser } from "./provider-payload.js";
+import { asString } from "../shared/guards.js";
+import { asProviderId, createProviderPayloadParser } from "./provider-payload.js";
+import { parseSettingsPatch } from "./settings-patch.js";
 import type { StoredProvider } from "../services/types.js";
 import { MAX_CONFIG_ID_LENGTH } from "../services/types.js";
 import {
@@ -59,12 +66,6 @@ import {
 import { isGenerationThinkingLevel } from "../../renderer/shared/generation-thinking.js";
 import { isGeminiUsageScope } from "../../renderer/shared/gemini-usage-scope.js";
 import { isGeminiTranscriptionModel } from "../../renderer/shared/voice-models.js";
-import { parseDictationDictionary } from "../../renderer/shared/dictation-dictionary.js";
-import { parseDictationPreferencePatch } from "../../renderer/shared/dictation-preferences.js";
-import { parseVoicePreferencePatch, parseVoiceProviderPatch } from "../../renderer/shared/voice-preferences.js";
-import { isUsageLimitWaitHours } from "../../renderer/shared/usage-limits.js";
-import { parseSpendingLimitsSettings } from "../../renderer/shared/spending.js";
-import { parseApprovalSettingsPatch } from "../../renderer/shared/approval-mode.js";
 import { reportApprovalModeChanged } from "../services/approval-gate/approval-analytics.js";
 import { spending } from "../services/spending-main.js";
 import { usageLimits } from "../services/usage-limit-main.js";
@@ -151,7 +152,13 @@ export function registerProviderHandlers(): void {
     () => invalidateBotRuntimeInventoryAuthority("provider_credential"),
   );
 
-  ipcMain.handle("providers:list", listProviders);
+  ipcMain.handle("providers:list", async () => {
+    const providers = await listProviders();
+    // An earlier Hide all stops hiding models providers add later (once a
+    // launch). Awaited so the window that asked reads the migrated settings.
+    await revealFutureProviderModelsOnce(providers);
+    return providers;
+  });
 
   ipcMain.handle("providers:normalizeArtwork", (_event, input: unknown) =>
     normalizeProviderArtworkInput(input),
@@ -219,24 +226,6 @@ export function registerProviderHandlers(): void {
     await removeProviderWithCredentialCleanup(providerId, () => !owner.isDestroyed());
   });
 
-  ipcMain.handle("providers:setKey", async (event, id: unknown, key: unknown) => {
-    const providerId = asProviderId(id);
-    if (providerRegistry.isBuiltinProvider(providerId)) {
-      // Retired UI clients must use the Pi-owned auth flow. Also bind this
-      // rejected state-changing request to a live document for parity with
-      // logout/auth, rather than accepting queued stale renderer work.
-      providerAuthOwner(event);
-      throw new Error("Providers built into Aiden must use their managed sign-in flow.");
-    }
-    if (!isCustomProviderId(providerId)) {
-      throw new Error("Only Aiden custom connections can store an endpoint key.");
-    }
-    assertMutableProviderId(providerId);
-    const owner = providerAuthOwner(event);
-    const value = normalizeProviderCredentialInput(key);
-    return setProviderKeyWithCredentialRotation(providerId, value, () => !owner.isDestroyed());
-  });
-
   // Optional keyOverride lets the user test a freshly typed key before saving it.
   ipcMain.handle(
     "providers:test",
@@ -271,7 +260,7 @@ export function registerProviderHandlers(): void {
   );
 
   registerProviderKeySharingHandler<Electron.IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     owner: providerAuthOwner,
     set: setMcpProviderKeySharing,
   });
@@ -285,7 +274,10 @@ export function registerProviderHandlers(): void {
     modelInfo: providerModelInfo,
   });
 
-  ipcMain.handle("settings:get", async () => configStore.getSettings());
+  const pendingLastWorkspace = createPendingLastWorkspaceTracker();
+  ipcMain.handle("settings:get", async () =>
+    pendingLastWorkspace.overlay(await configStore.getSettings()),
+  );
   ipcMain.handle("settings:getAppearance", async () => {
     const settings = await configStore.getSettings();
     return appearancePreview.effective(normalizeAppearanceConfig(settings.appearance));
@@ -295,14 +287,17 @@ export function registerProviderHandlers(): void {
     return appearancePreview.snapshot(normalizeAppearanceConfig(settings.appearance));
   });
   ipcMain.handle("settings:previewAppearance", async (_event, value: unknown) => {
-    const appearance = appearancePreview.preview(parseAppearanceConfig(value));
-    ipcMain.broadcast("settings:appearance-changed", appearance);
-    return appearance;
+    return appearanceEvents.preview(parseAppearanceConfig(value));
   });
   ipcMain.handle(
     "settings:setGoogleThinking",
     async (_event, modelIdValue: unknown, levelValue: unknown) => {
-      const selection = parseGoogleThinkingSelection(modelIdValue, levelValue);
+      await providerRegistry.ensureBuiltinCatalogs();
+      const selection = parseGoogleThinkingSelection(
+        modelIdValue,
+        levelValue,
+        (modelId) => providerRegistry.getBuiltinModel(GOOGLE_PROVIDER_ID, modelId),
+      );
       return configStore.setGoogleThinkingLevel(selection.modelId, selection.level);
     },
   );
@@ -325,7 +320,12 @@ export function registerProviderHandlers(): void {
   ipcMain.handle(
     "settings:setAnthropicThinking",
     async (_event, modelIdValue: unknown, levelValue: unknown) => {
-      const selection = parseAnthropicThinkingSelection(modelIdValue, levelValue);
+      await providerRegistry.ensureBuiltinCatalogs();
+      const selection = parseAnthropicThinkingSelection(
+        modelIdValue,
+        levelValue,
+        (modelId) => providerRegistry.getBuiltinModel(ANTHROPIC_PROVIDER_ID, modelId),
+      );
       return configStore.setAnthropicThinkingLevel(selection.modelId, selection.level);
     },
   );
@@ -337,6 +337,7 @@ export function registerProviderHandlers(): void {
       if (modelId.length > MAX_CONFIG_ID_LENGTH || !isGenerationThinkingLevel(levelValue)) {
         throw new Error("Invalid provider thinking selection.");
       }
+      await providerRegistry.ensureBuiltinCatalogs();
       const builtin = providerRegistry.builtinProvider(providerId);
       const custom = builtin ? undefined : await configStore.getProvider(providerId);
       const levels = builtin?.modelMetadata?.[modelId]?.thinkingLevels ??
@@ -364,7 +365,12 @@ export function registerProviderHandlers(): void {
     return configStore.showAllProviderModels(asProviderId(providerIdValue));
   });
   ipcMain.handle("settings:hideAllProviderModels", async (_event, providerIdValue: unknown) => {
-    return configStore.hideAllProviderModels(asProviderId(providerIdValue));
+    const providerId = asProviderId(providerIdValue);
+    // Hide what the provider lists now, read here rather than from the renderer;
+    // models it adds later start shown.
+    const provider = (await listProviders()).find((candidate) => candidate.id === providerId);
+    if (!provider) throw new Error("This provider is no longer set up.");
+    return configStore.hideAllProviderModels(providerId, provider.models);
   });
   ipcMain.handle(
     "settings:setGeminiVoiceSetup",
@@ -392,98 +398,47 @@ export function registerProviderHandlers(): void {
     }
     return configStore.setGeminiUsageScope(scopeValue);
   });
+  // The Agent Slider lives in the portable config.json, so it has its own
+  // call rather than straddling both stores inside settings:set.
+  ipcMain.handle("settings:setAgentSlider", async (_event, slider: unknown) =>
+    configStore.setAgentSlider(slider),
+  );
+  // The first-run seed: writes only when config.json holds no slider at all.
+  ipcMain.handle("settings:seedAgentSlider", async (_event, slider: unknown) =>
+    configStore.seedAgentSlider(slider),
+  );
   ipcMain.handle("settings:set", async (_event, patch: unknown) => {
-    if (typeof patch !== "object" || patch === null) throw new Error("Invalid settings patch.");
-    const p = patch as Record<string, unknown>;
-    const next: Partial<import("../services/types.js").AppSettings> = {};
-    if (p.remoteAppControlsEnabled !== undefined) {
-      if (typeof p.remoteAppControlsEnabled !== "boolean") throw new Error("Invalid paired controls setting.");
-      next.remoteAppControlsEnabled = p.remoteAppControlsEnabled;
+    const { settings: next, approvalModeChanged } = parseSettingsPatch(patch, process.platform);
+    const approvalModeBefore = approvalModeChanged ? (await configStore.getSettings()).approvalMode : undefined;
+    const pendingWorkspaceToken =
+      next.lastWorkspaceId !== undefined
+        ? pendingLastWorkspace.beginWrite(next.lastWorkspaceId)
+        : undefined;
+    if (pendingWorkspaceToken !== undefined) {
+      ipcMain.broadcast("settings:controls-changed", {});
     }
-    if (p.appControlPolicy !== undefined) {
-      if (!["disabled", "ask", "safe"].includes(p.appControlPolicy as string)) throw new Error("Invalid app controls policy.");
-      next.appControlPolicy = p.appControlPolicy as import("../../renderer/shared/app-controls.js").AppControlPolicy;
+    let saved: import("../services/types.js").AppSettings;
+    try {
+      saved = process.platform === "linux" && next.dictationHoldToTalk !== undefined
+        ? await linuxHoldSettings.apply(next.dictationHoldToTalk, (isCurrent) => configStore.setSettings(next, isCurrent))
+        : await configStore.setSettings(next);
+    } finally {
+      if (pendingWorkspaceToken !== undefined) {
+        pendingLastWorkspace.settleWrite(pendingWorkspaceToken);
+      }
     }
-    if (typeof p.lastProviderId === "string") next.lastProviderId = p.lastProviderId;
-    if (typeof p.lastModel === "string") next.lastModel = p.lastModel;
-    if (typeof p.exaEnabled === "boolean") next.exaEnabled = p.exaEnabled;
-    Object.assign(next, parseVoiceProviderPatch(p));
-    if (typeof p.voiceModel === "string") next.voiceModel = p.voiceModel;
-    if (typeof p.localVoiceModel === "string") next.localVoiceModel = p.localVoiceModel;
-    if (typeof p.shortcutEnabled === "boolean") next.shortcutEnabled = p.shortcutEnabled;
-    if (typeof p.shortcutAccelerator === "string") next.shortcutAccelerator = p.shortcutAccelerator;
-    if (typeof p.dictationEnabled === "boolean") next.dictationEnabled = p.dictationEnabled;
-    Object.assign(next, parseDictationPreferencePatch(p));
-    Object.assign(next, parseVoicePreferencePatch(p));
-    if (p.dictationDictionary !== undefined)
-      next.dictationDictionary = parseDictationDictionary(p.dictationDictionary);
-    if (typeof p.dictationSilenceStop === "boolean")
-      next.dictationSilenceStop = p.dictationSilenceStop;
-    if (typeof p.dictationCleanup === "boolean") next.dictationCleanup = p.dictationCleanup;
-    if (typeof p.dictationSounds === "boolean") next.dictationSounds = p.dictationSounds;
-    if (typeof p.showLocalModelReasoning === "boolean")
-      next.showLocalModelReasoning = p.showLocalModelReasoning;
-    if (p.compactionEngine !== undefined) {
-      if (!isCompactionEngine(p.compactionEngine)) throw new Error("Invalid compaction engine.");
-      next.compactionEngine = p.compactionEngine;
-    }
-    if (p.compactionModelOverrides !== undefined) next.compactionModelOverrides = parseCompactionModelOverrides(p.compactionModelOverrides);
-    if (p.cacheWarmingEnabled !== undefined) {
-      if (typeof p.cacheWarmingEnabled !== "boolean") throw new Error("Invalid cache warming setting.");
-      next.cacheWarmingEnabled = p.cacheWarmingEnabled;
-    }
-    if (p.usageLimitWaitHours !== undefined) {
-      if (!isUsageLimitWaitHours(p.usageLimitWaitHours)) throw new Error("Invalid usage limit wait setting.");
-      next.usageLimitWaitHours = p.usageLimitWaitHours;
-    }
-    if (p.botRoutinesGoAhead !== undefined) {
-      // The legacy switch is no longer offered; it can only be turned off.
-      if (p.botRoutinesGoAhead !== false) throw new Error("Invalid Bot routines setting.");
-      next.botRoutinesGoAhead = false;
-    }
-    const approval = parseApprovalSettingsPatch(p);
-    Object.assign(next, approval);
-    const approvalModeBefore = approval.approvalMode !== undefined ? (await configStore.getSettings()).approvalMode : undefined;
-    if (p.botMessaging !== undefined) {
-      if (typeof p.botMessaging !== "boolean") throw new Error("Invalid Bot messaging setting.");
-      next.botMessaging = p.botMessaging;
-    }
-    if (p.spendingLimits !== undefined) {
-      const limits = parseSpendingLimitsSettings(p.spendingLimits);
-      if (limits === undefined) throw new Error("Invalid spending limits.");
-      next.spendingLimits = limits;
-    }
-    if (typeof p.memoryEnabled === "boolean") next.memoryEnabled = p.memoryEnabled;
-    if (p.computerUseAlwaysAllow !== undefined) {
-      if (typeof p.computerUseAlwaysAllow !== "boolean") throw new Error("Invalid Computer Use setting.");
-      next.computerUseAlwaysAllow = p.computerUseAlwaysAllow;
-    }
-    for (const key of ["aidenLiveEnabled", "aidenLiveButtonVisible"] as const) {
-      if (p[key] === undefined) continue;
-      if (typeof p[key] !== "boolean") throw new Error("Invalid Aiden Live setting.");
-      next[key] = p[key];
-    }
-    Object.assign(next, parseAidenLiveSettingsPatch(p as Record<string, unknown>));
-    if (p.skillsEnabled !== undefined) {
-      if (typeof p.skillsEnabled !== "boolean") throw new Error("Invalid skills enabled setting.");
-      next.skillsEnabled = p.skillsEnabled;
-    }
-    if (typeof p.dictationAccelerator === "string")
-      next.dictationAccelerator = p.dictationAccelerator;
-    if (
-      p.chatTitleProviderId === "automatic" ||
-      (p.chatTitleProviderId === "apple-foundation-models" && process.platform === "darwin") ||
-      p.chatTitleProviderId === "chat-model"
-    ) {
-      next.chatTitleProviderId = p.chatTitleProviderId;
-    }
-    if (p.appearance !== undefined) next.appearance = parseAppearanceConfig(p.appearance);
-    Object.assign(next, parseModelPadPreferencesPatch(p));
-    const saved = process.platform === "linux" && next.dictationHoldToTalk !== undefined
-      ? await linuxHoldSettings.apply(next.dictationHoldToTalk, (isCurrent) => configStore.setSettings(next, isCurrent))
-      : await configStore.setSettings(next);
     await applySettingsEffects(saved, next);
-    if (approval.approvalMode !== undefined) reportApprovalModeChanged("global", approvalModeBefore, saved.approvalMode);
+    if (next.quickChatKeepOpenOnBlur !== undefined) syncQuickChatSettings(saved);
+    if ((next.botBubblesEnabled !== undefined || next.botBubblesFloatOverApps !== undefined) && hostPlatformCapabilities().bots) {
+      // Loaded on demand: the bubble service pulls in the Bot application service.
+      void import("../services/bot-bubbles/bot-bubbles-main.js")
+        .then(({ botBubbleService }) => botBubbleService().syncSettings(saved))
+        .catch((error: unknown) => logger.warn("bot-bubbles", "Could not apply the Bot bubble settings.", error));
+    }
+    if (next.quickChatDefaultPersistence !== undefined) {
+      ipcMain.broadcast("settings:controls-changed", {});
+    }
+    if (approvalModeChanged) reportApprovalModeChanged("global", approvalModeBefore, saved.approvalMode);
     if (next.spendingLimits !== undefined) spending.settingsChanged();
     if (next.usageLimitWaitHours !== undefined) void usageLimits.waitSettingChanged();
     return saved;

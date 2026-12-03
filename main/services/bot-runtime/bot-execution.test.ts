@@ -7,10 +7,11 @@ import path from "node:path";
 import test from "node:test";
 import { createHash, randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { createAssistantMessageEventStream, createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, Type, type Models } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type Models } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { AgentDoc, CompactionTask, Harness, createRegistry, defineExtension, defineTool, hook, type HarnessSettings } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { botExecutionScope, createBotBackgroundExecutionModels, createBotExecutionRegistry, reconcileBotExecutionResponses, type BotExecutionPort } from "./bot-execution.js";
+import { botExecutionScope, createBotBackgroundExecutionModels, createBotExecutionRegistry, reconcileBotExecutionResponses, withBotExecutionAdmission, type BotExecutionPort } from "./bot-execution.js";
 import { BotRoutineModelUnavailableError, type BotExecutionClaim, type BotProviderResponseFacts } from "../bot-routine-models.js";
 import { waitFor } from "./test-support/faux.js";
 import { createBotSessionService, type BotSessionRuntime } from "./bot-session-service.js";
@@ -23,7 +24,7 @@ import { DataStore } from "../data-store.js";
 import { createBotExecutionIssues } from "./bot-execution-issues.js";
 import { createBotIssueService } from "../bot-issues/service.js";
 import { createBotIssueStore } from "../bot-issues/store.js";
-import type { JsonValue } from "@earendil-works/chord";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { botConnectorExecutionRestriction, botConnectorInventoryServer, withBotConnectorExecutionRestriction } from "../bot-connector-inventory-scope.js";
 import { existingOrConnectMcpClient } from "../mcp-connector-client-boundary.js";
 import { assertBotExecutionConnectorSource } from "./bot-execution-source.js";
@@ -34,6 +35,10 @@ import { openModelExecutionFixture } from "./test-support/model-execution-fixtur
 import { createBotDispatchCoordinator } from "./bot-dispatch-coordinator.js";
 import { openConsentBoundaryFixture } from "./test-support/consent-boundary-fixture.js";
 import { visionCandidate } from "./bot-tool-candidates.js";
+import { createBotSubagentReplyClocks } from "./bot-subagent-reply-clocks.js";
+import { BOT_SUBAGENT_LIMIT_REACHED_RESULT, SubagentSupervisor } from "../subagents/subagent-supervisor.js";
+import { SUBAGENT_READ_TOOL_NAMES } from "../subagents/capability-profile.js";
+import type { ResolvedModelRuntime } from "../model-runtime-core.js";
 import { botImageReference } from "./bot-images.js";
 import type { BotRuntimeEffectiveAuthority } from "../bot-runtime-authority.js";
 import { BotResumeOperationsDoc, BotCostReceiptScopeDoc, botCostReceiptScope, consumeBotResumeOperation } from "./bot-resume-operations.js";
@@ -463,6 +468,120 @@ test("person Resume after an interrupted unsafe child tool does not restart the 
   assert.equal(toolRuns, 1); assert.equal(env.calls.filter((row) => row.model === "B").length, 1); assert.equal(env.charges.filter((row) => row.id === receipt).length, 1);
 });
 
+/**
+ * A Bot whose `subagent` tool runs a real supervisor on the given reply clocks
+ * with a faked child. Each call reads its time from `offsets`, in order.
+ */
+async function helperClockBot(t: import("node:test").TestContext, name: string, offsets: readonly number[], hooks: { afterLaunch?(label: string): Promise<void> | void; configure?(env: Awaited<ReturnType<typeof environment>>): void } = {}) {
+  const folder = await mkdtemp(path.join(os.tmpdir(), `aiden-helper-${name}-`)); t.after(() => rm(folder, { recursive: true, force: true }));
+  const env = await environment(path.join(folder, "unused.sqlite")); await env.harness.close(ctx);
+  const clocks = createBotSubagentReplyClocks(), launched: string[] = [], results: string[] = [];
+  let calls = 0;
+  const helperRuntime: ResolvedModelRuntime = {
+    models: env.models,
+    provider: { id: "proof", kind: "openai", label: "Proof", baseUrl: "https://example.invalid/v1", models: ["D"], needsKey: false, deployment: "hosted" },
+    model: { id: "D", name: "D", api: "openai-completions", provider: "proof", baseUrl: "https://example.invalid/v1", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8_192, maxTokens: 1_024 },
+    apiKey: undefined, headers: undefined,
+    streams: { streamSimple: (() => { throw new Error("The helper child is faked; no provider call is expected."); }) as ResolvedModelRuntime["streams"]["streamSimple"] },
+  };
+  const extension = recordingDeps({ tools: [{ replay: "unsafe", tool: countingTool("subagent", async ({ text }) => {
+    const now = 1_000_000 + offsets[calls++]!;
+    const supervisor = new SubagentSupervisor({
+      generationId: `bot-reply-${calls}`, chatId: "chat-bot", workspaceId: "workspace-bot", runtime: helperRuntime, thinkingLevel: "high", workspaceRoot: folder, permission: "full", inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,
+      now: () => now, policy: { timeLimit: "bot", replyClock: clocks.clockFor("bot:one") },
+      runChild: async ({ request }) => { launched.push(request.label); return { role: "scout", label: request.label, status: "completed", summary: `Done ${request.label}` }; },
+    });
+    const result = await supervisor.execute({ tasks: [{ role: "scout", label: text, task: `Investigate ${text}.` }] }); results.push(result);
+    await hooks.afterLaunch?.(text);
+    return result;
+  }) }] });
+  hooks.configure?.(env);
+  const service = await createBotSessionService({ profileDir: folder, models: env.models, execution: clocks.releasingWith(env.port), extension, resolveModel: async () => ({ provider: "proof", modelId: "D" }), knownBotIds: async () => new Set(["bot:one"]), settings: { compaction: { enabled: false } } });
+  t.after(() => service.shutdown());
+  return { env, clocks, launched, results, service };
+}
+const minute = 60_000;
+
+test("helper calls in one Bot reply share its 60 minutes, and the next input gets a fresh limit", async (t) => {
+  const { env, clocks, launched, results, service } = await helperClockBot(t, "reply-clock", [0, 61 * minute, 62 * minute]);
+  env.faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("subagent", { text: "First" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("subagent", { text: "Second" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("Finished the first reply."),
+    fauxAssistantMessage([fauxToolCall("subagent", { text: "Next" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("Finished the next reply."),
+  ]);
+  const a = await service.send("bot:one", { requestId: "A", text: "A" });
+  assert.equal((await service.awaitReply("bot:one", a.submissionId, new AbortController().signal)).kind, "completed");
+  // The second call came 61 minutes after the reply's first launch, through a rebuilt tool.
+  assert.deepEqual(launched, ["First"]); assert.equal(results[1], BOT_SUBAGENT_LIMIT_REACHED_RESULT);
+  await waitFor(() => clocks.size === 0, { what: "the finished reply's clock to be released" });
+  const b = await service.send("bot:one", { requestId: "B", text: "B" });
+  assert.equal((await service.awaitReply("bot:one", b.submissionId, new AbortController().signal)).kind, "completed");
+  assert.deepEqual(launched, ["First", "Next"]); assert.notEqual(results[2], BOT_SUBAGENT_LIMIT_REACHED_RESULT);
+  await waitFor(() => clocks.size === 0, { what: "the next reply's clock to be released" });
+});
+
+test("a running reply keeps its helper clock however many other replies hold one", async () => {
+  const clocks = createBotSubagentReplyClocks();
+  const port = { resolve: async () => ({ release() {} }) } as unknown as BotExecutionPort;
+  const clockIn = (botId: string, claimId: string) =>
+    withBotExecutionAdmission(botId, { id: claimId, requestId: claimId } as unknown as BotExecutionClaim, port, async () => clocks.clockFor(botId));
+  const first = await clockIn("bot:one", "claim-first");
+  first.start(1_000_000);
+  for (let index = 0; index < 400; index += 1) await clockIn(`bot:${index}`, `claim-${index}`);
+  // The first reply has not ended, so its next helper call still counts from its first launch.
+  const again = await clockIn("bot:one", "claim-first");
+  assert.equal(again.startedAt, 1_000_000);
+  clocks.release("bot:one", "claim-first");
+  assert.equal((await clockIn("bot:one", "claim-first")).startedAt, undefined);
+});
+
+test("a reply that ends while the next message waits still releases its helper clock", async (t) => {
+  const entered = gate(), finish = gate();
+  const { env, clocks, launched, service } = await helperClockBot(t, "queued-clock", [0], { afterLaunch: async () => { entered.release(); await finish.promise; } });
+  env.faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("subagent", { text: "First" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("Finished the first reply."),
+    fauxAssistantMessage("Finished the queued reply."),
+  ]);
+  const a = await service.send("bot:one", { requestId: "A", text: "A" }); await entered.promise;
+  assert.equal(clocks.size, 1);
+  const b = await service.send("bot:one", { requestId: "B", text: "B", whenBusy: "followUp" }); finish.release();
+  assert.equal((await service.awaitReply("bot:one", a.submissionId, new AbortController().signal)).kind, "completed");
+  assert.equal((await service.awaitReply("bot:one", b.submissionId, new AbortController().signal)).kind, "completed");
+  assert.deepEqual(launched, ["First"]);
+  await waitFor(() => clocks.size === 0, { timeoutMs: 2_000, what: "the first reply's clock to be released" });
+});
+
+test("a quiet retry keeps a blocked Bot reply's helper deadline and a person Resume resets it", async (t) => {
+  let blockNext = false;
+  const { env, launched, results, service } = await helperClockBot(t, "resume-clock", [0, 61 * minute, 62 * minute], {
+    afterLaunch: (label) => { if (label !== "Third") blockNext = true; },
+    configure: ({ port }) => {
+      const base = port.resolve;
+      port.resolve = async (...args) => ({ ...await base(...args), beforeDispatch: async () => { if (blockNext) { blockNext = false; throw new SpendingDispatchError("limit", "This Bot's spending limit was reached."); } } });
+    },
+  });
+  env.faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("subagent", { text: "First" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("subagent", { text: "Second" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("subagent", { text: "Third" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("Finished after Resume."),
+  ]);
+  const a = await service.send("bot:one", { requestId: "A", text: "A" });
+  await waitFor(async () => (await service.routineState("bot:one")).kind === "interrupted", { what: "the reply to block" });
+  assert.deepEqual(launched, ["First"]);
+  // A quiet retry, 61 minutes after the first helper launch, keeps the reply's deadline.
+  await service.resume("bot:one", "auto-retry:A:1", { automatic: true });
+  await waitFor(async () => results.length === 2 && (await service.routineState("bot:one")).kind === "interrupted", { what: "the retried reply to block again" });
+  assert.deepEqual(launched, ["First"]); assert.equal(results[1], BOT_SUBAGENT_LIMIT_REACHED_RESULT);
+  // The person's Resume starts the reply's helper clock again.
+  await service.resume("bot:one", "person-resume");
+  assert.equal((await service.awaitReply("bot:one", a.submissionId, new AbortController().signal)).kind, "completed");
+  assert.deepEqual(launched, ["First", "Third"]); assert.notEqual(results[2], BOT_SUBAGENT_LIMIT_REACHED_RESULT);
+});
+
 test("actual registry image conversion refuses a text model without a companion and preserves the explicit image helper", async (t) => {
   for (const companion of [false, true]) await t.test(companion ? "explicit companion" : "no companion", async (t) => {
     const folder = await mkdtemp(path.join(os.tmpdir(), "aiden-source-image-check-")); t.after(() => rm(folder, { recursive: true, force: true }));
@@ -494,7 +613,10 @@ test("real SIGKILL around cost acknowledgement recovers only the saved exact sou
       await env.service.resume('bot:one','confirmed',{acknowledgeUnknownCost:true,expectedSubmissionId:sent.submissionId,expectedCostReceiptId:cost.costReceiptId});
       setInterval(()=>{},1000);
     `);
-    const env = await openConsentBoundaryFixture(folder); t.after(() => env.service.shutdown()); await env.service.initialize();
+    // Pi Durable 1.5 charges an attempt killed during its request as a failed
+    // attempt instead of resending it, so the reopened Bot finishes it with a
+    // retry, as a production Bot does.
+    const env = await openConsentBoundaryFixture(folder, { retry: true }); t.after(() => env.service.shutdown()); await env.service.initialize();
     const receiptsBefore = Object.values((await env.document.load()).dispatches!); assert.equal(receiptsBefore.length, 1); assert.equal(receiptsBefore[0]!.state, boundary === "before-ack" ? "pending" : "acknowledged_unknown");
     const proof = await env.spending.dispatchReceipt(receiptsBefore[0]!.dispatchId); assert.ok(proof); proof.owner.id = "forged"; assert.equal((await env.spending.dispatchReceipt(proof.dispatchId))?.owner.id, "bot:one");
     const submissionId = (await env.service.submissionForRequest("bot:one", "person"))!;
@@ -789,16 +911,19 @@ test("response proof publication and SQLite result publication preserve honest c
   for (const boundary of ["before-response-proof", "after-response-proof", "after-response-memo"] as const) await t.test(boundary, async (t) => {
     const folder = await mkdtemp(path.join(os.tmpdir(), "aiden-response-publication-")); t.after(() => rm(folder, { recursive: true, force: true }));
     await killAfterRoutineReceipt(t, `import {openConsentBoundaryFixture} from ${JSON.stringify(claimTestModule("main/services/bot-runtime/test-support/consent-boundary-fixture.ts"))}; const env=await openConsentBoundaryFixture(${JSON.stringify(folder)},{crash:${JSON.stringify(boundary)}});await env.service.send('bot:one',{requestId:'person',text:'actual provider response'});setInterval(()=>{},1000);`);
+    // Pi Durable 1.5 charges the killed attempt instead of resending it. With no
+    // retry left the run ends interrupted, and its saved answer is never re-sent.
     const env = await openConsentBoundaryFixture(folder); t.after(() => env.service.shutdown()); await env.service.initialize(); assert.deepEqual(await env.effects.load(), ["final answer"]);
     const status = await env.service.executionResumeStatus("bot:one"), rows = Object.values((await env.document.load()).dispatches!); assert.equal(rows.length, 1); assert.equal(env.providerCalls(), 0);
     if (boundary === "before-response-proof") { assert.equal(status.requiresUnknownCostAcknowledgement, true); assert.equal(rows[0]!.state, "pending"); await assert.rejects(env.service.resume("bot:one", "no-automatic-consent")); assert.equal(env.providerCalls(), 0); }
     else {
       assert.equal(status.requiresUnknownCostAcknowledgement, false); assert.equal(rows[0]!.state, "recorded"); assert.equal(rows[0]!.costUsd, 0.2);
       await env.service.resume("bot:one", "reuse-actual-sealed-response");
-      for (let n = 0; n < 100 && (await env.service.routineState("bot:one")).kind !== (boundary === "after-response-memo" ? "idle" : "interrupted"); n++) await new Promise((resolve) => setTimeout(resolve, 10));
-      assert.equal((await env.service.routineState("bot:one")).kind, boundary === "after-response-memo" ? "idle" : "interrupted"); assert.equal(env.providerCalls(), 0, "neither saved-body reuse nor a missing body may repeat the old provider effect"); assert.equal((await env.spending.status("bot", "bot:one"))?.spentUsd, 0.2); assert.equal(Object.values((await env.document.load()).dispatches!).length, 1);
+      const submissionId = (await env.service.submissionForRequest("bot:one", "person"))!, outcome = await env.service.awaitReply("bot:one", submissionId, new AbortController().signal);
+      assert.equal(outcome.kind, "failed"); if (outcome.kind === "failed") assert.equal(outcome.reason, "interrupted");
+      assert.equal((await env.service.routineState("bot:one")).kind, "idle"); assert.equal(env.providerCalls(), 0, "neither saved-body reuse nor a missing body may repeat the old provider effect"); assert.equal((await env.spending.status("bot", "bot:one"))?.spentUsd, 0.2); assert.equal(Object.values((await env.document.load()).dispatches!).length, 1);
       if (boundary === "after-response-proof") {
-        assert.deepEqual(await env.effects.load(), ["final answer"]); await env.service.dismiss("bot:one", "dismiss-missing-known-answer");
+        assert.deepEqual(await env.effects.load(), ["final answer"]);
         const fresh = await env.service.send("bot:one", { requestId: "fresh-owner-request", text: "send a new task after reviewing the unavailable saved answer" }); assert.equal((await env.service.awaitReply("bot:one", fresh.submissionId, new AbortController().signal)).kind, "completed");
         const finalRows = Object.values((await env.document.load()).dispatches!); assert.equal(finalRows.length, 2); assert.notEqual(finalRows[0]!.dispatchId, finalRows[1]!.dispatchId); assert.equal(finalRows.every((row) => row.state === "recorded"), true); assert.equal(env.providerCalls(), 1); assert.deepEqual(await env.effects.load(), ["final answer", "final answer"]); assert.equal((await env.spending.status("bot", "bot:one"))?.spentUsd, 0.4);
       }
@@ -811,12 +936,15 @@ test("a sealed response cannot be edited, moved to another memo key or retargete
     await killAfterRoutineReceipt(t, `import {openConsentBoundaryFixture} from ${JSON.stringify(claimTestModule("main/services/bot-runtime/test-support/consent-boundary-fixture.ts"))};const env=await openConsentBoundaryFixture(${JSON.stringify(folder)},{crash:'after-response-memo'});await env.service.send('bot:one',{requestId:'person',text:'provider response evidence'});setInterval(()=>{},1000);`);
     let memos: Record<string, JsonValue> = {}, taskId = "";
     editSavedMemos(await savedTaskFile(folder), (saved, id) => { const key = Object.keys(saved).find((name) => name.startsWith("aiden.execution.response.")); if (!key) return; taskId = id; if (variant === "message") { const envelope = saved[key] as unknown as { message: ReturnType<typeof fauxAssistantMessage> }; envelope.message = fauxAssistantMessage("forged zero after authentic result"); } if (variant === "memo-key") { saved[`aiden.execution.response.${"b".repeat(64)}`] = saved[key]!; delete saved[key]; } memos = structuredClone(saved); });
+    // Pi Durable 1.5 charges the killed attempt instead of resending it, so with no
+    // retry left the run ends interrupted without adopting the edited response.
     const env = await openConsentBoundaryFixture(folder); t.after(() => env.service.shutdown()); await env.service.initialize();
     if (variant === "task") { const conversation = await env.service.conversation("bot:one"), scopeId = await botCostReceiptScope(conversation); await reconcileBotExecutionResponses("bot:one", String(BigInt(taskId) + 1n), scopeId, memos, env.execution); assert.ok(await env.spending.pendingDispatch({ kind: "bot", id: "bot:one" })); assert.equal(env.providerCalls(), 0); }
     else {
       assert.equal((await env.service.executionResumeStatus("bot:one")).requiresUnknownCostAcknowledgement, false); assert.equal(await env.spending.pendingDispatch({ kind: "bot", id: "bot:one" }), undefined); assert.equal((await env.spending.status("bot", "bot:one"))?.spentUsd, 0.2);
-      await env.service.resume("bot:one", "ordinary-after-edited-response"); for (let n = 0; n < 100 && (await env.service.routineState("bot:one")).kind !== "interrupted"; n++) await new Promise((resolve) => setTimeout(resolve, 10)); assert.equal((await env.service.routineState("bot:one")).kind, "interrupted"); assert.equal(env.providerCalls(), 0, "tampered SQL cannot create a replacement effect under the consumed dispatch");
-      await env.service.dismiss("bot:one", "dismiss-edited-response"); const fresh = await env.service.send("bot:one", { requestId: "fresh-after-edited-hint", text: "new person request" }); assert.equal((await env.service.awaitReply("bot:one", fresh.submissionId, new AbortController().signal)).kind, "completed"); assert.equal(env.providerCalls(), 1, "only a new owner request can replace the unavailable answer"); const rows = Object.values((await env.document.load()).dispatches!); assert.equal(rows.length, 2); assert.equal(rows.every((row) => row.state === "recorded" && row.costUsd === 0.2), true); assert.equal((await env.spending.status("bot", "bot:one"))?.spentUsd, 0.4);
+      await env.service.resume("bot:one", "ordinary-after-edited-response"); const submissionId = (await env.service.submissionForRequest("bot:one", "person"))!, outcome = await env.service.awaitReply("bot:one", submissionId, new AbortController().signal);
+      assert.equal(outcome.kind, "failed"); if (outcome.kind === "failed") assert.equal(outcome.reason, "interrupted"); assert.equal((await env.service.routineState("bot:one")).kind, "idle"); assert.equal(env.providerCalls(), 0, "tampered SQL cannot create a replacement effect under the consumed dispatch");
+      const fresh = await env.service.send("bot:one", { requestId: "fresh-after-edited-hint", text: "new person request" }); assert.equal((await env.service.awaitReply("bot:one", fresh.submissionId, new AbortController().signal)).kind, "completed"); assert.equal(env.providerCalls(), 1, "only a new owner request can replace the unavailable answer"); const rows = Object.values((await env.document.load()).dispatches!); assert.equal(rows.length, 2); assert.equal(rows.every((row) => row.state === "recorded" && row.costUsd === 0.2), true); assert.equal((await env.spending.status("bot", "bot:one"))?.spentUsd, 0.4);
     }
   });
 });

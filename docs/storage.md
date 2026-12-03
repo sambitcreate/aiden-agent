@@ -10,13 +10,13 @@ The scan measures every top-level entry of Aiden's device-local user-data profil
 
 | Category | Contains | Action on its row |
 | --- | --- | --- |
-| Chats | `chats/` (transcripts and their `images/`), `pi-compaction-sessions/`, `pi-runtime-effects.json`, `subagent-runs/` and `subagent-runs-v2/`, `tool-output-spills.json`, `display-image-artifacts.json`, `generative-ui-artifacts.json`, `chat-pull-requests/`, `chat-folders/`, `follow-through/`, `interrupted-waits.json`, `chat-triage.json`, `chat-read-markers.json`, `first-message-worktrees.json`, `bots/`, `memory/`. | None; each chat is deleted from its own row in Largest chats. |
+| Chats | `chats/` (transcripts and their `images/`), `pi-compaction-sessions/`, `pi-runtime-effects.json`, `subagent-runs/` and `subagent-runs-v2/` (including `subagent-runs-v2/transcripts/`, each helper's saved conversation), `tool-output-spills.json`, `display-image-artifacts.json`, `generative-ui-artifacts.json`, `chat-pull-requests/`, `chat-folders/`, `follow-through/`, `interrupted-waits.json`, `chat-triage.json`, `chat-read-markers.json`, `first-message-worktrees.json`, `bots/`, `memory/`. | None; each chat is deleted from its own row in Largest chats. |
 | Logs and diagnostics | `logs/`, `Crashpad/`, `terminal-history/`. | **Clear…** |
 | Artifacts and images | `workspace-artifacts/`, `create-images/`, `studio-assets/`, `design-projects/`. | None. |
 | Browser data | `Partitions/` (the built-in browser's and Bots' browser profiles), `browser/` (recordings), and the app's own Chromium caches (`Cache/`, `Code Cache/`, `GPUCache/`). | **Clear cache…** |
 | Voice and helper models | `voice-models/`, `parakeet-models/`, `form-fill-model/`. | **Manage ›** opens Settings → Voice. |
 | Bot computers | `bot-computers/`. | **Manage ›** opens Settings → Bot computers. |
-| Saved work from removed worktrees | `worktree-snapshots/`. | None. |
+| Removed worktree snapshots | `worktree-snapshots/` (local deletion-time manifests and provisioned-file blobs, paired with Git `refs/aiden/snapshots/<id>`, kept on disk for manual recovery only; no in-app restore or automatic expiry). | None. |
 | Other app data | Everything else: settings, paired devices, agent runtimes, and Chromium's other top-level files. | None. |
 | Worktrees | `worktrees/`, the managed checkouts Aiden creates per branch. | **Review…** |
 
@@ -57,7 +57,7 @@ A worktree is kept when:
 
 A chat is kept when:
 
-- another Aiden surface owns it, such as a Bot's conversation or a Design project (`owned`);
+- another Aiden surface owns it, such as a Bot's conversation or a legacy feature-owned chat (`owned`);
 - it is generating or waiting (`active`);
 - it is pinned in the Inbox (`pinned`). An unreadable Inbox store keeps every chat.
 
@@ -95,6 +95,10 @@ Every action drops the cache and starts a new scan, so the page shows the result
 | `storage:changed` | Notification: `{ kind: "scan-started" \| "scan-finished" }`. |
 
 Every handler requires the active renderer document. `parseStorageCleanupRequest` rejects an unknown action, an inactivity window outside `STORAGE_INACTIVE_DAYS`, any id that is not a non-empty bounded string, and a chat delete that does not name exactly one chat.
+
+## SQLite maintenance
+
+New Aiden-owned SQLite stores (workspace Memory, durable-job ledger, studio asset metadata, image run history, and Pi Durable Bot sessions — including the standalone CLI's workspace Memory) use incremental auto-vacuum configured before their first tables are created. Opening a store reclaims at most 128 unused pages; Memory, durable jobs, studio assets, and image run history also reclaim up to 128 pages on close, while Bot sessions run their next pass when reopening after an idle close. Existing databases created without auto-vacuum keep their mode and reuse freed pages internally without startup rewrites.
 
 ## Mobile
 

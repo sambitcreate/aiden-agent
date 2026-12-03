@@ -32,12 +32,15 @@ import { SkillInvocationError, type SkillCatalogEntry } from "../../renderer/sha
 import type { PreparedSkillInvocation } from "./skill-invocation-turn.js";
 import { ChatForkError, ForkSummaryStateError } from "./chat-fork-error.js";
 import { createChatForkService, type ChatForkRequest } from "./chat-fork-service.js";
+import { createChatImageStore, imageSha256 } from "./chat-image-store.js";
 import { createChatStore } from "./chat-store-core.js";
 import type { RegisteredSkill } from "./skill-registry.js";
 import type { VisualViewerAppearance, VisualViewerSource } from "./visual-viewer-document.js";
 import { HostRunRegistry } from "./host-run-registry.js";
+import { chatTurnAudienceFor, chatTurnToolRefusal, type ChatTurnAudienceOptions } from "./chat-turn-tool-policy.js";
 import { ChatTriageStore } from "./chat-triage.js";
-import { workspaceFolderRemoteRefusal } from "./workspace-folder-presence.js";
+import type { ChatStartedByV1 } from "../../renderer/shared/chat-started-by.js";
+import { workspaceFolderMissing, workspaceFolderRemoteRefusal } from "./workspace-folder-presence.js";
 
 const ONE_PIXEL_PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL2aQAAAABJRU5ErkJggg==";
@@ -72,14 +75,22 @@ function fixture(
     botTurnAuthorityPreflight?: AidenRemoteBotTurnAuthorityPreflight;
     botPaused?: (botId: string) => Promise<boolean>;
     spendingRefusal?: (chat: { id: string; botId?: string }) => Promise<string | undefined>;
-    workspaceFolderRefusal?: (workspaceId: string) => Promise<string | undefined>;
+    workspaceFolderRefusal?: ConstructorParameters<typeof AidenRemoteChatService>[0]["workspaceFolderRefusal"];
+    deviceSupportsContinueInNewChat?: (deviceId: string) => Promise<boolean>;
+    deviceSupportsAgentSlider?: (deviceId: string) => Promise<boolean>;
+    hostHasAgentSlider?: () => Promise<boolean>;
+    /** The levels the resolved model offers; low and high by default. */
+    modelThinkingLevels?: (modelId: string) => string[];
     noWorkspace?: ConstructorParameters<typeof AidenRemoteChatService>[0]["noWorkspace"];
     isFolderWorkspace?: ConstructorParameters<typeof AidenRemoteChatService>[0]["isFolderWorkspace"];
     deviceIsPeer?: ConstructorParameters<typeof AidenRemoteChatService>[0]["deviceIsPeer"];
+    deviceReportsAnalytics?: ConstructorParameters<typeof AidenRemoteChatService>[0]["deviceReportsAnalytics"];
     modelSupportsImages?: () => boolean;
     imageArtifactRecoveryPending?: boolean;
     imageArtifactRecoveryUnavailable?: boolean;
     deviceSupportsQuestionPrompts?: (deviceId: string) => Promise<boolean>;
+    deviceIsOutsideApp?: (deviceId: string) => Promise<boolean>;
+    botOfChat?: (chatId: string) => Promise<string | undefined>;
     deviceSupportsSkillInvocation?: (deviceId: string) => Promise<boolean>;
     skillCatalog?: (workspaceId: string) => Promise<readonly SkillCatalogEntry[]>;
     botSkillCatalog?: (
@@ -104,11 +115,13 @@ function fixture(
 ) {
   let current: Chat | null = structuredClone(initial);
   let creates = 0;
+  const createOptions: Array<{ reportAnalytics?: boolean; startedBy?: ChatStartedByV1 } | undefined> = [];
   let appends = 0;
   let notifications = 0;
   let begins = 0;
   let starts = 0;
   let lastGenerationOptions: Record<string, unknown> | null = null;
+  let lastAppendMeta: Record<string, unknown> | null = null;
   let lastParams: Record<string, unknown> | null = null;
   const preparedInvocations: PreparedSkillInvocation[] = [];
   let botArchived = fixtureOptions.botArchived === true;
@@ -142,8 +155,9 @@ function fixture(
           reconciliation: null,
         };
       },
-      create: async (input) => {
+      create: async (input, _owner, options) => {
         creates += 1;
+        createOptions.push(options);
         current = chat({
           id: `chat-${creates + 1}`,
           workspaceId: input.workspaceId,
@@ -177,6 +191,7 @@ function fixture(
       ...(fixtureOptions.readImage ? { readImage: fixtureOptions.readImage } : {}),
       get: async () => current ? structuredClone(current) : null,
       appendMessage: async (_id, message, meta) => {
+        lastAppendMeta = { ...meta } as Record<string, unknown>;
         if (!current || !meta?.isCurrent?.()) throw new Error("stale");
         appends += 1;
         const stored: ChatMessage = {
@@ -186,10 +201,16 @@ function fixture(
           createdAt: 3_000,
           ...(message.attachments ? { attachments: structuredClone(message.attachments) } : {}),
           ...(message.skill ? { skill: structuredClone(message.skill) } : {}),
+          ...(message.fromLeadChat ? { fromLeadChat: message.fromLeadChat } : {}),
         };
         current.messages.push(stored);
         current.providerId = meta.providerId;
         current.model = meta.model;
+        // As the chat store does: the level is saved in this same write, and null clears it.
+        if (meta.thinkingLevel !== undefined && !current.botId) {
+          if (meta.thinkingLevel) current.thinkingLevel = meta.thinkingLevel;
+          else delete current.thinkingLevel;
+        }
         current.updatedAt += 1;
         return structuredClone(current);
       },
@@ -269,7 +290,7 @@ function fixture(
         return {
         providerId: providerId ?? "provider-1",
         modelId: modelId ?? "model-1",
-        thinkingLevels: ["low", "high"],
+        thinkingLevels: fixtureOptions.modelThinkingLevels?.(modelId ?? "model-1") ?? ["low", "high"],
         supportsImages: fixtureOptions.modelSupportsImages?.() ?? true,
         };
       },
@@ -301,15 +322,25 @@ function fixture(
     ...(fixtureOptions.noWorkspace ? { noWorkspace: fixtureOptions.noWorkspace } : {}),
     ...(fixtureOptions.isFolderWorkspace ? { isFolderWorkspace: fixtureOptions.isFolderWorkspace } : {}),
     ...(fixtureOptions.deviceIsPeer ? { deviceIsPeer: fixtureOptions.deviceIsPeer } : {}),
+    ...(fixtureOptions.deviceReportsAnalytics ? { deviceReportsAnalytics: fixtureOptions.deviceReportsAnalytics } : {}),
     ...(fixtureOptions.workspaceFolderRefusal
       ? { workspaceFolderRefusal: fixtureOptions.workspaceFolderRefusal }
       : {}),
+    ...(fixtureOptions.deviceSupportsContinueInNewChat
+      ? { deviceSupportsContinueInNewChat: fixtureOptions.deviceSupportsContinueInNewChat }
+      : {}),
+    ...(fixtureOptions.deviceSupportsAgentSlider
+      ? { deviceSupportsAgentSlider: fixtureOptions.deviceSupportsAgentSlider }
+      : {}),
+    ...(fixtureOptions.hostHasAgentSlider ? { hostHasAgentSlider: fixtureOptions.hostHasAgentSlider } : {}),
     ...(fixtureOptions.attachments ? { attachments: fixtureOptions.attachments } : {}),
     ...(fixtureOptions.isTitlePending ? { isTitlePending: fixtureOptions.isTitlePending } : {}),
     notifyChanged: () => { notifications += 1; },
     ...(fixtureOptions.deviceSupportsQuestionPrompts
       ? { deviceSupportsQuestionPrompts: fixtureOptions.deviceSupportsQuestionPrompts }
       : {}),
+    ...(fixtureOptions.deviceIsOutsideApp ? { deviceIsOutsideApp: fixtureOptions.deviceIsOutsideApp } : {}),
+    ...(fixtureOptions.botOfChat ? { botOfChat: fixtureOptions.botOfChat } : {}),
     ...(fixtureOptions.deviceSupportsSkillInvocation
       ? { deviceSupportsSkillInvocation: fixtureOptions.deviceSupportsSkillInvocation }
       : {}),
@@ -330,12 +361,14 @@ function fixture(
     service,
     streams,
     creates: () => creates,
+    createOptions: () => createOptions,
     appends: () => appends,
     notifications: () => notifications,
     begins: () => begins,
     starts: () => starts,
     lastGenerationOptions: () => lastGenerationOptions,
     lastParams: () => lastParams,
+    lastAppendMeta: () => lastAppendMeta,
     preparedInvocations: () => [...preparedInvocations],
     current: () => current ? structuredClone(current) : null,
     setBotArchived: (value: boolean) => { botArchived = value; },
@@ -948,6 +981,7 @@ test("ordinary workspace moves always reject Bot chats and preserve managed-home
 
 test("New worktree moves an empty chat into the worktree made for it, once per chat, and leaves a chat with messages alone", async () => {
   const made: string[] = [];
+  const discarded: string[] = [];
   let failure: Error | undefined;
   const newWorktrees = {
     create: async (deviceId: string, sourceWorkspaceId: string, text: string, chatId: string) => {
@@ -955,6 +989,7 @@ test("New worktree moves an empty chat into the worktree made for it, once per c
       made.push(`${deviceId}:${sourceWorkspaceId}:${text}:${chatId}`);
       return { workspaceId: "workspace-worktree", branch: "aiden/fix-the-login-bug" };
     },
+    discard: async (workspaceId: string) => void discarded.push(workspaceId),
     // Only the worktree made for this chat counts as its finished setup.
     worktreeBranch: async (chatId: string, workspaceId: string) =>
       workspaceId === "workspace-worktree" && made.some((entry) => entry.endsWith(`:${chatId}`))
@@ -994,6 +1029,7 @@ test("New worktree moves an empty chat into the worktree made for it, once per c
   const late = await app.service.moveToNewWorktree("device-1", "chat-1", revision, "new-worktree-0006", { text: "Fix the login bug on Safari" });
   assert.deepEqual(late, moved, "an empty chat already in a worktree answers with it");
   assert.equal(made.length, 1, "and nothing more is made");
+  assert.deepEqual(discarded, [], "a worktree the chat moved into stays");
 
   const busy = fixture(chat({ messages: [{ id: "user-1", role: "user", content: "Hello", createdAt: 1_000 }] }), { newWorktrees });
   // The phone read the chat while it was empty; another device then sent the
@@ -1032,6 +1068,7 @@ test("New worktree moves an empty chat into the worktree made for it, once per c
   release();
   await assert.rejects(pending, (error: unknown) => (error as { code?: string }).code === "revision_conflict");
   assert.equal(racing.current()?.workspaceId, "workspace-2");
+  assert.deepEqual(discarded, ["workspace-worktree"], "the worktree made for nothing is removed again");
 
   // Moved by someone else into a worktree this chat never made: a stale
   // request is refused rather than answered with that worktree.
@@ -1044,6 +1081,32 @@ test("New worktree moves an empty chat into the worktree made for it, once per c
     (error: unknown) => (error as { code?: string }).code === "revision_conflict",
   );
   assert.equal(made.length, 0);
+});
+
+test("a worktree made for a chat that then can't move into it is removed again, and a failed removal still answers", async () => {
+  for (const discardFails of [false, true]) {
+    const discarded: string[] = [];
+    let app!: ReturnType<typeof fixture>;
+    app = fixture(chat({ messages: [] }), {
+      newWorktrees: {
+        // The chat is deleted on another device while its worktree is being made.
+        create: async () => {
+          await app.service.remove("chat-1", projectAidenRemoteChat(app.current()!).revision);
+          return { workspaceId: "workspace-worktree", branch: "aiden/fix" };
+        },
+        worktreeBranch: async () => undefined,
+        discard: async (workspaceId: string) => {
+          discarded.push(workspaceId);
+          if (discardFails) throw new Error("This managed worktree contains ignored files Aiden did not provision.");
+        },
+      },
+    });
+    await assert.rejects(
+      app.service.moveToNewWorktree("device-1", "chat-1", projectAidenRemoteChat(app.current()!).revision, "new-worktree-0010", { text: "Fix" }),
+      (error: unknown) => (error as { code?: string }).code === "operation_in_progress" && !(error as Error).message.includes("ignored files"),
+    );
+    assert.deepEqual(discarded, ["workspace-worktree"], `discard fails: ${discardFails}`);
+  }
 });
 
 test("ordinary chat deletion cannot remove a Bot's persistent chat", async () => {
@@ -1467,6 +1530,46 @@ test("visual documents read a stored picture back from its file", async () => {
   assert.deepEqual(ui.kind === "ui" && ui.attachments, [{ id: "photo-1", mimeType: "image/png", data: ONE_PIXEL_PNG }]);
 });
 
+test("visual documents open a visual from a later message, past messages that cannot project it", async () => {
+  const stored = visualsMessage();
+  const storedUi = stored.uiVisuals![0]!;
+  const recorder = viewerRecorder({ "html-1": "<p>Weekly</p>", "html-2": "<p>Later</p>" });
+  const { service } = fixture(chat({
+    messages: [
+      // A user message never projects visuals, whatever it carries.
+      { id: "user-1", role: "user", content: "Draw it", createdAt: 500, uiVisuals: [{ ...storedUi, title: "From the user" }] },
+      // An earlier reply whose copy of the visual is damaged is passed over.
+      visualsMessage({
+        id: "assistant-damaged",
+        htmlArtifacts: [{ mediaId: "html-2" } as NonNullable<ChatMessage["htmlArtifacts"]>[number]],
+        uiVisuals: [{ ...storedUi, tree: undefined } as unknown as NonNullable<ChatMessage["uiVisuals"]>[number]],
+      }),
+      { id: "assistant-plain", role: "assistant", content: "Thinking.", createdAt: 1_500 },
+      visualsMessage({
+        id: "assistant-later",
+        htmlArtifacts: [...stored.htmlArtifacts!, { mediaId: "html-2", title: "Later total" } as NonNullable<ChatMessage["htmlArtifacts"]>[number]],
+        uiVisuals: [{ ...storedUi, title: "Later plan" }],
+      }),
+    ],
+  }), { visualViewer: recorder.viewer });
+  const light = { scheme: "light" as const, preset: "aiden" as const };
+
+  assert.equal(await service.visualDocument("chat-1", "ui-1", light), "<!DOCTYPE html><title>Later plan</title>");
+  assert.equal(await service.visualDocument("chat-1", "html-2", light), "<!DOCTYPE html><title>Later total</title>");
+  assert.deepEqual(recorder.htmlReads, [["chat-1", "html-2"]]);
+});
+
+test("visual documents only open the visuals a message's capped projection lists", async () => {
+  const artifacts = Array.from({ length: 41 }, (_, index) => ({ mediaId: `html-${index + 1}`, title: `Chart ${index + 1}` }) as NonNullable<ChatMessage["htmlArtifacts"]>[number]);
+  const recorder = viewerRecorder(Object.fromEntries(artifacts.map((artifact) => [artifact.mediaId, "<p>x</p>"])));
+  const { service } = fixture(chat({
+    messages: [visualsMessage({ htmlArtifacts: artifacts, htmlArtifactPlacements: [], uiVisuals: [], visualSnapshots: [] })],
+  }), { visualViewer: recorder.viewer });
+  const light = { scheme: "light" as const, preset: "aiden" as const };
+  assert.equal(await service.visualDocument("chat-1", "html-40", light), "<!DOCTYPE html><title>Chart 40</title>");
+  await assert.rejects(service.visualDocument("chat-1", "html-41", light), hasCode("not_found", 404));
+});
+
 test("visual documents refuse visuals the chat does not project and hosts without a viewer", async () => {
   const recorder = viewerRecorder({});
   const { service } = fixture(chat({ messages: [visualsMessage()] }), { visualViewer: recorder.viewer });
@@ -1732,6 +1835,87 @@ test("remote turn atomically appends once, owns its stream, and replays the acce
     () => app.streams.status("device-2", first.streamId),
     (error: unknown) => (error as { code?: string }).code === "not_found",
   );
+});
+
+test("a slider phone's turn saves the level that runs as the chat's own only when it asks, names its model, and the host keeps a slider", async () => {
+  const sliderPhone = async (deviceId: string) => deviceId === "slider-phone";
+  const app = fixture(chat({ thinkingLevel: "low" }), {
+    deviceSupportsAgentSlider: sliderPhone,
+    hostHasAgentSlider: async () => true,
+    modelThinkingLevels: (modelId) => modelId === "plain-model" ? [] : ["low", "high"],
+  });
+  assert.equal(app.service.supportsAgentSlider, true);
+  assert.equal((await app.service.get("chat-1")).thinkingLevel, "low", "the chat's own level is projected");
+  let keys = 0;
+  const send = (deviceId: string, body: Record<string, unknown>) =>
+    app.service.startTurn(deviceId, "chat-1", `turn-start-key-slider-${String(keys += 1).padStart(2, "0")}`, {
+      text: "Hello", ...body,
+    } as Parameters<typeof app.service.startTurn>[3]);
+
+  await send("older-phone", { providerId: "provider-1", modelId: "model-1", thinkingLevel: "high", saveSelection: true });
+  assert.equal(app.current()?.thinkingLevel, "low", "a phone without the slider never changes the chat's level");
+  // A phone without the slider is still refused a level the model does not offer, before anything is written.
+  const appendsBefore = app.appends();
+  await assert.rejects(
+    send("older-phone", { providerId: "provider-1", modelId: "model-1", thinkingLevel: "xhigh" }),
+    /That thinking level is unavailable/u,
+  );
+  assert.equal(app.appends(), appendsBefore);
+
+  // Without saveSelection, or without naming the model, the level runs for this turn only.
+  await send("slider-phone", { providerId: "provider-1", modelId: "model-1", thinkingLevel: "high" });
+  assert.equal(app.lastParams()?.thinkingLevel, "high");
+  assert.equal(app.current()?.thinkingLevel, "low");
+  await send("slider-phone", { thinkingLevel: "high", saveSelection: true });
+  assert.equal(app.current()?.thinkingLevel, "low", "a turn that names no model is not a stop");
+  await send("slider-phone", {});
+  assert.equal(app.current()?.thinkingLevel, "low", "a bare turn never clears the chat's level");
+
+  await send("slider-phone", { text: "Think harder", providerId: "provider-1", modelId: "model-1", thinkingLevel: "high", saveSelection: true });
+  const projected = await app.service.get("chat-1");
+  assert.equal(projected.thinkingLevel, "high");
+  assert.equal(projected.messages[projected.messages.length - 2]?.text, "Think harder", "the level arrived with the message it was sent with");
+
+  // A level the desktop saved unfitted runs, and is saved, at the level the model offers instead of failing the send.
+  await send("slider-phone", { providerId: "provider-1", modelId: "model-1", thinkingLevel: "xhigh", saveSelection: true });
+  assert.equal(app.lastParams()?.thinkingLevel, "high");
+  assert.equal(app.current()?.thinkingLevel, "high");
+
+  // A model with no levels runs with none and saves none.
+  await send("slider-phone", { providerId: "provider-1", modelId: "plain-model", thinkingLevel: "high", saveSelection: true });
+  assert.equal(app.lastParams()?.thinkingLevel, undefined);
+  assert.equal("thinkingLevel" in (await app.service.get("chat-1")), false);
+
+  // A chosen stop without a level clears the chat's own, so the model's saved level applies again.
+  await send("slider-phone", { providerId: "provider-1", modelId: "model-1", thinkingLevel: "high", saveSelection: true });
+  await send("slider-phone", { providerId: "provider-1", modelId: "model-1", saveSelection: true });
+  assert.equal("thinkingLevel" in (await app.service.get("chat-1")), false);
+
+  await assert.rejects(send("slider-phone", { saveSelection: "yes" }), /bounded text/u);
+
+  // No readable slider on the host (or no answer), or a Bot chat: the level is never saved.
+  for (const hostHasAgentSlider of [async () => false, undefined]) {
+    const noSlider = fixture(chat({ thinkingLevel: "low" }), {
+      deviceSupportsAgentSlider: sliderPhone,
+      ...(hostHasAgentSlider ? { hostHasAgentSlider } : {}),
+    });
+    await noSlider.service.startTurn("slider-phone", "chat-1", "turn-start-key-no-slider", {
+      text: "Hello", providerId: "provider-1", modelId: "model-1", thinkingLevel: "high", saveSelection: true,
+    } as Parameters<typeof app.service.startTurn>[3]);
+    assert.equal(noSlider.current()?.thinkingLevel, "low");
+    assert.equal(noSlider.lastAppendMeta()?.thinkingLevel, undefined);
+  }
+  const bot = fixture(chat({ botId: "bot-1", providerId: "provider-1", model: "model-1" }), {
+    deviceSupportsAgentSlider: sliderPhone,
+    hostHasAgentSlider: async () => true,
+  });
+  await bot.service.startTurn("slider-phone", "chat-1", "turn-start-key-bot-slider", {
+    text: "Hello", providerId: "provider-1", modelId: "model-1", thinkingLevel: "high", saveSelection: true,
+  } as Parameters<typeof app.service.startTurn>[3]);
+  assert.equal(bot.lastAppendMeta()?.thinkingLevel, undefined, "a Bot chat keeps its own level");
+
+  const unwired = fixture(chat({ thinkingLevel: "low" }));
+  assert.equal(unwired.service.supportsAgentSlider, false);
 });
 
 test("a remote turn brings a snoozed chat back once, keeps Done, and writes nothing for an unsnoozed chat", async (t) => {
@@ -2444,7 +2628,14 @@ test("a remote turn draws visuals by the Mac's Appearance setting and knows they
   assert.equal(unreadable.lastParams()?.inlineVisuals, undefined);
 });
 
-test("question tool is exposed only to devices granted the question capability", async () => {
+test("a device without question prompts keeps the question tool declared and has its call refused", async () => {
+  // What the client refuses for a turn started with these options.
+  const questionRefusal = (options: Record<string, unknown> | null) =>
+    chatTurnToolRefusal(
+      { usageSource: "chat", bot: false, assistant: false, harnessProvider: false },
+      chatTurnAudienceFor((options ?? {}) as ChatTurnAudienceOptions, {}),
+    )("ask_user_question");
+
   const supported = fixture(chat(), {
     deviceSupportsQuestionPrompts: async (deviceId) => deviceId === "device-1",
   });
@@ -2452,11 +2643,8 @@ test("question tool is exposed only to devices granted the question capability",
     text: "help me choose",
   });
   const supportedOptions = supported.lastGenerationOptions();
-  assert.equal(
-    supportedOptions?.excludeToolNames,
-    undefined,
-    "capable devices must keep ask_user_question available",
-  );
+  assert.equal(supportedOptions?.excludeToolNames, undefined);
+  assert.equal(questionRefusal(supportedOptions), undefined, "capable devices can answer ask_user_question");
 
   const unsupported = fixture(chat(), {
     deviceSupportsQuestionPrompts: async () => false,
@@ -2464,20 +2652,31 @@ test("question tool is exposed only to devices granted the question capability",
   await unsupported.service.startTurn("device-1", "chat-1", "question-turn-002", {
     text: "help me choose",
   });
-  const excluded = unsupported.lastGenerationOptions()?.excludeToolNames;
-  assert.ok(excluded instanceof Set);
-  assert.ok((excluded as Set<string>).has("ask_user_question"));
+  const unsupportedOptions = unsupported.lastGenerationOptions();
+  assert.equal(unsupportedOptions?.excludeToolNames, undefined, "the chat's tool list stays the same");
+  assert.match(questionRefusal(unsupportedOptions) ?? "", /^ask_user_question is not available in this turn: .*question prompts/u);
 
   const missingGate = fixture(chat());
   await missingGate.service.startTurn("device-1", "chat-1", "question-turn-003", {
     text: "help me choose",
   });
-  const missingExcluded = missingGate.lastGenerationOptions()?.excludeToolNames;
-  assert.ok(missingExcluded instanceof Set);
-  assert.ok(
-    (missingExcluded as Set<string>).has("ask_user_question"),
-    "without a host capability lookup the question tool must stay excluded",
+  assert.match(
+    questionRefusal(missingGate.lastGenerationOptions()) ?? "",
+    /not available in this turn/u,
+    "without a host capability lookup the question call must be refused",
   );
+});
+
+test("an outside MCP app's turns are never offered child_chats; a phone's are", async () => {
+  const apps = new Set(["mcp-app-1"]);
+  const remote = fixture(chat(), { deviceIsOutsideApp: async (deviceId) => apps.has(deviceId) });
+  await remote.service.startTurn("mcp-app-1", "chat-1", "outside-app-turn-001", { text: "start some chats" });
+  assert.equal(remote.lastGenerationOptions()?.excludeToolNames instanceof Set, true);
+  assert.equal((remote.lastGenerationOptions()?.excludeToolNames as Set<string>).has("child_chats"), true);
+
+  const phone = fixture(chat(), { deviceIsOutsideApp: async (deviceId) => apps.has(deviceId) });
+  await phone.service.startTurn("device-1", "chat-1", "phone-turn-00001", { text: "start some chats" });
+  assert.equal(phone.lastGenerationOptions()?.excludeToolNames, undefined);
 });
 
 test("chat skill catalog revalidates the workspace projection and narrows Bot chats", async () => {
@@ -2527,6 +2726,16 @@ test("chat skill catalog revalidates the workspace projection and narrows Bot ch
 
 test("chat skill catalog fails closed without a wired registry", async () => {
   const app = fixture(chat());
+  // The catalog method always exists, so hosts ask whether skills are wired.
+  assert.equal(app.service.supportsSkills, false);
+  const catalogOnly = fixture(chat(), { skillCatalog: async () => [] });
+  assert.equal(catalogOnly.service.supportsSkills, false, "listing without running would offer skills a turn refuses");
+  const wired = fixture(chat(), {
+    skillCatalog: async () => [],
+    deviceSupportsSkillInvocation: async () => true,
+    resolveSkillInvocation: async () => { throw new Error("not reached"); },
+  });
+  assert.equal(wired.service.supportsSkills, true);
   await assert.rejects(
     app.service.chatSkillCatalog("device-1", "chat-1"),
     (error: unknown) =>
@@ -3239,6 +3448,182 @@ test("a fork too large to send from a paired device is refused without creating 
   assert.equal((await store.list()).length, 1);
 });
 
+/**
+ * A chat in workspace-1 whose folder can be moved away, a second workspace
+ * with its folder in place, the real chat store and the real fork service.
+ */
+async function continueFixture(
+  t: { after: (fn: () => unknown) => void },
+  options: { capable?: (deviceId: string) => boolean; continueWired?: boolean; botId?: string; replied?: boolean } = {},
+) {
+  const root = await mkdtemp(join(tmpdir(), "aiden-remote-continue-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const folders: Record<string, string> = { "workspace-1": join(root, "project"), "workspace-2": join(root, "other") };
+  await mkdir(folders["workspace-1"]!);
+  await mkdir(folders["workspace-2"]!);
+  const workspace = (id: string) => (folders[id] ? { name: id, folderPath: folders[id]!, permission: "ask" as const } : undefined);
+  await mkdir(join(root, "chats"));
+  const store = createChatStore(async () => join(root, "chats"));
+  const created = await store.create({ title: "Parser", workspaceId: "workspace-1", ...(options.botId ? { botId: options.botId } : {}) });
+  let source = await store.appendMessage(created.id, { role: "user", content: "Why does it fail?" });
+  if (options.replied !== false) {
+    await store.appendMessage(created.id, { role: "assistant", content: "A missing token." });
+    await store.appendMessage(created.id, { role: "user", content: "Fix it." });
+    source = await store.appendMessage(created.id, { role: "assistant", content: "Fixed." });
+  }
+  const admitted: string[] = [];
+  const app = fixture(source, {
+    ...(options.botId ? { retainedBotChatAuthorizer: () => true } : {}),
+    workspaceFolderRefusal: async (id) => {
+      const record = workspace(id);
+      return record ? workspaceFolderRemoteRefusal(record) : undefined;
+    },
+    deviceSupportsContinueInNewChat: async (deviceId) => options.capable?.(deviceId) ?? true,
+    forks: {
+      service: createChatForkService({
+        chatStore: store,
+        beginChatCopy: () => () => undefined,
+        workspaceExists: async (id) => workspace(id) !== undefined,
+        ...(options.continueWired === false
+          ? {}
+          : { workspaceFolderMissing: async (id: string) => Boolean(workspace(id) && (await workspaceFolderMissing(workspace(id)!))) }),
+      }),
+      admitWorkspace: (id) => {
+        admitted.push(id);
+        return { isAborted: () => false, release: () => undefined };
+      },
+    },
+  });
+  return { ...app, root, folders, store, source, admitted };
+}
+
+test("a phone that negotiated it hears why the folder is gone and continues the whole chat in another workspace, leaving the original as it is", async (t) => {
+  const app = await continueFixture(t);
+  await rm(app.folders["workspace-1"]!, { recursive: true });
+
+  const refusal = await app.service
+    .startTurn("device-1", app.source.id, "continue-refused-turn-0001", { text: "still there?" })
+    .then(() => undefined, (error: unknown) => error);
+  assert.ok(refusal instanceof AidenRemoteServiceError);
+  assert.equal(refusal.code, "workspace_unavailable");
+  assert.equal(refusal.status, 409);
+  assert.deepEqual(refusal.details, { reason: "folder_missing", canContinueInNewChat: true });
+  // The wire envelope a phone parses, with no path anywhere in it.
+  const wire = JSON.stringify({ error: { code: refusal.code, message: refusal.message, retryable: refusal.retryable, details: refusal.details } });
+  assert.equal(wire.includes(app.root), false, "a Remote error never carries a path");
+
+  const { revision } = await app.service.get(app.source.id);
+  const forked = await app.service.fork("device-1", app.source.id, revision, "continue-key-00000001", {
+    continueIn: { workspaceId: "workspace-2" },
+  });
+  assert.deepEqual(parseAidenRemoteChatForkResult(JSON.parse(JSON.stringify(forked))), forked);
+  assert.equal(JSON.stringify(forked).includes(app.root), false, "the new chat names no path");
+  assert.notEqual(forked.chat.id, app.source.id);
+  assert.equal(forked.chat.workspaceId, "workspace-2");
+  assert.equal(forked.prefill, undefined);
+  assert.deepEqual(forked.chat.messages.map(({ role, text }) => [role, text]), [
+    ["user", "Why does it fail?"],
+    ["assistant", "A missing token."],
+    ["user", "Fix it."],
+    ["assistant", "Fixed."],
+  ]);
+  assert.equal(forked.chat.forkedFrom?.chatId, app.source.id);
+  assert.equal(forked.chat.forkedFrom?.position, "after");
+  assert.equal(forked.chat.forkedFrom?.messageId, app.source.messages[3]!.id);
+
+  const stored = await app.store.get(forked.chat.id);
+  assert.equal(stored?.workspaceId, "workspace-2");
+  const original = await app.store.get(app.source.id);
+  assert.deepEqual(original, app.source, "the original chat is untouched");
+
+  // The same key replays the same chat rather than making another.
+  const replay = await app.service.fork("device-1", app.source.id, revision, "continue-key-00000001", {
+    continueIn: { workspaceId: "workspace-2" },
+  });
+  assert.equal(replay.chat.id, forked.chat.id);
+  assert.equal((await app.store.list()).length, 2);
+});
+
+test("an older phone hears only the missing-folder sentence, and may not continue in a new chat", async (t) => {
+  const app = await continueFixture(t, { capable: () => false });
+  await rm(app.folders["workspace-1"]!, { recursive: true });
+
+  const refusal = await app.service
+    .startTurn("device-1", app.source.id, "continue-plain-turn-00001", { text: "still there?" })
+    .then(() => undefined, (error: unknown) => error);
+  assert.ok(refusal instanceof AidenRemoteServiceError);
+  assert.equal(refusal.code, "workspace_unavailable");
+  assert.equal(refusal.details, undefined, "older iPhones refuse detail keys they do not know");
+  assert.match(refusal.message, /folder is missing on your computer/u);
+
+  const { revision } = await app.service.get(app.source.id);
+  await assert.rejects(
+    app.service.fork("device-1", app.source.id, revision, "continue-key-00000002", { continueIn: { workspaceId: "workspace-2" } }),
+    hasCode("capability_denied", 403),
+  );
+  assert.equal((await app.store.list()).length, 1, "nothing was created");
+});
+
+test("a chat with no reply yet hears it cannot be continued, and a host that cannot continue refuses the route", async (t) => {
+  const fresh = await continueFixture(t, { replied: false });
+  await rm(fresh.folders["workspace-1"]!, { recursive: true });
+  const refusal = await fresh.service
+    .startTurn("device-1", fresh.source.id, "continue-fresh-turn-00001", { text: "Hello again" })
+    .then(() => undefined, (error: unknown) => error);
+  assert.ok(refusal instanceof AidenRemoteServiceError);
+  assert.deepEqual(refusal.details, { reason: "folder_missing", canContinueInNewChat: false });
+
+  const unwired = await continueFixture(t, { continueWired: false });
+  await rm(unwired.folders["workspace-1"]!, { recursive: true });
+  const plain = await unwired.service
+    .startTurn("device-1", unwired.source.id, "continue-unwired-turn-001", { text: "still there?" })
+    .then(() => undefined, (error: unknown) => error);
+  assert.ok(plain instanceof AidenRemoteServiceError);
+  assert.deepEqual(plain.details, { reason: "folder_missing", canContinueInNewChat: false });
+  const { revision } = await unwired.service.get(unwired.source.id);
+  await assert.rejects(
+    unwired.service.fork("device-1", unwired.source.id, revision, "continue-key-00000003", { continueIn: { workspaceId: "workspace-2" } }),
+    hasCode("not_found", 404),
+  );
+});
+
+test("Continue in a new chat refuses malformed bodies, a present folder, the same or a missing workspace, and Bot chats", async (t) => {
+  const app = await continueFixture(t);
+  const { revision } = await app.service.get(app.source.id);
+  let key = 0;
+  const fork = (body: unknown) =>
+    app.service.fork("device-1", app.source.id, revision, `continue-bad-key-${String(key++).padStart(4, "0")}`, body);
+
+  for (const body of [
+    { continueIn: {} },
+    { continueIn: { workspaceId: "workspace-2", folderPath: "/tmp" } },
+    { continueIn: { workspaceId: "../workspace-2" } },
+    { continueIn: "workspace-2" },
+    { continueIn: { workspaceId: "workspace-2" }, messageId: "a1", position: "after" },
+  ]) {
+    await assert.rejects(fork(body), hasCode("invalid_request", 400), JSON.stringify(body));
+  }
+  // The folder is still there, so the chat keeps working where it is.
+  await assert.rejects(fork({ continueIn: { workspaceId: "workspace-2" } }), hasCode("invalid_request"));
+
+  await rm(app.folders["workspace-1"]!, { recursive: true });
+  await assert.rejects(fork({ continueIn: { workspaceId: "workspace-1" } }), hasCode("invalid_request"));
+  await assert.rejects(fork({ continueIn: { workspaceId: "workspace-9" } }), hasCode("not_found", 404));
+  await rm(app.folders["workspace-2"]!, { recursive: true });
+  await assert.rejects(fork({ continueIn: { workspaceId: "workspace-2" } }), (error: unknown) =>
+    hasCode("workspace_unavailable", 409)(error) && /folder is missing too/u.test((error as Error).message));
+  assert.equal((await app.store.list()).length, 1, "no refusal created a chat");
+
+  const bot = await continueFixture(t, { botId: "bot-1" });
+  await rm(bot.folders["workspace-1"]!, { recursive: true });
+  const botRevision = (await bot.service.get(bot.source.id)).revision;
+  await assert.rejects(
+    bot.service.fork("device-1", bot.source.id, botRevision, "continue-bot-key-0001", { continueIn: { workspaceId: "workspace-2" } }),
+    hasCode("not_found", 404),
+  );
+  assert.equal((await bot.store.list()).length, 1);
+});
+
 test("Remote classification refuses feature-owned chats before any payload read", async () => {
   let payloadReads = 0;
   const { service } = fixture(
@@ -3376,6 +3761,67 @@ test("a paired Mac's message is not counted as a phone's", async (t) => {
   assert.equal(sent[0]?.props?.origin, "peer");
 });
 
+test("an outside MCP app's new chat and turns send no usage data, and a phone's still do", async (t) => {
+  const sent = captureAnalyticsEvents(t);
+  const app = fixture(chat({ workspaceId: "workspace-9" }), {
+    deviceReportsAnalytics: async (deviceId) => deviceId !== "app-1",
+  });
+  await app.service.startTurn("app-1", "chat-1", "counted-turn-00000007", { text: "hello" });
+  await app.service.create("app-1", "chat-create-key-app01", { workspaceId: "workspace-1" });
+  await app.service.create("device-1", "chat-create-key-phone1", { workspaceId: "workspace-1" });
+  await analyticsSettled();
+  assert.deepEqual(sent, [], "the app's turn is not a phone's message");
+  // The chat service is told to keep only the app's create out of chat_created.
+  assert.deepEqual(app.createOptions().map((options) => options?.reportAnalytics !== false), [false, true]);
+
+  await app.service.startTurn("device-1", "chat-3", "counted-turn-00000008", { text: "hello" });
+  await analyticsSettled();
+  assert.deepEqual(sent.map(({ event, props }) => [event, (props as { origin?: unknown } | undefined)?.origin]), [["chat_message_sent", "phone"]]);
+});
+
+test("a lead chat's started chat records its lead, sends no usage data and can ask questions", async (t) => {
+  const sent = captureAnalyticsEvents(t);
+  // No device record backs the chat audience, so the dependency would say "reports".
+  const app = fixture(chat({ workspaceId: "workspace-9" }), { deviceReportsAnalytics: async () => true });
+  await app.service.create("chat:lead-1", "agent-chat:lead-1:k:0", { workspaceId: "workspace-1" });
+  const options = app.createOptions()[0];
+  assert.equal(options?.reportAnalytics, false);
+  assert.equal(options?.startedBy?.chatId, "lead-1");
+  await app.service.create("device-1", "chat-create-key-phone9", { workspaceId: "workspace-1" });
+  assert.equal(app.createOptions()[1]?.startedBy, undefined);
+
+  await app.service.startTurn("chat:lead-1", "chat-3", "agent-turn-0000000001", { text: "Run the tests" });
+  await analyticsSettled();
+  assert.deepEqual(sent, []);
+  assert.equal(app.lastGenerationOptions()?.leadChatTurn, true);
+  assert.equal(app.lastGenerationOptions()?.questionPromptsUnavailable, undefined);
+  // The desktop labels the lead's message "From “<lead>”"; a phone's message carries no such mark.
+  const lastUserMessage = () => app.current()?.messages.filter((message) => message.role === "user").pop();
+  const leadMessage = lastUserMessage();
+  assert.equal(leadMessage?.content, "Run the tests");
+  assert.equal(leadMessage?.fromLeadChat, true);
+  await app.service.startTurn("device-1", "chat-3", "agent-turn-0000000002", { text: "From the phone" });
+  const phoneMessage = lastUserMessage();
+  assert.equal(phoneMessage?.content, "From the phone");
+  assert.equal(phoneMessage?.fromLeadChat, undefined);
+});
+
+test("a chat a Bot's conversation starts records the Bot, and a lead chat's records the chat", async () => {
+  const app = fixture(chat({ workspaceId: "workspace-9" }), {
+    botOfChat: async (chatId) => (chatId === "bot-chat-1" ? "bot-cos" : undefined),
+  });
+  await app.service.create("chat:bot-chat-1", "agent-chat:bot-chat-1:k:0", { workspaceId: "workspace-1" });
+  await app.service.create("chat:lead-1", "agent-chat:lead-1:k:0000", { workspaceId: "workspace-1" });
+  await app.service.create("device-1", "chat-create-key-phone9", { workspaceId: "workspace-1" });
+  const [byBot, byChat, byPhone] = app.createOptions().map((options) => options?.startedBy);
+  assert.equal(byBot?.kind, "bot");
+  assert.equal(byBot?.kind === "bot" ? byBot.botId : undefined, "bot-cos");
+  assert.equal(byBot?.chatId, "bot-chat-1");
+  assert.equal(byChat?.kind, "chat");
+  assert.equal(byChat?.chatId, "lead-1");
+  assert.equal(byPhone, undefined);
+});
+
 test("a phone's message outside a real workspace is not counted as in one", async (t) => {
   const sent = captureAnalyticsEvents(t);
   const app = fixture(chat({ workspaceId: "assistant" }), { isFolderWorkspace: async () => false });
@@ -3418,4 +3864,152 @@ test("a phone's message to a Bot counts as a Bot message, outside any workspace"
   await app.service.startTurn("device-1", "chat-1", "counted-turn-00000005", { text: "hello" });
   await analyticsSettled();
   assert.deepEqual(sent.map(({ props }) => [props?.origin, props?.in_workspace]), [["bot", false]]);
+});
+
+test("remote chat reads and turns read zero historical image files while attachmentContent reads only the requested hash", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "aiden-remote-image-refs-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const rawImages = createChatImageStore(async () => root);
+  const readHashes: string[] = [];
+  const store = createChatStore(async () => root, undefined, {
+    images: {
+      ...rawImages,
+      read: async (sha256, size) => {
+        readHashes.push(sha256);
+        return rawImages.read(sha256, size);
+      },
+    },
+  });
+
+  // Two valid PNGs (distinct hashes) stored in chat history.
+  const png1Bytes = Buffer.from(ONE_PIXEL_PNG, "base64");
+  const png2Bytes = Buffer.concat([
+    png1Bytes.subarray(0, png1Bytes.length - 12),
+    // Valid zero-length ancillary comment chunk ("tEXt" with CRC 0x9e4449b6) before IEND:
+    Buffer.from([0x00, 0x00, 0x00, 0x00, 0x74, 0x45, 0x58, 0x74, 0x9e, 0x44, 0x49, 0xb6]),
+    png1Bytes.subarray(png1Bytes.length - 12),
+  ]);
+  const sha1 = imageSha256(png1Bytes);
+  const sha2 = imageSha256(png2Bytes);
+  assert.notEqual(sha1, sha2);
+
+  const seeded = await store.createWithFirstMessage({
+    id: "remote-seeded-chat-1",
+    workspaceId: "workspace-1",
+    providerId: "provider-1",
+    model: "model-1",
+    title: "Screenshots",
+    turnId: "turn-remote-seed-1",
+    fingerprint: "fp-remote-seed-1",
+    assertCurrent: () => undefined,
+    message: {
+      id: "msg-remote-seed-1",
+      content: "Check these two screenshots",
+      attachments: [
+        {
+          id: "att-remote-1",
+          name: "first.png",
+          mimeType: "image/png",
+          kind: "image",
+          size: png1Bytes.length,
+          data: png1Bytes.toString("base64"),
+        },
+        {
+          id: "att-remote-2",
+          name: "second.png",
+          mimeType: "image/png",
+          kind: "image",
+          size: png2Bytes.length,
+          data: png2Bytes.toString("base64"),
+        },
+      ],
+    },
+  });
+
+  const streams = new AidenRemoteStreamService({
+    now: () => 10_000,
+    cancel: () => true,
+    approve: () => true,
+  });
+  const remote = new AidenRemoteChatService({
+    application: {
+      list: async () => store.list(),
+      listRegular: async (workspaceId) => store.listRegular(workspaceId),
+      listSummaryMetadata: async () => store.listSummaryMetadata(),
+      get: async (id) => ({
+        chat: await store.getWithImageReferences(id),
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      }),
+      create: async (input) => store.create(input),
+      rename: async (id, title) => store.rename(id, title),
+      moveEmptyToWorkspace: async (id, workspaceId) => store.moveEmptyChatToWorkspace(id, workspaceId),
+      remove: async (id) => store.remove(id),
+    },
+    chatStore: {
+      get: (id) => store.getWithImageReferences(id),
+      readImage: (sha256, size) => store.readImage(sha256, size),
+      appendMessage: (id, message, meta) => store.appendMessage(id, message, meta),
+    },
+    generation: {
+      beginChatTurn: () => {
+        let active = true;
+        return {
+          isActive: () => active,
+          reserveAppendPayload: () => undefined,
+          reserveSkillPreparation: () => undefined,
+          prepareSkillInvocation: () => undefined,
+          settleAsyncWork: () => undefined,
+          onReleased: () => undefined,
+          release: () => {
+            active = false;
+          },
+        };
+      },
+      start: async (_streamId, _params, _owner, options) => {
+        options.onTurnAccepted();
+        return true;
+      },
+    },
+    streams,
+    models: {
+      resolve: async (providerId, modelId) => ({
+        providerId: providerId ?? "provider-1",
+        modelId: modelId ?? "model-1",
+        thinkingLevels: ["low", "high"],
+        supportsImages: true,
+      }),
+    },
+    bots: { get: async () => null },
+    botMutations: new BotMutationGate(),
+    botTurnAuthorityPreflight: async () => undefined,
+    deviceSupportsAgentSlider: async () => true,
+    hostHasAgentSlider: async () => true,
+    notifyChanged: () => undefined,
+  });
+
+  const projected = await remote.get(seeded.id);
+  const windowed = await remote.messagesWindow(seeded.id, { limit: 20 });
+  const turn = await remote.startTurn("device-1", seeded.id, "remote-turn-key-0001", {
+    text: "Send follow-up from phone slider",
+    providerId: "provider-1",
+    modelId: "model-1",
+    thinkingLevel: "high",
+    saveSelection: true,
+  });
+  await analyticsSettled();
+
+  assert.deepEqual(readHashes, [], "get, messagesWindow and startTurn read zero historical image files");
+  assert.equal((await store.getWithImageReferences(seeded.id))?.thinkingLevel, "high");
+  assert.equal(turn.message.text, "Send follow-up from phone slider");
+  assert.equal(windowed.messages.length, 1);
+
+  const firstProjectedId = projected.messages[0]!.attachments![0]!.id;
+  const content = await remote.attachmentContent(seeded.id, firstProjectedId);
+  assert.deepEqual(readHashes, [sha1], "attachmentContent reads only the requested attachment hash");
+  assert.equal(content.mimeType, "image/png");
+  assert.equal(content.sha256, sha1);
+  assert.deepEqual(Buffer.from(content.bytes), png1Bytes);
 });

@@ -90,6 +90,45 @@ export function browserRedactPreviewUrls<T>(value: T): T {
   )) as T;
 }
 
+/** Validate measured CSS pixels without coercing page values into dimensions. */
+export function browserMeasuredViewport(value: unknown): { width: number; height: number } | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { width, height } = value as { width?: unknown; height?: unknown };
+  // Live CSS sizes include guest zoom and need not fit responsive preset limits.
+  if (typeof width !== "number" || typeof height !== "number" ||
+      !Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+      width < 1 || height < 1) return undefined;
+  return { width, height };
+}
+
+/**
+ * Decides which fill measurement may be stored. Every emulation pass takes a
+ * token before its first await, and a later pass or `invalidate()` (such as a
+ * float transition) supersedes all earlier tokens. A measurement outlives its
+ * await, so this keeps one that lands late from overwriting the size a newer
+ * presentation reported, even when both share the same saved viewport object.
+ */
+export class BrowserFillMeasurements {
+  private latest = 0;
+  /** Start a presentation's pass; measurements from earlier passes can no longer be stored. */
+  begin(): number {
+    this.latest += 1;
+    return this.latest;
+  }
+  /** Supersede every pass in flight without starting a new one. */
+  invalidate(): void {
+    this.latest += 1;
+  }
+  /** Write `measured` into a fill `viewport` if `token` is still the latest pass. Returns whether it did. */
+  store(token: number, viewport: { mode: string; width: number; height: number }, measured: unknown): boolean {
+    const size = browserMeasuredViewport(measured);
+    if (token !== this.latest || !size || viewport.mode !== "fill") return false;
+    viewport.width = size.width;
+    viewport.height = size.height;
+    return true;
+  }
+}
+
 /** Native slot bounds include letterboxing; captures must contain only the scaled page. */
 export function browserPageCaptureBounds(
   slot: { width: number; height: number },
@@ -111,6 +150,57 @@ export function browserPageCaptureBounds(
       Math.round(viewport.mode === "responsive" ? viewport.height * scale : slot.height),
     ),
   };
+}
+
+/**
+ * Map a CSS-pixel region onto the native page bounds `capturePage` expects.
+ * A fill page's CSS pixels map to native ones through guest zoom alone, which
+ * is current when this runs. `measured` may still describe the layout from
+ * before a native resize, so fill crops only validate it. A responsive page
+ * keeps the emulated layout the device-metrics override fixed, so its scale
+ * comes from that layout.
+ */
+export function browserCropBounds(
+  region: { x: number; y: number; width: number; height: number },
+  page: { width: number; height: number },
+  mode: string,
+  zoom: number,
+  measured: unknown,
+): { x: number; y: number; width: number; height: number } {
+  const viewport = browserMeasuredViewport(measured);
+  if (!viewport || !Number.isFinite(zoom) || zoom <= 0)
+    throw new Error("The browser viewport cannot be measured safely. Try resizing the browser.");
+  const scaleX = mode === "fill" ? zoom : page.width / viewport.width;
+  const scaleY = mode === "fill" ? zoom : page.height / viewport.height;
+  const x = Math.max(0, Math.round(region.x * scaleX));
+  const y = Math.max(0, Math.round(region.y * scaleY));
+  const crop = {
+    x,
+    y,
+    width: Math.min(Math.round(region.width * scaleX), page.width - x),
+    height: Math.min(Math.round(region.height * scaleY), page.height - y),
+  };
+  if (!Object.values(crop).every(Number.isSafeInteger) || crop.width <= 0 || crop.height <= 0)
+    throw new Error("The capture region is outside the browser viewport.");
+  return crop;
+}
+
+/**
+ * The CSS size of the page area a native capture shows, for mapping CSS rects
+ * onto `capturePage` bounds. A fill page shows its native slot divided by guest
+ * zoom. That is current when this runs, while `measured` may still describe the
+ * layout from before a native resize, so for fill it is only validated. A
+ * responsive page shows the emulated layout the device-metrics override fixed.
+ */
+export function browserCaptureCssViewport(
+  page: { width: number; height: number },
+  mode: string,
+  zoom: number,
+  measured: unknown,
+): { width: number; height: number } | undefined {
+  const viewport = browserMeasuredViewport(measured);
+  if (!viewport || !Number.isFinite(zoom) || zoom <= 0) return undefined;
+  return mode === "fill" ? { width: page.width / zoom, height: page.height / zoom } : viewport;
 }
 
 /** JSON preserves lone surrogates, keeping distinct profile identities isolated. */
@@ -307,38 +397,62 @@ export function browserLocalServers(output: string): Array<{ url: string; label:
   });
 }
 
+type BrowserActionSource = "user" | "agent";
+type BrowserQueuedAction = { source: BrowserActionSource; cancelled: boolean };
+
 export class BrowserActionQueue {
   private tail: Promise<unknown> = Promise.resolve();
-  private controller?: AbortController;
+  private readonly pending = new Set<BrowserQueuedAction>();
+  private active?: { action: BrowserQueuedAction; controller: AbortController };
   get signal(): AbortSignal | undefined {
-    return this.controller?.signal;
+    return this.active?.controller.signal;
   }
+  /** Control revision: advances whenever an interruption takes control from the running action, or arrives while idle. */
   epoch = 0;
+  /** Cancels every running and queued action, whoever started it. */
   interrupt(): void {
-    this.epoch += 1;
-    this.controller?.abort(new Error("Browser action interrupted by user input or a closed tab."));
+    this.cancel(() => true);
   }
-  async run<T>(operation: (check: () => void) => Promise<T>, signal?: AbortSignal): Promise<T> {
-    const epoch = this.epoch;
+  /**
+   * Physical input in the page cancels agent work only. A person's own command
+   * survives it, both while it runs and while it waits behind agent work.
+   */
+  interruptForHumanInput(): void {
+    this.cancel((action) => action.source === "agent");
+  }
+  private cancel(matches: (action: BrowserQueuedAction) => boolean): void {
+    for (const action of this.pending) if (matches(action)) action.cancelled = true;
+    if (this.active && !matches(this.active.action)) return;
+    this.epoch += 1;
+    this.active?.controller.abort(new Error("Browser action interrupted by user input or a closed tab."));
+  }
+  async run<T>(
+    operation: (check: () => void) => Promise<T>,
+    signal?: AbortSignal,
+    source: BrowserActionSource = "agent",
+  ): Promise<T> {
+    const action: BrowserQueuedAction = { source, cancelled: false };
+    this.pending.add(action);
     const check = () => {
       browserAbort(signal);
-      if (epoch !== this.epoch)
+      if (action.cancelled)
         throw new Error("Browser action interrupted by user input or a closed tab.");
     };
     const next = this.tail
       .catch(() => {})
       .then(async () => {
         check();
-        const controller = new AbortController();
-        this.controller = controller;
+        const active = { action, controller: new AbortController() };
+        this.active = active;
         try {
           const result = await operation(check);
           check();
           return result;
         } finally {
-          if (this.controller === controller) this.controller = undefined;
+          if (this.active === active) this.active = undefined;
         }
-      });
+      })
+      .finally(() => this.pending.delete(action));
     this.tail = next;
     return next;
   }

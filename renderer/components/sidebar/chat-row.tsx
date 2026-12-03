@@ -1,16 +1,5 @@
 import * as React from "react";
-import {
-  BellDot,
-  Check,
-  CheckCheck,
-  CircleAlert,
-  GitFork,
-  Loader2,
-  MessageCircleQuestion,
-  ShieldAlert,
-  Unplug,
-  type LucideIcon,
-} from "lucide-react";
+import { BellDot, Check, CheckCheck, CircleAlert, GitFork, Loader2, MessageCircleQuestion, MessagesSquare, ShieldAlert, Unplug, type LucideIcon } from "lucide-react";
 import {
   Button,
   ContextMenu,
@@ -33,6 +22,7 @@ import { RemoteHostMarker } from "../sidebar-remote";
 import { Tooltip } from "../ui-primitives";
 import { SidebarOverflowMenu } from "./sidebar-overflow-menu";
 import { openContextMenuFromKeyboard } from "../../lib/keyboard-context-menu";
+import { pauseWhenUnseen } from "../../lib/offscreen-pause";
 import { cn } from "../../lib/ui-utils";
 import type { ChatRowState } from "../../shared/chat-row-state";
 
@@ -132,6 +122,8 @@ export interface ChatRowProps {
   busy?: boolean;
   /** The source chat's label when this chat is a fork. */
   forkedFrom?: string;
+  /** "Started by “Release prep”" for a chat another chat started. */
+  startedByChat?: string;
   /** The chat lives on a paired host: shows its marker and mutes last-known rows. */
   remote?: { hostLabel: string; stale: boolean };
   /** Context glyphs (workspace, pull requests) shown before the status. */
@@ -145,6 +137,10 @@ export interface ChatRowProps {
   menu?: ChatRowMenu;
   /** The Inbox row's parts, with `layout="inbox"`. */
   inbox?: ChatRowInbox;
+  /** Makes a standard row selectable in its list (`use-row-selection.ts`) under this id. */
+  selectId?: string;
+  /** The row is part of the list's multi-selection. */
+  inSelection?: boolean;
   onOpen: () => void;
   onPointerEnter?: () => void;
   onFocus?: () => void;
@@ -167,6 +163,7 @@ export function ChatRow({
   icon,
   busy = false,
   forkedFrom,
+  startedByChat,
   remote,
   context,
   shortcutHint,
@@ -174,6 +171,8 @@ export function ChatRow({
   ariaKeyShortcuts,
   menu,
   inbox,
+  selectId,
+  inSelection = false,
   onOpen,
   onPointerEnter,
   onFocus,
@@ -206,20 +205,29 @@ export function ChatRow({
   const item = (
     <SidebarListItem
       data-roving-item
+      data-select-id={selectId}
+      data-in-selection={inSelection ? "true" : undefined}
       data-chat-row-layout={layout}
       data-remote-chat={remote ? (remote.stale ? "stale" : "live") : undefined}
       className={cn(
         indented && "pl-8",
+        inSelection && "bg-list-selection hover:bg-list-selection focus-visible:bg-list-selection",
         // Room for the ••• button while it shows, including while its menu is open.
         overflowShown &&
           "group-hover/chat-row:pr-10 group-focus-within/chat-row:pr-10 group-has-[[aria-haspopup=menu][data-state=open]]/chat-row:pr-10",
       )}
       icon={icon}
       aria-busy={busy || status.state === "working"}
-      aria-description={forkedFrom}
+      aria-description={[startedByChat, forkedFrom, inSelection ? "Selected" : undefined].filter(Boolean).join(". ") || undefined}
       data-forked={forkedFrom ? "true" : undefined}
+      data-started-by-chat={startedByChat ? "true" : undefined}
       title={
-        forkedFrom ? (
+        startedByChat ? (
+          <span className="flex min-w-0 items-center gap-1.5" title={startedByChat}>
+            <MessagesSquare aria-hidden="true" className="size-3.5 shrink-0 text-tertiary" />
+            <span className="min-w-0 truncate">{displayedTitle}</span>
+          </span>
+        ) : forkedFrom ? (
           <span className="flex min-w-0 items-center gap-1.5" title={forkedFrom}>
             <GitFork aria-hidden="true" className="size-3.5 shrink-0 text-tertiary" />
             <span className="min-w-0 truncate">{displayedTitle}</span>
@@ -304,7 +312,7 @@ function InboxStatusIcon({ status }: { status: ChatRowInbox["status"] }) {
   const className = "size-3 shrink-0";
   if (status.tone === "working") {
     // Only the icon dims; the text keeps its contrast.
-    return <Loader2 aria-hidden="true" className={cn(className, "animate-[spin_1.5s_linear_infinite] opacity-60")} />;
+    return <Loader2 ref={pauseWhenUnseen} aria-hidden="true" className={cn(className, "animate-[spin_1.5s_linear_infinite] opacity-60")} />;
   }
   switch (status.needsYou) {
     case "approval":

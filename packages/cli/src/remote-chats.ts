@@ -5,6 +5,7 @@ import { analyticsWorkspaceKind } from "../../../main/services/analytics/analyti
 import { createChatApplicationService } from "../../../main/services/chat-application-service.js";
 import { endWorkspaceChatSession } from "../../../main/services/workspace-chat-hooks.js";
 import { AidenRemoteChatService } from "../../../main/services/aiden-remote-chats.js";
+import { workspaceFolderRemoteRefusal } from "../../../main/services/workspace-folder-presence.js";
 import { AidenRemoteModelService } from "../../../main/services/aiden-remote-models.js";
 import { AidenRemoteStreamService, removeRevokedDeviceStreams } from "../../../main/services/aiden-remote-streams.js";
 import { AidenRemoteStreamJournal } from "../../../main/services/aiden-remote-stream-journal.js";
@@ -12,7 +13,7 @@ import type { AidenIdempotencyLedger, AidenIdempotencySnapshot } from "../../../
 import type { AidenRemoteStateRegistry } from "../../../main/services/aiden-remote-state.js";
 import type { createDaemonChats } from "./daemon-chats.ts";
 import type { createCliWorkspaceApplication } from "./workspace-application.ts";
-import type { createCliBots } from "./bots.ts";
+import { CLI_BOT_OWNER_AUDIENCE_ID, type createCliBots } from "./bots.ts";
 import { listCliProviders } from "./providers.ts";
 import { JsonStore, readJson } from "./state.ts";
 import { createCliChatForks } from "./daemon-forks.ts";
@@ -60,7 +61,7 @@ export async function createCliRemoteChats(agentDir: string, daemon: ReturnType<
         onMessages: (lines) => { for (const line of lines) process.stderr.write(`aiden: hook: ${line}\n`); },
       });
     },
-    piRuntimeEffectStore: { deleteChat: async (id) => { await rm(daemon.sessionPath(id), { force: true }); } },
+    piRuntimeEffectStore: { deleteChat: async (id) => { await rm(daemon.sessionPath(id), { force: true }); daemon.forgetMemoryFactsTold(id); } },
     piCompactionSessionStore: { deleteChat: async () => {} }, // Compaction checkpoints are in that same pi journal.
     workspaceMutationGate: workspace.mutationGate, workspaceOperationRegistry: workspace.operationRegistry,
     logError: (area, message) => process.stderr.write(`aiden: ${area}: ${message}\n`),
@@ -83,21 +84,59 @@ export async function createCliRemoteChats(agentDir: string, daemon: ReturnType<
     snapshot, persist: (write) => journal.save(write), idempotency, persistIdempotency,
     onPersistenceError: () => process.stderr.write("aiden: Remote stream persistence failed.\n"),
   });
-  const chats = new AidenRemoteChatService({ application, chatStore: daemon.chatStore, generation: daemon.llmClient,
-    streams, models: modelService, bots: bots.botStore, botMutations: bots.mutationGate,
+  // Only while legacy Bot chats run: with durable sessions on, a Bot's workspace
+  // chat is history only, as on the desktop, so a device keeps its own audience
+  // (which has no notice record) and every write there is refused.
+  const botAudience = (deviceId: string) => bots.legacyChatsAllowed() ? CLI_BOT_OWNER_AUDIENCE_ID : deviceId;
+  const chats = new AidenRemoteChatService({ application,
+    chatStore: {
+      get: (id) => daemon.chatStore.getWithImageReferences(id),
+      readImage: (sha256, size) => daemon.chatStore.readImage(sha256, size),
+      appendMessage: (id, message, meta) => daemon.chatStore.appendMessage(id, message, meta),
+    },
+    generation: daemon.llmClient,
+    streams, models: modelService, bots: bots.botStore, botMutations: bots.legacyChatMutations,
     isFolderWorkspace: async (workspaceId) => analyticsWorkspaceKind(await workspace.configStore.getWorkspace(workspaceId)) !== "none",
+    // Refused before the message is kept, so the same key runs once the folder is back (desktop parity).
+    workspaceFolderRefusal: async (workspaceId) => {
+      const record = await workspace.configStore.getWorkspace(workspaceId);
+      return record ? workspaceFolderRemoteRefusal(record, undefined, "server") : undefined;
+    },
+    // Revision 64: only a device that negotiated it hears why, and may continue elsewhere.
+    deviceSupportsContinueInNewChat: async (deviceId) => {
+      const device = (await state.snapshot()).devices.find((candidate) => candidate.id === deviceId && candidate.revokedAt === undefined);
+      return device?.capabilities.includes("chat:continue-in-new-chat") === true;
+    },
+    // Revision 70: `chat:agent-slider` is deliberately not wired. `aiden serve`
+    // keeps no Agent Slider, so the capability is neither offered nor served.
     deviceIsPeer: async (deviceId) => {
       const device = (await state.snapshot()).devices.find((candidate) => candidate.id === deviceId);
       return device?.type === "mac" || device?.type === "linux";
     },
-    retainedBotChatAuthorizer: (input) => bots.application.authorizeRetainedChat({ ...input, audienceId: input.deviceId }),
+    // An outside MCP app's chats and turns are never product analytics.
+    deviceReportsAnalytics: async (deviceId) => (await state.snapshot()).devices.find((candidate) => candidate.id === deviceId)?.type !== "agent",
+    // Paired devices have no route to acknowledge the Bot access notice, so a
+    // device's legacy Bot chat is admitted as the server's owner, whose notice
+    // is acknowledged on the host (`aiden bots acknowledge`). With durable
+    // sessions on, the old chat is history: reads only, and every write route
+    // (turns, rename, triage, fork, attachments, stream answers) is refused.
+    retainedBotChatAuthorizer: (input) => input.access === "write" && !bots.legacyChatsAllowed()
+      ? false
+      : bots.application.authorizeRetainedChat({ ...input, audienceId: botAudience(input.deviceId) }),
+    botAudience,
+    // A second guard: the authorizer above already refuses a turn on a durable
+    // Bot's old chat (404) before the service runs. The service consults this
+    // on every turn and checks the chat's botId only when it is true, so it
+    // must stay cheap and never throw: a corrupt marker reads as durable,
+    // which refuses Bot chats and leaves ordinary chats untouched.
+    durableBotSessions: () => !bots.legacyChatsAllowed(),
     botTurnAuthorityPreflight: (input) => bots.preflight(input),
     // Refused before the ledger records anything, so the same key runs after `aiden bots unpause`.
     botPaused: (botId) => bots.isPaused(botId),
     idempotency, persistIdempotency, activeChatIds: () => daemon.activity.snapshot().activeChatIds,
     // Row state, unread, triage and live-run times: the summaries' `inbox-signals-v1` fields, as on the desktop.
     activitySnapshot: () => daemon.activity.snapshot(),
-    readMarkers: { snapshot: () => readMarkers.snapshot(), markRead: async (chatId, throughMessageId) => markChatReadThrough(readMarkers, await daemon.chatStore.get(chatId), throughMessageId) },
+    readMarkers: { snapshot: () => readMarkers.snapshot(), markRead: async (chatId, throughMessageId) => markChatReadThrough(readMarkers, await daemon.chatStore.getWithImageReferences(chatId), throughMessageId) },
     triage,
     runTimes: (chatId) => liveRunAttention(chatId, daemon.runs),
     // Plain forks only: the daemon has no summarizer, so it never advertises chat-fork-summary-v1.

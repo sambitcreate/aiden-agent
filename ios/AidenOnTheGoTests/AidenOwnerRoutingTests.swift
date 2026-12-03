@@ -272,12 +272,61 @@ final class AidenOwnerRoutingTests: XCTestCase {
         let owner = try coordinator.ownerContext(for: "laptop")
         let model = AidenWorkspaceChatsModel(coordinator: coordinator, owner: owner, workspaceId: "default", cache: cache)
         await coordinator.removeInstallation("laptop")
+        XCTAssertFalse(model.hasLoaded, "Before a read the empty list is not yet an answer")
 
         await model.load()
 
         XCTAssertTrue(model.chats.isEmpty)
+        XCTAssertTrue(model.hasLoaded, "A read that found nothing still settles, so the page leaves its skeleton")
         XCTAssertFalse(requests("laptop").contains("GET /chats"))
         XCTAssertFalse(requests("studio").contains("GET /chats"))
+    }
+
+    /// A workspace page's task can be cancelled and started again while its
+    /// chats are on the way, as a push does. That is not an error, and the
+    /// list still arrives, read once.
+    func testAScreenThatRestartsItsLoadWhileTheListIsOnItsWayStillGetsTheList() async throws {
+        serveDefaultWorkspaces()
+        let release = responder.hold(instanceId: "laptop", path: "/chats")
+        let model = AidenWorkspaceChatsModel(
+            coordinator: coordinator,
+            owner: try coordinator.ownerContext(for: "laptop"),
+            workspaceId: "default",
+            cache: cache
+        )
+
+        let first = Task { await model.load() }
+        try await waitUntil("the chats request to be parked") { self.requests("laptop").contains("GET /chats") }
+        first.cancel()
+        let second = Task { await model.load() }
+        release()
+        await first.value
+        await second.value
+
+        XCTAssertEqual(model.chats.map(\.id), ["laptop-chat"])
+        XCTAssertNil(model.presentedError)
+        XCTAssertFalse(model.isLoading)
+        XCTAssertEqual(requests("laptop").filter { $0 == "GET /chats" }.count, 1)
+    }
+
+    /// No screen cancels the shared read, so a request the session itself
+    /// called off, as it does when a certificate pin is rejected, is a failure
+    /// to show rather than an empty list.
+    func testAChatsRequestTheSessionCalledOffIsShownAsAFailure() async throws {
+        serveDefaultWorkspaces()
+        responder.fail(instanceId: "laptop", path: "/chats", code: .cancelled)
+        let model = AidenWorkspaceChatsModel(
+            coordinator: coordinator,
+            owner: try coordinator.ownerContext(for: "laptop"),
+            workspaceId: "default",
+            cache: cache
+        )
+
+        await model.load()
+
+        XCTAssertTrue(model.chats.isEmpty)
+        XCTAssertNotNil(model.presentedError)
+        XCTAssertFalse(model.isLoading)
     }
 
     // MARK: Workspace Settings
@@ -497,9 +546,18 @@ final class AidenOwnerRoutingTests: XCTestCase {
     func testABotsDeleteGoesToItsOwnMachine() async throws {
         responder.reply(instanceId: "laptop", method: "DELETE", path: "/bots/bot_scout", status: 204, json: Data())
         XCTAssertTrue(AidenBotDeletion.isAvailable(coordinator: coordinator, machine: "laptop"))
+        let pins = AidenDrawerPinsStore.shared
+        let laptop = try coordinator.ownerContext(for: "laptop")
+        let studio = try coordinator.ownerContext(for: "studio")
+        let deleted = AidenDrawerPin(kind: .bot, id: AidenHostObjectID(instanceId: "laptop", deviceId: laptop.deviceId, objectId: "bot_scout"))
+        let sameIDElsewhere = AidenDrawerPin(kind: .bot, id: AidenHostObjectID(instanceId: "studio", deviceId: studio.deviceId, objectId: "bot_scout"))
+        for pin in [deleted, sameIDElsewhere] where !pins.isPinned(pin) { pins.toggle(pin) }
+        defer { pins.purge(instanceID: "laptop"); pins.purge(instanceID: "studio") }
 
         try await AidenBotDeletion.deleteListed(botID: "bot_scout", coordinator: coordinator, machine: "laptop")
 
+        XCTAssertFalse(pins.isPinned(deleted), "A deleted Bot kept its drawer pin")
+        XCTAssertTrue(pins.isPinned(sameIDElsewhere), "Another machine's Bot lost its pin")
         XCTAssertTrue(requests("laptop").contains("DELETE /bots/bot_scout"))
         XCTAssertFalse(requests("studio").contains { $0.hasPrefix("DELETE /bots") || $0 == "GET /bots/bot_scout" })
         XCTAssertEqual(coordinator.defaultInstanceId, "studio")
@@ -612,7 +670,7 @@ final class AidenOwnerRoutingTests: XCTestCase {
         }
         XCTAssertEqual(chat.messages.map(\.text), ["from laptop"])
         XCTAssertEqual(owner.instanceId, "laptop")
-        XCTAssertEqual(navigation.inboxPath, [.chat(id())])
+        XCTAssertEqual(navigation.chatsPath, [.chat(id())])
         XCTAssertEqual(coordinator.defaultInstanceId, "studio")
         XCTAssertEqual(requests("studio"), studioRequestsBefore, "The selected machine was asked about another's chat")
     }
@@ -756,7 +814,11 @@ final class AidenOwnerRoutingTests: XCTestCase {
         await store.perform(.done, on: older)
         await store.perform(.delete, on: older)
 
-        XCTAssertEqual(requests("laptop").count, before)
+        // The store's own polls and transcript reads may still land meanwhile;
+        // neither action's write may.
+        let writes: Set = ["POST /chats/c1/triage", "DELETE /chats/c1"]
+        let sent = requests("laptop").dropFirst(before).filter(writes.contains)
+        XCTAssertEqual(sent, [], "An action on an older pairing reached the machine")
         XCTAssertEqual(store.homeModel(for: "laptop")?.chats.map(\.id), ["c1"])
         store.stop()
     }
@@ -781,7 +843,8 @@ final class AidenOwnerRoutingTests: XCTestCase {
 
         let loaded = store.load(installations: [studio, laptop], selected: "studio")
 
-        XCTAssertEqual(loaded.tab, .inbox)
+        XCTAssertEqual(loaded.tab, .chats)
+        XCTAssertEqual(loaded.chatsPath, [])
         XCTAssertEqual(loaded.inboxPath, [])
         XCTAssertEqual(loaded.workspacesPath, [.workspace(id("workspace_app", on: "studio"))])
         XCTAssertEqual(loaded.botsPath, [.bot(id("bot_1", on: "studio"))])
@@ -875,17 +938,19 @@ final class AidenOwnerRoutingTests: XCTestCase {
         XCTAssertEqual(legacy.compactBotPath(for: "studio"), ["chat_9"], "Only the write that moved the paths may take them")
     }
 
-    func testACorruptV2FallsBackToTheInbox() {
-        let (store, legacy, defaults) = routeStores()
-        legacy.setCompactWorkspacePath(["workspace_app"], for: "studio")
-        defaults.set(Data("not json".utf8), forKey: AidenAppNavigationStore.snapshotKey)
+    func testACorruptSavedSnapshotFallsBackToChats() {
+        for key in [AidenAppNavigationStore.snapshotKey, AidenAppNavigationStore.previousSnapshotKey] {
+            let (store, legacy, defaults) = routeStores()
+            legacy.setCompactWorkspacePath(["workspace_app"], for: "studio")
+            defaults.set(Data("not json".utf8), forKey: key)
 
-        let loaded = store.load(installations: [studio, laptop], selected: "studio")
+            let loaded = store.load(installations: [studio, laptop], selected: "studio")
 
-        XCTAssertEqual(loaded, AidenAppNavigationSnapshot(), "A saved v2 has replaced v1, readable or not")
-        let navigation = AidenAppNavigation(restoring: loaded, installations: [studio, laptop])
-        XCTAssertEqual(navigation.tab, .inbox)
-        XCTAssertEqual(navigation.inboxPath, [])
+            XCTAssertEqual(loaded, AidenAppNavigationSnapshot(), "A saved \(key) has replaced v1, readable or not")
+            let navigation = AidenAppNavigation(restoring: loaded, installations: [studio, laptop])
+            XCTAssertEqual(navigation.tab, .chats, key)
+            XCTAssertEqual(AidenAppTab.allCases.flatMap { navigation.path(of: $0) }, [], key)
+        }
     }
 
     func testAMachineThatLeavesTakesItsSavedPathsWithIt() {

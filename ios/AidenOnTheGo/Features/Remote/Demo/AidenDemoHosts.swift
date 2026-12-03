@@ -17,6 +17,12 @@ enum AidenDemoScenario: String, CaseIterable {
     case one, four, empty, busy
     case offlineMix = "offline-mix"
     case oldHost = "old-host"
+    /// Two machines that answer for every screen: two Bots (one running), an
+    /// archived workspace, usage, scheduled tasks, Bot memory and git.
+    case full
+    /// `full`'s two Macs plus an asleep server, a Bot computer that is off,
+    /// and four more Bots (`AidenDemoFleet`).
+    case fleet
 
     static let launchArgument = "-AidenDemoScenario"
 
@@ -36,7 +42,7 @@ enum AidenDemoScenario: String, CaseIterable {
 }
 
 /// Answers every request the demo clients make. Register answers with `reply`,
-/// `fail` and `hold`; an unregistered path is a 404, so no endpoint is invented.
+/// `stream`, `fail` and `hold`; an unregistered path is a 404, so no endpoint is invented.
 /// The last registration for a machine, method and path wins.
 final class AidenDemoResponder: @unchecked Sendable {
     /// Host-name suffix that marks a request as one of ours.
@@ -46,10 +52,26 @@ final class AidenDemoResponder: @unchecked Sendable {
     /// Marks a request from `probeSession`.
     private static let probeHeader = "X-Aiden-Demo-Probe"
 
+    /// One answer: the response, its body, and whether the body is complete.
+    /// An unfinished answer leaves the connection open, the way an event
+    /// stream stays open after its first frame.
+    fileprivate struct Answer: Sendable {
+        let response: HTTPURLResponse
+        let data: Data
+        var finishes = true
+    }
+
     private enum Outcome {
         case reply(status: Int, json: Data)
+        /// A body sent at once, then a connection left open until the client ends it.
+        case stream(status: Int, body: @Sendable () -> Data)
         /// An answer that depends on the request, such as a search.
         case computed(status: Int, json: @Sendable (URL) -> Data)
+        /// An answer that reads the request's body, such as a turn.
+        case answered(status: Int, json: @Sendable (URL, Data) -> Data)
+        /// A `text/html` document built from the request's URL, such as a
+        /// page drawn for the phone's scheme and theme.
+        case html(status: Int, body: @Sendable (URL) -> Data)
         case failure(URLError.Code)
     }
 
@@ -71,13 +93,17 @@ final class AidenDemoResponder: @unchecked Sendable {
 
     private final class Hold {
         var isReleased = false
-        var waiting: [() -> Void] = []
+        /// Keys into `parked`, oldest first.
+        var tickets: [UUID] = []
     }
 
     private let lock = NSLock()
     private var outcomes: [Route: Outcome] = [:]
     private var delays: [HoldKey: @Sendable () -> TimeInterval] = [:]
     private var holds: [HoldKey: Hold] = [:]
+    /// Requests waiting on a hold. A request the client cancels leaves at once,
+    /// so a stream the app opens again and again never piles up here.
+    private var parked: [UUID: () -> Void] = [:]
     /// Parks only the interactive client's requests, the way a session that
     /// waits for connectivity does with no network.
     private var interactiveHolds: [HoldKey: Hold] = [:]
@@ -85,6 +111,11 @@ final class AidenDemoResponder: @unchecked Sendable {
     private var probeFailures: [String: URLError.Code] = [:]
     private var log: [String: [String]] = [:]
     private var keyLog: [String: [String]] = [:]
+    /// Every `If-Match` revision, by machine and path, oldest first.
+    private var revisionLog: [String: [String: [String]]] = [:]
+    /// Every POST body, by machine and path, oldest first.
+    private var bodyLog: [String: [String: [Data]]] = [:]
+    private var patchLog: [String: [String: [Data]]] = [:]
     private let token = UUID().uuidString
 
     /// Pass this to clients. Its requests never leave the process.
@@ -139,6 +170,34 @@ final class AidenDemoResponder: @unchecked Sendable {
         outcomes[Route(instanceId: instanceId, method: method, path: path)] = .computed(status: status, json: json)
     }
 
+    /// Answers `path` with a `text/html` document built from the request's URL.
+    func replyHTML(instanceId: String, path: String, status: Int = 200, html: @escaping @Sendable (URL) -> String) {
+        lock.lock()
+        defer { lock.unlock() }
+        outcomes[Route(instanceId: instanceId, method: "GET", path: path)] = .html(status: status) { Data(html($0).utf8) }
+    }
+
+    /// Answers `path` with `body`, then keeps the connection open until the
+    /// client cancels it, like the Mac's event streams after their first frame.
+    func stream(instanceId: String, path: String, status: Int = 200, body: @escaping @Sendable () -> Data) {
+        lock.lock()
+        defer { lock.unlock() }
+        outcomes[Route(instanceId: instanceId, method: "GET", path: path)] = .stream(status: status, body: body)
+    }
+
+    /// Answers `path` from the request's URL and body.
+    func reply(
+        instanceId: String,
+        method: String,
+        path: String,
+        status: Int,
+        answer: @escaping @Sendable (URL, Data) -> Data
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        outcomes[Route(instanceId: instanceId, method: method, path: path)] = .answered(status: status, json: answer)
+    }
+
     /// Fails every method on `path` with a transport error. `path: "*"` takes the
     /// whole machine offline and replaces its earlier answers.
     func fail(instanceId: String, path: String, code: URLError.Code) {
@@ -156,15 +215,7 @@ final class AidenDemoResponder: @unchecked Sendable {
         lock.lock()
         holds[HoldKey(instanceId: instanceId, path: path, query: query)] = hold
         lock.unlock()
-        return { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            hold.isReleased = true
-            let waiting = hold.waiting
-            hold.waiting = []
-            self.lock.unlock()
-            waiting.forEach { $0() }
-        }
+        return { [weak self] in self?.release(hold) }
     }
 
     /// A machine with no network as each client meets it: the probe client's
@@ -176,15 +227,22 @@ final class AidenDemoResponder: @unchecked Sendable {
         probeFailures[instanceId] = code
         for path in paths { interactiveHolds[HoldKey(instanceId: instanceId, path: path)] = hold }
         lock.unlock()
-        return { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            hold.isReleased = true
-            let waiting = hold.waiting
-            hold.waiting = []
-            self.lock.unlock()
-            waiting.forEach { $0() }
-        }
+        return { [weak self] in self?.release(hold) }
+    }
+
+    private func release(_ hold: Hold) {
+        lock.lock()
+        hold.isReleased = true
+        let waiting = hold.tickets.compactMap { parked.removeValue(forKey: $0) }
+        hold.tickets = []
+        lock.unlock()
+        waiting.forEach { $0() }
+    }
+
+    private func unpark(_ ticket: UUID) {
+        lock.lock()
+        parked[ticket] = nil
+        lock.unlock()
     }
 
     /// Answers each request to `path` once `wait` has passed, which it works
@@ -203,6 +261,20 @@ final class AidenDemoResponder: @unchecked Sendable {
         return log[instanceId] ?? []
     }
 
+    /// Every body POSTed to `path` on the machine, oldest first.
+    func postBodies(instanceId: String, path: String) -> [Data] {
+        lock.lock()
+        defer { lock.unlock() }
+        return bodyLog[instanceId]?[path] ?? []
+    }
+
+    /// Every body PATCHed to `path` on the machine, oldest first.
+    func patchBodies(instanceId: String, path: String) -> [Data] {
+        lock.lock()
+        defer { lock.unlock() }
+        return patchLog[instanceId]?[path] ?? []
+    }
+
     /// Every `Idempotency-Key` the machine was sent, oldest first.
     func idempotencyKeys(instanceId: String) -> [String] {
         lock.lock()
@@ -210,59 +282,94 @@ final class AidenDemoResponder: @unchecked Sendable {
         return keyLog[instanceId] ?? []
     }
 
+    /// Every `If-Match` revision sent to `path` on the machine, oldest first.
+    func revisions(instanceId: String, path: String) -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return revisionLog[instanceId]?[path] ?? []
+    }
+
+    /// Answers `request` through `deliver`. Returns a closure that forgets the
+    /// request if it is still waiting on a hold, for when the client cancels it.
+    @discardableResult
     fileprivate func handle(
         _ request: URLRequest,
-        deliver: @escaping @Sendable (Result<(HTTPURLResponse, Data), URLError>) -> Void
-    ) {
+        deliver: @escaping @Sendable (Result<Answer, URLError>) -> Void
+    ) -> @Sendable () -> Void {
         guard let url = request.url, let host = url.host, host.hasSuffix(Self.hostSuffix) else {
             deliver(.failure(URLError(.badURL)))
-            return
+            return {}
         }
         let instanceId = String(host.dropLast(Self.hostSuffix.count))
         let method = request.httpMethod ?? "GET"
         let path = url.path.hasPrefix(Self.apiRoot) ? String(url.path.dropFirst(Self.apiRoot.count)) : url.path
+        // Read once: a `URLProtocol` may only see the body as a stream.
+        let body = Self.body(of: request)
 
         lock.lock()
         log[instanceId, default: []].append("\(method) \(path)")
+        if method == "POST" {
+            bodyLog[instanceId, default: [:]][path, default: []].append(body)
+        } else if method == "PATCH" {
+            patchLog[instanceId, default: [:]][path, default: []].append(body)
+        }
         if let key = request.value(forHTTPHeaderField: "Idempotency-Key") {
             keyLog[instanceId, default: []].append(key)
+        }
+        if let revision = request.value(forHTTPHeaderField: "If-Match") {
+            revisionLog[instanceId, default: [:]][path, default: []].append(revision)
         }
         let isProbe = request.value(forHTTPHeaderField: Self.probeHeader) != nil
         if isProbe, let code = probeFailures[instanceId] {
             lock.unlock()
             deliver(.failure(URLError(code)))
-            return
+            return {}
+        }
+        // The new chat takes a turn: the words sent come back as its first
+        // message, and the run they start stays open (its events are held).
+        // The Agent Slider scenario answers turns itself.
+        if !isProbe, !AidenDemoAgentSlider.isRequested, method == "POST", path == "/chats/\(AidenDemoContent.newChatId)/turns",
+           let turn = Self.turnText(of: body) {
+            lock.unlock()
+            deliver(.success(Answer(response: Self.response(url: url, status: 202), data: AidenDemoContent.newChatTurnJSON(text: turn))))
+            return {}
         }
         let holdsQuery = holds[HoldKey(instanceId: instanceId, path: path, query: url.query)]
         let interactiveHold = isProbe ? nil : interactiveHolds[HoldKey(instanceId: instanceId, path: path)]
         if let hold = holdsQuery ?? holds[HoldKey(instanceId: instanceId, path: path)] ?? interactiveHold, !hold.isReleased {
-            hold.waiting.append { [self] in
-                deliver(resolve(instanceId: instanceId, method: method, path: path, url: url))
+            let ticket = UUID()
+            hold.tickets.append(ticket)
+            // Weak, so a parked request never keeps the responder alive.
+            parked[ticket] = { [weak self] in
+                guard let self else { return deliver(.failure(URLError(.cancelled))) }
+                deliver(self.resolve(instanceId: instanceId, method: method, path: path, url: url, body: body))
             }
             lock.unlock()
-            return
+            return { [weak self] in self?.unpark(ticket) }
         }
         let delay = delays[HoldKey(instanceId: instanceId, path: path)]
         lock.unlock()
         if let wait = delay?(), wait > 0 {
             DispatchQueue.global().asyncAfter(deadline: .now() + wait) { [self] in
-                deliver(resolve(instanceId: instanceId, method: method, path: path, url: url))
+                deliver(resolve(instanceId: instanceId, method: method, path: path, url: url, body: body))
             }
-            return
+            return {}
         }
-        deliver(resolve(instanceId: instanceId, method: method, path: path, url: url))
+        deliver(resolve(instanceId: instanceId, method: method, path: path, url: url, body: body))
+        return {}
     }
 
     private func resolve(
         instanceId: String,
         method: String,
         path: String,
-        url: URL
-    ) -> Result<(HTTPURLResponse, Data), URLError> {
+        url: URL,
+        body: Data
+    ) -> Result<Answer, URLError> {
         if AidenDemoLongChat.isRequested, method == "GET", instanceId == "studio",
            path == "/chats/\(AidenDemoLongChat.chatId)/messages",
            let page = AidenDemoLongChat.window(for: url) {
-            return .success((Self.response(url: url, status: 200), page))
+            return .success(Answer(response: Self.response(url: url, status: 200), data: page))
         }
         lock.lock()
         let outcome = [
@@ -277,20 +384,51 @@ final class AidenDemoResponder: @unchecked Sendable {
         case .failure(let code):
             return .failure(URLError(code))
         case .reply(let status, let json):
-            return .success((Self.response(url: url, status: status), json))
+            return .success(Answer(response: Self.response(url: url, status: status), data: json))
+        case .stream(let status, let body):
+            return .success(Answer(response: Self.response(url: url, status: status), data: body(), finishes: false))
         case .computed(let status, let json):
-            return .success((Self.response(url: url, status: status), json(url)))
+            return .success(Answer(response: Self.response(url: url, status: status), data: json(url)))
+        case .answered(let status, let json):
+            return .success(Answer(response: Self.response(url: url, status: status), data: json(url, body)))
+        case .html(let status, let body):
+            return .success(Answer(
+                response: Self.response(url: url, status: status, contentType: "text/html; charset=utf-8"),
+                data: body(url)
+            ))
         case nil:
-            return .success((Self.response(url: url, status: 404), AidenDemoContent.notFound()))
+            return .success(Answer(response: Self.response(url: url, status: 404), data: AidenDemoContent.notFound()))
         }
     }
 
-    private static func response(url: URL, status: Int) -> HTTPURLResponse {
+    /// A request's body. `URLProtocol` usually sees it as a stream.
+    private static func body(of request: URLRequest) -> Data {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var body = Data()
+        var buffer = [UInt8](repeating: 0, count: 16_384)
+        while true {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count > 0 else { break }
+            body.append(buffer, count: count)
+        }
+        return body
+    }
+
+    /// The text of a `POST /chats/{id}/turns` body.
+    private static func turnText(of body: Data) -> String? {
+        guard let turn = try? JSONDecoder().decode(AidenTurnStart.self, from: body) else { return nil }
+        return turn.text
+    }
+
+    private static func response(url: URL, status: Int, contentType: String = "application/json") -> HTTPURLResponse {
         HTTPURLResponse(
             url: url,
             statusCode: status,
             httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
+            headerFields: ["Content-Type": contentType]
         )!
     }
 
@@ -331,6 +469,7 @@ private final class AidenDemoURLProtocol: URLProtocol, @unchecked Sendable {
 
     private let stateLock = NSLock()
     private var isStopped = false
+    private var forget: (@Sendable () -> Void)?
 
     override class func canInit(with request: URLRequest) -> Bool {
         request.url?.host?.hasSuffix(AidenDemoResponder.hostSuffix) == true
@@ -343,23 +482,31 @@ private final class AidenDemoURLProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
             return
         }
-        responder.handle(request) { [weak self] result in
+        let forget = responder.handle(request) { [weak self] result in
             guard let self, !self.stopped else { return }
             switch result {
-            case .success(let (response, data)):
-                self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                self.client?.urlProtocol(self, didLoad: data)
-                self.client?.urlProtocolDidFinishLoading(self)
+            case .success(let answer):
+                self.client?.urlProtocol(self, didReceive: answer.response, cacheStoragePolicy: .notAllowed)
+                self.client?.urlProtocol(self, didLoad: answer.data)
+                if answer.finishes { self.client?.urlProtocolDidFinishLoading(self) }
             case .failure(let error):
                 self.client?.urlProtocol(self, didFailWithError: error)
             }
         }
+        stateLock.lock()
+        let alreadyStopped = isStopped
+        if !alreadyStopped { self.forget = forget }
+        stateLock.unlock()
+        if alreadyStopped { forget() }
     }
 
     override func stopLoading() {
         stateLock.lock()
         isStopped = true
+        let forget = self.forget
+        self.forget = nil
         stateLock.unlock()
+        forget?()
     }
 
     private var stopped: Bool {
@@ -407,6 +554,12 @@ enum AidenDemoHosts {
         /// Whether the machine fails when asked for Bot conversations. Online
         /// otherwise, so the Search tab has a machine that errors.
         var botSearchFails = false
+        /// What a machine that answers for every screen (`AidenDemoFull`)
+        /// serves: its own Bot, routine, usage and tasks. Nil for the
+        /// standard answers only.
+        var full: AidenDemoFull.Host?
+        /// Whether `AidenDemoFleet`'s extra Bots are here too.
+        var hasFleetBots = false
     }
 
     /// A paired machine as the app stores it after pairing and a first `/server`:
@@ -439,10 +592,29 @@ enum AidenDemoHosts {
             installation.serverCapabilities? += [.runsObserve, .runsControl]
             installation.serverFeatures.append(AidenServer.phoneRunControlFeature)
         }
+        if AidenDemoBotProfile.pauses {
+            // Revision 37: the Mac takes Pause and Resume, for the Bot profile.
+            installation.deviceCapabilities.append(.botHandoffs)
+            installation.serverCapabilities?.append(.botHandoffs)
+        }
+        if AidenDemoInboxPrompts.isRequested {
+            AidenDemoInboxPrompts.grant(&installation)
+        }
+        if AidenDemoAgentSlider.isRequested {
+            // Revision 70: the Mac offers the Agent Slider and this phone holds it.
+            installation.deviceCapabilities.append(.chatAgentSlider)
+            installation.serverCapabilities?.append(.chatAgentSlider)
+        }
+        if AidenDemoLiveVoice.isRequested {
+            // Revision 72: the Mac holds Live calls for this phone.
+            installation.deviceCapabilities.append(.liveVoice)
+            installation.serverCapabilities?.append(.liveVoice)
+        }
         if AidenDemoBotUX.isRequested {
             // Revision 61: the Mac offers the five opt-ins and this phone holds them.
-            installation.deviceCapabilities += AidenRemoteCapability.botUX + [.botMessaging, .botAllowed]
-            installation.serverCapabilities? += AidenRemoteCapability.botUX + [.botMessaging, .botAllowed]
+            // Revision 69: and the command's plain words on the card.
+            installation.deviceCapabilities += AidenRemoteCapability.botUX + [.botMessaging, .botAllowed, .approvalPlainWords]
+            installation.serverCapabilities? += AidenRemoteCapability.botUX + [.botMessaging, .botAllowed, .approvalPlainWords]
         }
         return installation
     }
@@ -507,6 +679,21 @@ enum AidenDemoHosts {
                 installation: legacyInstallation(installation(instanceId: "studio", name: "Studio Mac")),
                 rowCount: 4
             )]
+        case .full:
+            var fullStudio = studio
+            fullStudio.full = .studio
+            var fullLaptop = laptop
+            fullLaptop.full = .laptop
+            machines = [fullStudio, fullLaptop]
+        case .fleet:
+            var fullStudio = studio
+            fullStudio.full = .studio
+            fullStudio.hasFleetBots = true
+            var fullLaptop = laptop
+            fullLaptop.full = .laptop
+            machines = [fullStudio, fullLaptop] + AidenDemoFleet.computers
+                .filter { $0.power != .online }
+                .map { machine($0.id, $0.name, rows: 0, online: false) }
         }
         if AidenDemoRunOptions.defaultMachineIsOffline, !machines.isEmpty { machines[0].isOnline = false }
         return makeCoordinator(machines, responder: responder, haptics: haptics, machinePreferences: machinePreferences)
@@ -588,9 +775,13 @@ enum AidenDemoHosts {
         func directory(_ name: String) -> URL {
             cacheRoot.appending(path: name, directoryHint: .isDirectory)
         }
+        let archiveStore = AidenWorkspaceArchiveStore(defaults: defaults)
+        for machine in machines where machine.full != nil {
+            archiveStore.archive(workspaceID: AidenDemoFull.archivedWorkspaceId, instanceID: machine.installation.instanceId)
+        }
         return AidenRemoteCoordinator(
             installationStore: store,
-            workspaceArchiveStore: AidenWorkspaceArchiveStore(defaults: defaults),
+            workspaceArchiveStore: archiveStore,
             chatCache: AidenChatCache(root: directory("chats")),
             chatDraftStore: AidenChatDraftStore(root: directory("drafts")),
             scheduledTaskCache: AidenScheduledTaskCache(root: directory("schedules")),
@@ -631,12 +822,15 @@ enum AidenDemoHosts {
             responder.fail(instanceId: id, path: "*", code: .notConnectedToInternet)
             return
         }
-        let rows = AidenDemoContent.rows(
+        var rows = AidenDemoContent.rows(
             instanceId: id,
             count: machine.rowCount,
             patternStart: machine.patternStart,
             titleStart: machine.titleStart
         )
+        if AidenDemoInboxPrompts.isRequested {
+            rows = AidenDemoInboxPrompts.markingDone(rows)
+        }
         if AidenDemoRunOptions.connectsSlowly {
             _ = responder.hold(instanceId: id, path: "/workspaces")
         }
@@ -646,11 +840,18 @@ enum AidenDemoHosts {
         responder.reply(instanceId: id, path: "/server", status: 200, json: AidenDemoContent.serverJSON(for: installation))
         responder.reply(instanceId: id, path: "/workspaces", status: 200, json: AidenDemoContent.workspacesJSON())
         // Served for old hosts too, but only reached when a host advertises it.
-        responder.reply(instanceId: id, path: "/chat-summaries", status: 200, json: AidenDemoContent.summariesJSON(rows))
+        // Remembers Mark read like a Mac, so a read chat stays read on the next refresh.
+        let readChats = AidenDemoReadChats(summaries: AidenDemoContent.summariesJSON(rows))
+        responder.reply(instanceId: id, path: "/chat-summaries", status: 200) { _ in readChats.summaries() }
         // The Settings screen reads memory settings.
         responder.reply(instanceId: id, path: "/memory/settings", status: 200, json: AidenDemoContent.memorySettingsJSON())
         // The chat composer's model chip reads the catalog.
-        responder.reply(instanceId: id, path: "/models", status: 200, json: AidenDemoContent.modelsJSON())
+        responder.reply(
+            instanceId: id,
+            path: "/models",
+            status: 200,
+            json: AidenDemoAgentSlider.isRequested ? AidenDemoAgentSlider.modelsJSON() : AidenDemoContent.modelsJSON()
+        )
         // Opening a row reads the whole chat.
         for (index, row) in rows.enumerated() {
             guard let chatId = row["id"] as? String else { continue }
@@ -660,6 +861,11 @@ enum AidenDemoHosts {
                 status: 200,
                 json: AidenDemoContent.chatJSON(row: row, index: index)
             )
+            // The host advertises `chat-read-state-v1`, so Mark read lands.
+            responder.reply(instanceId: id, method: "POST", path: "/chats/\(chatId)/read", status: 204) { _ in
+                readChats.markRead(chatId)
+                return Data()
+            }
         }
         if AidenDemoRunOptions.readsAloud {
             for (index, row) in rows.enumerated() {
@@ -692,9 +898,27 @@ enum AidenDemoHosts {
             responder.reply(instanceId: id, path: current, status: 200, json: AidenDemoContent.lateApprovalRunBody(chatId: chatId))
             _ = responder.hold(instanceId: id, path: "/runs/\(AidenDemoContent.lateApprovalRunId)/events")
         }
+        if AidenDemoInboxPrompts.isRequested {
+            // Figma 07: each waiting chat's run asks its prompt, answered from the Inbox.
+            AidenDemoInboxPrompts.register(instanceId: id, rows: rows, responder: responder)
+        }
         // Compose, and a fork of each chat.
         responder.reply(instanceId: id, method: "POST", path: "/chats", status: 201, json: AidenDemoContent.newChatJSON())
         responder.reply(instanceId: id, path: "/chats/\(AidenDemoContent.newChatId)", status: 200, json: AidenDemoContent.newChatJSON())
+        _ = responder.hold(instanceId: id, path: "/streams/\(AidenDemoContent.newChatStreamId)/events")
+        // A phone probes a run whose event stream dropped; the demo's run is
+        // still going, so the probe finds it running instead of a missing path.
+        responder.reply(instanceId: id, path: "/streams/\(AidenDemoContent.newChatStreamId)", status: 200, json: AidenDemoContent.newChatStreamStatusJSON())
+        if AidenDemoAgentSlider.isRequested {
+            // After the plain answers above, so these chats run turns. The new
+            // chat starts with no model, as one the Mac just made does.
+            var chats = rows.enumerated().compactMap { index, row -> AidenDemoAgentSlider.Chat? in
+                guard let chatId = row["id"] as? String else { return nil }
+                return AidenDemoAgentSlider.Chat(id: chatId, base: AidenDemoContent.chatJSON(row: row, index: index), isNew: false)
+            }
+            chats.append(AidenDemoAgentSlider.Chat(id: AidenDemoContent.newChatId, base: AidenDemoContent.newChatJSON(), isNew: true))
+            AidenDemoAgentSlider.register(instanceId: id, chats: chats, responder: responder)
+        }
         for (index, row) in rows.enumerated() {
             guard let chatId = row["id"] as? String else { continue }
             let forkId = "\(chatId)_fork"
@@ -720,6 +944,8 @@ enum AidenDemoHosts {
             let botPath = "/bots/\(AidenDemoContent.botId)"
             responder.reply(instanceId: id, path: "/bots", status: 200, json: AidenDemoContent.botListJSON())
             responder.reply(instanceId: id, path: botPath, status: 200, json: AidenDemoContent.botDetailJSON())
+            // Delete takes the Bot off the Mac; the demo just agrees.
+            responder.reply(instanceId: id, method: "DELETE", path: botPath, status: 204, json: Data())
             responder.reply(instanceId: id, path: "\(botPath)/session", status: 200, json: AidenDemoContent.botSessionJSON())
             if AidenDemoBotUX.isRequested {
                 AidenDemoBotUX.register(instanceId: id, botId: AidenDemoContent.botId, responder: responder)
@@ -737,6 +963,29 @@ enum AidenDemoHosts {
             responder.reply(instanceId: id, path: "/bots", status: 200, json: AidenDemoContent.emptyBotsJSON())
             responder.reply(instanceId: id, path: "/bot-conversations", status: 200, json: Data(#"{"conversations":[]}"#.utf8))
         }
+        if let host = machine.full, machine.hasBot, installation.serverCapabilities != nil {
+            AidenDemoFull.register(
+                instanceId: id,
+                host: host,
+                responder: responder,
+                baseBotList: AidenDemoContent.botListJSON(),
+                baseBotDetail: AidenDemoContent.botDetailJSON(),
+                baseWorkspaces: AidenDemoContent.workspacesJSON(),
+                baseConversations: { AidenDemoContent.botConversationsJSON(for: $0) }
+            )
+            if machine.hasFleetBots {
+                AidenDemoFleet.register(
+                    instanceId: id,
+                    host: host,
+                    responder: responder,
+                    baseBotList: AidenDemoContent.botListJSON(),
+                    baseBotDetail: AidenDemoContent.botDetailJSON()
+                )
+            }
+            if let row = rows.first(where: { $0["id"] as? String == AidenDemoWorkspaceRun.chatId }) {
+                AidenDemoWorkspaceRun.register(instanceId: id, row: row, responder: responder)
+            }
+        }
     }
 
     /// The same machine as an older Mac: no server inventory, no features, no Bot grants.
@@ -744,7 +993,7 @@ enum AidenDemoHosts {
         var legacy = installation
         legacy.serverCapabilities = nil
         legacy.serverFeatures = []
-        legacy.deviceCapabilities.removeAll { $0 == .botRead || $0 == .botWrite }
+        legacy.deviceCapabilities.removeAll { $0 == .botRead || $0 == .botWrite || $0 == .chatAgentSlider }
         return legacy
     }
 
@@ -784,6 +1033,13 @@ private enum AidenDemoContent {
             "minimumClientVersion": "1.0.0",
             "serverTime": timestamp(Date()),
         ]
+        if installation.serverCapabilities != nil {
+            // Revision 71: the demo machines are the Aiden app on a Mac,
+            // unless a test asks for the Laptop as `aiden serve` on Linux.
+            object["host"] = AidenDemoRunOptions.laptopIsLinuxServer && installation.instanceId == "laptop"
+                ? ["platform": "linux", "kind": "server"]
+                : ["platform": "darwin", "kind": "desktop"]
+        }
         if let serverCapabilities = installation.serverCapabilities {
             object["serverCapabilities"] = serverCapabilities.map(\.rawValue)
         }
@@ -842,7 +1098,7 @@ private enum AidenDemoContent {
     private static let answers = [
         "I found the cause. The upload test waits on a timer that the fixture never advances.\n\n- Advance the clock in the fixture\n- Drop the fixed sleep\n\n```swift\nawait clock.advance(by: .seconds(5))\n```",
         "Here is a first pass.\n\n1. Ship the inbox rework\n2. Cut the old shell\n3. Fold Bots into the same list\n\nThe risky item is step two.",
-        "The review had three themes: spacing, empty states, and the composer. Spacing is mostly done.",
+        "The review had three themes: spacing, empty states, and the composer. Spacing is mostly done: see the [spacing notes](https://example.com/spacing).",
     ]
 
     /// `GET /chats/{id}/read-aloud` for the chat's reply, mid-generation.
@@ -906,6 +1162,31 @@ private enum AidenDemoContent {
             "createdAt": now,
             "updatedAt": now,
             "revision": "chat_revision_new",
+        ])
+    }
+
+    static let newChatStreamId = "stream_demo_new"
+
+    /// What `GET /streams/{new}` answers: the new chat's turn is still running.
+    static func newChatStreamStatusJSON() -> Data {
+        data([
+            "streamId": newChatStreamId,
+            "chatId": newChatId,
+            "turnId": "turn_demo_new",
+            "state": "running",
+            "lastSequence": 0,
+            "updatedAt": timestamp(Date()),
+        ])
+    }
+
+    /// What `POST /chats/{new}/turns` answers: the turn is running, and `text`
+    /// is its first message.
+    static func newChatTurnJSON(text: String) -> Data {
+        data([
+            "turnId": "turn_demo_new",
+            "streamId": newChatStreamId,
+            "status": "running",
+            "message": ["id": "message_demo_new_user", "role": "user", "text": text, "createdAt": timestamp(Date())],
         ])
     }
 
@@ -1240,6 +1521,12 @@ enum AidenDemoRunOptions {
         ProcessInfo.processInfo.arguments.contains("-AidenDemoNoWorkspaceChat")
     }
 
+    /// The Laptop says it is `aiden serve` on Linux (contract revision 71),
+    /// which keeps no pages and can't keep itself awake.
+    static var laptopIsLinuxServer: Bool {
+        ProcessInfo.processInfo.arguments.contains("-AidenDemoLaptopLinuxServer")
+    }
+
     /// The scenario's first machine, the default, can't be reached.
     static var defaultMachineIsOffline: Bool {
         ProcessInfo.processInfo.arguments.contains("-AidenDemoDefaultOffline")
@@ -1373,5 +1660,37 @@ enum AidenDemoLongChat {
         }
         return out
     }()
+}
+
+/// The chats a demo Mac has been told are read, applied to its summaries.
+private final class AidenDemoReadChats: @unchecked Sendable {
+    private let lock = NSLock()
+    private let base: Data
+    private var read: Set<String> = []
+
+    init(summaries: Data) { base = summaries }
+
+    func markRead(_ chatId: String) {
+        lock.lock()
+        read.insert(chatId)
+        lock.unlock()
+    }
+
+    func summaries() -> Data {
+        lock.lock()
+        let read = self.read
+        lock.unlock()
+        guard !read.isEmpty,
+              var object = try? JSONSerialization.jsonObject(with: base) as? [String: Any],
+              let rows = object["summaries"] as? [[String: Any]]
+        else { return base }
+        object["summaries"] = rows.map { row -> [String: Any] in
+            guard let id = row["id"] as? String, read.contains(id) else { return row }
+            var row = row
+            row["unread"] = false
+            return row
+        }
+        return (try? JSONSerialization.data(withJSONObject: object)) ?? base
+    }
 }
 #endif

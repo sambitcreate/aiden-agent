@@ -180,6 +180,7 @@ function fakeDisplayBinding(
     bindingId,
     documentId: owner.documentId,
     owner,
+    sourceId: null,
     allowsDisplayRequest: () => true,
     allowsPermissionRequest: () => true,
   };
@@ -299,17 +300,15 @@ test("only a prepared gated session declares and executes Aiden custom computer_
     credentials: { read: async () => ({ type: "api_key", key: "KEY_SENTINEL" }) },
     resolveModel: () => "gemini-3.1-flash-live-preview",
     createConnector: () => server.connector,
-    prepareComputerUse: async ({ authorization, sessionId }) => {
+    prepareComputerUse: async ({ authorization }) => {
       preparedRequests.push(Boolean(authorization));
       if (!authorization) return null;
       let sendResult:
         | ((value: { id: string; name: string; response: Record<string, unknown> }) => void)
         | null = null;
       const bridge = new GeminiLiveComputerUseBridge({
-        sessionId,
         controller,
         isAuthorized: () => true,
-        requestApproval: async () => true,
         sendResult: (value) => sendResult?.(value),
       });
       return {
@@ -321,7 +320,6 @@ test("only a prepared gated session declares and executes Aiden custom computer_
             ],
           },
         ],
-        approve: () => false,
         bindSendResult: (send) => {
           sendResult = send;
         },
@@ -388,16 +386,14 @@ test("a Computer Use result produced during transport rotation fails the session
     credentials: { read: async () => ({ type: "api_key", key: "KEY_SENTINEL" }) },
     resolveModel: () => "gemini-3.1-flash-live-preview",
     createConnector: () => server.connector,
-    prepareComputerUse: async ({ authorization, sessionId }) => {
+    prepareComputerUse: async ({ authorization }) => {
       if (!authorization) return null;
       let sendResult:
         | ((value: { id: string; name: string; response: Record<string, unknown> }) => void)
         | null = null;
       bridge = new GeminiLiveComputerUseBridge({
-        sessionId,
         controller,
         isAuthorized: () => true,
-        requestApproval: async () => true,
         sendResult: (value) => sendResult?.(value),
       });
       return {
@@ -409,7 +405,6 @@ test("a Computer Use result produced during transport rotation fails the session
             ],
           },
         ],
-        approve: () => false,
         bindSendResult: (send) => {
           sendResult = send;
         },
@@ -459,14 +454,23 @@ test("gate revocation aborts issued approval and queued calls before controller 
   const executed: string[] = [];
   let bridge!: GeminiLiveComputerUseBridge;
   const controller: GeminiLiveComputerUseController = {
-    approvalFor: async (args) =>
+    approvalFor: async (args, signal) =>
       args.action === "type"
-        ? {
-            toolName: "computer_use",
-            summary: "type into exact target",
-            target: { pid: 7, windowId: 11 },
-            grant: {} as never,
-          }
+        ? new Promise((resolve) => {
+            signal?.addEventListener(
+              "abort",
+              () => {
+                order.push("approval-abort");
+                resolve({
+                  toolName: "computer_use",
+                  summary: "type into exact target",
+                  target: { pid: 7, windowId: 11 },
+                  grant: {} as never,
+                });
+              },
+              { once: true },
+            );
+          })
         : null,
     authorize: () => undefined,
     execute: async (id, args) => {
@@ -493,26 +497,14 @@ test("gate revocation aborts issued approval and queued calls before controller 
         },
       };
     },
-    prepareComputerUse: async ({ authorization, sessionId }) => {
+    prepareComputerUse: async ({ authorization }) => {
       if (!authorization) return null;
       let sendResult:
         | ((value: { id: string; name: string; response: Record<string, unknown> }) => void)
         | null = null;
       bridge = new GeminiLiveComputerUseBridge({
-        sessionId,
         controller,
         isAuthorized: () => true,
-        requestApproval: ({ signal }) =>
-          new Promise<boolean>((resolve) => {
-            signal.addEventListener(
-              "abort",
-              () => {
-                order.push("approval-abort");
-                resolve(false);
-              },
-              { once: true },
-            );
-          }),
         sendResult: (value) => sendResult?.(value),
       });
       return {
@@ -524,7 +516,6 @@ test("gate revocation aborts issued approval and queued calls before controller 
             ],
           },
         ],
-        approve: () => false,
         bindSendResult: (send) => {
           sendResult = send;
         },
@@ -921,7 +912,6 @@ test("the model gate is explicit-experimental and media has no persistence or lo
   ]);
   assert.match(mainSource, /resolveModel: \(\) => experimentalGeminiLiveModel\(\)/u);
   assert.match(mainSource, /behavior: Behavior\.NON_BLOCKING/u);
-  assert.match(mainSource, /actionPolicy: "session"/u);
   assert.doesNotMatch(mainSource, /ToolApprovalCoordinator|say Allow once or Deny/u);
   assert.doesNotMatch(serviceSource, /DataStore|writeFile|appendFile|logger|writeDevLog/u);
   // Bounded screen frames and bounded renderer tool results cross dedicated

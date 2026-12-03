@@ -84,6 +84,7 @@ enum AidenMarkdownDocument {
 /// so a finished reply keeps its exact position when it settles.
 struct AidenMarkdownView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.aidenLowPowerMode) private var lowPowerMode
     let content: String
@@ -120,7 +121,7 @@ struct AidenMarkdownView: View {
                             .equatable()
                     }
                 }
-                    .markdownTheme(.aidenChat(colorScheme: colorScheme))
+                    .markdownTheme(.aidenChat(colorScheme: colorScheme, palette: palette))
                     .markdownImageProvider(AidenMarkdownNoNetworkImageProvider())
                     .markdownTextStyle {
                         ForegroundColor(.primary)
@@ -179,7 +180,8 @@ private struct AidenMarkdownChunkView: View, Equatable {
                 // the copy button its state) as its text grows token by token.
                 AidenCodeBlockView(
                     source: open.code,
-                    language: AidenCodeBlockView.languageName(fromFenceInfo: open.info)
+                    language: AidenCodeBlockView.languageName(fromFenceInfo: open.info),
+                    isOpen: true
                 )
             } else {
                 MarkdownUI.Markdown(chunk.content)
@@ -200,16 +202,23 @@ private struct AidenMarkdownNoNetworkImageProvider: ImageProvider {
     }
 }
 
-private extension MarkdownUI.Theme {
+extension MarkdownUI.Theme {
     /// The text size stays 16 here on purpose. MarkdownUI scales whatever size the
     /// theme gives it with the reader's text size (a `@ScaledMetric` relative to
     /// `.body`), so handing it an already scaled size would scale it twice.
-    static func aidenChat(colorScheme: ColorScheme) -> MarkdownUI.Theme {
+    ///
+    /// A link is the theme's accent and always underlined: an ink accent sits
+    /// close to the body text, so colour alone can't mark a link (WCAG 1.4.1).
+    static func aidenChat(colorScheme: ColorScheme, palette: AidenPalette) -> MarkdownUI.Theme {
         MarkdownUI.Theme.gitHub
             .text {
                 ForegroundColor(.primary)
                 BackgroundColor(nil)
                 FontSize(AidenMarkdownMetrics.baseBodySize)
+            }
+            .link {
+                ForegroundColor(palette.accent)
+                UnderlineStyle(.single)
             }
             .code {
                 FontFamilyVariant(.monospaced)
@@ -330,20 +339,30 @@ final class AidenCodeCopyController {
     }
 }
 
-/// A fenced or indented code block with a copy button. Long lines scroll
-/// sideways, under a header that stays put. There is no syntax highlighting.
+/// A fenced or indented code block with a copy button, and a View button
+/// when it is a finished SVG. Long lines scroll sideways, under a header that
+/// stays put. There is no syntax highlighting.
 struct AidenCodeBlockView: View {
     let source: String
     let language: String?
+    /// The fence is still being written, so its source is not final.
+    let isOpen: Bool
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @State private var copy: AidenCodeCopyController
+    @State private var isShowingDrawing = false
 
-    init(source: String, language: String?, copyController: AidenCodeCopyController = AidenCodeCopyController()) {
+    init(
+        source: String,
+        language: String?,
+        isOpen: Bool = false,
+        copyController: AidenCodeCopyController = AidenCodeCopyController()
+    ) {
         self.source = source
         self.language = language
+        self.isOpen = isOpen
         _copy = State(initialValue: copyController)
     }
 
@@ -395,6 +414,26 @@ struct AidenCodeBlockView: View {
                     .padding(.leading, 12)
             }
             Spacer(minLength: 8)
+            if AidenSVGPreview.offersView(language: language, source: source, isOpen: isOpen) {
+                Button {
+                    isShowingDrawing = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "eye")
+                        Text("View")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 12)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("View drawing")
+                .sheet(isPresented: $isShowingDrawing) {
+                    AidenSVGDrawingSheet(source: source)
+                }
+            }
             Button {
                 copy.copy(source)
             } label: {

@@ -72,8 +72,8 @@ export const STORAGE_CATEGORIES: readonly StorageCategoryDefinition[] = [
   },
   {
     id: "snapshots",
-    label: "Saved work from removed worktrees",
-    description: "Kept so a worktree you removed with changes can be restored.",
+    label: "Removed worktree snapshots",
+    description: "Local snapshots captured when removing a worktree with changes, kept on disk for manual recovery only (no in-app restore).",
   },
   {
     id: "other",
@@ -90,10 +90,6 @@ export const STORAGE_CATEGORIES: readonly StorageCategoryDefinition[] = [
 
 export function storageCategory(id: StorageCategoryId): StorageCategoryDefinition {
   return STORAGE_CATEGORIES.find((category) => category.id === id)!;
-}
-
-export function storageCategoryLabel(id: StorageCategoryId): string {
-  return STORAGE_CATEGORIES.find((category) => category.id === id)?.label ?? id;
 }
 
 export interface StorageCategoryUsage {

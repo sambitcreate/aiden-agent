@@ -7,15 +7,18 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { after, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { WatchEnd } from "@earendil-works/chord/watch";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import {
   applyBotLiveEvent,
   botLastReplyAt,
+  botRecentReplyTimes,
   botRetryableFailedTurn,
   botTranscriptPreview,
   type BotLiveEvent,
   type BotLiveSnapshot,
   type BotPendingQuestion,
+  type BotTranscriptEntry,
 } from "../../../renderer/shared/bot-live.js";
 import type { BotPendingHandoff } from "../../../renderer/shared/bot-handoffs.js";
 import { botTranscriptRows } from "../../../renderer/main/bots/bot-transcript-rows.js";
@@ -23,6 +26,7 @@ import { createBotSessionService, type BotSessionRuntime, type BotSessionService
 import {
   BOT_CONNECT_CARD_ENTRY_KIND,
   createBotLiveProjection,
+  createBotTranscriptCheckpoint,
   createQueuedInputClassifier,
   liveBotActivity,
   liveQueuedInputIds,
@@ -238,12 +242,12 @@ test("reopening the Bot's session starts a new epoch and re-sends a snapshot", a
     const sessionWatch = await (await live.service.conversation("bot:a")).watch(ctx);
     sessionWatch.start(async () => undefined);
     let watchEnd: string | undefined;
-    void sessionWatch.closed.then((end) => (watchEnd = end.reason));
+    void sessionWatch.closed.then((end) => (watchEnd = end.kind));
     const first = await live.service.send("bot:a", { text: "hi", requestId: "desk-1" });
     await live.service.awaitReply("bot:a", first.submissionId, new AbortController().signal);
     // Idle close ends the watch; the next send reopens the harness. (Polled: the idle timer is unref'd.)
     await waitFor(() => watchEnd !== undefined, { what: "the idle close" });
-    assert.equal(watchEnd, "session_closed");
+    assert.equal(watchEnd, "ended");
     const second = await live.service.send("bot:a", { text: "again", requestId: "desk-2" });
     await live.service.awaitReply("bot:a", second.submissionId, new AbortController().signal);
     await waitFor(() => visibleText(tape.view).includes("assistant:after reopen"), { what: "the reopened feed" });
@@ -323,6 +327,224 @@ test("a routine turn shows as its label, and a [SILENT] answer hides the whole t
   }
 });
 
+test("a run that ends while its feed is still opening is reported settled, and never reads running again", async () => {
+  const fauxModels = createFauxModels([fauxAssistantMessage("Done already.")]);
+  let release: (() => void) | undefined;
+  let held = true;
+  const opened = new Promise<void>((resolve) => (release = resolve));
+  const settled: Array<{ botId: string; kind: string }> = [];
+  let service: BotSessionRuntime | undefined;
+  const live = await start(fauxModels, {
+    projection: {
+      // Opening the feed waits until the turn is over.
+      conversation: async (botId) => {
+        if (held) await opened;
+        return service!.conversation(botId);
+      },
+      onRunSettled: (botId, state) => settled.push({ botId, kind: state.kind }),
+    },
+  });
+  service = live.service;
+  try {
+    const sent = await live.service.send("bot:a", { text: "Quick one", requestId: "desk-1" });
+    const outcome = await live.service.awaitReply("bot:a", sent.submissionId, new AbortController().signal);
+    assert.equal(outcome.kind, "completed");
+    assert.deepEqual(settled, [], "nothing is reported before the feed opens");
+    held = false;
+    release!();
+    await waitFor(() => settled.length > 0, { what: "the settled run to be reported" });
+    assert.deepEqual(settled, [{ botId: "bot:a", kind: "idle" }]);
+    const view = await live.projection.subscribe("bot:a", recorder().sink);
+    view.unsubscribe();
+    assert.equal(view.snapshot.state.kind, "idle", "the stale running notice was not applied");
+    assert.deepEqual(visibleText(view.snapshot).slice(-1), ["assistant:Done already."]);
+  } finally {
+    await live.close();
+  }
+});
+
+test("a run that ends after its opening feed read the state is reported settled once", async () => {
+  const fauxModels = createFauxModels([fauxAssistantMessage("Done already.")]);
+  let release: (() => void) | undefined;
+  let held = true;
+  const planRead = new Promise<void>((resolve) => (release = resolve));
+  let reachedPlan: (() => void) | undefined;
+  const atPlan = new Promise<void>((resolve) => (reachedPlan = resolve));
+  const settled: string[] = [];
+  const live = await start(fauxModels, {
+    projection: {
+      // The plan is read after the state and the transcript, so the run's last frame is still to come.
+      plan: async () => {
+        if (held) {
+          reachedPlan!();
+          await planRead;
+        }
+        return null;
+      },
+      onRunSettled: (_botId, state) => settled.push(state.kind),
+    },
+  });
+  try {
+    const sent = await live.service.send("bot:a", { text: "Quick one", requestId: "desk-1" });
+    await atPlan;
+    const outcome = await live.service.awaitReply("bot:a", sent.submissionId, new AbortController().signal);
+    assert.equal(outcome.kind, "completed");
+    held = false;
+    release!();
+    await waitFor(() => settled.length > 0, { what: "the settled run to be reported" });
+    // Give a second report, if any, time to arrive.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.deepEqual(settled, ["idle"], "one run, one report");
+  } finally {
+    await live.close();
+  }
+});
+
+test("a Bot paused while its feed is still opening reads paused, not running", async () => {
+  const fauxModels = createFauxModels([slowAnswer()], { tokensPerSecond: 20 });
+  let release: (() => void) | undefined;
+  let held = true;
+  const opened = new Promise<void>((resolve) => (release = resolve));
+  const settled: string[] = [];
+  let service: BotSessionRuntime | undefined;
+  const live = await start(fauxModels, {
+    projection: {
+      conversation: async (botId) => {
+        if (held) await opened;
+        return service!.conversation(botId);
+      },
+      onRunSettled: (_botId, state) => settled.push(state.kind),
+    },
+  });
+  service = live.service;
+  try {
+    await live.service.send("bot:a", { text: "Take your time", requestId: "desk-1" });
+    assert.equal((await live.service.pause("bot:a", "mac")).kind, "paused");
+    held = false;
+    release!();
+    await waitFor(() => settled.length > 0, { what: "the paused run to be reported" });
+    assert.deepEqual(settled, ["paused"]);
+    const view = await live.projection.subscribe("bot:a", recorder().sink);
+    view.unsubscribe();
+    assert.equal(view.snapshot.state.kind, "paused", "the earlier running notice was not applied");
+  } finally {
+    await live.close();
+  }
+});
+
+test("a Bot paused after its opening feed read the state is still reported paused", async () => {
+  const fauxModels = createFauxModels([slowAnswer()], { tokensPerSecond: 20 });
+  let release: (() => void) | undefined;
+  let held = true;
+  const planRead = new Promise<void>((resolve) => (release = resolve));
+  let reachedPlan: (() => void) | undefined;
+  const atPlan = new Promise<void>((resolve) => (reachedPlan = resolve));
+  const settled: string[] = [];
+  const live = await start(fauxModels, {
+    projection: {
+      // The plan is read after the state, so holding it holds the feed open past its state read.
+      plan: async () => {
+        if (held) {
+          reachedPlan!();
+          await planRead;
+        }
+        return null;
+      },
+      onRunSettled: (_botId, state) => settled.push(state.kind),
+    },
+  });
+  try {
+    await live.service.send("bot:a", { text: "Take your time", requestId: "desk-1" });
+    await atPlan;
+    // A second running notice (a follow-up accepted mid-run) joins the same opening.
+    live.projection.notifyState("bot:a", await live.service.state("bot:a"));
+    assert.equal((await live.service.pause("bot:a", "mac")).kind, "paused");
+    held = false;
+    release!();
+    await waitFor(() => settled.length > 0, { what: "the paused run to be reported" });
+    // Give a second report, if any, time to arrive.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.deepEqual(settled, ["paused"], "one opening, one report");
+    const view = await live.projection.subscribe("bot:a", recorder().sink);
+    view.unsubscribe();
+    assert.equal(view.snapshot.state.kind, "paused", "the feed shows the pause, not the running state read before it");
+  } finally {
+    await live.close();
+  }
+});
+
+test("a running notice that joins a failed opening behind a notice that wasn't running still reports its run settled", async () => {
+  const fauxModels = createFauxModels([fauxAssistantMessage("unused")]);
+  let endFirstWatch: (() => void) | undefined;
+  const firstWatchEnded = new Promise<WatchEnd>((resolve) => (endFirstWatch = () => resolve({ kind: "ended" })));
+  let failing = false;
+  let failedOpens = 0;
+  let failOpening: (() => void) | undefined;
+  const openingFailed = new Promise<void>((resolve) => (failOpening = resolve));
+  const failure = new Error("the conversation closed while the feed opened");
+  const settled: string[] = [];
+  let reports = 0;
+  let service: BotSessionRuntime | undefined;
+  const live = await start(fauxModels, {
+    // The test sends every state notice itself.
+    service: { onStateChange: () => undefined },
+    projection: {
+      conversation: async (botId) => {
+        if (failing) {
+          failedOpens += 1;
+          await openingFailed;
+          throw failure;
+        }
+        // The first feed follows the real conversation until the test ends its watch.
+        const real = await service!.conversation(botId);
+        return new Proxy(real, {
+          get(target, property) {
+            if (property === "watch") {
+              return async (context: Parameters<typeof real.watch>[0]) => {
+                const watch = await target.watch(context);
+                return new Proxy(watch, {
+                  get(inner, key) {
+                    if (key === "closed") return Promise.race([inner.closed, firstWatchEnded]);
+                    const value = Reflect.get(inner, key, inner) as unknown;
+                    return typeof value === "function" ? value.bind(inner) : value;
+                  },
+                });
+              };
+            }
+            const value = Reflect.get(target, property, target) as unknown;
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+      },
+      onRunSettled: (_botId, state) => settled.push(state.kind),
+      onError: () => {
+        reports += 1;
+      },
+    },
+  });
+  service = live.service;
+  try {
+    // A window keeps watching the Bot while its feed ends underneath it.
+    const watching = await live.projection.subscribe("bot:a", recorder().sink);
+    endFirstWatch!();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // An idle notice reopens the feed for that window; a running notice joins the same opening.
+    failing = true;
+    live.projection.notifyState("bot:a", { kind: "idle" });
+    live.projection.notifyState("bot:a", { kind: "running", submissionId: "sub-joined" });
+    assert.equal(failedOpens, 1, "both notices share one opening");
+    failOpening!();
+    await waitFor(() => settled.length > 0, { what: "the joined running notice's run to be reported" });
+    // Give a second report, if any, time to arrive.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.deepEqual(settled, ["idle"], "the run the running notice named is reported settled, once");
+    assert.equal(reports, 1, "the failed opening is reported once");
+    watching.unsubscribe();
+  } finally {
+    await live.close();
+  }
+});
+
 test("a failed reply is a typed failed turn, and Retry as a new submission answers after it", async () => {
   const failure = fauxAssistantMessage("", { stopReason: "error", errorMessage: "provider is down" });
   const fauxModels = createFauxModels([failure, fauxAssistantMessage("Here it is.")]);
@@ -338,6 +560,10 @@ test("a failed reply is a typed failed turn, and Retry as a new submission answe
     assert.equal(last?.type === "failed_turn" && last.retryText, "Plan dinner");
     assert.equal(last?.type === "failed_turn" && last.errorMessage, "provider is down");
     assert.equal(botRetryableFailedTurn(failed.snapshot.entries), last);
+    // The sidebar row learns the turn failed, though the session itself is idle again.
+    const failedSummary = await live.projection.summary("bot:a");
+    assert.equal(failedSummary.state.kind, "idle");
+    assert.equal(failedSummary.lastTurnEnd, "failed");
 
     // Retry: the same text, a new request id.
     const retry = await live.service.send("bot:a", { text: last.type === "failed_turn" ? last.retryText! : "", requestId: "desk-2" });
@@ -347,6 +573,7 @@ test("a failed reply is a typed failed turn, and Retry as a new submission answe
     after.unsubscribe();
     assert.deepEqual(visibleText(after.snapshot).slice(-2), ["user:Plan dinner", "assistant:Here it is."]);
     assert.equal(botRetryableFailedTurn(after.snapshot.entries), null);
+    assert.equal((await live.projection.summary("bot:a")).lastTurnEnd, undefined);
   } finally {
     await live.close();
   }
@@ -502,9 +729,31 @@ test("memory saves show one quiet line each: in-turn saves that changed somethin
     {
       id: 2,
       kind: "pi.assistant",
-      model: [{ role: "assistant", stopReason: "toolUse", timestamp: 2, content: [{ type: "toolCall", id: "m1", name: "bot_memory", arguments: {} }] }],
+      model: [{
+        role: "assistant",
+        stopReason: "toolUse",
+        timestamp: 2,
+        content: [
+          {
+            type: "toolCall",
+            id: "m1",
+            name: "bot_memory",
+            arguments: {
+              operations: [
+                { action: "add", target: "user", content: "  Has a dog named Rex.  " },
+                { action: "remove", target: "user", match: "Has no pets." },
+                { action: "replace", target: "memory", match: "Walks at noon", content: "Walks the dog at 7 AM." },
+              ],
+            },
+          },
+          { type: "toolCall", id: "m4", name: "bot_memory", arguments: { operations: [{ action: "add", target: "memory", content: "x".repeat(600) }] } },
+          { type: "toolCall", id: "m5", name: "bot_memory", arguments: { operations: [{ action: "remove", target: "user", match: "Rex" }] } },
+        ],
+      }],
     },
     result(3, "m1", { changed: 1, targets: ["user"] }),
+    result(10, "m4", { changed: 1, targets: ["memory"] }),
+    result(11, "m5", { changed: 1, targets: ["user"] }),
     result(4, "m2", { changed: 0, targets: [] }),
     result(5, "m3", { changed: 0, targets: [] }, true),
     { id: 6, kind: "aiden.memory-review", data: { source: "review", added: 2, targets: ["user", "memory"] } },
@@ -515,7 +764,11 @@ test("memory saves show one quiet line each: in-turn saves that changed somethin
   assert.deepEqual(
     entries.filter((entry) => entry.type === "memory_update"),
     [
-      { id: "3:memory", type: "memory_update", targets: ["user"], source: "turn", at: 5 },
+      // What an in-turn save wrote rides along: its additions and replacements, never what it removed.
+      { id: "3:memory", type: "memory_update", targets: ["user"], source: "turn", text: "Has a dog named Rex.\nWalks the dog at 7 AM.", at: 5 },
+      // Capped at one entry's length; a call that only removed something carries no text.
+      { id: "10:memory", type: "memory_update", targets: ["memory"], source: "turn", text: "x".repeat(500), at: 5 },
+      { id: "11:memory", type: "memory_update", targets: ["user"], source: "turn", at: 5 },
       { id: "6", type: "memory_update", targets: ["user", "memory"], source: "review" },
       { id: "9", type: "memory_update", targets: ["memory"], source: "compaction" },
     ],
@@ -856,6 +1109,100 @@ test("connect cards carry their current status, and refresh re-sends a changed o
   }
 });
 
+test("a pending connect card picks up its new status from a frame that only streams reply text", async () => {
+  const dismissed = new Set<string>();
+  const fauxModels = createFauxModels([slowAnswer()], { tokensPerSecond: 40 });
+  const live = await start(fauxModels, {
+    projection: {
+      connectCardStatus: async (_botId, card) => (dismissed.has(card.pluginId) ? "dismissed" : card.status),
+    },
+  });
+  try {
+    const conversation = await live.service.conversation("bot:a");
+    await conversation.submit(
+      {
+        type: "write",
+        entry: { kind: BOT_CONNECT_CARD_ENTRY_KIND, data: { type: "connect_card", pluginId: "notion", reason: "Notes", status: "pending" } },
+      },
+      ctx,
+    );
+    const tape = recorder();
+    const { snapshot, unsubscribe } = await live.projection.subscribe("bot:a", tape.sink);
+    tape.start(snapshot);
+    const status = () => {
+      const card = tape.view?.entries.find((entry) => entry.type === "connect_card");
+      return card?.type === "connect_card" ? card.card.status : null;
+    };
+    await live.service.send("bot:a", { text: "go", requestId: "desk-1" });
+    await waitFor(() => (tape.view?.partial ?? "").length > 0, { what: "a partial reply" });
+    assert.equal(status(), "pending");
+    const entriesMidReply = tape.view!.entries.length;
+    // The card's status changes outside the transcript, and nothing calls refresh:
+    // only the reply's streaming frames, which add no entry, can carry it.
+    dismissed.add("notion");
+    await waitFor(() => status() === "dismissed", { what: "the dismissed status" });
+    assert.equal(tape.view!.entries.length, entriesMidReply);
+    assert.notEqual(tape.view!.partial, null);
+    live.projection.notifyStopping("bot:a");
+    await live.service.stop("bot:a");
+    unsubscribe();
+  } finally {
+    await live.close();
+  }
+});
+
+test("a durable pending connect card that resolved to connected still re-resolves when status reverts on streaming frames or late subscribe", async () => {
+  let liveStatus: "pending" | "connected" | "needs_access" = "connected";
+  const fauxModels = createFauxModels([slowAnswer()], { tokensPerSecond: 40 });
+  const live = await start(fauxModels, {
+    projection: {
+      connectCardStatus: async (_botId, card) => (card.pluginId === "notion" ? liveStatus : card.status),
+    },
+  });
+  try {
+    const conversation = await live.service.conversation("bot:a");
+    await conversation.submit(
+      {
+        type: "write",
+        entry: { kind: BOT_CONNECT_CARD_ENTRY_KIND, data: { type: "connect_card", pluginId: "notion", reason: "Notes", status: "pending" } },
+      },
+      ctx,
+    );
+    const tape = recorder();
+    const first = await live.projection.subscribe("bot:a", tape.sink);
+    tape.start(first.snapshot);
+    const cardStatusOf = (entries: readonly BotTranscriptEntry[] | undefined) => {
+      const card = entries?.find((entry) => entry.type === "connect_card");
+      return card?.type === "connect_card" ? card.card.status : null;
+    };
+    assert.equal(cardStatusOf(tape.view?.entries), "connected");
+
+    // If external state changes while idle and a second window subscribes without an explicit refresh,
+    // ensureProjected re-resolves because baseEntries still holds the durable pending card.
+    liveStatus = "needs_access";
+    const second = await live.projection.subscribe("bot:a", recorder().sink);
+    assert.equal(cardStatusOf(second.snapshot.entries), "needs_access");
+    await waitFor(() => cardStatusOf(tape.view?.entries) === "needs_access", { what: "needs_access pushed to existing subscriber" });
+    second.unsubscribe();
+
+    // Restore to connected, then verify streaming frames (same entries array reference) still re-resolve back to pending.
+    liveStatus = "connected";
+    await live.projection.refresh("bot:a");
+    await waitFor(() => cardStatusOf(tape.view?.entries) === "connected", { what: "connected status restored" });
+
+    await live.service.send("bot:a", { text: "go", requestId: "desk-revert-1" });
+    await waitFor(() => (tape.view?.partial ?? "").length > 0, { what: "a partial reply" });
+    liveStatus = "pending";
+    await waitFor(() => cardStatusOf(tape.view?.entries) === "pending", { what: "reverted pending status during streaming" });
+
+    live.projection.notifyStopping("bot:a");
+    await live.service.stop("bot:a");
+    first.unsubscribe();
+  } finally {
+    await live.close();
+  }
+});
+
 test("a waiting question reaches subscribers and late joiners, and its answer replaces it with a reply", async () => {
   const questions = createBotQuestions();
   const fauxModels = createFauxModels([
@@ -917,13 +1264,8 @@ test("needsYou agrees with the summary, with or without an open feed, and never 
     const needsYou = await live.projection.needsYou("bot:a");
     assert.equal(transcriptReads, before, `the cheap read opens no transcript (${label})`);
     assert.equal(needsYou, expected, label);
-    const signals = await live.projection.inboxSignals("bot:a");
-    assert.equal(transcriptReads, before, "host-feed signals never open a transcript");
-    assert.equal(signals.needsYou, expected);
     const summary = await live.projection.summary("bot:a");
-    assert.deepEqual(signals.state, summary.state, `host-feed state agrees (${label})`);
     assert.equal(summary.needsYou, expected, `the summary agrees (${label})`);
-    if (label.startsWith("no feed") || label.startsWith("feed closed")) assert.equal(signals.lastReplyAt, null);
   };
   const states = [
     [false, false],
@@ -956,9 +1298,8 @@ test("needsYou agrees with the summary, with or without an open feed, and never 
     await live.service.send("bot:a", { text: "hello", requestId: "feed-signals" });
     await waitFor(() => visibleText(tape.view).includes("assistant:Hello."), { what: "the existing live feed's reply" });
     const before = transcriptReads;
-    assert.equal((await live.projection.inboxSignals("bot:a")).lastReplyAt,
-      (await live.projection.summary("bot:a")).lastReplyAt);
-    assert.equal(transcriptReads, before, "an open feed reuses its admitted entries too");
+    assert.notEqual((await live.projection.summary("bot:a")).lastReplyAt, null);
+    assert.equal(transcriptReads, before, "an open feed reuses its admitted entries");
     watching.unsubscribe();
     issueOpen = true;
     unavailable = true;
@@ -2074,6 +2415,20 @@ test("the last reply time falls back past a reply that has no time", () => {
   );
 });
 
+test("recent reply times list person-facing replies newest first, agreeing with the last reply time", () => {
+  const entries: import("../../../renderer/shared/bot-live.js").BotTranscriptEntry[] = [
+    { id: "a1", type: "assistant", text: "First.", toolCalls: [], stopReason: "stop", at: 10 },
+    { id: "a2", type: "assistant", text: "  ", toolCalls: [], stopReason: "toolUse", at: 20 },
+    { id: "u1", type: "user", text: "More?", imageCount: 0, at: 30 },
+    { id: "a3", type: "assistant", text: "Second.", toolCalls: [], stopReason: "stop", at: 40 },
+    { id: "a4", type: "assistant", text: "Third.", toolCalls: [], stopReason: "stop", at: 50 },
+  ];
+  assert.deepEqual(botRecentReplyTimes(entries), [50, 40, 10]);
+  assert.equal(botRecentReplyTimes(entries)[0], botLastReplyAt(entries));
+  assert.deepEqual(botRecentReplyTimes(entries, 2), [50, 40]);
+  assert.deepEqual(botRecentReplyTimes([]), []);
+});
+
 test("a Bot held by another process is never reported as needing the person", async () => {
   const live = await start(createFauxModels([fauxAssistantMessage("Hello.")]), {
     projection: {
@@ -2280,7 +2635,6 @@ test("a waiting access request reaches subscribers, needs-you and late joiners; 
     const card = requests.pending()[0]!;
     await waitFor(() => tape.view?.accessRequest?.waitId === card.waitId, { what: "the public access event" });
     assert.equal((await live.projection.summary("bot:a")).needsYou, true);
-    assert.equal((await live.projection.inboxSignals("bot:a")).needsYou, true);
     assert.deepEqual(Object.keys(tape.view!.accessRequest!).sort(), ["botId", "waitId", "toolCallId", "target", "label", "place", "why", "choices"].sort());
     await assert.rejects(requests.answer("bot:a", card.waitId, "always", async () => { throw new Error("Access changed"); }), /Access changed/u);
     await live.projection.refreshAccessRequest("bot:a");
@@ -2368,7 +2722,6 @@ test("pending plans need the person offscreen and subscribe catches unannounced 
     for (const status of ["pending", "active", "finished", "stopped", "expired"] as const) {
       plan = planView({ status });
       assert.equal(await live.projection.needsYou("bot:a"), status === "pending");
-      assert.equal((await live.projection.inboxSignals("bot:a")).needsYou, status === "pending");
       assert.equal((await live.projection.summary("bot:a")).needsYou, status === "pending");
     }
     plan = planView();
@@ -2400,4 +2753,278 @@ test("a pending plan makes a running reply wait for the person until approved", 
     await live.projection.refreshPlan("bot:a");
     await waitFor(() => tape.view?.activity?.phase !== "waiting", { what: "approved plan releases activity" });
   } finally { await live.close(); }
+});
+
+test("checkpointed active turns skip JSON.stringify on settled prefix entries while preserving cross-turn card revisions and silent-turn retention", async (t) => {
+  const PNG_SENTINEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+  const proposalId = "7d0c5c8e-2f0b-4c4e-9a59-3b6f1f0e9a11";
+  const settledPrefix = [
+    { id: 1, kind: "pi.user", model: [{ role: "user", content: [{ type: "text", text: "Set up a morning brief" }], timestamp: 1_000 }] },
+    {
+      id: 2,
+      kind: "aiden.routine-proposal",
+      data: { proposalId, name: "Morning brief", prompt: "Brief me", schedule: { kind: "daily", time: "08:00" }, timezone: "UTC", label: "Every day at 8:00 AM" },
+    },
+    { id: 3, kind: "aiden.bot-shared-image", data: { id: "img-settled", name: "chart.png", mimeType: "image/png", size: 68, data: PNG_SENTINEL } },
+    { id: 4, kind: "pi.assistant", model: [{ role: "assistant", stopReason: "stop", timestamp: 2_000, content: [{ type: "text", text: "Proposed." }] }] },
+    { id: 5, kind: "pi.user", model: [{ role: "user", content: [{ type: "text", text: "Thanks" }], timestamp: 2_500 }] },
+    { id: 6, kind: "pi.assistant", model: [{ role: "assistant", stopReason: "stop", timestamp: 2_600, content: [{ type: "text", text: "Anytime." }] }] },
+  ];
+
+  let listener: ((change: unknown) => Promise<void>) | undefined;
+  let resolveClosed!: () => void;
+  const closed = new Promise<void>((resolve) => { resolveClosed = resolve; });
+  let currentEntries: unknown[] = [...settledPrefix];
+  const projection = createBotLiveProjection({
+    conversation: async () => ({
+      watch: async () => ({
+        value: { entries: currentEntries, docs: {} },
+        start(next: (change: unknown) => Promise<void>) { listener = next; },
+        stop: async () => {},
+        closed,
+      }),
+      context: async () => ({ entries: currentEntries }),
+    }) as never,
+    state: async () => ({ kind: "running", submissionId: "sub_active" }),
+    quietInputs: async (_botId, ids) => new Map(ids.map((id) => [id, false])),
+  });
+
+  const tape = recorder();
+  const sub = await projection.subscribe("bot:a", tape.sink);
+  tape.start(sub.snapshot);
+  try {
+    const initialPrefixSnapshot = [...tape.view!.entries];
+    assert.equal(initialPrefixSnapshot.length, 6);
+
+    // Spy on JSON.stringify during active-turn step commits: settled prefix entries before the
+    // active turn checkpoint (including the shared image) must keep object identity and never be serialized.
+    const originalStringify = JSON.stringify;
+    let settledImageSerializations = 0;
+    t.mock.method(JSON, "stringify", ((value: unknown, ...rest: [ any?, any? ]) => {
+      const serialized = originalStringify(value, ...rest);
+      if (typeof serialized === "string" && serialized.includes(PNG_SENTINEL)) settledImageSerializations += 1;
+      return serialized;
+    }) as typeof JSON.stringify);
+
+    const activeSteps = [
+      { id: 7, kind: "pi.user", model: [{ role: "user", content: [{ type: "text", text: "Check my notes" }], timestamp: 3_000 }] },
+      {
+        id: 8,
+        kind: "pi.assistant",
+        model: [{ role: "assistant", stopReason: "toolUse", timestamp: 3_100, content: [{ type: "toolCall", id: "c1", name: "read_file", arguments: { path: "notes.md" } }] }],
+      },
+      {
+        id: 9,
+        kind: "pi.tool-result",
+        data: { diagnostics: [] },
+        model: [{ role: "toolResult", toolCallId: "c1", toolName: "read_file", isError: false, content: [{ type: "text", text: "milk" }], timestamp: 3_200 }],
+      },
+      { id: 10, kind: "pi.assistant", model: [{ role: "assistant", stopReason: "stop", timestamp: 3_300, content: [{ type: "text", text: "Your notes list milk." }] }] },
+    ];
+    const checkpoint = createBotTranscriptCheckpoint();
+    assert.deepEqual(projectBotTranscript(settledPrefix as never, checkpoint), projectBotTranscript(settledPrefix as never));
+
+    for (const step of activeSteps) {
+      currentEntries = [...currentEntries, step];
+      assert.deepEqual(projectBotTranscript(currentEntries as never, checkpoint), projectBotTranscript(currentEntries as never));
+      await listener!({ kind: "value", value: { entries: currentEntries, docs: {} }, ops: [] });
+    }
+    await waitFor(() => visibleText(tape.view).includes("assistant:Your notes list milk."), { what: "active turn steps flushed" });
+    assert.equal(settledImageSerializations, 0, "committing active-turn steps skips JSON.stringify on settled prefix entries");
+    for (let i = 0; i < 4; i += 1) {
+      assert.equal(tape.view!.entries[i], initialPrefixSnapshot[i], `prefix entry ${i} keeps reference identity`);
+    }
+
+    // Revising a settled prefix card from a later turn emits a snapshot with the updated card status.
+    currentEntries = [
+      ...currentEntries,
+      { id: 11, kind: "aiden.routine-proposal-status", data: { proposalId, status: "accepted", routineId: "r_1" } },
+    ];
+    assert.deepEqual(projectBotTranscript(currentEntries as never, checkpoint), projectBotTranscript(currentEntries as never));
+    await listener!({ kind: "value", value: { entries: currentEntries, docs: {} }, ops: [] });
+    await waitFor(
+      () => tape.view!.entries.some((entry) => entry.type === "routine_proposal" && entry.status === "accepted"),
+      { what: "accepted routine proposal snapshot" },
+    );
+    assert.equal(tape.gaps, 0);
+
+    // Silent routine turn hides its label and steps while retaining OUTLIVES_SILENT_TURN cards.
+    currentEntries = [
+      ...currentEntries,
+      { id: 12, kind: "aiden.bot-notice", data: { notice: "routine", label: "Quiet check", requestId: "routine:q:1" } },
+      { id: 13, kind: "pi.user", model: [{ role: "user", content: [{ type: "text", text: "Check follow-ups" }], timestamp: 4_000 }] },
+      { id: 14, kind: "aiden.wake-up", data: { wakeUpId: "wake_1", fireAt: 9_000 } },
+      { id: 15, kind: "pi.assistant", model: [{ role: "assistant", stopReason: "stop", timestamp: 4_200, content: [{ type: "text", text: "[SILENT]" }] }] },
+    ];
+    assert.deepEqual(projectBotTranscript(currentEntries as never, checkpoint), projectBotTranscript(currentEntries as never));
+    await listener!({ kind: "value", value: { entries: currentEntries, docs: {} }, ops: [] });
+    await waitFor(
+      () => tape.view!.entries.some((entry) => entry.type === "wake_up" && entry.wakeUpId === "wake_1"),
+      { what: "silent turn wake_up retention snapshot" },
+    );
+    assert.equal(tape.view!.entries.some((entry) => entry.type === "routine"), false, "silent routine label is hidden");
+    assert.equal(tape.gaps, 0);
+  } finally {
+    sub.unsubscribe();
+    resolveClosed();
+    await projection.close();
+  }
+});
+
+test("a run observer that attaches while the feed is busy still sees the progress that work makes", async () => {
+  let listener: ((change: unknown) => Promise<void>) | undefined;
+  let resolveClosed!: () => void;
+  const closed = new Promise<void>((resolve) => { resolveClosed = resolve; });
+  const queuedMsg = { id: 10, mode: "followUp", content: [{ type: "text", text: "Queued" }] };
+  const docs = { "pi.live": { run: { taskId: 1, inputs: [1] } }, "pi.inbox": { items: [queuedMsg] } };
+  let entries: unknown[] = [
+    { id: 1, kind: "pi.user", model: [{ role: "user", content: [{ type: "text", text: "Start" }], timestamp: 1_000 }] },
+  ];
+  let gate: Promise<void> | undefined;
+  const projection = createBotLiveProjection({
+    conversation: async () => ({
+      watch: async () => ({
+        value: { entries, docs },
+        start(next: (change: unknown) => Promise<void>) { listener = next; },
+        stop: async () => {},
+        closed,
+      }),
+      context: async () => ({ entries }),
+    }) as never,
+    state: async () => ({ kind: "running", submissionId: "sub_busy" }),
+    quietInputs: async (_botId, ids) => {
+      await gate;
+      return new Map(ids.map((id) => [id, false]));
+    },
+  });
+  const first = await projection.observeRun("bot:a", () => {});
+  let release!: () => void;
+  gate = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    // A step lands and its frame waits in the feed's queue on classification.
+    entries = [...entries, { id: 2, kind: "pi.assistant", model: [{ role: "assistant", stopReason: "toolUse", timestamp: 1_500, content: [{ type: "text", text: "Working" }] }] }];
+    const frameDone = listener!({ kind: "value", value: { entries, docs }, ops: [] });
+    let ticks = 0;
+    const late = projection.observeRun("bot:a", () => { ticks += 1; });
+    await new Promise((resolve) => setImmediate(resolve));
+    release();
+    await frameDone;
+    const observed = await late;
+    assert.ok(ticks >= 1, "the step made while the feed was busy reaches the late observer");
+    observed.unsubscribe();
+  } finally {
+    release();
+    first.unsubscribe();
+    resolveClosed();
+    await projection.close();
+  }
+});
+
+test("an unwatched background run updates observeRun progress and fires onRunSettled without projecting entries, and subscribe skips reproject without pending connect cards", async () => {
+  let historicalReads = 0;
+  const trackedHistoryEntry = { id: 1, kind: "pi.user" };
+  const historyModel = [{ role: "user", content: [{ type: "text", text: "Earlier chat" }], timestamp: 1_000 }];
+  Object.defineProperty(trackedHistoryEntry, "model", {
+    enumerable: true,
+    get() {
+      historicalReads += 1;
+      return historyModel;
+    },
+  });
+
+  const queuedMsg = (id: number, text: string) => ({ id, mode: "followUp", content: [{ type: "text", text }] });
+  let listener: ((change: unknown) => Promise<void>) | undefined;
+  let resolveClosed!: () => void;
+  const closed = new Promise<void>((resolve) => { resolveClosed = resolve; });
+  let currentEntries: unknown[] = [
+    trackedHistoryEntry,
+    { id: 2, kind: "pi.assistant", model: [{ role: "assistant", stopReason: "stop", timestamp: 1_500, content: [{ type: "text", text: "Earlier answer." }] }] },
+  ];
+  let currentState: { kind: "running"; submissionId: string } | { kind: "idle" } = { kind: "running", submissionId: "sub_bg" };
+  let contextReads = 0;
+  const settledRuns: string[] = [];
+
+  const projection = createBotLiveProjection({
+    conversation: async () => ({
+      watch: async () => ({
+        value: {
+          entries: currentEntries,
+          docs: { "pi.live": { run: { taskId: 1, inputs: [3] } }, "pi.inbox": { items: [queuedMsg(10, "First queued")] } },
+        },
+        start(next: (change: unknown) => Promise<void>) { listener = next; },
+        stop: async () => {},
+        closed,
+      }),
+      context: async () => {
+        contextReads += 1;
+        return { entries: currentEntries };
+      },
+    }) as never,
+    state: async () => currentState,
+    quietInputs: async (_botId, ids) => new Map(ids.map((id) => [id, false])),
+    onRunSettled: (botId) => settledRuns.push(botId),
+  });
+
+  const progressQueued: number[] = [];
+  let progressTicks = 0;
+  const observed = await projection.observeRun("bot:a", ({ queued }) => {
+    progressTicks += 1;
+    progressQueued.push(queued);
+  });
+  try {
+    assert.equal(observed.queued, 1);
+    assert.equal(historicalReads, 0, "opening an unwatched run observer does not project historical entries");
+    contextReads = 0;
+
+    // Background routine/turn commits steps and streams frames with zero UI subscribers.
+    currentEntries = [
+      ...currentEntries,
+      { id: 3, kind: "pi.user", model: [{ role: "user", content: [{ type: "text", text: "Run background check" }], timestamp: 2_000 }] },
+    ];
+    await listener!({
+      kind: "value",
+      value: {
+        entries: currentEntries,
+        docs: {
+          "pi.live": { run: { taskId: 1, inputs: [3] }, generation: { attempt: 1, message: { content: [{ type: "text", text: "Working…" }] } } },
+          "pi.inbox": { items: [queuedMsg(10, "First queued"), queuedMsg(11, "Second queued")] },
+        },
+      },
+      ops: [],
+    });
+    currentEntries = [
+      ...currentEntries,
+      { id: 4, kind: "pi.assistant", model: [{ role: "assistant", stopReason: "stop", timestamp: 2_500, content: [{ type: "text", text: "All clear." }] }] },
+    ];
+    currentState = { kind: "idle" };
+    await listener!({ kind: "value", value: { entries: currentEntries, docs: {} }, ops: [] });
+    projection.notifyState("bot:a", { kind: "idle" });
+    await waitFor(() => settledRuns.length === 1, { what: "onRunSettled callback" });
+
+    assert.ok(progressTicks >= 2, "observeRun receives progress notifications across frames");
+    assert.ok(progressQueued.includes(2), "observeRun tracks personal queued message counts");
+    assert.deepEqual(settledRuns, ["bot:a"]);
+    assert.equal(historicalReads, 0, "background turn with zero UI subscribers calls projectBotTranscript zero times");
+
+    // When a UI subscriber attaches afterwards (with no pending connect card), it projects once and skips reproject().
+    const tape = recorder();
+    const ui = await projection.subscribe("bot:a", tape.sink);
+    tape.start(ui.snapshot);
+    assert.equal(historicalReads, 1, "attaching a UI subscriber projects the deferred transcript once");
+    assert.equal(contextReads, 0, "subscribe skips reproject(conversation.context) when no connect card is pending");
+    const ui2 = await projection.subscribe("bot:a", { send() {} });
+    assert.equal(contextReads, 0, "a second UI subscribe also skips reproject when no connect card is pending");
+    ui2.unsubscribe();
+    assert.deepEqual(visibleText(ui.snapshot), [
+      "user:Earlier chat",
+      "assistant:Earlier answer.",
+      "user:Run background check",
+      "assistant:All clear.",
+    ]);
+    ui.unsubscribe();
+  } finally {
+    observed.unsubscribe();
+    resolveClosed();
+    await projection.close();
+  }
 });

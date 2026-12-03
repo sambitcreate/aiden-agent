@@ -21,7 +21,7 @@ import { useAllRegularChats } from "../lib/queries";
 import { workspacesApi } from "../lib/ipc";
 import { newChatWorkspaceChoices } from "../lib/new-chat-workspaces";
 import { formatRelativeTime } from "../lib/relative-time";
-import { useShortcutLabel } from "../lib/command-system";
+import { useOptionalShortcutLabel } from "../lib/command-system";
 import {
   adoptWorkspace,
   useOpenWorkspacePathRow,
@@ -277,7 +277,7 @@ function WorkspaceListView({
   onNoWorkspace?: () => void;
 }) {
   const pathPreferences = useWorkspacePathPreferences();
-  const openFolderShortcut = useShortcutLabel("workspace.openFolder");
+  const openFolderShortcut = useOptionalShortcutLabel("workspace.openFolder");
   const chats = useAllRegularChats(workspaces.length > 0);
   const [query, setQuery] = React.useState("");
   const [expanded, setExpanded] = React.useState(false);
@@ -496,14 +496,17 @@ type ClonePreviewState =
   | { state: "ready"; url: string; destination: string }
   | { state: "invalid"; url: string; reason: string };
 
-const CloneView = React.forwardRef<
-  CloneViewHandle,
-  {
-    onBack: () => void;
-    onCloningChange: (cloning: boolean) => void;
-    onCloned: (workspace: Workspace) => Promise<void>;
-  }
->(function CloneView({ onBack, onCloningChange, onCloned }, ref) {
+function CloneView({
+  onBack,
+  onCloningChange,
+  onCloned,
+  ref,
+}: {
+  onBack: () => void;
+  onCloningChange: (cloning: boolean) => void;
+  onCloned: (workspace: Workspace) => Promise<void>;
+  ref?: React.Ref<CloneViewHandle>;
+}) {
   const { platform } = useAppCapabilities();
   const queryClient = useQueryClient();
   const urlId = React.useId();
@@ -744,4 +747,4 @@ const CloneView = React.forwardRef<
       </div>
     </div>
   );
-});
+}

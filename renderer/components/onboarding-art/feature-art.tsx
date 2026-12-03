@@ -2,10 +2,13 @@ import type * as React from "react";
 import type { BotAvatarColor } from "../../shared/bots";
 import type { KeyboardPlatform } from "../../shared/keybindings";
 import type { ArtProps } from "./art-kit";
+import { AppsUsingAidenArt } from "./apps-using-aiden-art";
 import { BotWatchesArt } from "./bot-watches-art";
 import { BotOpenWorkArt } from "./bot-open-work-art";
 import { BotRoutineModelsArt } from "./bot-routine-models-art";
 import { BotPeersArt } from "./bot-peers-art";
+import { ChatsThatRunChatsArt } from "./chats-that-run-chats-art";
+import { QuickChatArt } from "./quick-chat-art";
 import {
   BrowserArt,
   ComputerUseArt,
@@ -21,12 +24,11 @@ import {
   WorkspacesArt,
 } from "./create-art";
 import {
+  AgentSliderArt,
   AttachmentsVisionArt,
   McpConnectorsArt,
   ModelFreedomArt,
-  ModelPadArt,
   ReusableSkillsArt,
-  ThinkingControlsArt,
   ToolScriptsArt,
   WebSearchArt,
 } from "./extend-art";
@@ -40,6 +42,7 @@ import {
   CommandPaletteArt,
   PermissionsArt,
   ScheduledAutomationsArt,
+  KeepGoingArt,
   TelegramArt,
   ThemesArt,
   UsageProfileArt,
@@ -73,12 +76,12 @@ export const FEATURE_ART = {
   workspaces: { tint: "plum", Art: WorkspacesArt },
   models: { tint: "periwinkle", Art: ModelFreedomArt },
   toolScripts: { tint: "lime", Art: ToolScriptsArt },
-  modelPad: { tint: "sky", Art: ModelPadArt },
-  thinking: { tint: "sun", Art: ThinkingControlsArt },
+  agentSlider: { tint: "sky", Art: AgentSliderArt },
   vision: { tint: "rose", Art: AttachmentsVisionArt },
   webSearch: { tint: "aqua", Art: WebSearchArt },
   skills: { tint: "plum", Art: ReusableSkillsArt },
   mcp: { tint: "mint", Art: McpConnectorsArt },
+  otherApps: { tint: "coral", Art: AppsUsingAidenArt },
   geminiLive: { tint: "lilac", Art: AidenLiveArt },
   bots: { tint: "peach", Art: BotsArt },
   botWatches: { tint: "rose", Art: BotWatchesArt },
@@ -87,7 +90,10 @@ export const FEATURE_ART = {
   botPeers: { tint: "aqua", Art: BotPeersArt },
   botComputers: { tint: "aqua", Art: BotComputersArt },
   schedules: { tint: "mint", Art: ScheduledAutomationsArt },
+  keepGoing: { tint: "lilac", Art: KeepGoingArt },
+  chatsRunChats: { tint: "peach", Art: ChatsThatRunChatsArt },
   voice: { tint: "coral", Art: VoiceDictationArt },
+  quickChat: { tint: "sky", Art: QuickChatArt },
   commands: { tint: "periwinkle", Art: CommandPaletteArt },
   chatControls: { tint: "plum", Art: ChatControlsArt },
   telegram: { tint: "sky", Art: TelegramArt },

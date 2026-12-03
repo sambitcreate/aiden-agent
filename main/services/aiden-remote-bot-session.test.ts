@@ -181,6 +181,9 @@ function fakeRuntime(initial: BotSessionState) {
     async placedSubmissions() {
       return new Map();
     },
+    async withdraw() {
+      return "gone";
+    },
   };
   return {
     runtime,
@@ -598,20 +601,32 @@ test("routine errors reach phones without local paths or key-shaped secrets", ()
   assert.equal(redactRemoteError("   "), "This routine failed.");
 });
 
-/** A conversation whose watch the test drives frame by frame. */
+/**
+ * A conversation whose watch the test drives frame by frame. Each frame is the
+ * whole active transcript, which is also what `context()` reads back, as a
+ * short Pi Durable 1.5 conversation's window shows it.
+ */
 function drivenConversation(initial: RawEntry[], initialDocs: Record<string, unknown> = {}) {
-  let listener: ((view: unknown) => Promise<void>) | undefined;
+  let listener: ((change: unknown) => Promise<void>) | undefined;
   let resolveClosed!: () => void;
   const closed = new Promise<void>((resolve) => { resolveClosed = resolve; });
+  let active: RawEntry[] = initial;
   const conversation = {
     async watch() {
       return {
         value: { entries: initial, docs: initialDocs },
-        start(next: (view: unknown) => Promise<void>) { listener = next; },
+        start(next: (change: unknown) => Promise<void>) { listener = next; },
         stop: async () => {},
         closed,
       };
     },
+    async context() {
+      return { entries: active };
+    },
+  };
+  const frame = async (entries: RawEntry[], docs: Record<string, unknown>) => {
+    active = entries;
+    await listener!({ kind: "value", value: { entries, docs }, ops: [] });
   };
   return {
     conversation,
@@ -619,11 +634,11 @@ function drivenConversation(initial: RawEntry[], initialDocs: Record<string, unk
       const docs = partial === undefined
         ? {}
         : { "pi.live": { generation: { message: { content: [{ type: "text", text: partial }] } } } };
-      await listener!({ entries, docs });
+      await frame(entries, docs);
     },
     /** One watch frame with exactly these docs (`pi.live`, `pi.inbox`). */
     async emitView(entries: RawEntry[], docs: Record<string, unknown>) {
-      await listener!({ entries, docs });
+      await frame(entries, docs);
     },
     /** What a harness close (idle close, delete, quit) does to every watch. */
     end: () => resolveClosed(),
@@ -1119,18 +1134,18 @@ test("deleting a durable Bot while a phone streams its chat closes the stream", 
 });
 
 /** A durable Bot whose `send_note` tool needs approval, watched by phones through the real Bot approval bridge. */
-async function approvalGatedBot(toolName = "send_note") {
+async function approvalGatedBot(toolName = "send_note", extraArgs: Record<string, unknown> = {}, summary = "Send a note: lunch on Friday") {
   const profileDir = mkdtempSync(path.join(os.tmpdir(), "aiden-remote-bot-approval-"));
   durableRoots.push(profileDir);
   const approvals = createBotApprovals({ publish: () => {} });
   const note = countingTool(toolName);
   const fauxModels = createFauxModels([
-    fauxAssistantMessage([fauxToolCall(toolName, { text: "lunch on Friday" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall(toolName, { text: "lunch on Friday", ...extraArgs })], { stopReason: "toolUse" }),
     fauxAssistantMessage("Sent."),
   ]);
   const extension = recordingDeps({
     tools: [{ tool: note, replay: "unsafe" }],
-    policy: (name) => (name === toolName ? { allowed: true, approval: { summary: "Send a note: lunch on Friday" } } : { allowed: true }),
+    policy: (name) => (name === toolName ? { allowed: true, approval: { summary } } : { allowed: true }),
   });
   extension.requestApproval = (request) => approvals.request(request);
   const runtime = await createBotSessionService({
@@ -1274,6 +1289,100 @@ test("only a device holding bot:cards sees memory and routine proposal cards, as
     assert.deepEqual(legacy.entries.map((entry) => entry.type), ["message", "message"]);
     assert.deepEqual(parseAidenRemoteBotSession(legacy), legacy);
   } finally {
+    await service.close();
+  }
+});
+
+test("revision 71: only a bot:cards device that also holds bot:memory-text reads what an in-turn save wrote", async () => {
+  const saved = "Prefers the weekly digest on Monday mornings.";
+  const driven = drivenConversation([
+    user(1, "Send me the digest on Mondays."),
+    assistant(2, "", "toolUse", [{
+      type: "toolCall",
+      id: "call_memory_1",
+      name: "bot_memory",
+      arguments: { operations: [{ action: "add", target: "user", content: saved }] },
+    }]),
+    {
+      id: 3,
+      kind: "pi.tool-result",
+      model: [{
+        role: "toolResult",
+        toolCallId: "call_memory_1",
+        toolName: "bot_memory",
+        isError: false,
+        content: [{ type: "text", text: "Saved." }],
+        details: { changed: 1, targets: ["user"] },
+        timestamp: 1_700_000_002_000,
+      }],
+    },
+    assistant(4, "Noted."),
+  ]);
+  const fake = fakeRuntime({ kind: "idle" });
+  const service = sessionService({ ...fake.runtime, conversation: async () => driven.conversation as never });
+  const memoryOf = (session: Awaited<ReturnType<typeof service.session>>) =>
+    session.entries.filter((entry) => entry.type === "memory_update") as Array<{ text?: string }>;
+  try {
+    const holder = await service.session(BOT_ID, { cards: true, memoryText: true });
+    assert.deepEqual(memoryOf(holder).map((entry) => entry.text), [saved]);
+    assert.deepEqual(parseAidenRemoteBotSession(holder), holder);
+
+    const cardsOnly = await service.session(BOT_ID, { cards: true });
+    assert.equal(memoryOf(cardsOnly).length, 1);
+    assert.equal("text" in memoryOf(cardsOnly)[0]!, false, "a revision-27 card decoder never sees the text");
+
+    // The text is part of the card, so without bot:cards there's no memory line at all.
+    assert.deepEqual(memoryOf(await service.session(BOT_ID, { memoryText: true })), []);
+  } finally {
+    await service.close();
+  }
+});
+
+test("revision 71: a live memory line carries its text only to bot:memory-text streams, at the same seq", async () => {
+  const saved = "Prefers the weekly digest on Monday mornings.";
+  const ask = user(1, "Send me the digest on Mondays.");
+  const driven = drivenConversation([ask]);
+  const fake = fakeRuntime({ kind: "idle" });
+  const service = sessionService({ ...fake.runtime, conversation: async () => driven.conversation as never });
+  const holder = await openAudienceStream(service, { cards: true, memoryText: true });
+  const cardsOnly = await openAudienceStream(service, { cards: true });
+  try {
+    await holder.until(() => holder.frames.length >= 1, "the holder snapshot");
+    await cardsOnly.until(() => cardsOnly.frames.length >= 1, "the cards-only snapshot");
+    await driven.emit([
+      ask,
+      assistant(2, "", "toolUse", [{
+        type: "toolCall",
+        id: "call_memory_live",
+        name: "bot_memory",
+        arguments: { operations: [{ action: "add", target: "user", content: saved }] },
+      }]),
+      {
+        id: 3,
+        kind: "pi.tool-result",
+        model: [{
+          role: "toolResult",
+          toolCallId: "call_memory_live",
+          toolName: "bot_memory",
+          isError: false,
+          content: [{ type: "text", text: "Saved." }],
+          details: { changed: 1, targets: ["user"] },
+          timestamp: 1_700_000_002_000,
+        }],
+      },
+    ]);
+    const memoryFrame = (frames: Frame[]) =>
+      frames.find((frame) => frame.type === "entry" && frame.payload.entry?.type === "memory_update");
+    await holder.until(() => memoryFrame(holder.frames) !== undefined, "the holder's memory line");
+    await cardsOnly.until(() => memoryFrame(cardsOnly.frames) !== undefined, "the cards-only memory line");
+    const [shown, bare] = [memoryFrame(holder.frames)!, memoryFrame(cardsOnly.frames)!];
+    assert.equal(shown.payload.entry.text, saved);
+    assert.equal("text" in bare.payload.entry, false, "a revision-27 card decoder never sees the text");
+    assert.equal(bare.payload.entry.id, shown.payload.entry.id);
+    assert.equal(bare.seq, shown.seq);
+  } finally {
+    await holder.close();
+    await cardsOnly.close();
     await service.close();
   }
 });
@@ -1561,7 +1670,7 @@ function activityBots() {
 /** Serve one Bot's SSE stream to a device with these opt-ins; keep the raw data lines too. */
 async function openAudienceStream(
   service: AidenRemoteBotSessionService,
-  audience: { cards?: boolean; activity?: boolean; handoffs?: boolean; handoffNotes?: boolean; images?: boolean; issues?: boolean; peers?: boolean; accessRequests?: boolean; plans?: boolean; allowed?: boolean },
+  audience: { cards?: boolean; activity?: boolean; handoffs?: boolean; handoffNotes?: boolean; images?: boolean; issues?: boolean; peers?: boolean; accessRequests?: boolean; plans?: boolean; allowed?: boolean; memoryText?: boolean },
   botId = BOT_ID,
 ) {
   const server = createServer((_request, response) => {
@@ -4655,6 +4764,25 @@ test("D Always counts are holder-only in snapshots/SSE and an offered scoped ans
   } finally { approvals.decide("allowed-wait-57", "deny"); await holder.close(); await legacy.close(); await service.close(); }
 });
 
+test("the first Bot approval card offers Always to carded phones without a repeat count, and an Always answer is accepted", async () => {
+  const approvals = createBotApprovals({ publish() {} });
+  const service = new AidenRemoteBotSessionService({ bots: botService(), runtime: async () => fakeRuntime({ kind: "running", submissionId: "sub_1" }).runtime, approvals });
+  const wait = approvals.request({ botId: BOT_ID, waitId: "first-wait", toolCallId: "call-first", toolName: "composio", summary: "Composio · Gmail: Send email", signal: undefined, authorizationFingerprint: "private", always: { key: '["connection","composio","composio"]', count: 0 } });
+  try {
+    await waitFor(() => approvals.pending(BOT_ID).length === 1);
+    const plain = (await service.session(BOT_ID, { allowed: true })).approval!;
+    assert.equal(plain.alwaysCount, undefined, "a phone that reads only the count keeps its old behaviour");
+    const carded = (await service.session(BOT_ID, { allowed: true, approvalCards: true })).approval!;
+    assert.ok(carded.card!.buttons.some((button) => button.decision === "allow" && button.scope === "always"), "the card has an Always button");
+    assert.equal(carded.card?.notes, undefined, "no \"You've allowed this N times\" note on a first card");
+    const session = await service.session(BOT_ID, { allowed: true, approvalCards: true });
+    assert.deepEqual(parseAidenRemoteBotSession(session), session);
+    assert.equal((await service.session(BOT_ID, { approvalCards: true })).approval!.card!.buttons.some((button) => button.scope === "always"), false, "only a bot:allowed holder sees Always");
+    await service.respondApproval(DEVICE_ID, "first-wait", "allow", "first-always-key-001", "always", { allowed: true });
+    assert.equal((await wait).answer, "allow_always");
+  } finally { approvals.decide("first-wait", "deny"); await service.close(); }
+});
+
 test("D Always refuses unoffered and Computer Use scopes without consuming the waiting card", async () => {
   for (const toolName of ["send_note", "computer_use"]) {
     const approvals = createBotApprovals({ publish() {} });
@@ -4785,6 +4913,33 @@ test("revision 61 templates: holders see versions and Open, and a stale version 
   }
 });
 
+test("revision 69: a Bot's command approval carries its plain words only to approval:plain-words holders", async () => {
+  const { runtime, service, approvals } = await approvalGatedBot("run_command", { command: "rm -rf build", description: "Deletes the old build folder" }, "Run command: rm -rf build");
+  try {
+    const sent = await runtime.send(BOT_ID, { text: "go", requestId: "send-request-69" });
+    await waitFor(() => approvals.pending(BOT_ID).length === 1, { what: "the approval prompt" });
+    const words = (await service.session(BOT_ID, { approvalCards: true, approvalPlainWords: true })).approval!;
+    assert.equal(words.card?.explanation, "Deletes the old build folder");
+    assert.deepEqual(words.card?.tags, [{ label: "Deletes files", tone: "risk" }]);
+    const session = await service.session(BOT_ID, { approvalCards: true, approvalPlainWords: true });
+    assert.deepEqual(parseAidenRemoteBotSession(session), session, "the card decodes under the shipped contract");
+
+    const cards = (await service.session(BOT_ID, { approvalCards: true })).approval!;
+    assert.ok(cards.card, "a cards holder still gets the card");
+    assert.equal("explanation" in cards.card!, false);
+    assert.equal("tags" in cards.card!, false);
+    const unopted = (await service.session(BOT_ID, { approvalPlainWords: true })).approval!;
+    assert.equal("card" in unopted, false, "plain words never come without the typed card");
+    for (const approval of [words, cards, unopted]) assert.equal("reading" in approval, false);
+
+    await service.respondApproval(DEVICE_ID, words.waitId, "deny", "approve-request-69");
+    await runtime.awaitReply(BOT_ID, sent.submissionId, new AbortController().signal);
+  } finally {
+    await service.close();
+    await runtime.shutdown();
+  }
+});
+
 test("revision 61: a Bot approval carries the typed card only for approval:cards holders, and Computer Use stays allow-on-Mac", async () => {
   for (const toolName of ["send_note", "computer_use"]) {
     const { runtime, service, approvals } = await approvalGatedBot(toolName);
@@ -4806,5 +4961,282 @@ test("revision 61: a Bot approval carries the typed card only for approval:cards
       await service.close();
       await runtime.shutdown();
     }
+  }
+});
+
+test("a device pages back from the oldest entry it holds to the start of the chat, in order and without repeats", async () => {
+  const history = Array.from({ length: 260 }, (_, index) => user(index + 1, `Message ${index + 1}`));
+  const driven = drivenConversation(history);
+  const fake = fakeRuntime({ kind: "idle" });
+  const service = new AidenRemoteBotSessionService({
+    bots: botService(),
+    runtime: async () => ({ ...fake.runtime, conversation: async () => driven.conversation as never }),
+  });
+  try {
+    const session = await service.session(BOT_ID);
+    assert.equal(session.hasOlder, true);
+    let texts = session.entries.map((entry: any) => entry.text as string);
+    let before = session.entries[0]!.id;
+    let hasOlder = true;
+    let pages = 0;
+    while (hasOlder) {
+      const page = await service.olderEntries(BOT_ID, { before, limit: 25 });
+      assert.equal(page.epoch, session.epoch, "a page names the session it belongs to");
+      assert.ok(page.entries.length > 0 && page.entries.length <= 25);
+      texts = [...page.entries.map((entry: any) => entry.text as string), ...texts];
+      before = page.entries[0]!.id;
+      hasOlder = page.hasOlder;
+      pages += 1;
+    }
+    assert.ok(pages >= 3);
+    assert.deepEqual(texts, history.map((_, index) => `Message ${index + 1}`));
+    await assert.rejects(service.olderEntries(BOT_ID, { before: "entry_this_device_never_saw" }), { code: "operation_stale" });
+    await assert.rejects(service.olderEntries(BOT_ID, { before, limit: 0 }), { code: "invalid_request" });
+  } finally {
+    await service.close();
+  }
+});
+
+test("the person takes back a queued message before its turn: it never runs, and a routine's input is not theirs to take", async () => {
+  const profileDir = mkdtempSync(path.join(os.tmpdir(), "aiden-remote-bot-withdraw-"));
+  durableRoots.push(profileDir);
+  const releases: Array<() => void> = [];
+  const command = countingTool("run_command", () => new Promise<string>((resolve) => releases.push(() => resolve("done"))));
+  const fauxModels = createFauxModels([
+    fauxAssistantMessage([fauxToolCall("run_command", { text: "tidy" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("Tidied."),
+    fauxAssistantMessage("Inbox is quiet."),
+  ]);
+  const runtime = await createBotSessionService({
+    profileDir,
+    models: fauxModels.models,
+    extension: recordingDeps({ tools: [{ tool: command, replay: "unsafe" }] }),
+    resolveModel: async () => FAUX_MODEL_REF,
+    knownBotIds: async () => new Set([BOT_ID]),
+  });
+  const service = new AidenRemoteBotSessionService({ bots: activityBots(), runtime: async () => runtime, turnIntents: createBotTurnIntents() });
+  const holder = await openAudienceStream(service, { activity: true });
+  const queuedNow = () => {
+    const frames = holder.frames.filter((frame) => frame.type === "queued" || frame.type === "snapshot");
+    const last = frames[frames.length - 1];
+    return ((last?.type === "queued" ? last.payload.queued : last?.payload.session.queued) ?? []) as Array<{ submissionId: string }>;
+  };
+  try {
+    await holder.until(() => holder.frames.length >= 1, "the first snapshot");
+    await service.send(DEVICE_ID, BOT_ID, "send-request-withdraw-00001", { text: "Tidy my notes" });
+    await waitFor(() => command.executions.length === 1, { what: "the first turn to work" });
+    const queued = await service.send(DEVICE_ID, BOT_ID, "send-request-withdraw-00002", { text: "Then forget it", whenBusy: "queue" });
+    await holder.until(() => queuedNow().some((message) => message.submissionId === queued.submissionId), "the queued message");
+
+    const receipt = await service.withdrawQueued(DEVICE_ID, BOT_ID, queued.submissionId, "withdraw-request-0000001", {});
+    assert.deepEqual(receipt, { submissionId: queued.submissionId, outcome: "withdrawn" });
+    await holder.until(() => queuedNow().length === 0, "the queue to empty");
+    assert.deepEqual(
+      await service.withdrawQueued(DEVICE_ID, BOT_ID, queued.submissionId, "withdraw-request-0000001", {}),
+      receipt,
+      "a retried request replays its receipt",
+    );
+    assert.equal(
+      (await service.withdrawQueued(DEVICE_ID, BOT_ID, queued.submissionId, "withdraw-request-0000002", {})).outcome,
+      "gone",
+    );
+
+    const routine = await runtime.send(BOT_ID, { text: "Check my inbox.", requestId: "routine:task_1:1", label: "Morning brief" });
+    // A request that raced the routine's send could only have looked before the
+    // id existed, when nothing marked it as a routine's. Whose message it is must
+    // be decided with the abort, so even that request leaves the routine queued.
+    const lookedTooEarly = new Proxy(runtime, {
+      get: (target, property, receiver) =>
+        property === "quietInputs"
+          ? async (_botId: string, ids: readonly string[]) => new Map(ids.map((id) => [id, false]))
+          : Reflect.get(target, property, receiver),
+    });
+    const raced = new AidenRemoteBotSessionService({ bots: activityBots(), runtime: async () => lookedTooEarly, turnIntents: createBotTurnIntents() });
+    try {
+      assert.equal(
+        (await raced.withdrawQueued(DEVICE_ID, BOT_ID, routine.submissionId, "withdraw-request-0000003", {})).outcome,
+        "gone",
+        "a routine's input stays queued",
+      );
+      assert.equal(
+        (await raced.withdrawQueued(DEVICE_ID, BOT_ID, String(Number(routine.submissionId) + 1000), "withdraw-request-0000005", {})).outcome,
+        "gone",
+        "an id the Bot doesn't hold is gone",
+      );
+    } finally {
+      await raced.close();
+    }
+    await assert.rejects(service.withdrawQueued(DEVICE_ID, BOT_ID, "not a submission", "withdraw-request-0000004", {}), { code: "invalid_request" });
+
+    releases.shift()!();
+    await holder.until(
+      () => holder.frames.some((frame) => frame.type === "entry" && frame.payload.entry.text === "Inbox is quiet."),
+      "the routine's reply",
+    );
+    await waitFor(async () => (await runtime.state(BOT_ID)).kind === "idle", { what: "the turns to end" });
+    const texts = (await service.session(BOT_ID)).entries.map((entry: any) => entry.text);
+    assert.equal(texts.includes("Then forget it"), false, "the withdrawn message never joined the chat");
+    assert.ok(texts.includes("Check my inbox."));
+  } finally {
+    for (const release of releases) release();
+    await holder.close();
+    await service.close();
+    await runtime.shutdown();
+  }
+});
+
+test("streaming 100 pi.live frames with unchanged entries skips transcript re-projection and caches sharedImage lookups until reset", async () => {
+  let historicalReads = 0;
+  const trackedUser: RawEntry = { id: 1, kind: "pi.user" };
+  const userModel = [{ role: "user", content: [{ type: "text", text: "Show the chart" }], timestamp: 1_700_000_000_000 }];
+  Object.defineProperty(trackedUser, "model", {
+    enumerable: true,
+    get() {
+      historicalReads += 1;
+      return userModel;
+    },
+  });
+  let imageReads = 0;
+  const imagePayload = {
+    id: "img-2",
+    name: "chart.png",
+    mimeType: "image/png",
+    size: Buffer.from(PNG_BASE64, "base64").length,
+    data: PNG_BASE64,
+  };
+  const trackedImage: RawEntry = { id: 2, kind: "aiden.bot-shared-image" };
+  Object.defineProperty(trackedImage, "data", {
+    enumerable: true,
+    get() {
+      imageReads += 1;
+      return imagePayload;
+    },
+  });
+  const history: RawEntry[] = [
+    trackedUser,
+    trackedImage,
+    assistant(3, "Halfway through"),
+    notice(4, { notice: "interrupted", requestId: "req-interrupted" }),
+    user(5, "Keep going"),
+  ];
+  const driven = drivenConversation(history);
+  const fake = fakeRuntime({ kind: "running", submissionId: "sub_live" });
+  const service = new AidenRemoteBotSessionService({
+    bots: activityBots(),
+    runtime: async () => ({ ...fake.runtime, conversation: async () => driven.conversation as never }),
+    turnIntents: createBotTurnIntents(),
+  });
+  const stream = await openAudienceStream(service, { activity: true, images: true });
+  try {
+    await stream.until(() => stream.frames.length >= 1, "the initial snapshot");
+    const initialEntries = stream.frames[0]!.payload.session.entries as Array<Record<string, unknown>>;
+    const interrupted = initialEntries.find((entry) => entry.id === "entry_3");
+    assert.equal(interrupted?.interrupted, true, "backward notice scan marks the preceding assistant message interrupted");
+    assert.ok(historicalReads >= 1, "initial attach projects the transcript once");
+
+    // Prime and verify sharedImage cache across repeated reads while view.entries is unchanged.
+    const firstImage = await service.sharedImage(BOT_ID, "entry_2");
+    assert.deepEqual(firstImage.bytes, Buffer.from(PNG_BASE64, "base64"));
+    historicalReads = 0;
+    imageReads = 0;
+
+    for (let index = 1; index <= 100; index += 1) {
+      await driven.emitView(history, {
+        "pi.live": {
+          run: { taskId: 1, inputs: [5] },
+          generation: { attempt: 1, message: { content: [{ type: "text", text: `Token ${index}` }] } },
+        },
+      });
+    }
+    await stream.until(
+      () => stream.frames.some((frame) => frame.type === "partial" && frame.payload.text === "Token 100"),
+      "the 100th partial frame",
+    );
+
+    const secondImage = await service.sharedImage(BOT_ID, "entry_2");
+    const thirdImage = await service.sharedImage(BOT_ID, "entry_2");
+    assert.deepEqual(secondImage.bytes, firstImage.bytes);
+    assert.deepEqual(thirdImage.bytes, firstImage.bytes);
+    assert.equal(historicalReads, 0, "100 pi.live frames call projectBotTranscript zero times when view.entries is unchanged");
+    assert.equal(imageReads, 0, "sharedImage reuses cached lookup and validated bytes while view.entries is unchanged");
+
+    // Verify gapless (epoch, seq) across every emitted frame.
+    const seqs = stream.frames.map((frame) => frame.seq);
+    assert.deepEqual(seqs, seqs.map((_, idx) => seqs[0]! + idx));
+
+    // A head-marker reset replaces view.entries and invalidates both projection and sharedImage caches.
+    fake.setState({ kind: "idle" });
+    const afterReset: RawEntry[] = [
+      { id: 10, kind: "pi.reset", head: 11 } as unknown as RawEntry,
+      user(11, "Fresh turn"),
+    ];
+    await driven.emitView(afterReset, {});
+    await stream.until(
+      () => stream.frames.filter((frame) => frame.type === "snapshot").length >= 2,
+      "the post-reset snapshot",
+    );
+    const latestSnapshot = [...stream.frames].reverse().find((frame) => frame.type === "snapshot")!;
+    assert.deepEqual(
+      latestSnapshot.payload.session.entries.map((entry: { text?: string }) => entry.text),
+      ["Fresh turn"],
+    );
+    await assert.rejects(service.sharedImage(BOT_ID, "entry_2"), { code: "not_found" });
+  } finally {
+    await stream.close();
+    await service.close();
+  }
+});
+
+test("refreshConnectCards invalidates cached projections after pi.live streaming and broadcasts a snapshot when card status changes", async () => {
+  const history: RawEntry[] = [user(1, "Connect Gmail"), card(2, "gmail"), user(3, "Wait for setup")];
+  const driven = drivenConversation(history);
+  const connected = new Set<string>();
+  const fake = fakeRuntime({ kind: "running", submissionId: "sub_card" });
+  const service = new AidenRemoteBotSessionService({
+    bots: botService(),
+    runtime: async () => ({ ...fake.runtime, conversation: async () => driven.conversation as never }),
+    connectCardStatus: async (_botId, entry) => (connected.has(entry.pluginId) ? "connected" : entry.status),
+  });
+  const stream = await openStream(service);
+  try {
+    await stream.until(() => stream.frames.length >= 1, "the initial snapshot");
+    await driven.emit(history, "Checking…");
+    await stream.until(() => stream.frames.some((frame) => frame.type === "partial"), "streamed partial");
+
+    connected.add("gmail");
+    await service.refreshConnectCards();
+    await stream.until(
+      () =>
+        stream.frames.filter((frame) => frame.type === "snapshot").length >= 2 &&
+        stream.frames.some(
+          (frame) =>
+            frame.type === "snapshot" &&
+            frame.payload.session.entries.some((entry: any) => entry.type === "connect_card" && entry.status === "connected"),
+        ),
+      "the connected card snapshot",
+    );
+
+    // If the connection is later disconnected before a new entry commits, a subsequent pi.live frame
+    // still re-resolves the durable pending card back to pending.
+    connected.delete("gmail");
+    await driven.emit(history, "Checking again…");
+    await stream.until(
+      () =>
+        stream.frames.some(
+          (frame) =>
+            frame.type === "entry" &&
+            (frame.payload as any)?.entry?.type === "connect_card" &&
+            (frame.payload as any)?.entry?.status === "pending",
+        ) &&
+        stream.frames.some(
+          (frame) => frame.type === "partial" && (frame.payload as any)?.text === "Checking again…",
+        ),
+      "the reverted pending card update",
+    );
+    const seqs = stream.frames.map((frame) => frame.seq);
+    assert.deepEqual(seqs, seqs.map((_, idx) => seqs[0]! + idx));
+  } finally {
+    await stream.close();
+    await service.close();
   }
 });

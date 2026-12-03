@@ -1,10 +1,11 @@
 import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { installBotTestIpc } from "../main/bots/test-dom";
 import { MessageList } from "./message-list";
 import { withCommittedRunInput } from "../lib/chat-message-queue";
+import type { AgentActivity } from "../lib/agent-activity";
 import type { ChatMessage } from "../lib/types";
 import type { ChatArtifactV1 } from "../shared/chat-artifacts";
 import type { AgentToolStep, GenerationTimeline } from "../shared/generation-timeline";
@@ -41,6 +42,7 @@ interface Frame {
   subagentsEnabled?: boolean;
   reasoning?: string | null;
   streamingArtifacts?: readonly ChatArtifactV1[];
+  agentActivity?: AgentActivity | null;
 }
 
 function transcript({
@@ -54,6 +56,7 @@ function transcript({
   subagentsEnabled,
   reasoning,
   streamingArtifacts,
+  agentActivity,
 }: Frame) {
   return (
     <MessageList
@@ -68,7 +71,7 @@ function transcript({
       liveSubagents={liveSubagents ?? []}
       subagentsEnabled={subagentsEnabled ?? false}
       onOpenSubagent={() => undefined}
-      agentActivity={null}
+      agentActivity={agentActivity ?? null}
       error={null}
       onFork={() => undefined}
     />
@@ -526,7 +529,7 @@ test("keyboard focus on a subagent group's header follows the group when it move
     subagentsEnabled: true,
   });
   const view = render(transcript(frame([])));
-  const before = screen.getByRole("button", { name: /^Kicked off 1 subagent\./u });
+  const before = screen.getByRole("button", { name: /^Kicked off 1 scout\./u });
   await act(async () => {
     before.focus();
   });
@@ -537,9 +540,36 @@ test("keyboard focus on a subagent group's header follows the group when it move
       transcript(frame([{ ...toolStep(text.length), toolName: "subagent", label: "Subagent" }])),
     );
   });
-  const after = screen.getByRole("button", { name: /^Kicked off 1 subagent\./u });
+  const after = screen.getByRole("button", { name: /^Kicked off 1 scout\./u });
   assert.equal(after === before, false, "the group remounted in its new place");
   assert.equal(document.activeElement === after, true, "focus moved with it instead of dropping to the page");
+});
+
+test("the call that started subagents has no row of its own while their card stands for it", () => {
+  document.documentElement.dataset.reduceMotion = "true";
+  const text = "Splitting the work.\n\n";
+  const frame = (subagentsEnabled: boolean, steps: AgentToolStep[]): Frame => ({
+    messages: [prompt],
+    streamingText: text,
+    timeline: { version: 3, generationId: "generation-launch", status: "running", startedAt: 1, steps },
+    liveSubagents: [{ ...liveRun("launch-run"), generationId: "generation-launch" }],
+    subagentsEnabled,
+  });
+  const launch: AgentToolStep = { ...toolStep(text.length), toolName: "subagent", label: "Subagent" };
+  const view = render(transcript(frame(true, [launch])));
+  assert.ok(screen.getByRole("button", { name: /^Kicked off 1 scout\./u }), "the card shows");
+  assert.equal(screen.queryByText("Subagent"), null, "no bare launch row above the card");
+
+  // Other work in the same stretch keeps its activity row; only the launch call leaves it.
+  const read: AgentToolStep = { ...toolStep(text.length), id: "step-read", toolName: "read_file", label: "Read notes.md" };
+  view.rerender(transcript(frame(true, [read, launch])));
+  assert.ok(view.container.querySelector(".activity-feed"), "the read keeps its row");
+  assert.equal(screen.queryByText("Subagent"), null);
+
+  // With subagents off there is no card, so the call shows as an ordinary row.
+  view.rerender(transcript(frame(false, [launch])));
+  assert.equal(chipRunIds(view.container).length, 0);
+  assert.ok(screen.getAllByText("Subagent").length > 0, "the launch row is back");
 });
 
 test("a reply steered mid-run stays the same reply through guidance, handoff and settlement", () => {
@@ -787,4 +817,78 @@ test("a next prompt admitted during handoff folds the old automatic preview once
   view.rerender(transcript({ messages: [prompt, saved, next], streamingText: null }));
   assert.equal(activity()?.hasAttribute("open"), false);
   localStorage.clear();
+});
+
+test("settled fork actions follow the chat's busy reason as a turn starts and ends", async () => {
+  document.documentElement.dataset.reduceMotion = "true";
+  installBotTestIpc({});
+  const forks: Array<[string, string]> = [];
+  const reply: ChatMessage = { id: "assistant-1", role: "assistant", content: "First answer.", createdAt: 2 };
+  const list = (forkDisabledReason: string | null) => (
+    <MessageList
+      chatId="chat-fork"
+      messages={[prompt, reply]}
+      streamingText={null}
+      streamingReasoning={null}
+      timeline={null}
+      liveSubagents={[]}
+      subagentsEnabled={false}
+      onOpenSubagent={() => undefined}
+      agentActivity={null}
+      error={null}
+      onFork={(messageId, position) => forks.push([messageId, position])}
+      forkDisabledReason={forkDisabledReason}
+    />
+  );
+  const view = render(list(null));
+  const forkButton = () => screen.getByRole("button", { name: "Fork from here" });
+  const editButton = () => screen.getByRole("button", { name: "Edit in fork" });
+  const answer = screen.getByText("First answer.");
+  assert.equal(forkButton().getAttribute("aria-disabled"), null);
+  assert.equal(editButton().getAttribute("aria-disabled"), null);
+
+  // A turn starts: the same settled rows now refuse to fork and say why.
+  view.rerender(list("Finish the current response"));
+  assert.equal(screen.getByText("First answer."), answer, "the settled reply keeps its elements");
+  for (const button of [forkButton(), editButton()]) {
+    assert.equal(button.getAttribute("aria-disabled"), "true");
+    assert.equal(button.getAttribute("title"), "Finish the current response");
+    fireEvent.click(button);
+  }
+  assert.deepEqual(forks, []);
+  fireEvent.contextMenu(answer);
+  const menu = await screen.findByRole("menu");
+  assert.equal(within(menu).getByRole("menuitem", { name: "Fork from here" }).getAttribute("aria-disabled"), "true");
+  fireEvent.keyDown(menu, { key: "Escape" });
+
+  // The turn ends: forking works again from the same rows.
+  view.rerender(list(null));
+  assert.equal(forkButton().getAttribute("aria-disabled"), null);
+  assert.equal(forkButton().getAttribute("title"), "Fork from here");
+  fireEvent.click(forkButton());
+  fireEvent.click(editButton());
+  assert.deepEqual(forks, [["assistant-1", "after"], ["user-1", "before"]]);
+});
+
+test("a running reply keeps one status slot as steps hand off, and gives it up when the turn ends", () => {
+  document.documentElement.dataset.reduceMotion = "true";
+  const thinking: AgentActivity = { phase: "thinking", label: "Thinking", mark: "tri-step" };
+  const frame = { messages: [prompt], streamingText: "Looking into it." };
+  const view = render(transcript({ ...frame, agentActivity: thinking }));
+  const slotNow = () => view.container.querySelector<HTMLElement>("[data-agent-activity-slot]");
+  const slot = slotNow();
+  assert.ok(slot);
+  assert.equal(within(slot).getByRole("status").textContent, "Thinking");
+
+  // A tool or reasoning row takes over the phase: the line leaves, its place stays.
+  view.rerender(transcript({ ...frame, agentActivity: null }));
+  assert.ok(slotNow() === slot);
+  assert.equal(within(slot).queryAllByRole("status").length, 0);
+
+  view.rerender(transcript({ ...frame, agentActivity: { phase: "responding", label: "Responding…", mark: "compose" } }));
+  assert.ok(slotNow() === slot);
+  assert.equal(within(slot).getByRole("status").textContent, "Responding…");
+
+  view.rerender(transcript({ messages: [prompt], streamingText: null }));
+  assert.ok(slotNow() === null);
 });

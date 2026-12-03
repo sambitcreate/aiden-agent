@@ -35,6 +35,7 @@ import {
   assertMinimalComputerUseEntitlements,
   assertMacOSArchitectureMinimum,
   assertMatchingHostCodeHashes,
+  assertPackagedMainBundleEntries,
   assertPackagedModelCatalogEntries,
   assertSlimPackagedEntries,
   assertPackagedSubagentInferenceWorkerEntries,
@@ -46,6 +47,7 @@ import {
   assertRegularFile,
   requiresReleaseVerification,
   verifyExactComputerUseHelperTree,
+  verifyPackagedMainBundle,
   verifyPackagedModelCatalogResources,
   verifyPackagedSlimness,
   verifyPackagedSubagentInferenceWorker,
@@ -155,44 +157,131 @@ test("package verifier requires byte-identical Computer Use provenance and notic
   );
 });
 
-test("package verifier requires models.dev and rejects a bundled Artificial Analysis snapshot", async () => {
+test("package verifier validates split main-process chunks, relative imports, and absence of source maps", async () => {
+  assert.doesNotThrow(() =>
+    assertPackagedMainBundleEntries([
+      "/build/main/index.js",
+      "/build/main/chunk-ABCD1234.js",
+    ]),
+  );
+  assert.throws(
+    () => assertPackagedMainBundleEntries(["/build/main/chunk-ABCD1234.js"]),
+    /missing \/build\/main\/index\.js/u,
+  );
+  assert.throws(
+    () => assertPackagedMainBundleEntries(["/build/main/index.js"]),
+    /missing split main-process chunks/u,
+  );
+  assert.throws(
+    () =>
+      assertPackagedMainBundleEntries([
+        "/build/main/index.js",
+        "/build/main/chunk-ABCD1234.js",
+        "/build/main/chunk-ABCD1234.js.map",
+      ]),
+    /must not include main-process source maps/u,
+  );
+
+  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-main-bundle-asar-"));
+  const root = await realpath(temporaryRoot);
+  try {
+    const validSource = path.join(root, "valid");
+    await mkdir(path.join(validSource, "build", "main"), { recursive: true });
+    await Promise.all([
+      writeFile(
+        path.join(validSource, "build", "main", "index.js"),
+        'import { boot } from "./chunk-BOOT1234.js";\nexport async function lazy() { return import("./chunk-LAZY5678.js"); }\nboot();\n',
+        "utf8",
+      ),
+      writeFile(
+        path.join(validSource, "build", "main", "chunk-BOOT1234.js"),
+        'export const SOURCE_MAP_PATTERN = /\\/\\/[#@]\\s*sourceMappingURL=(\\S+)/gu;\nexport function boot() { return SOURCE_MAP_PATTERN; }\n',
+        "utf8",
+      ),
+      writeFile(
+        path.join(validSource, "build", "main", "chunk-LAZY5678.js"),
+        "export const feature = 42;\n",
+        "utf8",
+      ),
+    ]);
+    const validAsar = path.join(root, "valid.asar");
+    await createPackage(validSource, validAsar);
+    await assert.doesNotReject(verifyPackagedMainBundle(validAsar));
+
+    const brokenImportSource = path.join(root, "broken-import");
+    await mkdir(path.join(brokenImportSource, "build", "main"), { recursive: true });
+    await Promise.all([
+      writeFile(
+        path.join(brokenImportSource, "build", "main", "index.js"),
+        'export const load = () => import("./chunk-MISSING.js");\n',
+        "utf8",
+      ),
+      writeFile(
+        path.join(brokenImportSource, "build", "main", "chunk-PRESENT1.js"),
+        "export const ok = true;\n",
+        "utf8",
+      ),
+    ]);
+    const brokenImportAsar = path.join(root, "broken-import.asar");
+    await createPackage(brokenImportSource, brokenImportAsar);
+    await assert.rejects(
+      verifyPackagedMainBundle(brokenImportAsar),
+      /imports missing chunk \/build\/main\/chunk-MISSING\.js/u,
+    );
+
+    const referencedMapSource = path.join(root, "referenced-map");
+    await mkdir(path.join(referencedMapSource, "build", "main"), { recursive: true });
+    await Promise.all([
+      writeFile(
+        path.join(referencedMapSource, "build", "main", "index.js"),
+        'import "./chunk-MAPPED12.js";\n',
+        "utf8",
+      ),
+      writeFile(
+        path.join(referencedMapSource, "build", "main", "chunk-MAPPED12.js"),
+        "export const x = 1;\n//# sourceMappingURL=chunk-MAPPED12.js.map\n",
+        "utf8",
+      ),
+    ]);
+    const referencedMapAsar = path.join(root, "referenced-map.asar");
+    await createPackage(referencedMapSource, referencedMapAsar);
+    await assert.rejects(
+      verifyPackagedMainBundle(referencedMapAsar),
+      /must not reference a source map/u,
+    );
+
+    const unpackedChunkAsar = path.join(root, "unpacked-chunk.asar");
+    await createPackageWithOptions(validSource, unpackedChunkAsar, {
+      unpack: "**/chunk-LAZY5678.js",
+    });
+    await assert.rejects(
+      verifyPackagedMainBundle(unpackedChunkAsar),
+      /must be a bounded packed regular file: \/build\/main\/chunk-LAZY5678\.js/u,
+    );
+  } finally {
+    await rm(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+test("package verifier requires the models.dev snapshot", async () => {
   assert.doesNotThrow(() =>
     assertPackagedModelCatalogEntries(["/resources/model-capabilities.json"]),
   );
   assert.throws(() => assertPackagedModelCatalogEntries([]), /missing the models.dev/u);
-  assert.throws(
-    () =>
-      assertPackagedModelCatalogEntries([
-        "/resources/model-capabilities.json",
-        "/resources/artificial-analysis-models.json",
-      ]),
-    /obsolete Artificial Analysis/u,
-  );
 
   const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-model-catalog-asar-"));
   const root = await realpath(temporaryRoot);
   const source = path.join(root, "source");
   const resources = path.join(source, "resources");
-  const rejectedAsar = path.join(root, "rejected.asar");
   const acceptedAsar = path.join(root, "accepted.asar");
   const malformedAsar = path.join(root, "malformed.asar");
   try {
     await mkdir(resources, { recursive: true });
-    await Promise.all([
-      writeFile(
-        path.join(resources, "model-capabilities.json"),
-        JSON.stringify(modelCatalogFixture()),
-        "utf8",
-      ),
-      writeFile(path.join(resources, "artificial-analysis-models.json"), "{}\n", "utf8"),
-    ]);
-    await createPackage(source, rejectedAsar);
-    await assert.rejects(
-      verifyPackagedModelCatalogResources(rejectedAsar),
-      /obsolete Artificial Analysis/u,
+    await writeFile(
+      path.join(resources, "model-capabilities.json"),
+      JSON.stringify(modelCatalogFixture()),
+      "utf8",
     );
-
-    await unlink(path.join(resources, "artificial-analysis-models.json"));
     await createPackage(source, acceptedAsar);
     await assert.doesNotReject(verifyPackagedModelCatalogResources(acceptedAsar));
 

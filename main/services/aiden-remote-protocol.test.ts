@@ -467,7 +467,7 @@ test("pairing request fixtures only carry a sealed envelope for an approved requ
   delete revision19.botHandoffs;
   delete revision19.botAccessRequests;
   delete revision19.botPlans;
-  delete revision19.botAllowed; delete revision19.voiceInput;
+  delete revision19.botAllowed; delete revision19.voiceInput; delete revision19.stoppedSteps; delete revision19.backgroundJobsChatSettled; delete revision19.continueInNewChat; delete revision19.streamRecovery; delete revision19.agentSlider; delete revision19.phoneDirection; delete revision19.liveVoice;
   // Bot issues on phones are revision 42.
   delete revision19.botIssues;
   // Schedule approval cards are revision 39.
@@ -608,12 +608,14 @@ test("OpenAPI freezes every planned route under authenticated Aiden v1 semantics
     "/bot-presets",
     "/bots/from-preset",
     "/bots/{botId}/session",
+    "/bots/{botId}/session/entries",
     "/bots/{botId}/session/events",
     "/bots/{botId}/messages",
     "/bots/{botId}/attachments",
     "/bots/{botId}/attachments/{attachmentId}",
     "/bots/{botId}/resume",
     "/bots/{botId}/dismiss",
+    "/bots/{botId}/queued/{submissionId}/withdraw",
     "/bots/{botId}/stop",
     "/bots/{botId}/questions/{waitId}/answer",
     "/bots/{botId}/handoffs/{waitId}/answer",
@@ -736,6 +738,18 @@ test("OpenAPI freezes every planned route under authenticated Aiden v1 semantics
     "/bots/{botId}/lessons/{lessonId}/respond",
     "/bots/{botId}/lessons/{lessonId}/remove",
     "/bots/{botId}/learning/{changeId}/undo",
+    // Revision 71: spend by Bot, keep-awake and workspace artifacts.
+    "/spending/bots",
+    "/server/keep-awake",
+    "/workspaces/{workspaceId}/artifacts",
+    "/workspaces/{workspaceId}/artifacts/{artifactId}/document",
+    // Revision 72: Live voice.
+    "/live",
+    "/live/sessions",
+    "/live/sessions/{liveSessionId}",
+    "/live/sessions/{liveSessionId}/events",
+    "/live/sessions/{liveSessionId}/audio",
+    "/live/sessions/{liveSessionId}/frames",
   ];
   assert.deepEqual(Object.keys(paths), requiredPaths);
   assert.deepEqual(document.security, [{ deviceBearer: [], protocolVersion: [] }]);
@@ -1332,6 +1346,7 @@ test("Bot OpenAPI freezes bounded DTOs, conjunctive grants, and privacy-safe rou
   assert.deepEqual(chatSchema.dependentRequired, {
     providerId: ["modelId"],
     modelId: ["providerId"],
+    thinkingLevel: ["modelId"],
   });
   const botChatCreateResponse = record(schemas.BotChatCreateResponse, "BotChatCreateResponse");
   const botChatCreateResponseParts = botChatCreateResponse.allOf as unknown[];
@@ -1371,10 +1386,12 @@ test("Bot OpenAPI freezes bounded DTOs, conjunctive grants, and privacy-safe rou
     ["/bot-presets", "get", "200", "BotPresetList"],
     ["/bots/from-preset", "post", "201", "BotPresetCreateResult"],
     ["/bots/{botId}/session", "get", "200", "BotSession"],
+    ["/bots/{botId}/session/entries", "get", "200", "BotSessionEntriesPage"],
     ["/bots/{botId}/messages", "post", "200", "BotMessageReceipt"],
     ["/bots/{botId}/attachments", "post", "201", "AttachmentReference"],
     ["/bots/{botId}/resume", "post", "200", "BotSessionState"],
     ["/bots/{botId}/dismiss", "post", "200", "BotSessionState"],
+    ["/bots/{botId}/queued/{submissionId}/withdraw", "post", "200", "BotQueuedWithdrawReceipt"],
     ["/bots/{botId}/stop", "post", "200", "BotSessionState"],
     ["/bots/{botId}/questions/{waitId}/answer", "post", "200", "BotQuestionAnswerReceipt"],
     ["/bots/{botId}/handoffs/{waitId}/answer", "post", "200", "BotHandoffAnswerReceipt"],
@@ -2647,7 +2664,7 @@ test("Bot attachment references arrive in revision 33 and only where the host an
   const older = structuredClone(raw);
   delete older.botAccessRequests;
   delete older.botPlans;
-  delete older.botAllowed; delete older.voiceInput;
+  delete older.botAllowed; delete older.voiceInput; delete older.stoppedSteps; delete older.backgroundJobsChatSettled; delete older.continueInNewChat; delete older.streamRecovery; delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice;
   older.contractRevision = 32;
   record(older.hostHealth, "hostHealth").contractRevision = 32;
   assert.throws(() => parseAidenRemoteContractFixture(older), /require contract revision 33/u);
@@ -2911,7 +2928,7 @@ test("Bot hand-off fixtures require their own revision, and an older fixture par
   const older = structuredClone(raw);
   delete older.botAccessRequests;
   delete older.botPlans;
-  delete older.botAllowed; delete older.voiceInput;
+  delete older.botAllowed; delete older.voiceInput; delete older.stoppedSteps; delete older.backgroundJobsChatSettled; delete older.continueInNewChat; delete older.streamRecovery; delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice;
   older.contractRevision = AIDEN_REMOTE_BOT_HANDOFFS_CONTRACT_REVISION - 1;
   record(older.hostHealth, "hostHealth").contractRevision = AIDEN_REMOTE_BOT_HANDOFFS_CONTRACT_REVISION - 1;
   delete older.scheduleCards;
@@ -2953,7 +2970,7 @@ test("new worktree fixtures need their own revision, and a moved chat has no mes
   const older = structuredClone(raw);
   delete older.botAccessRequests;
   delete older.botPlans;
-  delete older.botAllowed; delete older.voiceInput;
+  delete older.botAllowed; delete older.voiceInput; delete older.stoppedSteps; delete older.backgroundJobsChatSettled; delete older.continueInNewChat; delete older.streamRecovery; delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice;
   older.contractRevision = AIDEN_REMOTE_NEW_WORKTREE_CONTRACT_REVISION - 1;
   record(older.hostHealth, "hostHealth").contractRevision = AIDEN_REMOTE_NEW_WORKTREE_CONTRACT_REVISION - 1;
   assert.throws(
@@ -2988,7 +3005,7 @@ test("spending fixtures need their own revision, parse strictly, and refuse with
   const older = structuredClone(raw);
   delete older.botAccessRequests;
   delete older.botPlans;
-  delete older.botAllowed; delete older.voiceInput;
+  delete older.botAllowed; delete older.voiceInput; delete older.stoppedSteps; delete older.backgroundJobsChatSettled; delete older.continueInNewChat; delete older.streamRecovery; delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice;
   older.contractRevision = AIDEN_REMOTE_SPENDING_LIMITS_CONTRACT_REVISION - 1;
   record(older.hostHealth, "hostHealth").contractRevision = AIDEN_REMOTE_SPENDING_LIMITS_CONTRACT_REVISION - 1;
   assert.throws(
@@ -3037,7 +3054,7 @@ test("raw upload fixtures need their own revision, and every client spells a pic
   const older = structuredClone(raw);
   delete older.botAccessRequests;
   delete older.botPlans;
-  delete older.botAllowed; delete older.voiceInput;
+  delete older.botAllowed; delete older.voiceInput; delete older.stoppedSteps; delete older.backgroundJobsChatSettled; delete older.continueInNewChat; delete older.streamRecovery; delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice;
   // Sections from later revisions leave with the downgrade, so only this one is refused.
   delete older.chatNewWorktree;
   older.contractRevision = AIDEN_REMOTE_RAW_UPLOADS_CONTRACT_REVISION - 1;
@@ -3073,7 +3090,7 @@ test("background job fixtures need their own revision, and the parser and schema
   const older = structuredClone(raw);
   delete older.botAccessRequests;
   delete older.botPlans;
-  delete older.botAllowed; delete older.voiceInput;
+  delete older.botAllowed; delete older.voiceInput; delete older.stoppedSteps; delete older.backgroundJobsChatSettled; delete older.continueInNewChat; delete older.streamRecovery; delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice;
   // Sections from later revisions leave with the downgrade, so only this one is refused.
   delete older.chatNewWorktree;
   older.contractRevision = AIDEN_REMOTE_BACKGROUND_JOBS_CONTRACT_REVISION - 1;
@@ -3167,7 +3184,7 @@ test("Bot shared images need their own revision, and the schema and parser accep
   const older = structuredClone(raw);
   delete older.botAccessRequests;
   delete older.botPlans;
-  delete older.botAllowed; delete older.voiceInput;
+  delete older.botAllowed; delete older.voiceInput; delete older.stoppedSteps; delete older.backgroundJobsChatSettled; delete older.continueInNewChat; delete older.streamRecovery; delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice;
   older.contractRevision = AIDEN_REMOTE_BOT_IMAGES_CONTRACT_REVISION - 1;
   record(older.hostHealth, "hostHealth").contractRevision = AIDEN_REMOTE_BOT_IMAGES_CONTRACT_REVISION - 1;
   delete older.browserRecordings;
@@ -3209,7 +3226,7 @@ test("browser recordings need their own revision, and a recording step carries o
   const older = structuredClone(raw);
   delete older.botAccessRequests;
   delete older.botPlans;
-  delete older.botAllowed; delete older.voiceInput;
+  delete older.botAllowed; delete older.voiceInput; delete older.stoppedSteps; delete older.backgroundJobsChatSettled; delete older.continueInNewChat; delete older.streamRecovery; delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice;
   older.contractRevision = AIDEN_REMOTE_BROWSER_RECORDINGS_CONTRACT_REVISION - 1;
   record(older.hostHealth, "hostHealth").contractRevision = AIDEN_REMOTE_BROWSER_RECORDINGS_CONTRACT_REVISION - 1;
   assert.throws(
@@ -3583,11 +3600,11 @@ test("revision 55 access fixtures and strict public DTOs reject private fields a
   for (const change of [{ label: "x".repeat(121) }, { why: "x".repeat(401) }, { place: "x".repeat(513) }, { why: " " }, { label: "Bad\u0000" }, { place: "relative/path" }, { waitId: "bad_id" }, { choices: ["once", "always", "not_now"] }, { choices: ["not_now", "once", "once"] }]) assert.throws(() => card({ ...section.folder, ...change }));
   assert.throws(() => card({ ...section.wholeMac, choices: ["not_now", "always", "once"] }));
   assert.throws(() => card({ ...section.wholeMac, place: "~/Reports" }));
-  const older = structuredClone(raw); delete older.botPlans; delete older.botAllowed; delete older.voiceInput; older.contractRevision = 54; older.hostHealth.contractRevision = 54;
+  const older = structuredClone(raw); delete older.botPlans; delete older.botAllowed; delete older.voiceInput; delete older.stoppedSteps; delete older.backgroundJobsChatSettled; delete older.continueInNewChat; delete older.streamRecovery; delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice; older.contractRevision = 54; older.hostHealth.contractRevision = 54;
   assert.throws(() => parseAidenRemoteContractFixture(older), /require revision 55/u);
   delete older.botAccessRequests;
   delete older.botPlans;
-  delete older.botAllowed; delete older.voiceInput;
+  delete older.botAllowed; delete older.voiceInput; delete older.stoppedSteps; delete older.backgroundJobsChatSettled; delete older.continueInNewChat; delete older.streamRecovery; delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice;
   assert.equal(parseAidenRemoteContractFixture(older).botAccessRequests, undefined);
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const spec = await json("openapi.json") as { components: { schemas: Record<string, object> } };
@@ -3618,7 +3635,7 @@ test("revision 56 plans decode strictly, preserve absent versus null, and exclud
   const section = protocol.parseAidenRemoteContractFixture(raw).botPlans!;
   assert.deepEqual(section, raw.botPlans);
   assert.equal(protocol.AIDEN_REMOTE_BOT_PLANS_CONTRACT_REVISION, 56);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 61);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 72);
   assert.equal(section.pending.status, "pending");
   assert.equal(section.active.steps[0].status, "done");
   const parse = protocol.parseAidenRemoteBotPlan;
@@ -3631,10 +3648,10 @@ test("revision 56 plans decode strictly, preserve absent versus null, and exclud
   assert.throws(() => protocol.parseAidenRemoteBotSessionEvent({ ...section.events[1], payload: {} }));
   const leaked = structuredClone(raw); leaked.botPlans.legacy.session.plan = null;
   assert.throws(() => protocol.parseAidenRemoteContractFixture(leaked));
-  const older = structuredClone(raw); delete older.botAllowed; delete older.voiceInput; older.contractRevision = 55; older.hostHealth.contractRevision = 55;
+  const older = structuredClone(raw); delete older.botAllowed; delete older.voiceInput; delete older.stoppedSteps; delete older.backgroundJobsChatSettled; delete older.continueInNewChat; delete older.streamRecovery; delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice; older.contractRevision = 55; older.hostHealth.contractRevision = 55;
   assert.throws(() => protocol.parseAidenRemoteContractFixture(older), /revision 56/u);
   delete older.botPlans;
-  delete older.botAllowed; delete older.voiceInput;
+  delete older.botAllowed; delete older.voiceInput; delete older.stoppedSteps; delete older.backgroundJobsChatSettled; delete older.continueInNewChat; delete older.streamRecovery; delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice;
   assert.equal(protocol.parseAidenRemoteContractFixture(older).botPlans, undefined);
 });
 
@@ -3705,7 +3722,7 @@ test("revision 57 allowed fixture is strict and exposes only bounded public list
   const raw = await json("fixtures/contract.json") as Record<string, any>;
   const section = protocol.parseAidenRemoteContractFixture(raw).botAllowed!;
   assert.deepEqual(section, raw.botAllowed);
-  assert.equal(protocol.AIDEN_REMOTE_BOT_ALLOWED_CONTRACT_REVISION, 57); assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 61);
+  assert.equal(protocol.AIDEN_REMOTE_BOT_ALLOWED_CONTRACT_REVISION, 57); assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 72);
   const all = [...section.paginated.firstPage.entries, ...section.paginated.nextPage.entries];
   assert.equal(all.length, 53); assert.equal(all.filter(e => e.kind === "rule").length, 50); assert.equal(all.filter(e => e.kind === "folder").length, 3);
   assert.equal(new Set(all.map(e => e.id)).size, 53);
@@ -3719,7 +3736,7 @@ test("revision 57 allowed fixture is strict and exposes only bounded public list
     assert.throws(() => protocol.parseAidenRemoteBotAccessRequest({ ...section.legacyAccessRequest, approvalCount: count }));
   }
   assert.throws(() => protocol.parseAidenRemoteBotApproval({ ...section.approval, canAllow: false }));
-  const older = structuredClone(raw); delete older.voiceInput; older.contractRevision = 56; older.hostHealth.contractRevision = 56;
+  const older = structuredClone(raw); delete older.voiceInput; delete older.stoppedSteps; delete older.backgroundJobsChatSettled; delete older.continueInNewChat; delete older.streamRecovery; delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice; older.contractRevision = 56; older.hostHealth.contractRevision = 56;
   assert.throws(() => protocol.parseAidenRemoteContractFixture(older), /revision 57/u); delete older.botAllowed;
   assert.equal(protocol.parseAidenRemoteContractFixture(older).botAllowed, undefined);
 });
@@ -3741,6 +3758,44 @@ test("D allowed OpenAPI accepts public fixtures, counts and pages and refuses pr
   assert.equal(access({ ...section.accessRequest, choices: ["not_now", "once"] }), false);
 });
 
+test("revision 63 lets a stopped job say it stopped after the chat went quiet, and earlier fixtures may not", async () => {
+  const protocol = await import("./aiden-remote-protocol.js");
+  const raw = await json("fixtures/contract.json") as Record<string, any>;
+  const fixture = protocol.parseAidenRemoteContractFixture(raw).backgroundJobsChatSettled;
+  assert.ok(fixture);
+  const reasons = new Map(fixture.list.jobs.map((job) => [job.id, job.endReason]));
+  assert.equal(reasons.get("job_2c3d4e5f"), "chat-settled");
+  assert.equal(reasons.get("job_6a7b8c9d"), "person");
+
+  const older = structuredClone(raw);
+  delete older.continueInNewChat; delete older.streamRecovery; delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice;
+  older.contractRevision = protocol.AIDEN_REMOTE_BACKGROUND_JOBS_CHAT_SETTLED_CONTRACT_REVISION - 1;
+  older.hostHealth.contractRevision = older.contractRevision;
+  assert.throws(
+    () => protocol.parseAidenRemoteContractFixture(older),
+    new RegExp(`Chat-settled background job fixtures require contract revision ${protocol.AIDEN_REMOTE_BACKGROUND_JOBS_CHAT_SETTLED_CONTRACT_REVISION}\\b`, "u"),
+  );
+  delete older.backgroundJobsChatSettled;
+  assert.equal(protocol.parseAidenRemoteContractFixture(older).backgroundJobsChatSettled, undefined);
+
+  const withoutSettled = structuredClone(raw);
+  withoutSettled.backgroundJobsChatSettled.list.jobs = withoutSettled.backgroundJobsChatSettled.list.jobs.filter(
+    (job: { endReason?: string }) => job.endReason !== "chat-settled",
+  );
+  assert.throws(() => protocol.parseAidenRemoteContractFixture(withoutSettled), /stopped after the chat went quiet/u);
+
+  const { default: Ajv2020 } = await import("ajv/dist/2020.js");
+  const spec = await json("openapi.json") as { components: object };
+  const schema = new Ajv2020({ strict: false }).compile({ $ref: "#/components/schemas/BackgroundJobs", components: spec.components });
+  assert.equal(schema(raw.backgroundJobsChatSettled.list), true, JSON.stringify(schema.errors));
+  assert.deepEqual(protocol.parseAidenRemoteBackgroundJobs(raw.backgroundJobsChatSettled.list), raw.backgroundJobsChatSettled.list);
+  const settled = raw.backgroundJobsChatSettled.list.jobs[0];
+  assert.throws(() => protocol.parseAidenRemoteBackgroundJobs({ jobs: [{ ...settled, state: "exited" }] }), Error, "only a stopped job says why");
+  const unlisted = { jobs: [{ ...settled, endReason: "chat-idle" }] };
+  assert.throws(() => protocol.parseAidenRemoteBackgroundJobs(unlisted), Error, "reasons come from the list");
+  assert.equal(schema(unlisted), false, "reasons come from the list");
+});
+
 test("revision 60 marks only user messages Aiden Live sent by voice, and clients drop values they do not know", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
   const raw = await json("fixtures/contract.json") as Record<string, any>;
@@ -3757,6 +3812,7 @@ test("revision 60 marks only user messages Aiden Live sent by voice, and clients
   wrong.voiceInput.voiceMessageIds = ["message_fixture_voice_user", "message_fixture_voice_assistant"];
   assert.throws(() => protocol.parseAidenRemoteContractFixture(wrong), /marks different messages/u);
   const older = structuredClone(raw);
+  delete older.continueInNewChat; delete older.streamRecovery; delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice;
   older.contractRevision = 59;
   older.hostHealth.contractRevision = 59;
   assert.throws(() => protocol.parseAidenRemoteContractFixture(older), /revision 60/u);
@@ -3769,4 +3825,579 @@ test("revision 60 marks only user messages Aiden Live sent by voice, and clients
   const { inputSource: _dropped, ...typed } = voiceUser;
   assert.equal(message(typed), true, "the field is optional, so older hosts stay valid");
   assert.equal(message({ ...voiceUser, inputSource: "dictation" }), false, "hosts send only the voice marker");
+});
+
+test("revision 62 reads only the steps Stop cancelled as stopped, and every other cancelled step stays an issue", async () => {
+  const protocol = await import("./aiden-remote-protocol.js");
+  const raw = await json("fixtures/contract.json") as Record<string, any>;
+  assert.equal(protocol.AIDEN_REMOTE_STOPPED_BY_USER_CONTRACT_REVISION, 62);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 72);
+  const fixture = protocol.parseAidenRemoteContractFixture(raw).stoppedSteps;
+  assert.ok(fixture);
+  assert.deepEqual(fixture.stoppedStepIds, ["tool-3"]);
+  assert.deepEqual(fixture.issueStepIds, ["tool-2", "tool-4"], "a step cancelled before Stop is still an issue");
+  const flags = fixture.timeline.steps.map((step) => step.kind === "tool" ? step.stoppedByUser : undefined);
+  assert.deepEqual(flags, [undefined, undefined, true, undefined], "the mark survives the shared timeline parser");
+
+  // A fixture that claims a different stopped set than the parser yields is refused.
+  const wrong = structuredClone(raw);
+  wrong.stoppedSteps.stoppedStepIds = ["tool-2", "tool-3"];
+  wrong.stoppedSteps.issueStepIds = ["tool-4"];
+  assert.throws(() => protocol.parseAidenRemoteContractFixture(wrong), /marks different steps/u);
+  // A mark on a step that did not end cancelled is not a valid timeline.
+  const marked = structuredClone(raw);
+  marked.stoppedSteps.timeline.steps[3].stoppedByUser = true;
+  assert.throws(() => protocol.parseAidenRemoteContractFixture(marked), /valid timeline/u);
+  const older = structuredClone(raw);
+  older.contractRevision = 61;
+  older.hostHealth.contractRevision = 61;
+  delete older.backgroundJobsChatSettled;
+  delete older.continueInNewChat; delete older.streamRecovery; delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice;
+  assert.throws(() => protocol.parseAidenRemoteContractFixture(older), /revision 62/u);
+  delete older.stoppedSteps;
+  assert.equal(protocol.parseAidenRemoteContractFixture(older).stoppedSteps, undefined);
+
+  const { default: Ajv2020 } = await import("ajv/dist/2020.js");
+  const spec = await json("openapi.json") as { components: object };
+  const step = new Ajv2020({ strict: false, validateFormats: false }).compile({ $ref: "#/components/schemas/GenerationToolStep", components: spec.components });
+  const [, cancelled, stopped, failed] = raw.stoppedSteps.timeline.steps;
+  assert.equal(step(stopped), true, JSON.stringify(step.errors));
+  assert.equal(step(cancelled), true, "the field is optional, so older hosts stay valid");
+  assert.equal(step({ ...failed, stoppedByUser: true }), false, "only a cancelled step can carry the mark");
+  assert.equal(step({ ...stopped, status: "completed" }), false);
+  assert.equal(step({ ...stopped, stoppedByUser: false }), false, "hosts send only the true marker");
+
+  // The mark is a version 3 field: the schema and the desktop parser agree
+  // that an older timeline carrying it is invalid, and valid without it.
+  const validateTimeline = new Ajv2020({ strict: false, validateFormats: false }).compile({ $ref: "#/components/schemas/GenerationTimeline", components: spec.components });
+  const { contentOffset: _offset, ...olderStopped } = stopped;
+  const { stoppedByUser: _mark, ...olderPlain } = olderStopped;
+  const timelineOf = (version: number, stepValue: unknown) => ({ version, generationId: "gen-1", status: "cancelled", startedAt: 1, finishedAt: 2, steps: [{ ...(stepValue as object), order: 0 }] });
+  assert.equal(validateTimeline(timelineOf(3, stopped)), true, JSON.stringify(validateTimeline.errors));
+  assert.ok(parseGenerationTimeline(timelineOf(3, stopped)));
+  for (const version of [1, 2]) {
+    assert.equal(validateTimeline(timelineOf(version, olderStopped)), false, `schema: version ${version} with the mark`);
+    assert.equal(parseGenerationTimeline(timelineOf(version, olderStopped)), undefined, `runtime: version ${version} with the mark`);
+    assert.equal(validateTimeline(timelineOf(version, olderPlain)), true, `schema: version ${version} without the mark ${JSON.stringify(validateTimeline.errors)}`);
+    assert.ok(parseGenerationTimeline(timelineOf(version, olderPlain)), `runtime: version ${version} without the mark`);
+  }
+});
+
+test("revision 64 tells a capable phone why a chat's folder is gone and lets it continue the whole chat elsewhere", async () => {
+  const protocol = await import("./aiden-remote-protocol.js");
+  const raw = await json("fixtures/contract.json") as Record<string, any>;
+  assert.equal(protocol.AIDEN_REMOTE_CONTINUE_IN_NEW_CHAT_CONTRACT_REVISION, 64);
+  const section = protocol.parseAidenRemoteContractFixture(raw).continueInNewChat;
+  assert.ok(section);
+  assert.deepEqual(section, raw.continueInNewChat);
+  assert.deepEqual(section.refused.error.details, { reason: "folder_missing", canContinueInNewChat: true });
+  assert.equal(section.plainRefusal.error.details, undefined, "an older phone hears only the sentence");
+  assert.deepEqual(protocol.parseAidenRemoteDeviceCapabilitiesUpdateRequest({ accepts: ["chat:continue-in-new-chat"] }).accepts, ["chat:continue-in-new-chat"], "a phone can negotiate it");
+
+  const refused = (change: (copy: Record<string, any>) => void, pattern: RegExp) => {
+    const copy = structuredClone(raw);
+    change(copy.continueInNewChat);
+    assert.throws(() => protocol.parseAidenRemoteContractFixture(copy), pattern);
+  };
+  refused((c) => { c.refused.error.message = "The folder /Users/me/project is missing."; }, /must not name a path/u);
+  refused((c) => { c.plainRefusal.error.details = { reason: "folder_missing" }; }, /plainRefusal must carry no details/u);
+  refused((c) => { c.refused.error.details.reason = "folder_renamed"; }, /reason/u);
+  refused((c) => { c.refused.error.details.canContinueInNewChat = "yes"; }, /canContinueInNewChat/u);
+  refused((c) => { c.refused.error.code = "operation_in_progress"; }, /workspace_unavailable/u);
+  refused((c) => { delete c.refused.error.details.canContinueInNewChat; }, /reason and canContinueInNewChat/u);
+  refused((c) => { c.response.chat.workspaceId = "workspace_fixture_03"; }, /chosen workspace/u);
+  refused((c) => { c.response.chat.forkedFrom.position = "before"; }, /newest reply/u);
+  refused((c) => { c.request.continueIn.workspaceId = "../workspace"; }, /workspaceId is invalid/u);
+  refused((c) => { c.request.continueIn.path = "/Users/me"; }, /continueIn/u);
+  // The new detail keys mean nothing on another error.
+  const otherCode = structuredClone(raw);
+  otherCode.continueInNewChat.refused.error.code = "invalid_request";
+  assert.throws(() => protocol.parseAidenRemoteContractFixture(otherCode));
+
+  const older = structuredClone(raw);
+  older.contractRevision = 63;
+  older.hostHealth.contractRevision = 63;
+  assert.throws(() => protocol.parseAidenRemoteContractFixture(older), /revision 64/u);
+  delete older.continueInNewChat; delete older.streamRecovery; delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice;
+  assert.equal(protocol.parseAidenRemoteContractFixture(older).continueInNewChat, undefined);
+
+  const { default: Ajv2020 } = await import("ajv/dist/2020.js");
+  const spec = await json("openapi.json") as { components: object };
+  const schema = (name: string) => new Ajv2020({ strict: false, validateFormats: false }).compile({ $ref: `#/components/schemas/${name}`, components: spec.components });
+  const envelope = schema("ErrorEnvelope"), forkRequest = schema("ChatForkRequest"), forkResult = schema("ChatForkResult");
+  assert.equal(envelope(raw.continueInNewChat.refused), true, JSON.stringify(envelope.errors));
+  assert.equal(envelope(raw.continueInNewChat.plainRefusal), true, JSON.stringify(envelope.errors));
+  assert.equal(envelope({ error: { ...raw.continueInNewChat.refused.error, details: { reason: "moved" } } }), false);
+  assert.equal(forkRequest(raw.continueInNewChat.request), true, JSON.stringify(forkRequest.errors));
+  assert.equal(forkRequest({ messageId: "message_fixture_01", position: "after" }), true, "the message fork body still validates");
+  assert.equal(forkRequest({ ...raw.continueInNewChat.request, messageId: "message_fixture_01", position: "after" }), false);
+  assert.equal(forkRequest({ continueIn: {} }), false);
+  assert.equal(forkResult(raw.continueInNewChat.response), true, JSON.stringify(forkResult.errors));
+});
+
+test("revision 65 distinguishes gap recovery snapshots from provider resets and gates stream:snapshot-reasons", async () => {
+  const protocol = await import("./aiden-remote-protocol.js");
+  const raw = await json("fixtures/contract.json") as Record<string, any>;
+  assert.equal(protocol.AIDEN_REMOTE_STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION, 65);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 72);
+  const parsedFixture = protocol.parseAidenRemoteContractFixture(raw);
+  const section = parsedFixture.streamRecovery;
+  assert.ok(section);
+  assert.deepEqual(section, raw.streamRecovery);
+  assert.equal(section.capability, "stream:snapshot-reasons");
+  assert.deepEqual(
+    protocol.parseAidenRemoteDeviceCapabilitiesUpdateRequest({ accepts: ["stream:snapshot-reasons"] }).accepts,
+    ["stream:snapshot-reasons"],
+  );
+
+  // Ordered sequence checks accept connection-local gap snapshots (and legacy reason-less snapshots)
+  // jumping to earliest - 1, while still rejecting provider-reset gaps, non-snapshot gaps, and bad nextSequence.
+  assert.doesNotThrow(() => protocol.assertOrderedAidenRemoteEvents(section.gapEvents));
+  assert.doesNotThrow(() =>
+    protocol.assertOrderedAidenRemoteEvents([section.legacyGapSnapshot, ...section.gapEvents.slice(1)]),
+  );
+  assert.doesNotThrow(() => protocol.assertOrderedAidenRemoteEvents(section.resetEvents));
+
+  assert.throws(
+    () =>
+      protocol.assertOrderedAidenRemoteEvents([
+        { ...section.resetEvents[1], sequence: 5, payload: { ...section.resetEvents[1].payload, nextSequence: 6 } },
+      ]),
+    /expected sequence 1, received 5/u,
+  );
+  assert.throws(
+    () =>
+      protocol.assertOrderedAidenRemoteEvents([
+        { ...section.gapEvents[0], payload: { ...section.gapEvents[0].payload, nextSequence: 4099 } },
+      ]),
+    /nextSequence must equal sequence \+ 1/u,
+  );
+  assert.throws(
+    () => protocol.assertOrderedAidenRemoteEvents(section.gapEvents.slice(1)),
+    /expected sequence 1, received 4098/u,
+  );
+
+  for (const invalidReason of ["", "other", null, 1, true]) {
+    assert.throws(() =>
+      protocol.parseAidenRemoteStreamEvent({
+        ...section.gapEvents[0],
+        payload: { ...section.gapEvents[0].payload, reason: invalidReason },
+      }),
+    );
+  }
+  assert.throws(() =>
+    protocol.parseAidenRemoteStreamEvent({
+      ...section.gapEvents[0],
+      payload: { ...section.gapEvents[0].payload, extra: true },
+    }),
+  );
+
+  const older = structuredClone(raw);
+  older.contractRevision = 64;
+  older.hostHealth.contractRevision = 64;
+  assert.throws(() => protocol.parseAidenRemoteContractFixture(older), /revision 65/u);
+  delete older.streamRecovery; delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice;
+  assert.equal(protocol.parseAidenRemoteContractFixture(older).streamRecovery, undefined);
+
+  const { default: Ajv2020 } = await import("ajv/dist/2020.js");
+  const spec = await json("openapi.json") as { components: object };
+  const streamEvent = new Ajv2020({ strict: false, validateFormats: false }).compile({
+    $ref: "#/components/schemas/StreamEvent",
+    components: spec.components,
+  });
+  for (const event of [...section.gapEvents, section.legacyGapSnapshot, ...section.resetEvents]) {
+    assert.equal(streamEvent(event), true, JSON.stringify(streamEvent.errors));
+  }
+  assert.equal(
+    streamEvent({
+      ...section.gapEvents[0],
+      payload: { ...section.gapEvents[0].payload, reason: "unknown" },
+    }),
+    false,
+  );
+});
+
+test("revision 66 host feed Bot rows carry a one-line preview and refuse anything else", async () => {
+  const protocol = await import("./aiden-remote-protocol.js");
+  const raw = await json("fixtures/contract.json") as Record<string, any>;
+  assert.equal(protocol.AIDEN_REMOTE_BOT_FEED_PREVIEW_CONTRACT_REVISION, 66);
+  const fixture = protocol.parseAidenRemoteContractFixture(raw);
+  const upsert = fixture.hostFeedEvents?.find((event) => event.type === "bot.upsert");
+  assert.ok(upsert, "the fixture sends a Bot row");
+  assert.equal(typeof upsert.payload.preview, "string");
+  assert.equal(upsert.payload.needsYou, true);
+  assert.equal(upsert.payload.summarized, true);
+
+  const row = (raw.hostFeedEvents as { type: string; payload: Record<string, unknown> }[])
+    .find((event) => event.type === "bot.upsert")!.payload;
+  const parse = (change: Record<string, unknown>) => () => protocol.parseAidenRemoteHostFeedBot({ ...row, ...change });
+  assert.doesNotThrow(parse({ preview: "😀".repeat(140) }), "the limit counts characters, not UTF-16 units");
+  assert.throws(parse({ preview: "x".repeat(141) }));
+  assert.throws(parse({ preview: "" }));
+  assert.throws(parse({ preview: " leading space" }), /one trimmed plain line/u);
+  assert.throws(parse({ preview: "two\nlines" }), /one trimmed plain line/u);
+  assert.throws(parse({ preview: "hidden\u202Eoverride" }), /one trimmed plain line/u);
+  assert.doesNotThrow(parse({ preview: "family 👨\u200D👩\u200D👧" }), "emoji joiners stay");
+  assert.throws(parse({ needsYou: false }), /needsYou/u);
+  assert.throws(parse({ failed: "yes" }), /failed/u);
+  assert.throws(parse({ summarized: false }), /summarized/u);
+  assert.throws(parse({ lastReplyAt: "yesterday" }));
+  assert.throws(parse({ issueCount: 2 }), /issueCount/u);
+  assert.throws(parse({ secret: "x" }), /unsupported field/u);
+
+  // The OpenAPI contract describes the same row.
+  const { default: Ajv2020 } = await import("ajv/dist/2020.js");
+  const { default: addFormats } = await import("ajv-formats");
+  const spec = await json("openapi.json") as { components: object };
+  const ajv = new Ajv2020({ strict: false });
+  addFormats(ajv);
+  const feedBot = ajv.compile({ $ref: "#/components/schemas/HostFeedBot", components: spec.components });
+  assert.equal(feedBot(row), true, JSON.stringify(feedBot.errors));
+  assert.equal(feedBot({ ...row, preview: "x".repeat(141) }), false);
+  assert.equal(feedBot({ ...row, summarized: false }), false);
+});
+
+test("revision 67 session pages and queued withdraw receipts decode strictly and match the OpenAPI contract", async () => {
+  const protocol = await import("./aiden-remote-protocol.js");
+  assert.equal(protocol.AIDEN_REMOTE_BOT_SESSION_PAGES_CONTRACT_REVISION, 67);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 72);
+  const raw = await json("fixtures/contract.json") as Record<string, any>;
+  const entries = (raw.botSession.entries as unknown[]).slice(0, 2);
+  const page = { botId: raw.botSession.botId, epoch: raw.botSession.epoch, entries, hasOlder: true };
+  assert.deepEqual(protocol.parseAidenRemoteBotSessionEntriesPage(page), page);
+  assert.throws(() => protocol.parseAidenRemoteBotSessionEntriesPage({ ...page, seq: 3 }), /unsupported field/u);
+  assert.throws(() => protocol.parseAidenRemoteBotSessionEntriesPage({ ...page, entries: [entries[0], entries[0]] }), /unique/u);
+  assert.throws(() => protocol.parseAidenRemoteBotSessionEntriesPage({ ...page, hasOlder: undefined }));
+  const receipt = { submissionId: "42", outcome: "started" };
+  assert.deepEqual(protocol.parseAidenRemoteBotQueuedWithdrawReceipt(receipt), receipt);
+  assert.throws(() => protocol.parseAidenRemoteBotQueuedWithdrawReceipt({ ...receipt, outcome: "cancelled" }));
+  assert.throws(() => protocol.parseAidenRemoteBotQueuedWithdrawReceipt({ ...receipt, submissionId: "a/b" }));
+
+  const { default: Ajv2020 } = await import("ajv/dist/2020.js");
+  const { default: addFormats } = await import("ajv-formats");
+  const spec = await json("openapi.json") as { components: object; paths: Record<string, any> };
+  const ajv = new Ajv2020({ strict: false });
+  addFormats(ajv);
+  const pageSchema = ajv.compile({ $ref: "#/components/schemas/BotSessionEntriesPage", components: spec.components });
+  assert.equal(pageSchema(page), true, JSON.stringify(pageSchema.errors));
+  assert.equal(pageSchema({ ...page, seq: 3 }), false);
+  const receiptSchema = ajv.compile({ $ref: "#/components/schemas/BotQueuedWithdrawReceipt", components: spec.components });
+  assert.equal(receiptSchema(receipt), true);
+  assert.equal(receiptSchema({ ...receipt, outcome: "cancelled" }), false);
+  assert.equal(spec.paths["/bots/{botId}/session/entries"].get.operationId, "getBotSessionEntries");
+  assert.equal(spec.paths["/bots/{botId}/queued/{submissionId}/withdraw"].post.operationId, "withdrawBotQueuedMessage");
+});
+
+test("revision 70 carries the Agent Slider on /models and the chat's own level, and gates chat:agent-slider", async () => {
+  const protocol = await import("./aiden-remote-protocol.js");
+  const raw = await json("fixtures/contract.json") as Record<string, any>;
+  assert.equal(protocol.AIDEN_REMOTE_AGENT_SLIDER_CONTRACT_REVISION, 70);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 72);
+  const section = protocol.parseAidenRemoteContractFixture(raw).agentSlider;
+  assert.ok(section);
+  assert.equal(section.capability, "chat:agent-slider");
+  assert.deepEqual(section.models.agentSlider, raw.agentSlider.models.agentSlider);
+  assert.equal(section.chat.thinkingLevel, "high");
+  assert.deepEqual(
+    protocol.parseAidenRemoteDeviceCapabilitiesUpdateRequest({ accepts: ["chat:agent-slider"] }).accepts,
+    ["chat:agent-slider"],
+  );
+
+  const slider = raw.agentSlider.models.agentSlider;
+  const stop = (index: number, patch: Record<string, unknown>) => ({
+    ...slider,
+    stops: slider.stops.map((entry: Record<string, unknown>, at: number) => (at === index ? { ...entry, ...patch } : entry)),
+  });
+  const without = (index: number, key: string) => ({
+    ...slider,
+    stops: slider.stops.map((entry: Record<string, unknown>, at: number) => {
+      if (at !== index) return entry;
+      const { [key]: _dropped, ...rest } = entry;
+      return rest;
+    }),
+  });
+  const refused: [string, unknown][] = [
+    ["two stops", { ...slider, stops: slider.stops.slice(0, 2) }],
+    ["eight stops", { ...slider, stops: [...slider.stops, ...slider.stops.slice(0, 3)].map((entry: object, at: number) => ({ ...entry, id: `stop_${at}` })) }],
+    ["repeated id", stop(1, { id: slider.stops[0].id })],
+    ["home outside the stops", { ...slider, homeStopId: "stop_ffffffff" }],
+    ["provider without model", without(1, "modelId")],
+    ["level without model", stop(5, { thinkingLevel: "low" })],
+    ["model on an unassigned stop", stop(1, { availability: "unassigned" })],
+    ["ready without a model", stop(5, { availability: "ready" })],
+    ["ids on an unavailable stop", stop(3, { providerId: "provider_fixture_other", modelId: "model_fixture_other" })],
+    ["level on an unavailable stop", stop(3, { thinkingLevel: "max" })],
+    ["ids on a computer-only stop", stop(4, { providerId: "antigravity", modelId: "agent" })],
+    ["labels on a computer-only stop", stop(4, { providerLabel: "Agent Provider" })],
+    ["provider label on an unassigned stop", stop(5, { providerLabel: "Fixture Provider" })],
+    ["model label on a model-missing stop", stop(3, { availability: "model-missing" })],
+    ["provider label on a provider-missing stop", {
+      ...slider,
+      stops: slider.stops.map((entry: Record<string, unknown>, at: number) =>
+        at === 3 ? { id: entry.id, label: entry.label, providerLabel: "Other Provider", availability: "provider-missing" } : entry),
+    }],
+    ["provider label over 256 characters", stop(0, { providerLabel: "x".repeat(257) })],
+    ["empty model label", stop(0, { modelLabel: "" })],
+    ["unknown availability", stop(0, { availability: "busy" })],
+    ["unknown level", stop(1, { thinkingLevel: "extreme" })],
+    ["extra stop field", stop(0, { price: 1 })],
+    ["control character label", stop(0, { label: "Fast\u0007" })],
+    ["label over 24 characters", stop(0, { label: "x".repeat(25) })],
+    ["padded label", stop(0, { label: " Instant" })],
+  ];
+  for (const [name, value] of refused) {
+    assert.throws(() => protocol.parseAidenRemoteAgentSlider(value), Error, name);
+  }
+
+  // The turn sends exactly a ready stop's selection, and the chat keeps that selection.
+  const withSection = (patch: Record<string, unknown>) => ({ ...raw, agentSlider: { ...raw.agentSlider, ...patch } });
+  assert.throws(
+    () => protocol.parseAidenRemoteContractFixture(withSection({ turnRequest: { ...raw.agentSlider.turnRequest, thinkingLevel: "low" } })),
+    /exactly a ready stop/u,
+  );
+  assert.throws(
+    () =>
+      protocol.parseAidenRemoteContractFixture(
+        withSection({ turnRequest: { text: "x", providerId: "provider_fixture_other", modelId: "model_fixture_other", saveSelection: true } }),
+      ),
+    /exactly a ready stop/u,
+  );
+  const { saveSelection: _save, ...unsaved } = raw.agentSlider.turnRequest;
+  assert.throws(() => protocol.parseAidenRemoteContractFixture(withSection({ turnRequest: unsaved })), /saveSelection/u);
+  // Unavailable stops name what to fix in words only; a computer-only stop names nothing.
+  const parsedStops = section.models.agentSlider.stops;
+  assert.deepEqual(parsedStops.find((entry) => entry.availability === "not-signed-in"), {
+    id: "stop_3d4e5f6a", label: "Elsewhere", providerLabel: "Other Provider", modelLabel: "Other Model", availability: "not-signed-in",
+  });
+  assert.deepEqual(parsedStops.find((entry) => entry.availability === "computer-only"), {
+    id: "stop_5f6a7b8c", label: "Agent", availability: "computer-only",
+  });
+  assert.throws(
+    () => protocol.parseAidenRemoteContractFixture(withSection({ chat: { ...raw.agentSlider.chat, thinkingLevel: "medium" } })),
+    /sent stop's selection/u,
+  );
+
+  // A chat's level rides only with its model, never on a Bot chat.
+  const chat = raw.agentSlider.chat;
+  const { providerId: _p, modelId: _m, ...modelless } = chat;
+  assert.throws(() => protocol.parseAidenRemoteChatProjection(modelless), /thinkingLevel needs a model/u);
+  assert.throws(() => protocol.parseAidenRemoteChatProjection({ ...chat, botId: "bot_fixture_01" }), /regular-chat-only/u);
+  assert.throws(() => protocol.parseAidenRemoteChatProjection({ ...chat, thinkingLevel: "turbo" }), /thinkingLevel is invalid/u);
+  const { thinkingLevel: _level, ...legacyChat } = chat;
+  assert.equal(protocol.parseAidenRemoteChatProjection(legacyChat).thinkingLevel, undefined);
+
+  const older = structuredClone(raw);
+  older.contractRevision = 69;
+  older.hostHealth.contractRevision = 69;
+  assert.throws(() => protocol.parseAidenRemoteContractFixture(older), /revision 70/u);
+  delete older.agentSlider; delete older.phoneDirection; delete older.liveVoice;
+  assert.equal(protocol.parseAidenRemoteContractFixture(older).agentSlider, undefined);
+
+  const { default: Ajv2020 } = await import("ajv/dist/2020.js");
+  const spec = await json("openapi.json") as { components: object; paths: Record<string, any> };
+  const ajv = new Ajv2020({ strict: false, validateFormats: false });
+  const models = ajv.compile({
+    ...spec.paths["/models"].get.responses["200"].content["application/json"].schema,
+    components: spec.components,
+  });
+  assert.equal(models(raw.agentSlider.models), true, JSON.stringify(models.errors));
+  const { agentSlider: _slider, ...legacyModels } = raw.agentSlider.models;
+  assert.equal(models(legacyModels), true, "a host without a slider still validates");
+  assert.equal(models({ ...raw.agentSlider.models, agentSlider: stop(0, { availability: "busy" }) }), false);
+  assert.equal(models({ ...raw.agentSlider.models, agentSlider: without(1, "modelId") }), false);
+  assert.equal(models({ ...raw.agentSlider.models, agentSlider: stop(4, { providerId: "antigravity", modelId: "agent" }) }), false, "ids only on ready stops");
+  assert.equal(models({ ...raw.agentSlider.models, defaults: { ...raw.agentSlider.models.defaults, thinkingLevel: "turbo" } }), false);
+  const chatSchema = ajv.compile({ $ref: "#/components/schemas/Chat", components: spec.components });
+  assert.equal(chatSchema(chat), true, JSON.stringify(chatSchema.errors));
+  assert.equal(chatSchema(modelless), false, "a level without a model is refused");
+  assert.equal(chatSchema({ ...chat, botId: "bot_fixture_01" }), false, "a Bot chat carries no level");
+  assert.equal(chatSchema({ ...legacyChat, botId: "bot_fixture_01" }), true, JSON.stringify(chatSchema.errors));
+  const windowSchema = ajv.compile({ $ref: "#/components/schemas/ChatMessagesWindow", components: spec.components });
+  const { id: chatId, messages: windowMessages, workspaceId, title, providerId, modelId, thinkingLevel, createdAt, updatedAt, revision } = chat;
+  const window = { chatId, revision, messages: windowMessages, hasOlder: false, workspaceId, title, providerId, modelId, thinkingLevel, createdAt, updatedAt };
+  assert.equal(windowSchema(window), true, JSON.stringify(windowSchema.errors));
+  assert.equal(windowSchema({ ...window, botId: "bot_fixture_01" }), false, "a Bot chat's window carries no level");
+  const { thinkingLevel: _windowLevel, ...levellessWindow } = window;
+  assert.equal(windowSchema({ ...levellessWindow, botId: "bot_fixture_01" }), true, JSON.stringify(windowSchema.errors));
+  const turnSchema = ajv.compile({ $ref: "#/components/schemas/TurnStartRequest", components: spec.components });
+  assert.equal(turnSchema(raw.agentSlider.turnRequest), true, JSON.stringify(turnSchema.errors));
+  assert.equal(turnSchema({ ...raw.agentSlider.turnRequest, saveSelection: "yes" }), false);
+});
+
+test("revision 71 adds host, Bot recency and memory text, keep-awake, spend by Bot and workspace artifacts, strictly", async () => {
+  const protocol = await import("./aiden-remote-protocol.js");
+  const raw = await json("fixtures/contract.json") as Record<string, any>;
+  const revision = protocol.AIDEN_REMOTE_PHONE_DIRECTION_CONTRACT_REVISION;
+  assert.equal(revision, 71);
+  assert.ok(protocol.AIDEN_REMOTE_CONTRACT_REVISION > revision, "Live voice (72) follows the phone direction batch");
+  const parsed = protocol.parseAidenRemoteContractFixture(raw);
+  assert.deepEqual(parsed.server.host, { platform: "darwin", kind: "desktop" });
+  const section = parsed.phoneDirection;
+  assert.ok(section);
+  assert.equal(section.botSummary.lastTurnEnd, "failed");
+  assert.equal(section.memoryUpdate.text, raw.phoneDirection.memoryUpdate.text);
+  assert.equal(section.botSpending.bots.find((row) => row.botId === "bot_fixture_02")?.limitUsd, null, "a Bot with no limit still lists its spend");
+  assert.deepEqual(
+    protocol.parseAidenRemoteDeviceCapabilitiesUpdateRequest({ accepts: ["bot:last-active", "bot:memory-text"] }).accepts,
+    ["bot:last-active", "bot:memory-text"],
+  );
+  for (const capability of ["bot:last-active", "bot:memory-text"]) {
+    assert.ok((protocol.AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES as readonly string[]).includes(capability), capability);
+  }
+
+  // The host names only the operating systems a phone can act on; anything else is "other".
+  assert.deepEqual(protocol.aidenRemoteServerHost("win32", "server"), { platform: "other", kind: "server" });
+  assert.throws(() => protocol.parseAidenRemoteServerHost({ platform: "windows", kind: "desktop" }), /platform/u);
+  assert.throws(() => protocol.parseAidenRemoteServerHost({ platform: "linux", kind: "desktop", arch: "arm64" }), Error);
+
+  const bot = raw.phoneDirection.botSummary;
+  assert.throws(() => protocol.parseAidenRemoteBotSummary({ ...bot, lastActiveAt: 1_700_000_000_000 }), /lastActiveAt/u);
+  assert.throws(() => protocol.parseAidenRemoteBotSummary({ ...bot, lastTurnEnd: "completed" }), /lastTurnEnd/u);
+  const memory = raw.phoneDirection.memoryUpdate;
+  assert.throws(() => protocol.parseAidenRemoteBotSessionEntry({ ...memory, text: "x".repeat(protocol.AIDEN_REMOTE_BOT_MEMORY_TEXT_MAX_CHARS + 1) }), /text/u);
+  assert.throws(() => protocol.parseAidenRemoteBotSessionEntry({ ...memory, text: "" }), /text/u);
+  const { text: _text, ...legacyMemory } = memory;
+  assert.equal((protocol.parseAidenRemoteBotSessionEntry(legacyMemory) as { text?: string }).text, undefined);
+
+  const awake = raw.phoneDirection.keepAwakeUnsupported;
+  assert.throws(() => protocol.parseAidenRemoteKeepAwakeStatus({ ...awake, enabled: true }), /unsupported/u);
+  assert.throws(() => protocol.parseAidenRemoteKeepAwakeStatus({ ...awake, active: false }), /supported host/u);
+  assert.throws(() => protocol.parseAidenRemoteKeepAwakeStatus({ ...raw.phoneDirection.keepAwake, holding: true }), Error);
+
+  const spending = raw.phoneDirection.botSpending;
+  const row = spending.bots[0];
+  const withRow = (patch: Record<string, unknown>) => ({ ...spending, bots: [{ ...row, ...patch }] });
+  assert.throws(() => protocol.parseAidenRemoteBotSpendingList(withRow({ spentUsd: 0 })), /no spend/u);
+  assert.throws(() => protocol.parseAidenRemoteBotSpendingList(withRow({ spentUsd: -1 })), /spentUsd/u);
+  assert.throws(() => protocol.parseAidenRemoteBotSpendingList(withRow({ periodEnd: row.periodStart })), /end after/u);
+  assert.throws(() => protocol.parseAidenRemoteBotSpendingList({ ...spending, bots: [row, row] }), /twice/u);
+  const { limitUsd: _limit, ...limitless } = row;
+  assert.throws(() => protocol.parseAidenRemoteBotSpendingList({ ...spending, bots: [limitless] }), /limitUsd/u);
+  assert.deepEqual(protocol.parseAidenRemoteBotSpendingList({ bots: [] }), { bots: [] });
+
+  const artifacts = raw.phoneDirection.workspaceArtifacts;
+  const artifact = artifacts.artifacts[0];
+  assert.throws(() => protocol.parseAidenRemoteWorkspaceArtifactList({ artifacts: [{ ...artifact, path: "/Users/someone/page.json" }] }), Error, "never a path");
+  assert.throws(() => protocol.parseAidenRemoteWorkspaceArtifactList({ artifacts: [{ ...artifact, id: "../page" }] }), /id/u);
+  assert.throws(() => protocol.parseAidenRemoteWorkspaceArtifactList({ ...artifacts, truncated: false }), /truncated/u);
+  assert.throws(() => protocol.parseAidenRemoteWorkspaceArtifactList({ artifacts: [artifact, artifact] }), /twice/u);
+  assert.throws(
+    () => protocol.parseAidenRemoteWorkspaceArtifactList({ artifacts: Array.from({ length: protocol.AIDEN_REMOTE_WORKSPACE_ARTIFACT_LIST_MAX + 1 }, (_, at) => ({ ...artifact, id: `page_${at}` })) }),
+    /at most/u,
+  );
+
+  // A host from this revision on names itself; older fixtures carry none of it.
+  const hostless = structuredClone(raw);
+  delete hostless.server.host;
+  assert.throws(() => protocol.parseAidenRemoteContractFixture(hostless), /name its host/u);
+  const older = structuredClone(raw);
+  older.contractRevision = revision - 1;
+  older.hostHealth.contractRevision = revision - 1;
+  assert.throws(() => protocol.parseAidenRemoteContractFixture(older), new RegExp(`require contract revision ${revision}\\b`, "u"));
+  delete older.phoneDirection;
+  delete older.liveVoice;
+  delete older.server.host;
+  assert.equal(protocol.parseAidenRemoteContractFixture(older).phoneDirection, undefined);
+
+  const { default: Ajv2020 } = await import("ajv/dist/2020.js");
+  const { default: addFormats } = await import("ajv-formats");
+  const spec = await json("openapi.json") as { components: Record<string, any>; paths: Record<string, any> };
+  const ajv = new Ajv2020({ strict: false });
+  addFormats(ajv);
+  const schema = (name: string) => ajv.compile({ $ref: `#/components/schemas/${name}`, components: spec.components });
+  const server = schema("Server");
+  assert.equal(server(raw.server), true, JSON.stringify(server.errors));
+  assert.equal(server({ ...raw.server, host: { platform: "darwin", kind: "phone" } }), false);
+  const summary = schema("BotSummary");
+  assert.equal(summary(bot), true, JSON.stringify(summary.errors));
+  assert.equal(summary({ ...bot, lastTurnEnd: "completed" }), false);
+  const keepAwake = schema("KeepAwakeStatus");
+  assert.equal(keepAwake(raw.phoneDirection.keepAwake), true, JSON.stringify(keepAwake.errors));
+  assert.equal(keepAwake(awake), true, JSON.stringify(keepAwake.errors));
+  assert.equal(keepAwake({ ...awake, enabled: true }), false, "never on where unsupported");
+  assert.equal(keepAwake({ ...awake, active: false }), false);
+  const update = schema("KeepAwakeUpdate");
+  assert.equal(update(raw.phoneDirection.keepAwakeUpdate), true, JSON.stringify(update.errors));
+  assert.equal(update({ enabled: true }), false, "the switch is confirmed in the foreground");
+  const spend = schema("BotSpendingList");
+  assert.equal(spend(spending), true, JSON.stringify(spend.errors));
+  assert.equal(spend(withRow({ spentUsd: 0 })), false);
+  const list = schema("WorkspaceArtifactList");
+  assert.equal(list(artifacts), true, JSON.stringify(list.errors));
+  assert.equal(list({ artifacts: [{ ...artifact, path: "/tmp/page" }] }), false);
+  assert.equal(spec.paths["/usage"].get.parameters[0].schema.enum.includes("month"), true);
+  const document = spec.paths["/workspaces/{workspaceId}/artifacts/{artifactId}/document"].get;
+  assert.deepEqual(Object.keys(document.responses["200"].content), ["text/html"]);
+});
+
+test("revision 72 carries Live voice for phones behind the negotiable live:voice opt-in", async () => {
+  const protocol = await import("./aiden-remote-protocol.js");
+  const raw = await json("fixtures/contract.json") as Record<string, any>;
+  assert.equal(protocol.AIDEN_REMOTE_LIVE_VOICE_CONTRACT_REVISION, 72);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 72);
+  assert.ok((protocol.AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES as readonly string[]).includes("live:voice"));
+  assert.deepEqual(protocol.parseAidenRemoteDeviceCapabilitiesUpdateRequest({ accepts: ["live:voice"] }).accepts, ["live:voice"]);
+  const section = protocol.parseAidenRemoteContractFixture(raw).liveVoice;
+  assert.ok(section);
+  assert.equal(section.status.available, true);
+  assert.equal(section.statusUnavailable.available, false);
+  assert.equal(section.start.input.maxBytesPerPost % 1_280, 0);
+
+  const broken = (patch: (copy: Record<string, any>) => void) => {
+    const copy = structuredClone(raw);
+    patch(copy.liveVoice);
+    return () => protocol.parseAidenRemoteContractFixture(copy);
+  };
+  assert.throws(broken((live) => { live.start.input.sampleRate = 48_000; }), /16000 Hz/u);
+  assert.throws(broken((live) => { live.start.model = "chosen-by-phone"; }), /unknown field/u);
+  assert.throws(broken((live) => { live.events[3].data = "not base64!"; }), /base64/u);
+  assert.throws(broken((live) => { live.events[1].role = "system"; }), /role/u);
+  assert.throws(broken((live) => { live.events.at(-1).reason = "crashed"; }), /reason/u);
+  assert.throws(broken((live) => { live.statusUnavailable.reason = "quota"; }), /reason/u);
+  const older = structuredClone(raw);
+  older.contractRevision = 71;
+  older.hostHealth.contractRevision = 71;
+  assert.throws(() => protocol.parseAidenRemoteContractFixture(older), /revision 72/u);
+
+  const { default: Ajv2020 } = await import("ajv/dist/2020.js");
+  const spec = await json("openapi.json") as { components: object };
+  const ajv = new Ajv2020({ strict: false, validateFormats: false });
+  const schema = (name: string) => ajv.compile({ $ref: `#/components/schemas/${name}`, components: spec.components });
+  const status = schema("LiveVoiceStatus");
+  assert.equal(status(raw.liveVoice.status), true, JSON.stringify(status.errors));
+  assert.equal(status(raw.liveVoice.statusUnavailable), true, JSON.stringify(status.errors));
+  assert.equal(status({ available: true }), false);
+  const session = schema("LiveVoiceSession");
+  assert.equal(session(raw.liveVoice.start), true, JSON.stringify(session.errors));
+  assert.equal(session({ ...raw.liveVoice.start, apiKey: "x" }), false, "a session never carries a credential");
+  const event = schema("LiveVoiceEvent");
+  for (const frame of raw.liveVoice.events) assert.equal(event(frame), true, JSON.stringify(event.errors));
+  assert.equal(event({ type: "caption", line: 0, role: "user", text: "hi", final: false }), false);
+  assert.equal(schema("LiveVoiceStartRequest")({ voice: "x" }), false, "the phone cannot pick a voice");
+  const update = schema("DeviceCapabilitiesUpdateRequest");
+  assert.equal(update({ accepts: ["live:voice"] }), true, JSON.stringify(update.errors));
+});
+
+test("revision 68 Bot summaries carry needsYou only as true, and the opt-in is negotiable", async () => {
+  const protocol = await import("./aiden-remote-protocol.js");
+  assert.equal(protocol.AIDEN_REMOTE_BOT_NEEDS_YOU_CONTRACT_REVISION, 68);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 72);
+  assert.ok((protocol.AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES as readonly string[]).includes("bot:needs-you"));
+  const raw = await json("fixtures/contract.json") as Record<string, any>;
+  const bot = raw.botList.bots[0] as Record<string, unknown>;
+  assert.equal(protocol.parseAidenRemoteBotSummary(bot).needsYou, undefined, "absent unless the host says so");
+  assert.equal(protocol.parseAidenRemoteBotSummary({ ...bot, needsYou: true }).needsYou, true);
+  assert.throws(() => protocol.parseAidenRemoteBotSummary({ ...bot, needsYou: false }), /needsYou/u);
+  assert.throws(() => protocol.parseAidenRemoteBotSummary({ ...bot, needsYou: "yes" }), /needsYou/u);
+
+  const { default: Ajv2020 } = await import("ajv/dist/2020.js");
+  const { default: addFormats } = await import("ajv-formats");
+  const spec = await json("openapi.json") as { components: Record<string, any> };
+  const ajv = new Ajv2020({ strict: false });
+  addFormats(ajv);
+  const summary = ajv.compile({ $ref: "#/components/schemas/BotSummary", components: spec.components });
+  assert.equal(summary({ ...bot, needsYou: true }), true, JSON.stringify(summary.errors));
+  assert.equal(summary({ ...bot, needsYou: false }), false);
+  const update = ajv.compile({ $ref: "#/components/schemas/DeviceCapabilitiesUpdateRequest", components: spec.components });
+  assert.equal(update({ accepts: ["bot:needs-you"] }), true, JSON.stringify(update.errors));
 });

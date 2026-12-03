@@ -26,21 +26,11 @@ import {
   provisionWorktreeIncludedFiles,
   readWorktreeInclude,
 } from "./managed-worktree-provisioner.js";
-import {
-  restoreManagedWorktreeSnapshot,
-  type ManagedWorktreeRestoreDependencies,
-} from "./managed-worktree-restore.js";
+import { provisionManagedWorktreeFilesBatch } from "./managed-worktree-file-io.js";
 import {
   captureProvisionedFile,
-  createManagedWorktreeRestoreJournal,
   ManagedWorktreeSnapshotError,
-  type ManagedWorktreeRestoreJournal,
   persistManagedWorktreeSnapshot,
-  readManagedWorktreeRestoreJournal,
-  readManagedWorktreeSnapshot,
-  requireReadyManagedWorktreeSnapshot,
-  restoreProvisionedFiles,
-  verifyProvisionedFileBlobs,
   type ManagedWorktreeSnapshot,
 } from "./managed-worktree-snapshot.js";
 
@@ -540,402 +530,22 @@ test("content changed after the snapshot cannot be silently discarded", async (t
   assert.equal(journal.phase, "needs_review");
 });
 
-test("restore recreates dirty state without putting the synthetic commit on the branch", async (t) => {
+test("managedWorktreeBranchHead resolves exact branches without matching nested branch prefixes", async (t) => {
   const repository = await createRepository(t);
-  const root = await temporaryDirectory(t);
-  const snapshotRoot = await temporaryDirectory(t);
-  const service = new GitService({
-    cacheTtlMs: 0,
-    worktreeDirectoryRemover: removeAfterAuthorize,
-  });
-  await git(repository, ["config", "user.email", "aiden@example.test"]);
-  await git(repository, ["config", "user.name", "Aiden Test"]);
-
-  const created = await service.createWorktree(repository, root, "codex/restorable");
-  await fs.writeFile(path.join(created.path, "README.md"), "dirty bytes\n");
-  await fs.writeFile(path.join(created.path, "notes.txt"), "untracked\n");
-  await fs.appendFile(path.join(repository, ".git", "info", "exclude"), "\n.env\n");
-  await fs.writeFile(path.join(created.path, ".env"), "TOKEN=captured\n");
-
-  const snapshotId = randomUUID();
-  const snapshotDir = path.join(snapshotRoot, snapshotId);
-  await fs.mkdir(path.join(snapshotDir, "files"), { recursive: true });
-  const provisioned = [
-    await captureProvisionedFile(snapshotDir, created.path, ".env"),
-  ];
-  const capture = await service.captureManagedWorktreeSnapshot(
-    repository,
-    created.path,
-    snapshotId,
-  );
-  const manifest: ManagedWorktreeSnapshot = {
-    id: snapshotId,
-    workspaceId: "workspace-source",
-    repositoryPath: created.repositoryPath,
-    worktreePath: created.path,
-    workspaceSubpath: "",
-    branch: created.branch,
-    originalHead: capture.head,
-    snapshotRef: capture.ref,
-    snapshotCommit: capture.commit,
-    snapshotTree: capture.tree,
-    createdAt: Date.now(),
-    provisionedFiles: provisioned,
-    state: "ready",
-  };
-  await persistManagedWorktreeSnapshot(snapshotRoot, manifest);
-
-  await service.deleteManagedWorktree(
-    repository,
-    created.path,
-    created.branch,
-    created.createdFromHead,
-    undefined,
-    created.worktreeGitDir,
-    created.ownershipToken,
-    created.worktreeDevice,
-    created.worktreeInode,
-    false,
-    {
-      snapshot: {
-        id: snapshotId,
-        ref: capture.ref,
-        commit: capture.commit,
-        tree: capture.tree,
-      },
-      provisionedIgnored: [".env"],
-    },
-  );
-  await assert.rejects(fs.lstat(created.path), { code: "ENOENT" });
-
-  const restoreRoot = await temporaryDirectory(t);
-  const restoredPath = path.join(restoreRoot, "restored");
-  const restored = await service.restoreManagedWorktreeCheckout(
-    repository,
-    restoreRoot,
-    restoredPath,
-    created.branch,
-    capture.head,
-    "",
-  );
-  assert.equal(restored.head, capture.head);
-  assert.ok(restored.ownershipToken !== created.ownershipToken);
-  const hookMarker = path.join(restoreRoot, "restore-index-hook-ran");
-  await fs.writeFile(path.join(repository, ".git", "hooks", "post-index-change"),
-    `#!/bin/sh\ntouch '${hookMarker}'\n`, { mode: 0o755 });
-  await service.applyManagedWorktreeSnapshot(repository, restored.path, capture.commit);
-  await assert.rejects(fs.stat(hookMarker), { code: "ENOENT" });
-  await restoreProvisionedFiles(snapshotDir, manifest.provisionedFiles, restored.path);
-
-  const status = await git(restored.path, ["status", "--porcelain=v2", "-z"]);
-  // `.M` = worktree-modified but unstaged: dirty state returns unstaged.
-  assert.match(status, /1 \.M [^\0\n]* README\.md/u);
-  assert.match(status, /\? notes\.txt/u);
-  assert.equal(
-    await fs.readFile(path.join(restored.path, ".env"), "utf8"),
-    "TOKEN=captured\n",
-  );
-  const log = await git(restored.path, ["log", "--format=%s"]);
-  assert.ok(!log.includes(`aiden snapshot ${snapshotId}`));
-  assert.equal(await git(restored.path, ["rev-parse", "HEAD"]), capture.head);
-});
-
-test("restore converges after a crash between checkout creation and journal update", async (t) => {
-  const repository = await createRepository(t);
-  const root = await temporaryDirectory(t);
-  const snapshotRoot = await temporaryDirectory(t);
-  const worktreeRoot = await temporaryDirectory(t);
-  const service = new GitService({
-    cacheTtlMs: 0,
-    worktreeDirectoryRemover: removeAfterAuthorize,
-  });
-  const created = await service.createWorktree(repository, root, "codex/resume");
-  await fs.writeFile(path.join(created.path, "README.md"), "dirty\n");
-  const snapshotId = randomUUID();
-  const snapshotDir = path.join(snapshotRoot, snapshotId);
-  await fs.mkdir(path.join(snapshotDir, "files"), { recursive: true });
-  const capture = await service.captureManagedWorktreeSnapshot(
-    repository,
-    created.path,
-    snapshotId,
-  );
-  const manifest: ManagedWorktreeSnapshot = {
-    id: snapshotId,
-    workspaceId: "workspace-source",
-    // The service stores git's resolved top-level; on macOS tmpdir paths run
-    // through /var → /private/var so the raw path would fail identity checks.
-    repositoryPath: await git(repository, ["rev-parse", "--show-toplevel"]),
-    worktreePath: created.path,
-    workspaceSubpath: "",
-    branch: created.branch,
-    originalHead: capture.head,
-    snapshotRef: capture.ref,
-    snapshotCommit: capture.commit,
-    snapshotTree: capture.tree,
-    createdAt: Date.now(),
-    provisionedFiles: [],
-    state: "ready",
-  };
-  await persistManagedWorktreeSnapshot(snapshotRoot, manifest);
-  await service.deleteManagedWorktree(
-    repository,
-    created.path,
-    created.branch,
-    created.createdFromHead,
-    undefined,
-    created.worktreeGitDir,
-    created.ownershipToken,
-    created.worktreeDevice,
-    created.worktreeInode,
-    false,
-    {
-      snapshot: {
-        id: snapshotId,
-        ref: capture.ref,
-        commit: capture.commit,
-        tree: capture.tree,
-      },
-      provisionedIgnored: [],
-    },
-  );
-
-  const repositoryTopLevel = await git(repository, ["rev-parse", "--show-toplevel"]);
-  const deps: ManagedWorktreeRestoreDependencies = {
-    ensureWorktreeRoot: async () => worktreeRoot,
-    checkCapacity: async () => undefined,
-    snapshotRoot: async () => snapshotRoot,
-    repositoryPaths: async () => ({
-      topLevel: repositoryTopLevel,
-      commonDir: path.join(repositoryTopLevel, ".git"),
-    }),
-    snapshotCommit: (repo, id) => service.managedWorktreeSnapshotCommit(repo, id),
-    restoreCheckout: (repo, r, wt, b, base, sub, signal) =>
-      service.restoreManagedWorktreeCheckout(repo, r, wt, b, base, sub, signal),
-    resumeCheckout: (repo, wt, b, base, sub, signal) =>
-      service.resumeManagedWorktreeCheckout(repo, wt, b, base, sub, signal),
-    applySnapshot: (wt, commit, signal) =>
-      service.applyManagedWorktreeSnapshot(repository, wt, commit, signal),
-    managedWorktreeUsable: (repo, wt, b, gitDir, token, dev, ino) =>
-      service.managedWorktreeUsable(repo, wt, b, gitDir, token, dev, ino),
-    createWorkspaceId: () => "workspace-restored",
-  };
-
-  await assert.rejects(restoreManagedWorktreeSnapshot({
-    ...deps,
-    checkCapacity: async (_root, phase) => {
-      assert.equal(phase, "checkout_planned");
-      throw new WorktreeCapacityUnavailableError();
-    },
-  }, snapshotId), WorktreeCapacityUnavailableError);
-  assert.equal(await readManagedWorktreeRestoreJournal(snapshotRoot, snapshotId), undefined);
-  assert.equal((await requireReadyManagedWorktreeSnapshot(snapshotRoot, snapshotId)).state, "ready");
-
-  // Simulate the crash window: the journal recorded the planned path and the
-  // checkout was created, but the checkout identity was never journaled.
-  const plannedParent = path.join(worktreeRoot, "repository-planned");
-  await fs.mkdir(plannedParent, { recursive: true });
-  const plannedPath = path.join(plannedParent, "restored");
-  const planned: ManagedWorktreeRestoreJournal = {
-    version: 1,
-    phase: "checkout_planned",
-    snapshotId,
-    workspaceId: "workspace-restored",
-    worktreePath: plannedPath,
-  };
-  await createManagedWorktreeRestoreJournal(snapshotRoot, planned);
-  await service.restoreManagedWorktreeCheckout(
-    repository,
-    plannedParent,
-    plannedPath,
-    created.branch,
-    capture.head,
-    "",
-  );
-
-  await assert.rejects(restoreManagedWorktreeSnapshot({
-    ...deps,
-    resumeCheckout: async () => { throw new Error("ownership changed"); },
-    checkCapacity: async () => { throw new Error("must verify before reducing the budget"); },
-  }, snapshotId), /ownership changed/);
-  assert.equal((await readManagedWorktreeRestoreJournal(snapshotRoot, snapshotId))?.phase, "checkout_planned");
-  await assert.rejects(restoreManagedWorktreeSnapshot({
-    ...deps,
-    checkCapacity: async (_root, phase) => { assert.equal(phase, "checkout_created"); },
-    managedWorktreeUsable: async () => false,
-  }, snapshotId), /partially restored managed worktree could not be verified/);
-  assert.equal((await readManagedWorktreeRestoreJournal(snapshotRoot, snapshotId))?.phase, "checkout_planned");
-  await assert.rejects(restoreManagedWorktreeSnapshot({
-    ...deps,
-    checkCapacity: async (_root, phase) => {
-      assert.equal(phase, "checkout_created");
-      await git(plannedPath, ["commit", "--allow-empty", "-m", "External branch advance"]);
-    },
-  }, snapshotId), /partially restored managed worktree could not be verified/);
-  assert.equal((await readManagedWorktreeRestoreJournal(snapshotRoot, snapshotId))?.phase, "checkout_planned");
-  await git(plannedPath, ["reset", "--hard", capture.head]);
-  const first = await restoreManagedWorktreeSnapshot({
-    ...deps,
-    checkCapacity: async (_root, phase) => {
-      assert.equal(phase, "checkout_created", "an existing verified checkout must not be budgeted again");
-    },
-  }, snapshotId);
-  const canonicalPlanned = await fs.realpath(plannedPath);
-  assert.equal(first.workspaceId, "workspace-restored");
-  assert.equal(first.worktree.path, canonicalPlanned);
-  const status = await git(plannedPath, ["status", "--porcelain=v2", "-z"]);
-  assert.match(status, /1 \.M [^\0\n]* README\.md/u);
-
-  // A retry after completion converges to the saved result instead of
-  // attaching the recorded branch to a fresh random path.
-  const again = await restoreManagedWorktreeSnapshot({
-    ...deps,
-    checkCapacity: async () => { throw new Error("completed restores allocate nothing"); },
-  }, snapshotId);
-  assert.equal(again.workspaceId, "workspace-restored");
-  assert.equal(again.worktree.path, canonicalPlanned);
-  const worktrees = await git(repository, ["worktree", "list", "--porcelain"]);
-  assert.equal(worktrees.match(/^worktree /gm)?.length, 2);
-});
-
-test("the first restore journal is published atomically and keeps its exclusive claim", async (t) => {
-  const snapshotRoot = await temporaryDirectory(t);
-  const snapshotId = randomUUID();
-  const directory = path.join(snapshotRoot, snapshotId);
-  const target = path.join(directory, "restore.json");
-  const journal: ManagedWorktreeRestoreJournal = {
-    version: 1,
-    phase: "checkout_planned",
-    snapshotId,
-    workspaceId: "workspace-atomic",
-    worktreePath: path.join(snapshotRoot, "planned"),
-  };
-
-  await createManagedWorktreeRestoreJournal(snapshotRoot, journal);
-
-  // The published journal is complete, and the temporary publication name is
-  // gone: a crash can no longer leave a truncated journal at the final path.
-  const published = await fs.readFile(target, "utf8");
-  const reread = await readManagedWorktreeRestoreJournal(snapshotRoot, snapshotId);
-  assert.equal(reread?.phase, "checkout_planned");
-  assert.equal(reread?.worktreePath, journal.worktreePath);
-  assert.deepEqual(
-    (await fs.readdir(directory)).filter((entry) => entry.endsWith(".tmp")),
-    [],
-  );
-
-  // A competing planner still cannot replace the first writer's claim, and the
-  // rejected attempt leaves neither a changed journal nor a stray temp file.
-  await assert.rejects(
-    createManagedWorktreeRestoreJournal(snapshotRoot, {
-      ...journal,
-      worktreePath: path.join(snapshotRoot, "competing"),
-    }),
-    { code: "EEXIST" },
-  );
-  assert.equal(await fs.readFile(target, "utf8"), published);
-  assert.deepEqual(
-    (await fs.readdir(directory)).filter((entry) => entry.endsWith(".tmp")),
-    [],
-  );
-});
-
-test("a failed first publication leaves no partial journal at the final path", async (t) => {
-  const snapshotRoot = await temporaryDirectory(t);
-  const snapshotId = randomUUID();
-  const directory = path.join(snapshotRoot, snapshotId);
-  const target = path.join(directory, "restore.json");
-  const journal: ManagedWorktreeRestoreJournal = {
-    version: 1,
-    phase: "checkout_planned",
-    snapshotId,
-    workspaceId: "workspace-atomic",
-    worktreePath: path.join(snapshotRoot, "planned"),
-  };
-
-  // Fault injection: serialization fails after the destination would have been
-  // claimed. Publishing the first journal through a temporary file must leave
-  // the final path absent, so the retry still plans a checkout instead of
-  // rejecting a truncated journal as invalid.
-  const unserializable = {
-    ...journal,
-    worktreePath: {
-      toJSON: () => {
-        throw new Error("cannot serialize journal");
-      },
-    },
-  } as unknown as ManagedWorktreeRestoreJournal;
-
-  await assert.rejects(
-    createManagedWorktreeRestoreJournal(snapshotRoot, unserializable),
-    /cannot serialize journal/u,
-  );
-  await assert.rejects(fs.lstat(target), { code: "ENOENT" });
-  assert.deepEqual(
-    (await fs.readdir(directory)).filter((entry) => entry.endsWith(".tmp")),
-    [],
-  );
-});
-
-test("restore fails closed on branch conflicts and existing destinations", async (t) => {
-  const repository = await createRepository(t);
-  const root = await temporaryDirectory(t);
-  const restoreRoot = await temporaryDirectory(t);
   const service = new GitService({ cacheTtlMs: 0 });
-  const created = await service.createWorktree(repository, root, "codex/conflict");
-
   const base = await git(repository, ["rev-parse", "HEAD"]);
   await git(repository, ["branch", "conflict-target", base]);
-  const destination = path.join(restoreRoot, "occupied");
-  await fs.mkdir(destination);
 
-  // Existing destination directory blocks restore.
-  await assert.rejects(
-    service.restoreManagedWorktreeCheckout(
-      repository,
-      restoreRoot,
-      destination,
-      "codex/conflict",
-      base,
-      "",
-    ),
-    (error: unknown) => error instanceof GitServiceError,
-  );
-
-  // A branch at a different commit cannot be reused for the restore.
   await fs.writeFile(path.join(repository, "other.txt"), "other\n");
   await git(repository, ["add", "other.txt"]);
   await git(repository, ["commit", "-m", "advance"]);
   const moved = await git(repository, ["rev-parse", "HEAD"]);
-  await assert.rejects(
-    service.restoreManagedWorktreeCheckout(
-      repository,
-      restoreRoot,
-      path.join(restoreRoot, "free"),
-      "conflict-target",
-      moved,
-      "",
-    ),
-    (error: unknown) => error instanceof GitServiceError,
-  );
 
-  // A deleted branch is absent even when a nested branch shares its prefix;
-  // the nested branch's commit must not be reported as the restore target's.
+  // A missing branch stays undefined even when a nested branch shares its prefix.
   await git(repository, ["branch", "codex/nested/child", moved]);
   assert.equal(await service.managedWorktreeBranchHead(repository, "codex/nested"), undefined);
   assert.equal(await service.managedWorktreeBranchHead(repository, "codex/nested/child"), moved);
   assert.equal(await service.managedWorktreeBranchHead(repository, "conflict-target"), base);
-  await assert.rejects(
-    service.restoreManagedWorktreeCheckout(
-      repository,
-      restoreRoot,
-      path.join(restoreRoot, "nested"),
-      "codex/nested",
-      base,
-      "",
-    ),
-    (error: unknown) => error instanceof GitServiceError && !/exists at a different commit/u.test(error.message),
-  );
-  assert.ok(created.path);
 });
 
 test("a managed worktree deleted outside Aiden comes back on its branch, with commits made since", async (t) => {
@@ -1452,15 +1062,162 @@ test(".worktreeinclude provisions only ignored+untracked files with mode preserv
     await fs.readFile(path.join(worktreePath, ".env"), "utf8"),
     "SECRET=42\n",
   );
-  assert.equal(
-    await fs.readFile(path.join(worktreePath, "generated", "fixture.bin"), "utf8"),
-    "fixture\n",
-  );
+  assert.equal(await fs.readFile(path.join(worktreePath, "generated", "fixture.bin"), "utf8"), "fixture\n");
   // Tracked and non-ignored untracked files are never provisioned this way.
   await assert.rejects(fs.lstat(path.join(worktreePath, "tracked.txt")), { code: "ENOENT" });
   await assert.rejects(fs.lstat(path.join(worktreePath, "untracked.txt")), {
     code: "ENOENT",
   });
+});
+
+test(".worktreeinclude with checkIgnored skips unrelated huge ignored trees and handles zero ignored matches", async (t) => {
+  const repository = await createRepository(t);
+  const worktreePath = await temporaryDirectory(t);
+  await fs.writeFile(path.join(repository, ".gitignore"), "node_modules/\n.env\n");
+  await git(repository, ["add", ".gitignore"]);
+  await git(repository, ["commit", "-m", "ignore node_modules and env"]);
+
+  // Populate node_modules with enough files that `ls-files --exclude-standard`
+  // exceeds this GitService's maxBufferBytes cap.
+  await fs.mkdir(path.join(repository, "node_modules", "pkg"), { recursive: true });
+  await Promise.all(
+    Array.from({ length: 120 }, (_, index) =>
+      fs.writeFile(
+        path.join(repository, "node_modules", "pkg", `module-with-long-name-${String(index).padStart(4, "0")}.js`),
+        "export {};\n",
+      ),
+    ),
+  );
+  await fs.writeFile(path.join(repository, ".env"), "SECRET=ok\n", { mode: 0o600 });
+  await fs.writeFile(path.join(repository, "untracked-only.txt"), "not ignored\n");
+  await fs.writeFile(path.join(repository, ".worktreeinclude"), ".env\nuntracked-only.txt\n");
+
+  const bounded = new GitService({ cacheTtlMs: 0, maxBufferBytes: 2_048 });
+  await assert.rejects(
+    bounded.listFiles(repository, ["ls-files", "-z", "-o", "-i", "--exclude-standard", "--full-name"]),
+    (error: unknown) => error instanceof GitServiceError && error.code === "output_limit",
+    "naive --exclude-standard overflows the stdout cap when node_modules is large",
+  );
+
+  const provisioned = await provisionWorktreeIncludedFiles(
+    {
+      listFiles: (cwd, args) => bounded.listFiles(cwd, args),
+      checkIgnored: (cwd, paths, signal) => bounded.checkIgnoredPaths(cwd, paths, signal),
+    },
+    { sourceRoot: repository, worktreePath },
+  );
+  assert.deepEqual(provisioned, [".env"]);
+  assert.equal(await fs.readFile(path.join(worktreePath, ".env"), "utf8"), "SECRET=ok\n");
+
+  // When `.worktreeinclude` matches only non-ignored untracked files,
+  // `git check-ignore` exits with code 1 and provisioning returns empty cleanly.
+  const emptyWorktree = await temporaryDirectory(t);
+  await fs.writeFile(path.join(repository, ".worktreeinclude"), "untracked-only.txt\n");
+  const none = await provisionWorktreeIncludedFiles(
+    {
+      listFiles: (cwd, args) => bounded.listFiles(cwd, args),
+      checkIgnored: (cwd, paths, signal) => bounded.checkIgnoredPaths(cwd, paths, signal),
+    },
+    { sourceRoot: repository, worktreePath: emptyWorktree },
+  );
+  assert.deepEqual(none, []);
+});
+
+test("checkIgnoredPaths neutralizes colon pathspec magic and resolves paths from repo topLevel", async (t) => {
+  const repository = await createRepository(t);
+  await fs.mkdir(path.join(repository, "nested"), { recursive: true });
+  await fs.mkdir(path.join(repository, ":"), { recursive: true });
+  await fs.writeFile(path.join(repository, ".gitignore"), "/b.log\n:!c.log\n:(icase).env\n");
+  await git(repository, ["add", ".gitignore"]);
+  await git(repository, ["commit", "-m", "ignore literal colon patterns"]);
+
+  await fs.writeFile(path.join(repository, ":", "b.log"), "not ignored\n");
+  await fs.writeFile(path.join(repository, ":!c.log"), "ignored literal\n");
+  await fs.writeFile(path.join(repository, ":(icase).env"), "ignored literal\n");
+
+  const service = new GitService({ cacheTtlMs: 0 });
+  const matched = await service.checkIgnoredPaths(path.join(repository, "nested"), [
+    ":/b.log",
+    ":!c.log",
+    ":(icase).env",
+  ]);
+  assert.deepEqual(matched.sort(), [":!c.log", ":(icase).env"]);
+});
+
+test("resolveWorktreeBase streams prefix matches without output_limit and preserves invalid_ref precedence", async (t) => {
+  const repository = await createRepository(t);
+  const head = await git(repository, ["rev-parse", "HEAD"]);
+  for (let index = 0; index < 80; index++) {
+    await git(repository, ["update-ref", `refs/heads/feat/branch-with-long-name-${String(index).padStart(3, "0")}`, head]);
+  }
+  const bounded = new GitService({ cacheTtlMs: 0, maxBufferBytes: 1_024 });
+  await assert.rejects(
+    bounded.resolveWorktreeBase(repository, "feat"),
+    (error: unknown) => error instanceof GitServiceError && error.code === "invalid_ref",
+  );
+  for (const invalid of ["", "main/", "foo..bar", "HEAD~1", "*"]) {
+    await assert.rejects(
+      bounded.resolveWorktreeBase(repository, invalid),
+      (error: unknown) => error instanceof GitServiceError && error.code === "invalid_ref",
+    );
+  }
+});
+
+test("streaming check-attr admission handles attribute output larger than maxBufferBytes and still rejects forbidden filters", async (t) => {
+  const repository = await createRepository(t);
+  await fs.mkdir(path.join(repository, "src"), { recursive: true });
+  await Promise.all(
+    Array.from({ length: 120 }, (_, index) =>
+      fs.writeFile(
+        path.join(repository, "src", `file-with-a-reasonably-long-name-${String(index).padStart(4, "0")}.ts`),
+        "export const x = 1;\n",
+      ),
+    ),
+  );
+  await fs.writeFile(
+    path.join(repository, ".gitattributes"),
+    "* text=auto eol=lf\n*.ts diff=typescript linguist-language=TypeScript\n",
+  );
+  await git(repository, ["add", "."]);
+  await git(repository, ["commit", "-m", "many attributed files"]);
+
+  // `ls-tree` output (~10 KiB) fits inside 32 KiB, while `check-attr --all`
+  // emits ~4 attributes × 120 files (~35 KiB > maxBufferBytes when set to 16 KiB).
+  // Use 14 KiB so `ls-tree` (~10 KiB) fits but buffered `check-attr --all` would overflow.
+  const service = new GitService({ cacheTtlMs: 0, maxBufferBytes: 14_000 });
+  const estimate = await service.managedWorktreeCheckoutBytes(repository);
+  assert.ok(estimate > 120 * 4096);
+
+  // Adding a single forbidden filter anywhere in the streamed output must still reject.
+  await fs.appendFile(
+    path.join(repository, ".gitattributes"),
+    "src/file-with-a-reasonably-long-name-0119.ts filter=expanding\n",
+  );
+  await git(repository, ["add", ".gitattributes"]);
+  await git(repository, ["commit", "-m", "add forbidden filter"]);
+  await assert.rejects(
+    service.managedWorktreeCheckoutBytes(repository),
+    (error: unknown) => error instanceof GitServiceError && error.code === "unsupported_scope",
+  );
+});
+
+test("createWorktree validates additionalAllocationBytes atomically before creating directories or branches", async (t) => {
+  const repository = await createRepository(t);
+  const root = await temporaryDirectory(t);
+  const service = new GitService({ cacheTtlMs: 0 });
+  await assert.rejects(
+    service.createWorktree(repository, root, "feature/bad-reserve", undefined, {
+      additionalAllocationBytes: -1,
+    }),
+    (error: unknown) => error instanceof GitServiceError && error.code === "invalid_input",
+  );
+  await assert.rejects(
+    service.createWorktree(repository, root, "feature/overflow-reserve", undefined, {
+      additionalAllocationBytes: Number.MAX_SAFE_INTEGER,
+    }),
+    (error: unknown) => error instanceof GitServiceError && error.code === "unsupported_scope",
+  );
+  await assert.rejects(git(repository, ["show-ref", "--verify", "refs/heads/feature/overflow-reserve"]));
 });
 
 test(".worktreeinclude provisioning is a no-op without the macOS transfer helper", async (t) => {
@@ -1530,7 +1287,65 @@ test("provisioning refuses symlinked sources, escapes, and existing destinations
   );
 });
 
-test("provisioned blob storage captures bytes, verifies digests, and restores idempotently", async (t) => {
+test("provisionManagedWorktreeFilesBatch settles only after exit on abort and keeps disk 1:1 with onProvisioned", async (t) => {
+  if (process.platform !== "darwin") return;
+  const sourceRoot = await temporaryDirectory(t);
+  const destinationRoot = await temporaryDirectory(t);
+  const paths: string[] = [];
+  for (let i = 0; i < 40; i += 1) {
+    const name = `f-${String(i).padStart(2, "0")}.txt`;
+    await fs.writeFile(path.join(sourceRoot, name), `payload-${i}\n`);
+    paths.push(name);
+  }
+
+  // 1. Mid-batch AbortSignal: helper exits cleanly before rejection, every
+  // file on disk was reported to onProvisioned (0 untracked/temp files), and
+  // no callbacks fire after rejection.
+  const controller = new AbortController();
+  const reported: string[] = [];
+  await assert.rejects(
+    provisionManagedWorktreeFilesBatch({
+      sourceRoot,
+      destinationRoot,
+      relativePaths: paths,
+      totalByteLimit: 1024 * 1024,
+      signal: controller.signal,
+      onProvisioned: (relativePath) => {
+        reported.push(relativePath);
+        if (reported.length === 5) controller.abort();
+      },
+    }),
+    /Provision aborted\./u,
+  );
+  const countAtReject = reported.length;
+  const filesOnDiskAtReject = (await fs.readdir(destinationRoot)).sort();
+  assert.deepEqual(
+    filesOnDiskAtReject,
+    [...reported].sort(),
+    "Every file installed on disk must match onProvisioned 1:1 at rejection (no untracked or .tmp leftovers)",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(reported.length, countAtReject, "No onProvisioned callbacks may fire after rejection");
+  assert.deepEqual((await fs.readdir(destinationRoot)).sort(), filesOnDiskAtReject);
+
+  // 2. Throwing inside onProvisioned rejects cleanly instead of crashing the process.
+  const destinationRoot2 = await temporaryDirectory(t);
+  const boom = new Error("callback boom");
+  await assert.rejects(
+    provisionManagedWorktreeFilesBatch({
+      sourceRoot,
+      destinationRoot: destinationRoot2,
+      relativePaths: paths.slice(0, 5),
+      totalByteLimit: 1024 * 1024,
+      onProvisioned: () => {
+        throw boom;
+      },
+    }),
+    (error: unknown) => error === boom,
+  );
+});
+
+test("provisioned blob storage captures bytes with mode and sha256 digest", async (t) => {
   const snapshotRoot = await temporaryDirectory(t);
   const worktree = await temporaryDirectory(t);
   const snapshotId = randomUUID();
@@ -1542,84 +1357,18 @@ test("provisioned blob storage captures bytes, verifies digests, and restores id
   assert.equal(entry.relativePath, ".env");
   assert.equal(entry.mode, 0o600);
   assert.equal(entry.size, 11);
-  await verifyProvisionedFileBlobs(snapshotDir, [entry]);
-
-  const restored = await temporaryDirectory(t);
-  await restoreProvisionedFiles(snapshotDir, [entry], restored);
-  assert.equal(await fs.readFile(path.join(restored, ".env"), "utf8"), "CAPTURED=1\n");
-  assert.equal((await fs.lstat(path.join(restored, ".env"))).mode & 0o777, 0o600);
-  // Resume-safe: identical bytes at the destination are a no-op.
-  await restoreProvisionedFiles(snapshotDir, [entry], restored);
-  // A leftover inflight temp from a crashed write is discarded, not wedged.
-  await fs.writeFile(path.join(restored, ".env.aiden-restore-inflight"), "partial\n");
-  await restoreProvisionedFiles(snapshotDir, [entry], restored);
-  await assert.rejects(
-    fs.lstat(path.join(restored, ".env.aiden-restore-inflight")),
-    { code: "ENOENT" },
-  );
-  assert.equal(await fs.readFile(path.join(restored, ".env"), "utf8"), "CAPTURED=1\n");
-  // Conflicting content fails closed.
-  await fs.writeFile(path.join(restored, ".env"), "OTHER=0\n");
-  await assert.rejects(
-    restoreProvisionedFiles(snapshotDir, [entry], restored),
-    (error: unknown) =>
-      error instanceof ManagedWorktreeSnapshotError && error.code === "destination_exists",
-  );
-
-  // Corruption and loss are detected.
   const blob = path.join(snapshotDir, entry.blobPath);
-  await fs.writeFile(blob, "tampered\n");
-  await assert.rejects(
-    verifyProvisionedFileBlobs(snapshotDir, [entry]),
-    (error: unknown) =>
-      error instanceof ManagedWorktreeSnapshotError && error.code === "blob_corrupt",
-  );
-  await fs.unlink(blob);
-  await assert.rejects(
-    verifyProvisionedFileBlobs(snapshotDir, [entry]),
-    (error: unknown) =>
-      error instanceof ManagedWorktreeSnapshotError && error.code === "blob_missing",
-  );
-});
-
-test("provisioned-file restore never follows a snapshot-materialized symlink ancestor", async (t) => {
-  const snapshotRoot = await temporaryDirectory(t);
-  const worktree = await temporaryDirectory(t);
-  const outside = await temporaryDirectory(t);
-  const snapshotId = randomUUID();
-  const snapshotDir = path.join(snapshotRoot, snapshotId);
-  await fs.mkdir(path.join(snapshotDir, "files"), { recursive: true });
-  const source = path.join(worktree, "payload.txt");
-  await fs.writeFile(source, "PAYLOAD=1\n", { mode: 0o600 });
-  const entry = await captureProvisionedFile(snapshotDir, worktree, "payload.txt");
-  await fs.unlink(source);
-
-  // Applying the captured Git tree can recreate a symlink at an ancestor of a
-  // provisioned descendant. Restore must refuse it instead of removing the
-  // inflight sibling, reading, or chmodding the file it resolves to.
-  const victim = path.join(outside, "payload.txt");
-  await fs.writeFile(victim, "PAYLOAD=1\n", { mode: 0o644 });
-  await fs.chmod(victim, 0o644);
-  const victimInflight = `${victim}.aiden-restore-inflight`;
-  await fs.writeFile(victimInflight, "crashed\n", { mode: 0o600 });
-  await fs.symlink(outside, path.join(worktree, "escape"));
+  assert.equal(await fs.readFile(blob, "utf8"), "CAPTURED=1\n");
+  assert.equal((await fs.lstat(blob)).mode & 0o777, 0o600);
 
   await assert.rejects(
-    restoreProvisionedFiles(
-      snapshotDir,
-      [{ ...entry, relativePath: "escape/payload.txt" }],
-      worktree,
-    ),
+    captureProvisionedFile(snapshotDir, worktree, "../escape"),
     (error: unknown) =>
       error instanceof ManagedWorktreeSnapshotError && error.code === "snapshot_invalid",
   );
-  // Nothing outside the worktree was removed, rewritten, or chmodded.
-  assert.equal(await fs.readFile(victim, "utf8"), "PAYLOAD=1\n");
-  assert.equal((await fs.lstat(victim)).mode & 0o777, 0o644);
-  assert.equal(await fs.readFile(victimInflight, "utf8"), "crashed\n");
 });
 
-test("snapshot manifests round-trip and reject incomplete or corrupt records", async (t) => {
+test("snapshot manifests persist durably and reject invalid records", async (t) => {
   const snapshotRoot = await temporaryDirectory(t);
   const snapshotId = randomUUID();
   const manifest: ManagedWorktreeSnapshot = {
@@ -1639,29 +1388,16 @@ test("snapshot manifests round-trip and reject incomplete or corrupt records", a
   };
   await persistManagedWorktreeSnapshot(snapshotRoot, manifest);
   assert.deepEqual(
-    await readManagedWorktreeSnapshot(snapshotRoot, snapshotId),
+    JSON.parse(await fs.readFile(path.join(snapshotRoot, snapshotId, "manifest.json"), "utf8")),
     manifest,
   );
   await assert.rejects(
-    requireReadyManagedWorktreeSnapshot(snapshotRoot, randomUUID()),
-    (error: unknown) =>
-      error instanceof ManagedWorktreeSnapshotError && error.code === "snapshot_incomplete",
-  );
-  await fs.writeFile(
-    path.join(snapshotRoot, snapshotId, "manifest.json"),
-    JSON.stringify({ ...manifest, snapshotRef: "refs/aiden/snapshots/tampered" }),
-  );
-  await assert.rejects(
-    readManagedWorktreeSnapshot(snapshotRoot, snapshotId),
+    persistManagedWorktreeSnapshot(snapshotRoot, {
+      ...manifest,
+      snapshotRef: "refs/aiden/snapshots/tampered",
+    }),
     (error: unknown) =>
       error instanceof ManagedWorktreeSnapshotError && error.code === "snapshot_invalid",
-  );
-  // A "creating" record is never a usable snapshot.
-  await persistManagedWorktreeSnapshot(snapshotRoot, { ...manifest, state: "creating" });
-  await assert.rejects(
-    requireReadyManagedWorktreeSnapshot(snapshotRoot, snapshotId),
-    (error: unknown) =>
-      error instanceof ManagedWorktreeSnapshotError && error.code === "snapshot_incomplete",
   );
 });
 
