@@ -45,13 +45,14 @@ Chats started from the Floating Quick Chat starter (`⌘⇧Space` on macOS, `Ctr
 
 ## Moving a chat to another workspace
 
-**Move to workspace…** moves a chat, with its whole conversation, to another workspace or to **No workspace**. Find it in the workspace chip's menu beside the chat title, in the command palette, and in the missing-folder notice above the composer. It is offered for ordinary chats; Bot, Assistant and Design Studio conversations stay where they are.
+**Move to workspace…** moves a chat, with its whole conversation, to another workspace or to **No workspace**. Find it in the workspace chip's menu beside the chat title, in the command palette, and in the missing-folder notice above the composer. A workspace without a folder has no chip menu, so use the command palette there. It is offered for ordinary chats; Bot, Assistant and Design Studio conversations stay where they are.
 
 - The chat keeps its title, history, model, links to chats it started, and its place in the Inbox. Future replies work in the new folder, and the model is told that earlier file paths came from the previous one.
 - Files stay where they are. Nothing is copied or deleted in the old folder.
 - Moving to No workspace gives the chat a new, empty private folder of its own.
-- A scheduled task that posted into the chat stays in its workspace and carries on in its own chat there, as it does when a chat is deleted.
-- Like any change of workspace, a move waits until the chat's reply finishes and any open file in the editor is saved.
+- Facts the chat saved to memory stay with the workspace it saved them in. Only that workspace's search index of the conversation is dropped; the chat is indexed again where it runs next. A No workspace chat attaching to a project clears the facts it saved to the shared No workspace memory, as attaching always has.
+- Scheduled tasks stay in their workspace. A task that posted into the chat carries on in its own chat there, as it does when a chat is deleted, and a task whose own chat was moved starts a new one there on its next run.
+- Like any change of workspace, a move is offered only once the chat's reply has finished and any open file in the editor is saved.
 
 Moves are a desktop action. Phones show the chat in its new place once it moves.
 

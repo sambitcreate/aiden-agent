@@ -5297,10 +5297,13 @@ export function ChatPane({ chatId }: { chatId: string }) {
           const targetWorkspaceId = persistedChatWorkspaceId(result.chat.workspaceId);
           const moved = effectiveWorkspace !== undefined && effectiveWorkspace.noWorkspace !== true;
           effectiveWorkspaceIdRef.current = targetWorkspaceId;
+          // The workspace list must hold a new hidden record before the chat
+          // names it. Otherwise the pane briefly finds no workspace for the
+          // chat: it closes the terminal and tool panels, and the selection
+          // bounces through the first workspace (saving it as the last used).
+          await qc.invalidateQueries({ queryKey: queryKeys.workspaces });
           await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
           qc.setQueryData(queryKeys.chat(chatId), result.chat);
-          // The workspace list must hold a new hidden record before it is selected.
-          await qc.invalidateQueries({ queryKey: queryKeys.workspaces });
           selectWorkspace(targetWorkspaceId);
           await Promise.all([
             qc.invalidateQueries({ queryKey: queryKeys.chats }),

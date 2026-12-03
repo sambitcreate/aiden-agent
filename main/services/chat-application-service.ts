@@ -167,10 +167,20 @@ export interface ChatApplicationDependencies {
   inboxState?: ChatInboxStateStores;
   /** After a deletion commits: lets a No workspace chat's hidden folder go with it. */
   afterChatRemoved?: (workspaceId: string) => Promise<void>;
-  /** A fresh hidden workspace, for a chat moving to No workspace. */
-  createNoWorkspace?: () => Promise<Workspace>;
+  /**
+   * A fresh hidden workspace, held for a chat moving to No workspace so no
+   * other new chat is placed in it before the move commits. Release it after.
+   */
+  reserveNoWorkspace?: () => Promise<{ workspace: Workspace; release(): void }>;
   /** After a deletion commits: tasks that posted into the chat carry on in their own chats. */
-  scheduledTasks?: { releaseOriginChat(chatId: string): Promise<unknown> };
+  scheduledTasks?: {
+    releaseOriginChat(chatId: string): Promise<unknown>;
+    /**
+     * After a move commits: tasks that posted into the chat, or whose own chat
+     * it was, let go of it and carry on in their own workspace.
+     */
+    releaseMovedChat?(chatId: string): Promise<unknown>;
+  };
   logError(area: string, message: string, error: unknown): void;
 }
 
@@ -532,7 +542,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
       if (target === ASSISTANT_WORKSPACE_ID) {
         throw new Error("A chat cannot move to the Assistant workspace.");
       }
-      if (toNoWorkspace && !deps.createNoWorkspace) {
+      if (toNoWorkspace && !deps.reserveNoWorkspace) {
         throw new Error("No workspace chats are unavailable.");
       }
       const finishMove = deps.llmClient.beginChatWorkspaceChange(chatId);
@@ -551,7 +561,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
       };
       let rollbackCopiedFiles: (() => Promise<void>) | undefined;
       // A fresh No workspace made for this move goes again if the move does not commit.
-      let createdNoWorkspaceId: string | undefined;
+      let createdNoWorkspace: { workspace: Workspace; release(): void } | undefined;
       let committed = false;
       try {
         finishFollowThroughMove = await deps.followThrough?.beginMove?.(chatId);
@@ -578,8 +588,8 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
         }
         let targetWorkspace: Workspace | undefined;
         if (toNoWorkspace) {
-          targetWorkspace = await deps.createNoWorkspace!();
-          createdNoWorkspaceId = targetWorkspace.id;
+          createdNoWorkspace = await deps.reserveNoWorkspace!();
+          targetWorkspace = createdNoWorkspace.workspace;
         } else {
           targetWorkspace = await deps.configStore.getWorkspace(target);
           if (!targetWorkspace) {
@@ -714,9 +724,11 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
           deps.logError("memory", "Could not clear old workspace memory index after attach.", error);
         });
 
-        // A task that posted into this chat runs in its own workspace; it carries
-        // on in its own chat there rather than following the chat elsewhere.
-        await deps.scheduledTasks?.releaseOriginChat(chatId).catch((error: unknown) => {
+        // A task runs in its own workspace: one that posted into this chat, or
+        // whose own chat this was, carries on in its own chat there rather than
+        // following the chat elsewhere (its runs would be refused in this one).
+        const releaseTasks = deps.scheduledTasks?.releaseMovedChat ?? deps.scheduledTasks?.releaseOriginChat;
+        await releaseTasks?.call(deps.scheduledTasks, chatId).catch((error: unknown) => {
           deps.logError("schedule", "Could not unbind scheduled tasks from a moved chat.", error);
         });
 
@@ -742,8 +754,9 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
         throw error;
       } finally {
         releaseAdmissions();
-        if (createdNoWorkspaceId && !committed) {
-          await deps.afterChatRemoved?.(createdNoWorkspaceId).catch((error: unknown) => {
+        createdNoWorkspace?.release();
+        if (createdNoWorkspace && !committed) {
+          await deps.afterChatRemoved?.(createdNoWorkspace.workspace.id).catch((error: unknown) => {
             deps.logError("workspace", "Could not release an unused No workspace folder.", error);
           });
         }

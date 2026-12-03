@@ -101,10 +101,14 @@ export const chatApplicationService = createChatApplicationService({
   inboxState: { readMarkers: chatReadMarkers, triage: chatTriage },
   attachments: remoteAttachmentStore,
   afterChatRemoved: (workspaceId) => workspaceApplicationService.releaseNoWorkspaceAfterChat(workspaceId),
-  createNoWorkspace: () => workspaceApplicationService.createNoWorkspace(),
+  reserveNoWorkspace: () => workspaceApplicationService.reserveNewNoWorkspace(),
   scheduledTasks: {
     releaseOriginChat: async (chatId) => {
       const released = await scheduleStore.releaseOriginChat(chatId);
+      for (const taskId of released) ipcMain.broadcast("schedule:updated", { taskId });
+    },
+    releaseMovedChat: async (chatId) => {
+      const released = await scheduleStore.releaseMovedChat(chatId);
       for (const taskId of released) ipcMain.broadcast("schedule:updated", { taskId });
     },
   },

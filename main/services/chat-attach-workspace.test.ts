@@ -652,7 +652,7 @@ test("a project chat moves with its history to another workspace or a fresh No w
           return true;
         },
       },
-      createNoWorkspace: async () => {
+      reserveNoWorkspace: async () => {
         noWorkspaceCount += 1;
         const folderPath = path.join(dir, "chat-folders", `private-${noWorkspaceCount}`);
         await fs.mkdir(folderPath, { recursive: true });
@@ -666,7 +666,7 @@ test("a project chat moves with its history to another workspace or a fresh No w
           updatedAt: 1,
         };
         workspaces.set(created.id, created);
-        return created;
+        return { workspace: created, release: () => undefined };
       },
       afterChatRemoved: async (workspaceId) => {
         released.push(workspaceId);
@@ -681,7 +681,10 @@ test("a project chat moves with its history to another workspace or a fresh No w
         },
       },
       scheduledTasks: {
-        releaseOriginChat: async (chatId) => {
+        releaseOriginChat: async () => {
+          throw new Error("a move is not a deletion");
+        },
+        releaseMovedChat: async (chatId) => {
           unboundTasks.push(chatId);
         },
       },

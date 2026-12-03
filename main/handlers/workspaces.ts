@@ -469,8 +469,8 @@ export function registerWorkspaceHandlers(): void {
       event,
       () => new Error("Workspace access requires the active renderer document."),
     );
-    const workspace = await workspaceApplicationService.get(id);
-    if (!workspace) throw new Error(`Workspace ${id} not found.`);
+    // Refuse before the picker opens: a folder that is still there, or one Aiden manages.
+    const workspace = await workspaceApplicationService.assertMissingFolderReplaceable(id);
     const parent = BrowserWindow.fromWebContents(event.sender);
     const options: OpenDialogOptions = {
       title: `Choose the folder for “${workspace.name}”`,

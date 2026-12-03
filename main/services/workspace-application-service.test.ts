@@ -514,6 +514,21 @@ test("a paired device's chat in a No workspace folder that holds another chat ge
   assert.equal(app.registry.has("released-home"), false);
 });
 
+test("a hidden folder made for a chat moving to No workspace is not handed to a phone's new chat before the move lands", async (t) => {
+  const app = await noWorkspaceFixture(t, []);
+  const held = await app.service.reserveNewNoWorkspace();
+  assert.equal(held.workspace.noWorkspace, true);
+  // Empty, so a phone lists it; its new chat still gets a folder of its own.
+  const phone = await app.service.reserveNoWorkspaceChat(held.workspace.id);
+  assert.notEqual(phone.workspaceId, held.workspace.id);
+  phone.release();
+  held.release();
+  // A move that never landed leaves it free again (and releasable).
+  const later = await app.service.reserveNoWorkspaceChat(held.workspace.id);
+  assert.equal(later.workspaceId, held.workspace.id);
+  later.release();
+});
+
 test("private workspace assignment excludes concurrent drafts and forks until commit settles", async (t) => {
   const app = await noWorkspaceFixture(t, [workspace({ id: "home", folderPath: "/data/chat-folders/home", noWorkspace: true, permission: "none" })]);
   const [first, second] = await Promise.all([
@@ -696,6 +711,7 @@ test("changing a missing folder refuses Aiden's own folders, a folder in use and
     Object.assign(application.deps, missingEverywhere);
     await assert.rejects(() => application.service.changeMissingFolder("workspace-1", "/Users/me/new"), /Aiden manages/u);
     assert.deepEqual(application.saved, []);
+    assert.deepEqual(application.events, []);
   }
 
   const taken = fixture({ existing: workspace({ folderPath: "/Users/me/old" }) });
@@ -710,9 +726,12 @@ test("changing a missing folder refuses Aiden's own folders, a folder in use and
   });
   await assert.rejects(() => taken.service.changeMissingFolder("workspace-1", "/Users/me/other"), /already registered/u);
   assert.deepEqual(taken.saved, []);
+  // A refused change leaves the workspace's terminals, browser and replies running.
+  assert.deepEqual(taken.events, []);
 
   const file = fixture({ existing: workspace({ folderPath: "/Users/me/old" }) });
   Object.assign(file.deps, missingEverywhere, { stat: async () => ({ isDirectory: () => false }) });
   await assert.rejects(() => file.service.changeMissingFolder("workspace-1", "/Users/me/notes.txt"), /Choose a folder/u);
   assert.deepEqual(file.saved, []);
+  assert.deepEqual(file.events, []);
 });
