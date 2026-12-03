@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import test from "node:test";
-import { GoogleGenAI, Modality } from "@google/genai";
+import { Behavior, GoogleGenAI, Modality } from "@google/genai";
 import type { GeminiLiveWireSession } from "./protocol.js";
 import {
   classifyGeminiLiveConnectionFailure,
@@ -867,6 +867,82 @@ test("a deeply nested provider error fails closed without recursive serializatio
         server.close((error) => (error ? reject(error) : resolve()));
       }),
       "Deep-error server shutdown",
+    );
+  }
+});
+
+test("Gemini 4 Live sends low thinking, non-blocking tools, and voice-first instructions on the real SDK wire", async () => {
+  const sdkRequire = createRequire(path.join(modulesRoot, "@google/genai/package.json"));
+  const { WebSocketServer } = sdkRequire("ws") as {
+    WebSocketServer: LocalWebSocketServerConstructor;
+  };
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await deadline(
+    new Promise<void>((resolve, reject) => {
+      server.once("listening", resolve);
+      server.once("error", reject);
+    }),
+    "Gemini 4 Live server startup",
+  );
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  let socket: LocalWebSocket | undefined;
+  let setup: Record<string, unknown> | undefined;
+  server.on("connection", (connected) => {
+    socket = connected;
+    connected.on("message", (payload) => {
+      const message = JSON.parse(payload.toString()) as Record<string, unknown>;
+      if ("setup" in message) {
+        setup = message.setup as Record<string, unknown>;
+        connected.send(JSON.stringify({ setupComplete: {} }));
+      }
+    });
+  });
+
+  const protocol = new GeminiLiveProtocol({
+    connector: createOwnedGoogleGenAIConnector({
+      apiKey: "phase-zero-loopback-only",
+      httpOptions: {
+        apiVersion: "v1beta",
+        baseUrl: `http://127.0.0.1:${address.port}`,
+      },
+    }),
+    model: "gemini-4-live",
+    tools: [
+      {
+        functionDeclarations: [
+          {
+            name: "end_session",
+            description: "Ends the Live session.",
+            behavior: Behavior.NON_BLOCKING,
+          },
+        ],
+      },
+    ],
+    onEvent: () => undefined,
+  });
+  try {
+    await deadline(protocol.start(), "Gemini 4 Live protocol setup");
+    assert.equal(setup?.model, "models/gemini-4-live");
+    const generationConfig = setup?.generationConfig as Record<string, unknown> | undefined;
+    assert.deepEqual(generationConfig?.thinkingConfig, { thinkingLevel: "LOW" });
+    const tools = setup?.tools as
+      | Array<{ functionDeclarations?: Array<{ name?: string; behavior?: string }> }>
+      | undefined;
+    assert.equal(tools?.[0]?.functionDeclarations?.[0]?.name, "end_session");
+    assert.equal(tools?.[0]?.functionDeclarations?.[0]?.behavior, "NON_BLOCKING");
+    const systemInstruction = setup?.systemInstruction as
+      | { parts?: Array<{ text?: string }> }
+      | undefined;
+    assert.match(systemInstruction?.parts?.[0]?.text ?? "", /fully voice-first/u);
+  } finally {
+    protocol.stop();
+    socket?.terminate();
+    await deadline(
+      new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      }),
+      "Gemini 4 Live server shutdown",
     );
   }
 });

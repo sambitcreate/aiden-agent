@@ -145,22 +145,27 @@ test("a chosen voice asks Gemini for that prebuilt voice; without one the provid
   assert.equal(unchosen.server.latest.params.config!.speechConfig, undefined);
 });
 
-test("extended-thinking sessions enable low thinking and a voice-first action contract", async () => {
-  const subject = harness({
-    model: "gemini-3.8-live-extended-thinking",
-    tools: [
-      { functionDeclarations: [{ name: "computer_use", description: "Act on the screen." }] },
-    ],
-  });
-  await subject.protocol.start();
-  const config = subject.server.latest.params.config!;
-  assert.deepEqual(config.thinkingConfig, { thinkingLevel: "LOW" });
-  assert.match(String(config.systemInstruction), /fully voice-first/u);
-  assert.match(String(config.systemInstruction), /without per-action approval prompts/u);
+test("Gemini 4 Live and extended-thinking sessions enable low thinking and a voice-first action contract", async () => {
+  for (const model of ["gemini-4-live", "gemini-3.8-live-extended-thinking"]) {
+    const subject = harness({
+      model,
+      tools: [
+        { functionDeclarations: [{ name: "computer_use", description: "Act on the screen." }] },
+      ],
+    });
+    await subject.protocol.start();
+    const config = subject.server.latest.params.config!;
+    assert.deepEqual(config.thinkingConfig, { thinkingLevel: "LOW" }, model);
+    assert.match(String(config.systemInstruction), /fully voice-first/u, model);
+    assert.match(String(config.systemInstruction), /without per-action approval prompts/u, model);
+  }
+  const legacyNonThinking = harness({ model: "gemini-3.8-live" });
+  await legacyNonThinking.protocol.start();
+  assert.equal(legacyNonThinking.server.latest.params.config!.thinkingConfig, undefined);
 });
 
 test("without screen tools, Live is told it cannot act on the screen", async () => {
-  const subject = harness({ model: "gemini-3.8-live-extended-thinking" });
+  const subject = harness({ model: "gemini-4-live" });
   await subject.protocol.start();
   const instruction = String(subject.server.latest.params.config!.systemInstruction);
   assert.match(instruction, /fully voice-first/u);
@@ -170,7 +175,7 @@ test("without screen tools, Live is told it cannot act on the screen", async () 
 
 test("with Aiden's own window tools, Live may act only inside Aiden", async () => {
   const subject = harness({
-    model: "gemini-3.8-live-extended-thinking",
+    model: "gemini-4-live",
     tools: [{ functionDeclarations: [{ name: "look_at_aiden" }, { name: "use_aiden" }] }],
   });
   await subject.protocol.start();
@@ -368,6 +373,8 @@ test("accepts bounded metadata declared by the pinned Live server schema", async
           finished: true,
           languageCode: "en-US",
           speakerLabel: "spk_1",
+          startOffset: "0.25s",
+          endOffset: "1.5s",
           words: [],
         },
       },
@@ -532,6 +539,22 @@ test("malformed documented metadata fails closed instead of extending provider a
     {
       serverContent: {
         inputTranscription: { text: "hello", words: { word: "hello" } },
+      },
+    },
+    {
+      serverContent: {
+        inputTranscription: {
+          text: "hello",
+          startOffset: "soon",
+        },
+      },
+    },
+    {
+      serverContent: {
+        outputTranscription: {
+          text: "hi",
+          endOffset: 42,
+        },
       },
     },
     {

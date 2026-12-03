@@ -14,7 +14,7 @@
 // Every DevTools call has a time limit, and every action races the user's
 // take-over, so a hung window can't leave Live busy.
 
-import type { FunctionDeclaration } from "@google/genai";
+import { Behavior, type FunctionDeclaration } from "@google/genai";
 import { AIDEN_APP_DESTINATIONS } from "../../aiden-app-navigation.js";
 import {
   LIVE_APP_CONTROL_MAX_ACTIONS,
@@ -202,6 +202,7 @@ export const AIDEN_APP_CONTROL_DECLARATIONS: readonly FunctionDeclaration[] = [
       },
       additionalProperties: false,
     },
+    behavior: Behavior.NON_BLOCKING,
   },
   {
     name: "use_aiden",
@@ -218,6 +219,7 @@ export const AIDEN_APP_CONTROL_DECLARATIONS: readonly FunctionDeclaration[] = [
       required: ["element", "action"],
       additionalProperties: false,
     },
+    behavior: Behavior.NON_BLOCKING,
   },
   {
     name: "open_in_aiden",
@@ -228,6 +230,7 @@ export const AIDEN_APP_CONTROL_DECLARATIONS: readonly FunctionDeclaration[] = [
       required: ["place"],
       additionalProperties: false,
     },
+    behavior: Behavior.NON_BLOCKING,
   },
 ];
 

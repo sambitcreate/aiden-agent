@@ -1,4 +1,4 @@
-import type { FunctionDeclaration } from "@google/genai";
+import { Behavior, type FunctionDeclaration } from "@google/genai";
 import type { AppSettings } from "../types.js";
 import { geminiLiveEnabled } from "./feature-flag.js";
 import {
@@ -53,6 +53,7 @@ const DECLARATIONS: readonly FunctionDeclaration[] = [
       },
       additionalProperties: false,
     },
+    behavior: Behavior.NON_BLOCKING,
   },
   {
     name: "send_to_open_chat",
@@ -72,12 +73,14 @@ const DECLARATIONS: readonly FunctionDeclaration[] = [
       required: ["text", "mode"],
       additionalProperties: false,
     },
+    behavior: Behavior.NON_BLOCKING,
   },
   {
     name: "stop_open_chat",
     description:
       "Stop the reply running in the open chat when the user asks, like pressing Stop. Queued messages stay queued, paused (queuePaused: true).",
     parametersJsonSchema: { type: "object", properties: {}, additionalProperties: false },
+    behavior: Behavior.NON_BLOCKING,
   },
   {
     name: "find_and_open_chat",
@@ -91,6 +94,7 @@ const DECLARATIONS: readonly FunctionDeclaration[] = [
       required: ["query"],
       additionalProperties: false,
     },
+    behavior: Behavior.NON_BLOCKING,
   },
   {
     name: "start_new_chat",
@@ -104,6 +108,7 @@ const DECLARATIONS: readonly FunctionDeclaration[] = [
       },
       additionalProperties: false,
     },
+    behavior: Behavior.NON_BLOCKING,
   },
 ];
 

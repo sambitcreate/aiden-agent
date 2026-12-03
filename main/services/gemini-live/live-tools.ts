@@ -1,4 +1,4 @@
-import type { FunctionDeclaration } from "@google/genai";
+import { Behavior, type FunctionDeclaration } from "@google/genai";
 import type { RendererDocumentOwner } from "../renderer-document-owner.js";
 
 /**
@@ -103,9 +103,17 @@ export class LiveToolRegistry {
     return this.byName.has(name);
   }
 
-  /** Declarations in provider order, ready for LiveConnectConfig.tools. */
+  /**
+   * Declarations in provider order, ready for LiveConnectConfig.tools.
+   * Gemini 4 Live thinking mode requires NON_BLOCKING declarations.
+   */
   functionDeclarations(): FunctionDeclaration[] {
-    return this.providers.flatMap((provider) => [...provider.declarations]);
+    return this.providers.flatMap((provider) =>
+      provider.declarations.map((declaration) => ({
+        ...declaration,
+        behavior: declaration.behavior ?? Behavior.NON_BLOCKING,
+      })),
+    );
   }
 
   instructions(): string[] {
