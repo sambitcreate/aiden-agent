@@ -141,6 +141,23 @@ test("chained folder changes land in order, and a stuck earlier move holds back 
   assert.deepEqual(w.pending(), []);
 });
 
+test("an intent that never landed is dropped even when a later change of the workspace succeeds", async () => {
+  const w = world({ ws: "scope-a" });
+  w.memory.set("scope-a", ["fact"]);
+  // Crashed before saving a -> b: the record still points at a.
+  await w.launch().begin({ workspaceId: "ws", from: "scope-a", to: "scope-b" });
+
+  // Next launch, before anything settled the stale intent, a -> c is saved.
+  const moves = w.launch();
+  const intent = await moves.begin({ workspaceId: "ws", from: "scope-a", to: "scope-c" });
+  w.records.set("ws", "scope-c");
+  await intent.finish(true);
+
+  assert.deepEqual(w.memory.get("scope-c"), ["fact"]);
+  assert.equal(w.memory.get("scope-b"), undefined);
+  assert.deepEqual(w.pending(), []);
+});
+
 test("a folder change stops when its intent cannot be written", async () => {
   const moves = createFolderMemoryMoves({
     read: async () => [],

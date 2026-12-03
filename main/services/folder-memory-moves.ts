@@ -66,10 +66,13 @@ export function createFolderMemoryMoves(deps: FolderMemoryMovesDeps) {
       }
       const current = await deps.currentScope(move.workspaceId);
       if (current === undefined) continue; // The workspace is gone.
-      // A later move of the same workspace proves this one was saved; for the
-      // latest, the record itself says whether the save landed.
-      const superseded = pending.slice(index + 1).some((later) => later.workspaceId === move.workspaceId);
-      if (!superseded && current !== move.to) continue; // The record never changed.
+      // The save landed if the record points at the new folder now, or if a
+      // later change of this workspace started from it (a change begins only
+      // from the folder the record holds). A later change that started
+      // anywhere else proves this one never landed.
+      const landed = current === move.to
+        || pending.slice(index + 1).some((later) => later.workspaceId === move.workspaceId && later.from === move.to);
+      if (!landed) continue;
       try {
         await deps.moveScope(move.from, move.to);
       } catch (error) {
