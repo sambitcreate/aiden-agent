@@ -916,6 +916,14 @@ export interface PiWorkspaceAttachedBoundaryInfo {
   targetWorkspaceName: string;
   targetFolderPath: string;
   copiedPaths?: readonly string[];
+  /**
+   * Where the chat ran before: its own temporary private folder (the
+   * default, as older journals recorded), another workspace, or the same
+   * workspace whose missing folder was replaced by another one.
+   */
+  from?: "private-folder" | "workspace" | "folder-changed";
+  /** The chat moved to a fresh No workspace folder of its own. */
+  toPrivateFolder?: boolean;
 }
 
 function parseWorkspaceAttachedBoundaryData(data: unknown): PiWorkspaceAttachedBoundaryInfo | null {
@@ -934,12 +942,29 @@ function parseWorkspaceAttachedBoundaryData(data: unknown): PiWorkspaceAttachedB
   const copiedPaths = Array.isArray(record.copiedPaths)
     ? record.copiedPaths.filter((item): item is string => typeof item === "string").slice(0, 40)
     : [];
+  const from =
+    record.from === "workspace" || record.from === "folder-changed" ? record.from : "private-folder";
   return {
     targetWorkspaceId: record.targetWorkspaceId,
     targetWorkspaceName,
     targetFolderPath: record.targetFolderPath,
     copiedPaths,
+    from,
+    ...(record.toPrivateFolder === true ? { toPrivateFolder: true } : {}),
   };
+}
+
+function workspaceBoundaryLead(info: PiWorkspaceAttachedBoundaryInfo): string {
+  if (info.from === "folder-changed") {
+    return `Aiden workspace boundary: the folder of workspace "${info.targetWorkspaceName}" went missing and the person pointed the workspace at another folder (${info.targetFolderPath}).`;
+  }
+  if (info.toPrivateFolder) {
+    return `Aiden workspace boundary: this conversation was moved out of its workspace into a new, empty private folder of its own (${info.targetFolderPath}).`;
+  }
+  if (info.from === "workspace") {
+    return `Aiden workspace boundary: this conversation was moved from another workspace to workspace "${info.targetWorkspaceName}" (${info.targetFolderPath}).`;
+  }
+  return `Aiden workspace boundary: this conversation was attached from its temporary private folder to workspace "${info.targetWorkspaceName}" (${info.targetFolderPath}).`;
 }
 
 function workspaceAttachedBoundaryMessage(
@@ -956,7 +981,7 @@ function workspaceAttachedBoundaryMessage(
       {
         type: "text",
         text:
-          `Aiden workspace boundary: this conversation was attached from its temporary private folder to workspace "${info.targetWorkspaceName}" (${info.targetFolderPath}).` +
+          workspaceBoundaryLead(info) +
           " Earlier file paths or tool outputs in this history came from the previous folder. Inspect the current workspace before assuming earlier files or commands apply here." +
           copiedSuffix,
       },
@@ -995,6 +1020,8 @@ export async function recordPiWorkspaceAttachedBoundary(
       targetWorkspaceName: info.targetWorkspaceName,
       targetFolderPath: info.targetFolderPath,
       copiedPaths: copied,
+      ...(info.from ? { from: info.from } : {}),
+      ...(info.toPrivateFolder ? { toPrivateFolder: true } : {}),
     });
   });
 }

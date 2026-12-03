@@ -10,7 +10,7 @@ import {
 } from "electron";
 import { BrowserPrivateSession } from "./private-session.js";
 import { BrowserBackgroundThrottling } from "./background-throttling.js";
-import { PIP_FRAME_INTERVAL_MS, PIP_SCREENCAST, PipFeed } from "./pip-feed.js";
+import { PIP_FRAME_INTERVAL_MS, PIP_SCREENCAST, PipFeed, PipSchedulingLease } from "./pip-feed.js";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -56,7 +56,9 @@ import {
   browserDisplayUrl,
   browserRedactPreviewUrls,
   browserPageCaptureBounds,
-  browserMeasuredViewport,
+  browserCropBounds,
+  browserCaptureCssViewport,
+  BrowserFillMeasurements,
   applyBrowserGuestIdentityHeaders,
   browserGuestUserAgent,
   browserLocalServers,
@@ -201,6 +203,7 @@ interface RecordingSession {
   id: string;
   started: number;
   recorder: BrowserWindow;
+  release: () => void;
   stopTimer: ReturnType<typeof setTimeout>;
   pending: Promise<unknown>;
   failed?: string;
@@ -223,9 +226,8 @@ interface LiveTab {
   /** Only while the screencast is unavailable (DevTools is open). */
   pipTimer?: ReturnType<typeof setInterval>;
   pipFeed?: PipFeed;
-  /** The throttling lease and window hosting that keep the page rendering for the preview. */
+  /** The throttling lease and window hosting that keep the page rendering while the preview is visible. */
   pipLease?: () => void;
-  pipUnhost?: () => void;
   recording?: RecordingSession;
   /**
    * A recording the five-minute limit stopped. The next stop returns it (or its
@@ -265,6 +267,7 @@ interface LiveTab {
   hold?: BrowserHold;
   /** Fields this tab has shown as sensitive, so a "show password" toggle can't uncover one. */
   sensitiveFields: SensitiveFieldMemory;
+  fillMeasurements: BrowserFillMeasurements;
   /** Reads the fields of a held tab while the person uses it (`watchHeldFields`). */
   heldFieldWatch?: { timer?: ReturnType<typeof setTimeout>; revision: number; observedDocument?: string; read(): void; invalidate(): void };
   /** A released document was never inspected. Later plaintext reads cannot recover its history. */
@@ -1341,6 +1344,7 @@ export class BrowserService {
         navigationSequence: 0,
         committedNavigation: 0,
         sensitiveFields: new SensitiveFieldMemory(),
+        fillMeasurements: new BrowserFillMeasurements(),
       };
       this.tabs.set(state.id, tab);
       workspace.state.tabs.push(state);
@@ -1489,6 +1493,7 @@ export class BrowserService {
     if (tab.recording) {
       clearTimeout(tab.recording.stopTimer);
       if (!tab.recording.recorder.isDestroyed()) tab.recording.recorder.destroy();
+      tab.recording.release();
     }
     if (tab.pendingRecorder && !tab.pendingRecorder.isDestroyed()) tab.pendingRecorder.destroy();
     const wc = tab.view.webContents;
@@ -1672,6 +1677,8 @@ export class BrowserService {
       : tab.state.viewport;
   }
   private async applyEmulation(tab: LiveTab): Promise<void> {
+    // Taken before any await: a later pass or float transition supersedes this measurement.
+    const pass = tab.fillMeasurements.begin();
     const viewport = this.presentationViewport(tab);
     if (viewport.mode === "responsive")
       await this.send(tab, "Emulation.setDeviceMetricsOverride", {
@@ -1695,15 +1702,12 @@ export class BrowserService {
           ? []
           : [{ name: "prefers-color-scheme", value: tab.state.appearance }],
     });
-    if (viewport.mode === "fill") {
-      const measured = browserMeasuredViewport(
+    if (viewport.mode === "fill")
+      tab.fillMeasurements.store(
+        pass,
+        tab.state.viewport,
         await this.evaluate(tab, "({width:innerWidth,height:innerHeight})", undefined, true),
       );
-      if (measured) {
-        tab.state.viewport.width = measured.width;
-        tab.state.viewport.height = measured.height;
-      }
-    }
   }
   private async capture(
     tab: LiveTab,
@@ -1749,35 +1753,23 @@ export class BrowserService {
       };
     }
     let failure: unknown;
-    const pageBounds = browserPageCaptureBounds(
-      tab.view.getBounds(),
-      this.presentationViewport(tab),
-    );
-    let captureBounds = pageBounds;
-    if (bounds) {
-      const region = boundedBounds(bounds);
-      // Read the size in Aiden's isolated world so page-defined viewport globals can't skew crops.
-      const measured = browserMeasuredViewport(
-        await this.evaluate(tab, "({width:innerWidth,height:innerHeight})", signal, true),
-      );
-      if (!measured) throw new Error("The browser viewport cannot be measured safely. Try resizing the browser.");
-      const scaleX = pageBounds.width / measured.width,
-        scaleY = pageBounds.height / measured.height;
-      captureBounds = {
-        x: Math.max(0, Math.round(region.x * scaleX)),
-        y: Math.max(0, Math.round(region.y * scaleY)),
-        width: Math.round(region.width * scaleX),
-        height: Math.round(region.height * scaleY),
-      };
-      captureBounds.width = Math.min(captureBounds.width, pageBounds.width - captureBounds.x);
-      captureBounds.height = Math.min(captureBounds.height, pageBounds.height - captureBounds.y);
-      if (!Object.values(captureBounds).every(Number.isSafeInteger) ||
-          captureBounds.x < 0 || captureBounds.y < 0 ||
-          captureBounds.width <= 0 || captureBounds.height <= 0 ||
-          captureBounds.x + captureBounds.width > pageBounds.width ||
-          captureBounds.y + captureBounds.height > pageBounds.height)
-        throw new Error("The capture region is outside the browser viewport.");
-    }
+    const region = bounds && boundedBounds(bounds);
+    // Read the size in Aiden's isolated world so page-defined viewport globals can't skew crops.
+    const measured = region
+      ? await this.evaluate(tab, "({width:innerWidth,height:innerHeight})", signal, true)
+      : undefined;
+    // Read the slot, viewport and zoom after that await so a resize during it cannot skew the crop.
+    const viewport = this.presentationViewport(tab);
+    const pageBounds = browserPageCaptureBounds(tab.view.getBounds(), viewport);
+    const captureBounds = region
+      ? browserCropBounds(
+          region,
+          pageBounds,
+          viewport.mode,
+          tab.view.webContents.getZoomFactor(),
+          measured,
+        )
+      : pageBounds;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         let image = await browserDeadline(
@@ -2165,6 +2157,7 @@ export class BrowserService {
     // The renderer supplies bounds for either its sidebar slot or draggable chat overlay.
     // Keep the same sandboxed guest hidden until the destination slot is measured.
     this.hide(tab);
+    tab.fillMeasurements.invalidate();
     tab.floatingViewport =
       enabled && tab.state.viewport.mode === "fill"
         ? { ...tab.state.viewport, mode: "responsive" }
@@ -2181,8 +2174,6 @@ export class BrowserService {
     feed?.dispose();
     tab.pipLease?.();
     tab.pipLease = undefined;
-    tab.pipUnhost?.();
-    tab.pipUnhost = undefined;
     // A recording keeps its own screencast running.
     if (feed && !tab.recording && !tab.closing)
       void this.send(tab, "Page.stopScreencast").catch(() => {});
@@ -2238,6 +2229,8 @@ export class BrowserService {
     if (!pip || pip.isDestroyed() || !feed || tab.closing) return;
     tab.pipFeed = undefined;
     feed.dispose();
+    tab.pipLease?.();
+    tab.pipLease = undefined;
     this.pipCaptureLoop(tab, pip, (source) =>
       pip.webContents.executeJavaScript(`document.querySelector('img').src=${JSON.stringify(source)}`),
     );
@@ -2292,16 +2285,25 @@ export class BrowserService {
       /* A cold page shows its first screencast frame instead. */
     }
     if (!current()) return;
+    const setPipWindowThrottling = (allowed: boolean) => {
+      if (!pip.isDestroyed() && !pip.webContents.isDestroyed()) {
+        pip.webContents.setBackgroundThrottling(allowed);
+      }
+    };
+    const syncPipWindowThrottling = () => {
+      setPipWindowThrottling(!(current() && pip.isVisible() && !pip.isMinimized()));
+    };
     // Linux hosts every tab invisibly for capture; its screencast behind a
     // hidden host window is unverified, so it keeps the capture loop.
     if (process.platform === "linux") {
+      pip.on("show", syncPipWindowThrottling);
+      pip.on("restore", syncPipWindowThrottling);
+      pip.on("hide", syncPipWindowThrottling);
+      pip.on("minimize", syncPipWindowThrottling);
+      syncPipWindowThrottling();
       this.pipCaptureLoop(tab, pip, paint);
       return;
     }
-    // Keep the page rendering for the preview's lifetime, even as a hidden tab
-    // or behind a minimized window: without both, Chromium stops the screencast.
-    tab.pipLease = tab.backgroundThrottling.acquire();
-    tab.pipUnhost = this.hostWhileActive(tab);
     // Chromium encodes changed frames off the main thread; this only paints them.
     const feed = new PipFeed({
       paint: async (data) => {
@@ -2310,9 +2312,26 @@ export class BrowserService {
       ack: (sessionId) => this.ackScreencastFrame(tab, sessionId),
       viewing: () => current() && pip.isVisible() && !pip.isMinimized(),
     });
+    // Keep the page rendering only while the preview is visible and not minimized:
+    // releasing both when minimized/hidden lets Electron restore host throttling.
+    const lease = new PipSchedulingLease({
+      isViewing: () => current() && pip.isVisible() && !pip.isMinimized(),
+      acquireTab: () => tab.backgroundThrottling.acquire(),
+      acquireHost: () => this.hostWhileActive(tab),
+      setWindowBackgroundThrottling: setPipWindowThrottling,
+      onResume: () => feed.resume(),
+    });
     tab.pipFeed = feed;
-    pip.on("show", () => feed.resume());
-    pip.on("restore", () => feed.resume());
+    tab.pipLease = () => lease.dispose();
+    lease.sync();
+    const syncViewing = () => {
+      if (tab.pipFeed === feed) lease.sync();
+      else syncPipWindowThrottling();
+    };
+    pip.on("show", syncViewing);
+    pip.on("restore", syncViewing);
+    pip.on("hide", syncViewing);
+    pip.on("minimize", syncViewing);
     // A recording's screencast already feeds the preview.
     if (tab.recording) return;
     try {
@@ -2337,8 +2356,13 @@ export class BrowserService {
         backgroundThrottling: false,
       },
     });
-    // Recording outlives its start command; the recorder owns this lease.
-    const release = tab.backgroundThrottling.acquire();
+    // Recording outlives its start command; the recorder owns both leases.
+    const releaseThrottling = tab.backgroundThrottling.acquire();
+    const releaseHost = this.hostWhileActive(tab);
+    const release = () => {
+      releaseHost();
+      releaseThrottling();
+    };
     recorder.once("closed", release);
     tab.pendingRecorder = recorder;
     try {
@@ -2424,6 +2448,7 @@ export class BrowserService {
         id: `recording-${randomUUID()}`,
         started: Date.now(),
         recorder,
+        release,
         pending: Promise.resolve(),
         stopTimer: setTimeout(() => {
           const stopped = this.stopRecording(tab);
@@ -2447,6 +2472,7 @@ export class BrowserService {
         tab.recording = undefined;
         tab.state.recording = false;
         if (!recorder.isDestroyed()) recorder.destroy();
+        release();
         throw error;
       }
       tab.pendingRecorder = undefined;
@@ -2454,6 +2480,7 @@ export class BrowserService {
     } catch (error) {
       tab.pendingRecorder = undefined;
       if (!recorder.isDestroyed()) recorder.destroy();
+      release();
       throw error;
     }
   }
@@ -2530,6 +2557,7 @@ export class BrowserService {
       return result;
     } finally {
       if (!recording.recorder.isDestroyed()) recording.recorder.destroy();
+      recording.release();
       this.emit(tab.state.workspaceId);
     }
   }
@@ -2642,18 +2670,16 @@ export class BrowserService {
   ): Promise<GrabbedElementThumbnail | undefined> {
     const wc = tab.view.webContents;
     if (tab.closing || wc.isDestroyed()) return undefined;
-    const viewport =
+    const measured =
       measuredViewport ??
-      browserMeasuredViewport(
-        await wc
-          .executeJavaScript("({width:Math.round(innerWidth),height:Math.round(innerHeight)})", true)
-          .catch(() => undefined),
-      );
+      (await wc
+        .executeJavaScript("({width:Math.round(innerWidth),height:Math.round(innerHeight)})", true)
+        .catch(() => undefined));
+    // Read the slot, viewport and zoom after that await so a resize during it cannot skew the crop.
+    const presented = this.presentationViewport(tab);
+    const pageBounds = browserPageCaptureBounds(tab.view.getBounds(), presented);
+    const viewport = browserCaptureCssViewport(pageBounds, presented.mode, wc.getZoomFactor(), measured);
     if (!viewport) return undefined;
-    const pageBounds = browserPageCaptureBounds(
-      tab.view.getBounds(),
-      this.presentationViewport(tab),
-    );
     const plan = computeGrabCropPlan(boundingBox, viewport, pageBounds);
     if (!plan) return undefined;
 
@@ -2676,9 +2702,15 @@ export class BrowserService {
             "[Math.round(innerWidth),Math.round(innerHeight),globalThis.visualViewport?visualViewport.scale:1,scrollX,scrollY]",
             true,
           )) as unknown;
-          // The crop and the field boxes are mapped through `viewport`: a page
-          // resized since the grab was measured would put them in the wrong place.
-          if (!Array.isArray(measured) || measured[0] !== viewport.width || measured[1] !== viewport.height) {
+          // The crop and the field boxes are mapped through `viewport` at scale 1:
+          // a page resized or pinch-zoomed since the grab would put them in the
+          // wrong place, so refuse it like the screenshot masking boundary does.
+          if (
+            !Array.isArray(measured) ||
+            measured[0] !== viewport.width ||
+            measured[1] !== viewport.height ||
+            measured[2] !== 1
+          ) {
             throw new Error("The page's viewport changed since the grab.");
           }
           return `${tab.navigationSequence}:${tab.committedNavigation}:${JSON.stringify(measured)}`;

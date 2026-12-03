@@ -44,6 +44,8 @@ export type DesignNodeContextValue = {
   /** The chat's aiden-design grant, or null while it loads or when the chat cannot frame files. */
   grant: string | null;
   live: ReadonlySet<string>;
+  /** False while the canvas region is hidden (e.g. stacked narrow Chat tab). */
+  visible: boolean;
   entered: string | null;
   /** How many times the file at this workspace path changed since the canvas opened. */
   versionOf(path: string | undefined): number;

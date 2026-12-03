@@ -84,8 +84,14 @@ export class PcmRecorder {
     }
   }
 
+  /**
+   * Starts recording. Audio kept since `create` is handed to `onchunk` first,
+   * so a live listener sees the whole recording, in order, from its start.
+   */
   start(): void {
-    if (this.state === "inactive" && !this.finished) this.state = "recording";
+    if (this.state !== "inactive" || this.finished) return;
+    this.state = "recording";
+    for (const chunk of [...this.chunks]) this.onchunk?.(chunk);
   }
 
   /** Like MediaRecorder: state turns inactive now, `onstop` fires once the worklet drains. */

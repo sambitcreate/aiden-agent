@@ -9,6 +9,7 @@ import * as React from "react";
 import { Square, Video } from "lucide-react";
 import { Button, toast } from "./ui";
 import { devicesApi } from "../lib/ipc";
+import { pauseWhenUnseen } from "../lib/offscreen-pause";
 import {
   deviceRecordingMaxMs,
   type DeviceFeatureTarget,
@@ -129,6 +130,7 @@ export function DeviceRecordControl(props: {
     const stopping = mine.status === "stopping";
     return (
       <Button
+        ref={pauseWhenUnseen}
         variant="muted"
         size="small"
         className="device-record-indicator"

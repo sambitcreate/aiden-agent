@@ -39,6 +39,16 @@ export interface DictationStatePayload {
   reason?: DictationCopiedReason;
   /** "recording" only: the provider main resolved for this press, so the pill need not ask again. */
   voice?: ReadyVoiceProvider;
+  /**
+   * "recording" only: History is on and keeps these recordings, so the pill
+   * reports the capture with every result and hands audio to main with an
+   * error (`failed`) or with every result (`all`). Absent: History is off.
+   */
+  historyCapture?: "none" | "failed" | "all";
+  /** "error" only: the failure was saved to History. */
+  savedToHistory?: boolean;
+  /** "error" only: the pill still holds this operation's audio and may offer Retry. */
+  retryable?: boolean;
 }
 
 /**

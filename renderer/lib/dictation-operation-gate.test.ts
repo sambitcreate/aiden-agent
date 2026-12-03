@@ -59,11 +59,15 @@ test("a budget beyond the timer range still waits instead of expiring at once", 
   assert.equal(settled, "done");
 });
 
-test("on-device budgets scale with the recording length; cloud budgets do not", () => {
+test("on-device budgets scale with the recording length; cloud budgets grow once a recording is chunked", () => {
   // Six hundred seconds: 2 × (180 s load + 12,000 s transcribe) + 15 s headroom.
   assert.equal(transcriptionBudgetMs("local", 600), 24_375_000);
-  assert.equal(transcriptionBudgetMs("openai", 600), 45_000);
-  assert.equal(transcriptionBudgetMs("gemini", 600), 45_000);
+  // A minute or less is one request with the fixed budget.
+  assert.equal(transcriptionBudgetMs("openai", 60), 45_000);
+  // Past it, half a second per extra second of audio, capped at ten minutes.
+  assert.equal(transcriptionBudgetMs("openai", 600), 315_000);
+  assert.equal(transcriptionBudgetMs("gemini", 600), 315_000);
+  assert.equal(transcriptionBudgetMs("gemini", 1_800), 600_000);
 });
 
 test("a stuck cancellation request cannot extend the transcription deadline", async () => {

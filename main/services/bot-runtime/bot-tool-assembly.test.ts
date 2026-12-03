@@ -2614,6 +2614,33 @@ test("only Auto asks the judge: Ask shows the card and Never ask runs, with no j
   assert.equal(ask.calls.length + never.calls.length, 0);
 });
 
+test("a live card the person asked to see each time shows in every mode, Never ask and a passing judge included", async () => {
+  for (const [mode, explicitOnly, cards] of [["never", true, 1], ["auto", true, 1], ["never", false, 0]] as const) {
+    const state = assemblyState(full(botHome()));
+    const start = countingTool("workspace_chats");
+    const fauxModels = createFauxModels([
+      fauxAssistantMessage([fauxToolCall("workspace_chats", { text: "start" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("done"),
+    ]);
+    const { judge, calls } = recordingJudge("pass");
+    const deps = assemblyDeps(state, {
+      candidates: () => [{ tool: start }],
+      approvalMode: () => mode,
+      judge,
+      approvalFor: async () => ({ approval: { summary: "Start a chat: “Fix it” in Website" }, ...(explicitOnly ? { explicitOnly: true as const } : {}) }),
+    });
+    const { harness, root } = await memoryHarness(deps, fauxModels);
+    try {
+      await (await root.submit({ type: "input", content: "Have someone fix it" }, ctx)).wait(ctx);
+      assert.equal(deps.approvals.length, cards, `${mode} explicit=${explicitOnly}`);
+      if (explicitOnly) assert.equal(calls.length, 0, "the judge never decides it");
+      assert.equal(start.executions.length, 1);
+    } finally {
+      await harness.close(ctx);
+    }
+  }
+});
+
 test("Auto: once a run has read a connection's data, a later send shows its card unjudged", async () => {
   const { judge, calls } = recordingJudge("pass");
   const outcome = await judgedTurn({ mode: "auto", steps: [[READ_INBOX_TOOL], [SEND_EMAIL_TOOL]], judge });

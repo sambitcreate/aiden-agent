@@ -84,10 +84,10 @@ test("Load in advance is on by default and can be turned off", async () => {
   );
 });
 
-test("Free memory when idle defaults to 30 minutes", async () => {
+test("Free memory when idle defaults to 10 minutes", async () => {
   mount({});
   const trigger = await screen.findByRole("combobox", { name: "Unload the on-device model" });
-  assert.match(trigger.textContent ?? "", /After 30 minutes/u);
+  assert.match(trigger.textContent ?? "", /After 10 minutes/u);
 });
 
 test("off Apple silicon, Parakeet v3 has no faster build to offer", async () => {

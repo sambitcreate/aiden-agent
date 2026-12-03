@@ -47,7 +47,13 @@ import { browserLocalServers, externalUrl } from "./services/browser/core.js";
 import { devicesEnabled } from "./services/devices/feature-flag.js";
 import { forwardTrackpadScrollEnd } from "./services/devices/trackpad-scroll-end.js";
 import { getPreloadPath, getWindowUrl } from "./windows/window-paths.js";
-import { mainWindowOptions } from "./windows/main-window-options.js";
+import {
+  mainWindowOptions,
+  resolveMainWindowTranslucentSidebar,
+  resolveMainWindowVibrancy,
+  syncMainWindowVibrancy,
+  type MainWindowVibrancy,
+} from "./windows/main-window-options.js";
 import {
   registerWindowControlHandlers,
   trackWindowControlsState,
@@ -63,7 +69,6 @@ import {
   disposeShortcut,
   initShortcutBindingsChanged,
   isDictationShortcutActive,
-  isQuickChatShortcutActive,
 } from "./services/shortcut.js";
 import { configStore } from "./services/config-store.js";
 import { reloadPortableConfig } from "./services/portable-config.js";
@@ -75,8 +80,13 @@ import {
 import { setPortableCredentialSnapshotListener } from "./services/portable-credential-snapshot.js";
 import {
   normalizeAppearanceConfig,
+  type AppearanceConfig,
   type DockIconPreference,
 } from "../renderer/shared/appearance.js";
+import {
+  appearanceEvents,
+  appearancePreview,
+} from "./services/appearance-events-main.js";
 import { usageStore } from "./services/usage-store.js";
 import {
   closeRendererBeforeShutdown,
@@ -306,6 +316,19 @@ setUnavailableCommandCapabilities(
 const ownsSingleInstanceLock = app.requestSingleInstanceLock();
 
 let mainWindow: BrowserWindow | null = null;
+let lastMainWindowAppearance: AppearanceConfig | null = null;
+let lastMainWindowVibrancy: MainWindowVibrancy | undefined;
+
+function applyMainWindowAppearance(appearance: AppearanceConfig): void {
+  lastMainWindowAppearance = appearance;
+  lastMainWindowVibrancy = syncMainWindowVibrancy(
+    mainWindow,
+    appearance,
+    nativeTheme.shouldUseDarkColors,
+    process.platform,
+    lastMainWindowVibrancy,
+  );
+}
 const mainWindowLoads = createSupersedingTaskGate();
 const rendererReadiness = createRendererReadinessGate();
 let resolveShortcutInitialization: (() => void) | null = null;
@@ -1837,9 +1860,14 @@ async function createMainWindow(
     return;
   }
 
+  const settings = await configStore.getSettings();
+  const appearance = appearancePreview.effective(
+    normalizeAppearanceConfig(settings.appearance),
+  );
+  lastMainWindowAppearance = appearance;
   const windowChrome = resolveWindowChrome({
     platform: process.platform,
-    preference: normalizeAppearanceConfig((await configStore.getSettings()).appearance).linuxTitleBar,
+    preference: appearance.linuxTitleBar,
     env: process.env,
   });
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1853,6 +1881,10 @@ async function createMainWindow(
       process.platform,
       nativeTheme.shouldUseDarkColors,
       windowChrome,
+      resolveMainWindowTranslucentSidebar(
+        appearance,
+        nativeTheme.shouldUseDarkColors,
+      ),
     ),
     ...restoredWindowState.bounds,
     title: app.getName(),
@@ -1860,6 +1892,14 @@ async function createMainWindow(
       ? { icon: nativeImage.createFromPath(applicationIconPath()) }
       : {}),
   });
+  lastMainWindowVibrancy =
+    process.platform === "darwin"
+      ? resolveMainWindowVibrancy(
+          appearance,
+          nativeTheme.shouldUseDarkColors,
+          process.platform,
+        )
+      : undefined;
   resetRendererReadiness();
 
   const createdWindow = mainWindow;
@@ -2083,6 +2123,7 @@ async function createMainWindow(
     peekLoadedSubsystem("browserService")?.closeForWebContents(createdWebContentsId);
     if (mainWindow === createdWindow) {
       mainWindow = null;
+      lastMainWindowVibrancy = undefined;
       mainWindowLoads.clear();
       rendererReadiness.dispose();
     }
@@ -2469,6 +2510,12 @@ if (!ownsSingleInstanceLock) {
   // First, so a crash in the startup below is covered.
   installAnalyticsCrashCapture();
   registerNativeHandlers();
+  appearanceEvents.onChange((appearance) => {
+    applyMainWindowAppearance(appearance);
+  });
+  nativeTheme.on("updated", () => {
+    if (lastMainWindowAppearance) applyMainWindowAppearance(lastMainWindowAppearance);
+  });
   const lazyHandlerGroups = registerHandlers(
     (event) => !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents,
     {
@@ -2615,7 +2662,19 @@ if (!ownsSingleInstanceLock) {
         .catch((error: unknown) =>
           logger.warn("mcp", "Could not move MCP env and header values into the keychain.", error),
         )
-        .finally(() => ipcMain.broadcast("app:config-externally-changed", {}));
+        .finally(() => {
+          ipcMain.broadcast("app:config-externally-changed", {});
+          void configStore
+            .getSettings()
+            .then((settings) => {
+              const appearance = appearancePreview.effective(
+                normalizeAppearanceConfig(settings.appearance),
+              );
+              nativeTheme.themeSource = appearance.mode;
+              applyMainWindowAppearance(appearance);
+            })
+            .catch(() => undefined);
+        });
     },
     (error: unknown) =>
       logger.warn(
@@ -2661,6 +2720,11 @@ if (!ownsSingleInstanceLock) {
       // Delete-only: the retired benchmark, Artificial Analysis and pace
       // leftovers. Local, never awaited, never rejects; retried next launch.
       void cleanUpRetiredModelScoring();
+      // Finish a workspace memory move that a busy database or a crash left
+      // pending after Change folder. Local; reads one small file when idle.
+      void import("./services/folder-memory-moves-main.js")
+        .then(({ folderMemoryMoves }) => folderMemoryMoves.settle())
+        .catch((error: unknown) => logger.error("memory", "Could not load pending workspace memory moves.", error));
       const packagedSubagentSoak = await loadSubagentPackagedSoakSession({
         isPackaged: isPackagedRuntime(),
       });
@@ -3100,6 +3164,7 @@ if (!ownsSingleInstanceLock) {
       }
       const appearance = normalizeAppearanceConfig(settings.appearance);
       nativeTheme.themeSource = appearance.mode;
+      applyMainWindowAppearance(appearancePreview.effective(appearance));
       await restoreDockIconPreference(appearance.dockIcon);
       setupApplicationMenu(settings);
       initShortcutBindingsChanged(setupApplicationMenu);
@@ -3183,14 +3248,6 @@ if (!ownsSingleInstanceLock) {
             .load()
             .then(({ prepareDictationPill }) => prepareDictationPill())
             .catch(() => undefined);
-        }
-        if (isQuickChatShortcutActive()) {
-          void quickChatModule
-            .load()
-            .then(({ prepareQuickChat }) => prepareQuickChat())
-            .catch((error: unknown) => {
-              logger.warn("quick-chat", "Could not pre-warm Quick Chat window", error);
-            });
         }
         void import("./services/local-voice-preload.js").then(({ preloadLocalVoice }) => preloadLocalVoice());
       }, 3_000).unref();

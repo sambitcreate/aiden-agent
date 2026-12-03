@@ -162,6 +162,12 @@ export interface BotLiveApproval {
    * approval to quote (the Bot computer's stated intent).
    */
   summary?: string;
+  /**
+   * The card asks in every mode, Never ask and Auto included, offers no
+   * Always and covers no plan: the person chose to be asked each time (a Bot
+   * starting chats in a workspace set to Ask each time).
+   */
+  explicitOnly?: true;
 }
 
 export interface BotToolSources {
@@ -689,7 +695,7 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
         ...(BOT_EXEMPT_TOOL_NAMES.has(toolName) ? { exempt: true } : {}),
         // Sharing the person's data asks once in every mode, Never ask
         // included, and no Always-allow rule skips it.
-        ...(DISCLOSURE_TOOL_NAMES.has(toolName) ? { explicitOnly: true } : {}),
+        ...(DISCLOSURE_TOOL_NAMES.has(toolName) || (live?.explicitOnly && live.approval) ? { explicitOnly: true } : {}),
         ...(baseline !== undefined || judgedRule ? { consequential: true } : {}),
         ...(ruled === "hand_off" ? { rule: { behavior: "hand_off" as const, locked: rule?.locked === true, ...(spendingOnly ? { spending: true } : {}) } }
           : rule !== undefined && !judgedRule ? { rule: { behavior: "ask" as const, locked: rule.locked === true } } : {}),
