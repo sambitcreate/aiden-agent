@@ -30,6 +30,11 @@ are 0 after. `AGENTS.md` alone: **27,834 → 8,284 (−19,550, −70.2%)**.
 | `.agents/skills/testing-aiden-agent-e2e/SKILL.md` | 6,761 | 6,301 | −460 |
 | **Total (changed files)** | **272,947** | **210,236** | **−62,711 (−23.0%)** |
 
+Post-report correction: `AGENTS.md` gained 159 bytes to keep two invariants accurate
+(a models.dev list price is display-only and never routes; a Bot computer may start
+for a call, routine, Computer tab, or sign-in card, not only an explicit click).
+Final pruned root: **8,443 B / 60 lines**. The total above is before that correction.
+
 Additions are factual repairs: `docs/ci.md` gained the moved Cua disk-trim note
 and lost two rotting numbers; `docs/linux.md` gained the pi.dev exception;
 `CONTRIBUTING.md` gained the section `ios/Config/Shared.xcconfig` cites.
