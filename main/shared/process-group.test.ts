@@ -56,11 +56,25 @@ test("termination keeps escalating after the leader closes until a SIGTERM-ignor
   const descendant = Number(await firstLine(child));
   t.after(() => { try { process.kill(descendant, "SIGKILL"); } catch { /* gone */ } });
   assert.equal(await eventually(() => existsSync(ready)), true);
-  const terminator = createProcessGroupTerminator(child, { killGraceMs: 300 });
+  // The grace period ends only when the test says so, so a slow runner cannot
+  // send SIGKILL before the leader's close has been observed.
+  let endGrace: (() => void) | undefined;
+  const terminator = createProcessGroupTerminator(child, {
+    killGraceMs: 10_000,
+    timers: {
+      setTimeout: (callback) => {
+        endGrace = callback;
+        return undefined;
+      },
+      clearTimeout: () => {},
+    },
+  });
   const closed = once(child, "close");
   terminator.terminate();
   await closed;
   assert.equal(processRunning(descendant), true, "the descendant must outlive SIGTERM for this test to mean anything");
+  assert.ok(endGrace, "termination must schedule the SIGKILL escalation");
+  endGrace();
   await terminator.finished();
   assert.equal(await eventually(() => !processRunning(descendant)), true, "SIGKILL must still reach the group after the leader closed");
   assert.equal(processGroupRunning(child.pid), false);
@@ -90,19 +104,29 @@ test("a group that outlives SIGKILL is reported unconfirmed, never stopped", { s
   assert.equal(await terminator.finished(), "cleanup_unconfirmed");
 });
 
-test("zombies nobody reaped do not count against a stopped group", { skip: !posix }, async (t) => {
+test("zombies nobody reaped do not count against a stopped group", { skip: !posix, timeout: 30_000 }, async (t) => {
   const child = spawnGroup(`trap "" TERM; echo ready; while :; do sleep 0.05; done`);
   t.after(() => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ } });
   await firstLine(child);
+  let stillRunsCalls = 0;
   const terminator = createProcessGroupTerminator(child, {
     killGraceMs: 50,
-    killConfirmMs: 5_000,
-    probe: { exists: () => true, stillRuns: async () => false },
+    killConfirmMs: 60 * 60 * 1_000,
+    probe: {
+      exists: () => true,
+      stillRuns: async () => {
+        stillRunsCalls += 1;
+        return false;
+      },
+    },
   });
-  const started = Date.now();
   terminator.terminate();
   assert.equal(await terminator.finished(), "exit_confirmed");
-  assert.ok(Date.now() - started < 2_000, "a zombie-only group must not wait out the confirmation window");
+  assert.equal(
+    stillRunsCalls,
+    1,
+    "a zombie-only group must confirm on the first probe without waiting out the confirmation window",
+  );
 });
 
 test("a probe that never answers cannot stretch the wait after SIGKILL", { skip: !posix }, async (t) => {
@@ -118,14 +142,35 @@ test("a probe that never answers cannot stretch the wait after SIGKILL", { skip:
   assert.equal(await terminator.finished(), "cleanup_unconfirmed");
 });
 
-test("termination finishes as soon as the group exits instead of waiting out the grace period", { skip: !posix }, async () => {
-  const child = spawnGroup("sleep 30");
-  const terminator = createProcessGroupTerminator(child, { killGraceMs: 10_000 });
-  const started = Date.now();
+test("termination finishes as soon as the group exits instead of waiting out the grace period", { skip: !posix, timeout: 30_000 }, async (t) => {
+  // `exec` keeps the group to the one process Node itself reaps, so the group
+  // disappears on exit even under a PID 1 that never reaps orphaned zombies.
+  const child = spawnGroup("exec sleep 30");
+  t.after(() => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ } });
+  const graceToken = Symbol("grace");
+  let graceScheduleCount = 0;
+  let graceScheduledMs: number | undefined;
+  let graceCleared = false;
+  const terminator = createProcessGroupTerminator(child, {
+    killGraceMs: 10_000,
+    timers: {
+      setTimeout: (_callback, ms) => {
+        graceScheduleCount += 1;
+        graceScheduledMs = ms;
+        return graceToken;
+      },
+      clearTimeout: (handle) => {
+        if (handle === graceToken) graceCleared = true;
+      },
+    },
+  });
   terminator.terminate();
   terminator.terminate();
-  await terminator.finished();
-  assert.ok(Date.now() - started < 2_000);
+  assert.equal(await terminator.finished(), "exit_confirmed");
+  assert.equal(graceScheduleCount, 1);
+  assert.equal(graceScheduledMs, 10_000);
+  assert.equal(graceCleared, true, "exiting early must cancel the grace timer");
+  assert.equal(processGroupRunning(child.pid), false);
   assert.equal(terminator.requested, true);
 });
 
@@ -138,15 +183,28 @@ test("an unrequested termination is already finished and signals nothing", { ski
   assert.equal(terminator.requested, false);
 });
 
-test("a leader whose background job keeps stdout open settles after the drain window", { skip: !posix }, async (t) => {
-  const child = spawnGroup("sleep 30 &\necho $!\nexit 3");
+test("a leader whose background job keeps stdout open settles after the drain window", { skip: !posix, timeout: 30_000 }, async (t) => {
+  const child = spawnGroup("while :; do sleep 1; done &\necho $!\nexit 3");
   const background = Number(await firstLine(child));
-  t.after(() => { try { process.kill(background, "SIGKILL"); } catch { /* gone */ } });
+  t.after(() => {
+    try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ }
+    try { process.kill(background, "SIGKILL"); } catch { /* gone */ }
+  });
   const terminator = createProcessGroupTerminator(child, { killGraceMs: 500 });
-  const started = Date.now();
-  const completion = await waitForChildExit(child, { drainMs: 200, onPipesHeld: () => terminator.terminate() });
+  let backgroundAliveWhenSettled = false;
+  const completion = await waitForChildExit(child, {
+    drainMs: 200,
+    onPipesHeld: () => {
+      backgroundAliveWhenSettled = processRunning(background);
+      terminator.terminate();
+    },
+  });
   assert.deepEqual(completion, { code: 3, signal: null, pipesHeld: true });
-  assert.ok(Date.now() - started < 5_000, "settling must not wait for the 30 s background job");
+  assert.equal(
+    backgroundAliveWhenSettled,
+    true,
+    "settling must happen while the background job is still running",
+  );
   await terminator.finished();
   assert.equal(await eventually(() => !processRunning(background)), true, "the job holding the pipe is stopped with its group");
 });

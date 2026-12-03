@@ -6,7 +6,9 @@ import test from "node:test";
 
 import type { AidenRemoteStreamState } from "../aiden-remote-streams.js";
 import { AidenRemoteServiceError } from "../aiden-remote-errors.js";
-import { runJudgeAvailable, type ApprovalCeiling } from "../approval-gate/run-approval.js";
+import { currentWorkspaceApproval, generationApprovalPolicy, runJudgeAvailable, type ApprovalCeiling } from "../approval-gate/run-approval.js";
+import type { AppSettings, Workspace } from "../types.js";
+import { botLeadCeiling, botStartPlace } from "./bot-lead.js";
 import { chatTurnArgsToolRefusal, chatTurnAudienceFor } from "../chat-turn-tool-policy.js";
 import { UNATTENDED_FOLLOW_UP_GENERATION } from "../follow-through/notice-delivery.js";
 import { ChildChats, startedChatRunTrust, type ChildChatRunEnded, type ChildChatServices } from "./child-chats.js";
@@ -302,6 +304,22 @@ test("once the person writes in a started chat, send and stop refuse and Stop al
   assert.deepEqual(await childChats.stopAll(LEAD), [tests!.chatId]);
   assert.deepEqual(remote.cancels, [tests!.runId]);
   assert.equal(remote.runs.get(docs!.runId)!.state, "running");
+});
+
+test("a strict Stop all still tries every chat, then rejects if one couldn't be stopped", async () => {
+  const { remote, childChats } = setup();
+  const started = await childChats.start(LEAD, "call-1", [
+    { title: "Docs", task: "Update the docs" },
+    { title: "Tests", task: "Fix the tests" },
+  ]);
+  const [docs, tests] = started as Array<{ chatId: string; runId: string }>;
+  remote.failCancelOnce(new Error("host unreachable"));
+  await assert.rejects(childChats.stopAll(LEAD, { strict: true }), /host unreachable/u);
+  assert.equal(remote.runs.get(docs!.runId)!.state, "running", "the failed one may still run");
+  assert.deepEqual(remote.cancels, [tests!.runId], "the rest were still stopped");
+  remote.failCancelOnce(new Error("host unreachable"));
+  assert.deepEqual(await childChats.stopAll(LEAD), [], "without strict a failure is only left out");
+  assert.deepEqual(await childChats.stopAll(LEAD, { strict: true }), [docs!.chatId], "a retry stops it");
 });
 
 test("a lead reaches only the chats it started", async () => {
@@ -784,4 +802,127 @@ test("a lead that reads or waits for the words of a chat whose run held outside 
   assert.equal(toolResultSaysOutside(stopped.details), false);
   assert.equal(leadRun(leadBranch([started, waited])).tainted, true);
   assert.equal(leadRun(leadBranch([started, read, stopped])).tainted, true, "and every later run that finds it in the chat");
+});
+
+// A Bot's own conversation as the lead (docs/plans/bots-start-chats-plan.md, PR 1).
+
+const BOT_CHAT = "bot-chat-1";
+
+/** A project workspace the approval policy reads, in the given mode, with shell and files allowed. */
+function project(id: string, approvalMode: "ask" | "auto" | "never", extra: Partial<Workspace> = {}): Workspace {
+  return {
+    id, name: id === "w-sparkbar" ? "sparkbar" : id, folderPath: `/tmp/${id}`, permission: "ask", createdAt: 0, updatedAt: 0,
+    approvalMode, macGrants: { shell: true, files: true }, ...extra,
+  } as Workspace;
+}
+
+function setupBot(input: { botMode: "ask" | "auto" | "never"; allowed: readonly string[] }) {
+  const remote = fakeRemote();
+  const links = memoryLinks();
+  const workspaces = new Map<string, Workspace>([
+    ["w-sparkbar", project("w-sparkbar", "never")],
+    ["w-other", project("w-other", "never")],
+    ["w-scratch", project("w-scratch", "never", { scratch: true })],
+  ]);
+  const ports = {
+    getSettings: async (): Promise<Pick<AppSettings, "approvalMode">> => ({ approvalMode: "never" }),
+    getWorkspace: async (id: string) => workspaces.get(id),
+  };
+  const childChats = new ChildChats({
+    services: async () => remote.services,
+    links,
+    lead: async () => ({ title: "COS", botId: "bot-cos", ceiling: botLeadCeiling(input.botMode) }),
+    place: (lead, workspaceId) =>
+      botStartPlace(
+        {
+          getWorkspace: ports.getWorkspace,
+          workspacePolicy: (id) => currentWorkspaceApproval(ports, id),
+          allowed: async (botId, workspace) => botId === "bot-cos" && input.allowed.includes(workspace.id),
+        },
+        lead,
+        workspaceId,
+      ),
+    answerIn: async () => "Aiden on Studio",
+    now: () => 1_000,
+  });
+  /** The approval policy a turn in a started chat runs under, as llm-client computes it. */
+  const turnPolicy = async (chatId: string) => {
+    const chat = remote.chats.get(chatId)!;
+    return generationApprovalPolicy(
+      { workspace: workspaces.get(chat.workspaceId), botBound: false, mode: undefined, permission: undefined, ceiling: links.ceilingFor(chatId) },
+      ports.getSettings,
+    );
+  };
+  return { remote, links, childChats, turnPolicy };
+}
+
+test("a Bot starts a chat in a workspace it may use, under its own conversation's audience, naming itself", async () => {
+  const { remote, links, childChats } = setupBot({ botMode: "never", allowed: ["w-sparkbar"] });
+  const [outcome] = await childChats.start(BOT_CHAT, "call-1", [{ title: "Fix Review #15", task: "Run 46180452228 fails in pullfrog.", place: "w-sparkbar" }]);
+  assert.ok(outcome && "chatId" in outcome, JSON.stringify(outcome));
+  const chat = remote.chats.get(outcome.chatId)!;
+  assert.equal(chat.audience, `chat:${BOT_CHAT}`);
+  assert.equal(chat.workspaceId, "w-sparkbar");
+  assert.match(chat.messages[0]!.text, /^The Bot “COS” started this chat/u);
+  assert.match(chat.messages[0]!.text, /Run 46180452228 fails in pullfrog\.$/u);
+  const link = links.get(outcome.chatId)!;
+  assert.equal(link.leadChatId, BOT_CHAT);
+  assert.equal(link.leadBotId, "bot-cos");
+  assert.deepEqual(links.childrenOf(BOT_CHAT).map((each) => each.childChatId), [outcome.chatId]);
+});
+
+test("a Bot in Ask mode can't get Never-ask work done by starting a chat in a Never-ask workspace", async () => {
+  const strict = setupBot({ botMode: "ask", allowed: ["w-sparkbar"] });
+  const [asked] = await strict.childChats.start(BOT_CHAT, "call-1", [{ title: "Fix it", task: "fix", place: "w-sparkbar" }]);
+  const askedPolicy = await strict.turnPolicy((asked as { chatId: string }).chatId);
+  assert.equal(askedPolicy?.mode, "ask");
+  // The workspace's own grants still hold; the Bot narrows only the mode.
+  assert.deepEqual([...askedPolicy!.macGrants].sort(), ["files", "shell"]);
+
+  const loose = setupBot({ botMode: "never", allowed: ["w-sparkbar"] });
+  const [ran] = await loose.childChats.start(BOT_CHAT, "call-1", [{ title: "Fix it", task: "fix", place: "w-sparkbar" }]);
+  assert.equal((await loose.turnPolicy((ran as { chatId: string }).chatId))?.mode, "never");
+});
+
+test("a Bot starts nothing without naming a workspace, in one it may not use, or outside a project folder", async () => {
+  const { remote, links, childChats } = setupBot({ botMode: "never", allowed: ["w-sparkbar", "w-scratch"] });
+  const outcomes = await childChats.start(BOT_CHAT, "call-1", [
+    { title: "Nowhere", task: "a" },
+    { title: "Not allowed", task: "b", place: "w-other" },
+    { title: "Scratch", task: "c", place: "w-scratch" },
+    { title: "Unknown", task: "d", place: "w-gone" },
+    { title: "Allowed", task: "e", place: "w-sparkbar" },
+  ]);
+  assert.deepEqual(outcomes.slice(0, 4).map((outcome) => ("error" in outcome ? outcome.error : "started")), [
+    "Name the workspace to start this chat in.",
+    "You may not start chats in “w-other”. Ask the person to add it in your profile under Start chats in workspaces.",
+    "Chats can only be started in a project folder.",
+    "That workspace isn't on this Mac. List the workspaces you may start chats in first.",
+  ]);
+  assert.ok("chatId" in outcomes[4]!);
+  assert.equal(remote.chats.size, 1, "a refused start makes no chat");
+  assert.equal(links.childrenOf(BOT_CHAT).length, 1);
+});
+
+test("a Bot's start in a new worktree stacks on the workspace it named, and a replay finds the same chat", async () => {
+  const { remote, childChats } = setupBot({ botMode: "never", allowed: ["w-sparkbar"] });
+  const request = { title: "Fix it", task: "fix", place: "w-sparkbar", workspace: "new_worktree" as const, branchName: "aiden/fix-review" };
+  const first = await childChats.start(BOT_CHAT, "call-1", [request]);
+  const again = await childChats.start(BOT_CHAT, "call-1", [request]);
+  assert.deepEqual(again, first);
+  assert.equal(remote.chats.size, 1);
+  assert.equal(remote.worktreeMoves.length, 1);
+  assert.deepEqual(remote.worktreeMoves[0]!.options, { key: remote.worktreeMoves[0]!.key, stackOnWorktree: true, branchName: "aiden/fix-review" });
+  assert.equal((first[0] as { branch?: string }).branch, "aiden/wt-1");
+});
+
+test("a lead chat's started chats run only in its own workspace", async () => {
+  const { remote, childChats } = setup();
+  const outcomes = await childChats.start(LEAD, "call-1", [
+    { title: "Elsewhere", task: "a", place: "w-other" },
+    { title: "Here", task: "b", place: "w1" },
+  ]);
+  assert.deepEqual(outcomes[0], { title: "Elsewhere", error: "A chat starts other chats only in its own workspace or a new worktree of it." });
+  assert.ok("chatId" in outcomes[1]!);
+  assert.equal(remote.chats.size, 1);
 });

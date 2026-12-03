@@ -56,6 +56,8 @@ type Draft = {
   unapprovedUrl?: string;
   /** Explicit owner opt-in to approve `unapprovedUrl` for local/private network checks. */
   approveOwnerUrl?: boolean;
+  /** The trigger the editor opened with, so a save never mistakes a Bot's rewrite underneath for the owner's choice. */
+  loadedTrigger?: BotRoutineTrigger;
 };
 const EMPTY: Draft = { name: "", prompt: "", kind: "file_change", folder: "", watchType: "url", url: "", script: "", everyMinutes: 60 };
 const WATCH_INTERVALS: readonly number[] = [5, 15, 30, 60, 360, 1_440];
@@ -63,7 +65,7 @@ const WATCH_INTERVALS: readonly number[] = [5, 15, 30, 60, 360, 1_440];
 export interface BotEventRoutinesApi {
   list(botId: string): Promise<BotEventRoutineView[]>;
   create(input: { botId: string; name: string; prompt: string; trigger: BotRoutineTrigger }): Promise<{ routine: BotEventRoutineView; link?: string | null }>;
-  update(input: { botId: string; id: string; enabled?: boolean; name?: string; prompt?: string; trigger?: BotRoutineTrigger; approveOwnerUrl?: true }): Promise<BotEventRoutineView>;
+  update(input: { botId: string; id: string; enabled?: boolean; name?: string; prompt?: string; trigger?: BotRoutineTrigger; approveOwnerUrl?: true; expectedTrigger?: BotRoutineTrigger }): Promise<BotEventRoutineView>;
   remove(input: { botId: string; id: string }): Promise<{ removed: boolean }>;
   rotateLink(input: { botId: string; id: string }): Promise<{ link: string | null }>;
   /** Subscribes to changes made elsewhere (a watch's check, a Bot's own pause); returns the unsubscribe. */
@@ -71,7 +73,7 @@ export interface BotEventRoutinesApi {
 }
 
 function draftOf(routine: BotEventRoutineView): Draft {
-  const draft: Draft = { ...EMPTY, id: routine.id, name: routine.name, prompt: routine.prompt, kind: routine.trigger.kind };
+  const draft: Draft = { ...EMPTY, id: routine.id, name: routine.name, prompt: routine.prompt, kind: routine.trigger.kind, loadedTrigger: routine.trigger };
   if (routine.trigger.kind === "file_change") return { ...draft, folder: routine.trigger.folder };
   if (routine.trigger.kind !== "watch") return draft;
   const { source, everyMinutes } = routine.trigger;
@@ -190,6 +192,7 @@ export function BotEventRoutines({
           prompt: draft.prompt,
           trigger,
           ...(canApproveUnchangedUrl && draft.approveOwnerUrl === true ? { approveOwnerUrl: true as const } : {}),
+          ...(draft.loadedTrigger?.kind === "watch" ? { expectedTrigger: draft.loadedTrigger } : {}),
         });
       } else {
         const created = await api.create({ botId: bot.id, name: draft.name, prompt: draft.prompt, trigger });

@@ -61,6 +61,30 @@ function strandY(strand: Strand, x: number, width: number, mid: number, amplitud
   return mid - envelope * mid * strand.lift * amplitude * (0.55 + 0.45 * ripple);
 }
 
+interface StrandPass {
+  widthDelta: number;
+  alphaScale: number;
+}
+
+const SOFT_GLOW_PASSES: readonly StrandPass[] = [
+  { widthDelta: 11, alphaScale: 0.14 },
+  { widthDelta: 5.5, alphaScale: 0.26 },
+  { widthDelta: 0, alphaScale: 0.42 },
+];
+
+const SOFT_CORE_PASSES: readonly StrandPass[] = [
+  { widthDelta: 2, alphaScale: 0.3 },
+  { widthDelta: 0, alphaScale: 0.85 },
+];
+
+const CRISP_PASSES: readonly StrandPass[] = [{ widthDelta: 0, alphaScale: 1 }];
+
+function passesForBlur(blur: number): readonly StrandPass[] {
+  if (blur >= 4) return SOFT_GLOW_PASSES;
+  if (blur > 0) return SOFT_CORE_PASSES;
+  return CRISP_PASSES;
+}
+
 function drawRibbon(
   context: CanvasRenderingContext2D,
   width: number,
@@ -76,10 +100,8 @@ function drawRibbon(
   palette.forEach((color, index) => core.addColorStop(index / Math.max(1, palette.length - 1), color));
   for (const strand of STRANDS) {
     context.save();
-    context.globalAlpha = strand.alpha * (dim ? 0.5 : 1);
-    context.filter = strand.blur > 0 ? `blur(${strand.blur}px)` : "none";
+    const baseAlpha = strand.alpha * (dim ? 0.5 : 1);
     context.strokeStyle = strand.color < 0 ? core : (palette[strand.color % palette.length] ?? palette[0]!);
-    context.lineWidth = strand.width;
     context.lineCap = "round";
     context.beginPath();
     for (let x = 0; x <= width; x += 4) {
@@ -87,7 +109,12 @@ function drawRibbon(
       if (x === 0) context.moveTo(x, y);
       else context.lineTo(x, y);
     }
-    context.stroke();
+    // Layered concentric passes give the soft glow without per-frame SkBlurImageFilter allocations.
+    for (const pass of passesForBlur(strand.blur)) {
+      context.globalAlpha = baseAlpha * pass.alphaScale;
+      context.lineWidth = strand.width + pass.widthDelta;
+      context.stroke();
+    }
     context.restore();
   }
   // Fade both ends into the pill.
@@ -137,7 +164,7 @@ export function LiveRibbonWave({
     const canvas = canvasRef.current;
     const context = canvas?.getContext("2d");
     if (!canvas || !context) return;
-    const scale = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+    const scale = Math.max(1, Math.min(1.5, window.devicePixelRatio || 1));
     canvas.width = Math.round(width * scale);
     canvas.height = Math.round(height * scale);
     context.setTransform(scale, 0, 0, scale, 0, 0);
@@ -158,30 +185,53 @@ export function LiveRibbonWave({
     const started = performance.now();
     // Thinking drifts slowly; voices move at full pace.
     const pace = motion === "thinking" || motion === "waiting" ? 0.35 : 1.6;
+    const stopScheduled = () => {
+      if (frame) {
+        window.cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      if (recheck) {
+        clearTimeout(recheck);
+        recheck = null;
+      }
+    };
     const draw = (now: number) => {
       frame = 0;
+      if (document.visibilityState === "hidden") return;
       if (prefersReducedMotion()) {
         still();
         // Reduce Motion can be switched off mid-session; look again later.
         recheck = setTimeout(() => {
           recheck = null;
-          frame = window.requestAnimationFrame(draw);
+          if (document.visibilityState !== "hidden") {
+            frame = window.requestAnimationFrame(draw);
+          }
         }, 1_000);
         return;
       }
-      if (document.visibilityState !== "hidden") {
-        const target = levelRef.current();
-        smoothed += (target - smoothed) * (target > smoothed ? 0.35 : 0.12);
-        drawRibbon(context, width, height, liveRibbonAmplitude(motion, smoothed), ((now - started) / 1_000) * pace, palette, dim);
-      }
+      const target = levelRef.current();
+      smoothed += (target - smoothed) * (target > smoothed ? 0.35 : 0.12);
+      drawRibbon(context, width, height, liveRibbonAmplitude(motion, smoothed), ((now - started) / 1_000) * pace, palette, dim);
       frame = window.requestAnimationFrame(draw);
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        stopScheduled();
+        return;
+      }
+      if (!frame && !recheck) {
+        frame = window.requestAnimationFrame(draw);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     if (prefersReducedMotion()) still();
-    frame = window.requestAnimationFrame(draw);
+    if (document.visibilityState !== "hidden") {
+      frame = window.requestAnimationFrame(draw);
+    }
     return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener(APPEARANCE_CHANGE_EVENT, onAppearance);
-      window.cancelAnimationFrame(frame);
-      if (recheck) clearTimeout(recheck);
+      stopScheduled();
     };
   }, [colors, height, motion, width]);
 

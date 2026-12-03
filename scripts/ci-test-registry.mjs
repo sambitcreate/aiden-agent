@@ -113,6 +113,67 @@ export function discoverCliTestFiles(root = PROJECT_ROOT) {
 }
 
 /**
+ * Reads a Swift string literal (plain, multiline or raw `#"…"#`) starting at
+ * `start`, or returns null when none starts there. Interpolations `\(…)`
+ * are skipped as code, including nested string literals and parentheses, so a
+ * `"}"` or `")"` inside them cannot end the literal early. The returned value
+ * omits interpolated code.
+ */
+function readSwiftStringLiteral(source, start) {
+  let hashes = 0;
+  while (source[start + hashes] === "#") hashes += 1;
+  let index = start + hashes;
+  if (source[index] !== '"') return null;
+  const multiline = source.startsWith('"""', index);
+  const quote = multiline ? '"""' : '"';
+  const closing = `${quote}${"#".repeat(hashes)}`;
+  const escapePrefix = `\\${"#".repeat(hashes)}`;
+  index += quote.length;
+  let value = "";
+  while (index < source.length) {
+    if (source.startsWith(closing, index)) {
+      return { value, end: index + closing.length };
+    }
+    if (source.startsWith(escapePrefix, index)) {
+      const afterEscape = index + escapePrefix.length;
+      if (source[afterEscape] === "(") {
+        index = skipSwiftInterpolation(source, afterEscape + 1);
+        continue;
+      }
+      value += source[afterEscape] ?? "";
+      index = afterEscape + 1;
+      continue;
+    }
+    value += source[index];
+    index += 1;
+  }
+  return { value, end: index };
+}
+
+/** Skips interpolated code after `\(` and returns the index after its `)`. */
+function skipSwiftInterpolation(source, start) {
+  let depth = 1;
+  let index = start;
+  while (index < source.length) {
+    const character = source[index];
+    if (character === '"' || (character === "#" && /^#+"/u.test(source.slice(index, index + 8)))) {
+      const nested = readSwiftStringLiteral(source, index);
+      if (nested) {
+        index = nested.end;
+        continue;
+      }
+    }
+    if (character === "(") depth += 1;
+    else if (character === ")") {
+      depth -= 1;
+      if (depth === 0) return index + 1;
+    }
+    index += 1;
+  }
+  return index;
+}
+
+/**
  * Lexical scanner for Swift manifest and XCTest files. Strips line and nested
  * block comments and decodes string literals without needing Xcode on Ubuntu.
  */
@@ -150,33 +211,10 @@ function tokenizeSwift(source) {
       continue;
     }
 
-    let hashes = 0;
-    if (character === "#") {
-      while (source[index + hashes] === "#") hashes += 1;
-    }
-    if (source[index + hashes] === '"') {
-      index += hashes;
-      const multiline = source.slice(index, index + 3) === '"""';
-      const quote = multiline ? '"""' : '"';
-      const closing = `${quote}${"#".repeat(hashes)}`;
-      const escapePrefix = `\\${"#".repeat(hashes)}`;
-      index += quote.length;
-      let value = "";
-      while (index < source.length) {
-        if (source.startsWith(closing, index)) {
-          index += closing.length;
-          break;
-        }
-        if (source.startsWith(escapePrefix, index)) {
-          const afterEscape = index + escapePrefix.length;
-          value += source[afterEscape] ?? "";
-          index = afterEscape + 1;
-          continue;
-        }
-        value += source[index];
-        index += 1;
-      }
-      tokens.push({ type: "string", value });
+    const literal = readSwiftStringLiteral(source, index);
+    if (literal) {
+      index = literal.end;
+      tokens.push({ type: "string", value: literal.value });
       continue;
     }
 
@@ -451,44 +489,48 @@ export function discoverSwiftPackages(root = PROJECT_ROOT) {
   return packages.sort((left, right) => left.packagePath.localeCompare(right.packagePath));
 }
 
-/** Statically parses XCTestCase classes and 0-arg test*() methods across Swift UI test sources. */
+function isZeroArgTestFunc(tokens, index) {
+  return (
+    tokens[index]?.type === "ident" &&
+    tokens[index].value === "func" &&
+    tokens[index + 1]?.type === "ident" &&
+    tokens[index + 1].value.startsWith("test") &&
+    tokens[index + 2]?.type === "punct" &&
+    tokens[index + 2].value === "(" &&
+    tokens[index + 3]?.type === "punct" &&
+    tokens[index + 3].value === ")"
+  );
+}
+
+/** Names of 0-arg `func test…()` declared directly in a `{…}` body. */
+function testFuncsInBody(tokens, openBraceIndex, closeBraceIndex) {
+  const names = [];
+  let braceDepth = 0;
+  for (let cursor = openBraceIndex + 1; cursor < closeBraceIndex; cursor += 1) {
+    const token = tokens[cursor];
+    if (token.type === "punct" && token.value === "{") braceDepth += 1;
+    else if (token.type === "punct" && token.value === "}") braceDepth -= 1;
+    else if (braceDepth === 0 && isZeroArgTestFunc(tokens, cursor)) names.push(tokens[cursor + 1].value);
+  }
+  return names;
+}
+
+/**
+ * Statically parses XCTestCase classes (direct or through another parsed
+ * class, in any file order) and 0-arg test*() methods across Swift UI test
+ * sources. A `func test…()` in a class that inherits something unrecognised,
+ * or in an extension of a type these sources do not declare, throws: the
+ * class may be an XCTestCase the parser cannot see, and dropping its tests
+ * from the -only-testing inventory must fail CI rather than pass silently.
+ * Classes with no supertype cannot be test cases and are ignored.
+ */
 export function parseIosUiTestSources(sources) {
   const tokenizedSources = Array.from(sources, (source) => tokenizeSwift(source));
-  const classes = new Set();
+  const declarations = new Map();
   const methodsByClass = new Map();
-  const pendingExtensions = [];
+  const extensions = [];
 
-  const scanMethodsInBody = (tokens, className, openBraceIndex, closeBraceIndex) => {
-    const methods = methodsByClass.get(className) ?? new Set();
-    let braceDepth = 0;
-    for (let cursor = openBraceIndex + 1; cursor < closeBraceIndex; cursor += 1) {
-      const token = tokens[cursor];
-      if (token.type === "punct" && token.value === "{") {
-        braceDepth += 1;
-        continue;
-      }
-      if (token.type === "punct" && token.value === "}") {
-        braceDepth -= 1;
-        continue;
-      }
-      if (
-        braceDepth === 0 &&
-        token.type === "ident" &&
-        token.value === "func" &&
-        tokens[cursor + 1]?.type === "ident" &&
-        tokens[cursor + 1].value.startsWith("test") &&
-        tokens[cursor + 2]?.type === "punct" &&
-        tokens[cursor + 2].value === "(" &&
-        tokens[cursor + 3]?.type === "punct" &&
-        tokens[cursor + 3].value === ")"
-      ) {
-        methods.add(tokens[cursor + 1].value);
-      }
-    }
-    methodsByClass.set(className, methods);
-  };
-
-  // First pass across all files: discover XCTestCase subclasses and record extensions.
+  // First pass across all files: record class declarations and extensions.
   for (const tokens of tokenizedSources) {
     for (let index = 0; index < tokens.length; index += 1) {
       const token = tokens[index];
@@ -506,24 +548,57 @@ export function parseIosUiTestSources(sources) {
         const closeBrace = findMatchingDelimiter(tokens, openBrace, "{", "}");
         if (closeBrace === -1) continue;
 
+        const methods = testFuncsInBody(tokens, openBrace, closeBrace);
         if (kind === "class") {
-          const header = tokens.slice(index + 2, openBrace);
-          const inheritsXCTestCase = header.some((item) => item.type === "ident" && item.value === "XCTestCase");
-          if (inheritsXCTestCase) {
-            classes.add(typeName);
-            scanMethodsInBody(tokens, typeName, openBrace, closeBrace);
-          }
+          const supertypes = tokens
+            .slice(index + 2, openBrace)
+            .filter((item) => item.type === "ident" && item.value !== "where")
+            .map((item) => item.value);
+          declarations.set(typeName, { supertypes, methods });
         } else {
-          pendingExtensions.push({ tokens, typeName, openBrace, closeBrace });
+          extensions.push({ typeName, methods });
         }
         index = closeBrace;
       }
     }
   }
 
-  for (const ext of pendingExtensions) {
-    if (classes.has(ext.typeName)) {
-      scanMethodsInBody(ext.tokens, ext.typeName, ext.openBrace, ext.closeBrace);
+  const classes = new Set();
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const [typeName, { supertypes }] of declarations) {
+      if (classes.has(typeName)) continue;
+      if (supertypes.some((name) => name === "XCTestCase" || (name !== typeName && classes.has(name)))) {
+        classes.add(typeName);
+        grew = true;
+      }
+    }
+  }
+
+  const unrecognised = (typeName, methods) => {
+    if (methods.length === 0) return;
+    throw new Error(
+      `iOS UI tests: ${typeName}.${methods[0]}() is in a type the inventory cannot tie to XCTestCase; ` +
+        "make the class inherit XCTestCase (directly or through a parsed test class) or rename the method",
+    );
+  };
+  for (const [typeName, { supertypes, methods }] of declarations) {
+    if (classes.has(typeName)) {
+      const set = methodsByClass.get(typeName) ?? new Set();
+      for (const method of methods) set.add(method);
+      methodsByClass.set(typeName, set);
+    } else if (supertypes.length > 0) {
+      unrecognised(typeName, methods);
+    }
+  }
+  for (const { typeName, methods } of extensions) {
+    if (classes.has(typeName)) {
+      const set = methodsByClass.get(typeName) ?? new Set();
+      for (const method of methods) set.add(method);
+      methodsByClass.set(typeName, set);
+    } else if (!declarations.has(typeName)) {
+      unrecognised(typeName, methods);
     }
   }
 

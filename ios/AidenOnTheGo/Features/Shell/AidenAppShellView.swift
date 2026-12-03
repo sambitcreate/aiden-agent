@@ -1698,7 +1698,8 @@ final class AidenChatScreens {
     }
 
     private func forget(_ id: AidenHostObjectID) {
-        guard let screen = screens[id], !screen.chat.isShowing, !isOpen(id) else { return }
+        guard let screen = screens[id], !screen.chat.isShowing, !isOpen(id),
+              !screen.chat.hasLaunchSend else { return }
         screens[id] = nil
     }
 

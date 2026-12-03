@@ -9,6 +9,8 @@ import {
   parseAidenRemoteTakeoverToken,
   parseAidenRemoteTransport,
 } from "./aiden-remote-parse.js";
+import { createLazyIpcGroup, type IpcInvokeHandler, type LazyIpcPorts } from "./lazy-ipc-core.js";
+import { loadRemoteCompanionHandlerGroups } from "./remote-companion-groups.js";
 
 test("Remote Access IPC parsers accept only exact transport values", () => {
   assert.equal(parseAidenRemoteConnectionMode("lan"), "lan");
@@ -96,4 +98,31 @@ test("connection request IPC accepts only well-formed request ids and an explici
   for (const invalid of [undefined, true, "Allow", "approve", { decision: "allow" }]) {
     assert.throws(() => parseAidenPairingRequestDecision(invalid), /invalid/iu);
   }
+});
+
+test("turning Remote on loads the devices handler group so paired devices can reach Simulators", async () => {
+  const ports: LazyIpcPorts = {
+    handle: () => {},
+    capture: (register) => {
+      const captured = new Map<string, IpcInvokeHandler>();
+      register();
+      captured.set("devices:get-state", () => null);
+      return captured;
+    },
+  };
+  const registered: string[] = [];
+  const groupFor = (name: string) =>
+    createLazyIpcGroup(ports, name, ["devices:get-state"], async () => () => {
+      registered.push(name);
+    });
+  const groups = [groupFor("chats"), groupFor("devices")];
+
+  await loadRemoteCompanionHandlerGroups(groups, { devicesEnabled: false });
+  assert.deepEqual(registered, [], "With Simulators off, Remote loads no extra handler group");
+
+  await loadRemoteCompanionHandlerGroups(groups, { devicesEnabled: true });
+  await loadRemoteCompanionHandlerGroups(groups, { devicesEnabled: true });
+  assert.deepEqual(registered, ["devices"], "Only the devices group registers, once, however often Remote is enabled");
+  assert.equal(groups[1]?.isLoaded(), true);
+  assert.equal(groups[0]?.isLoaded(), false);
 });

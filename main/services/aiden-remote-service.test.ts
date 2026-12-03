@@ -2681,3 +2681,31 @@ test("a Remote enable that failed on a torn operations ledger succeeds once the 
   assert.deepEqual(ledger.snapshot().entries, repaired.entries);
   assert.equal(JSON.parse(await fs.readFile(file, "utf8")).version, 1, "the repaired ledger is written back");
 });
+
+test("beginPairing distinguishes disabled Remote Access from an enabled service whose listeners are stopped", async () => {
+  const disabled = await fixture("lan");
+  try {
+    await assert.rejects(
+      disabled.service.beginPairing("lan"),
+      /Enable Aiden Remote before pairing a device\./u,
+    );
+  } finally {
+    await disabled.cleanup();
+  }
+
+  const stopped = await fixture({
+    mode: "both",
+    initial: (state) => {
+      state.enabled = true;
+    },
+  });
+  try {
+    // Listeners were never started (service.initialize() was not run).
+    await assert.rejects(
+      stopped.service.beginPairing("tailscale"),
+      /Aiden Remote is enabled, but its local service is not running\./u,
+    );
+  } finally {
+    await stopped.cleanup();
+  }
+});

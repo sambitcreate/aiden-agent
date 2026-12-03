@@ -75,22 +75,27 @@ test("in Ask, a connector write asks and a read runs; legacy (no mode) runs both
   assert.equal(workspaceToolApproval({ toolName: "gmail_send_email", args: {}, permission: "ask" }).decision.outcome, "allow");
 });
 
-test("Never ask runs connector writes; shell asks until allowed in this workspace", () => {
+test("Never ask runs connector writes and the shell; in Ask the shell asks until allowed in this workspace", () => {
   const never = (grants: ReadonlySet<"shell" | "files" | "computer-use">) => ({ mode: "never" as const, macGrants: grants });
   assert.equal(
     workspaceToolApproval({ toolName: "x_send", args: {}, permission: "ask", approval: never(new Set()), connector: { remoteName: "send" } }).decision.outcome,
     "allow",
   );
-  const shell = workspaceToolApproval({ toolName: "run_command", args: { command: "ls" }, permission: "ask", approval: never(new Set()), workspaceId: "w1" });
+  assert.equal(
+    workspaceToolApproval({ toolName: "run_command", args: { command: "ls" }, permission: "ask", approval: never(new Set()), workspaceId: "w1" }).decision.outcome,
+    "allow",
+  );
+  const ask = (grants: ReadonlySet<"shell" | "files" | "computer-use">) => ({ mode: "ask" as const, macGrants: grants });
+  const shell = workspaceToolApproval({ toolName: "run_command", args: { command: "ls" }, permission: "ask", approval: ask(new Set()), workspaceId: "w1" });
   assert.equal(shell.decision.outcome, "ask");
   assert.equal(shell.decision.outcome === "ask" && shell.decision.macGrant, "shell");
   assert.equal(
-    workspaceToolApproval({ toolName: "run_command", args: { command: "ls" }, permission: "ask", approval: never(new Set(["shell"])), workspaceId: "w1" }).decision.outcome,
+    workspaceToolApproval({ toolName: "run_command", args: { command: "ls" }, permission: "ask", approval: ask(new Set(["shell"])), workspaceId: "w1" }).decision.outcome,
     "allow",
   );
   // A file grant does not cover the shell.
   assert.equal(
-    workspaceToolApproval({ toolName: "run_command", args: { command: "ls" }, permission: "ask", approval: never(new Set(["files"])), workspaceId: "w1" }).decision.outcome === "allow",
+    workspaceToolApproval({ toolName: "run_command", args: { command: "ls" }, permission: "ask", approval: ask(new Set(["files"])), workspaceId: "w1" }).decision.outcome === "allow",
     false,
   );
 });

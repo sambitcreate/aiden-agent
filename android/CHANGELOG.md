@@ -4,6 +4,8 @@ Aiden On The Go for Android. Earlier Android changes are recorded in the pull re
 
 ## Unreleased
 
+- **2026-12-01 — Bot photo uploads recover from a stale key.** After an uncertain upload, a definite refusal (such as a 409) now drops the pinned idempotency key and re-reads the Bot, so a retry of the same photo past the Mac's 24-hour idempotency window gets a fresh key instead of another 409.
+
 - **2026-11-27 — Remote revision 71 decoding (phone direction).** Decoding and client calls only; no new screens.
   - On a Mac that lists them, the app asks for `bot:last-active` and `bot:memory-text`, each in a call of its own after `approval:plain-words`.
   - `GET /bots` summaries then carry `lastActiveAt` and `lastTurnEnd` (`failed` or `stopped`; an unknown ending reads as null).

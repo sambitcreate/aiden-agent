@@ -29,12 +29,13 @@ either cannot be read or the change touches what the Apple and iOS jobs execute:
 `test:native`, `test:form-fill:native`, `test:ios-release`, their hooks and any
 script they reach through `npm run` or `npm run-script`. Policy checks always run.
 
-Every main push runs full validation except a push that changes only the
-generated model catalog (`resources/model-capabilities.json`, reason
-`catalog-only`). Those commits run detection, policy and the
-`catalog` job; the other jobs skip. Real code changes on main are never routed
-this way. Linux packaging jobs run only when the `linux` area is selected, which
-includes every full main run.
+Every main push and merge-group run is full (reason `forced-full`), including a
+push that changes only the generated model catalog
+(`resources/model-capabilities.json`). CI cancels an older main run when a newer
+one starts, so a narrower catalog-only run on the newest commit would leave main
+without a full baseline. Only a pull request that changes nothing but the catalog
+selects just the `catalog` area (reason `catalog-only`). Linux packaging jobs run
+only when the `linux` area is selected, which includes every full main run.
 
 `scripts/ci-required.mjs` lists, per job, either `always` or the areas that select
 it. A job may skip only when every one of its areas is false; any other skip,
@@ -143,11 +144,15 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
     `test:form-fill:native`) or be allowlisted in `manualSwiftTargets` with a
     reason.
   - **iOS UI tests (`ios/AidenOnTheGoUITests/*.swift`)**: every `XCTestCase`
-    subclass (including cross-file `extension` methods) and zero-argument
+    subclass (direct, or through another parsed test class in any file;
+    including cross-file `extension` methods) and zero-argument
     `func test*()` method must be selected identically in `jobs.ios` and
     `jobs.ios-27` via `-only-testing:AidenOnTheGoUITests/...` flags in `ci.yml`
     (with `jobs.ios` and both UI test steps remaining blocking) or listed in
-    `manualIosUiTests` with a reason.
+    `manualIosUiTests` with a reason. The scanner skips string interpolation
+    (`\(…)`, nested strings included), and a `func test*()` in a class that
+    inherits something it cannot tie to `XCTestCase`, or in an extension of an
+    undeclared type, fails the check instead of being dropped.
   - **Headless CLI (`packages/cli/tests/*.test.mjs`)**: every CLI test file on
     disk (excluding `fixtures/`) must appear in `packages/cli/package.json`
     `scripts.test`, and any workflow job packing `./packages/cli`
@@ -239,7 +244,10 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   so its matrix still expands when `linux-build` skips on non-desktop PRs, and
   the required `Linux x64` and `Linux arm64` checks (`linux-required`) fail
   closed if `changes`, `linux-build`, `linux`, or `linux-e2e` fails, cancels, or
-  unexpectedly skips.
+  unexpectedly skips. The `x64` leg hands its verified RPM to the Fedora `linux-rpm`
+  job as `linux-rpm-x64-<run_id>` with `overwrite: true`, the one upload that is
+  run-scoped rather than attempt-scoped, so re-running only `linux-rpm` still
+  finds it and a `linux` re-run replaces it.
 - Android retains unit tests, lint, test compilation and emulator coverage, with
   Gradle's build cache and an Android 36 SDK/system-image `actions/cache` step
   enabled and APK publication only on main. Hosted iOS compilation is not
@@ -281,6 +289,14 @@ matches no file on disk, or if a `darwin`-divergent spec is omitted from
 they keep every spec. Prefixes are exact paths, directories (`settings/`), or
 stems that continue with `/`, `.`, or `-` (`chat-fork` matches
 `chat-fork-service.ts`). Changing a hosted spec file itself selects that spec.
+Unit-test files (`*.test.*`) outside `tests/e2e/` take no part in E2E selection;
+the unit selection covers them, so editing a module beside its companion test
+selects only the module's specs. Prose documentation paths
+(`isSafeDocumentationPath` in `scripts/ci-changes.mjs`, which excludes
+`AGENTS.md`, `docs/design-guide.md` and other documents a test or package reads)
+are dropped before unit, E2E and `cli-package` selection, so a doc edit beside
+code keeps related selection; a list of only such docs keeps the full-suite
+fallback.
 A failed-job rerun downloads the original `changes` job's selection artifact,
 not a name built from the rerun attempt.
 
@@ -601,6 +617,13 @@ Two causes were fixed:
   instead of failing at its own short wait. Release now ends the hold, and
   each `AidenChatTests` test starts by resetting the fixture's holds,
   overrides and open stream.
+
+On 2026-11-30 the recurring `electronApplication.evaluate: Resulting promise was garbage collected.` Electron E2E flake (for example `tests/e2e/chat-top-bar.spec.ts:470` in Linux E2E (2/3), run 46495218569 / job 142119443579, and `setWindowWidth` in design-mode specs after relaunch) was traced to Playwright's CDP `Runtime.callFunctionOn` (`awaitPromise: true`) interacting with Node's V8 inspector interrupt dispatch:
+
+- When a main-process `evaluate` or `evaluateHandle` arrives while Electron's main process is executing a synchronous JavaScript turn (heavy right after `firstAidenWindow` resolves, as `main/index.ts` releases startup IPC admission and dynamically loads deferred background services), Node's inspector IO thread delivers it via `v8::Isolate::RequestInterrupt`. That interrupt returns to the interrupted turn before V8 drains microtasks.
+- For synchronous return values (such as `undefined` from `BrowserWindow.setSize` / `setBounds`), V8 Inspector's `ProtocolPromiseHandler` wraps the value in a new unreferenced `v8::Promise` tracked with a weak handle and queues its `.then` response microtask. An ordinary V8 GC during the remainder of the interrupted turn collects that unreferenced promise before microtasks drain and rejects the CDP call with `Promise was collected`, which Playwright rewrites to `Resulting promise was garbage collected.`
+- A Linux Cua Space probe against unmodified Aiden on Electron 43.8.4 / Playwright 1.62.1 reproduced `14/240` hits across 8 launches with raw `app.evaluate`, and `0/240` hits when execution is deferred through `setImmediate`.
+- `tests/e2e/electron-evaluate.ts` (`patchElectronEvaluate`) now wraps `app.evaluate`, `app.evaluateHandle`, and handles returned by `app.evaluateHandle` on every launch in `tests/e2e/fixtures.ts`, deferring execution into a `setImmediate`-backed Promise so libuv's immediate queue strongly roots the Promise across any interrupted turn and settles it on a clean event-loop turn. `withStartupMilestones` retains the unpatched `rawEvaluate` for startup-hang diagnostics. `tests/e2e/electron-evaluate.test.ts` covers the V8 inspector reproduction and evaluate semantics.
 
 Release workflows, signing/notarization, publication and repository protection
 settings remain unchanged. The previous draft's release-admission rewrite has
