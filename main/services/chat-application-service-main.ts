@@ -101,6 +101,7 @@ export const chatApplicationService = createChatApplicationService({
   inboxState: { readMarkers: chatReadMarkers, triage: chatTriage },
   attachments: remoteAttachmentStore,
   afterChatRemoved: (workspaceId) => workspaceApplicationService.releaseNoWorkspaceAfterChat(workspaceId),
+  createNoWorkspace: () => workspaceApplicationService.createNoWorkspace(),
   scheduledTasks: {
     releaseOriginChat: async (chatId) => {
       const released = await scheduleStore.releaseOriginChat(chatId);

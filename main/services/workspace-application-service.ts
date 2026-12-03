@@ -87,6 +87,13 @@ export interface WorkspaceApplicationDependencies {
     /** Moves a released folder to the Trash. */
     trash(folderPath: string): Promise<void>;
   };
+  /** Whether the workspace's folder is checked and gone; see `workspaceFolderMissing`. */
+  folderMissing?(workspace: Workspace): Promise<boolean>;
+  /**
+   * After a missing folder was replaced: the workspace's chats drop state
+   * bound to the old folder and learn where they run now. Best effort.
+   */
+  afterFolderChanged?(workspace: Workspace, previousFolderPath: string): Promise<void>;
   createId(): string;
   now(): number;
   logError(area: string, message: string, error: unknown): void;
@@ -478,6 +485,85 @@ export function createWorkspaceApplicationService(deps: WorkspaceApplicationDepe
         } finally {
           finishMutation();
         }
+      }
+    },
+
+    /**
+     * Point a workspace whose folder went missing (moved, renamed, deleted or
+     * on a drive that is not connected) at another folder, chosen in main's
+     * folder picker. The workspace keeps its id, chats, settings, access,
+     * memory and scheduled tasks. Refused while the old folder is still there,
+     * for Aiden's own folders (No workspace, managed worktrees), and for a
+     * folder another workspace already uses.
+     */
+    async changeMissingFolder(
+      workspaceId: string,
+      folderPath: string,
+      options: WorkspaceApplicationMutationOptions = {},
+    ): Promise<Workspace> {
+      const id = nonEmptyString(workspaceId, "id");
+      const chosen = nonEmptyString(folderPath, "folderPath");
+      const refuseUnlessReplaceable = async (workspace: Workspace | undefined): Promise<Workspace> => {
+        if (!workspace) throw new Error(`Workspace ${id} not found.`);
+        if (!workspace.folderPath) throw new Error("This workspace has no folder to change.");
+        if (workspace.noWorkspace || workspace.managedWorktree) {
+          throw new Error("Aiden manages this folder, so it can't be changed.");
+        }
+        const missing = deps.folderMissing ?? (async () => false);
+        if (!(await missing(workspace))) {
+          throw new Error("This workspace's folder is still there. Only a missing folder can be changed.");
+        }
+        return workspace;
+      };
+      const finishMutation = deps.workspaceMutationGate.begin(id);
+      try {
+        await deps.workspaceOperationRegistry.cancelAndSettle(id);
+        const existing = await refuseUnlessReplaceable(await deps.configStore.getWorkspace(id));
+        options.assertCurrent?.(existing);
+        const previousFolderPath = existing.folderPath!;
+        const canonicalPath = await deps.realpath(chosen);
+        if (!(await deps.stat(canonicalPath)).isDirectory()) {
+          throw new Error("Choose a folder for this workspace.");
+        }
+        if (canonicalPath === previousFolderPath) {
+          throw new Error("Choose a different folder: that one is still missing.");
+        }
+        // Nothing may keep running against the old path: its terminals,
+        // browser, replies, background jobs and Git watcher all close.
+        deps.terminalService.closeForWorkspace(id);
+        deps.browserService?.closeForWorkspace(id);
+        deps.gitWatcher?.close(id);
+        await deps.llmClient.cancelWorkspaceAndSettle(id);
+        const finishFollowThrough = await deps.followThrough?.closeForWorkspace(id);
+        let saved: Workspace | undefined;
+        try {
+          // With folder registration, so two workspaces never claim one folder.
+          saved = await serializeFolderCreation(async () => {
+            const others = await deps.configStore.listWorkspaces();
+            if (others.some((workspace) => workspace.id !== id && workspace.folderPath === canonicalPath)) {
+              throw new Error("That folder is already registered as an Aiden workspace.");
+            }
+            return deps.configStore.saveWorkspace(
+              { ...existing, folderPath: canonicalPath, updatedAt: deps.now() },
+              async (current) => {
+                if (current?.folderPath !== previousFolderPath) {
+                  throw new Error("This workspace changed while its folder was being replaced. Try again.");
+                }
+                await options.beforeSave?.(current);
+              },
+            );
+          });
+        } finally {
+          await finishFollowThrough?.(saved !== undefined);
+        }
+        deps.designGrants?.revokeRoot(previousFolderPath);
+        deps.onChanged?.();
+        await deps.afterFolderChanged?.(saved, previousFolderPath).catch((error: unknown) => {
+          deps.logError("workspace", "Could not refresh chats after replacing a missing folder.", error);
+        });
+        return saved;
+      } finally {
+        finishMutation();
       }
     },
 

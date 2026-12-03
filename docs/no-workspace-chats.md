@@ -43,6 +43,27 @@ Chats started from the Floating Quick Chat starter (`⌘⇧Space` on macOS, `Ctr
 - Choose **Save** to promote a Temporary chat into **Chats** as a durable No workspace chat.
 - Choose **Attach to workspace…** on any Temporary or No workspace chat (from the Quick Chat mini-modal or the main window's top bar) to move the conversation in-place into a project workspace folder. If files were created in the private scratch folder, Aiden prompts whether to copy them into the workspace (or leave them behind) before continuing with a clean workspace context boundary.
 
+## Moving a chat to another workspace
+
+**Move to workspace…** moves a chat, with its whole conversation, to another workspace or to **No workspace**. Find it in the workspace chip's menu beside the chat title, in the command palette, and in the missing-folder notice above the composer. It is offered for ordinary chats; Bot, Assistant and Design Studio conversations stay where they are.
+
+- The chat keeps its title, history, model, links to chats it started, and its place in the Inbox. Future replies work in the new folder, and the model is told that earlier file paths came from the previous one.
+- Files stay where they are. Nothing is copied or deleted in the old folder.
+- Moving to No workspace gives the chat a new, empty private folder of its own.
+- A scheduled task that posted into the chat stays in its workspace and carries on in its own chat there, as it does when a chat is deleted.
+- Like any change of workspace, a move waits until the chat's reply finishes and any open file in the editor is saved.
+
+Moves are a desktop action. Phones show the chat in its new place once it moves.
+
+## When a workspace folder goes missing
+
+If a workspace's folder is moved, renamed or deleted, or its drive isn't connected, the chat says so above the composer and refuses to send until it is fixed. The notice offers:
+
+- **Change folder…** opens the folder picker and points the workspace at the folder you choose (for example where you moved the project). The workspace keeps its chats, settings, access level, memory and scheduled tasks, and every chat in it continues there. It is offered only while the old folder is missing, never for a folder another workspace already uses, and not for Aiden's own folders (No workspace chats and Aiden-managed worktrees, which have **Restore worktree** instead).
+- **Move chat…** moves just this chat to another workspace or to No workspace, as above.
+- **Continue in a new chat** copies the conversation into a new chat in another workspace; this chat stays as it is.
+- **Check again** looks again after you put the folder back yourself.
+
 ## Deleting
 
 Deleting a No workspace chat moves its folder to the Trash (an empty folder is simply removed). Startup also clears away hidden folders left without a chat. A new chat that was still aimed at the deleted chat's folder (a fork of it, or the new chat that opens after the delete) stays under Chats and gets a folder of its own when you send it.

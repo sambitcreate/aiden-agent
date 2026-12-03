@@ -461,6 +461,31 @@ export function registerWorkspaceHandlers(): void {
     } satisfies WorkspaceFolderPresenceResult;
   });
 
+  // Point a workspace whose folder is missing at another folder. The folder
+  // comes only from this picker, never from renderer input.
+  ipcMain.handle("workspaces:changeMissingFolder", async (event, workspaceId: unknown) => {
+    const id = asString(workspaceId, "workspaceId");
+    rendererDocumentOwner(
+      event,
+      () => new Error("Workspace access requires the active renderer document."),
+    );
+    const workspace = await workspaceApplicationService.get(id);
+    if (!workspace) throw new Error(`Workspace ${id} not found.`);
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    const options: OpenDialogOptions = {
+      title: `Choose the folder for “${workspace.name}”`,
+      buttonLabel: "Use Folder",
+      properties: ["openDirectory", "createDirectory"],
+    };
+    const result = parent
+      ? await dialog.showOpenDialog(parent, options)
+      : await dialog.showOpenDialog(options);
+    if (result.canceled || !result.filePaths[0]) return null;
+    const saved = await workspaceApplicationService.changeMissingFolder(id, result.filePaths[0]);
+    ipcMain.broadcast("workspaces:changed", {});
+    return saved;
+  });
+
   // Put back a managed worktree whose folder was deleted outside Aiden.
   ipcMain.handle("workspaces:restoreDeletedWorktree", async (event, workspaceId: unknown) => {
     const id = asString(workspaceId, "workspaceId");
