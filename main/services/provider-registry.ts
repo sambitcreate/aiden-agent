@@ -350,17 +350,21 @@ export class ProviderRegistry {
   async ensureBuiltinCatalogs(): Promise<void> {
     if (!this.catalogHydration) {
       // Concurrent callers share one attempt. A failure still resolves (the
-      // bundled catalogs stay usable) but is not remembered, so the next call retries.
+      // bundled catalogs stay usable) but is not remembered, so the next call
+      // retries. Provider failures arrive as a fulfilled result with `errors`.
+      const forget = () => {
+        if (this.catalogHydration === hydration) this.catalogHydration = null;
+      };
       const hydration: Promise<void> = refreshPiCatalogs({
         models: this.models,
         credentials: this.credentials,
         providerModelsStore: this.providerModelsStore,
         allowNetwork: false,
       }).then(
-        () => undefined,
-        () => {
-          if (this.catalogHydration === hydration) this.catalogHydration = null;
+        (result) => {
+          if (result.aborted || result.errors.size > 0) forget();
         },
+        forget,
       );
       this.catalogHydration = hydration;
     }

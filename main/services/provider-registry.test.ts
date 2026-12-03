@@ -69,15 +69,22 @@ async function registryHarness(refresh: () => Promise<unknown>) {
 }
 
 test("a failed offline catalog hydration is retried by the next caller while concurrent callers share one attempt", async () => {
+  // Provider failures are reported in a fulfilled result's `errors`; an
+  // unexpected fault rejects. Neither may be remembered as a completed hydration.
+  const outcomes: Array<"provider-error" | "throw" | "ok"> = ["provider-error", "throw", "ok"];
   let calls = 0;
-  let fail = true;
   let release!: () => void;
   const registry = await registryHarness(async () => {
+    const outcome = outcomes[calls];
     calls += 1;
     await new Promise<void>((resolve) => { release = resolve; });
-    if (fail) throw new Error("transient catalog read failure");
-    return { aborted: false, errors: new Map() };
+    if (outcome === "throw") throw new Error("transient catalog read failure");
+    return {
+      aborted: false,
+      errors: outcome === "provider-error" ? new Map([["openrouter", new Error("offline cache unreadable")]]) : new Map(),
+    };
   });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
 
   const first = [registry.ensureBuiltinCatalogs(), registry.ensureBuiltinCatalogs()];
   await Promise.resolve();
@@ -85,13 +92,18 @@ test("a failed offline catalog hydration is retried by the next caller while con
   release();
   await Promise.all(first);
 
-  fail = false;
-  const retried = registry.ensureBuiltinCatalogs();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(calls, 2, "a failure does not poison later hydration");
+  const afterProviderError = registry.ensureBuiltinCatalogs();
+  await settle();
+  assert.equal(calls, 2, "a provider error reported in the result is retried");
   release();
-  await retried;
+  await afterProviderError;
+
+  const afterThrow = registry.ensureBuiltinCatalogs();
+  await settle();
+  assert.equal(calls, 3, "a rejected hydration is retried");
+  release();
+  await afterThrow;
 
   await registry.ensureBuiltinCatalogs();
-  assert.equal(calls, 2, "a successful hydration is not repeated");
+  assert.equal(calls, 3, "a successful hydration is not repeated");
 });

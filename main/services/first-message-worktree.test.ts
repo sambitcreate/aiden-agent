@@ -538,14 +538,20 @@ test("a failed rollback keeps the interrupted attempt's record so the next send 
     ownershipToken, baseCommit: mainCommit, startPoint: "main", baseSource: "local" as const, updatedAt: Date.now(),
   };
   await h.fileLedger().put(interrupted);
+  // Fault-inject an operational failure inside Git's own rollback so it goes
+  // through the production preserved-vs-retryable classification.
+  const gitService = h.service as unknown as { quarantineAndRemoveManagedWorktree: (...args: unknown[]) => Promise<unknown> };
+  const removeWorktree = gitService.quarantineAndRemoveManagedWorktree;
   let rollbackFails = true;
+  gitService.quarantineAndRemoveManagedWorktree = async function (this: unknown, ...args: unknown[]) {
+    if (rollbackFails) throw new Error("git worktree remove is busy");
+    return removeWorktree.apply(this, args);
+  };
+  t.after(() => { gitService.quarantineAndRemoveManagedWorktree = removeWorktree; });
   const coordinator = createFirstMessageWorktreeCoordinator({
     ledger: h.fileLedger(),
     createFromBase: (owner, id, request) => h.worktrees.createFromBase(owner, id, request),
-    discardInterruptedWorktree: async (owner, id, attempt) => {
-      if (rollbackFails) throw new Error("git worktree remove is busy");
-      return h.worktrees.discardInterruptedWorktree(owner, id, attempt);
-    },
+    discardInterruptedWorktree: (owner, id, attempt) => h.worktrees.discardInterruptedWorktree(owner, id, attempt),
     getWorkspace: async (id) => h.workspaces.get(id),
   });
   const request = { sourceWorkspaceId: h.source.id, idempotencyKey: draftId, baseRef: "main", fromOrigin: false, branchName: "aiden/orphan" };
