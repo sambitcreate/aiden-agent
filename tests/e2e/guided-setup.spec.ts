@@ -98,7 +98,7 @@ test("skipping provider setup configures starter approvals, persists Get started
   const continueButton = onboarding.getByRole("button", { name: /^Continue/u });
   await expect(continueButton).toBeDisabled();
   await expect(continueButton).toHaveAccessibleDescription(
-    "Choose a model connection to continue, or skip for now.",
+    "Choose a model connection to continue.",
   );
   await expect(onboarding.locator('button[aria-pressed="true"]')).toHaveCount(0);
   await expect(onboarding.getByText(/setup required/u)).toHaveCount(0);

@@ -591,7 +591,7 @@ test("Step 2 discloses 17-page Settings privacy notes, validates hosted API keys
   assert.equal(continueBtn.getAttribute("aria-describedby"), "onboarding-next-blocked-reason");
   assert.equal(
     document.getElementById("onboarding-next-blocked-reason")?.textContent,
-    "Choose a model connection to continue, or skip for now.",
+    "Choose a model connection to continue.",
   );
   assert.equal(document.querySelectorAll('button[aria-pressed="true"]').length, 0);
   assert.equal(screen.queryByRole("button", { name: "Sign in with OpenAI" }), null);
@@ -806,7 +806,7 @@ test("Step 2 LM Studio keeps blank URL canonical on Continue, supports Check ser
   assert.ok(screen.getByRole("heading", { name: "Project folder & safety" }));
 });
 
-test("Skip provider sets deferred outcome and displays skipped banner on Step 3", async () => {
+test("Skip provider displays skipped banner on Step 3 and persists deferred outcome only on finish", async () => {
   const { calls } = renderGate({
     "app:getOnboardingState": () =>
       makeSnapshot({ lastSatisfiedStep: "profile", profileReady: true }),
@@ -818,12 +818,45 @@ test("Skip provider sets deferred outcome and displays skipped banner on Step 3"
   await flush();
   await flush();
 
-  assert.deepEqual(channelCalls(calls, "app:setOnboardingOutcome"), [["deferred", undefined]]);
+  assert.deepEqual(channelCalls(calls, "app:setOnboardingOutcome"), []);
   assert.ok(
     screen.getByText(
       "Provider setup skipped — connect a provider anytime in Settings → Providers.",
     ),
   );
+
+  fireEvent.click(screen.getByRole("button", { name: /Start using Aiden/u }));
+  await flush();
+  await flush();
+
+  assert.deepEqual(channelCalls(calls, "app:setOnboardingOutcome"), [["deferred", undefined]]);
+});
+
+test("switching provider cards cancels in-flight server checks so stale errors never bleed across providers", async () => {
+  let rejectTest: ((reason: Error) => void) | null = null;
+  renderGate({
+    "app:getOnboardingState": () =>
+      makeSnapshot({ lastSatisfiedStep: "profile", profileReady: true }),
+    "providers:test": () =>
+      new Promise((_resolve, reject) => {
+        rejectTest = reject;
+      }),
+  });
+  await flush();
+  await flush();
+
+  fireEvent.click(screen.getByRole("button", { name: /^LM Studio /u }));
+  fireEvent.click(screen.getByRole("button", { name: "Check server" }));
+  await flush();
+
+  fireEvent.click(screen.getByRole("button", { name: /^Ollama /u }));
+  await flush();
+
+  rejectTest?.(new Error("LM Studio unreachable"));
+  await flush();
+  await flush();
+
+  assert.equal(screen.queryByText(/LM Studio unreachable/u), null);
 });
 
 test("starterWorkspaceApprovalPatch maps Auto, Ask, Never ask, and Chat only to canonical workspace approval patches without legacy permission: full", () => {

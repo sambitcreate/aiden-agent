@@ -291,7 +291,7 @@ function OnboardingThemeModePicker({
             role="radio"
             aria-checked={selected}
             tabIndex={selected ? 0 : -1}
-            className={`flex h-8 items-center justify-center gap-1.5 rounded-menu px-2.5 text-small font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-focus-ring ${
+            className={`flex h-8 items-center justify-center gap-1.5 rounded-menu px-2.5 text-small font-medium outline-none transition-colors duration-150 ${
               selected
                 ? "bg-popover text-primary shadow-control"
                 : "text-secondary hover:text-primary"
@@ -320,7 +320,11 @@ function OnboardingThemePresetGrid({
   const selectedIndex = THEME_PRESETS.findIndex((preset) => preset.id === value);
   const focusIndex = selectedIndex >= 0 ? selectedIndex : 0;
   return (
-    <div className="appearance-theme-grid" role="radiogroup" aria-label="Themes">
+    <div
+      className="appearance-theme-grid max-[460px]:!grid-cols-2"
+      role="radiogroup"
+      aria-label="Themes"
+    >
       {THEME_PRESETS.map((preset: ThemePreset, presetIndex: number) => {
         const selected = preset.id === value;
         const palette = preset[TILE_SIGNATURE_SCHEME[preset.id]];
@@ -600,7 +604,7 @@ function ProviderChoiceCard({
         type="button"
         disabled={disabled}
         aria-pressed={selected}
-        className={`flex min-w-0 w-full items-center gap-2.5 rounded-button px-3 py-2 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-50 ${
+        className={`flex min-w-0 w-full items-center gap-2.5 rounded-button px-3 py-2 text-left outline-none transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50 ${
           selected ? "bg-control" : "bg-well hover:bg-control"
         }`}
         onClick={onSelect}
@@ -651,7 +655,7 @@ function OnboardingDialogShell({ children }: React.PropsWithChildren) {
     <LiveGuard guard="you" wrap={false}>
       <DialogPrimitive.Root open>
         <DialogPrimitive.Portal>
-          <DialogPrimitive.Overlay className="fixed inset-0 z-60 bg-background" />
+          <DialogPrimitive.Overlay className="fixed inset-0 z-60 bg-[var(--theme-canvas,var(--surface-popover))]" />
           <DialogPrimitive.Content
             data-slot="dialog-content"
             data-onboarding-active="true"
@@ -753,6 +757,8 @@ export function OnboardingFlow({
   const scrollContainerRef = React.useRef<HTMLDivElement>(null);
   const profileInitializedRef = React.useRef(false);
   const loadGenerationRef = React.useRef(0);
+  const serverCheckGenerationRef = React.useRef(0);
+  const providerSelectionGenerationRef = React.useRef(0);
   const [usageNoticeEligible, setUsageNoticeEligible] = React.useState(false);
 
   const step: Step = steps[index] ?? "profile";
@@ -1003,7 +1009,13 @@ export function OnboardingFlow({
           : await appApi.getOnboardingState(!shouldShowOnboarding());
         if (loadGenerationRef.current !== generation) return;
         onboardingSnapshotRef.current = snapshot;
-        if (reopen) syncOnboardingSettingsCache(snapshot);
+        if (reopen) {
+          syncOnboardingSettingsCache(snapshot);
+          profileInitializedRef.current = false;
+        }
+        serverCheckGenerationRef.current += 1;
+        providerSelectionGenerationRef.current += 1;
+        setCheckingServer(false);
         readyProviderIdRef.current = snapshot.selectedProviderId ?? null;
         setProviderSkipped(!snapshot.selectedProviderId && snapshot.lastSatisfiedStep === "bots");
         setChoice(null);
@@ -1045,12 +1057,13 @@ export function OnboardingFlow({
   }, [loadOnboarding]);
 
   React.useEffect(() => {
+    if (!open || !stateReady) return;
     scrollContainerRef.current?.scrollTo({ top: 0, behavior: "auto" });
     const frame = requestAnimationFrame(() => {
       scrollContainerRef.current?.querySelector<HTMLElement>("h2")?.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, [index, open]);
+  }, [index, open, stateReady]);
 
   useBrowserSurfaceBlocker(open);
 
@@ -1173,15 +1186,15 @@ export function OnboardingFlow({
     if (!stateReady || step !== "provider" || canContinue) return undefined;
     if (selectedBuiltinProvider) {
       if (needsGoogleChatAccess(selectedBuiltinProvider)) {
-        return "Review Google Gemini chat access to continue, or skip provider for now.";
+        return "Review Google Gemini chat access to continue.";
       }
-      return `Finish connecting ${selectedBuiltinProvider.label} to continue, or skip provider for now.`;
+      return `Finish connecting ${selectedBuiltinProvider.label} to continue.`;
     }
     if (choice === "openai-signin") {
       return "Sign in with ChatGPT to continue, or choose another connection.";
     }
     if (choice === "anthropic" || choice === "openai-key") {
-      return "Paste an API key to continue, or skip provider for now.";
+      return "Paste an API key to continue.";
     }
     if (choice === "tailscale") {
       return "Enter the Tailscale server URL to continue.";
@@ -1189,13 +1202,16 @@ export function OnboardingFlow({
     if (choice === "custom") {
       return "Configure and save a custom provider to continue.";
     }
-    return "Choose a model connection to continue, or skip for now.";
+    return "Choose a model connection to continue.";
   }, [canContinue, choice, effectiveSettings.geminiUsageScope, selectedBuiltinProvider, stateReady, step]);
 
   const selectProviderChoice = React.useCallback(
     (nextChoice: OnboardingProviderChoice | null) => {
       if (choice !== nextChoice || builtinChoiceId !== null) {
         cancelActiveAuthSession();
+        serverCheckGenerationRef.current += 1;
+        providerSelectionGenerationRef.current += 1;
+        setCheckingServer(false);
       }
       const nextFields = fieldsAfterProviderChoiceChange(choice, nextChoice, { apiKey, baseUrl });
       setApiKey(nextFields.apiKey);
@@ -1215,6 +1231,9 @@ export function OnboardingFlow({
     (provider: Provider) => {
       if (builtinChoiceId !== provider.id || choice !== null) {
         cancelActiveAuthSession();
+        serverCheckGenerationRef.current += 1;
+        providerSelectionGenerationRef.current += 1;
+        setCheckingServer(false);
       }
       const nextFields = fieldsAfterProviderChoiceChange(choice, null, { apiKey, baseUrl });
       setApiKey(nextFields.apiKey);
@@ -1312,6 +1331,7 @@ export function OnboardingFlow({
   const startInlineAuth = React.useCallback(
     async (provider: Provider, authType: PiAuthMethod) => {
       cancelActiveAuthSession();
+      const selectionGen = providerSelectionGenerationRef.current;
       setProviderError(null);
       setInlineAuth({
         providerId: provider.id,
@@ -1365,51 +1385,15 @@ export function OnboardingFlow({
               const refreshedList = await providersApi.list();
               queryClient.setQueryData(queryKeys.providers, refreshedList);
               const currentSettings = await readCurrentSettings();
+              if (!mountedRef.current || providerSelectionGenerationRef.current !== selectionGen) {
+                return;
+              }
               const refreshed = refreshedList.find((item) => item.id === provider.id);
               if (
                 refreshed?.id === "google" &&
                 refreshed.hasKey &&
                 currentSettings.geminiUsageScope === "transcription_only"
               ) {
-                if (mountedRef.current) {
-                  setInlineAuth((prev) =>
-                    prev.providerId === provider.id
-                      ? {
-                          ...prev,
-                          prompt: null,
-                          value: "",
-                          starting: false,
-                          responding: false,
-                          message: null,
-                        }
-                      : prev,
-                  );
-                  setGoogleScope("transcription_only");
-                }
-                return;
-              }
-              const model = refreshed ? availableChatModel(refreshed, currentSettings) : undefined;
-              if (!refreshed || !model) {
-                if (mountedRef.current) {
-                  setInlineAuth((prev) =>
-                    prev.providerId === provider.id
-                      ? {
-                          ...prev,
-                          prompt: null,
-                          starting: false,
-                          message: `${provider.label} is connected, but no chat model is available yet.`,
-                        }
-                      : prev,
-                  );
-                }
-                return;
-              }
-              persistModelSelection(refreshed.id, model);
-              const snapshot = await appApi.setOnboardingProgress("provider", refreshed.id);
-              onboardingSnapshotRef.current = snapshot;
-              readyProviderIdRef.current = refreshed.id;
-              if (mountedRef.current) {
-                setProviderSkipped(false);
                 setInlineAuth((prev) =>
                   prev.providerId === provider.id
                     ? {
@@ -1422,11 +1406,47 @@ export function OnboardingFlow({
                       }
                     : prev,
                 );
-                if (event.warning) toast.warning(event.warning);
-                else toast.success(`${provider.label} connected.`);
+                setGoogleScope("transcription_only");
+                return;
               }
+              const model = refreshed ? availableChatModel(refreshed, currentSettings) : undefined;
+              if (!refreshed || !model) {
+                setInlineAuth((prev) =>
+                  prev.providerId === provider.id
+                    ? {
+                        ...prev,
+                        prompt: null,
+                        starting: false,
+                        message: `${provider.label} is connected, but no chat model is available yet.`,
+                      }
+                    : prev,
+                );
+                return;
+              }
+              persistModelSelection(refreshed.id, model);
+              const snapshot = await appApi.setOnboardingProgress("provider", refreshed.id);
+              if (!mountedRef.current || providerSelectionGenerationRef.current !== selectionGen) {
+                return;
+              }
+              onboardingSnapshotRef.current = snapshot;
+              readyProviderIdRef.current = refreshed.id;
+              setProviderSkipped(false);
+              setInlineAuth((prev) =>
+                prev.providerId === provider.id
+                  ? {
+                      ...prev,
+                      prompt: null,
+                      value: "",
+                      starting: false,
+                      responding: false,
+                      message: null,
+                    }
+                  : prev,
+              );
+              if (event.warning) toast.warning(event.warning);
+              else toast.success(`${provider.label} connected.`);
             } catch (error) {
-              if (mountedRef.current) {
+              if (mountedRef.current && providerSelectionGenerationRef.current === selectionGen) {
                 setInlineAuth((prev) =>
                   prev.providerId === provider.id
                     ? {
@@ -1572,18 +1592,21 @@ export function OnboardingFlow({
         setProviderError("Enter the Tailscale model server URL first.");
         return;
       }
+      const generation = ++serverCheckGenerationRef.current;
       setCheckingServer(true);
       setProviderError(null);
       setLocalServerModels(null);
       try {
         const isLocalRuntime = endpointChoice === "lmstudio" || endpointChoice === "ollama";
         const currentProviders = isLocalRuntime ? await providersApi.list() : allProviders;
+        if (!mountedRef.current || serverCheckGenerationRef.current !== generation) return;
         if (isLocalRuntime) {
           queryClient.setQueryData(queryKeys.providers, currentProviders);
         }
         const draft = makeOnboardingProvider(endpointChoice, baseUrl, currentProviders);
         if (!draft) return;
         const discovery = await providersApi.test(draft);
+        if (!mountedRef.current || serverCheckGenerationRef.current !== generation) return;
         const defaultModel = discoveredDefaultModel(draft, discovery);
         if (!defaultModel) {
           setProviderError(
@@ -1593,6 +1616,7 @@ export function OnboardingFlow({
         }
         setLocalServerModels(discovery.models.length);
       } catch (error) {
+        if (!mountedRef.current || serverCheckGenerationRef.current !== generation) return;
         const title =
           endpointChoice === "lmstudio"
             ? "LM Studio"
@@ -1603,7 +1627,9 @@ export function OnboardingFlow({
           `Couldn't reach ${title}: ${error instanceof Error ? error.message : String(error)}`,
         );
       } finally {
-        setCheckingServer(false);
+        if (mountedRef.current && serverCheckGenerationRef.current === generation) {
+          setCheckingServer(false);
+        }
       }
     },
     [allProviders, baseUrl, checkingServer, queryClient],
@@ -1612,6 +1638,9 @@ export function OnboardingFlow({
   const skipProvider = React.useCallback(() => {
     if (!stateReady || savingRef.current) return;
     cancelActiveAuthSession();
+    serverCheckGenerationRef.current += 1;
+    providerSelectionGenerationRef.current += 1;
+    setCheckingServer(false);
     selectProviderChoice(null);
     setBuiltinChoiceId(null);
     setValidatedHosted(null);
@@ -1621,14 +1650,7 @@ export function OnboardingFlow({
     setProviderSkipped(true);
     readyProviderIdRef.current = null;
     setIndex(2);
-    void appApi
-      .setOnboardingOutcome("deferred")
-      .then((snapshot) => {
-        onboardingSnapshotRef.current = snapshot;
-        syncOnboardingSettingsCache(snapshot);
-      })
-      .catch(() => undefined);
-  }, [cancelActiveAuthSession, selectProviderChoice, stateReady, syncOnboardingSettingsCache]);
+  }, [cancelActiveAuthSession, selectProviderChoice, stateReady]);
 
   const openCustomProviderEditor = React.useCallback(
     (trigger?: HTMLButtonElement | null) => {
@@ -1675,6 +1697,7 @@ export function OnboardingFlow({
 
   const next = React.useCallback(async () => {
     if (!canContinue || savingRef.current) return;
+    if (step === "workspace" && pickingFolder) return;
 
     if (step === "profile") {
       savingRef.current = true;
@@ -1696,6 +1719,8 @@ export function OnboardingFlow({
     }
 
     if (step === "provider") {
+      serverCheckGenerationRef.current += 1;
+      setCheckingServer(false);
       if (selectedBuiltinProvider) {
         savingRef.current = true;
         setSaving(true);
@@ -1770,6 +1795,10 @@ export function OnboardingFlow({
             }
             persistModelSelection(savedCustomProvider.id, model);
             await completeProviderStep(savedCustomProvider.id);
+          } catch (error) {
+            setProviderError(
+              error instanceof Error ? error.message : "Couldn't save provider progress.",
+            );
           } finally {
             savingRef.current = false;
             setSaving(false);
@@ -1934,6 +1963,7 @@ export function OnboardingFlow({
     newChatActions,
     openCustomProviderEditor,
     pickedWorkspace,
+    pickingFolder,
     providerSkipped,
     queryClient,
     readCurrentSettings,
@@ -2007,6 +2037,8 @@ export function OnboardingFlow({
             value={baseUrl}
             placeholder={draftBaseUrl}
             onChange={(event) => {
+              serverCheckGenerationRef.current += 1;
+              setCheckingServer(false);
               setBaseUrl(event.currentTarget.value);
               setLocalServerModels(null);
               setProviderError(null);
@@ -2116,8 +2148,8 @@ export function OnboardingFlow({
       >
         <header
           style={{
-            paddingLeft: leadingClusterOffset(windowChrome),
-            paddingRight: Math.max(16, windowControlsInset + 12),
+            paddingLeft: Math.max(leadingClusterOffset(windowChrome), windowControlsInset + 12),
+            paddingRight: Math.max(leadingClusterOffset(windowChrome), windowControlsInset + 12),
           }}
           className="drag-region grid h-13 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-3"
         >
@@ -2220,8 +2252,8 @@ export function OnboardingFlow({
                     <Text
                       as="h2"
                       tabIndex={-1}
-                      variant="heading1"
-                      className="block text-heading2 outline-none"
+                      variant="heading2"
+                      className="block font-semibold outline-none"
                     >
                       Welcome to Aiden
                     </Text>
@@ -2283,8 +2315,8 @@ export function OnboardingFlow({
                         <Text
                           as="h2"
                           tabIndex={-1}
-                          variant="heading1"
-                          className="block text-heading2 outline-none"
+                          variant="heading2"
+                          className="block font-semibold outline-none"
                         >
                           Connect your AI
                         </Text>
@@ -2427,7 +2459,7 @@ export function OnboardingFlow({
                         disabled={saving}
                         iconProviderId="openai-codex"
                         title="ChatGPT"
-                        description="Sign in with your OpenAI or Codex account."
+                        description="Sign in with OpenAI or Codex"
                         onSelect={() =>
                           selectProviderChoice(choice === "openai-signin" ? null : "openai-signin")
                         }
@@ -2548,7 +2580,7 @@ export function OnboardingFlow({
                         disabled={saving}
                         iconProviderId="anthropic"
                         title="Anthropic API key"
-                        description="Connect Claude models with your Anthropic key."
+                        description="Use Claude with your API key"
                         onSelect={() =>
                           selectProviderChoice(choice === "anthropic" ? null : "anthropic")
                         }
@@ -2565,7 +2597,7 @@ export function OnboardingFlow({
                         disabled={saving}
                         iconProviderId="openai"
                         title="OpenAI API key"
-                        description="Connect GPT and reasoning models with your OpenAI key."
+                        description="Use GPT models with your API key"
                         onSelect={() =>
                           selectProviderChoice(choice === "openai-key" ? null : "openai-key")
                         }
@@ -2663,7 +2695,7 @@ export function OnboardingFlow({
                         disabled={saving}
                         iconProviderId="lmstudio"
                         title="LM Studio"
-                        description="Use models running in LM Studio."
+                        description="Use models running in LM Studio"
                         onSelect={() =>
                           selectProviderChoice(choice === "lmstudio" ? null : "lmstudio")
                         }
@@ -2676,7 +2708,7 @@ export function OnboardingFlow({
                         disabled={saving}
                         iconProviderId="ollama"
                         title="Ollama"
-                        description="Use models running in Ollama."
+                        description="Use models running in Ollama"
                         onSelect={() =>
                           selectProviderChoice(choice === "ollama" ? null : "ollama")
                         }
@@ -2694,7 +2726,7 @@ export function OnboardingFlow({
                       disabled={saving}
                       aria-controls="onboarding-more-providers"
                       aria-expanded={showMoreProviders}
-                      className="flex w-full items-center gap-2.5 rounded-button bg-well px-3 py-2 text-left outline-none transition-colors duration-150 hover:bg-control focus-visible:ring-2 focus-visible:ring-focus-ring"
+                      className="flex w-full items-center gap-2.5 rounded-button bg-well px-3 py-2 text-left outline-none transition-colors duration-150 hover:bg-control"
                       onClick={() => setShowMoreProviders((visible) => !visible)}
                     >
                       <span
@@ -2909,8 +2941,8 @@ export function OnboardingFlow({
                     <Text
                       as="h2"
                       tabIndex={-1}
-                      variant="heading1"
-                      className="block text-heading2 outline-none"
+                      variant="heading2"
+                      className="block font-semibold outline-none"
                     >
                       Project folder &amp; safety
                     </Text>
@@ -3019,7 +3051,7 @@ export function OnboardingFlow({
                             aria-checked={checked}
                             disabled={saving}
                             tabIndex={checked ? 0 : -1}
-                            className={`flex w-full items-start gap-3 rounded-control px-3.5 py-3 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-focus-ring ${
+                            className={`flex w-full items-start gap-3 rounded-control px-3.5 py-3 text-left outline-none transition-colors duration-150 ${
                               checked ? "bg-control" : "bg-well hover:bg-control"
                             }`}
                             onClick={() => choose(item.value)}
@@ -3030,7 +3062,7 @@ export function OnboardingFlow({
                             <span
                               aria-hidden="true"
                               className={`mt-0.5 grid size-4 shrink-0 place-items-center rounded-full ${
-                                checked ? "bg-fill-accent" : "bg-input"
+                                checked ? "bg-fill-accent" : "border border-field bg-popover"
                               }`}
                             >
                               {checked ? (
@@ -3105,9 +3137,11 @@ export function OnboardingFlow({
                 ) : null}
                 <Button
                   ref={continueRef}
-                  variant="filled"
+                  variant="accent"
                   pressFeedback
-                  disabled={!stateReady || !canContinue || saving}
+                  disabled={
+                    !stateReady || !canContinue || saving || (step === "workspace" && pickingFolder)
+                  }
                   aria-describedby={
                     nextBlockedReason ? "onboarding-next-blocked-reason" : undefined
                   }

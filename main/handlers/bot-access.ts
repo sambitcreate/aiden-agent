@@ -148,6 +148,7 @@ export function registerBotAccessHandlers<Event>(deps: BotAccessHandlerDependenc
           confirmedForeground: true,
         },
         assertCurrent,
+        { keepReviewFirst: true },
       );
     }
     // The chat opens as soon as the Bot exists; its self-intro arrives in that chat.

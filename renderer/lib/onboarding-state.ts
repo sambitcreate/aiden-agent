@@ -32,34 +32,54 @@ export function shouldShowOnboarding(
 export function markOnboardingComplete(
   storage: OnboardingWriteStorage | null = defaultStorage(),
 ): void {
-  storage?.setItem(ONBOARDING_COMPLETE_STORAGE_KEY, "true");
+  try {
+    storage?.setItem(ONBOARDING_COMPLETE_STORAGE_KEY, "true");
+  } catch {
+    // Ignore storage quota / security errors.
+  }
 }
 
 /** Compatibility cleanup for the retired renderer-owned completion marker and post-onboarding strip state. */
 export function clearLegacyOnboardingCompletion(
   storage: OnboardingRemoveStorage | null = defaultStorage(),
 ): void {
-  storage?.removeItem(ONBOARDING_COMPLETE_STORAGE_KEY);
-  storage?.removeItem(ONBOARDING_GET_STARTED_DISMISSED_KEY);
+  try {
+    storage?.removeItem(ONBOARDING_COMPLETE_STORAGE_KEY);
+    storage?.removeItem(ONBOARDING_GET_STARTED_DISMISSED_KEY);
+  } catch {
+    // Ignore storage security errors.
+  }
   notifyGetStartedChanged();
 }
 
 export function isGetStartedDismissed(
   storage: OnboardingReadStorage | null = defaultStorage(),
 ): boolean {
-  return storage?.getItem(ONBOARDING_GET_STARTED_DISMISSED_KEY) === "true";
+  try {
+    return storage?.getItem(ONBOARDING_GET_STARTED_DISMISSED_KEY) === "true";
+  } catch {
+    return false;
+  }
 }
 
 export function dismissGetStarted(
   storage: OnboardingWriteStorage | null = defaultStorage(),
 ): void {
-  storage?.setItem(ONBOARDING_GET_STARTED_DISMISSED_KEY, "true");
+  try {
+    storage?.setItem(ONBOARDING_GET_STARTED_DISMISSED_KEY, "true");
+  } catch {
+    // Ignore storage quota / security errors.
+  }
   notifyGetStartedChanged();
 }
 
 export function resetGetStartedDismissed(
   storage: OnboardingRemoveStorage | null = defaultStorage(),
 ): void {
-  storage?.removeItem(ONBOARDING_GET_STARTED_DISMISSED_KEY);
+  try {
+    storage?.removeItem(ONBOARDING_GET_STARTED_DISMISSED_KEY);
+  } catch {
+    // Ignore storage security errors.
+  }
   notifyGetStartedChanged();
 }

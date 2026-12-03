@@ -3296,7 +3296,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
     !worktreeSend &&
     (onboardingOutcome === "completed" || onboardingOutcome === "deferred") &&
     !getStartedDismissed;
+  const openingFolderFromGetStartedRef = React.useRef(false);
   const openFolderFromGetStarted = React.useCallback(async () => {
+    if (openingFolderFromGetStartedRef.current) return;
     if (documentAppendReconciliationRequired) {
       toast.error("Reload Aiden before changing this chat's workspace.");
       return;
@@ -3305,6 +3307,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
       toast.error(workspaceChangeBusy);
       return;
     }
+    openingFolderFromGetStartedRef.current = true;
     try {
       const workspace = await workspacesApi.createFromFolder();
       if (!workspace) return;
@@ -3316,6 +3319,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
       }
     } catch (openError) {
       toast.error(userFacingErrorMessage(openError, "Couldn’t open that folder."));
+    } finally {
+      openingFolderFromGetStartedRef.current = false;
     }
   }, [
     documentAppendReconciliationRequired,

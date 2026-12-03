@@ -288,6 +288,7 @@ test("template Bot creation acknowledges Full access for the active desktop docu
   );
   assert.equal(calls[0]?.args[0], DESKTOP);
   assert.deepEqual(calls[0]?.args[1], ACKNOWLEDGEMENT);
+  assert.deepEqual(calls[0]?.args[3], { keepReviewFirst: true });
   assert.deepEqual(calls[1]?.args, [mealPlanner.id, { version: mealPlanner.version, introduce: false }]);
   assert.deepEqual(calls[2]?.args, ["bot-preset"]);
 
