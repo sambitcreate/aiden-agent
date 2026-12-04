@@ -52,10 +52,12 @@ export function McpConnectorDetail({
   }, []);
   const failure = server.enabled && !approval && live?.state === "failed" ? live.error : undefined;
   const offersTools = mcpServerOffersTools(server);
-  // One save at a time for model access and tools, so neither overwrites the other.
+  // One change at a time on this page (Enable, model access, tools, Manage or Fix), so none
+  // saves over another's result.
   const [saving, setSaving] = React.useState(false);
+  const busy = saving || toggling;
   const save = (patch: McpAccessPatch) => {
-    if (saving) return;
+    if (busy) return;
     setSaving(true);
     void onSave(patch).finally(() => setSaving(false));
   };
@@ -90,7 +92,7 @@ export function McpConnectorDetail({
               <Button
                 variant="filled"
                 size="small"
-                disabled={Boolean(server.presetId) && !catalogReady}
+                disabled={busy || (Boolean(server.presetId) && !catalogReady)}
                 aria-label={`Fix ${name}`}
                 onClick={onManage}
               >
@@ -108,8 +110,8 @@ export function McpConnectorDetail({
         <Switch
           aria-label={`Enable ${server.name || "connector"}`}
           checked={server.enabled}
-          disabled={toggling}
-          aria-busy={toggling || undefined}
+          disabled={busy}
+          aria-busy={busy || undefined}
           onCheckedChange={onToggle}
         />
       </div>
@@ -125,7 +127,7 @@ export function McpConnectorDetail({
         <FieldSet title="What it can do" className="mb-0">
           <div className="px-4 py-3">
             {offersTools ? (
-              <McpToolsSection server={server} toolsRevision={live?.toolsRevision} disabled={saving} onSave={save} />
+              <McpToolsSection server={server} toolsRevision={live?.toolsRevision} disabled={busy} onSave={save} />
             ) : (
               <Text variant="small" color="secondary" className="block">
                 Off for the model. Chats, Bots and schedules can’t use it until you change Model access under Advanced.
@@ -139,7 +141,7 @@ export function McpConnectorDetail({
         <div className="settings-group-card">
           {approval ? null : (
             <Field label="Model access" orientation="vertical">
-              <McpModelAccess server={server} disabled={saving} onSave={save} />
+              <McpModelAccess server={server} disabled={busy} onSave={save} />
             </Field>
           )}
           <Field
@@ -155,7 +157,7 @@ export function McpConnectorDetail({
             <Button
               variant="filled"
               size="small"
-              disabled={Boolean(server.presetId) && !catalogReady}
+              disabled={busy || (Boolean(server.presetId) && !catalogReady)}
               aria-label={`${manageLabel} ${server.name || "untitled connector"}`}
               onClick={onManage}
             >

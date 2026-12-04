@@ -1439,12 +1439,6 @@ textarea {
   box-shadow: var(--elevation-control-hover);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .settings-page button.settings-card {
-    transition: none;
-  }
-}
-
 /* Plugin directory cards pair up only when the Settings content column (not
  * the window) has room for two readable cards. */
 .settings-plugin-grid {

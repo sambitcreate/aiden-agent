@@ -207,6 +207,8 @@ export function McpSettings() {
   }
   /** A tile to focus as soon as it is on screen: after leaving its page, or once a new connector is set up. */
   const [focusTile, setFocusTile] = React.useState<string | null>(null);
+  /** Set once the open setup dialog saves its connector for good, not for a sign-in it may discard. */
+  const setupConnected = React.useRef(false);
   /** Focus the page heading once the overview is back, when the control that had focus is gone. */
   const [focusHeading, setFocusHeading] = React.useState(false);
   const [toggling, setToggling] = React.useState<ReadonlySet<string>>(() => new Set());
@@ -221,6 +223,9 @@ export function McpSettings() {
       qc.invalidateQueries({ queryKey: queryKeys.mcpLaunchApprovals }),
     ]);
   };
+
+  const latestServer = (serverId: string) =>
+    (qc.getQueryData<McpServer[]>(queryKeys.mcpServers) ?? servers.data ?? []).find((server) => server.id === serverId);
 
   const toggle = async (server: McpServer, enabled: boolean, confirmed = false) => {
     if (toggling.has(server.id)) return;
@@ -241,7 +246,8 @@ export function McpSettings() {
       }
     }
     try {
-      await mcpApi.save({ ...server, enabled });
+      // Only the switch changes: everything else comes from the latest stored server.
+      await mcpApi.save({ ...(latestServer(server.id) ?? server), enabled });
     } catch (error) {
       toast.error(
         `Couldn’t ${enabled ? "enable" : "disable"} ${server.name || "this connector"}: ${errorMessage(error)}`,
@@ -259,7 +265,7 @@ export function McpSettings() {
   // Model access changes go through the ordinary save path (which reconnects).
   // The patch lands on the latest stored server, never on a copy from an older render.
   const saveAccess = async (serverId: string, patch: McpAccessPatch) => {
-    const latest = (qc.getQueryData<McpServer[]>(queryKeys.mcpServers) ?? servers.data ?? []).find((server) => server.id === serverId);
+    const latest = latestServer(serverId);
     if (!latest) return;
     try {
       await mcpApi.save({ ...latest, ...patch });
@@ -602,11 +608,16 @@ export function McpSettings() {
           state={setup.state}
           server={setup.server}
           open={setup !== null}
+          onConnected={() => {
+            // A newly set-up connector leaves the directory, taking the Set Up button with it:
+            // its new tile takes focus once it appears. A cancelled setup keeps the dialog's own
+            // return of focus to Set Up.
+            if (!setup.server) setupConnected.current = true;
+          }}
           onOpenChange={(open) => {
             if (open) return;
-            // A newly set-up connector leaves the directory, taking the Set Up button with it:
-            // its new tile takes focus once it appears.
-            if (!setup.server) setFocusTile(setup.state.serverId);
+            if (setupConnected.current) setFocusTile(setup.state.serverId);
+            setupConnected.current = false;
             setSetup(null);
           }}
           onSaved={invalidate}

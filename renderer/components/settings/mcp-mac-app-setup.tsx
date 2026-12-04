@@ -32,6 +32,7 @@ export function MacAppSetupDialog({
   open,
   onOpenChange,
   onSaved,
+  onConnected,
 }: PresetSetupDialogProps & { preset: MacAppMcpPreset }) {
   const app = preset.macApp;
   const queryClient = useQueryClient();
@@ -144,6 +145,7 @@ export function MacAppSetupDialog({
     try {
       const record = build();
       await save(record);
+      onConnected?.();
       await refresh();
       if (record.enabled) {
         const result = await mcpApi.status(record);

@@ -1057,6 +1057,43 @@ test("a tool switch waits while a model-access change saves, and its own save ke
   assert.deepEqual(savedServers(calls)[1]?.hiddenTools, ["read_file"]);
 });
 
+test("Enable and Manage wait while model access saves, and turning the connector off keeps that change", async () => {
+  let server: McpServer = { ...localServer };
+  let release: () => void = () => undefined;
+  const calls = mount({
+    "mcp:list": () => [server],
+    "mcp:save": (value: unknown) =>
+      new Promise((resolve) => {
+        release = () => { server = value as McpServer; resolve(value); };
+      }),
+  });
+  await openAdvanced("Files");
+  fireEvent.click(screen.getByRole("radio", { name: "Always visible" }));
+  await waitFor(() => assert.equal(savedServers(calls).length, 1));
+  const enable = screen.getByRole("switch", { name: "Enable Files" }) as HTMLButtonElement;
+  assert.equal(enable.disabled, true);
+  assert.equal((screen.getByRole("button", { name: "Edit Files" }) as HTMLButtonElement).disabled, true);
+
+  await act(async () => release());
+  await waitFor(() => assert.equal(enable.disabled, false));
+  fireEvent.click(enable);
+  await waitFor(() => assert.equal(savedServers(calls).length, 2));
+  assert.equal(savedServers(calls)[1]?.enabled, false);
+  assert.equal(savedServers(calls)[1]?.exposure, "direct", "the switch never reverts the access change");
+});
+
+test("cancelling a new connector's setup returns focus to its Set Up button", async () => {
+  mount();
+  const setUp = await screen.findByRole("button", { name: "Set Up Linear" }) as HTMLButtonElement;
+  await waitFor(() => assert.equal(setUp.disabled, false));
+  setUp.focus();
+  fireEvent.click(setUp);
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
+  await waitFor(() => assert.equal(document.activeElement, screen.getByRole("button", { name: "Set Up Linear" })));
+});
+
 test("searching finds a connector you already have, with its alias hint and Open instead of Set Up", async () => {
   const composio = serverFromPreset(MCP_PRESETS.find((preset) => preset.id === "composio")!);
   mount({
