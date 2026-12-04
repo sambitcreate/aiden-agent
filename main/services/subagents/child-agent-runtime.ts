@@ -33,7 +33,7 @@ import {
   type SubagentConcurrencyLane,
   type SubagentDeployment,
 } from "./concurrency-gate.js";
-import { sanitizeSubagentText } from "./safe-text.js";
+import { sanitizeSubagentText } from "../../../renderer/shared/subagent-safe-text.js";
 import type { SubagentHealthMetricsSink } from "./subagent-health-metrics-core.js";
 import { createPiCompactionModels } from "../pi-compaction-core.js";
 import {

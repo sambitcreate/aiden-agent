@@ -29,7 +29,7 @@ import {
   type CreateSubagentAuthorityV2Input,
   type SubagentAuthorityV2,
 } from "./authority-v2.js";
-import { sanitizeSubagentText } from "./safe-text.js";
+import { sanitizeSubagentText } from "../../../renderer/shared/subagent-safe-text.js";
 import {
   isSubagentOutputSchemaDigest,
   isSubagentStructuredOutputStatus,

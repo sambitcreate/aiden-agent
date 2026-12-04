@@ -20,7 +20,7 @@ import {
   sideCallModelKey,
   type SideCallPrefix,
 } from "../side-call-prefix.js";
-import { sanitizeSubagentText } from "./safe-text.js";
+import { sanitizeSubagentText } from "../../../renderer/shared/subagent-safe-text.js";
 
 /** Wire APIs that support cache-preserving `"full"` subagent prefix replay. */
 const SUPPORTED_CACHED_FORK_APIS = new Set<string>([

@@ -27,7 +27,7 @@ import {
   type ForkContextMessage,
   type SubagentContextCapture,
 } from "./forked-context.js";
-import { sanitizeSubagentText } from "./safe-text.js";
+import { sanitizeSubagentText } from "../../../renderer/shared/subagent-safe-text.js";
 
 /** Hard UTF-8 byte budget for inline text + tool-activity summaries in `"pruned"` fork mode. */
 export const MAX_PRUNED_FORK_BYTES = 65_536;
