@@ -17,6 +17,7 @@ import {
   FORGET_MEMORY_TOOL_NAME,
 } from "./memory-context.js";
 import { MemoryStore } from "./memory-store.js";
+import type { Chat } from "./types.js";
 import { memoryChat as chat } from "./memory-test-support.js";
 
 async function fixture(t: TestContext) {
