@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -462,7 +462,26 @@ setInterval(() => {}, 1000);
     await import("node:fs").then((fs) => fs.readFileSync(pidDumpPath, "utf8")),
   ) as { pid: number; grandchildPid: number; home: string };
   assert.equal(existsSync(dump.home), false, "temp HOME must be cleaned up after timeout kill");
+  // A killed process stays in the process table as a zombie until its parent
+  // reaps it, and `kill(pid, 0)` still succeeds for one. The orphaned
+  // grandchild is reparented to PID 1, which on some Linux runners reaps only
+  // when the test command exits, so on Linux read its state from /proc: Z
+  // (zombie) or X (dead) means it no longer runs. Elsewhere, or when /proc has
+  // no entry for it, fall back to `kill(pid, 0)`.
   const isAlive = (pid: number): boolean => {
+    if (process.platform === "linux") {
+      let stat: string | undefined;
+      try {
+        stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      } catch {
+        stat = undefined;
+      }
+      if (stat !== undefined) {
+        // The command name may hold spaces or parentheses; the state follows the last ")".
+        const state = stat.slice(stat.lastIndexOf(")") + 2).trim().split(" ")[0];
+        return state !== "Z" && state !== "X" && state !== "x";
+      }
+    }
     try {
       process.kill(pid, 0);
       return true;
@@ -471,8 +490,8 @@ setInterval(() => {}, 1000);
     }
   };
   assert.equal(isAlive(dump.pid), false, "stubborn LSP parent must be killed");
-  // The grandchild ignores SIGTERM, so only the group SIGKILL ends it. It is
-  // reparented and reaped by init, which can lag the parent's exit by a moment.
+  // The grandchild ignores SIGTERM, so only the group SIGKILL ends it, a
+  // moment after the parent's exit.
   const grandchildDeadline = Date.now() + 2_000;
   while (isAlive(dump.grandchildPid) && Date.now() < grandchildDeadline) {
     await new Promise((resolve) => setTimeout(resolve, 20));
