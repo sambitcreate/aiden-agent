@@ -30,7 +30,7 @@ Test behavior, not implementation: no tautologies, change detectors, or regressi
 
 ## Checks
 
-Run `npm run check:aiden-rules`, `npm run test:ci-policy`, `npm run type-check`, and `npm run lint`, plus the narrow `test:*` suite for the code you touched.
+Run `npm run verify:static` (`npm run test:ci-policy`, `npm run type-check`, `npm run type-check:e2e`, `npm run lint`, and `npm run check:aiden-rules`), plus the narrow `test:*` suite for the code you touched; `npm install` configures `.githooks` (`pre-commit` and `pre-push`) automatically.
 
 ## Onboarding
 
