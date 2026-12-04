@@ -1113,10 +1113,7 @@ test("GitService gives pre-push hooks their own timeout budget while keeping Git
     setUpstream: false,
   });
   assert.equal(firstResult.warning, undefined);
-  assert.equal(
-    await git(remote, ["rev-parse", "refs/heads/main"]),
-    firstCapability.expectedHead,
-  );
+  assert.equal(await git(remote, ["rev-parse", "refs/heads/main"]), firstCapability.expectedHead);
 
   // 2. Once the hook finishes, a stalled transport is cut off strictly by pushTimeoutMs (400ms),
   // never inheriting the long prePushHookTimeoutMs (10_000ms).
@@ -1165,10 +1162,7 @@ test("GitService gives pre-push hooks their own timeout budget while keeping Git
     transportElapsedMs < 4_500,
     `expected transport deadline (~400ms) instead of hook deadline (10_000ms); took ${transportElapsedMs}ms`,
   );
-  assert.equal(
-    await git(remote, ["rev-parse", "refs/heads/main"]),
-    secondCapability.expectedHead,
-  );
+  assert.equal(await git(remote, ["rev-parse", "refs/heads/main"]), secondCapability.expectedHead);
 
   // 3. A pre-push hook that stalls past prePushHookTimeoutMs still fails closed with timeout.
   await fs.writeFile(path.join(repository, "third.txt"), "third commit\n");
@@ -1196,10 +1190,7 @@ test("GitService gives pre-push hooks their own timeout budget while keeping Git
     }),
     (error) => error instanceof GitServiceError && error.code === "timeout",
   );
-  assert.equal(
-    await git(remote, ["rev-parse", "refs/heads/main"]),
-    secondCapability.expectedHead,
-  );
+  assert.equal(await git(remote, ["rev-parse", "refs/heads/main"]), secondCapability.expectedHead);
 });
 
 test("GitService does not treat a rejected push as success when the remote was already exact", async (t) => {

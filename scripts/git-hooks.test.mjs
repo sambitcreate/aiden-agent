@@ -138,7 +138,7 @@ function seedHookedRepo(
       prepare: "node scripts/install-git-hooks.mjs",
       lint: "eslint .",
       "type-check":
-        "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=4096\" tsc --noEmit",
+        'NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=4096" tsc --noEmit',
       "check:aiden-rules": "node scripts/check-aiden-rules.mjs",
       "test:ci-policy": policyCommand,
       "verify:static":
@@ -148,7 +148,11 @@ function seedHookedRepo(
           : "npm run test:ci-policy && npm run lint && npm run check:aiden-rules"),
     },
   };
-  writeFileSync(path.join(repoDir, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  writeFileSync(
+    path.join(repoDir, "package.json"),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+    "utf8",
+  );
 
   symlinkSync(path.join(REPO_ROOT, "node_modules"), path.join(repoDir, "node_modules"), "dir");
 
@@ -231,7 +235,10 @@ test("prepare configures repository-local core.hooksPath only when .git exists, 
   const wtLinkedDir = path.join(workspace, "linked-wt-hooks");
   mkdirSync(wtBaseDir, { recursive: true });
   seedHookedRepo(wtBaseDir);
-  assert.equal(runGit(wtBaseDir, ["config", "--local", "extensions.worktreeConfig", "true"]).status, 0);
+  assert.equal(
+    runGit(wtBaseDir, ["config", "--local", "extensions.worktreeConfig", "true"]).status,
+    0,
+  );
   assert.equal(
     runGit(wtBaseDir, ["worktree", "add", wtLinkedDir, "-b", "wt-custom-hooks"]).status,
     0,
@@ -452,7 +459,11 @@ test("managed worktree add bypasses .githooks via core.hooksPath=/dev/null and l
   assert.equal(runGit(remoteDir, ["init", "--bare"]).status, 0);
   seedHookedRepo(repoDir, { includeTypeCheck: true });
   mkdirSync(path.join(repoDir, "renderer"), { recursive: true });
-  writeFileSync(path.join(repoDir, "renderer/init.ts"), "export const ready: string = process.platform;\n", "utf8");
+  writeFileSync(
+    path.join(repoDir, "renderer/init.ts"),
+    "export const ready: string = process.platform;\n",
+    "utf8",
+  );
   assert.equal(runGit(repoDir, ["add", "renderer/init.ts"]).status, 0);
   assert.equal(runGit(repoDir, ["commit", "-m", "add typed file"]).status, 0);
   assert.equal(installGitHooks({ cwd: repoDir, env: sanitizedEnv() }).status, 0);
@@ -492,7 +503,11 @@ test("managed worktree add bypasses .githooks via core.hooksPath=/dev/null and l
   assert.equal(failedWtCommit.status, 1);
   assert.match(failedWtCommit.stderr, /renderer\/bad\.ts:1:/u);
 
-  writeFileSync(path.join(linkedWorktree, "renderer/bad.ts"), "export const validInWt = 1;\n", "utf8");
+  writeFileSync(
+    path.join(linkedWorktree, "renderer/bad.ts"),
+    "export const validInWt = 1;\n",
+    "utf8",
+  );
   assert.equal(runGit(linkedWorktree, ["add", "renderer/bad.ts"]).status, 0);
   const passedWtCommit = runGit(linkedWorktree, ["commit", "-m", "valid worktree commit"]);
   assert.equal(passedWtCommit.status, 0, passedWtCommit.stderr);
@@ -511,7 +526,7 @@ test("pre-commit validates staged policy, allowlist, and ESLint config against t
   // Policy script inspects .github/workflows/ci.yml inside its cwd (which must be the staged snapshot).
   seedHookedRepo(repoDir, {
     policyCommand:
-      "node -e 'const fs = require(\"node:fs\"); const content = fs.readFileSync(\".github/workflows/ci.yml\", \"utf8\"); if (!content.includes(\"REQUIRED_GATE: true\")) { console.error(\"missing REQUIRED_GATE\"); process.exit(1); }'",
+      'node -e \'const fs = require("node:fs"); const content = fs.readFileSync(".github/workflows/ci.yml", "utf8"); if (!content.includes("REQUIRED_GATE: true")) { console.error("missing REQUIRED_GATE"); process.exit(1); }\'',
   });
   assert.equal(installGitHooks({ cwd: repoDir, env: sanitizedEnv() }).status, 0);
 
@@ -536,10 +551,7 @@ test("pre-commit validates staged policy, allowlist, and ESLint config against t
 
   const allowedStagedPolicy = runGit(repoDir, ["commit", "-m", "staged valid workflow"]);
   assert.equal(allowedStagedPolicy.status, 0, allowedStagedPolicy.stderr);
-  assert.equal(
-    runGit(repoDir, ["show", "HEAD:.github/workflows/ci.yml"]).stdout,
-    validWorkflow,
-  );
+  assert.equal(runGit(repoDir, ["show", "HEAD:.github/workflows/ci.yml"]).stdout, validWorkflow);
   assert.equal(readFileSync(workflowPath, "utf8"), invalidWorkflow);
 
   // Restore clean workflow in working tree before testing allowlist & ESLint config.
@@ -571,7 +583,10 @@ test("pre-commit validates staged policy, allowlist, and ESLint config against t
 
   const blockedByIndexAllowlist = runGit(repoDir, ["commit", "-m", "unstaged allowlist bypass"]);
   assert.equal(blockedByIndexAllowlist.status, 1);
-  assert.match(blockedByIndexAllowlist.stderr, /renderer\/components\/partial-brain\.tsx:1 no-brain-icon/u);
+  assert.match(
+    blockedByIndexAllowlist.stderr,
+    /renderer\/components\/partial-brain\.tsx:1 no-brain-icon/u,
+  );
 
   // Clean up staged violation and unstaged allowlist.
   assert.equal(runGit(repoDir, ["reset", "--hard", "HEAD"]).status, 0);
@@ -587,7 +602,11 @@ test("pre-commit validates staged policy, allowlist, and ESLint config against t
   // Weakened working-tree ESLint config (unstaged) must not allow the staged unused var.
   writeFileSync(eslintConfigPath, "export default [];\n", "utf8");
 
-  const blockedWithWeakWorkingConfig = runGit(repoDir, ["commit", "-m", "unstaged weak eslint config"]);
+  const blockedWithWeakWorkingConfig = runGit(repoDir, [
+    "commit",
+    "-m",
+    "unstaged weak eslint config",
+  ]);
   assert.equal(blockedWithWeakWorkingConfig.status, 1);
   assert.match(blockedWithWeakWorkingConfig.stderr, /renderer\/partial-lint\.ts:1:/u);
   assert.match(blockedWithWeakWorkingConfig.stderr, /@typescript-eslint\/no-unused-vars/u);
@@ -597,7 +616,11 @@ test("pre-commit validates staged policy, allowlist, and ESLint config against t
   assert.equal(runGit(repoDir, ["add", "renderer/partial-lint.ts"]).status, 0);
   writeFileSync(eslintConfigPath, "export default (((broken syntax;\n", "utf8");
 
-  const passedWithBrokenWorkingConfig = runGit(repoDir, ["commit", "-m", "valid file despite broken working eslint config"]);
+  const passedWithBrokenWorkingConfig = runGit(repoDir, [
+    "commit",
+    "-m",
+    "valid file despite broken working eslint config",
+  ]);
   assert.equal(passedWithBrokenWorkingConfig.status, 0, passedWithBrokenWorkingConfig.stderr);
   assert.equal(readFileSync(eslintConfigPath, "utf8"), "export default (((broken syntax;\n");
   writeFileSync(eslintConfigPath, originalEslintConfig, "utf8");
@@ -616,7 +639,11 @@ test("pre-commit uses the index-backed Aiden rule predicate even when working-tr
     /export function isRelevantAidenRuleFile\(file\)\s*\{[\s\S]*?\n\}/u,
     "export function isRelevantAidenRuleFile() {\n  return false;\n}",
   );
-  assert.notEqual(weakenedRulesScript, originalRulesScript, "expected to replace isRelevantAidenRuleFile");
+  assert.notEqual(
+    weakenedRulesScript,
+    originalRulesScript,
+    "expected to replace isRelevantAidenRuleFile",
+  );
 
   // 1. Staged brain-icon violation must still be blocked when working-tree isRelevantAidenRuleFile returns false.
   mkdirSync(path.join(repoDir, "renderer/components"), { recursive: true });
@@ -631,7 +658,10 @@ test("pre-commit uses the index-backed Aiden rule predicate even when working-tr
 
   const blockedCommit = runGit(repoDir, ["commit", "-m", "unstaged weakened rule predicate"]);
   assert.equal(blockedCommit.status, 1);
-  assert.match(blockedCommit.stderr, /renderer\/components\/predicate-bypass\.tsx:1 no-brain-icon/u);
+  assert.match(
+    blockedCommit.stderr,
+    /renderer\/components\/predicate-bypass\.tsx:1 no-brain-icon/u,
+  );
   assert.equal(readFileSync(rulesScriptPath, "utf8"), weakenedRulesScript);
 
   // 2. Valid staged file must still commit cleanly even when working-tree check-aiden-rules.mjs has a syntax error.
@@ -640,7 +670,11 @@ test("pre-commit uses the index-backed Aiden rule predicate even when working-tr
   const brokenRulesScript = "export function isRelevantAidenRuleFile( { syntax error;\n";
   writeFileSync(rulesScriptPath, brokenRulesScript, "utf8");
 
-  const cleanCommit = runGit(repoDir, ["commit", "-m", "valid file despite broken working rules script"]);
+  const cleanCommit = runGit(repoDir, [
+    "commit",
+    "-m",
+    "valid file despite broken working rules script",
+  ]);
   assert.equal(cleanCommit.status, 0, cleanCommit.stderr);
   assert.equal(readFileSync(rulesScriptPath, "utf8"), brokenRulesScript);
 });
@@ -817,7 +851,11 @@ test("runVerifyStatic stops scheduling queued gates, terminates active process t
     assert.equal(sig, null);
     assert.equal(code, signal === "SIGINT" ? 130 : 143, stderrText);
     assert.match(stderrText, new RegExp(`canceled by ${signal}`, "u"));
-    assert.equal(existsSync(secondStartedFile), false, "queued gate must not start after cancellation");
+    assert.equal(
+      existsSync(secondStartedFile),
+      false,
+      "queued gate must not start after cancellation",
+    );
     await waitForPidExit(grandchildPid);
   }
 
@@ -902,7 +940,11 @@ test("runVerifyStatic stops scheduling queued gates, terminates active process t
   assert.equal(trapOutcome.sig, null);
   assert.equal(trapOutcome.code, 143, trapStderr);
   assert.match(trapStderr, /canceled by SIGTERM/u);
-  assert.equal(existsSync(neverStartedFile), false, "queued gate must not start even if active gate exits 0 on SIGTERM");
+  assert.equal(
+    existsSync(neverStartedFile),
+    false,
+    "queued gate must not start even if active gate exits 0 on SIGTERM",
+  );
 
   if (process.platform !== "win32") {
     // Even if the direct gate child exits immediately on SIGTERM while a descendant with closed stdio ignores SIGTERM,
@@ -973,11 +1015,15 @@ test("runVerifyStatic stops scheduling queued gates, terminates active process t
       "process.exit(result.exitCode);",
     ].join("\n");
 
-    const stubbornRunner = spawn(process.execPath, ["--input-type=module", "-e", stubbornRunnerCode], {
-      cwd: stubbornWorkspace,
-      env: sanitizedEnv(),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const stubbornRunner = spawn(
+      process.execPath,
+      ["--input-type=module", "-e", stubbornRunnerCode],
+      {
+        cwd: stubbornWorkspace,
+        env: sanitizedEnv(),
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
     let stubbornStderr = "";
     stubbornRunner.stderr.on("data", (chunk) => {
       stubbornStderr += chunk.toString("utf8");
@@ -1015,8 +1061,16 @@ test("runVerifyStatic stops scheduling queued gates, terminates active process t
     const stubbornOutcome = await stubbornExitPromise;
     assert.equal(stubbornOutcome.sig, null);
     assert.equal(stubbornOutcome.code, 143, stubbornStderr);
-    assert.equal(existsSync(queuedAfterStubbornFile), false, "queued gate must not start after cancellation");
-    assert.equal(isPidAlive(stubbornPid), false, "stubborn descendant must be killed via SIGKILL before runner exits");
+    assert.equal(
+      existsSync(queuedAfterStubbornFile),
+      false,
+      "queued gate must not start after cancellation",
+    );
+    assert.equal(
+      isPidAlive(stubbornPid),
+      false,
+      "stubborn descendant must be killed via SIGKILL before runner exits",
+    );
   }
 });
 
@@ -1131,7 +1185,11 @@ test("pre-commit enforces cross-file shared-ipc-contracts against Git index blob
     "utf8",
   );
   assert.equal(runGit(repoDir, ["add", "renderer/lib/types.ts"]).status, 0);
-  const dupRendererCommit = runGit(repoDir, ["commit", "-m", "redeclare Provider in renderer/lib/types.ts"]);
+  const dupRendererCommit = runGit(repoDir, [
+    "commit",
+    "-m",
+    "redeclare Provider in renderer/lib/types.ts",
+  ]);
   assert.equal(dupRendererCommit.status, 1);
   assert.match(dupRendererCommit.stderr, /renderer\/lib\/types\.ts:1 shared-ipc-contracts/u);
   assert.equal(runGit(repoDir, ["reset", "--hard", "HEAD"]).status, 0);
@@ -1143,9 +1201,16 @@ test("pre-commit enforces cross-file shared-ipc-contracts against Git index blob
     "utf8",
   );
   assert.equal(runGit(repoDir, ["add", "renderer/lib/types.ts"]).status, 0);
-  const dupTransitiveRendererCommit = runGit(repoDir, ["commit", "-m", "redeclare TransitiveSharedType in renderer/lib/types.ts"]);
+  const dupTransitiveRendererCommit = runGit(repoDir, [
+    "commit",
+    "-m",
+    "redeclare TransitiveSharedType in renderer/lib/types.ts",
+  ]);
   assert.equal(dupTransitiveRendererCommit.status, 1);
-  assert.match(dupTransitiveRendererCommit.stderr, /renderer\/lib\/types\.ts:1 shared-ipc-contracts/u);
+  assert.match(
+    dupTransitiveRendererCommit.stderr,
+    /renderer\/lib\/types\.ts:1 shared-ipc-contracts/u,
+  );
   assert.equal(runGit(repoDir, ["reset", "--hard", "HEAD"]).status, 0);
 
   // Direction 2: Staging ONLY main/services/types.ts declaring RendererLocalType must fail against index renderer/lib/types.ts.
@@ -1159,7 +1224,11 @@ test("pre-commit enforces cross-file shared-ipc-contracts against Git index blob
     "utf8",
   );
   assert.equal(runGit(repoDir, ["add", "main/services/types.ts"]).status, 0);
-  const dupMainCommit = runGit(repoDir, ["commit", "-m", "collide with renderer/lib/types.ts from main/services/types.ts"]);
+  const dupMainCommit = runGit(repoDir, [
+    "commit",
+    "-m",
+    "collide with renderer/lib/types.ts from main/services/types.ts",
+  ]);
   assert.equal(dupMainCommit.status, 1);
   assert.match(dupMainCommit.stderr, /renderer\/lib\/types\.ts:2 shared-ipc-contracts/u);
   assert.equal(runGit(repoDir, ["reset", "--hard", "HEAD"]).status, 0);
@@ -1175,7 +1244,14 @@ test("pre-commit enforces cross-file shared-ipc-contracts against Git index blob
     "utf8",
   );
   assert.equal(runGit(repoDir, ["add", "renderer/ipc-shared-extra.ts"]).status, 0);
-  const dupTransitiveSourceCommit = runGit(repoDir, ["commit", "-m", "collide with renderer/lib/types.ts from transitive IPC module"]);
+  const dupTransitiveSourceCommit = runGit(repoDir, [
+    "commit",
+    "-m",
+    "collide with renderer/lib/types.ts from transitive IPC module",
+  ]);
   assert.equal(dupTransitiveSourceCommit.status, 1);
-  assert.match(dupTransitiveSourceCommit.stderr, /renderer\/lib\/types\.ts:2 shared-ipc-contracts/u);
+  assert.match(
+    dupTransitiveSourceCommit.stderr,
+    /renderer\/lib\/types\.ts:2 shared-ipc-contracts/u,
+  );
 });

@@ -1204,7 +1204,9 @@ export class GitService {
     this.pushTimeoutMs = options.pushTimeoutMs ?? DEFAULT_PUSH_TIMEOUT_MS;
     this.prePushHookTimeoutMs =
       options.prePushHookTimeoutMs ??
-      (options.pushTimeoutMs !== undefined ? options.pushTimeoutMs : DEFAULT_PRE_PUSH_HOOK_TIMEOUT_MS);
+      (options.pushTimeoutMs !== undefined
+        ? options.pushTimeoutMs
+        : DEFAULT_PRE_PUSH_HOOK_TIMEOUT_MS);
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
     this.cacheEntries = options.cacheEntries ?? DEFAULT_CACHE_ENTRIES;
     this.worktreeDirectoryRemover =
@@ -1383,7 +1385,10 @@ export class GitService {
         } catch {
           // Fallback polling handles environments where fs.watch is unavailable.
         }
-        const pollMs = Math.max(10, Math.min(250, Math.floor(Math.min(hookTimeoutMs, timeoutMs) / 4)));
+        const pollMs = Math.max(
+          10,
+          Math.min(250, Math.floor(Math.min(hookTimeoutMs, timeoutMs) / 4)),
+        );
         hookPollTimer = setInterval(checkHookCompleted, pollMs);
         hookPollTimer.unref();
         checkHookCompleted();
