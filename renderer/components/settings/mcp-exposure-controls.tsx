@@ -58,28 +58,23 @@ function toolGroups(rows: readonly McpToolSummary[]): ToolGroup[] {
   ].filter((group) => group.tools.length > 0);
 }
 
+/** A model-access change: only these fields are saved, onto the latest stored server. */
+export type McpAccessPatch = Pick<McpServer, "exposure" | "hiddenTools">;
+
 /** How the model reaches this server's tools, with a line on what the choice means. */
 export function McpModelAccess({
   server,
+  disabled,
   onSave,
 }: {
   server: McpServer;
-  /** Persist the edited server (the caller refreshes queries and reports errors). */
-  onSave: (server: McpServer) => Promise<void>;
+  /** True while any model-access or tool save for this server is in flight. */
+  disabled: boolean;
+  onSave: (patch: McpAccessPatch) => void;
 }) {
-  const [saving, setSaving] = React.useState(false);
   const label = server.name || "MCP server";
   const exposure = mcpServerExposure(server);
   const helpId = React.useId();
-  const choose = async (next: McpExposure) => {
-    if (saving) return;
-    setSaving(true);
-    try {
-      await onSave({ ...server, exposure: next === "auto" ? undefined : next, hiddenTools: server.hiddenTools });
-    } finally {
-      setSaving(false);
-    }
-  };
   return (
     <div className="flex min-w-0 flex-col items-start gap-1.5">
       <Segmented
@@ -87,8 +82,8 @@ export function McpModelAccess({
         aria-describedby={helpId}
         value={exposure}
         options={EXPOSURE_OPTIONS}
-        disabled={saving}
-        onValueChange={(next) => void choose(next)}
+        disabled={disabled}
+        onValueChange={(next) => onSave({ exposure: next === "auto" ? undefined : next })}
       />
       <Text id={helpId} variant="small" color="tertiary" className="block">
         {EXPOSURE_HELP[exposure]}
@@ -101,29 +96,21 @@ export function McpModelAccess({
 export function McpToolsSection({
   server,
   toolsRevision,
+  disabled,
   onSave,
 }: {
   server: McpServer;
   /** Inventory revision from live status; a change refreshes the tool list. */
   toolsRevision: string | undefined;
-  onSave: (server: McpServer) => Promise<void>;
+  disabled: boolean;
+  onSave: (patch: McpAccessPatch) => void;
 }) {
-  const [saving, setSaving] = React.useState(false);
-  const save = async (hiddenTools: string[]) => {
-    if (saving) return;
-    setSaving(true);
-    try {
-      await onSave({ ...server, exposure: server.exposure, hiddenTools: hiddenTools.length ? hiddenTools : undefined });
-    } finally {
-      setSaving(false);
-    }
-  };
   return (
     <McpToolSwitches
       server={server}
       toolsRevision={toolsRevision}
-      disabled={saving}
-      onHiddenChange={(hiddenTools) => void save(hiddenTools)}
+      disabled={disabled}
+      onHiddenChange={(hiddenTools) => onSave({ hiddenTools: hiddenTools.length ? hiddenTools : undefined })}
     />
   );
 }
@@ -262,6 +249,7 @@ function McpToolGroup({
 }) {
   const [expanded, setExpanded] = React.useState(false);
   const titleId = React.useId();
+  const countId = React.useId();
   const onCount = tools.filter((tool) => isShown(tool.name)).length;
   const visible = expanded ? tools : tools.slice(0, TOOLS_SHOWN_FIRST);
   const names = tools.map((tool) => tool.name);
@@ -271,12 +259,13 @@ function McpToolGroup({
         <div className="flex min-w-0 items-center gap-3 pb-1">
           <div className="min-w-0 flex-1">
             <Text id={titleId} variant="strong" className="block">{title}</Text>
-            <Text variant="small" color="tertiary" className="block">
+            <Text id={countId} variant="small" color="tertiary" className="block">
               {onCount} of {tools.length} on
             </Text>
           </div>
           <Switch
             aria-label={`Let the model use every tool to ${title.toLocaleLowerCase()}`}
+            aria-describedby={countId}
             checked={onCount === tools.length}
             disabled={disabled}
             onCheckedChange={(next) => onShownChange(names, next)}
@@ -286,16 +275,20 @@ function McpToolGroup({
       <ul className="flex min-w-0 flex-col" aria-label={title ? `${serverName} tools to ${title.toLocaleLowerCase()}` : `${serverName} tools`}>
         {visible.map((tool) => {
           const label = tool.title || tool.name;
+          const rawName = showTechnicalNames && tool.title && tool.title !== tool.name ? tool.name : undefined;
+          const rawNameId = `${titleId}-${tool.name}`;
           return (
             <li key={tool.name} className="flex min-h-11 min-w-0 items-center gap-3 py-1">
               <div className="min-w-0 flex-1">
-                <Text variant="small" truncate className="block">{label}</Text>
-                {showTechnicalNames && tool.title && tool.title !== tool.name ? (
-                  <Text variant="small" color="tertiary" truncate className="block font-mono">{tool.name}</Text>
-                ) : null}
+                {/* The server's own tool name stays one hover away for sight and is read with the switch, so each row reads as one line. */}
+                <Text variant="small" truncate className="block" title={rawName}>
+                  {label}
+                </Text>
+                {rawName ? <span id={rawNameId} className="sr-only">{rawName}</span> : null}
               </div>
               <Switch
                 aria-label={`Let the model use ${label}`}
+                aria-describedby={rawName ? rawNameId : undefined}
                 checked={isShown(tool.name)}
                 disabled={disabled}
                 onCheckedChange={(next) => onShownChange([tool.name], next)}

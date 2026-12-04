@@ -991,6 +991,86 @@ test("removing a connector from its page returns to the overview without its til
   fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
   assert.ok(await screen.findByRole("searchbox", { name: "Search connectors" }));
   await waitFor(() => assert.equal(screen.queryByRole("button", { name: /^Files(\s|$)/u }), null));
+  await waitFor(() => assert.equal(document.activeElement, screen.getByRole("heading", { level: 1, name: "Connectors" })));
+});
+
+test("a connector removed while its page is open returns to the overview with focus on its heading", async () => {
+  let servers: McpServer[] = [localServer];
+  mount({
+    "mcp:list": () => servers,
+    // Another window removes it; the save's refresh is when this page learns of it.
+    "mcp:save": (server: unknown) => { servers = []; return server; },
+  });
+  await openConnector("Files");
+  fireEvent.click(screen.getByRole("switch", { name: "Enable Files" }));
+  const heading = await screen.findByRole("heading", { level: 1, name: "Connectors" });
+  await waitFor(() => assert.equal(document.activeElement, heading));
+});
+
+test("a tool switch waits while a model-access change saves, and its own save keeps that change", async () => {
+  let server: McpServer = { ...localServer };
+  let release: () => void = () => undefined;
+  const calls = mount({
+    "mcp:list": () => [server],
+    "mcp:liveStatus": () => [{ serverId: "mcp-files", state: "connected", toolCount: 1 }],
+    "mcp:toolList": () => [{ name: "read_file" }],
+    "mcp:save": (value: unknown) =>
+      new Promise((resolve) => {
+        release = () => { server = value as McpServer; resolve(value); };
+      }),
+  });
+  await openAdvanced("Files");
+  fireEvent.click(screen.getByRole("radio", { name: "Always visible" }));
+  await waitFor(() => assert.equal(savedServers(calls).length, 1));
+  assert.equal((screen.getByRole("switch", { name: "Let the model use read_file" }) as HTMLButtonElement).disabled, true);
+
+  await act(async () => release());
+  await waitFor(() => assert.equal(screen.getByRole("radio", { name: "Always visible" }).getAttribute("aria-checked"), "true"));
+  const tool = screen.getByRole("switch", { name: "Let the model use read_file" }) as HTMLButtonElement;
+  await waitFor(() => assert.equal(tool.disabled, false));
+  fireEvent.click(tool);
+  await waitFor(() => assert.equal(savedServers(calls).length, 2));
+  assert.equal(savedServers(calls)[1]?.exposure, "direct", "the tool save never reverts the access change");
+  assert.deepEqual(savedServers(calls)[1]?.hiddenTools, ["read_file"]);
+});
+
+test("searching finds a connector you already have, with its alias hint and Open instead of Set Up", async () => {
+  const composio = serverFromPreset(MCP_PRESETS.find((preset) => preset.id === "composio")!);
+  mount({
+    "mcp:list": () => [composio],
+    "mcp:presets": () => catalogPresetStates({ composio: { configured: true, ready: true } }),
+  });
+  await findTile("Composio");
+  assert.equal(screen.queryByRole("button", { name: "Open Composio" }), null, "the overview lists it once, as a tile");
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search connectors" }), { target: { value: "gmail" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Open Composio" }));
+  assert.ok(await screen.findByRole("heading", { level: 1, name: "Composio" }));
+});
+
+test("Use the alternative opens its page when you already have it", async () => {
+  const desktop = serverFromPreset(MCP_PRESETS.find((preset) => preset.id === "figma-desktop")!);
+  mount({
+    "mcp:list": () => [desktop],
+    "mcp:presets": () => catalogPresetStates({ "figma-desktop": { configured: true, ready: true } }),
+  });
+  await findTile("Figma Desktop");
+  fireEvent.click(await screen.findByRole("button", { name: "Use Figma Desktop instead of Figma" }));
+  assert.ok(await screen.findByRole("heading", { level: 1, name: "Figma Desktop" }));
+});
+
+test("a connector that needs sign-in offers Fix beside its status, which opens its setup", async () => {
+  const linear = serverFromPreset(MCP_PRESETS.find((preset) => preset.id === "linear")!);
+  mount({
+    "mcp:list": () => [linear],
+    "mcp:presets": () => catalogPresetStates({ linear: { configured: true, ready: false } }),
+    "mcp:oauthStatus": () => ({ authorized: false }),
+  });
+  await waitFor(async () => assert.match((await findTile("Linear")).textContent ?? "", /Needs sign-in/u));
+  await openConnector("Linear");
+  const fix = screen.getByRole("button", { name: "Fix Linear" }) as HTMLButtonElement;
+  await waitFor(() => assert.equal(fix.disabled, false));
+  fireEvent.click(fix);
+  assert.ok(await screen.findByRole("dialog"));
 });
 
 test("tools are grouped by whether they only look things up, and a group switch hides the whole group", async () => {

@@ -126,6 +126,8 @@ export function mcpServerTileStatus({
   awaitingApproval: boolean;
 }): { label: string; color: McpCardStatusColor } | null {
   if (awaitingApproval) return { label: "Needs approval", color: "warning" };
+  // A catalog connector's status needs its preset state: show nothing rather than a guess while it loads.
+  if (server.presetId && !presetState) return null;
   if (presetState?.configured) return mcpPresetCardStatus(presetState, live, liveLoaded);
   if (!server.enabled) return { label: "Off", color: "gray" };
   if (!liveLoaded) return null;

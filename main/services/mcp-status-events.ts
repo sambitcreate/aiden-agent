@@ -5,6 +5,7 @@
 
 import { createHash } from "node:crypto";
 import type { McpLiveStatus, McpToolSummary } from "../../renderer/shared/mcp-status.js";
+import { connectorToolEffect, declaredReadOnlyHint } from "./approval-gate/tool-classes.js";
 
 export type { McpLiveState, McpLiveStatus, McpToolSummary } from "../../renderer/shared/mcp-status.js";
 
@@ -18,8 +19,13 @@ function toolSummaries(tools: readonly InventoryTool[]): McpToolSummary[] {
   return tools.slice(0, MCP_TOOL_SUMMARY_LIMITS.count).flatMap(({ name, title, annotations }) => {
     if (typeof name !== "string" || !name || name.length > MCP_TOOL_SUMMARY_LIMITS.nameChars) return [];
     const shown = typeof title === "string" ? title.replace(/\s+/gu, " ").trim().slice(0, MCP_TOOL_SUMMARY_LIMITS.titleChars) : "";
-    const readOnly = annotations && typeof annotations === "object" ? (annotations as { readOnlyHint?: unknown }).readOnlyHint : undefined;
-    return [{ name, ...(shown ? { title: shown } : {}), ...(typeof readOnly === "boolean" ? { readOnly } : {}) }];
+    // Settings groups a tool as a read only when the server says so and Aiden's own
+    // classifier agrees: a declared read never relaxes a write name (`delete_repo`).
+    const declared = declaredReadOnlyHint(annotations);
+    const readOnly = declared.readOnlyHint === undefined
+      ? undefined
+      : declared.readOnlyHint && connectorToolEffect(name, declared) === "read";
+    return [{ name, ...(shown ? { title: shown } : {}), ...(readOnly === undefined ? {} : { readOnly }) }];
   });
 }
 

@@ -64,6 +64,7 @@ import { McpPresetIcon } from "./mcp-preset-icons";
 import { PresetSetupDialog } from "./mcp-preset-setup";
 import { McpSignInControls } from "./mcp-sign-in-controls";
 import { McpConnectorDetail } from "./mcp-connector-detail";
+import type { McpAccessPatch } from "./mcp-exposure-controls";
 import { McpSecretFields, mcpSecretFieldDrafts, mcpSecretFieldRecord } from "./mcp-secret-fields";
 import { McpProviderAuthFields, mcpShareableProviders } from "./mcp-provider-auth-fields";
 import { McpOAuthMetadataField, mcpOAuthMetadataFieldError } from "./mcp-oauth-metadata-field";
@@ -196,7 +197,10 @@ export function McpSettings() {
   const [showAllDirectory, setShowAllDirectory] = React.useState(false);
   /** The saved connector whose page is open, or null for the overview. */
   const [detailId, setDetailId] = React.useState<string | null>(null);
+  /** A tile to focus as soon as it is on screen: after leaving its page, or once a new connector is set up. */
   const [focusTile, setFocusTile] = React.useState<string | null>(null);
+  /** Focus the page heading once the overview is back, when the control that had focus is gone. */
+  const [focusHeading, setFocusHeading] = React.useState(false);
   const [toggling, setToggling] = React.useState<ReadonlySet<string>>(() => new Set());
   const [removeBusy, setRemoveBusy] = React.useState(false);
   const [removeError, setRemoveError] = React.useState<string | null>(null);
@@ -245,11 +249,14 @@ export function McpSettings() {
   };
 
   // Model access changes go through the ordinary save path (which reconnects).
-  const saveExposure = async (server: McpServer) => {
+  // The patch lands on the latest stored server, never on a copy from an older render.
+  const saveAccess = async (serverId: string, patch: McpAccessPatch) => {
+    const latest = (qc.getQueryData<McpServer[]>(queryKeys.mcpServers) ?? servers.data ?? []).find((server) => server.id === serverId);
+    if (!latest) return;
     try {
-      await mcpApi.save(server);
+      await mcpApi.save({ ...latest, ...patch });
     } catch (error) {
-      toast.error(`Couldn’t change model access for ${server.name || "this connector"}: ${errorMessage(error)}`);
+      toast.error(`Couldn’t change model access for ${latest.name || "this connector"}: ${errorMessage(error)}`);
     } finally {
       await invalidate().catch(() => undefined);
     }
@@ -274,7 +281,10 @@ export function McpSettings() {
     try {
       await mcpApi.remove(removing.id);
       setRemoving(null);
-      if (detailId === removing.id) setDetailId(null);
+      if (detailId === removing.id) {
+        setDetailId(null);
+        setFocusHeading(true);
+      }
       await invalidate().catch(() => undefined);
     } catch (error) {
       // The confirmation stays open and shows the reason inline.
@@ -302,9 +312,18 @@ export function McpSettings() {
     setEditing(server);
   };
 
+  /** Your saved connector for a catalog entry, once main confirms it is that preset's record. */
+  const ownedServer = (entryId: string) =>
+    (servers.data ?? []).find(
+      (server) =>
+        server.presetId === entryId &&
+        (!presets.data ||
+          presets.data.some((state) => state.preset.id === entryId && state.serverId === server.id && state.configured)),
+    );
+
   /** Open a connector you have; for one you don't, clear the filters so its card is shown and move focus to it. */
   const showCard = (id: string) => {
-    const saved = (servers.data ?? []).find((server) => server.presetId === id);
+    const saved = ownedServer(id);
     if (saved) {
       setDetailId(saved.id);
       return;
@@ -319,10 +338,17 @@ export function McpSettings() {
     setDetailId(null);
   };
   React.useEffect(() => {
-    if (!focusTile) return;
-    document.getElementById(connectorTileId(focusTile))?.focus();
+    if (!focusTile || detailId) return;
+    const tile = document.getElementById(connectorTileId(focusTile));
+    if (!tile) return;
+    tile.focus();
     setFocusTile(null);
-  }, [focusTile]);
+  }, [focusTile, detailId, servers.data]);
+  React.useEffect(() => {
+    if (!focusHeading || detailId) return;
+    document.getElementById("connectors-heading")?.focus();
+    setFocusHeading(false);
+  }, [focusHeading, detailId]);
   React.useEffect(() => {
     if (!focusCard) return;
     // The card itself takes focus: its Set Up button may still be disabled while the catalog loads.
@@ -341,9 +367,9 @@ export function McpSettings() {
   // Connectors served by a Mac app (iMCP) appear only where Aiden runs on a Mac.
   const offered = CONNECTOR_CATALOG.filter((entry) => isConnectorOffered(entry, capabilities));
   // Connectors you already have live in "Yours"; the directory lists the rest.
-  const owned = new Set(list.flatMap((server) => (server.presetId ? [server.presetId] : [])));
-  const results = filterConnectorCatalog(offered, search, category).filter(({ entry }) => !owned.has(entry.id));
+  // A search still finds them, with Open instead of Set Up.
   const narrowed = search.trim() !== "" || category !== "all";
+  const results = filterConnectorCatalog(offered, search, category).filter(({ entry }) => narrowed || !ownedServer(entry.id));
   const shownResults = narrowed || showAllDirectory ? results : results.slice(0, DIRECTORY_SHOWN_FIRST);
   const presetStateFor = (server: McpServer) =>
     server.presetId ? presets.data?.find((state) => state.serverId === server.id && state.preset.id === server.presetId) : undefined;
@@ -356,6 +382,13 @@ export function McpSettings() {
       awaitingApproval: launchApprovals.has(server.id),
     });
   const detail = detailId ? list.find((server) => server.id === detailId) : undefined;
+  // The open connector was removed elsewhere (another window, a cancelled setup): back to the overview.
+  const detailGone = Boolean(detailId) && servers.isSuccess && !detail;
+  React.useEffect(() => {
+    if (!detailGone) return;
+    setDetailId(null);
+    setFocusHeading(true);
+  }, [detailGone]);
 
   return (
     <div className="flex flex-col gap-6">
@@ -380,7 +413,7 @@ export function McpSettings() {
           }
           onBack={closeDetail}
           onToggle={(enabled) => void toggle(detail, enabled)}
-          onSave={saveExposure}
+          onSave={(patch) => saveAccess(detail.id, patch)}
           onManage={() => openServer(detail)}
           onRemove={() => {
             setRemoveError(null);
@@ -392,7 +425,9 @@ export function McpSettings() {
         <div className="settings-page-heading flex items-start justify-between gap-4">
           <div className="min-w-0 flex-1">
             <span className="flex items-center gap-1.5">
-              <Text as="h1" variant="heading1">Connectors</Text>
+              <Text as="h1" variant="heading1" id="connectors-heading" tabIndex={-1} className="outline-none">
+                Connectors
+              </Text>
               <InfoHint topic="connectors">
                 <p>Enabled connectors give the assistant their tools. Tool inputs are sent to that service.</p>
                 <p>Folder access in a workspace is a separate permission.</p>
@@ -448,7 +483,7 @@ export function McpSettings() {
               <h2 id="connector-yours-title" className="settings-group-title px-4 text-large-strong text-primary">
                 Yours
               </h2>
-              <ul className="grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-3" aria-labelledby="connector-yours-title">
+              <ul className="settings-connector-tiles" aria-labelledby="connector-yours-title">
                 {list.map((server) => (
                   <li key={server.id} className="flex min-w-0">
                     <ConnectorTile server={server} status={tileStatus(server)} onOpen={() => setDetailId(server.id)} />
@@ -502,17 +537,20 @@ export function McpSettings() {
             <div className="settings-plugin-grid" id="connector-directory-list">
               {shownResults.map(({ entry, matchedAlias }) => {
                 const state = presets.data?.find((candidate) => candidate.preset.id === entry.id);
+                const saved = ownedServer(entry.id);
                 return (
                   <ConnectorCard
                     key={entry.id}
                     entry={entry}
                     matchedAlias={matchedAlias}
                     catalogReady={catalogReady}
+                    onOpen={saved ? () => setDetailId(saved.id) : undefined}
                     onSetup={() => {
                       if (!state) {
                         toast.error("This connector’s details are unavailable. Reload Settings and try again.");
                         return;
                       }
+                      setFocusTile(null);
                       setSetup({
                         state,
                         server: list.find(
@@ -556,7 +594,13 @@ export function McpSettings() {
           state={setup.state}
           server={setup.server}
           open={setup !== null}
-          onOpenChange={(open) => !open && setSetup(null)}
+          onOpenChange={(open) => {
+            if (open) return;
+            // A newly set-up connector leaves the directory, taking the Set Up button with it:
+            // its new tile takes focus once it appears.
+            if (!setup.server) setFocusTile(setup.state.serverId);
+            setSetup(null);
+          }}
           onSaved={invalidate}
         />
       ) : null}
@@ -632,7 +676,7 @@ function ConnectorTile({
       type="button"
       id={connectorTileId(server.id)}
       onClick={onOpen}
-      className="settings-card flex min-w-0 flex-1 flex-col items-center gap-3 rounded-card px-3 pt-5 pb-4 text-center transition-colors hover:bg-list-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+      className="settings-card flex min-w-0 flex-1 flex-col items-center gap-3 px-3 pt-5 pb-4 text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
     >
       <span
         aria-hidden
@@ -658,6 +702,7 @@ function ConnectorCard({
   entry,
   matchedAlias,
   catalogReady,
+  onOpen,
   onSetup,
   onShowAlternative,
 }: {
@@ -665,6 +710,8 @@ function ConnectorCard({
   /** Set when a search found this card only through one of its aliases. */
   matchedAlias?: string;
   catalogReady: boolean;
+  /** Set for a connector you already have: the card opens its page instead of setting it up. */
+  onOpen?: () => void;
   onSetup: () => void;
   onShowAlternative: (id: string) => void;
 }) {
@@ -678,7 +725,7 @@ function ConnectorCard({
       tabIndex={-1}
       role="group"
       aria-labelledby={`${connectorCardId(entry.id)}-name`}
-      className="flex items-center gap-4 settings-card rounded-card p-4 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+      className="flex items-center gap-4 settings-card p-4 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
     >
       <div
         aria-hidden
@@ -702,7 +749,11 @@ function ConnectorCard({
           </Text>
         ) : null}
       </div>
-      {available ? (
+      {onOpen ? (
+        <Button variant="filled" size="small" className="shrink-0" aria-label={`Open ${entry.name}`} onClick={onOpen}>
+          Open
+        </Button>
+      ) : available ? (
         <Button
           variant="filled"
           size="small"

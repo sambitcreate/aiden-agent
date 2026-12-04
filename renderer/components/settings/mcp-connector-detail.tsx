@@ -12,7 +12,7 @@ import type { McpCardStatusColor } from "../../lib/mcp-preset-state";
 import type { McpLiveStatus, McpServer } from "../../lib/types";
 import { mcpServerOffersTools } from "../../shared/mcp-exposure";
 import { McpPresetIcon } from "./mcp-preset-icons";
-import { McpModelAccess, McpToolsSection } from "./mcp-exposure-controls";
+import { McpModelAccess, McpToolsSection, type McpAccessPatch } from "./mcp-exposure-controls";
 
 export function McpConnectorDetail({
   server,
@@ -40,7 +40,8 @@ export function McpConnectorDetail({
   approval: React.ReactNode;
   onBack: () => void;
   onToggle: (enabled: boolean) => void;
-  onSave: (server: McpServer) => Promise<void>;
+  /** Saves model-access fields onto the latest stored server; the caller reports errors. */
+  onSave: (patch: McpAccessPatch) => Promise<void>;
   onManage: () => void;
   onRemove: () => void;
 }) {
@@ -51,6 +52,16 @@ export function McpConnectorDetail({
   }, []);
   const failure = server.enabled && !approval && live?.state === "failed" ? live.error : undefined;
   const offersTools = mcpServerOffersTools(server);
+  // One save at a time for model access and tools, so neither overwrites the other.
+  const [saving, setSaving] = React.useState(false);
+  const save = (patch: McpAccessPatch) => {
+    if (saving) return;
+    setSaving(true);
+    void onSave(patch).finally(() => setSaving(false));
+  };
+  const manageLabel = server.presetId ? "Manage" : "Edit";
+  // A connector that needs sign-in, a key or repair offers its fix beside the status.
+  const needsFix = !approval && (status?.color === "warning" || status?.color === "red");
 
   return (
     <div className="flex flex-col gap-6">
@@ -75,6 +86,17 @@ export function McpConnectorDetail({
           </Text>
           <div className="mt-1.5 flex flex-wrap items-center gap-2" aria-label={`${name} status`} aria-live="polite">
             {status ? <Badge color={status.color}>{status.label}</Badge> : null}
+            {needsFix ? (
+              <Button
+                variant="filled"
+                size="small"
+                disabled={Boolean(server.presetId) && !catalogReady}
+                aria-label={`Fix ${name}`}
+                onClick={onManage}
+              >
+                Fix
+              </Button>
+            ) : null}
             {live?.toolCount !== undefined ? (
               <Text variant="small" color="tertiary">
                 {live.toolCount === 1 ? "1 tool" : `${live.toolCount} tools`}
@@ -103,7 +125,7 @@ export function McpConnectorDetail({
         <FieldSet title="What it can do" className="mb-0">
           <div className="px-4 py-3">
             {offersTools ? (
-              <McpToolsSection server={server} toolsRevision={live?.toolsRevision} onSave={onSave} />
+              <McpToolsSection server={server} toolsRevision={live?.toolsRevision} disabled={saving} onSave={save} />
             ) : (
               <Text variant="small" color="secondary" className="block">
                 Off for the model. Chats, Bots and schedules can’t use it until you change Model access under Advanced.
@@ -114,24 +136,30 @@ export function McpConnectorDetail({
       )}
 
       <Disclosure title="Advanced" contentClassName="pl-0 pt-2">
-        <div className="settings-group-card rounded-card bg-well">
+        <div className="settings-group-card">
           {approval ? null : (
             <Field label="Model access" orientation="vertical">
-              <McpModelAccess server={server} onSave={onSave} />
+              <McpModelAccess server={server} disabled={saving} onSave={save} />
             </Field>
           )}
           <Field
             label="Connection"
-            description={server.presetId ? "Address, sign-in and keys" : "Address, command, headers and sign-in"}
+            description={
+              server.presetId
+                ? "Address, sign-in and keys"
+                : server.transport === "stdio"
+                  ? "Command, arguments and environment"
+                  : "Address, headers and sign-in"
+            }
           >
             <Button
               variant="filled"
               size="small"
               disabled={Boolean(server.presetId) && !catalogReady}
-              aria-label={`${server.presetId ? "Manage" : "Edit"} ${server.name || "untitled connector"}`}
+              aria-label={`${manageLabel} ${server.name || "untitled connector"}`}
               onClick={onManage}
             >
-              {server.presetId ? "Manage" : "Edit"}
+              {manageLabel}
             </Button>
           </Field>
           <Field label="Remove this connector" description="Disconnects it and deletes its saved settings.">
