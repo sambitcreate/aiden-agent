@@ -659,6 +659,7 @@ const DESIGN_CANVAS_CHANNELS = [
   "designCanvas:view",
   "designCanvas:view:get",
   "designCanvas:save",
+  "designCanvas:clearRefused",
   "designCanvas:placeArtifact",
   "designCanvas:grant",
   "designCanvas:appFrameMount",
