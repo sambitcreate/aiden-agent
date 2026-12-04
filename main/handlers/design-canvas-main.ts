@@ -26,6 +26,7 @@ import {
   discoverWorkspaceComponents,
 } from "../services/design-canvas/main.js";
 import { designCanvasLoader, trackDesignCanvasViewHandlers } from "../services/design-canvas/lazy-main.js";
+import { designRefusedWorkspaces } from "../services/design-canvas/refused-workspaces.js";
 import { chatApplicationService } from "../services/chat-application-service-main.js";
 import { renderDesignFrame } from "../services/design-canvas/frame-render.js";
 import { exportStoredHtmlArtifact, wrapStoredHtmlArtifact } from "../services/gui-artifact-recovery.js";
@@ -184,6 +185,7 @@ export function registerDesignCanvasIpc(): void {
     // Copy as image (4c): main writes the picture, so no renderer clipboard permission is involved.
     writeClipboardImage: (image) => clipboard.writeImage(image as Electron.NativeImage),
     watcher: designFileWatcher,
+    refusedWorkspaces: designRefusedWorkspaces,
     pickFile: async (event, options) => {
       const window = BrowserWindow.fromWebContents(event.sender);
       const dialogOptions: Electron.OpenDialogOptions = {

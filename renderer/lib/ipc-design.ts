@@ -215,6 +215,8 @@ export const designCanvasApi = {
     options === undefined
       ? invoke<DesignCanvasSaveResult>("designCanvas:save", chatId, doc, baseRevision)
       : invoke<DesignCanvasSaveResult>("designCanvas:save", chatId, doc, baseRevision, options),
+  /** Tells main this window has resolved or discarded its refused Design canvas edits for `workspaceId`. */
+  clearRefusedDesignCanvas: (workspaceId: string) => invoke<void>("designCanvas:clearRefused", workspaceId),
   /**
    * Tells main what this chat's canvas of `workspaceId` shows, so Aiden's tools
    * read the same page; `{ mounted: false }` when the canvas unmounts.

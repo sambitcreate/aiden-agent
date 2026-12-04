@@ -20,6 +20,7 @@ import { scheduleStore } from "./schedule-store.js";
 import { chatPullRequestStore } from "./chat-pull-request-service-main.js";
 import { designGrants } from "./design-canvas/grants-main.js";
 import { designCanvasLoader } from "./design-canvas/lazy-main.js";
+import { designRefusedWorkspaces } from "./design-canvas/refused-workspaces.js";
 import { DESIGN_CANVAS_UPDATED_CHANNEL } from "../handlers/design-canvas.js";
 import { cancelVisualSnapshots } from "./visual-snapshot-service.js";
 import { beginFollowThroughMove, deleteChatFollowThrough, restoreChatFollowThrough } from "./follow-through/follow-through-main.js";
@@ -65,6 +66,7 @@ export const chatApplicationService = createChatApplicationService({
       peekLoadedSubsystem("designCanvas")?.designModeConsent.forgetDecline(chatId);
     },
   },
+  hasRefusedDesignCanvas: (workspaceId) => designRefusedWorkspaces.has(workspaceId),
   // Tracked whichever way design mode turned on, so the chat's canvas writes wait for its claim.
   designPagesOnEntry: (chat, workspaceRoot) =>
     designCanvasLoader.run(

@@ -142,6 +142,8 @@ export interface ChatApplicationDependencies {
   designStylesWatch?: { clearChat(chatId: string): void };
   /** Forgets the person's "Not now" on Aiden's design mode card once they open design mode themselves. */
   designModeConsent?: { forgetDecline(chatId: string): void };
+  /** True while an active window holds unpersisted refused Design canvas edits for `workspaceId`. */
+  hasRefusedDesignCanvas?: (workspaceId: string) => boolean;
   /**
    * Tracks chat mutations that may reach Design canvas cleanup, carry, or entry
    * placement from admission through settlement so shutdown waits before
@@ -679,6 +681,10 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
             }
           };
 
+          if (deps.hasRefusedDesignCanvas?.(oldWorkspaceId)) {
+            throw new Error("Resolve or discard the unsaved Design canvas error before moving this chat.");
+          }
+
           // Only a chat's own hidden folder has scratch files to carry; a project
           // folder, or a hidden folder that older installs shared, keeps its files.
           const sharedLegacyScratch =
@@ -728,6 +734,9 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
               }
               if (persistedChatWorkspaceId(chat.workspaceId) !== oldWorkspaceId) {
                 throw new Error("This chat's workspace changed before it could move.");
+              }
+              if (deps.hasRefusedDesignCanvas?.(oldWorkspaceId)) {
+                throw new Error("Resolve or discard the unsaved Design canvas error before moving this chat.");
               }
               wasEphemeral = chat.ephemeral === true;
               await options.assertCurrent?.(chat);

@@ -2055,6 +2055,11 @@ test("unmounting a refused canvas keeps the close guard dirty, remounting restor
   assert.deepEqual(ids(controller.doc), ["a"]);
   assert.equal(designDirty(), false, "no orphaned close guard lingers after recovery");
   assert.equal(dataset.aidenDirty, "0");
+  assert.equal(
+    calls.some((call) => call.channel === "designCanvas:clearRefused" && call.args[0] === "workspace-1"),
+    true,
+    "discard notifies main to release the workspace refusal lock",
+  );
   second.unmount();
 });
 

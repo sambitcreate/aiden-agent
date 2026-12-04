@@ -6,6 +6,7 @@
 // re-checks it the way `chats:setDesignMode` does.
 
 import { resolveElementSource } from "../services/design-canvas/app-frames/element-source.js";
+import type { DesignRefusedWorkspaces } from "../services/design-canvas/refused-workspaces.js";
 import type { DesignAppFrameErrors } from "../services/design-canvas/app-frames/app-frame-errors.js";
 import { parseAppFrameErrorReport } from "../../renderer/shared/design-canvas/app-frame-errors.js";
 import { runningAppOrigin, runningBoardOrigin } from "../services/design-canvas/app-frames/running-app-origin.js";
@@ -553,6 +554,8 @@ export function registerDesignCanvasHandlers<Event>(deps: {
   whenSenderResets?(event: Event, key: string, reset: () => void): void;
   /** The window behind `event` (its `sender`), to know which chats a reset clears; null when unknown. */
   senderOf?(event: Event): object | null;
+  /** Main-process tracker of workspaces whose canvas save was refused in an active window. */
+  refusedWorkspaces?: Pick<DesignRefusedWorkspaces, "mark" | "clear" | "clearSender">;
   /**
    * 5b (S238): the DESIGN.md watcher, gated by `appFrames.enabled` (unless AIDEN_DESIGN_LIVE=0).
    * Left out, `designCanvas:stylesWatch` answers unavailable.
@@ -805,7 +808,11 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     return (await deps.views.kept(chat.id, designCanvasWorkspaceOf(chat))) ?? null;
   });
 
-  deps.handle("designCanvas:save", async (_event, chatId, doc, baseRevision, options) => {
+  const defaultRefusalSender = {};
+  const refusalSenderOf = (event: Event): object =>
+    deps.senderOf?.(event) ?? (event && typeof event === "object" ? (event as object) : defaultRefusalSender);
+
+  deps.handle("designCanvas:save", async (event, chatId, doc, baseRevision, options) => {
     if (
       typeof baseRevision !== "number" ||
       !Number.isSafeInteger(baseRevision) ||
@@ -817,10 +824,12 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     const chat = await requireChat(chatId);
     // One workspace for the whole save: the one this chat is in now.
     const workspaceId = designCanvasWorkspaceOf(chat);
+    const sender = refusalSenderOf(event);
     // The canvas the renderer is saving belongs to a workspace the chat has
     // since left: nothing is written, and the renderer drops those edits and
     // opens the canvas of the workspace the chat is in now.
     if (expected !== workspaceId) {
+      if (expected) deps.refusedWorkspaces?.clear(sender, expected);
       return { ok: false, reason: "moved", workspaceId } satisfies DesignCanvasSaveResult;
     }
     const { result } = await deps.store.save(chat.id, doc as DesignCanvas, baseRevision, {
@@ -838,8 +847,22 @@ export function registerDesignCanvasHandlers<Event>(deps: {
           }
         : {}),
     });
-    if (result.ok) deps.broadcast({ workspaceId, chatId: chat.id, revision: result.revision });
+    if (result.ok) {
+      deps.refusedWorkspaces?.clear(sender, workspaceId);
+      deps.broadcast({ workspaceId, chatId: chat.id, revision: result.revision });
+    } else if (result.reason === "invalid") {
+      deps.refusedWorkspaces?.mark(sender, workspaceId);
+      deps.whenSenderResets?.(event, "refused-workspaces", () => deps.refusedWorkspaces?.clearSender(sender));
+    }
     return result;
+  });
+
+  // Releases this window's refused-canvas workspace lock once the person discards or resolves it.
+  deps.handle("designCanvas:clearRefused", (event, workspaceId) => {
+    if (typeof workspaceId !== "string" || workspaceId.length === 0 || workspaceId.length > 200) {
+      throw new Error("Invalid workspace.");
+    }
+    deps.refusedWorkspaces?.clear(refusalSenderOf(event), workspaceId);
   });
 
   // The person's Send to canvas on a visual in the chat: puts that visual on

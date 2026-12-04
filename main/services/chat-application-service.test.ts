@@ -5,8 +5,10 @@ import { emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../../re
 import { DesignGrantRegistry } from "./design-canvas/grants.js";
 import { DesignModeConsent } from "./design-canvas/design-mode-tool.js";
 import type { ChatGenerationOwner } from "./chat-generation-owner.js";
-import { DesignCanvasStore } from "./design-canvas/store.js";
+import { DesignCanvasStore, DesignChatCanvases } from "./design-canvas/store.js";
 import { DesignCanvasViews } from "./design-canvas/views.js";
+import { createDesignRefusedWorkspaces } from "./design-canvas/refused-workspaces.js";
+import { registerDesignCanvasHandlers } from "../handlers/design-canvas.js";
 import { createDesignChatCleanup, recoverDeletedChatCanvas } from "./design-canvas/cleanup.js";
 import { captureAnalyticsEvents } from "./analytics/test-support.js";
 import type { Chat, Workspace } from "./types.js";
@@ -1370,4 +1372,173 @@ test("moving a chat between two project workspaces forgets the old canvas claim 
   await application.service.attachToWorkspace(chat.id, wsB.id);
   assert.equal(carried, 0);
   assert.deepEqual(forgotten, [[chat.id, wsA.id, "move"]]);
+});
+
+test("cross-window authority: Quick Chat cannot attach a No-workspace chat while the main window holds refused Design edits", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-refused-xwin-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const dirNoWs = path.join(root, "nows");
+  const dirProject = path.join(root, "project");
+  const canvasDir = path.join(root, "canvases");
+  await fs.mkdir(dirNoWs, { recursive: true });
+  await fs.mkdir(dirProject, { recursive: true });
+
+  const wsNoWs: Workspace = {
+    id: "nows-1",
+    name: "No workspace",
+    folderPath: dirNoWs,
+    permission: "ask",
+    noWorkspace: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const wsProject: Workspace = {
+    id: "ws-project",
+    name: "Project",
+    folderPath: dirProject,
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  let liveChat: Chat = {
+    id: "chat-nows",
+    workspaceId: wsNoWs.id,
+    title: "Quick draft",
+    providerId: "anthropic",
+    model: "claude-sonnet-4-5",
+    designMode: true,
+    messages: [{ id: "m1", role: "user", content: "hi", createdAt: 1 }],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  const refusedWorkspaces = createDesignRefusedWorkspaces();
+  const canvasStore = new DesignChatCanvases({
+    store: new DesignCanvasStore({ root: () => canvasDir }),
+    workspaceIdOf: async (id) => (id === liveChat.id ? (liveChat.workspaceId ?? null) : null),
+  });
+  const views = new DesignCanvasViews();
+  const handlers = new Map<string, (event: { sender: object }, ...args: unknown[]) => unknown>();
+  const senderResets = new Map<object, Map<string, () => void>>();
+  registerDesignCanvasHandlers<{ sender: object }>({
+    enabled: () => true,
+    handle: (channel, handler) => {
+      handlers.set(channel, handler);
+    },
+    store: canvasStore,
+    broadcast: () => undefined,
+    getChat: async (id) => (id === liveChat.id ? liveChat : null),
+    grants: new DesignGrantRegistry(),
+    views,
+    senderOf: (event) => event.sender,
+    whenSenderResets: (event, key, reset) => {
+      let map = senderResets.get(event.sender);
+      if (!map) {
+        map = new Map();
+        senderResets.set(event.sender, map);
+      }
+      map.set(key, reset);
+    },
+    refusedWorkspaces,
+    workspaceRoot: async () => dirNoWs,
+    windowFor: () => null,
+    watcher: { set: async () => undefined, clear: () => undefined, ownWrite: () => () => undefined },
+    pickFile: async () => null,
+    saveFile: async () => null,
+    renderFrame: async () => new Uint8Array(),
+    artifactPreview: async () => undefined,
+    exportArtifactSource: async () => ({ saved: false, canceled: true }),
+    artifactHtml: async () => undefined,
+    artifactTitle: async () => undefined,
+  });
+
+  const mainWindow = { id: "main-window" };
+  const quickChatWindow = { id: "quick-chat-window" };
+  const invoke = (sender: object, channel: string, ...args: unknown[]) => {
+    const handler = handlers.get(channel);
+    assert.ok(handler, `handler ${channel} registered`);
+    return handler({ sender }, ...args);
+  };
+
+  let carried = 0;
+  let removedOldWorkspace = 0;
+  const application = fixture({
+    chatStore: {
+      get: async (id: string) => (id === liveChat.id ? liveChat : null),
+      getMeta: async (id: string) =>
+        id === liveChat.id
+          ? { id: liveChat.id, workspaceId: liveChat.workspaceId, title: liveChat.title, createdAt: 1, updatedAt: 1 }
+          : null,
+      list: async () => [{ id: liveChat.id, workspaceId: liveChat.workspaceId, title: liveChat.title, createdAt: 1, updatedAt: 1 }],
+      attachChatToWorkspace: async (_id: string, targetWorkspaceId: string, assertAllowed?: (current: Chat) => Promise<void>) => {
+        await assertAllowed?.(liveChat);
+        liveChat = { ...liveChat, workspaceId: targetWorkspaceId };
+        return liveChat;
+      },
+    } as unknown as ChatApplicationDependencies["chatStore"],
+    configStore: {
+      getWorkspace: async (id: string) => (id === wsNoWs.id ? wsNoWs : id === wsProject.id ? wsProject : null),
+    } as ChatApplicationDependencies["configStore"],
+    designCanvasCarry: {
+      carry: async () => {
+        carried += 1;
+        return "carried";
+      },
+    },
+    hasRefusedDesignCanvas: (workspaceId) => refusedWorkspaces.has(workspaceId),
+    afterChatRemoved: async () => {
+      removedOldWorkspace += 1;
+    },
+  });
+
+  // Main window triggers save_refused on the No-workspace canvas.
+  const refused = (await invoke(mainWindow, "designCanvas:save", liveChat.id, { version: 999 }, 0, {
+    workspaceId: wsNoWs.id,
+  })) as { ok: boolean; reason?: string };
+  assert.equal(refused.ok, false);
+  assert.equal(refused.reason, "invalid");
+  assert.equal(refusedWorkspaces.has(wsNoWs.id), true);
+
+  // Quick Chat (separate window) attempts to attach the No-workspace chat to a project: main rejects it.
+  await assert.rejects(
+    application.service.attachToWorkspace(liveChat.id, wsProject.id),
+    /Resolve or discard the unsaved Design canvas error/u,
+  );
+  assert.equal(liveChat.workspaceId, wsNoWs.id, "chat remains in its No workspace");
+  assert.equal(carried, 0);
+  assert.equal(removedOldWorkspace, 0, "hidden No workspace is not torn down while refused edits exist");
+
+  // Quick Chat cannot clear the main window's refusal lock.
+  await invoke(quickChatWindow, "designCanvas:clearRefused", wsNoWs.id);
+  assert.equal(refusedWorkspaces.has(wsNoWs.id), true);
+  await assert.rejects(
+    application.service.attachToWorkspace(liveChat.id, wsProject.id),
+    /Resolve or discard the unsaved Design canvas error/u,
+  );
+
+  // Main window reload/reset automatically releases its refusal lock; a subsequent refusal clears on explicit discard.
+  for (const reset of senderResets.get(mainWindow)?.values() ?? []) reset();
+  assert.equal(refusedWorkspaces.has(wsNoWs.id), false);
+
+  // Refuse again, then verify a succeeding save clears it; refuse a third time, then clear via designCanvas:clearRefused.
+  await invoke(mainWindow, "designCanvas:save", liveChat.id, { version: 999 }, 0, { workspaceId: wsNoWs.id });
+  assert.equal(refusedWorkspaces.has(wsNoWs.id), true);
+  const validSave = (await invoke(mainWindow, "designCanvas:save", liveChat.id, emptyDesignCanvas(), 0, {
+    workspaceId: wsNoWs.id,
+  })) as { ok: boolean; revision?: number };
+  assert.equal(validSave.ok, true);
+  assert.equal(refusedWorkspaces.has(wsNoWs.id), false);
+
+  await invoke(mainWindow, "designCanvas:save", liveChat.id, { version: 999 }, validSave.revision ?? 1, {
+    workspaceId: wsNoWs.id,
+  });
+  assert.equal(refusedWorkspaces.has(wsNoWs.id), true);
+  await invoke(mainWindow, "designCanvas:clearRefused", wsNoWs.id);
+  assert.equal(refusedWorkspaces.has(wsNoWs.id), false);
+
+  // Once the main window cleared its refusal, Quick Chat's attach succeeds cleanly.
+  const attached = await application.service.attachToWorkspace(liveChat.id, wsProject.id);
+  assert.equal(attached.chat.workspaceId, wsProject.id);
+  assert.equal(carried, 1);
+  assert.equal(removedOldWorkspace, 1);
 });

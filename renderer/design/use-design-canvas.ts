@@ -46,7 +46,11 @@ import {
   undo,
   type CanvasHistory,
 } from "./canvas-history-core";
-import { registerRefusedDesignCanvas, resetRefusedDesignCanvasStoreForTests } from "./design-refused-store";
+import {
+  hasRefusedDesignCanvas,
+  registerRefusedDesignCanvas,
+  resetRefusedDesignCanvasStoreForTests,
+} from "./design-refused-store";
 
 export const DESIGN_CANVAS_SAVE_DELAY_MS = 800;
 /** How long a closed canvas waits before each further try at edits it could not save. */
@@ -1319,6 +1323,15 @@ function createCanvasSync(
   let unsubscribed = false;
   let unsubscribe = () => {};
 
+  const clearRefusalEntry = () => {
+    if (!unregisterRefused) return;
+    unregisterRefused();
+    unregisterRefused = null;
+    if (!hasRefusedDesignCanvas(workspaceId)) {
+      void designCanvasApi.clearRefusedDesignCanvas(workspaceId).catch(() => undefined);
+    }
+  };
+
   const runEffect = (effect: DesignCanvasSyncEffect) => {
     switch (effect.type) {
       case "schedule_timer":
@@ -1345,8 +1358,7 @@ function createCanvasSync(
       case "finish":
         clearScheduledTimer();
         unregisterFlush();
-        unregisterRefused?.();
-        unregisterRefused = null;
+        clearRefusalEntry();
         guardStates.delete(guardKey);
         publishDesignGuard();
         break;
@@ -1363,8 +1375,7 @@ function createCanvasSync(
     }
     clearScheduledTimer();
     unregisterFlush();
-    unregisterRefused?.();
-    unregisterRefused = null;
+    clearRefusalEntry();
     guardStates.delete(guardKey);
     publishDesignGuard();
     state = { ...state, lifecycle: "disposed" };
@@ -1382,8 +1393,7 @@ function createCanvasSync(
         unregisterRefused = registerRefusedDesignCanvas(workspaceId, guardKey, releaseClosedRefusal);
       }
     } else if (unregisterRefused) {
-      unregisterRefused();
-      unregisterRefused = null;
+      clearRefusalEntry();
     }
   };
 
