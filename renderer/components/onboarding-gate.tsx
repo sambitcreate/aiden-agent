@@ -30,7 +30,12 @@ export function OnboardingGate({ onOpenBotChat }: { onOpenBotChat?(botId: string
     let cancelled = false;
     appApi.getOnboardingState(!shouldShowOnboarding()).then(
       (snapshot) => {
-        if (!cancelled) setInitiallyOpen(shouldOpenOnboarding(snapshot.outcome));
+        if (cancelled) return;
+        const open = shouldOpenOnboarding(snapshot.outcome);
+        // A finished setup answers a navigation that waited on the shell now,
+        // not after the flow's chunk loads and rechecks.
+        if (!open) settleOnboardingCheck(false);
+        setInitiallyOpen(open);
       },
       // The flow reports a failed check itself, behind its own shell.
       () => {

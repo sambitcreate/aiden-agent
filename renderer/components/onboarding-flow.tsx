@@ -747,6 +747,7 @@ export function OnboardingFlow({
   // checked so a stale legacy renderer marker cannot expose a bypass window
   // (the gate has already checked when it passes initiallyOpen=false).
   const [open, setOpen] = React.useState(initiallyOpen);
+  const startsClosedRef = React.useRef(!initiallyOpen);
   const [stateReady, setStateReady] = React.useState(false);
   const [onboardingLoadError, setOnboardingLoadError] = React.useState<string | null>(null);
   const [index, setIndex] = React.useState(0);
@@ -1067,7 +1068,12 @@ export function OnboardingFlow({
     async (reopen = false) => {
       const generation = loadGenerationRef.current + 1;
       loadGenerationRef.current = generation;
-      markOnboardingCheckPending();
+      // After the gate found setup finished, this first read runs behind an
+      // open workbench: it leaves the settled check alone and blocks again
+      // only if main now says setup needs to open.
+      if (reopen) startsClosedRef.current = false;
+      const background = startsClosedRef.current;
+      if (!background) markOnboardingCheckPending();
       setStateReady(false);
       setOnboardingLoadError(null);
       setUsageShownEnabled(false);
@@ -1096,7 +1102,7 @@ export function OnboardingFlow({
         setIndex(Math.min(reached, steps.length - 1));
         const nextOpen = shouldOpenOnboarding(snapshot.outcome);
         setOpen(nextOpen);
-        settleOnboardingCheck(nextOpen);
+        if (!background || nextOpen) settleOnboardingCheck(nextOpen);
         setUsageNoticeEligible(!reopen && !nextOpen);
         if (snapshot.profileReady && !profileInitializedRef.current) {
           const current = await profileApi.get();
@@ -1114,6 +1120,8 @@ export function OnboardingFlow({
         if (reopen) clearLegacyOnboardingCompletion();
       } catch (error) {
         if (loadGenerationRef.current !== generation) return;
+        // The gate already read a finished setup; a failed reread changes nothing.
+        if (background) return;
         setOnboardingLoadError(
           error instanceof Error ? error.message : "Aiden couldn't load onboarding progress.",
         );

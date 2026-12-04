@@ -15,7 +15,11 @@ import {
   OnboardingOpenAiLogin,
   starterWorkspaceApprovalPatch,
 } from "./onboarding-flow.js";
-import { OnboardingGate } from "./onboarding-gate.js";
+import {
+  markOnboardingCheckPending,
+  OnboardingGate,
+  waitForOnboardingActiveCheck,
+} from "./onboarding-gate.js";
 import { hasOpenLayer } from "../lib/layer-stack.js";
 import {
   discoveredDefaultModel,
@@ -1212,6 +1216,41 @@ test("the gate opens the workbench as soon as main says setup is finished, witho
   assert.equal(reads, 2, "the flow mounted and rechecked");
   assert.equal(document.querySelector("[data-onboarding-active='true']"), null);
   assert.equal(hasOpenLayer(), false);
+});
+
+test("a navigation that waits on the gate's shell goes ahead once main says setup is finished, even if the flow's recheck never answers", async () => {
+  // A fresh window: nothing has checked onboarding yet.
+  markOnboardingCheckPending();
+  let reads = 0;
+  renderGate(
+    {
+      "app:getOnboardingState": () => {
+        reads += 1;
+        if (reads > 1) return new Promise(() => undefined);
+        return makeSnapshot({
+          outcome: "completed",
+          lastSatisfiedStep: "provider",
+          profileReady: true,
+          providerReady: true,
+          selectedProviderId: "anthropic",
+        });
+      },
+    },
+    { gate: true },
+  );
+  // As root-view's app:navigate does while the checking shell is up. The
+  // timeout's fallback would answer with the stale default (blocked).
+  assert.ok(document.querySelector("[data-onboarding-checking='true']"));
+  const waited = waitForOnboardingActiveCheck(2000);
+
+  await flush();
+  await flush();
+  await flush();
+
+  assert.equal(await waited, false);
+  assert.equal(reads, 2, "the flow mounted and its recheck is still out");
+  // The pending recheck didn't put the check back: a later navigation isn't held either.
+  assert.equal(await waitForOnboardingActiveCheck(50), false);
 });
 
 test("the gate keeps setup blocking when main says it is unfinished, then shows the flow", async () => {
