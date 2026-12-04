@@ -413,6 +413,30 @@ test("Swift package manifests are statically inventoried and fail closed on unwi
     /Swift package targets never run in CI: \["native\/apple-foundation-models:AidenFoundationModelsHelper","native\/cua-s1-forms:AidenCuaS1FormsHelper"\]/u,
   );
 
+  // A shared Swift helper build only counts when executable code calls it:
+  // a commented-out or quoted buildSwiftHelperApp( must not keep targets covered.
+  const inertHelperSource = (folder, product) =>
+    [
+      `const packagePath = path.join(projectRoot, "native", "${folder}");`,
+      `const product = "${product}";`,
+      "// buildSwiftHelperApp({ projectRoot, packagePath, product });",
+      'const note = "buildSwiftHelperApp(";',
+      "/* buildSwiftHelperApp( */",
+    ].join("\n");
+  assert.throws(
+    () =>
+      validateRegistry({
+        helperScriptSources: {
+          "scripts/build-foundation-models-helper.mjs": inertHelperSource(
+            "apple-foundation-models",
+            "AidenFoundationModelsHelper",
+          ),
+          "scripts/build-cua-s1-forms-helper.mjs": inertHelperSource("cua-s1-forms", "AidenCuaS1FormsHelper"),
+        },
+      }),
+    /Swift package targets never run in CI: \["native\/apple-foundation-models:AidenFoundationModelsHelper","native\/cua-s1-forms:AidenCuaS1FormsHelper"\]/u,
+  );
+
   // Dropping test:form-fill:native from workflows orphans AidenCuaS1FormsCore and AidenCuaS1FormsCoreTests? Note AidenCuaS1FormsHelper depends on AidenCuaS1FormsCore, so AidenCuaS1FormsCoreTests is orphaned.
   const withoutFormFillRegistry = structuredClone(readRegistry());
   withoutFormFillRegistry.workflowScripts = withoutFormFillRegistry.workflowScripts.filter(

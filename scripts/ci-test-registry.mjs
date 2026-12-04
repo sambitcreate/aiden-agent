@@ -1847,6 +1847,46 @@ function collectWorkflowScriptCoverage(
   };
 }
 
+/**
+ * Blanks out JavaScript comments and string/template literal contents so a
+ * token found in the result is executable code, not prose or data.
+ */
+function stripJavaScriptCommentsAndStrings(source) {
+  let output = "";
+  let index = 0;
+  while (index < source.length) {
+    const character = source[index];
+    const next = source[index + 1];
+    if (character === "/" && next === "/") {
+      while (index < source.length && source[index] !== "\n") index += 1;
+      continue;
+    }
+    if (character === "/" && next === "*") {
+      const end = source.indexOf("*/", index + 2);
+      index = end === -1 ? source.length : end + 2;
+      output += " ";
+      continue;
+    }
+    if (character === '"' || character === "'" || character === "`") {
+      index += 1;
+      while (index < source.length && source[index] !== character) {
+        if (source[index] === "\\") index += 1;
+        index += 1;
+      }
+      index += 1;
+      output += `${character}${character}`;
+      continue;
+    }
+    output += character;
+    index += 1;
+  }
+  return output;
+}
+
+function invokesSharedSwiftHelperBuild(scriptSource) {
+  return /(?:^|[^\w$.])buildSwiftHelperApp\s*\(/u.test(stripJavaScriptCommentsAndStrings(scriptSource));
+}
+
 function parseSwiftHelperBuildScript(scriptSource, scriptPath) {
   const packageJoin = scriptSource.match(/packagePath\s*=\s*path\.join\(\s*projectRoot\s*,\s*["']native["']\s*,\s*["']([^"']+)["']\s*\)/u);
   const directPackage = scriptSource.match(/--package-path["']?\s*,\s*["']([^"']+)["']/u);
@@ -1947,7 +1987,7 @@ function validateSwiftPackages({
           typeof helperSource === "string" &&
           (helperSource.includes('"swift"') ||
             helperSource.includes("'swift'") ||
-            helperSource.includes("buildSwiftHelperApp("))
+            invokesSharedSwiftHelperBuild(helperSource))
         ) {
           const parsed = parseSwiftHelperBuildScript(helperSource, helperRelPath);
           if (parsed.product) recordBuiltProduct(parsed.packagePath, parsed.product);
