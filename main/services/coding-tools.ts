@@ -23,6 +23,7 @@ import {
   constants as fsConstants,
   realpathSync,
   statSync,
+  type BigIntStats,
   type Dir,
   type Dirent,
   type Stats,
@@ -334,6 +335,7 @@ interface WorkspaceRootGuard {
   canonical: string | null;
   identity: Stats | null;
   exactIdentity: PinnedWorkspaceRootIdentity | null;
+  birthtime: string | null;
   assertReadPath?: CodingToolOptions["assertReadPath"];
   testObserver?: {
     beforeDirectoryOpen?(directoryPath: string): void | Promise<void>;
@@ -351,6 +353,9 @@ export interface PinnedWorkspaceRootIdentity {
   /** Decimal strings preserve the platform's full stat width. */
   readonly device: string;
   readonly inode: string;
+  /** Optional canonical path and creation time from an incarnation capture. */
+  readonly canonical?: string;
+  readonly birthtime?: string;
 }
 
 function createParentWorkspaceRoot(
@@ -362,6 +367,7 @@ function createParentWorkspaceRoot(
     canonical: null,
     identity: null,
     exactIdentity: null,
+    birthtime: null,
     testObserver,
   };
 }
@@ -379,16 +385,19 @@ function pinWorkspaceRoot(
     device: exactStat.dev.toString(),
     inode: exactStat.ino.toString(),
   };
+  const birthtime = exactStat.birthtimeNs.toString();
   if (!identity.isDirectory()) throw new Error("The workspace root is not a directory.");
   if (expectedIdentity) {
     if (
       exactIdentity.device !== expectedIdentity.device ||
-      exactIdentity.inode !== expectedIdentity.inode
+      exactIdentity.inode !== expectedIdentity.inode ||
+      (expectedIdentity.canonical !== undefined && canonical !== expectedIdentity.canonical) ||
+      (expectedIdentity.birthtime !== undefined && birthtime !== expectedIdentity.birthtime)
     ) {
       throw new Error("The authorized workspace root changed before this generation started.");
     }
   }
-  return { lexical, canonical, identity, exactIdentity, testObserver };
+  return { lexical, canonical, identity, exactIdentity, birthtime, testObserver };
 }
 
 async function verifyWorkspaceRoot(
@@ -397,11 +406,11 @@ async function verifyWorkspaceRoot(
 ): Promise<string> {
   throwIfAborted(signal, "Filesystem operation cancelled.");
   let canonical: string;
-  let identity: Stats;
+  let identity: BigIntStats;
   try {
     const results = await Promise.allSettled([
       fs.realpath(workspace.lexical),
-      fs.stat(workspace.lexical),
+      fs.stat(workspace.lexical, { bigint: true }),
     ]);
     if (results[0].status === "rejected") throw results[0].reason;
     if (results[1].status === "rejected") throw results[1].reason;
@@ -411,7 +420,7 @@ async function verifyWorkspaceRoot(
     throw new Error("The authorized workspace root changed during this generation.");
   }
   throwIfAborted(signal, "Filesystem operation cancelled.");
-  if (workspace.canonical === null || workspace.identity === null) {
+  if (workspace.canonical === null || workspace.exactIdentity === null) {
     if (!identity.isDirectory()) {
       throw new Error("The workspace root is not a directory.");
     }
@@ -420,7 +429,9 @@ async function verifyWorkspaceRoot(
   if (
     canonical !== workspace.canonical ||
     !identity.isDirectory() ||
-    !sameFile(identity, workspace.identity)
+    identity.dev.toString() !== workspace.exactIdentity.device ||
+    identity.ino.toString() !== workspace.exactIdentity.inode ||
+    (workspace.birthtime !== null && identity.birthtimeNs.toString() !== workspace.birthtime)
   ) {
     throw new Error("The authorized workspace root changed during this generation.");
   }

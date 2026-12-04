@@ -300,6 +300,9 @@ A failed-job rerun downloads the original `changes` job's selection artifact,
 not a name built from the rerun attempt.
 
 Use `node scripts/run-ci-tests.mjs --list` or `--dry-run` to inspect assignments.
+Set `AIDEN_CI_TEST_SELECTION` to the downloaded selection file to reproduce
+the PR's filtered lane locally. The runner reads this variable at its CLI
+entry point so tests can build independent plans in the same environment.
 Use `--lane core-git`, `--lane runtime-subagents`, `--lane renderer-other`, or
 `--lane macos` to reproduce a lane, and `--summary` to report timings. The `macos`
 lane needs a Mac. Existing focused npm commands remain available. Browser-dependent

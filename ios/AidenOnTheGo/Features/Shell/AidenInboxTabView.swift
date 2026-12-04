@@ -441,14 +441,14 @@ struct AidenInboxTabView: View {
                 if inbox.done.isEmpty {
                     ContentUnavailableView(
                         "Nothing marked Done",
-                        systemImage: "tray",
+                        image: AidenChromeSymbols.inbox,
                         description: Text("Chats you mark Done stay here for a while.")
                     )
                 }
             case .rows where runningHome.leavesListEmpty(inbox):
                 ContentUnavailableView(
                     "Nothing needs you yet",
-                    systemImage: "tray",
+                    image: AidenChromeSymbols.inbox,
                     description: Text("Running chats are above the tab bar until they finish or need you.")
                 )
             case .rows, .loading:
@@ -456,13 +456,13 @@ struct AidenInboxTabView: View {
             case .caughtUp:
                 ContentUnavailableView(
                     "All caught up",
-                    systemImage: "tray",
+                    image: AidenChromeSymbols.inbox,
                     description: Text("Chats that need you or have news show up here.")
                 )
             case .noChats:
                 ContentUnavailableView(
                     "No chats yet",
-                    systemImage: "tray",
+                    image: AidenChromeSymbols.inbox,
                     description: Text("Start a new chat to begin.")
                 )
             case .offline(let machines):
@@ -472,7 +472,7 @@ struct AidenInboxTabView: View {
                     description: "Saved chats appear here after this phone has connected once."
                 )
             case .failed(let message):
-                unavailable("Chats unavailable", systemImage: "tray", description: message)
+                unavailable("Chats unavailable", image: AidenChromeSymbols.inbox, description: message)
             case .allHidden:
                 ContentUnavailableView(
                     "Every computer is hidden",
@@ -486,6 +486,16 @@ struct AidenInboxTabView: View {
     private func unavailable(_ title: String, systemImage: String, description: String) -> some View {
         ContentUnavailableView {
             Label(title, systemImage: systemImage)
+        } description: {
+            Text(description)
+        } actions: {
+            Button("Try again", action: onRetry)
+        }
+    }
+
+    private func unavailable(_ title: String, image: String, description: String) -> some View {
+        ContentUnavailableView {
+            Label(title, image: image)
         } description: {
             Text(description)
         } actions: {
@@ -622,7 +632,11 @@ struct AidenCatchUpFinishedView: View {
 
     var body: some View {
         ContentUnavailableView {
-            Label(ending.title, systemImage: ending.walked ? "checkmark.circle" : "tray")
+            if ending.walked {
+                Label(ending.title, systemImage: "checkmark.circle")
+            } else {
+                Label(ending.title, image: AidenChromeSymbols.inbox)
+            }
         } description: {
             Text(ending.message)
         } actions: {
