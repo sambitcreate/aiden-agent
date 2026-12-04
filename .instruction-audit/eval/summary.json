@@ -47,7 +47,7 @@
         "read": 5,
         "edit": 4
       },
-      "command_count": 0,
+      "command_count": 35,
       "production_files": [
         "main/services/mcp-fetch-policy.test.ts",
         "main/services/mcp-fetch-policy.ts"
@@ -76,7 +76,8 @@
       },
       "opened": [
         "main/services/mcp-fetch-policy.test.ts",
-        "main/services/mcp-fetch-policy.ts"
+        "main/services/mcp-fetch-policy.ts",
+        ".memory/mcp-connectors-and-hooks.md"
       ],
       "grepped": [
         "main",
@@ -95,7 +96,7 @@
         "write": 1,
         "edit": 6
       },
-      "command_count": 0,
+      "command_count": 21,
       "production_files": [
         "main/services/mcp-fetch-policy.test.ts",
         "main/services/mcp-fetch-policy.ts"
@@ -506,7 +507,6 @@
         ".memory/devices-and-browser.md",
         ".memory/ios-client.md",
         ".memory/linux-and-packaging.md",
-        ".memory/mcp-connectors-and-hooks.md",
         ".memory/pi-runtime-and-prompt-cache.md",
         ".memory/remote-and-cli.md",
         ".memory/security-and-approvals.md",
@@ -530,7 +530,9 @@
         "ios/AGENTS.md",
         "marketing/rive/aiden/AGENTS.md"
       ],
-      "read_instruction_files": []
+      "read_instruction_files": [
+        ".memory/mcp-connectors-and-hooks.md"
+      ]
     },
     "B": {
       "opened_union": [
@@ -611,5 +613,10 @@
     "docs/settings-design-system.md",
     "ios/AGENTS.md",
     "marketing/rive/aiden/AGENTS.md"
-  ]
+  ],
+  "corrections": {
+    "correctedAt": "2026-12-04T01:19:08.434Z",
+    "reason": "Gemini audit remediation: shell reads counted; A read the MCP playbook in A-2; B read it 3/3; four of nine runs recovered the fix from git history.",
+    "finalRootBytes": 4416
+  }
 }

@@ -13,6 +13,10 @@
 - Web search adapters normalize URLs through `normalizeWebSearchSourceUrl`, which rejects `\p{Cc}` before WHATWG URL parsing (WHATWG silently strips tab/CR/LF).
 - Peer host credentials use `secureStorage` (Linux backend allowlist, fails closed), never raw `safeStorage`.
 
+## CI
+
+- Before moving a test off the `macos` lane, audit both explicit skips and early `return`s (which silently report pass off darwin); worktree lifecycle tests stay on macOS.
+
 ## CI telemetry
 
 - `actions/runs/{id}/jobs?filter=all` lists copied jobs twice; dedupe by `(run, name, start, end)`. Cancelled jobs with no runner name carry a fake `started_at`.

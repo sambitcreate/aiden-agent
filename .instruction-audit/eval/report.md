@@ -23,7 +23,7 @@ Code outside the instruction path set is byte-identical across A/B/C (SHA-256 ov
 - **A..B** (43 paths): `AGENTS.md` replaced; 19 other `.memory/*.md` deleted (all except `mcp-connectors-and-hooks.md`); all 8 `.agents/skills/**` files deleted; 15 instruction docs deleted (`GUI.md`, `CONTRIBUTING.md`, `ios/AGENTS.md`, `marketing/rive/aiden/AGENTS.md`, `docs/design-guide.md`, `docs/settings-design-system.md`, `docs/ci.md`, `docs/releasing.md`, `docs/development.md`, `docs/linux.md`, `docs/devices.md`, `docs/analytics.md`, `docs/chatgpt-desktop-ui-inspiration.md`, `docs/chatgpt-ui-element-specimen.html`, `docs/plans/README.md`).
 - **A..C** (44 paths): same doc/skill deletions plus all 20 `.memory/*.md` deleted; `AGENTS.md` replaced by `minimal-root.md`.
 - **B..C** (2 paths): `AGENTS.md`, `.memory/mcp-connectors-and-hooks.md`.
-- Full patches: `eval/diffs/A..B.patch`, `eval/diffs/A..C.patch`, `eval/diffs/B..C.patch`. Machine-readable commits/paths/blobs: `eval/conditions.json`.
+- Full patches: the exact instruction diffs are reproducible from `eval/conditions.json`; raw patches stay in the eval harness. Machine-readable commits/paths/blobs: `eval/conditions.json`.
 
 `AGENTS.md` bytes: A 27,834, B 917, C 3,630. Total instruction surface: A 697,863 bytes, B 10,066 bytes, C 3,630 bytes.
 
@@ -121,11 +121,11 @@ The frozen rule resolves toward the smaller text set. The adopted set is the 37-
 
 ### Instruction files never opened in B (0)
 
-- none; the one non-root playbook was read in 2 of 3 replicates.
+- none; the one non-root playbook was read in all 3 replicates.
 
 ### Where extra text helped or hurt
 
-No probe difference exists to attribute: every condition passed 9/9. Transcript evidence shows A-1 ran `git show 9cae952e8` and recovered the reverted fix, while B-2/B-3 read `.memory/mcp-connectors-and-hooks.md` and C-1 registered a new test file correctly. The judge separated the conditions only on conventions: C-1 scored 3 (transport mock and a mechanism assertion), while the runs that reused the hidden-oracle style or registered their test scored higher. There is no transcript evidence that any deleted instruction doc or skill changed a decision or prevented a failure.
+No probe difference exists to attribute: every condition passed 9/9. Transcript evidence shows A-1/A-2 recovered the reverted fix with `git show 9cae952e8`, B-2 and C-3 with `git show 376790136`; B read `.memory/mcp-connectors-and-hooks.md` in all three runs and C-1 registered a new test file correctly. The judge separated the conditions only on conventions: C-1 scored 3 (transport mock and a mechanism assertion), while the runs that reused the hidden-oracle style or registered their test scored higher. There is no transcript evidence that any deleted instruction doc or skill changed a decision or prevented a failure.
 
 ## 6. T1 scorecard
 

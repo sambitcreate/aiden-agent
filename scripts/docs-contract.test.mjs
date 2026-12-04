@@ -144,6 +144,8 @@ function assertSubjectsDocumented(workflow, doc, subjects, { requireBlock = true
   }
 }
 
+// The workflows currently publish 13 subject-path globs; the release contract's
+// 16-deliverable count is enforced by scripts/check-ci-policy.test.mjs.
 test("every attested workflow deliverable has a verification command in the owning docs", () => {
   const releaseSubjects = yamlBlockItems(read(".github/workflows/release.yml"), "subject-path");
   const serverSubjects = yamlBlockItems(read(".github/workflows/server-bundle.yml"), "subject-path");

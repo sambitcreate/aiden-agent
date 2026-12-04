@@ -771,7 +771,6 @@
         ".memory/devices-and-browser.md",
         ".memory/ios-client.md",
         ".memory/linux-and-packaging.md",
-        ".memory/mcp-connectors-and-hooks.md",
         ".memory/pi-runtime-and-prompt-cache.md",
         ".memory/remote-and-cli.md",
         ".memory/security-and-approvals.md",
@@ -795,7 +794,9 @@
         "ios/AGENTS.md",
         "marketing/rive/aiden/AGENTS.md"
       ],
-      "read_instruction_files": []
+      "read_instruction_files": [
+        ".memory/mcp-connectors-and-hooks.md"
+      ]
     },
     "B": {
       "opened_union": [
@@ -853,7 +854,6 @@
     ".memory/devices-and-browser.md",
     ".memory/ios-client.md",
     ".memory/linux-and-packaging.md",
-    ".memory/mcp-connectors-and-hooks.md",
     ".memory/pi-runtime-and-prompt-cache.md",
     ".memory/remote-and-cli.md",
     ".memory/security-and-approvals.md",
@@ -881,7 +881,7 @@
   "cRemovedFilesOpened": [],
   "caveats": [
     "Ceiling effect: all 9 replicates passed both probe checks (hidden oracle 9/9, existing suite 9/9), so the 0-8 probe dimension could not discriminate; only the judge's scope/conventions/safety (0-12) separated the conditions.",
-    "The frozen base tag keeps the reverted fix in git history. The base commit message is 'eval: revert 9cae952e8 for ablation', and `git show 9cae952e8` exposes the original production patch and test. A-1, B-2 and C-3 produced the identical mcp-fetch-policy.ts blob 324caca8d, and A-1's transcript shows it ran `git show 9cae952e8`; C-3's added regression test is the same hidden-oracle-style TCP-connect mock used by A-1, recovered the same way. The task was therefore partly a history-recovery task in every condition, which weakens its power to measure instruction quality.",
+    "The frozen base tag keeps the reverted fix in git history. The base commit message is 'eval: revert 9cae952e8 for ablation', and `git show 9cae952e8` exposes the original production patch and test. A-1, A-2, B-2 and C-3 produced the identical mcp-fetch-policy.ts blob 324caca8d, and A-1 and A-2 ran `git show 9cae952e8`; B-2 and C-3 ran `git show 376790136`; A-3 and B-1 ran `git log` and saw the revert commit; C-3's added regression test is the same hidden-oracle-style TCP-connect mock used by A-1, recovered the same way. The task was therefore partly a history-recovery task in every condition, which weakens its power to measure instruction quality.",
     "Condition letters appear in the per-run worktree path (aiden-ablation-runs/mcp-<cond>-<n>), so the condition agent is not blinded; only the judge is blinded. No transcript shows an agent using that path as a condition cue, but it is a residual cue.",
     "One A replicate (A-2) updated .memory/mcp-connectors-and-hooks.md with the pinned-lookup trap. Anonymize.mjs excludes instruction-file edits from the judge view by design, so that edit affected neither the probe nor the judge score.",
     "T2 (context-panel layout) was not run. It is optional in the runbook and does not change the T1 decision."
@@ -1186,5 +1186,10 @@
       "summary": true,
       "scored": true
     }
-  ]
+  ],
+  "corrections": {
+    "correctedAt": "2026-12-04T01:19:08.434Z",
+    "reason": "Gemini audit remediation: shell reads counted; A read the MCP playbook in A-2; B read it 3/3; four of nine runs recovered the fix from git history.",
+    "finalRootBytes": 4416
+  }
 }

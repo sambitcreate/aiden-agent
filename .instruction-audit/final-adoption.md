@@ -2,7 +2,7 @@
 
 The frozen rule selected C (minimal root) because all three medians were 20 and
 B − C = A − C = 0 < 2.0. The eval was ceilinged: all 9 runs passed both probes,
-A opened 0 of 43 non-root instruction files, and the fix was recoverable from the
+A opened 1 of 43 non-root instruction files, and the fix was recoverable from the
 reverted commit in git history in every condition.
 
 ## What was adopted
