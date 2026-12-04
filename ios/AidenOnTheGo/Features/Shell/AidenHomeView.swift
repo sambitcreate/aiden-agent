@@ -13,12 +13,30 @@ enum AidenHomeFeedRefresh {
         force: Bool = false
     ) async -> [String: AidenBotRoutineFeedReader.Outcome] {
         let reader = reader ?? .shared
+        let snapshotCache = coordinator.readSnapshotCache
+        // Hydrate saved routine digest rows even for machines still connecting,
+        // so cold launch renders "From your Bots" without a loading skeleton.
+        for connection in coordinator.hosts.ordered
+        where !connection.isRevoked && !hiddenMachines.contains(connection.instanceId) {
+            let instanceId = connection.instanceId
+            let grants = AidenBotRoutineNotifier.audienceGrants(
+                installation: coordinator.botInstallation(on: instanceId),
+                server: coordinator.botServer(on: instanceId)
+            )
+            await reader.hydrateFromDisk(
+                instanceId: instanceId,
+                deviceId: connection.installation.deviceId,
+                grants: grants,
+                cache: snapshotCache
+            )
+        }
         var outcomes: [String: AidenBotRoutineFeedReader.Outcome] = [:]
         await withTaskGroup(of: (String, AidenBotRoutineFeedReader.Outcome).self) { group in
             for connection in coordinator.hosts.ordered
             where !connection.isRevoked && connection.connectionState == .connected
                 && !hiddenMachines.contains(connection.instanceId) {
                 let instanceId = connection.instanceId
+                let deviceId = connection.installation.deviceId
                 guard AidenBotHostFeature.isAdvertised(
                           AidenBotHostFeature.proactive,
                           by: coordinator.knownServerFeatures(of: instanceId)
@@ -34,7 +52,12 @@ enum AidenHomeFeedRefresh {
                 )
                 group.addTask { @MainActor in
                     let outcome = await reader.refreshIfStale(
-                        instanceId: instanceId, transport: client, grants: grants, force: force
+                        instanceId: instanceId,
+                        deviceId: deviceId,
+                        cache: snapshotCache,
+                        transport: client,
+                        grants: grants,
+                        force: force
                     ) {
                         coordinator.isLive(context) && coordinator.botConnectionState(on: instanceId) == .connected
                     }

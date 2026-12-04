@@ -101,8 +101,10 @@ import type { ChatStartedByV1 } from "../../renderer/shared/chat-started-by.js";
 import type { BotStore } from "./bot-store-core.js";
 import type { BotMutationGate } from "./bot-mutation-gate.js";
 import {
+  AIDEN_REMOTE_CONTRACT_REVISION,
   AIDEN_REMOTE_MAX_CHAT_MESSAGES,
   AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES,
+  AIDEN_REMOTE_PROTOCOL_VERSION,
   AIDEN_REMOTE_CHAT_SUMMARY_DEFAULT_LIMIT,
   AIDEN_REMOTE_CHAT_SUMMARY_MAX_CURSOR_LENGTH,
   AIDEN_REMOTE_CHAT_SUMMARY_MAX_LIMIT,
@@ -740,7 +742,10 @@ function projectChatModelSelection(
   };
 }
 
-function chatRevision(chat: Chat): string {
+function chatRevision(
+  chat: Chat,
+  visibleMessages?: readonly (ChatMessage & { role: "user" | "assistant" })[],
+): string {
   const hasModelSelection = Boolean(chat.providerId && chat.model);
   const forkedFrom = projectForkLineage(chat, true);
   const visible = {
@@ -755,29 +760,75 @@ function chatRevision(chat: Chat): string {
     ...(projectChatModelSelection(chat).thinkingLevel ? { thinkingLevel: chat.thinkingLevel } : {}),
     createdAt: chat.createdAt,
     updatedAt: chat.updatedAt,
-    messages: chat.messages
-      .filter((message) => message.role === "user" || message.role === "assistant")
-      .map((message) => {
-        const attachments = projectMessageAttachments(message);
-        return {
-          id: message.id,
-          role: message.role,
-          content: remoteMessageText(message),
-          reasoning: !chat.botId && message.role === "assistant" && message.reasoning && message.reasoning.length <= 100_000
-            ? message.reasoning : null,
-          createdAt: message.createdAt,
-          attachments,
-          htmlArtifacts: (message.htmlArtifacts ?? []).map((artifact) => ({
-            id: artifact.mediaId,
-            title: artifact.title,
-          })),
-          visuals: projectMessageVisuals(message, attachments),
-          outcome: projectMessageOutcome(message) ?? null,
-          timeline: projectMessageTimeline(message) ?? null,
-        };
-      }),
+    messages: (visibleMessages ?? visibleChatMessages(chat)).map((message) => {
+      const attachments = projectMessageAttachments(message);
+      return {
+        id: message.id,
+        role: message.role,
+        content: remoteMessageText(message),
+        reasoning: !chat.botId && message.role === "assistant" && message.reasoning && message.reasoning.length <= 100_000
+          ? message.reasoning : null,
+        createdAt: message.createdAt,
+        attachments,
+        htmlArtifacts: (message.htmlArtifacts ?? []).map((artifact) => ({
+          id: artifact.mediaId,
+          title: artifact.title,
+        })),
+        visuals: projectMessageVisuals(message, attachments),
+        outcome: projectMessageOutcome(message) ?? null,
+        timeline: projectMessageTimeline(message) ?? null,
+      };
+    }),
   };
   return `rev_${createHash("sha256").update(JSON.stringify(visible)).digest("base64url")}`;
+}
+
+/** Bump when the projected chat or window wire shape changes without a contract revision bump. */
+const CHAT_READ_PROJECTION_SCHEMA = "chat:v2";
+
+/**
+ * Deterministic weak ETag computed from the chat's revision, wire/schema
+ * versions, and projection inputs *before* projecting messages or calling
+ * `JSON.stringify` on a multi-megabyte payload.
+ */
+function chatReadEtag(
+  chat: Chat,
+  revision: string,
+  options: { titlePending: boolean; before?: string; limit?: number; appControls: boolean },
+): string {
+  const panels = chat.messages.some((m) => m.appPanels !== undefined)
+    ? createHash("sha256")
+        .update(JSON.stringify(chat.messages.map((m) => m.appPanels ?? null)))
+        .digest("base64url")
+    : "0";
+  const composite = [
+    CHAT_READ_PROJECTION_SCHEMA,
+    `p${AIDEN_REMOTE_PROTOCOL_VERSION}`,
+    `r${AIDEN_REMOTE_CONTRACT_REVISION}`,
+    revision,
+    options.titlePending ? "1" : "0",
+    options.before ?? "",
+    options.limit ?? "all",
+    options.appControls ? "1" : "0",
+    panels,
+  ].join(":");
+  return `W/"${createHash("sha256").update(composite).digest("base64url")}"`;
+}
+
+export type AidenRemoteConditionalRead<T> =
+  | { etag: string; notModified: true }
+  | { etag: string; notModified: false; value: T };
+
+/** Weak comparison (RFC 9110 §13.1.2) of `If-None-Match` against the response ETag. */
+export function ifNoneMatchSatisfied(header: string | string[] | undefined, etag: string): boolean {
+  if (!header) return false;
+  const opaque = etag.replace(/^W\//u, "");
+  const raw = Array.isArray(header) ? header.join(",") : header;
+  return raw
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .some((member) => member === "*" || member.replace(/^W\//u, "") === opaque);
 }
 
 /** Newest first, then by id, exactly as `/chat-summaries` orders them. */
@@ -900,6 +951,25 @@ function visibleChatMessages(chat: Chat): (ChatMessage & { role: "user" | "assis
   );
 }
 
+function resolveMessagesWindowCursor(
+  chat: Chat,
+  before: string | undefined,
+): { visible: (ChatMessage & { role: "user" | "assistant" })[]; end: number } {
+  const visible = visibleChatMessages(chat);
+  if (before === undefined) {
+    return { visible, end: visible.length };
+  }
+  const end = visible.findIndex((message) => message.id === before);
+  if (end < 0) {
+    throw new AidenRemoteServiceError(
+      "revision_conflict",
+      "That message is no longer in this chat. Reload the newest window.",
+      409,
+    );
+  }
+  return { visible, end };
+}
+
 /** Drop presentation-only reasoning from a message, keeping its timeline valid. */
 function withoutReasoning(message: AidenRemoteMessageProjection): void {
   if (!message.reasoning) return;
@@ -949,27 +1019,23 @@ export interface AidenRemoteChatMessagesWindow {
 export function projectAidenRemoteChatMessagesWindow(
   chat: Chat,
   input: { before?: string; limit: number },
-  options: { titlePending?: boolean } = {},
+  options: {
+    titlePending?: boolean;
+    precomputedRevision?: string;
+    precomputedCursor?: {
+      visible: readonly (ChatMessage & { role: "user" | "assistant" })[];
+      end: number;
+    };
+  } = {},
 ): AidenRemoteChatMessagesWindow {
-  const visible = visibleChatMessages(chat);
-  let end = visible.length;
-  if (input.before !== undefined) {
-    end = visible.findIndex((message) => message.id === input.before);
-    if (end < 0) {
-      throw new AidenRemoteServiceError(
-        "revision_conflict",
-        "That message is no longer in this chat. Reload the newest window.",
-        409,
-      );
-    }
-  }
+  const { visible, end } = options.precomputedCursor ?? resolveMessagesWindowCursor(chat, input.before);
   let first = Math.max(0, end - input.limit);
   try {
     const messages = visible.slice(first, end).map((message) => projectMessage(chat, message));
     const forkedFrom = projectForkLineage(chat, true);
     const window: AidenRemoteChatMessagesWindow = {
       chatId: chat.id,
-      revision: chatRevision(chat),
+      revision: options.precomputedRevision ?? chatRevision(chat, visible),
       messages,
       hasOlder: first > 0,
       workspaceId: persistedChatWorkspaceId(chat.workspaceId),
@@ -1015,10 +1081,14 @@ export function projectAidenRemoteChatMessagesWindow(
 
 export function projectAidenRemoteChat(
   chat: Chat,
-  options: { titlePending?: boolean } = {},
+  options: {
+    titlePending?: boolean;
+    precomputedRevision?: string;
+    precomputedVisibleMessages?: readonly (ChatMessage & { role: "user" | "assistant" })[];
+  } = {},
 ): AidenRemoteChatProjection {
   try {
-    const visibleMessages = visibleChatMessages(chat);
+    const visibleMessages = options.precomputedVisibleMessages ?? visibleChatMessages(chat);
     if (visibleMessages.length > AIDEN_REMOTE_MAX_CHAT_MESSAGES) {
       throw new AidenRemoteServiceError(
         "payload_too_large",
@@ -1035,7 +1105,7 @@ export function projectAidenRemoteChat(
       messages: visibleMessages.map((message) => projectMessage(chat, message)),
       createdAt: new Date(chat.createdAt).toISOString(),
       updatedAt: new Date(chat.updatedAt).toISOString(),
-      revision: chatRevision(chat),
+      revision: options.precomputedRevision ?? chatRevision(chat, visibleMessages),
       ...(options.titlePending === true ? { titlePending: true as const } : {}),
     };
     const forkedFrom = projectForkLineage(chat, true);
@@ -2168,6 +2238,29 @@ export class AidenRemoteChatService {
     return this.project(await this.chat(chatId));
   }
 
+  async getConditional(
+    chatId: string,
+    options: { ifNoneMatch?: string | string[]; appControls: boolean },
+  ): Promise<AidenRemoteConditionalRead<AidenRemoteChatProjection>> {
+    const chat = await this.chat(chatId);
+    const titlePending = this.options.isTitlePending?.(chat.id) === true;
+    const visibleMessages = visibleChatMessages(chat);
+    const revision = chatRevision(chat, visibleMessages);
+    const etag = chatReadEtag(chat, revision, { titlePending, appControls: options.appControls });
+    if (ifNoneMatchSatisfied(options.ifNoneMatch, etag)) {
+      return { etag, notModified: true };
+    }
+    return {
+      etag,
+      notModified: false,
+      value: projectAidenRemoteChat(chat, {
+        titlePending,
+        precomputedRevision: revision,
+        precomputedVisibleMessages: visibleMessages,
+      }),
+    };
+  }
+
   async messagesWindow(
     chatId: string,
     input: { before?: string; limit: number },
@@ -2176,6 +2269,35 @@ export class AidenRemoteChatService {
     return projectAidenRemoteChatMessagesWindow(chat, input, {
       titlePending: this.options.isTitlePending?.(chat.id) === true,
     });
+  }
+
+  async messagesWindowConditional(
+    chatId: string,
+    input: { before?: string; limit: number },
+    options: { ifNoneMatch?: string | string[]; appControls: boolean },
+  ): Promise<AidenRemoteConditionalRead<AidenRemoteChatMessagesWindow>> {
+    const chat = await this.chat(chatId);
+    const cursor = resolveMessagesWindowCursor(chat, input.before);
+    const titlePending = this.options.isTitlePending?.(chat.id) === true;
+    const revision = chatRevision(chat, cursor.visible);
+    const etag = chatReadEtag(chat, revision, {
+      titlePending,
+      before: input.before,
+      limit: input.limit,
+      appControls: options.appControls,
+    });
+    if (ifNoneMatchSatisfied(options.ifNoneMatch, etag)) {
+      return { etag, notModified: true };
+    }
+    return {
+      etag,
+      notModified: false,
+      value: projectAidenRemoteChatMessagesWindow(chat, input, {
+        titlePending,
+        precomputedRevision: revision,
+        precomputedCursor: cursor,
+      }),
+    };
   }
 
   async uploadAttachment(

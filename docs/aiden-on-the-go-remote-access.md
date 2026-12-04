@@ -36,7 +36,7 @@ Use **Remove access** beside a paired device to invalidate it immediately. Revoc
 
 ## Offline behavior
 
-Closing the Aiden window does not stop Remote Access. Quitting Aiden does. The mobile app may retain its bounded offline read cache, but it cannot start new work or mutate the Mac while Aiden is stopped or unreachable. Temporary connection loss does not grant broader access and does not make an invalid or revoked credential valid.
+Closing the Aiden window does not stop Remote Access. Quitting Aiden does. The mobile app may retain its bounded, file-protected, backup-excluded offline read caches (chats, durable Bot session windows, and `ReadSnapshots-v1` projections for models, routine digests, usage, Bot routines/memory, Git summaries, and Keep-Awake status, all scoped per installation and device and purged on unpair or revocation), revalidating conditionally via `ETag`/`304` when reachable, but it cannot start new work or mutate the Mac while Aiden is stopped or unreachable. Temporary connection loss does not grant broader access and does not make an invalid or revoked credential valid.
 
 ## Control another computer
 

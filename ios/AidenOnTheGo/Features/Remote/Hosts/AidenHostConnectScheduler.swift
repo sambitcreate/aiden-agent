@@ -21,10 +21,12 @@ final class AidenHostConnectScheduler {
     private var unverified: Set<String> = []
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var pathWatch: Task<Void, Never>?
+    private var interfaceSwitchWatch: Task<Void, Never>?
 
     init(
         registry: AidenHostRegistry,
         pathChanges: AsyncStream<Void>,
+        interfaceSwitches: AsyncStream<Void> = AsyncStream { _ in },
         maxConcurrentConnects: Int = AidenHostConnectScheduler.maxConcurrentConnects,
         probeTimeout: TimeInterval = AidenHostConnectScheduler.probeTimeout
     ) {
@@ -36,10 +38,16 @@ final class AidenHostConnectScheduler {
                 self?.pathChanged()
             }
         }
+        interfaceSwitchWatch = Task { [weak self] in
+            for await _ in interfaceSwitches {
+                self?.interfaceSwitched()
+            }
+        }
     }
 
     deinit {
         pathWatch?.cancel()
+        interfaceSwitchWatch?.cancel()
     }
 
     /// Connects every machine that isn't connected, and returns once none is
@@ -77,6 +85,22 @@ final class AidenHostConnectScheduler {
         enqueue(registry.ordered.filter { connection in
             guard case .offline = connection.connectionState else { return false }
             return canConnect(connection)
+        })
+    }
+
+    /// A Wi-Fi ↔ cellular or VPN interface switch may have orphaned sockets on
+    /// hosts still showing `.connected`. Revalidate connected hosts silently
+    /// alongside retrying offline hosts so dead sockets are detected immediately
+    /// without flapping UI state.
+    private func interfaceSwitched() {
+        guard isForeground else { return }
+        enqueue(registry.ordered.filter { connection in
+            switch connection.connectionState {
+            case .offline, .connected:
+                return canConnect(connection)
+            case .connecting, .needsPairing:
+                return false
+            }
         })
     }
 

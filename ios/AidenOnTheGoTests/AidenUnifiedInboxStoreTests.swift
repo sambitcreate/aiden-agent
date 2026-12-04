@@ -1244,10 +1244,11 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         let release = responder.hold(instanceId: "laptop", path: "/server")
 
         let check = Task { await laptop.connect(over: .probe) }
-        await waitUntil("the check to start") { laptop.connectionState == .connecting }
+        await waitUntil("the check to start") { laptop.isRevalidating }
         await Task.yield()
         await Task.yield()
 
+        XCTAssertEqual(laptop.connectionState, .connected)
         XCTAssertEqual(store.snapshots["laptop"]?.isOnline, true)
         release()
         await check.value
@@ -1633,16 +1634,18 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         await waitUntil("the poll") { polls("studio") == 2 }
         let releaseConnect = responder.hold(instanceId: "studio", path: "/server")
         let check = Task { await studio.connect(over: .probe) }
-        await waitUntil("the connect") { studio.connectionState == .connecting }
+        await waitUntil("the connect") { studio.isRevalidating }
 
         responder.fail(instanceId: "studio", path: "/chat-summaries", code: .notConnectedToInternet)
         releasePoll()
         await refresh.value
 
-        XCTAssertEqual(studio.connectionState, .connecting)
+        XCTAssertEqual(studio.connectionState, .connected)
+        XCTAssertTrue(studio.isRevalidating)
         releaseConnect()
         await check.value
         XCTAssertEqual(studio.connectionState, .connected)
+        XCTAssertFalse(studio.isRevalidating)
         store.stop()
     }
 
@@ -2208,6 +2211,96 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         await store.readHiddenMachinesBots()
         XCTAssertEqual(botReads("laptop"), 1)
         XCTAssertEqual(store.botSections().first { $0.instanceId == "laptop" }?.rows.map(\.bot.id), ["bot_cards"])
+        store.stop()
+    }
+
+    func testSuspendAndStartPreservesWarmPollersWithoutColdPageWalk() async throws {
+        let coordinator = coordinator("studio")
+        await connectAll(coordinator)
+        responder.reply(
+            instanceId: "studio",
+            path: "/chat-summaries",
+            query: "limit=100",
+            status: 200,
+            json: page([row("needs-1", age: 1, needsYou: true)], next: cursor("two"))
+        )
+        responder.reply(
+            instanceId: "studio",
+            path: "/chat-summaries",
+            query: "limit=100&cursor=\(cursor("two"))",
+            status: 200,
+            json: page([row("earlier-2", age: 120)], next: nil)
+        )
+        let store = makeStore(coordinator)
+        await startAndSettle(store, machines: 1)
+        // Cold start walks page 1 + page 2.
+        let pollsAfterColdStart = polls("studio")
+        XCTAssertEqual(pollsAfterColdStart, 2)
+        XCTAssertEqual(Set(store.snapshots["studio"]?.chats.map(\.id) ?? []), ["needs-1", "earlier-2"])
+
+        // Backgrounding suspends without discarding `hasWalked`; resuming does
+        // a single page-1 revalidation and preserves walked page-2 rows.
+        store.suspend()
+        store.start()
+        await waitUntil("warm revalidation poll") { self.polls("studio") == pollsAfterColdStart + 1 }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(polls("studio"), pollsAfterColdStart + 1, "Warm resume must not re-walk page 2")
+        XCTAssertEqual(Set(store.snapshots["studio"]?.chats.map(\.id) ?? []), ["needs-1", "earlier-2"])
+        store.stop()
+    }
+
+    func testSuspendAndImmediateResumeWhileFetchInFlightIsolatesEpochsAndGuardsSuspendedRefreshes() async throws {
+        let coordinator = coordinator("studio")
+        await connectAll(coordinator)
+        serve([row("initial", age: 2)], on: "studio")
+        let store = makeStore(coordinator)
+        await startAndSettle(store, machines: 1)
+        let studio = try connection("studio", in: coordinator)
+        XCTAssertEqual(polls("studio"), 1)
+
+        // Start a poll in epoch 0 and hold it in flight.
+        let releaseFirst = responder.hold(instanceId: "studio", path: "/chat-summaries")
+        serve([row("stale-before-suspend", age: 1)], on: "studio")
+        let firstRefresh = Task { await store.refreshAll() }
+        await waitUntil("first in-flight poll") { self.polls("studio") == 2 }
+
+        // Suspend while the epoch-0 fetch is in flight; refreshes while suspended must be no-ops.
+        store.suspend()
+        await store.refreshAll()
+        store.refreshMachine(of: AidenHostObjectID(
+            instanceId: "studio",
+            deviceId: studio.installation.deviceId,
+            objectId: "initial"
+        ))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(polls("studio"), 2, "Suspended store must not start background refreshes")
+
+        // Immediately resume into epoch 1 while the epoch-0 fetch is still blocked.
+        let releaseSecond = responder.hold(instanceId: "studio", path: "/chat-summaries")
+        defer { releaseSecond() }
+        serve([row("after-resume", age: 0)], on: "studio")
+        store.start()
+        await waitUntil("epoch-1 poll to start") { self.polls("studio") == 3 }
+
+        // Release the cancelled epoch-0 fetch and let it unwind: it must NOT clear
+        // epoch 1's active fetch slot or overwrite state.
+        releaseFirst()
+        await firstRefresh.value
+
+        let joinedRefresh = Task { await store.refreshAll() }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(
+            polls("studio"),
+            3,
+            "Unwinding epoch-0 fetch must not clear epoch-1's in-flight fetch"
+        )
+
+        releaseSecond()
+        await joinedRefresh.value
+        await waitUntil("epoch-1 snapshot to settle") {
+            store.snapshots["studio"]?.chats.map(\.id) == ["after-resume"]
+        }
+        XCTAssertEqual(polls("studio"), 3)
         store.stop()
     }
 }

@@ -1082,7 +1082,7 @@ private struct AidenMemorySettingsMutation: Encodable {
 
 /// Revision 71: `GET /server/keep-awake`, and the answer to its `PATCH`.
 /// The setting has its own revision, separate from the scheduled settings.
-struct AidenKeepAwakeStatus: Decodable, Equatable, Sendable {
+struct AidenKeepAwakeStatus: Codable, Equatable, Sendable {
     /// Opaque; sent back as `If-Match` to change the setting.
     let revision: String
     /// Whether this computer can keep itself awake at all.
@@ -1373,28 +1373,128 @@ struct AidenManualPairingResult {
     let exchange: AidenRemotePairing.PairingExchange
 }
 
-private final class AidenConditionalResponseCache: @unchecked Sendable {
-    struct Entry { let etag: String; let data: Data }
+enum AidenConditionalResult<Value> {
+    case notModified
+    case modified(Value, etag: String?)
+}
+
+extension AidenConditionalResult: Sendable where Value: Sendable {}
+extension AidenConditionalResult: Equatable where Value: Equatable {}
+
+/// Byte-bounded LRU cache for HTTP `ETag` / `If-None-Match` conditional GETs.
+/// Shared across interactive and probe clients for a single `(instanceId,
+/// deviceId, credentialScope, generation)` lease so cached bytes never cross
+/// pairings or revocations.
+final class AidenConditionalResponseCache: @unchecked Sendable {
+    struct Entry: Equatable, Sendable {
+        let etag: String
+        let data: Data?
+    }
+
+    private struct StoredEntry {
+        let etag: String
+        let data: Data?
+        var lastUsed: UInt64
+    }
+
+    static let defaultMaxEntries = 128
+    static let defaultMaxTotalBytes = 8 * 1_048_576
+    static let defaultMaxEntryBytes = 1_048_576
+    static let maxEtagBytes = 256
+
     private let lock = NSLock()
-    private var entries: [String: Entry] = [:]
-    func entry(_ key: String) -> Entry? { lock.withLock { entries[key] } }
+    private let maxEntries: Int
+    private let maxTotalBytes: Int
+    private let maxEntryBytes: Int
+    private var entries: [String: StoredEntry] = [:]
+    private var totalBytes = 0
+    private var accessClock: UInt64 = 0
+
+    init(
+        maxEntries: Int = AidenConditionalResponseCache.defaultMaxEntries,
+        maxTotalBytes: Int = AidenConditionalResponseCache.defaultMaxTotalBytes,
+        maxEntryBytes: Int = AidenConditionalResponseCache.defaultMaxEntryBytes
+    ) {
+        self.maxEntries = max(1, maxEntries)
+        self.maxTotalBytes = max(1, maxTotalBytes)
+        self.maxEntryBytes = max(1, maxEntryBytes)
+    }
+
+    var count: Int { lock.withLock { entries.count } }
+    var byteCount: Int { lock.withLock { totalBytes } }
+
+    func entry(_ key: String) -> Entry? {
+        lock.withLock {
+            guard var stored = entries[key] else { return nil }
+            accessClock &+= 1
+            stored.lastUsed = accessClock
+            entries[key] = stored
+            return Entry(etag: stored.etag, data: stored.data)
+        }
+    }
+
+    /// Seeds a persisted disk snapshot's `ETag` so even a cold-launch
+    /// conditional request can send `If-None-Match` and short-circuit `304`.
+    /// Never overwrites an entry that already holds cached bytes.
+    func seedETag(_ key: String, etag: String?) {
+        guard let etag, !etag.isEmpty, etag.utf8.count <= Self.maxEtagBytes else { return }
+        lock.withLock {
+            if entries[key] != nil { return }
+            evictIfNeeded(addingBytes: 0)
+            accessClock &+= 1
+            entries[key] = StoredEntry(etag: etag, data: nil, lastUsed: accessClock)
+        }
+    }
+
     func store(_ key: String, etag: String?, data: Data) {
         lock.withLock {
-            entries.removeValue(forKey: key)
-            guard let etag, etag.utf8.count <= 256, data.count <= 1_048_576 else { return }
-            if entries.count >= 32 || entries.values.reduce(0, { $0 + $1.data.count }) + data.count > 4_194_304 {
-                entries.removeAll()
+            if let existing = entries.removeValue(forKey: key) {
+                totalBytes -= existing.data?.count ?? 0
             }
-            entries[key] = Entry(etag: etag, data: data)
+            guard let etag, !etag.isEmpty,
+                  etag.utf8.count <= Self.maxEtagBytes,
+                  data.count <= maxEntryBytes,
+                  data.count <= maxTotalBytes else { return }
+            evictIfNeeded(addingBytes: data.count)
+            accessClock &+= 1
+            entries[key] = StoredEntry(etag: etag, data: data, lastUsed: accessClock)
+            totalBytes += data.count
+        }
+    }
+
+    func removeAll() {
+        lock.withLock {
+            entries.removeAll()
+            totalBytes = 0
+        }
+    }
+
+    private func evictIfNeeded(addingBytes: Int) {
+        while entries.count >= maxEntries || (totalBytes + addingBytes > maxTotalBytes && !entries.isEmpty) {
+            guard let lruKey = entries.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key,
+                  let removed = entries.removeValue(forKey: lruKey) else { break }
+            totalBytes -= removed.data?.count ?? 0
         }
     }
 }
 
 final class AidenRemoteClient: @unchecked Sendable {
     // A client belongs to one credential scope; cached bytes never cross pairings.
-    private let conditionalResponses = AidenConditionalResponseCache()
+    private let conditionalResponsesLock = NSLock()
+    private var _conditionalResponses = AidenConditionalResponseCache()
+    private var conditionalResponses: AidenConditionalResponseCache {
+        conditionalResponsesLock.withLock { _conditionalResponses }
+    }
     private let serverFeatureLock = NSLock()
     private var speechRequestGzipSupported = false
+
+    /// Shares a host connection's LRU conditional response cache across its
+    /// interactive and probe clients under the same credential lease.
+    func attachConditionalResponseCache(_ cache: AidenConditionalResponseCache) {
+        conditionalResponsesLock.withLock {
+            _conditionalResponses = cache
+        }
+    }
     private struct EmptyRequest: Encodable {}
 
     private struct PairingExchangeRequest: Encodable {
@@ -2139,6 +2239,25 @@ final class AidenRemoteClient: @unchecked Sendable {
         )
     }
 
+    func chatSummariesConditional(
+        limit: Int = AidenChatSummaryPage.defaultLimit,
+        cursor: String? = nil,
+        ifNoneMatch: String? = nil
+    ) async throws -> AidenConditionalResult<AidenChatSummaryPage> {
+        guard (1...AidenChatSummaryPage.maximumLimit).contains(limit),
+              cursor.map(AidenChatSummaryPage.isValidCursor) ?? true else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        var query = [URLQueryItem(name: "limit", value: String(limit))]
+        if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+        return try await sendConditional(
+            method: "GET",
+            path: ["chat-summaries"],
+            query: query,
+            ifNoneMatch: ifNoneMatch
+        )
+    }
+
     func preferredChatSummaries(
         advertised: Bool,
         limit: Int = AidenChatSummaryPage.defaultLimit,
@@ -2149,6 +2268,27 @@ final class AidenRemoteClient: @unchecked Sendable {
             return AidenChatSummaryPage(legacyChats: try await chats())
         }
         return try await chatSummaries(limit: limit, cursor: cursor)
+    }
+
+    func preferredChatSummariesConditional(
+        advertised: Bool,
+        limit: Int = AidenChatSummaryPage.defaultLimit,
+        cursor: String? = nil,
+        ifNoneMatch: String? = nil
+    ) async throws -> AidenConditionalResult<AidenChatSummaryPage> {
+        guard advertised else {
+            guard cursor == nil else { throw AidenRemoteClientError.invalidResponse }
+            let result: AidenConditionalResult<AidenChatListResponse> = try await sendConditional(
+                method: "GET",
+                path: ["chats"],
+                ifNoneMatch: ifNoneMatch
+            )
+            switch result {
+            case .notModified: return .notModified
+            case .modified(let value, let etag): return .modified(AidenChatSummaryPage(legacyChats: value.chats), etag: etag)
+            }
+        }
+        return try await chatSummariesConditional(limit: limit, cursor: cursor, ifNoneMatch: ifNoneMatch)
     }
 
     func usage(range: String = "30d") async throws -> AidenUsageSummary {
@@ -2592,6 +2732,10 @@ final class AidenRemoteClient: @unchecked Sendable {
         try await send(method: "GET", path: ["models"])
     }
 
+    func modelCatalogConditional(ifNoneMatch: String? = nil) async throws -> AidenConditionalResult<AidenModelCatalog> {
+        try await sendConditional(method: "GET", path: ["models"], ifNoneMatch: ifNoneMatch)
+    }
+
     // MARK: - Bots
 
     func setBotMessaging(enabled: Bool) async throws -> AidenBotMessagingSettings {
@@ -2600,6 +2744,10 @@ final class AidenRemoteClient: @unchecked Sendable {
 
     func bots() async throws -> AidenBotList {
         try await send(method: "GET", path: ["bots"])
+    }
+
+    func botsConditional(ifNoneMatch: String? = nil) async throws -> AidenConditionalResult<AidenBotList> {
+        try await sendConditional(method: "GET", path: ["bots"], ifNoneMatch: ifNoneMatch)
     }
 
     func bot(id: String) async throws -> AidenBotDetail {
@@ -4349,22 +4497,113 @@ final class AidenRemoteClient: @unchecked Sendable {
             headers: headers,
             authenticated: authenticated
         )
+        let cache = conditionalResponses
         let cacheKey = request.url!.absoluteString
-        let cached = method == "GET" && authenticated ? conditionalResponses.entry(cacheKey) : nil
-        if let cached { request.setValue(cached.etag, forHTTPHeaderField: "If-None-Match") }
+        let cached = method == "GET" && authenticated ? cache.entry(cacheKey) : nil
+        // Non-conditional `send` needs cached response bytes to decode on 304.
+        if let cached, cached.data != nil {
+            request.setValue(cached.etag, forHTTPHeaderField: "If-None-Match")
+        }
         let (receivedData, response) = try await boundedData(
             for: request,
             maximumBytes: maximumResponseBytes
         )
-        let unchanged = (response as? HTTPURLResponse)?.statusCode == 304 && cached != nil
-        let data = unchanged ? cached!.data : receivedData
+        let unchanged = (response as? HTTPURLResponse)?.statusCode == 304 && cached?.data != nil
+        let data = unchanged ? cached!.data! : receivedData
         try validate(response: response, data: receivedData, acceptedStatus: unchanged ? acceptedStatus.union([304]) : acceptedStatus)
         do {
             let decoded = try AidenRemoteJSONDecoder.decode(Response.self, from: data, maximumBytes: maximumResponseBytes)
             if method == "GET", authenticated, !unchanged {
-                conditionalResponses.store(cacheKey, etag: (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "ETag"), data: data)
+                cache.store(cacheKey, etag: (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "ETag"), data: data)
             }
             return decoded
+        } catch {
+            AidenDiagnostics.record(.contract, event: .contractRejected, outcome: .failed, code: .invalidResponse)
+            throw AidenRemoteClientError.invalidResponse
+        }
+    }
+
+    /// Conditional GET that short-circuits HTTP `304 Not Modified` before
+    /// `JSONDecoder` when the caller explicitly passes the `ifNoneMatch` ETag
+    /// of the representation it already applied. When `ifNoneMatch == nil`,
+    /// the shared cache's ETag is still sent if cached bytes are available so
+    /// the wire stays `304`, and the validated cached bytes are decoded into
+    /// `.modified` so callers never leave stale UI.
+    private func sendConditional<Response: Decodable>(
+        method: String,
+        path: [String],
+        query: [URLQueryItem] = [],
+        headers: [String: String] = [:],
+        authenticated: Bool = true,
+        acceptedStatus: Set<Int> = [200],
+        ifNoneMatch: String? = nil,
+        maximumResponseBytes: Int = AidenRemoteProtocol.maxJSONBodyBytes
+    ) async throws -> AidenConditionalResult<Response> {
+        var request = try makeRequest(
+            method: method,
+            path: path,
+            query: query,
+            body: nil,
+            headers: headers,
+            authenticated: authenticated
+        )
+        let cache = conditionalResponses
+        let cacheKey = request.url!.absoluteString
+        let cached = method == "GET" && authenticated ? cache.entry(cacheKey) : nil
+        let explicitETag = ifNoneMatch.flatMap { $0.isEmpty ? nil : $0 }
+        let sentETag: String?
+        if let explicitETag {
+            sentETag = explicitETag
+        } else if let cached, cached.data != nil {
+            sentETag = cached.etag
+        } else {
+            sentETag = nil
+        }
+        if let sentETag, !sentETag.isEmpty {
+            request.setValue(sentETag, forHTTPHeaderField: "If-None-Match")
+        }
+        let (receivedData, response) = try await boundedData(
+            for: request,
+            maximumBytes: maximumResponseBytes
+        )
+        let httpResponse = response as? HTTPURLResponse
+        let unchanged = httpResponse?.statusCode == 304 && sentETag != nil
+        try validate(
+            response: response,
+            data: receivedData,
+            acceptedStatus: unchanged ? acceptedStatus.union([304]) : acceptedStatus
+        )
+        if unchanged {
+            if let explicitETag {
+                if cached == nil {
+                    cache.seedETag(cacheKey, etag: explicitETag)
+                }
+                return .notModified
+            }
+            guard let cachedData = cached?.data else {
+                AidenDiagnostics.record(.contract, event: .contractRejected, outcome: .failed, code: .invalidResponse)
+                throw AidenRemoteClientError.invalidResponse
+            }
+            do {
+                let decoded = try AidenRemoteJSONDecoder.decode(
+                    Response.self,
+                    from: cachedData,
+                    maximumBytes: maximumResponseBytes
+                )
+                let responseETag = httpResponse?.value(forHTTPHeaderField: "ETag").flatMap { $0.isEmpty ? nil : $0 }
+                return .modified(decoded, etag: responseETag ?? sentETag)
+            } catch {
+                AidenDiagnostics.record(.contract, event: .contractRejected, outcome: .failed, code: .invalidResponse)
+                throw AidenRemoteClientError.invalidResponse
+            }
+        }
+        do {
+            let decoded = try AidenRemoteJSONDecoder.decode(Response.self, from: receivedData, maximumBytes: maximumResponseBytes)
+            let responseETag = httpResponse?.value(forHTTPHeaderField: "ETag")
+            if method == "GET", authenticated {
+                cache.store(cacheKey, etag: responseETag, data: receivedData)
+            }
+            return .modified(decoded, etag: responseETag)
         } catch {
             AidenDiagnostics.record(.contract, event: .contractRejected, outcome: .failed, code: .invalidResponse)
             throw AidenRemoteClientError.invalidResponse

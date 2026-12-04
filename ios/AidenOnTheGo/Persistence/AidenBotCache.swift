@@ -1,6 +1,38 @@
 import CryptoKit
 import Foundation
 import ImageIO
+import os
+
+/// Bounded on-disk durable Bot session window (newest 20 entries plus its
+/// `(epoch, seq)` cursor) so cold-opening a Bot chat renders the conversation
+/// immediately with zero skeleton flash.
+struct AidenBotSessionDiskSnapshot: Codable, Equatable, Sendable {
+    static let maxEntries = 20
+
+    let botId: String
+    let epoch: String
+    let seq: Int
+    let hasOlder: Bool
+    let entries: [AidenBotSessionEntry]
+    let savedAt: Date
+
+    init(
+        botId: String,
+        epoch: String,
+        seq: Int,
+        hasOlder: Bool,
+        entries: [AidenBotSessionEntry],
+        savedAt: Date = aidenBotCacheNow()
+    ) {
+        self.botId = botId
+        self.epoch = epoch
+        self.seq = seq
+        let trimmed = entries.count > Self.maxEntries
+        self.hasOlder = hasOlder || trimmed
+        self.entries = trimmed ? Array(entries.suffix(Self.maxEntries)) : entries
+        self.savedAt = savedAt
+    }
+}
 
 /// The bounded offline projection for one paired Mac. Credentials, private
 /// paths, capability secrets, image bytes, and conversation history are never
@@ -119,10 +151,28 @@ actor AidenBotCache {
         let snapshot: AidenBotCacheSnapshot
     }
 
+    private struct SessionEnvelope: Codable {
+        let version: Int
+        let instanceId: String
+        let deviceId: String
+        let snapshot: AidenBotSessionDiskSnapshot
+    }
+
+    private struct SessionFenceState: Sendable {
+        var instanceFences: [String: UInt64] = [:]
+        var botFences: [String: UInt64] = [:]
+        var writeSequences: [String: UInt64] = [:]
+    }
+
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
     private let root: URL
     private let fileManager: FileManager
     private let maximumEnvelopeBytes = 4 * 1_024 * 1_024
     private let maximumAvatarBytes = 4 * 1_048_576
+    private let maximumSessionBytes = 256 * 1_024
+    private let maximumSessionsPerDevice = 16
+    private let sessionFenceLock = OSAllocatedUnfairLock(initialState: SessionFenceState())
     private struct Retained {
         let deviceId: String
         let generation: UInt64
@@ -228,12 +278,24 @@ actor AidenBotCache {
     }
 
     /// Forgets a permanently deleted Bot: its list row, detail, conversation,
-    /// and scoped catalog.
+    /// scoped catalog, durable session, and cached routines/memory snapshots.
     func removeBotAndStore(
         botId: String,
         instanceId: String,
-        deviceId: String
-    ) throws -> AidenBotCacheSnapshot? {
+        deviceId: String,
+        readSnapshotCache: AidenReadSnapshotCache = .shared
+    ) async throws -> AidenBotCacheSnapshot? {
+        removeSession(instanceId: instanceId, deviceId: deviceId, botId: botId)
+        await readSnapshotCache.remove(
+            key: AidenReadSnapshotKey.botRoutines(botId: botId),
+            instanceId: instanceId,
+            deviceId: deviceId
+        )
+        await readSnapshotCache.remove(
+            key: AidenReadSnapshotKey.botMemory(botId: botId),
+            instanceId: instanceId,
+            deviceId: deviceId
+        )
         guard var snapshot = load(instanceId: instanceId, deviceId: deviceId) else { return nil }
         snapshot.list = try snapshot.list?.removing(botID: botId)
         snapshot.details.removeAll { $0.id == botId }
@@ -404,7 +466,280 @@ actor AidenBotCache {
 
     func purge(instanceId: String) {
         activations[instanceId] = nil
+        if !instanceId.isEmpty {
+            let prefix = "\(instanceId)|"
+            sessionFenceLock.withLock { state in
+                state.instanceFences[instanceId, default: 0] &+= 1
+                state.writeSequences = state.writeSequences.filter { !$0.key.hasPrefix(prefix) }
+            }
+        }
         try? fileManager.removeItem(at: instanceDirectory(instanceId: instanceId))
+    }
+
+    // MARK: - Durable Bot session disk SWR
+
+    nonisolated func currentSessionFence(
+        instanceId: String,
+        deviceId: String,
+        botId: String
+    ) -> (instance: UInt64, bot: UInt64) {
+        let scopeKey = Self.sessionScopeKey(instanceId: instanceId, deviceId: deviceId, botId: botId)
+        return sessionFenceLock.withLock { state in
+            (
+                instance: state.instanceFences[instanceId] ?? 0,
+                bot: state.botFences[scopeKey] ?? 0
+            )
+        }
+    }
+
+    nonisolated func invalidateSessionFence(
+        instanceId: String,
+        deviceId: String,
+        botId: String
+    ) {
+        guard !instanceId.isEmpty, !deviceId.isEmpty, !botId.isEmpty else { return }
+        let scopeKey = Self.sessionScopeKey(instanceId: instanceId, deviceId: deviceId, botId: botId)
+        sessionFenceLock.withLock { state in
+            state.botFences[scopeKey, default: 0] &+= 1
+            state.writeSequences[scopeKey, default: 0] &+= 1
+        }
+    }
+
+    nonisolated func enqueueSaveSession(
+        _ snapshot: AidenBotSessionDiskSnapshot,
+        instanceId: String,
+        deviceId: String
+    ) {
+        guard !instanceId.isEmpty, !deviceId.isEmpty,
+              !snapshot.botId.isEmpty, !snapshot.epoch.isEmpty else { return }
+        let scopeKey = Self.sessionScopeKey(instanceId: instanceId, deviceId: deviceId, botId: snapshot.botId)
+        let (instanceFence, botFence, sequence) = sessionFenceLock.withLock { state -> (UInt64, UInt64, UInt64) in
+            let instanceFence = state.instanceFences[instanceId] ?? 0
+            let botFence = state.botFences[scopeKey] ?? 0
+            let nextSequence = (state.writeSequences[scopeKey] ?? 0) &+ 1
+            state.writeSequences[scopeKey] = nextSequence
+            return (instanceFence, botFence, nextSequence)
+        }
+        Task {
+            _ = await self.saveSessionIfCurrent(
+                snapshot,
+                instanceId: instanceId,
+                deviceId: deviceId,
+                expectedInstanceFence: instanceFence,
+                expectedBotFence: botFence,
+                expectedSequence: sequence
+            )
+        }
+    }
+
+    func loadSession(
+        instanceId: String,
+        deviceId: String,
+        botId: String
+    ) -> AidenBotSessionDiskSnapshot? {
+        guard !instanceId.isEmpty, !deviceId.isEmpty, !botId.isEmpty else { return nil }
+        let url = sessionURL(instanceId: instanceId, deviceId: deviceId, botId: botId)
+        guard fileManager.fileExists(atPath: url.path) else { return nil }
+        guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
+              let size = attributes[.size] as? NSNumber,
+              size.intValue <= maximumSessionBytes,
+              let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
+              data.count <= maximumSessionBytes,
+              let envelope = try? JSONDecoder.aidenRemote().decode(SessionEnvelope.self, from: data),
+              envelope.version == 1,
+              envelope.instanceId == instanceId,
+              envelope.deviceId == deviceId,
+              envelope.snapshot.botId == botId,
+              !envelope.snapshot.epoch.isEmpty,
+              envelope.snapshot.entries.count <= AidenBotSessionDiskSnapshot.maxEntries else {
+            try? fileManager.removeItem(at: url)
+            return nil
+        }
+        return envelope.snapshot
+    }
+
+    @discardableResult
+    func saveSession(
+        _ snapshot: AidenBotSessionDiskSnapshot,
+        instanceId: String,
+        deviceId: String,
+        expectedInstanceFence: UInt64? = nil,
+        expectedBotFence: UInt64? = nil
+    ) -> Bool {
+        saveSessionIfCurrent(
+            snapshot,
+            instanceId: instanceId,
+            deviceId: deviceId,
+            expectedInstanceFence: expectedInstanceFence,
+            expectedBotFence: expectedBotFence,
+            expectedSequence: nil
+        )
+    }
+
+    private func saveSessionIfCurrent(
+        _ snapshot: AidenBotSessionDiskSnapshot,
+        instanceId: String,
+        deviceId: String,
+        expectedInstanceFence: UInt64?,
+        expectedBotFence: UInt64?,
+        expectedSequence: UInt64?
+    ) -> Bool {
+        guard !instanceId.isEmpty, !deviceId.isEmpty,
+              !snapshot.botId.isEmpty, !snapshot.epoch.isEmpty else { return false }
+        let scopeKey = Self.sessionScopeKey(instanceId: instanceId, deviceId: deviceId, botId: snapshot.botId)
+        let activeFences: (instance: UInt64, bot: UInt64)? = sessionFenceLock.withLock { state in
+            let currentInstanceFence = state.instanceFences[instanceId] ?? 0
+            let currentBotFence = state.botFences[scopeKey] ?? 0
+            if let expectedInstanceFence, currentInstanceFence != expectedInstanceFence {
+                return nil
+            }
+            if let expectedBotFence, currentBotFence != expectedBotFence {
+                return nil
+            }
+            if let expectedSequence {
+                guard state.writeSequences[scopeKey] == expectedSequence else { return nil }
+            } else {
+                state.writeSequences[scopeKey, default: 0] &+= 1
+            }
+            return (currentInstanceFence, currentBotFence)
+        }
+        guard let activeFences else { return false }
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+
+        // Encode an empty SessionEnvelope once to measure exact base overhead,
+        // then encode each candidate entry at most once walking backward from
+        // newest until cumulative size exceeds the 256 KiB cap.
+        let emptySnapshot = AidenBotSessionDiskSnapshot(
+            botId: snapshot.botId,
+            epoch: snapshot.epoch,
+            seq: snapshot.seq,
+            hasOlder: snapshot.hasOlder,
+            entries: [],
+            savedAt: snapshot.savedAt
+        )
+        let emptyEnvelope = SessionEnvelope(
+            version: 1,
+            instanceId: instanceId,
+            deviceId: deviceId,
+            snapshot: emptySnapshot
+        )
+        guard let baseData = try? encoder.encode(emptyEnvelope),
+              baseData.count <= maximumSessionBytes else {
+            return false
+        }
+
+        let data: Data
+        if snapshot.entries.isEmpty {
+            data = baseData
+        } else {
+            var totalBytes = baseData.count
+            var keptCount = 0
+            for entry in snapshot.entries.reversed() {
+                guard let entryData = try? encoder.encode(entry) else { return false }
+                let additionalBytes = entryData.count + (keptCount > 0 ? 1 : 0)
+                if totalBytes + additionalBytes > maximumSessionBytes {
+                    if keptCount == 0 {
+                        // Even the single newest entry exceeds the 256 KiB cap.
+                        return false
+                    }
+                    break
+                }
+                totalBytes += additionalBytes
+                keptCount += 1
+            }
+            let trimmed = keptCount < snapshot.entries.count
+            let keptEntries = trimmed ? Array(snapshot.entries.suffix(keptCount)) : snapshot.entries
+            let bounded = AidenBotSessionDiskSnapshot(
+                botId: snapshot.botId,
+                epoch: snapshot.epoch,
+                seq: snapshot.seq,
+                hasOlder: snapshot.hasOlder || trimmed,
+                entries: keptEntries,
+                savedAt: snapshot.savedAt
+            )
+            let finalEnvelope = SessionEnvelope(
+                version: 1,
+                instanceId: instanceId,
+                deviceId: deviceId,
+                snapshot: bounded
+            )
+            guard let finalData = try? encoder.encode(finalEnvelope),
+                  finalData.count <= maximumSessionBytes else {
+                return false
+            }
+            data = finalData
+        }
+
+        let stillCurrent = sessionFenceLock.withLock { state -> Bool in
+            guard (state.instanceFences[instanceId] ?? 0) == activeFences.instance,
+                  (state.botFences[scopeKey] ?? 0) == activeFences.bot else {
+                return false
+            }
+            if let expectedSequence, state.writeSequences[scopeKey] != expectedSequence {
+                return false
+            }
+            return true
+        }
+        guard stillCurrent else { return false }
+
+        let url = sessionURL(instanceId: instanceId, deviceId: deviceId, botId: snapshot.botId)
+        do {
+            try createProtectedDirectory(url.deletingLastPathComponent())
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            var protectedURL = url
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? protectedURL.setResourceValues(values)
+            pruneSessions(in: url.deletingLastPathComponent(), preserving: url)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func removeSession(instanceId: String, deviceId: String, botId: String) {
+        guard !instanceId.isEmpty, !deviceId.isEmpty, !botId.isEmpty else { return }
+        let scopeKey = Self.sessionScopeKey(instanceId: instanceId, deviceId: deviceId, botId: botId)
+        sessionFenceLock.withLock { state in
+            state.botFences[scopeKey, default: 0] &+= 1
+            state.writeSequences[scopeKey, default: 0] &+= 1
+        }
+        try? fileManager.removeItem(at: sessionURL(instanceId: instanceId, deviceId: deviceId, botId: botId))
+    }
+
+    private static func sessionScopeKey(instanceId: String, deviceId: String, botId: String) -> String {
+        "\(instanceId)|\(deviceId)|\(botId)"
+    }
+
+    private func sessionURL(instanceId: String, deviceId: String, botId: String) -> URL {
+        deviceDirectory(instanceId: instanceId, deviceId: deviceId)
+            .appending(path: "sessions", directoryHint: .isDirectory)
+            .appending(path: "\(digest(botId)).json")
+    }
+
+    private func pruneSessions(in directory: URL, preserving newest: URL) {
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey]
+        guard let urls = try? fileManager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: Array(keys),
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let files: [(url: URL, modifiedAt: Date)] = urls.compactMap { url in
+            guard let values = try? url.resourceValues(forKeys: keys),
+                  values.isRegularFile == true else { return nil }
+            return (url, values.contentModificationDate ?? .distantPast)
+        }
+        guard files.count > maximumSessionsPerDevice else { return }
+        let preservedPath = newest.standardizedFileURL.path
+        var remaining = files.count
+        for file in files.sorted(by: { $0.modifiedAt < $1.modifiedAt }) {
+            guard remaining > maximumSessionsPerDevice else { break }
+            if file.url.standardizedFileURL.path == preservedPath { continue }
+            try? fileManager.removeItem(at: file.url)
+            remaining -= 1
+        }
     }
 
     private static func isValid(_ snapshot: AidenBotCacheSnapshot) -> Bool {
@@ -505,7 +840,14 @@ actor AidenBotCache {
     }
 
     private func digest(_ value: String) -> String {
-        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+        let hash = SHA256.hash(data: Data(value.utf8))
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(64)
+        for byte in hash {
+            bytes.append(Self.hexDigits[Int(byte >> 4)])
+            bytes.append(Self.hexDigits[Int(byte & 0x0F)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     private func pruneAvatars(preserving: URL) {

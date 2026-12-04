@@ -371,6 +371,9 @@ function fixture(
     lastAppendMeta: () => lastAppendMeta,
     preparedInvocations: () => [...preparedInvocations],
     current: () => current ? structuredClone(current) : null,
+    mutateCurrent: (mutate: (chat: Chat) => void) => {
+      if (current) mutate(current);
+    },
     setBotArchived: (value: boolean) => { botArchived = value; },
   };
 }
@@ -4012,4 +4015,217 @@ test("remote chat reads and turns read zero historical image files while attachm
   assert.equal(content.mimeType, "image/png");
   assert.equal(content.sha256, sha1);
   assert.deepEqual(Buffer.from(content.bytes), png1Bytes);
+});
+
+test("pre-serialization conditional chat reads short-circuit 304 and track revision, query, and capability inputs", async () => {
+  let titlePending = false;
+  const source = conversation(5);
+  const app = fixture(source, {
+    isTitlePending: () => titlePending,
+  });
+
+  const first = await app.service.messagesWindowConditional("chat-1", { limit: 3 }, { appControls: false });
+  assert.equal(first.notModified, false);
+  assert.match(first.etag, /^W\/"[A-Za-z0-9_-]+"$/u);
+  assert.equal(first.value.messages.length, 3);
+
+  // Matching If-None-Match short-circuits before projecting messages.
+  const hit = await app.service.messagesWindowConditional(
+    "chat-1",
+    { limit: 3 },
+    { ifNoneMatch: first.etag, appControls: false },
+  );
+  assert.equal(hit.notModified, true);
+  assert.equal(hit.etag, first.etag);
+
+  // Changing limit, appControls, or titlePending invalidates the ETag.
+  const differentLimit = await app.service.messagesWindowConditional(
+    "chat-1",
+    { limit: 4 },
+    { ifNoneMatch: first.etag, appControls: false },
+  );
+  assert.equal(differentLimit.notModified, false);
+  assert.notEqual(differentLimit.etag, first.etag);
+
+  const withAppControls = await app.service.messagesWindowConditional(
+    "chat-1",
+    { limit: 3 },
+    { ifNoneMatch: first.etag, appControls: true },
+  );
+  assert.equal(withAppControls.notModified, false);
+  assert.notEqual(withAppControls.etag, first.etag);
+
+  titlePending = true;
+  const pendingTitle = await app.service.messagesWindowConditional(
+    "chat-1",
+    { limit: 3 },
+    { ifNoneMatch: first.etag, appControls: false },
+  );
+  assert.equal(pendingTitle.notModified, false);
+  assert.notEqual(pendingTitle.etag, first.etag);
+
+  // Valid `before` cursor returns the slice ending before the anchor and hits 304 on repeat.
+  const pagedFirst = await app.service.messagesWindowConditional(
+    "chat-1",
+    { before: "message-4", limit: 2 },
+    { appControls: false },
+  );
+  assert.equal(pagedFirst.notModified, false);
+  assert.deepEqual(pagedFirst.value.messages.map((m) => m.id), ["message-2", "message-3"]);
+  assert.notEqual(pagedFirst.etag, first.etag);
+  const pagedHit = await app.service.messagesWindowConditional(
+    "chat-1",
+    { before: "message-4", limit: 2 },
+    { ifNoneMatch: pagedFirst.etag, appControls: false },
+  );
+  assert.equal(pagedHit.notModified, true);
+  assert.equal(pagedHit.etag, pagedFirst.etag);
+
+  // An unknown `before` cursor still throws 409 revision_conflict even with If-None-Match: *.
+  await assert.rejects(
+    app.service.messagesWindowConditional(
+      "chat-1",
+      { before: "message-missing", limit: 3 },
+      { ifNoneMatch: "*", appControls: false },
+    ),
+    (error: unknown) => error instanceof AidenRemoteServiceError && error.code === "revision_conflict" && error.status === 409,
+  );
+
+  // Full chat and windowed conditional reads hit 304 when unchanged and miss with a new ETag on every mutation.
+  titlePending = false;
+  let fullRead = await app.service.getConditional("chat-1", { appControls: true });
+  assert.equal(fullRead.notModified, false);
+  assert.equal(fullRead.value.revision, projectAidenRemoteChat(app.current()!).revision);
+  let windowRead = await app.service.messagesWindowConditional("chat-1", { limit: 3 }, { appControls: true });
+  assert.equal(windowRead.notModified, false);
+  assert.equal(windowRead.value.revision, fullRead.value.revision);
+
+  const assertUnchangedHit = async () => {
+    const fullHit = await app.service.getConditional("chat-1", { ifNoneMatch: fullRead.etag, appControls: true });
+    assert.equal(fullHit.notModified, true);
+    assert.equal(fullHit.etag, fullRead.etag);
+    const windowHit = await app.service.messagesWindowConditional(
+      "chat-1",
+      { limit: 3 },
+      { ifNoneMatch: windowRead.etag, appControls: true },
+    );
+    assert.equal(windowHit.notModified, true);
+    assert.equal(windowHit.etag, windowRead.etag);
+  };
+
+  const assertMutationMiss = async () => {
+    const previousFullEtag = fullRead.etag;
+    const previousWindowEtag = windowRead.etag;
+    const nextFull = await app.service.getConditional("chat-1", { ifNoneMatch: previousFullEtag, appControls: true });
+    assert.equal(nextFull.notModified, false);
+    assert.notEqual(nextFull.etag, previousFullEtag);
+    assert.equal(nextFull.value.revision, projectAidenRemoteChat(app.current()!).revision);
+    const nextWindow = await app.service.messagesWindowConditional(
+      "chat-1",
+      { limit: 3 },
+      { ifNoneMatch: previousWindowEtag, appControls: true },
+    );
+    assert.equal(nextWindow.notModified, false);
+    assert.notEqual(nextWindow.etag, previousWindowEtag);
+    assert.equal(nextWindow.value.revision, nextFull.value.revision);
+    fullRead = nextFull;
+    windowRead = nextWindow;
+    await assertUnchangedHit();
+    return { full: nextFull.value, window: nextWindow.value };
+  };
+
+  await assertUnchangedHit();
+
+  // (a) Mutate message content/text.
+  app.mutateCurrent((c) => {
+    c.messages[4]!.content = "Message 4 (edited)";
+  });
+  const afterContent = await assertMutationMiss();
+  assert.equal(afterContent.full.messages[4]!.text, "Message 4 (edited)");
+  assert.equal(afterContent.window.messages[afterContent.window.messages.length - 1]!.text, "Message 4 (edited)");
+
+  // (b) Mutate appPanels (adding panels, then editing panel content).
+  app.mutateCurrent((c) => {
+    c.messages[3]!.appPanels = [
+      { version: 1, id: "panel-a", topic: "appearance", fallback: "Appearance — This desktop." },
+    ];
+  });
+  const afterPanelAdd = await assertMutationMiss();
+  assert.deepEqual(afterPanelAdd.full.messages[3]!.appPanels?.map((panel) => panel.id), ["panel-a"]);
+  assert.deepEqual(afterPanelAdd.window.messages[1]!.appPanels?.map((panel) => panel.id), ["panel-a"]);
+
+  app.mutateCurrent((c) => {
+    c.messages[3]!.appPanels = [
+      { version: 1, id: "panel-a", topic: "appearance", fallback: "Appearance — Updated." },
+    ];
+  });
+  const afterPanelEdit = await assertMutationMiss();
+  assert.equal(afterPanelEdit.full.messages[3]!.appPanels?.[0]?.fallback, "Appearance — Updated.");
+
+  // (c) Mutate chat title and titlePending.
+  app.mutateCurrent((c) => {
+    c.title = "Renamed conditional chat";
+  });
+  const afterRename = await assertMutationMiss();
+  assert.equal(afterRename.full.title, "Renamed conditional chat");
+  assert.equal(afterRename.window.title, "Renamed conditional chat");
+
+  titlePending = true;
+  const afterTitlePending = await assertMutationMiss();
+  assert.equal(afterTitlePending.full.titlePending, true);
+  assert.equal(afterTitlePending.window.titlePending, true);
+
+  // (d) Add a message and mutate fork lineage / summary state.
+  app.mutateCurrent((c) => {
+    c.messages.push({
+      id: "message-5",
+      role: "assistant",
+      content: "Message 5",
+      createdAt: 2_005,
+    });
+  });
+  const afterAppend = await assertMutationMiss();
+  assert.equal(afterAppend.full.messages.length, 6);
+  assert.equal(afterAppend.window.messages[afterAppend.window.messages.length - 1]!.id, "message-5");
+
+  app.mutateCurrent((c) => {
+    c.forkedFrom = {
+      chatId: "source-1",
+      messageId: "message-0",
+      position: "after",
+      at: 5_000,
+      summary: { state: "pending", afterMessageId: "message-0" },
+    };
+  });
+  const afterForkPending = await assertMutationMiss();
+  assert.equal(afterForkPending.full.forkedFrom?.summary?.state, "pending");
+  assert.equal(afterForkPending.window.forkedFrom?.summary?.state, "pending");
+
+  app.mutateCurrent((c) => {
+    c.forkedFrom = {
+      chatId: "source-1",
+      messageId: "message-0",
+      position: "after",
+      at: 5_000,
+      summary: { state: "ready", afterMessageId: "message-0", text: "Summary ready." },
+    };
+  });
+  const afterForkReady = await assertMutationMiss();
+  assert.equal(afterForkReady.full.forkedFrom?.summary?.state, "ready");
+  assert.equal(afterForkReady.window.forkedFrom?.summary?.text, "Summary ready.");
+
+  // Removing a previously valid `before` cursor still throws 409 revision_conflict instead of 304.
+  app.mutateCurrent((c) => {
+    c.messages = c.messages.filter((m) => m.id !== "message-4");
+  });
+  for (const ifNoneMatch of [pagedFirst.etag, "*"]) {
+    await assert.rejects(
+      app.service.messagesWindowConditional(
+        "chat-1",
+        { before: "message-4", limit: 2 },
+        { ifNoneMatch, appControls: false },
+      ),
+      (error: unknown) => error instanceof AidenRemoteServiceError && error.code === "revision_conflict" && error.status === 409,
+    );
+  }
 });

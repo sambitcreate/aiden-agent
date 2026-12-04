@@ -811,6 +811,221 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertEqual(transport.streamRequests, requests, "A cancelled chat stops reconnecting.")
     }
 
+    func testWakeForForegroundReconnectsImmediatelyWithoutBannerFlash() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.queueStream([
+            event(seq: 1, .snapshot(try session(seq: 1, entries: [message("m1", .user, "Before background")]))),
+        ], staysOpen: true)
+        transport.queueStream([
+            event(seq: 2, .snapshot(try session(seq: 2, entries: [
+                message("m1", .user, "Before background"),
+                message("m2", .assistant, "Desktop reply while away"),
+            ]))),
+        ], staysOpen: true)
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        let listener = Task { await model.listen() }
+        var deadline = Date().addingTimeInterval(5)
+        while model.seq != 1, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(transport.streamRequests, 1)
+
+        model.wakeForForeground()
+        XCTAssertFalse(model.isStreamDown, "Foreground wake must not flash the reconnecting banner")
+        deadline = Date().addingTimeInterval(5)
+        while model.seq != 2, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.entries.map(\.id), ["m1", "m2"])
+        XCTAssertEqual(transport.streamRequests, 2)
+        XCTAssertFalse(model.isStreamDown)
+
+        listener.cancel()
+        await listener.value
+    }
+
+    func testDiskHydrationReconcilesWithLiveSSESnapshotWithoutDuplicateFetch() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "aiden-bot-hydrate-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let botCache = AidenBotCache(root: root)
+        let key = AidenBotSessionKey(instanceId: "mac-hydrate", deviceId: "phone-hydrate", botID: botID)
+        let m1 = message("m1", .user, "Cached question")
+        let m2 = message("m2", .assistant, "Fresh live answer")
+        let initialDisk = AidenBotSessionDiskSnapshot(
+            botId: botID,
+            epoch: "epoch_a",
+            seq: 1,
+            hasOlder: false,
+            entries: [m1]
+        )
+        let saved = await botCache.saveSession(initialDisk, instanceId: key.instanceId, deviceId: key.deviceId)
+        XCTAssertTrue(saved)
+
+        let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
+        let sessionFile = try XCTUnwrap((enumerator?.allObjects as? [URL] ?? []).first { $0.pathExtension == "json" })
+        let sentinelDate = Date(timeIntervalSince1970: 1_000_000_000)
+        try FileManager.default.setAttributes([.modificationDate: sentinelDate], ofItemAtPath: sessionFile.path)
+
+        let transport = FakeBotSessionTransport()
+        transport.queueStream([
+            // Opening SSE snapshot matches hydrated disk state: should skip redundant disk write.
+            event(seq: 1, .snapshot(try session(seq: 1, entries: [m1]))),
+        ], staysOpen: true)
+        let model = AidenBotSessionModel(
+            botID: botID,
+            transport: transport,
+            owner: botOwner(of: key),
+            cacheKey: key,
+            cache: AidenBotSessionCache(),
+            botCache: botCache,
+            outboxStore: nil,
+            draftStore: nil
+        )
+
+        await model.hydrateLocalState()
+        XCTAssertTrue(model.hasLoaded)
+        XCTAssertEqual(model.entries.map(\.id), ["m1"])
+        XCTAssertEqual(model.seq, 1)
+        XCTAssertEqual(transport.sessionRequests, 0, "Hydration must not issue GET /session")
+
+        let listener = Task { await model.listen() }
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(transport.streamRequests, 1)
+        XCTAssertEqual(transport.sessionRequests, 0, "Live SSE opening snapshot avoids duplicate GET /session")
+        let mtimeAfterUnchanged = try FileManager.default.attributesOfItem(atPath: sessionFile.path)[.modificationDate] as? Date
+        XCTAssertEqual(mtimeAfterUnchanged, sentinelDate, "Unchanged live snapshot must skip disk rewrite")
+
+        // New entry is debounced and flushed immediately on release().
+        _ = await model.apply(event(seq: 2, .entry(m2)))
+        model.release()
+        listener.cancel()
+        await listener.value
+
+        let deadline = Date().addingTimeInterval(3)
+        var reloaded: AidenBotSessionDiskSnapshot?
+        while Date() < deadline {
+            reloaded = await botCache.loadSession(instanceId: key.instanceId, deviceId: key.deviceId, botId: botID)
+            if reloaded?.seq == 2 { break }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(reloaded?.seq, 2)
+        XCTAssertEqual(reloaded?.entries.map(\.id), ["m1", "m2"])
+    }
+
+    func testRepeatedSSEFailuresFallBackToGetSessionAtMostOnceDuringOutage() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.queueStreamFailure(URLError(.networkConnectionLost))
+        transport.queueStreamFailure(URLError(.networkConnectionLost))
+        transport.queueStreamFailure(URLError(.networkConnectionLost))
+        let model = AidenBotSessionModel(
+            botID: botID,
+            transport: transport,
+            owner: .noMachine,
+            outboxStore: nil,
+            draftStore: nil
+        )
+
+        let listener = Task { await model.listen() }
+        let deadline = Date().addingTimeInterval(5)
+        while transport.streamRequests < 2, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        // Allow the second stream failure's catch block to settle.
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertGreaterThanOrEqual(transport.streamRequests, 2)
+        XCTAssertEqual(
+            transport.sessionRequests,
+            1,
+            "Repeated SSE failures during a single outage must issue at most one GET /session fallback"
+        )
+
+        // Once the stream comes back and delivers a snapshot, recovery completes cleanly.
+        transport.queueStream([
+            event(seq: 3, .snapshot(try session(seq: 3, entries: [message("m1", .assistant, "Back online")]))),
+        ], staysOpen: true)
+        model.wakeForForeground()
+        let recoverDeadline = Date().addingTimeInterval(5)
+        while model.seq != 3, Date() < recoverDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(model.seq, 3)
+        XCTAssertEqual(model.entries.map(\.id), ["m1"])
+
+        listener.cancel()
+        await listener.value
+    }
+
+    func testSilentSSEStreamTriggersFirstFrameFallbackWatchdogWithoutTearingDownStream() async throws {
+        let transport = FakeBotSessionTransport()
+        // Stream opens and stays completely silent (no opening snapshot frame).
+        transport.queueStream([], staysOpen: true)
+        transport.queueSession(.success(try session(
+            seq: 5,
+            entries: [message("m1", .assistant, "Loaded by watchdog fallback")]
+        )))
+        let model = AidenBotSessionModel(
+            botID: botID,
+            transport: transport,
+            owner: .noMachine,
+            outboxStore: nil,
+            draftStore: nil,
+            firstFrameFallbackDelay: .milliseconds(150)
+        )
+
+        let listener = Task { await model.listen() }
+        let deadline = Date().addingTimeInterval(5)
+        while model.seq != 5, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(model.seq, 5)
+        XCTAssertEqual(model.entries.map(\.id), ["m1"])
+        XCTAssertEqual(transport.sessionRequests, 1, "Watchdog must trigger one GET /session fallback")
+        XCTAssertEqual(transport.streamRequests, 1, "Watchdog must not tear down the open SSE stream")
+
+        listener.cancel()
+        await listener.value
+    }
+
+    func testBackToBackWakeForForegroundCoalescesUntilReplacementStreamDeliversFrame() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.queueStream([
+            event(seq: 1, .snapshot(try session(seq: 1, entries: [message("m1", .user, "Initial")]))),
+        ], staysOpen: true)
+        // Replacement stream stays open without delivering its first frame yet.
+        transport.queueStream([], staysOpen: true)
+        transport.queueStream([
+            event(seq: 3, .snapshot(try session(seq: 3, entries: [message("m3", .assistant, "Unexpected third stream")]))),
+        ], staysOpen: true)
+        let model = AidenBotSessionModel(
+            botID: botID,
+            transport: transport,
+            owner: .noMachine,
+            outboxStore: nil,
+            draftStore: nil
+        )
+
+        let listener = Task { await model.listen() }
+        var deadline = Date().addingTimeInterval(5)
+        while model.seq != 1, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(transport.streamRequests, 1)
+
+        // First wake tears down stream 1 and opens replacement stream 2.
+        model.wakeForForeground()
+        deadline = Date().addingTimeInterval(5)
+        while transport.streamRequests < 2, Date() < deadline { try await Task.sleep(for: .milliseconds(15)) }
+        XCTAssertEqual(transport.streamRequests, 2)
+
+        // Back-to-back wakes within 500 ms before stream 2 delivers its first frame are coalesced.
+        model.wakeForForeground()
+        model.wakeForForeground()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(
+            transport.streamRequests,
+            2,
+            "Rapid back-to-back wakes must not tear down a replacement stream before its first frame"
+        )
+
+        listener.cancel()
+        await listener.value
+    }
+
     // MARK: Turn controls
 
     func testNegotiatedResumePreflightsAndRequiresExactSubmissionConsent() async throws {

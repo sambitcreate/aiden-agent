@@ -5974,8 +5974,17 @@ final class AidenRemoteClientTests: XCTestCase {
 
             XCTAssertEqual(coordinator.connectionState, .connected, "refused: \(refused)")
             XCTAssertEqual(accepts.first, ["tasks:read"])
-            XCTAssertTrue(accepts.dropFirst().allSatisfy { $0.count == 1 }, "Feature tokens are never combined")
-            XCTAssertEqual(Set(accepts.dropFirst().flatMap { $0 }), Set(mergedTokens + (status == 0 ? [] : ["bot:allowed"])))
+            if status == 200 {
+                // Modern hosts negotiate all advertised opt-ins in one batch.
+                XCTAssertEqual(accepts.count, 2, "Expected progress batch + one combined advertised batch")
+                XCTAssertEqual(Set(accepts[1]), Set(mergedTokens + ["bot:allowed"]))
+            } else if status == 0 {
+                XCTAssertEqual(accepts.count, 2)
+                XCTAssertEqual(Set(accepts[1]), Set(mergedTokens))
+            } else {
+                // On 400/404 batch refusal, falls back per-group so every valid token still lands.
+                XCTAssertEqual(Set(accepts.dropFirst().flatMap { $0 }), Set(mergedTokens + ["bot:allowed"]))
+            }
             for token in mergedTokens {
                 XCTAssertTrue(granted.contains(token), "A later refusal must retain \(token)")
                 XCTAssertTrue(coordinator.server?.capabilities.contains(AidenRemoteCapability(rawValue: token)) == true)
@@ -6052,8 +6061,12 @@ final class AidenRemoteClientTests: XCTestCase {
 
             XCTAssertEqual(coordinator.connectionState, .connected, "status \(status)")
             XCTAssertEqual(accepts.first, ["tasks:read"])
-            XCTAssertTrue(accepts.dropFirst().allSatisfy { $0.count == 1 }, "Each opt-in is asked for in a call of its own")
-            XCTAssertEqual(Set(accepts.dropFirst().flatMap { $0 }), Set(offered))
+            if status == 200 {
+                XCTAssertEqual(accepts.count, 2, "All offered opt-ins batch into a single request")
+                XCTAssertEqual(Set(accepts[1]), Set(offered))
+            } else {
+                XCTAssertEqual(Set(accepts.dropFirst().flatMap { $0 }), Set(offered))
+            }
             XCTAssertFalse(accepts.joined().contains("bot:templates"), "A name the Mac doesn't list is never asked for")
 
             let installation = try XCTUnwrap(AidenInstallationStore(keychain: keychain).activeInstallation)

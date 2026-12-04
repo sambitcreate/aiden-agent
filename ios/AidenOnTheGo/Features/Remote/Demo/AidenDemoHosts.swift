@@ -783,6 +783,7 @@ enum AidenDemoHosts {
             installationStore: store,
             workspaceArchiveStore: archiveStore,
             chatCache: AidenChatCache(root: directory("chats")),
+            readSnapshotCache: AidenReadSnapshotCache(root: directory("read-snapshots")),
             chatDraftStore: AidenChatDraftStore(root: directory("drafts")),
             scheduledTaskCache: AidenScheduledTaskCache(root: directory("schedules")),
             workspaceEnvironmentCache: workspaceEnvironmentCache

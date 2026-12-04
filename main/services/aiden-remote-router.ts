@@ -158,9 +158,10 @@ import { mayHoldMobileSimulatorCapabilities, normalizeAidenRemoteDisplayName } f
 import type { AidenRemoteWorkspaceBrowserService } from "./aiden-remote-workspace-browser.js";
 import type { AidenRemoteWorkspaceService } from "./aiden-remote-workspaces.js";
 import type { AidenRemoteWorkspaceArtifactService } from "./aiden-remote-workspace-artifacts.js";
-import type {
-  AidenRemoteChatClassification,
-  AidenRemoteChatService,
+import {
+  ifNoneMatchSatisfied,
+  type AidenRemoteChatClassification,
+  type AidenRemoteChatService,
 } from "./aiden-remote-chats.js";
 import type { AidenRemoteModelService } from "./aiden-remote-models.js";
 import type { AidenRemoteStreamService } from "./aiden-remote-streams.js";
@@ -276,7 +277,7 @@ export interface AidenRemoteRouterDependencies {
   chats?: Pick<
     AidenRemoteChatService,
     "list" | "classify" | "authorizeRetainedBotChat" | "runMutation" | "get" | "create" | "rename" | "move" | "remove" | "startTurn"
-  > & Partial<Pick<AidenRemoteChatService, "listSummaries" | "uploadAttachment" | "removeAttachment" | "attachmentContent" | "visualDocument" | "supportsVisualViewer" | "browserRecording" | "supportsBrowserRecordings" | "chatSkillCatalog" | "supportsSkills" | "markRead" | "supportsReadMarkers" | "messagesWindow" | "fork" | "supportsForks" | "supportsForkSummaries" | "retryForkSummary" | "skipForkSummary" | "cancelForkSummary" | "contextPressure" | "supportsContextPressure" | "moveToNewWorktree" | "supportsNewWorktrees" | "supportsContinueInNewChat" | "supportsAgentSlider" | "setTriage" | "supportsTriage">>;
+  > & Partial<Pick<AidenRemoteChatService, "getConditional" | "listSummaries" | "uploadAttachment" | "removeAttachment" | "attachmentContent" | "visualDocument" | "supportsVisualViewer" | "browserRecording" | "supportsBrowserRecordings" | "chatSkillCatalog" | "supportsSkills" | "markRead" | "supportsReadMarkers" | "messagesWindow" | "messagesWindowConditional" | "fork" | "supportsForks" | "supportsForkSummaries" | "retryForkSummary" | "skipForkSummary" | "cancelForkSummary" | "contextPressure" | "supportsContextPressure" | "moveToNewWorktree" | "supportsNewWorktrees" | "supportsContinueInNewChat" | "supportsAgentSlider" | "setTriage" | "supportsTriage">>;
   /**
    * Chat-scoped task/agent progress projections (Phase 2 runtime). When
    * absent, the contract routes return `not_found` and `/server` omits the
@@ -880,7 +881,7 @@ const negotiatedRequests = new WeakMap<ServerResponse, IncomingMessage>();
 /** Smaller bodies gain little from gzip and pay its fixed framing cost. */
 const GZIP_MIN_RESPONSE_BYTES = 1024;
 
-/** Members of a comma-separated header list such as `Accept-Encoding` or `If-None-Match`. */
+/** Members of a comma-separated header list such as `Accept-Encoding`. */
 function listMembers(header: string | string[] | undefined): string[] {
   const value = Array.isArray(header) ? header.join(",") : header;
   return value ? value.split(",").map((member) => member.trim()).filter(Boolean) : [];
@@ -902,15 +903,13 @@ function acceptsGzipEncoding(header: string | string[] | undefined): boolean {
   return (gzip ?? wildcard ?? 0) > 0;
 }
 
-/** Weak comparison (RFC 9110 §13.1.2) of `If-None-Match` against the response ETag. */
-function ifNoneMatchSatisfied(header: string | string[] | undefined, etag: string): boolean {
-  const opaque = etag.replace(/^W\//u, "");
-  return listMembers(header).some(
-    (member) => member === "*" || member.replace(/^W\//u, "") === opaque,
-  );
+function writeNotModified(response: ServerResponse, etag: string): void {
+  const { "content-type": _contentType, ...headers } = responseHeaders();
+  response.writeHead(304, { ...headers, etag, vary: "accept-encoding" });
+  response.end();
 }
 
-function writeJson(response: ServerResponse, status: number, value: unknown): void {
+function writeJson(response: ServerResponse, status: number, value: unknown, precomputedEtag?: string): void {
   const body = JSON.stringify(value);
   const length = body === undefined ? 0 : Buffer.byteLength(body, "utf8");
   if (body === undefined || length > AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES) {
@@ -932,11 +931,9 @@ function writeJson(response: ServerResponse, status: number, value: unknown): vo
   // Successful reads are revalidatable and compressible. Both are opt-in:
   // a client that sends neither `If-None-Match` nor a gzip-accepting
   // `Accept-Encoding` receives the same identity body as before.
-  const etag = `W/"${createHash("sha256").update(body).digest("base64url")}"`;
+  const etag = precomputedEtag ?? `W/"${createHash("sha256").update(body).digest("base64url")}"`;
   if (ifNoneMatchSatisfied(request.headers["if-none-match"], etag)) {
-    const { "content-type": _contentType, ...headers } = responseHeaders();
-    response.writeHead(304, { ...headers, etag, vary: "accept-encoding" });
-    response.end();
+    writeNotModified(response, etag);
     return;
   }
   const headers = { ...responseHeaders(), etag, vary: "accept-encoding" };
@@ -5150,6 +5147,18 @@ export function createAidenRemoteRequestHandler(
         deviceIdSuffix = device.id.slice(-8);
         if (!dependencies.chats) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         await requireChatAccess(dependencies.chats, device, chatMatch[1]!, "read");
+        if (dependencies.chats.getConditional) {
+          const result = await dependencies.chats.getConditional(chatMatch[1]!, {
+            ifNoneMatch: request.headers["if-none-match"],
+            appControls: device.capabilities.has("app-controls:read"),
+          });
+          if (result.notModified) {
+            writeNotModified(response, result.etag);
+            return;
+          }
+          writeJson(response, 200, withAppPanelFallback(device, result.value), result.etag);
+          return;
+        }
         const chat = await dependencies.chats.get(chatMatch[1]!);
         writeJson(response, 200, withAppPanelFallback(device, chat));
         return;
@@ -5864,6 +5873,22 @@ export function createAidenRemoteRequestHandler(
         deviceIdSuffix = device.id.slice(-8);
         if (!dependencies.chats?.messagesWindow) throw hostRunsUnavailable();
         await requireChatAccess(dependencies.chats, device, chatMessagesMatch[1]!, "read");
+        if (dependencies.chats.messagesWindowConditional) {
+          const result = await dependencies.chats.messagesWindowConditional(
+            chatMessagesMatch[1]!,
+            input,
+            {
+              ifNoneMatch: request.headers["if-none-match"],
+              appControls: device.capabilities.has("app-controls:read"),
+            },
+          );
+          if (result.notModified) {
+            writeNotModified(response, result.etag);
+            return;
+          }
+          writeJson(response, 200, withAppPanelFallback(device, result.value), result.etag);
+          return;
+        }
         writeJson(
           response,
           200,
