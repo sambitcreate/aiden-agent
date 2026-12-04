@@ -810,15 +810,18 @@ export function OnboardingFlow({
     staleTime: 0,
     gcTime: 0,
   });
-  const botAccessDisclosure: BotAccessDisclosure | null = !capabilities.bots
-    ? null
-    : botAccessNotice.data?.acceptedDecision === "customize_first"
-      ? "review-first"
-      : botAccessNotice.data
-        ? "full"
-        : botAccessNotice.isError
-          ? "unknown"
-          : null;
+  // Only this visit's answer counts: React Query keeps the last answer through
+  // a refetch and after a failed one, so neither may stand in for it.
+  const botAccessDisclosure: BotAccessDisclosure | null =
+    !capabilities.bots || botAccessNotice.isFetching
+      ? null
+      : botAccessNotice.isError
+        ? "unknown"
+        : !botAccessNotice.isSuccess
+          ? null
+          : botAccessNotice.data.acceptedDecision === "customize_first"
+            ? "review-first"
+            : "full";
   const profileStepActiveRef = React.useRef(false);
   profileStepActiveRef.current = open && stateReady && step === "profile";
 

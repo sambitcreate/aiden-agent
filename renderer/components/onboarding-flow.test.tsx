@@ -1109,6 +1109,72 @@ test("a failed Bot notice read fails closed: no Full access claim, a neutral lin
   assert.equal(store.decision(), "customize_first");
 });
 
+// Step 3 shown again in the same session: React Query keeps the first visit's
+// answer through the refetch and after a failed one, and neither may stand in.
+async function revisitStep3(): Promise<void> {
+  fireEvent.click(screen.getByRole("button", { name: /Back/u }));
+  await flush();
+  await flush();
+  fireEvent.click(screen.getByRole("button", { name: "Skip provider" }));
+  await flush();
+  await flush();
+}
+
+test("a failed notice reread on a second visit to Step 3 fails closed instead of reusing the earlier Full access answer", async () => {
+  let reads = 0;
+  const { calls } = renderGate({
+    ...RESUMED_AT_STEP_3,
+    "bots:getAccessNotice": () => {
+      reads += 1;
+      if (reads === 1) return { version: "bot-full-access-v1", requiresAcknowledgement: true };
+      throw new Error("store unavailable");
+    },
+  });
+  await flush();
+  await flush();
+  assert.ok(screen.getByText(/Bots you make start with Full access/u));
+
+  await revisitStep3();
+
+  assert.equal(reads, 2);
+  assert.equal(screen.queryByText(/Full access/u), null);
+  assert.ok(screen.getByText("You can choose what a Bot may reach any time in its Settings tab."));
+
+  fireEvent.click(screen.getByRole("button", { name: /Start using Aiden/u }));
+  await flush();
+  await flush();
+  assert.equal(screen.queryByRole("region", { name: "Set up Aiden" }), null);
+  assert.deepEqual(channelCalls(calls, "bots:acceptFirstBotAccess"), []);
+});
+
+test("while a second visit's notice reread is pending, Step 3 names no Bot access and finishing accepts nothing", async () => {
+  let reads = 0;
+  const { calls } = renderGate({
+    ...RESUMED_AT_STEP_3,
+    "bots:getAccessNotice": () => {
+      reads += 1;
+      if (reads === 1) return { version: "bot-full-access-v1", requiresAcknowledgement: true };
+      return new Promise(() => undefined);
+    },
+  });
+  await flush();
+  await flush();
+  assert.ok(screen.getByText(/Bots you make start with Full access/u));
+
+  await revisitStep3();
+
+  assert.equal(reads, 2);
+  assert.equal(screen.queryByText(/Full access/u), null);
+  assert.equal(screen.queryByText(/review a Bot’s access first/u), null);
+  assert.equal(screen.queryByText(/You can choose what a Bot may reach/u), null);
+
+  fireEvent.click(screen.getByRole("button", { name: /Start using Aiden/u }));
+  await flush();
+  await flush();
+  assert.equal(screen.queryByRole("region", { name: "Set up Aiden" }), null);
+  assert.deepEqual(channelCalls(calls, "bots:acceptFirstBotAccess"), []);
+});
+
 // Every Bot turn, a paired phone's included, is admitted under this Mac's Full
 // access notice, and a phone can't accept it: a Bot made from a phone's
 // Templates right after setup could not act unless finishing setup accepted it.
