@@ -375,19 +375,30 @@ async function surfaceWorkflowNeedsAttention(prepared: PreparedWorkflowResumeV2)
 /**
  * Resume runs in a chat turn that calls `subagent({ action: "resume_workflow" })`,
  * so the prior record keeps its resumable terminal state (never a phantom
- * "running"). The handoff succeeds only when a turn that may call it takes
- * the notice: a running turn that can, or a resume turn started for it.
+ * "running"). The notice goes to a turn that may make that call (a running
+ * turn that can, or a resume turn started for it), and the handoff succeeds
+ * only when that call takes the workflow's claim (`acknowledgeWorkflowResumeClaim`).
  */
 const workflowResumeHandoffs = new WorkflowResumeHandoffs({
+  getWorkflowRun: (workflowId) => subagentRunStore.getWorkflowRun(workflowId),
   upsertWorkflowRun: (record) => subagentRunStore.upsertWorkflowRun(record),
   deliver: createWorkflowResumeTurnDelivery({
     start: async (post, workflowId) => {
       const { startWorkflowResumeTurnMain } = await import("../follow-through/notice-delivery-main.js");
       return startWorkflowResumeTurnMain(post, workflowId);
     },
+    turnEnded: async (chatId) => {
+      const { llmClient } = await import("../llm-client.js");
+      return llmClient.waitForChatIdle(chatId);
+    },
     onChanged: (chatId) => chatProgressEvents.changed(chatId),
   }),
 });
+
+/** A chat turn's `resume_workflow` took the claim for `workflowId`: its handoff counts as resumed. */
+export function acknowledgeWorkflowResumeClaim(workflowId: string): void {
+  workflowResumeHandoffs.claimed(workflowId);
+}
 
 /**
  * Interactive attended desktop startup 24h auto-resume (D6).

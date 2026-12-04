@@ -426,6 +426,7 @@ import { subagentHealthMetrics } from "./subagents/subagent-health-metrics.js";
 import { subagentRuntimeRegistry } from "./subagents/child-agent-runtime.js";
 import { subagentControlMainV2 } from "./subagents/subagent-control-main.js";
 import {
+  acknowledgeWorkflowResumeClaim,
   backgroundSubagentMain,
   backgroundSubagentNoticesMain,
   subagentEscalationRegistryMain,
@@ -2422,6 +2423,7 @@ async function prepareGeneration(
           allowPipelines: subagentPipelinesAvailable,
           allowWorkflowScripts: subagentWorkflowScriptsAvailable,
           allowWorkflowResume: subagentWorkflowResumeAvailable,
+          onWorkflowResumeClaimed: acknowledgeWorkflowResumeClaim,
           ...(subagentPipelinesAvailable || subagentWorkflowScriptsAvailable
             ? {
                 workflowStore: subagentRunStore,

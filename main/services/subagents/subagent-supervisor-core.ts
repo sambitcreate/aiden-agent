@@ -598,6 +598,12 @@ export interface SubagentSupervisorInput {
   allowWorkflowScripts?: boolean;
   /** Allow workflow resume & content-addressed step reuse (`action: "resume_workflow"` / `reuseFrom`, Slice D3). */
   allowWorkflowResume?: boolean;
+  /**
+   * Called once `action: "resume_workflow"` holds the workflow's exclusive
+   * resume claim and is about to run it, so a pending resume handoff for that
+   * workflow counts as resumed (`WorkflowResumeHandoffs.claimed`).
+   */
+  onWorkflowResumeClaimed?: (workflowId: string) => void;
   /** Optional V2 workflow store for persisting workflow runs, step journals, and atomic resume claims. */
   workflowStore?: WorkflowResumeStorePort & {
     upsertWorkflowRun(record: WorkflowRunRecordV2): Promise<WorkflowRunRecordV2 | null>;
@@ -2018,6 +2024,11 @@ export class SubagentSupervisor {
           null,
           2,
         );
+      }
+      try {
+        this.input.onWorkflowResumeClaimed?.(prepared.workflow.workflowId);
+      } catch {
+        // Acknowledging a handoff never blocks the resume itself.
       }
       if (prepared.workflow.descriptor.kind === "pipeline") {
         const parsedPipeline =

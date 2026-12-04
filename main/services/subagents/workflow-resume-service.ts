@@ -802,28 +802,46 @@ export async function runStartupWorkflowAutoResume<TAuthority = unknown>(
 /** How long a resume handed to its chat blocks another request for the same workflow. */
 export const WORKFLOW_RESUME_HANDOFF_HOLD_MS = 10 * 60 * 1_000;
 
+/**
+ * How long a Resume request waits for the turn it handed the resume to to
+ * take the workflow's claim before answering that it has not resumed yet.
+ */
+export const WORKFLOW_RESUME_CLAIM_WAIT_MS = 2 * 60 * 1_000;
+
+/** A turn that may call `resume_workflow` took the resume. */
+export interface WorkflowResumeDelivery {
+  /** Settles, either way, when that turn ends. */
+  readonly turnEnded: Promise<unknown>;
+}
+
 export interface WorkflowResumeHandoffPorts {
-  /** Saves the workflow record, to disarm or re-arm 24h auto-resume. */
+  /** Reads the workflow record's current state before disarming auto-resume. */
+  getWorkflowRun(workflowId: string): Promise<WorkflowRunRecordV2 | null>;
+  /** Saves the workflow record, to disarm 24h auto-resume once the resume runs. */
   upsertWorkflowRun(record: WorkflowRunRecordV2): Promise<unknown>;
   /**
-   * Hands the resume to a turn. True only when a turn that may call
-   * `resume_workflow` for this workflow took it: a resume turn started for
-   * it, or a running turn that can run it. Never a turn whose rules refuse the
-   * call, and never a notice that was only recorded.
+   * Hands the resume to a turn that may call `resume_workflow` for this
+   * workflow: a resume turn started for it, or a running turn that can run it.
+   * Undefined when none took it: never a turn whose rules refuse the call,
+   * and never a notice that was only recorded.
    */
   deliver(
     prepared: PreparedWorkflowResumeV2<unknown>,
     trigger: "auto_resume" | "explicit_resume",
-  ): Promise<boolean>;
+  ): Promise<WorkflowResumeDelivery | undefined>;
   now?(): number;
+  /** Defaults to `WORKFLOW_RESUME_CLAIM_WAIT_MS`. */
+  claimWaitMs?: number;
 }
 
 /**
- * The resume notice a turn reads, and whether a turn that can run it took it.
- * `start` is the host's resume turn coordinator (`startWorkflowResumeTurn`).
+ * The resume notice a turn reads, and the turn that took it. `start` is the
+ * host's resume turn coordinator (`startWorkflowResumeTurn`); `turnEnded`
+ * settles when the chat's turn ends.
  */
 export function createWorkflowResumeTurnDelivery(ports: {
   start(post: AgentNoticePost, workflowId: string): Promise<WorkflowResumeTurnOutcome>;
+  turnEnded(chatId: string): Promise<unknown>;
   onChanged?(chatId: string): void;
 }): WorkflowResumeHandoffPorts["deliver"] {
   return async (prepared, trigger) => {
@@ -846,26 +864,49 @@ export function createWorkflowResumeTurnDelivery(ports: {
       workflow.workflowId,
     );
     ports.onChanged?.(workflow.chatId);
-    return outcome.kind === "queued" || outcome.kind === "started";
+    if (outcome.kind !== "queued" && outcome.kind !== "started") return undefined;
+    return { turnEnded: ports.turnEnded(workflow.chatId) };
   };
+}
+
+function resumeNotStarted(workflowId: string, why: string): WorkflowResumeError {
+  return new WorkflowResumeError(
+    WORKFLOW_RESUME_ERROR_CODES.WORKFLOW_RESUME_BUSY,
+    `Workflow "${workflowId}" did not start resuming: ${why}`,
+  );
 }
 
 /**
  * Hands a prepared resume to the chat turn that runs it. Resuming is done by
- * that turn calling `resume_workflow`, so success means a turn that may make
- * that call took the notice, never that a notice was only recorded. A resume that started nowhere throws
- * and, for auto-resume, stays eligible for the next reopen. A workflow has at
- * most one handoff in flight, and is not handed off again while its turn is
- * expected to pick it up.
+ * that turn calling `resume_workflow`, so a handoff counts as resumed only
+ * when that call takes the workflow's exclusive claim (`claimed`), never when
+ * a turn merely started or took the notice. Only then is 24h auto-resume
+ * disarmed. A resume no turn took, or whose turn ends without that call
+ * (a model error, a cancel, no tool call, another workflow), throws
+ * `WORKFLOW_RESUME_BUSY`, leaves auto-resume armed, and clears the hold so
+ * the workflow can be resumed again at once. A workflow has at most one
+ * handoff in flight, and is not handed off again while its turn may still
+ * resume it. A request waits at most `claimWaitMs` for the claim; past that
+ * it fails, and the handoff still settles when the claim or the turn's end
+ * comes.
  */
 export class WorkflowResumeHandoffs {
   private readonly inFlight = new Set<string>();
   private readonly handedOffAt = new Map<string, number>();
+  private readonly pendingClaims = new Map<string, () => void>();
 
   constructor(private readonly ports: WorkflowResumeHandoffPorts) {}
 
   private now(): number {
     return this.ports.now?.() ?? Date.now();
+  }
+
+  /**
+   * The resume tool path took the exclusive claim for `workflowId` and is
+   * running it: a pending handoff for that workflow counts as resumed.
+   */
+  claimed(workflowId: string): void {
+    this.pendingClaims.get(workflowId)?.();
   }
 
   async handOff(
@@ -884,26 +925,76 @@ export class WorkflowResumeHandoffs {
       );
     }
     this.inFlight.add(workflowId);
-    // Disarm auto-resume before a turn can start, so the turn's own writes are
-    // never overwritten; re-arm only when no turn took the resume.
-    const disarm = trigger === "auto_resume" && prepared.workflow.autoResumeEligible === true;
+    // Listen for the claim before any turn can make it.
+    let markClaimed!: () => void;
+    const claim = new Promise<"claimed">((resolve) => {
+      markClaimed = () => resolve("claimed");
+    });
+    this.pendingClaims.set(workflowId, markClaimed);
+    let settling = false;
     try {
-      if (disarm) {
-        await this.ports
-          .upsertWorkflowRun({ ...prepared.workflow, autoResumeEligible: false })
-          .catch(() => undefined);
+      // The turn takes its own exclusive claim: give up the one taken to prepare.
+      await prepared.releaseClaim().catch(() => undefined);
+      const delivery = await this.ports.deliver(prepared, trigger).catch(() => undefined);
+      if (!delivery) {
+        throw resumeNotStarted(workflowId, "no turn that can resume it could take it now. Try again once the chat is idle.");
       }
-      const started = await this.ports.deliver(prepared, trigger).catch(() => false);
-      if (!started) {
-        if (disarm) await this.ports.upsertWorkflowRun(prepared.workflow).catch(() => undefined);
-        throw new WorkflowResumeError(
-          WORKFLOW_RESUME_ERROR_CODES.WORKFLOW_RESUME_BUSY,
-          `Workflow "${workflowId}" did not start resuming: no turn that can resume it could take it now. Try again once the chat is idle.`,
-        );
-      }
-      this.handedOffAt.set(workflowId, this.now());
+      const heldAt = this.now();
+      this.handedOffAt.set(workflowId, heldAt);
+      const ended = Promise.resolve(delivery.turnEnded).then(
+        () => "ended" as const,
+        () => "ended" as const,
+      );
+      settling = true;
+      const settled = this.settle(prepared.workflow, trigger, markClaimed, heldAt, claim, ended);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), this.ports.claimWaitMs ?? WORKFLOW_RESUME_CLAIM_WAIT_MS);
+      });
+      const first = await Promise.race([settled, timedOut]).finally(() => clearTimeout(timer));
+      if (first === "claimed") return;
+      throw resumeNotStarted(
+        workflowId,
+        first === "ended"
+          ? "its turn ended without resuming it. Try again."
+          : "its turn has not resumed it yet.",
+      );
     } finally {
       this.inFlight.delete(workflowId);
+      if (!settling && this.pendingClaims.get(workflowId) === markClaimed) {
+        this.pendingClaims.delete(workflowId);
+      }
     }
+  }
+
+  /** Waits for the claim or the turn's end, whichever is first, and records it. */
+  private async settle(
+    workflow: WorkflowRunRecordV2,
+    trigger: "auto_resume" | "explicit_resume",
+    markClaimed: () => void,
+    heldAt: number,
+    claim: Promise<"claimed">,
+    ended: Promise<"ended">,
+  ): Promise<"claimed" | "ended"> {
+    const first = await Promise.race([claim, ended]);
+    if (this.pendingClaims.get(workflow.workflowId) === markClaimed) {
+      this.pendingClaims.delete(workflow.workflowId);
+    }
+    if (first === "ended") {
+      // Nothing resumed it: auto-resume was never disarmed, and the workflow
+      // can be resumed again right away.
+      if (this.handedOffAt.get(workflow.workflowId) === heldAt) this.handedOffAt.delete(workflow.workflowId);
+      return first;
+    }
+    if (trigger === "auto_resume") {
+      // Re-read so the claim the turn now holds is kept (`upsertWorkflowRun`
+      // keeps an active claim the record leaves out).
+      const current = await this.ports.getWorkflowRun(workflow.workflowId).catch(() => null);
+      if (current?.autoResumeEligible === true) {
+        const { activeClaim: _claim, ...rest } = current;
+        await this.ports.upsertWorkflowRun({ ...rest, autoResumeEligible: false }).catch(() => undefined);
+      }
+    }
+    return first;
   }
 }
