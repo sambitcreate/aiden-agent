@@ -41,6 +41,8 @@ import {
   chatTurnAudienceFor,
   type ChatTurnAudience,
 } from "../chat-turn-tool-policy.js";
+import { createChatRunInputAdmission, type ChatRunInputGenerationRef } from "../chat-run-input-admission.js";
+import type { Chat } from "../types.js";
 import {
   startWorkflowResumeTurn,
   UNATTENDED_FOLLOW_UP_GENERATION,
@@ -548,6 +550,12 @@ async function createResumeHarness(
     probing: 0,
     /** Slow turns that started thinking. */
     thinking: 0,
+    /** The running turn that can resume ends while the notice is being saved. */
+    runEndsDuringSave: false,
+    /** Inputs registered as an ended run's owed (ordinary, ungranted) successor turn. */
+    owedSuccessors: 0,
+    /** Resume turns started to answer a notice already saved in the chat. */
+    answeredSavedNotice: 0,
   };
   let handoffs!: WorkflowResumeHandoffs;
   const turnEnds = new Map<string, Promise<unknown>>();
@@ -619,17 +627,58 @@ async function createResumeHarness(
       );
     });
   const host: WorkflowResumeTurnDeps = {
-    queueIntoResumingRun: async (_post, workflowId) => {
+    queueIntoResumingRun: async (post, workflowId) => {
       if (!state.running) return { kind: "no-run" };
       if (chatTurnArgsToolRefusal(state.running)("subagent", { action: "resume_workflow", workflowId }) !== undefined) {
         return { kind: "busy", holder: "run-1" };
+      }
+      if (state.runEndsDuringSave) {
+        // The selected run ends while the notice is saved. Admission is the
+        // real one, asked the way `llmClient.admitWorkflowResumeNotice` asks;
+        // the run offers an owed successor, an ordinary turn without the grant.
+        const active = new Map<string, ChatRunInputGenerationRef>();
+        const generation: ChatRunInputGenerationRef = {
+          chatId: "chat_resume_1",
+          owner: { documentId: "doc-1" },
+          cancelRequested: false,
+          owedTurn: {
+            hold: () => ({
+              register: () => {
+                state.owedSuccessors += 1;
+                return true;
+              },
+              release: () => undefined,
+            }),
+          },
+          agent: {
+            queueAdmissionBlocked: () => undefined,
+            queueSteer: () => ({ accepted: false, reason: "not-active" }),
+            queueFollowUp: () => ({ accepted: false, reason: "not-active" }),
+          },
+        };
+        active.set("attended-run", generation);
+        const admission = createChatRunInputAdmission({
+          active,
+          isChatDeleting: () => false,
+          appendMessage: async () => {
+            active.delete("attended-run");
+            state.running = undefined;
+            return { id: "chat_resume_1", messages: [] } as unknown as Chat;
+          },
+          readChat: async () => null,
+        });
+        const result = await admission.admit({ streamId: "attended-run", mode: "queue", text: post.text, notice: post.notice, onlyThisRun: true });
+        if (result.admitted) return { kind: "queued", messageId: result.messageId ?? "", streamId: "attended-run" };
+        return result.committed && result.messageId ? { kind: "saved", messageId: result.messageId } : { kind: "rejected" };
       }
       state.queuedInto.push(workflowId);
       return { kind: "queued", messageId: "queued-1", streamId: runTurn(workflowId) };
     },
     startResumeTurn: async (_chatId, post, workflowId) => {
       if (!state.turnStarts) return { kind: "unavailable", reason: "The chat has no model yet." };
-      assert.match(post?.text ?? "", new RegExp(`resume_workflow", workflowId: "${workflowId}"`, "u"));
+      // Without a post, the turn answers the notice already saved in the chat.
+      if (post) assert.match(post.text, new RegExp(`resume_workflow", workflowId: "${workflowId}"`, "u"));
+      else state.answeredSavedNotice += 1;
       state.startedTurns.push(chatTurnAudienceFor(workflowResumeGeneration(workflowId), {}));
       return { kind: "started", streamId: runTurn(workflowId), messageId: "notice-1" };
     },
@@ -790,6 +839,37 @@ test("a workflow resume is handed only to a turn the chat turn policy lets call 
   await assert.rejects(explicit("ui_unattended"), resumeBusy(/no turn that can resume it/u));
   assert.deepEqual(state.queuedInto, ["wf_turn", "wf_turn"]);
   assert.equal(state.startedTurns.length, 1);
+});
+
+test("a resume notice saved as its selected run ends goes to a granted resume turn, never the run's ordinary successor", async () => {
+  const clock = { now: 1_700_350_000_000 };
+  const { state, reopen, eligible } = await createResumeHarness("/tmp/wf-resume-owed-race-test", clock);
+  state.runEndsDuringSave = true;
+
+  // The person's turn could resume, but ends while the notice is saved. The
+  // notice is not owed to that run's next turn (an ordinary turn without the
+  // grant). When no resume turn can start then (the ended run still holds the
+  // chat), the request fails honestly and auto-resume stays on.
+  state.running = chatTurnAudienceFor({}, {});
+  state.turnStarts = false;
+  const missed = await reopen("startup_owed_race_busy");
+  assert.deepEqual(missed.resumedWorkflowIds, []);
+  assert.deepEqual(missed.rejected.map((entry) => entry.code), [WORKFLOW_RESUME_ERROR_CODES.WORKFLOW_RESUME_BUSY]);
+  assert.equal(state.owedSuccessors, 0, "no ordinary successor was handed the notice");
+  assert.equal(await eligible(), true);
+
+  // When a resume turn can start, it carries the grant, answers the saved
+  // notice, and its call takes the claim: resumed, and only then disarmed.
+  state.running = chatTurnAudienceFor({}, {});
+  state.turnStarts = true;
+  const taken = await reopen("startup_owed_race");
+  assert.deepEqual(taken.resumedWorkflowIds, ["wf_turn"]);
+  assert.equal(state.owedSuccessors, 0);
+  assert.equal(state.answeredSavedNotice, 1);
+  assert.deepEqual(state.queuedInto, []);
+  assert.equal(state.startedTurns.length, 1);
+  assert.equal(chatTurnArgsToolRefusal(state.startedTurns[0]!)("subagent", { action: "resume_workflow", workflowId: "wf_turn" }), undefined);
+  assert.equal(await eligible(), false);
 });
 
 test("a workflow resume follows a turn that is still thinking past the turn-end probe until it takes the claim", async () => {

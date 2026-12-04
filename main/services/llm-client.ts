@@ -8309,12 +8309,16 @@ export const llmClient = {
     if ("busyWith" in target) return target;
     const { streamId } = target;
     if (active.get(streamId)?.runsWorkflowResume?.(input.workflowId) !== true) return { busyWith: streamId };
+    // Only this run holds the grant to act on the notice: if it ends while the
+    // notice is saved, the notice is only saved, never owed to an ordinary
+    // successor turn that could not resume the workflow.
     const admitted = await runInputAdmission.admit({
       streamId,
       chatId,
       mode: "queue",
       text: input.text,
       notice: input.notice,
+      onlyThisRun: true,
     });
     return { ...admitted, streamId };
   },
