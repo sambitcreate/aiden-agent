@@ -6,7 +6,6 @@ import {
   readdirSync,
   readFileSync,
 } from "node:fs";
-import { parse as parseAcorn } from "acorn";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1854,10 +1853,17 @@ function collectWorkflowScriptCoverage(
  * keeps comments, strings, template and regular-expression literals from
  * satisfying the coverage gate; unparsable sources fail closed.
  */
+let cachedParseAcorn = null;
+
 function invokesSharedSwiftHelperBuild(scriptSource) {
+  // Loaded lazily, like `yaml`, so pre-`npm ci` jobs can import this module.
+  if (!cachedParseAcorn) {
+    const require = createRequire(import.meta.url);
+    ({ parse: cachedParseAcorn } = require("acorn"));
+  }
   let program;
   try {
-    program = parseAcorn(scriptSource, { ecmaVersion: "latest", sourceType: "module" });
+    program = cachedParseAcorn(scriptSource, { ecmaVersion: "latest", sourceType: "module" });
   } catch {
     return false;
   }
