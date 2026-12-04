@@ -55,6 +55,8 @@ export type DesignCanvasUpdated = {
 
 /** Written once the folder holds only v3 workspace canvases. */
 export const DESIGN_CANVAS_LAYOUT_MARKER = ".layout-v3";
+/** Write-ahead pointer written before moving pre-v3 entries so an interruption never loses the backup notice. */
+export const DESIGN_CANVAS_BACKUP_PENDING = ".layout-v3.pending";
 
 /**
  * A save's answer. `moved` means the canvas being saved belongs to a workspace
@@ -316,9 +318,10 @@ export class DesignCanvasStore {
   /**
    * Ensures the v3 layout and returns the sibling backup folder path once when
    * pre-v3 canvas files were moved aside, clearing the pending notice flag so
-   * subsequent calls return `null`.
+   * subsequent calls return `null`. If `canDeliver` returns `false`, the notice
+   * remains pending on disk for the next valid caller.
    */
-  async consumeV2BackupNotice(): Promise<string | null> {
+  async consumeV2BackupNotice(canDeliver?: () => Promise<boolean> | boolean): Promise<string | null> {
     await this.ensureLayout();
     if (this.noticeChecked) return null;
     const run = this.noticeChain.then(async (): Promise<string | null> => {
@@ -352,6 +355,7 @@ export class DesignCanvasStore {
         this.noticeChecked = true;
         return null;
       }
+      if (canDeliver && !(await canDeliver())) return null;
       const backupDir = parsed.backupDir;
       await writeJsonAtomic(marker, { backupDir, noticePending: false }, { mode: 0o600, mkdirMode: 0o700 });
       this.noticeChecked = true;
@@ -535,34 +539,45 @@ export class DesignCanvasStore {
   private async backupOldLayout(): Promise<void> {
     const root = this.root();
     const marker = path.join(root, DESIGN_CANVAS_LAYOUT_MARKER);
+    const pending = path.join(root, DESIGN_CANVAS_BACKUP_PENDING);
     try {
       await fs.stat(marker);
+      await fs.rm(pending, { force: true }).catch(() => undefined);
       return;
     } catch (error) {
       if (!isMissing(error)) throw error;
     }
+    const resumedBackupDir = await readPendingBackupDir(pending);
     const names = await fs.readdir(root).catch((error: unknown) => {
       if (isMissing(error)) return [] as string[];
       throw error;
     });
-    const legacy = names.filter((name) => name !== DESIGN_CANVAS_LAYOUT_MARKER);
-    if (legacy.length > 0) {
-      const parent = path.dirname(root);
-      const base = `${path.basename(root)}-v2-backup`;
-      await fs.mkdir(parent, { recursive: true, mode: 0o700 });
-      let backupDir: string | null = null;
-      for (let attempt = 0; attempt < 20; attempt += 1) {
-        const suffix = attempt === 0 ? "" : attempt === 1 ? `-${Date.now()}` : `-${Date.now()}-${attempt}`;
-        const candidate = path.join(parent, `${base}${suffix}`);
-        try {
-          await fs.mkdir(candidate, { mode: 0o700 });
-          backupDir = candidate;
-          break;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException | undefined)?.code !== "EEXIST") throw error;
+    const legacy = names.filter((name) => name !== DESIGN_CANVAS_LAYOUT_MARKER && name !== DESIGN_CANVAS_BACKUP_PENDING);
+    if (resumedBackupDir !== null || legacy.length > 0) {
+      let backupDir = resumedBackupDir;
+      const allocatedNow = backupDir === null;
+      if (backupDir === null) {
+        const parent = path.dirname(root);
+        const base = `${path.basename(root)}-v2-backup`;
+        await fs.mkdir(parent, { recursive: true, mode: 0o700 });
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          const suffix = attempt === 0 ? "" : attempt === 1 ? `-${Date.now()}` : `-${Date.now()}-${attempt}`;
+          const candidate = path.join(parent, `${base}${suffix}`);
+          try {
+            await fs.mkdir(candidate, { mode: 0o700 });
+            backupDir = candidate;
+            break;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException | undefined)?.code !== "EEXIST") throw error;
+          }
         }
+        if (!backupDir) throw new Error("Could not allocate a backup folder for pre-v3 design canvases.");
+        // Write the pending pointer BEFORE moving any entry so an interruption at any point
+        // (including after the final move) resumes into the same backupDir and preserves the notice.
+        await writeJsonAtomic(pending, { backupDir }, { mode: 0o600, mkdirMode: 0o700 });
+      } else {
+        await fs.mkdir(backupDir, { recursive: true, mode: 0o700 });
       }
-      if (!backupDir) throw new Error("Could not allocate a backup folder for pre-v3 design canvases.");
       let moved = 0;
       try {
         for (const name of legacy) {
@@ -570,11 +585,15 @@ export class DesignCanvasStore {
           moved += 1;
         }
       } catch (error) {
-        if (moved === 0) await fs.rmdir(backupDir).catch(() => undefined);
+        if (allocatedNow && moved === 0) {
+          await fs.rm(pending, { force: true }).catch(() => undefined);
+          await fs.rmdir(backupDir).catch(() => undefined);
+        }
         throw error;
       }
       await fs.mkdir(root, { recursive: true, mode: 0o700 });
       await writeJsonAtomic(marker, { backupDir, noticePending: true }, { mode: 0o600, mkdirMode: 0o700 });
+      await fs.rm(pending, { force: true }).catch(() => undefined);
       this.noticeChecked = false;
       return;
     }
@@ -597,6 +616,20 @@ export class DesignCanvasStore {
     });
     return run;
   }
+}
+
+/** Reads an interrupted migration's write-ahead backup pointer, or null when absent/unusable. */
+async function readPendingBackupDir(pendingPath: string): Promise<string | null> {
+  try {
+    const raw = await fs.readFile(pendingPath, "utf8");
+    const parsed: unknown = JSON.parse(raw);
+    if (isRecord(parsed) && typeof parsed.backupDir === "string" && parsed.backupDir.length > 0) {
+      return parsed.backupDir;
+    }
+  } catch {
+    // Missing or malformed pending pointer falls back to scanning root.
+  }
+  return null;
 }
 
 /** Moves a file or directory across paths, falling back to recursive copy + remove on cross-device links. */
@@ -678,8 +711,8 @@ export class DesignChatCanvases {
   }
 
   /** Consumes the one-time pre-v3 backup notice when legacy canvas files were moved aside. */
-  async consumeV2BackupNotice(): Promise<string | null> {
-    return (await this.store.consumeV2BackupNotice?.()) ?? null;
+  async consumeV2BackupNotice(canDeliver?: () => Promise<boolean> | boolean): Promise<string | null> {
+    return (await this.store.consumeV2BackupNotice?.(canDeliver)) ?? null;
   }
 
   async get(chatId: string, options: { workspaceId?: string } = {}): Promise<DesignChatCanvasRead> {

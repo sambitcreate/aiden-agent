@@ -957,17 +957,25 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       deps.grants.revokeChat(chat.id);
       return { error: "unavailable" };
     }
-    const v2BackupDir = await deps.store.consumeV2BackupNotice?.().catch(() => null);
-    if (!deps.enabled()) {
-      deps.grants.revokeChat(chat.id);
-      return { error: "unavailable" };
-    }
-    const afterNotice = await deps.getChat(chat.id);
-    if (
-      !canFrame(afterNotice) ||
-      afterNotice.workspaceId !== chat.workspaceId ||
-      (await deps.workspaceRoot(afterNotice)) !== root
-    ) {
+    const stillValid = async (): Promise<boolean> => {
+      if (!deps.enabled()) return false;
+      const latest = await deps.getChat(chat.id);
+      return (
+        canFrame(latest) &&
+        latest.workspaceId === chat.workspaceId &&
+        (await deps.workspaceRoot(latest)) === root
+      );
+    };
+    let delivered = true;
+    const v2BackupDir = deps.store.consumeV2BackupNotice
+      ? await deps.store
+          .consumeV2BackupNotice(async () => {
+            delivered = await stillValid();
+            return delivered;
+          })
+          .catch(() => null)
+      : null;
+    if (!delivered || (v2BackupDir === null && !(await stillValid()))) {
       deps.grants.revokeChat(chat.id);
       return { error: "unavailable" };
     }

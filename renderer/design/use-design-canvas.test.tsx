@@ -1993,3 +1993,29 @@ test("reducer: discard_local recovers from save_refused when canUndo is false an
   assert.equal(selectDesignCanvasView(state).saveError, null);
   assert.deepEqual(selectDesignCanvasGuard(state), { dirty: false, saving: false });
 });
+
+test("reducer: save_refused during closing and dispose after save_refused keep the close guard dirty", () => {
+  const initial = canvas(1, note("a"));
+  // Case 1: save_refused arrives while closing (in-flight close save refused).
+  let s1 = createInitialDesignCanvasSyncState();
+  s1 = reduceDesignCanvasSync(s1, { type: "load_succeeded", doc: initial }).state;
+  s1 = reduceDesignCanvasSync(s1, { type: "change", mutate: addNote("huge"), recordHistory: true }).state;
+  s1 = reduceDesignCanvasSync(s1, { type: "dispose" }).state;
+  assert.equal(s1.lifecycle, "closing");
+  assert.equal(s1.savePhase.kind, "saving");
+  const refusedWhileClosing = reduceDesignCanvasSync(s1, { type: "save_refused" });
+  assert.equal(refusedWhileClosing.state.lifecycle, "closing");
+  assert.deepEqual(refusedWhileClosing.effects, []);
+  assert.deepEqual(selectDesignCanvasGuard(refusedWhileClosing.state), { dirty: true, saving: false });
+
+  // Case 2: dispose arrives after save_refused already settled while open.
+  let s2 = createInitialDesignCanvasSyncState();
+  s2 = reduceDesignCanvasSync(s2, { type: "load_succeeded", doc: initial }).state;
+  s2 = reduceDesignCanvasSync(s2, { type: "change", mutate: addNote("huge"), recordHistory: true }).state;
+  s2 = reduceDesignCanvasSync(s2, { type: "debounce_fired" }).state;
+  s2 = reduceDesignCanvasSync(s2, { type: "save_refused" }).state;
+  const disposedAfterRefusal = reduceDesignCanvasSync(s2, { type: "dispose" });
+  assert.equal(disposedAfterRefusal.state.lifecycle, "closing");
+  assert.deepEqual(disposedAfterRefusal.effects, [{ type: "unsubscribe" }]);
+  assert.deepEqual(selectDesignCanvasGuard(disposedAfterRefusal.state), { dirty: true, saving: false });
+});

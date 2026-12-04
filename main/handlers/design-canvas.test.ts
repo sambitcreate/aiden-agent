@@ -546,6 +546,37 @@ test("designCanvas:grant returns v2BackupDir once when pre-v3 canvases were back
   assert.deepEqual(second, { grant: first.grant });
 });
 
+test("designCanvas:grant preserves v2BackupDir notice if design mode turns off before delivery", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-design-grant-keep-notice-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const canvasesDir = path.join(root, "design-canvases");
+  await fs.mkdir(canvasesDir, { recursive: true });
+  await fs.writeFile(path.join(canvasesDir, "legacy-chat.json"), JSON.stringify({ version: 2, frames: [] }));
+  const chatCanvases = new DesignChatCanvases({
+    store: new DesignCanvasStore({ root: () => canvasesDir }),
+    workspaceIdOf: async () => "workspace-1",
+  });
+  let getChatCalls = 0;
+  let designOn = true;
+  const { invoke } = await fixture(t, {
+    extraDeps: {
+      store: chatCanvases,
+      getChat: async (id) => {
+        if (id !== "chat-1") return null;
+        getChatCalls += 1;
+        // Turn design mode off right after the initial check, while consumeV2BackupNotice runs.
+        if (getChatCalls === 3) designOn = false;
+        return { id: "chat-1", workspaceId: "workspace-1", ...(designOn ? { designMode: true as const } : {}) };
+      },
+    },
+  });
+  assert.deepEqual(await invoke("designCanvas:grant", "chat-1"), { error: "unavailable" });
+  // Turning design mode back on later still delivers the preserved one-time notice.
+  designOn = true;
+  const next = (await invoke("designCanvas:grant", "chat-1")) as { grant: string; v2BackupDir?: string };
+  assert.equal(next.v2BackupDir, `${canvasesDir}-v2-backup`);
+});
+
 test("a chat that cannot frame workspace files gets no grant", async (t) => {
   const { invoke, issued } = await fixture(t, {
     chats: {

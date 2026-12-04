@@ -12,7 +12,7 @@ import { addChatPage, applyStoredClaims, claimPage } from "../../../renderer/sha
 import { changesBetween, keepUnchanged, redo, takeIn, undo, type CanvasHistory } from "../../../renderer/design/canvas-history-core.js";
 import { addPage, deletePage } from "../../../renderer/shared/design-canvas/pages.js";
 import { writeJsonAtomic } from "../durable-fs.js";
-import { DESIGN_CANVAS_LAYOUT_MARKER, DesignCanvasStore, DesignChatCanvases } from "./store.js";
+import { DESIGN_CANVAS_BACKUP_PENDING, DESIGN_CANVAS_LAYOUT_MARKER, DesignCanvasStore, DesignChatCanvases } from "./store.js";
 
 async function tempRoot(t: TestContext): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-design-canvas-store-"));
@@ -443,6 +443,37 @@ test("concurrent consumeV2BackupNotice calls return the backup path to exactly o
   const results = await Promise.all([store.consumeV2BackupNotice(), store.consumeV2BackupNotice(), store.consumeV2BackupNotice()]);
   const nonNull = results.filter((entry): entry is string => entry !== null);
   assert.deepEqual(nonNull, [`${root}-v2-backup`]);
+});
+
+test("migration interrupted between final move and marker write resumes from pending pointer and preserves the one-time notice", async (t) => {
+  const root = await tempRoot(t);
+  const backupDir = `${root}-v2-backup`;
+  await fs.mkdir(root, { recursive: true });
+  await fs.mkdir(backupDir, { recursive: true });
+  // Simulate crash after moving chat-1.json (and leaving chat-2.json mid-migration, plus the all-moved case).
+  await fs.writeFile(path.join(backupDir, "chat-1.json"), JSON.stringify(v2Document));
+  await fs.writeFile(path.join(root, "chat-2.json"), JSON.stringify(v2Document));
+  await fs.writeFile(path.join(root, DESIGN_CANVAS_BACKUP_PENDING), JSON.stringify({ backupDir }));
+
+  const store = new DesignCanvasStore({ root: () => root });
+  assert.deepEqual(await store.get("ws-1"), emptyDesignCanvas());
+  assert.deepEqual(await fs.readdir(root), [DESIGN_CANVAS_LAYOUT_MARKER]);
+  assert.deepEqual((await fs.readdir(backupDir)).sort(), ["chat-1.json", "chat-2.json"]);
+  assert.equal(await store.consumeV2BackupNotice(), backupDir);
+
+  // Also test interruption after ALL entries moved (root holds only the pending pointer).
+  const root2 = await tempRoot(t);
+  const backupDir2 = `${root2}-v2-backup`;
+  await fs.mkdir(root2, { recursive: true });
+  await fs.mkdir(backupDir2, { recursive: true });
+  await fs.writeFile(path.join(backupDir2, "only-chat.json"), JSON.stringify(v2Document));
+  await fs.writeFile(path.join(root2, DESIGN_CANVAS_BACKUP_PENDING), JSON.stringify({ backupDir: backupDir2 }));
+
+  const store2 = new DesignCanvasStore({ root: () => root2 });
+  assert.deepEqual(await store2.get("ws-1"), emptyDesignCanvas());
+  assert.deepEqual(await fs.readdir(root2), [DESIGN_CANVAS_LAYOUT_MARKER]);
+  assert.equal(await store2.consumeV2BackupNotice(), backupDir2);
+  assert.equal(await store2.consumeV2BackupNotice(), null);
 });
 
 test("concurrent first calls on different workspaces clear the old files once and lose no save", async (t) => {

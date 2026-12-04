@@ -959,9 +959,8 @@ export function reduceDesignCanvasSync(
         return { state: { ...next, flushQueuedWhileSaving: false, debounceElapsedWhileSaving: false }, effects };
       }
       next = { ...next, flushQueuedWhileSaving: false, debounceElapsedWhileSaving: false };
-      if (next.lifecycle === "closing") {
-        return { state: finishClosedSession(next, effects), effects };
-      }
+      // On `closing`, keep the session alive (do not dispose) so `selectDesignCanvasGuard`
+      // stays dirty and the app close guard still protects the refused canvas work.
       return { state: next, effects };
     }
 
@@ -1122,6 +1121,10 @@ export function reduceDesignCanvasSync(
         return { state: { ...next, flushQueuedWhileSaving: true, debounceElapsedWhileSaving: false }, effects };
       }
       if (next.unsent.length === 0 || !next.server || !next.local) {
+        if (next.local !== null && next.failed) {
+          // Preserve a refused/failed unpersisted canvas on the close guard rather than silently disposing it.
+          return { state: next, effects };
+        }
         return { state: finishClosedSession(next, effects), effects };
       }
       // Leaving the canvas saves what is pending now, not after the debounce.
