@@ -326,7 +326,7 @@ export function SubagentWatchdogSettings(): React.ReactElement {
       >
         <Field
           label="Workspace LSP pre-pass"
-          description="Check edited TypeScript and JavaScript files with the local language server and block newly introduced errors (baseline errors are ignored)."
+          description="In Full-permission chats, check TypeScript and JavaScript edits by implementers with the local language server and block newly introduced errors (baseline errors are ignored)."
         >
           <Switch
             aria-label="Workspace LSP pre-pass"

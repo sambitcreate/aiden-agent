@@ -774,6 +774,25 @@ test("end-to-end: runSubagentChild snapshots baseline before write and acceptanc
     else process.env[SUBAGENT_LSP_PREPASS_FEATURE_FLAG] = prevFlag;
   }
 
+  // A writer without a standing shell grant never launches the workspace's language
+  // server: running it would execute workspace code the writer could have replaced.
+  const askInput = makeRunnerInput("export const b = NEW_ERR;\n", { permission: "ask" });
+  askInput.dependencies = { ...askInput.dependencies, runLspPrepass: spyLsp };
+  const askResult = await runSubagentChild(askInput);
+  assert.equal(askResult.status, "completed");
+  assert.equal(lspCalls, 0);
+  assert.equal(askResult.lspBlockerCount, undefined);
+
+  writeFileSync(targetFile, "export const a = PREEXISTING_ERR;\n", "utf8");
+  const writeOnlyInput = makeRunnerInput("export const b = NEW_ERR;\n", {
+    v2Authority: { ...authority, capabilities: { ...authority.capabilities, shell: false } },
+  });
+  writeOnlyInput.dependencies = { ...writeOnlyInput.dependencies, runLspPrepass: spyLsp };
+  const writeOnlyResult = await runSubagentChild(writeOnlyInput);
+  assert.equal(writeOnlyResult.status, "completed");
+  assert.equal(lspCalls, 0);
+  assert.equal(writeOnlyResult.lspBlockerCount, undefined);
+
   // 4. Denied write does NOT commit into changedFiles and never spawns LSP.
   const deniedInput = makeRunnerInput("export const b = NEW_ERR;\n", {
     prepareWorkspaceWriteApproval: () => ({

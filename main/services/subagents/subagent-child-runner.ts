@@ -760,11 +760,16 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
     // Side effects a stopped helper reports to its parent with its partial work.
     const changedFiles = new Set<string>();
     const baselineSnapshots = new Map<string, LspBaselineSnapshot>();
+    // The language server runs workspace code (a local binary, or the workspace's
+    // own TypeScript), so the pre-pass needs the same trust as running commands:
+    // the implementer's full-permission shell grant, not workspace write alone.
     const lspPrepassEligible =
       subagentLspPrepassEnabled() &&
       input.lspPrepassEnabled !== false &&
       policy.timeLimit !== "bot" &&
-      input.permission !== "none" &&
+      input.permission === "full" &&
+      input.request.role === "implementer" &&
+      input.v2Authority?.capabilities.shell === true &&
       Boolean(input.workspaceRoot) &&
       input.request.acceptance?.mode !== "none" &&
       input.request.acceptance?.mode !== "attested" &&
