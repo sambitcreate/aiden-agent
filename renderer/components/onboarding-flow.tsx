@@ -73,7 +73,7 @@ import { availableChatModel } from "../lib/provider-chat-readiness";
 import { queryKeys, useCodexProviderStatus, useProviders, useSettings } from "../lib/queries";
 import { persistModelSelection } from "../lib/use-model-selection";
 import { seedAgentSliderForModel } from "../lib/agent-slider-seed";
-import { useLayer } from "../lib/layer-stack";
+import { useLayer, type LayerHandle } from "../lib/layer-stack";
 import type {
   AppSettings,
   GeminiUsageScope,
@@ -730,8 +730,20 @@ export function waitForOnboardingActiveCheck(timeoutMs = 3000): Promise<boolean>
 function OnboardingDialogShell({
   children,
   checking = false,
-}: React.PropsWithChildren<{ checking?: boolean }>) {
-  useLayer(true, "modal");
+  layerRef,
+}: React.PropsWithChildren<{
+  checking?: boolean;
+  /** Receives the shell's layer so key handlers can ask whether a sub-dialog or menu covers it. */
+  layerRef?: React.RefObject<Pick<LayerHandle, "isTop"> | null>;
+}>) {
+  const layer = useLayer(true, "modal", { name: "onboarding" });
+  React.useLayoutEffect(() => {
+    if (!layerRef) return;
+    layerRef.current = layer;
+    return () => {
+      layerRef.current = null;
+    };
+  }, [layer, layerRef]);
   return (
     <LiveGuard guard="you" wrap={false}>
       <DialogPrimitive.Root open>
@@ -766,6 +778,7 @@ export function OnboardingFlow({
   onOpenBotChat?(botId: string): void;
 } = {}) {
   const queryClient = useQueryClient();
+  const onboardingLayerRef = React.useRef<Pick<LayerHandle, "isTop"> | null>(null);
   const [onboardingModules, setOnboardingModules] = React.useState<OnboardingModules | null>(null);
   const persistAndSeedModel = React.useCallback(
     (providerId: string, model: string) => {
@@ -2088,7 +2101,8 @@ export function OnboardingFlow({
       if (!canContinue || savingRef.current || customProvider !== null || googleScope !== null) {
         return;
       }
-      if (document.querySelectorAll('[data-slot="dialog-content"]').length > 1) return;
+      // A sub-dialog, menu or popover over the setup gate keeps its own Enter.
+      if (!onboardingLayerRef.current?.isTop()) return;
       event.preventDefault();
       void next();
     };
@@ -2242,7 +2256,7 @@ export function OnboardingFlow({
             : "Continue";
 
   return (
-    <OnboardingDialogShell checking={!stateReady && !onboardingLoadError}>
+    <OnboardingDialogShell checking={!stateReady && !onboardingLoadError} layerRef={onboardingLayerRef}>
       <section
         aria-busy={saving || undefined}
         aria-label="Set up Aiden"

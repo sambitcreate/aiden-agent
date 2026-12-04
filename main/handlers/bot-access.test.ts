@@ -38,6 +38,9 @@ function setup(options: {
   createBot?: () => Promise<unknown>;
   updateBotAccess?: () => Promise<unknown>;
   startFromPreset?: (...args: unknown[]) => Promise<{ bot: { id: string }; created: boolean }>;
+  /** The notice status the store answers an acknowledgement with. */
+  noticeAfterAcknowledge?: unknown;
+  catalog?: unknown;
 } = {}) {
   const calls: Array<{ method: string; args: unknown[] }> = [];
   const warnings: string[] = [];
@@ -50,10 +53,10 @@ function setup(options: {
     noticeStatus: record("noticeStatus", (audienceId) => ({ audienceId, acknowledged: false })),
     acknowledgeNotice: record("acknowledgeNotice", (audienceId, _ack, assertCurrent) => {
       (assertCurrent as () => void)();
-      return { audienceId, acknowledged: true };
+      return options.noticeAfterAcknowledge ?? { audienceId, acknowledged: true };
     }),
     createBot: record("createBot", options.createBot ?? (() => ({ id: "bot-created" }))),
-    capabilityCatalog: record("capabilityCatalog", () => ({ revision: "catalog" })),
+    capabilityCatalog: record("capabilityCatalog", () => options.catalog ?? { revision: "catalog" }),
     getBotAccess: record("getBotAccess", () => ({ revision: "policy" })),
     modelSelection: record("modelSelection", () => ({ providerId: "p", modelId: "m" })),
     visionModelSelection: record("visionModelSelection", () => undefined),
@@ -234,6 +237,81 @@ test("onboarding's first-Bot acceptance asks main to keep a review-first choice,
     invokeFrom({ document: { destroyed: true } }, "bots:acceptFirstBotAccess", ACKNOWLEDGEMENT),
     /changed before Bot access was confirmed/u,
   );
+});
+
+test("a template Bot made after a review-first choice starts with only a model, so it can still introduce itself", async () => {
+  const mealPlanner = BOT_PRESETS.find((preset) => preset.id === "meal-planner")!;
+  const { invoke, calls } = setup({
+    // The store keeps the earlier review-first choice (keepReviewFirst).
+    noticeAfterAcknowledge: {
+      version: BOT_FULL_ACCESS_NOTICE_VERSION,
+      requiresAcknowledgement: false,
+      acceptedAt: "2026-12-01T00:00:00.000Z",
+      acceptedDecision: "customize_first",
+    },
+    catalog: {
+      revision: "bot_catalog_review",
+      providers: [
+        { id: "bc_provider_offline", label: "Offline", available: false, models: [{ id: "bc_model_offline", available: true }] },
+        {
+          id: "bc_provider_live",
+          label: "Live",
+          available: true,
+          models: [
+            { id: "bc_model_gone", available: false },
+            { id: "bc_model_live", available: true },
+          ],
+        },
+      ],
+    },
+  });
+  assert.deepEqual(
+    await invoke("bots:createFromPreset", { presetId: mealPlanner.id, version: mealPlanner.version }),
+    { bot: { id: "bot-preset" }, created: true },
+  );
+  assert.deepEqual(
+    calls.map((call) => call.method),
+    ["acknowledgeNotice", "capabilityCatalog", "startFromPreset", "introduce"],
+  );
+  assert.deepEqual(calls[0]?.args[3], { keepReviewFirst: true }, "the review-first choice is never overwritten");
+  assert.deepEqual(calls[1]?.args[0], DESKTOP);
+  assert.deepEqual(calls[2]?.args, [
+    mealPlanner.id,
+    {
+      access: {
+        accessMode: "custom",
+        catalogRevision: "bot_catalog_review",
+        custom: {
+          providerId: "bc_provider_live",
+          modelId: "bc_model_live",
+          fileScopeIds: [],
+          shellEnabled: false,
+          connectionIds: [],
+          skillIds: [],
+          otherCapabilityIds: [],
+        },
+      },
+      version: mealPlanner.version,
+      introduce: false,
+    },
+  ]);
+  assert.deepEqual(calls[3]?.args, ["bot-preset"]);
+
+  // With no usable model there is nothing the Bot could run on: nothing is created.
+  const noModel = setup({
+    noticeAfterAcknowledge: {
+      version: BOT_FULL_ACCESS_NOTICE_VERSION,
+      requiresAcknowledgement: false,
+      acceptedAt: "2026-12-01T00:00:00.000Z",
+      acceptedDecision: "customize_first",
+    },
+    catalog: { revision: "bot_catalog_empty", providers: [] },
+  });
+  await assert.rejects(
+    noModel.invoke("bots:createFromPreset", { presetId: mealPlanner.id, version: mealPlanner.version }),
+    /available provider and model/u,
+  );
+  assert.deepEqual(noModel.calls.map((call) => call.method), ["acknowledgeNotice", "capabilityCatalog"]);
 });
 
 test("template Bot creation acknowledges Full access for the active desktop document before starting and introducing", async () => {

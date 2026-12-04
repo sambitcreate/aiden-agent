@@ -270,7 +270,7 @@ test("New bot from just a name, then disable a tool in the Advanced tab", async 
 
   // The Bot's name in its chat opens its settings in the side panel.
   await page.getByRole("button", { name: "Meal Planner settings", exact: true }).click();
-  await expect(page.getByRole("tab", { name: "Advanced", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "Settings", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByText(/^Everything Aiden can use on this (?:Mac|computer)\b/u)).toBeVisible();
   await page.getByRole("button", { name: "Disable a tool", exact: true }).click();
   await page.getByRole("dialog", { name: "Disable a tool", exact: true }).getByRole("option", { name: /^Run commands/u }).click();
@@ -307,7 +307,7 @@ test("Capability Studio supports search, category filtering, and unclipped alway
   await studio.getByRole("button", { name: "All", exact: true }).click();
   await page.emulateMedia({ reducedMotion: "reduce" });
 
-  for (const width of [1000, 600, 390]) {
+  for (const width of [1000, 780, 600, 390]) {
     await aiden.app.evaluate(({ BrowserWindow }, nextWidth) => {
       const window = BrowserWindow.getAllWindows()[0];
       window.setMinimumSize(320, 400);
@@ -318,7 +318,26 @@ test("Capability Studio supports search, category filtering, and unclipped alway
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Tab");
     await expect(scripts).toBeFocused();
-    for (const name of [/^Tool Scripts\./u, /^Attachments & Vision\./u, /^Model Freedom\./u]) {
+    await expect(studio.locator('[data-onboarding-feature="designMode"] img')).toHaveCount(0);
+    const designTile = studio.locator('[data-onboarding-feature="designMode"]');
+    await designTile.scrollIntoViewIfNeeded();
+    const artBounds = await designTile.evaluate((card) => {
+      const cardRect = card.getBoundingClientRect();
+      const labels = [
+        "Running app status",
+        "Live direction frame /pricing-v2",
+        "Element inspector popover",
+      ];
+      return labels.map((label) => {
+        const el = card.querySelector(`[aria-label="${label}"]`)!;
+        const rect = el.getBoundingClientRect();
+        return { label, rightGap: cardRect.right - rect.right };
+      });
+    });
+    for (const entry of artBounds) {
+      expect(entry.rightGap, `${entry.label} fits inside Design Mode tile at ${width}px`).toBeGreaterThanOrEqual(0);
+    }
+    for (const name of [/^Tool Scripts\./u, /^Attachments & Vision\./u, /^Model Freedom\./u, /^Design Mode\./u]) {
       const tile = studio.getByRole("article", { name });
       await tile.scrollIntoViewIfNeeded();
       const description = tile.locator("[data-onboarding-feature-description]");

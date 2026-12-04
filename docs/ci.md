@@ -109,8 +109,8 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   shared DerivedData on one simulator with parallel clones off, and then runs the
   selected simulator UI suites (`AidenShellUITests` launch/search smokes plus the
   offline `AidenSandboxedHTMLUITests`, `AidenWorkspaceHTMLUITests`, and
-  `AidenAgentSliderUITests` classes). `AidenBotUXUITests` and the remaining 59
-  `AidenShellUITests` scenario methods stay in `manualIosUiTests` so `jobs.ios`
+  `AidenAgentSliderUITests` classes). `AidenBotUXUITests` and every other
+  `AidenShellUITests` scenario method stay in `manualIosUiTests` so `jobs.ios`
   stays within its 50-minute budget. iOS-only changes also run shipping and
   TestFlight policies in that job; full desktop runs execute them through the
   preserved regression lane.
@@ -219,9 +219,8 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   the 900s net budget (20-minute timeout minus two minutes of setup/cleanup
   reserve and three minutes of headroom) and records those effective weights in
   `ci-test-selection.json` so PR macOS shard sizing and spec-to-shard assignment
-  always use the same Darwin timings. That keeps one runner (`374s` net /
-  `494s` with reserve) today and scales `Electron E2E (1/N)` shards past
-  `900s`. Specs that require interactive macOS Accessibility and Screen
+  always use the same Darwin timings. That keeps one runner for a small set of specs and scales `Electron E2E (1/N)`
+  shards past `900s`. Specs that require interactive macOS Accessibility and Screen
   Recording permissions (`AIDEN_E2E_COMPUTER_USE_HOST=1`) belong in `hostOnly`
   (`keep-going-goals-computer-use.spec.ts`); hosted CI never sets
   `AIDEN_E2E_COMPUTER_USE_HOST` and ignores `hostOnly` during selection while
@@ -301,6 +300,9 @@ A failed-job rerun downloads the original `changes` job's selection artifact,
 not a name built from the rerun attempt.
 
 Use `node scripts/run-ci-tests.mjs --list` or `--dry-run` to inspect assignments.
+Set `AIDEN_CI_TEST_SELECTION` to the downloaded selection file to reproduce
+the PR's filtered lane locally. The runner reads this variable at its CLI
+entry point so tests can build independent plans in the same environment.
 Use `--lane core-git`, `--lane runtime-subagents`, `--lane renderer-other`, or
 `--lane macos` to reproduce a lane, and `--summary` to report timings. The `macos`
 lane needs a Mac. Existing focused npm commands remain available. Browser-dependent
@@ -630,3 +632,7 @@ settings remain unchanged. The previous draft's release-admission rewrite has
 been removed to keep release hardening separate from this CI rollout.
 
 Shared public Remote DTO, parser and limit modules select both native clients even when edited without a server file, including Bot watches, Open work, routine models and their separately served directory, starter Bot presets, peers and resume contracts. Connection cards, message outcome categories, triage patches, approval controls and custom-model inputs also select native validation. Native source comments naming TypeScript files are not a complete contract inventory. Add newly mirrored public contracts to the inventory and cover their single-file classification. Generic host helpers remain on the desktop/CLI/Linux route.
+
+## Cua Space disk reclaim
+
+`cua cache prune` drops old image digests inside the VM, but its `datadisk` is mounted without `discard`, so the space returns to macOS only after `fstrim`. The runner invokes cua's internal `limactl` best-effort after teardown; the manual form is `LIMA_HOME=~/.cua/runtimes/linux/vm/_lima <limactl> shell --workdir / colima-cua sudo fstrim -v /mnt/lima-colima-cua`. Tests of the runner set `CUA_HOME` so they never touch the real VM.

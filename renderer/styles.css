@@ -841,6 +841,13 @@ textarea {
   corner-shape: squircle;
 }
 
+/* Full-width interactive rows inside rounded Bot panel cards fill edge-to-edge and keep inset focus rings unclipped. */
+:root .bot-panel-row {
+  border-radius: 0;
+  corner-shape: round;
+  --keyboard-focus-offset: -2px;
+}
+
 /* Joined actions share one outer silhouette; their hover fills meet at square seams. */
 :root .squircle-action-group > [data-slot="button"] {
   border-radius: 0;
@@ -898,6 +905,15 @@ textarea {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--text-primary), transparent 60%)
     transparent;
+}
+
+/* A strip that scrolls under edge fades shows no bar (the fades say there's
+   more); unlayered, so it beats the rule above. */
+.scrollbar-hidden {
+  scrollbar-width: none;
+}
+.scrollbar-hidden::-webkit-scrollbar {
+  display: none;
 }
 
 /* Keep classic vertical scrollbars from changing any scrolling box's width. */
@@ -3529,4 +3545,16 @@ textarea {
   .animate-\[spin_1\.5s_linear_infinite\]
 ) {
   animation-play-state: paused !important;
+}
+
+/*
+ * Design mode v2 5b (S236): the checker a DESIGN.md colour with alpha is drawn
+ * over in a Styles frame. Built from two existing surface tokens; no new colour:
+ * the opaque card surface, and the pressed-control fill (15-22 % of the text
+ * colour in every preset), so the tiles show in light, dark and every theme.
+ */
+.design-alpha-checker {
+  background-color: var(--surface-popover);
+  background-image: conic-gradient(var(--surface-control-active) 25%, transparent 0 50%, var(--surface-control-active) 0 75%, transparent 0);
+  background-size: 8px 8px;
 }

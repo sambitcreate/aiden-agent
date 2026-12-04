@@ -203,8 +203,8 @@ started chat stops only that chat.
 - **Messages.** Messages the lead sent there, its steers and queued messages
   included, show "From “Release prep”" under them. The marker is stored on the message (`fromLeadChat`) and is display
   only: phones don't receive it yet.
-- **Onboarding.** The feature tour has a **Chats that run chats** tile on macOS
-  and Linux.
+- **Onboarding.** The Capabilities gallery (Get started → Explore capabilities) has a
+  **Chats that run chats** tile on macOS and Linux.
 
 ## When you write in a started chat
 

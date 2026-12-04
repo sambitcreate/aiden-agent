@@ -6,6 +6,7 @@
 import {
   BOT_FULL_ACCESS_NOTICE_VERSION,
   parseBotNoticeAcknowledgement,
+  type BotAccessUpdate,
 } from "../../renderer/shared/bot-capabilities.js";
 import { BOT_TEMPLATE_STALE_MESSAGE, getBotPreset } from "../../renderer/shared/bot-presets.js";
 import type { BotApplicationService } from "../services/bot-application-service.js";
@@ -53,6 +54,31 @@ export function registerBotAccessHandlers<Event>(deps: BotAccessHandlerDependenc
     };
   };
 
+  /** Custom access with the first available model and no other grant. */
+  const reviewFirstTemplateAccess = async (): Promise<BotAccessUpdate> => {
+    const catalog = await service.capabilityCatalog(desktopAudienceId);
+    const provider = catalog.providers.find(
+      (candidate) => candidate.available && candidate.models.some((model) => model.available),
+    );
+    const model = provider?.models.find((candidate) => candidate.available);
+    if (!provider || !model) {
+      throw new Error("A new Bot requires an available provider and model.");
+    }
+    return {
+      accessMode: "custom",
+      catalogRevision: catalog.revision,
+      custom: {
+        providerId: provider.id,
+        modelId: model.id,
+        fileScopeIds: [],
+        shellEnabled: false,
+        connectionIds: [],
+        skillIds: [],
+        otherCapabilityIds: [],
+      },
+    };
+  };
+
   deps.handle("bots:getAccessNotice", async () => service.noticeStatus(desktopAudienceId));
   deps.handle("bots:acknowledgeAccessNotice", async (event, input: unknown) => {
     const assertCurrent = ownerCheck(event);
@@ -93,9 +119,10 @@ export function registerBotAccessHandlers<Event>(deps: BotAccessHandlerDependenc
     if (version !== undefined && version !== preset.version) {
       throw new Error(BOT_TEMPLATE_STALE_MESSAGE);
     }
+    let chosenAccess = access;
     if (access === undefined || access.accessMode === "full") {
       const assertCurrent = ownerCheck(event);
-      await service.acknowledgeNotice(
+      const notice = await service.acknowledgeNotice(
         desktopAudienceId,
         {
           version: BOT_FULL_ACCESS_NOTICE_VERSION,
@@ -105,11 +132,18 @@ export function registerBotAccessHandlers<Event>(deps: BotAccessHandlerDependenc
         assertCurrent,
         { keepReviewFirst: true },
       );
+      // A person who chose to review a Bot's access first keeps that choice:
+      // the template Bot starts with only a model (it can talk, nothing more)
+      // instead of Full access it could not use, and they widen it in its
+      // Settings tab.
+      if (access === undefined && notice.acceptedDecision === "customize_first") {
+        chosenAccess = await reviewFirstTemplateAccess();
+      }
     }
     // The chat opens as soon as the Bot exists; its self-intro arrives in that chat.
     const starter = deps.starter();
     const { bot, created } = await starter.startFromPreset(presetId, {
-      ...(access === undefined ? {} : { access }),
+      ...(chosenAccess === undefined ? {} : { access: chosenAccess }),
       ...(version === undefined ? {} : { version }),
       introduce: false,
     });

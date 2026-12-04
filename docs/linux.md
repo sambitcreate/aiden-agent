@@ -83,6 +83,11 @@ without a usable FUSE mount can still use AppImage's extraction fallback:
 - `tar` for on-device speech-model installation and `openssl` only when the
   optional nearby Aiden On The Go listener creates its local TLS identity.
 - Tailscale only when the optional private-tailnet remote route is selected.
+- `gio` (GLib's `libglib2.0-bin` on Debian and Ubuntu, `glib2` on Fedora and
+  RHEL) only for design mode's live apps, whose Adopt, Move page file to
+  Trash, and undo of a Duplicate page as variant move a file to the Trash.
+  Without it, Adopt and Move page file to Trash leave files and frames as they
+  were, and undoing a copy leaves the copy on disk.
 
 Aiden deliberately refuses to save secrets when Electron reports the Linux
 `basic_text` backend. Unlock or configure the desktop keyring and restart Aiden;
@@ -130,7 +135,7 @@ Tailscale refuses it.
 The workspace agent, providers, local models, MCP, skills, Web Search,
 web page reading with extract mode,
 schedules, terminal, Git, file editor, generative UI artifacts, workspace
-artifacts, coding follow-through (background jobs, followed pull requests,
+artifacts, Design mode (including live app dev servers and Vite/Next.js React component card boards), coding follow-through (background jobs, followed pull requests,
 `/until` checks and check-backs), [chats that run other chats](chats-that-run-chats.md), diagnostics,
 Gemini voice transcription, remote access, notifications, profile, themes, and
 native subagents and [hooks](hooks.md) use the same contracts as macOS. Linux-specific integrations include:
@@ -198,8 +203,8 @@ Computer Use and Apple Foundation Models are not included in the Linux
 build. Their settings, navigation, onboarding promises, helper bundles, and
 chat controls are omitted. Bot computers (a macOS VM per Bot) need a Mac with
 Apple silicon, so on Linux the Settings → Computers & VMs → Bot computers page, the Bot
-profile's Computer section, the Bot panel's Computer tab and the Capabilities
-gallery's Bot computers tile do not appear, and no Lume code runs. Connectors
+settings Computer section, the Bot panel's Computer card and view and the
+Capabilities gallery's Bot computers tile do not appear, and no Lume code runs. Connectors
 served by a Mac app (iMCP) are not offered: Settings → Connectors leaves out
 their cards, and a saved one carried over from a Mac never runs. Global dictation remains available when the desktop can register its
 shortcut. It pastes into the focused app with a keystroke tool instead of the
@@ -219,10 +224,11 @@ shortcut mechanism (`globalShortcut`, like toggle dictation — not the
 hold-to-dictate Global Shortcuts portal) and can be rebound or disabled in
 Settings → Keyboard shortcuts.
 
-Provider inventories may refresh only from the provider services the user has
-configured. Descriptive model metadata uses the bundled release snapshot or a validated
-device-local display cache. The explicit **Update model catalogs** action in
-Settings → Providers → Advanced may refresh that cache; startup and ordinary reads stay offline.
+Provider inventories may refresh only from the provider services the user has configured,
+except the pinned pi.dev model overlay, which Aiden revalidates at launch and then hourly.
+Descriptive model metadata uses the bundled release snapshot or a validated device-local
+display cache. The explicit **Update model catalogs** action in Settings → Providers →
+Advanced may refresh that cache; models.dev, image catalogs, and ordinary reads stay manual-only.
 
 ### Dictation paste
 
@@ -305,6 +311,21 @@ AppImage, `.deb` and `.rpm`). Unlike macOS releases, this does not provide Apple
 code-signing verification; `install.sh` and the manual `gh attestation verify`
 command (see [Release artifact provenance](releasing.md#linux-package-provenance))
 remain the way to authenticate the publisher.
+
+```sh
+approved_commit=REPLACE_WITH_APPROVED_40_CHARACTER_COMMIT
+for subject in Aiden-Agent-*.AppImage Aiden-Agent-*.deb Aiden-Agent-*.rpm latest-linux*.yml install.sh SHA256SUMS; do
+  gh attestation verify "$subject" \
+    --hostname github.com \
+    --repo sambitcreate/aiden-agent \
+    --source-ref refs/heads/main \
+    --source-digest "$approved_commit" \
+    --signer-digest "$approved_commit" \
+    --deny-self-hosted-runners \
+    --predicate-type https://slsa.dev/provenance/v1 \
+    --format json
+done
+```
 
 Native subagent file replacement preserves metadata or fails closed. On an
 SELinux host, Aiden preserves a non-default `security.selinux` label when the

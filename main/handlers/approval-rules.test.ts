@@ -22,6 +22,7 @@ import { createApprovalRulesPage, type ApprovalRulesPageWorkspace } from "../ser
 import { registerApprovalRuleHandlers } from "./approval-rules.js";
 
 const CAL = { kind: "connection", serverId: "calendar", tool: "create_event" } as const;
+const WORKSPACE_IDENTITY = { lexical: "/workspace", canonical: "/workspace", device: "1", inode: "2", birthtime: "3" } as const;
 
 async function setup(t: TestContext, options: { fileBook?: true } = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "approval-rules-ipc-"));
@@ -107,7 +108,7 @@ const brief = (row: ApprovalRuleRow) => [row.group, row.kind, row.title, row.sco
 
 test("list shows every legacy grant in place, scoped to its owner, with the page's own rules", async (t) => {
   const f = await setup(t);
-  await f.legacy.grant("always", "chat-1", { toolName: "run_command", pattern: "npm test", workspaceId: "w-ask" }, "Site");
+  await f.legacy.grant("always", "chat-1", { toolName: "run_command", pattern: "npm test", workspaceId: "w-ask", workspaceIdentity: WORKSPACE_IDENTITY }, "Site");
   await f.legacy.grantBot("bot:ada", CAL, "Calendar · Create event", "ada-decision");
   const view = await f.botRules.get("bot:ada");
   await f.botRules.update("bot:ada", view.revision, { type: "add_custom", text: "book a flight", behavior: "ask" });
@@ -156,7 +157,7 @@ test("Allow → Block on a Bot's allowance removes it for good and blocks it for
 
 test("Remove reaches each grant's own store, and Ask drops an allowance without widening anything", async (t) => {
   const f = await setup(t);
-  await f.legacy.grant("always", "chat-1", { toolName: "edit_file", pattern: "src/a.ts", workspaceId: "w-ask" }, "Site");
+  await f.legacy.grant("always", "chat-1", { toolName: "edit_file", pattern: "src/a.ts", workspaceId: "w-ask", workspaceIdentity: WORKSPACE_IDENTITY }, "Site");
   await f.legacy.grantBot("bot:ada", CAL, "Calendar · Create event", "ada-decision");
   const view = await f.botRules.get("bot:ada");
   await f.botRules.update("bot:ada", view.revision, { type: "set_behavior", ruleId: "default.delete", behavior: "hand_off" });

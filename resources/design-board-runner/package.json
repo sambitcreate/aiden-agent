@@ -1,0 +1,12 @@
+{
+  "name": "aiden-design-board-runner",
+  "private": true,
+  "type": "module",
+  "aiden": {
+    "designBoardRunner": 1
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "6.0.3",
+    "vite": "8.3.5"
+  }
+}

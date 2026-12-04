@@ -162,7 +162,7 @@ export interface GenerativeUiExtensionOptions {
   audience?: "remote";
   /**
    * The design canvas is offered this turn: screens and pages to iterate on go
-   * in `design/*.html` files there, so inline visuals stay small in-reply
+   * as live app routes or component cards there, so inline visuals stay small in-reply
    * charts and widgets.
    */
   designCanvas?: boolean;
@@ -352,7 +352,7 @@ export function createGenerativeUiExtensionRuntime(
       description:
         "Render an interactive HTML/CSS/JS visualization inline in the current Aiden chat, inside the reply at the point you call it. " +
         (designCanvas
-          ? "Use this only for small charts, diagrams, or widgets that support the reply; pages, screens, and UI mockups go on the design canvas as design/*.html files instead. "
+          ? "Use this only for small charts, diagrams, or widgets that support the reply; pages, screens, and UI mockups go on the design canvas as live app routes or component cards instead. "
           : designModeOffered
             ? "Use this for charts, diagrams, dashboards, interactive explainers, or a small UI sketch instead of huge Markdown tables; for whole pages, app screens or several design directions, ask to open design mode with design_mode instead. "
             : "Use this for charts, diagrams, dashboards, interactive explainers, or UI mockups instead of huge Markdown tables. ") +

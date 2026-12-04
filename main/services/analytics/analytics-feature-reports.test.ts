@@ -248,3 +248,160 @@ test("goal events carry only their source, outcome and round bucket", async (t) 
     { event: "goal_settled", props: undefined },
   ]);
 });
+
+test("design_md_linted carries only its two count buckets", async (t) => {
+  const events = captureAnalyticsEvents(t);
+  reportAnalyticsEvent("design_md_linted", { errors_bucket: "0", warnings_bucket: "2-3" });
+  // A raw count or a file path is never a value the registry keeps.
+  reportAnalyticsEvent("design_md_linted", { errors_bucket: "7", warnings_bucket: "0" } as never);
+  reportAnalyticsEvent("design_md_linted", { errors_bucket: "0", warnings_bucket: "0", path: "/Users/person/DESIGN.md" } as never);
+  await analyticsSettled();
+  assert.deepEqual(events, [
+    { event: "design_md_linted", props: { errors_bucket: "0", warnings_bucket: "2-3" } },
+    { event: "design_md_linted", props: undefined },
+    { event: "design_md_linted", props: { errors_bucket: "0", warnings_bucket: "0" } },
+  ]);
+});
+
+test("design_md_drafted carries only where the draft came from", async (t) => {
+  const events = captureAnalyticsEvents(t);
+  reportAnalyticsEvent("design_md_drafted", { source: "app" });
+  // 3d: a design app's DESIGN.md drafted from the project it mocks.
+  reportAnalyticsEvent("design_md_drafted", { source: "mock" });
+  reportAnalyticsEvent("design_md_drafted", { source: "design-app/DESIGN.md" } as never);
+  await analyticsSettled();
+  assert.deepEqual(events, [
+    { event: "design_md_drafted", props: { source: "app" } },
+    { event: "design_md_drafted", props: { source: "mock" } },
+    { event: "design_md_drafted", props: undefined },
+  ]);
+});
+
+test("design_app_scaffolded carries only the kind and the outcome", async (t) => {
+  const events = captureAnalyticsEvents(t);
+  reportAnalyticsEvent("design_app_scaffolded", { kind: "react-nonweb", outcome: "added" });
+  reportAnalyticsEvent("design_app_scaffolded", { kind: "starter", outcome: "declined" });
+  // A folder is stripped, and an outcome the registry doesn't name drops the properties.
+  reportAnalyticsEvent("design_app_scaffolded", { kind: "starter", outcome: "failed", folder: "design-app" } as never);
+  reportAnalyticsEvent("design_app_scaffolded", { kind: "starter", outcome: "existing" } as never);
+  await analyticsSettled();
+  assert.deepEqual(events, [
+    { event: "design_app_scaffolded", props: { kind: "react-nonweb", outcome: "added" } },
+    { event: "design_app_scaffolded", props: { kind: "starter", outcome: "declined" } },
+    { event: "design_app_scaffolded", props: { kind: "starter", outcome: "failed" } },
+    { event: "design_app_scaffolded", props: undefined },
+  ]);
+});
+
+test("design_point_used accepts inspect, ask and comment and drops anything else", async (t) => {
+  const events = captureAnalyticsEvents(t);
+  for (const action of ["inspect", "ask", "comment"] as const) reportAnalyticsEvent("design_point_used", { action });
+  // A selector is stripped, and an action the registry doesn't name drops the properties.
+  reportAnalyticsEvent("design_point_used", { action: "ask", selector: "main > h1" } as never);
+  reportAnalyticsEvent("design_point_used", { action: "measure" } as never);
+  await analyticsSettled();
+  assert.deepEqual(events, [
+    { event: "design_point_used", props: { action: "inspect" } },
+    { event: "design_point_used", props: { action: "ask" } },
+    { event: "design_point_used", props: { action: "comment" } },
+    { event: "design_point_used", props: { action: "ask" } },
+    { event: "design_point_used", props: undefined },
+  ]);
+});
+
+test("design_drift_checked accepts only count_bucket from COUNT_BUCKETS", async (t) => {
+  const events = captureAnalyticsEvents(t);
+  for (const bucket of ["0", "1", "2-3", "4-10", "11+"] as const) reportAnalyticsEvent("design_drift_checked", { count_bucket: bucket });
+  // A token name or route is stripped, and a raw count drops the properties.
+  reportAnalyticsEvent("design_drift_checked", { count_bucket: "1", token: "colors.primary", route: "/pricing" } as never);
+  reportAnalyticsEvent("design_drift_checked", { count_bucket: "7" } as never);
+  await analyticsSettled();
+  assert.deepEqual(events, [
+    { event: "design_drift_checked", props: { count_bucket: "0" } },
+    { event: "design_drift_checked", props: { count_bucket: "1" } },
+    { event: "design_drift_checked", props: { count_bucket: "2-3" } },
+    { event: "design_drift_checked", props: { count_bucket: "4-10" } },
+    { event: "design_drift_checked", props: { count_bucket: "11+" } },
+    { event: "design_drift_checked", props: { count_bucket: "1" } },
+    { event: "design_drift_checked", props: undefined },
+  ]);
+});
+
+test("design_direction_adopted carries no properties", async (t) => {
+  const events = captureAnalyticsEvents(t);
+  reportAnalyticsEvent("design_direction_adopted", {});
+  // A route, a file count or the direction's number is stripped; the event is still kept.
+  reportAnalyticsEvent("design_direction_adopted", { route: "/pricing", files: 2 } as never);
+  reportAnalyticsEvent("design_direction_adopted", { n: 2 } as never);
+  await analyticsSettled();
+  assert.deepEqual(events, [
+    { event: "design_direction_adopted", props: {} },
+    { event: "design_direction_adopted", props: {} },
+    { event: "design_direction_adopted", props: {} },
+  ]);
+});
+
+test("design_app_started is sent with framework, manager and outcome", async (t) => {
+  const events = captureAnalyticsEvents(t);
+  reportAnalyticsEvent("design_app_started", { framework: "vite", manager: "pnpm", outcome: "running" });
+  reportAnalyticsEvent("design_app_started", { framework: "next", manager: "npm", outcome: "crashed" });
+  await analyticsSettled();
+  assert.deepEqual(events, [
+    { event: "design_app_started", props: { framework: "vite", manager: "pnpm", outcome: "running" } },
+    { event: "design_app_started", props: { framework: "next", manager: "npm", outcome: "crashed" } },
+  ]);
+});
+
+test("design_app_started is sent without manager", async (t) => {
+  const events = captureAnalyticsEvents(t);
+  reportAnalyticsEvent("design_app_started", { framework: "astro", outcome: "failed" });
+  await analyticsSettled();
+  assert.deepEqual(events, [{ event: "design_app_started", props: { framework: "astro", outcome: "failed" } }]);
+});
+
+test("design_app_frame_added is sent with its source and device bucket", async (t) => {
+  const events = captureAnalyticsEvents(t);
+  reportAnalyticsEvent("design_app_frame_added", { source: "person", device_bucket: "phone" });
+  reportAnalyticsEvent("design_app_frame_added", { source: "aiden", device_bucket: "desktop" });
+  await analyticsSettled();
+  assert.deepEqual(events, [
+    { event: "design_app_frame_added", props: { source: "person", device_bucket: "phone" } },
+    { event: "design_app_frame_added", props: { source: "aiden", device_bucket: "desktop" } },
+  ]);
+});
+
+test("design_app_frame_added drops the payload for a source or device outside its lists", async (t) => {
+  const events = captureAnalyticsEvents(t);
+  reportAnalyticsEvent("design_app_frame_added", { source: "bot", device_bucket: "phone" } as never);
+  reportAnalyticsEvent("design_app_frame_added", { source: "person", device_bucket: "watch" } as never);
+  await analyticsSettled();
+  assert.deepEqual(events, [
+    { event: "design_app_frame_added", props: undefined },
+    { event: "design_app_frame_added", props: undefined },
+  ]);
+});
+
+test("design_app_frame_added never carries the route, app or framework", async (t) => {
+  const events = captureAnalyticsEvents(t);
+  reportAnalyticsEvent("design_app_frame_added", { source: "aiden", device_bucket: "laptop", route: "/x", appRoot: "apps/web", framework: "next" } as never);
+  await analyticsSettled();
+  assert.deepEqual(events, [{ event: "design_app_frame_added", props: { source: "aiden", device_bucket: "laptop" } }]);
+});
+
+test("design_app_started drops an unknown framework, manager or outcome, and any other property", async (t) => {
+  const events = captureAnalyticsEvents(t);
+  // A framework, manager or outcome outside the registry's lists is never kept.
+  reportAnalyticsEvent("design_app_started", { framework: "my-framework", outcome: "running" } as never);
+  reportAnalyticsEvent("design_app_started", { framework: "vite", manager: "deno", outcome: "running" } as never);
+  reportAnalyticsEvent("design_app_started", { framework: "vite", outcome: "stopped" } as never);
+  // An app root, a script or a port is never sent.
+  reportAnalyticsEvent("design_app_started", { framework: "vite", outcome: "running", appRoot: "apps/web", script: "dev", port: 5173 } as never);
+  await analyticsSettled();
+  assert.deepEqual(events, [
+    // A required property out of its list drops the payload; an optional one drops only itself.
+    { event: "design_app_started", props: undefined },
+    { event: "design_app_started", props: { framework: "vite", outcome: "running" } },
+    { event: "design_app_started", props: undefined },
+    { event: "design_app_started", props: { framework: "vite", outcome: "running" } },
+  ]);
+});

@@ -10,8 +10,11 @@ import {
   registerNativeHandlers,
   screen,
   shell,
+  webFrameMain,
 } from "./platform.js";
-import { Menu, nativeImage, nativeTheme, type IpcMainInvokeEvent } from "electron";
+import { Menu, nativeImage, nativeTheme, session, type IpcMainInvokeEvent } from "electron";
+import { claimDefaultSessionWebRequest } from "./services/default-session-web-request.js";
+import { claimDefaultSessionPermissions } from "./services/default-session-permissions.js";
 import * as fsp from "node:fs/promises";
 import path from "node:path";
 
@@ -46,7 +49,15 @@ import { chatReadMarkers } from "./services/chat-read-markers-main.js";
 import { browserLocalServers, externalUrl } from "./services/browser/core.js";
 import { devicesEnabled } from "./services/devices/feature-flag.js";
 import { forwardTrackpadScrollEnd } from "./services/devices/trackpad-scroll-end.js";
-import { getPreloadPath, getWindowUrl } from "./windows/window-paths.js";
+import { getPreloadPath, getWindowUrl, rendererOrigin } from "./windows/window-paths.js";
+import { installMainWindowNavigation } from "./windows/main-window-navigation.js";
+import type { AppFrameRegistry } from "./services/design-canvas/app-frames/app-frame-registry.js";
+import { installAppNetwork, type AppNetwork } from "./services/design-canvas/app-frames/app-network-main.js";
+import { createAppServiceWorkerOrigins } from "./services/design-canvas/app-frames/app-sw-origins.js";
+import { aidenLoopbackPorts } from "./services/loopback-ports.js";
+import { installMainWindowConsole } from "./windows/main-window-console.js";
+import { installAppBridge } from "./services/design-canvas/app-frames/app-bridge-main.js";
+import { url as inspectorUrl } from "node:inspector";
 import {
   mainWindowOptions,
   resolveMainWindowTranslucentSidebar,
@@ -141,14 +152,18 @@ import { registerGenerativeUiProtocol } from "./services/generative-ui-protocol.
 import { registerChatAttachmentProtocol } from "./services/chat-attachment-protocol.js";
 import { disposeVisualSnapshots, installVisualSnapshotQueue } from "./services/visual-snapshot-service.js";
 import { registerCustomSchemes } from "./services/custom-schemes.js";
-import { createImagesEnabled, designModeEnabled, studioAssetsEnabled, studioCapabilities } from "./services/studio/feature-flags.js";
-import { createDesignFrameNavigationGuard } from "./services/design-canvas/frame-navigation.js";
+import { createImagesEnabled, designLiveEnabled, designModeEnabled, studioAssetsEnabled, studioCapabilities } from "./services/studio/feature-flags.js";
+import { applyDesignLiveSwitches } from "./services/design-canvas/app-frames/app-frame-switches.js";
 import {
   closeGuardDiscardPrompt,
   closeGuardSavingPrompt,
   type CloseGuardSources,
 } from "./services/close-guard-prompt.js";
 import { startDesignProtocol } from "./services/design-canvas/protocol-main.js";
+import {
+  DESIGN_VIEWS_SHUTDOWN_DRAIN_BUDGET_MS,
+  designCanvasLoader,
+} from "./services/design-canvas/lazy-main.js";
 import { ImageQuitCoverage, imageRunsAllowQuit } from "./services/create-images/quit-confirm-core.js";
 import { registerStudioAssetProtocol } from "./services/studio-assets/protocol.js";
 import { installStudioAssetProtocol, startStudioAssets } from "./services/studio-assets/startup-core.js";
@@ -159,6 +174,8 @@ import { EmptyChatMigrationSnapshotError } from "./services/empty-chat-migration
 import { ensureUserDataDir } from "./services/data-store.js";
 import { recoverStagedArtifactsAtStartup } from "./services/staged-artifact-startup-recovery.js";
 import { cleanUpRetiredModelScoring } from "./services/retired-model-scoring-cleanup.js";
+import { cleanUpRetiredDesignSystemOffers } from "./services/design-canvas/retired-design-system-offers.js";
+import { connectDesignAppJobs, designAppRecoveryDone } from "./services/design-canvas/app-jobs-bridge.js";
 import { initializeAidenLiveService } from "./services/aiden-live-thread-recovery.js";
 import { decideRendererRecovery } from "./services/renderer-crash-recovery.js";
 import { mainWindowState } from "./services/main-window-state.js";
@@ -217,7 +234,6 @@ const scheduleModule = createLazyModule(() => import("./services/schedule-servic
 const scheduledTaskTriggersModule = createLazyModule(() => import("./services/scheduled-task-triggers-main.js"));
 const devicesHandlerModule = createLazyModule(() => import("./handlers/devices.js"));
 const createImagesModule = createLazyModule(() => import("./services/create-images/main.js"));
-const designCanvasModule = createLazyModule(() => import("./services/design-canvas/main.js"));
 const mcpModule = createLazyModule(() => import("./services/mcp.js"));
 const mcpServerSaveModule = createLazyModule(() => import("./services/mcp-server-save.js"));
 const mcpCredentialCleanupModule = createLazyModule(() => import("./services/mcp-credential-cleanup.js"));
@@ -303,19 +319,24 @@ if (process.platform === "linux") {
 // sites in the in-app browser, an accepted small cost in page-load speed.
 app.commandLine.appendSwitch("blink-settings", "dnsPrefetchingEnabled=false");
 
+// With live app frames on, a page's own focus() can't take the keys from Aiden
+// until the person clicks into it (S75, K1; the iframes' policy asks for this).
+applyDesignLiveSwitches(app.commandLine, designLiveEnabled());
+
 registerCustomSchemes({ studioAssets: studioAssetsEnabled(), designMode: designModeEnabled() });
 
 // Commands behind a flag that is off claim no shortcut, so they never block a
 // person's own binding or leave a saved `disabled` override behind.
-setUnavailableCommandCapabilities(
-  Object.entries(studioCapabilities())
-    .filter(([, enabled]) => !enabled)
-    .map(([capability]) => capability as keyof ReturnType<typeof studioCapabilities>),
-);
+const studio = studioCapabilities();
+setUnavailableCommandCapabilities((["createImages", "designMode", "designLive"] as const).filter((capability) => !studio[capability]));
 
 const ownsSingleInstanceLock = app.requestSingleInstanceLock();
 
 let mainWindow: BrowserWindow | null = null;
+/** Live app frames (design mode v2 Phase 3a): set by the design wiring unless AIDEN_DESIGN_LIVE=0. */
+let appFrameRegistry: AppFrameRegistry | null = null;
+let appNetwork: AppNetwork | null = null;
+const appFrameOwnPorts = (): ReadonlySet<number> => appNetwork?.ownPorts() ?? aidenLoopbackPorts.snapshot();
 let lastMainWindowAppearance: AppearanceConfig | null = null;
 let lastMainWindowVibrancy: MainWindowVibrancy | undefined;
 
@@ -501,7 +522,17 @@ function cleanupApplication(): void {
   if (subagentRuntimeRegistry) subagentRuntimeRegistry.abortAll();
   peekLoadedSubsystem("botSkillContentWatcher")?.dispose();
   peekLoadedSubsystem("workspaceGitWatchers")?.disposeWorkspaceGitWatchers();
-  peekLoadedSubsystem("designCanvas")?.designFileWatcher.clearAll();
+  const loadedDesignCanvas = peekLoadedSubsystem("designCanvas");
+  if (loadedDesignCanvas) {
+    loadedDesignCanvas.designFileWatcher.clearAll();
+    // Design mode 4b (S181): no app save watch outlives quit.
+    loadedDesignCanvas.designAppSaveWatcher.closeAll();
+    // 6a/6c: no component board server timer or offscreen snapshot capture outlives quit.
+    loadedDesignCanvas.designComponentSnapshots.dispose();
+    loadedDesignCanvas.designBoardServers.dispose();
+    // 5b (S238): nor a DESIGN.md watch.
+    loadedDesignCanvas.designMdWatcher.closeAll();
+  }
   peekLoadedSubsystem("geminiLiveTranscription")?.dispose();
   const mcp = peekLoadedSubsystem("mcpManager");
   if (mcp) void mcp.closeAll({ final: true });
@@ -523,6 +554,7 @@ const SHUTDOWN_BUDGET_MS = {
   // grace; the extra second covers aborting and settling around them.
   parentGenerations: 7_000,
   backgroundJobs: 6_000,
+  designViews: 1_000,
   subagentRuntime: 7_000,
   // Each helper conversation's last save; slow saves are left to finish or not.
   subagentConversations: 1_000,
@@ -724,6 +756,14 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
   if (loadedFollowThrough) {
     await settleShutdownStep("follow-through", "Background jobs", SHUTDOWN_BUDGET_MS.backgroundJobs, () =>
       loadedFollowThrough.shutdownFollowThrough(),
+    );
+  }
+  if (designCanvasLoader.beginShutdown()) {
+    // Each chat's canvas page and viewports, written at most once a second while running.
+    await settleShutdownStep("design", "Design canvas views", SHUTDOWN_BUDGET_MS.designViews, () =>
+      designCanvasLoader.flushForShutdown({
+        drainBudgetMs: DESIGN_VIEWS_SHUTDOWN_DRAIN_BUDGET_MS,
+      }),
     );
   }
   const subagentRuntimeRegistry =
@@ -2169,36 +2209,36 @@ async function createMainWindow(
   createdWindow.webContents.on("did-finish-load", () => {
     protectedAction = null;
   });
-  let liveDiagnosticCount = 0;
-  createdWindow.webContents.on("console-message", (details) => {
-    // Only fixed local lifecycle markers; never forward arbitrary renderer console content.
-    if (liveDiagnosticCount >= 200 || !/^\[aiden-live\] (microphone-ready|input-first-packet|output-first-packet|playback-started|playback-failed|cue-connected|cue-disconnected|cue-failed)$/.test(details.message)) return;
-    liveDiagnosticCount += 1;
-    writeDiagnosticEvent({ level: "info", area: "voice", event: "legacy-log", fields: { message: details.message } });
+  // Only Gemini Live's fixed lifecycle markers, from the main frame, are
+  // forwarded; with live apps on, sandboxed-dialog notices from app frames are
+  // counted for the canvas (design mode v2 Phase 3a, D10).
+  installMainWindowConsole(createdWindow.webContents, {
+    liveMarker: (message) => writeDiagnosticEvent({ level: "info", area: "voice", event: "legacy-log", fields: { message } }),
+    designLive: designLiveEnabled(),
+    registry: () => appFrameRegistry,
   });
 
-  createdWindow.webContents.setWindowOpenHandler(({ url }) => {
-    openExternalUrl(url);
-    return { action: "deny" };
+  // Navigation rules for every main window (design mode v2 Phase 3a, D9, D11,
+  // S1): today's handlers, the loopback refusal in both flag states, and with
+  // live apps on, admission and the app guard.
+  installMainWindowNavigation(createdWindow.webContents, {
+    openExternal: openExternalUrl,
+    warn: (message) => logger.warn("design", message),
+    designLive: designLiveEnabled(),
+    registry: () => appFrameRegistry,
+    rendererOrigin: rendererOrigin(),
+    ownPorts: () => appFrameOwnPorts(),
+    frameFromId: (processId, routingId) => webFrameMain.fromId(processId, routingId) ?? null,
   });
-  createdWindow.webContents.on("will-navigate", (event, url) => {
-    const current = createdWindow.webContents.getURL();
-    if (url === current) return;
-    event.preventDefault();
-    openExternalUrl(url);
-  });
-  createdWindow.webContents.on("will-redirect", (event, url) => {
-    event.preventDefault();
-    openExternalUrl(url);
-  });
-  // A design canvas frame runs a workspace page's own scripts; it must never leave its
-  // aiden-design: host for the web or a blank page that keeps the frame's window.
-  const designFrames = createDesignFrameNavigationGuard();
-  createdWindow.webContents.on("did-navigate", () => designFrames.reset());
-  createdWindow.webContents.on("will-frame-navigate", (event) => {
-    if (designFrames.allows(event)) return;
-    event.preventDefault();
-    logger.warn("design", "Blocked a design canvas frame from leaving its workspace page");
+  // With live apps on, admitted app & component board frames get the canvas bridge (D12, S408).
+  installAppBridge(createdWindow.webContents, {
+    enabled: designLiveEnabled(),
+    registry: () => appFrameRegistry,
+    isAppOrigin: (origin) => {
+      const dc = peekLoadedSubsystem("designCanvas");
+      return dc ? dc.designAppServers.isAppOrigin(origin) || dc.designBoardServers.isBoardOrigin(origin) : false;
+    },
+    fromId: (processId, routingId) => webFrameMain.fromId(processId, routingId),
   });
 
   logger.info("main", "Loading renderer", { url: mainWindowUrl });
@@ -2689,6 +2729,55 @@ if (!ownsSingleInstanceLock) {
   app
     .whenReady()
     .then(async () => {
+      // One owner each for the default session's webRequest and its permission
+      // handlers and session events (design mode v2 Phase 3a, D6, D8), claimed
+      // synchronously before any window exists. Unpackaged builds also stub the
+      // session's own setters, so nothing else can take them over.
+      const defaultWebRequest = claimDefaultSessionWebRequest(session.defaultSession.webRequest, {
+        guardSetters: !isPackagedRuntime(),
+        log: (kind, fields) =>
+          writeDiagnosticEvent({
+            level: "warn",
+            area: "electron",
+            event: "electron-degraded",
+            fields: { kind, subscriber: typeof fields.subscriber === "string" ? fields.subscriber : null },
+          }),
+      });
+      const defaultPermissions = claimDefaultSessionPermissions(session.defaultSession, { guardSetters: !isPackagedRuntime() });
+      // E2E observers subscribe through the dispatcher like any other owner,
+      // because the stubbed setters refuse them (unpackaged builds only).
+      if (!isPackagedRuntime() && process.env.AIDEN_E2E_WEB_REQUEST_OBSERVER === "1") {
+        (globalThis as { __aidenE2eWebRequest?: typeof defaultWebRequest }).__aidenE2eWebRequest = defaultWebRequest;
+      }
+      // Live app frames' subscribers on both (D3–D8), before any window. With
+      // live apps off nothing is subscribed; app service workers from earlier
+      // runs are still cleared (S76).
+      appNetwork = installAppNetwork({
+        enabled: designLiveEnabled(),
+        webRequest: defaultWebRequest,
+        permissions: defaultPermissions,
+        isAppOrigin: (origin) => {
+          const dc = peekLoadedSubsystem("designCanvas");
+          return dc ? dc.designAppServers.isAppOrigin(origin) || dc.designBoardServers.isBoardOrigin(origin) : false;
+        },
+        appForOrigin: (origin) => {
+          const dc = peekLoadedSubsystem("designCanvas");
+          return dc ? (dc.designAppServers.appForOrigin(origin) ?? dc.designBoardServers.boardForOrigin(origin)) : undefined;
+        },
+        mainContents: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null),
+        rendererOrigin: rendererOrigin(),
+        loopbackPorts: aidenLoopbackPorts,
+        commandLine: app.commandLine,
+        inspectorUrl: () => inspectorUrl(),
+        serviceWorkers: createAppServiceWorkerOrigins({
+          file: path.join(app.getPath("userData"), "design", "app-sw-origins.json"),
+          session: session.defaultSession,
+          log: (event) => logger.warn("design", event),
+        }),
+        log: (event, fields) => logger.warn("design", event, fields),
+        recordFile: isPackagedRuntime() ? undefined : process.env.AIDEN_E2E_DESIGN_LIVE_RECORD || undefined,
+      });
+      appFrameRegistry = appNetwork?.registry ?? null;
       const runtimeProfile = currentRuntimeProfile();
       writeDiagnosticEvent({
         level: "info",
@@ -2720,6 +2809,10 @@ if (!ownsSingleInstanceLock) {
       // Delete-only: the retired benchmark, Artificial Analysis and pace
       // leftovers. Local, never awaited, never rejects; retried next launch.
       void cleanUpRetiredModelScoring();
+      // Delete-only: v1's design-system offer log and its key (3d, S114). Local, never rejects.
+      void cleanUpRetiredDesignSystemOffers(undefined, {
+        onFailure: (file) => logger.debug("design-mode", `Could not remove ${file}; it will be retried next launch.`),
+      });
       // Finish a workspace memory move that a busy database or a crash left
       // pending after Change folder. Local; reads one small file when idle.
       void import("./services/folder-memory-moves-main.js")
@@ -2902,6 +2995,7 @@ if (!ownsSingleInstanceLock) {
         {
           backgroundJobs,
           checkBacks,
+          onDesignJobChange,
           pullRequestFollows,
           reapFollowThroughProcesses,
           savedFollowThroughGoals,
@@ -2921,33 +3015,61 @@ if (!ownsSingleInstanceLock) {
         gitWorktreeRecoveryModule.load(),
         piCompactionSessionStoreModule.load(),
       ]);
+      // Design mode's live apps run as background jobs; connect once follow-through loads.
+      connectDesignAppJobs({
+        jobs: backgroundJobs,
+        onJobChange: onDesignJobChange,
+        ownedPids: (rows) => backgroundJobs.ownedPids(rows),
+        terminalShellPids: () => peekLoadedSubsystem("terminalService")?.shellPids() ?? [],
+      });
       // Stop prior-session shells before startup removes chats or worktrees.
       const processRecoveryReady = await reapFollowThroughProcesses().then(() => true, (error: unknown) => {
         logger.warn("background-jobs", "Could not finish recovery of prior-session processes.", error);
         return false;
       });
-      await reconcilePendingChatDeletions(subagentRunStore, async (chatId) => {
-        await toolOutputStore.deleteByChat(chatId);
-        if (displayImageArtifactAvailability.available) {
-          await displayImageArtifactStore.deleteChat(chatId);
-        }
-        if (generativeUiArtifactAvailability.available) {
-          await generativeUiArtifactStore.deleteChat(chatId);
-        }
-        await piRuntimeEffectStore.deleteChat(chatId);
-        await piCompactionSessionStore.deleteChat(chatId);
-        const [{ designCanvasStore }, { forgetChatInboxState }] = await Promise.all([
-          designCanvasModule.load(),
-          chatInboxForgetModule.load(),
-        ]);
-        await designCanvasStore.delete(chatId);
-        await chatStore.remove(chatId);
-        // The same Inbox cleanup the live delete runs: no snooze or pin is left
-        // behind for a chat whose delete a crash cut short.
-        await forgetChatInboxState({ readMarkers: chatReadMarkers, triage: chatTriage }, chatId, (area, message, error) =>
-          logger.warn(area, message, error),
-        );
-      });
+      // Design apps start only once the last session's leftovers are reaped.
+      designAppRecoveryDone(processRecoveryReady);
+      await reconcilePendingChatDeletions(subagentRunStore, (chatId) =>
+        designCanvasLoader.track(async () => {
+          await toolOutputStore.deleteByChat(chatId);
+          if (displayImageArtifactAvailability.available) {
+            await displayImageArtifactStore.deleteChat(chatId);
+          }
+          if (generativeUiArtifactAvailability.available) {
+            await generativeUiArtifactStore.deleteChat(chatId);
+          }
+          await piRuntimeEffectStore.deleteChat(chatId);
+          await piCompactionSessionStore.deleteChat(chatId);
+          // The chat's comments and view leave its workspace's canvas before the
+          // remove, and its claim and artifact frames after it; the canvas stays.
+          const [{ recoverDeletedChatCanvas }, { forgetChatInboxState }] = await Promise.all([
+            import("./services/design-canvas/cleanup.js"),
+            chatInboxForgetModule.load(),
+          ]);
+          await designCanvasLoader.run(({ designCanvasChatCleanup, designWorkspaceCanvasStore }) =>
+            recoverDeletedChatCanvas(
+              {
+                getMeta: (id) => chatStore.getMeta(id),
+                remove: (id) => chatStore.remove(id),
+                cleanup: designCanvasChatCleanup,
+                workspaceIds: () => designWorkspaceCanvasStore.workspaceIds(),
+                onError: (error) =>
+                  logger.warn(
+                    "design",
+                    "Could not remove a deleted chat's page claim and artifacts from its design canvas.",
+                    error,
+                  ),
+              },
+              chatId,
+            ),
+          );
+          // The same Inbox cleanup the live delete runs: no snooze or pin is left
+          // behind for a chat whose delete a crash cut short.
+          await forgetChatInboxState({ readMarkers: chatReadMarkers, triage: chatTriage }, chatId, (area, message, error) =>
+            logger.warn(area, message, error),
+          );
+        }),
+      );
       // Sweep any temporary floating chats left over from a prior crash, then
       // prepare No workspace folders before any renderer draft exists.
       const [{ chatApplicationService }, { workspaceApplicationService }] = await Promise.all([
@@ -3061,11 +3183,16 @@ if (!ownsSingleInstanceLock) {
             managed.worktreeInode,
           );
         },
-        removeWorkspaceRecord: async (workspaceId) => {
-          await configStore.removeWorkspace(workspaceId);
-          const { removeWorkspaceArtifacts } = await workspaceArtifactsModule.load();
-          await removeWorkspaceArtifacts(workspaceId);
-        },
+        removeWorkspaceRecord: (workspaceId) =>
+          designCanvasLoader.track(async () => {
+            await configStore.removeWorkspace(workspaceId);
+            // Artifacts first, so a design-canvas load failure never leaves them behind.
+            const { removeWorkspaceArtifacts } = await workspaceArtifactsModule.load();
+            await removeWorkspaceArtifacts(workspaceId);
+            await designCanvasLoader.run(({ removeDesignCanvasWorkspace }) =>
+              removeDesignCanvasWorkspace(workspaceId),
+            );
+          }),
         finalizeDeletion: async (workspace) => {
           const managed = workspace.managedWorktree!;
           await gitFinalizeManagedWorktreeDeletion(

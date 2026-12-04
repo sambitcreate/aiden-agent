@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **2026-12-03 — Custom navigation icons.** Replaced the generic SF Symbols for **Inbox** (Arrival Drop), **Bots** (Glance Squircle, plus a `.slash` variant for unavailable Bots), and **Workspaces** (Project Deck) with custom SF Symbols (`.symbolset`, Variable Template v5.0 with outlined base symbols and `.fill` variants so the compact dock, iPadOS tab bar/sidebar, and split empty states resolve their native styles) generated from `assets/mobile-nav-icons/` and wired across the compact dock, system tab bar/sidebar, Search Bot rows, and empty states. No Remote wire or revision change.
+
 - **2026-12-01 — Lock Screen privacy and launch fixes.**
   - The Live Activity shows the end of a reply only while both Show reply text on Lock Screen and Show message text in alerts are on, and its title, status and reply text are marked privacy-sensitive so a locked phone can redact them. Approval and question alerts carry fixed copy for iOS's hidden previews.
   - Home's Send that finishes after you leave Home still sends when you open the chat from "Chat started"; it used to leave only a draft. It also waits for the chat's model list, so the Agent Slider stop Home showed is the one used.

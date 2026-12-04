@@ -1,0 +1,21 @@
+/* Known values for the Inspect E2E (design mode v2 Phase 4a). */
+main {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: 32px;
+}
+
+#pricing-title {
+  margin: 0;
+  font-size: 32px;
+  line-height: 40px;
+  letter-spacing: 0.5px;
+  color: rgb(26, 28, 30);
+}
+
+.price-card {
+  padding: 16px;
+  border-radius: 12px;
+  background: oklch(0.97 0.01 250);
+}

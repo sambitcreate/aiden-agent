@@ -15,7 +15,7 @@ import { LiveGuard } from "../../components/live-guard";
 import { Callout, Dialog, Text } from "../../components/ui";
 import { botsApi } from "../../lib/ipc";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
-import { queryKeys } from "../../lib/queries";
+import { queryKeys, useBotCapabilityCatalog } from "../../lib/queries";
 import { cn } from "../../lib/ui-utils";
 import { connectionSuggestionFor } from "../../shared/bot-connections";
 import { BOT_PRESETS, botPresetRoutineSchedule, type BotPreset } from "../../shared/bot-presets";
@@ -100,6 +100,9 @@ function TemplateDetail({
   existing: boolean;
 }) {
   const setup = useConnectionSetup(() => undefined);
+  // A review-first choice stands: main makes the Bot with only its model.
+  const catalog = useBotCapabilityCatalog(!existing);
+  const reviewFirst = catalog.data?.notice.acceptedDecision === "customize_first";
   const routine = templateRoutineLine(preset);
   const apps = preset.suggestedConnections.flatMap((pluginId) => {
     const suggestion = connectionSuggestionFor(pluginId);
@@ -173,7 +176,9 @@ function TemplateDetail({
       ) : null}
       {!existing ? (
         <Text as="p" variant="small" color="tertiary">
-          Starts with Full access. You can narrow what it may reach any time in its Advanced tab.
+          {reviewFirst
+            ? "You chose to review a Bot’s access first, so it starts with only its model: it can talk, nothing more. Give it more in its Settings tab."
+            : "Starts with Full access. You can narrow what it may reach any time in its Settings tab."}
         </Text>
       ) : null}
     </div>

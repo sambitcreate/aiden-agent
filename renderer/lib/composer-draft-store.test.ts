@@ -1,8 +1,11 @@
 import "../main/bots/test-dom";
 import assert from "node:assert/strict";
-import { beforeEach, test } from "node:test";
+import { afterEach, beforeEach, mock, test } from "node:test";
 import {
+  COMPOSER_DRAFT_WRITE_DELAY_MS,
   discardComposerDraft,
+  flushComposerDraft,
+  flushComposerDrafts,
   loadComposerDraft,
   loadComposerDraftGrabbedElements,
   loadComposerDraftGrabbedThumbnails,
@@ -20,7 +23,92 @@ import {
 } from "../shared/browser-element-grab";
 import type { Attachment } from "./types";
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  flushComposerDrafts();
+  localStorage.clear();
+});
+
+function storedText(chatId: string): string | undefined {
+  const raw = localStorage.getItem(`aiden:composer-draft:${chatId}`);
+  return raw === null ? undefined : (JSON.parse(raw) as { text: string }).text;
+}
+
+function countStorageWrites(): { readonly count: number; restore: () => void } {
+  const proto = Object.getPrototypeOf(localStorage) as Storage;
+  const original = proto.setItem;
+  const counter = { count: 0 };
+  proto.setItem = function (this: Storage, name: string, value: string) {
+    counter.count += 1;
+    original.call(this, name, value);
+  };
+  return {
+    get count() { return counter.count; },
+    restore: () => { proto.setItem = original; },
+  };
+}
+
+afterEach(() => mock.timers.reset());
+
+test("typing coalesces keystrokes into one storage write per delay, and the latest text wins", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const writes = countStorageWrites();
+  try {
+    for (const text of ["H", "He", "Hel", "Hell", "Hello"]) saveComposerDraftText("chat-typing", text);
+    assert.equal(writes.count, 0, "no keystroke writes synchronously");
+    assert.equal(loadComposerDraft("chat-typing").text, "Hello", "reads see the pending draft");
+
+    mock.timers.tick(COMPOSER_DRAFT_WRITE_DELAY_MS);
+    assert.equal(writes.count, 1);
+    assert.equal(storedText("chat-typing"), "Hello");
+
+    saveComposerDraftText("chat-typing", "Hello!");
+    mock.timers.tick(COMPOSER_DRAFT_WRITE_DELAY_MS);
+    assert.equal(writes.count, 2);
+    assert.equal(storedText("chat-typing"), "Hello!");
+  } finally {
+    writes.restore();
+  }
+});
+
+test("pagehide and beforeunload write pending drafts before the delay ends", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  saveComposerDraftText("chat-hide", "Unsent thought");
+  window.dispatchEvent(new Event("pagehide"));
+  assert.equal(storedText("chat-hide"), "Unsent thought");
+
+  saveComposerDraftText("chat-unload", "Closing now");
+  window.dispatchEvent(new Event("beforeunload"));
+  assert.equal(storedText("chat-unload"), "Closing now");
+});
+
+test("leaving a chat writes its pending draft at once and leaves other chats pending", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  saveComposerDraftText("chat-left", "Draft A");
+  saveComposerDraftText("chat-still-open", "Draft B");
+  flushComposerDraft("chat-left");
+  assert.equal(storedText("chat-left"), "Draft A");
+  assert.equal(storedText("chat-still-open"), undefined);
+  mock.timers.tick(COMPOSER_DRAFT_WRITE_DELAY_MS);
+  assert.equal(storedText("chat-still-open"), "Draft B");
+});
+
+test("clearing the composer removes the stored draft once the write lands", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  saveComposerDraftText("chat-clear", "Something");
+  flushComposerDrafts();
+  saveComposerDraftText("chat-clear", "");
+  mock.timers.tick(COMPOSER_DRAFT_WRITE_DELAY_MS);
+  assert.equal(localStorage.getItem("aiden:composer-draft:chat-clear"), null);
+});
+
+test("discarding a chat drops its pending draft so a later timer cannot resurrect it", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  saveComposerDraftText("chat-discard", "Gone soon");
+  discardComposerDraft("chat-discard");
+  mock.timers.tick(COMPOSER_DRAFT_WRITE_DELAY_MS);
+  assert.equal(localStorage.getItem("aiden:composer-draft:chat-discard"), null);
+  assert.equal(loadComposerDraft("chat-discard").text, "");
+});
 
 test("staged text joins a closed chat's saved draft", () => {
   saveComposerDraftText("chat-a", "My own words");
