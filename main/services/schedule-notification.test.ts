@@ -22,6 +22,14 @@ function task(patch: Partial<ScheduledTask> = {}): ScheduledTask {
     name: "Daily brief",
     enabled: true,
     mode: "llm",
+    scriptBinding: {
+      version: 1,
+      environment: "agent-shell-v1",
+      location: "global",
+      selection: "/synthetic/script.sh",
+      root: { path: "/synthetic", device: "1", inode: "2" },
+      file: { path: "/synthetic/script.sh", device: "1", inode: "3" },
+    },
     cron: "0 9 * * *",
     timezone: "UTC",
     permission: "read-only",
@@ -260,8 +268,8 @@ async function executionHarness(
     },
 
     "./schedule-script.js": {
-      resolveScheduledScript: async () => "/synthetic/script.sh",
-      runScheduledScript: async () => {
+      assertScheduledScriptBinding: async () => undefined,
+      runBoundScheduledScript: async () => {
         options.duringScript?.();
         if (options.scriptFailure) throw new Error("synthetic script failure");
         return { stdout: output, stderr: "", exitCode: 0 };

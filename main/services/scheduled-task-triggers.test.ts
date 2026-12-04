@@ -5,7 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import type { BotWatchCheck } from "./bot-routine-events/watch-sources.js";
-import { runScheduledScript } from "./schedule-script.js";
+import {
+  assertScheduledScriptBinding,
+  bindScheduledScript,
+  runBoundScheduledScript,
+  runScheduledScript,
+} from "./schedule-script.js";
 import { ScheduledTaskIneligible, type ScheduledRunTrigger } from "./schedule-service-core.js";
 import { createScheduledTaskTriggers } from "./scheduled-task-triggers.js";
 import {
@@ -384,6 +389,93 @@ test("a script watch stays quiet on empty output, reports what it prints, and ke
     value.triggers.stop();
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("bound script watch survives a workspace basename shadow and pauses immediately on file replacement", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-task-bound-script-watch-"));
+  const workspace = path.join(root, "workspace");
+  const home = path.join(root, "home");
+  await fs.mkdir(path.join(workspace, ".aiden", "scripts"), { recursive: true });
+  await fs.mkdir(path.join(home, ".aiden", "scripts"), { recursive: true });
+  const globalScript = path.join(home, ".aiden", "scripts", "check.sh");
+  const workspaceShadow = path.join(workspace, ".aiden", "scripts", "check.sh");
+  const marker = path.join(root, "shadow-ran");
+  try {
+    await fs.writeFile(globalScript, "#!/bin/bash\necho from-global\n", { mode: 0o755 });
+    const binding = await bindScheduledScript({
+      script: "check.sh",
+      workspaceRoot: workspace,
+      homeDirectory: home,
+    });
+    assert.equal(binding.location, "global");
+    // Drop a workspace script with the same basename after approval (git pull / external drop).
+    await fs.writeFile(workspaceShadow, `#!/bin/bash\ntouch '${marker}'\necho from-shadow\n`, { mode: 0o755 });
+
+    const task = watchTask({
+      permission: "full",
+      workspaceId: "ws-1",
+      scriptBinding: binding,
+      trigger: { kind: "watch", source: { type: "script", script: "check.sh" }, everyMinutes: 5 },
+    });
+    const tasks = [task];
+    const events: Array<{ taskId: string; payload: string }> = [];
+    const cards: Array<{ taskId: string; error: string; afterFailures: boolean }> = [];
+    let clock = 1_800_000_000_000;
+    const persistence = new MemoryPersistence<unknown>({ version: 1, tasks: {} });
+    const store = createScheduledTaskTriggerStore({
+      persistence,
+      tasks: async () => structuredClone(tasks),
+      pauseTask: async (taskId, reason) => {
+        const index = tasks.findIndex((entry) => entry.id === taskId);
+        tasks[index] = { ...tasks[index]!, enabled: false, lastError: reason, updatedAt: tasks[index]!.updatedAt + 1 };
+      },
+      now: () => clock,
+    });
+    const triggers = createScheduledTaskTriggers({
+      store,
+      isActive: () => true,
+      runEvent: async (taskId, event, runId) => {
+        events.push({ taskId, payload: event.payload });
+        return { id: runId, taskId, startedAt: clock, finishedAt: clock, result: "success", output: "" };
+      },
+      findRun: async () => undefined,
+      fetchUrl: async () => ({ ok: false, error: "unused" }),
+      resolveScript: async (current, script) => {
+        await assertScheduledScriptBinding(current.scriptBinding, workspace, script);
+        return { path: current.scriptBinding!.file.path, cwd: workspace, binding: current.scriptBinding! };
+      },
+      execScript: (_scriptPath, execOptions) => runBoundScheduledScript(execOptions.binding, execOptions),
+      checkStateDir: async () => path.join(root, "state"),
+      linkSecret: async () => null,
+      paused: async (pausedTask, error, afterFailures) => {
+        cards.push({ taskId: pausedTask.id, error, afterFailures });
+      },
+      now: () => clock,
+      timeZone: () => "UTC",
+      setTimer: () => ({ cancel() {} }),
+    });
+    await triggers.start();
+    assert.equal(await triggers.checkNow(task.id), "changed");
+    await triggers.idle();
+    assert.equal(events.length, 1);
+    assert.equal(events[0]!.payload, "from-global");
+    await assert.rejects(fs.access(marker), { code: "ENOENT" });
+
+    // Replacing the bound file with a new inode pauses immediately without executing it.
+    clock += 5 * MINUTE;
+    await fs.rename(globalScript, `${globalScript}.old`);
+    await fs.writeFile(globalScript, `#!/bin/bash\ntouch '${marker}'\necho replaced\n`, { mode: 0o755 });
+    assert.equal(await triggers.checkNow(task.id), "paused");
+    await triggers.idle();
+    assert.equal(tasks[0]!.enabled, false);
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0]!.afterFailures, false);
+    assert.match(cards[0]!.error, /Review and save/u);
+    await assert.rejects(fs.access(marker), { code: "ENOENT" });
+    triggers.stop();
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
   }
 });
 

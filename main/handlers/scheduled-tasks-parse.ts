@@ -67,6 +67,7 @@ export function parseScheduledTaskInput(value: unknown): ScheduledTaskInput {
     model: optionalString(input.model),
     prompt: optionalString(input.prompt),
     script: optionalString(input.script),
+    scriptSelection: optionalString(input.scriptSelection),
     permission,
     mcpServerIds: validateScheduledMcpServerIds(input.mcpServerIds),
     webSearchEnabled:

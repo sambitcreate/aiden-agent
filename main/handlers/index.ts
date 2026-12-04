@@ -408,6 +408,7 @@ const SCHEDULED_TASK_CHANNELS = [
   "schedule:use-own-chat",
   "schedule:runNow",
   "schedule:preview",
+  "schedule:prepareScript",
   "schedule:scripts",
   "schedule:keepAwakeStatus",
   "schedule:settings",

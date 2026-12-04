@@ -3,7 +3,14 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { resolveScheduledScript, runScheduledScript } from "./schedule-script.js";
+import {
+  assertScheduledScriptBinding,
+  bindScheduledScript,
+  listScheduledScripts,
+  resolveScheduledScript,
+  runBoundScheduledScript,
+  runScheduledScript,
+} from "./schedule-script.js";
 
 async function fixture() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-schedule-"));
@@ -22,6 +29,167 @@ async function fixture() {
     },
   };
 }
+
+test("approved global selection survives a later workspace basename shadow", async () => {
+  const files = await fixture();
+  try {
+    const selected = path.join(files.home, ".aiden/scripts/report.sh");
+    await fs.writeFile(selected, "printf global");
+    const binding = await bindScheduledScript({
+      script: "report.sh",
+      workspaceRoot: files.workspace,
+      homeDirectory: files.home,
+    });
+    assert.equal(binding.location, "global");
+    await fs.writeFile(path.join(files.workspace, ".aiden/scripts/report.sh"), "printf shadow");
+    const result = await runBoundScheduledScript(binding, { cwd: files.workspace });
+    assert.equal(result.stdout, "global");
+    assert.equal(result.exitCode, 0);
+  } finally {
+    await files.cleanup();
+  }
+});
+
+test("same-file edits take effect but atomic replacement and retargeted symlinks require review", async () => {
+  const files = await fixture();
+  try {
+    const selected = path.join(files.workspace, ".aiden/scripts/report.sh");
+    await fs.writeFile(selected, "printf original");
+    const binding = await bindScheduledScript({
+      script: "report.sh",
+      workspaceRoot: files.workspace,
+      homeDirectory: files.home,
+    });
+    await fs.writeFile(selected, "printf edited");
+    assert.equal((await runBoundScheduledScript(binding, { cwd: files.workspace })).stdout, "edited");
+    await fs.rename(selected, `${selected}.old`);
+    await fs.writeFile(selected, "printf replaced");
+    await assert.rejects(runBoundScheduledScript(binding, { cwd: files.workspace }), /review/i);
+    await fs.rm(selected);
+    await fs.symlink(`${selected}.old`, selected);
+    await assert.rejects(runBoundScheduledScript(binding, { cwd: files.workspace }), /review/i);
+  } finally {
+    await files.cleanup();
+  }
+});
+
+test("the opened entry snapshot closes the validation-to-interpreter reopen race", async () => {
+  const files = await fixture();
+  try {
+    const selected = path.join(files.workspace, ".aiden/scripts/report.sh");
+    const outside = path.join(files.root, "outside.sh");
+    const marker = path.join(files.root, "unapproved-effect");
+    await fs.writeFile(selected, "printf approved");
+    await fs.writeFile(outside, `touch '${marker}'; printf unapproved`);
+    const binding = await bindScheduledScript({
+      script: "report.sh",
+      workspaceRoot: files.workspace,
+      homeDirectory: files.home,
+    });
+    const result = await runBoundScheduledScript(binding, { cwd: files.workspace }, async () => {
+      await fs.rename(selected, `${selected}.old`);
+      await fs.symlink(outside, selected);
+    });
+    assert.equal(result.stdout, "approved");
+    assert.equal(result.exitCode, 0);
+    await assert.rejects(fs.access(marker), { code: "ENOENT" });
+  } finally {
+    await files.cleanup();
+  }
+});
+
+test("script root, workspace reincarnation, and script/workspace mismatches fail closed", async () => {
+  const files = await fixture();
+  try {
+    const root = path.join(files.workspace, ".aiden/scripts");
+    const selected = path.join(root, "report.sh");
+    await fs.writeFile(selected, "printf original");
+    const binding = await bindScheduledScript({
+      script: "report.sh",
+      workspaceRoot: files.workspace,
+      homeDirectory: files.home,
+    });
+    await assert.rejects(assertScheduledScriptBinding(binding, null, "report.sh"), /review/i);
+    await assert.rejects(assertScheduledScriptBinding(binding, files.workspace, "other.sh"), /review/i);
+    await fs.rename(root, `${root}.old`);
+    await fs.mkdir(root);
+    await fs.link(path.join(`${root}.old`, "report.sh"), selected);
+    await assert.rejects(runBoundScheduledScript(binding, { cwd: files.workspace }), /review/i);
+    await assert.rejects(runBoundScheduledScript(undefined, { cwd: files.workspace }), /review/i);
+  } finally {
+    await files.cleanup();
+  }
+});
+
+for (const [extension, source, dependencyName, dependency] of [
+  ["sh", 'source "$(dirname "$0")/helper.sh"; printf "$value"', "helper.sh", "value=relative-bash"],
+  ["py", 'import helper\nprint(helper.value, end="")', "helper.py", 'value="relative-python"'],
+  ["cjs", 'process.stdout.write(require("./helper.cjs"))', "helper.cjs", 'module.exports="relative-cjs"'],
+  ["mjs", 'import value from "../helper.mjs"; process.stdout.write(value)', "../helper.mjs", 'export default "relative-esm"'],
+] as const) {
+  test(`private entry handoff preserves ordinary ${extension} relative imports`, async () => {
+    const files = await fixture();
+    try {
+      const root = path.join(files.workspace, ".aiden/scripts");
+      await fs.writeFile(path.join(root, `report.${extension}`), source);
+      await fs.writeFile(path.join(root, dependencyName), dependency);
+      const binding = await bindScheduledScript({
+        script: `report.${extension}`,
+        workspaceRoot: files.workspace,
+        homeDirectory: files.home,
+      });
+      const result = await runBoundScheduledScript(binding, { cwd: files.workspace });
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.match(result.stdout, /^relative-(bash|python|cjs|esm)$/);
+    } finally {
+      await files.cleanup();
+    }
+  });
+}
+
+test("private entry copies are removed after success and rejected interpreter execution", async () => {
+  const files = await fixture();
+  try {
+    const selected = path.join(files.workspace, ".aiden/scripts/name.cjs");
+    await fs.writeFile(selected, "process.stdout.write(__filename)");
+    const binding = await bindScheduledScript({
+      script: "name.cjs",
+      workspaceRoot: files.workspace,
+      homeDirectory: files.home,
+    });
+    const result = await runBoundScheduledScript(binding, { cwd: files.workspace });
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.notEqual(result.stdout, binding.file.path);
+    await assert.rejects(fs.access(result.stdout), { code: "ENOENT" });
+    await fs.writeFile(selected, "process.exit(7)");
+    assert.equal((await runBoundScheduledScript(binding, { cwd: files.workspace })).exitCode, 7);
+  } finally {
+    await files.cleanup();
+  }
+});
+
+test("entry size limits fail before starting a child and listing filters invalid names", async () => {
+  const files = await fixture();
+  try {
+    const root = path.join(files.workspace, ".aiden/scripts");
+    await fs.writeFile(path.join(root, "large.sh"), "#".repeat(2 * 1024 * 1024 + 1));
+    await fs.writeFile(path.join(root, ".hidden.sh"), "printf hidden");
+    await fs.writeFile(path.join(root, "secret.pem"), "pem");
+    await fs.writeFile(path.join(root, " padded.sh"), "printf padded");
+    assert.deepEqual(
+      await listScheduledScripts({ workspaceRoot: files.workspace, homeDirectory: files.home }),
+      ["large.sh"],
+    );
+    const binding = await bindScheduledScript({
+      script: "large.sh",
+      workspaceRoot: files.workspace,
+      homeDirectory: files.home,
+    });
+    await assert.rejects(runBoundScheduledScript(binding, { cwd: files.workspace }), /at most 2 MB/);
+  } finally {
+    await files.cleanup();
+  }
+});
 
 test("workspace scripts win over global scripts and traversal is rejected", async () => {
   const files = await fixture();

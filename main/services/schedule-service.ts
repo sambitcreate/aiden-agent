@@ -3,6 +3,7 @@ import * as loadedSubsystems from "../loaded-subsystems.js";
 import { ipcMain, logger } from "../platform.js";
 import { configStore } from "./config-store.js";
 import type { ScheduleExecution } from "./schedule-execution.js";
+import { scheduledTaskScriptName } from "./schedule-script-policy.js";
 import { createScheduleServiceCore } from "./schedule-service-core.js";
 import { scheduleStore, type ScheduleStore } from "./schedule-store.js";
 
@@ -52,6 +53,12 @@ export function createScheduleService(
         summary: "Paused after 3 failed runs",
         text: `Scheduled task "${task.name}" was paused: it failed 3 times in a row${error ? ` (${error})` : ""}. Fix what's failing, then turn the task back on.`,
       });
+    },
+    verifyScriptBinding: async (task) => {
+      // Same checks as a run: the task's project folder, then the reviewed root, file and workspace identities.
+      const folder = await execution.taskWorkspaceFolder(task);
+      const { assertScheduledScriptBinding } = await import("./schedule-script.js");
+      await assertScheduledScriptBinding(task.scriptBinding, folder ?? null, scheduledTaskScriptName(task));
     },
     warn: (message) => logger.warn("schedule", message),
     error: (message, cause) => logger.error("schedule", message, cause),

@@ -186,7 +186,7 @@ CLI Bots also omit `propose_plan` and `plan_step`. The CLI supplies no plan cove
 
 ## Scheduled tasks
 
-`aiden schedule save <file>` validates and saves a schedule; `schedule list`, `preview <cron> [timezone]`, `status`, `runs`, `notifications [since-ms]`, `run`, `pause`, `resume` and `remove <id>` inspect and control it. `schedule status` reports the next run, overdue task IDs and pending Bot fires. Schedules keep their own read-only/Full tool selection and exact MCP connection bindings.
+`aiden schedule save <file>` validates and saves a schedule; `schedule list`, `preview <cron> [timezone]`, `status`, `runs`, `notifications [since-ms]`, `run`, `pause`, `resume` and `remove <id>` inspect and control it. `schedule status` reports the next run, overdue task IDs and pending Bot fires. Schedules keep their own read-only/Full tool selection and exact MCP connection bindings. Script saves require a registered Full workspace and bind the current canonical file/root selection and environment; same-file edits take effect on future runs, while atomic replacements and legacy unbound tasks stay refused or paused until saved again. See [scheduled scripts](../../docs/scheduled-scripts.md).
 
 Server chats have no schedule tool, so the model can't create or change schedules. Manage them with the `aiden schedule` commands or from a paired app.
 

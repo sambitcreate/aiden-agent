@@ -111,6 +111,11 @@ export function registerScheduledTaskHandlers(): void {
       typeof count === "number" ? count : 3,
     ),
   );
+  ipcMain.handle("schedule:prepareScript", (_event, script: unknown, workspaceId?: unknown) =>
+    scheduledTaskApplicationService.prepareScript(
+      requiredString(script, "script"),
+      optionalString(workspaceId),
+    ));
   ipcMain.handle("schedule:scripts", (_event, workspaceId?: unknown) =>
     scheduledTaskApplicationService.scripts(optionalString(workspaceId)),
   );

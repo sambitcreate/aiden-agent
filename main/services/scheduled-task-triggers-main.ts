@@ -10,7 +10,7 @@ import { ipcMain, logger } from "../platform.js";
 import { fetchBotWatchUrl } from "./bot-routine-events/watch-sources.js";
 import { publicOnlyFetch } from "./public-only-fetch.js";
 import { DataStore } from "./data-store.js";
-import { resolveScheduledScript, runScheduledScript } from "./schedule-script.js";
+import { assertScheduledScriptBinding, runBoundScheduledScript } from "./schedule-script.js";
 import { scheduleService } from "./schedule-service.js";
 import { scheduleStore } from "./schedule-store.js";
 import { createScheduledTaskTriggers, taskCheckStateFile } from "./scheduled-task-triggers.js";
@@ -90,10 +90,14 @@ const triggers = createScheduledTaskTriggers({
     if (task.permission !== "full") throw new Error("A script watch needs Full permission.");
     const { scheduleExecution } = await scheduleExecutionModule.load();
     const folder = await scheduleExecution.taskWorkspaceFolder(task);
-    const scriptPath = await resolveScheduledScript({ script, workspaceRoot: folder });
-    return { path: scriptPath, cwd: folder ?? path.dirname(scriptPath) };
+    await assertScheduledScriptBinding(task.scriptBinding, folder ?? null, script);
+    return {
+      path: task.scriptBinding!.file.path,
+      cwd: folder ?? path.dirname(task.scriptBinding!.file.path),
+      binding: task.scriptBinding!,
+    };
   },
-  execScript: (scriptPath, options) => runScheduledScript(scriptPath, options),
+  execScript: (_scriptPath, options) => runBoundScheduledScript(options.binding, options),
   linkSecret: (taskId) => secrets.getKey(linkSecretKey(taskId)),
   connector: {
     check: async (task, source, baseline, signal) =>

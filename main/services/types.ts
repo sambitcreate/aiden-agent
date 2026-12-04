@@ -4,6 +4,7 @@
 
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { BotRoutineFailure } from "../../renderer/shared/bot-routine-failure.js";
+import type { ScheduledScriptBinding } from "./schedule-script-policy.js";
 import type { BotRoutineSchedule } from "../../renderer/shared/bot-routine-schedule.js";
 import type { GrabbedElementContextV1 } from "../../renderer/shared/browser-element-grab.js";
 import type { GenerationTimeline } from "../../renderer/shared/generation-timeline.js";
@@ -226,6 +227,8 @@ export interface ScheduledTask extends SharedScheduledTask {
   enabledAt?: number;
   /** Main-owned provider-connection fingerprint. Renderer mutations cannot set this field. */
   providerFingerprint?: string;
+  /** Main-owned device-local script selection and environment consent. */
+  scriptBinding?: ScheduledScriptBinding;
   /** Main-owned immutable connection fingerprints for Assistant-approved MCP scope. */
   mcpServerBindings?: ScheduledMcpServerBinding[];
   /**
@@ -267,6 +270,8 @@ export interface ScheduledRun extends SharedScheduledRun {
 export interface ScheduledTaskInput extends SharedScheduledTaskInput {
   /** Main-owned provider-connection fingerprint. Renderer mutations cannot set this field. */
   providerFingerprint?: string;
+  /** Main-owned device-local script selection and environment consent. */
+  scriptBinding?: ScheduledScriptBinding;
   /** Main-owned immutable connection fingerprints. Renderer mutations cannot set this field. */
   mcpServerBindings?: ScheduledMcpServerBinding[];
   /** Main-owned runtime profile. Renderer task mutations cannot set this field. */

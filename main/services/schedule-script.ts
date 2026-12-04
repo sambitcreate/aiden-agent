@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
+import { constants } from "node:fs";
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import { isPathInside } from "../shared/path-containment.js";
 import {
@@ -11,6 +13,12 @@ import {
 import { agentShellCommandEnvironment } from "./agent-command-environment.js";
 import { AIDEN_DIR_NAME, aidenConfigDir } from "./aiden-config-dir.js";
 import { validateScriptName } from "./schedule-store-core.js";
+import {
+  normalizeScheduledScriptBinding,
+  SCRIPT_REVIEW_REQUIRED,
+  type ScheduledScriptBinding,
+  type ScheduledScriptIdentity,
+} from "./schedule-script-policy.js";
 
 const SCRIPT_TIMEOUT_MS = 60_000;
 const SCRIPT_OUTPUT_LIMIT = 1024 * 1024;
@@ -85,6 +93,205 @@ export async function resolveScheduledScript(input: {
   );
 }
 
+async function captureIdentity(value: string, directory: boolean): Promise<ScheduledScriptIdentity> {
+  let canonical: string;
+  let stat: Awaited<ReturnType<typeof fs.stat>> & { dev: bigint; ino: bigint };
+  try {
+    canonical = await fs.realpath(value);
+    stat = await fs.stat(canonical, { bigint: true });
+  } catch {
+    throw new Error(SCRIPT_REVIEW_REQUIRED);
+  }
+  if (directory ? !stat.isDirectory() : !stat.isFile()) throw new Error(SCRIPT_REVIEW_REQUIRED);
+  return { path: canonical, device: stat.dev.toString(), inode: stat.ino.toString() };
+}
+
+async function assertIdentity(expected: ScheduledScriptIdentity, directory: boolean): Promise<void> {
+  const current = await captureIdentity(expected.path, directory);
+  if (
+    current.path !== expected.path ||
+    current.device !== expected.device ||
+    current.inode !== expected.inode
+  ) {
+    throw new Error(SCRIPT_REVIEW_REQUIRED);
+  }
+}
+
+/** Capture before displaying consent. Never resolve the basename again after consent. */
+export async function bindScheduledScript(input: {
+  script: string;
+  workspaceRoot?: string;
+  homeDirectory?: string;
+}): Promise<ScheduledScriptBinding> {
+  const name = validateScriptName(input.script);
+  const roots = scriptRoots(input);
+  for (let index = 0; index < roots.length; index++) {
+    const selected = await existingScriptInRoot(roots[index]!, name);
+    if (!selected) continue;
+    const binding: ScheduledScriptBinding = {
+      version: 1,
+      environment: "agent-shell-v1",
+      location: input.workspaceRoot && index === 0 ? "workspace" : "global",
+      selection: path.resolve(roots[index]!, name),
+      root: await captureIdentity(roots[index]!, true),
+      file: await captureIdentity(selected, false),
+      ...(input.workspaceRoot ? { workspace: await captureIdentity(input.workspaceRoot, true) } : {}),
+    };
+    await assertScheduledScriptBinding(binding, input.workspaceRoot ?? null, name);
+    return binding;
+  }
+  throw new Error(`Script "${name}" was not found in an allowed .aiden/scripts folder.`);
+}
+
+export async function assertScheduledScriptBinding(
+  value: ScheduledScriptBinding | undefined,
+  workspaceRoot?: string | null,
+  expectedScript?: string,
+): Promise<void> {
+  const binding = normalizeScheduledScriptBinding(value);
+  if (!binding) throw new Error(SCRIPT_REVIEW_REQUIRED);
+  if (expectedScript !== undefined && path.basename(binding.selection) !== expectedScript) {
+    throw new Error(SCRIPT_REVIEW_REQUIRED);
+  }
+  if (workspaceRoot === null && binding.workspace !== undefined) {
+    throw new Error(SCRIPT_REVIEW_REQUIRED);
+  }
+  if (typeof workspaceRoot === "string") {
+    const realWorkspace = await fs.realpath(workspaceRoot).catch(() => undefined);
+    if (!binding.workspace || realWorkspace !== binding.workspace.path) {
+      throw new Error(SCRIPT_REVIEW_REQUIRED);
+    }
+  }
+  const realSelectionDir = await fs.realpath(path.dirname(binding.selection)).catch(() => undefined);
+  const realSelection = await fs.realpath(binding.selection).catch(() => undefined);
+  if (realSelectionDir !== binding.root.path || realSelection !== binding.file.path) {
+    throw new Error(SCRIPT_REVIEW_REQUIRED);
+  }
+  await assertIdentity(binding.root, true);
+  if (binding.workspace) await assertIdentity(binding.workspace, true);
+  await assertIdentity(binding.file, false);
+  const realFile = await fs.realpath(binding.file.path).catch(() => undefined);
+  if (!realFile || !isPathInside(binding.root.path, realFile)) {
+    throw new Error(SCRIPT_REVIEW_REQUIRED);
+  }
+}
+
+/**
+ * Copy only the opened entry into a private run directory. Sibling symlinks
+ * retain ordinary relative imports without reopening the selected entry.
+ * Dependencies remain mutable. The entry's filename identifies the run copy.
+ */
+async function snapshotEntry(binding: ScheduledScriptBinding): Promise<{ file: string; cleanup(): Promise<void> }> {
+  await assertScheduledScriptBinding(binding);
+  let handle: fs.FileHandle;
+  try {
+    handle = await fs.open(binding.file.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    throw new Error(SCRIPT_REVIEW_REQUIRED);
+  }
+  let temporary: string | undefined;
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (
+      !stat.isFile() ||
+      stat.dev.toString() !== binding.file.device ||
+      stat.ino.toString() !== binding.file.inode
+    ) {
+      throw new Error(SCRIPT_REVIEW_REQUIRED);
+    }
+    await assertScheduledScriptBinding(binding);
+    const limit = 2 * 1024 * 1024;
+    const bytes = Buffer.alloc(limit + 1);
+    let length = 0;
+    while (length < bytes.length) {
+      const read = await handle.read(bytes, length, bytes.length - length, length);
+      if (!read.bytesRead) break;
+      length += read.bytesRead;
+    }
+    if (length > limit) throw new Error("Scheduled scripts must be at most 2 MB.");
+    temporary = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-script-run-"));
+    await fs.chmod(temporary, 0o700);
+    const mirror = path.join(temporary, "root");
+    await fs.mkdir(mirror, { mode: 0o700 });
+    const directory = path.dirname(binding.file.path);
+    // Keep the mirror within the approved workspace or global config tree.
+    // Enumerating system ancestors such as /tmp is both unnecessary and unbounded.
+    const anchor = binding.workspace && isPathInside(binding.workspace.path, binding.file.path)
+      ? binding.workspace.path
+      : path.dirname(binding.root.path);
+    const parts = path.relative(anchor, directory).split(path.sep).filter(Boolean);
+    if (parts.length > 64) throw new Error("The script path exceeds the safe run-directory depth.");
+    let source = anchor;
+    let target = mirror;
+    let entries = 0;
+    for (let depth = 0; depth <= parts.length; depth++) {
+      const child = depth < parts.length ? parts[depth]! : path.basename(binding.file.path);
+      const listing = await fs.opendir(source);
+      for await (const entry of listing) {
+        if (++entries > 8192) {
+          throw new Error("The script's relative-import layout exceeds the safe run-directory budget.");
+        }
+        if (entry.name !== child) {
+          await fs.symlink(path.join(source, entry.name), path.join(target, entry.name));
+        }
+      }
+      if (depth < parts.length) {
+        source = path.join(source, child);
+        target = path.join(target, child);
+        await fs.mkdir(target, { mode: 0o700 });
+      }
+    }
+    const file = path.join(target, path.basename(binding.file.path));
+    await fs.writeFile(file, bytes.subarray(0, length), { flag: "wx", mode: 0o700 });
+    const runDirectory = temporary;
+    return { file, cleanup: () => fs.rm(runDirectory, { recursive: true, force: true }) };
+  } catch (error) {
+    if (temporary) await fs.rm(temporary, { recursive: true, force: true });
+    throw error;
+  } finally {
+    await handle.close();
+  }
+}
+
+export interface BoundScriptRunOptions {
+  cwd: string;
+  timeoutMs?: number;
+  outputLimit?: number;
+  signal?: AbortSignal;
+  groupProbe?: ProcessGroupProbe;
+  /** Extra variables on top of the agent environment (a watch's AIDEN_CHECK_STATE). */
+  env?: Readonly<Record<string, string>>;
+}
+
+export async function runBoundScheduledScript(
+  binding: ScheduledScriptBinding | undefined,
+  options: BoundScriptRunOptions,
+  /** Deterministic handoff seam: changes to the original cannot change the copied entry. */
+  beforeSpawn?: () => void | Promise<void>,
+): Promise<ScriptProcessResult> {
+  if (!binding) throw new Error(SCRIPT_REVIEW_REQUIRED);
+  if (options.signal?.aborted) {
+    return {
+      stdout: "",
+      stderr: "",
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      outputLimitExceeded: false,
+      aborted: true,
+      backgroundStopped: false,
+    };
+  }
+  const snapshot = await snapshotEntry(binding);
+  try {
+    await assertScheduledScriptBinding(binding);
+    await beforeSpawn?.();
+    return await runScheduledScript(snapshot.file, options);
+  } finally {
+    await snapshot.cleanup();
+  }
+}
+
 export async function listScheduledScripts(input: {
   workspaceRoot?: string;
   homeDirectory?: string;
@@ -97,6 +304,7 @@ export async function listScheduledScripts(input: {
       for (const entry of entries) {
         if (names.has(entry.name)) continue;
         try {
+          validateScriptName(entry.name);
           if (await existingScriptInRoot(root, entry.name)) names.add(entry.name);
         } catch {
           // Do not expose symlink escapes or other invalid entries in the picker.

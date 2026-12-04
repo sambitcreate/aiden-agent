@@ -35,6 +35,10 @@ import {
   isScheduledTaskApprovalDetails,
 } from "../../renderer/shared/assistant.js";
 import { createHash } from "node:crypto";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { assertScheduledScriptBinding, bindScheduledScript } from "./schedule-script.js";
 import { mcpRuntimeConnectionSnapshot } from "./mcp-credential-cleanup-core.js";
 import {
   assertScheduledMcpServerBindings,
@@ -83,6 +87,7 @@ function scheduledTask(input: ScheduledTaskInput, id: string): ScheduledTask {
     ...(input.providerFingerprint ? { providerFingerprint: input.providerFingerprint } : {}),
     prompt: input.prompt,
     script: input.script,
+    ...(input.scriptBinding ? { scriptBinding: input.scriptBinding } : {}),
     permission: input.permission ?? "read-only",
     mcpServerIds: input.mcpServerIds,
     ...(input.mcpServerBindings
@@ -178,8 +183,16 @@ function fakeDependencies() {
     getWorkspace: async (id) => (id === workspace.id ? workspace : undefined),
     listMcpServers: async () => [GMAIL_SERVER],
     validateScript: async (input) => {
-      calls.validatedScripts.push(input);
-      return `${input.workspaceRoot}/.aiden/scripts/${input.script}`;
+      calls.validatedScripts.push({ script: input.script, workspaceRoot: input.workspaceRoot });
+      return input.binding ?? {
+        version: 1,
+        environment: "agent-shell-v1",
+        location: "workspace",
+        selection: `/project/.aiden/scripts/${input.script}`,
+        root: { path: "/project/.aiden/scripts", device: "1", inode: "2" },
+        file: { path: `/project/.aiden/scripts/${input.script}`, device: "1", inode: "3" },
+        workspace: { path: "/project", device: "1", inode: "1" },
+      };
     },
     isSchedulingEnabled: async () => true,
     getSettings: async () => structuredClone(settings),
@@ -208,6 +221,67 @@ function jsonResult(value: AgentToolResult<null>): Record<string, unknown> {
   if (!block || block.type !== "text") throw new Error("Expected a text tool result.");
   return JSON.parse(block.text) as Record<string, unknown>;
 }
+
+test("model script and script-watch consent bind the reviewed selection and reject replacement before publication", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-model-script-consent-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, ".aiden/scripts/report.sh");
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, "printf reviewed");
+  const fake = fakeDependencies();
+  fake.dependencies.getWorkspace = async () => ({
+    id: "workspace-1",
+    name: "Fixture",
+    folderPath: root,
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  fake.dependencies.validateScript = async (input) => {
+    if (!input.binding) return bindScheduledScript(input);
+    await assertScheduledScriptBinding(input.binding, input.workspaceRoot ?? null, input.script);
+    return input.binding;
+  };
+  const args = {
+    action: "create",
+    name: "Report",
+    mode: "script",
+    script: "report.sh",
+    cron: "0 9 * * *",
+    workspaceId: "workspace-1",
+  };
+  const review = await prepareStandardScheduleApproval(args, undefined, fake.dependencies);
+  assert.match(review.details.script ?? "", /Workspace \.aiden\/scripts/);
+  await fs.rename(file, `${file}.old`);
+  await fs.writeFile(file, "printf replacement");
+  const tool = createScheduleTaskTool({ kind: "standard" }, fake.dependencies);
+  await assert.rejects(tool.execute("approved", args), /Review and save/);
+  assert.equal(fake.tasks.length, 0);
+  await prepareStandardScheduleApproval(args, undefined, fake.dependencies);
+  await tool.execute("reviewed-again", args);
+  assert.equal(fake.tasks.length, 1);
+  assert.equal(fake.tasks[0]?.scriptBinding?.file.path, await fs.realpath(file));
+
+  const watchArgs = {
+    action: "create",
+    name: "Watch report",
+    mode: "llm",
+    prompt: "Summarize output",
+    permission: "full",
+    workspaceId: "workspace-1",
+    trigger: { kind: "watch", source: { type: "script", script: "report.sh" }, everyMinutes: 15 },
+  };
+  const watchReview = await prepareStandardScheduleApproval(watchArgs, undefined, fake.dependencies);
+  assert.match(watchReview.details.whenLabel ?? "", /Workspace \.aiden\/scripts/);
+  await fs.rename(file, `${file}.old2`);
+  await fs.writeFile(file, "printf swapped-watch");
+  await assert.rejects(tool.execute("approved-watch", watchArgs), /Review and save/);
+  assert.equal(fake.tasks.length, 1);
+  await prepareStandardScheduleApproval(watchArgs, undefined, fake.dependencies);
+  await tool.execute("reviewed-watch-again", watchArgs);
+  assert.equal(fake.tasks.length, 2);
+  assert.equal(fake.tasks[1]?.scriptBinding?.file.path, await fs.realpath(file));
+});
 
 for (const attended of [false, true]) {
   test(`approved ${attended ? "Assistant" : "standard"} task reaches execution through the durable tool boundary`, async () => {

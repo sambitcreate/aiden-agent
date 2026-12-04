@@ -49,8 +49,9 @@ const baseTask: ScheduledTaskInput = {
 function mountEditor(
   initial: Partial<ScheduledTaskInput> = {},
   props: Partial<React.ComponentProps<typeof ScheduledTaskEditor>> = {},
+  scriptPorts: Record<string, (...args: unknown[]) => unknown> = {},
 ) {
-  installBotTestIpc({ "schedule:preview": () => [1_900_000_000_000] });
+  installBotTestIpc({ "schedule:preview": () => [1_900_000_000_000], ...scriptPorts });
   const saved: ScheduledTaskInput[] = [];
   const onSave =
     props.onSave ??
@@ -85,6 +86,50 @@ async function reviewAndSave() {
   await screen.findByText("Review your task");
   fireEvent.click(confirm(/^(Save|Create) task$/u));
 }
+
+test("script review shows its selected location and saves the same main-owned selection", async () => {
+  const saved = mountEditor({ mode: "script", script: "report.sh", permission: "full", workspaceId: workspace.id }, {}, {
+    "schedule:scripts": () => ["report.sh"],
+    "schedule:prepareScript": () => ({ selection: "reviewed-global-script", label: "report.sh · Global .aiden/scripts" }),
+  });
+  await reviewAndSave();
+  assert.ok(screen.getByText("report.sh · Global .aiden/scripts"));
+  assert.ok(screen.getByText(/Replacing the file requires review again/));
+  await waitFor(() => assert.equal(saved.length, 1));
+  assert.equal(saved[0]?.scriptSelection, "reviewed-global-script");
+  assert.equal("scriptBinding" in saved[0]!, false);
+});
+
+test("script watch review prepares and saves the main-owned script selection", async () => {
+  const saved = mountEditor({
+    mode: "llm",
+    cron: "",
+    prompt: "Report findings",
+    permission: "full",
+    workspaceId: workspace.id,
+    trigger: { kind: "watch", source: { type: "script", script: "check.sh" }, everyMinutes: 15 },
+  }, {}, {
+    "schedule:scripts": () => ["check.sh"],
+    "schedule:prepareScript": () => ({ selection: "reviewed-watch-script", label: "check.sh · Workspace .aiden/scripts" }),
+  });
+  await reviewAndSave();
+  assert.ok(screen.getByText(/check\.sh · Workspace \.aiden\/scripts/));
+  await waitFor(() => assert.equal(saved.length, 1));
+  assert.equal(saved[0]?.scriptSelection, "reviewed-watch-script");
+  assert.equal("scriptBinding" in saved[0]!, false);
+});
+
+test("failed script preparation keeps the person in editable choices and cannot save", async () => {
+  const saved = mountEditor({ mode: "script", script: "report.sh", permission: "full" }, {}, {
+    "schedule:scripts": () => ["report.sh"],
+    "schedule:prepareScript": () => { throw new Error("The selected script changed. Review it again."); },
+  });
+  await waitFor(() => assert.equal(confirm("Review task").disabled, false));
+  fireEvent.click(confirm("Review task"));
+  assert.ok(await screen.findByRole("alert"));
+  assert.equal(screen.queryByText("Review your task"), null);
+  assert.equal(saved.length, 0);
+});
 
 test("a removed MCP server stays visible by id and blocks saving until it is deselected", async () => {
   mountEditor({ permission: "full", mcpServerIds: ["mail", "gone-server"] });
