@@ -695,3 +695,100 @@ test("phone count metadata cannot move an earlier pairing to a new analytics sen
     "the earlier pairing cannot be attributed to the replacement sender",
   );
 });
+
+test("valid proof succeeds even after the same source hits the failed-attempt limit", async () => {
+  const pairing = fixture();
+  const opened = pairing.service.begin(endpoint, fingerprint);
+  for (let index = 0; index < 10; index += 1) {
+    await assert.rejects(
+      pairing.service.exchange(exchange("x".repeat(43)), "shared-source"),
+      (error: unknown) =>
+        error instanceof AidenRemoteServiceError && error.code === "authentication_required",
+    );
+  }
+  await assert.rejects(
+    pairing.service.exchange(exchange("x".repeat(43)), "shared-source"),
+    (error: unknown) => error instanceof AidenRemoteServiceError && error.code === "rate_limited",
+  );
+  const paired = await pairing.service.exchange(exchange(opened.bootstrap.secret), "shared-source");
+  assert.equal(paired.deviceId, "device-1");
+  assert.equal(pairing.issued(), 1);
+  // Once consumed, replaying the secret from the same exhausted source is rate-limited
+  // and never issues a second credential.
+  await assert.rejects(
+    pairing.service.exchange(exchange(opened.bootstrap.secret), "shared-source"),
+    (error: unknown) => error instanceof AidenRemoteServiceError && error.code === "rate_limited",
+  );
+  assert.equal(pairing.issued(), 1);
+});
+
+test("valid proof succeeds even after MAX_RATE_LIMIT_SOURCES distinct sources saturate the rate-limit table", async () => {
+  const pairing = fixture();
+  const opened = pairing.service.begin(endpoint, fingerprint);
+  for (let index = 0; index < 1_024; index += 1) {
+    await assert.rejects(
+      pairing.service.exchange(exchange("x".repeat(43)), `source-${index}`),
+      (error: unknown) =>
+        error instanceof AidenRemoteServiceError && error.code === "authentication_required",
+    );
+  }
+  await assert.rejects(
+    pairing.service.exchange(exchange("x".repeat(43)), "fresh-source"),
+    (error: unknown) => error instanceof AidenRemoteServiceError && error.code === "rate_limited",
+  );
+  const paired = await pairing.service.exchange(exchange(opened.bootstrap.secret), "fresh-source");
+  assert.equal(paired.deviceId, "device-1");
+  assert.equal(pairing.issued(), 1);
+  // Anonymous invalid traffic from new sources remains rate-limited while the table is saturated.
+  await assert.rejects(
+    pairing.service.exchange(exchange("x".repeat(43)), "another-source"),
+    (error: unknown) => error instanceof AidenRemoteServiceError && error.code === "rate_limited",
+  );
+});
+
+test("invalid, expired, and consumed proofs remain rate-limited normally", async () => {
+  const expired = fixture();
+  const expiredWindow = expired.service.begin(endpoint, fingerprint);
+  expired.advance(5 * 60_000);
+  for (let index = 0; index < 10; index += 1) {
+    await assert.rejects(
+      expired.service.exchange(exchange(expiredWindow.bootstrap.secret), "expired-source"),
+      (error: unknown) =>
+        error instanceof AidenRemoteServiceError && error.code === "pairing_expired",
+    );
+  }
+  await assert.rejects(
+    expired.service.exchange(exchange(expiredWindow.bootstrap.secret), "expired-source"),
+    (error: unknown) => error instanceof AidenRemoteServiceError && error.code === "rate_limited",
+  );
+
+  const consumed = fixture();
+  const consumedWindow = consumed.service.begin(endpoint, fingerprint);
+  await consumed.service.exchange(exchange(consumedWindow.bootstrap.secret), "consumed-source");
+  for (let index = 0; index < 10; index += 1) {
+    await assert.rejects(
+      consumed.service.exchange(exchange(consumedWindow.bootstrap.secret), "consumed-source"),
+      (error: unknown) =>
+        error instanceof AidenRemoteServiceError && error.code === "pairing_already_used",
+    );
+  }
+  await assert.rejects(
+    consumed.service.exchange(exchange(consumedWindow.bootstrap.secret), "consumed-source"),
+    (error: unknown) => error instanceof AidenRemoteServiceError && error.code === "rate_limited",
+  );
+  assert.equal(consumed.issued(), 1);
+
+  const malformed = fixture();
+  malformed.service.begin(endpoint, fingerprint);
+  for (let index = 0; index < 10; index += 1) {
+    await assert.rejects(
+      malformed.service.exchange({ invalid: true }, "malformed-source"),
+      (error: unknown) =>
+        error instanceof AidenRemoteServiceError && error.code === "invalid_request",
+    );
+  }
+  await assert.rejects(
+    malformed.service.exchange({ invalid: true }, "malformed-source"),
+    (error: unknown) => error instanceof AidenRemoteServiceError && error.code === "rate_limited",
+  );
+});

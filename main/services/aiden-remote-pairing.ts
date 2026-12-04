@@ -440,17 +440,38 @@ export class AidenRemotePairingService {
   }
 
   async exchange(value: unknown, source: string): Promise<AidenRemotePairingExchangeResponse> {
-    this.admitAttempt(source);
-    const input = parseAidenRemotePairingExchangeInput(value);
+    let input: AidenRemotePairingExchangeInput;
+    try {
+      input = parseAidenRemotePairingExchangeInput(value);
+    } catch (error) {
+      this.admitAttempt(source);
+      throw error;
+    }
     const current = this.window;
-    if (!current) {
+    const now = this.dependencies.now();
+    const secretMatches =
+      current !== null && sameDigest(current.secretDigest, digestSecret(input.secret));
+    // A valid, active 256-bit proof bypasses the anonymous failure-rate budget
+    // so failed attempts from the same source or saturation of the bounded
+    // MAX_RATE_LIMIT_SOURCES table cannot block a legitimate pairing. Expiry,
+    // synchronous single-use consumption, and the durable commit fence still apply.
+    const validProof =
+      current !== null &&
+      !current.cancelled &&
+      !current.consumed &&
+      now < current.expiresAt &&
+      secretMatches;
+    if (!validProof) {
+      this.admitAttempt(source);
+    }
+    if (!current || current.cancelled) {
       throw new AidenRemoteServiceError(
         "pairing_closed",
         "Open a new pairing window in Aiden Settings.",
         403,
       );
     }
-    if (this.dependencies.now() >= current.expiresAt) {
+    if (now >= current.expiresAt) {
       this.onStatusChanged();
       throw new AidenRemoteServiceError(
         "pairing_expired",
@@ -465,7 +486,7 @@ export class AidenRemotePairingService {
         409,
       );
     }
-    if (!sameDigest(current.secretDigest, digestSecret(input.secret))) {
+    if (!secretMatches) {
       throw new AidenRemoteServiceError(
         "authentication_required",
         "The pairing code is not valid.",
