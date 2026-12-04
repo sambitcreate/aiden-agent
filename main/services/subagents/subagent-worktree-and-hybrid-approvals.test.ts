@@ -436,7 +436,13 @@ test("real Git worktree lifecycle: clean auto-remove, dirty/committed preservati
       chatId: "chat-1",
       workspace: env.workspace,
     });
-    assert.equal(await readFile(join(clean.worktreeRoot, "local.env"), "utf8"), "SECRET_FIXTURE=1\n");
+    if (process.platform === "darwin") {
+      assert.equal(await readFile(join(clean.worktreeRoot, "local.env"), "utf8"), "SECRET_FIXTURE=1\n");
+    } else {
+      // `.worktreeinclude` provisioning needs the macOS file-transfer helper; elsewhere
+      // the worktree is still allocated, just without the ignored file.
+      await assert.rejects(readFile(join(clean.worktreeRoot, "local.env"), "utf8"), { code: "ENOENT" });
+    }
     const metaStat = await stat(join(env.registryDir, "subagent-worktrees.json"));
     assert.equal(metaStat.mode & 0o777, 0o600);
 
