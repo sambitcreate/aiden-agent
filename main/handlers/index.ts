@@ -63,6 +63,8 @@ const PROVIDER_CHANNELS = [
   "settings:setGeminiVoiceSetup",
   "settings:setGeminiUsageScope",
   "settings:setAgentSlider",
+  "settings:setSubagentModels",
+  "settings:setSubagentWatchdog",
   "settings:seedAgentSlider",
   "settings:set",
 ] as const;
