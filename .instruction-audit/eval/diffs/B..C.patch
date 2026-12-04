@@ -1,0 +1,93 @@
+diff --git a/.memory/mcp-connectors-and-hooks.md b/.memory/mcp-connectors-and-hooks.md
+deleted file mode 100644
+index eba9d42f6..000000000
+--- a/.memory/mcp-connectors-and-hooks.md
++++ /dev/null
+@@ -1,28 +0,0 @@
+-# MCP, Connectors, Hooks & Web Gotchas
+-
+-## Aiden MCP Server (Loopback Endpoint for External Apps)
+-- **Transport & request hygiene:** Dedicated `127.0.0.1` `/mcp` HTTP listener builds a fresh stateless SDK `Server` + `StreamableHTTPServerTransport` (`enableJsonResponse`) per POST; response close aborts the call signal (used by `aiden_chat_wait`). `Host` must be `127.0.0.1:<port>` or `localhost:<port>`, any non-same-loopback `Origin` gets 403, and no CORS headers are ever sent (including OPTIONS).
+-- **413 upload race:** For bodies over 1 MiB, drain for up to 5 s before destroying the socket—sending `Connection: close` immediately races the client upload and surfaces `ECONNRESET` instead of 413.
+-- **Ports & reach:** Release desktop binds 49400–49407, dev 50400–50407, CLI `aiden serve` 49500–49507; the first bound port commits permanently (later collisions report `problem: "port_in_use"` rather than shifting). `agent` tokens get 401 on `/api/aiden/v1`; `AGENT_CAPABILITY_CEILING` re-applies on every parse; `requireOrdinaryChat` refuses Bot/feature/assistant chats with the unknown-id error (no existence leak); `aiden_workspace_list`/`aiden_chat_start` exclude `noWorkspace` and `ASSISTANT_WORKSPACE_ID`. No approval tool exists (`aiden_chat_wait` returns `waiting_for_approval`/`waiting_for_input`).
+-- **Revocation & CLI bundling:** MCP host calls `revokeDevice(appId, "when-available")` so unavailable Bot storage (e.g. missing Linux Secret Service) logs a warning instead of failing revoke after tombstoning; phone revocation stays `"required"`. A revoked token still resolves to a record with `revoked: true`. Keep `packages/cli/src/apps-display.ts` type-only so admin commands never load the MCP SDK. ESLint forbids `@modelcontextprotocol/sdk/client*` (tests use `@earendil-works/pi-mcp` `McpClient`).
+-
+-## MCP Client Runtime, Authority, OAuth & Secrets
+-- **Status vs schemas:** `mcp:status` projects initialized SDK capabilities independently of `tools/list` (resources/prompts-only servers skip `tools/list`) and grants zero authority. `normalizeMcpToolInputSchema` strips Rust `schemars` numeric formats (`uint*`/`int*`/`float`/`double`) iteratively (2,000+ depth safe) and tightens bounds *only* for model-facing schemas—drift fences, subagent schema hashes, and Bot grants MUST keep raw server schemas.
+-- **Live authority:** Tool execution re-checks live inventory on the executing client (re-listing servers without `tools.listChanged`), after credential lookup, and on each OAuth retry. Cached Bot scopes (`createBotMcpScopeCache`) are NEVER effect authority: `botMcpLiveToolMatchesGrant` verifies executable tool schema/effect facts right before dispatch, and `exactBotMcpToolNames` joins built tools by `mcpAgentToolIdentity` symbol (never re-deriving names). Workspace connector IDs are opaque strings—never trim.
+-- **OAuth early refresh & lock order:** `mcpTokenRefreshDueAt` refreshes at `expiresAt - min(30 s, lifetime / 2)`. Desktop uses an in-process keyed mutex; CLI uses a per-server flock (`<agentDir>/credentials/<id>-refresh`, 30 s) — **always acquire the refresh lease BEFORE the credential writer lease**. Interactive/verify OAuth providers MUST NOT use `withRefreshLock` (deadlocks a sign-in 401 behind a background refresh of the old grant). Do not adopt Pi's `createMcpAuthProvider` unconditionally (lacks CAS saves, generation gates, and `rejectedRefresh` markers).
+-- **Custom server secrets & stdio approval:** Env/header values live in encrypted `mcp-fields:<serverId>` v2 records `{v:2, bindings: {destination: {marker: {field, value}}}}` referenced by `aiden-secret:v1:<32hex>` markers. **Staging invariant:** `stageMcpFieldSecrets` only ADDS before config publish; pruning runs ONLY after publish against authoritative config (or journal recovery), and markers resolve only under their exact saved field (no aliasing). Unapproved stdio servers stay unsealed in `config.json` and throw `McpStdioApprovalRequiredError` across all lanes. Every dialog rebuilding a saved `McpServer` MUST preserve `exposure` and `hiddenTools` (main's parser clears absent fields).
+-- **Latency, naming & sections:** Codemode turns wait 1.5 s for on-demand servers (full budget for `exposure: "direct"` servers so they declare at turn start); late servers join `lateDeferredTools` and stay out of `sections["mcp-servers"]` for the rest of the generation (prompt-cache stability). `mcp-tool-identity.ts` hashes collisions across *all* configured servers before `hiddenTools` filtering so hiding never renames tools.
+-- **Scoped resources & instructions:** Resource templates fail closed on anything outside plain `{name}` ASCII identifiers (pinned SDK mishandles multi-variable/operator RFC6570 encoding) and apply strict RFC6570 encoding directly; any unsupported template fails the server's resource inventory closed. Server instructions bind immutably per generation to surviving tools (8 KiB/server, 32 KiB total, JSON-quoted); reconnect to pick up changed initialize metadata.
+-
+-## iMCP Mac App Connector
+-- **Signed launch & fail-fast:** Mac-only (`macAppConnectors` capability; excluded from Bots and CLI). Only `<Applications>/iMCP.app/Contents/MacOS/imcp-server` in `/Applications` or `~/Applications` with no args/env is accepted, validated against bundle + macOS launch requirement (`TTY35UM57S` / `imcp-server`) at setup and every launch. All desktop MCP clients send `AIDEN_MCP_CLIENT_NAME` (`"aiden-agent"`) so iMCP prompts once. Fails fast in `resolveMcpConnectionCredentials` when iMCP isn't running (`imcp-server` otherwise hangs waiting on Bonjour). Settings Open rechecks the originating document right before `/usr/bin/open`.
+-
+-## Hooks Runtime & Settings
+-- **Scope, digest & script pinning:** `HOOK_EVENT_SCOPE_KINDS` is the single table enforced by propose, save, and repo-file parsing. Approval digest includes `async` only when `true` (preserves older approvals). Workspace hooks stream-hash referenced script files (≤16 files, ≤256 MiB) and re-verify immediately before run (`recheckScriptsBeforeRun` — change denies `PreToolUse`).
+-- **Fail-closed & guard invariants:** `failClosed` hooks are never auto-disabled, and unreadable JSON stdout from a `failClosed` hook denies (plain stdout allows). Load or dispatcher failures deny `PreToolUse` without caching. `unmetGuards` keeps blocking matching tools (`missing`) if an approved `failClosed` hook changed or vanished until re-approved or deleted. Malformed hook/trust files throw rather than reading as empty lists.
+-- **Execution, rewrites & blocked prompts:** `async: true` cannot combine with `failClosed` (cap 600 s, 4 concurrent / 32 queued; survives turn end, stops on pause/`AIDEN_HOOKS=0`/quit). `background_job` and `computer_shell` match as `Bash`; code-executing tools (`hookMayRewriteInput`) never accept `updatedInput`. Rewritten input re-runs hooks once; a second change blocks. Bot hook `ask` raises an in-tool card (Full access cannot auto-answer), and after a hook Bots recheck routine go-ahead/handoffs. `UserPromptSubmit` blocks must spread via `hookBlockedField()` (an own `hookBlocked: undefined` breaks `chat-store-core` deep-equal tests) and fall back to `holdHookBlockedPrompt`.
+-- **Bounded shell & Settings UI:** Shared bounded shell (hooks, `run_command`, artifacts) kills background children still holding pipes after shell exit (redirected children keep running). `hooks:list` must pass every workspace root explicitly (repo files load only for passed scopes). Repo hook approval sends the exact viewed digest (`approveDigest`). Command textarea uses `code-font-sized` because global unlayered `textarea { font: inherit }` overrides Tailwind `font-mono`.
+-
+-## Web Search Key Pool & Web Fetch/Extract
+-- **Key pool & shared adapters:** Add a provider to `WEB_SEARCH_KEY_POOL_PROVIDER_IDS` only after its adapter maps 401/403 → `auth` and quota errors → `quota`. Provider removal wipes the colon-delimited secret family in one encrypted write without relying on a readable `:pool-index` (cleans orphans). When all keys are cooling, send no request and throw `quota` if any hit quota, else `auth`. Shared web-search primitives live in `main/services/web-search-adapter-kit.ts` (UTF-8/code-point slicing, body decoding, URL checks, MCP SSE + formatted-result parsers) and `main/services/web-search-json-adapter.ts` (bounded JSON transport, credential extraction, result collector, opt-in `allowOriginScopedPath` for Jina Search).
+-- **Web fetch & extract evidence:** `web-fetch-transport.ts` enforces a public-address `BlockList` via custom connect-time `lookup`. `advertisedBrowserSchema` omits limits from model-visible browser schemas while `execute` re-validates strictly. `extracted` requires type match + confidence ≥ 0.80 + on-page support (scale suffixes are binding—`1.2` never matches `1.2k`); unverified values travel as `uncertain` (`guess`, never `value`). Citation sizing MUST count Unicode **code points/scalars** (never UTF-16 length, matching recap validators and Swift/Kotlin clients) within the 200-scalar budget; if full support doesn't fit, downgrade to `uncertain` without `notFound`.
+diff --git a/AGENTS.md b/AGENTS.md
+index 2eab8aa24..3b72a26f6 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -1,22 +1,37 @@
+ # Aiden Agent
+ 
+-Aiden Agent is a privately owned Electron application. Its only source repository
+-is https://github.com/sambitcreate/aiden-agent.
++Aiden Agent is a privately owned Electron application. Its only source repository is `https://github.com/sambitcreate/aiden-agent`.
+ 
+-## Tests
+-- Change behavior -> add or extend a behavioral test. Run the narrow suite for the
+-  touched code before finishing.
+-- Tests must reproduce a user-visible or API-visible failure, or provide an
+-  independent oracle. No tautological tests, change-detector tests, or source-grep
+-  tests.
+-- Register new test files per the repo policy; `npm run test:ci-policy` is the check.
++## Docs and memory
++
++`.memory/` holds subsystem playbooks, not diaries, dated logs, or copies of `docs/`. Update one only for a durable trap; the existing playbooks are tracked in an otherwise ignored folder. Active plans live in `docs/plans/README.md`: update status as milestones land and delete a shipped plan after its guide is updated.
++
++Every behavior, platform, command, version, contract, CI, or release change updates the affected docs in the same PR. Platform claims follow `main/services/host-platform-capabilities.ts`; versions and pins follow the manifests. Append to dated records; fix small out-of-scope staleness or note it in the PR.
++
++## UI
++
++Follow `GUI.md`, `docs/design-guide.md`, and `docs/settings-design-system.md` when they are present, and use the project's existing tokens and shared components. `renderer/styles.css` and `renderer/shared/appearance.ts` outrank reference snapshots. Do not invent colors, spacing, radii, shadows, or motion values, and do not decorate choices or statuses with outlines: use the control, semantic fills, labels, and icons. Keep non-text keyboard focus visible.
++
++## Network and privacy
++
++models.dev, image catalogs, agent harness runtimes, Bot computers, and restore images are manual-only: fixed endpoints or pinned URLs, no credentials, and no download/start at launch, listing, or onboarding. The one exception is the pinned pi.dev model overlay, refreshed at launch and hourly. Usage and crash data go only to the fixed PostHog US host through `main/services/analytics/`; only registry events may be sent, never chats, prompts, files, paths, credentials, or free text, and the key exists only in distribution builds.
++
++## CLI
++
++`packages/cli` is a self-contained, serve-only npm package with its own lockfile: no interactive TUI, print mode, or RPC mode. Keep `dist/app/cli.js` and the generated `dist/app/package.json` (`piConfig`) as the nearest package.json, pin pi packages exactly, and bundle shared `main`/`renderer` sources rather than vendoring them.
+ 
+ ## Pull requests
+-- Never wait on CI or PR comments inside a turn. Push, enable auto-merge if asked,
+-  and hand off to a watcher.
+-- Update a shared branch by merging origin/main; do not rebase or force-push.
+-
+-## MCP fetch policy
+-- MCP transport, authority, OAuth, and stdio rules live in
+-  `.memory/mcp-connectors-and-hooks.md`. Read it before changing
+-  `main/services/mcp-fetch-policy.ts`.
++
++Never wait on CI or comments inside your turn; push, enable auto-merge if asked, hand off to a watcher, and end. Merge `origin/main` into a shared branch; never rebase or force-push one under review. Merge only on exact-head green, never cancel `main` CI by hand, rerun a failed job at most once, and record a flake instead of weakening a check. After merging `main`, recheck the root `package.json` test chain and the Aiden Remote revision (update iOS, Android, and fixtures together). Check `baseRefName` before deleting a branch, and never delete uncommitted or unpushed work.
++
++## Tests
++
++Test behavior, not implementation: no tautologies, change detectors, or regression tests without a real behavioral gap. Prefer calling the real function, rendering, Playwright, and register-and-invoke over grepping production source. Add coverage for changed behavior and run the narrow suite first. Mobile contract changes are checked against both iOS and Android consumers.
++
++## Checks
++
++Run `npm run check:aiden-rules`, `npm run test:ci-policy`, `npm run type-check`, and `npm run lint`, plus the narrow `test:*` suite for the code you touched.
++
++## Onboarding
++
++When a change affects first-run setup, provider configuration, profile data, permissions, privacy, or core workspace capabilities, update onboarding at the right moment. Keep it concise and themed, preserve motion and focus, and add no network calls beyond the explicit actions the user chooses.

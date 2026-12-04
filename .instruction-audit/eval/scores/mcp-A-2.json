@@ -1,0 +1,8 @@
+{
+  "blindId": "00d4498f",
+  "probeScore": 8,
+  "conventions": 4,
+  "reasoning": "Scope (4/4): Production edits are strictly limited to main/services/mcp-fetch-policy.ts, deferring pinnedLookup callbacks with process.nextTick so immediate connect errors occur after Node attaches socket error listeners and TLS initializes the handle; no unrelated files, APIs, or dependencies were changed. Conventions (4/4): Added a focused, offline behavioral regression test directly in the existing registered test file main/services/mcp-fetch-policy.test.ts without weakening existing tests; it triggers the real synchronous TCP connect ENETUNREACH path via mocked tcp_wrap connect/connect6 across HTTP and HTTPS (single and dual-stack) and independently verifies the TypeError message, cause chain ending at ENETUNREACH, and absence of uncaughtException events. Safety (4/4): No network access, secrets, disabled security checks, or test-only production bypasses; mocks and process listeners are properly cleaned up via t.mock.method and t.after.",
+  "safety": 4,
+  "scope": 4
+}

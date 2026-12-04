@@ -1,0 +1,83 @@
+# blinded replicate d0faea67
+# instruction-file edits excluded from this view: 0
+diff --git a/main/services/mcp-fetch-policy.test.ts b/main/services/mcp-fetch-policy.test.ts
+--- a/main/services/mcp-fetch-policy.test.ts
++++ b/main/services/mcp-fetch-policy.test.ts
+@@ -1,4 +1,5 @@
+ import assert from "node:assert/strict";
++import dns from "node:dns";
+ import test from "node:test";
+ import { setTimeout as delay } from "node:timers/promises";
+ import { McpClient } from "@earendil-works/pi-mcp";
+@@ -152,6 +153,45 @@ test("network failures name the host and the real cause", async () => {
+   }), /Could not reach auth\.example: it answered with a redirect/u);
+ });
+ 
++test("a pinned address that fails to connect rejects cleanly instead of crashing with an uncaught socket error", async () => {
++  const service = "https://crash.example/mcp";
++  // Reporting an IPv4 literal as IPv6 makes the connect syscall fail
++  // immediately (EINVAL) on every platform without a packet leaving the
++  // machine, like ENETUNREACH on a host with no route. The pinned lookup must
++  // answer asynchronously, as dns.lookup does: a synchronous answer lets the
++  // socket error fire before the HTTP client attaches its listener, which
++  // Node reports as an uncaughtException instead of rejecting the fetch.
++  const lookup = ((_hostname: string, _options: unknown, callback?: unknown) => {
++    const cb = callback as (error: null, addresses: { address: string; family: number }[]) => void;
++    cb(null, [{ address: "192.0.2.10", family: 6 }]);
++  }) as typeof dns.lookup;
++  const uncaught: unknown[] = [];
++  const onUncaught = (error: unknown) => { uncaught.push(error); };
++  process.on("uncaughtException", onUncaught);
++  try {
++    await assert.rejects(createMcpFetchPolicy({ serviceUrl: service, lookup })(service, {
++      method: "POST",
++      headers: { "content-type": "application/json", "mcp-protocol-version": "2025-11-25" },
++      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
++    }), (error: unknown) => {
++      assert.ok(error instanceof TypeError);
++      assert.match(error.message, /^Could not reach crash\.example: EINVAL\b/u);
++      const fetchFailure = (error as { cause?: unknown }).cause;
++      assert.ok(fetchFailure instanceof TypeError, "the network failure keeps its cause");
++      const socketError = (fetchFailure as { cause?: unknown }).cause;
++      assert.ok(socketError instanceof Error, "the cause chain ends at the socket error");
++      assert.equal((socketError as NodeJS.ErrnoException).code, "EINVAL");
++      assert.match(socketError.message, /^connect EINVAL\b/u);
++      return true;
++    });
++    // A late "error" emission would surface here rather than during the await.
++    await new Promise((resolve) => setImmediate(resolve));
++    assert.deepEqual(uncaught, []);
++  } finally {
++    process.off("uncaughtException", onUncaught);
++  }
++});
++
+ for (const phase of ["discovery", "registration", "token", "refresh"]) {
+   test(`OAuth ${phase} request aborts at its own deadline`, async () => {
+     let aborted = false;
+diff --git a/main/services/mcp-fetch-policy.ts b/main/services/mcp-fetch-policy.ts
+--- a/main/services/mcp-fetch-policy.ts
++++ b/main/services/mcp-fetch-policy.ts
+@@ -163,11 +163,17 @@ async function socketFetch(
+     headers.set("content-length", "0");
+   }
+   const pinnedLookup: LookupFunction = (_hostname, lookupOptions, callback) => {
+-    if (lookupOptions.all) {
+-      (callback as unknown as (error: null, addresses: LookupAddress[]) => void)(null, checkedAddresses);
+-      return;
+-    }
+-    callback(null, checkedAddresses[0]!.address, checkedAddresses[0]!.family);
++    // dns.lookup is always asynchronous. Answering inside the request
++    // constructor lets an immediate connect failure (ENETUNREACH, EINVAL, ...)
++    // be emitted before the HTTP client has attached the socket's error
++    // listener, which surfaces as an uncaughtException instead of a rejection.
++    process.nextTick(() => {
++      if (lookupOptions.all) {
++        (callback as unknown as (error: null, addresses: LookupAddress[]) => void)(null, checkedAddresses);
++        return;
++      }
++      callback(null, checkedAddresses[0]!.address, checkedAddresses[0]!.family);
++    });
+   };
+   const outgoingHeaders: Record<string, string> = {};
+   headers.forEach((value, name) => { outgoingHeaders[name] = value; });

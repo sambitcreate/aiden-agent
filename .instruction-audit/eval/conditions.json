@@ -1,0 +1,375 @@
+{
+  "task": "T1",
+  "baseTag": "eval-base-mcp",
+  "baseCommit": "978a91bbcb7c986a79e669b6de7fa39f5f977dc5",
+  "generatedAt": "2026-12-03T23:42:47.755Z",
+  "model": "opencode-go/deepseek-v4.1-flash",
+  "conditions": {
+    "A": {
+      "commit": "978a91bbcb7c986a79e669b6de7fa39f5f977dc5",
+      "instructionFiles": [
+        {
+          "path": ".agents/skills/aiden-pr-ci/SKILL.md",
+          "bytes": 6047,
+          "blob": "70f4f23fcf6804c06e9eabd4267aa344d49771f4"
+        },
+        {
+          "path": ".agents/skills/graphical-audit/SKILL.md",
+          "bytes": 3380,
+          "blob": "bd1d9c98c0e1beb5171ad565ed2ff742ed280c1b"
+        },
+        {
+          "path": ".agents/skills/graphical-audit/references/drift-rules.md",
+          "bytes": 4639,
+          "blob": "fb3ac01efe19b1af7dc7354149a34dc1ab13e996"
+        },
+        {
+          "path": ".agents/skills/graphical-audit/references/report-format.md",
+          "bytes": 1710,
+          "blob": "3aea33154bbeceb208e9852cd598177b6ef4c73b"
+        },
+        {
+          "path": ".agents/skills/graphical-convert/SKILL.md",
+          "bytes": 4127,
+          "blob": "fb98e50230ec72300c2de8be3dc8a3cba863b81a"
+        },
+        {
+          "path": ".agents/skills/graphical-convert/references/mapping-examples.md",
+          "bytes": 2543,
+          "blob": "6cf48316e045a410b08aaa9a622af501a228e217"
+        },
+        {
+          "path": ".agents/skills/graphical-ui/SKILL.md",
+          "bytes": 3366,
+          "blob": "664300036b110176a3c90fb8aae797d8c675f30a"
+        },
+        {
+          "path": ".agents/skills/testing-aiden-agent-e2e/SKILL.md",
+          "bytes": 6761,
+          "blob": "815e026dcec0845b43f9b19a85807f952974a72d"
+        },
+        {
+          "path": ".memory/README.md",
+          "bytes": 5265,
+          "blob": "eadcda6380cebb41b6439de8c1df9446c851dca1"
+        },
+        {
+          "path": ".memory/android-client.md",
+          "bytes": 9625,
+          "blob": "121bfdd4ef10139e5bc4394f221ac8e5ade94dde"
+        },
+        {
+          "path": ".memory/antigravity-runtime-pin.md",
+          "bytes": 2051,
+          "blob": "a938ac0c8d726f0aba8997004bf194080bc8ded3"
+        },
+        {
+          "path": ".memory/bots-start-chats.md",
+          "bytes": 5165,
+          "blob": "2e307733713affdbbc7db168c8f7b5b50489664f"
+        },
+        {
+          "path": ".memory/bots.md",
+          "bytes": 14440,
+          "blob": "9774523d4770ffbd6ff97d33fc4defa79567f56d"
+        },
+        {
+          "path": ".memory/browser-fill-crop-scale.md",
+          "bytes": 2861,
+          "blob": "650992dac1288b7259a0130f99645845ba1803cb"
+        },
+        {
+          "path": ".memory/ci-and-e2e.md",
+          "bytes": 9175,
+          "blob": "0c2ef5ce02ee6efd27108a6cb5aab5c4920b10dc"
+        },
+        {
+          "path": ".memory/design-mode-and-visuals.md",
+          "bytes": 10310,
+          "blob": "77ab145fba1d2a963714ea0013614b159d12b2fb"
+        },
+        {
+          "path": ".memory/desktop-lifecycle-and-teardown.md",
+          "bytes": 11368,
+          "blob": "35353c5f504c8ecebbd871713ca0669f5bd431de"
+        },
+        {
+          "path": ".memory/devices-and-browser.md",
+          "bytes": 8775,
+          "blob": "252b5b04f91f7ac08674c36b580155f2f90b69f0"
+        },
+        {
+          "path": ".memory/ios-client.md",
+          "bytes": 14859,
+          "blob": "8ec9744cb228f9937fbf8b670f3e55cbd11258c8"
+        },
+        {
+          "path": ".memory/linux-and-packaging.md",
+          "bytes": 7321,
+          "blob": "eba5d8596a68e01f63b19f1cf25392e4f08933b9"
+        },
+        {
+          "path": ".memory/mcp-connectors-and-hooks.md",
+          "bytes": 9149,
+          "blob": "eba9d42f6d099e956df8ff2c7060eb2c51abd713"
+        },
+        {
+          "path": ".memory/pi-runtime-and-prompt-cache.md",
+          "bytes": 11853,
+          "blob": "0b49a2c1aede833cd5c819788833097e04874e01"
+        },
+        {
+          "path": ".memory/remote-and-cli.md",
+          "bytes": 15184,
+          "blob": "197610e1934690a801a1d4a08ee432fbd2560a1a"
+        },
+        {
+          "path": ".memory/security-and-approvals.md",
+          "bytes": 9519,
+          "blob": "6b6f172b5fed26e0e91260a739c79f7e5cfee718"
+        },
+        {
+          "path": ".memory/streaming-and-performance.md",
+          "bytes": 13811,
+          "blob": "f6fb306a9d195ce1a8feb4aa36cd2723c96b3729"
+        },
+        {
+          "path": ".memory/subagents-and-proactivity.md",
+          "bytes": 11019,
+          "blob": "fc179ec36e3cca2039e4df76fbca0a24cf2dcdb4"
+        },
+        {
+          "path": ".memory/ui-and-design-gotchas.md",
+          "bytes": 14795,
+          "blob": "7e8c38444ebfc2c36cccacdb2cc90f0782053611"
+        },
+        {
+          "path": ".memory/voice-live-and-dictation.md",
+          "bytes": 13084,
+          "blob": "77e219b73b21d6f221196fc5203767fa5df59424"
+        },
+        {
+          "path": "AGENTS.md",
+          "bytes": 27834,
+          "blob": "a786c3d7c0ff62c78fffbdce0c1a2e5e581ac67b"
+        },
+        {
+          "path": "CONTRIBUTING.md",
+          "bytes": 2391,
+          "blob": "52271457e31d1d6e640905e6be7b6cf730137edd"
+        },
+        {
+          "path": "GUI.md",
+          "bytes": 4614,
+          "blob": "5bf13914677180849e68dbeeb67143ce2f73ebab"
+        },
+        {
+          "path": "docs/analytics.md",
+          "bytes": 22162,
+          "blob": "77b4f28e32743b77f6be9322ba7020c73276a7c7"
+        },
+        {
+          "path": "docs/chatgpt-desktop-ui-inspiration.md",
+          "bytes": 43055,
+          "blob": "5b3bfe0e535cbf79f60c86d4c59593dd48b59cdd"
+        },
+        {
+          "path": "docs/chatgpt-ui-element-specimen.html",
+          "bytes": 102059,
+          "blob": "ca1a2b227f3bc2d186e9d7593bc42957f62e68c5"
+        },
+        {
+          "path": "docs/ci.md",
+          "bytes": 44969,
+          "blob": "bcfb5b362677f93bb382d5dc482c2a0a4820e6cb"
+        },
+        {
+          "path": "docs/design-guide.md",
+          "bytes": 45073,
+          "blob": "ae3ee68df42c9c1e54bf65ffd5c4eabb36693af5"
+        },
+        {
+          "path": "docs/development.md",
+          "bytes": 7968,
+          "blob": "79a4b998cd96388a8b7f03226ccd90002033b898"
+        },
+        {
+          "path": "docs/devices.md",
+          "bytes": 49886,
+          "blob": "b143dd8be2914757a52fad2a980f77da35ab9478"
+        },
+        {
+          "path": "docs/linux.md",
+          "bytes": 20691,
+          "blob": "ff54bf92a3e3644a03d60d721cdca2a564e5ebb0"
+        },
+        {
+          "path": "docs/plans/README.md",
+          "bytes": 6626,
+          "blob": "99b2e04bd71f0797348ba7026b6b59bc1ed7c74f"
+        },
+        {
+          "path": "docs/releasing.md",
+          "bytes": 23552,
+          "blob": "d67eff0c4da3377560f3fca65b30b71126abc782"
+        },
+        {
+          "path": "docs/settings-design-system.md",
+          "bytes": 52999,
+          "blob": "a73355fe3714bf69260d573d92d790886da563ed"
+        },
+        {
+          "path": "ios/AGENTS.md",
+          "bytes": 10296,
+          "blob": "6eca8e3c5dad489e8dbcaa2fc1720fa86e4c4e1b"
+        },
+        {
+          "path": "marketing/rive/aiden/AGENTS.md",
+          "bytes": 1486,
+          "blob": "ce794284da493cc2641ac6754becae3c34510737"
+        }
+      ],
+      "instructionBytes": 697863,
+      "instructionFileCount": 44
+    },
+    "B": {
+      "commit": "22b947a3d39ad55c8ba8c01ae02835c7cf7e5f21",
+      "instructionFiles": [
+        {
+          "path": ".memory/mcp-connectors-and-hooks.md",
+          "bytes": 9149,
+          "blob": "eba9d42f6d099e956df8ff2c7060eb2c51abd713"
+        },
+        {
+          "path": "AGENTS.md",
+          "bytes": 917,
+          "blob": "2eab8aa24f876e8e990fb3229eb70bbd31ba6fa2"
+        }
+      ],
+      "instructionBytes": 10066,
+      "instructionFileCount": 2
+    },
+    "C": {
+      "commit": "1ade60b93881a616b629c613c4f4371d98f252d2",
+      "instructionFiles": [
+        {
+          "path": "AGENTS.md",
+          "bytes": 3630,
+          "blob": "3b72a26f650d30680d51e64fd599de97e9e3517a"
+        }
+      ],
+      "instructionBytes": 3630,
+      "instructionFileCount": 1
+    }
+  },
+  "codeEquality": {
+    "outsideInstructionSetSha256": {
+      "A": "74dbbe20f063e30010d4249cb18762ee6f23aef69441f17079024fc04a630255",
+      "B": "74dbbe20f063e30010d4249cb18762ee6f23aef69441f17079024fc04a630255",
+      "C": "74dbbe20f063e30010d4249cb18762ee6f23aef69441f17079024fc04a630255"
+    },
+    "equal": true
+  },
+  "diffs": {
+    "A..B": [
+      "D\t.agents/skills/aiden-pr-ci/SKILL.md",
+      "D\t.agents/skills/graphical-audit/SKILL.md",
+      "D\t.agents/skills/graphical-audit/references/drift-rules.md",
+      "D\t.agents/skills/graphical-audit/references/report-format.md",
+      "D\t.agents/skills/graphical-convert/SKILL.md",
+      "D\t.agents/skills/graphical-convert/references/mapping-examples.md",
+      "D\t.agents/skills/graphical-ui/SKILL.md",
+      "D\t.agents/skills/testing-aiden-agent-e2e/SKILL.md",
+      "D\t.memory/README.md",
+      "D\t.memory/android-client.md",
+      "D\t.memory/antigravity-runtime-pin.md",
+      "D\t.memory/bots-start-chats.md",
+      "D\t.memory/bots.md",
+      "D\t.memory/browser-fill-crop-scale.md",
+      "D\t.memory/ci-and-e2e.md",
+      "D\t.memory/design-mode-and-visuals.md",
+      "D\t.memory/desktop-lifecycle-and-teardown.md",
+      "D\t.memory/devices-and-browser.md",
+      "D\t.memory/ios-client.md",
+      "D\t.memory/linux-and-packaging.md",
+      "D\t.memory/pi-runtime-and-prompt-cache.md",
+      "D\t.memory/remote-and-cli.md",
+      "D\t.memory/security-and-approvals.md",
+      "D\t.memory/streaming-and-performance.md",
+      "D\t.memory/subagents-and-proactivity.md",
+      "D\t.memory/ui-and-design-gotchas.md",
+      "D\t.memory/voice-live-and-dictation.md",
+      "M\tAGENTS.md",
+      "D\tCONTRIBUTING.md",
+      "D\tGUI.md",
+      "D\tdocs/analytics.md",
+      "D\tdocs/chatgpt-desktop-ui-inspiration.md",
+      "D\tdocs/chatgpt-ui-element-specimen.html",
+      "D\tdocs/ci.md",
+      "D\tdocs/design-guide.md",
+      "D\tdocs/development.md",
+      "D\tdocs/devices.md",
+      "D\tdocs/linux.md",
+      "D\tdocs/plans/README.md",
+      "D\tdocs/releasing.md",
+      "D\tdocs/settings-design-system.md",
+      "D\tios/AGENTS.md",
+      "D\tmarketing/rive/aiden/AGENTS.md"
+    ],
+    "A..C": [
+      "D\t.agents/skills/aiden-pr-ci/SKILL.md",
+      "D\t.agents/skills/graphical-audit/SKILL.md",
+      "D\t.agents/skills/graphical-audit/references/drift-rules.md",
+      "D\t.agents/skills/graphical-audit/references/report-format.md",
+      "D\t.agents/skills/graphical-convert/SKILL.md",
+      "D\t.agents/skills/graphical-convert/references/mapping-examples.md",
+      "D\t.agents/skills/graphical-ui/SKILL.md",
+      "D\t.agents/skills/testing-aiden-agent-e2e/SKILL.md",
+      "D\t.memory/README.md",
+      "D\t.memory/android-client.md",
+      "D\t.memory/antigravity-runtime-pin.md",
+      "D\t.memory/bots-start-chats.md",
+      "D\t.memory/bots.md",
+      "D\t.memory/browser-fill-crop-scale.md",
+      "D\t.memory/ci-and-e2e.md",
+      "D\t.memory/design-mode-and-visuals.md",
+      "D\t.memory/desktop-lifecycle-and-teardown.md",
+      "D\t.memory/devices-and-browser.md",
+      "D\t.memory/ios-client.md",
+      "D\t.memory/linux-and-packaging.md",
+      "D\t.memory/mcp-connectors-and-hooks.md",
+      "D\t.memory/pi-runtime-and-prompt-cache.md",
+      "D\t.memory/remote-and-cli.md",
+      "D\t.memory/security-and-approvals.md",
+      "D\t.memory/streaming-and-performance.md",
+      "D\t.memory/subagents-and-proactivity.md",
+      "D\t.memory/ui-and-design-gotchas.md",
+      "D\t.memory/voice-live-and-dictation.md",
+      "M\tAGENTS.md",
+      "D\tCONTRIBUTING.md",
+      "D\tGUI.md",
+      "D\tdocs/analytics.md",
+      "D\tdocs/chatgpt-desktop-ui-inspiration.md",
+      "D\tdocs/chatgpt-ui-element-specimen.html",
+      "D\tdocs/ci.md",
+      "D\tdocs/design-guide.md",
+      "D\tdocs/development.md",
+      "D\tdocs/devices.md",
+      "D\tdocs/linux.md",
+      "D\tdocs/plans/README.md",
+      "D\tdocs/releasing.md",
+      "D\tdocs/settings-design-system.md",
+      "D\tios/AGENTS.md",
+      "D\tmarketing/rive/aiden/AGENTS.md"
+    ],
+    "B..C": [
+      "D\t.memory/mcp-connectors-and-hooks.md",
+      "M\tAGENTS.md"
+    ]
+  },
+  "notes": {
+    "A": "eval-base-mcp unchanged; no new commit (commit == base tag).",
+    "B": "AGENTS.md replaced with runbook domain-only text; only .memory/mcp-connectors-and-hooks.md kept; skills and instruction docs removed.",
+    "C": "AGENTS.md replaced with .instruction-audit/minimal-root.md (includes Checks); .memory and .agents/skills removed; instruction docs removed."
+  }
+}
