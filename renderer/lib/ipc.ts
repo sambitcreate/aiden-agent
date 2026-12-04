@@ -2,7 +2,7 @@ import { parseStartedChatViews, type StartedChatView } from "../shared/child-cha
 import { parseBotRoutineModelDirectory } from "../shared/bot-routine-model-directory";
 import type { ChatInputSourceV1 } from "../shared/chat-input-source";
 import type {
-  AttachFileAction,
+  AttachToWorkspaceRequest,
   AttachToWorkspaceResult,
   InspectAttachFilesResult,
 } from "../shared/chat-attach-workspace";
@@ -22,6 +22,7 @@ import type {
   GenerationStreamProjection,
 } from "./generation-stream";
 import { createBotPeerApi } from "./bot-peers-api";
+import { parseBotChatPlacesView, type BotChatPlace, type BotChatPlacesView } from "../shared/bot-workspace-chats";
 import { parseBotExecutionResumeStatus } from "../shared/bot-execution-resume";
 import { parseBotRoutineModelSettings, parseBotRoutineModelCatalog, parseBotRoutineModelResult, parseBotRoutineModelRuns, type BotRoutineModelSave, type BotRoutineThinkingLevel } from "../shared/bot-routine-models";
 import type { PeerProjectSource } from "../shared/peer-project-clone";
@@ -370,7 +371,7 @@ import {
 } from "../shared/approval-rules";
 
 export { invoke, onNotification } from "./ipc-bridge";
-export { dictationApi, settingsApi, voiceApi } from "./ipc-voice";
+export { dictationApi, dictationHistoryApi, settingsApi, voiceApi } from "./ipc-voice";
 
 export interface AppInfo {
   name: string;
@@ -1073,6 +1074,13 @@ export const aidenRemoteApi = {
   addApprovedRoot: () => invoke<AidenRemoteSettingsSnapshot>("remote:addApprovedRoot"),
   removeApprovedRoot: (rootId: string) =>
     invoke<AidenRemoteSettingsSnapshot>("remote:removeApprovedRoot", rootId),
+  /**
+   * Whether the Remote Access runtime module is loaded in main. Always
+   * registered and cheap: surfaces that are always mounted check it before
+   * Remote reads so a cold launch never loads Remote Access just to learn
+   * there is nothing pending.
+   */
+  runtimeLoaded: () => invoke<boolean>("remote:runtimeLoaded"),
   pendingApproval: (chatId: string) =>
     invoke<RemoteApprovalPrompt | null>("remote:getPendingApproval", chatId),
   pendingQuestion: (chatId: string) =>
@@ -1237,6 +1245,12 @@ export const workspacesApi = {
   /** Whether the workspace's folder is still on disk. */
   folderPresence: (workspaceId: string) =>
     invoke<WorkspaceFolderPresenceResult>("workspaces:folderPresence", workspaceId),
+  /**
+   * Point a workspace whose folder is missing at another folder, chosen in the
+   * system folder picker. Null when the picker was cancelled.
+   */
+  changeMissingFolder: (workspaceId: string) =>
+    invoke<Workspace | null>("workspaces:changeMissingFolder", workspaceId),
   /** Put back an Aiden-managed worktree whose folder was deleted, on its branch as it stands now. */
   restoreDeletedWorktree: (workspaceId: string) =>
     invoke<Workspace>("workspaces:restoreDeletedWorktree", workspaceId),
@@ -1927,12 +1941,13 @@ export const chatsApi = {
   /** Inspect scratch files inside a No workspace or temporary chat's private folder. */
   inspectAttachFiles: (id: string) =>
     invoke<InspectAttachFilesResult>("chats:inspectAttachFiles", id),
-  /** Attach a No workspace or temporary chat in-place to a real project workspace. */
-  attachToWorkspace: (input: {
-    chatId: string;
-    targetWorkspaceId: string;
-    fileAction?: AttachFileAction;
-  }) => invoke<AttachToWorkspaceResult<Chat>>("chats:attachToWorkspace", input),
+  /**
+   * Move a chat in place to another workspace, or (`toNoWorkspace`) to a fresh
+   * No workspace folder. A No workspace or temporary chat attaching to a
+   * project can carry its scratch files with `fileAction`.
+   */
+  attachToWorkspace: (input: AttachToWorkspaceRequest) =>
+    invoke<AttachToWorkspaceResult<Chat>>("chats:attachToWorkspace", input),
   /** Clear the post-restart "continue Computer Use" callout without resuming. */
   dismissComputerUseContinue: (chatId: string) =>
     invoke<Chat>("chats:dismissComputerUseContinue", chatId),
@@ -2006,6 +2021,14 @@ export const chatsApi = {
 };
 
 export const botsApi = {
+  // Profile → Permissions → Start chats in workspaces (docs/bots-start-chats.md).
+  chatPlaces: async (botId: string): Promise<BotChatPlacesView> =>
+    parseBotChatPlacesView(await invoke<unknown>("bots:chatPlaces", botId)),
+  setChatPlaces: async (botId: string, places: BotChatPlace[]): Promise<BotChatPlacesView> =>
+    parseBotChatPlacesView(await invoke<unknown>("bots:setChatPlaces", { botId, places })),
+  startedChats: async (botId: string): Promise<StartedChatView[]> =>
+    parseStartedChatViews(await invoke<unknown>("bots:startedChats", botId)),
+  stopStartedChat: (botId: string, chatId: string) => invoke<unknown>("bots:stopStartedChat", { botId, chatId }),
   getAccessNotice: () => invoke<BotNoticeStatus>("bots:getAccessNotice"),
   acknowledgeAccessNotice: (acknowledgement: BotNoticeAcknowledgement) =>
     invoke<BotNoticeStatus>("bots:acknowledgeAccessNotice", acknowledgement),
@@ -2122,6 +2145,9 @@ export const botsApi = {
     list: (botId: string) => invoke<import("./types").WorkspaceFileIndex>("bots:files:list", botId),
     read: (botId: string, path: string) =>
       invoke<import("./types").WorkspaceFileDocument>("bots:files:read", botId, path),
+    readImage: (botId: string, path: string) =>
+      invoke<import("./types").WorkspaceImageDocument>("bots:files:readImage", botId, path),
+    reveal: (botId: string, path: string) => invoke<void>("bots:files:reveal", botId, path),
   },
   /** Connect on a connect card for an app already connected in Aiden: the app joins this Bot's Custom access. */
   grantConnection: (botId: string, pluginId: string) =>
@@ -2183,7 +2209,7 @@ export const botsApi = {
     list: (botId: string) => invoke<import("../shared/bot-event-routines").BotEventRoutineView[]>("bots:eventRoutines:list", { botId }),
     create: (input: { botId: string; name: string; prompt: string; trigger: import("../shared/bot-routine-trigger").BotRoutineTrigger }) =>
       invoke<{ routine: import("../shared/bot-event-routines").BotEventRoutineView; link?: string | null; token?: string }>("bots:eventRoutines:create", input),
-    update: (input: { botId: string; id: string; enabled?: boolean; name?: string; prompt?: string; trigger?: import("../shared/bot-routine-trigger").BotRoutineTrigger; approveOwnerUrl?: true }) =>
+    update: (input: { botId: string; id: string; enabled?: boolean; name?: string; prompt?: string; trigger?: import("../shared/bot-routine-trigger").BotRoutineTrigger; approveOwnerUrl?: true; expectedTrigger?: import("../shared/bot-routine-trigger").BotRoutineTrigger }) =>
       invoke<import("../shared/bot-event-routines").BotEventRoutineView>("bots:eventRoutines:update", input),
     remove: (input: { botId: string; id: string }) => invoke<{ removed: boolean }>("bots:eventRoutines:remove", input),
     rotateLink: (input: { botId: string; id: string }) =>

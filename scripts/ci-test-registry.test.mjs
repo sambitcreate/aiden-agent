@@ -462,10 +462,21 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
   const discoveredIos = discoverIosUiTests();
   assert.deepEqual(discoveredIos.classes, [
     "AidenAgentSliderUITests",
+    "AidenBotLifecycleUITests",
+    "AidenBotProfileUITests",
     "AidenBotUXUITests",
+    "AidenComputerDetailUITests",
+    "AidenDockRecentsUITests",
+    "AidenInboxPromptsUITests",
+    "AidenLiveVoiceUITests",
+    "AidenNewChatUITests",
     "AidenSandboxedHTMLUITests",
     "AidenShellUITests",
+    "AidenTabSwitchUITests",
+    "AidenUsageUITests",
+    "AidenWorkspaceDetailRunUITests",
     "AidenWorkspaceHTMLUITests",
+    "AidenWorkspacesGitUITests",
   ]);
   const validation = validateRegistry();
   assert.deepEqual(validation.workflowIosUiTests, [
@@ -473,12 +484,12 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
     "AidenAgentSliderUITests/testAStopChosenOnTheSliderIsTheModelTheTurnRunsOn",
     "AidenSandboxedHTMLUITests/testATapOnAPreviewLinkAsksFirstAndAScrollNeverDoes",
     "AidenShellUITests/testShellLaunchesForEveryScenario",
-    "AidenShellUITests/testUnpairedSearchOffersPairingAndExplainsInvalidManualInput",
+    "AidenShellUITests/testUnpairedChatsOffersPairingAndExplainsInvalidManualInput",
     "AidenWorkspaceHTMLUITests/testATruncatedHtmlFileStaysOnSourceWithANote",
     "AidenWorkspaceHTMLUITests/testAnHtmlFileOpensOnPreviewSwitchesToSourceAndAsksBeforeALink",
     "AidenWorkspaceHTMLUITests/testFileWrittenOpensTheFileInAWorkspaceChatOnly",
   ]);
-  assert.equal(validation.manualIosUiTests.length, 61);
+  assert.equal(validation.manualIosUiTests.length, 121);
   assert.ok(discoveredIos.tests.some((testId) => testId.startsWith("AidenBotUXUITests/")));
   assert.ok(validation.manualIosUiTests.some((testId) => testId.startsWith("AidenBotUXUITests/")));
 
@@ -537,6 +548,50 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
         "SplitUITests/testDefinedOnClass",
       ],
     },
+  );
+
+  // Interpolated code with quotes, braces and parentheses does not end the
+  // string early, and subclasses of a parsed test class are test classes in any file order.
+  assert.deepEqual(
+    parseIosUiTestSources([
+      `
+        import XCTest
+        final class LeafUITests: MiddleUITests {
+          func testOnLeaf() {}
+        }
+      `,
+      String.raw`
+        import XCTest
+        class BaseUITests: XCTestCase {
+          func testOnBase() { let label = "\(flag ? "}" : ")")"; _ = #"raw \#(count(")")) }"# }
+          func testAfterInterpolation() {}
+        }
+        class MiddleUITests: BaseUITests {
+          func testOnMiddle() { let text = """
+            \(items.map { "\($0))" }.joined())
+            """ }
+        }
+      `,
+    ]),
+    {
+      classes: ["BaseUITests", "LeafUITests", "MiddleUITests"],
+      tests: [
+        "BaseUITests/testAfterInterpolation",
+        "BaseUITests/testOnBase",
+        "LeafUITests/testOnLeaf",
+        "MiddleUITests/testOnMiddle",
+      ],
+    },
+  );
+
+  // A test method the parser cannot tie to XCTestCase fails loudly instead of being dropped.
+  assert.throws(
+    () => parseIosUiTestSource("import XCTest\nfinal class ExternalBaseUITests: SomeSharedBase { func testDropped() {} }\n"),
+    /ExternalBaseUITests\.testDropped/u,
+  );
+  assert.throws(
+    () => parseIosUiTestSource("import XCTest\nextension DeclaredElsewhereUITests { func testDropped() {} }\n"),
+    /DeclaredElsewhereUITests\.testDropped/u,
   );
 
   const tempIosRoot = mkdtempSync(path.join(os.tmpdir(), "aiden-ios-ui-split-"));

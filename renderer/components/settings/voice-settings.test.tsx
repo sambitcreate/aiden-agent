@@ -105,7 +105,7 @@ test("cloud transcription offers the common cloud languages", async () => {
 
 test("the cloud Model picker is named by its row and offers the provider's models", async () => {
   mount({ voiceProvider: "openai" }, { kind: "ready", provider: "openai", automatic: false }, []);
-  assert.deepEqual(await optionsOf("Model"), ["whisper-1", "gpt-4o-transcribe", "gpt-4o-mini-transcribe"]);
+  assert.deepEqual(await optionsOf("Model"), ["Whisper", "GPT-4o Transcribe", "GPT-4o mini Transcribe"]);
 });
 
 test("Translate to English appears only for a model that can translate", async () => {

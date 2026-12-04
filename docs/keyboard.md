@@ -191,9 +191,9 @@ key. You can give any of them one in Settings.
 - **Workspace tools:** Open Changes, Files, Browser, Device, Context,
   Subagents and Artifacts.
 - **Chat actions:** Rename chat…, Duplicate chat, Delete chat…, Export chat,
-  Compact chat, Fork chat…, Copy last reply, Chat details, Change folder
-  access. These use the same rules as the matching slash commands and appear
-  only while the open chat can run them.
+  Compact chat, Fork chat…, Move to workspace…, Copy last reply, Chat details,
+  Change folder access. These use the same rules as the matching slash
+  commands and appear only while the open chat can run them.
 
 ## Menus on rows and messages
 

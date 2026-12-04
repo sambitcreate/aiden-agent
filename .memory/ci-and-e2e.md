@@ -1,0 +1,22 @@
+# CI, Packaging & Security Traps
+
+## Packaging
+
+- Keep `main/tsconfig.json`: esbuild resolves the nearest tsconfig; without it, root path mappings override `packages: "external"` and bundle `node-pty`/`posthog-node` into main.
+- Main/preload production builds use `minifyWhitespace` + `minifySyntax` only. Never enable identifier minification; serialized functions and stack names rely on original names.
+- Use `opus-decoder` + `codec-parser` for Ogg/Opus, never `ogg-opus-decoder` (~12.8 MB via `opus-ml`).
+- A compiler upgrade at the same `xcrun` path does not invalidate `build/native/*.stamp`; delete the stamps to force a rebuild.
+- Root `dependencies` hold only packages reached by main/preload; `scripts/main-runtime-dependencies.test.mjs` verifies against the real esbuild metafile.
+
+## Security helpers
+
+- Web search adapters normalize URLs through `normalizeWebSearchSourceUrl`, which rejects `\p{Cc}` before WHATWG URL parsing (WHATWG silently strips tab/CR/LF).
+- Peer host credentials use `secureStorage` (Linux backend allowlist, fails closed), never raw `safeStorage`.
+
+## CI
+
+- Before moving a test off the `macos` lane, audit both explicit skips and early `return`s (which silently report pass off darwin); worktree lifecycle tests stay on macOS.
+
+## CI telemetry
+
+- `actions/runs/{id}/jobs?filter=all` lists copied jobs twice; dedupe by `(run, name, start, end)`. Cancelled jobs with no runner name carry a fake `started_at`.

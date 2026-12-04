@@ -153,6 +153,7 @@ test("the settings boundary revokes cached skill authority before publishing the
     invalidateSkills: () => { events.push("invalidate"); }, revokeBotSkills: () => { events.push("revoke"); },
     refreshCommands: async () => { events.push("refresh-commands"); }, reconfigureIdleUnload: async () => { events.push("idle"); },
     preloadLocalVoice: () => { events.push("preload-voice"); },
+    applyDictationHistory: () => { events.push("dictation-history"); },
     publishAppearance: () => { events.push("appearance"); }, publishControls: () => { events.push("publish"); },
     stopCacheWarmers: () => { events.push("stop-warmers"); },
     revokeComputerUseGrants: async () => { events.push("revoke-computer-use"); },

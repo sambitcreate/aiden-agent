@@ -20,7 +20,7 @@ import { usageLimits } from "./usage-limit-main.js";
 import { withUsageLimitWait } from "./usage-limit-stream.js";
 import { spending } from "./spending-main.js";
 import { createSpendingMeter, spendCounts } from "./spending-service.js";
-import { parseApprovalModel, type MacGrantClass } from "../../renderer/shared/approval-mode.js";
+import { parseApprovalModel, type ApprovalMode, type MacGrantClass } from "../../renderer/shared/approval-mode.js";
 import { currentWorkspaceApproval, generationApprovalPolicy, legacyAccessOf, runJudgeAvailable } from "./approval-gate/run-approval.js";
 import { CHAT_AUDIENCE_PROMPT_LIFETIME_MS } from "./chat-orchestration/audience.js";
 import { ownerRequestText, RunTaint, runTaintHistoryOfRun, runTaintPersonText, toolResultSaysOutside } from "./approval-gate/run-taint.js";
@@ -87,6 +87,7 @@ import { CHILD_CHATS_TOOL_NAME, SUBMIT_RESULT_TOOL_NAME, childChatsEnabled } fro
 import { webFetchService } from "./web-fetch-main.js";
 import { createVisionAnalysisTool, INSPECT_IMAGE_TOOL_NAME } from "./vision-analysis-tool.js";
 import {
+  APPROVAL_TOOL_NAMES,
   buildPinnedCodingTools,
   summarizeToolCall,
   writeWorkspaceBinaryFile,
@@ -277,9 +278,14 @@ import {
 } from "./tool-approval.js";
 import { botApprovals } from "./bot-runtime/bot-approvals-main.js";
 import {
-  SCOPED_APPROVAL_OFFER,
+  assertToolApprovalWorkspace,
+  assertWorkspaceApprovalIdentity,
+  captureWorkspaceApprovalIdentity,
   MAC_GRANT_OFFER,
+  sameWorkspaceApprovalIdentity,
+  SCOPED_APPROVAL_OFFER,
   type ToolApprovalRuleTarget,
+  type WorkspaceApprovalIdentity,
 } from "./tool-approval-rules.js";
 import { toolApprovalRules } from "./tool-approval-rules-main.js";
 import { chatMessageToPiMessage, chatUserTextWithAttachments } from "./generation-messages.js";
@@ -441,6 +447,9 @@ import { createChatOwedTurns, type OwedTurnPlan } from "./chat-owed-turns.js";
 import { owedTurnStartRequest, type OwedTurnContext } from "./chat-owed-turn-start.js";
 import { goalTurnHooks } from "./goal/goal-turn-hooks.js";
 import { createOwedTurnPrompts, withPromptLifetime, type OwedTurnPromptLifetime } from "./chat-owed-turn-prompts.js";
+import { SubagentChatBatch } from "./subagents/subagent-chat-batch.js";
+import { loadHelperConversation } from "./subagents/subagent-follow-up.js";
+import { persistedChatReferencesSubagentRun } from "./chat-workspace-authority.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
 import { btwOperationRegistry, btwService } from "./rpiv-btw/service.js";
 import { createPiCodemodeTool } from "./pi-codemode.js";
@@ -1612,6 +1621,10 @@ async function prepareGeneration(
     options.permission ?? (approvalPolicy ? legacyAccessOf(approvalPolicy) : workspace?.permission ?? "ask");
   approvalModes.set(streamId, approvalPolicy ? approvalPolicy.mode : approvalAnalyticsMode(permission));
   const folderPath = workspace?.folderPath;
+  const parentWorkspaceIdentity =
+    !botBound && !assistantMode && permission === "ask" && folderPath
+      ? await captureWorkspaceApprovalIdentity(folderPath)
+      : undefined;
   // Connectors this workspace switched off. Bots keep their own grants.
   const workspaceDisabledMcpServerIds = botBound ? undefined : workspace?.disabledMcpServerIds;
   // Bot and Assistant prompts retain their exact, separately granted sources.
@@ -1976,6 +1989,18 @@ async function prepareGeneration(
   const subagentModelOptions = subagentModelPolicy
     ? subagentModelToolOptions(subagentModelPolicy)
     : undefined;
+  const helperHistory = allowSubagents && declaresWindow && initialOwner.kind !== "remote" && workspace && !botBound && !assistantMode && !windowless &&
+    subagentRunStore.selection === "v2" ? async () => {
+      const [saved, runs] = await Promise.all([chatStore.get(params.chatId), subagentRunStore.listByChat(params.chatId)]);
+      if (!saved || persistedChatWorkspaceId(saved.workspaceId) !== workspace.id || getOwner().isDestroyed()) {
+        throw new Error("This helper conversation is no longer available in this workspace.");
+      }
+      const tracked = new Set(subagentProjector?.snapshot().map((item) => item.runId));
+      return runs.filter((run) => run.chatId === saved.id && run.workspaceId === workspace.id &&
+        run.finishedAt !== undefined && (persistedChatReferencesSubagentRun(saved.messages, run.runId, run.generationId) ||
+          (run.generationId === streamId && tracked.has(run.runId))));
+    } : undefined;
+  const chatBatch = helperHistory ? new SubagentChatBatch() : undefined;
   const subagentSupervisor =
     allowSubagents && folderPath && workspace?.id
       ? new SubagentSupervisor({
@@ -1993,6 +2018,12 @@ async function prepareGeneration(
           workspaceRoot: folderPath,
           permission: toolPermission,
           inheritedCeiling: subagentReadCeiling,
+          loadHelperContext: helperHistory ? async (id, childSignal) => {
+            const capture = await loadHelperConversation(params.chatId, id, await helperHistory(),
+              (sourceId) => subagentTranscriptStore.read(params.chatId, sourceId), childSignal);
+            if (getOwner().isDestroyed()) throw new Error("The helper owner is no longer available.");
+            return capture;
+          } : undefined,
           loadPersistedChatForFork: async (forkSignal) => {
             if (subagentRunStore.selection !== "v2") {
               throw new Error("Forked subagent context is unavailable during V1 rollback.");
@@ -2367,6 +2398,7 @@ async function prepareGeneration(
       allowMcpProviderAuth: canUseProviderAuthenticatedMcp({ rendererOwner, permission, workspace: Boolean(workspace?.folderPath), assistant: assistantMode, bot: Boolean(botContext), usageSource: options.usageSource, interactionSurface: options.interactionSurface }),
       workspaceId: workspace?.id,
       workspaceRoot: folderPath,
+      pinnedWorkspaceIdentity: parentWorkspaceIdentity,
       skillSnapshot,
       permission: toolPermission,
       computerUse,
@@ -2409,6 +2441,10 @@ async function prepareGeneration(
               // Settings, not inventories, decide what the declaration
               // carries; the live lists come from the `list` action.
               {
+                chatBatch,
+                listHelpers: helperHistory ? async () => (await helperHistory())
+                  .sort((a, b) => b.startedAt - a.startedAt).slice(0, 64)
+                  .map(({ runId, label, role }) => ({ runId, label, role })) : undefined,
                 mcpMutationsDeclared: childMcpMutationsRollout,
                 modelChoiceDeclared: subagentModelPolicy?.overridesAllowed === true,
               },
@@ -3341,6 +3377,7 @@ async function prepareGeneration(
     usesApprovalModes: approvalPolicy !== undefined,
     approvalCeiling,
     folderPath,
+    parentWorkspaceIdentity,
     git,
     tools,
     generationExtensions,
@@ -3371,6 +3408,7 @@ async function prepareGeneration(
     /** The folder is the hidden one behind a No workspace chat. */
     noWorkspace: workspace?.noWorkspace === true,
     subagentSupervisor,
+    chatBatch,
     showLocalModelReasoning: settings.showLocalModelReasoning,
     compactionEngine: compactionEngineFrom(settings.compactionEngine),
     compactionModelOverrides: settings.compactionModelOverrides,
@@ -3762,6 +3800,7 @@ export const llmClient = {
       browserActionApprovals,
       permission,
       folderPath,
+      parentWorkspaceIdentity,
       git,
       tools: setupTools,
       generationExtensions,
@@ -3788,6 +3827,7 @@ export const llmClient = {
       workspaceId,
       noWorkspace,
       subagentSupervisor,
+      chatBatch,
       showLocalModelReasoning,
       compactionEngine,
       compactionModelOverrides,
@@ -4022,6 +4062,8 @@ export const llmClient = {
     const authorizeComputerUseAccess = async (
       toolCallId: string,
       accessSignal?: AbortSignal,
+      /** The run's approval mode now: Never ask needs no access card. */
+      mode?: ApprovalMode,
     ): Promise<ComputerUseAccessDecision> => {
       if (!computerUseAccess) {
         return { allowed: false, reason: "Computer Use is not enabled for this response." };
@@ -4038,7 +4080,7 @@ export const llmClient = {
           reason: "Computer Use was turned off during this response. Ask again to use it.",
         };
       }
-      return computerUseAccess.authorize(toolCallId, accessSignal);
+      return computerUseAccess.authorize(toolCallId, accessSignal, mode);
     };
     if (formFill) {
       formFill.progressSink = (toolCallId, completed, total) =>
@@ -5287,9 +5329,12 @@ export const llmClient = {
           tools: [...runtimeTools],
           messages: initialMessages,
         },
+        // Durable compaction can replace the prepared transcript before dispatch.
+        // Reconcile deferred tool results against the actual provider request.
+        prepareRequest: chatBatch ? async ({ context }) => ({ context: chatBatch.context(context) }) : undefined,
         finishTurn: attendedAssistant
           ? endRunAfterIgnoredToolRecovery(() => attendedToolRecoveryRequested)
-          : undefined,
+          : chatBatch?.finishTurn,
         spendingLimitReached: harnessProvider ? undefined : async () => {
           await spendingMeter.settled();
           return Boolean(await spending.block(spendingOwner).catch(() => undefined));
@@ -5334,6 +5379,8 @@ export const llmClient = {
           let browserFileApproval: PreparedBrowserFile | undefined;
           let browserActionApproval: BrowserToolApproval | undefined;
           let scopedRuleTarget: ToolApprovalRuleTarget | undefined;
+          let callWorkspaceIdentity: WorkspaceApprovalIdentity | undefined;
+          let matchedRememberedTarget: ToolApprovalRuleTarget | undefined;
           /** A Mac card's "Allow in this workspace" grant, when the card offers it. */
           let macGrantOffer: MacGrantClass | undefined;
           /** In Ask, Auto would hand this call to the judge: the card may offer Auto. */
@@ -5354,7 +5401,7 @@ export const llmClient = {
             args: context.args,
             ...(calledMcp ? { connectorId: calledMcp.serverId } : {}),
           };
-          // PreToolUse hooks (docs/plans/aiden-hooks-plan.md §5): deny blocks,
+          // PreToolUse hooks (docs/hooks.md): deny blocks,
           // ask forces a card without a remember offer, and allow may only skip
           // a card a remembered approval scope could already skip.
           let hookAsk: string | undefined;
@@ -5443,7 +5490,7 @@ export const llmClient = {
             if (!computerUse) {
               return blockComputerUse("Computer Use is not enabled for this response.");
             }
-            const access = await authorizeComputerUseAccess(context.toolCall.id, signal);
+            const access = await authorizeComputerUseAccess(context.toolCall.id, signal, runApproval?.mode);
             if (!access.allowed) return blockComputerUse(access.reason);
             const hookBlock = await runPreToolUseHooks();
             if (hookBlock) return hookBlock;
@@ -5502,7 +5549,7 @@ export const llmClient = {
               };
             }
             // Form Fill drives the computer, so it needs the same chat access.
-            const access = await authorizeComputerUseAccess(context.toolCall.id, signal);
+            const access = await authorizeComputerUseAccess(context.toolCall.id, signal, runApproval?.mode);
             if (!access.allowed) {
               if (!signal?.aborted) {
                 deniedToolCalls.add(context.toolCall.id);
@@ -5586,6 +5633,37 @@ export const llmClient = {
             const pageRule = fileWriteTool
               ? stricterPageRule(ownPageRule, await pageRuleFor({ tool: fileWriteTool, ...pageRuleOwner }))
               : ownPageRule;
+            if (
+              !preparedBotContext &&
+              APPROVAL_TOOL_NAMES.has(context.toolCall.name) &&
+              workspaceId &&
+              folderPath &&
+              (parentWorkspaceIdentity !== undefined ||
+                permission === "ask" ||
+                (runApproval !== undefined && runApproval.mode !== "never"))
+            ) {
+              try {
+                const current = await configStore.getWorkspace(workspaceId);
+                if (!current || current.folderPath !== folderPath || current.permission === "none") {
+                  throw new Error("The approved workspace changed. Start a new response.");
+                }
+                await assertManagedWorktreeAdmission(current);
+                callWorkspaceIdentity = await captureWorkspaceApprovalIdentity(current.folderPath);
+                if (
+                  parentWorkspaceIdentity &&
+                  !sameWorkspaceApprovalIdentity(callWorkspaceIdentity, parentWorkspaceIdentity)
+                ) {
+                  throw new Error("The generation's approved workspace folder changed.");
+                }
+              } catch {
+                deniedToolCalls.add(context.toolCall.id);
+                timeline.toolFinished(context.toolCall.id, "blocked");
+                return {
+                  block: true,
+                  reason: "The approved workspace folder changed. Start a new response and review it again.",
+                };
+              }
+            }
             const workspaceGateInput = {
               toolName: context.toolCall.name,
               args: context.args,
@@ -5596,6 +5674,7 @@ export const llmClient = {
               artifactRequired: artifactApproval?.required === true,
               browserFileRequired: browserFileApproval?.requiresApproval === true,
               workspaceId,
+              ...(callWorkspaceIdentity ? { workspaceIdentity: callWorkspaceIdentity } : {}),
               ...(runApproval
                 ? {
                     approval: { mode: runApproval.mode, macGrants: runApproval.macGrants },
@@ -5626,7 +5705,10 @@ export const llmClient = {
               } catch (error) {
                 logger.warn("pi", "Could not read remembered tool approvals; asking instead.", error);
               }
-              if (remembered) workspaceGate = workspaceToolApproval({ ...workspaceGateInput, remembered });
+              if (remembered) {
+                matchedRememberedTarget = workspaceGate.readsRemembered;
+                workspaceGate = workspaceToolApproval({ ...workspaceGateInput, remembered });
+              }
             }
             if (workspaceGate.readsJudge) {
               // Auto: one short call on the chat's model. It passes or defers;
@@ -5653,6 +5735,7 @@ export const llmClient = {
                 } catch (error) {
                   logger.warn("pi", "Could not read remembered tool approvals; asking instead.", error);
                 }
+                if (remembered) matchedRememberedTarget = workspaceGate.readsRemembered;
                 workspaceGate = workspaceToolApproval({ ...workspaceGateInput, judge: verdict.verdict, ...(remembered ? { remembered } : {}) });
               }
             }
@@ -5663,6 +5746,23 @@ export const llmClient = {
               return { block: true, reason: "A Block rule in Settings → Approvals stops this. Do not try it another way." };
             }
             if (workspaceDecision.outcome === "allow") {
+              if (workspaceDecision.via === "remembered" && matchedRememberedTarget && !signal?.aborted) {
+                try {
+                  const current = await configStore.getWorkspace(matchedRememberedTarget.workspaceId);
+                  if (!current || current.folderPath !== folderPath || current.permission === "none") {
+                    throw new Error("Workspace access changed.");
+                  }
+                  await assertManagedWorktreeAdmission(current);
+                  await assertToolApprovalWorkspace(matchedRememberedTarget, current.folderPath);
+                } catch {
+                  deniedToolCalls.add(context.toolCall.id);
+                  timeline.toolFinished(context.toolCall.id, "blocked");
+                  return {
+                    block: true,
+                    reason: "The approved workspace folder changed. Start a new response and review it again.",
+                  };
+                }
+              }
               runTaint?.observeRunning(taintCall);
               if (!workspaceDecision.via) {
                 // The question card itself is the wait; hooks hear about it.
@@ -5939,6 +6039,23 @@ export const llmClient = {
             const calls = approvedWorkspaceArtifactCalls.get(streamId) ?? new Map<string, string>();
             calls.set(context.toolCall.id, artifactApprovalDigest);
             approvedWorkspaceArtifactCalls.set(streamId, calls);
+          }
+          if (allowed && callWorkspaceIdentity && workspaceId) {
+            try {
+              const current = await configStore.getWorkspace(workspaceId);
+              if (!current || current.folderPath !== folderPath || current.permission === "none") {
+                throw new Error("Workspace access changed.");
+              }
+              await assertManagedWorktreeAdmission(current);
+              await assertWorkspaceApprovalIdentity(callWorkspaceIdentity, current.folderPath);
+            } catch {
+              deniedToolCalls.add(context.toolCall.id);
+              timeline.toolFinished(context.toolCall.id, "blocked");
+              return {
+                block: true,
+                reason: "The approved workspace folder changed while approval was open. Start a new response and review it again.",
+              };
+            }
           }
           if (allowed && scopedRuleTarget) {
             const toolCallId = timeline.publicToolCallId(context.toolCall.id);
@@ -6488,7 +6605,8 @@ export const llmClient = {
         }
       }
     };
-    subagentSupervisor?.observePendingUserGuidance(() => agent.hasUndeliveredSteer());
+    if (chatBatch) chatBatch.hasQueuedInput = () => agent.hasUndeliveredSteer();
+    else subagentSupervisor?.observePendingUserGuidance(() => agent.hasUndeliveredSteer());
     const activeGeneration: ActiveGeneration = {
       agent,
       chatId: params.chatId,
@@ -6548,7 +6666,8 @@ export const llmClient = {
       ...(subagentSupervisor
         ? {
             stopSubagentsForGuidance: () => {
-              subagentSupervisor.stopLiveChildrenForGuidance();
+              if (chatBatch) chatBatch.userInput();
+              else subagentSupervisor.stopLiveChildrenForGuidance();
             },
           }
         : {}),
@@ -6975,6 +7094,7 @@ export const llmClient = {
         }));
       } finally {
         try {
+          await chatBatch?.close();
           enteredCanvasTools.settleDesignSystemOffer(designSystemOfferDelivered);
           endLoadMonitor(activeGeneration, streamId, false);
           await settleReplyCacheWarmer(cacheWarmer, {

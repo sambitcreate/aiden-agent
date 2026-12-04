@@ -893,16 +893,27 @@ export interface ProcessGroupTerminator {
   finished(): Promise<ProcessGroupSettlement>;
 }
 
+export interface ProcessGroupTerminatorTimers {
+  setTimeout(callback: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
 export function createProcessGroupTerminator(
   child: ChildProcess,
   options: {
     killGraceMs: number;
     killConfirmMs?: number;
     probe?: ProcessGroupProbe;
+    timers?: ProcessGroupTerminatorTimers;
   },
 ): ProcessGroupTerminator {
   let requested = false;
   let done: Promise<ProcessGroupSettlement> = Promise.resolve("not_requested");
+  const scheduleTimeout =
+    options.timers?.setTimeout ?? ((callback: () => void, ms: number): unknown => setTimeout(callback, ms));
+  const cancelTimeout =
+    options.timers?.clearTimeout ??
+    ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
   const alive = options.probe?.exists ?? (() =>
     process.platform === "win32"
       ? child.exitCode === null && child.signalCode === null
@@ -929,10 +940,10 @@ export function createProcessGroupTerminator(
         const poll = setInterval(() => {
           if (alive()) return;
           clearInterval(poll);
-          clearTimeout(kill);
+          cancelTimeout(kill);
           resolve("exit_confirmed");
         }, POLL_MS);
-        const kill = setTimeout(() => {
+        const kill = scheduleTimeout(() => {
           clearInterval(poll);
           // Checked first so a group that already ended is not signalled. A new
           // group could still reuse the ID in the moment between check and kill.

@@ -54,7 +54,7 @@ import {
   captureCanonicalDirectoryIdentity,
   createCliChatSessionInstructions,
 } from "./cli-agents-instructions.ts";
-import { recordUsage } from "./usage-ledger.ts";
+import { recordUsage, recordUsages } from "./usage-ledger.ts";
 import { messageText } from "./sessions.ts";
 import { GenerationTimelineProjector } from "../../../main/services/generation-timeline.js";
 import type { GenerationCancellationOrigin } from "../../../renderer/shared/generation-timeline.js";
@@ -292,7 +292,7 @@ export function createDaemonChats(agentDir: string) {
         if (unattended && (!workspace.folderPath || initialAccess !== "full" || accessFor(agentDir, workspace.folderPath) !== "full")) throw new Error("Unattended generation requires explicitly granted full workspace access.");
         const hasWorkspaceAccess = Boolean(botAdmission || (workspace.folderPath && initialAccess !== "none"));
         const cwd = hasWorkspaceAccess && workspace.folderPath ? workspace.folderPath : root;
-        // Hooks (docs/plans/aiden-hooks-plan.md §7): a workspace chat runs the
+        // Hooks (docs/hooks.md): a workspace chat runs the
         // person's global, workspace and chat hooks; a legacy Bot chat runs
         // global and Bot hooks, for its tools only.
         const hookTarget = { chatId: chat.id, ...(hasWorkspaceAccess && workspace.folderPath ? { workspaceRoot: workspace.folderPath } : {}) };
@@ -692,7 +692,7 @@ export function createDaemonChats(agentDir: string) {
           for (const handler of shutdownHandlers) await Promise.resolve().then(() => handler({ type: "session_shutdown", reason: "quit" })).catch(() => {});
         }
         await Promise.allSettled(closers.map((close) => close()));
-        for (const message of produced) await recordUsage(agentDir, options.usageSource, message).catch(() => {});
+        await recordUsages(agentDir, options.usageSource, produced).catch(() => {});
       }
   }
   return { chatStore, llmClient, activity, runs, admission, deletion, sessionPath,

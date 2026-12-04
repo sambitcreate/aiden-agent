@@ -34,11 +34,14 @@ import { GOOGLE_PROVIDER_ID } from "../../shared/google-provider";
 import { defaultGeminiUsageScope } from "../../shared/gemini-usage-scope";
 import {
   CLOUD_VOICE_MODELS,
+  cloudVoiceModelLabel,
   resolveCloudVoiceModel,
   type CloudVoiceProvider,
 } from "../../shared/voice-models";
 import { DictationShortcutSettings } from "./dictation-shortcut-settings";
 import { DictationDictionarySettings } from "./dictation-dictionary-settings";
+import { DictationVocabularySettings } from "./dictation-vocabulary-settings";
+import { DictationHistorySettings } from "./dictation-history-settings";
 import { BuiltinProviderEditor } from "./builtin-provider-editor";
 import { GeminiVoiceSetupDialog } from "./gemini-voice-setup-dialog";
 import { LocalVoiceSettings } from "./local-voice-settings";
@@ -83,7 +86,11 @@ export function VoiceSettings() {
     <div className="flex flex-col gap-6">
       <VoiceInputSettings />
       <DictationShortcutSettings />
-      <DictationDictionarySettings />
+      <FieldSet title="Vocabulary">
+        <DictationVocabularySettings />
+        <DictationDictionarySettings />
+      </FieldSet>
+      <DictationHistorySettings />
     </div>
   );
 }
@@ -353,7 +360,7 @@ export function VoiceInputSettings() {
               <SelectContent>
                 {CLOUD_VOICE_MODELS[provider].map((m) => (
                   <SelectItem key={m} value={m}>
-                    {m}
+                    {cloudVoiceModelLabel(m)}
                   </SelectItem>
                 ))}
               </SelectContent>

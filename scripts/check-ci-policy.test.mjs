@@ -681,7 +681,7 @@ test("Fedora installs the baseline-verified RPM instead of rebuilding native mod
   );
   assert.match(
     linuxJob,
-    /name: linux-rpm-x64-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/u,
+    /name: linux-rpm-x64-\$\{\{ github\.run_id \}\}$/mu,
   );
   const uploadStep = linuxJob.match(
     /- name: Upload baseline-verified RPM for Fedora acceptance\n[\s\S]*?(?=\n {6}- name:|$)/u,
@@ -689,11 +689,14 @@ test("Fedora installs the baseline-verified RPM instead of rebuilding native mod
   assert.ok(uploadStep, "Baseline RPM upload step is missing");
   assert.match(uploadStep, /if: \$\{\{ needs\.changes\.outputs\.linux == 'true' && matrix\.arch == 'x64' \}\}/u);
   assert.match(uploadStep, /actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/u);
+  // Re-running only linux-rpm keeps the earlier linux attempt's RPM; a linux
+  // re-run replaces it under the same run-scoped name.
+  assert.match(uploadStep, /^ {10}overwrite: true$/mu);
   assert.match(rpmJob, /^ {4}needs: \[changes, linux\]$/mu);
   assert.match(rpmJob, /actions\/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e/u);
   assert.match(
     rpmJob,
-    /name: linux-rpm-x64-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/u,
+    /name: linux-rpm-x64-\$\{\{ github\.run_id \}\}$/mu,
   );
   assert.match(rpmJob, /sha256sum --check rpm\.sha256/u);
   assert.match(rpmJob, /test "\$\{#rpm_files\[@\]\}" -eq 1/u);
@@ -1065,6 +1068,13 @@ test("server-bundle workflow runs CLI tests on a keyless bundle before building 
 const PINNED_UPLOAD_ARTIFACT = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
 const PINNED_DOWNLOAD_ARTIFACT = "actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e";
 
+// Single-producer handoffs a separately re-runnable consumer downloads by a
+// fixed name. They are run-scoped and overwrite, so a consumer-only re-run
+// still finds the producer's artifact and a producer re-run replaces it.
+const RUN_SCOPED_HANDOFF_UPLOADS = new Map([
+  ["ci.yml:linux:Upload baseline-verified RPM for Fedora acceptance", "linux-rpm-x64-${{ github.run_id }}"],
+]);
+
 function assertAttemptScopedUploads(workflowName, raw) {
   const doc = parse(raw);
   let uploadCount = 0;
@@ -1075,6 +1085,11 @@ function assertAttemptScopedUploads(workflowName, raw) {
       uploadCount += 1;
       const context = `${workflowName}:${jobName}:${step.name ?? stepIndex}`;
       assert.equal(step.uses, PINNED_UPLOAD_ARTIFACT, `${context}: upload-artifact must stay SHA-pinned`);
+      if (RUN_SCOPED_HANDOFF_UPLOADS.has(context)) {
+        assert.equal(step.with?.name, RUN_SCOPED_HANDOFF_UPLOADS.get(context), `${context}: run-scoped handoff name`);
+        assert.equal(step.with?.overwrite, true, `${context}: run-scoped handoff must overwrite on producer re-runs`);
+        continue;
+      }
       assert.notEqual(step.with?.overwrite, true, `${context}: uploads must use immutable attempt-scoped names instead of overwrite`);
       const artifactName = step.with?.name;
       assert.equal(typeof artifactName, "string", `${context}: upload step must specify with.name`);

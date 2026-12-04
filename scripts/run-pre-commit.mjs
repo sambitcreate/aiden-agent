@@ -18,6 +18,9 @@ const POLICY_DOCUMENTS = new Set([
   "docs/design-guide.md",
   "docs/development.md",
   "docs/hooks.md",
+  "docs/linux.md",
+  "docs/releasing.md",
+  "packages/cli/README.md",
 ]);
 const GIT_REPO_ENV_VARS = new Set([
   "GIT_DIR",
@@ -40,9 +43,12 @@ export function shouldRunCiPolicy({ present, deleted }) {
       file === "package-lock.json" ||
       file === "tsconfig.json" ||
       file.endsWith("/tsconfig.json") ||
+      file === "main/services/aiden-remote-protocol.ts" ||
       file.startsWith(".github/") ||
       file.startsWith("scripts/") ||
       file.startsWith(".githooks/") ||
+      file.startsWith(".memory/") ||
+      file.startsWith("docs/plans/") ||
       POLICY_DOCUMENTS.has(file)
     ) {
       return true;

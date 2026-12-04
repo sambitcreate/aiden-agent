@@ -53,6 +53,7 @@ export const appHandlers = {
         accessibilityPaste: host.accessibilityPaste,
         dictationHoldToTalk: host.dictationHoldToTalk || activeLinuxDictationHoldShortcut(),
         dictationHoldSetup: linuxDictationHoldSetupAvailable(),
+        linuxPaste: host.linuxPaste,
         dictationHoldTrigger: linuxDictationHoldTriggerDescription(),
         nativeShare: host.nativeShare,
         macAppConnectors: host.macAppConnectors,

@@ -44,7 +44,9 @@ final class AidenBotHomeProfileTests: XCTestCase {
         purpose: String = "",
         updatedAt: String,
         sessionState: String? = nil,
-        needsYou: Bool = false
+        needsYou: Bool = false,
+        lastActiveAt: String? = nil,
+        lastTurnEnd: String? = nil
     ) throws -> AidenBotSummary {
         var object: [String: Any] = [
             "id": id,
@@ -61,6 +63,9 @@ final class AidenBotHomeProfileTests: XCTestCase {
         if sessionState == "paused" { object["paused"] = true }
         // Revision 68: only a `bot:needs-you` phone is told, and only as `true`.
         if needsYou { object["needsYou"] = true }
+        // Revision 71 (`bot:last-active`), on `GET /bots` only.
+        if let lastActiveAt { object["lastActiveAt"] = lastActiveAt }
+        if let lastTurnEnd { object["lastTurnEnd"] = lastTurnEnd }
         return try AidenRemoteJSONDecoder.decode(
             AidenBotSummary.self,
             from: JSONSerialization.data(withJSONObject: object)
@@ -197,6 +202,93 @@ final class AidenBotHomeProfileTests: XCTestCase {
         XCTAssertEqual(rows["mac-only"]?.preview, "Waiting for your OK on your Mac")
         XCTAssertEqual(rows["plain"]?.preview, "Needs your OK")
         XCTAssertEqual(rows["answerable"]?.isWorking, false)
+    }
+
+    /// The gallery's chip: a pause outranks a wait on the person, which
+    /// outranks a running turn; anything else rests as Idle.
+    func testTileStatusPrefersPausedThenNeedsYouThenWorking() throws {
+        let bots = [
+            try summary(id: "paused", name: "Paused", updatedAt: "2026-08-18T18:00:00.000Z", sessionState: "paused", needsYou: true),
+            try summary(id: "asks", name: "Asks", updatedAt: "2026-08-18T17:50:00.000Z", sessionState: "running", needsYou: true),
+            try summary(id: "approval", name: "Approval", updatedAt: "2026-08-18T17:40:00.000Z", sessionState: "running"),
+            try summary(id: "no-model", name: "No model", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "needs_model"),
+            try summary(id: "running", name: "Running", updatedAt: "2026-08-18T17:20:00.000Z", sessionState: "running"),
+            try summary(id: "interrupted", name: "Interrupted", updatedAt: "2026-08-18T17:10:00.000Z", sessionState: "interrupted"),
+            try summary(id: "quiet", name: "Quiet", updatedAt: "2026-08-18T17:00:00.000Z"),
+        ]
+        let conversations = [
+            try conversation(botID: "approval", preview: "Booking", state: "waiting_for_approval", canRespond: true, updatedAt: "2026-08-18T17:40:00.000Z"),
+        ]
+        let rows = Dictionary(uniqueKeysWithValues: aidenBotHomeRows(
+            bots: bots,
+            conversations: conversations,
+            query: ""
+        ).map { ($0.id, $0) })
+
+        XCTAssertEqual(rows["paused"]?.tileStatus, .paused)
+        XCTAssertEqual(rows["asks"]?.tileStatus, .needsYou)
+        XCTAssertEqual(rows["approval"]?.tileStatus, .needsYou)
+        XCTAssertEqual(rows["no-model"]?.tileStatus, .needsYou)
+        XCTAssertEqual(rows["running"]?.tileStatus, .working)
+        XCTAssertEqual(rows["interrupted"]?.tileStatus, .idle)
+        XCTAssertEqual(rows["quiet"]?.tileStatus, .idle)
+        XCTAssertEqual(AidenBotTileStatus.needsYou.tone, .warning, "a wait on the person is the one warning chip")
+    }
+
+    /// Revision 71: a quiet Bot that finished cleanly within the last day
+    /// says Done, one whose last turn failed says Failed, and a stopped turn,
+    /// an older finish or a host that sends no recency rest as Idle. A wait
+    /// or a running turn still outranks how the last turn ended.
+    func testTileStatusReadsDoneAndFailedFromRecency() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-08-18T18:00:00Z"))
+        let bots = [
+            try summary(id: "done", name: "Done", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-18T17:35:00.000Z"),
+            try summary(id: "failed", name: "Failed", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-18T17:35:00.000Z", lastTurnEnd: "failed"),
+            try summary(id: "stopped", name: "Stopped", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-18T17:35:00.000Z", lastTurnEnd: "stopped"),
+            try summary(id: "older-host", name: "Older host", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle"),
+            try summary(id: "future-end", name: "Future end", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-18T17:35:00.000Z", lastTurnEnd: "timed_out"),
+            try summary(id: "running", name: "Running", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "running", lastActiveAt: "2026-08-18T17:59:00.000Z", lastTurnEnd: "failed"),
+            try summary(id: "asks", name: "Asks", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", needsYou: true, lastActiveAt: "2026-08-18T17:59:00.000Z"),
+            try summary(id: "interrupted", name: "Interrupted", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "interrupted", lastActiveAt: "2026-08-18T17:59:00.000Z"),
+        ]
+        let rows = Dictionary(uniqueKeysWithValues: aidenBotHomeRows(bots: bots, conversations: [], query: "").map { ($0.id, $0) })
+
+        XCTAssertEqual(rows["done"]?.tileStatus(now: now), .done)
+        XCTAssertEqual(rows["failed"]?.tileStatus(now: now), .failed)
+        XCTAssertEqual(rows["stopped"]?.tileStatus(now: now), .idle)
+        XCTAssertEqual(rows["older-host"]?.tileStatus(now: now), .idle, "no recency means no Done")
+        XCTAssertEqual(rows["future-end"]?.tileStatus(now: now), .idle, "an ending this phone doesn't know is still not clean")
+        XCTAssertEqual(rows["running"]?.tileStatus(now: now), .working)
+        XCTAssertEqual(rows["asks"]?.tileStatus(now: now), .needsYou)
+        XCTAssertEqual(rows["interrupted"]?.tileStatus(now: now), .idle)
+        XCTAssertEqual(rows["done"]?.tileStatus(now: now.addingTimeInterval(24 * 3_600)), .idle, "Done fades after a day")
+        XCTAssertEqual(AidenBotTileStatus.done.tone, .success)
+        XCTAssertEqual(AidenBotTileStatus.failed.tone, .danger)
+        XCTAssertEqual(rows["failed"]?.tileAccessibilityLabel(now: now).contains("Failed"), true)
+    }
+
+    /// A tile says what the Bot last said; a Bot nobody has talked to yet
+    /// says what it's for, and VoiceOver reads name, chip and summary.
+    func testTileSummaryFallsBackToPurposeOnlyBeforeTheFirstMessage() throws {
+        let bots = [
+            try summary(id: "talked", name: "Meal Planner", purpose: "Plans meals", updatedAt: "2026-08-18T18:00:00.000Z", sessionState: "running"),
+            try summary(id: "new", name: "Researcher", purpose: "Digs into topics", updatedAt: "2026-08-18T17:00:00.000Z"),
+            try summary(id: "blank", name: "Blank", updatedAt: "2026-08-18T17:00:00.000Z"),
+        ]
+        let conversations = [
+            try conversation(botID: "talked", preview: "Planned 5 dinners", state: "running", updatedAt: "2026-08-18T18:00:00.000Z"),
+        ]
+        let rows = Dictionary(uniqueKeysWithValues: aidenBotHomeRows(
+            bots: bots,
+            conversations: conversations,
+            query: ""
+        ).map { ($0.id, $0) })
+
+        XCTAssertEqual(rows["talked"]?.tileSummary, "Planned 5 dinners")
+        XCTAssertEqual(rows["new"]?.tileSummary, "Digs into topics")
+        XCTAssertEqual(rows["blank"]?.tileSummary, "Say hello")
+        XCTAssertEqual(rows["talked"]?.tileAccessibilityLabel, "Meal Planner, Working, Planned 5 dinners")
+        XCTAssertEqual(rows["new"]?.tileAccessibilityLabel, "Researcher, Idle, Digs into topics")
     }
 
     func testHomeSearchMatchesNameSubtitlePreviewAndServerMatches() throws {
@@ -820,6 +912,30 @@ final class AidenBotInstantEditTests: XCTestCase {
     @MainActor
     private func createFlow(_ root: URL? = nil, now: @escaping @Sendable () -> Date = { Date() }) -> AidenBotCreateFlow {
         AidenBotCreateFlow(store: AidenBotOutboxStore(root: root ?? createRoot(), now: now), now: now)
+    }
+
+    func testTheLookPickedInMeetYourBotIsTheOneTheMacGets() async throws {
+        let mac = CreateMac()
+        let picked = AidenBotAvatarRecipe(shape: .hex, color: .sun)
+        XCTAssertNotEqual(picked, AidenBotEditorDraft.defaultAvatar, "the test needs a look other than the default")
+        let operations = try createOperations(mac)
+        let ask = AidenBotCreateInput(name: "Meal Planner", purpose: "", draft: nil, oneField: true, avatar: picked)
+        await createFlow().submit(ask, operations: operations) { _ in }
+        XCTAssertEqual(mac.creates.first?.request.avatar, .recipe(picked))
+        XCTAssertEqual(mac.creates.first?.request.name, "Meal Planner")
+    }
+
+    func testAnAskWithoutALookGetsTheDefaultOne() async throws {
+        let mac = CreateMac()
+        await createFlow().submit(input, operations: try createOperations(mac)) { _ in }
+        XCTAssertEqual(mac.creates.first?.request.avatar, .recipe(AidenBotEditorDraft.defaultAvatar))
+    }
+
+    func testAnAskKeptBeforeLooksStillReadsBack() throws {
+        let kept = Data(#"{"name":"Planner","purpose":"Plans my week","oneField":true}"#.utf8)
+        let ask = try JSONDecoder().decode(AidenBotCreateInput.self, from: kept)
+        XCTAssertNil(ask.avatar)
+        XCTAssertEqual(ask.name, "Planner")
     }
 
     func testCreateShowsTheBotAtOnceAndOpensItOnceTheMacHasIt() async throws {

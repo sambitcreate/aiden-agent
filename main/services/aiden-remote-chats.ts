@@ -97,6 +97,7 @@ import {
 } from "./attachments.js";
 import type { Attachment, Chat, ChatMessage, ChatStartParams } from "./types.js";
 import type { ChatMeta } from "./types.js";
+import type { ChatStartedByV1 } from "../../renderer/shared/chat-started-by.js";
 import type { BotStore } from "./bot-store-core.js";
 import type { BotMutationGate } from "./bot-mutation-gate.js";
 import {
@@ -590,6 +591,19 @@ const VISUAL_ID = /^[A-Za-z0-9._:-]{1,256}$/u;
 
 function projectedVisualTitle(value: string): string {
   return boundedUnicodeScalarPrefix(value.replace(/\s+/gu, " ").trim(), 120).trim() || "Visual";
+}
+
+/**
+ * A cheap pre-check for one visual id: false only when the message cannot
+ * project it (not an assistant message, or no raw html artifact or ui visual
+ * entry carries that id), so the full projection runs on candidates only.
+ */
+function messageMayHoldVisual(message: ChatMessage, visualId: string): boolean {
+  if (message.role !== "assistant") return false;
+  const hasId = (entries: unknown, key: "mediaId" | "id") =>
+    Array.isArray(entries) &&
+    entries.some((entry) => isRecord(entry) && entry[key] === visualId);
+  return hasId(message.htmlArtifacts, "mediaId") || hasId(message.uiVisuals, "id");
 }
 
 function projectMessageVisuals(
@@ -1516,6 +1530,12 @@ export class AidenRemoteChatService {
        */
       deviceIsOutsideApp?: (deviceId: string) => Promise<boolean>;
       /**
+       * The Bot whose own conversation `chatId` is, or undefined for any other
+       * chat. A chat started under a Bot conversation's `chat:` audience
+       * records that Bot as what started it (docs/plans/bots-start-chats-plan.md).
+       */
+      botOfChat?: (chatId: string) => Promise<string | undefined>;
+      /**
        * Why a workspace's turns are refused when its folder (or its managed
        * worktree's checkout) was moved or deleted, so a paired device hears
        * why before its message is stored. Undefined, or absent: not refused.
@@ -2280,9 +2300,14 @@ export class AidenRemoteChatService {
             try {
               const reportAnalytics =
                 !isChatAudience(deviceId) && (await this.options.deviceReportsAnalytics?.(deviceId)) !== false;
-              // A chat a lead chat starts records its lead, once, at creation.
+              // A chat a lead chat (or a Bot's conversation) starts records its lead, once, at creation.
               const lead = chatAudienceLead(deviceId);
-              const startedBy = lead ? { version: 1 as const, kind: "chat" as const, chatId: lead, at: Date.now() } : undefined;
+              const leadBot = lead ? await this.options.botOfChat?.(lead) : undefined;
+              const startedBy: ChatStartedByV1 | undefined = !lead
+                ? undefined
+                : leadBot
+                  ? { version: 1, kind: "bot", botId: leadBot, chatId: lead, at: Date.now() }
+                  : { version: 1, kind: "chat", chatId: lead, at: Date.now() };
               return await this.options.application.create(
                 {
                   workspaceId,
@@ -2491,6 +2516,7 @@ export class AidenRemoteChatService {
     const chat = await this.chat(chatId);
     const unavailable = () => new AidenRemoteServiceError("not_found", "This visual is unavailable.", 404);
     for (const message of chat.messages) {
+      if (!messageMayHoldVisual(message, visualId)) continue;
       const projected = projectMessageVisuals(message, projectMessageAttachments(message))
         .find((visual) => visual.id === visualId);
       if (!projected) continue;

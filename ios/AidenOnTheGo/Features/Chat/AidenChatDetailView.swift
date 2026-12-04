@@ -135,6 +135,8 @@ final class AidenChatScreen {
     /// a swap, for the backstop.
     private var heldHide: (@MainActor () -> Void)?
     private var backstop: Task<Void, Never>?
+    /// Home's Send, for the chat's model once a view makes it.
+    private var launchSend: AidenLaunchSend?
     private let isOpen: @MainActor () -> Bool
     private let onLeft: @MainActor () -> Void
     private let pause: @MainActor (Duration) async -> Void
@@ -162,6 +164,22 @@ final class AidenChatScreen {
         let made = make()
         parts = made
         return made
+    }
+
+    /// Holds Home's words for this chat to send as soon as it opens.
+    func queueLaunchSend(_ launch: AidenLaunchSend) {
+        if let parts { parts.model.queueLaunchSend(launch) } else { launchSend = launch }
+    }
+
+    /// Home's Send is still waiting for a view to make the chat's model.
+    /// The shell keeps such a screen even with its chat on no tab, so
+    /// opening the chat later still sends the words.
+    var hasLaunchSend: Bool { launchSend != nil }
+
+    /// The held send, once.
+    func takeLaunchSend() -> AidenLaunchSend? {
+        defer { launchSend = nil }
+        return launchSend
     }
 
     /// The shell is about to swap its containers. A screen on screen now gets
@@ -248,6 +266,8 @@ struct AidenChatDetailView: View {
     @Environment(\.aidenConversationMachine) private var conversationMachine
     @State private var workspaceFileReference: String?
     @State private var showsWorkspaceFile = false
+    /// The latest run's Review or Commit, opened over the chat.
+    @State private var runGitSheet: AidenRunGitSheet?
     @State private var progressSheet: AidenProgressSheet?
     @State private var follow: AidenTranscriptFollowController
     /// The one settled message whose footer a tap has shown.
@@ -317,6 +337,7 @@ struct AidenChatDetailView: View {
             )
         }
         let parts = screen?.parts(make) ?? make()
+        if let launch = screen?.takeLaunchSend() { parts.model.queueLaunchSend(launch) }
         _parts = State(initialValue: parts)
         _model = State(initialValue: parts.model)
         _composerSession = State(initialValue: parts.composerSession)
@@ -349,6 +370,21 @@ struct AidenChatDetailView: View {
 
     private var workspace: AidenWorkspace? {
         model.ownerWorkspace
+    }
+
+    /// Review, and Commit with `git:write`, under the latest run's edits: a
+    /// workspace chat with a folder on a Mac that shares Git, between runs.
+    /// Once the Mac reports a clean working tree (after a commit, here or on
+    /// the Mac) the card has nothing left to offer and goes.
+    private var runChangesActions: AidenRunChangesActions? {
+        guard coordinator != nil, model.chat.botId == nil, workspace?.hasFolder == true,
+              !model.isStreaming, workspace?.git?.uncommitted != 0,
+              let capabilities = model.ownerServer?.capabilities, capabilities.contains(.gitRead) else { return nil }
+        let canCommit = allowsMutations && !model.isReadOnlyPresentation && capabilities.contains(.gitWrite)
+        return AidenRunChangesActions(
+            onReview: { runGitSheet = .review },
+            onCommit: canCommit ? { runGitSheet = .commit } : nil
+        )
     }
 
     /// `./relative` links open the chat's workspace file only in a workspace
@@ -407,7 +443,10 @@ struct AidenChatDetailView: View {
             attachmentPicker.dismiss()
         }
         .onChange(of: model.isStreaming) { _, isStreaming in
-            guard isStreaming else { return }
+            guard isStreaming else {
+                Task { await model.refreshOwnerWorkspacesAfterRun() }
+                return
+            }
             attachmentPicker.dismiss()
         }
         .onChange(of: dockContent.keepsComposer) { _, keepsComposer in
@@ -479,6 +518,18 @@ struct AidenChatDetailView: View {
                 NavigationStack { AidenWorkspaceFilesView(coordinator: coordinator, workspace: workspace, owner: model.owner, initialReference: workspaceFileReference) }
             }
         }
+        .sheet(item: $runGitSheet) { sheet in
+            if let coordinator, let workspace {
+                NavigationStack {
+                    AidenWorkspaceGitView(
+                        coordinator: coordinator,
+                        workspace: workspace,
+                        context: model.owner,
+                        opensCommitWhenReady: sheet == .commit
+                    )
+                }
+            }
+        }
         .sheet(item: $botSheet) { botSheetContent($0) }
         .sheet(item: $progressSheet) { progressSheet in
             AidenChatProgressSheet(kind: progressSheet, model: model)
@@ -506,6 +557,10 @@ struct AidenChatDetailView: View {
             Button("Cancel", role: .cancel) {}
             Button("Save") { Task { await model.rename(to: renameTitle) } }
         }
+    }
+
+    private var chatTasksAndAlertsStack: some View {
+        chatPresentedStack
         .task(id: simulatorRefreshKey) {
             // Once when the chat opens, again after each return to the
             // foreground (chatLoadEpoch) and when the viewer closes. No polling.
@@ -552,7 +607,7 @@ struct AidenChatDetailView: View {
     }
 
     private var chatLifecycleStack: some View {
-        chatPresentedStack
+        chatTasksAndAlertsStack
         .environment(\.aidenChatScreen, screen)
         // `/server` can grant the slider after the catalog loaded.
         .onChange(of: model.agentSlider != nil) { model.reconcileAgentSliderAvailability() }
@@ -834,6 +889,7 @@ struct AidenChatDetailView: View {
                     _ = model.appendVisualPrompt(prompt)
                 },
                 browserRecordingsAvailable: model.supportsBrowserRecordings,
+                runChangesActions: runChangesActions,
                 onRowFrame: { [parts, rowFrameScreen] id, frame in
                     // The place's row measured at a new height after the
                     // reader was brought back: bring them back again, or an
@@ -1046,6 +1102,7 @@ struct AidenChatDetailView: View {
             canReadAgents: model.canReadAgentRoster,
             taskIsStale: model.isTaskProgressStale,
             agentIsStale: model.isAgentRosterStale,
+            isRunning: model.isStreaming,
             openTasks: { progressSheet = .tasks },
             openAgents: { progressSheet = .agents }
         )
@@ -1415,23 +1472,23 @@ struct AidenChatDetailView: View {
         }
     }
 
+    /// Deletes at once (R15): the chat closes and the Bot leaves the Bots
+    /// list while the delete goes to its Mac. A refusal brings the Bot back
+    /// and the app-wide alert says so, since this chat is gone by then.
     private func deleteBotFromChat() {
         guard let coordinator, let bot = botToolsModel?.bot else { return }
-        Task {
-            do {
-                try await AidenBotDeletion.delete(
-                    botID: bot.id,
-                    revision: bot.revision,
-                    coordinator: coordinator,
-                    machine: pinnedOwner
-                )
-                dismissChat()
-            } catch is CancellationError {
-                return
-            } catch {
-                model.presentedError = "\(bot.name) wasn’t deleted. Please try again."
+        let botID = bot.id
+        let revision = bot.revision
+        let machine = pinnedOwner
+        coordinator.deleteBotInBackground(
+            botID: botID,
+            name: bot.name,
+            machine: machine,
+            operation: { [coordinator] in
+                try await AidenBotDeletion.delete(botID: botID, revision: revision, coordinator: coordinator, machine: machine)
             }
-        }
+        )
+        dismissChat()
     }
 
     private func openBotFiles(

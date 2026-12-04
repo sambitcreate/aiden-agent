@@ -29,7 +29,7 @@ import type { PeerHostFeedSnapshot } from "../shared/peer-host";
 import { peerFeedBotAttention } from "../shared/peer-feed-inbox";
 
 /**
- * The Inbox view's pure parts (docs/plans/inbox-sidebar-plan.md, Phase 1b):
+ * The Inbox view's pure parts:
  * which chats it lists and under what project label, each row's status text,
  * tooltip and hover action, the Needs you leave debounce, and the ⌘1–9 order.
  * Placement itself lives in `sidebar-inbox.ts`.

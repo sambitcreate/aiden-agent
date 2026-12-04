@@ -47,10 +47,28 @@ export function botBubbleOverlayWindowOptions(input: BotBubbleOverlayOptionsInpu
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      // Live chats keep streaming while the overlay is not focused.
-      backgroundThrottling: false,
+      // Throttle while idle; disabled dynamically while mini chat, hover/drag, or transition runs.
+      backgroundThrottling: true,
     },
   };
+}
+
+export interface OverlayThrottlingInput {
+  hasOpenChat: boolean;
+  interactive: boolean;
+  dragging: boolean;
+  transitionActive: boolean;
+}
+
+/**
+ * Only disable Chromium background throttling on a display overlay while a mini
+ * chat is open, the pointer is interacting with/dragging a bubble surface, or
+ * a shrink/grow transition is playing.
+ */
+export function shouldDisableOverlayBackgroundThrottling(
+  input: OverlayThrottlingInput,
+): boolean {
+  return input.hasOpenChat || input.interactive || input.dragging || input.transitionActive;
 }
 
 /** Displays that hold at least one head; a missing or null display id means the primary. */

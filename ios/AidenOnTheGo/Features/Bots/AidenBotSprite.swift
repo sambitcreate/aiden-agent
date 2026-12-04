@@ -1,8 +1,8 @@
 import Foundation
 
-// The Hi-bit pixel sprite every Bot without a photo wears
-// (docs/plans/hibit-sprite-avatars-plan.md). The bodies and tones are copies of
-// `botAvatarSprite` in the shared contract fixture, and tests hold them equal.
+// The Hi-bit pixel sprite every Bot without a photo wears. The bodies and tones
+// are copies of `botAvatarSprite` in the shared contract fixture, and tests hold
+// them equal.
 
 /// One cell of the expanded 16×16 sprite grid.
 enum AidenBotSpriteCell: Character, Sendable {

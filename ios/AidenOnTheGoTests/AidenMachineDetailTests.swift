@@ -73,8 +73,8 @@ final class AidenMachineDetailTests: XCTestCase {
     func testForgettingAMachineClearsItsPreferences() async throws {
         let (model, coordinator, preferences) = makeModel(.four)
         model.setName("laptop", "Travel laptop")
-        model.setSymbol("laptop", .laptop)
-        model.setColor("laptop", .purple)
+        model.setKind("laptop", .macbook)
+        model.setFinish("laptop", .purple)
         model.setHidden("laptop", true)
         model.setName("mini", "Kitchen")
 
@@ -89,7 +89,7 @@ final class AidenMachineDetailTests: XCTestCase {
         let reloaded = AidenMachinePreferencesStore(defaults: defaults)
         let again = reloaded.preferences(for: "laptop")
         XCTAssertNil(again.nameOverride)
-        XCTAssertEqual(again.symbol, .desktop)
+        XCTAssertEqual(again.kind, .imac)
         XCTAssertFalse(again.isHidden)
         XCTAssertEqual(preferences.preferences(for: "mini").nameOverride, "Kitchen", "Other machines keep their choices")
     }
@@ -185,6 +185,17 @@ final class AidenMachineDetailTests: XCTestCase {
         XCTAssertEqual(serverRequests("mini"), 1)
     }
 
+    func testReconnectIsOfferedOnlyWhileAMachineIsNotOnline() async throws {
+        let (model, _, _) = makeModel(.four)
+        await model.reconnect("mini")
+        await model.reconnect("build")
+
+        XCTAssertEqual(model.row("mini")?.status, .online)
+        XCTAssertEqual(model.row("mini")?.offersReconnectNow, false, "an online machine has nothing to reconnect")
+        XCTAssertEqual(model.row("build")?.status, .offline)
+        XCTAssertEqual(model.row("build")?.offersReconnectNow, true)
+    }
+
     func testSwitchingToAMachineSelectsIt() async throws {
         let (model, coordinator, _) = makeModel(.four)
 
@@ -197,25 +208,25 @@ final class AidenMachineDetailTests: XCTestCase {
 
     // MARK: The editor
 
-    func testTheEditorSavesSymbolColourAndName() {
+    func testTheEditorSavesKindFinishAndName() {
         let (model, _, preferences) = makeModel(.four)
 
-        model.setSymbol("mini", .server)
-        model.setColor("mini", .pink)
+        model.setKind("mini", .linuxWorkstation)
+        model.setFinish("mini", .pink)
         model.setName("mini", "  Rack in the garage  ")
 
         let saved = preferences.preferences(for: "mini")
-        XCTAssertEqual(saved.symbol, .server)
-        XCTAssertEqual(saved.color, .pink)
+        XCTAssertEqual(saved.kind, .linuxWorkstation)
+        XCTAssertEqual(saved.finish, .pink)
         XCTAssertEqual(saved.nameOverride, "Rack in the garage")
         let row = model.row("mini")
         XCTAssertEqual(row?.name, "Rack in the garage")
-        XCTAssertEqual(row?.symbol, .server)
-        XCTAssertEqual(row?.color, .pink)
+        XCTAssertEqual(row?.kind, .linuxWorkstation)
+        XCTAssertEqual(row?.finish, .pink)
         // Saved for the next launch, not only for this model.
         let reloaded = AidenMachinePreferencesStore(defaults: defaults).preferences(for: "mini")
-        XCTAssertEqual(reloaded.symbol, .server)
-        XCTAssertEqual(reloaded.color, .pink)
+        XCTAssertEqual(reloaded.kind, .linuxWorkstation)
+        XCTAssertEqual(reloaded.finish, .pink)
         XCTAssertEqual(reloaded.nameOverride, "Rack in the garage")
     }
 
@@ -247,23 +258,17 @@ final class AidenMachineDetailTests: XCTestCase {
         )
     }
 
-    func testTheEditorOnlyOffersTheCuratedSymbolsAndColours() {
-        XCTAssertEqual(AidenMachineSymbol.allCases.count, 13)
-        XCTAssertEqual(AidenMachineColor.allCases.count, 9)
-        for symbol in AidenMachineSymbol.allCases {
-            XCTAssertFalse(symbol.title.isEmpty, "\(symbol) needs a name VoiceOver can say")
-        }
-        for color in AidenMachineColor.allCases {
-            XCTAssertFalse(color.title.isEmpty, "\(color) needs a name VoiceOver can say")
-        }
-        XCTAssertEqual(Set(AidenMachineColor.allCases.map(\.title)).count, 9, "Colour names are distinct")
-    }
-
-    func testEveryColourKeepsItsGlyphReadableInBothAppearances() {
-        // The fill does not change with the appearance, so one check covers both.
-        for color in AidenMachineColor.allCases {
-            let ratio = AidenMachineSwatch.glyphContrast(for: color)
-            XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(color) glyph contrast is \(ratio)")
+    func testAFinishNamedInItsOwnTintReadsOnEveryThemesPageAndCard() {
+        for preset in AidenThemePresetID.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                let palette = AidenThemeCatalog.palette(preset: preset, scheme: scheme)
+                for finish in AidenMachineFinish.allCases {
+                    let tint = AidenMachineFinish.hex(finish.tintRGB(on: palette))
+                    let label = "\(preset)/\(scheme)/\(finish)"
+                    XCTAssertGreaterThanOrEqual(Color.contrastRatio(tint, palette.canvasHex), 4.5, label)
+                    XCTAssertGreaterThanOrEqual(Color.contrastRatio(tint, palette.raisedHex), 4.5, label)
+                }
+            }
         }
     }
 
@@ -323,9 +328,9 @@ final class AidenMachineDetailTests: XCTestCase {
 
     func testRegisteringMachinesAssignsDistinctColoursOutsideAnyView() {
         let (model, _, preferences) = makeModel(.four)
-        let colours = model.rows.map(\.color)
-        XCTAssertEqual(Set(colours).count, 4, "Each machine gets its own colour")
-        XCTAssertEqual(colours, model.rows.map { preferences.preferences(for: $0.id).color })
+        let finishes = model.rows.map(\.finish)
+        XCTAssertEqual(Set(finishes).count, 4, "Each machine gets its own finish")
+        XCTAssertEqual(finishes, model.rows.map { preferences.preferences(for: $0.id).finish })
     }
 
     // MARK: Nothing is written until the page loads
@@ -340,7 +345,7 @@ final class AidenMachineDetailTests: XCTestCase {
         _ = AidenMachinesView(coordinator: coordinator, preferences: preferences, addMachine: {})
         _ = AidenMachineDetailView(instanceId: "laptop", coordinator: coordinator, preferences: preferences)
 
-        XCTAssertNil(savedBlob, "Building a model or a view assigned a colour")
+        XCTAssertNil(savedBlob, "Building a model or a view assigned a finish")
         XCTAssertTrue(model.rows.isEmpty, "Rows wait for the page to register the machines")
         XCTAssertFalse(model.hasNoMachines, "Four machines are paired, so the empty state must not show")
 
@@ -379,7 +384,7 @@ final class AidenMachineDetailTests: XCTestCase {
         XCTAssertTrue(row.accessibilityActivate(), "The row is not activatable")
 
         XCTAssertTrue(
-            runMainLoop(until: { accessibleElements(in: window).contains { $0.accessibilityLabel == "Desktop" } }),
+            runMainLoop(until: { accessibleElements(in: window).contains { $0.accessibilityLabel == "Forget this computer" } }),
             "Activating the row did not open the machine's page"
         )
     }
@@ -458,7 +463,7 @@ final class AidenMachineDetailTests: XCTestCase {
         defer { close(window) }
 
         XCTAssertTrue(
-            runMainLoop(until: { accessibleElements(in: window).contains { $0.accessibilityLabel == "Desktop" } }),
+            runMainLoop(until: { accessibleElements(in: window).contains { $0.accessibilityLabel == "Forget this computer" } }),
             "The shell still shows a placeholder for a machine"
         )
     }
@@ -491,7 +496,7 @@ final class AidenMachineDetailTests: XCTestCase {
 
         let navigation = AidenAppNavigationStore(defaults: AidenDemoHosts.isolatedDefaults())
         navigation.save(AidenAppNavigationSnapshot(tab: .bots, botsPath: [.machine(instanceId: "studio")]))
-        // Tall enough that the list makes the Details rows below the symbol and colour grids.
+        // Tall enough that the page lays out every row of the details card.
         let window = try show(
             AidenAppShellView(coordinator: coordinator, inboxStore: inbox, navigationStore: navigation),
             height: 2_400
@@ -502,7 +507,7 @@ final class AidenMachineDetailTests: XCTestCase {
             accessibleElements(in: window).first { $0.accessibilityLabel?.hasPrefix("Open chats") == true }
         }
         XCTAssertTrue(
-            runMainLoop(until: { accessibleElements(in: window).contains { $0.accessibilityLabel == "Desktop" } }),
+            runMainLoop(until: { accessibleElements(in: window).contains { $0.accessibilityLabel == "Forget this computer" } }),
             "The machine page didn't open on the Bots tab"
         )
         _ = runMainLoop(until: { openChatsRow() != nil })
@@ -529,7 +534,7 @@ final class AidenMachineDetailTests: XCTestCase {
         let (model, coordinator, _) = makeModel(.four)
         model.setName("laptop", "Travel laptop")
         model.setHidden("laptop", true)
-        model.setColor("laptop", .pink)
+        model.setFinish("laptop", .pink)
         responder.reply(instanceId: "laptop", path: "/server", status: 401, json: revokedJSON)
         let laptop = try XCTUnwrap(coordinator.hosts.connection(for: "laptop"))
 
@@ -587,7 +592,7 @@ final class AidenMachineDetailTests: XCTestCase {
     func testTheForgetMessageSaysWhatGoes() {
         let (model, _, _) = makeModel(.four)
         let message = model.forgetMessage(for: "laptop")
-        XCTAssertTrue(message.contains("name, symbol and colour"), message)
+        XCTAssertTrue(message.contains("name, device and finish"), message)
         XCTAssertTrue(message.localizedCaseInsensitiveContains("chats saved on this phone"), message)
         XCTAssertTrue(message.localizedCaseInsensitiveContains("drafts"), message)
     }
@@ -595,7 +600,7 @@ final class AidenMachineDetailTests: XCTestCase {
     func testARevokedMachineOffersNoReconnect() {
         func row(_ status: AidenMachineStatus, reconnecting: Bool = false) -> AidenMachineRow {
             AidenMachineRow(
-                id: "x", ownName: "X", name: "X", identitySuffix: nil, symbol: .desktop, color: .blue,
+                id: "x", ownName: "X", name: "X", identitySuffix: nil, kind: .imac, finish: .blue,
                 isHidden: false, isSelected: false, status: status, isReconnecting: reconnecting,
                 transport: "Local Network", lastConnectedAt: nil, workspaceCount: 0
             )
@@ -605,6 +610,61 @@ final class AidenMachineDetailTests: XCTestCase {
         XCTAssertFalse(row(.offline, reconnecting: true).canReconnect)
         XCTAssertTrue(row(.offline).canReconnect)
         XCTAssertTrue(row(.online).canReconnect)
+    }
+
+    // MARK: The computer page
+
+    private func factRow(
+        _ status: AidenMachineStatus, lastConnectedAt: Date? = nil, workspaces: Int = 3, name: String = "Studio Mac"
+    ) -> AidenMachineRow {
+        AidenMachineRow(
+            id: "studio", ownName: "Studio Mac", name: name, identitySuffix: nil, kind: .imac, finish: .blue,
+            isHidden: false, isSelected: false, status: status, isReconnecting: false,
+            transport: "Local Network", lastConnectedAt: lastConnectedAt, workspaceCount: workspaces
+        )
+    }
+
+    func testTheStatusLineSaysWhenAComputerThatIsNotOnlineWasLastReached() {
+        let now = Date()
+        XCTAssertEqual(AidenMachineDetailFacts.statusLine(for: factRow(.online), now: now), "Online")
+        XCTAssertEqual(AidenMachineDetailFacts.statusLine(for: factRow(.connecting), now: now), "Connecting")
+
+        let offline = AidenMachineDetailFacts.statusLine(
+            for: factRow(.offline, lastConnectedAt: now.addingTimeInterval(-3 * 3_600)), now: now
+        )
+        XCTAssertTrue(offline.hasPrefix("Offline"), offline)
+        XCTAssertTrue(offline.contains("Last connected"), offline)
+        XCTAssertTrue(offline.contains("3 hours ago"), offline)
+        XCTAssertTrue(AidenMachineDetailFacts.statusLine(for: factRow(.revoked), now: now).contains("Never connected"))
+    }
+
+    func testOnlyAComputerThatIsUpReadsAsGoodAndALostPairingReadsAsAProblem() {
+        let statuses: [AidenMachineStatus] = [.online, .connecting, .offline, .needsPairing, .revoked]
+        XCTAssertEqual(statuses.filter { $0.tone == .success }, [.online])
+        XCTAssertEqual(statuses.filter { $0.tone == .danger }, [.needsPairing, .revoked])
+    }
+
+    func testTheDetailsCardCountsOpenChatsOnlyOnceTheInboxHasThem() {
+        let row = factRow(.online, workspaces: 0)
+        XCTAssertEqual(
+            AidenMachineDetailFacts.facts(for: row, openChats: nil).map(\.title),
+            ["Connection", "Workspaces"]
+        )
+        let counted = AidenMachineDetailFacts.facts(for: row, openChats: 2)
+        XCTAssertEqual(counted.map(\.title), ["Connection", "Workspaces", "Open chats"])
+        XCTAssertEqual(counted.map(\.value), ["Local Network", "0", "2"], "a computer with no workspaces still says so")
+    }
+
+    func testSavingTheComputersOwnNameFromTheSheetDropsTheNickname() throws {
+        let (model, _, preferences) = makeModel(.four)
+        model.setName("mini", "Kitchen")
+        let row = try XCTUnwrap(model.row("mini"))
+        XCTAssertEqual(AidenMachineDetailFacts.nameOverride(saving: "Kitchen", for: row), "Kitchen")
+
+        model.setName("mini", AidenMachineDetailFacts.nameOverride(saving: row.ownName, for: row))
+
+        XCTAssertNil(preferences.preferences(for: "mini").nameOverride, "a later rename on the computer would never show")
+        XCTAssertEqual(model.row("mini")?.name, "Home Mini")
     }
 
     // MARK: Hosting

@@ -1,4 +1,4 @@
-// The global approval mode (docs/plans/bot-ux-simplification.md §3.1, §7).
+// The global approval mode (docs/bot-rules.md).
 //
 // One mode for the whole Mac: Ask, Auto or Never ask. Every Bot follows it. A
 // workspace follows it too, unless the person chose Customize in Workspace
@@ -19,7 +19,7 @@ export const APPROVAL_MODE_LABELS: Readonly<Record<ApprovalMode, string>> = {
   never: "Never ask",
 };
 
-/** What a mode does, including which actions still need approval in Never ask. */
+/** What a mode does, including what still comes to the person in Never ask. */
 export function approvalModeHelp(mode: ApprovalMode, computer: LocalComputerNoun): string {
   switch (mode) {
     case "auto":
@@ -27,7 +27,7 @@ export function approvalModeHelp(mode: ApprovalMode, computer: LocalComputerNoun
     case "ask":
       return "Asks before sending, spending or changing anything.";
     case "never":
-      return `Writes and edits workspace files without asking. First commands on your ${computer}, Computer Use and actions such as purchases can still ask. Block rules and approval hooks apply.`;
+      return `Runs commands on your ${computer}, changes files, uses Computer Use and goes ahead with purchases without asking. Passwords and codes still come to you, and your block rules, hand-off rules and approval hooks apply.`;
   }
 }
 

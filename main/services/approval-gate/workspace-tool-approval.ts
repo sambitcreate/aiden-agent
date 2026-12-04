@@ -15,7 +15,11 @@ import {
   SCHEDULE_TOOL_NAME,
   scheduleToolRequiresApproval,
 } from "../schedule-tool.js";
-import { toolApprovalRuleTarget, type ToolApprovalRuleTarget } from "../tool-approval-rules.js";
+import {
+  toolApprovalRuleTarget,
+  type ToolApprovalRuleTarget,
+  type WorkspaceApprovalIdentity,
+} from "../tool-approval-rules.js";
 import type { ApprovalMode, MacGrantClass } from "../../../renderer/shared/approval-mode.js";
 import { approvalRuleHostOf } from "../../../renderer/shared/approval-rules.js";
 import { ASK_USER_QUESTION_TOOL_NAME } from "../../../renderer/shared/ask-user-question.js";
@@ -75,6 +79,8 @@ export interface WorkspaceToolApprovalInput {
   /** The browser's local-file review said this document needs a card. */
   browserFileRequired?: boolean;
   workspaceId?: string;
+  /** Verified folder incarnation binding any remembered workspace approval rule. */
+  workspaceIdentity?: WorkspaceApprovalIdentity;
   /**
    * A remembered approval for this exact target, read only when
    * `workspaceToolApproval(...).readsRemembered` said so.
@@ -133,8 +139,8 @@ const HOOK_VERDICTS = { block: "deny", ask: "ask", allow: "allow" } as const;
 /**
  * The part of the person's Mac a workspace tool call reaches, if any. Anything
  * that starts a process is shell; anything that writes into the folder is
- * files. These ask on first use unless the workspace's mode covers the
- * built-in file tools, and are never judged.
+ * files. These ask on first use in Ask and Auto until allowed in the
+ * workspace, run without a card in Never ask, and are never judged.
  */
 export function workspaceMacClass(toolName: string, args: unknown): MacGrantClass | undefined {
   if (APPROVAL_TOOL_NAMES.has(toolName)) return MAC_TOOL_CLASSES.get(toolName);
@@ -152,13 +158,10 @@ export function workspaceGateAction(input: WorkspaceToolApprovalInput): GateActi
     // Reached only once the chat's Computer Use access was granted.
     return { toolName, mac: true, macClass: "computer-use", consequential: true, granted: true };
   }
-  // In Never ask, the built-in file tools follow the mode. They still check
-  // the workspace boundary and protected paths when they resolve each file.
-  const fileChangeFollowsMode = input.approval?.mode === "never" &&
-    (input.permission === "ask" || input.permission === "full") &&
-    !input.botBound && !input.connector &&
-    (toolName === WRITE_FILE_TOOL || toolName === "edit_file");
-  const macClass = fileChangeFollowsMode ? undefined : workspaceMacClass(toolName, args);
+  // In Never ask the gate runs the Mac's parts (commands, file changes)
+  // without a grant. File tools still check the workspace boundary and
+  // protected paths when they resolve each file.
+  const macClass = workspaceMacClass(toolName, args);
   // Legacy Full access already allowed shell and files.
   const macGranted = macClass !== undefined &&
     (input.approval ? input.approval.macGrants.has(macClass) : input.permission !== "ask");
@@ -182,7 +185,7 @@ export function workspaceGateAction(input: WorkspaceToolApprovalInput): GateActi
   // Only the parent's plain workspace tools can be remembered, and never for
   // Bot-bound turns whose authority is policy-owned.
   const ruleTarget = !input.botBound && APPROVAL_TOOL_NAMES.has(toolName)
-    ? toolApprovalRuleTarget(toolName, args, input.workspaceId)
+    ? toolApprovalRuleTarget(toolName, args, input.workspaceId, input.workspaceIdentity)
     : undefined;
   // A rules file that can't be read may hide a Block on any tool.
   const unreadableAsks = input.pageRule === "unreadable" && toolName !== ASK_USER_QUESTION_TOOL_NAME;
@@ -220,7 +223,7 @@ export function workspaceToolApproval(input: WorkspaceToolApprovalInput): Worksp
   const action = workspaceGateAction(input);
   const decision = planActionGate(context, action);
   const ruleTarget = action.rememberable
-    ? toolApprovalRuleTarget(input.toolName, input.args, input.workspaceId)
+    ? toolApprovalRuleTarget(input.toolName, input.args, input.workspaceId, input.workspaceIdentity)
     : undefined;
   switch (decision.outcome) {
     case "block":

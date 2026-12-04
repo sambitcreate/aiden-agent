@@ -26,6 +26,8 @@
         "main/handlers/ipc-contract.test.ts",
         "main/handlers/phase2-parse.test.ts",
         "main/handlers/voice-codec.test.ts",
+        "main/handlers/settings-patch.test.ts",
+        "main/handlers/dictation-history.test.ts",
         "main/handlers/web-search-contract.test.ts",
         "main/handlers/web-search-key-pool.test.ts",
         "main/handlers/workspace-intake.test.ts",
@@ -109,6 +111,9 @@
         "main/services/chat-orchestration/completion-delivery.test.ts",
         "main/services/chat-orchestration/result-schema.test.ts",
         "renderer/components/started-chats-chip.test.tsx",
+        "main/services/bot-workspace-chats/places.test.ts",
+        "main/services/bot-workspace-chats/tool.test.ts",
+        "renderer/main/bots/bot-chat-places.test.tsx",
         "main/services/follow-through/chat-settlement.test.ts",
         "main/services/follow-through/answering-runs.test.ts",
         "main/services/follow-through/listening-ports.test.ts",
@@ -137,6 +142,7 @@
         "main/services/dev-log.test.ts",
         "main/services/dictation-cleanup-core.test.ts",
         "main/services/dictation-coordinator.test.ts",
+        "main/services/dictation-history-core.test.ts",
         "main/services/dictation-hold-settings.test.ts",
         "main/services/dictation-hotkey.test.ts",
         "main/services/dictation-key-state.test.ts",
@@ -193,6 +199,7 @@
         "main/services/memory-context.test.ts",
         "main/services/memory-shared.test.ts",
         "main/services/memory-store.test.ts",
+        "main/services/folder-memory-moves.test.ts",
         "main/services/memory-surface-matrix.test.ts",
         "main/services/workspace-memory-facts.test.ts",
         "main/services/model-runtime-core.test.ts",
@@ -226,6 +233,7 @@
         "main/services/pi-legacy-session.test.ts",
         "main/services/pi-provider-contract.test.ts",
         "main/services/pi-remote-catalog.test.ts",
+        "main/services/provider-registry.test.ts",
         "main/services/pi-runtime-effect-store.test.ts",
         "main/services/interrupted-reply.test.ts",
         "main/services/pi-runtime-events.test.ts",
@@ -244,6 +252,7 @@
         "main/services/analytics/analytics-core.test.ts",
         "main/services/analytics/analytics-crash.test.ts",
         "main/services/analytics/analytics-crash-reporting.test.ts",
+        "main/services/analytics/analytics-docs.test.ts",
         "main/services/renderer-diagnostic-report.test.ts",
         "main/services/analytics/analytics-feature-reports.test.ts",
         "main/services/analytics/analytics-save-events.test.ts",
@@ -389,9 +398,11 @@
         "scripts/run-ci-tests.test.mjs",
         "scripts/ci-timings.test.mjs",
         "scripts/check-aiden-rules.test.mjs",
+        "scripts/docs-contract.test.mjs",
         "scripts/eslint-config.test.mjs",
         "scripts/git-hooks.test.mjs",
         "tests/e2e/axe-gate.test.ts",
+        "tests/e2e/electron-evaluate.test.ts",
         "main/services/generation-delta-coalescer.test.ts",
         "main/services/bot-connection-dismissals.test.ts",
         "main/services/bot-connection-setup-core.test.ts",
@@ -542,6 +553,7 @@
         "main/services/aiden-remote-revocation.test.ts",
         "main/services/aiden-remote-sealed-envelope.test.ts",
         "main/services/aiden-remote-router.test.ts",
+        "main/services/aiden-remote-live-voice.test.ts",
         "main/services/aiden-remote-schedules.test.ts",
         "main/services/aiden-remote-service.test.ts",
         "main/services/aiden-remote-simulators.test.ts",
@@ -994,6 +1006,7 @@
         "renderer/lib/use-voice-recorder.test.tsx",
         "renderer/shared/acp-harness.test.ts",
         "main/services/display-image-artifact-store.test.ts",
+        "main/services/staged-artifact-startup-recovery.test.ts",
         "main/services/display-image-extension.test.ts",
         "main/services/generation-timeline.test.ts",
         "main/services/memory-policy.test.ts",
@@ -1089,6 +1102,8 @@
         "renderer/components/settings/connections-settings.test.tsx",
         "renderer/components/settings/live-chat-access-settings.test.tsx",
         "renderer/components/settings/dictation-dictionary-settings.test.tsx",
+        "renderer/components/settings/dictation-vocabulary-settings.test.tsx",
+        "renderer/components/settings/dictation-history-settings.test.tsx",
         "renderer/components/settings/gemini-voice-setup.test.tsx",
         "renderer/components/settings/mcp-preset-icons.test.ts",
         "renderer/components/settings/mcp-settings.test.tsx",
@@ -1249,6 +1264,7 @@
         "renderer/design/frame-snapshots.test.ts",
         "renderer/design/nodes/file-node.test.tsx",
         "renderer/design/design-canvas.test.tsx",
+        "renderer/design/page-text-edits.test.tsx",
         "renderer/components/chat-sidebar-scope.test.tsx",
         "renderer/components/chat-top-bar-design.test.tsx",
         "renderer/shared/design-canvas/schema.test.ts",
@@ -1359,6 +1375,7 @@
         "renderer/lib/use-sidebar-view.test.tsx",
         "renderer/lib/use-resize-handle.test.tsx",
         "renderer/lib/voice-recorder-core.test.ts",
+        "renderer/lib/cloud-transcription-chunks.test.ts",
         "renderer/lib/wav-audio.test.ts",
         "renderer/lib/workspace-file-open-error.test.ts",
         "renderer/lib/workspace-path-display.test.ts",
@@ -1417,6 +1434,7 @@
         "renderer/main/live-chat-controller.test.ts",
         "renderer/main/studio-capability-route.test.tsx",
         "renderer/pill/pill-copied-notice.test.tsx",
+        "renderer/pill/pill-error-notice.test.tsx",
         "renderer/shared/advisor.test.ts",
         "renderer/shared/aiden-live-settings.test.ts",
         "renderer/shared/appearance.test.ts",
@@ -1443,7 +1461,10 @@
         "renderer/shared/device-ssh-hosts.test.ts",
         "renderer/shared/devices.test.ts",
         "renderer/shared/dictation-dictionary.test.ts",
+        "renderer/shared/dictation-history.test.ts",
+        "renderer/shared/dictation-vocabulary.test.ts",
         "renderer/shared/dictation-preferences.test.ts",
+        "main/services/dictation-paste-linux-core.test.ts",
         "renderer/shared/follow-through.test.ts",
         "renderer/shared/gemini-usage-scope.test.ts",
         "renderer/shared/onboarding.test.ts",
@@ -2100,8 +2121,60 @@
   ],
   "manualIosUiTests": [
     {
+      "test": "AidenBotLifecycleUITests",
+      "reason": "Extended Bot lifecycle and memory UI walk deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenBotProfileUITests",
+      "reason": "Extended Bot profile UI walk and screenshot capture deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
       "test": "AidenBotUXUITests",
       "reason": "Screenshot-capture UI walks for light and dark Bot UX screens; deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenComputerDetailUITests",
+      "reason": "Extended Computer detail and Run-on UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenDockRecentsUITests",
+      "reason": "Extended dock recents and new-chat UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenInboxPromptsUITests",
+      "reason": "Extended Inbox prompt card and accessibility UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenLiveVoiceUITests",
+      "reason": "Extended Live voice call UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenNewChatUITests",
+      "reason": "Extended New chat sheet UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenTabSwitchUITests",
+      "reason": "Extended tab-switching latency and state UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenUsageUITests",
+      "reason": "Extended Usage screen UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenWorkspaceDetailRunUITests",
+      "reason": "Extended Workspace detail, Artifacts, and run-summary UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenWorkspacesGitUITests",
+      "reason": "Extended Workspaces and Git review UI walk deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAccessoryAppearsOnlyWhileRunning",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAccessoryWithSeveralRunningChatsOpensASheet",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
       "test": "AidenShellUITests/testAChatNamesItsMachineWithSeveralMachines",
@@ -2109,6 +2182,10 @@
     },
     {
       "test": "AidenShellUITests/testAChatWithoutAWorkspaceCanBeDeletedFromTheInbox",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAllThreeTabsExistInEveryScenario",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
@@ -2124,30 +2201,6 @@
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
-      "test": "AidenShellUITests/testAPushedChatHidesTheTabBarUntilItIsLeft",
-      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
-    },
-    {
-      "test": "AidenShellUITests/testAPushedRouteHidesTheTabBarAndBackReturnsIt",
-      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
-    },
-    {
-      "test": "AidenShellUITests/testAShortChatStaysAtTheTop",
-      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
-    },
-    {
-      "test": "AidenShellUITests/testAccessoryAppearsOnlyWhileRunning",
-      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
-    },
-    {
-      "test": "AidenShellUITests/testAccessoryWithSeveralRunningChatsOpensASheet",
-      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
-    },
-    {
-      "test": "AidenShellUITests/testAllFourTabsExistInEveryScenario",
-      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
-    },
-    {
       "test": "AidenShellUITests/testAnApprovalThatArrivesWhileTypingInAChatPutsTheKeyboardAway",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
@@ -2160,11 +2213,39 @@
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
+      "test": "AidenShellUITests/testAnEdgeSwipeOpensTheDrawerOnlyAtATabsRoot",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
       "test": "AidenShellUITests/testAnOpenChatSurvivesAResize",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
+      "test": "AidenShellUITests/testAPinnedBotOpensFromTheDrawerUntilItIsUnpinned",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAPushedChatHidesTheTabBarUntilItIsLeft",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAPushedRouteHidesTheTabBarAndBackReturnsIt",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testARowsLeadingSwipeAndATapAtItsEdgeStillReachTheRow",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAShortChatStaysAtTheTop",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
       "test": "AidenShellUITests/testAskingAboutAMessageBringsTheKeyboardUp",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testATapOutsideHomesComposerPutsTheKeyboardAway",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
@@ -2177,27 +2258,27 @@
     },
     {
       "test": "AidenShellUITests/testCaptureMachineChromeScreens",
-      "reason": "Screenshot-capture shell UI pass deferred from jobs.ios to stay within the 50-minute simulator budget."
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
       "test": "AidenShellUITests/testCaptureRunningAccessoryAndCatchUp",
-      "reason": "Screenshot-capture shell UI pass deferred from jobs.ios to stay within the 50-minute simulator budget."
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
       "test": "AidenShellUITests/testCaptureSearchScreens",
-      "reason": "Screenshot-capture shell UI pass deferred from jobs.ios to stay within the 50-minute simulator budget."
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
       "test": "AidenShellUITests/testCaptureTabDestinations",
-      "reason": "Screenshot-capture shell UI pass deferred from jobs.ios to stay within the 50-minute simulator budget."
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
       "test": "AidenShellUITests/testCaptureTabShellScreens",
-      "reason": "Screenshot-capture shell UI pass deferred from jobs.ios to stay within the 50-minute simulator budget."
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
       "test": "AidenShellUITests/testCaptureTheAccessibilityPass",
-      "reason": "Screenshot-capture shell UI pass deferred from jobs.ios to stay within the 50-minute simulator budget."
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
       "test": "AidenShellUITests/testCatchUpWalksEveryMachineThenFinishes",
@@ -2217,18 +2298,42 @@
     },
     {
       "test": "AidenShellUITests/testEveryMainScreenPassesTheAudit",
-      "reason": "Full-screen accessibility UI walk deferred from jobs.ios to stay within the 50-minute simulator budget."
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
       "test": "AidenShellUITests/testEveryOldHomeDestinationIsReachable",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
-      "test": "AidenShellUITests/testIPadUsesASidebar",
+      "test": "AidenShellUITests/testHomeAmbientBackgroundShowsItsPhase",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testHomeComposerChoosesWhereTheChatRuns",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testHomeExplainsEmptyOfflineAndLoading",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testHomeGreetsShowsBotsDigestAndComposer",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testHomeSendEmptiesTheFieldAndGivesTheWordsBackIfNoChatStarts",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testHomeSendStartsAChat",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
       "test": "AidenShellUITests/testInboxShowsNeedsYouUpdatesEarlierInOrder",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testIPadUsesASidebar",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
@@ -2248,7 +2353,11 @@
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
-      "test": "AidenShellUITests/testOnlyTheSearchTabHasASearchField",
+      "test": "AidenShellUITests/testOnlyTheDrawerHasASearchField",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testOpeningTheDrawerSlidesHomeAsideAndTheSliceClosesIt",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
@@ -2256,7 +2365,15 @@
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
+      "test": "AidenShellUITests/testRightToLeftHomeSlidesTheOtherWayForTheDrawer",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
       "test": "AidenShellUITests/testRowMenusMatchTheirSwipes",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testRunOnListsEveryComputerAndAPickHolds",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
@@ -2265,10 +2382,6 @@
     },
     {
       "test": "AidenShellUITests/testSearchFindsChatsOnAMachineThatIsNotSelected",
-      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
-    },
-    {
-      "test": "AidenShellUITests/testSearchInARegularWidthLeavesAWayBackToTheOtherTabs",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
@@ -2281,6 +2394,34 @@
     },
     {
       "test": "AidenShellUITests/testSearchShowsTheNameThisPhoneGaveTheMachine",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testShowAllChatsPutsTheChatListOnScreen",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testSidewaysHomeMovesClearOfTheWholeDrawer",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheChatsFilterSwitchesToTheInboxAndTheTabKeepsIt",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheClosedDuosSideRailAndTheDockShareTheScreen",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheDockStaysInReachWhileTheListScrollsUnderIt",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheDockStepsAsideForTheKeyboard",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheDrawerInARegularWidthLeavesAWayBackToTheOtherTabs",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
@@ -2304,11 +2445,23 @@
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
+      "test": "AidenShellUITests/testTheLastRowScrollsClearOfTheDock",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
       "test": "AidenShellUITests/testTheMachinePageCountsItsOpenChats",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
+      "test": "AidenShellUITests/testTheMenuButtonOpensTheDrawerAndItsPages",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
       "test": "AidenShellUITests/testTheRecoveryBannerSitsAboveTheTabsAndOpensMachines",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testTheScopesNarrowSearchToChatsOrBots",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
@@ -2321,10 +2474,6 @@
     },
     {
       "test": "AidenShellUITests/testTheStripNarrowsTheInboxToOneMachine",
-      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
-    },
-    {
-      "test": "AidenShellUITests/testTheTabBarMinimizesOnScrollDownAndComesBack",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {

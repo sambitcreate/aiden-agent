@@ -39,6 +39,7 @@ import type { VisualViewerAppearance, VisualViewerSource } from "./visual-viewer
 import { HostRunRegistry } from "./host-run-registry.js";
 import { chatTurnAudienceFor, chatTurnToolRefusal, type ChatTurnAudienceOptions } from "./chat-turn-tool-policy.js";
 import { ChatTriageStore } from "./chat-triage.js";
+import type { ChatStartedByV1 } from "../../renderer/shared/chat-started-by.js";
 import { workspaceFolderMissing, workspaceFolderRemoteRefusal } from "./workspace-folder-presence.js";
 
 const ONE_PIXEL_PNG =
@@ -89,6 +90,7 @@ function fixture(
     imageArtifactRecoveryUnavailable?: boolean;
     deviceSupportsQuestionPrompts?: (deviceId: string) => Promise<boolean>;
     deviceIsOutsideApp?: (deviceId: string) => Promise<boolean>;
+    botOfChat?: (chatId: string) => Promise<string | undefined>;
     deviceSupportsSkillInvocation?: (deviceId: string) => Promise<boolean>;
     skillCatalog?: (workspaceId: string) => Promise<readonly SkillCatalogEntry[]>;
     botSkillCatalog?: (
@@ -113,7 +115,7 @@ function fixture(
 ) {
   let current: Chat | null = structuredClone(initial);
   let creates = 0;
-  const createOptions: Array<{ reportAnalytics?: boolean; startedBy?: { chatId: string } } | undefined> = [];
+  const createOptions: Array<{ reportAnalytics?: boolean; startedBy?: ChatStartedByV1 } | undefined> = [];
   let appends = 0;
   let notifications = 0;
   let begins = 0;
@@ -338,6 +340,7 @@ function fixture(
       ? { deviceSupportsQuestionPrompts: fixtureOptions.deviceSupportsQuestionPrompts }
       : {}),
     ...(fixtureOptions.deviceIsOutsideApp ? { deviceIsOutsideApp: fixtureOptions.deviceIsOutsideApp } : {}),
+    ...(fixtureOptions.botOfChat ? { botOfChat: fixtureOptions.botOfChat } : {}),
     ...(fixtureOptions.deviceSupportsSkillInvocation
       ? { deviceSupportsSkillInvocation: fixtureOptions.deviceSupportsSkillInvocation }
       : {}),
@@ -1525,6 +1528,46 @@ test("visual documents read a stored picture back from its file", async () => {
   await service.visualDocument("chat-1", "ui-1", { scheme: "light", preset: "aiden" });
   const ui = recorder.rendered[0]!.source;
   assert.deepEqual(ui.kind === "ui" && ui.attachments, [{ id: "photo-1", mimeType: "image/png", data: ONE_PIXEL_PNG }]);
+});
+
+test("visual documents open a visual from a later message, past messages that cannot project it", async () => {
+  const stored = visualsMessage();
+  const storedUi = stored.uiVisuals![0]!;
+  const recorder = viewerRecorder({ "html-1": "<p>Weekly</p>", "html-2": "<p>Later</p>" });
+  const { service } = fixture(chat({
+    messages: [
+      // A user message never projects visuals, whatever it carries.
+      { id: "user-1", role: "user", content: "Draw it", createdAt: 500, uiVisuals: [{ ...storedUi, title: "From the user" }] },
+      // An earlier reply whose copy of the visual is damaged is passed over.
+      visualsMessage({
+        id: "assistant-damaged",
+        htmlArtifacts: [{ mediaId: "html-2" } as NonNullable<ChatMessage["htmlArtifacts"]>[number]],
+        uiVisuals: [{ ...storedUi, tree: undefined } as unknown as NonNullable<ChatMessage["uiVisuals"]>[number]],
+      }),
+      { id: "assistant-plain", role: "assistant", content: "Thinking.", createdAt: 1_500 },
+      visualsMessage({
+        id: "assistant-later",
+        htmlArtifacts: [...stored.htmlArtifacts!, { mediaId: "html-2", title: "Later total" } as NonNullable<ChatMessage["htmlArtifacts"]>[number]],
+        uiVisuals: [{ ...storedUi, title: "Later plan" }],
+      }),
+    ],
+  }), { visualViewer: recorder.viewer });
+  const light = { scheme: "light" as const, preset: "aiden" as const };
+
+  assert.equal(await service.visualDocument("chat-1", "ui-1", light), "<!DOCTYPE html><title>Later plan</title>");
+  assert.equal(await service.visualDocument("chat-1", "html-2", light), "<!DOCTYPE html><title>Later total</title>");
+  assert.deepEqual(recorder.htmlReads, [["chat-1", "html-2"]]);
+});
+
+test("visual documents only open the visuals a message's capped projection lists", async () => {
+  const artifacts = Array.from({ length: 41 }, (_, index) => ({ mediaId: `html-${index + 1}`, title: `Chart ${index + 1}` }) as NonNullable<ChatMessage["htmlArtifacts"]>[number]);
+  const recorder = viewerRecorder(Object.fromEntries(artifacts.map((artifact) => [artifact.mediaId, "<p>x</p>"])));
+  const { service } = fixture(chat({
+    messages: [visualsMessage({ htmlArtifacts: artifacts, htmlArtifactPlacements: [], uiVisuals: [], visualSnapshots: [] })],
+  }), { visualViewer: recorder.viewer });
+  const light = { scheme: "light" as const, preset: "aiden" as const };
+  assert.equal(await service.visualDocument("chat-1", "html-40", light), "<!DOCTYPE html><title>Chart 40</title>");
+  await assert.rejects(service.visualDocument("chat-1", "html-41", light), hasCode("not_found", 404));
 });
 
 test("visual documents refuse visuals the chat does not project and hosts without a viewer", async () => {
@@ -3761,6 +3804,22 @@ test("a lead chat's started chat records its lead, sends no usage data and can a
   const phoneMessage = lastUserMessage();
   assert.equal(phoneMessage?.content, "From the phone");
   assert.equal(phoneMessage?.fromLeadChat, undefined);
+});
+
+test("a chat a Bot's conversation starts records the Bot, and a lead chat's records the chat", async () => {
+  const app = fixture(chat({ workspaceId: "workspace-9" }), {
+    botOfChat: async (chatId) => (chatId === "bot-chat-1" ? "bot-cos" : undefined),
+  });
+  await app.service.create("chat:bot-chat-1", "agent-chat:bot-chat-1:k:0", { workspaceId: "workspace-1" });
+  await app.service.create("chat:lead-1", "agent-chat:lead-1:k:0000", { workspaceId: "workspace-1" });
+  await app.service.create("device-1", "chat-create-key-phone9", { workspaceId: "workspace-1" });
+  const [byBot, byChat, byPhone] = app.createOptions().map((options) => options?.startedBy);
+  assert.equal(byBot?.kind, "bot");
+  assert.equal(byBot?.kind === "bot" ? byBot.botId : undefined, "bot-cos");
+  assert.equal(byBot?.chatId, "bot-chat-1");
+  assert.equal(byChat?.kind, "chat");
+  assert.equal(byChat?.chatId, "lead-1");
+  assert.equal(byPhone, undefined);
 });
 
 test("a phone's message outside a real workspace is not counted as in one", async (t) => {

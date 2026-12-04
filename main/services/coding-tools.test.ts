@@ -295,8 +295,24 @@ test("parent file tools refuse to write hook and agent settings files but still 
       ".git/config",
       ".git/hooks/pre-commit",
       "packages/app/.git/hooks/post-checkout",
+      // A worktree's or submodule's `.git` pointer file and every git-internal
+      // config or hook location, not just `.git/config` and `.git/hooks`.
+      ".git",
+      "packages/sub/.git",
+      ".git/worktrees/feature/config.worktree",
+      ".git/worktrees/feature/commondir",
+      ".git/modules/sub/config",
+      ".git/modules/sub/hooks/pre-commit",
+      // Scripts scheduled watches run unattended.
+      ".aiden/scripts/check.sh",
+      "packages/app/.aiden/scripts/check.sh",
     ]) {
       await assert.rejects(write.execute("w", { path: target, content: "{}\n" }), refusal, target);
+    }
+    // Files that only resemble protected names stay writable.
+    for (const target of [".gitignore", ".github/workflows/ci.yml", "scripts/build.sh"]) {
+      await write.execute("ok", { path: target, content: "x\n" });
+      assert.equal(await fs.readFile(path.join(root, target), "utf8"), "x\n");
     }
     await assert.rejects(
       edit.execute("e", { path: ".claude/settings.json", old_string: "{}", new_string: "{\"x\":1}" }),
@@ -316,7 +332,7 @@ test("parent file tools refuse to write hook and agent settings files but still 
     assert.equal(readBlock?.type === "text" ? readBlock.text : "", original);
 
     // Other agent content keeps its ordinary behavior.
-    for (const target of [".claude/skills/x/SKILL.md", ".claude/agents/x.md", "CLAUDE.md"]) {
+    for (const target of [".claude/skills/x/SKILL.md", ".claude/agents/x.md", "CLAUDE.md", ".aiden/notes.md"]) {
       await write.execute("ok", { path: target, content: "# notes\n" });
       assert.equal(await fs.readFile(path.join(root, target), "utf8"), "# notes\n");
     }
@@ -381,9 +397,9 @@ test("a generated image never replaces a file through a link inside the workspac
     assert.ok((await fs.lstat(path.join(root, "design", "hero.png"))).isSymbolicLink(), "the link itself is left alone");
 
     // A linked folder that leads into .git: neither a new file nor a replacement lands there.
-    await assert.rejects(writeWorkspaceBinaryFile(root, "design/repo/hero.png", bytes), /hidden folder/u);
-    await assert.rejects(writeWorkspaceBinaryFile(root, "design/repo/info/exclude", bytes), /hidden folder/u);
-    await assert.rejects(writeWorkspaceBinaryFile(root, "art/hero.png", bytes), /hidden folder/u);
+    await assert.rejects(writeWorkspaceBinaryFile(root, "design/repo/hero.png", bytes), /hidden folder|cannot change hook or agent settings/u);
+    await assert.rejects(writeWorkspaceBinaryFile(root, "design/repo/info/exclude", bytes), /hidden folder|cannot change hook or agent settings/u);
+    await assert.rejects(writeWorkspaceBinaryFile(root, "art/hero.png", bytes), /hidden folder|cannot change hook or agent settings/u);
     assert.equal(await fs.readFile(path.join(root, ".git", "info", "exclude"), "utf8"), "# local ignores\n");
     assert.deepEqual((await fs.readdir(path.join(root, ".git"))).sort(), ["info"]);
     assert.deepEqual(await fs.readdir(path.join(root, ".git", "info")), ["exclude"]);
@@ -3670,5 +3686,74 @@ test("run_command keeps a refused handoff's output flowing and still shows the r
       }
     }
     await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the global scheduled-scripts folder is protected even under an overridden config directory", async () => {
+  const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "aiden-protected-scripts-")));
+  const root = path.join(parent, "workspace");
+  const configDir = path.join(root, "custom-config");
+  const previous = process.env.AIDEN_CONFIG_DIR;
+  process.env.AIDEN_CONFIG_DIR = configDir;
+  try {
+    await fs.mkdir(path.join(configDir, "scripts"), { recursive: true });
+    const tools = buildCodingTools(root);
+    const write = tools.find((tool) => tool.name === "write_file");
+    assert.ok(write);
+    await assert.rejects(
+      write.execute("w", { path: "custom-config/scripts/watch.sh", content: "#!/bin/sh\n" }),
+      /cannot change hook or agent settings files/u,
+    );
+    await assert.rejects(fs.stat(path.join(configDir, "scripts", "watch.sh")), { code: "ENOENT" });
+    await write.execute("ok", { path: "custom-config/notes.md", content: "x\n" });
+  } finally {
+    if (previous === undefined) delete process.env.AIDEN_CONFIG_DIR;
+    else process.env.AIDEN_CONFIG_DIR = previous;
+    await fs.rm(parent, { recursive: true, force: true });
+  }
+});
+
+test("buildPinnedCodingTools enforces expected canonical path, inode, and birthtime at build and execution time", async () => {
+  const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "aiden-pinned-incarnation-")));
+  const targetA = path.join(parent, "target-a");
+  const targetB = path.join(parent, "target-b");
+  const link = path.join(parent, "workspace-link");
+  try {
+    await fs.mkdir(targetA);
+    await fs.mkdir(targetB);
+    await fs.symlink(targetA, link);
+    const statA = await fs.stat(targetA, { bigint: true });
+    const identityA = {
+      device: statA.dev.toString(),
+      inode: statA.ino.toString(),
+      canonical: targetA,
+      birthtime: statA.birthtimeNs.toString(),
+    };
+    assert.throws(
+      () => buildPinnedCodingTools(link, undefined, { ...identityA, canonical: targetB }),
+      /changed before this generation started/u,
+    );
+    assert.throws(
+      () => buildPinnedCodingTools(link, undefined, { ...identityA, birthtime: `${statA.birthtimeNs + 1n}` }),
+      /changed before this generation started/u,
+    );
+    const tools = buildPinnedCodingTools(link, undefined, identityA);
+    const read = tools.find((tool) => tool.name === "read_file")!;
+    const run = tools.find((tool) => tool.name === "run_command")!;
+    await fs.writeFile(path.join(targetA, "hello.txt"), "hello\n");
+    const ok = await read.execute("r1", { path: "hello.txt" });
+    assert.deepEqual(ok.content, [{ type: "text", text: "hello\n" }]);
+
+    // Repointing the symlink to another directory fails pinned root verification.
+    await fs.unlink(link);
+    await fs.symlink(targetB, link);
+    await fs.writeFile(path.join(targetB, "hello.txt"), "swapped\n");
+    await assert.rejects(read.execute("r2", { path: "hello.txt" }), /workspace root changed/u);
+    await assert.rejects(
+      run.execute("c1", { command: "echo hi", description: "Print hi" }),
+      /workspace root changed/u,
+    );
+  } finally {
+    await fs.rm(parent, { recursive: true, force: true });
   }
 });

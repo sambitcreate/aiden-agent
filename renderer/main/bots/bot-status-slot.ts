@@ -1,4 +1,4 @@
-// The Bot chat's one status slot (docs/plans/bot-ux-simplification.md §4.7):
+// The Bot chat's one status slot:
 // below the transcript, at most one status card, the most important one.
 // Each card keeps its own actions; the others come back once it clears.
 
