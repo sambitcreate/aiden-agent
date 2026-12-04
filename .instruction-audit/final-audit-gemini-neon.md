@@ -1,0 +1,13 @@
+root agent idle; waiting for 1 background task(s) to finish
+Running the verification suite (`test:ci-policy`, `test:analytics`, `check:aiden-rules`, `lint`, `type-check`) on `e1ded20eb`; I will report the PASS/FAIL summary once it finishes.
+`test:ci-policy`, `test:analytics`, `check:aiden-rules`, `lint`, and the primary `tsc --noEmit` have passed; waiting on the final `type-check:scripts` step to finish.
+Focused final check against `HEAD` (`e1ded20eb`) for the "Remaining Blockers" in [reaudit-gemini-neon.md](file:///Users/sambitbiswas/projects/aiden-audit-copy3/.instruction-audit/reaudit-gemini-neon.md#L33-L35):
+
+1. **PASS** — [final-adoption.md](file:///Users/sambitbiswas/projects/aiden-audit-copy3/.instruction-audit/final-adoption.md#L5-L16) now reports `A opened 1 of 43 non-root instruction files` (line 5) and `A opened the MCP playbook in 1/3 runs (A-2); B opened it 3/3` (line 16); no `0 of 43` claim remains.
+2. **PASS** — [report.md](file:///Users/sambitbiswas/projects/aiden-audit-copy3/.instruction-audit/eval/report.md#L5-L146) states B read the playbook in 3/3 replicates (lines 5, 74, 124, 128), names the 4/9 history recovery (`A-1`, `A-2`, `B-2`, `C-3`; lines 5, 128, 146), and removes all deleted `eval/diffs/*.patch` links in favor of `eval/conditions.json` (line 26).
+3. **PASS** — [summary.json](file:///Users/sambitbiswas/projects/aiden-audit-copy3/.instruction-audit/eval/summary.json#L489-L621) and [scorecard.json](file:///Users/sambitbiswas/projects/aiden-audit-copy3/.instruction-audit/eval/scorecard.json#L753-L888) record `leaks.A.read_instruction_files` as `[".memory/mcp-connectors-and-hooks.md"]`, remove it from `instruction_files_never_read` and `neverOpenedInA` (42 entries), and carry the corrected 4/9 history-recovery caveat ([scorecard.json](file:///Users/sambitbiswas/projects/aiden-audit-copy3/.instruction-audit/eval/scorecard.json#L884) and `corrections` in both files).
+4. **PASS** — [ci-and-e2e.md](file:///Users/sambitbiswas/projects/aiden-audit-copy3/.memory/ci-and-e2e.md#L16-L18) contains the early-`return` / `macos`-lane audit trap (including keeping worktree lifecycle tests on macOS).
+5. **PASS** — [eslint.config.js](file:///Users/sambitbiswas/projects/aiden-audit-copy3/eslint.config.js#L103-L106) covers `posthog-js/*` and `posthog/*` (`["posthog-js", "posthog", "posthog-js/*", "posthog/*", "@posthog/*"]`).
+6. **PASS** — All five commands succeeded (exit 0): `npm run test:ci-policy` (173/173), `npm run test:analytics` (179/179), `npm run check:aiden-rules` (pass), `npm run lint` (0 errors), and `npm run type-check` (root + `type-check:scripts` clean).
+
+safe to merge
