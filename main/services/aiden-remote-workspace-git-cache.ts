@@ -30,13 +30,20 @@ function hasControlCharacter(value: string): boolean {
  * detached HEAD has no branch, and a long branch name is cut on a code-point
  * boundary so a surrogate pair is never split.
  */
-export function projectAidenRemoteWorkspaceGit(info: GitInfo): AidenRemoteWorkspaceGitSummary | undefined {
+export function projectAidenRemoteWorkspaceGit(
+  info: GitInfo,
+): AidenRemoteWorkspaceGitSummary | undefined {
   if (typeof info?.isRepo !== "boolean") return undefined;
   if (!info.isRepo) return { isRepo: false };
-  const branch = !info.detached && typeof info.branch === "string" && info.branch.length > 0 && !hasControlCharacter(info.branch)
-    ? Array.from(info.branch).slice(0, BRANCH_MAX_CODE_POINTS).join("")
-    : undefined;
-  const uncommitted = Number.isSafeInteger(info.uncommitted) && info.uncommitted! >= 0 ? info.uncommitted : undefined;
+  const branch =
+    !info.detached &&
+    typeof info.branch === "string" &&
+    info.branch.length > 0 &&
+    !hasControlCharacter(info.branch)
+      ? Array.from(info.branch).slice(0, BRANCH_MAX_CODE_POINTS).join("")
+      : undefined;
+  const uncommitted =
+    Number.isSafeInteger(info.uncommitted) && info.uncommitted! >= 0 ? info.uncommitted : undefined;
   return {
     isRepo: true,
     ...(branch ? { branch } : {}),
@@ -149,7 +156,10 @@ export class AidenRemoteWorkspaceGitCache {
     this.concurrency = Math.max(1, options.concurrency ?? AIDEN_REMOTE_WORKSPACE_GIT_CONCURRENCY);
     this.backoffMaxMs = options.backoffMaxMs ?? AIDEN_REMOTE_WORKSPACE_GIT_BACKOFF_MAX_MS;
     this.maxEntries = Math.max(1, options.maxEntries ?? DEFAULT_MAX_ENTRIES);
-    this.maxAbandoned = Math.max(0, options.maxAbandoned ?? AIDEN_REMOTE_WORKSPACE_GIT_MAX_ABANDONED);
+    this.maxAbandoned = Math.max(
+      0,
+      options.maxAbandoned ?? AIDEN_REMOTE_WORKSPACE_GIT_MAX_ABANDONED,
+    );
   }
 
   /** The cached summary for a folder, stale or not; queues a background refresh when one is due. Never waits. */
@@ -170,7 +180,12 @@ export class AidenRemoteWorkspaceGitCache {
   }
 
   private enqueue(job: Job): void {
-    if (this.queued.has(job.key) || this.inFlight.has(job.key) || this.inFlightFolders.has(job.folder)) return;
+    if (
+      this.queued.has(job.key) ||
+      this.inFlight.has(job.key) ||
+      this.inFlightFolders.has(job.folder)
+    )
+      return;
     this.queued.add(job.key);
     this.queue.push(job);
     this.pump();
@@ -228,7 +243,10 @@ export class AidenRemoteWorkspaceGitCache {
     // The key stays taken until the read itself settles, even past its
     // deadline, so reads stuck in the filesystem cannot pile up for one folder.
     void pending
-      .then((read) => record(read), () => record(undefined))
+      .then(
+        (read) => record(read),
+        () => record(undefined),
+      )
       .finally(() => {
         this.inFlight.delete(job.key);
         this.inFlightFolders.delete(job.folder);

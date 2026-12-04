@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Workspace } from "./types.js";
-import { AidenRemoteWorkspaceGitCache, type AidenRemoteWorkspaceGitRead } from "./aiden-remote-workspace-git-cache.js";
+import {
+  AidenRemoteWorkspaceGitCache,
+  type AidenRemoteWorkspaceGitRead,
+} from "./aiden-remote-workspace-git-cache.js";
 import {
   AidenRemoteWorkspaceService,
   projectAidenRemoteWorkspace,
@@ -176,9 +179,16 @@ test("a hidden No workspace folder is marked for phones and ordinary workspaces 
 
 /** A Git summary cache whose background reads the test answers by hand. */
 function manualGit() {
-  const reads: Array<{ folder: string; resolve: (read: AidenRemoteWorkspaceGitRead) => void; reject: (error: unknown) => void }> = [];
+  const reads: Array<{
+    folder: string;
+    resolve: (read: AidenRemoteWorkspaceGitRead) => void;
+    reject: (error: unknown) => void;
+  }> = [];
   const gitSummaries = new AidenRemoteWorkspaceGitCache({
-    read: (folder) => new Promise((resolve, reject) => { reads.push({ folder, resolve, reject }); }),
+    read: (folder) =>
+      new Promise((resolve, reject) => {
+        reads.push({ folder, resolve, reject });
+      }),
     now: () => 0,
     schedule: () => () => undefined,
   });
@@ -196,19 +206,33 @@ const settleReads = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 test("workspace reads answer without waiting on Git, and carry the summary once a background read finishes", async () => {
   const git = manualGit();
-  const { service } = fixture([
-    workspace({ id: "repo", folderPath: "/private/code/repo" }),
-    workspace({ id: "plain", folderPath: "/private/notes" }),
-    workspace({ id: "folderless" }),
-    workspace({ id: "hidden", folderPath: "/private/app-data/chat-folders/otter", noWorkspace: true }),
-    workspace({ id: "broken", folderPath: "/private/broken" }),
-  ], { gitSummaries: git.gitSummaries });
+  const { service } = fixture(
+    [
+      workspace({ id: "repo", folderPath: "/private/code/repo" }),
+      workspace({ id: "plain", folderPath: "/private/notes" }),
+      workspace({ id: "folderless" }),
+      workspace({
+        id: "hidden",
+        folderPath: "/private/app-data/chat-folders/otter",
+        noWorkspace: true,
+      }),
+      workspace({ id: "broken", folderPath: "/private/broken" }),
+    ],
+    { gitSummaries: git.gitSummaries },
+  );
 
   // No read has answered, so the first list has no summaries; it does not wait for them.
   const first = await service.list();
-  assert.equal(first.workspaces.some((value) => "git" in value), false);
+  assert.equal(
+    first.workspaces.some((value) => "git" in value),
+    false,
+  );
   // Only folders that belong to a workspace a person sees are read.
-  assert.deepEqual(git.reads.map((value) => value.folder).sort(), ["/private/broken", "/private/code/repo", "/private/notes"]);
+  assert.deepEqual(git.reads.map((value) => value.folder).sort(), [
+    "/private/broken",
+    "/private/code/repo",
+    "/private/notes",
+  ]);
 
   git.answer("/private/code/repo", {
     root: "/private/code/repo",
@@ -229,7 +253,11 @@ test("workspace reads answer without waiting on Git, and carry the summary once 
 
   const { workspaces } = await service.list();
   const byId = new Map(workspaces.map((value) => [value.id, value]));
-  assert.deepEqual(byId.get("repo")?.git, { isRepo: true, branch: "feature/mobile", uncommitted: 3 });
+  assert.deepEqual(byId.get("repo")?.git, {
+    isRepo: true,
+    branch: "feature/mobile",
+    uncommitted: 3,
+  });
   assert.deepEqual(byId.get("plain")?.git, { isRepo: false });
   for (const id of ["folderless", "hidden", "broken"]) {
     assert.equal("git" in byId.get(id)!, false, `${id} has no Git summary`);
@@ -241,19 +269,27 @@ test("workspace reads answer without waiting on Git, and carry the summary once 
   // The summary is display data: it never moves a workspace's revision.
   const before = first.workspaces.find((value) => value.id === "repo")!;
   assert.equal(byId.get("repo")?.revision, before.revision);
-  assert.deepEqual((await service.get("repo")).git, { isRepo: true, branch: "feature/mobile", uncommitted: 3 });
+  assert.deepEqual((await service.get("repo")).git, {
+    isRepo: true,
+    branch: "feature/mobile",
+    uncommitted: 3,
+  });
 });
 
 test("MCP's workspace list and workspace creation never start a Git read", async () => {
   const git = manualGit();
-  const app = fixture([workspace({ id: "repo", folderPath: "/code/repo" })], { gitSummaries: git.gitSummaries });
+  const app = fixture([workspace({ id: "repo", folderPath: "/code/repo" })], {
+    gitSummaries: git.gitSummaries,
+  });
 
   const { workspaces } = await app.service.list({ git: false });
   assert.equal(workspaces.length, 1);
   assert.equal("git" in workspaces[0]!, false);
   assert.equal(git.reads.length, 0);
 
-  const created = await app.service.create("device-1", "workspace-create-git-0001", { mode: "scratch" });
+  const created = await app.service.create("device-1", "workspace-create-git-0001", {
+    mode: "scratch",
+  });
   assert.equal("git" in created, false, "a create answers before any Git read");
   assert.equal(git.reads.length, 0, "Git never runs inside the durable create");
 });

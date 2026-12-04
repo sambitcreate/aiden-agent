@@ -2682,10 +2682,16 @@ export class GitService {
    * it; a missing folder, an unreadable or corrupt repository, or any other
    * failure throws instead.
    */
-  async workspaceSummary(cwd: string, signal?: AbortSignal): Promise<{ root: string; info: GitInfo }> {
+  async workspaceSummary(
+    cwd: string,
+    signal?: AbortSignal,
+  ): Promise<{ root: string; info: GitInfo }> {
     if (signal?.aborted) throw new GitServiceError("aborted", "Git operation was cancelled.");
     const canonical = await fs.realpath(cwd);
-    const probe = await this.run(canonical, ["rev-parse", "--show-toplevel"], { allowExitCodes: [128], signal });
+    const probe = await this.run(canonical, ["rev-parse", "--show-toplevel"], {
+      allowExitCodes: [128],
+      signal,
+    });
     if (probe.exitCode !== 0) {
       if (/not a git repository/iu.test(probe.stderr) && !(await hasGitEntryAtOrAbove(canonical))) {
         return { root: canonical, info: { isRepo: false } };
@@ -2695,7 +2701,8 @@ export class GitService {
     const root = probe.stdout.replace(/\r?\n$/u, "");
     if (!root) throw new GitServiceError("command_failed", "Git could not read this folder.");
     const info = await this.info(canonical, signal);
-    if (!info.isRepo) throw new GitServiceError("command_failed", "Git could not read this folder.");
+    if (!info.isRepo)
+      throw new GitServiceError("command_failed", "Git could not read this folder.");
     return { root, info };
   }
 
@@ -8584,7 +8591,10 @@ export const gitInfo = (folderPath: string, signal?: AbortSignal) =>
 export function createGitWorkspaceSummaryReader(
   options: Pick<GitServiceOptions, "gitBinary"> = {},
 ): (folderPath: string, signal?: AbortSignal) => Promise<{ root: string; info: GitInfo }> {
-  const service = new GitService({ ...options, readTimeoutMs: AIDEN_REMOTE_WORKSPACE_GIT_READ_TIMEOUT_MS });
+  const service = new GitService({
+    ...options,
+    readTimeoutMs: AIDEN_REMOTE_WORKSPACE_GIT_READ_TIMEOUT_MS,
+  });
   return (folderPath, signal) => service.workspaceSummary(folderPath, signal);
 }
 

@@ -89,14 +89,27 @@ test("a workspace summary names the repository root, and only a clean answer say
   assert.equal(nested.info.uncommitted, 1);
 
   const plain = await temporaryDirectory(t);
-  assert.deepEqual(await service.workspaceSummary(plain), { root: await fs.realpath(plain), info: { isRepo: false } });
+  assert.deepEqual(await service.workspaceSummary(plain), {
+    root: await fs.realpath(plain),
+    info: { isRepo: false },
+  });
 
-  await assert.rejects(service.workspaceSummary(path.join(plain, "missing")), "a missing folder is a failure, not a non-repository");
+  await assert.rejects(
+    service.workspaceSummary(path.join(plain, "missing")),
+    "a missing folder is a failure, not a non-repository",
+  );
 
   const corrupt = path.join(await temporaryDirectory(t), "corrupt");
   await fs.mkdir(corrupt);
-  await fs.writeFile(path.join(corrupt, ".git"), "gitdir: /nonexistent/aiden-corrupt-repository\n", "utf8");
-  await assert.rejects(service.workspaceSummary(corrupt), "a broken repository is a failure, not a non-repository");
+  await fs.writeFile(
+    path.join(corrupt, ".git"),
+    "gitdir: /nonexistent/aiden-corrupt-repository\n",
+    "utf8",
+  );
+  await assert.rejects(
+    service.workspaceSummary(corrupt),
+    "a broken repository is a failure, not a non-repository",
+  );
 
   await git(repository, ["checkout", "--detach"]);
   const detached = await service.workspaceSummary(repository);
