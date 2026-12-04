@@ -2119,3 +2119,33 @@ test("refused canvas is workspace-scoped across chats, and explicit workspace di
   assert.equal(hasRefusedDesignCanvas("workspace-1"), false);
   assert.equal(designDirty(), false);
 });
+
+test("replacing window.aidenAPI.ipc releases stale closed refused sessions instead of leaking across bridge resets", async () => {
+  const dataset = document.documentElement.dataset;
+  const designDirty = () => (dataset.aidenDirtySources ?? "").split(" ").includes("design");
+  saveReplies.push(() => ({ ok: false, reason: "invalid", issues: ["too large"] }));
+
+  const first = await mount("chat-1");
+  await act(async () => controller.change(addNote("oversized")));
+  await tick(DESIGN_CANVAS_SAVE_DELAY_MS);
+  assert.equal(controller.saveError, "refused");
+  first.unmount();
+  await settle();
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), true);
+  assert.equal(designDirty(), true);
+
+  // Reinstall a fresh IPC bridge (as a subsequent test does) without calling resetClosedRefusedCanvasesForTests().
+  const freshDoc = canvas(1, note("fresh"));
+  installBotTestIpc({
+    "designCanvas:get": () => freshDoc,
+    "designCanvas:save": () => ({ ok: true, revision: 2 }),
+  });
+
+  const next = await mount("chat-1");
+  assert.equal(controller.status, "ready");
+  assert.equal(controller.saveError, null);
+  assert.deepEqual(ids(controller.doc), ["fresh"]);
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), false);
+  assert.equal(designDirty(), false);
+  next.unmount();
+});

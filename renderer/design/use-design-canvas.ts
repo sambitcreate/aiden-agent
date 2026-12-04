@@ -1193,7 +1193,7 @@ interface ClosedRefusedCanvas {
   release(): void;
 }
 function currentRendererApi(): unknown {
-  return typeof window !== "undefined" ? (window as { electronAPI?: unknown }).electronAPI : undefined;
+  return typeof window !== "undefined" ? (window as { aidenAPI?: { ipc?: unknown } }).aidenAPI?.ipc : undefined;
 }
 /**
  * Closed sessions that still hold unpersisted refused edits, keyed by workspace.
