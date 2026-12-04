@@ -327,7 +327,7 @@ async function deleteClientSecret(agentDir: string, server: McpServer | undefine
 }
 
 export async function mcpCommand(agentDir: string, args: string[]) {
-  const [action = "list", value] = args, store = storeFor(agentDir);
+  const [action = "list", value, location] = args, store = storeFor(agentDir);
   await pruneRetiredMcpServers(agentDir);
   // A Mac app connector (iMCP) is set up in the desktop app, which finds and checks the app.
   if (action === "presets") return MCP_PRESETS.filter((preset) => preset.transport === "http");
@@ -357,7 +357,7 @@ export async function mcpCommand(agentDir: string, args: string[]) {
     const preset = action === "preset" ? getMcpPreset(value) : undefined;
     if (action === "preset" && !preset) throw new Error("MCP preset not found.");
     if (preset?.transport === "stdio") throw new Error(`Set up ${preset.name} in Settings → Connectors in Aiden Agent.`);
-    const parsed = validateMcpServer(preset ? serverFromPreset(preset) : JSON.parse(readFileSync(value, "utf8")));
+    const parsed = validateMcpServer(preset ? serverFromPreset(preset, location) : JSON.parse(readFileSync(value, "utf8")));
     if (isMacAppConnector(parsed)) throw new Error("Set up Mac app connectors in Aiden Agent on your Mac.");
     const existing = (await store.load()).find((item) => item.id === parsed.id);
     const server = await storeClientSecret(agentDir, parsed, existing);
@@ -370,7 +370,7 @@ export async function mcpCommand(agentDir: string, args: string[]) {
     if (replaced) { oauthOperations.invalidate(replaced.id); await deleteClientSecret(agentDir, replaced, server); }
     return { saved: server.id };
   }
-  throw new Error("Usage: mcp list|presets|add <file>|preset <id>|login <id>|logout <id>|remove <id>");
+  throw new Error("Usage: mcp list|presets|add <file>|preset <id> [url]|login <id>|logout <id>|remove <id>");
 }
 
 /**
