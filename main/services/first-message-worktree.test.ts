@@ -652,6 +652,142 @@ test("an interrupted attempt's unsaved worktree is rolled back, then created aga
   assert.equal(registered.length, 2, "the checkout plus exactly one managed worktree");
 });
 
+test("a failed rollback keeps the interrupted attempt's record so the next send retries it", async (t) => {
+  const repos = await repositories(t);
+  const h = await harness(t, repos.repository);
+  const draftId = randomUUID();
+  const ownershipToken = randomUUID();
+  const mainCommit = await git(repos.repository, ["rev-parse", "main"]);
+  await fs.mkdir(h.worktreeRoot, { recursive: true });
+  const orphan = await h.service.createWorktree(
+    repos.repository,
+    h.worktreeRoot,
+    "aiden/orphan",
+    undefined,
+    {
+      startPoint: mainCommit,
+      ownershipToken,
+    },
+  );
+  const interrupted = {
+    key: draftId,
+    sourceWorkspaceId: h.source.id,
+    state: "pending" as const,
+    baseRef: "main",
+    fromOrigin: false,
+    requestedBranchName: "aiden/orphan",
+    branch: "aiden/orphan",
+    workspaceId: "workspace-never-saved",
+    ownershipToken,
+    baseCommit: mainCommit,
+    startPoint: "main",
+    baseSource: "local" as const,
+    updatedAt: Date.now(),
+  };
+  await h.fileLedger().put(interrupted);
+  // Fault-inject an operational failure inside Git's own rollback so it goes
+  // through the production preserved-vs-retryable classification.
+  const gitService = h.service as unknown as {
+    quarantineAndRemoveManagedWorktree: (...args: unknown[]) => Promise<unknown>;
+  };
+  const removeWorktree = gitService.quarantineAndRemoveManagedWorktree;
+  let rollbackFails = true;
+  gitService.quarantineAndRemoveManagedWorktree = async function (
+    this: unknown,
+    ...args: unknown[]
+  ) {
+    if (rollbackFails) throw new Error("git worktree remove is busy");
+    return removeWorktree.apply(this, args);
+  };
+  t.after(() => {
+    gitService.quarantineAndRemoveManagedWorktree = removeWorktree;
+  });
+  const coordinator = createFirstMessageWorktreeCoordinator({
+    ledger: h.fileLedger(),
+    createFromBase: (owner, id, request) => h.worktrees.createFromBase(owner, id, request),
+    discardInterruptedWorktree: (owner, id, attempt) =>
+      h.worktrees.discardInterruptedWorktree(owner, id, attempt),
+    getWorkspace: async (id) => h.workspaces.get(id),
+  });
+  const request = {
+    sourceWorkspaceId: h.source.id,
+    idempotencyKey: draftId,
+    baseRef: "main",
+    fromOrigin: false,
+    branchName: "aiden/orphan",
+  };
+
+  await assert.rejects(coordinator.ensure(request, "Again", h.owner), /roll back/u);
+  assert.deepEqual(
+    await h.fileLedger().get(draftId),
+    interrupted,
+    "the record still names the token to roll back",
+  );
+  await fs.access(orphan.path);
+
+  rollbackFails = false;
+  const created = await coordinator.ensure(request, "Again", h.owner);
+  assert.equal(created.branch, "aiden/orphan");
+  assert.equal(created.reused, false);
+  await assert.rejects(fs.access(orphan.path), { code: "ENOENT" });
+  assert.equal((await h.fileLedger().get(draftId))?.state, "ready");
+  const registered = (await git(repos.repository, ["worktree", "list", "--porcelain"]))
+    .split("\n")
+    .filter((line) => line.startsWith("worktree "));
+  assert.equal(registered.length, 2, "the checkout plus exactly one managed worktree");
+});
+
+test("an interrupted worktree Git preserves does not block the draft: the send creates a fresh one", async (t) => {
+  const repos = await repositories(t);
+  const h = await harness(t, repos.repository);
+  const draftId = randomUUID();
+  const ownershipToken = randomUUID();
+  const mainCommit = await git(repos.repository, ["rev-parse", "main"]);
+  await fs.mkdir(h.worktreeRoot, { recursive: true });
+  const orphan = await h.service.createWorktree(
+    repos.repository,
+    h.worktreeRoot,
+    "aiden/orphan",
+    undefined,
+    {
+      startPoint: mainCommit,
+      ownershipToken,
+    },
+  );
+  // Work landed in the orphan after creation, so Git keeps it on every rollback.
+  await fs.writeFile(path.join(orphan.path, "notes.txt"), "keep me\n");
+  await h.fileLedger().put({
+    key: draftId,
+    sourceWorkspaceId: h.source.id,
+    state: "pending",
+    baseRef: "main",
+    fromOrigin: false,
+    branch: "aiden/orphan",
+    workspaceId: "workspace-never-saved",
+    ownershipToken,
+    baseCommit: mainCommit,
+    startPoint: "main",
+    baseSource: "local",
+    updatedAt: Date.now(),
+  });
+
+  const result = await h.commitInWorktree(
+    parseChatFirstMessage(firstMessage("Again", { baseRef: "main", fromOrigin: false }, draftId)),
+    h.owner,
+  );
+
+  assert.ok(result.ok, JSON.stringify(result));
+  assert.notEqual(result.worktree.branch, "aiden/orphan");
+  assert.equal(
+    await fs.readFile(path.join(orphan.path, "notes.txt"), "utf8"),
+    "keep me\n",
+    "the preserved work is untouched",
+  );
+  const record = await h.fileLedger().get(draftId);
+  assert.equal(record?.state, "ready");
+  assert.equal(record?.branch, result.worktree.branch);
+});
+
 test("a removed worktree does not block the draft: the retry creates a fresh one", async (t) => {
   const repos = await repositories(t);
   const h = await harness(t, repos.repository);

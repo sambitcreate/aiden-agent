@@ -1,14 +1,12 @@
 /** Electron host composition. Construction is offline and never opens a Bot/model. */
 import { app, ipcMain, logger } from "../../platform.js";
-import { createBotPeerService } from "./service.js";
+import { createBotPeerService, createBotPeerWakeScheduler } from "./service.js";
 import type { BotPeerHostIdentity } from "./service.js";
 import { botExecutionScope } from "../bot-runtime/bot-execution.js";
 import { botSessionDeletionPending } from "../bot-runtime/bot-session-service.js";
 import { inspectBotPeerSource } from "./authority.js";
 import { resolveBotPeerSource } from "./source.js";
 import type { BotToolCall } from "../bot-runtime/tool-adapter.js";
-let active = false,
-  timer: ReturnType<typeof setTimeout> | undefined;
 async function identity(botId: string): Promise<BotPeerHostIdentity | undefined> {
   const { initializeBotApplicationService } = await import("../bot-application-service-main.js");
   await initializeBotApplicationService();
@@ -188,7 +186,7 @@ export const botPeerHost = createBotPeerService({
       ...(input.quiet ? { quiet: true } : {}),
     });
   },
-  available: () => active,
+  available: () => scheduler.active,
   changed: (botIds) => {
     for (const botId of botIds) {
       ipcMain.broadcast("bots:peers:changed", { botId });
@@ -198,33 +196,18 @@ export const botPeerHost = createBotPeerService({
     wakeBotPeers();
   },
 });
+const scheduler = createBotPeerWakeScheduler({
+  run: () => botPeerHost.reconcile(),
+  onError: (error) => logger.warn("bots", "Bot messaging reconciliation failed.", error),
+});
 export function wakeBotPeers(): void {
-  if (!active || timer) return;
-  timer = setTimeout(() => {
-    timer = undefined;
-    void botPeerHost
-      .reconcile()
-      .catch((error) => logger.warn("bots", "Bot messaging reconciliation failed.", error))
-      .finally(() => {
-        if (active) {
-          timer = setTimeout(() => {
-            timer = undefined;
-            wakeBotPeers();
-          }, 2000);
-          timer.unref?.();
-        }
-      });
-  }, 0);
-  timer.unref?.();
+  scheduler.wake();
 }
 export function startBotPeers(): void {
-  active = true;
-  wakeBotPeers();
+  scheduler.start();
 }
 export function stopBotPeers(): void {
-  active = false;
-  if (timer) clearTimeout(timer);
-  timer = undefined;
+  scheduler.stop();
 }
 export async function observeBotPeerReply(
   botId: string,

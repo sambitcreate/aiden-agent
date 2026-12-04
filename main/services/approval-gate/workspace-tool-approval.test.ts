@@ -597,3 +597,46 @@ test("rules page: a workspace click or typing is on the site its tab shows, unle
     assert.equal(decision.outcome === "block" && decision.reason, "rule", mode);
   }
 });
+
+test("remembered workspace approvals fail closed without a verified folder incarnation", () => {
+  const identity = {
+    lexical: "/workspace",
+    canonical: "/workspace",
+    device: "1",
+    inode: "2",
+    birthtime: "3",
+  };
+  const unbound = workspaceToolApproval({
+    toolName: "run_command",
+    args: { command: "npm test" },
+    permission: "ask",
+    workspaceId: "w1",
+  });
+  assert.equal(unbound.readsRemembered, undefined);
+  assert.deepEqual(unbound.decision, { outcome: "ask", macGrant: "shell" });
+  assert.equal("ruleTarget" in unbound.decision, false);
+
+  const unboundHookAllow = workspaceToolApproval({
+    toolName: "run_command",
+    args: { command: "npm test" },
+    permission: "ask",
+    workspaceId: "w1",
+    hook: "allow",
+  });
+  assert.deepEqual(unboundHookAllow.decision, { outcome: "ask", macGrant: "shell" });
+  assert.equal("ruleTarget" in unboundHookAllow.decision, false);
+
+  const bound = workspaceToolApproval({
+    toolName: "run_command",
+    args: { command: "npm test" },
+    permission: "ask",
+    workspaceId: "w1",
+    workspaceIdentity: identity,
+  });
+  assert.deepEqual(bound.readsRemembered, {
+    toolName: "run_command",
+    pattern: "npm test",
+    workspaceId: "w1",
+    workspaceIdentity: identity,
+  });
+});

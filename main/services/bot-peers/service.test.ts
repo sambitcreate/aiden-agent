@@ -10,7 +10,11 @@ import {
   createBotCapabilityStateCheckpoint,
   type BotCapabilityBootstrapMarkerState,
 } from "../bot-capability-state-checkpoint.js";
-import { createBotPeerService, type BotPeerHostIdentity } from "./service.js";
+import {
+  createBotPeerService,
+  createBotPeerWakeScheduler,
+  type BotPeerHostIdentity,
+} from "./service.js";
 async function fixture(t: test.TestContext) {
   const root = await mkdtemp(path.join(os.tmpdir(), "aiden-peer-service-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -327,4 +331,125 @@ test("all 256 Bot profiles remain readable and profile capacity refuses describe
   assert.equal(edit.ok, true);
   assert.equal((await f.service.settings("A")).routingDescription, "Edited at capacity");
   assert.equal(f.unavailableCalls, 0);
+});
+test("peer wake scheduler runs explicit wakes at once, keeps the busy cadence for owed work and parks on a slow sweep when idle", async () => {
+  let clock = 0,
+    next = 0,
+    runs: number[] = [],
+    idle = false;
+  const pending = new Map<number, { at: number; callback: () => void }>();
+  const timers = {
+    set: (callback: () => void, ms: number) => {
+      const id = ++next;
+      pending.set(id, { at: clock + ms, callback });
+      return id;
+    },
+    clear: (id: unknown) => {
+      pending.delete(id as number);
+    },
+  };
+  const flush = async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
+  const advance = async (ms: number) => {
+    const end = clock + ms;
+    for (;;) {
+      const due = [...pending]
+        .filter(([, row]) => row.at <= end)
+        .sort((a, b) => a[1].at - b[1].at)[0];
+      if (!due) break;
+      pending.delete(due[0]);
+      clock = due[1].at;
+      due[1].callback();
+      await flush();
+    }
+    clock = end;
+  };
+  const scheduler = createBotPeerWakeScheduler({
+    run: async () => {
+      runs.push(clock);
+      return idle;
+    },
+    busyMs: 2_000,
+    idleMs: 60_000,
+    timers,
+  });
+  scheduler.start();
+  await advance(0);
+  assert.deepEqual(runs, [0]);
+  await advance(4_000);
+  assert.deepEqual(runs, [0, 2_000, 4_000], "owed work re-checks every 2 s");
+  idle = true;
+  await advance(2_000);
+  runs = [];
+  await advance(59_000);
+  assert.deepEqual(runs, [], "a settled state does not poll on the busy cadence");
+  scheduler.wake();
+  await advance(0);
+  assert.deepEqual(runs, [65_000], "an explicit wake is not delayed by the parked sweep");
+  runs = [];
+  await advance(60_000);
+  assert.deepEqual(runs, [125_000], "the slow safety sweep still recovers a lost wake");
+  scheduler.stop();
+  runs = [];
+  scheduler.wake();
+  await advance(600_000);
+  assert.deepEqual(runs, []);
+  assert.equal(pending.size, 0);
+});
+test("peer wake scheduler coalesces a wake during a round into one immediate rerun and survives failed rounds", async () => {
+  let release: (() => void) | undefined,
+    calls = 0,
+    fail: "no" | "async" | "sync" = "no";
+  const errors: unknown[] = [],
+    due: Array<() => void> = [];
+  const flush = async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
+  const scheduler = createBotPeerWakeScheduler({
+    run: () => {
+      calls++;
+      if (fail === "sync") throw new Error("broken");
+      if (fail === "async") return Promise.reject(new Error("offline"));
+      return new Promise<boolean>((resolve) => {
+        release = () => resolve(true);
+      });
+    },
+    onError: (error) => errors.push(error),
+    timers: {
+      set: (callback, ms) => {
+        if (ms === 0) due.push(callback);
+        return due.length;
+      },
+      clear() {},
+    },
+  });
+  scheduler.start();
+  due.shift()!();
+  await flush();
+  assert.equal(calls, 1);
+  scheduler.wake();
+  scheduler.wake();
+  assert.equal(due.length, 0, "a wake during a round never starts an overlapping round");
+  fail = "async";
+  release!();
+  await flush();
+  assert.equal(due.length, 1);
+  due.shift()!();
+  await flush();
+  assert.equal(calls, 2);
+  assert.equal(errors.length, 1);
+  fail = "sync";
+  scheduler.wake();
+  due.shift()!();
+  await flush();
+  assert.equal(calls, 3);
+  assert.equal(errors.length, 2);
+  fail = "no";
+  scheduler.wake();
+  assert.equal(due.length, 1, "a synchronous throw does not leave the scheduler stuck in a round");
+  due.shift()!();
+  await flush();
+  assert.equal(calls, 4);
+  scheduler.stop();
 });

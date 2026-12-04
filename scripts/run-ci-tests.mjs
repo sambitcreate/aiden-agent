@@ -202,7 +202,7 @@ export function buildPlan(registry, options) {
     if (!lanesByName.has(name)) throw new Error(`Unknown CI unit lane: ${name}`);
   }
 
-  const selection = options.selection ?? readTestSelection();
+  const selection = options.selection;
   const selectedLanes = laneNames.map((name) => {
     const lane = lanesByName.get(name);
     return { ...lane, files: applyUnitSelection(lane.files ?? [], selection) };
@@ -477,7 +477,7 @@ export async function main(argumentsList = process.argv.slice(2)) {
   }
   const registry = readRegistry();
   const validation = validateRegistry({ registry });
-  const plan = buildPlan(registry, options);
+  const plan = buildPlan(registry, { ...options, selection: readTestSelection() });
   if (options.list || options.dryRun) printPlan(plan, options, validation);
   if (options.list && !options.dryRun) return;
   await executePlan(plan, options);

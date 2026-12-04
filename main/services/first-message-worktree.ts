@@ -192,7 +192,10 @@ export interface FirstMessageWorktreeDependencies {
     sourceWorkspaceId: string,
     request: WorktreeFromBaseRequest,
   ): Promise<WorktreeFromBaseResult>;
-  /** Roll back an unsaved registration left by an interrupted attempt. */
+  /**
+   * Roll back an unsaved registration left by an interrupted attempt.
+   * Resolves `"preserved"` when Git deliberately kept it; a rejection is retryable.
+   */
   discardInterruptedWorktree(
     owner: WorkspaceOperationDocumentOwner,
     sourceWorkspaceId: string,
@@ -288,17 +291,41 @@ export function createFirstMessageWorktreeCoordinator(
       if (existing.state !== "ready") {
         // An attempt that never saved its workspace may have left its Git
         // registration behind. Only one carrying its token is touched.
-        try {
-          await dependencies.discardInterruptedWorktree(
-            owner,
-            existing.sourceWorkspaceId,
-            existing,
-          );
-        } catch (error) {
+        if (!(await dependencies.getWorkspace(existing.sourceWorkspaceId))) {
+          // No workspace to roll back in: nothing a retry could change.
           dependencies.logError?.(
-            "Could not roll back an interrupted first-message worktree.",
-            error,
+            "Skipped rolling back an interrupted first-message worktree: its source workspace was removed.",
+            new Error(`Branch ${existing.branch} was left in place.`),
           );
+        } else {
+          let outcome: unknown;
+          try {
+            outcome = await dependencies.discardInterruptedWorktree(
+              owner,
+              existing.sourceWorkspaceId,
+              existing,
+            );
+          } catch (error) {
+            dependencies.logError?.(
+              "Could not roll back an interrupted first-message worktree.",
+              error,
+            );
+            // The record is the only handle on that registration's token. Keep
+            // it so the next send retries the rollback instead of orphaning it.
+            throw new FirstMessageWorktreeError(
+              "Could not roll back this draft's interrupted worktree. Try sending again.",
+              "preparing",
+              error,
+            );
+          }
+          if (outcome === "preserved") {
+            // Git kept a changed or partially provisioned checkout on purpose.
+            // Retrying cannot remove it, so leave it and start a fresh attempt.
+            dependencies.logError?.(
+              "Left an interrupted first-message worktree in place because it changed after creation.",
+              new Error(`Branch ${existing.branch} was preserved.`),
+            );
+          }
         }
       }
       // A ready worktree whose workspace was removed, or an attempt that

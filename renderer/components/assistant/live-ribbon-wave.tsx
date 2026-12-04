@@ -186,18 +186,11 @@ export function LiveRibbonWave({
     canvas.height = Math.round(height * scale);
     context.setTransform(scale, 0, 0, scale, 0, 0);
     let palette = ribbonPalette(canvas, colors);
-    // A theme or accent change swaps the CSS tokens without changing props.
-    const onAppearance = () => {
-      palette = ribbonPalette(canvas, colors);
-      if (prefersReducedMotion()) still();
-    };
-    window.addEventListener(APPEARANCE_CHANGE_EVENT, onAppearance);
     const dim = motion === "thinking" || motion === "waiting";
     const still = () =>
       // One complete still pose; only the words around it change.
       drawRibbon(context, width, height, liveRibbonAmplitude(motion, 0.4), 0, palette, dim);
     let frame = 0;
-    let recheck: ReturnType<typeof setTimeout> | null = null;
     let smoothed = 0;
     const started = performance.now();
     // Thinking drifts slowly; voices move at full pace.
@@ -207,23 +200,13 @@ export function LiveRibbonWave({
         window.cancelAnimationFrame(frame);
         frame = 0;
       }
-      if (recheck) {
-        clearTimeout(recheck);
-        recheck = null;
-      }
     };
     const draw = (now: number) => {
       frame = 0;
       if (document.visibilityState === "hidden") return;
       if (prefersReducedMotion()) {
+        // Stay still until Reduce Motion changes; onMotionPreference resumes.
         still();
-        // Reduce Motion can be switched off mid-session; look again later.
-        recheck = setTimeout(() => {
-          recheck = null;
-          if (document.visibilityState !== "hidden") {
-            frame = window.requestAnimationFrame(draw);
-          }
-        }, 1_000);
         return;
       }
       const target = levelRef.current();
@@ -239,23 +222,46 @@ export function LiveRibbonWave({
       );
       frame = window.requestAnimationFrame(draw);
     };
+    const resume = () => {
+      if (!frame && document.visibilityState !== "hidden") {
+        frame = window.requestAnimationFrame(draw);
+      }
+    };
+    // Reduce Motion can be switched on or off mid-session, by Aiden's setting
+    // (announced with the appearance) or by the system before Aiden applies one.
+    const onMotionPreference = () => {
+      if (prefersReducedMotion()) {
+        stopScheduled();
+        still();
+      } else {
+        resume();
+      }
+    };
+    // A theme or accent change swaps the CSS tokens without changing props.
+    const onAppearance = () => {
+      palette = ribbonPalette(canvas, colors);
+      onMotionPreference();
+    };
+    window.addEventListener(APPEARANCE_CHANGE_EVENT, onAppearance);
+    const systemReducedMotion =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+    systemReducedMotion?.addEventListener?.("change", onMotionPreference);
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
         stopScheduled();
         return;
       }
-      if (!frame && !recheck) {
-        frame = window.requestAnimationFrame(draw);
-      }
+      resume();
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     if (prefersReducedMotion()) still();
-    if (document.visibilityState !== "hidden") {
-      frame = window.requestAnimationFrame(draw);
-    }
+    else resume();
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener(APPEARANCE_CHANGE_EVENT, onAppearance);
+      systemReducedMotion?.removeEventListener?.("change", onMotionPreference);
       stopScheduled();
     };
   }, [colors, height, motion, width]);

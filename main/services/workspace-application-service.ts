@@ -73,6 +73,8 @@ export interface WorkspaceApplicationDependencies {
   workspaceArtifacts?: { removeWorkspace(workspaceId: string): Promise<void> };
   /** Drops the workspace's own rules on the rules page once its record is gone. */
   approvalRules?: { forgetWorkspace(workspaceId: string): Promise<void> };
+  /** Drops remembered workspace tool approvals bound to the workspace's folder incarnation. */
+  toolApprovalRules?: { forgetWorkspace(workspaceId: string): Promise<number | void> };
   /** Ends aiden-design grants that serve the removed workspace's folder. */
   designGrants?: { revokeRoot(workspaceRoot: string): void };
   workspaceMutationGate: Pick<typeof workspaceMutationGate, "begin">;
@@ -658,6 +660,13 @@ export function createWorkspaceApplicationService(deps: WorkspaceApplicationDepe
           await memoryMove?.finish(saved !== undefined);
         }
         deps.designGrants?.revokeRoot(previousFolderPath);
+        await deps.toolApprovalRules?.forgetWorkspace(id).catch((error: unknown) => {
+          deps.logError(
+            "workspace",
+            "Could not clear remembered tool approval rules after changing a workspace folder.",
+            error,
+          );
+        });
         deps.onChanged?.();
         await deps.afterFolderChanged?.(saved, previousFolderPath).catch((error: unknown) => {
           deps.logError(
@@ -741,6 +750,13 @@ export function createWorkspaceApplicationService(deps: WorkspaceApplicationDepe
             });
             await deps.approvalRules?.forgetWorkspace(id).catch((error: unknown) => {
               deps.logError("workspace", "Could not remove the workspace's approval rules.", error);
+            });
+            await deps.toolApprovalRules?.forgetWorkspace(id).catch((error: unknown) => {
+              deps.logError(
+                "workspace",
+                "Could not remove the workspace's remembered tool approval rules.",
+                error,
+              );
             });
             deps.onChanged?.();
             keepPaused();

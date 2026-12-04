@@ -221,6 +221,86 @@ test("queue capacity failures never consume another draft", () => {
   assert.equal(queue.getSnapshot().messages.length, 20);
 });
 
+const ATTACHMENT_BUDGET = 32 * 1024 * 1024;
+
+/** A queued image whose serialized queue, with `others`, is exactly `total` characters long. */
+function imageFilling(
+  id: string,
+  others: readonly QueuedChatMessage[],
+  total: number,
+): QueuedChatMessage {
+  const shell: QueuedChatMessage = {
+    id,
+    text: `image ${id}`,
+    attachments: [
+      { id: `${id}-a`, name: "photo.png", kind: "image", mimeType: "image/png", size: 1, data: "" },
+    ],
+  };
+  const padding = total - JSON.stringify([...others, shell]).length;
+  assert.ok(padding >= 0);
+  const filled = {
+    ...shell,
+    attachments: [{ ...shell.attachments[0]!, data: "A".repeat(padding) }],
+  };
+  assert.equal(JSON.stringify([...others, filled]).length, total);
+  return filled;
+}
+
+test("the attachment budget admits a queue at exactly 32 MB serialized and rejects one character more", () => {
+  const first = { ...message("text"), text: "keep me" };
+  const exact = new ChatMessageQueue();
+  exact.add(first);
+  exact.add(imageFilling("fits", [first], ATTACHMENT_BUDGET));
+  assert.equal(exact.getSnapshot().messages.length, 2);
+
+  const over = new ChatMessageQueue();
+  over.add(first);
+  assert.throws(
+    () => over.add(imageFilling("over", [first], ATTACHMENT_BUDGET + 1)),
+    /Send or remove attachments/u,
+  );
+  assert.deepEqual(
+    over.getSnapshot().messages.map((item) => item.id),
+    ["text"],
+  );
+});
+
+test("the attachment budget counts an edit's new size, not its old one, and frees space on removal and send", async () => {
+  const queue = new ChatMessageQueue();
+  const big = imageFilling("big", [], ATTACHMENT_BUDGET / 2);
+  queue.add(big);
+  const second = imageFilling("second", [big], ATTACHMENT_BUDGET);
+  queue.add(second);
+  assert.throws(() => queue.add(message("third")), /Send or remove attachments/u);
+
+  // Shrinking the first message's text by one character makes room for exactly that much.
+  queue.edit("big");
+  queue.update({ ...big, text: big.text.slice(1) });
+  assert.equal(queue.getSnapshot().editingId, undefined);
+  queue.edit("big");
+  assert.throws(
+    () => queue.update({ ...big, text: `${big.text}xx` }),
+    /Send or remove attachments/u,
+  );
+  queue.update({ ...big, text: big.text });
+  assert.equal(queue.getSnapshot().messages[0]!.text, big.text);
+
+  queue.remove("second");
+  queue.add(message("third"));
+  assert.deepEqual(
+    queue.getSnapshot().messages.map((item) => item.id),
+    ["big", "third"],
+  );
+
+  const input = delivery(queue);
+  await deliverQueuedMessage({ ...input, waitUntilIdle: async () => true });
+  queue.add(imageFilling("refill", [queue.getSnapshot().messages[0]!], ATTACHMENT_BUDGET));
+  assert.deepEqual(
+    queue.getSnapshot().messages.map((item) => item.id),
+    ["third", "refill"],
+  );
+});
+
 test("main persistence barrier and synchronous claim prevent early or duplicate sends", async () => {
   const queue = new ChatMessageQueue();
   queue.add(message("one"));

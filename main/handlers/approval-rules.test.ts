@@ -33,6 +33,13 @@ import {
 import { registerApprovalRuleHandlers } from "./approval-rules.js";
 
 const CAL = { kind: "connection", serverId: "calendar", tool: "create_event" } as const;
+const WORKSPACE_IDENTITY = {
+  lexical: "/workspace",
+  canonical: "/workspace",
+  device: "1",
+  inode: "2",
+  birthtime: "3",
+} as const;
 
 async function setup(t: TestContext, options: { fileBook?: true } = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "approval-rules-ipc-"));
@@ -197,7 +204,12 @@ test("list shows every legacy grant in place, scoped to its owner, with the page
   await f.legacy.grant(
     "always",
     "chat-1",
-    { toolName: "run_command", pattern: "npm test", workspaceId: "w-ask" },
+    {
+      toolName: "run_command",
+      pattern: "npm test",
+      workspaceId: "w-ask",
+      workspaceIdentity: WORKSPACE_IDENTITY,
+    },
     "Site",
   );
   await f.legacy.grantBot("bot:ada", CAL, "Calendar · Create event", "ada-decision");
@@ -283,7 +295,12 @@ test("Remove reaches each grant's own store, and Ask drops an allowance without 
   await f.legacy.grant(
     "always",
     "chat-1",
-    { toolName: "edit_file", pattern: "src/a.ts", workspaceId: "w-ask" },
+    {
+      toolName: "edit_file",
+      pattern: "src/a.ts",
+      workspaceId: "w-ask",
+      workspaceIdentity: WORKSPACE_IDENTITY,
+    },
     "Site",
   );
   await f.legacy.grantBot("bot:ada", CAL, "Calendar · Create event", "ada-decision");

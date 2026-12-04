@@ -100,6 +100,18 @@ export class GitServiceError extends Error {
   }
 }
 
+/**
+ * Rollback deliberately kept a partially created worktree because it changed
+ * (files, HEAD, ownership or checkout identity) or has no ownership identity.
+ * Retrying cannot remove it. Operational failures use a plain `GitServiceError`.
+ */
+export class GitPreservedWorktreeError extends GitServiceError {
+  constructor(code: GitErrorCode, message: string, cause?: unknown) {
+    super(code, message, cause);
+    this.name = "GitPreservedWorktreeError";
+  }
+}
+
 /** Waits for a queued mutation, but lets a cancelled read leave the queue at once. */
 function waitUnlessAborted(pending: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
   if (!signal) return pending;
@@ -4951,10 +4963,11 @@ export class GitService {
             worktreeInode: checkout.ino,
           },
         );
+        if (rollbackError instanceof GitPreservedWorktreeError) throw rollbackError;
         if (rollbackError) {
           throw new GitServiceError(
             "command_failed",
-            "An interrupted worktree from an earlier attempt could not be rolled back and was preserved.",
+            "An interrupted worktree from an earlier attempt could not be rolled back.",
             rollbackError,
           );
         }
@@ -6952,7 +6965,7 @@ export class GitService {
       return undefined;
     }
     if (!identity) {
-      return new GitServiceError(
+      return new GitPreservedWorktreeError(
         "command_failed",
         "The partially created worktree has no stable ownership identity and was preserved.",
       );
@@ -6976,13 +6989,13 @@ export class GitService {
       registration.branch !== branch ||
       path.resolve(registration.path) !== path.resolve(worktreePath)
     ) {
-      return new GitServiceError(
+      return new GitPreservedWorktreeError(
         "command_failed",
         "The partially created worktree changed ownership before rollback.",
       );
     }
     if (registration.head !== createdFromHead) {
-      return new GitServiceError(
+      return new GitPreservedWorktreeError(
         "command_failed",
         "The partially created worktree changed identity before rollback.",
       );
@@ -6996,7 +7009,7 @@ export class GitService {
         identity.worktreeInode,
       ))
     ) {
-      return new GitServiceError(
+      return new GitPreservedWorktreeError(
         "command_failed",
         "The partially created worktree checkout identity could not be verified.",
       );
@@ -7026,7 +7039,7 @@ export class GitService {
           expanded.some((entry) => !rollbackPolicy.allowedIgnored.has(entry));
       }
       if (status.uncommitted > 0 || unknownIgnored) {
-        return new GitServiceError(
+        return new GitPreservedWorktreeError(
           "dirty_worktree",
           "The partially created worktree contains uncommitted, untracked, or ignored files and was preserved for inspection.",
         );
@@ -7039,7 +7052,7 @@ export class GitService {
           identity.worktreeInode,
         ))
       ) {
-        return new GitServiceError(
+        return new GitPreservedWorktreeError(
           "command_failed",
           "The partially created worktree changed identity at the rollback boundary.",
         );

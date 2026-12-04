@@ -1155,3 +1155,21 @@ for (const retire of [false, true])
       );
     }
   });
+test("reconcile reports outstanding peer work until the authentic final settles, so the host can park when idle", async (t) => {
+  const f = await fixture(t),
+    pair = await f.approve("A", "B");
+  assert.equal(await f.current.reconcile(), true, "approved pairs with no exchanges owe nothing");
+  await f.current.accept(f.source().token, {
+    peerId: pair,
+    kind: "request",
+    title: "Check",
+    text: "Verify the release",
+  });
+  assert.equal(await f.current.reconcile(), false, "an unanswered request keeps the busy cadence");
+  await f.reply("B", f.sent[0]!.slice(2), "Verified with evidence");
+  assert.equal(await f.current.reconcile(), false, "the return and final are still owed");
+  await f.reply("A", f.sent[1]!.slice(2), "The release is verified.");
+  await f.current.reconcile();
+  assert.equal(await f.current.reconcile(), true);
+  assert.equal(f.finals.length, 1);
+});

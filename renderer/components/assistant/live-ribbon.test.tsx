@@ -850,6 +850,102 @@ test("LiveRibbonWave stops scheduling requestAnimationFrame while the document i
   }
 });
 
+test("LiveRibbonWave holds still without polling under Reduce Motion and resumes when it is switched off", async () => {
+  const { LiveRibbonWave } = await import("./live-ribbon-wave");
+  const { APPEARANCE_CHANGE_EVENT } = await import("../../lib/appearance-runtime");
+  const gradient = { addColorStop: () => {} };
+  const context = new Proxy({} as Record<string, unknown>, {
+    get: (target, key) =>
+      key in target
+        ? target[key as string]
+        : key === "createLinearGradient"
+          ? () => gradient
+          : () => undefined,
+    set: (target, key, value) => ((target[key as string] = value), true),
+  });
+  const canvasPrototype = Object.getPrototypeOf(
+    document.createElement("canvas"),
+  ) as HTMLCanvasElement;
+  const originalGetContext = canvasPrototype.getContext;
+  const originalRaf = window.requestAnimationFrame;
+  const originalCancel = window.cancelAnimationFrame;
+  const originalMatchMedia = window.matchMedia;
+  const originalSetTimeout = globalThis.setTimeout;
+  let nextId = 1;
+  const queued = new Map<number, FrameRequestCallback>();
+  let timersWhileMounted = 0;
+  const changeListeners = new Set<() => void>();
+  const systemQuery = {
+    matches: true,
+    media: "(prefers-reduced-motion: reduce)",
+    addEventListener: (_type: string, listener: () => void) => changeListeners.add(listener),
+    removeEventListener: (_type: string, listener: () => void) => changeListeners.delete(listener),
+  };
+
+  canvasPrototype.getContext = (() => context) as unknown as typeof originalGetContext;
+  window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    const id = nextId++;
+    queued.set(id, cb);
+    return id;
+  }) as typeof window.requestAnimationFrame;
+  window.cancelAnimationFrame = ((id: number) => {
+    queued.delete(id);
+  }) as typeof window.cancelAnimationFrame;
+  window.matchMedia = ((query: string) =>
+    query === systemQuery.media
+      ? systemQuery
+      : originalMatchMedia.call(window, query)) as unknown as typeof window.matchMedia;
+  const root = document.documentElement;
+  delete root.dataset.reduceMotion;
+  try {
+    const view = render(
+      <LiveRibbonWave
+        motion="speaking"
+        level={() => 0.5}
+        colors="accent"
+        width={160}
+        height={40}
+      />,
+    );
+    globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+      timersWhileMounted += 1;
+      return originalSetTimeout(...args);
+    }) as typeof setTimeout;
+    assert.equal(queued.size, 0, "the system's Reduce Motion leaves one still pose and no frame");
+
+    // The system preference turns off before Aiden has applied an appearance.
+    systemQuery.matches = false;
+    act(() => {
+      for (const listener of changeListeners) listener();
+    });
+    assert.equal(queued.size, 1, "animation resumes on the system change");
+
+    // Aiden's own setting turns Reduce Motion on: the pending frame is dropped.
+    root.dataset.reduceMotion = "true";
+    act(() => {
+      window.dispatchEvent(new CustomEvent(APPEARANCE_CHANGE_EVENT));
+    });
+    assert.equal(queued.size, 0, "Reduce Motion stops the animation");
+
+    root.dataset.reduceMotion = "false";
+    act(() => {
+      window.dispatchEvent(new CustomEvent(APPEARANCE_CHANGE_EVENT));
+    });
+    assert.equal(queued.size, 1, "switching it off resumes");
+    assert.equal(timersWhileMounted, 0, "nothing polls for the preference");
+    view.unmount();
+    assert.equal(queued.size, 0);
+    assert.equal(changeListeners.size, 0, "unmounting stops listening");
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    canvasPrototype.getContext = originalGetContext;
+    window.requestAnimationFrame = originalRaf;
+    window.cancelAnimationFrame = originalCancel;
+    window.matchMedia = originalMatchMedia;
+    delete root.dataset.reduceMotion;
+  }
+});
+
 test("LiveRibbonWave caps backing DPR at 1.5 and avoids context.filter blur passes", async () => {
   const { LiveRibbonWave } = await import("./live-ribbon-wave");
   const gradient = { addColorStop: () => {} };

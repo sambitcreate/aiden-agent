@@ -182,24 +182,36 @@ export function BotBubbleHeads({
     };
   }, []);
 
+  // Whether any menu (the heads' own or one opened inside a mini chat) is open.
+  // Menus portal straight into <body>, so watching its children keeps this
+  // current without searching the document on every pointer move.
+  const menuOpen = React.useRef(false);
+  React.useEffect(() => {
+    const check = () => {
+      menuOpen.current = document.querySelector('[role="menu"]') !== null;
+    };
+    check();
+    if (typeof MutationObserver !== "function") return;
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { childList: true });
+    return () => observer.disconnect();
+  }, []);
+
   // Click-through: the host learns whenever the pointer is over one of the layer's surfaces.
   // While a menu is open the whole layer takes clicks, so a click beside the menu closes it.
   React.useEffect(() => {
-    const onMove = (event: MouseEvent) => {
+    const onMove = (event: PointerEvent) => {
       pointer.current = { x: event.clientX, y: event.clientY };
-      if (gesture.current?.moved || document.querySelector('[role="menu"]'))
-        return setInteractive(true);
+      if (gesture.current?.moved || menuOpen.current) return setInteractive(true);
       const target = event.target instanceof Element ? event.target : null;
       setInteractive(Boolean(target?.closest(BOT_BUBBLE_HIT_SELECTOR)));
     };
     const onLeave = () => {
       if (!gesture.current) setInteractive(false);
     };
-    document.addEventListener("mousemove", onMove, true);
     document.addEventListener("pointermove", onMove, true);
     document.documentElement.addEventListener("mouseleave", onLeave);
     return () => {
-      document.removeEventListener("mousemove", onMove, true);
       document.removeEventListener("pointermove", onMove, true);
       document.documentElement.removeEventListener("mouseleave", onLeave);
     };
@@ -428,7 +440,7 @@ export function BotBubbleHeads({
   React.useEffect(() => {
     const at = pointer.current;
     if (!at || gesture.current || typeof document.elementFromPoint !== "function") return;
-    if (document.querySelector('[role="menu"]')) return;
+    if (menuOpen.current) return;
     const under = document.elementFromPoint(at.x, at.y);
     setInteractive(Boolean(under?.closest(BOT_BUBBLE_HIT_SELECTOR)));
   }, [openBotId, leavingBotId, setInteractive]);

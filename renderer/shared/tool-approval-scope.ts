@@ -7,7 +7,9 @@
  *   (exact command or exact workspace-relative path) for the rest of this chat
  *   while the app stays open.
  * - `always`: persists that same narrow rule for the workspace until the user
- *   revokes it from Settings → Approvals.
+ *   revokes it from Settings → Approvals. Both remembered scopes also bind
+ *   the folder incarnation; replacing, recreating, or relocating the folder
+ *   requires fresh consent.
  * - `workspace`: a Mac card's "Allow in this workspace" under an approval
  *   mode: that part of the Mac (commands, file changes) in this workspace,
  *   removable in Workspace settings. Desktop only: Remote projections strip

@@ -361,14 +361,21 @@ export class ProviderRegistry {
   /** Restore durable dynamic catalogs before exposing any Pi snapshot. */
   async ensureBuiltinCatalogs(): Promise<void> {
     if (!this.catalogHydration) {
-      this.catalogHydration = refreshPiCatalogs({
+      // Concurrent callers share one attempt. A failure still resolves (the
+      // bundled catalogs stay usable) but is not remembered, so the next call
+      // retries. Provider failures arrive as a fulfilled result with `errors`.
+      const forget = () => {
+        if (this.catalogHydration === hydration) this.catalogHydration = null;
+      };
+      const hydration: Promise<void> = refreshPiCatalogs({
         models: this.models,
         credentials: this.credentials,
         providerModelsStore: this.providerModelsStore,
         allowNetwork: false,
-      })
-        .then(() => undefined)
-        .catch(() => undefined);
+      }).then((result) => {
+        if (result.aborted || result.errors.size > 0) forget();
+      }, forget);
+      this.catalogHydration = hydration;
     }
     await this.catalogHydration;
   }

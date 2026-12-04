@@ -43,6 +43,12 @@ export const workspaceApplicationService = createWorkspaceApplicationService({
       await approvalRules.forgetOwner({ kind: "workspace", workspaceId });
     },
   },
+  toolApprovalRules: {
+    forgetWorkspace: async (workspaceId) => {
+      const { toolApprovalRules } = await import("./tool-approval-rules-main.js");
+      await toolApprovalRules.forgetWorkspace(workspaceId);
+    },
+  },
   designGrants,
   followThrough: { closeForWorkspace: closeWorkspaceFollowThrough },
   workspaceMutationGate,

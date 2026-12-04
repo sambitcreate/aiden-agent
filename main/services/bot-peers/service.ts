@@ -335,6 +335,97 @@ function clippedResult(value: string): { text: string; truncated: boolean } {
   }
   return { text, truncated: false };
 }
+export interface BotPeerWakeSchedulerOptions {
+  /** One reconcile round; resolves true when no peer work is outstanding. */
+  run(): Promise<boolean>;
+  onError?(error: unknown): void;
+  busyMs?: number;
+  idleMs?: number;
+  timers?: { set(callback: () => void, ms: number): unknown; clear(handle: unknown): void };
+}
+/**
+ * Event-driven reconcile scheduling: an explicit wake runs at once, outstanding work re-checks on
+ * the short busy cadence, and a settled state parks on a slow safety sweep that a wake cancels.
+ */
+export function createBotPeerWakeScheduler(options: BotPeerWakeSchedulerOptions) {
+  const busyMs = options.busyMs ?? 2_000,
+    idleMs = options.idleMs ?? 60_000;
+  const timers = options.timers ?? {
+    set: (callback: () => void, ms: number) => {
+      const handle = setTimeout(callback, ms);
+      handle.unref?.();
+      return handle;
+    },
+    clear: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  };
+  let active = false,
+    running = false,
+    again = false,
+    urgent: unknown,
+    follow: unknown;
+  const cancel = () => {
+    if (urgent !== undefined) timers.clear(urgent);
+    if (follow !== undefined) timers.clear(follow);
+    urgent = follow = undefined;
+  };
+  function round(): void {
+    urgent = undefined;
+    running = true;
+    again = false;
+    void Promise.resolve()
+      .then(options.run)
+      .then(
+        (idle) => idle,
+        (error) => {
+          options.onError?.(error);
+          return false;
+        },
+      )
+      .then((idle) => {
+        running = false;
+        if (!active) return;
+        if (again) {
+          wake();
+          return;
+        }
+        follow = timers.set(
+          () => {
+            follow = undefined;
+            wake();
+          },
+          idle ? idleMs : busyMs,
+        );
+      });
+  }
+  function wake(): void {
+    if (!active) return;
+    if (running) {
+      again = true;
+      return;
+    }
+    if (urgent !== undefined) return;
+    if (follow !== undefined) {
+      timers.clear(follow);
+      follow = undefined;
+    }
+    urgent = timers.set(round, 0);
+  }
+  return {
+    wake,
+    start(): void {
+      active = true;
+      wake();
+    },
+    stop(): void {
+      active = false;
+      again = false;
+      cancel();
+    },
+    get active() {
+      return active;
+    },
+  };
+}
 export function createBotPeerService(options: BotPeerServiceOptions) {
   const serial = createKeyedSerial(),
     loaded = new WeakMap<State, string | null>(),
@@ -2117,10 +2208,28 @@ export function createBotPeerService(options: BotPeerServiceOptions) {
     });
     notify([root.source.botId]);
   }
-  let pumping: Promise<void> | undefined;
-  async function reconcile(): Promise<void> {
+  let pumping: Promise<boolean> | undefined;
+  /** True when nothing is owed: no live lease and every exchange and root already settled. */
+  function settled(state: State): boolean {
+    if ([...leases.values()].some((group) => group.size > 0)) return false;
+    return (
+      state.roots.every((root) => !root.final || root.final.submitted) &&
+      state.exchanges.every((row) => {
+        const root = state.roots.find((root) => root.id === row.rootId);
+        return (
+          !!root?.final?.submitted &&
+          !pendingStop(row) &&
+          (row.kind === "fyi" ||
+            row.kind === "status" ||
+            (!!row.result && row.returning.state === "delivered"))
+        );
+      })
+    );
+  }
+  /** Runs the delivery pump. Resolves true when the state has no outstanding peer work afterwards. */
+  async function reconcile(): Promise<boolean> {
     if (pumping) return pumping;
-    if (!options.available()) return;
+    if (!options.available()) return true;
     pumping = (async () => {
       for (let round = 0; round < 4 && options.available(); round++) {
         const before = await load();
@@ -2219,6 +2328,7 @@ export function createBotPeerService(options: BotPeerServiceOptions) {
         }
         if ((await load()).revision === before.revision) break;
       }
+      return settled(await load());
     })().finally(() => {
       pumping = undefined;
     });
