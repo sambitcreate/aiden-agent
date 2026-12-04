@@ -518,6 +518,46 @@ test("managed worktree add bypasses .githooks via core.hooksPath=/dev/null and l
   assert.equal(runGit(linkedWorktree, ["status", "--porcelain", "--ignored"]).stdout.trim(), "");
 });
 
+test("pre-push from a linked worktree runs verify:static without the hook's GIT_DIR, so scratch git init cannot make the shared repo bare", (t) => {
+  const workspace = createTempWorkspace(t);
+  const remoteDir = path.join(workspace, "remote.git");
+  const repoDir = path.join(workspace, "main-checkout");
+  const linkedWorktree = path.join(workspace, "linked-worktree");
+  const scratchDir = path.join(workspace, "scratch");
+  const gitDirMarker = path.join(workspace, "verify-static-git-dir.txt");
+  mkdirSync(remoteDir, { recursive: true });
+  mkdirSync(repoDir, { recursive: true });
+  mkdirSync(scratchDir, { recursive: true });
+
+  assert.equal(runGit(remoteDir, ["init", "--bare"]).status, 0);
+  // Mirrors a test that initializes a throwaway repository with the inherited environment.
+  seedHookedRepo(repoDir, {
+    verifyStaticCommand: `node -e 'const fs = require("node:fs"); const { execFileSync } = require("node:child_process"); fs.writeFileSync(${JSON.stringify(gitDirMarker)}, process.env.GIT_DIR ?? "unset"); execFileSync("git", ["init", "--quiet"], { cwd: ${JSON.stringify(scratchDir)} });'`,
+  });
+  assert.equal(installGitHooks({ cwd: repoDir, env: sanitizedEnv() }).status, 0);
+  assert.equal(runGit(repoDir, ["remote", "add", "origin", remoteDir]).status, 0);
+  const worktreeAdd = runGit(
+    repoDir,
+    ["worktree", "add", linkedWorktree, "-b", "feature/scratch"],
+    {
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.hooksPath",
+      GIT_CONFIG_VALUE_0: "/dev/null",
+    },
+  );
+  assert.equal(worktreeAdd.status, 0, worktreeAdd.stderr);
+
+  const push = runGit(linkedWorktree, ["push", "-u", "origin", "feature/scratch"]);
+  assert.equal(push.status, 0, push.stderr);
+  assert.equal(readFileSync(gitDirMarker, "utf8"), "unset");
+  assert.equal(existsSync(path.join(scratchDir, ".git")), true);
+  assert.equal(runGit(repoDir, ["config", "--get", "core.bare"]).stdout.trim(), "false");
+  assert.equal(
+    runGit(linkedWorktree, ["rev-parse", "--is-inside-work-tree"]).stdout.trim(),
+    "true",
+  );
+});
+
 test("pre-commit validates staged policy, allowlist, and ESLint config against the Git index rather than unstaged working-tree edits", (t) => {
   const workspace = createTempWorkspace(t);
   const repoDir = path.join(workspace, "repo");

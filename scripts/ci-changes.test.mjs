@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import process from "node:process";
 import test from "node:test";
 
 import {
@@ -413,13 +414,26 @@ test("git-backed detection reads only NUL-safe output and fails open", () => {
   }
 });
 
+// Drop repository-scoped Git variables (hooks export GIT_DIR in linked worktrees)
+// so the scratch `git init` never targets the checkout running this suite.
+function scratchGitEnv() {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([key]) =>
+        !/^GIT_(?:DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|COMMON_DIR|PREFIX|QUARANTINE_PATH)$/u.test(
+          key,
+        ),
+    ),
+  );
+}
+
 function manifestPullRequest(base, head, extraFiles = {}) {
   const directory = mkdtempSync(join(tmpdir(), "ci-changes-manifest-"));
   const git = (...args) => {
     const result = spawnSync(
       "git",
       ["-c", "user.name=ci", "-c", "user.email=ci@example.invalid", ...args],
-      { cwd: directory, encoding: "utf8" },
+      { cwd: directory, encoding: "utf8", env: scratchGitEnv() },
     );
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
