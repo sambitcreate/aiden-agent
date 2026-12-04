@@ -788,7 +788,7 @@ test("a workspace whose folder went missing can point at another folder and keep
   });
   const refreshed: Array<{ id: string; folderPath?: string; previous: string }> = [];
   const revokedRoots: string[] = [];
-  const forgottenApps: string[] = [];
+  const forgottenApps: Array<{ workspaceId: string; folderPath?: string }> = [];
   const removedCanvases: string[] = [];
   Object.assign(application.deps, {
     folderMissing: async (current: Workspace) => current.folderPath === "/Users/me/old",
@@ -796,7 +796,8 @@ test("a workspace whose folder went missing can point at another folder and keep
     designGrants: { revokeRoot: (root: string) => revokedRoots.push(root) },
     designCanvas: {
       removeWorkspace: async (workspaceId: string) => void removedCanvases.push(workspaceId),
-      forgetWorkspaceApps: async (workspaceId: string) => void forgottenApps.push(workspaceId),
+      forgetWorkspaceApps: async (workspaceId: string, folderPath?: string) =>
+        void forgottenApps.push({ workspaceId, folderPath }),
     },
     afterFolderChanged: async (saved: Workspace, previous: string) => {
       refreshed.push({ id: saved.id, folderPath: saved.folderPath, previous });
@@ -826,7 +827,7 @@ test("a workspace whose folder went missing can point at another folder and keep
     "memory-finish saved=true",
   ]);
   assert.deepEqual(revokedRoots, ["/Users/me/old"]);
-  assert.deepEqual(forgottenApps, ["workspace-1"]);
+  assert.deepEqual(forgottenApps, [{ workspaceId: "workspace-1", folderPath: "/Users/me/old" }]);
   assert.deepEqual(removedCanvases, []);
   assert.deepEqual(refreshed, [{ id: "workspace-1", folderPath: "/Users/me/new", previous: "/Users/me/old" }]);
 

@@ -196,10 +196,11 @@ export const designCanvasWorkspaceCleanup = createDesignWorkspaceCleanup({
   store: designWorkspaceCanvasStore,
   views: designCanvasViews,
   apps: {
-    forgetWorkspace: async (workspaceId) => {
+    forgetWorkspace: async (workspaceId, folderPath) => {
       // 4b (S181): the workspace's save watches and its frames' errors go with it.
       designAppSaveWatcher.forgetWorkspace(workspaceId);
       designMdWatcher.forgetWorkspace(workspaceId);
+      if (folderPath) designFileWatcher.clearRoot(folderPath);
       designAppFrameErrors.forgetWorkspace(workspaceId);
       designComponentSnapshots.cancelWorkspace(workspaceId);
       await designAppServers.forgetWorkspace(workspaceId);

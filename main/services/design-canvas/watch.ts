@@ -103,6 +103,7 @@ type OwnWrite = {
 
 export class DesignFileWatcher {
   private readonly chats = new Map<string, ChatWatch>();
+  private readonly pendingRoots = new Map<string, string>();
   private readonly generations = new Map<string, number>();
   /** Per chat, the canvas's latest write to each of its pages. */
   private readonly ownWrites = new Map<string, Map<string, OwnWrite>>();
@@ -152,11 +153,13 @@ export class DesignFileWatcher {
   async set(chatId: string, root: string, relativePaths: readonly string[]): Promise<void> {
     const generation = (this.generations.get(chatId) ?? 0) + 1;
     this.generations.set(chatId, generation);
+    this.pendingRoots.set(chatId, root);
     const unique = [...new Set(relativePaths.filter(isDesignRelativePath))].slice(0, DESIGN_WATCH_LIMIT);
     this.forgetUnwatchedWrites(chatId, unique);
     const byFolder = await this.groupByRealFolder(root, unique);
     // A newer `set` (or a `clear`) ran while we checked the disk.
     if (this.generations.get(chatId) !== generation) return;
+    this.pendingRoots.delete(chatId);
     // Changes queued under the old set and not reported yet still count for
     // the pages that stay watched: a frame landing while Aiden edits another
     // page must not swallow that edit.
@@ -198,10 +201,25 @@ export class DesignFileWatcher {
 
   clear(chatId: string): void {
     this.generations.set(chatId, (this.generations.get(chatId) ?? 0) + 1);
+    this.pendingRoots.delete(chatId);
     this.ownWrites.delete(chatId);
     for (const timer of this.noteTimers.get(chatId) ?? []) clearTimeout(timer);
     this.noteTimers.delete(chatId);
     this.close(chatId);
+  }
+
+  /** Stops every chat's static-file watch rooted at `root` (including in-flight registrations). */
+  clearRoot(root: string): void {
+    const resolved = path.resolve(root);
+    const matches = (candidate: string) => candidate === root || path.resolve(candidate) === resolved;
+    const affected = new Set<string>();
+    for (const [chatId, watch] of this.chats) {
+      if (matches(watch.root)) affected.add(chatId);
+    }
+    for (const [chatId, pendingRoot] of this.pendingRoots) {
+      if (matches(pendingRoot)) affected.add(chatId);
+    }
+    for (const chatId of affected) this.clear(chatId);
   }
 
   /**

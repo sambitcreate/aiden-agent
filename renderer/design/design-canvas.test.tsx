@@ -2714,3 +2714,53 @@ test("unmounting a visible design canvas while captures are in flight discards f
     ),
   );
 });
+
+test("replacing a workspace folder refreshes mounted static frames' grant and re-registers their file watch", async () => {
+  measureCanvasAt1000x800();
+  const nextGrant = "c".repeat(52);
+  let activeGrant = GRANT;
+  const hero: DesignFrame = {
+    id: "f1",
+    kind: "file",
+    title: "Hero",
+    x: 0,
+    y: 0,
+    w: 640,
+    h: 436,
+    path: "design/hero.html",
+    designWidth: 1280,
+    pageId: "page-1",
+    createdBy: "aiden",
+  };
+  const { calls } = setup(canvasWith(hero), {
+    "designCanvas:grant": () => ({ grant: activeGrant }),
+  });
+
+  const region = await mount();
+  await waitFor(() => {
+    const iframe = region.querySelector("iframe");
+    assert.ok(iframe?.getAttribute("src")?.startsWith(`aiden-design://${GRANT}/design/hero.html`));
+  }, SAVE_WAIT);
+  const initialWatchCount = calls.filter((call) => call.channel === "designCanvas:watch").length;
+  const initialGrantCount = calls.filter((call) => call.channel === "designCanvas:grant").length;
+
+  // Unrelated workspace creation does not churn the mounted canvas's grant or watch.
+  act(() => emitBotTestNotification("workspaces:changed", { kind: "created", workspace: { id: "workspace-2" } }));
+  assert.equal(calls.filter((call) => call.channel === "designCanvas:grant").length, initialGrantCount);
+  assert.equal(calls.filter((call) => call.channel === "designCanvas:watch").length, initialWatchCount);
+
+  // Replacing the workspace folder revokes the old grant and broadcasts workspaces:changed.
+  activeGrant = nextGrant;
+  act(() => emitBotTestNotification("workspaces:changed", {}));
+
+  await waitFor(() => {
+    const iframe = region.querySelector("iframe");
+    assert.ok(
+      iframe?.getAttribute("src")?.startsWith(`aiden-design://${nextGrant}/design/hero.html`),
+      `expected frame to reload with fresh grant, got ${iframe?.getAttribute("src")}`,
+    );
+  }, SAVE_WAIT);
+  const watchCalls = calls.filter((call) => call.channel === "designCanvas:watch");
+  assert.equal(watchCalls.length, initialWatchCount + 1, "file watch re-registers for the new workspace root");
+  assert.deepEqual(watchCalls[watchCalls.length - 1]?.args, ["chat-1", ["design/hero.html"]]);
+});

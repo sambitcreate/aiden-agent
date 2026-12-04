@@ -46,13 +46,13 @@ export const workspaceApplicationService = createWorkspaceApplicationService({
   },
   designGrants,
   designCanvas: {
-    removeWorkspace: (workspaceId) =>
+    removeWorkspace: (workspaceId, folderPath) =>
       designCanvasLoader.run(({ designCanvasWorkspaceCleanup }) =>
-        designCanvasWorkspaceCleanup.removeWorkspace(workspaceId),
+        designCanvasWorkspaceCleanup.removeWorkspace(workspaceId, folderPath),
       ),
-    forgetWorkspaceApps: (workspaceId) =>
+    forgetWorkspaceApps: (workspaceId, folderPath) =>
       designCanvasLoader.run(({ designCanvasWorkspaceCleanup }) =>
-        designCanvasWorkspaceCleanup.forgetWorkspaceApps(workspaceId),
+        designCanvasWorkspaceCleanup.forgetWorkspaceApps(workspaceId, folderPath),
       ),
   },
   trackDesignOperation: (work) => designCanvasLoader.track(work),

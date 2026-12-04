@@ -11,6 +11,7 @@ import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import { prefersReducedMotion } from "../lib/appearance-runtime";
 import { noteDesignCanvasView } from "../lib/design-mode";
 import { browserApi } from "../lib/ipc";
+import { onNotification } from "../lib/ipc-bridge";
 import { designAppApi, designCanvasApi } from "../lib/ipc-design";
 import { designAppRootText } from "../shared/design-app";
 import { addPage, deletePage, duplicatePage, movePage, renamePage } from "../shared/design-canvas/pages";
@@ -374,19 +375,35 @@ function LoadedDesignCanvas({
     };
   }, []);
 
+  // Replacing a missing workspace folder revokes the old-root grant and watch;
+  // reacquire both for the new root and clear frames marked missing under the old one.
+  const [workspaceRefresh, setWorkspaceRefresh] = React.useState(0);
+  React.useEffect(
+    () =>
+      onNotification("workspaces:changed", (payload: unknown) => {
+        if (payload && typeof payload === "object" && (payload as { kind?: unknown }).kind === "created") {
+          return;
+        }
+        setMissing((current) => (current.size === 0 ? current : new Map()));
+        setWorkspaceRefresh((current) => current + 1);
+      }),
+    [],
+  );
+
   // The chat's grant: frames load their pages and images through it.
   React.useEffect(() => {
     let cancelled = false;
     void designCanvasApi.getDesignCanvasGrant(chatId).then(
       (answer) => {
-        if (!cancelled && "grant" in answer) setGrant(answer.grant);
+        if (cancelled) return;
+        setGrant("grant" in answer ? answer.grant : null);
       },
       () => undefined,
     );
     return () => {
       cancelled = true;
     };
-  }, [chatId]);
+  }, [chatId, workspaceRefresh]);
 
   // A save that fails says so once; the next edit tries again.
   React.useEffect(() => {
@@ -405,7 +422,7 @@ function LoadedDesignCanvas({
   }, [doc.frames]);
   React.useEffect(() => {
     void designCanvasApi.watchDesignFiles(chatId, watchedKey ? watchedKey.split("\n") : []).catch(() => undefined);
-  }, [chatId, watchedKey]);
+  }, [chatId, watchedKey, workspaceRefresh]);
   React.useEffect(
     () => () => {
       void designCanvasApi.watchDesignFiles(chatId, []).catch(() => undefined);

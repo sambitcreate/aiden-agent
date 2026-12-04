@@ -68,8 +68,8 @@ export interface WorkspaceApplicationDependencies {
   designGrants?: { revokeRoot(workspaceRoot: string): void };
   /** Deletes the workspace's design canvas and its chats' views of it once its record is gone, or drops live-app state when its folder changes. */
   designCanvas?: {
-    removeWorkspace(workspaceId: string): Promise<void>;
-    forgetWorkspaceApps?(workspaceId: string): Promise<void>;
+    removeWorkspace(workspaceId: string, folderPath?: string): Promise<void>;
+    forgetWorkspaceApps?(workspaceId: string, folderPath?: string): Promise<void>;
   };
   /** Tracks workspace removals from admission through settlement so shutdown waits before flushing design views. */
   trackDesignOperation?<T>(work: () => Promise<T>): Promise<T>;
@@ -628,7 +628,7 @@ export function createWorkspaceApplicationService(deps: WorkspaceApplicationDepe
           await memoryMove?.finish(saved !== undefined);
         }
         deps.designGrants?.revokeRoot(previousFolderPath);
-        await deps.designCanvas?.forgetWorkspaceApps?.(id).catch((error: unknown) => {
+        await deps.designCanvas?.forgetWorkspaceApps?.(id, previousFolderPath).catch((error: unknown) => {
           deps.logError("design", "Could not stop design-mode apps after replacing a missing folder.", error);
         });
         deps.onChanged?.();
@@ -700,7 +700,7 @@ export function createWorkspaceApplicationService(deps: WorkspaceApplicationDepe
               await deps.configStore.removeWorkspace(id);
               followThroughChange.committed = true;
               if (existing?.folderPath) deps.designGrants?.revokeRoot(existing.folderPath);
-              await deps.designCanvas?.removeWorkspace(id).catch((error: unknown) => {
+              await deps.designCanvas?.removeWorkspace(id, existing?.folderPath).catch((error: unknown) => {
                 deps.logError("workspace", "Could not remove the workspace's design canvas.", error);
               });
               await deps.workspaceArtifacts?.removeWorkspace(id).catch((error: unknown) => {
