@@ -37,18 +37,33 @@ export function canMarkReadyForDev(kind: DesignFrameKind): boolean {
   return kind === "app" || kind === "component" || kind === "file";
 }
 
-function stableTweaks(tweaks: DesignTweakValues | undefined): string {
-  if (!tweaks) return "";
-  const entries = Object.entries(tweaks).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  if (entries.length === 0) return "";
-  return entries.map(([key, value]) => `${key}=${value}`).join("&");
+function stableTweaks(tweaks: DesignTweakValues | undefined): Array<[string, string | number | boolean]> {
+  if (!tweaks) return [];
+  return Object.entries(tweaks).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+const FNV1A_128_OFFSET = 0x6c62272e07bb014262b821756295c58dn;
+const FNV1A_128_PRIME = 0x0000000001000000000000000000013bn;
+const FNV1A_128_MASK = (1n << 128n) - 1n;
+const UTF8_ENCODER = new TextEncoder();
+
+/** Deterministic 128-bit FNV-1a hex digest over the full UTF-8 input (works identically in main & renderer). */
+function fnv1a128Hex(input: string): string {
+  const bytes = UTF8_ENCODER.encode(input);
+  let hash = FNV1A_128_OFFSET;
+  for (let index = 0; index < bytes.length; index += 1) {
+    hash ^= BigInt(bytes[index]!);
+    hash = (hash * FNV1A_128_PRIME) & FNV1A_128_MASK;
+  }
+  return hash.toString(16).padStart(32, "0");
 }
 
 /**
- * Deterministic fingerprint of the frame properties that affect its rendered
- * output. Moving or scaling a frame on the canvas does not change this value,
- * while changing route, component export, file path, viewport, design width,
- * dark/light scheme, or tweaks does.
+ * Deterministic fixed-length fingerprint of the frame properties that affect
+ * its rendered output. Moving or scaling a frame on the canvas does not change
+ * this value, while changing route, component export, file path, viewport,
+ * design width, dark/light scheme, or any tweak (regardless of length or
+ * embedded newlines/tabs) does.
  */
 export function readyForDevFingerprint(
   frame: Pick<
@@ -56,17 +71,17 @@ export function readyForDevFingerprint(
     "kind" | "appRoot" | "route" | "componentFile" | "exportName" | "path" | "viewport" | "designWidth" | "colorScheme" | "dark" | "tweaks"
   >,
 ): string {
-  let raw: string;
+  let payload: unknown;
   if (frame.kind === "app") {
-    const vp = frame.viewport ? `${frame.viewport.width}x${frame.viewport.height}` : "";
-    raw = `app|${frame.appRoot ?? "."}|${frame.route ?? "/"}|${vp}|${frame.colorScheme ?? "light"}`;
+    const vp = frame.viewport ? [frame.viewport.width, frame.viewport.height] : null;
+    payload = ["app", frame.appRoot ?? ".", frame.route ?? "/", vp, frame.colorScheme ?? "light"];
   } else if (frame.kind === "component") {
-    const vp = frame.viewport ? `${frame.viewport.width}x${frame.viewport.height}` : "";
-    raw = `component|${frame.appRoot ?? "."}|${frame.componentFile ?? ""}#${frame.exportName ?? ""}|${vp}|${frame.colorScheme ?? "light"}`;
+    const vp = frame.viewport ? [frame.viewport.width, frame.viewport.height] : null;
+    payload = ["component", frame.appRoot ?? ".", frame.componentFile ?? "", frame.exportName ?? "", vp, frame.colorScheme ?? "light"];
   } else {
-    raw = `file|${frame.path ?? ""}|${frame.designWidth ?? ""}|${frame.dark ? "dark" : "light"}|${stableTweaks(frame.tweaks)}`;
+    payload = ["file", frame.path ?? "", frame.designWidth ?? null, frame.dark ? "dark" : "light", stableTweaks(frame.tweaks)];
   }
-  return raw.slice(0, DESIGN_READY_FOR_DEV_LIMITS.fingerprintChars);
+  return `v1:${fnv1a128Hex(JSON.stringify(payload))}`;
 }
 
 function hasControlChar(value: string): boolean {
@@ -76,7 +91,7 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
-/** Parses and validates a persisted `readyForDev` payload; returns undefined if malformed. */
+/** Parses and validates a persisted `readyForDev` payload; drops only a malformed fingerprint while keeping valid timestamps/attribution. */
 export function parseReadyForDev(value: unknown): DesignReadyForDev | undefined {
   if (!isRecord(value)) return undefined;
   const markedAt = value.markedAt;
@@ -91,11 +106,8 @@ export function parseReadyForDev(value: unknown): DesignReadyForDev | undefined 
   const markedBy = value.markedBy;
   if (markedBy !== "person" && markedBy !== "aiden") return undefined;
   const rawFingerprint = value.fingerprint;
-  if (rawFingerprint !== undefined && (typeof rawFingerprint !== "string" || hasControlChar(rawFingerprint))) {
-    return undefined;
-  }
   const fingerprint =
-    typeof rawFingerprint === "string" && rawFingerprint.length > 0
+    typeof rawFingerprint === "string" && rawFingerprint.length > 0 && !hasControlChar(rawFingerprint)
       ? rawFingerprint.slice(0, DESIGN_READY_FOR_DEV_LIMITS.fingerprintChars)
       : undefined;
   return {

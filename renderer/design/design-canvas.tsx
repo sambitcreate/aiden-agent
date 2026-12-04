@@ -85,7 +85,7 @@ import { adoptLockedFrames, directionOf, setDirections } from "../shared/design-
 import { useAppCapabilities } from "../lib/app-capabilities";
 import { DESIGN_LIVE_MIN_ZOOM, selectLiveFrames } from "./live-set-core";
 import { useAppSaveFeedback, useForgetRemovedFrames } from "./use-app-save-feedback";
-import { frameFeedback, useAnyFrameError } from "./app-frame-feedback";
+import { fileLastChangedEpochMs, frameFeedback, noteFileSaved, useAnyFrameError } from "./app-frame-feedback";
 import { frameProbe, onFrameEvent } from "./frame-probe";
 import { invalidateDesignSystemReads } from "./app-tokens";
 import { stylesFrameRoots, useStylesWatch } from "./styles-frame-data";
@@ -177,8 +177,6 @@ type CanvasHandle = ReturnType<typeof useDesignCanvas>;
 type FileVersions = {
   paths: ReadonlyMap<string, number>;
   kept: ReadonlyMap<string, { path: string; shows: number }>;
-  /** Wall-clock epoch ms when each watched file last changed on disk (for Ready for Dev staleness). */
-  changedAt: ReadonlyMap<string, number>;
 };
 
 function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>) {
@@ -294,7 +292,7 @@ function LoadedDesignCanvas({
   const [minimap, setMinimap] = React.useState(false);
   const [selection, setSelection] = React.useState<ReadonlySet<string>>(() => new Set());
   const [entered, setEntered] = React.useState<string | null>(null);
-  const [versions, setVersions] = React.useState<FileVersions>(() => ({ paths: new Map(), kept: new Map(), changedAt: new Map() }));
+  const [versions, setVersions] = React.useState<FileVersions>(() => ({ paths: new Map(), kept: new Map() }));
   const [missing, setMissing] = React.useState<ReadonlyMap<string, number>>(() => new Map());
   const [grant, setGrant] = React.useState<string | null>(null);
   const [autoFocusId, setAutoFocusId] = React.useState<string | null>(null);
@@ -449,25 +447,27 @@ function LoadedDesignCanvas({
     [chatId],
   );
   /** Reloads every frame of these files, except `keep`: a frame of one of them that already shows the change. */
-  const reloadPaths = React.useCallback((paths: readonly string[], keep?: string) => {
-    if (paths.length === 0) return;
-    const nowMs = Date.now();
-    setVersions((current) => {
-      const next = new Map(current.paths);
-      const kept = new Map(current.kept);
-      const changedAt = new Map(current.changedAt);
-      for (const path of paths) {
-        const before = next.get(path) ?? 0;
-        next.set(path, before + 1);
-        changedAt.set(path, nowMs);
-        const shown = kept.get(keep ?? "");
-        // Any later change of the file reloads every frame of it, a kept one too.
-        for (const [frameId, held] of kept) if (held.path === path) kept.delete(frameId);
-        if (keep !== undefined) kept.set(keep, { path, shows: shown?.path === path ? shown.shows : before });
-      }
-      return { paths: next, kept, changedAt };
-    });
-  }, []);
+  const reloadPaths = React.useCallback(
+    (paths: readonly string[], keep?: string) => {
+      if (paths.length === 0) return;
+      const nowMs = Date.now();
+      for (const path of paths) noteFileSaved(workspaceId, path, nowMs);
+      setVersions((current) => {
+        const next = new Map(current.paths);
+        const kept = new Map(current.kept);
+        for (const path of paths) {
+          const before = next.get(path) ?? 0;
+          next.set(path, before + 1);
+          const shown = kept.get(keep ?? "");
+          // Any later change of the file reloads every frame of it, a kept one too.
+          for (const [frameId, held] of kept) if (held.path === path) kept.delete(frameId);
+          if (keep !== undefined) kept.set(keep, { path, shows: shown?.path === path ? shown.shows : before });
+        }
+        return { paths: next, kept };
+      });
+    },
+    [workspaceId],
+  );
   React.useEffect(
     () =>
       designCanvasApi.onDesignFilesChanged((update) => {
@@ -561,8 +561,12 @@ function LoadedDesignCanvas({
     [versions],
   );
   const fileLastChangedAt = React.useCallback(
-    (path: string | undefined) => (path ? (versions.changedAt.get(path) ?? null) : null),
-    [versions],
+    (path: string | undefined) => {
+      // Touch `versions` so callers re-read after a watched file reloads.
+      void versions;
+      return fileLastChangedEpochMs(workspaceId, path);
+    },
+    [workspaceId, versions],
   );
   const frameVersionOf = React.useCallback(
     (frame: Pick<DesignFrame, "id" | "path">) => {

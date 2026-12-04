@@ -9,7 +9,9 @@ import {
   readyForDevStaleSummary,
   readyForDevStatus,
 } from "./ready-for-dev.js";
-import type { DesignFrame } from "./schema.js";
+import { duplicatePage } from "./pages.js";
+import { copyFrames } from "./placement.js";
+import { emptyDesignCanvas, type DesignFrame } from "./schema.js";
 
 function appFrame(overrides: Partial<DesignFrame> = {}): DesignFrame {
   return {
@@ -115,17 +117,69 @@ test("parseReadyForDev validates fields and drops malformed payloads", () => {
     parseReadyForDev({ markedAt: "2026-12-04T12:00:00.000Z", markedBy: "person", fingerprint: longFp })?.fingerprint?.length,
     DESIGN_READY_FOR_DEV_LIMITS.fingerprintChars,
   );
+  // A malformed fingerprint drops only the fingerprint, keeping the valid approval stamp.
+  assert.deepEqual(
+    parseReadyForDev({ markedAt: "2026-12-04T12:00:00.000Z", markedBy: "person", fingerprint: "bad\nline" }),
+    { markedAt: "2026-12-04T12:00:00.000Z", markedBy: "person" },
+  );
+  assert.deepEqual(
+    parseReadyForDev({ markedAt: "2026-12-04T12:00:00.000Z", markedBy: "person", fingerprint: 42 }),
+    { markedAt: "2026-12-04T12:00:00.000Z", markedBy: "person" },
+  );
   for (const bad of [
     null,
     "ready",
     {},
     { markedAt: "not-a-date", markedBy: "person" },
     { markedAt: "2026-12-04T12:00:00.000Z", markedBy: "bot" },
-    { markedAt: "2026-12-04T12:00:00.000Z", markedBy: "person", fingerprint: "bad\nline" },
-    { markedAt: "2026-12-04T12:00:00.000Z", markedBy: "person", fingerprint: 42 },
   ]) {
     assert.equal(parseReadyForDev(bad), undefined, JSON.stringify(bad));
   }
+});
+
+test("hashed fingerprint detects tweak changes past 512 chars and survives newlines/tabs in tweak values", () => {
+  const manyTweaks: Record<string, string> = {};
+  for (let index = 0; index < 12; index += 1) {
+    manyTweaks[`field${String(index).padStart(2, "0")}`] = `${"a".repeat(80)}\nline\t${index}`;
+  }
+  const base = fileFrame({ tweaks: manyTweaks });
+  const stamp = createReadyForDev(base, "person", new Date("2026-12-04T12:00:00.000Z"));
+  assert.match(stamp.fingerprint ?? "", /^v1:[0-9a-f]{32}$/u);
+  const reparsed = parseReadyForDev(stamp);
+  assert.deepEqual(reparsed, stamp);
+
+  const stamped = fileFrame({ tweaks: manyTweaks, readyForDev: reparsed });
+  assert.equal(readyForDevStatus(stamped).state, "ready");
+
+  const mutated = fileFrame({
+    tweaks: { ...manyTweaks, field11: `${"a".repeat(80)}\nline\tCHANGED` },
+    readyForDev: reparsed,
+  });
+  const status = readyForDevStatus(mutated);
+  assert.equal(status.state, "stale");
+  assert.deepEqual(status.reasons, ["config-changed"]);
+});
+
+test("copyFrames and duplicatePage strip readyForDev from unreviewed copies while preserving originals", () => {
+  const base = appFrame();
+  const ready = appFrame({ readyForDev: createReadyForDev(base, "person", new Date("2026-12-04T12:00:00.000Z")) });
+  const doc = { ...emptyDesignCanvas(), frames: [ready] };
+
+  let next = 0;
+  const copied = copyFrames(doc, [ready.id], () => `copy-${++next}`, {
+    dx: 40,
+    dy: 40,
+    createdBy: "person",
+    keepGroupLock: false,
+  });
+  assert.ok(copied);
+  const copyId = copied.copies.get(ready.id)!;
+  assert.ok(copied.doc.frames.find((entry) => entry.id === ready.id)?.readyForDev);
+  assert.equal(copied.doc.frames.find((entry) => entry.id === copyId)?.readyForDev, undefined);
+
+  const dupedPage = duplicatePage(doc, "page-1", "page-2", () => `page-copy-${++next}`);
+  assert.ok(dupedPage.frames.find((entry) => entry.pageId === "page-1")?.readyForDev);
+  assert.equal(dupedPage.frames.find((entry) => entry.pageId === "page-2")?.readyForDev, undefined);
 });
 
 test("readyForDevStatus detects clean ready, config-changed, code-saved, and open-comments staleness", () => {

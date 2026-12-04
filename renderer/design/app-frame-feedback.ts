@@ -209,8 +209,7 @@ export function noteFrameSignal(frameId: string, signal: "hmr" | "ready" | "sett
     );
   }
   if (!counts) return;
-  const changedEpochMs = Date.now();
-  update(frameId, (entry) => ({ ...entry, lastSignalAt: now, lastChangedEpochMs: changedEpochMs }));
+  update(frameId, (entry) => ({ ...entry, lastSignalAt: now }));
   for (const listener of [...signalListeners]) listener(frameId, now);
 }
 
@@ -289,6 +288,22 @@ export function pageActionWrote(workspaceId: string, appRoot: string, at: number
   return windows !== undefined && [...windows].some((span) => at >= span.from && at <= span.until);
 }
 
+// Session-scoped last-saved timestamps for static file frames, keyed by
+// (workspaceId, path), so file frames match app/component frames across chat
+// switches and canvas remounts without persisting to the canvas document.
+const fileSavedAt = new Map<string, number>();
+const fileSaveKey = (workspaceId: string, filePath: string) => `${workspaceId}\u0000${filePath}`;
+
+export function noteFileSaved(workspaceId: string, filePath: string, at: number = Date.now()): void {
+  fileSavedAt.set(fileSaveKey(workspaceId, filePath), at);
+  emit();
+}
+
+export function fileLastChangedEpochMs(workspaceId: string, filePath: string | undefined): number | null {
+  if (!filePath) return null;
+  return fileSavedAt.get(fileSaveKey(workspaceId, filePath)) ?? null;
+}
+
 /** A route change or the frame's removal from the canvas; a remount keeps the entry (S181). */
 export function forgetFrameFeedback(frameId: string): void {
   cancelClear(frameId);
@@ -302,6 +317,7 @@ export function resetFrameFeedbackForTests(): void {
   for (const timer of clears.values()) clearTimeout(timer);
   clears.clear();
   entries.clear();
+  fileSavedAt.clear();
   signalListeners.clear();
   pageActionWrites.clear();
   withErrors = NO_ERRORS;

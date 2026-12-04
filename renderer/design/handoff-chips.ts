@@ -14,6 +14,7 @@ import {
   type DesignHandoffChip,
   type DesignHandoffComment,
 } from "../shared/design-canvas/element-chips";
+import { pageText } from "../shared/design-canvas/page-text";
 import { canMarkReadyForDev, readyForDevStatus } from "../shared/design-canvas/ready-for-dev";
 import { stylesFrameOn, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
 import { addDesignElementChip, designElementChipTicket, peekDesignElementChips } from "./element-chip-store";
@@ -42,7 +43,7 @@ function unresolvedCommentsFor(doc: DesignCanvas, frameId: string): DesignHandof
   return sorted.slice(0, DESIGN_HANDOFF_CHIP_LIMITS.comments).map((comment) => ({
     commentId: comment.id,
     state: comment.state === "sent" ? "sent" : "open",
-    note: comment.note.slice(0, DESIGN_HANDOFF_CHIP_LIMITS.commentNote),
+    note: pageText(comment.note, DESIGN_HANDOFF_CHIP_LIMITS.commentNote) ?? "",
     ...(comment.anchor?.selector ? { selector: comment.anchor.selector } : {}),
     ...(comment.anchor?.sourcePath ? { source: comment.anchor.sourcePath } : {}),
   }));
@@ -101,6 +102,7 @@ export function addHandoffChip(target: AddHandoffChipTarget): "added" | "replace
     ...(status.state !== "none" ? { markedAt: status.markedAt, markedBy: status.markedBy } : {}),
     ...(status.state === "stale" && status.reasons.length > 0 ? { staleReasons: status.reasons } : {}),
     ...(hasStylesFrame ? { hasStylesFrame: true } : {}),
+    ...(unresolvedCount > 0 ? { unresolvedComments: unresolvedCount } : {}),
     ...(comments.length > 0 ? { comments } : {}),
   };
   const added = addDesignElementChip(target.chatId, target.workspaceId, chip, undefined, ticket);

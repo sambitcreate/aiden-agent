@@ -176,6 +176,8 @@ export type DesignHandoffChip = {
   markedBy?: "person" | "aiden";
   staleReasons?: ReadyForDevStaleReason[];
   hasStylesFrame?: boolean;
+  /** Total unresolved (open + sent) comments on this frame, even when `comments` is capped at 10. */
+  unresolvedComments?: number;
   comments?: DesignHandoffComment[];
 };
 
@@ -327,18 +329,19 @@ export function designChipDetail(chip: DesignChip): string {
   if (chip.kind === "draft") return `Write ${designPath(chip.target)}`;
   if (chip.kind === "components") return chip.appRoot === "." ? "Write *.canvas.tsx component cards" : `Write *.canvas.tsx component cards in ${pageText(chip.appRoot, 512) ?? ""}`;
   if (chip.kind === "handoff") {
+    const commentCount = chip.unresolvedComments ?? chip.comments?.length ?? 0;
     const status =
       chip.readyState === "ready"
         ? "Ready for dev"
         : chip.readyState === "stale"
-          ? `Needs re-review${chip.staleReasons?.length ? ` (${readyForDevStaleSummary(chip.staleReasons, chip.comments?.length ?? 0)})` : ""}`
+          ? `Needs re-review${chip.staleReasons?.length ? ` (${readyForDevStaleSummary(chip.staleReasons, commentCount)})` : ""}`
           : "Draft";
     const size = chip.viewport
       ? `${chip.viewport.width}×${chip.viewport.height} (${chip.look})`
       : chip.designWidth
         ? `${chip.designWidth}px (${chip.look})`
         : chip.look;
-    const comments = chip.comments?.length ? plural(chip.comments.length, "comment", "comments") : "";
+    const comments = commentCount > 0 ? plural(commentCount, "comment", "comments") : "";
     return [status, size, comments].filter(Boolean).join(" · ");
   }
   if (chip.kind === "directions") return [directionTitle(chip.title), chip.appRoot === "." ? "" : directionRoot(chip.appRoot)].filter(Boolean).join(" · ");
@@ -680,6 +683,8 @@ function handoffEntryOf(chip: DesignHandoffChip): Record<string, unknown> {
   if (chip.markedBy) entry.markedBy = chip.markedBy;
   if (chip.staleReasons && chip.staleReasons.length > 0) entry.staleReasons = [...chip.staleReasons];
   if (chip.hasStylesFrame) entry.hasStylesFrame = true;
+  const unresolvedCount = chip.unresolvedComments ?? chip.comments?.length ?? 0;
+  if (unresolvedCount > 0) entry.unresolvedComments = unresolvedCount;
   if (chip.comments && chip.comments.length > 0) {
     entry.comments = chip.comments.slice(0, DESIGN_HANDOFF_CHIP_LIMITS.comments).map((comment) => ({
       commentId: pageText(comment.commentId, 128) ?? "",

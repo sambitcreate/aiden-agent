@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 
 import { toast } from "../components/ui";
-import type { DesignChip, DesignHandoffChip } from "../shared/design-canvas/element-chips";
+import { designChipDetail, designElementsBlock, type DesignChip, type DesignHandoffChip } from "../shared/design-canvas/element-chips";
 import { createReadyForDev } from "../shared/design-canvas/ready-for-dev";
 import { DESIGN_FIRST_PAGE_ID, emptyDesignCanvas, type DesignCanvas, type DesignComment, type DesignFrame } from "../shared/design-canvas/schema";
 import { addDesignElementChip, clearDesignElementChips, peekDesignElementChips } from "./element-chip-store";
@@ -217,7 +217,7 @@ test("re-clicking Implement & open PR refreshes the same frame's chip in place, 
   assert.equal((chips()[0] as DesignHandoffChip).readyState, "ready");
 });
 
-test("addHandoffChip refuses ineligible frames and respects stale tickets", () => {
+test("addHandoffChip refuses ineligible frames, preserves true unresolved count past 10, and never splits surrogate pairs", () => {
   const note: DesignFrame = {
     id: "n1",
     kind: "note",
@@ -230,24 +230,41 @@ test("addHandoffChip refuses ineligible frames and respects stale tickets", () =
     h: 100,
     createdBy: "person",
   };
+  const baseApp = app("a1", "/pricing");
+  const stampedApp = app("a1", "/pricing", {
+    readyForDev: createReadyForDev(baseApp, "person", new Date("2026-12-04T12:00:00.000Z")),
+  });
+  const manyComments: DesignComment[] = Array.from({ length: 14 }, (_, index) =>
+    comment(
+      `cm-${index}`,
+      "a1",
+      index % 2 === 0 ? "open" : "sent",
+      `2026-12-04T12:${String(index).padStart(2, "0")}:00.000Z`,
+      index === 13 ? `${"a".repeat(239)}😀tail` : `Note ${index}`,
+    ),
+  );
   const doc: DesignCanvas = {
     ...emptyDesignCanvas(),
-    frames: [note, app("bad", "pricing-no-slash"), app("a1", "/pricing")],
+    frames: [note, app("bad", "pricing-no-slash"), stampedApp],
+    comments: manyComments,
   };
   assert.equal(addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "n1", announce }), "not-found");
   assert.equal(addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "bad", announce }), "not-found");
   assert.equal(addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "missing", announce }), "not-found");
 
-  let cleared = false;
-  const frames = new Proxy(doc.frames, {
-    get(target, key, receiver) {
-      if (key === "find" && !cleared) {
-        cleared = true;
-        clearDesignElementChips(chatId);
-      }
-      return Reflect.get(target, key, receiver);
-    },
-  });
-  assert.equal(addHandoffChip({ chatId, workspaceId: "ws", doc: { ...doc, frames }, frameId: "a1", announce }), "stale");
-  assert.deepEqual(chips(), []);
+  assert.equal(addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "a1", announce }), "added");
+  const [chip] = chips() as DesignHandoffChip[];
+  assert.ok(chip);
+  assert.equal(chip.comments?.length, 10);
+  assert.equal(chip.unresolvedComments, 14);
+  assert.match(designChipDetail(chip), /14 unresolved comments/u);
+  assert.match(designChipDetail(chip), /14 comments/u);
+  const newestNote = chip.comments![0]!.note;
+  assert.equal(newestNote, "a".repeat(239), "surrogate pair at boundary is dropped rather than split");
+  const block = designElementsBlock([chip]);
+  const [entry] = JSON.parse(block.slice(block.indexOf("\n[") + 1, block.lastIndexOf("\n</attached-design-elements>"))) as [
+    { unresolvedComments?: number; comments?: unknown[] },
+  ];
+  assert.equal(entry.unresolvedComments, 14);
+  assert.equal(entry.comments?.length, 10);
 });

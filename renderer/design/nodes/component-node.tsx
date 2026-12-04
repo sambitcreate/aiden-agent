@@ -702,7 +702,7 @@ export function ComponentNodeView({
               Implement &amp; open PR
             </DropdownMenuItem>
           ) : null}
-          <DropdownMenuSeparator />
+          {ctx.checkConsistency || ctx.toggleReadyForDev || ctx.handoffToPr ? <DropdownMenuSeparator /> : null}
           <DropdownMenuItem
             onSelect={() => {
               if (deps?.duplicateFrame) deps.duplicateFrame(frame.id);
