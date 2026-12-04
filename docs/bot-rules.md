@@ -346,8 +346,9 @@ data; a genuine storage-write failure still requires deletion to be retried.
     modifier but Shift) is typing only while the guest driver lane has the
     Bot in a text field it clicked, so "Delete the extra letter" there never
     reads as deleting something. On the Linux computer a text field is an
-    AT-SPI entry, or a text element holding typed text, that is enabled and
-    not a selectable row. Anywhere else (a selected message in a mail app,
+    AT-SPI entry, or a text element holding typed text (not just a number,
+    which a read-only value control reports too), that is enabled and not a
+    selectable row. Anywhere else (a selected message in a mail app,
     static text, or the VNC lane, where Aiden can't see what has focus) the
     same key can
     delete what is selected, so it presses something, like a click, and an
