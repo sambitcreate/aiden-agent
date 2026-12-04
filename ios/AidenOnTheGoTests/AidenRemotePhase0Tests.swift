@@ -2272,7 +2272,7 @@ final class AidenRemotePhase0Tests: XCTestCase {
         let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let section = try XCTUnwrap(raw["agentWorkflowResume"] as? [String: Any])
         XCTAssertEqual(section["capability"] as? String, "agents:workflow-resume-v1")
-        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsWorkflowResumeV1))
+        XCTAssertFalse(AidenRemoteCapability.phoneNegotiable.contains(.agentsWorkflowResumeV1))
         for key in [
             "replaySummary", "replayStructuredOutputJson", "definitionDigest",
             "worktreeHeadSha", "activeClaim", "sanitizedPayloadJson", "reusableAuthority",

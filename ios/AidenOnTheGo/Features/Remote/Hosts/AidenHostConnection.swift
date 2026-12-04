@@ -622,7 +622,6 @@ final class AidenHostConnection {
         [.agentsUsageV1],
         [.agentsWatchdogV1],
         [.agentsWorkflowsV1],
-        [.agentsWorkflowResumeV1],
     ]
 
     /// Contract revisions 37 and 39: `bot:handoffs` and `schedule:cards` are

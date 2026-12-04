@@ -1951,32 +1951,23 @@ final class AidenRemoteClientTests: XCTestCase {
         XCTAssertTrue(grants.contains(.agentsWorkflowsV1))
     }
 
-    /// Revision 80: `agents:workflow-resume-v1` is negotiated alone and enables
-    /// `POST /chats/{chatId}/workflows/{workflowId}/resume` plus `stage_reused` & `canResumeWorkflow`.
-    func testAgentsWorkflowResumeV1NegotiatesAloneAndPostsResumeRoute() async throws {
+    /// `agents:workflow-resume-v1` is never asked for, alone or in a batch, and a
+    /// request naming it is refused before it is sent: the app has no Resume action,
+    /// so it never takes the grant that would let it resume a workflow.
+    func testAgentsWorkflowResumeV1IsNeverAskedFor() async throws {
         XCTAssertEqual(AidenRemoteCapability(rawValue: "agents:workflow-resume-v1"), .agentsWorkflowResumeV1)
-        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.agentsWorkflowResumeV1))
-        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsWorkflowResumeV1))
+        XCTAssertFalse(AidenRemoteCapability.phoneNegotiable.contains(.agentsWorkflowResumeV1))
         let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
-        XCTAssertTrue(askedForAlone.contains([.agentsWorkflowResumeV1]))
+        XCTAssertFalse(askedForAlone.contains { $0.contains(.agentsWorkflowResumeV1) })
         AidenRemoteMockURLProtocol.handler = { request in
-            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
-            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], ["agents:workflow-resume-v1"])
-            return Self.response(for: request, status: 200, json: #"{"capabilities":["server:read","agents:read","agents:workflows-v1","agents:workflow-resume-v1"]}"#)
+            XCTFail("A request naming agents:workflow-resume-v1 must not be sent.")
+            return Self.response(for: request, status: 500, json: "{}")
         }
-        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.agentsWorkflowResumeV1])
-        XCTAssertTrue(grants.contains(.agentsWorkflowResumeV1))
-
-        let rosterData = try botFixtureData(at: ["agentWorkflowResume", "agentRoster"])
-        AidenRemoteMockURLProtocol.handler = { request in
-            XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(request.url?.path, "/api/aiden/v1/chats/chat_fixture_01/workflows/wf_fixture_01/resume")
-            return Self.response(for: request, status: 200, data: rosterData)
+        do {
+            _ = try await makeClient().updateDeviceCapabilities(accepts: [.agentsWorkflowResumeV1])
+            XCTFail("Expected the client to refuse the request.")
+        } catch AidenRemoteClientError.invalidResponse {
         }
-        let resumed = try await makeClient().resumeChatWorkflow(chatId: "chat_fixture_01", workflowId: "wf_fixture_01")
-        XCTAssertEqual(resumed.chatId, "chat_fixture_01")
-        XCTAssertEqual(resumed.agents.first?.canResumeWorkflow, true)
-        XCTAssertEqual(resumed.agents.first?.milestones, [.stageReused])
     }
 
     /// Revision 64: Continue in a new chat posts only the destination workspace

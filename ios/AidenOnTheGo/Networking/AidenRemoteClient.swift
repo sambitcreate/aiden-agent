@@ -1830,7 +1830,7 @@ final class AidenRemoteClient: @unchecked Sendable {
             .chatContinueInNewChat, .streamSnapshotReasons, .botNeedsYou, .approvalPlainWords, .chatAgentSlider,
             .botLastActive, .botMemoryText,
             .liveVoice,
-            .agentsWorktrees, .agentsBackgroundV1, .agentsControlV1, .agentsQuestionsV1, .agentsAcceptanceV1, .agentsCustomV1, .agentsUsageV1, .agentsWatchdogV1, .agentsWorkflowsV1, .agentsWorkflowResumeV1,
+            .agentsWorktrees, .agentsBackgroundV1, .agentsControlV1, .agentsQuestionsV1, .agentsAcceptanceV1, .agentsCustomV1, .agentsUsageV1, .agentsWatchdogV1, .agentsWorkflowsV1,
         ]).union(AidenRemoteCapability.botUX)
         guard !accepts.isEmpty,
               Set(accepts).count == accepts.count,
@@ -2009,22 +2009,6 @@ final class AidenRemoteClient: @unchecked Sendable {
             method: "POST",
             path: ["chats", chatId, "agents", agentId, "questions", questionId, "answer"],
             body: AgentQuestionAnswerRequest(reply: reply)
-        )
-        guard value.chatId == chatId else { throw AidenRemoteClientError.invalidResponse }
-        return value
-    }
-
-    /// Revision 80 (`agents:workflow-resume-v1`): explicitly resume an interrupted/failed/partial/stopped workflow by its opaque public workflowId.
-    func resumeChatWorkflow(
-        chatId: String,
-        workflowId: String
-    ) async throws -> AidenRemoteChatAgentRoster {
-        guard workflowId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil else {
-            throw AidenRemoteClientError.invalidResponse
-        }
-        let value: AidenRemoteChatAgentRoster = try await send(
-            method: "POST",
-            path: ["chats", chatId, "workflows", workflowId, "resume"]
         )
         guard value.chatId == chatId else { throw AidenRemoteClientError.invalidResponse }
         return value

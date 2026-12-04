@@ -14,7 +14,7 @@ import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsCustomV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsUsageV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsWatchdogV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsWorkflowsV1
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsWorkflowResumeV1
+import sbtbiswas.AidenOnTheGo.features.remote.aidenProgressCapabilitiesToRequest
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsWorktrees
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestBotAllowed
 import okhttp3.OkHttpClient
@@ -294,19 +294,12 @@ class AidenBotAllowedTest {
             assertEquals("/api/aiden/v1/server", server.takeRequest().path)
             assertNull(aidenRequestAgentsWorkflowsV1(client, agentMac(workflowsGranted), agentInstall.copy(deviceCapabilities=workflowsGranted, serverCapabilities=workflowsGranted)))
             assertNull(aidenRequestAgentsWorkflowsV1(client, agentMac(workflowsGranted), agentInstall, stillCurrent={false}))
-            // Revision 80: agents:workflow-resume-v1 negotiates alone only when offered in serverCapabilities.
+            // agents:workflow-resume-v1 is never asked for, even when offered: the app has no Resume action.
+            val workflowResumeOffered = workflowsGranted + AidenRemoteCapability.AGENTS_WORKFLOW_RESUME_V1
             val beforeWorkflowResumeRequests = server.requestCount
-            assertNull(aidenRequestAgentsWorkflowResumeV1(client, agentMac(agentBase), agentInstall))
+            assertFalse(aidenProgressCapabilitiesToRequest(agentMac(workflowResumeOffered), agentInstall).contains(AidenRemoteCapability.AGENTS_WORKFLOW_RESUME_V1))
+            assertFalse(AidenRemoteCapability.NEGOTIABLE.contains(AidenRemoteCapability.AGENTS_WORKFLOW_RESUME_V1))
             assertEquals(beforeWorkflowResumeRequests, server.requestCount)
-            val workflowResumeGranted = workflowsGranted + AidenRemoteCapability.AGENTS_WORKFLOW_RESUME_V1
-            server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"agents:workflows-v1\",\"agents:workflow-resume-v1\"]}"))
-            server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(workflowResumeGranted).copy(capabilities=workflowResumeGranted))))
-            val workflowResumeResult = aidenRequestAgentsWorkflowResumeV1(client, agentMac(workflowResumeGranted), agentInstall)
-            assertTrue(requireNotNull(workflowResumeResult).granted!!.contains(AidenRemoteCapability.AGENTS_WORKFLOW_RESUME_V1))
-            assertEquals("{\"accepts\":[\"agents:workflow-resume-v1\"]}", server.takeRequest().body.readUtf8())
-            assertEquals("/api/aiden/v1/server", server.takeRequest().path)
-            assertNull(aidenRequestAgentsWorkflowResumeV1(client, agentMac(workflowResumeGranted), agentInstall.copy(deviceCapabilities=workflowResumeGranted, serverCapabilities=workflowResumeGranted)))
-            assertNull(aidenRequestAgentsWorkflowResumeV1(client, agentMac(workflowResumeGranted), agentInstall, stillCurrent={false}))
         } finally { server.shutdown() }
     }
 }

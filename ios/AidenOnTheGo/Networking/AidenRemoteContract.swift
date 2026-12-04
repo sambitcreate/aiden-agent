@@ -726,7 +726,6 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "agents:usage-v1"),
         Self(rawValue: "agents:watchdog-v1"),
         Self(rawValue: "agents:workflows-v1"),
-        Self(rawValue: "agents:workflow-resume-v1"),
     ] + botUX
 
     /// Revision 27: the device renders `memory_update` and `routine_proposal`
@@ -849,7 +848,8 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     static let agentsWatchdogV1 = Self(rawValue: "agents:watchdog-v1")
     /// Revision 73: display-only closed `workflow` summary & workflow milestones, negotiated alone.
     static let agentsWorkflowsV1 = Self(rawValue: "agents:workflows-v1")
-    /// Revision 73: workflow resume route, `stage_reused` milestone, and `canResumeWorkflow`, negotiated alone.
+    /// Revision 73: workflow resume route, `stage_reused` milestone, and `canResumeWorkflow`. Not
+    /// negotiable: the app has no Resume action yet, so it never takes the grant.
     static let agentsWorkflowResumeV1 = Self(rawValue: "agents:workflow-resume-v1")
 
     /// Revision 42: the device receives the Bot session `issues` list and
