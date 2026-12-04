@@ -15,7 +15,7 @@ import { DesignCanvasRegion } from "./design-canvas-region";
 import { captureFrameSnapshot, designFrameSnapshots } from "./frame-snapshots";
 import { designCommentTray, type DesignCommentSend } from "./comment-tray-store";
 import { useCanvasFocusRequests } from "./canvas-focus-requests";
-import { DESIGN_CANVAS_SAVE_DELAY_MS } from "./use-design-canvas";
+import { DESIGN_CANVAS_SAVE_DELAY_MS, resetClosedRefusedCanvasesForTests } from "./use-design-canvas";
 import { clearFrameTokenCache, useFrameTokenSet, type TokenApi } from "./app-tokens";
 import { DESIGN_VIEW_REPORT_DELAY_MS } from "./use-design-view";
 import { CommandSystemProvider, useCommandHandler } from "../lib/command-system";
@@ -40,6 +40,7 @@ const restoreRect = window.HTMLElement.prototype.getBoundingClientRect;
 
 afterEach(() => {
   cleanup();
+  resetClosedRefusedCanvasesForTests();
   window.HTMLElement.prototype.getBoundingClientRect = restoreRect;
 });
 

@@ -1184,11 +1184,15 @@ function publishDesignGuard() {
 }
 
 interface ClosedRefusedCanvas {
+  readonly api: unknown;
   readonly server: DesignCanvas;
   readonly local: DesignCanvas;
   readonly history: CanvasHistory;
   readonly announced: number;
   release(): void;
+}
+function currentRendererApi(): unknown {
+  return typeof window !== "undefined" ? (window as { electronAPI?: unknown }).electronAPI : undefined;
 }
 /**
  * Closed sessions that still hold unpersisted refused edits, keyed by workspace + chat.
@@ -1227,6 +1231,7 @@ function createCanvasSync(
   let inFlightPromise: Promise<void> | null = null;
   const guardKey = Symbol(chatId);
   const refusalKey = `${workspaceId}\u0000${chatId}`;
+  const sessionApi = currentRendererApi();
 
   const reportGuard = () => {
     const before = guardStates.get(guardKey);
@@ -1370,6 +1375,7 @@ function createCanvasSync(
       const previous = closedRefusedSessions.get(refusalKey);
       if (previous && previous.release !== releaseClosedRefusal) previous.release();
       closedRefusedSessions.set(refusalKey, {
+        api: sessionApi,
         server: state.server,
         local: state.local,
         history: state.history,
@@ -1403,21 +1409,26 @@ function createCanvasSync(
   });
 
   const stashedRefusal = closedRefusedSessions.get(refusalKey);
-  if (stashedRefusal) {
+  if (stashedRefusal && stashedRefusal.api !== sessionApi) {
     closedRefusedSessions.delete(refusalKey);
     stashedRefusal.release();
+  }
+  const activeRefusal = stashedRefusal && stashedRefusal.api === sessionApi ? stashedRefusal : undefined;
+  if (activeRefusal) {
+    closedRefusedSessions.delete(refusalKey);
+    activeRefusal.release();
     dispatch({
       type: "restore_refused",
-      server: stashedRefusal.server,
-      local: stashedRefusal.local,
-      history: stashedRefusal.history,
-      announced: stashedRefusal.announced,
+      server: activeRefusal.server,
+      local: activeRefusal.local,
+      history: activeRefusal.history,
+      announced: activeRefusal.announced,
     });
     // Check in the background whether another writer advanced the stored revision while unmounted,
     // so Discard & reload fetches the newest server copy without clobbering the refused local edits.
     void designCanvasApi.getDesignCanvas(chatId).then(
       (latest) => {
-        if (latest.revision > stashedRefusal.server.revision) {
+        if (latest.revision > activeRefusal.server.revision) {
           dispatch({ type: "announcement", revision: latest.revision });
         }
       },
