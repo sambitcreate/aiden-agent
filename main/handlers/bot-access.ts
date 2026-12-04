@@ -130,7 +130,9 @@ export function registerBotAccessHandlers<Event>(deps: BotAccessHandlerDependenc
           confirmedForeground: true,
         },
         assertCurrent,
-        { keepReviewFirst: true },
+        // Full access the person confirmed for this Bot accepts the notice, as
+        // New bot does; only the template default keeps a review-first choice.
+        access === undefined ? { keepReviewFirst: true } : undefined,
       );
       // A person who chose to review a Bot's access first keeps that choice:
       // the template Bot starts with only a model (it can talk, nothing more)

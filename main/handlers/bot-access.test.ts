@@ -51,9 +51,11 @@ function setup(options: {
     };
   const service = {
     noticeStatus: record("noticeStatus", (audienceId) => ({ audienceId, acknowledged: false })),
-    acknowledgeNotice: record("acknowledgeNotice", (audienceId, _ack, assertCurrent) => {
+    acknowledgeNotice: record("acknowledgeNotice", (audienceId, _ack, assertCurrent, ackOptions) => {
       (assertCurrent as () => void)();
-      return options.noticeAfterAcknowledge ?? { audienceId, acknowledged: true };
+      const after = options.noticeAfterAcknowledge;
+      if (typeof after === "function") return (after as (ackOptions: unknown) => unknown)(ackOptions);
+      return after ?? { audienceId, acknowledged: true };
     }),
     createBot: record("createBot", options.createBot ?? (() => ({ id: "bot-created" }))),
     capabilityCatalog: record("capabilityCatalog", () => options.catalog ?? { revision: "catalog" }),
@@ -312,6 +314,43 @@ test("a template Bot made after a review-first choice starts with only a model, 
     /available provider and model/u,
   );
   assert.deepEqual(noModel.calls.map((call) => call.method), ["acknowledgeNotice", "capabilityCatalog"]);
+});
+
+test("a template Bot given Full access the person confirmed accepts the notice over a review-first choice, as New bot does", async () => {
+  const mealPlanner = BOT_PRESETS.find((preset) => preset.id === "meal-planner")!;
+  // The store's contract: keepReviewFirst leaves a review-first choice as it is;
+  // without it, a Full acknowledgement replaces that choice.
+  const reviewFirst = {
+    version: BOT_FULL_ACCESS_NOTICE_VERSION,
+    requiresAcknowledgement: false,
+    acceptedAt: "2026-12-01T00:00:00.000Z",
+    acceptedDecision: "customize_first",
+  };
+  const { invoke, calls } = setup({
+    noticeAfterAcknowledge: (options: unknown) =>
+      (options as { keepReviewFirst?: boolean } | undefined)?.keepReviewFirst
+        ? reviewFirst
+        : { ...reviewFirst, acceptedDecision: "continue_full" },
+  });
+  const explicitFull = {
+    accessMode: "full" as const,
+    catalogRevision: "bot_catalog_deadbeef",
+    confirmedForeground: true,
+  };
+  assert.deepEqual(
+    await invoke("bots:createFromPreset", { presetId: mealPlanner.id, version: mealPlanner.version, access: explicitFull }),
+    { bot: { id: "bot-preset" }, created: true },
+  );
+  assert.deepEqual(calls.map((call) => call.method), ["acknowledgeNotice", "startFromPreset", "introduce"]);
+  assert.equal(calls[0]?.args[0], DESKTOP);
+  assert.deepEqual(calls[0]?.args[1], ACKNOWLEDGEMENT);
+  assert.equal(calls[0]?.args[3], undefined, "confirmed Full access replaces the review-first choice");
+  // The Bot keeps the Full access the person chose, under a notice that now admits it.
+  assert.deepEqual(calls[1]?.args, [
+    mealPlanner.id,
+    { access: explicitFull, version: mealPlanner.version, introduce: false },
+  ]);
+  assert.deepEqual(calls[2]?.args, ["bot-preset"]);
 });
 
 test("template Bot creation acknowledges Full access for the active desktop document before starting and introducing", async () => {
