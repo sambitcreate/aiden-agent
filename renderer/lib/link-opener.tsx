@@ -341,7 +341,7 @@ export function LinkOpenerProvider({
   const closeMenu = (open: boolean) => {
     if (open) return;
     setMenu(null);
-    returnFocus([lastAnchor.current]);
+    returnFocus([lastAnchor.current], { preventScroll: true });
     lastAnchor.current = null;
   };
 

@@ -4175,7 +4175,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
     if (pending) return;
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && approvalCardRef.current?.contains(focused)) {
-      returnFocus([composerRef.current]);
+      returnFocus([composerRef.current], { preventScroll: true });
     }
   }, [pending]);
 

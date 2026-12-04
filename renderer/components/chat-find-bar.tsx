@@ -114,7 +114,7 @@ export function ChatFindBar({ request, onClose }: { request: number; onClose(): 
   const close = () => {
     const target = returnFocusRef.current;
     onClose();
-    returnFocus([target]);
+    returnFocus([target], { preventScroll: true });
   };
 
   return (

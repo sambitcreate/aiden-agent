@@ -5,6 +5,7 @@ import { BROWSER_DEVICE_PRESETS, validBrowserViewport } from "../lib/browser-ui-
 import { browserApi } from "../lib/ipc";
 import { AlertDialog, Button, Callout, Dialog, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Text, toast } from "./ui";
 import { Checkbox } from "./ui-primitives";
+import { LiveGuard } from "./live-guard";
 
 import { useAppCapabilities } from "../lib/app-capabilities";
 export function BrowserSettings({ state, open, onOpenChange, run, error = null }: {
@@ -106,23 +107,26 @@ export function BrowserSettings({ state, open, onOpenChange, run, error = null }
             </SelectContent>
           </Select>
         </div>
-        <div className="browser-setting-row" data-live-guard="you">
-          <Checkbox
-            checked={state.defaults.agentAccess === "allow"}
-            onCheckedChange={(checked) => updateDefaults({ agentAccess: checked ? "allow" : "off" })}
-            label="Allow Aiden to use browsers by default"
-          />
-        </div>
-        <div className="browser-setting-row" data-live-guard="you"><span>Access in this workspace</span>
-          <Select value={state.agentAccessOverride} onValueChange={(value) => void run({ action: "agent_access", access: value as BrowserState["agentAccessOverride"] })}>
-            <SelectTrigger aria-label="Access in this workspace" className="w-48"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="inherit">Use global default</SelectItem>
-              <SelectItem value="allow">Allow</SelectItem>
-              <SelectItem value="off">Off</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
+        {/* Browser access is the user's call: Live may not grant it, here or in the portaled options. */}
+        <LiveGuard guard="you">
+          <div className="browser-setting-row">
+            <Checkbox
+              checked={state.defaults.agentAccess === "allow"}
+              onCheckedChange={(checked) => updateDefaults({ agentAccess: checked ? "allow" : "off" })}
+              label="Allow Aiden to use browsers by default"
+            />
+          </div>
+          <div className="browser-setting-row"><span>Access in this workspace</span>
+            <Select value={state.agentAccessOverride} onValueChange={(value) => void run({ action: "agent_access", access: value as BrowserState["agentAccessOverride"] })}>
+              <SelectTrigger aria-label="Access in this workspace" className="w-48"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="inherit">Use global default</SelectItem>
+                <SelectItem value="allow">Allow</SelectItem>
+                <SelectItem value="off">Off</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </LiveGuard>
         <Text variant="small" color="secondary">Aiden browser access is {state.agentAccessAllowed ? "allowed" : "off"} in this workspace.</Text>
         <div className="browser-setting-row">
           <Checkbox
