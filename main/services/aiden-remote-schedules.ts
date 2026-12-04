@@ -12,6 +12,7 @@ import {
 } from "./aiden-remote-operation-contract.js";
 import type { ScheduledTaskApplicationService } from "./scheduled-task-application-service.js";
 import { scheduledSettingsRevision, scheduledTaskRevision } from "./scheduled-task-application-service.js";
+import { validateScriptName } from "./schedule-store-core.js";
 import type {
   ScheduledRun,
   ScheduledTask,
@@ -31,6 +32,7 @@ interface ScriptClaim {
   deviceId: string;
   workspaceId?: string;
   name: string;
+  selection?: string;
   expiresAt: number;
 }
 
@@ -220,7 +222,7 @@ export class AidenRemoteScheduleService {
   constructor(
     private readonly options: {
       application: Pick<ScheduledTaskApplicationService,
-        "list" | "get" | "save" | "remove" | "pause" | "resume" | "runNow" | "runs" | "preview" | "scripts" | "mcpServers" | "settings" | "updateSettings" | "isRunning">;
+        "list" | "get" | "save" | "remove" | "pause" | "resume" | "runNow" | "runs" | "preview" | "scripts" | "mcpServers" | "settings" | "updateSettings" | "isRunning" | "prepareScript" | "existingScriptSelection">;
       models: Pick<AidenRemoteModelService, "resolve">;
       idempotency?: AidenIdempotencyLedger;
       persistIdempotency?: (snapshot: AidenIdempotencySnapshot) => Promise<void>;
@@ -252,7 +254,7 @@ export class AidenRemoteScheduleService {
     }
   }
 
-  private issueScript(deviceId: string, workspaceId: string | undefined, name: string): string {
+  private issueScript(deviceId: string, workspaceId: string | undefined, name: string, selection?: string): string {
     this.pruneScripts();
     if (this.scriptClaims.size >= MAX_SCRIPT_CLAIMS) {
       const oldest = this.scriptClaims.keys().next().value as string | undefined;
@@ -263,12 +265,13 @@ export class AidenRemoteScheduleService {
       deviceId,
       ...(workspaceId ? { workspaceId } : {}),
       name,
+      selection,
       expiresAt: this.now() + SCRIPT_CLAIM_TTL_MS,
     });
     return token;
   }
 
-  private consumeScript(deviceId: string, workspaceId: string | undefined, token: string): string {
+  private consumeScript(deviceId: string, workspaceId: string | undefined, token: string): { script: string; scriptSelection?: string } {
     this.pruneScripts();
     if (!SCRIPT_ID_PATTERN.test(token)) {
       throw new AidenRemoteServiceError("handle_invalid", "This script selection is invalid.", 400);
@@ -277,7 +280,7 @@ export class AidenRemoteScheduleService {
     if (!claim) throw new AidenRemoteServiceError("handle_expired", "This script selection expired. Refresh the inventory.", 410);
     if (claim.deviceId !== deviceId) throw new AidenRemoteServiceError("handle_wrong_device", "This script selection belongs to another device.", 403);
     if (claim.workspaceId !== workspaceId) throw new AidenRemoteServiceError("operation_stale", "This script selection belongs to another workspace.", 409);
-    return claim.name;
+    return { script: claim.name, scriptSelection: claim.selection };
   }
 
   private project(deviceId: string, task: ScheduledTask): AidenRemoteScheduledTaskProjection {
@@ -294,7 +297,7 @@ export class AidenRemoteScheduleService {
       ...(task.providerId ? { providerId: task.providerId } : {}),
       ...(task.model ? { modelId: task.model } : {}),
       ...(task.mcpServerIds ? { mcpServerIds: [...task.mcpServerIds] } : {}),
-      ...(task.script ? { scriptId: this.issueScript(deviceId, task.workspaceId, task.script) } : {}),
+      ...(task.script ? { scriptId: this.issueScript(deviceId, task.workspaceId, task.script, this.options.application.existingScriptSelection(task).selection) } : {}),
       ...(task.prompt ? { prompt: task.prompt } : {}),
       notify: task.notify,
       running: this.options.application.isRunning(task.id),
@@ -354,7 +357,7 @@ export class AidenRemoteScheduleService {
     }
     return {
       name: record.name.trim(), mode: "script", cron: record.schedule.trim(), timezone: record.timezone.trim(),
-      permission: "full", script: this.consumeScript(deviceId, workspaceId, record.scriptId),
+      permission: "full", ...this.consumeScript(deviceId, workspaceId, record.scriptId),
       ...(workspaceId ? { workspaceId } : {}), ...(typeof record.notify === "boolean" ? { notify: record.notify } : {}),
     };
   }
@@ -525,7 +528,14 @@ export class AidenRemoteScheduleService {
 
   async scripts(deviceId: string, workspaceId?: string) {
     try {
-      return { scripts: (await this.options.application.scripts(workspaceId)).map((name) => ({ id: this.issueScript(deviceId, workspaceId, name), name })) };
+      const selections = await Promise.allSettled((await this.options.application.scripts(workspaceId)).map(async (name) => {
+        validateScriptName(name);
+        const selected = await this.options.application.prepareScript(name, workspaceId);
+        return { id: this.issueScript(deviceId, workspaceId, name, selected.selection), name: selected.label };
+      }));
+      return {
+        scripts: selections.flatMap((selection) => (selection.status === "fulfilled" ? [selection.value] : [])),
+      };
     } catch (error) { mapError(error); }
   }
 

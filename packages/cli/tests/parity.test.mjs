@@ -248,6 +248,46 @@ test("schedule CRUD uses shared validation, preview and persisted state", async 
   assert.deepEqual(await api.scheduleCommand(dir, ["list"]), []);
 });
 
+test("administrative script saves bind selection, reject swapped files, and legacy script tasks cannot be resumed", async (t) => {
+  const dir = temporary(t), workspaceRoot = join(dir, "workspace");
+  mkdirSync(join(workspaceRoot, ".aiden/scripts"), { recursive: true });
+  const scriptFile = join(workspaceRoot, ".aiden/scripts/report.sh");
+  writeFileSync(scriptFile, "printf cli-reviewed");
+  const workspace = await api.workspaceCommand(dir, ["add", workspaceRoot]);
+  await api.workspaceCommand(dir, ["access", workspace.id, "full"]);
+  const input = join(dir, "script-input.json");
+  writeFileSync(input, JSON.stringify({ name: "Script", mode: "script", script: "report.sh", workspaceId: workspace.id, cron: "0 9 * * *", timezone: "UTC", permission: "full", enabled: false }));
+  const reviewed = await api.scheduleCommand(dir, ["save", input]);
+  assert.equal(reviewed.scriptBinding.location, "workspace");
+  assert.equal(reviewed.scriptBinding.environment, "agent-shell-v1");
+  const okRun = await api.scheduleCommand(dir, ["run", reviewed.id]);
+  assert.equal(okRun.result, "success");
+  assert.equal(okRun.output, "cli-reviewed");
+  // The reviewed file is unchanged, so the task can be turned on and off.
+  assert.equal((await api.scheduleCommand(dir, ["resume", reviewed.id])).enabled, true);
+  assert.equal((await api.scheduleCommand(dir, ["pause", reviewed.id])).enabled, false);
+  // Replacing the file with a new inode must refuse to run until saved again.
+  const oldPath = `${scriptFile}.old`;
+  renameSync(scriptFile, oldPath);
+  writeFileSync(scriptFile, "printf cli-replaced");
+  const refusedRun = await api.scheduleCommand(dir, ["run", reviewed.id]);
+  assert.equal(refusedRun.result, "error");
+  assert.match(refusedRun.error, /Review and save/);
+  // Resume rechecks the file identity too: the replaced script stays paused.
+  await assert.rejects(api.scheduleCommand(dir, ["resume", reviewed.id]), /Review and save/);
+  assert.equal((await api.scheduleCommand(dir, ["list"]))[0].enabled, false);
+  // Legacy unbound persisted tasks load paused and cannot be resumed.
+  const persisted = JSON.parse(readFileSync(join(dir, "schedules.json"), "utf8"));
+  delete persisted[0].scriptBinding;
+  persisted[0].enabled = true;
+  writeFileSync(join(dir, "schedules.json"), JSON.stringify(persisted));
+  const [legacy] = await api.scheduleCommand(dir, ["list"]);
+  assert.equal(legacy.enabled, false);
+  assert.equal(legacy.script, "report.sh");
+  assert.match(legacy.lastError, /Review and save/);
+  await assert.rejects(api.scheduleCommand(dir, ["resume", legacy.id]), /Review and save/);
+});
+
 test("the server refuses a task that runs when something changes, from a link or from a connected app, and saves nothing", async (t) => {
   const dir = temporary(t), input = join(dir, "input.json");
   for (const trigger of [
