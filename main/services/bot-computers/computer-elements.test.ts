@@ -35,6 +35,10 @@ test("parseBotComputerElementCapture derives editability from the fields cua-dri
       { element_index: 8, role: "push button", label: "Save", actions: ["click"], depth: 2 },
       { element_index: 9, role: "AXTextField", label: "URL", enabled: false },
       { element_index: 10, role: "entry", label: "Driver says read-only", editable: false },
+      // A text-role control with a Value interface: 0.38.0 writes its number as `value`, editable or not.
+      { element_index: 11, role: "text", label: "Volume readout", value: "3.0", depth: 3 },
+      { element_index: 12, role: "ROLE_TEXT", label: "Progress", value: "-1.5e-7", depth: 3 },
+      { element_index: 13, role: "text", label: "Gauge", value: "NaN", depth: 3 },
     ]),
   );
 
@@ -52,6 +56,9 @@ test("parseBotComputerElementCapture derives editability from the fields cua-dri
   assert.equal("editable" in parsed.elements.get(8)!, false);
   assert.deepEqual(parsed.elements.get(9), { role: "AXTextField", label: "URL", editable: false });
   assert.deepEqual(parsed.elements.get(10), { role: "entry", label: "Driver says read-only", editable: false });
+  assert.deepEqual(parsed.elements.get(11), { role: "text", label: "Volume readout" }, "a Value-interface number proves nothing");
+  assert.deepEqual(parsed.elements.get(12), { role: "ROLE_TEXT", label: "Progress" });
+  assert.deepEqual(parsed.elements.get(13), { role: "text", label: "Gauge" });
   for (const element of parsed.elements.values()) {
     assert.equal("value" in element, false);
   }

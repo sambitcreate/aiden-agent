@@ -63,11 +63,13 @@ export interface BotComputerElementCapture {
  * - An explicit `editable` boolean, from a later driver, wins.
  * - `entry` (`ROLE_ENTRY`) is AT-SPI's text-entry role, so Backspace and Delete
  *   there edit text. A read-only entry ignores them, which is just as harmless.
- * - `text` (`ROLE_TEXT`) also names static text. 0.38.0 fills `value` for a
- *   text node without a Value interface only from its EditableText content
- *   (`editable_text_value` in its AT-SPI walker), so a non-empty `value` marks
- *   a text field with text in it. An empty or static one stays unknown, and
- *   Backspace or Delete there is a press the rules read as deleting.
+ * - `text` (`ROLE_TEXT`) also names static text. 0.38.0 fills `value` from a
+ *   Value interface first, editable or not, as Rust's `{:?}` of an `f64`
+ *   (`3.0`, `1e-7`, `NaN`, `inf`), and otherwise only from EditableText content
+ *   (`editable_text_value` in its AT-SPI walker). So only a non-empty `value`
+ *   that is not such a number marks a text field with text in it. A numeric,
+ *   empty or absent one stays unknown, and Backspace or Delete there is a press
+ *   the rules read as deleting.
  * `value` itself is never kept on `BotComputerElement`.
  */
 function deriveElementEditable(element: Record<string, unknown>, role: string | undefined): boolean | undefined {
@@ -76,10 +78,14 @@ function deriveElementEditable(element: Record<string, unknown>, role: string | 
   const normalizedRole = (role ?? "").toLowerCase().replace(/[^a-z]/gu, "");
   if (normalizedRole === "entry" || normalizedRole === "roleentry") return true;
   if (normalizedRole === "text" || normalizedRole === "roletext") {
-    return typeof element.value === "string" && element.value.length > 0 ? true : undefined;
+    const value = element.value;
+    return typeof value === "string" && value.length > 0 && !VALUE_INTERFACE_NUMBER.test(value) ? true : undefined;
   }
   return undefined;
 }
+
+/** What `format_value` (Rust `{:?}` of an `f64`) writes for a Value-interface `value` in cua-driver 0.38.0. */
+const VALUE_INTERFACE_NUMBER = /^(?:-?(?:\d+(?:\.\d+)?(?:e-?\d+)?|inf)|NaN)$/u;
 
 /** Reads a `ComputerUseController` capture result: its target and numbered elements. */
 export function parseBotComputerElementCapture(result: AgentToolResult<unknown>): BotComputerElementCapture {

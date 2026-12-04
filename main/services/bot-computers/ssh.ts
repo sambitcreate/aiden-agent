@@ -490,14 +490,21 @@ export async function openGuestVncTunnel(
       portReleased = true;
       aidenLoopbackPorts.delete(localPort);
     };
-    const args = guestSshTunnelArgs(target, deps.paths, { localPort, remoteSocket });
-    const child = spawnImpl(sshCommand, args, {
-      detached: false,
-      env: deps.env,
-      shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    });
+    let child: ReturnType<typeof spawnImpl>;
+    try {
+      const args = guestSshTunnelArgs(target, deps.paths, { localPort, remoteSocket });
+      child = spawnImpl(sshCommand, args, {
+        detached: false,
+        env: deps.env,
+        shell: false,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    } catch (error) {
+      // No ssh holds the port when building its arguments or spawning throws.
+      releasePort();
+      throw error;
+    }
     let stdout = "";
     let tunnelReady = false;
     let resolveReady: (() => void) | undefined;

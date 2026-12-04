@@ -210,6 +210,32 @@ test("guestSshTunnelArgs keeps every SSH hardening option, disables GatewayPorts
   );
 });
 
+test("openGuestVncTunnel releases its loopback port when the tunnel can't be built or spawned", async () => {
+  const before = [...aidenLoopbackPorts.snapshot()];
+  const env = guestSshEnvironment({}, paths.home);
+  // Building the ssh arguments refuses a target that isn't an IP address.
+  await assert.rejects(
+    openGuestVncTunnel({ host: "not-an-ip", user: "lume" }, "/home/lume/.local/share/aiden/vnc.sock", { timeoutMs: 200 }, { paths, env }),
+    /not an IP address/u,
+  );
+  assert.deepEqual([...aidenLoopbackPorts.snapshot()], before, "a refused target leaves no port registered");
+  // Spawning ssh throws synchronously (e.g. EMFILE).
+  let spawned = 0;
+  await assert.rejects(
+    openGuestVncTunnel({ host: "192.168.64.9", user: "lume" }, "/home/lume/.local/share/aiden/vnc.sock", { timeoutMs: 200 }, {
+      paths,
+      env,
+      spawnImpl: (() => {
+        spawned += 1;
+        throw Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" });
+      }) as unknown as typeof import("node:child_process").spawn,
+    }),
+    /EMFILE/u,
+  );
+  assert.equal(spawned, 1);
+  assert.deepEqual([...aidenLoopbackPorts.snapshot()], before, "a failed spawn leaves no port registered");
+});
+
 test("openGuestVncTunnel binds only 127.0.0.1 (passing vncReachableBeyondLoopback) and terminates cleanly on close", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "p8-ssh-tunnel-"));
   const pidFile = path.join(dir, "tunnel.pid");
