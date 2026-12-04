@@ -527,9 +527,14 @@ final class AidenNewWorkChatFlow {
             guard let created = try await coordinator.createChat(on: target, in: workspace) else {
                 return .failed(nil)
             }
-            latestReceipt = (created.id, created.chat)
-            _ = await seedComposer(draft, for: created.id)
+            guard !Task.isCancelled else { return .failed(nil) }
+            let saved = await seedComposer(draft, for: created.id)
+            guard !Task.isCancelled else { return .failed(nil) }
             guard coordinator.isLive(owner) else { return .failed(AidenNewWorkMachine.noLongerPaired) }
+            guard saved else {
+                return .failed(String(localized: "Couldn’t prepare the starter prompt for that chat."))
+            }
+            latestReceipt = (created.id, created.chat)
             coordinator.haptics.play(
                 .success,
                 scope: hapticScope,

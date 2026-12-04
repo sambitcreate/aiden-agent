@@ -1461,6 +1461,7 @@ struct AidenAppShellView: View {
     /// composer prefilled and focused for Scheduled Tasks' "Ask Aiden" flow.
     private func startScheduledTaskDraft(prefill: String, on target: AidenNewWorkTarget) async -> String? {
         let outcome = await newWork.startDraftChat(prefill, on: target)
+        guard !Task.isCancelled else { return nil }
         switch outcome {
         case .started(let id):
             let receipt = newWork.receipt(for: id)

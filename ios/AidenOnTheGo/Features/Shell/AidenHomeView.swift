@@ -1194,7 +1194,7 @@ struct AidenHomeWorktreeOptions: Equatable {
 
         let existingWorktrees: [AidenGitWorktree] = {
             if let registeredRemote {
-                return registeredRemote.filter { $0.managed && $0.id != primary?.id }
+                return registeredRemote.filter { $0.id != primary?.id }
             }
             let repoKey = selected.repositoryName ?? (!selected.isManagedWorktree ? selected.name : nil)
             var result = folders.compactMap { folder -> AidenGitWorktree? in
