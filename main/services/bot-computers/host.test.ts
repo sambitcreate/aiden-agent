@@ -3295,45 +3295,42 @@ test("Linux screen startup rejects and tears down cleanly when the SSH tunnel ex
   );
 });
 
-test("assignComputerWithProvenance rejects instead of returning stale status when target VM is force-deleted during old-workspace cleanup", async () => {
+test("assignComputerWithProvenance rejects instead of returning stale status when the target VM is force-deleted mid-switch", async () => {
   await withHost(async (context) => {
     await setUp(context, "shared");
     await context.host.give("ada");
-    await context.host.give("ben");
-    await context.host.ensureRunning("ada", { reason: "tool" });
+    const target = await context.host.assignComputer("ben", { kind: "new", name: "Race Target" });
+    await context.host.ensureRunning("ben", { reason: "tool" });
 
-    let markCleanupEntered!: () => void;
-    const cleanupEntered = new Promise<void>((resolve) => {
-      markCleanupEntered = resolve;
+    // Hold the switch while it makes Ada's folder inside the running target VM.
+    let markFolderEntered!: () => void;
+    const folderEntered = new Promise<void>((resolve) => {
+      markFolderEntered = resolve;
     });
-    let releaseCleanup!: () => void;
-    const cleanupGate = new Promise<void>((resolve) => {
-      releaseCleanup = resolve;
+    let releaseFolder!: () => void;
+    const folderGate = new Promise<void>((resolve) => {
+      releaseFolder = resolve;
     });
     context.ssh.onCall = async (args) => {
       const cmd = args[args.length - 1] ?? "";
-      if (cmd.includes("rm -rf --") && cmd.includes(botComputerWorkspaceDirName("ada"))) {
-        markCleanupEntered();
-        await cleanupGate;
+      if (cmd.includes("mkdir -p --") && cmd.includes(botComputerWorkspaceDirName("ada"))) {
+        markFolderEntered();
+        await folderGate;
       }
     };
 
-    const assignPromise = context.host.assignComputerWithProvenance("ada", { kind: "new", name: "Race Target" });
-    await cleanupEntered;
-
-    const midStatus = await context.host.status();
-    const targetVm = midStatus.vms.find((vm) => vm.id !== "shared");
-    assert.ok(targetVm, "target VM exists before confirmed delete");
-    await context.host.deleteComputer(targetVm.id, { force: true });
-
-    releaseCleanup();
+    const assignPromise = context.host.assignComputerWithProvenance("ada", { kind: "existing", computerId: target.computerId });
+    await folderEntered;
+    // The person force-deletes the target while the switch holds it; the delete runs right after.
+    const deleted = context.host.deleteComputer(target.computerId, { force: true });
+    releaseFolder();
     await assert.rejects(
       assignPromise,
       (error: unknown) => error instanceof BotComputerError && error.code === "no_computer",
       "must not return stale success/provenance after target VM deletion",
     );
+    await deleted;
     assert.equal(await context.host.computer("ada"), undefined);
-    await context.host.stop("ben", { reason: "person" });
   });
 });
 
