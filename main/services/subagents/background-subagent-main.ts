@@ -372,6 +372,9 @@ async function surfaceWorkflowNeedsAttention(prepared: PreparedWorkflowResumeV2)
     .catch(() => undefined);
 }
 
+/** How long one look at the resume turn waits before looking again; not a limit on the turn. */
+const WORKFLOW_RESUME_TURN_PROBE_MS = 60_000;
+
 /**
  * Resume runs in a chat turn that calls `subagent({ action: "resume_workflow" })`,
  * so the prior record keeps its resumable terminal state (never a phantom
@@ -387,9 +390,11 @@ const workflowResumeHandoffs = new WorkflowResumeHandoffs({
       const { startWorkflowResumeTurnMain } = await import("../follow-through/notice-delivery-main.js");
       return startWorkflowResumeTurnMain(post, workflowId);
     },
-    turnEnded: async (chatId) => {
+    // Follows the run that took the notice, not the chat: a turn that is
+    // still thinking is never mistaken for one that ended.
+    turnSettled: async (streamId) => {
       const { llmClient } = await import("../llm-client.js");
-      return llmClient.waitForChatIdle(chatId);
+      return llmClient.waitForGenerationEnd(streamId, WORKFLOW_RESUME_TURN_PROBE_MS);
     },
     onChanged: (chatId) => chatProgressEvents.changed(chatId),
   }),

@@ -810,7 +810,10 @@ export const WORKFLOW_RESUME_CLAIM_WAIT_MS = 2 * 60 * 1_000;
 
 /** A turn that may call `resume_workflow` took the resume. */
 export interface WorkflowResumeDelivery {
-  /** Settles, either way, when that turn ends. */
+  /**
+   * Settles, either way, only once that turn has ended: never while it is
+   * still running, however long the model takes.
+   */
   readonly turnEnded: Promise<unknown>;
 }
 
@@ -836,12 +839,15 @@ export interface WorkflowResumeHandoffPorts {
 
 /**
  * The resume notice a turn reads, and the turn that took it. `start` is the
- * host's resume turn coordinator (`startWorkflowResumeTurn`); `turnEnded`
- * settles when the chat's turn ends.
+ * host's resume turn coordinator (`startWorkflowResumeTurn`), which names the
+ * run that took the notice. `turnSettled` waits a while for that run to end:
+ * true once it has ended, false while it is still running. The delivery asks
+ * again until it is true, so the turn's end is that run's own end, never a
+ * bounded wait on the chat.
  */
 export function createWorkflowResumeTurnDelivery(ports: {
   start(post: AgentNoticePost, workflowId: string): Promise<WorkflowResumeTurnOutcome>;
-  turnEnded(chatId: string): Promise<unknown>;
+  turnSettled(streamId: string): Promise<boolean>;
   onChanged?(chatId: string): void;
 }): WorkflowResumeHandoffPorts["deliver"] {
   return async (prepared, trigger) => {
@@ -865,7 +871,13 @@ export function createWorkflowResumeTurnDelivery(ports: {
     );
     ports.onChanged?.(workflow.chatId);
     if (outcome.kind !== "queued" && outcome.kind !== "started") return undefined;
-    return { turnEnded: ports.turnEnded(workflow.chatId) };
+    const { streamId } = outcome;
+    const turnEnded = (async () => {
+      while (!(await ports.turnSettled(streamId))) {
+        // Still running: keep following that run.
+      }
+    })();
+    return { turnEnded };
   };
 }
 

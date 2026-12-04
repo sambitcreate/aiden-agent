@@ -8300,7 +8300,7 @@ export const llmClient = {
   async admitWorkflowResumeNotice(
     chatId: string,
     input: { text: string; notice: AgentNoticeV1; workflowId: string },
-  ): Promise<ChatRunInputAdmissionResult | { busyWith: string } | null> {
+  ): Promise<(ChatRunInputAdmissionResult & { streamId: string }) | { busyWith: string } | null> {
     const target = agentNoticeRun(
       [...active.entries()].map(([id, entry]) => [id, { chatId: entry.chatId, cancelRequested: entry.cancelRequested, chatTurn: entry.owedTurn !== undefined }] as const),
       chatId,
@@ -8309,13 +8309,44 @@ export const llmClient = {
     if ("busyWith" in target) return target;
     const { streamId } = target;
     if (active.get(streamId)?.runsWorkflowResume?.(input.workflowId) !== true) return { busyWith: streamId };
-    return runInputAdmission.admit({
+    const admitted = await runInputAdmission.admit({
       streamId,
       chatId,
       mode: "queue",
       text: input.text,
       notice: input.notice,
     });
+    return { ...admitted, streamId };
+  },
+
+  /**
+   * Waits up to `timeoutMs` for this one generation to end, whoever owns it.
+   * True once it is neither starting nor running; false while it still is.
+   * Unlike `waitForChatIdle`, a later turn in the same chat never counts.
+   */
+  async waitForGenerationEnd(streamId: string, timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    // The run may stay registered for a moment after its completion settles:
+    // a settled completion is not raced again, so the wait then yields to the
+    // teardown that removes it.
+    let settled: Promise<void> | undefined;
+    while (active.has(streamId) || initializing.has(streamId)) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return false;
+      const completion = active.get(streamId)?.completion ?? undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const pause = new Promise<"pause">((resolve) => {
+        timer = setTimeout(() => resolve("pause"), Math.min(250, remaining));
+      });
+      if (completion && completion !== settled) {
+        const first = await Promise.race([completion.then(() => "done" as const, () => "done" as const), pause]);
+        if (first === "done") settled = completion;
+      } else {
+        await pause;
+      }
+      clearTimeout(timer);
+    }
+    return true;
   },
 
   /**

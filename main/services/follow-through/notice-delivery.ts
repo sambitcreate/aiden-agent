@@ -45,7 +45,8 @@ export type QueueIntoRunResult =
    * waited on again for the next.
    */
   | { kind: "busy"; holder?: string }
-  | { kind: "queued"; messageId: string }
+  /** `streamId` names the run that took it, when the caller tracks that run. */
+  | { kind: "queued"; messageId: string; streamId?: string }
   /** The run ended after the message was saved: it is in the transcript, unread. */
   | { kind: "saved"; messageId: string }
   | { kind: "rejected" };
@@ -343,8 +344,8 @@ export function workflowResumeGeneration(workflowId: string) {
 }
 
 export type WorkflowResumeTurnOutcome =
-  /** The chat's running turn can resume this workflow and took the notice. */
-  | { kind: "queued"; messageId: string }
+  /** The chat's running turn (`streamId`) can resume this workflow and took the notice. */
+  | { kind: "queued"; messageId: string; streamId: string }
   /** A resume turn started for the notice. */
   | { kind: "started"; streamId: string; messageId?: string }
   /** No turn that can resume the workflow took it; nothing will run it now. */
@@ -377,7 +378,11 @@ export async function startWorkflowResumeTurn(
   workflowId: string,
 ): Promise<WorkflowResumeTurnOutcome> {
   const queued = await deps.queueIntoResumingRun(post, workflowId);
-  if (queued.kind === "queued") return queued;
+  if (queued.kind === "queued") {
+    // The handoff follows the run that took it until that run ends.
+    if (queued.streamId !== undefined) return { kind: "queued", messageId: queued.messageId, streamId: queued.streamId };
+    return { kind: "unavailable", reason: "The chat's running turn could not be followed. Resume again when it ends." };
+  }
   if (queued.kind === "busy") {
     return { kind: "unavailable", reason: "The chat is running a turn that cannot resume workflows. Resume again when it ends." };
   }

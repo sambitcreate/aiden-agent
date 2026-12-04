@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { mock } from "node:test";
 import {
   adaptSubagentRunSnapshotV2ToV1,
   parseSubagentRunSnapshotV2,
@@ -53,6 +53,7 @@ import {
   isInteractiveAttendedDesktopLaunch,
   prepareWorkflowResumeV2,
   runStartupWorkflowAutoResume,
+  WORKFLOW_RESUME_CLAIM_WAIT_MS,
   WORKFLOW_RESUME_HANDOFF_HOLD_MS,
   WorkflowResumeHandoffs,
 } from "./workflow-resume-service.js";
@@ -509,9 +510,18 @@ test("runStartupWorkflowAutoResume suppresses CI/E2E/test/headless and setting-o
  * lets it call `resume_workflow` (`runsWorkflowResume`); an idle chat starts a
  * resume turn. The turn that took it then does what `state.turn` says: calls
  * `resume_workflow` (taking the workflow's claim as the supervisor does, then
- * acknowledging it), ends without that call, fails, or never ends.
+ * acknowledging it), does the same only after `slowTurnMs` of thinking, ends
+ * without that call, fails, or never ends. Each turn is its own run, and the
+ * host's turn-end probe answers the way `llmClient.waitForGenerationEnd` does:
+ * true once that run ended, false after `TURN_PROBE_MS` while it still runs.
  */
-async function createResumeHarness(dir: string, clock: { now: number }) {
+const TURN_PROBE_MS = 5_000;
+
+async function createResumeHarness(
+  dir: string,
+  clock: { now: number },
+  options: { claimWaitMs?: number; slowTurnMs?: number } = {},
+) {
   const storage = createInMemoryStorage();
   const store = createSubagentRunStoreV2(async () => dir, {
     storageFactory: () => storage,
@@ -528,26 +538,39 @@ async function createResumeHarness(dir: string, clock: { now: number }) {
   const state = {
     running: undefined as ChatTurnAudience | undefined,
     turnStarts: true,
-    turn: "claims" as "claims" | "no_call" | "fails" | "hangs",
+    turn: "claims" as "claims" | "slow_claims" | "no_call" | "fails" | "hangs",
     startedTurns: [] as ChatTurnAudience[],
     queuedInto: [] as string[],
     eligibleWhenClaimed: [] as (boolean | undefined)[],
+    /** Turn-end probes that answered "still running". */
+    stillRunning: 0,
+    /** Turn-end probes waiting for an answer. */
+    probing: 0,
+    /** Slow turns that started thinking. */
+    thinking: 0,
   };
   let handoffs!: WorkflowResumeHandoffs;
-  let turnEnded: Promise<unknown> = Promise.resolve();
-  const runTurn = (workflowId: string) => {
+  const turnEnds = new Map<string, Promise<unknown>>();
+  const runTurn = (workflowId: string): string => {
+    const streamId = `turn-${turnEnds.size + 1}`;
     let end!: () => void;
     let fail!: (error: unknown) => void;
-    turnEnded = new Promise((resolve, reject) => {
+    const turnEnded = new Promise((resolve, reject) => {
       end = () => resolve(undefined);
       fail = reject;
     });
     turnEnded.catch(() => undefined);
+    turnEnds.set(streamId, turnEnded);
     const behavior = state.turn;
     setImmediate(() => {
       void (async () => {
-        if (behavior === "claims") {
+        if (behavior === "claims" || behavior === "slow_claims") {
           try {
+            if (behavior === "slow_claims") {
+              const thinking = new Promise((resolve) => setTimeout(resolve, options.slowTurnMs ?? 0));
+              state.thinking += 1;
+              await thinking;
+            }
             const prepared = await prepareWorkflowResumeV2({
               store,
               workflowId,
@@ -573,7 +596,28 @@ async function createResumeHarness(dir: string, clock: { now: number }) {
         }
       })();
     });
+    return streamId;
   };
+  const turnSettled = (streamId: string) =>
+    new Promise<boolean>((resolve) => {
+      state.probing += 1;
+      let answered = false;
+      const answer = (ended: boolean) => {
+        if (answered) return;
+        answered = true;
+        clearTimeout(timer);
+        state.probing -= 1;
+        if (!ended) state.stillRunning += 1;
+        resolve(ended);
+      };
+      // Unref'd so a turn that never ends does not keep the test process alive.
+      const timer = setTimeout(() => answer(false), TURN_PROBE_MS);
+      (timer as { unref?: () => void }).unref?.();
+      void (turnEnds.get(streamId) ?? Promise.resolve()).then(
+        () => answer(true),
+        () => answer(true),
+      );
+    });
   const host: WorkflowResumeTurnDeps = {
     queueIntoResumingRun: async (_post, workflowId) => {
       if (!state.running) return { kind: "no-run" };
@@ -581,15 +625,13 @@ async function createResumeHarness(dir: string, clock: { now: number }) {
         return { kind: "busy", holder: "run-1" };
       }
       state.queuedInto.push(workflowId);
-      runTurn(workflowId);
-      return { kind: "queued", messageId: "queued-1" };
+      return { kind: "queued", messageId: "queued-1", streamId: runTurn(workflowId) };
     },
     startResumeTurn: async (_chatId, post, workflowId) => {
       if (!state.turnStarts) return { kind: "unavailable", reason: "The chat has no model yet." };
       assert.match(post?.text ?? "", new RegExp(`resume_workflow", workflowId: "${workflowId}"`, "u"));
       state.startedTurns.push(chatTurnAudienceFor(workflowResumeGeneration(workflowId), {}));
-      runTurn(workflowId);
-      return { kind: "started", streamId: "followup-1", messageId: "notice-1" };
+      return { kind: "started", streamId: runTurn(workflowId), messageId: "notice-1" };
     },
   };
   handoffs = new WorkflowResumeHandoffs({
@@ -597,10 +639,10 @@ async function createResumeHarness(dir: string, clock: { now: number }) {
     upsertWorkflowRun: (record) => store.upsertWorkflowRun(record),
     deliver: createWorkflowResumeTurnDelivery({
       start: (post, workflowId) => startWorkflowResumeTurn(host, post, workflowId),
-      turnEnded: () => turnEnded,
+      turnSettled,
     }),
     now: () => clock.now,
-    claimWaitMs: 200,
+    claimWaitMs: options.claimWaitMs ?? 200,
   });
   const reopen = (ownerId: string) =>
     runStartupWorkflowAutoResume({
@@ -748,6 +790,52 @@ test("a workflow resume is handed only to a turn the chat turn policy lets call 
   await assert.rejects(explicit("ui_unattended"), resumeBusy(/no turn that can resume it/u));
   assert.deepEqual(state.queuedInto, ["wf_turn", "wf_turn"]);
   assert.equal(state.startedTurns.length, 1);
+});
+
+test("a workflow resume follows a turn that is still thinking past the turn-end probe until it takes the claim", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const clock = { now: 1_700_400_000_000 };
+    const slowTurnMs = TURN_PROBE_MS + 2_000;
+    const { state, reopen, explicit, eligible } = await createResumeHarness("/tmp/wf-resume-slow-turn-test", clock, {
+      claimWaitMs: WORKFLOW_RESUME_CLAIM_WAIT_MS,
+      slowTurnMs,
+    });
+    const until = async (what: string, ready: () => boolean) => {
+      for (let i = 0; i < 1_000 && !ready(); i += 1) await new Promise((resolve) => setImmediate(resolve));
+      assert.ok(ready(), what);
+    };
+    state.turn = "slow_claims";
+
+    // Reopen with auto-resume armed: the chat is idle, so a resume turn starts
+    // and the handoff follows that turn's run.
+    let answered = false;
+    const reopened = reopen("startup_slow").finally(() => {
+      answered = true;
+    });
+    await until("the resume turn is thinking and its run is followed", () => state.thinking === 1 && state.probing === 1);
+
+    // The first probe answers that the run is still going: the handoff asks
+    // again instead of taking that as the turn's end.
+    mock.timers.tick(TURN_PROBE_MS);
+    await until("the run is probed again", () => state.stillRunning === 1 && state.probing === 1);
+    assert.equal(answered, false, "a turn still thinking is not reported as ended");
+    assert.equal(await eligible(), true);
+
+    // The turn takes the claim after more than the probe's wait: resumed, and
+    // only then is auto-resume disarmed.
+    mock.timers.tick(slowTurnMs - TURN_PROBE_MS);
+    const result = await reopened;
+    assert.deepEqual(result.resumedWorkflowIds, ["wf_turn"]);
+    assert.deepEqual(result.rejected, []);
+    assert.deepEqual(state.eligibleWhenClaimed, [true]);
+    assert.equal(await eligible(), false);
+    assert.equal(state.startedTurns.length, 1);
+    // The resumed workflow stays held: a second Resume does not race it.
+    await assert.rejects(explicit("ui_after_slow_claim"), resumeBusy(/already handed/u));
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 

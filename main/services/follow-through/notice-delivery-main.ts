@@ -89,7 +89,7 @@ async function queueIntoResumingRun(post: AgentNoticePost, workflowId: string): 
   if (!result) return { kind: "no-run" };
   if ("busyWith" in result) return { kind: "busy", holder: result.busyWith };
   if (result.committed) transcriptChanged(post.chatId);
-  if (result.admitted && result.messageId) return { kind: "queued", messageId: result.messageId };
+  if (result.admitted && result.messageId) return { kind: "queued", messageId: result.messageId, streamId: result.streamId };
   if (result.committed && result.messageId) return { kind: "saved", messageId: result.messageId };
   return { kind: "rejected" };
 }
