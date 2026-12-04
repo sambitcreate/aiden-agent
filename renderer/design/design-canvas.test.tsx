@@ -2764,3 +2764,70 @@ test("replacing a workspace folder refreshes mounted static frames' grant and re
   assert.equal(watchCalls.length, initialWatchCount + 1, "file watch re-registers for the new workspace root");
   assert.deepEqual(watchCalls[watchCalls.length - 1]?.args, ["chat-1", ["design/hero.html"]]);
 });
+
+test("save refusal shows a persistent error banner with Undo, Discard & reload, and Download backup, and Undo recovers", async () => {
+  measureCanvasAt1000x800();
+  let saveAttempts = 0;
+  setup(canvasWith(), {
+    "designCanvas:save": () => {
+      saveAttempts += 1;
+      if (saveAttempts === 1) return { ok: false, reason: "invalid", issues: ["The canvas is too large to save."] };
+      return { ok: true, revision: 2 };
+    },
+  });
+  await mount();
+  fireEvent.click(screen.getByRole("button", { name: "Note" }));
+  await waitFor(() => assert.equal(saveAttempts, 1), SAVE_WAIT);
+  const banner = await screen.findByRole("region", { name: "Canvas save error" }, SAVE_WAIT);
+  assert.match(banner.textContent ?? "", /Changes couldn't be saved\./);
+  assert.ok(within(banner).getByRole("button", { name: "Discard & reload" }));
+  assert.ok(within(banner).getByRole("button", { name: "Download backup" }));
+  fireEvent.click(within(banner).getByRole("button", { name: "Undo" }));
+  await waitFor(() => assert.equal(saveAttempts, 2), SAVE_WAIT);
+  await waitFor(() => assert.equal(screen.queryByText("Changes couldn't be saved."), null), SAVE_WAIT);
+});
+
+test("transient save failure shows Try again (not Undo) and recovers on click", async () => {
+  measureCanvasAt1000x800();
+  let saveAttempts = 0;
+  setup(canvasWith(), {
+    "designCanvas:save": () => {
+      saveAttempts += 1;
+      if (saveAttempts === 1) throw new Error("temporary io error");
+      return { ok: true, revision: 2 };
+    },
+  });
+  await mount();
+  fireEvent.click(screen.getByRole("button", { name: "Note" }));
+  await waitFor(() => assert.equal(saveAttempts, 1), SAVE_WAIT);
+  const banner = await screen.findByRole("region", { name: "Canvas save error" }, SAVE_WAIT);
+  assert.equal(within(banner).queryByRole("button", { name: "Undo" }), null);
+  fireEvent.click(within(banner).getByRole("button", { name: "Try again" }));
+  await waitFor(() => assert.equal(saveAttempts, 2), SAVE_WAIT);
+  await waitFor(() => assert.equal(screen.queryByText("Changes couldn't be saved."), null), SAVE_WAIT);
+});
+
+test("v2BackupDir in designCanvas:grant shows a one-time backup notice toast even if workspaces:changed cancels the first effect", async () => {
+  measureCanvasAt1000x800();
+  let resolveFirstGrant!: (value: { grant: string; v2BackupDir?: string }) => void;
+  let grantCalls = 0;
+  setup(canvasWith(), {
+    "designCanvas:grant": () => {
+      grantCalls += 1;
+      if (grantCalls === 1) {
+        return new Promise((resolve) => {
+          resolveFirstGrant = resolve;
+        });
+      }
+      return { grant: GRANT };
+    },
+  });
+  render(<Toaster />);
+  await mount();
+  await waitFor(() => assert.equal(grantCalls, 1), SAVE_WAIT);
+  // Cancel the first effect mid-flight (just like React StrictMode or a workspaces:changed broadcast).
+  act(() => emitBotTestNotification("workspaces:changed", {}));
+  await waitFor(() => assert.equal(grantCalls, 2), SAVE_WAIT);
+  act(() => resolveFirstGrant({ grant: GRANT, v2BackupDir: "/tmp/design-canvases-v2-backup" }));
+  assert.ok(await screen.findByText(/\/tmp\/design-canvases-v2-backup/, {}, SAVE_WAIT));
+});

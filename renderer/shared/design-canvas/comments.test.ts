@@ -409,3 +409,42 @@ test("4a: an app frame's comment names its route, viewport and look, and its res
   assert.equal(plain.route, "/");
   assert.deepEqual(plain.viewport, { width: 1280, height: 800 });
 });
+
+test("component card comments include componentFile, exportName, appRoot, viewport, look, and resolved source", () => {
+  const comp = {
+    id: "comp-1",
+    kind: "component" as const,
+    title: "Primary Button",
+    x: 0,
+    y: 0,
+    w: 400,
+    h: 336,
+    appRoot: "web",
+    componentFile: "src/Button.canvas.tsx",
+    exportName: "Primary",
+    viewport: { width: 400, height: 300 },
+    scale: 1,
+    colorScheme: "dark" as const,
+    pageId: "page-1",
+    createdBy: "person" as const,
+  };
+  const btn = { selector: "button.primary", text: "Save", tag: "button", rect: { x: 10, y: 10, w: 80, h: 32 }, point: [40, 20] as [number, number], sourcePath: "web/src/Button.tsx:18" };
+  const doc = addComment(
+    { ...canvas(), frames: [comp] },
+    { pageId: "page-1", chatId: CHAT, id: "c-comp", place: { frameId: "comp-1", x: 40, y: 56, anchor: btn }, note: "Larger radius", createdAt: AT, queued: true },
+  )!;
+  const entry = JSON.parse(designCommentsBlock(doc, queuedComments(doc, CHAT)).match(/\[[\s\S]*\]/u)![0])[0] as Record<string, unknown>;
+  assert.deepEqual(entry, {
+    commentId: "c-comp",
+    page: "Page 1",
+    note: "Larger radius",
+    frame: "Primary Button",
+    frameId: "comp-1",
+    componentFile: "src/Button.canvas.tsx",
+    exportName: "Primary",
+    appRoot: "web",
+    viewport: { width: 400, height: 300 },
+    look: "dark",
+    element: { tag: "button", text: "Save", selector: "button.primary", source: "web/src/Button.tsx:18", found: "anchored" },
+  });
+});

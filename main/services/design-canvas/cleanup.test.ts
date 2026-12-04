@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import { emptyDesignCanvas } from "../../../renderer/shared/design-canvas/schema.js";
 import { createDesignChatCleanup, createDesignWorkspaceCleanup } from "./cleanup.js";
+import { DesignCanvasStore } from "./store.js";
 
 type Update = Parameters<Parameters<typeof createDesignChatCleanup>[0]["store"]["update"]>;
 
@@ -47,4 +51,25 @@ test("forgetWorkspaceApps stops workspace apps without deleting the canvas or vi
   });
   await cleanup.forgetWorkspaceApps("workspace-1");
   assert.deepEqual(events, ["apps:workspace-1"]);
+});
+
+test("forgetChat against a pre-v3 store leaves legacy files untouched without migrating", async (t) => {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-design-cleanup-pre-v3-"));
+  t.after(() => fs.rm(parent, { recursive: true, force: true }));
+  const root = path.join(parent, "design-canvases");
+  await fs.mkdir(root, { recursive: true });
+  await fs.writeFile(path.join(root, "chat-1.json"), JSON.stringify({ version: 2, frames: [] }));
+  const store = new DesignCanvasStore({ root: () => root });
+  const forgotten: Array<[string, string]> = [];
+  const broadcast: unknown[] = [];
+  const cleanup = createDesignChatCleanup({
+    store,
+    views: { forget: async (chatId, workspaceId) => void forgotten.push([chatId, workspaceId]) },
+    broadcast: (update) => void broadcast.push(update),
+  });
+  await cleanup.forgetChat("chat-1", "workspace-1", "all");
+  assert.deepEqual(await fs.readdir(root), ["chat-1.json"]);
+  await assert.rejects(fs.stat(`${root}-v2-backup`), { code: "ENOENT" });
+  assert.deepEqual(broadcast, []);
+  assert.deepEqual(forgotten, [["chat-1", "workspace-1"]]);
 });

@@ -6,7 +6,7 @@ import * as React from "react";
 import { StudioCanvas, type CanvasTool } from "../canvas";
 import type { CanvasKeyEvent } from "../canvas/canvas-keymap-core";
 import { CANVAS_MIN_ZOOM } from "../canvas/canvas-viewport-core";
-import { EmptyState, toast } from "../components/ui";
+import { Button, EmptyState, toast } from "../components/ui";
 import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import { prefersReducedMotion } from "../lib/appearance-runtime";
 import { noteDesignCanvasView } from "../lib/design-mode";
@@ -395,6 +395,10 @@ function LoadedDesignCanvas({
     let cancelled = false;
     void designCanvasApi.getDesignCanvasGrant(chatId).then(
       (answer) => {
+        // Main already consumed the one-time notice; show it globally even if this effect re-ran (StrictMode or workspaces:changed).
+        if ("grant" in answer && answer.v2BackupDir) {
+          toast.info(`Earlier design canvases were backed up to ${answer.v2BackupDir}.`, { duration: 10_000 });
+        }
         if (cancelled) return;
         setGrant("grant" in answer ? answer.grant : null);
       },
@@ -405,10 +409,20 @@ function LoadedDesignCanvas({
     };
   }, [chatId, workspaceRefresh]);
 
-  // A save that fails says so once; the next edit tries again.
+  // A save that fails says so once; the persistent banner below keeps Undo and Backup accessible.
   React.useEffect(() => {
     if (canvas.status === "error") toast.error("The canvas couldn't save your latest changes.");
   }, [canvas.status]);
+
+  const downloadCanvasBackup = React.useCallback(() => {
+    const blob = new Blob([JSON.stringify(latestDoc.current, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `design-canvas-backup-${workspaceId}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, [workspaceId]);
 
   // Watch every framed page and image; a change reloads just that path.
   const watchedKey = React.useMemo(() => {
@@ -2207,6 +2221,34 @@ function LoadedDesignCanvas({
             }
             overlay={
               <>
+                {!presentation && canvas.status === "error" ? (
+                  <div
+                    role="region"
+                    aria-label="Canvas save error"
+                    className="pointer-events-auto absolute top-14 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-button bg-status-red-surface px-3 py-1.5 text-small text-status-red shadow-control"
+                  >
+                    <span>Changes couldn&apos;t be saved.</span>
+                    {canvas.saveError === "error" ? (
+                      <Button size="small" variant="transparent" onClick={() => void flush()}>
+                        Try again
+                      </Button>
+                    ) : (
+                      <>
+                        {canvas.canUndo ? (
+                          <Button size="small" variant="transparent" onClick={undo}>
+                            Undo
+                          </Button>
+                        ) : null}
+                        <Button size="small" variant="transparent" onClick={canvas.discard}>
+                          Discard &amp; reload
+                        </Button>
+                      </>
+                    )}
+                    <Button size="small" variant="transparent" onClick={downloadCanvasBackup}>
+                      Download backup
+                    </Button>
+                  </div>
+                ) : null}
                 {presentation ? null : (
                   <DesignAppLogsDrawer
                     chatId={chatId}

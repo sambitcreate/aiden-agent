@@ -264,8 +264,8 @@ export type DesignCanvasAppAdoptResult =
 export const DESIGN_PAGE_FILE_CHANNEL = "designCanvas:pageFile";
 export type { PageFileOutcome };
 
-/** `designCanvas:grant` reply: an `aiden-design://<grant>/` host, or no access. */
-export type DesignCanvasGrantResult = { grant: string } | { error: "unavailable" };
+/** `designCanvas:grant` reply: an `aiden-design://<grant>/` host (plus one-time pre-v3 backup path if moved), or no access. */
+export type DesignCanvasGrantResult = { grant: string; v2BackupDir?: string } | { error: "unavailable" };
 
 /** The parts of Electron's NativeImage a frame snapshot uses. */
 export interface DesignCanvasCaptureImage {
@@ -538,7 +538,7 @@ export type DesignPointAction = (typeof DESIGN_POINT_ACTIONS)[number];
 export function registerDesignCanvasHandlers<Event>(deps: {
   enabled: () => boolean;
   handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
-  store: Pick<DesignChatCanvases, "get" | "save" | "update">;
+  store: Pick<DesignChatCanvases, "get" | "save" | "update"> & Partial<Pick<DesignChatCanvases, "consumeV2BackupNotice">>;
   broadcast(update: DesignCanvasUpdated): void;
   getChat(chatId: string): Promise<DesignCanvasChat | null>;
   grants: Pick<DesignGrantRegistry, "issue" | "revokeChat">;
@@ -957,7 +957,21 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       deps.grants.revokeChat(chat.id);
       return { error: "unavailable" };
     }
-    return { grant };
+    const v2BackupDir = await deps.store.consumeV2BackupNotice?.().catch(() => null);
+    if (!deps.enabled()) {
+      deps.grants.revokeChat(chat.id);
+      return { error: "unavailable" };
+    }
+    const afterNotice = await deps.getChat(chat.id);
+    if (
+      !canFrame(afterNotice) ||
+      afterNotice.workspaceId !== chat.workspaceId ||
+      (await deps.workspaceRoot(afterNotice)) !== root
+    ) {
+      deps.grants.revokeChat(chat.id);
+      return { error: "unavailable" };
+    }
+    return v2BackupDir ? { grant, v2BackupDir } : { grant };
   });
 
   // The app's DESIGN.md for a workspace chat, read only (S41, R9). Like

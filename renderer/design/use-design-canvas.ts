@@ -56,10 +56,12 @@ const MAX_REVISION_LOOKBACK = 1_000;
 
 export type DesignCanvasMutation = (doc: DesignCanvas) => DesignCanvas;
 export type DesignCanvasStatus = "loading" | "ready" | "saving" | "error";
+export type DesignCanvasSaveError = "refused" | "error" | null;
 
 export interface DesignCanvasSyncView {
   doc: DesignCanvas | undefined;
   status: DesignCanvasStatus;
+  saveError: DesignCanvasSaveError;
   canUndo: boolean;
   canRedo: boolean;
   /**
@@ -167,6 +169,7 @@ export interface DesignCanvasSyncState {
    */
   readonly personSteps: ReadonlyMap<string, DesignCanvas>;
   readonly failed: boolean;
+  readonly failedReason: DesignCanvasSaveError;
   /** The newest revision another writer announced. */
   readonly announced: number;
   /**
@@ -190,6 +193,7 @@ export type DesignCanvasSyncEvent =
   | { readonly type: "change"; readonly mutate: DesignCanvasMutation; readonly recordHistory: boolean }
   | { readonly type: "undo" }
   | { readonly type: "redo" }
+  | { readonly type: "discard_local" }
   | { readonly type: "debounce_fired" }
   | { readonly type: "closed_retry_fired" }
   | { readonly type: "flush_requested" }
@@ -240,6 +244,8 @@ interface CanvasSync {
   change(mutate: DesignCanvasMutation, recordHistory: boolean): void;
   undo(): void;
   redo(): void;
+  /** Drops unpersisted local edits, restores the last stored server document, and refetches if newer revisions were announced. */
+  discard(): void;
   /** Saves what is pending now; true when nothing is left unsaved. */
   flush(): Promise<boolean>;
   stepEntry(step: string): object | null;
@@ -263,6 +269,7 @@ export function createInitialDesignCanvasSyncState(): DesignCanvasSyncState {
     undoneCards: new Set(),
     personSteps: new Map(),
     failed: false,
+    failedReason: null,
     announced: 0,
     aidenRevisions: new Map(),
     unsettled: null,
@@ -285,6 +292,7 @@ export function selectDesignCanvasView(state: DesignCanvasSyncState): DesignCanv
           : state.unsent.length > 0 || state.savePhase.kind === "saving"
             ? "saving"
             : "ready",
+    saveError: state.local !== null && state.failed ? state.failedReason : null,
     canUndo: state.history.past.length > 0,
     canRedo: state.history.future.length > 0,
     historyTop: historyTopOf(state.history),
@@ -298,7 +306,7 @@ function historyTopOf(history: CanvasHistory): DesignCanvas | null {
 export function selectDesignCanvasGuard(state: DesignCanvasSyncState): DesignCanvasGuardState {
   if (state.lifecycle === "disposed" || state.lifecycle === "moved") return { dirty: false, saving: false };
   return {
-    dirty: state.unsent.length > 0,
+    dirty: state.unsent.length > 0 || (state.local !== null && state.failed),
     saving: state.savePhase.kind === "saving",
   };
 }
@@ -741,6 +749,34 @@ export function reduceDesignCanvasSync(
       return applyLocalEdit(state, changesBetween(state.local, step.doc), () => step.history, "redo");
     }
 
+    case "discard_local": {
+      if (state.lifecycle !== "open" || !state.server || state.savePhase.kind === "saving") {
+        return { state, effects: [] };
+      }
+      const effects: DesignCanvasSyncEffect[] = [];
+      if (state.timer !== null) effects.push({ type: "cancel_timer" });
+      if (state.announced > state.server.revision) effects.push({ type: "refetch" });
+      return {
+        state: {
+          ...state,
+          local: state.server,
+          unsent: [],
+          timer: null,
+          history: EMPTY_HISTORY,
+          personSteps: new Map(),
+          undoneRoutes: new Set(),
+          redonePages: new Set(),
+          undoneCards: new Set(),
+          unsettled: null,
+          failed: false,
+          failedReason: null,
+          flushQueuedWhileSaving: false,
+          debounceElapsedWhileSaving: false,
+        },
+        effects,
+      };
+    }
+
     case "debounce_fired": {
       if (state.lifecycle !== "open" || state.timer?.kind !== "debounce") return { state, effects: [] };
       const cleared: DesignCanvasSyncState = { ...state, timer: null };
@@ -824,6 +860,7 @@ export function reduceDesignCanvasSync(
         unsettled,
         ...pruneStepKeys({ undoneRoutes: nextUndone, redonePages: nextRedone, undoneCards: nextUndoneCards }, nextLocal),
         failed: false,
+        failedReason: null,
         savePhase: { kind: "idle" },
       };
 
@@ -906,6 +943,7 @@ export function reduceDesignCanvasSync(
       let next: DesignCanvasSyncState = {
         ...state,
         failed: true,
+        failedReason: "refused",
         savePhase: { kind: "idle" },
       };
       if (next.unsent.length > 0) {
@@ -938,6 +976,7 @@ export function reduceDesignCanvasSync(
         unsent: [],
         savePhase: { kind: "idle" },
         failed: false,
+        failedReason: null,
         flushQueuedWhileSaving: false,
         debounceElapsedWhileSaving: false,
       };
@@ -972,6 +1011,7 @@ export function reduceDesignCanvasSync(
         ...state,
         unsent: [...save.batch, ...state.unsent],
         failed: true,
+        failedReason: "error",
         savePhase: { kind: "idle" },
       };
       if (next.flushQueuedWhileSaving) {
@@ -1032,9 +1072,10 @@ export function reduceDesignCanvasSync(
         aidenRevisions: nextRevisions,
       };
       if (!next.server) return { state: next, effects: [] };
-      // A pending edit saves first: its conflict brings the newer canvas with it,
-      // and a save already on its way fetches it when it lands.
-      if (next.unsent.length > 0 || next.savePhase.kind === "saving" || next.timer !== null) {
+      // A pending or refused local edit stays protected: pending edits save first
+      // (their conflict brings the newer canvas with it), and a refused edit must
+      // not be silently clobbered by a background refetch until the user recovers.
+      if (next.unsent.length > 0 || next.savePhase.kind === "saving" || next.timer !== null || next.failed) {
         return { state: next, effects: [] };
       }
       return { state: next, effects: [{ type: "refetch" }] };
@@ -1046,7 +1087,8 @@ export function reduceDesignCanvasSync(
         !state.server ||
         event.doc.revision <= state.server.revision ||
         state.unsent.length > 0 ||
-        state.savePhase.kind === "saving"
+        state.savePhase.kind === "saving" ||
+        state.failed
       ) {
         return { state, effects: [] };
       }
@@ -1116,7 +1158,14 @@ function publishDesignGuard() {
 }
 
 function viewsEqual(a: DesignCanvasSyncView, b: DesignCanvasSyncView): boolean {
-  return a.doc === b.doc && a.status === b.status && a.canUndo === b.canUndo && a.canRedo === b.canRedo && a.historyTop === b.historyTop;
+  return (
+    a.doc === b.doc &&
+    a.status === b.status &&
+    a.saveError === b.saveError &&
+    a.canUndo === b.canUndo &&
+    a.canRedo === b.canRedo &&
+    a.historyTop === b.historyTop
+  );
 }
 
 function createCanvasSync(
@@ -1290,6 +1339,9 @@ function createCanvasSync(
     redo() {
       dispatch({ type: "redo" });
     },
+    discard() {
+      dispatch({ type: "discard_local" });
+    },
     flush,
     stepEntry(step) {
       const entry = state.personSteps.get(`${PERSON_STEP}${step}`);
@@ -1319,9 +1371,12 @@ export function useDesignCanvas(
 ): {
   doc: DesignCanvas | undefined;
   status: DesignCanvasStatus;
+  saveError: DesignCanvasSaveError;
   change(mutate: DesignCanvasMutation, opts?: { record?: boolean }): void;
   undo(): void;
   redo(): void;
+  /** Drops unpersisted local edits, restores the last stored server document, and refetches if newer revisions were announced. */
+  discard(): void;
   /**
    * Saves what is pending now, so main reads the canvas as the person sees it.
    * False when edits are still unsaved: main's copy is older than the screen.
@@ -1339,6 +1394,7 @@ export function useDesignCanvas(
   const [state, setState] = React.useState<DesignCanvasSyncView>({
     doc: undefined,
     status: "loading",
+    saveError: null,
     canUndo: false,
     canRedo: false,
     historyTop: null,
@@ -1349,7 +1405,7 @@ export function useDesignCanvas(
 
   React.useEffect(() => {
     let mounted = true;
-    setState({ doc: undefined, status: "loading", canUndo: false, canRedo: false, historyTop: null });
+    setState({ doc: undefined, status: "loading", saveError: null, canUndo: false, canRedo: false, historyTop: null });
     const current = createCanvasSync(
       workspaceId,
       chatId,
@@ -1373,11 +1429,12 @@ export function useDesignCanvas(
   }, []);
   const undoEdit = React.useCallback(() => sync.current?.undo(), []);
   const redoEdit = React.useCallback(() => sync.current?.redo(), []);
+  const discard = React.useCallback(() => sync.current?.discard(), []);
   /** Saves what is pending now, so main reads the canvas as the person sees it. */
   const flush = React.useCallback(async () => (sync.current ? sync.current.flush() : false), []);
   // Through the session that is current now, so another chat's or an ended session's history is never asked.
   const stepEntry = React.useCallback((step: string) => sync.current?.stepEntry(step) ?? null, []);
   const undoIfTop = React.useCallback((entry: object) => sync.current?.undoIfTop(entry) ?? false, []);
 
-  return { ...state, change, undo: undoEdit, redo: redoEdit, flush, stepEntry, undoIfTop };
+  return { ...state, change, undo: undoEdit, redo: redoEdit, discard, flush, stepEntry, undoIfTop };
 }

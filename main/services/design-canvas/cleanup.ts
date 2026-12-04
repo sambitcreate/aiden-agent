@@ -42,7 +42,7 @@ function withoutChatComments(doc: DesignCanvas, chatId: string): DesignCanvas {
 }
 
 export function createDesignChatCleanup(deps: {
-  store: Pick<DesignCanvasStore, "update">;
+  store: Pick<DesignCanvasStore, "update"> & Partial<Pick<DesignCanvasStore, "updateIfV3">>;
   views: Pick<DesignCanvasViews, "forget">;
   /** Tells open canvases what went; the deleted chat is named as the one acting. */
   broadcast?(update: DesignCanvasUpdated): void;
@@ -53,16 +53,19 @@ export function createDesignChatCleanup(deps: {
     async forgetChat(chatId, workspaceId, scope) {
       // First, so a canvas write that fails below still leaves no watch behind.
       deps.stylesWatch?.clearChat(chatId);
+      const prune = (current: DesignCanvas) => {
+        let next = withoutChatComments(current, chatId);
+        if (scope === "all") next = forgetChatOnCanvas(next, chatId);
+        if (scope === "move") next = forgetChatMove(next, chatId);
+        // A canvas without anything of the chat's (or no canvas at all) is not written.
+        if (next === current) throw NOTHING_TO_DROP;
+        return next;
+      };
       try {
-        const doc = await deps.store.update(workspaceId, (current) => {
-          let next = withoutChatComments(current, chatId);
-          if (scope === "all") next = forgetChatOnCanvas(next, chatId);
-          if (scope === "move") next = forgetChatMove(next, chatId);
-          // A canvas without anything of the chat's (or no canvas at all) is not written.
-          if (next === current) throw NOTHING_TO_DROP;
-          return next;
-        });
-        deps.broadcast?.({ workspaceId, chatId, revision: doc.revision });
+        const doc = deps.store.updateIfV3
+          ? await deps.store.updateIfV3(workspaceId, prune)
+          : await deps.store.update(workspaceId, prune);
+        if (doc !== null) deps.broadcast?.({ workspaceId, chatId, revision: doc.revision });
       } catch (error) {
         if (error !== NOTHING_TO_DROP) throw error;
       }

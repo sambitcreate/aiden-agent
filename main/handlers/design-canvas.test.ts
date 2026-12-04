@@ -525,6 +525,27 @@ test("a design-mode chat in a folder workspace gets one stable grant for that fo
   assert.deepEqual(grants.resolve(first.grant), { chatId: "chat-1", workspaceRoot: "/work/site" });
 });
 
+test("designCanvas:grant returns v2BackupDir once when pre-v3 canvases were backed up", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-design-grant-backup-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const canvasesDir = path.join(root, "design-canvases");
+  await fs.mkdir(canvasesDir, { recursive: true });
+  await fs.writeFile(path.join(canvasesDir, "legacy-chat.json"), JSON.stringify({ version: 2, frames: [] }));
+  const { invoke } = await fixture(t, {
+    extraDeps: {
+      store: new DesignChatCanvases({
+        store: new DesignCanvasStore({ root: () => canvasesDir }),
+        workspaceIdOf: async () => "workspace-1",
+      }),
+    },
+  });
+  const first = (await invoke("designCanvas:grant", "chat-1")) as { grant: string; v2BackupDir?: string };
+  assert.match(first.grant, /^[a-z2-7]{52}$/u);
+  assert.equal(first.v2BackupDir, `${canvasesDir}-v2-backup`);
+  const second = (await invoke("designCanvas:grant", "chat-1")) as { grant: string; v2BackupDir?: string };
+  assert.deepEqual(second, { grant: first.grant });
+});
+
 test("a chat that cannot frame workspace files gets no grant", async (t) => {
   const { invoke, issued } = await fixture(t, {
     chats: {

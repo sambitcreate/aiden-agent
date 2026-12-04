@@ -183,6 +183,7 @@ test("D3 rows N1–N11: frameless requests by initiator", () => {
     assert.equal(v("https://example.com/", "http://127.0.0.1:9999"), "cancel"); // N7
     assert.equal(v("https://example.com/"), "cancel"); // N8
     assert.equal(v("https://allowed.example/updates/latest.yml"), "untouched"); // N9
+    assert.equal(v("https://allowed.example/updates/../secret"), "cancel", "dot-segment traversal cannot escape allowlisted prefix");
     assert.equal(v("https://api.example.com/", renderer), "untouched"); // N10
     // N11: non-network schemes are untouched only for Aiden's renderer or no initiator.
     assert.equal(v("aiden-design://grant/x", renderer), "untouched");

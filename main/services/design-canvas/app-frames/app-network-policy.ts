@@ -29,6 +29,15 @@ export type AppRequest = {
 
 export type AppContextKind = "registered" | "backstop";
 
+export type FramelessAllowRule =
+  | string
+  | {
+      /** Dot-prefixed hostname suffix (e.g. `".gvt1.com"`), matched over default-port HTTPS with no credentials. */
+      readonly httpsHostSuffix: string;
+      /** Leading path prefix (e.g. `"/edgedl/chrome/dict/"`), checked against normalized `parsed.pathname`. */
+      readonly pathPrefix: string;
+    };
+
 export type AppPolicyContext = {
   appContext(frame: AppFrameRef | null, inMainWindow: boolean): AppContextKind | null;
   isAppOrigin(origin: string): boolean;
@@ -36,8 +45,8 @@ export type AppPolicyContext = {
   /** `"file://"` in packaged builds, or the dev origin `http://127.0.0.1:4143`. */
   rendererOrigin: string;
   ownPorts: ReadonlySet<number>;
-  /** Audited URL prefixes for initiator-less frameless requests (D4). */
-  frameless: readonly string[];
+  /** Audited URL prefixes or host-suffix rules for initiator-less frameless requests (D4). */
+  frameless: readonly FramelessAllowRule[];
   /** The 1 s cancel-only cache (D3). */
   cache?: AppCancelCache;
 };
@@ -175,7 +184,7 @@ export function decideAppRequest(request: AppRequest, context: AppPolicyContext)
     // Aiden's renderer, or another site's page in some other window (N10).
     if (initiator !== undefined && initiator !== "") return { verdict: "untouched", context: null, target };
     if (LOOPBACK_HOSTS.has(parsed.hostname)) return { verdict: "untouched", context: null, target };
-    if (context.frameless.some((prefix) => request.url.startsWith(prefix))) {
+    if (context.frameless.some((rule) => matchesFramelessRule(parsed, rule))) {
       return { verdict: "untouched", context: null, target };
     }
     return { verdict: "cancel", context: "frameless-unknown", target };
@@ -191,6 +200,19 @@ export function decideAppRequest(request: AppRequest, context: AppPolicyContext)
 
 export function appRequestVerdict(request: AppRequest, context: AppPolicyContext): AppVerdict {
   return decideAppRequest(request, context).verdict;
+}
+
+function matchesFramelessRule(parsed: URL, rule: FramelessAllowRule): boolean {
+  if (typeof rule === "string") return parsed.href.startsWith(rule);
+  return (
+    parsed.protocol === "https:" &&
+    parsed.port === "" &&
+    parsed.username === "" &&
+    parsed.password === "" &&
+    parsed.hostname.endsWith(rule.httpsHostSuffix) &&
+    parsed.hostname.length > rule.httpsHostSuffix.length &&
+    parsed.pathname.startsWith(rule.pathPrefix)
+  );
 }
 
 /**

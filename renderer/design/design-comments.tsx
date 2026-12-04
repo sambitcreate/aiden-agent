@@ -66,8 +66,9 @@ export type CommentDraft = {
   origin?: "inspect";
 };
 
-/** The frames whose pages report elements: workspace pages, and live app frames (4a, S125). */
-const hasPage = (frame: DesignFrame | undefined): frame is DesignFrame => frame?.kind === "file" || frame?.kind === "app";
+/** The frames whose pages report elements: workspace pages, live app frames, and live component cards (4a, S125). */
+const hasPage = (frame: DesignFrame | undefined): frame is DesignFrame =>
+  frame?.kind === "file" || frame?.kind === "app" || frame?.kind === "component";
 
 type CommentsInput = {
   chatId: string;
@@ -235,7 +236,7 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
         void locate(frameId);
       } else if (event.type === "scroll") {
         setScroll((current) => new Map(current).set(frameId, { x: event.x, y: event.y }));
-      } else if (frame.kind === "app") {
+      } else if (frame.kind === "app" || frame.kind === "component") {
         // A hot update: React's Fast Refresh can commit after Vite's afterUpdate, so the
         // page settles first, and what comes back lost gets one more look (S125).
         later(HMR_SETTLE_MS, () => {
@@ -267,7 +268,7 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
       const picked = await requestFromFrame<Picked>(frame.id, { type: "pick-at", requestId: crypto.randomUUID(), x: point[0], y: point[1], wide }, PICK_TIMEOUT_MS);
       if (picked?.type !== "picked") return null;
       const source = "source" in picked ? picked.source : undefined;
-      if (!picked.element || frame.kind !== "app" || !source?.path) return picked;
+      if (!picked.element || (frame.kind !== "app" && frame.kind !== "component") || !source?.path) return picked;
       const left = Math.max(0, PICK_TIMEOUT_MS - (Date.now() - started));
       let cap: ReturnType<typeof setTimeout> | undefined;
       const resolved = await Promise.race([

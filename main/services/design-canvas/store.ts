@@ -8,8 +8,11 @@
 // broadcast that follows names the same one.
 //
 // Canvases from before v3 were one file per chat. They are not migrated: the
-// first access of a store with no `.layout-v3` marker removes everything in
-// the folder, then writes the marker.
+// first access of a store with no `.layout-v3` marker moves any existing
+// entries to a sibling `<root>-v2-backup` folder (never deleting them), then
+// writes the marker with a one-time notice flag. Cleanup paths (`updateIfV3`,
+// `delete`, `workspaceIds`) do not trigger layout migration when `.layout-v3`
+// is absent.
 
 import * as fs from "node:fs/promises";
 import path from "node:path";
@@ -108,8 +111,12 @@ export class DesignCanvasStore {
    * no read. Memory only; unknown until the workspace's first read.
    */
   private readonly namedFor = new Map<string, ReadonlySet<string>>();
-  /** The one-time clear of pre-v3 files; shared by every workspace's first call. */
+  /** The one-time backup of pre-v3 files; shared by every workspace's first call. */
   private layout: Promise<void> | null = null;
+  /** Serializes one-time consumption of the pre-v3 backup notice across concurrent windows. */
+  private noticeChain: Promise<unknown> = Promise.resolve();
+  /** Once checked and cleared (or found absent), subsequent calls avoid disk reads. */
+  private noticeChecked = false;
 
   constructor(options: {
     root: () => string;
@@ -233,29 +240,60 @@ export class DesignCanvasStore {
     options: { beforeWrite?: () => Promise<void> | void; byPerson?: boolean } = {},
   ): Promise<DesignCanvas> {
     assertDesignCanvasWorkspaceId(workspaceId);
-    return this.serialize(workspaceId, async () => {
-      const current = await this.read(workspaceId);
-      const next = mutate(structuredClone(current));
-      const revision = current.revision + 1;
-      const parsed = parseDesignCanvas(isRecord(next) ? { ...next, revision } : next);
-      if (!parsed.ok) throw new Error(`The canvas update is invalid: ${parsed.issues.join(" ")}`);
-      // An update comes from Aiden or the app itself: a route or component card shown again is forgotten, but no removal is
-      // noted, unless the person made it through main (a Trash of a page file).
-      const withRoutes = withRemovedAppRoutes(current, parsed.doc, options.byPerson === true);
-      const doc = withRemovedComponentCards(current, withRoutes, options.byPerson === true);
-      if (this.tooLarge(doc)) throw new Error("The canvas is too large to save.");
-      await options.beforeWrite?.();
-      await this.write(workspaceId, doc);
-      this.remember(workspaceId, removedPageIds(current, doc), deletedClaims(current, doc));
-      return doc;
-    });
+    return this.serialize(workspaceId, () => this.runUpdate(workspaceId, mutate, options));
+  }
+
+  /**
+   * Like `update`, but no-ops cleanly (returning `null` without migrating or
+   * touching pre-v3 files) when `.layout-v3` is absent. Used by chat cleanup
+   * so deleting or moving a chat never triggers pre-v3 backup migration.
+   */
+  async updateIfV3(
+    workspaceId: string,
+    mutate: (doc: DesignCanvas) => DesignCanvas,
+    options: { beforeWrite?: () => Promise<void> | void; byPerson?: boolean } = {},
+  ): Promise<DesignCanvas | null> {
+    assertDesignCanvasWorkspaceId(workspaceId);
+    return this.serialize(
+      workspaceId,
+      async () => {
+        if (!(await this.hasV3Layout())) return null;
+        return this.runUpdate(workspaceId, mutate, options);
+      },
+      false,
+    );
+  }
+
+  private async runUpdate(
+    workspaceId: string,
+    mutate: (doc: DesignCanvas) => DesignCanvas,
+    options: { beforeWrite?: () => Promise<void> | void; byPerson?: boolean } = {},
+  ): Promise<DesignCanvas> {
+    const current = await this.read(workspaceId);
+    const next = mutate(structuredClone(current));
+    const revision = current.revision + 1;
+    const parsed = parseDesignCanvas(isRecord(next) ? { ...next, revision } : next);
+    if (!parsed.ok) throw new Error(`The canvas update is invalid: ${parsed.issues.join(" ")}`);
+    // An update comes from Aiden or the app itself: a route or component card shown again is forgotten, but no removal is
+    // noted, unless the person made it through main (a Trash of a page file).
+    const withRoutes = withRemovedAppRoutes(current, parsed.doc, options.byPerson === true);
+    const doc = withRemovedComponentCards(current, withRoutes, options.byPerson === true);
+    if (this.tooLarge(doc)) throw new Error("The canvas is too large to save.");
+    await options.beforeWrite?.();
+    await this.write(workspaceId, doc);
+    this.remember(workspaceId, removedPageIds(current, doc), deletedClaims(current, doc));
+    return doc;
   }
 
   /**
    * The workspaces that have a canvas file. Only startup recovery asks, for a
-   * chat delete whose workspace is no longer known.
+   * chat delete whose workspace is no longer known. Returns empty when the
+   * store is still on a pre-v3 layout so recovery never triggers migration or
+   * mistakes pre-v3 per-chat files for workspaces.
    */
   async workspaceIds(): Promise<string[]> {
+    if (this.layout) await this.layout.catch(() => undefined);
+    if (!(await this.hasV3Layout())) return [];
     const names = await fs.readdir(this.root()).catch((error: unknown) => {
       if (isMissing(error)) return [] as string[];
       throw error;
@@ -275,23 +313,76 @@ export class DesignCanvasStore {
     return this.namedFor.get(workspaceId);
   }
 
-  /** Removes the workspace's canvas file and any copies set aside as corrupt. Missing is fine. */
+  /**
+   * Ensures the v3 layout and returns the sibling backup folder path once when
+   * pre-v3 canvas files were moved aside, clearing the pending notice flag so
+   * subsequent calls return `null`.
+   */
+  async consumeV2BackupNotice(): Promise<string | null> {
+    await this.ensureLayout();
+    if (this.noticeChecked) return null;
+    const run = this.noticeChain.then(async (): Promise<string | null> => {
+      if (this.noticeChecked) return null;
+      const marker = path.join(this.root(), DESIGN_CANVAS_LAYOUT_MARKER);
+      let raw: string;
+      try {
+        raw = await fs.readFile(marker, "utf8");
+      } catch (error) {
+        if (isMissing(error)) return null;
+        throw error;
+      }
+      const trimmed = raw.trim();
+      if (!trimmed.startsWith("{")) {
+        this.noticeChecked = true;
+        return null;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        this.noticeChecked = true;
+        return null;
+      }
+      if (
+        !isRecord(parsed) ||
+        parsed.noticePending !== true ||
+        typeof parsed.backupDir !== "string" ||
+        parsed.backupDir.length === 0
+      ) {
+        this.noticeChecked = true;
+        return null;
+      }
+      const backupDir = parsed.backupDir;
+      await writeJsonAtomic(marker, { backupDir, noticePending: false }, { mode: 0o600, mkdirMode: 0o700 });
+      this.noticeChecked = true;
+      return backupDir;
+    });
+    this.noticeChain = run.catch(() => undefined);
+    return run;
+  }
+
+  /** Removes the workspace's canvas file and any copies set aside as corrupt. Missing (or pre-v3) is fine. */
   async delete(workspaceId: string): Promise<void> {
     assertDesignCanvasWorkspaceId(workspaceId);
-    return this.serialize(workspaceId, async () => {
-      this.namedFor.delete(workspaceId);
-      await fs.rm(this.file(workspaceId), { force: true });
-      const prefix = `${workspaceId}.json.corrupt-`;
-      const names = await fs.readdir(this.root()).catch((error: unknown) => {
-        if (isMissing(error)) return [] as string[];
-        throw error;
-      });
-      for (const name of names) {
-        if (name.startsWith(prefix)) await fs.rm(path.join(this.root(), name), { force: true });
-      }
-      // Only once the files are gone: a delete that fails leaves the canvas, so undo still needs the record.
-      this.deletedPages.delete(workspaceId);
-    });
+    return this.serialize(
+      workspaceId,
+      async () => {
+        if (!(await this.hasV3Layout())) return;
+        this.namedFor.delete(workspaceId);
+        await fs.rm(this.file(workspaceId), { force: true });
+        const prefix = `${workspaceId}.json.corrupt-`;
+        const names = await fs.readdir(this.root()).catch((error: unknown) => {
+          if (isMissing(error)) return [] as string[];
+          throw error;
+        });
+        for (const name of names) {
+          if (name.startsWith(prefix)) await fs.rm(path.join(this.root(), name), { force: true });
+        }
+        // Only once the files are gone: a delete that fails leaves the canvas, so undo still needs the record.
+        this.deletedPages.delete(workspaceId);
+      },
+      false,
+    );
   }
 
   /**
@@ -415,22 +506,33 @@ export class DesignCanvasStore {
     this.namedFor.set(workspaceId, new Set(doc.pages.flatMap((page) => (page.namedFor !== undefined ? [page.namedFor] : []))));
   }
 
+  private async hasV3Layout(): Promise<boolean> {
+    const marker = path.join(this.root(), DESIGN_CANVAS_LAYOUT_MARKER);
+    try {
+      await fs.stat(marker);
+      return true;
+    } catch (error) {
+      if (isMissing(error)) return false;
+      throw error;
+    }
+  }
+
   /**
-   * Clears the folder of anything written before v3 (per-chat canvases and
-   * their corrupt copies) the first time this store is used, unless the
-   * marker says it already holds only v3 canvases. One promise for the
-   * store, so first calls on different workspaces share one clear; a failed
-   * clear is tried again by the next call.
+   * Moves anything written before v3 (per-chat canvases and their corrupt
+   * copies) to a sibling `<root>-v2-backup` folder the first time this store
+   * is used, unless the marker says it already holds only v3 canvases. One
+   * promise for the store, so first calls on different workspaces share one
+   * migration; a failed move is tried again by the next call.
    */
   private ensureLayout(): Promise<void> {
-    this.layout ??= this.clearOldLayout().catch((error: unknown) => {
+    this.layout ??= this.backupOldLayout().catch((error: unknown) => {
       this.layout = null;
       throw error;
     });
     return this.layout;
   }
 
-  private async clearOldLayout(): Promise<void> {
+  private async backupOldLayout(): Promise<void> {
     const root = this.root();
     const marker = path.join(root, DESIGN_CANVAS_LAYOUT_MARKER);
     try {
@@ -443,14 +545,47 @@ export class DesignCanvasStore {
       if (isMissing(error)) return [] as string[];
       throw error;
     });
-    for (const name of names) await fs.rm(path.join(root, name), { recursive: true, force: true });
+    const legacy = names.filter((name) => name !== DESIGN_CANVAS_LAYOUT_MARKER);
+    if (legacy.length > 0) {
+      const parent = path.dirname(root);
+      const base = `${path.basename(root)}-v2-backup`;
+      await fs.mkdir(parent, { recursive: true, mode: 0o700 });
+      let backupDir: string | null = null;
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const suffix = attempt === 0 ? "" : attempt === 1 ? `-${Date.now()}` : `-${Date.now()}-${attempt}`;
+        const candidate = path.join(parent, `${base}${suffix}`);
+        try {
+          await fs.mkdir(candidate, { mode: 0o700 });
+          backupDir = candidate;
+          break;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException | undefined)?.code !== "EEXIST") throw error;
+        }
+      }
+      if (!backupDir) throw new Error("Could not allocate a backup folder for pre-v3 design canvases.");
+      let moved = 0;
+      try {
+        for (const name of legacy) {
+          await moveEntry(path.join(root, name), path.join(backupDir, name));
+          moved += 1;
+        }
+      } catch (error) {
+        if (moved === 0) await fs.rmdir(backupDir).catch(() => undefined);
+        throw error;
+      }
+      await fs.mkdir(root, { recursive: true, mode: 0o700 });
+      await writeJsonAtomic(marker, { backupDir, noticePending: true }, { mode: 0o600, mkdirMode: 0o700 });
+      this.noticeChecked = false;
+      return;
+    }
     await fs.mkdir(root, { recursive: true, mode: 0o700 });
     await fs.writeFile(marker, "", { mode: 0o600 });
   }
 
-  private serialize<T>(workspaceId: string, task: () => Promise<T>): Promise<T> {
+  private serialize<T>(workspaceId: string, task: () => Promise<T>, ensure = true): Promise<T> {
     const work = async () => {
-      await this.ensureLayout();
+      if (ensure) await this.ensureLayout();
+      else if (this.layout) await this.layout.catch(() => undefined);
       return task();
     };
     const previous = this.chains.get(workspaceId) ?? Promise.resolve();
@@ -461,6 +596,19 @@ export class DesignCanvasStore {
       if (this.chains.get(workspaceId) === tail) this.chains.delete(workspaceId);
     });
     return run;
+  }
+}
+
+/** Moves a file or directory across paths, falling back to recursive copy + remove on cross-device links. */
+async function moveEntry(from: string, to: string): Promise<void> {
+  try {
+    await fs.rename(from, to);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOENT") return;
+    if (code !== "EXDEV") throw error;
+    await fs.cp(from, to, { recursive: true });
+    await fs.rm(from, { recursive: true, force: true });
   }
 }
 
@@ -484,7 +632,8 @@ export type DesignChatCanvasSave = { result: DesignCanvasSaveResult; workspaceId
  * it checked) and returns it, so whatever the caller does next (broadcast,
  * focus) names the same workspace even if the chat moves meanwhile.
  */
-type ChatCanvasesStore = Pick<DesignCanvasStore, "get" | "save" | "update"> & Partial<Pick<DesignCanvasStore, "namedChats">>;
+type ChatCanvasesStore = Pick<DesignCanvasStore, "get" | "save" | "update"> &
+  Partial<Pick<DesignCanvasStore, "namedChats" | "consumeV2BackupNotice" | "updateIfV3">>;
 
 export class DesignChatCanvases {
   private readonly store: ChatCanvasesStore;
@@ -526,6 +675,11 @@ export class DesignChatCanvases {
   /** The chats a page of the workspace's canvas is made for, when the store knows (`DesignCanvasStore.namedChats`). */
   namedChats(workspaceId: string): ReadonlySet<string> | undefined {
     return this.store.namedChats?.(workspaceId);
+  }
+
+  /** Consumes the one-time pre-v3 backup notice when legacy canvas files were moved aside. */
+  async consumeV2BackupNotice(): Promise<string | null> {
+    return (await this.store.consumeV2BackupNotice?.()) ?? null;
   }
 
   async get(chatId: string, options: { workspaceId?: string } = {}): Promise<DesignChatCanvasRead> {
@@ -579,6 +733,27 @@ export class DesignChatCanvases {
       },
     });
     return { doc, workspaceId };
+  }
+
+  /** Like `update`, but returns `null` without migrating pre-v3 files when `.layout-v3` is absent. */
+  async updateIfV3(
+    chatId: string,
+    mutate: (doc: DesignCanvas) => DesignCanvas,
+    options: { beforeWrite?: () => Promise<void> | void; workspaceId?: string; byPerson?: boolean } = {},
+  ): Promise<DesignChatCanvasRead | null> {
+    const workspaceId = await this.workspaceFor(chatId, options.workspaceId);
+    const beforeWrite = options.beforeWrite;
+    const runOptions = {
+      ...(options.byPerson ? { byPerson: true } : {}),
+      beforeWrite: async () => {
+        await this.assertWorkspaceExists(workspaceId);
+        await beforeWrite?.();
+      },
+    };
+    const doc = this.store.updateIfV3
+      ? await this.store.updateIfV3(workspaceId, mutate, runOptions)
+      : await this.store.update(workspaceId, mutate, runOptions);
+    return doc ? { doc, workspaceId } : null;
   }
 
   private async workspaceFor(chatId: string, given: string | undefined): Promise<string> {

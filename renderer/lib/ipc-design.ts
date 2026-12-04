@@ -365,7 +365,7 @@ export const designCanvasApi = {
     onNotification<DesignPageFileOutcome>("designCanvas:pageFile", handler),
   /** The chat's `aiden-design://<grant>/` host for framing its workspace files. */
   getDesignCanvasGrant: (chatId: string) =>
-    invoke<{ grant: string } | { error: "unavailable" }>("designCanvas:grant", chatId),
+    invoke<{ grant: string; v2BackupDir?: string } | { error: "unavailable" }>("designCanvas:grant", chatId),
   /**
    * Phase 4a (S120): a source a live frame's page reported, resolved by main to
    * a workspace-relative file, or null when it doesn't resolve.

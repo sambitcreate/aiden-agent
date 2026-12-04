@@ -18,11 +18,28 @@ import {
   decideAppRequest,
   isLoopbackHttpOrigin,
   type AppPolicyContext,
+  type FramelessAllowRule,
 } from "./app-network-policy.js";
 import type { AppServiceWorkerOrigins } from "./app-sw-origins.js";
 
-/** Initiator-less frameless requests Aiden itself makes on the default session (D4); audited in the Space. */
-export const APP_FRAMELESS_ALLOWLIST: readonly string[] = [];
+/**
+ * Initiator-less frameless requests Aiden itself makes on the default session (D4):
+ * - On Linux, Electron's built-in Hunspell spellchecker downloads `.bdic` dictionaries
+ *   from Chromium's dictionary CDN (`redirector.gvt1.com` → `*.gvt1.com` cache hops or
+ *   `dl.google.com`, all under `/edgedl/chrome/dict/`) with `frame: null` and no initiator
+ *   (macOS uses the native NSSpellChecker; electron-updater uses its own session partition).
+ */
+export function framelessAllowlistForPlatform(platform: NodeJS.Platform): readonly FramelessAllowRule[] {
+  if (platform === "linux") {
+    return [
+      { httpsHostSuffix: ".gvt1.com", pathPrefix: "/edgedl/chrome/dict/" },
+      "https://dl.google.com/edgedl/chrome/dict/",
+    ];
+  }
+  return [];
+}
+
+export const APP_FRAMELESS_ALLOWLIST: readonly FramelessAllowRule[] = framelessAllowlistForPlatform(process.platform);
 
 const SUBSCRIBER = "design-live";
 const FLOOR_PORTS = [9222, 9229];
@@ -56,7 +73,7 @@ export type AppNetworkDeps = {
   schedule?: (callback: () => void, ms: number) => unknown;
   /** 2b/2c's owner lookup, so forgetting a workspace clears only its app origins (S76). */
   appForOrigin?(origin: string): { workspaceId: string; appRoot: string } | undefined;
-  frameless?: readonly string[];
+  frameless?: readonly FramelessAllowRule[];
 };
 
 export type AppNetwork = {

@@ -85,12 +85,12 @@ test("a title another page already has gets a number", async (t) => {
 test("two quick renames and an entry running at once end on the newest title", async (t) => {
   const { store, titles } = await setup(t, { seed: withChatPage });
   const written: string[] = [];
-  const original = store.update.bind(store);
-  store.update = (async (workspaceId, mutate, options) => {
+  const original = store.updateIfV3.bind(store);
+  store.updateIfV3 = (async (workspaceId, mutate, options) => {
     const doc = await original(workspaceId, mutate, options);
-    written.push(doc.pages[1]!.name);
+    if (doc) written.push(doc.pages[1]!.name);
     return doc;
-  }) as typeof store.update;
+  }) as typeof store.updateIfV3;
 
   let release!: () => void;
   const held = new Promise<void>((resolve) => (release = resolve));
@@ -168,4 +168,23 @@ test("once the canvas is known, a title change of a chat with no page made for i
   await store.update("ws-1", (doc) => addChatPage(doc, "chat-a", "New chat", "page-a", "page-1"));
   await follow.follow("chat-a");
   assert.equal((await store.get("ws-1")).pages.find((page) => page.id === "page-a")?.name, "Northwind landing");
+});
+
+test("title-follow against a pre-v3 store leaves legacy files untouched without migrating", async (t) => {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-title-follow-pre-v3-"));
+  t.after(() => fs.rm(parent, { recursive: true, force: true }));
+  const root = path.join(parent, "design-canvases");
+  await fs.mkdir(root, { recursive: true });
+  await fs.writeFile(path.join(root, "chat-a.json"), JSON.stringify({ version: 2, frames: [] }));
+  const store = new DesignCanvasStore({ root: () => root });
+  const broadcasts: unknown[] = [];
+  const follow = createDesignTitleFollow({
+    canvases: new DesignChatCanvases({ store, workspaceIdOf: async () => "ws-1" }),
+    titleOf: async () => "Renamed",
+    broadcast: (update) => void broadcasts.push(update),
+  });
+  await follow.follow("chat-a");
+  assert.deepEqual(await fs.readdir(root), ["chat-a.json"]);
+  await assert.rejects(fs.stat(`${root}-v2-backup`), { code: "ENOENT" });
+  assert.deepEqual(broadcasts, []);
 });

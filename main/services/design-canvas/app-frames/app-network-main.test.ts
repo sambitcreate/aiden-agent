@@ -16,7 +16,7 @@ import {
   installGeminiLiveDisplayMediaGuards,
   type GeminiLiveDisplayMediaBinding,
 } from "../../gemini-live/display-media-contract.ts";
-import { installAppNetwork, type AppNetworkDeps, type MainContentsLike } from "./app-network-main.ts";
+import { framelessAllowlistForPlatform, installAppNetwork, type AppNetworkDeps, type MainContentsLike } from "./app-network-main.ts";
 import { createAppServiceWorkerOrigins, type AppServiceWorkerOrigins } from "./app-sw-origins.ts";
 
 const ORIGIN = "http://127.0.0.1:5173";
@@ -276,6 +276,20 @@ test("a frameless request on the audited allowlist passes", () => {
   const s = setup({ frameless: ["https://updates.example.com/"] });
   assert.equal(s.request({ url: "https://updates.example.com/feed.yml" }), "pass");
   assert.equal(s.request({ url: "https://updates.example.com.evil.test/" }), "cancel");
+});
+
+test("framelessAllowlistForPlatform permits Linux Hunspell spellcheck dictionary downloads (including gvt1 redirect hops) only on Linux", () => {
+  const linux = setup({ frameless: framelessAllowlistForPlatform("linux") });
+  assert.equal(linux.request({ url: "https://redirector.gvt1.com/edgedl/chrome/dict/en-us-10-1.bdic" }), "pass");
+  assert.equal(linux.request({ url: "https://edgedl.me.gvt1.com/edgedl/chrome/dict/en-us-10-1.bdic" }), "pass");
+  assert.equal(linux.request({ url: "https://r3---sn-ab5l6nzy.gvt1.com/edgedl/chrome/dict/en-us-10-1.bdic" }), "pass");
+  assert.equal(linux.request({ url: "https://dl.google.com/edgedl/chrome/dict/en-us-10-1.bdic" }), "pass");
+  assert.equal(linux.request({ url: "https://evilgvt1.com/edgedl/chrome/dict/en-us-10-1.bdic" }), "cancel");
+  assert.equal(linux.request({ url: "http://r3---sn-ab5l6nzy.gvt1.com/edgedl/chrome/dict/en-us-10-1.bdic" }), "cancel");
+  assert.equal(linux.request({ url: "https://r3---sn-ab5l6nzy.gvt1.com:8443/edgedl/chrome/dict/en-us-10-1.bdic" }), "cancel");
+  assert.equal(linux.request({ url: "https://redirector.gvt1.com/edgedl/chrome/dict/../../../other" }), "cancel");
+  assert.equal(linux.request({ url: "https://r3---sn-ab5l6nzy.gvt1.com/edgedl/chrome/dict/en-us-10-1.bdic", initiatorOrigin: ORIGIN }), "cancel", "app frames still cannot reach dictionary hosts");
+  assert.deepEqual(framelessAllowlistForPlatform("darwin"), []);
 });
 
 // ---- Response headers ------------------------------------------------------------

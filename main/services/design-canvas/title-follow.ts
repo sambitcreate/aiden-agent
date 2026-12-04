@@ -16,7 +16,8 @@ export interface DesignTitleFollow {
 const NOTHING_TO_RENAME = Symbol("nothing to rename");
 
 export function createDesignTitleFollow(deps: {
-  canvases: Pick<DesignChatCanvases, "update" | "workspaceIdOf" | "namedChats">;
+  canvases: Pick<DesignChatCanvases, "update" | "workspaceIdOf" | "namedChats"> &
+    Partial<Pick<DesignChatCanvases, "updateIfV3">>;
   /** The chat's title now, or undefined when the chat is gone. */
   titleOf(chatId: string): Promise<string | undefined>;
   broadcast(update: DesignCanvasUpdated): void;
@@ -31,17 +32,17 @@ export function createDesignTitleFollow(deps: {
       const resolved = await deps.canvases.workspaceIdOf(chatId);
       if (resolved === null) return;
       if (deps.canvases.namedChats(resolved)?.has(chatId) === false) return;
-      // Through the chat's canvases, so a removed workspace is not written back.
-      const { doc, workspaceId } = await deps.canvases.update(
-        chatId,
-        (current) => {
-          const next = followChatTitle(current, chatId, title);
-          if (next === current) throw NOTHING_TO_RENAME;
-          return next;
-        },
-        { workspaceId: resolved },
-      );
-      deps.broadcast({ workspaceId, chatId, revision: doc.revision });
+      const rename = (current: Parameters<typeof followChatTitle>[0]) => {
+        const next = followChatTitle(current, chatId, title);
+        if (next === current) throw NOTHING_TO_RENAME;
+        return next;
+      };
+      // Through the chat's canvases, so a removed workspace is not written back,
+      // and without triggering pre-v3 backup migration before first design-mode use.
+      const updated = deps.canvases.updateIfV3
+        ? await deps.canvases.updateIfV3(chatId, rename, { workspaceId: resolved })
+        : await deps.canvases.update(chatId, rename, { workspaceId: resolved });
+      if (updated) deps.broadcast({ workspaceId: updated.workspaceId, chatId, revision: updated.doc.revision });
     } catch (error) {
       // A chat with no canvas (gone, or in a workspace with no record, such as an Assistant thread) has nothing to follow.
       if (error !== NOTHING_TO_RENAME && !(error instanceof DesignCanvasUnavailableError)) deps.onError?.(error);

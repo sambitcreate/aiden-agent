@@ -458,6 +458,12 @@ export function describeComment(doc: DesignCanvas, comment: DesignComment): Reco
       entry.route = frame.route ?? "/";
       entry.viewport = { ...(frame.viewport ?? APP_DEFAULT_VIEWPORT) };
       entry.look = frame.colorScheme ?? "light";
+    } else if (frame.kind === "component") {
+      if (frame.componentFile) entry.componentFile = frame.componentFile;
+      if (frame.exportName) entry.exportName = frame.exportName;
+      if (frame.appRoot) entry.appRoot = frame.appRoot;
+      if (frame.viewport) entry.viewport = { ...frame.viewport };
+      entry.look = frame.colorScheme ?? "light";
     }
   }
   if (comment.anchor) {

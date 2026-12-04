@@ -375,19 +375,74 @@ test("a chat that is gone has no canvas, and a workspace the caller resolved is 
   await assert.rejects(chats.get("chat-a", { workspaceId: "../ws" }), /Invalid workspace id/u);
 });
 
-test("first access removes v2 per-chat files and writes the layout marker, once", async (t) => {
+test("first access backs up v2 per-chat files to a sibling folder and writes the layout marker, once", async (t) => {
   const root = await tempRoot(t);
   await fs.mkdir(root, { recursive: true });
   await fs.writeFile(path.join(root, "chat-1.json"), JSON.stringify(v2Document));
   await fs.writeFile(path.join(root, "chat-1.json.corrupt-1"), "{ not json");
-  const { chats } = chatCanvases(root, { "chat-1": "ws-1", "chat-2": "ws-2" });
+  const { chats, store } = chatCanvases(root, { "chat-1": "ws-1", "chat-2": "ws-2" });
   assert.deepEqual((await chats.get("chat-1")).doc, emptyDesignCanvas());
   assert.deepEqual(await fs.readdir(root), [DESIGN_CANVAS_LAYOUT_MARKER]);
+  const backupDir = `${root}-v2-backup`;
+  assert.deepEqual((await fs.readdir(backupDir)).sort(), ["chat-1.json", "chat-1.json.corrupt-1"]);
+  assert.equal(await fs.readFile(path.join(backupDir, "chat-1.json"), "utf8"), JSON.stringify(v2Document));
+  assert.equal(await fs.readFile(path.join(backupDir, "chat-1.json.corrupt-1"), "utf8"), "{ not json");
+  // The backup notice is returned once and cleared across subsequent calls and fresh store instances.
+  assert.equal(await chats.consumeV2BackupNotice(), backupDir);
+  assert.equal(await store.consumeV2BackupNotice(), null);
+  assert.equal(await chatCanvases(root, {}).store.consumeV2BackupNotice(), null);
   // A file that appears afterwards is a v3 one: it stays, through this store and the next.
   await fs.writeFile(path.join(root, "later.txt"), "kept");
   await chats.get("chat-2");
   await chatCanvases(root, {}).store.get("ws-3");
   assert.deepEqual((await fs.readdir(root)).sort(), [DESIGN_CANVAS_LAYOUT_MARKER, "later.txt"]);
+});
+
+test("first access on an empty or missing root creates no empty v2 backup folder or notice", async (t) => {
+  const root = await tempRoot(t);
+  const store = new DesignCanvasStore({ root: () => root });
+  assert.deepEqual(await store.get("ws-1"), emptyDesignCanvas());
+  assert.deepEqual(await fs.readdir(root), [DESIGN_CANVAS_LAYOUT_MARKER]);
+  await assert.rejects(fs.stat(`${root}-v2-backup`), { code: "ENOENT" });
+  assert.equal(await store.consumeV2BackupNotice(), null);
+});
+
+test("when a sibling -v2-backup folder already exists, migration allocates a timestamped sibling without clobbering it", async (t) => {
+  const root = await tempRoot(t);
+  await fs.mkdir(root, { recursive: true });
+  await fs.writeFile(path.join(root, "chat-1.json"), JSON.stringify(v2Document));
+  const existingBackup = `${root}-v2-backup`;
+  await fs.mkdir(existingBackup, { recursive: true });
+  await fs.writeFile(path.join(existingBackup, "keep.txt"), "existing");
+  const store = new DesignCanvasStore({ root: () => root });
+  await store.get("ws-1");
+  const notice = await store.consumeV2BackupNotice();
+  assert.ok(notice && notice !== existingBackup && notice.startsWith(`${existingBackup}-`), `unexpected backup dir: ${notice}`);
+  assert.equal(await fs.readFile(path.join(existingBackup, "keep.txt"), "utf8"), "existing");
+  assert.equal(await fs.readFile(path.join(notice, "chat-1.json"), "utf8"), JSON.stringify(v2Document));
+});
+
+test("cleanup paths (updateIfV3, workspaceIds, delete) never migrate or touch pre-v3 files", async (t) => {
+  const root = await tempRoot(t);
+  await fs.mkdir(root, { recursive: true });
+  await fs.writeFile(path.join(root, "chat-1.json"), JSON.stringify(v2Document));
+  const store = new DesignCanvasStore({ root: () => root });
+  assert.deepEqual(await store.workspaceIds(), []);
+  assert.equal(await store.updateIfV3("ws-1", (doc) => withNote(doc, "n")), null);
+  await store.delete("ws-1");
+  await store.delete("chat-1");
+  assert.deepEqual(await fs.readdir(root), ["chat-1.json"]);
+  await assert.rejects(fs.stat(`${root}-v2-backup`), { code: "ENOENT" });
+});
+
+test("concurrent consumeV2BackupNotice calls return the backup path to exactly one caller", async (t) => {
+  const root = await tempRoot(t);
+  await fs.mkdir(root, { recursive: true });
+  await fs.writeFile(path.join(root, "chat-1.json"), JSON.stringify(v2Document));
+  const store = new DesignCanvasStore({ root: () => root });
+  const results = await Promise.all([store.consumeV2BackupNotice(), store.consumeV2BackupNotice(), store.consumeV2BackupNotice()]);
+  const nonNull = results.filter((entry): entry is string => entry !== null);
+  assert.deepEqual(nonNull, [`${root}-v2-backup`]);
 });
 
 test("concurrent first calls on different workspaces clear the old files once and lose no save", async (t) => {

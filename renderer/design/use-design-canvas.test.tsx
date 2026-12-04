@@ -1936,3 +1936,60 @@ test("6a (M7, n-B): undoing a component card placement sends undoneCards; redoin
   await tick(800);
   assert.equal(saveOptionsOf(saves().length - 1)?.undoneCards, undefined);
 });
+
+test("reducer: save_refused keeps close guard dirty without retrying, blocks background refetch clobber, and clears on undo + save", () => {
+  const initial = canvas(1, note("a"));
+  let state = createInitialDesignCanvasSyncState();
+  state = reduceDesignCanvasSync(state, { type: "load_succeeded", doc: initial }).state;
+  state = reduceDesignCanvasSync(state, { type: "change", mutate: addNote("too-big"), recordHistory: true }).state;
+  state = reduceDesignCanvasSync(state, { type: "debounce_fired" }).state;
+  assert.equal(state.savePhase.kind, "saving");
+
+  const refused = reduceDesignCanvasSync(state, { type: "save_refused" });
+  state = refused.state;
+  assert.deepEqual(refused.effects, [], "refusal does not loop retries");
+  assert.equal(state.unsent.length, 0, "refused batch is not re-queued");
+  assert.equal(state.failed, true);
+  assert.equal(selectDesignCanvasView(state).status, "error");
+  assert.equal(selectDesignCanvasView(state).saveError, "refused");
+  assert.deepEqual(selectDesignCanvasGuard(state), { dirty: true, saving: false });
+  assert.equal(isDesignCanvasFlushComplete(state), false);
+
+  // Remote update while failed does not trigger a refetch or clobber unpersisted local edits.
+  const remoteUpdated = reduceDesignCanvasSync(state, { type: "announcement", revision: 2 });
+  state = remoteUpdated.state;
+  assert.deepEqual(remoteUpdated.effects, []);
+  const staleRefetch = reduceDesignCanvasSync(state, { type: "refetch_succeeded", doc: canvas(2, note("a"), note("other")) });
+  state = staleRefetch.state;
+  assert.deepEqual(ids(state.local!), ["a", "too-big"], "local unpersisted canvas is preserved");
+
+  // Undoing the oversized edit and saving recovers cleanly and clears the dirty guard.
+  state = reduceDesignCanvasSync(state, { type: "undo" }).state;
+  state = reduceDesignCanvasSync(state, { type: "debounce_fired" }).state;
+  state = reduceDesignCanvasSync(state, { type: "save_succeeded", revision: 2 }).state;
+  assert.equal(state.failed, false);
+  assert.equal(selectDesignCanvasView(state).status, "ready");
+  assert.equal(selectDesignCanvasView(state).saveError, null);
+  assert.deepEqual(selectDesignCanvasGuard(state), { dirty: false, saving: false });
+});
+
+test("reducer: discard_local recovers from save_refused when canUndo is false and triggers refetch for announced revisions", () => {
+  const initial = canvas(1, note("a"));
+  let state = createInitialDesignCanvasSyncState();
+  state = reduceDesignCanvasSync(state, { type: "load_succeeded", doc: initial }).state;
+  state = reduceDesignCanvasSync(state, { type: "change", mutate: addNote("unrecorded-too-big"), recordHistory: false }).state;
+  state = reduceDesignCanvasSync(state, { type: "debounce_fired" }).state;
+  state = reduceDesignCanvasSync(state, { type: "save_refused" }).state;
+  assert.equal(selectDesignCanvasView(state).canUndo, false);
+  assert.equal(selectDesignCanvasView(state).saveError, "refused");
+  state = reduceDesignCanvasSync(state, { type: "announcement", revision: 3 }).state;
+
+  const discarded = reduceDesignCanvasSync(state, { type: "discard_local" });
+  state = discarded.state;
+  assert.deepEqual(discarded.effects, [{ type: "refetch" }]);
+  assert.deepEqual(ids(state.local!), ["a"]);
+  assert.equal(state.failed, false);
+  assert.equal(selectDesignCanvasView(state).status, "ready");
+  assert.equal(selectDesignCanvasView(state).saveError, null);
+  assert.deepEqual(selectDesignCanvasGuard(state), { dirty: false, saving: false });
+});
