@@ -159,9 +159,37 @@ export interface BotComputerHostDependencies {
   onSetupReady?(): void;
   /** Remove everything or macOS cleanup finished. */
   onRemoved?(): void;
-  /** Called once per Bot whose legacy macOS computer was removed during first-launch migration. */
+  /**
+   * Writes the migration note into a Bot whose legacy macOS computer was
+   * removed during first-launch migration. The Bot stays pending (and is tried
+   * again on the next reconcile) until this resolves; it must reject when the
+   * note was not saved.
+   */
   onMacosComputerMigrated?(botId: string, note: string): Promise<void> | void;
   log?(message: string, error?: unknown): void;
+}
+
+/** The Bot-memory write the macOS migration note goes through (`botMemory.apply`). */
+export type BotComputerMigrationNoteApply = (
+  botId: string,
+  target: "memory",
+  operations: readonly { action: "add"; content: string }[],
+  options: { addOnly: true },
+) => Promise<{ ok: true } | { ok: false; code: string; error: string }>;
+
+/**
+ * `onMacosComputerMigrated` over Bot memory: adds the note, and rejects when
+ * memory refused it (unreadable, full, blocked), since `apply` reports a
+ * refusal as a result rather than throwing. A note already in memory counts
+ * as saved, so a retry never duplicates it.
+ */
+export function botComputerMigrationNoteWriter(
+  apply: BotComputerMigrationNoteApply,
+): (botId: string, note: string) => Promise<void> {
+  return async (botId, note) => {
+    const result = await apply(botId, "memory", [{ action: "add", content: note }], { addOnly: true });
+    if (!result.ok) throw new Error(`Bot memory did not save the Linux migration note (${result.code}): ${result.error}`);
+  };
 }
 
 /**

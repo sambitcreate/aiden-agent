@@ -7,10 +7,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { analyticsSettled, captureAnalyticsEvents } from "../analytics/test-support.js";
+import { createBotMemoryStore } from "../bot-memory/store.js";
 
 import type { BoundedProcessOptions, BoundedProcessResult } from "./bounded-process.js";
 import { createGuestCuaDriverHostFactory } from "./guest-driver.js";
-import { createBotComputerHost, type BotComputerHostDependencies } from "./host.js";
+import { botComputerMigrationNoteWriter, createBotComputerHost, type BotComputerHostDependencies } from "./host.js";
 import { BOT_COMPUTER_LINUX_VNC_SOCKET } from "./provision.js";
 import { createBotComputerSessions } from "./sessions.js";
 import {
@@ -3326,4 +3327,28 @@ test("assignComputerWithProvenance rejects instead of returning stale status whe
     assert.equal(await context.host.computer("ada"), undefined);
     await context.host.stop("ben", { reason: "person" });
   });
+});
+
+test("the migration note writer rejects while Bot memory refuses the note, so the Bot stays pending, and never duplicates it", async () => {
+  const profileDir = mkdtempSync(path.join(tmpdir(), "aiden-migration-note-"));
+  try {
+    const botId = "ada";
+    const memoryFile = path.join(profileDir, "bots", "ada", "memory", "MEMORY.md");
+    mkdirSync(path.dirname(memoryFile), { recursive: true });
+    // Bad UTF-8: Bot memory is unreadable and its `apply` answers `{ ok: false }` instead of throwing.
+    writeFileSync(memoryFile, Buffer.from([0x4b, 0x65, 0xff, 0xfe, 0x70]));
+    const store = createBotMemoryStore({ profileDir });
+    const write = botComputerMigrationNoteWriter((...args) => store.apply(...args));
+
+    await assert.rejects(write(botId, BOT_COMPUTER_LINUX_MIGRATION_BOT_NOTE), /unreadable/u);
+
+    // The person erases the broken memory; the next reconcile's retry saves the note once.
+    rmSync(memoryFile);
+    await write(botId, BOT_COMPUTER_LINUX_MIGRATION_BOT_NOTE);
+    await write(botId, BOT_COMPUTER_LINUX_MIGRATION_BOT_NOTE);
+    const saved = readFileSync(memoryFile, "utf8").split("\n\u00a7\n");
+    assert.deepEqual(saved, [BOT_COMPUTER_LINUX_MIGRATION_BOT_NOTE]);
+  } finally {
+    rmSync(profileDir, { recursive: true, force: true });
+  }
 });

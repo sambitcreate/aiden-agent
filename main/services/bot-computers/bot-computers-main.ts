@@ -12,7 +12,7 @@ import { hostPlatformCapabilities } from "../host-platform-capabilities.js";
 import { resolveVendoredLinuxCuaDriverExecutable, vendoredCuaDriverNoticePath } from "../computer-use/binary.js";
 import { secrets } from "../secrets.js";
 import { createBotComputerControl, type BotComputerControlRegistry } from "./control.js";
-import { createBotComputerHost } from "./host.js";
+import { botComputerMigrationNoteWriter, createBotComputerHost } from "./host.js";
 import { resolveLumeInstallation } from "./lume-binary.js";
 import { hostMacosSupportsBotComputers } from "./release.js";
 import { createRfbScreenFactory, nativeImageEncoder } from "./rfb-screen-main.js";
@@ -101,7 +101,7 @@ export function botComputers(): BotComputers {
     onRemoved: () => invalidateBotRuntimeInventoryAuthority("inventory_changed"),
     onMacosComputerMigrated: async (botId, note) => {
       const { botMemory } = await import("../bot-memory/bot-memory-main.js");
-      await botMemory.apply(botId, "memory", [{ action: "add", content: note }], { addOnly: true });
+      await botComputerMigrationNoteWriter((...args) => botMemory.apply(...args))(botId, note);
     },
     log,
   });
