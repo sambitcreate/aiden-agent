@@ -117,18 +117,21 @@ function asGitComparisonDiffInput(value: unknown): GitComparisonDiffInput {
   };
 }
 
+function workspaceOwner(event: IpcMainInvokeEvent) {
+  return rendererDocumentOwner(
+    event,
+    () => new Error("Workspace access requires the active renderer document."),
+  );
+}
+
 async function withWorkspaceOperation<T>(
   event: IpcMainInvokeEvent,
   workspaceIdValue: unknown,
   operation: (resolved: WorkspaceEnvironmentDirectory, signal: AbortSignal) => Promise<T>,
   allowNoAccess = false,
 ): Promise<T> {
-  const owner = rendererDocumentOwner(
-    event,
-    () => new Error("Workspace access requires the active renderer document."),
-  );
   return workspaceEnvironmentApplicationService.run(
-    owner,
+    workspaceOwner(event),
     asString(workspaceIdValue, "workspaceId"),
     operation,
     { allowNoAccess },
@@ -140,12 +143,8 @@ async function withOptionalWorkspaceOperation<T>(
   workspaceIdValue: unknown,
   operation: (resolved: WorkspaceEnvironmentDirectory | undefined, signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
-  const owner = rendererDocumentOwner(
-    event,
-    () => new Error("Workspace access requires the active renderer document."),
-  );
   return workspaceEnvironmentApplicationService.runOptional(
-    owner,
+    workspaceOwner(event),
     asString(workspaceIdValue, "workspaceId"),
     operation,
   );
@@ -216,10 +215,7 @@ export function registerWorkspaceHandlers(): void {
   registerWorkspaceIntakeHandlers<IpcMainInvokeEvent>({
     handle: handleIpc,
     owner: (event) => {
-      const owner = rendererDocumentOwner(
-        event,
-        () => new Error("Workspace access requires the active renderer document."),
-      );
+      const owner = workspaceOwner(event);
       return {
         key: `${owner.id}:${owner.documentId}`,
         isDestroyed: owner.isDestroyed,
@@ -403,10 +399,7 @@ export function registerWorkspaceHandlers(): void {
       workspaceId,
       name,
     );
-    const owner = rendererDocumentOwner(
-      event,
-      () => new Error("Workspace access requires the active renderer document."),
-    );
+    const owner = workspaceOwner(event);
     return workspaceWorktreeApplicationService.create(owner, sourceWorkspaceId, branch);
   });
 
@@ -418,10 +411,7 @@ export function registerWorkspaceHandlers(): void {
         typeof options === "object" &&
         options !== null &&
         (options as { force?: unknown }).force === true;
-      const owner = rendererDocumentOwner(
-        event,
-        () => new Error("Workspace access requires the active renderer document."),
-      );
+      const owner = workspaceOwner(event);
       return workspaceWorktreeApplicationService.remove(owner, id, undefined, { force });
     },
   );
@@ -465,10 +455,7 @@ export function registerWorkspaceHandlers(): void {
   // comes only from this picker, never from renderer input.
   ipcMain.handle("workspaces:changeMissingFolder", async (event, workspaceId: unknown) => {
     const id = asString(workspaceId, "workspaceId");
-    rendererDocumentOwner(
-      event,
-      () => new Error("Workspace access requires the active renderer document."),
-    );
+    workspaceOwner(event);
     // Refuse before the picker opens: a folder that is still there, or one Aiden manages.
     const workspace = await workspaceApplicationService.assertMissingFolderReplaceable(id);
     const parent = BrowserWindow.fromWebContents(event.sender);
@@ -489,10 +476,7 @@ export function registerWorkspaceHandlers(): void {
   // Put back a managed worktree whose folder was deleted outside Aiden.
   ipcMain.handle("workspaces:restoreDeletedWorktree", async (event, workspaceId: unknown) => {
     const id = asString(workspaceId, "workspaceId");
-    const owner = rendererDocumentOwner(
-      event,
-      () => new Error("Workspace access requires the active renderer document."),
-    );
+    const owner = workspaceOwner(event);
     return workspaceWorktreeApplicationService.restoreDeleted(owner, id);
   });
 
