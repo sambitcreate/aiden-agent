@@ -8,9 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.CompareArrows
@@ -223,16 +221,22 @@ fun AidenGitScreen(
                     }
                 }
 
+                // Split once per diff; the lazy list composes only the lines on screen.
+                val diffLines = remember(diff.diff) { diff.diff.lines() }
                 Card(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(16.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .padding(16.dp),
                     colors = CardDefaults.cardColors(containerColor = palette.raised),
                     shape = MaterialTheme.shapes.medium
                 ) {
-                    Column(modifier = Modifier.padding(vertical = 12.dp)) {
-                        diff.diff.lines().forEach { line ->
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(vertical = 12.dp)
+                    ) {
+                        // Lines repeat (blank lines, braces), so the index is the stable key.
+                        items(diffLines.size) { index ->
+                            val line = diffLines[index]
                             val kind = aidenDiffLineKind(line)
                             Text(
                                 text = line,

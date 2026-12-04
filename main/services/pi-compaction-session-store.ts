@@ -1729,11 +1729,10 @@ export class PiCompactionSessionStore {
     // Deletion does not need a consistent journal. Wait for an in-flight
     // recovery to settle either way instead of refusing, so a chat removed
     // right after a Stop-interrupted write is not undeletable until restart.
+    // The quarantine itself is released only after the deletion below
+    // succeeds; a failed deletion leaves the indeterminate journal fail-closed.
     const quarantine = this.quarantined.get(chatId);
-    if (quarantine) {
-      await quarantine.catch(() => undefined);
-      if (this.quarantined.get(chatId) === quarantine) this.quarantined.delete(chatId);
-    }
+    if (quarantine) await quarantine.catch(() => undefined);
     await this.opening.get(chatId);
     const { repo, root } = await this.repository();
     const matches = (await repo.list()).filter(
@@ -1773,6 +1772,7 @@ export class PiCompactionSessionStore {
     });
     cleanupSessionResources(chatId);
     this.sessions.delete(chatId);
+    if (quarantine && this.quarantined.get(chatId) === quarantine) this.quarantined.delete(chatId);
   }
 
   /** Remove indexed journals whose visible chat no longer exists. */
