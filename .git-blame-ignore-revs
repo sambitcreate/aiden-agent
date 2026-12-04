@@ -3,3 +3,6 @@
 
 # Apply oxfmt after merging main (git hooks and verify:static from #993)
 77c04bd5a9000755ab5b085f50ca6da00b221b78
+
+# Apply oxfmt after merging main (#1052 and #1067)
+2e04c12880435d47671365534f747596f75ad23b
