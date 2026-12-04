@@ -740,3 +740,44 @@ test("extractFirstFailedTest parses colons and escapes in ::error properties and
     "Bare workflow error message",
   );
 });
+
+test("collectReport reads real colourised job logs the way gh >= 2.97 serves them", () => {
+  const failedJob = makeJob({
+    id: 6001,
+    name: "Electron E2E (2/5)",
+    conclusion: "failure",
+    html_url: "https://github.com/owner/repo/actions/runs/700/job/6001",
+    steps: [{ number: 9, name: "Run deterministic Electron E2E shard", conclusion: "failure", completed_at: "2026-11-24T10:05:20Z" }],
+  });
+  // GitHub colours the echoed `run:` script, so every real job log contains ESC sequences.
+  const colourisedLog = [
+    "2026-11-24T10:02:30.000Z \u001b[36;1mnpm run test:e2e:ci -- --shard=2/5\u001b[0m",
+    "2026-11-24T10:03:00.000Z # [phase] e2e / launch: started",
+    "2026-11-24T10:03:02.000Z # [phase] e2e / launch: 2000ms (ok)",
+    "2026-11-24T10:05:10.000Z   \u001b[31m1) tests/e2e/design-live-directions.spec.ts:339:1 › C: Adopt v2 ───\u001b[39m",
+  ].join("\n");
+  // Mirrors gh >= 2.97: `gh api` exits 1 on a response with terminal escape sequences, even
+  // when stdout is a pipe, unless --allow-escape-sequences is passed.
+  const execute = (command, args) => {
+    assert.equal(command, "gh");
+    const endpoint = args.at(-1);
+    if (endpoint === "repos/owner/repo/actions/runs/700/attempts/1") {
+      return JSON.stringify({ run_started_at: "2026-11-24T10:00:00Z" });
+    }
+    if (endpoint === "repos/owner/repo/actions/runs/700/attempts/1/jobs?per_page=100") {
+      return JSON.stringify([{ jobs: [failedJob] }]);
+    }
+    if (endpoint === "repos/owner/repo/actions/jobs/6001/logs") {
+      if (!args.includes("--allow-escape-sequences")) {
+        throw new Error("the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway");
+      }
+      return colourisedLog;
+    }
+    throw new Error(`Unexpected endpoint: ${endpoint}`);
+  };
+
+  const report = collectReport({ GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "700", GITHUB_RUN_ATTEMPT: "1" }, execute);
+  assert.match(report, /\*\*First failed test:\*\* `tests\/e2e\/design-live-directions\.spec\.ts:339:1 › C: Adopt v2`/u);
+  assert.match(report, /\*\*Phases:\*\* e2e \/ launch 2(?:000ms|\.0s|s) \(ok\)/u);
+  assert.equal(report.includes("\u001b"), false);
+});

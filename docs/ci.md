@@ -349,7 +349,10 @@ Each phase logs `[phase] <scope> / <phase>: started` before work begins and
 `[phase] <scope> / <phase>: <duration> (ok|failed)` on completion. If a job
 stalls or times out mid-phase, `scripts/ci-timings.mjs` reads those lines from
 the failing job's log and surfaces the phase sequence—marking any unfinished
-phase as **stalled**—in the **First failure** block. API/reporting failure
+phase as **stalled**—in the **First failure** block. Job logs always contain
+ANSI colour codes, so the log fetch passes `gh api --allow-escape-sequences`
+(gh 2.97 and later otherwise refuse the response, even into a pipe) and strips
+the codes before parsing. API/reporting failure
 cannot fail `CI required`. Test lanes also write elapsed summaries.
 
 The September 21 sample of ten successful PR runs had a 25m43s median completion,

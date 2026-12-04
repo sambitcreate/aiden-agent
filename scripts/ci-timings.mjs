@@ -471,7 +471,9 @@ export function collectReport(env = process.env, execute = execFileSync, options
     const timeout = remainingTimeout();
     if (timeout <= 0) return null;
     try {
-      return execute("gh", ["api", `repos/${repository}/actions/jobs/${jobId}/logs`], {
+      // Job logs always carry ANSI colour codes (GitHub colours the echoed `run:` script). gh >= 2.97
+      // refuses to print such responses, even to a pipe, unless told to; cleanLogLine strips them.
+      return execute("gh", ["api", "--allow-escape-sequences", `repos/${repository}/actions/jobs/${jobId}/logs`], {
         encoding: "utf8", timeout, maxBuffer: 32 * 1024 * 1024,
       });
     } catch {
