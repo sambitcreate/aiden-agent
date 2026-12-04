@@ -196,10 +196,10 @@ export function BotSidebarIcon() {
   );
 }
 
-type BotAvatarSize = "small" | "medium" | "large" | "preview";
+type BotAvatarSize = "small" | "medium" | "large" | "hero" | "preview";
 
 /** The face's drawn size inside each avatar tile (tile minus padding), which picks the sprite's cut. */
-const BOT_AVATAR_FACE_PX: Record<BotAvatarSize, number> = { small: 20, medium: 24, large: 36, preview: 104 };
+const BOT_AVATAR_FACE_PX: Record<BotAvatarSize, number> = { small: 20, medium: 24, large: 36, hero: 48, preview: 104 };
 
 export function BotAvatar({
   avatar,
@@ -278,9 +278,11 @@ export function BotAvatar({
           ? "size-7 rounded-card p-1"
           : size === "large"
             ? "size-12 rounded-card p-1.5"
-            : size === "preview"
-              ? "size-36 rounded-dialog p-5"
-              : "size-9 rounded-card p-1.5"
+            : size === "hero"
+              ? "squircle-control size-16 rounded-button p-2"
+              : size === "preview"
+                ? "size-36 rounded-dialog p-5"
+                : "size-9 rounded-card p-1.5"
       }`}
     >
       {showPhoto ? null : (
@@ -297,7 +299,7 @@ export function BotAvatar({
       ) : null}
       {showPhoto && busy ? (
         <span className="absolute bottom-0 right-0 grid place-items-center rounded-pill bg-background p-px text-primary">
-          <AidenActivityMark mark="glance" size={size === "large" || size === "preview" ? 14 : 10} />
+          <AidenActivityMark mark="glance" size={size === "large" || size === "hero" || size === "preview" ? 14 : 10} />
         </span>
       ) : null}
     </span>

@@ -118,15 +118,20 @@ jobs:
         if: ${{ steps.version.outputs.publish == 'true' && steps.playwright-cache.outputs.cache-hit != 'true' }}
         run: npx playwright install chromium
 
+      # Advisory: lists models pi.dev offers that the pinned Pi catalog doesn't
+      # bundle, in the job summary and as warnings. It never blocks a release.
+      - name: Check built-in model lists against the live catalogs
+        if: ${{ steps.version.outputs.publish == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: npm run models:check
+
       - name: Verify Homebrew and website release consumers
         if: ${{ steps.version.outputs.publish == 'true' }}
         run: npm run release:check-consumers
 
       - name: Verify TypeScript
         if: ${{ steps.version.outputs.publish == 'true' }}
-        # The macos-26 runner's default V8 heap (~2 GB) is below what tsc needs.
-        env:
-          NODE_OPTIONS: --max-old-space-size=4096
         run: npm run type-check
 
       - name: Verify lint
@@ -221,6 +226,10 @@ jobs:
       - name: Verify diagnostics in the signed packaged app
         if: ${{ steps.version.outputs.publish == 'true' }}
         run: npm run test:e2e:diagnostics:packaged
+
+      - name: Verify the DESIGN.md linter in the signed packaged app
+        if: ${{ steps.version.outputs.publish == 'true' }}
+        run: npm run test:design-md:packaged
 
       # Source maps are excluded from app.asar; archive them after packaged checks pass.
       - name: Keep source maps for crash symbolication

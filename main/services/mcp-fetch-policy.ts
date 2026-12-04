@@ -157,17 +157,27 @@ async function socketFetch(
   const headers = new Headers(init?.headers ?? requestObj?.headers);
   if (!headers.has("accept-encoding")) headers.set("accept-encoding", "gzip, deflate, br");
   const payload = method === "GET" || method === "HEAD" ? undefined : await encodeRequestBody(target, init, headers);
+  if (signal?.aborted) throw abortError(signal);
   if (payload !== undefined && payload.byteLength > 0 && !headers.has("content-length") && !headers.has("transfer-encoding")) {
     headers.set("content-length", String(payload.byteLength));
   } else if (payload !== undefined && payload.byteLength === 0 && (method === "POST" || method === "PUT" || method === "PATCH") && !headers.has("content-length") && !headers.has("transfer-encoding")) {
     headers.set("content-length", "0");
   }
+  // Node's ClientRequest.onSocket defers attaching the socket's 'error'
+  // listener until onSocketNT (nextTick), and tls.connect calls setServername
+  // after tlssock.connect returns. Invoking lookup synchronously lets an
+  // immediate connect failure (e.g. ENETUNREACH) destroy the socket and queue
+  // emitErrorCloseNT ahead of onSocketNT (uncaughtException) or null _handle
+  // before setServername. Scheduling via nextTick runs lookup before
+  // onSocketNT, so any queued emitErrorCloseNT runs after listeners attach.
   const pinnedLookup: LookupFunction = (_hostname, lookupOptions, callback) => {
-    if (lookupOptions.all) {
-      (callback as unknown as (error: null, addresses: LookupAddress[]) => void)(null, checkedAddresses);
-      return;
-    }
-    callback(null, checkedAddresses[0]!.address, checkedAddresses[0]!.family);
+    process.nextTick(() => {
+      if (lookupOptions.all) {
+        (callback as unknown as (error: null, addresses: LookupAddress[]) => void)(null, checkedAddresses);
+        return;
+      }
+      callback(null, checkedAddresses[0]!.address, checkedAddresses[0]!.family);
+    });
   };
   const outgoingHeaders: Record<string, string> = {};
   headers.forEach((value, name) => { outgoingHeaders[name] = value; });

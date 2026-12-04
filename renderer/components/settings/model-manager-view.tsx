@@ -173,7 +173,7 @@ export function ModelManagerView({ onBack }: { onBack: () => void }) {
     await settingsApi.set({ localVoiceModel: id });
     await qc.invalidateQueries({ queryKey: queryKeys.settings });
     await qc.invalidateQueries({ queryKey: queryKeys.voiceResolution });
-    // Parakeet on Metal and the other models run on different engines.
+    // GGUF models (transcribe.cpp) and sherpa-onnx models run on different engines.
     await qc.invalidateQueries({ queryKey: queryKeys.engineStatus });
   };
 

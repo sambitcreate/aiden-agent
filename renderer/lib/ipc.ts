@@ -1,8 +1,9 @@
+import type { DesignCanvasFocusRequest } from "./ipc-design";
 import { parseStartedChatViews, type StartedChatView } from "../shared/child-chats";
 import { parseBotRoutineModelDirectory } from "../shared/bot-routine-model-directory";
 import type { ChatInputSourceV1 } from "../shared/chat-input-source";
 import type {
-  AttachFileAction,
+  AttachToWorkspaceRequest,
   AttachToWorkspaceResult,
   InspectAttachFilesResult,
 } from "../shared/chat-attach-workspace";
@@ -16,6 +17,10 @@ import type {
   QuickChatWindowMode,
 } from "../shared/quick-chat";
 import type { SettingsSection } from "../shared/settings-section";
+import type {
+  DesignAppConsentClosed,
+  DesignAppConsentRequest,
+} from "../shared/design-app";
 import type {
   BufferedGenerationNotification,
   GenerationStreamBuffer,
@@ -358,7 +363,6 @@ import type {
   WorkspaceArtifactSourceResultV1,
   WorkspaceArtifactView,
 } from "../shared/workspace-artifacts";
-import type { DesignCanvas } from "../shared/design-canvas/schema";
 import { invoke, onNotification } from "./ipc-bridge";
 import {
   APPROVAL_RULE_CHANNELS,
@@ -371,7 +375,21 @@ import {
 } from "../shared/approval-rules";
 
 export { invoke, onNotification } from "./ipc-bridge";
-export { dictationApi, settingsApi, voiceApi } from "./ipc-voice";
+export { dictationApi, dictationHistoryApi, settingsApi, voiceApi } from "./ipc-voice";
+export type {
+  DesignAdoptPlan,
+  DesignAdoptPlanResult,
+  DesignAdoptRefusal,
+  DesignAdoptRefusalAt,
+  DesignAdoptResult,
+  DesignAppPageRefusal,
+  DesignCanvasFocusRequest,
+  DesignCanvasSaveResult,
+  DesignCanvasUpdate,
+  DesignPageFileOutcome,
+  DesignSystemChanged,
+  DesignSystemReply,
+} from "./ipc-design";
 
 export interface AppInfo {
   name: string;
@@ -1074,6 +1092,13 @@ export const aidenRemoteApi = {
   addApprovedRoot: () => invoke<AidenRemoteSettingsSnapshot>("remote:addApprovedRoot"),
   removeApprovedRoot: (rootId: string) =>
     invoke<AidenRemoteSettingsSnapshot>("remote:removeApprovedRoot", rootId),
+  /**
+   * Whether the Remote Access runtime module is loaded in main. Always
+   * registered and cheap: surfaces that are always mounted check it before
+   * Remote reads so a cold launch never loads Remote Access just to learn
+   * there is nothing pending.
+   */
+  runtimeLoaded: () => invoke<boolean>("remote:runtimeLoaded"),
   pendingApproval: (chatId: string) =>
     invoke<RemoteApprovalPrompt | null>("remote:getPendingApproval", chatId),
   pendingQuestion: (chatId: string) =>
@@ -1238,6 +1263,12 @@ export const workspacesApi = {
   /** Whether the workspace's folder is still on disk. */
   folderPresence: (workspaceId: string) =>
     invoke<WorkspaceFolderPresenceResult>("workspaces:folderPresence", workspaceId),
+  /**
+   * Point a workspace whose folder is missing at another folder, chosen in the
+   * system folder picker. Null when the picker was cancelled.
+   */
+  changeMissingFolder: (workspaceId: string) =>
+    invoke<Workspace | null>("workspaces:changeMissingFolder", workspaceId),
   /** Put back an Aiden-managed worktree whose folder was deleted, on its branch as it stands now. */
   restoreDeletedWorktree: (workspaceId: string) =>
     invoke<Workspace>("workspaces:restoreDeletedWorktree", workspaceId),
@@ -1928,12 +1959,13 @@ export const chatsApi = {
   /** Inspect scratch files inside a No workspace or temporary chat's private folder. */
   inspectAttachFiles: (id: string) =>
     invoke<InspectAttachFilesResult>("chats:inspectAttachFiles", id),
-  /** Attach a No workspace or temporary chat in-place to a real project workspace. */
-  attachToWorkspace: (input: {
-    chatId: string;
-    targetWorkspaceId: string;
-    fileAction?: AttachFileAction;
-  }) => invoke<AttachToWorkspaceResult<Chat>>("chats:attachToWorkspace", input),
+  /**
+   * Move a chat in place to another workspace, or (`toNoWorkspace`) to a fresh
+   * No workspace folder. A No workspace or temporary chat attaching to a
+   * project can carry its scratch files with `fileAction`.
+   */
+  attachToWorkspace: (input: AttachToWorkspaceRequest) =>
+    invoke<AttachToWorkspaceResult<Chat>>("chats:attachToWorkspace", input),
   /** Clear the post-restart "continue Computer Use" callout without resuming. */
   dismissComputerUseContinue: (chatId: string) =>
     invoke<Chat>("chats:dismissComputerUseContinue", chatId),
@@ -2131,6 +2163,9 @@ export const botsApi = {
     list: (botId: string) => invoke<import("./types").WorkspaceFileIndex>("bots:files:list", botId),
     read: (botId: string, path: string) =>
       invoke<import("./types").WorkspaceFileDocument>("bots:files:read", botId, path),
+    readImage: (botId: string, path: string) =>
+      invoke<import("./types").WorkspaceImageDocument>("bots:files:readImage", botId, path),
+    reveal: (botId: string, path: string) => invoke<void>("bots:files:reveal", botId, path),
   },
   /** Connect on a connect card for an app already connected in Aiden: the app joins this Bot's Custom access. */
   grantConnection: (botId: string, pluginId: string) =>
@@ -2192,7 +2227,7 @@ export const botsApi = {
     list: (botId: string) => invoke<import("../shared/bot-event-routines").BotEventRoutineView[]>("bots:eventRoutines:list", { botId }),
     create: (input: { botId: string; name: string; prompt: string; trigger: import("../shared/bot-routine-trigger").BotRoutineTrigger }) =>
       invoke<{ routine: import("../shared/bot-event-routines").BotEventRoutineView; link?: string | null; token?: string }>("bots:eventRoutines:create", input),
-    update: (input: { botId: string; id: string; enabled?: boolean; name?: string; prompt?: string; trigger?: import("../shared/bot-routine-trigger").BotRoutineTrigger; approveOwnerUrl?: true }) =>
+    update: (input: { botId: string; id: string; enabled?: boolean; name?: string; prompt?: string; trigger?: import("../shared/bot-routine-trigger").BotRoutineTrigger; approveOwnerUrl?: true; expectedTrigger?: import("../shared/bot-routine-trigger").BotRoutineTrigger }) =>
       invoke<import("../shared/bot-event-routines").BotEventRoutineView>("bots:eventRoutines:update", input),
     remove: (input: { botId: string; id: string }) => invoke<{ removed: boolean }>("bots:eventRoutines:remove", input),
     rotateLink: (input: { botId: string; id: string }) =>
@@ -2701,102 +2736,36 @@ export const ttsApi = {
     onNotification<TtsServiceEvent>("tts:event", handler),
 };
 
-/** Result of `designCanvas:save`; mirrors main's `DesignCanvasSaveResult`. */
-export type DesignCanvasSaveResult =
-  | { ok: true; revision: number }
-  | { ok: false; reason: "conflict"; doc: DesignCanvas }
-  | { ok: false; reason: "invalid"; issues: string[] };
 
-/** The per-chat design canvas. Available only while design mode's flag is on. */
-export const designCanvasApi = {
-  getDesignCanvas: (chatId: string) => invoke<DesignCanvas>("designCanvas:get", chatId),
-  /** A page's file or an artifact's HTML, for the side panel's Code and Tweaks tabs. */
-  designFrameSource: (chatId: string, frameId: string) =>
-    invoke<{ text: string; truncated: boolean } | { error: "unavailable" | "missing" }>("designCanvas:source", chatId, frameId),
-  /** Writes a plain text change into a page's file, where its old words are found once. */
-  editDesignText: (chatId: string, frameId: string, changes: { before: string; after: string }[], stamp?: string) =>
-    invoke<
-      | { ok: true }
-      | { ok: false; reason: "unavailable" | "missing" | "not-found" | "ambiguous" | "unchanged" | "too-long" | "changed" }
-    >("designCanvas:editText", chatId, frameId, changes, stamp),
-  /** Tweaks' Make default: writes the frame's values into the page's file. `kept` lists targets the frame keeps. */
-  bakeDesignTweaks: (chatId: string, frameId: string, values: Record<string, string> | undefined) =>
-    invoke<
-      | { ok: true; written: Record<string, string>; previous: Record<string, string>; kept: string[]; undoId: string }
-      | { ok: false; reason: "unavailable" | "missing" | "not-found" | "ambiguous" | "unchanged" | "too-long" | "changed" }
-    >("designCanvas:bakeTweaks", chatId, frameId, values ?? null),
-  /** Puts back the file as it was before the frame's last Make default, while nothing else changed it. */
-  undoBakeDesignTweaks: (chatId: string, frameId: string, undoId: string) =>
-    invoke<
-      | { ok: true }
-      | { ok: false; reason: "unavailable" | "missing" | "not-found" | "ambiguous" | "unchanged" | "too-long" | "changed" }
-    >("designCanvas:undoBakeTweaks", chatId, frameId, undoId),
-  /** Saves one frame as a PNG, a PDF or its original file, through the save dialog. `theme` draws a dark artifact. */
-  exportDesignFrame: (chatId: string, frameId: string, format: "png" | "pdf" | "source", theme?: unknown) =>
-    invoke<{ saved: true } | { canceled: true } | { error: "unavailable" | "missing" | "failed" }>(
-      "designCanvas:export",
-      chatId,
-      frameId,
-      format,
-      theme,
-    ),
-  /** Compare-and-swap: lands only if `baseRevision` is still the stored revision. */
-  /** `undone` names pages the person's undo took off, which are not remembered as removed. */
-  saveDesignCanvas: (chatId: string, doc: DesignCanvas, baseRevision: number, options?: { undone?: string[] }) =>
-    options === undefined
-      ? invoke<DesignCanvasSaveResult>("designCanvas:save", chatId, doc, baseRevision)
-      : invoke<DesignCanvasSaveResult>("designCanvas:save", chatId, doc, baseRevision, options),
-  /**
-   * Send to canvas: puts one of the chat's HTML visuals on the page on screen,
-   * placed for a canvas of `viewSize` when known. A visual already there on
-   * another page shows that page and names it.
-   */
-  placeDesignArtifact: (chatId: string, mediaId: string, viewSize?: { w: number; h: number }) =>
-    invoke<
-      | { status: "placed"; frameId: string }
-      | { status: "already"; frameId: string; page?: string }
-      | { error: "missing" | "unsafe" | "full" }
-    >("designCanvas:placeArtifact", chatId, mediaId, ...(viewSize ? [{ viewSize }] : [])),
-  /**
-   * `aidenTurn` names the reply that made the change, when Aiden made it;
-   * `step` marks the person's own change made through main (Send to canvas).
-   */
-  onDesignCanvasUpdated: (handler: (update: { chatId: string; revision: number; aidenTurn?: string; step?: string }) => void) =>
-    onNotification<{ chatId: string; revision: number; aidenTurn?: string; step?: string }>("designCanvas:updated", handler),
-  /** The chat's `aiden-design://<grant>/` host for framing its workspace files. */
-  getDesignCanvasGrant: (chatId: string) =>
-    invoke<{ grant: string } | { error: "unavailable" }>("designCanvas:grant", chatId),
-  /** A PNG of this window's own page inside `rect` (CSS pixels), at most 1024 px on a side. */
-  captureDesignFrame: (rect: { x: number; y: number; width: number; height: number }) =>
-    invoke<{ dataUrl: string } | { error: "unavailable" }>("designCanvas:capture", rect),
-  /** Replaces the workspace files whose changes reload this chat's frames (at most 50). */
-  watchDesignFiles: (chatId: string, paths: string[]) =>
-    invoke<void>("designCanvas:watch", chatId, paths),
-  onDesignFilesChanged: (handler: (update: { chatId: string; paths: string[] }) => void) =>
-    onNotification<{ chatId: string; paths: string[] }>("designCanvas:filesChanged", handler),
-  /** Opens the file dialog in the chat's workspace folder. */
-  pickDesignFile: (chatId: string, kind: "file" | "image") =>
-    invoke<
-      | { path: string }
-      | { cancelled: true }
-      | { error: "outside-workspace" | "unsupported" | "unavailable" }
-    >("designCanvas:pickFile", chatId, kind),
-  /** Aiden asked to enter design mode; this window shows the card. */
-  onDesignModeConsent: (handler: (request: { requestId: string; chatId: string; reason: string }) => void) =>
-    onNotification<{ requestId: string; chatId: string; reason: string }>("designCanvas:consent", handler),
-  /** A card stopped waiting: answered, the reply stopped, or it timed out. */
-  onDesignModeConsentClosed: (handler: (closed: { requestId: string }) => void) =>
-    onNotification<{ requestId: string }>("designCanvas:consentClosed", handler),
-  /** The person's answer. Enter turns design mode on in main before Aiden hears it. False when the card expired. */
-  answerDesignModeConsent: (requestId: string, answer: "enter" | "decline") =>
-    invoke<boolean>("designCanvas:consentAnswer", requestId, answer),
-  /** Aiden asks the canvas to fit these frames (all when empty). */
-  onDesignCanvasFocus: (handler: (request: { chatId: string; frameIds: string[] }) => void) =>
-    onNotification<{ chatId: string; frameIds: string[] }>("designCanvas:focus", handler),
-  /** Aiden asks for a picture of the canvas; answer with `answerDesignCanvasSnapshot`. */
-  onDesignCanvasSnapshot: (handler: (request: { requestId: string; chatId: string }) => void) =>
-    onNotification<{ requestId: string; chatId: string }>("designCanvas:snapshot", handler),
-  /** A PNG data URL of the canvas region, or null when it is not on screen. */
-  answerDesignCanvasSnapshot: (requestId: string, dataUrl: string | null) =>
-    invoke<boolean>("designCanvas:snapshotAnswer", requestId, dataUrl),
-};
+/** The workspace design canvas, through one of its chats. Available only while design mode's flag is on. */
+export function placeDesignArtifact(chatId: string, mediaId: string, viewSize?: { w: number; h: number }) {
+  return invoke<
+    | { status: "placed"; frameId: string }
+    | { status: "already"; frameId: string; page?: string }
+    | { error: "missing" | "unsafe" | "full" }
+  >("designCanvas:placeArtifact", chatId, mediaId, ...(viewSize ? [{ viewSize }] : []));
+}
+
+export function onDesignModeConsent(handler: (request: { requestId: string; chatId: string; reason: string }) => void) {
+  return onNotification<{ requestId: string; chatId: string; reason: string }>("designCanvas:consent", handler);
+}
+
+export function onDesignModeConsentClosed(handler: (closed: { requestId: string }) => void) {
+  return onNotification<{ requestId: string }>("designCanvas:consentClosed", handler);
+}
+
+export function answerDesignModeConsent(requestId: string, answer: "enter" | "decline") {
+  return invoke<boolean>("designCanvas:consentAnswer", requestId, answer);
+}
+
+export function onDesignCanvasFocus(handler: (request: DesignCanvasFocusRequest) => void) {
+  return onNotification<DesignCanvasFocusRequest>("designCanvas:focus", handler);
+}
+
+export function onDesignAppConsent(handler: (request: DesignAppConsentRequest) => void) {
+  return onNotification<DesignAppConsentRequest>("designApp:consent", handler);
+}
+
+export function onDesignAppConsentClosed(handler: (closed: DesignAppConsentClosed) => void) {
+  return onNotification<DesignAppConsentClosed>("designApp:consentClosed", handler);
+}

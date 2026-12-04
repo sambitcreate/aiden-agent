@@ -31,6 +31,7 @@ import {
   type AccessibilityPermissionState,
 } from "../../lib/accessibility-permission-core";
 import { useAppCapabilities } from "../../lib/app-capabilities";
+import { DictationLinuxPasteSettings } from "./dictation-linux-paste-settings";
 import {
   DICTATION_ACTIVATION_MODES,
   isDictationActivationMode,
@@ -279,6 +280,8 @@ export function DictationShortcutSettings() {
       <DictationHotkey />
       {capabilities.accessibilityPaste ? (
         <AccessibilityAccess />
+      ) : capabilities.linuxPaste ? (
+        <DictationLinuxPasteSettings />
       ) : (
         <div className="px-4 py-3">
           <Callout color="blue">

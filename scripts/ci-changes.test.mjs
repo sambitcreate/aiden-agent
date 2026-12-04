@@ -54,7 +54,7 @@ test("changed-area classification is conservative and table-driven", () => {
     ["LICENSE", allTrue],
     ["NOTES.md", allTrue],
     [".papercuts/troubleshooting.md", allFalse],
-    [".memory/ci-and-e2e.md", allFalse],
+    [".memory/bots.md", allFalse],
     [".memory/notes/history.md", allFalse],
     [".memory/state.json", allTrue],
     ["android/app/src/main/MainActivity.kt", select("android")],
@@ -83,6 +83,8 @@ test("changed-area classification is conservative and table-driven", () => {
     ["resources/model-capabilities.json", select("catalog")],
     ["resources/generative-ui/runtime.js", allTrue],
     ["scripts/ci-changes.mjs", allTrue],
+    [".githooks/pre-commit", allTrue],
+    [".githooks/pre-push", allTrue],
     ["scripts/ci-test-registry.json", desktopOnly],
     [".github/workflows/ci.yml", allTrue],
     ["package.json", allTrue],
@@ -517,35 +519,36 @@ test("FORCE_FULL applies to main pushes while pull requests keep path selection"
   assert.equal(selected.reason, "documentation-only");
 });
 
-test("a catalog-only push selects only the model catalog area", () => {
-  const refresh = fakeGit({ diffOutput: "resources/model-capabilities.json\0" });
-  const catalog = detectChangedAreas({
+test("a catalog-only change is narrow on pull requests but full on forced main pushes and merge groups", () => {
+  const prGit = fakeGit({ diffOutput: "resources/model-capabilities.json\0" });
+  const pr = detectChangedAreas({
     baseSha: "base",
-    env: { FORCE_FULL: "true" },
-    eventName: "push",
+    env: { FORCE_FULL: "false" },
+    eventName: "pull_request",
     headSha: "head",
-    spawn: refresh.spawn,
+    spawn: prGit.spawn,
   });
-  assert.deepEqual(areasOf(catalog), select("catalog"));
-  assert.equal(catalog.reason, "catalog-only");
-  assert.equal(catalog.safeDocsOnly, false);
+  assert.deepEqual(areasOf(pr), select("catalog"));
+  assert.equal(pr.reason, "catalog-only");
+  assert.equal(pr.safeDocsOnly, false);
 
-  // Any other path in the same push restores the full main validation.
-  for (const extra of ["docs/guide.md", "renderer/components/chat.tsx", "resources/generative-ui/runtime.js"]) {
-    const mixed = fakeGit({ diffOutput: `resources/model-capabilities.json\0${extra}\0` });
-    const result = detectChangedAreas({
+  // CI cancels an older main run when a newer push lands, so a catalog-only
+  // main commit must still produce a full baseline.
+  for (const eventName of ["push", "merge_group"]) {
+    const refresh = fakeGit({ diffOutput: "resources/model-capabilities.json\0" });
+    const forced = detectChangedAreas({
       baseSha: "base",
       env: { FORCE_FULL: "true" },
-      eventName: "push",
+      eventName,
       headSha: "head",
-      spawn: mixed.spawn,
+      spawn: refresh.spawn,
     });
-    assert.deepEqual(areasOf(result), allTrue, extra);
-    assert.equal(result.reason, "forced-full", extra);
+    assert.deepEqual(areasOf(forced), allTrue, eventName);
+    assert.equal(forced.reason, "forced-full", eventName);
   }
+  assert.deepEqual(decideChangedAreas(["resources/model-capabilities.json"], { eventName: "push", forceFull: true }), allTrue);
 
-  // A push that creates the catalog bot's branch has no previous tip; it is
-  // classified by what it adds over main, so a snapshot-only branch stays catalog-only.
+  // A forced push with no previous tip is also full.
   const created = fakeGit({ diffOutput: "resources/model-capabilities.json\0" });
   const createdResult = detectChangedAreas({
     baseSha: "0".repeat(40),
@@ -554,34 +557,9 @@ test("a catalog-only push selects only the model catalog area", () => {
     headSha: "head",
     spawn: created.spawn,
   });
-  assert.deepEqual(areasOf(createdResult), select("catalog"));
+  assert.deepEqual(areasOf(createdResult), allTrue);
   assert.deepEqual(created.calls[0].args, ["merge-base", "origin/main", "head"]);
   assert.equal(created.calls.at(-1).args.at(-1), `${"a".repeat(40)}..head`);
-  // Without a merge base the new branch keeps full validation.
-  for (const failure of [{ mergeBaseStatus: 1 }, { mergeBaseOutput: "not-a-sha\n" }]) {
-    const orphan = fakeGit({ diffOutput: "resources/model-capabilities.json\0", ...failure });
-    const result = detectChangedAreas({
-      baseSha: "0".repeat(40),
-      env: { FORCE_FULL: "true" },
-      eventName: "push",
-      headSha: "head",
-      spawn: orphan.spawn,
-    });
-    assert.deepEqual(areasOf(result), allTrue);
-  }
-
-  // A main push whose diff cannot be read stays full rather than catalog-only.
-  for (const failure of [{ diffStatus: 1 }, { catFileStatus: 1 }, { diffOutput: "" }]) {
-    const broken = fakeGit({ diffOutput: "resources/model-capabilities.json\0", ...failure });
-    const result = detectChangedAreas({
-      baseSha: "base",
-      env: { FORCE_FULL: "true" },
-      eventName: "push",
-      headSha: "head",
-      spawn: broken.spawn,
-    });
-    assert.deepEqual(areasOf(result), allTrue, JSON.stringify(failure));
-  }
 });
 
 test("empty change results select full validation rather than skipping every lane", () => {
@@ -595,7 +573,7 @@ test("workflow outputs expose every area the CI jobs read", () => {
   const directory = mkdtempSync(join(tmpdir(), "ci-changes-"));
   try {
     const outputPath = join(directory, "output");
-    writeChangedAreaOutputs(analyzeChangedPaths(["resources/model-capabilities.json"], { forceFull: true }), outputPath);
+    writeChangedAreaOutputs(analyzeChangedPaths(["resources/model-capabilities.json"], { eventName: "pull_request" }), outputPath);
     const outputs = Object.fromEntries(
       readFileSync(outputPath, "utf8").trim().split("\n").map((line) => {
         const separator = line.indexOf("=");

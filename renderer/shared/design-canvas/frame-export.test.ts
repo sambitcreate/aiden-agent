@@ -75,3 +75,15 @@ test("a tall frame beside short ones is one row, and a frame below the row's mid
   // `left-later` starts above that row's middle (650), so it joins it, on the left.
   assert.deepEqual(presentationOrder([...frames, box("left-later", -100, 620)]), ["tall", "short", "left-later", "later"]);
 });
+
+test("an app frame saves as a picture or a PDF, never its source, at its viewport width", () => {
+  const app = { kind: "app", viewport: { width: 1024, height: 700 }, w: 512 } as DesignFrame;
+  assert.deepEqual(designExportFormats(app), ["png", "pdf"]);
+  assert.equal(designExportWidth(app), 1024);
+});
+
+test("6a: a component card frame saves as a picture or a PDF at its viewport width", () => {
+  const card = { kind: "component", viewport: { width: 320, height: 180 }, w: 160 } as DesignFrame;
+  assert.deepEqual(designExportFormats(card), ["png", "pdf"]);
+  assert.equal(designExportWidth(card), 320);
+});

@@ -9,6 +9,7 @@ import {
   Frame,
   Hand,
   MessageCircle,
+  ScanSearch,
   Minus,
   MousePointer2,
   MoveUpRight,
@@ -31,15 +32,24 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
   Input,
 } from "../components/ui";
+import { designAppRootClass, designAppRootText, type DesignAppsSnapshot, type FrameworkId } from "../shared/design-app";
+import { chatsOnPage } from "../shared/design-canvas/chat-pages";
 import { canAddPage } from "../shared/design-canvas/pages";
 import { prettyAccelerator } from "../shared/keybindings";
 import { DESIGN_DRAW_SHORTCUTS } from "./canvas-keymap-core";
+import { ComponentCardPicker, type ComponentCardSource } from "./component-card-picker";
 import { DesignCommentsPanel } from "./design-comments-panel";
 import type { DesignDrawTool } from "./design-drawing";
-import { activeDesignPage, DESIGN_CANVAS_LIMITS, type DesignCanvas } from "../shared/design-canvas/schema";
+import { DESIGN_CANVAS_LIMITS, type DesignCanvas } from "../shared/design-canvas/schema";
+import { useAppCapabilities } from "../lib/app-capabilities";
+import { AppRoutePicker, type AppRouteSource } from "./app-route-picker";
+import { useDesignAppsSnapshot } from "./design-app-chip";
 
 export type DesignAddKind = "note" | "group" | "file" | "image";
 
@@ -53,6 +63,7 @@ export type DesignPageAction =
 
 export const DESIGN_NOTE_SHORTCUT = "N";
 export const DESIGN_COMMENT_SHORTCUT = "C";
+export const DESIGN_INSPECT_SHORTCUT = "X";
 
 const TOOLS = [
   { tool: "select", label: "Select", Icon: MousePointer2 },
@@ -77,18 +88,30 @@ const DRAW_MENU: readonly DesignDrawTool[] = ["pencil", "pen"];
 
 export function DesignToolbar({
   doc,
+  chatId,
+  pageId,
   tool,
   onToolChange,
   commenting,
   onComment,
+  inspecting = false,
+  onInspect,
   onOpenComment,
   canAddFiles,
   onAdd,
   onPage,
   drawTool,
   onDraw,
+  appRoutes,
+  componentCards,
+  onCheckConsistency,
+  onAddStyles,
 }: {
   doc: DesignCanvas;
+  /** The chat whose canvas this is; the page picker marks its own page. */
+  chatId: string;
+  /** The page on screen, from the chat's view. */
+  pageId: string;
   tool: CanvasTool;
   onToolChange(tool: CanvasTool): void;
   /** The drawing tool in use; it replaces the Select tool while it is. */
@@ -97,24 +120,45 @@ export function DesignToolbar({
   /** The comment tool is on; it replaces the Select tool while it is. */
   commenting: boolean;
   onComment(): void;
+  /** 4a (S118): Inspect is on; like Comment, it replaces the Select tool while it is. */
+  inspecting?: boolean;
+  /** Shown only with live frames on. */
+  onInspect?(): void;
   /** Brings a comment on screen and opens it. */
   onOpenComment(id: string): void;
   /** False while the chat's grant loads, or when its workspace cannot be framed. */
   canAddFiles: boolean;
   onAdd(kind: DesignAddKind): void;
   onPage(action: DesignPageAction): void;
+  /** 3b (S87): Add ▸ Page from app…, shown with live app frames on. */
+  appRoutes?: AppRouteSource;
+  /** 6a (S398): Add ▸ Component cards…, shown with live app frames on. */
+  componentCards?: ComponentCardSource;
+  /** 5a (S224): Check consistency on this page, in the page menu; left out with live design off. */
+  onCheckConsistency?(): void;
+  /** 5b (S235): Add ▸ Styles frame for one of the workspace's apps; left out with live design off. */
+  onAddStyles?(appRoot: string): void;
 }) {
+  const { designLive } = useAppCapabilities();
+  const snapshot = useDesignAppsSnapshot(chatId, designLive && (appRoutes !== undefined || componentCards !== undefined || onAddStyles !== undefined));
+  const stylesApps = designLive && onAddStyles ? styleableApps(snapshot) : [];
+  // An attached server or a canvas.json url app counts, whatever the target says (M6.4).
+  const hasApp = !!snapshot && snapshot.target !== "unavailable" && (snapshot.apps.length > 0 || snapshot.candidates.length > 0);
+  const hasBoardApp = hasComponentBoardApp(snapshot);
+  const [picking, setPicking] = React.useState(false);
+  const [pickingComponents, setPickingComponents] = React.useState(false);
+  const addRef = React.useRef<HTMLButtonElement | null>(null);
   return (
     <div
       role="toolbar"
       aria-label="Canvas tools"
-      className="glass-surface squircle-control nodrag flex max-w-full flex-wrap items-center gap-0.5 rounded-button p-1 shadow-control"
+      className="glass-surface nodrag flex max-w-full flex-wrap items-center gap-0.5 rounded-button p-1 shadow-control"
     >
-      <DesignPageMenu doc={doc} onPage={onPage} />
+      <DesignPageMenu doc={doc} chatId={chatId} pageId={pageId} onPage={onPage} {...(onCheckConsistency ? { onCheckConsistency } : {})} />
       <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
       {TOOLS.map(({ tool: item, label, Icon }) => {
         const shortcut = CANVAS_TOOL_SHORTCUTS[item];
-        const on = tool === item && !commenting && drawTool === null;
+        const on = tool === item && !commenting && !inspecting && drawTool === null;
         return (
           <Button
             key={item}
@@ -149,6 +193,20 @@ export function DesignToolbar({
       >
         <MessageCircle />
       </Button>
+      {onInspect ? (
+        <Button
+          variant="bar"
+          size="small"
+          iconOnly
+          aria-label="Inspect"
+          aria-pressed={inspecting}
+          aria-keyshortcuts={DESIGN_INSPECT_SHORTCUT}
+          title={`Inspect (${DESIGN_INSPECT_SHORTCUT})`}
+          onClick={onInspect}
+        >
+          <ScanSearch />
+        </Button>
+      ) : null}
       <DesignCommentsPanel doc={doc} onOpen={onOpenComment} />
       <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
       <Button
@@ -164,7 +222,7 @@ export function DesignToolbar({
       </Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="bar" size="small" iconOnly aria-label="Add" title="Add">
+          <Button ref={addRef} variant="bar" size="small" iconOnly aria-label="Add" title="Add">
             <Plus />
           </Button>
         </DropdownMenuTrigger>
@@ -176,10 +234,107 @@ export function DesignToolbar({
           <DropdownMenuItem disabled={!canAddFiles} onSelect={() => onAdd("image")}>
             Image…
           </DropdownMenuItem>
+          {designLive && appRoutes ? (
+            <DropdownMenuItem disabled={!hasApp} onSelect={() => setPicking(true)}>
+              <span className="flex flex-col">
+                <span>Page from app…</span>
+                {hasApp ? null : <span className="text-small text-tertiary">No web app in this workspace</span>}
+              </span>
+            </DropdownMenuItem>
+          ) : null}
+          {designLive && componentCards ? (
+            <DropdownMenuItem
+              aria-disabled={!hasBoardApp || undefined}
+              className={!hasBoardApp ? "opacity-50" : undefined}
+              onSelect={(event) => {
+                if (!hasBoardApp) {
+                  event.preventDefault();
+                  return;
+                }
+                setPickingComponents(true);
+              }}
+            >
+              <span className="flex flex-col">
+                <span>Component cards…</span>
+                {hasBoardApp ? null : <span className="text-small text-tertiary">No Vite or Next.js React app in this workspace</span>}
+              </span>
+            </DropdownMenuItem>
+          ) : null}
+          {designLive && onAddStyles ? (
+            stylesApps.length === 1 ? (
+              <DropdownMenuItem onSelect={() => onAddStyles(stylesApps[0]!.appRoot)}>Styles frame</DropdownMenuItem>
+            ) : stylesApps.length > 1 ? (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>Styles frame</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>
+                  {stylesApps.map((app) => (
+                    <DropdownMenuItem key={app.appRoot} onSelect={() => onAddStyles(app.appRoot)}>
+                      <span>
+                        {app.framework ? `${app.framework} · ` : null}
+                        <span className={designAppRootClass(app.appRoot)}>{designAppRootText(app.appRoot)}</span>
+                      </span>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            ) : (
+              <DropdownMenuItem disabled>
+                <span className="flex flex-col">
+                  <span>Styles frame</span>
+                  <span className="text-small text-tertiary">No web app in this workspace</span>
+                </span>
+              </DropdownMenuItem>
+            )
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
+      {designLive && appRoutes ? (
+        <AppRoutePicker open={picking} onOpenChange={setPicking} source={appRoutes} returnFocus={() => addRef.current} />
+      ) : null}
+      {designLive && componentCards ? (
+        <ComponentCardPicker
+          open={pickingComponents}
+          onOpenChange={setPickingComponents}
+          source={componentCards}
+          returnFocus={() => addRef.current}
+        />
+      ) : null}
     </div>
   );
+}
+
+const COMPONENT_BOARD_FRAMEWORKS: ReadonlySet<FrameworkId> = new Set([
+  "vite",
+  "tanstack-router",
+  "react-router",
+  "remix",
+  "tanstack-start",
+  "next",
+]);
+
+function hasComponentBoardApp(snapshot: DesignAppsSnapshot | null | undefined): boolean {
+  if (!snapshot || snapshot.target === "unavailable") return false;
+  for (const app of snapshot.apps) {
+    if (app.mock || (app.framework && COMPONENT_BOARD_FRAMEWORKS.has(app.framework))) return true;
+  }
+  for (const candidate of snapshot.candidates) {
+    if (candidate.mock || (candidate.framework && COMPONENT_BOARD_FRAMEWORKS.has(candidate.framework))) return true;
+  }
+  return false;
+}
+
+/**
+ * 5b (S235): the apps a Styles frame can be placed for, in the picker's order:
+ * detected candidates, then started or attached apps, then canvas.json's
+ * choices. None while the snapshot loads or the target is unavailable.
+ */
+function styleableApps(snapshot: DesignAppsSnapshot | null | undefined): { appRoot: string; framework?: string }[] {
+  if (!snapshot || snapshot.target === "unavailable") return [];
+  const apps = new Map<string, string | undefined>();
+  for (const candidate of snapshot.candidates) if (!apps.has(candidate.appRoot)) apps.set(candidate.appRoot, candidate.frameworkLabel);
+  for (const app of snapshot.apps) if (!apps.has(app.appRoot)) apps.set(app.appRoot, app.frameworkLabel);
+  for (const root of snapshot.chosen) if (!apps.has(root)) apps.set(root, undefined);
+  return [...apps].map(([appRoot, framework]) => (framework ? { appRoot, framework } : { appRoot }));
 }
 
 function DrawToolButton({
@@ -262,7 +417,7 @@ function DrawToolMenu({
             >
               <ItemIcon aria-hidden className="size-4 text-secondary" />
               <span className="min-w-0 flex-1">{entry.label}</span>
-              <span aria-hidden className="text-small text-tertiary">
+              <span aria-hidden className="text-tertiary">
                 {prettyAccelerator(shortcut)}
               </span>
             </DropdownMenuItem>
@@ -273,9 +428,34 @@ function DrawToolMenu({
   );
 }
 
-/** The page picker: every page, and what can be done to the one on screen. */
-function DesignPageMenu({ doc, onPage }: { doc: DesignCanvas; onPage(action: DesignPageAction): void }) {
-  const page = activeDesignPage(doc);
+/**
+ * Which chats use a page as their own, by count only (never a title or id):
+ * "This chat", "This chat · N more", "1 chat", "N chats", or nothing.
+ */
+function pageChatsLabel(doc: DesignCanvas, pageId: string, chatId: string): string | undefined {
+  const chats = chatsOnPage(doc, pageId);
+  const mine = chats.includes(chatId);
+  const others = chats.length - (mine ? 1 : 0);
+  if (mine) return others > 0 ? `This chat · ${others} more` : "This chat";
+  if (others === 0) return undefined;
+  return others === 1 ? "1 chat" : `${others} chats`;
+}
+
+/** The page picker: every page with the chats that use it, and what can be done to the one on screen. */
+function DesignPageMenu({
+  doc,
+  chatId,
+  pageId,
+  onPage,
+  onCheckConsistency,
+}: {
+  doc: DesignCanvas;
+  chatId: string;
+  pageId: string;
+  onPage(action: DesignPageAction): void;
+  onCheckConsistency?(): void;
+}) {
+  const page = doc.pages.find((entry) => entry.id === pageId) ?? doc.pages[0]!;
   const at = doc.pages.indexOf(page);
   const [renaming, setRenaming] = React.useState(false);
   const trigger = React.useRef<HTMLButtonElement | null>(null);
@@ -309,11 +489,24 @@ function DesignPageMenu({ doc, onPage }: { doc: DesignCanvas; onPage(action: Des
         >
           <DropdownMenuLabel>Pages</DropdownMenuLabel>
           <DropdownMenuRadioGroup value={page.id} onValueChange={(id) => onPage({ type: "show", id })}>
-            {doc.pages.map((entry) => (
-              <DropdownMenuRadioItem key={entry.id} value={entry.id}>
-                <span className="min-w-0 truncate">{entry.name}</span>
-              </DropdownMenuRadioItem>
-            ))}
+            {doc.pages.map((entry) => {
+              const chats = pageChatsLabel(doc, entry.id, chatId);
+              return (
+                <DropdownMenuRadioItem
+                  key={entry.id}
+                  value={entry.id}
+                  textValue={entry.name}
+                  aria-label={chats === undefined ? undefined : `${entry.name}, ${chats}`}
+                >
+                  <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                  {chats === undefined ? null : (
+                    <span aria-hidden className="ml-4 shrink-0 text-small text-tertiary">
+                      {chats}
+                    </span>
+                  )}
+                </DropdownMenuRadioItem>
+              );
+            })}
           </DropdownMenuRadioGroup>
           <DropdownMenuSeparator />
           <DropdownMenuItem disabled={!canAddPage(doc)} onSelect={() => onPage({ type: "add" })}>
@@ -338,6 +531,12 @@ function DesignPageMenu({ doc, onPage }: { doc: DesignCanvas; onPage(action: Des
           >
             Move down
           </DropdownMenuItem>
+          {onCheckConsistency ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={onCheckConsistency}>Check consistency on this page</DropdownMenuItem>
+            </>
+          ) : null}
           <DropdownMenuSeparator />
           <DropdownMenuItem
             color="red"

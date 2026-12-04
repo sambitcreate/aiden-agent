@@ -9,6 +9,7 @@ import { createServer as createHttpsServer, type Server as HttpsServer } from "n
 import { createServer as createNetServer, type Server as NetServer, type Socket } from "node:net";
 import os from "node:os";
 import { peerLanInterfaceAddresses } from "./peer-routes.js";
+import { registerListeningPort } from "./loopback-ports.js";
 import type { Duplex } from "node:stream";
 import { AIDEN_REMOTE_BASE_PATH, type AidenRemoteProgressCapability } from "./aiden-remote-protocol.js";
 import {
@@ -330,6 +331,10 @@ function configureServer(server: HttpServer | HttpsServer): void {
   });
 }
 
+// Aiden's own ports (design mode v2 D5): each listener's port is registered
+// while it listens, LAN listeners included.
+const listeningPortRemovals = new WeakMap<NetServer, () => void>();
+
 async function listen(
   server: NetServer,
   port: number,
@@ -342,6 +347,7 @@ async function listen(
     };
     const onListening = () => {
       server.off("error", onError);
+      listeningPortRemovals.set(server, registerListeningPort(server));
       resolve();
     };
     server.once("error", onError);
@@ -352,6 +358,8 @@ async function listen(
 
 async function closeServer(server: NetServer | null): Promise<void> {
   if (!server) return;
+  listeningPortRemovals.get(server)?.();
+  listeningPortRemovals.delete(server);
   await new Promise<void>((resolve) => {
     server.close(() => resolve());
     // Stop admitting sockets before forcing existing HTTP(S) connections
@@ -1309,8 +1317,11 @@ export class AidenRemoteService {
 
   private async beginPairingInternal(transport: "lan" | "tailscale"): Promise<AidenRemoteDesktopPairing> {
     const state = await this.options.state.snapshot();
-    if (!state.enabled || !this.pairing || !this.tlsIdentity) {
+    if (!state.enabled) {
       throw new Error("Enable Aiden Remote before pairing a device.");
+    }
+    if (!this.pairing || !this.tlsIdentity) {
+      throw new Error("Aiden Remote is enabled, but its local service is not running. Check Connection settings before pairing.");
     }
     const { endpoint, serverSpkiSha256 } = await this.transportEndpoint(
       transport,

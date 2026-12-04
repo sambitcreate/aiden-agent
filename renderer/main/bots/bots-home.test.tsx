@@ -229,22 +229,24 @@ test("a Bots list that fails to load offers Try again, then opens the Bot once i
   await waitFor(() => assert.equal(router.state.location.pathname, "/bots/bot-1/chat"));
 });
 
-/** The Bot panel's selected tab, or null while it is closed. */
+/** The Bot panel's active view title (primary tab or sub-view heading), or null while closed. */
 function openPanelTab(): string | null {
   const panel = document.getElementById("bot-panel");
   if (!panel || panel.getAttribute("data-state") !== "open") return null;
+  const subViewHeading = panel.querySelector<HTMLElement>('[data-bot-panel-header="subview"] h2');
+  if (subViewHeading) return subViewHeading.textContent;
   // A dialog the link opened hides the rest of the page from the accessibility tree.
   return within(panel).getAllByRole("tab", { hidden: true }).find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent ?? null;
 }
 
 test("old Profile, Advanced and settings links open the Bot's chat with its settings beside it", async () => {
   const cases: [query: string, tab: string, dialog?: string][] = [
-    ["", "Advanced"],
-    ["?page=profile", "Advanced"],
-    ["?page=advanced", "Advanced"],
-    ["?page=chat-activity", "Advanced"],
-    ["?page=instructions", "Advanced", "Instructions"],
-    ["?page=interruptions", "Advanced", "Quiet hours"],
+    ["", "Settings"],
+    ["?page=profile", "Settings"],
+    ["?page=advanced", "Settings"],
+    ["?page=chat-activity", "Settings"],
+    ["?page=instructions", "Settings", "Instructions"],
+    ["?page=interruptions", "Settings", "Quiet hours"],
     ["?page=memory", "Memory"],
   ];
   for (const [query, tab, dialog] of cases) {
@@ -276,7 +278,7 @@ test("Open work is still a page, and its back goes to the chat with the Bot's se
   const { router } = await mountWithBotRouter(<BotsView />, { initialPath: "/bots/bot-2?page=open-work" });
   fireEvent.click(await screen.findByRole("button", { name: "Inbox" }));
   await waitFor(() => assert.equal(router.state.location.pathname, "/bots/bot-2/chat"));
-  await waitFor(() => assert.equal(openPanelTab(), "Advanced"));
+  await waitFor(() => assert.equal(openPanelTab(), "Settings"));
 });
 
 test("a phone's Finish on your Mac opens the connection setup even with the Bots list closed", async () => {

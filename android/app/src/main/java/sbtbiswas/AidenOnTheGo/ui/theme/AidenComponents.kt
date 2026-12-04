@@ -25,6 +25,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -126,6 +127,46 @@ fun AidenEmptyState(
     action: (@Composable () -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
+    AidenEmptyStateLayout(
+        iconContent = {
+            Icon(icon, contentDescription = null, tint = palette.accent, modifier = Modifier.size(24.dp))
+        },
+        title = title,
+        body = body,
+        modifier = modifier,
+        action = action
+    )
+}
+
+@Composable
+fun AidenEmptyState(
+    painter: Painter,
+    title: String,
+    body: String,
+    modifier: Modifier = Modifier,
+    action: (@Composable () -> Unit)? = null
+) {
+    val palette = AidenTheme.palette
+    AidenEmptyStateLayout(
+        iconContent = {
+            Icon(painter, contentDescription = null, tint = palette.accent, modifier = Modifier.size(24.dp))
+        },
+        title = title,
+        body = body,
+        modifier = modifier,
+        action = action
+    )
+}
+
+@Composable
+private fun AidenEmptyStateLayout(
+    iconContent: @Composable () -> Unit,
+    title: String,
+    body: String,
+    modifier: Modifier = Modifier,
+    action: (@Composable () -> Unit)? = null
+) {
+    val palette = AidenTheme.palette
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -139,7 +180,7 @@ fun AidenEmptyState(
             modifier = Modifier.size(56.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = null, tint = palette.accent, modifier = Modifier.size(24.dp))
+                iconContent()
             }
         }
         Spacer(Modifier.height(18.dp))

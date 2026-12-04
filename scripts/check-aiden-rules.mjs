@@ -359,6 +359,73 @@ function literalMotion(file, text) {
   return hits;
 }
 
+// default-session-owner — design mode v2 Phase 3a (D6, D8): only default-session-web-request.ts
+// and default-session-permissions.ts touch the default session's webRequest, its permission
+// setters and its will-download / select-*-device events. It sees the default session as
+// `<x>.defaultSession`, `fromPartition("")`, `<x>.webContents.session` and a const bound to one
+// of those in the same file. A session reached dynamically escapes an AST rule; that is what the
+// dispatchers' runtime setter guard (non-packaged builds) is for.
+const DEFAULT_SESSION_OWNER = /^main\/services\/default-session-[\w-]+\.ts$/u;
+const PERMISSION_SETTERS = new Set([
+  "setPermissionCheckHandler",
+  "setPermissionRequestHandler",
+  "setDisplayMediaRequestHandler",
+  "setDevicePermissionHandler",
+]);
+const WEB_REQUEST_METHODS = new Set([
+  "onBeforeRequest",
+  "onBeforeSendHeaders",
+  "onSendHeaders",
+  "onHeadersReceived",
+  "onResponseStarted",
+  "onBeforeRedirect",
+  "onCompleted",
+  "onErrorOccurred",
+]);
+const SESSION_EVENTS = new Set(["will-download", "select-hid-device", "select-serial-port", "select-usb-device"]);
+const LISTEN_METHODS = new Set(["on", "once", "addListener", "prependListener", "prependOnceListener"]);
+function defaultSessionOwner(file, text) {
+  if (!/^main\/.*\.(?:[cm]?ts|tsx)$/u.test(file) || isTest(file) || DEFAULT_SESSION_OWNER.test(file)) return [];
+  if (!/defaultSession|fromPartition|\.session\b/u.test(text)) return [];
+  const sourceFile = parse(file, text);
+  const aliases = new Set();
+  const isDefault = (node) => {
+    while (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) || ts.isAsExpression(node)) node = node.expression;
+    if (ts.isIdentifier(node)) return aliases.has(node.text);
+    if (ts.isPropertyAccessExpression(node)) {
+      if (node.name.text === "defaultSession") return true;
+      if (node.name.text === "session") {
+        const owner = node.expression;
+        return (ts.isPropertyAccessExpression(owner) && owner.name.text === "webContents") || (ts.isIdentifier(owner) && owner.text === "webContents");
+      }
+      return false;
+    }
+    if (ts.isCallExpression(node) && calleeName(node) === "fromPartition") {
+      const [arg] = node.arguments;
+      return Boolean(arg && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) && arg.text === "");
+    }
+    return false;
+  };
+  walk(sourceFile, (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && isDefault(node.initializer)) aliases.add(node.name.text);
+  });
+  const hits = [];
+  walk(sourceFile, (node) => {
+    if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return;
+    const method = node.expression.name.text;
+    const receiver = node.expression.expression;
+    let hit = false;
+    if (PERMISSION_SETTERS.has(method)) hit = isDefault(receiver);
+    else if (WEB_REQUEST_METHODS.has(method)) hit = ts.isPropertyAccessExpression(receiver) && receiver.name.text === "webRequest" && isDefault(receiver.expression);
+    else if (LISTEN_METHODS.has(method)) {
+      const [event] = node.arguments;
+      hit = Boolean(event && ts.isStringLiteral(event) && SESSION_EVENTS.has(event.text) && isDefault(receiver));
+    }
+    if (hit) hits.push({ line: lineOf(sourceFile, node), message: `${method} on the default session; register through default-session-web-request.ts or default-session-permissions.ts` });
+  });
+  return hits;
+}
+
 // no-local-structural-guard — import structural record/key guards from main/shared/guards.ts
 // (or main/shared/plain-record.ts for Node-only proxy checks) instead of defining local copies.
 const STRUCTURAL_GUARD_OWNERS = new Set(["main/shared/guards.ts", "main/shared/plain-record.ts"]);
@@ -414,6 +481,35 @@ function noLocalStructuralGuard(file, text) {
     }
   });
   return hits;
+}
+
+// loopback-listen-registered — design mode v2 Phase 3a (D5, S72): live app frames may reach any
+// loopback port except Aiden's own, so every `.listen(` in main/ sits in a module that registers
+// its port with main/services/loopback-ports.ts (`aidenLoopbackPorts.add`, `registerListeningPort`
+// or `registerLoopbackUrlPort`). Test-only listeners, probes that close at once and other launch
+// modes go on the allowlist with a reason.
+const PORT_REGISTRATION = new Set(["registerListeningPort", "registerLoopbackUrlPort"]);
+function loopbackListenRegistered(file, text) {
+  if (!/^main\/.*\.(?:[cm]?ts|tsx)$/u.test(file) || isTest(file) || /fixture/u.test(file)) return [];
+  if (!text.includes(".listen(")) return [];
+  const sourceFile = parse(file, text);
+  const listens = [];
+  let registers = false;
+  walk(sourceFile, (node) => {
+    if (!ts.isCallExpression(node)) return;
+    const callee = node.expression;
+    if (ts.isPropertyAccessExpression(callee)) {
+      const method = callee.name.text;
+      if (method === "listen") listens.push(node);
+      if (method === "add" && ts.isIdentifier(callee.expression) && callee.expression.text === "aidenLoopbackPorts") registers = true;
+    }
+    if (PORT_REGISTRATION.has(calleeName(node))) registers = true;
+  });
+  if (registers) return [];
+  return listens.map((node) => ({
+    line: lineOf(sourceFile, node),
+    message: "listens without registering the port as Aiden's own; call registerListeningPort (main/services/loopback-ports.ts) or allowlist it with a reason",
+  }));
 }
 
 // shared-ipc-contracts — Shared IPC domain modules (`renderer/shared/ipc-*-contracts.ts`) stay
@@ -655,9 +751,15 @@ function sharedIpcContracts(file, text, filesByPath) {
   return hits;
 }
 
-// Helper: walk string/template literal chunks in renderer source, skipping imports/exports.
+// Design mode (`renderer/design/`, design mode v2 and its follow-ups) is migrated by its own
+// owners, outside the desktop UI unification ledger (docs/design/ui-unification-plan.md). Only the
+// three unification rules below skip it; every older rule still checks it.
+const DESIGN_MODE_SOURCE = /^renderer\/design\//u;
+const isUnificationRendererSource = (file) => isRendererSource(file) && !DESIGN_MODE_SOURCE.test(file);
+
+// Helper: walk string/template literal chunks in renderer source outside design mode, skipping imports/exports.
 function forEachRendererStringChunk(file, text, visit) {
-  if (!isRendererSource(file)) return;
+  if (!isUnificationRendererSource(file)) return;
   const sourceFile = parse(file, text);
   walk(sourceFile, (node) => {
     if (
@@ -679,7 +781,7 @@ const DECORATIVE_STATUS_BORDER =
   /^border-(?:[trblxyse]-)?(?:red|status|support|amber|emerald|green|yellow|orange|rose|blue)(?:-|$|\/)/u;
 
 function noDecorativeStatusBorder(file, text) {
-  if (!isRendererSource(file) || !/border-/u.test(text)) return [];
+  if (!isUnificationRendererSource(file) || !/border-/u.test(text)) return [];
   const hits = [];
   forEachRendererStringChunk(file, text, (sourceFile, node, chunk) => {
     const bad = chunk.split(/\s+/u).find((token) => {
@@ -705,7 +807,7 @@ const isFocusVisibleVariant = (part) =>
   part === "focus-visible" || part.endsWith("-focus-visible") || part.includes(":focus-visible");
 
 function noStackedFocusRing(file, text) {
-  if (!isRendererSource(file) || !/focus-visible/u.test(text)) return [];
+  if (!isUnificationRendererSource(file) || !/focus-visible/u.test(text)) return [];
   const hits = [];
   forEachRendererStringChunk(file, text, (sourceFile, node, chunk) => {
     const bad = chunk.split(/\s+/u).find((token) => {
@@ -730,7 +832,7 @@ const RAW_COLOR_UTILITY =
   /^(?:bg|text|border|border-[trblxyse]|ring|ring-offset|outline|divide|fill|stroke|from|via|to|decoration|accent|caret|placeholder)-(?:(?:white|black)(?:$|\/)|(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-(?:50|100|200|300|400|500|600|700|800|900|950)(?:$|\/)|\[(?:#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?|oklch)\([^\]]+\))\])/u;
 
 function noRawColorLiteral(file, text) {
-  if (!isRendererSource(file)) return [];
+  if (!isUnificationRendererSource(file)) return [];
   if (!/(?:white|black|slate-|gray-|zinc-|neutral-|stone-|red-|orange-|amber-|yellow-|lime-|green-|emerald-|teal-|cyan-|sky-|blue-|indigo-|violet-|purple-|fuchsia-|pink-|rose-|-\[#|-\[(?:rgba?|hsla?|oklch)\()/u.test(text)) {
     return [];
   }
@@ -759,6 +861,8 @@ export const RULES = {
   "network-allowlist": networkAllowlist,
   "no-source-grep-test": noSourceGrepTest,
   "literal-motion": literalMotion,
+  "default-session-owner": defaultSessionOwner,
+  "loopback-listen-registered": loopbackListenRegistered,
   "no-local-structural-guard": noLocalStructuralGuard,
   "shared-ipc-contracts": sharedIpcContracts,
   "no-decorative-status-border": noDecorativeStatusBorder,
@@ -782,7 +886,7 @@ function inlineAllowance(lines, hit, rule) {
  * `allowlist` (the parsed JSON array). Returns `problems` as `{ file, line, rule, message }`
  * plus the count of inline allowances honored.
  */
-export function checkAidenRules({ files, allowlist, allowlistPath = ALLOWLIST_PATH }) {
+export function checkAidenRules({ files, allowlist, allowlistPath = ALLOWLIST_PATH, contextFiles = [] }) {
   const problems = [];
   const counts = new Map();
   let allowances = 0;
@@ -799,7 +903,10 @@ export function checkAidenRules({ files, allowlist, allowlistPath = ALLOWLIST_PA
     entries.set(key, { ...entry, at });
   });
 
-  const filesByPath = new Map(files.map((entry) => [entry.path, entry.text]));
+  const filesByPath = new Map(contextFiles.map((entry) => [entry.path, entry.text]));
+  for (const entry of files) {
+    filesByPath.set(entry.path, entry.text);
+  }
   const hitsByKey = new Map();
   for (const { path: file, text } of files) {
     const lines = text.split("\n");
@@ -845,21 +952,30 @@ export function checkAidenRules({ files, allowlist, allowlistPath = ALLOWLIST_PA
 }
 
 const RELEVANT_FILE = /\.(?:[cm]?[jt]s|tsx|jsx|css|svg|png|webp)$/u;
+const TEXT_RULE_FILE = /\.(?:[cm]?[jt]s|tsx|jsx|css)$/u;
+
+export function isRelevantAidenRuleFile(file) {
+  return (
+    Boolean(file) &&
+    RELEVANT_FILE.test(file) &&
+    !SKIPPED_DIRS.test(file) &&
+    !SKIPPED_PREFIXES.some((prefix) => file.startsWith(prefix))
+  );
+}
+
 export function listRepoFiles(root) {
   const output = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });
-  return [...new Set(output.split("\0"))].filter(
-    (file) => file && RELEVANT_FILE.test(file) && !SKIPPED_DIRS.test(file) && !SKIPPED_PREFIXES.some((prefix) => file.startsWith(prefix)),
-  );
+  return [...new Set(output.split("\0"))].filter(isRelevantAidenRuleFile);
 }
 
 function readRepoFiles(root) {
   const files = [];
   for (const file of listRepoFiles(root)) {
-    if (!/\.(?:[cm]?[jt]s|tsx|jsx|css)$/u.test(file)) {
+    if (!TEXT_RULE_FILE.test(file)) {
       files.push({ path: file, text: "" });
       continue;
     }
@@ -872,14 +988,247 @@ function readRepoFiles(root) {
   return files;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const allowlist = JSON.parse(readFileSync(path.join(root, ALLOWLIST_PATH), "utf8"));
-  const { problems, allowances } = checkAidenRules({ files: readRepoFiles(root), allowlist });
-  for (const problem of problems) console.log(`${problem.file}:${problem.line} ${problem.rule} ${problem.message}`);
-  if (problems.length) {
-    console.log(`\n${problems.length} problem(s). Fix them, or add an entry with a reason to ${ALLOWLIST_PATH} (see docs/design-guide.md "Enforced rules").`);
-    process.exit(1);
+export function parseStagedRawDiff(rawOutput) {
+  const present = new Map();
+  const deleted = new Set();
+  if (!rawOutput) {
+    return { present, deleted };
   }
-  console.log(`Aiden design rules pass (${allowlist.length} allowlist entries, ${allowances} inline allowances).`);
+  const tokens = rawOutput.split("\0");
+  for (let index = 0; index < tokens.length; ) {
+    const meta = tokens[index++];
+    if (!meta) continue;
+    const match = meta.match(/^:(\d+)\s+(\d+)\s+[0-9a-f]+\s+[0-9a-f]+\s+([A-Z]\d*)$/iu);
+    if (!match) continue;
+    const [, , newMode, status] = match;
+    const code = status[0];
+    if (code === "R" || code === "C") {
+      const oldPath = tokens[index++] ?? "";
+      const newPath = tokens[index++] ?? "";
+      if (code === "R" && oldPath) deleted.add(oldPath);
+      if (newPath) {
+        deleted.delete(newPath);
+        present.set(newPath, { status: code, mode: newMode });
+      }
+    } else {
+      const filePath = tokens[index++] ?? "";
+      if (!filePath) continue;
+      if (code === "D") {
+        present.delete(filePath);
+        deleted.add(filePath);
+      } else {
+        deleted.delete(filePath);
+        present.set(filePath, { status: code, mode: newMode });
+      }
+    }
+  }
+  return { present, deleted };
+}
+
+function readIndexBlob(root, file, env = process.env) {
+  return execFileSync("git", ["show", `:${file}`], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+}
+
+function listIndexFilesWithModes(root, env = process.env) {
+  const output = execFileSync("git", ["ls-files", "--stage", "-z"], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const entries = [];
+  for (const record of output.split("\0")) {
+    if (!record) continue;
+    const tabIndex = record.indexOf("\t");
+    if (tabIndex === -1) continue;
+    const mode = record.slice(0, tabIndex).trim().split(/\s+/u)[0] ?? "";
+    const file = record.slice(tabIndex + 1);
+    if (file) entries.push({ file, mode });
+  }
+  return entries;
+}
+
+export function indexHasRegularFile(root, file, env = process.env) {
+  const output = execFileSync("git", ["ls-files", "--stage", "-z", "--", file], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  for (const record of output.split("\0")) {
+    if (!record) continue;
+    const tabIndex = record.indexOf("\t");
+    if (tabIndex === -1) continue;
+    const mode = record.slice(0, tabIndex).trim().split(/\s+/u)[0] ?? "";
+    const entryPath = record.slice(tabIndex + 1);
+    if (entryPath === file && (mode === "100644" || mode === "100755")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectIndexIpcContextFiles(root, env, files, deleted) {
+  const loadedByPath = new Map(files.map((entry) => [entry.path, entry.text]));
+  const regularIndexFiles = new Set();
+  for (const { file, mode } of listIndexFilesWithModes(root, env)) {
+    if ((mode === "100644" || mode === "100755") && !deleted.has(file) && isRelevantAidenRuleFile(file)) {
+      regularIndexFiles.add(file);
+    }
+  }
+
+  const queue = [...UNIFIED_MAIN_IPC_FILES];
+  for (const file of regularIndexFiles) {
+    if (SHARED_IPC_CONTRACT.test(file) && !isTest(file)) {
+      queue.push(file);
+    }
+  }
+  for (const file of loadedByPath.keys()) {
+    if (SHARED_IPC_CONTRACT.test(file) && !isTest(file)) {
+      queue.push(file);
+    }
+  }
+
+  const knownPaths = new Map();
+  for (const file of regularIndexFiles) knownPaths.set(file, true);
+  for (const file of loadedByPath.keys()) {
+    if (!deleted.has(file)) knownPaths.set(file, true);
+  }
+
+  const contextFiles = [];
+  const visited = new Set();
+  while (queue.length > 0) {
+    const file = queue.pop();
+    if (!file || visited.has(file) || deleted.has(file)) continue;
+    visited.add(file);
+
+    let text = loadedByPath.get(file);
+    if (text === undefined) {
+      if (!regularIndexFiles.has(file)) continue;
+      text = readIndexBlob(root, file, env);
+      contextFiles.push({ path: file, text });
+    }
+
+    if (!text.includes("export")) continue;
+    const sourceFile = parse(file, text);
+    for (const statement of sourceFile.statements) {
+      if (
+        ts.isExportDeclaration(statement) &&
+        !statement.exportClause &&
+        statement.moduleSpecifier &&
+        ts.isStringLiteral(statement.moduleSpecifier)
+      ) {
+        const target = resolveRelativeSourcePath(file, statement.moduleSpecifier.text, knownPaths);
+        if (target && !visited.has(target)) {
+          queue.push(target);
+        }
+      }
+    }
+  }
+
+  return { contextFiles, reachablePaths: visited };
+}
+
+export function checkStagedAidenRules(root, { env = process.env } = {}) {
+  const rawDiff = execFileSync("git", ["diff", "--cached", "--raw", "-z"], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const { present, deleted } = parseStagedRawDiff(rawDiff);
+  if (present.size === 0 && deleted.size === 0) {
+    return { problems: [], allowances: 0, allowlistCount: 0, checkedFiles: 0 };
+  }
+
+  let allowlist = [];
+  if (indexHasRegularFile(root, ALLOWLIST_PATH, env)) {
+    allowlist = JSON.parse(readIndexBlob(root, ALLOWLIST_PATH, env));
+  }
+
+  const fullIndexScan =
+    present.has(ALLOWLIST_PATH) ||
+    deleted.has(ALLOWLIST_PATH) ||
+    present.has("scripts/check-aiden-rules.mjs") ||
+    deleted.has("scripts/check-aiden-rules.mjs");
+
+  const files = [];
+  if (fullIndexScan) {
+    for (const { file, mode } of listIndexFilesWithModes(root, env)) {
+      if (!isRelevantAidenRuleFile(file)) continue;
+      if (mode !== "100644" && mode !== "100755") continue;
+      files.push({
+        path: file,
+        text: TEXT_RULE_FILE.test(file) ? readIndexBlob(root, file, env) : "",
+      });
+    }
+    const { problems, allowances } = checkAidenRules({ files, allowlist });
+    return { problems, allowances, allowlistCount: allowlist.length, checkedFiles: files.length };
+  }
+
+  for (const [file, { mode }] of present.entries()) {
+    if (!isRelevantAidenRuleFile(file)) continue;
+    if (mode !== "100644" && mode !== "100755") continue;
+    files.push({
+      path: file,
+      text: TEXT_RULE_FILE.test(file) ? readIndexBlob(root, file, env) : "",
+    });
+  }
+
+  const touchedPaths = new Set([...present.keys(), ...deleted]);
+  let contextFiles = [];
+  if (present.has("renderer/lib/types.ts") && !deleted.has("renderer/lib/types.ts")) {
+    ({ contextFiles } = collectIndexIpcContextFiles(root, env, files, deleted));
+  } else if (
+    !deleted.has("renderer/lib/types.ts") &&
+    [...present.keys()].some((file) => !isTest(file) && /\.tsx?$/u.test(file)) &&
+    indexHasRegularFile(root, "renderer/lib/types.ts", env)
+  ) {
+    const ipcGraph = collectIndexIpcContextFiles(root, env, files, deleted);
+    if ([...present.keys()].some((file) => ipcGraph.reachablePaths.has(file))) {
+      files.push({
+        path: "renderer/lib/types.ts",
+        text: readIndexBlob(root, "renderer/lib/types.ts", env),
+      });
+      touchedPaths.add("renderer/lib/types.ts");
+      contextFiles = ipcGraph.contextFiles;
+    }
+  }
+
+  const scopedAllowlist = allowlist.filter((entry) => touchedPaths.has(entry?.file));
+  if (files.length === 0 && scopedAllowlist.length === 0) {
+    return { problems: [], allowances: 0, allowlistCount: 0, checkedFiles: 0 };
+  }
+
+  const { problems, allowances } = checkAidenRules({ files, allowlist: scopedAllowlist, contextFiles });
+  return { problems, allowances, allowlistCount: scopedAllowlist.length, checkedFiles: files.length };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  const stagedMode = process.argv.slice(2).includes("--staged");
+  if (stagedMode) {
+    const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
+    const { problems, allowances, allowlistCount } = checkStagedAidenRules(root);
+    for (const problem of problems) console.log(`${problem.file}:${problem.line} ${problem.rule} ${problem.message}`);
+    if (problems.length) {
+      console.log(`\n${problems.length} problem(s). Fix them, or add an entry with a reason to ${ALLOWLIST_PATH} (see docs/design-guide.md "Enforced rules").`);
+      process.exit(1);
+    }
+    console.log(`Aiden design rules pass for staged changes (${allowlistCount} allowlist entries, ${allowances} inline allowances).`);
+  } else {
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    const allowlist = JSON.parse(readFileSync(path.join(root, ALLOWLIST_PATH), "utf8"));
+    const { problems, allowances } = checkAidenRules({ files: readRepoFiles(root), allowlist });
+    for (const problem of problems) console.log(`${problem.file}:${problem.line} ${problem.rule} ${problem.message}`);
+    if (problems.length) {
+      console.log(`\n${problems.length} problem(s). Fix them, or add an entry with a reason to ${ALLOWLIST_PATH} (see docs/design-guide.md "Enforced rules").`);
+      process.exit(1);
+    }
+    console.log(`Aiden design rules pass (${allowlist.length} allowlist entries, ${allowances} inline allowances).`);
+  }
 }

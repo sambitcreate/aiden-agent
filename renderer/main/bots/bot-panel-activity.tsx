@@ -10,15 +10,17 @@ import type { BotTranscriptEntry } from "../../shared/bot-live";
 import { botActivityLog, formatBotActivityWhen, type BotActivityReply } from "./bot-activity-log";
 import { BotStepRow } from "./bot-activity-recap";
 
+const INITIAL_REPLIES = 5;
+
 function ActivityReply({ reply, now }: { reply: BotActivityReply; now: number }) {
   const headingId = React.useId();
   const title = reply.routine ? `${reply.title} (routine)` : reply.title;
   return (
-    <section aria-labelledby={headingId}>
-      <h2 id={headingId} className="mb-1 px-1 text-small text-tertiary">
+    <section aria-labelledby={headingId} className="overflow-hidden rounded-card bg-well px-3.5 py-2.5">
+      <h3 id={headingId} className="mb-1.5 truncate text-small font-medium text-secondary">
         {`${formatBotActivityWhen(reply.at, now)} · ${title}`}
-      </h2>
-      <div role="list" aria-label={`Steps for ${title}`} className="flex flex-col px-1">
+      </h3>
+      <div role="list" aria-label={`Steps for ${title}`} className="flex flex-col">
         {reply.steps.map((step) => (
           <BotStepRow key={step.id} step={step} size="small" />
         ))}
@@ -46,6 +48,7 @@ export function BotPanelActivity({
   now?: number;
 }) {
   const replies = React.useMemo(() => botActivityLog(entries, { running }), [entries, running]);
+  const [expanded, setExpanded] = React.useState(false);
   if (failed) {
     return (
       <Callout color="red" role="alert" className="flex-row items-center justify-between gap-3">
@@ -62,7 +65,7 @@ export function BotPanelActivity({
   }
   if (loading) {
     return (
-      <div role="status" aria-label="Loading activity" className="flex flex-col gap-2 px-1">
+      <div role="status" aria-label="Loading activity" className="flex flex-col gap-2 rounded-card bg-well px-3.5 py-3">
         {[0, 1, 2].map((row) => (
           <span key={row} className="h-3 w-full rounded-pill bg-control motion-safe:animate-pulse" />
         ))}
@@ -71,18 +74,32 @@ export function BotPanelActivity({
   }
   if (replies.length === 0) {
     return (
-      <EmptyState
-        placement="inline"
-        title="No activity yet"
-        description={`When ${botName} reads, searches or edits something, every step shows up here.`}
-      />
+      <div className="rounded-card bg-well px-4 py-4">
+        <EmptyState
+          placement="inline"
+          title="No activity yet"
+          description={`When ${botName} reads, searches or edits something, every step shows up here.`}
+        />
+      </div>
     );
   }
+  const shown = expanded ? replies : replies.slice(0, INITIAL_REPLIES);
+  const hiddenCount = replies.length - shown.length;
   return (
-    <div className="flex flex-col gap-5">
-      {replies.map((reply) => (
+    <div className="flex flex-col gap-2.5">
+      {shown.map((reply) => (
         <ActivityReply key={reply.id} reply={reply} now={now} />
       ))}
+      {replies.length > INITIAL_REPLIES ? (
+        <Button
+          variant="transparent"
+          size="small"
+          className="self-center text-secondary"
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {hiddenCount > 0 ? `Show ${hiddenCount} more` : "Show less"}
+        </Button>
+      ) : null}
     </div>
   );
 }

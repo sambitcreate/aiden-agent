@@ -634,43 +634,18 @@ row's button, `data-roving-row` on the wrapper that holds its other buttons,
 
 ## Enforced rules
 
-`npm run check:aiden-rules` (`scripts/check-aiden-rules.mjs`) checks the rules a
-script can check and prints `file:line rule message` for each hit:
-
-- `no-brain-icon`: no `Brain*` icon imports, components or `brain` icon names in
-  the renderer, and no renderer or `public/` file named for a brain.
-- `text-input-focus-ring`: `<input>`, `<textarea>`, `Input` and `Textarea` add no
-  `focus:`/`focus-visible:`/`focus-within:` ring, outline or border class.
-  Checkbox, radio and other non-text inputs keep their rings.
-- `no-dialog-dom-sniff`: no selector strings that look for an open dialog, menu
-  or popover in the DOM; ask the layer stack instead.
-- `network-allowlist`: the models.dev, PostHog ingestion, fal, Replicate and
-  OpenRouter models endpoints appear only in the modules that own them
-  (AGENTS.md "Release model metadata" and "Product analytics"). The retired
-  OpenRouter benchmarks and Artificial Analysis endpoints have no owner, so
-  they may not appear at all. Tests, docs and `.memory` are not checked.
-- `no-source-grep-test`: a test may not read a production `.ts`, `.tsx` or `.css`
-  file and `match`, `doesNotMatch` or `includes` against it.
-- `literal-motion`: no literal `cubic-bezier(` in renderer CSS or code outside a
-  `--motion-*` or `--ease-*` token definition. Comments are skipped.
-- `no-local-structural-guard`: no local `isRecord`, `ownRecord`, `plainRecord`,
-  `isPlainObject`, `exactKeys`, `hasExactKeys` or plain-record snapshot helpers
-  in `main/` or `renderer/` outside `main/shared/guards.ts`,
-  `main/shared/plain-record.ts` and `main/services/web-search-*`.
-- `shared-ipc-contracts`: shared IPC domain contract modules
-  (`renderer/shared/ipc-*-contracts.ts`) keep type-only relative `.js` imports
-  with no runtime, Electron, Node, or package imports, and
-  `renderer/lib/types.ts` re-exports unified IPC contracts without redeclaring
-  symbols from the unified `main/services/*` modules or exporting main-only
-  `StoredProvider`.
+`npm run check:aiden-rules` (`scripts/check-aiden-rules.mjs`) encodes the
+scriptable design rules and prints `file:line rule message` for each hit; run it
+for the current list.
 
 Known gaps: the checker does not see focus styles on `focus-within` wrappers,
 CSS `:focus` outlines, a `className` passed in through a variable, or a
 focus shadow ring that does not name the accent (`focus:shadow-[…]` with a
 literal color). It also
 misses source-grep tests that use `indexOf` or `split` instead of `match` or
-`includes`, and an OpenRouter base URL that is joined with a catalog path in
-another file.
+`includes`, an OpenRouter base URL that is joined with a catalog path in
+another file, and a default session reached dynamically (unpackaged builds
+replace its setters with throwing stubs after the dispatchers claim them).
 
 An exception needs a reason. For one line, put
 `// check-aiden-rules: allow <rule> <why>` (or `/* … */` in CSS) on that line or

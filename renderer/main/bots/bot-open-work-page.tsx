@@ -240,14 +240,14 @@ export function BotOpenWorkPage({ bot, onClose }: { bot: BotDefinition; onClose(
   return <BotPageShell scrollId={"bot-open-work:" + bot.id} title="Open work" backLabel={bot.name} onBack={guard.requestLeave}><BotOpenWorkContent key={bot.id} bot={bot} onDirtyChange={setDirty} />{guard.dialog}</BotPageShell>;
 }
 
-/** Compact entry for the Advanced tab and the Bot’s Activity tab. */
+/** Compact entry for the Settings tab and the Bot’s Activity tab. */
 export function BotOpenWorkRow({ botId, onOpen, compact = false }: { botId: string; onOpen(): void; compact?: boolean }) {
   const view = useBotOpenWork(botId);
   const count = view.data?.items.filter((item) => item.state === "open" || item.state === "waiting").length;
   const countText = view.isError ? "Unavailable" : count === undefined ? "Loading…" : String(count);
   if (compact) {
     return (
-      <Button variant="transparent" onClick={onOpen} className="w-full justify-start">
+      <Button variant="transparent" onClick={onOpen} className="bot-panel-row w-full justify-start">
         <ListTodo aria-hidden="true" className="size-4 shrink-0 text-secondary" />
         <span className="min-w-0 flex-1 text-strong font-medium">Open work</span>
         <span className="text-small tabular-nums text-secondary">{countText}</span>
@@ -256,7 +256,7 @@ export function BotOpenWorkRow({ botId, onOpen, compact = false }: { botId: stri
     );
   }
   return (
-    <FieldRowButton className="settings-field min-h-16 p-4" onClick={onOpen}>
+    <FieldRowButton className="bot-panel-row settings-field min-h-16 p-4" onClick={onOpen}>
       <ListTodo aria-hidden="true" className="size-4 shrink-0 text-secondary" />
       <span className="min-w-0 flex-1 text-strong font-medium">Open work</span>
       <span className="text-small tabular-nums text-secondary">{countText}</span>

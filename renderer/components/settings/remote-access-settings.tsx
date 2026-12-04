@@ -485,7 +485,7 @@ export function RemoteAccessSettings() {
   const pairingPresentation = remotePairingPresentation(effectivePairingLifecycle, pairingSeconds);
   const pairingTransport = pairing?.endpoint.includes(".ts.net/") ? "tailscale" : "lan";
   const canPairLan = transportAllowsLan && status.running;
-  const canPairTailscale = status.enabled && transportAllowsTailscale && status.tailscaleConnected;
+  const canPairTailscale = status.enabled && status.running && transportAllowsTailscale && status.tailscaleConnected;
   const availablePairingTransports = [
     ...(canPairLan ? (["lan"] as const) : []),
     ...(canPairTailscale ? (["tailscale"] as const) : []),

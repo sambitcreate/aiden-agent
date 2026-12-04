@@ -1,6 +1,6 @@
-// A Bot's settings, in the side panel's Advanced tab (plan §4.4). The header
-// holds the Bot's look (colour, shape and photo, in a popover) and its name,
-// read first and edited on click. The groups follow in one order:
+// A Bot's settings, in the side panel's Settings tab (id: "advanced"). The
+// panel hero above holds the Bot's look (colour, shape and photo, in a popover)
+// and its name, read first and edited on click. The groups follow in one order:
 // Notifications, Open work, Memory, Model, Computer, Permissions, Replies,
 // Instructions, How other Bots see it, Tools, Spending, then Clear.
 //
@@ -14,7 +14,6 @@ import * as React from "react";
 import { ChevronRight, Link2, RotateCcw, Unlink } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { BotAvatar } from "../../components/bot-avatar";
 import { MatchText } from "../../components/match-text";
 import { MemoryCardIcon } from "../../components/memory-card-icon";
 import {
@@ -32,9 +31,6 @@ import {
   FieldRowButton,
   FieldSet,
   Input,
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
   Select,
   SelectContent,
   SelectItem,
@@ -44,7 +40,6 @@ import {
   Text,
   toast,
 } from "../../components/ui";
-import { invalidateBotCanonicalPhotos } from "../../lib/bot-canonical-photo-cache";
 import { returnFocus } from "../../lib/focus-return";
 import { rankMatches } from "../../lib/text-match";
 import { botsApi, type BotAccessState } from "../../lib/ipc";
@@ -72,9 +67,7 @@ import type { BotMemoryView } from "../../shared/bot-memory";
 import {
   BOT_INTERRUPTIONS_MAX_DAILY_LIMIT,
   BOT_LIMITS,
-  DEFAULT_BOT_AVATAR,
   DEFAULT_BOT_INTERRUPTIONS,
-  resolveBotAvatar,
   resolveBotInterruptions,
   type BotDefinition,
   type BotInterruptions,
@@ -91,7 +84,6 @@ import {
   type BotAccessDraft,
   type BotTool,
 } from "./bot-access-draft";
-import { BotLookPicker } from "./bot-character-card";
 import { BotComputerSection } from "./bot-computer-section";
 import { BotDeleteDialog } from "./bot-delete-dialog";
 import { BotHealthSection } from "./bot-health-section";
@@ -117,7 +109,6 @@ import { BotSpendingSection } from "./bot-spending-section";
 import { botMemoryCount, botMemoryCountLabel, useBotMemory } from "./use-bot-memory";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { localComputerNoun } from "../../shared/computer-noun";
-import { isEscapeKey } from "../../lib/dismiss-key";
 
 /**
  * How much the Bot's model thinks. The choices are the levels the model picked
@@ -538,20 +529,6 @@ function TelegramSection({ bot }: { bot: Pick<BotDefinition, "id"> }) {
   );
 }
 
-/** The file's bytes as base64 (no data: prefix). */
-function readFileAsBase64(file: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(reader.error ?? new Error("The photo could not be read."));
-    reader.onload = () => {
-      const result = typeof reader.result === "string" ? reader.result : "";
-      const comma = result.indexOf(",");
-      resolve(comma === -1 ? "" : result.slice(comma + 1));
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
 /** What the sticky Save holds: `null` fields are unchanged. */
 interface SettingsDraft {
   name: string | null;
@@ -568,19 +545,45 @@ interface SettingsDraft {
  */
 const unsavedDrafts = new Map<string, SettingsDraft>();
 
+/** The last section request each Bot's Settings tab applied; outlives remounts. */
+const handledSectionRequestKeys = new Map<string, number>();
+
 /** Forgets every unsaved edit this window holds (a fresh window, in tests). */
 export function forgetUnsavedBotSettings(): void {
   unsavedDrafts.clear();
+  handledSectionRequestKeys.clear();
+}
+
+/** Reads an unsaved name edit kept for `botId` in this window, if any. */
+export function getUnsavedBotName(botId: string): string | null {
+  return unsavedDrafts.get(botId)?.name ?? null;
+}
+
+/** Clears an unsaved name edit kept for `botId` (for example after a quick rename from Activity). */
+export function clearUnsavedBotName(botId: string): void {
+  const existing = unsavedDrafts.get(botId);
+  if (!existing) return;
+  if (
+    existing.description === null &&
+    existing.thinking === null &&
+    existing.access === null
+  ) {
+    unsavedDrafts.delete(botId);
+    return;
+  }
+  unsavedDrafts.set(botId, { ...existing, name: null });
 }
 
 /** A row that opens something: a label, an optional quiet value, and a chevron. */
 function ChevronRow({
+  buttonRef,
   label,
   description,
   value,
   icon,
   onClick,
 }: {
+  buttonRef?: React.RefObject<HTMLButtonElement | null>;
   label: string;
   description?: string;
   value?: string | null;
@@ -590,9 +593,10 @@ function ChevronRow({
   const describedId = React.useId();
   return (
     <FieldRowButton
+      ref={buttonRef}
       aria-label={label}
       aria-describedby={description || value ? describedId : undefined}
-      className="settings-field p-4"
+      className="bot-panel-row settings-field p-4"
       onClick={onClick}
     >
       {icon}
@@ -614,152 +618,6 @@ function ChevronRow({
   );
 }
 
-function sameBotLook(left: BotDefinition["avatar"], right: BotDefinition["avatar"]): boolean {
-  const a = resolveBotAvatar(left);
-  const b = resolveBotAvatar(right);
-  return a.color === b.color && a.shape === b.shape;
-}
-
-/** The header: the Bot's look in a popover, and its name, read first and edited on click. */
-function IdentityHeader({
-  bot,
-  name,
-  onNameChange,
-  onNameRevert,
-}: {
-  bot: BotDefinition;
-  name: string;
-  onNameChange(next: string): void;
-  onNameRevert(): void;
-}) {
-  const qc = useQueryClient();
-  const [editing, setEditing] = React.useState(false);
-  const [photoBusy, setPhotoBusy] = React.useState(false);
-  const photoInput = React.useRef<HTMLInputElement | null>(null);
-  const nameButton = React.useRef<HTMLButtonElement | null>(null);
-  const finishEditing = () => {
-    setEditing(false);
-    requestAnimationFrame(() => {
-      returnFocus([nameButton.current]);
-    });
-  };
-  const saveLook = (avatar: BotDefinition["avatar"]) =>
-    void updateBotIdentity(qc, bot.id, { avatar }).catch((error: unknown) =>
-      toast.error(userFacingErrorMessage(error, `Aiden couldn’t change ${bot.name}’s look.`)),
-    );
-  const choosePhoto = async (file: File) => {
-    if (file.type !== "image/png" && file.type !== "image/jpeg") {
-      toast.error("Choose a PNG or JPEG photo.");
-      return;
-    }
-    setPhotoBusy(true);
-    try {
-      const data = await readFileAsBase64(file);
-      await botsApi.setPhoto(bot.id, { mimeType: file.type, data });
-      invalidateBotCanonicalPhotos();
-    } catch (error) {
-      toast.error(userFacingErrorMessage(error, `Aiden couldn’t change ${bot.name}’s photo.`));
-    } finally {
-      setPhotoBusy(false);
-    }
-  };
-  const removePhoto = async () => {
-    setPhotoBusy(true);
-    try {
-      await botsApi.removePhoto(bot.id);
-      invalidateBotCanonicalPhotos();
-    } catch (error) {
-      toast.error(userFacingErrorMessage(error, `Aiden couldn’t remove ${bot.name}’s photo.`));
-    } finally {
-      setPhotoBusy(false);
-    }
-  };
-  const shownName = name.trim() || bot.name;
-  return (
-    <div className="mb-6 flex items-center gap-3 px-1" data-bot-settings-header>
-      <Popover>
-        <PopoverTrigger asChild>
-          <button
-            type="button"
-            aria-label={`Change ${bot.name}’s look`}
-            className="no-squircle shrink-0 rounded-card outline-none"
-          >
-            <BotAvatar botId={bot.id} avatar={bot.avatar} name={shownName} photoLoading="immediate" size="large" />
-          </button>
-        </PopoverTrigger>
-        <PopoverContent align="start" aria-label={`${bot.name}’s look`} className="flex w-72 flex-col gap-3 p-3">
-          <BotLookPicker avatar={bot.avatar} onChange={saveLook} />
-          <div className="flex flex-wrap gap-2">
-            <Button
-              size="small"
-              variant="transparent"
-              disabled={sameBotLook(bot.avatar, DEFAULT_BOT_AVATAR)}
-              onClick={() => saveLook({ ...DEFAULT_BOT_AVATAR })}
-            >
-              Default look
-            </Button>
-            <Button size="small" variant="filled" disabled={photoBusy} onClick={() => photoInput.current?.click()}>
-              Choose photo
-            </Button>
-            <Button size="small" variant="transparent" disabled={photoBusy} onClick={() => void removePhoto()}>
-              Remove photo
-            </Button>
-          </div>
-        </PopoverContent>
-      </Popover>
-      <input
-        ref={photoInput}
-        type="file"
-        accept="image/png,image/jpeg"
-        className="sr-only"
-        tabIndex={-1}
-        aria-hidden="true"
-        onChange={(event) => {
-          const file = event.target.files?.[0];
-          event.target.value = "";
-          if (file) void choosePhoto(file);
-        }}
-      />
-      <div className="min-w-0 flex-1">
-        {editing ? (
-          <Input
-            autoFocus
-            aria-label="Name"
-            value={name}
-            maxLength={BOT_LIMITS.nameChars}
-            onChange={(event) => onNameChange(event.target.value)}
-            onBlur={() => setEditing(false)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                finishEditing();
-              }
-              if (isEscapeKey(event)) {
-                event.preventDefault();
-                // Escape closes the edit only, never the panel.
-                event.stopPropagation();
-                onNameRevert();
-                finishEditing();
-              }
-            }}
-          />
-        ) : (
-          <button
-            ref={nameButton}
-            type="button"
-            aria-label={`Rename ${shownName}`}
-            title="Rename"
-            className="no-squircle block max-w-full truncate rounded-control px-1 text-left text-large-strong font-medium text-primary outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover"
-            onClick={() => setEditing(true)}
-          >
-            {shownName}
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
-
 /** "Quiet 10:00 PM–7:00 AM", or "Off". */
 function quietHoursValue(value: BotInterruptions): string {
   return value.quietHours.enabled ? `${clockLabel(value.quietHours.start)}–${clockLabel(value.quietHours.end)}` : "Off";
@@ -774,7 +632,15 @@ const lastDailyLimit = new Map<string, number>();
  * chat. Something only the person can fix still notifies, after quiet hours.
  * On puts back the limit it had, else the default.
  */
-function NotificationsSection({ bot, onOpenQuietHours }: { bot: BotDefinition; onOpenQuietHours(): void }) {
+function NotificationsSection({
+  bot,
+  quietButtonRef,
+  onOpenQuietHours,
+}: {
+  bot: BotDefinition;
+  quietButtonRef?: React.RefObject<HTMLButtonElement | null>;
+  onOpenQuietHours(): void;
+}) {
   const qc = useQueryClient();
   const value = resolveBotInterruptions(bot.interruptions);
   const on = value.dailyLimit > 0;
@@ -793,13 +659,23 @@ function NotificationsSection({ bot, onOpenQuietHours }: { bot: BotDefinition; o
       >
         <Switch aria-label="When it finishes or needs input" checked={on} onCheckedChange={change} />
       </Field>
-      <ChevronRow label="Quiet hours" value={quietHoursValue(value)} onClick={onOpenQuietHours} />
+      <ChevronRow buttonRef={quietButtonRef} label="Quiet hours" value={quietHoursValue(value)} onClick={onOpenQuietHours} />
     </FieldSet>
   );
 }
 
 /** Quiet hours and the daily limit, saved as they change. */
-function QuietHoursDialog({ bot, open, onOpenChange }: { bot: BotDefinition; open: boolean; onOpenChange(open: boolean): void }) {
+function QuietHoursDialog({
+  bot,
+  open,
+  onOpenChange,
+  returnFocus,
+}: {
+  bot: BotDefinition;
+  open: boolean;
+  onOpenChange(open: boolean): void;
+  returnFocus?: () => HTMLElement | null;
+}) {
   const qc = useQueryClient();
   const change = (next: BotInterruptions) =>
     void updateBotIdentity(qc, bot.id, { interruptions: next }).catch((error: unknown) =>
@@ -813,6 +689,7 @@ function QuietHoursDialog({ bot, open, onOpenChange }: { bot: BotDefinition; ope
       description={`When ${bot.name} may send you messages on its own. Changes save as you make them.`}
       confirmHidden
       cancelLabel="Done"
+      returnFocus={returnFocus}
     >
       <div className="settings-responsive settings-page">
         <BotInterruptionsFields value={resolveBotInterruptions(bot.interruptions)} onChange={change} />
@@ -942,11 +819,27 @@ async function saveAccessDraft(
   return rebased;
 }
 
+export interface ExternalBotNameDraft {
+  nameEdit: string | null;
+  onNameChange(next: string | null): void;
+}
+
 /**
- * The Advanced tab. `sectionRequest` opens a spot in it from a link: the
- * instructions or quiet hours dialog, or the model section.
+ * The Settings tab (id: "advanced"). `sectionRequest` opens a spot in it from a
+ * link: the instructions or quiet hours dialog, or the model section.
  */
-export function BotAdvancedTab({ bot, sectionRequest = null }: { bot: BotDefinition; sectionRequest?: BotPanelSectionRequest | null }) {
+export function BotAdvancedTab({
+  bot,
+  sectionRequest = null,
+  externalNameDraft,
+  fallbackFocus,
+}: {
+  bot: BotDefinition;
+  sectionRequest?: BotPanelSectionRequest | null;
+  /** The panel hero owns the Bot's avatar and inline rename, sharing the unsaved name draft here. */
+  externalNameDraft: ExternalBotNameDraft;
+  fallbackFocus?: () => HTMLElement | null;
+}) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const panel = useBotPanelActions();
@@ -956,18 +849,24 @@ export function BotAdvancedTab({ bot, sectionRequest = null }: { bot: BotDefinit
   const catalog = catalogQuery.data;
   const kept = React.useRef(unsavedDrafts.get(bot.id));
   const [restored, setRestored] = React.useState(kept.current !== undefined);
-  const [nameEdit, setNameEdit] = React.useState<string | null>(kept.current?.name ?? null);
+  const nameEdit = externalNameDraft.nameEdit;
+  const setNameEdit = externalNameDraft.onNameChange;
   const [descriptionEdit, setDescriptionEdit] = React.useState<string | null>(kept.current?.description ?? null);
   const [thinkingEdit, setThinkingEdit] = React.useState<BotRoutineThinkingLevel | null>(kept.current?.thinking ?? null);
   const [draft, setDraft] = React.useState<BotAccessDraft | null>(kept.current?.access ?? null);
   const [baseline, setBaseline] = React.useState<BotAccessDraft | null>(kept.current?.accessBaseline ?? null);
   const [saving, setSaving] = React.useState(false);
   const [nameError, setNameError] = React.useState<string | null>(null);
+  const nameErrorRef = React.useRef<HTMLParagraphElement | null>(null);
+  const instructionsButtonRef = React.useRef<HTMLButtonElement | null>(null);
+  const quietButtonRef = React.useRef<HTMLButtonElement | null>(null);
+  React.useEffect(() => {
+    setNameError(null);
+  }, [nameEdit]);
   const [instructionsOpen, setInstructionsOpen] = React.useState(false);
   const [quietOpen, setQuietOpen] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
   const modelRef = React.useRef<HTMLDivElement | null>(null);
-  const handledRequest = React.useRef<number | null>(null);
 
   React.useEffect(() => {
     if (!catalog || !accessQuery.isSuccess || draft) return;
@@ -996,12 +895,13 @@ export function BotAdvancedTab({ bot, sectionRequest = null }: { bot: BotDefinit
       });
     } else {
       unsavedDrafts.delete(bot.id);
+      setRestored(false);
     }
   }, [accessChanged, baseline, bot.id, descriptionDirty, descriptionEdit, dirty, draft, nameDirty, nameEdit, thinkingDirty, thinkingEdit]);
 
   React.useEffect(() => {
-    if (!sectionRequest || sectionRequest.botId !== bot.id || handledRequest.current === sectionRequest.key) return;
-    handledRequest.current = sectionRequest.key;
+    if (!sectionRequest || sectionRequest.botId !== bot.id || handledSectionRequestKeys.get(bot.id) === sectionRequest.key) return;
+    handledSectionRequestKeys.set(bot.id, sectionRequest.key);
     if (sectionRequest.section === "instructions") setInstructionsOpen(true);
     else if (sectionRequest.section === "quiet-hours") setQuietOpen(true);
     else {
@@ -1012,6 +912,15 @@ export function BotAdvancedTab({ bot, sectionRequest = null }: { bot: BotDefinit
       return () => cancelAnimationFrame(frame);
     }
   }, [bot.id, sectionRequest]);
+
+  React.useEffect(() => {
+    if (!nameError) return;
+    const frame = requestAnimationFrame(() => {
+      nameErrorRef.current?.scrollIntoView?.({ block: "nearest" });
+      nameErrorRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [nameError]);
 
   const revert = () => {
     setNameEdit(null);
@@ -1062,20 +971,16 @@ export function BotAdvancedTab({ bot, sectionRequest = null }: { bot: BotDefinit
   const preview = instructionsPreview(bot.instructions);
   const failed = catalogQuery.isError || accessQuery.isError;
   return (
-    <div className="settings-responsive settings-page flex min-h-full flex-col" data-bot-advanced={bot.id}>
-      <IdentityHeader
-        bot={bot}
-        name={nameEdit ?? bot.name}
-        onNameChange={(next) => {
-          setNameEdit(next);
-          setNameError(null);
-        }}
-        onNameRevert={() => setNameEdit(null)}
-      />
+    <div className="flex min-h-full flex-col" data-bot-advanced={bot.id}>
       {nameError ? (
-        <Text as="p" role="alert" variant="small" color="red" className="-mt-4 mb-4 px-1">
+        <p
+          ref={nameErrorRef}
+          tabIndex={-1}
+          role="alert"
+          className="mb-4 px-1 text-center text-small text-red outline-none"
+        >
           {nameError}
-        </Text>
+        </p>
       ) : null}
       {restored && dirty ? (
         <Callout color="gray" role="status" className="mb-5">
@@ -1084,7 +989,7 @@ export function BotAdvancedTab({ bot, sectionRequest = null }: { bot: BotDefinit
           </Text>
         </Callout>
       ) : null}
-      <NotificationsSection bot={bot} onOpenQuietHours={() => setQuietOpen(true)} />
+      <NotificationsSection bot={bot} quietButtonRef={quietButtonRef} onOpenQuietHours={() => setQuietOpen(true)} />
       <FieldSet title="Open work">
         <BotOpenWorkRow botId={bot.id} onOpen={() => openPage("open-work")} />
       </FieldSet>
@@ -1151,7 +1056,12 @@ export function BotAdvancedTab({ bot, sectionRequest = null }: { bot: BotDefinit
       <PermissionsSection bot={bot} />
       <TelegramSection bot={bot} />
       <FieldSet title="Instructions">
-        <ChevronRow label="Instructions" description={preview || "No instructions yet"} onClick={() => setInstructionsOpen(true)} />
+        <ChevronRow
+          buttonRef={instructionsButtonRef}
+          label="Instructions"
+          description={preview || "No instructions yet"}
+          onClick={() => setInstructionsOpen(true)}
+        />
       </FieldSet>
       <FieldSet title="How other Bots see it">
         <Field label="Subtitle" description="A few words under its name. Other Bots read it to know what it helps with.">
@@ -1175,14 +1085,14 @@ export function BotAdvancedTab({ bot, sectionRequest = null }: { bot: BotDefinit
           </Button>
         </Field>
       </FieldSet>
-      <Text as="p" variant="small" color="tertiary" className="px-1 pb-2 text-center">
+      <Text as="p" variant="small" color="tertiary" className={dirty ? "px-1 pb-3 text-center" : "px-1 pb-5 text-center"}>
         Switches save as you change them and apply from the next message.
       </Text>
       {dirty ? (
         <div
           role="region"
           aria-label="Unsaved changes"
-          className="sticky bottom-0 z-10 -mx-3 mt-auto flex items-center justify-end gap-2 bg-popover px-3 py-3 shadow-[0_-1px_0_var(--color-separator)]"
+          className="sticky bottom-0 z-10 -mx-4 mt-auto flex items-center justify-end gap-2 bg-popover px-4 py-3 shadow-[0_-1px_0_var(--color-separator)]"
           data-bot-settings-save
         >
           <Text as="p" variant="small" color="secondary" className="mr-auto">
@@ -1196,8 +1106,18 @@ export function BotAdvancedTab({ bot, sectionRequest = null }: { bot: BotDefinit
           </Button>
         </div>
       ) : null}
-      <BotInstructionsDialog bot={bot} open={instructionsOpen} onOpenChange={setInstructionsOpen} />
-      <QuietHoursDialog bot={bot} open={quietOpen} onOpenChange={setQuietOpen} />
+      <BotInstructionsDialog
+        bot={bot}
+        open={instructionsOpen}
+        onOpenChange={setInstructionsOpen}
+        returnFocus={() => instructionsButtonRef.current ?? fallbackFocus?.() ?? null}
+      />
+      <QuietHoursDialog
+        bot={bot}
+        open={quietOpen}
+        onOpenChange={setQuietOpen}
+        returnFocus={() => quietButtonRef.current ?? fallbackFocus?.() ?? null}
+      />
       <BotDeleteDialog bot={bot} open={deleting} onOpenChange={setDeleting} />
     </div>
   );

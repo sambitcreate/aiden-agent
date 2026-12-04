@@ -4,6 +4,10 @@ Aiden On The Go for Android. Earlier Android changes are recorded in the pull re
 
 ## Unreleased
 
+- **2026-12-03 — Custom navigation icons.** Replaced the generic Material icons for **Inbox** (Arrival Drop), **Bots** (Glance Squircle), and **Workspaces** (Project Deck) with custom monochrome VectorDrawables generated from `assets/mobile-nav-icons/` across the product switcher, sidebar organization menu, Manage Workspaces row, workspace rows/pickers, and empty states (filled when selected, outlined when inactive). No Remote wire or revision change.
+
+- **2026-12-01 — Bot photo uploads recover from a stale key.** After an uncertain upload, a definite refusal (such as a 409) now drops the pinned idempotency key and re-reads the Bot, so a retry of the same photo past the Mac's 24-hour idempotency window gets a fresh key instead of another 409.
+
 - **2026-11-27 — Remote revision 71 decoding (phone direction).** Decoding and client calls only; no new screens.
   - On a Mac that lists them, the app asks for `bot:last-active` and `bot:memory-text`, each in a call of its own after `approval:plain-words`.
   - `GET /bots` summaries then carry `lastActiveAt` and `lastTurnEnd` (`failed` or `stopped`; an unknown ending reads as null).

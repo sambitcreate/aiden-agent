@@ -19,6 +19,8 @@ import { toolOutputStore } from "./tool-output-store.js";
 import { scheduleStore } from "./schedule-store.js";
 import { chatPullRequestStore } from "./chat-pull-request-service-main.js";
 import { designGrants } from "./design-canvas/grants-main.js";
+import { designCanvasLoader } from "./design-canvas/lazy-main.js";
+import { designRefusedWorkspaces } from "./design-canvas/refused-workspaces.js";
 import { DESIGN_CANVAS_UPDATED_CHANNEL } from "../handlers/design-canvas.js";
 import { cancelVisualSnapshots } from "./visual-snapshot-service.js";
 import { beginFollowThroughMove, deleteChatFollowThrough, restoreChatFollowThrough } from "./follow-through/follow-through-main.js";
@@ -41,40 +43,84 @@ export const chatApplicationService = createChatApplicationService({
   piRuntimeEffectStore,
   piCompactionSessionStore,
   chatPullRequestStore,
-  designCanvasStore: {
-    delete: async (chatId) => {
-      const { designCanvasStore } =
-        peekLoadedSubsystem("designCanvas") ?? (await import("./design-canvas/main.js"));
-      await designCanvasStore.delete(chatId);
+  designCanvasCleanup: {
+    forgetChat: (chatId, workspaceId, scope) =>
+      designCanvasLoader.run(({ designCanvasChatCleanup }) =>
+        designCanvasChatCleanup.forgetChat(chatId, workspaceId, scope),
+      ),
+  },
+  designCanvasCarry: {
+    carry: (input) =>
+      designCanvasLoader.run(({ designCanvasCarry }) => designCanvasCarry.carry(input)),
+  },
+  trackDesignOperation: (work) => designCanvasLoader.track(work),
+  designGrants,
+  // 5b (S238): design mode off, a move and a delete end the chat's DESIGN.md watches with its grant.
+  designStylesWatch: {
+    clearChat: (chatId) => {
+      peekLoadedSubsystem("designCanvas")?.designMdWatcher.clearChat(chatId);
     },
   },
-  designGrants,
   designModeConsent: {
     forgetDecline: (chatId) => {
       peekLoadedSubsystem("designCanvas")?.designModeConsent.forgetDecline(chatId);
     },
   },
-  designPagesOnEntry: async (chat, workspaceRoot) => {
-    const [{ designCanvasStore, recentWrittenPages }, { EARLIER_PAGES_LIMIT, pagesWrittenInChat, placeWrittenPagesOnCanvas }] =
-      await Promise.all([
-        import("./design-canvas/main.js"),
-        import("./design-canvas/written-pages.js"),
-      ]);
-    const frameIds = await placeWrittenPagesOnCanvas({
-      chatId: chat.id,
-      workspaceRoot,
-      // A reply still running has not saved its activity yet; its pages come from this run's record.
-      paths: recentWrittenPages.merged(chat.id, pagesWrittenInChat(chat.messages)),
-      limit: EARLIER_PAGES_LIMIT,
-      shouldSave: async () => (await chatStore.getMeta(chat.id))?.designMode === true,
-      store: designCanvasStore,
-      broadcast: (update) => ipcMain.broadcast(DESIGN_CANVAS_UPDATED_CHANNEL, update),
-      newId: randomUUID,
-      onlyIfEmpty: true,
-    });
-    // The canvas fits them once it loads, so the person sees them whole.
-    if (frameIds.length > 0) ipcMain.broadcast("designCanvas:focus", { chatId: chat.id, frameIds });
-  },
+  designRefusedWorkspaces,
+  // Tracked whichever way design mode turned on, so the chat's canvas writes wait for its claim.
+  designPagesOnEntry: (chat, workspaceRoot) =>
+    designCanvasLoader.run(
+      async ({
+        designCanvasStore,
+        designCanvasViews,
+        recentWrittenPages,
+        designPendingEntries,
+        designTitleFollow,
+        designLiveChats,
+        designAppServers,
+      }) => {
+        const [
+          { createDesignEntry },
+          { readCanvasConfig },
+          { designLiveEnabled },
+          { reportAnalyticsEvent },
+          { deviceBucket },
+        ] = await Promise.all([
+          import("./design-canvas/entry.js"),
+          import("./design-canvas/canvas-config.js"),
+          import("./studio/feature-flags.js"),
+          import("./analytics/analytics-report.js"),
+          import("../../renderer/shared/design-canvas/app-devices.js"),
+        ]);
+        const enter = createDesignEntry({
+          store: designCanvasStore,
+          views: designCanvasViews,
+          recent: recentWrittenPages,
+          pending: designPendingEntries,
+          titleFollow: designTitleFollow,
+          isLive: designLiveChats,
+          designModeOn: async (chatId) => (await chatStore.getMeta(chatId))?.designMode === true,
+          broadcast: (update) => ipcMain.broadcast(DESIGN_CANVAS_UPDATED_CHANNEL, update),
+          focus: (request) => ipcMain.broadcast("designCanvas:focus", request),
+          newId: randomUUID,
+          // 3b (S83): the chat's route files, or a single app's `/`, land as live frames.
+          ...(designLiveEnabled()
+            ? {
+                live: {
+                  snapshot: (workspaceId: string) => designAppServers.snapshot(workspaceId),
+                  readConfig: readCanvasConfig,
+                  onAppFrameAdded: (viewportWidth: number) =>
+                    reportAnalyticsEvent("design_app_frame_added", {
+                      source: "aiden",
+                      device_bucket: deviceBucket(viewportWidth),
+                    }),
+                },
+              }
+            : {}),
+        });
+        return enter(chat, workspaceRoot);
+      },
+    ),
   visualSnapshots: { cancelChat: cancelVisualSnapshots },
   followThrough: { beginMove: beginFollowThroughMove, deleteChat: deleteChatFollowThrough, restoreChat: restoreChatFollowThrough },
   memoryStore,
@@ -101,9 +147,14 @@ export const chatApplicationService = createChatApplicationService({
   inboxState: { readMarkers: chatReadMarkers, triage: chatTriage },
   attachments: remoteAttachmentStore,
   afterChatRemoved: (workspaceId) => workspaceApplicationService.releaseNoWorkspaceAfterChat(workspaceId),
+  reserveNoWorkspace: () => workspaceApplicationService.reserveNewNoWorkspace(),
   scheduledTasks: {
     releaseOriginChat: async (chatId) => {
       const released = await scheduleStore.releaseOriginChat(chatId);
+      for (const taskId of released) ipcMain.broadcast("schedule:updated", { taskId });
+    },
+    releaseMovedChat: async (chatId) => {
+      const released = await scheduleStore.releaseMovedChat(chatId);
       for (const taskId of released) ipcMain.broadcast("schedule:updated", { taskId });
     },
   },

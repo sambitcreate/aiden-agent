@@ -17,6 +17,7 @@ import {
 } from "../schedule-provider-binding.js";
 import { scheduledGenerationToolPolicy } from "../scheduled-generation-policy.js";
 import { ToolApprovalCoordinator, toolApprovalBlockReason } from "../tool-approval.js";
+import { captureWorkspaceApprovalIdentity } from "../tool-approval-rules.js";
 import type { ScheduledTask, StoredProvider } from "../types.js";
 
 // The exact folder-scoped allowlist an approved project automation may use.
@@ -92,6 +93,39 @@ async function withProject<T>(run: (root: string, outside: string) => Promise<T>
     await fs.rm(base, { recursive: true, force: true });
   }
 }
+
+test("ordinary Ask tools retain their captured folder when approval is open", async () => {
+  await withProject(async (root) => {
+    const { sources } = ambientSources();
+    const identity = await captureWorkspaceApprovalIdentity(root);
+    const tools = await assembleAgentTools(
+      {
+        workspaceId: "workspace-1",
+        workspaceRoot: root,
+        permission: "ask",
+        pinnedWorkspaceIdentity: identity,
+        allowScheduling: false,
+        allowSubagents: false,
+      },
+      sources,
+    );
+    await fs.rename(root, `${root}.retired`);
+    await fs.mkdir(root);
+    await fs.writeFile(path.join(root, "notes.txt"), "replacement");
+    const calls = [
+      ["run_command", { command: "touch unapproved-effect", description: "Touch marker" }],
+      ["write_file", { path: "unapproved-effect", content: "unapproved" }],
+      ["edit_file", { path: "notes.txt", old_text: "replacement", new_text: "unapproved" }],
+    ] as const;
+    for (const [name, args] of calls) {
+      const tool = tools.find((entry) => entry.name === name)!;
+      assert.ok(tool);
+      await assert.rejects(tool.execute("stale-approval", args), /workspace root changed/);
+    }
+    await assert.rejects(fs.access(path.join(root, "unapproved-effect")), { code: "ENOENT" });
+    assert.equal(await fs.readFile(path.join(root, "notes.txt"), "utf8"), "replacement");
+  });
+});
 
 /** Runs a real tool call and reports whether it was refused (thrown or error result). */
 async function refusal(tool: AgentTool, args: Record<string, unknown>): Promise<string | undefined> {

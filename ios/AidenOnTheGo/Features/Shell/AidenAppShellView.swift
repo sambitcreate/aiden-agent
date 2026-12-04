@@ -2,8 +2,28 @@ import SwiftUI
 
 enum AidenChromeSymbols {
     static let overflowMenu = "ellipsis"
+    /// Custom SF Symbols (`Assets.xcassets/AidenTab*.symbolset`), generated from
+    /// `assets/mobile-nav-icons/` by `scripts/generate-mobile-nav-icons.py`.
+    /// Base names are outlined and paired with `.fill` / `.slash` symbolsets so
+    /// SwiftUI and UIKit can resolve variants per surface.
+    static let inbox = "AidenTabInbox"
+    static let inboxFill = "AidenTabInbox.fill"
     /// The Bots tab, and a Bot's row in Search.
-    static let bots = "person.2.fill"
+    static let bots = "AidenTabBots"
+    static let botsFill = "AidenTabBots.fill"
+    static let botsSlash = "AidenTabBots.slash"
+    static let workspaces = "AidenTabWorkspaces"
+    static let workspacesFill = "AidenTabWorkspaces.fill"
+
+    static let customTabSymbols: [String] = [
+        inbox,
+        inboxFill,
+        bots,
+        botsFill,
+        botsSlash,
+        workspaces,
+        workspacesFill,
+    ]
 }
 
 extension ToolbarContent {
@@ -604,13 +624,13 @@ struct AidenAppShellView: View {
                 isEnabled: inboxStore.needsYouCount > 0
             )
 
-            Tab(AidenAppTab.bots.title, systemImage: AidenChromeSymbols.bots, value: AidenAppTab.bots) {
+            Tab(AidenAppTab.bots.title, image: AidenChromeSymbols.bots, value: AidenAppTab.bots) {
                 splitTab(.bots, columns: botsColumns, empty: .bots) { selection in
                     botsList(selection: selection)
                 }
             }
 
-            Tab(AidenAppTab.workspaces.title, systemImage: "folder", value: AidenAppTab.workspaces) {
+            Tab(AidenAppTab.workspaces.title, image: AidenChromeSymbols.workspaces, value: AidenAppTab.workspaces) {
                 splitTab(.workspaces, columns: workspacesColumns, empty: .workspaces) { selection in
                     workspacesList(selection: selection)
                 }
@@ -1698,7 +1718,8 @@ final class AidenChatScreens {
     }
 
     private func forget(_ id: AidenHostObjectID) {
-        guard let screen = screens[id], !screen.chat.isShowing, !isOpen(id) else { return }
+        guard let screen = screens[id], !screen.chat.isShowing, !isOpen(id),
+              !screen.chat.hasLaunchSend else { return }
         screens[id] = nil
     }
 
@@ -1712,6 +1733,11 @@ final class AidenChatScreens {
 enum AidenSplitEmptyState {
     case chats, inbox, bots, workspaces
 
+    enum Icon: Equatable {
+        case system(String)
+        case custom(String)
+    }
+
     var title: LocalizedStringKey {
         switch self {
         case .chats, .inbox: "No chat selected"
@@ -1720,11 +1746,12 @@ enum AidenSplitEmptyState {
         }
     }
 
-    var systemImage: String {
+    var icon: Icon {
         switch self {
-        case .chats, .inbox: "bubble.left.and.bubble.right"
-        case .bots: AidenChromeSymbols.bots
-        case .workspaces: "folder"
+        case .chats: .system("bubble.left.and.bubble.right")
+        case .inbox: .custom(AidenChromeSymbols.inbox)
+        case .bots: .custom(AidenChromeSymbols.bots)
+        case .workspaces: .custom(AidenChromeSymbols.workspaces)
         }
     }
 
@@ -1967,7 +1994,12 @@ private struct AidenSplitPlaceholder: View {
         ZStack {
             palette.canvas.ignoresSafeArea()
             if !columns.listCoversDetail {
-                ContentUnavailableView(empty.title, systemImage: empty.systemImage, description: Text(empty.message))
+                switch empty.icon {
+                case .system(let name):
+                    ContentUnavailableView(empty.title, systemImage: name, description: Text(empty.message))
+                case .custom(let name):
+                    ContentUnavailableView(empty.title, image: name, description: Text(empty.message))
+                }
             }
         }
     }

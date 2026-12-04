@@ -56,7 +56,7 @@ export function DesignCommentsPanel({ doc, onOpen }: { doc: DesignCanvas; onOpen
               <li key={comment.id}>
                 <button
                   type="button"
-                  className="flex w-full min-w-0 cursor-default items-start gap-2 rounded-control px-2 py-1.5 text-left hover:bg-list-hover focus-visible:bg-list-hover [--keyboard-focus-offset:-2px]"
+                  className="flex w-full min-w-0 cursor-default items-start gap-2 rounded-control px-2 py-1.5 text-left outline-none hover:bg-list-hover focus-visible:bg-list-hover focus-visible:ring-2 focus-visible:ring-focus-ring"
                   onClick={() => {
                     setOpen(false);
                     onOpen(comment.id);

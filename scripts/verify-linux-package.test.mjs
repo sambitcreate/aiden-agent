@@ -6,15 +6,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { URL } from "node:url";
-import { createPackage } from "@electron/asar";
+import { createPackage, createPackageWithOptions } from "@electron/asar";
 
 import {
   assertGlibcSymbolBaseline,
   assertLinuxBuildConfiguration,
-  assertNoMetalSpeechEngine,
   assertPackagedMainBundleEntries,
   findSharedWritableEntries,
   isElfMagic,
+  linuxSpeechEngineEntries,
+  verifyLinuxSpeechEngine,
   verifyPackagedMainBundle,
 } from "./verify-linux-package.mjs";
 
@@ -156,23 +157,44 @@ test("Linux package verification ignores foreign native prebuilds", () => {
   assert.equal(isElfMagic(Buffer.from([0x7f, 0x45, 0x4c])), false);
 });
 
-test("Linux packages leave out the native libraries of the Metal speech engine and its FFI binding", () => {
-  assert.doesNotThrow(() =>
-    assertNoMetalSpeechEngine([
-      "/build/main/local-speech-worker.js",
-      "/node_modules/sherpa-onnx-node/package.json",
-      // The JavaScript packages are shared with the macOS file list and never loaded on Linux.
-      "/node_modules/transcribe-cpp/dist/index.js",
-      "/node_modules/koffi/index.js",
-    ]),
-  );
-  for (const shipped of [
-    "/node_modules/@transcribe-cpp/linux-x64-cpu-vulkan/libggml-vulkan.so",
-    "/node_modules/@transcribe-cpp/linux-arm64-cpu-vulkan/libtranscribe.so",
-    "/node_modules/@koromix/koffi-linux-x64/linux_x64/koffi.node",
-  ]) {
-    assert.throws(() => assertNoMetalSpeechEngine([shipped]), /Metal speech engine's native libraries/u, shipped);
+test("Linux packages ship the transcribe.cpp speech engine and its FFI binding unpacked", async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "aiden-linux-speech-engine-")));
+  const source = path.join(root, "source");
+  try {
+    const files = [
+      ...linuxSpeechEngineEntries("x64"),
+      "node_modules/@transcribe-cpp/linux-x64-cpu-vulkan/libggml-cpu-haswell.so",
+    ];
+    for (const entry of files) {
+      await mkdir(path.dirname(path.join(source, entry)), { recursive: true });
+      await writeFile(path.join(source, entry), "elf");
+    }
+    const packed = path.join(root, "packed.asar");
+    await createPackage(source, packed);
+    await assert.rejects(verifyLinuxSpeechEngine(packed, "x64"), /ASAR-unpacked/u);
+
+    const unpacked = path.join(root, "unpacked.asar");
+    await createPackageWithOptions(source, unpacked, { unpack: "**/{*.so,*.node,contract.json}" });
+    await assert.doesNotReject(verifyLinuxSpeechEngine(unpacked, "x64"));
+    // An arm64 package needs the arm64 engine, not this one.
+    await assert.rejects(verifyLinuxSpeechEngine(unpacked, "arm64"), /linux-arm64/u);
+
+    await rm(path.join(`${unpacked}.unpacked`, "node_modules/@transcribe-cpp/linux-x64-cpu-vulkan/libggml-cpu-haswell.so"));
+    await assert.rejects(verifyLinuxSpeechEngine(unpacked, "x64"), /no CPU backend/u);
+    await writeFile(path.join(`${unpacked}.unpacked`, linuxSpeechEngineEntries("x64")[1]), "");
+    await assert.rejects(verifyLinuxSpeechEngine(unpacked, "x64"), /empty/u);
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
+});
+
+test("Linux build configuration must unpack, and never exclude, the speech engine's native packages", () => {
+  const without = JSON.parse(JSON.stringify(packageJson));
+  without.build.asarUnpack = without.build.asarUnpack.filter((pattern) => !pattern.includes("@transcribe-cpp/linux-"));
+  assert.throws(() => assertLinuxBuildConfiguration(without), /transcribe\.cpp native packages are not unpacked/u);
+  const excluded = JSON.parse(JSON.stringify(packageJson));
+  excluded.build.files = [...excluded.build.files, "!**/node_modules/@koromix/koffi-linux-*/**"];
+  assert.throws(() => assertLinuxBuildConfiguration(excluded), /koffi native packages are left out/u);
 });
 
 test("Linux package verification names every file other users could write", async () => {
@@ -189,6 +211,50 @@ test("Linux package verification names every file other users could write", asyn
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("Linux package leaves out the DESIGN.md CLI, its top-level spec files, its nested node_modules and the packages only its CLI needs", () => {
+  for (const rule of [
+    "!**/node_modules/@google/design.md/dist/index.js",
+    "!**/node_modules/@google/design.md/dist/spec.md",
+    "!**/node_modules/@google/design.md/dist/spec-config.yaml",
+    "!**/node_modules/@google/design.md/dist/linter/spec.md",
+    "!**/node_modules/@google/design.md/node_modules/**",
+    "!**/node_modules/{citty,consola,estree-util-visit,fault,format,mdast-util-frontmatter,mdast-util-mdx,micromark-extension-frontmatter,micromark-extension-mdx-expression,micromark-extension-mdx-jsx,micromark-extension-mdx-md,micromark-extension-mdxjs,micromark-extension-mdxjs-esm,micromark-factory-mdx-expression,micromark-util-events-to-acorn,remark-frontmatter,remark-mdx,unist-util-position-from-estree}/**",
+  ]) {
+    const untrimmed = JSON.parse(JSON.stringify(packageJson));
+    untrimmed.build.files = untrimmed.build.files.filter((entry) => entry !== rule);
+    assert.throws(() => assertLinuxBuildConfiguration(untrimmed), (error) => error.message.includes(rule), rule);
+  }
+});
+
+test("Linux package carries the design app template with its dotfiles", () => {
+  const without = JSON.parse(JSON.stringify(packageJson));
+  without.build.extraResources = without.build.extraResources.filter((entry) => entry.from !== "resources/design-app-template");
+  assert.throws(() => assertLinuxBuildConfiguration(without), /design-app-template/u);
+  for (const dotfile of [".npmrc", ".gitignore"]) {
+    const missing = JSON.parse(JSON.stringify(packageJson));
+    const entry = missing.build.extraResources.find((candidate) => candidate.from === "resources/design-app-template");
+    entry.filter = entry.filter.filter((rule) => rule !== dotfile);
+    assert.throws(() => assertLinuxBuildConfiguration(missing), (error) => error.message.includes(dotfile), dotfile);
+  }
+});
+
+test("Linux package unpacks the design board runner beside app.asar (6a, m-F)", () => {
+  const without = JSON.parse(JSON.stringify(packageJson));
+  without.build.asarUnpack = without.build.asarUnpack.filter((entry) => entry !== "build/main/design-board-runner.mjs");
+  assert.throws(() => assertLinuxBuildConfiguration(without), /design-board-runner\.mjs/u);
+});
+
+test("Linux package carries the design board runner resources with .npmrc (6b, S421, m3)", () => {
+  const without = JSON.parse(JSON.stringify(packageJson));
+  without.build.extraResources = without.build.extraResources.filter((entry) => entry.from !== "resources/design-board-runner");
+  assert.throws(() => assertLinuxBuildConfiguration(without), /design-board-runner/u);
+
+  const missingNpmrc = JSON.parse(JSON.stringify(packageJson));
+  const entry = missingNpmrc.build.extraResources.find((candidate) => candidate.from === "resources/design-board-runner");
+  entry.filter = entry.filter.filter((rule) => rule !== ".npmrc");
+  assert.throws(() => assertLinuxBuildConfiguration(missingNpmrc), /\.npmrc/u);
 });
 
 test("Linux package verification enforces split main-process chunks and excludes source maps", async () => {

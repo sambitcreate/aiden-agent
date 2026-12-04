@@ -61,6 +61,30 @@ function strandY(strand: Strand, x: number, width: number, mid: number, amplitud
   return mid - envelope * mid * strand.lift * amplitude * (0.55 + 0.45 * ripple);
 }
 
+interface StrandPass {
+  widthDelta: number;
+  alphaScale: number;
+}
+
+const SOFT_GLOW_PASSES: readonly StrandPass[] = [
+  { widthDelta: 11, alphaScale: 0.14 },
+  { widthDelta: 5.5, alphaScale: 0.26 },
+  { widthDelta: 0, alphaScale: 0.42 },
+];
+
+const SOFT_CORE_PASSES: readonly StrandPass[] = [
+  { widthDelta: 2, alphaScale: 0.3 },
+  { widthDelta: 0, alphaScale: 0.85 },
+];
+
+const CRISP_PASSES: readonly StrandPass[] = [{ widthDelta: 0, alphaScale: 1 }];
+
+function passesForBlur(blur: number): readonly StrandPass[] {
+  if (blur >= 4) return SOFT_GLOW_PASSES;
+  if (blur > 0) return SOFT_CORE_PASSES;
+  return CRISP_PASSES;
+}
+
 function drawRibbon(
   context: CanvasRenderingContext2D,
   width: number,
@@ -75,37 +99,21 @@ function drawRibbon(
   const core = context.createLinearGradient(0, 0, width, 0);
   palette.forEach((color, index) => core.addColorStop(index / Math.max(1, palette.length - 1), color));
   for (const strand of STRANDS) {
-    const baseAlpha = strand.alpha * (dim ? 0.5 : 1);
-    const strokeStyle = strand.color < 0 ? core : (palette[strand.color % palette.length] ?? palette[0]!);
-    const traceStrand = () => {
-      context.beginPath();
-      for (let x = 0; x <= width; x += 4) {
-        const y = strandY(strand, x, width, mid, amplitude, time);
-        if (x === 0) context.moveTo(x, y);
-        else context.lineTo(x, y);
-      }
-      context.stroke();
-    };
     context.save();
-    context.strokeStyle = strokeStyle;
+    const baseAlpha = strand.alpha * (dim ? 0.5 : 1);
+    context.strokeStyle = strand.color < 0 ? core : (palette[strand.color % palette.length] ?? palette[0]!);
     context.lineCap = "round";
-    // Approximate soft glow with layered low-alpha strokes instead of per-frame
-    // canvas `context.filter = "blur(...)"`, which triggers a full CPU readback
-    // and Gaussian blur every animation frame.
-    if (strand.blur > 0) {
-      context.globalAlpha = baseAlpha * 0.2;
-      context.lineWidth = strand.width + strand.blur * 2.2;
-      traceStrand();
-      context.globalAlpha = baseAlpha * 0.38;
-      context.lineWidth = strand.width + strand.blur;
-      traceStrand();
-      context.globalAlpha = baseAlpha * 0.82;
-      context.lineWidth = strand.width;
-      traceStrand();
-    } else {
-      context.globalAlpha = baseAlpha;
-      context.lineWidth = strand.width;
-      traceStrand();
+    context.beginPath();
+    for (let x = 0; x <= width; x += 4) {
+      const y = strandY(strand, x, width, mid, amplitude, time);
+      if (x === 0) context.moveTo(x, y);
+      else context.lineTo(x, y);
+    }
+    // Layered concentric passes give the soft glow without per-frame SkBlurImageFilter allocations.
+    for (const pass of passesForBlur(strand.blur)) {
+      context.globalAlpha = baseAlpha * pass.alphaScale;
+      context.lineWidth = strand.width + pass.widthDelta;
+      context.stroke();
     }
     context.restore();
   }
@@ -156,7 +164,7 @@ export function LiveRibbonWave({
     const canvas = canvasRef.current;
     const context = canvas?.getContext("2d");
     if (!canvas || !context) return;
-    const scale = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+    const scale = Math.max(1, Math.min(1.5, window.devicePixelRatio || 1));
     canvas.width = Math.round(width * scale);
     canvas.height = Math.round(height * scale);
     context.setTransform(scale, 0, 0, scale, 0, 0);
@@ -170,7 +178,7 @@ export function LiveRibbonWave({
     const started = performance.now();
     // Thinking drifts slowly; voices move at full pace.
     const pace = motion === "thinking" || motion === "waiting" ? 0.35 : 1.6;
-    const cancelLoop = () => {
+    const stopScheduled = () => {
       if (frame) {
         window.cancelAnimationFrame(frame);
         frame = 0;
@@ -178,49 +186,56 @@ export function LiveRibbonWave({
     };
     const draw = (now: number) => {
       frame = 0;
+      if (document.visibilityState === "hidden") return;
       if (prefersReducedMotion()) {
+        // Stay still until Reduce Motion changes; onMotionPreference resumes.
         still();
         return;
       }
-      if (document.visibilityState === "hidden") return;
       const target = levelRef.current();
       smoothed += (target - smoothed) * (target > smoothed ? 0.35 : 0.12);
       drawRibbon(context, width, height, liveRibbonAmplitude(motion, smoothed), ((now - started) / 1_000) * pace, palette, dim);
       frame = window.requestAnimationFrame(draw);
     };
-    const syncLoop = () => {
-      if (prefersReducedMotion()) {
-        cancelLoop();
-        still();
-        return;
+    const resume = () => {
+      if (!frame && document.visibilityState !== "hidden") {
+        frame = window.requestAnimationFrame(draw);
       }
-      if (document.visibilityState === "hidden") {
-        cancelLoop();
-        return;
-      }
-      if (!frame) frame = window.requestAnimationFrame(draw);
     };
-    // A theme, accent, or Reduce Motion change swaps tokens or pauses motion without polling.
+    // Reduce Motion can be switched on or off mid-session, by Aiden's setting
+    // (announced with the appearance) or by the system before Aiden applies one.
+    const onMotionPreference = () => {
+      if (prefersReducedMotion()) {
+        stopScheduled();
+        still();
+      } else {
+        resume();
+      }
+    };
+    // A theme or accent change swaps the CSS tokens without changing props.
     const onAppearance = () => {
       palette = ribbonPalette(canvas, colors);
-      syncLoop();
+      onMotionPreference();
     };
     window.addEventListener(APPEARANCE_CHANGE_EVENT, onAppearance);
-    document.addEventListener("visibilitychange", syncLoop);
-    let observer: MutationObserver | null = null;
-    if (typeof MutationObserver !== "undefined") {
-      observer = new MutationObserver(syncLoop);
-      observer.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ["data-reduce-motion"],
-      });
-    }
-    syncLoop();
+    const systemReducedMotion =
+      typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+    systemReducedMotion?.addEventListener?.("change", onMotionPreference);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        stopScheduled();
+        return;
+      }
+      resume();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    if (prefersReducedMotion()) still();
+    else resume();
     return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener(APPEARANCE_CHANGE_EVENT, onAppearance);
-      document.removeEventListener("visibilitychange", syncLoop);
-      observer?.disconnect();
-      cancelLoop();
+      systemReducedMotion?.removeEventListener?.("change", onMotionPreference);
+      stopScheduled();
     };
   }, [colors, height, motion, width]);
 

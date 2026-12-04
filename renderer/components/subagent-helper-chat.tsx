@@ -668,6 +668,13 @@ export function SubagentHelperChat({
                 </Callout>
               ) : null}
 
+              {run.finishedAt !== undefined && onAskRetry && (
+                <Button variant="muted" size="small" className="w-fit" onClick={() =>
+                  onAskRetry(`Follow up with ${run.label} (${run.runId}): `)}>
+                  Follow up
+                </Button>
+              )}
+
               {stopError ? (
                 <Callout color="red" role="note" data-subagent-control-error="true">
                   <Text as="p" variant="small" color="secondary">

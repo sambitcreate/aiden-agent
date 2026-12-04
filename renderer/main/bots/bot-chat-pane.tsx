@@ -76,7 +76,7 @@ import { useSpendingStatus } from "../../lib/use-spending-status";
 import { SpendingLimitNotice } from "../../components/spending/spending-limit-notice";
 import { spendingNotice } from "../../shared/spending";
 
-export const BOT_ACCESS_CHANGED_TEXT = "This Bot's access changed. Review it in Advanced.";
+export const BOT_ACCESS_CHANGED_TEXT = "This Bot's access changed. Review it in Settings.";
 
 /** The Bot's pending-paused notice: Resume continues the turn, Dismiss drops it. */
 export function BotInterruptedCard({
@@ -108,7 +108,7 @@ export function BotInterruptedCard({
           </Button>
           {accessChanged ? (
             <Button variant="accent" size="small" onClick={onReviewAccess}>
-              Open Advanced
+              Open Settings
             </Button>
           ) : (
             <Button variant="accent" size="small" disabled={busy} onClick={onResume}>

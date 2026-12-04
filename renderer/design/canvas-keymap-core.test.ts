@@ -135,5 +135,40 @@ test("letters choose the drawing tools, with Shift for the arrow and the pen", (
   assert.equal(resolveDesignCanvasKey(key("KeyR"), { ...mac, editable: true }), null);
   assert.equal(resolveDesignCanvasKey(key("KeyR", { repeat: true }), mac), null);
   assert.equal(resolveDesignCanvasKey(key("KeyR", { metaKey: true }), mac), null);
-  assert.equal(resolveDesignCanvasKey(key("KeyT", { shiftKey: true }), mac), null);
+  // ⇧T isn't a drawing tool: it is Tidy up (4c).
+  assert.deepEqual(resolveDesignCanvasKey(key("KeyT", { shiftKey: true }), mac), { type: "tidy" });
+});
+
+test("4a: X is inspect; ⇧X, ⌘X, ⌥X and repeats aren't", () => {
+  assert.deepEqual(resolveDesignCanvasKey(key("KeyX"), mac), { type: "inspect" });
+  assert.deepEqual(resolveDesignCanvasKey(key("KeyX"), other), { type: "inspect" });
+  assert.equal(resolveDesignCanvasKey(key("KeyX", { shiftKey: true }), mac)?.type === "inspect", false);
+  assert.equal(resolveDesignCanvasKey(key("KeyX", { metaKey: true }), mac), null, "⌘X cuts");
+  assert.equal(resolveDesignCanvasKey(key("KeyX", { ctrlKey: true }), other), null);
+  assert.equal(resolveDesignCanvasKey(key("KeyX", { altKey: true }), mac)?.type === "inspect", false);
+  assert.equal(resolveDesignCanvasKey(key("KeyX", { repeat: true }), mac)?.type === "inspect", false);
+  assert.equal(resolveDesignCanvasKey(key("KeyX"), { editable: true, platform: "darwin" }), null, "typing x");
+});
+
+test("4c: Shift+T resolves to tidy; T stays the Text tool; Shift+T with ⌘, Ctrl or Alt, or repeated, resolves nothing", () => {
+  for (const platform of [mac, other]) {
+    assert.deepEqual(resolveDesignCanvasKey(key("KeyT", { shiftKey: true }), platform), { type: "tidy" });
+    assert.deepEqual(resolveDesignCanvasKey(key("KeyT"), platform), { type: "draw", tool: "text" });
+    for (const extra of [{ metaKey: true }, { ctrlKey: true }, { altKey: true }, { repeat: true }]) {
+      assert.equal(resolveDesignCanvasKey(key("KeyT", { shiftKey: true, ...extra }), platform), null, JSON.stringify(extra));
+    }
+  }
+  assert.equal(resolveDesignCanvasKey(key("KeyT", { shiftKey: true }), { ...mac, editable: true }), null, "typing in a field");
+});
+
+test("4c: ⇧⌘C and ⌥⇧⌘C copy as image on macOS, and Ctrl+Shift+C and Ctrl+Alt+Shift+C off it; ⌘C alone and repeats don't", () => {
+  const copy = { type: "copyImage" };
+  assert.deepEqual(resolveDesignCanvasKey(key("KeyC", { metaKey: true, shiftKey: true }), mac), copy);
+  assert.deepEqual(resolveDesignCanvasKey(key("KeyC", { metaKey: true, altKey: true, shiftKey: true }), mac), copy);
+  assert.deepEqual(resolveDesignCanvasKey(key("KeyC", { ctrlKey: true, shiftKey: true }), other), copy);
+  assert.deepEqual(resolveDesignCanvasKey(key("KeyC", { ctrlKey: true, altKey: true, shiftKey: true }), other), copy);
+  assert.equal(resolveDesignCanvasKey(key("KeyC", { metaKey: true }), mac), null, "⌘C is the system's copy");
+  assert.equal(resolveDesignCanvasKey(key("KeyC", { ctrlKey: true, shiftKey: true }), mac), null, "Control isn't Command on a Mac");
+  assert.equal(resolveDesignCanvasKey(key("KeyC", { metaKey: true, shiftKey: true, repeat: true }), mac), null);
+  assert.equal(resolveDesignCanvasKey(key("KeyC", { metaKey: true, shiftKey: true }), { ...mac, editable: true }), null);
 });

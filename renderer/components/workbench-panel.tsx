@@ -216,6 +216,10 @@ export interface WorkbenchViewContext {
 
 export interface WorkbenchView {
   id: string;
+  /** Defaults to `"tabpanel"`. Use `"region"` for sub-views that are not owned by a `role="tab"`. */
+  role?: "tabpanel" | "region";
+  /** Overrides `${idPrefix}-${id}-tab` when a sub-view is labelled by a heading instead of a tab. */
+  labelledBy?: string;
   /**
    * Called as a plain function inside WorkbenchPanel's render, NOT mounted as a component.
    * Do not call hooks here; return an element (e.g. `<BotActivityView />`) whose component owns any hooks.
@@ -253,6 +257,8 @@ export interface WorkbenchPanelProps<T extends WorkbenchTab>
   selectedViewId: string;
   /** Shown above every view, such as a card the floating panel would otherwise cover. */
   notice?: React.ReactNode;
+  /** Optional custom header replacing the default WorkbenchTabStrip (used by the Bot inspector panel). */
+  header?: React.ReactNode;
   activeTabRef?: React.RefObject<HTMLButtonElement | null>;
   surfaceRef?: React.RefObject<HTMLElement | null>;
 }
@@ -276,6 +282,7 @@ export function WorkbenchPanel<T extends WorkbenchTab>({
   views,
   selectedViewId,
   notice,
+  header,
   activeTabRef: providedActiveTabRef,
   surfaceRef: providedSurfaceRef,
   tabs,
@@ -346,21 +353,23 @@ export function WorkbenchPanel<T extends WorkbenchTab>({
         className="absolute inset-y-0 left-0 z-40 -ml-1 w-2 cursor-col-resize outline-none before:absolute before:inset-y-0 before:left-1 before:w-px before:bg-separator hover:before:bg-primary/20 focus-visible:before:w-0.5 focus-visible:before:bg-focus-ring"
       />
 
-      <WorkbenchTabStrip
-        tabs={tabs}
-        idPrefix={idPrefix}
-        tabListLabel={tabListLabel}
-        busy={busy}
-        activeTabRef={activeTabRef}
-        onSelectTab={onSelectTab}
-        onCloseTab={onCloseTab}
-        newTab={newTab}
-        tabMenu={tabMenu}
-        presented={presented}
-        closeLabel={closeLabel}
-        closeTitle={closeTitle}
-        onClose={onClose}
-      />
+      {header ?? (
+        <WorkbenchTabStrip
+          tabs={tabs}
+          idPrefix={idPrefix}
+          tabListLabel={tabListLabel}
+          busy={busy}
+          activeTabRef={activeTabRef}
+          onSelectTab={onSelectTab}
+          onCloseTab={onCloseTab}
+          newTab={newTab}
+          tabMenu={tabMenu}
+          presented={presented}
+          closeLabel={closeLabel}
+          closeTitle={closeTitle}
+          onClose={onClose}
+        />
+      )}
 
       {notice}
 
@@ -371,8 +380,8 @@ export function WorkbenchPanel<T extends WorkbenchTab>({
             <div
               key={view.id}
               id={`${idPrefix}-${view.id}-panel`}
-              role="tabpanel"
-              aria-labelledby={`${idPrefix}-${view.id}-tab`}
+              role={view.role ?? "tabpanel"}
+              aria-labelledby={view.labelledBy ?? `${idPrefix}-${view.id}-tab`}
               hidden={!selected}
               className="h-full min-h-0"
             >

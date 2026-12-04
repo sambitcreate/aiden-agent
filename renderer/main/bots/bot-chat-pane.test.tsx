@@ -449,15 +449,15 @@ test("a Resume that fails brings the card back, and the next Resume replays the 
   assert.equal(screen.queryByRole("group", { name: "Planner was interrupted" }), null);
 });
 
-test("an interrupted Bot whose access changed points to Advanced instead of resuming", async () => {
+test("an interrupted Bot whose access changed points to Settings instead of resuming", async () => {
   await mountChat({
     "bots:live:subscribe": () =>
       snapshot({ state: { kind: "interrupted", submissionId: "s1", blocked: "access_changed" } }),
   });
   const card = await screen.findByRole("group", { name: "Planner was interrupted" });
-  assert.ok(within(card).getByText("This Bot's access changed. Review it in Advanced."));
+  assert.ok(within(card).getByText("This Bot's access changed. Review it in Settings."));
   assert.equal(within(card).queryByRole("button", { name: "Resume" }), null);
-  assert.ok(within(card).getByRole("button", { name: "Open Advanced" }));
+  assert.ok(within(card).getByRole("button", { name: "Open Settings" }));
 });
 
 test("a pending connect card offers Connect and Not now, and Not now is saved for the Bot", async () => {
@@ -1176,7 +1176,7 @@ test("Stop stays available while a question card replaces the composer", async (
   await waitFor(() => assert.deepEqual(calls.filter((call) => call.channel === "bots:stop").map((call) => call.args), [["bot-1"]]));
 });
 
-test("a model the Bot can't reach says why, and Choose a model opens that Bot's Advanced tab", async () => {
+test("a model the Bot can't reach says why, and Choose a model opens that Bot's Settings tab", async () => {
   installBotTestIpc({
     "bots:get": () => botFixture(),
     "bots:pendingApprovals": () => [],
@@ -1190,14 +1190,14 @@ test("a model the Bot can't reach says why, and Choose a model opens that Bot's 
   assert.equal(router.state.location.pathname, "/bots/bot-1/chat", "the chat stays, with its settings beside it");
 });
 
-/** The Bot panel is open on its Advanced tab, the Bot's settings. */
+/** The Bot panel is open on its Settings tab, the Bot's settings. */
 function advancedTabShown(): boolean {
   const panel = document.getElementById("bot-panel");
   if (!panel || panel.getAttribute("data-state") !== "open") return false;
-  return within(panel).getByRole("tab", { name: "Advanced" }).getAttribute("aria-selected") === "true";
+  return within(panel).getByRole("tab", { name: "Settings" }).getAttribute("aria-selected") === "true";
 }
 
-test("an interrupted Bot whose access changed opens its Advanced tab", async () => {
+test("an interrupted Bot whose access changed opens its Settings tab", async () => {
   installBotTestIpc({
     "bots:get": () => botFixture(),
     "bots:pendingApprovals": () => [],
@@ -1205,7 +1205,7 @@ test("an interrupted Bot whose access changed opens its Advanced tab", async () 
   });
   await mountWithBotRouter(<BotChatRoute botId="bot-1" />, { initialPath: "/bots/bot-1/chat" });
   const card = await screen.findByRole("group", { name: "Planner was interrupted" });
-  fireEvent.click(within(card).getByRole("button", { name: "Open Advanced" }));
+  fireEvent.click(within(card).getByRole("button", { name: "Open Settings" }));
   await waitFor(() => assert.equal(advancedTabShown(), true));
 });
 
@@ -1299,7 +1299,7 @@ test("Memory updated is a quiet caption, outside Updates, that opens the panel's
   assert.equal(captions.length, 1, "back-to-back saves read as one line");
   fireEvent.click(captions[0]!);
   const panel = screen.getByRole("complementary", { name: "Bot panel" });
-  assert.equal(within(panel).getByRole("tab", { name: "Memory" }).getAttribute("aria-selected"), "true");
+  assert.ok(within(panel).getByRole("heading", { level: 2, name: "Memory" }));
   assert.equal(router.state.location.pathname, "/bots/bot-1/chat", "the chat stays open beside it");
 });
 

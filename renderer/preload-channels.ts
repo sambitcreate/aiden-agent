@@ -17,6 +17,7 @@ export const INVOKE_PREFIXES = [
   "chats:",
   "computerUse:",
   "designCanvas:",
+  "designApp:",
   "dictation:",
   "diagnostics:",
   "formFill:",
@@ -132,16 +133,33 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "chats:design-mode-changed",
   /** A chat's design canvas was saved or edited by Aiden: `{chatId, revision}`. */
   "designCanvas:updated",
+  "designCanvas:pageFile",
   /** Workspace files a chat's design canvas shows changed: `{chatId, paths}`. */
   "designCanvas:filesChanged",
   /** Aiden asks to enter design mode; the turn's window shows a card: `{requestId, chatId, reason}`. */
   "designCanvas:consent",
   /** That card stopped waiting (answered, stopped or timed out): `{requestId}`. */
   "designCanvas:consentClosed",
+  /** A run-app card for the window that asked or owns the turn: a `DesignAppConsentRequest`. */
+  "designApp:consent",
+  /** That card stopped waiting (answered, stopped or timed out): `{requestId}`. */
+  "designApp:consentClosed",
+  /** A workspace's live apps changed phase, port or problem: a `DesignAppsSnapshot`. */
+  "designApp:status",
+  /** 6a: component card board server snapshot for a workspace (`DesignBoardSnapshot`). */
+  "designApp:boardStatus",
   /** Aiden asks the canvas to fit frames (all when empty): `{chatId, frameIds}`. */
   "designCanvas:focus",
   /** Aiden asks for a picture of the canvas: `{requestId, chatId}`; answered with `designCanvas:snapshotAnswer`. */
   "designCanvas:snapshot",
+  /** A live app frame's blocked count, refused navigation or suppressed dialog, from main: a `DesignAppFrameEvent`. */
+  "designCanvas:appFrame",
+  // Design mode 4b (S152): a running app's files were saved.
+  "designCanvas:appSaved",
+  // Design mode 4b (S312): a running app's save watch gave up for this run.
+  "designCanvas:appSaveWatchOff",
+  // Design mode 5b (S238): a watched DESIGN.md changed, or its watch failed: `{workspaceId, appRoot, watchFailed?}`.
+  "designCanvas:designSystemChanged",
   "chats:fork-summary-changed",
   "chats:btw-event",
   "chats:pull-requests-changed",
@@ -160,6 +178,8 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "git:changed",
   "imageWorkflows:run-changed",
   "dictation:state",
+  /** Saved dictations changed (Settings → Voice → History refreshes). */
+  "dictation:history-changed",
   "formFill:progress",
   "localModels:progress",
   "localVoice:state",

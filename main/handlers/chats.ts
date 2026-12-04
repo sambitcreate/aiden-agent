@@ -5,12 +5,13 @@ import { peekLoadedSubsystem } from "../loaded-subsystems.js";
 import { BrowserWindow, dialog, ipcMain } from "../platform.js";
 import { chatStore } from "../services/chat-store.js";
 import { chatApplicationService } from "../services/chat-application-service-main.js";
+import { designCanvasLoader } from "../services/design-canvas/lazy-main.js";
 import { configStore } from "../services/config-store.js";
 import { lazyLlmLifecycleClient as llmClient } from "../services/llm-turn-gates-main.js";
 import { releaseChatCacheWarmer } from "../services/pi-cache-warming.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
-import { parseAttachToWorkspaceRequest } from "../../renderer/shared/chat-attach-workspace.js";
+import { NO_WORKSPACE_MOVE_TARGET, parseAttachToWorkspaceRequest } from "../../renderer/shared/chat-attach-workspace.js";
 import { isSafeSubagentIdentifier } from "../../renderer/shared/subagent-runs.js";
 import {
   artifactRecoveryMessage,
@@ -40,7 +41,8 @@ import {
   parseChatCreate,
 } from "./chat-create-params.js";
 import { isChatCreateReconciliationRequiredError } from "../services/chat-store-core.js";
-import { designModeEnabled } from "../services/studio/feature-flags.js";
+import { designLiveEnabled, designModeEnabled } from "../services/studio/feature-flags.js";
+import { designAppServers } from "../services/design-canvas/main.js";
 import {
   parseChatContextPressureRequest,
   parseChatCopyRequest,
@@ -106,6 +108,7 @@ export function registerChatHistoryHandlers(): void {
     skillRegistry: lazySkillRegistry,
     designModeEnabled: () => designModeEnabled(),
     broadcastDesignModeChanged: (change) => ipcMain.broadcast("chats:design-mode-changed", change),
+    designApp: { enabled: () => designLiveEnabled(), entered: (input) => designAppServers.designModeEntered(input) },
     assertChatAccess: assertQuickChatConversationAccess,
     onChatRemoved: (event, chatId) => {
       if (isCurrentQuickChatEvent(event)) revokeQuickChatConversation(chatId);
@@ -601,7 +604,7 @@ export function registerChatHistoryHandlers(): void {
       assertQuickChatConversationAccess(event, parsed.chatId);
       const result = await chatApplicationService.attachToWorkspace(
         parsed.chatId,
-        parsed.targetWorkspaceId,
+        parsed.toNoWorkspace ? NO_WORKSPACE_MOVE_TARGET : parsed.targetWorkspaceId,
         {
           fileAction: parsed.fileAction,
           owner,
@@ -622,7 +625,9 @@ export function registerChatHistoryHandlers(): void {
 
   ipcMain.handle("chats:dismissComputerUseContinue", rendererChats.dismissComputerUseContinue);
 
-  ipcMain.handle("chats:remove", rendererChats.remove);
+  ipcMain.handle("chats:remove", (event, id) =>
+    designCanvasLoader.track(() => rendererChats.remove(event, id)),
+  );
 
   ipcMain.handle("chats:appendMessage", rendererChats.appendMessage);
 

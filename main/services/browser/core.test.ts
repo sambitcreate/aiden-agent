@@ -9,11 +9,14 @@ import {
   browserDisplayUrl,
   browserRedactPreviewUrls,
   browserPageCaptureBounds,
+  browserCropBounds,
+  BrowserFillMeasurements,
   browserMeasuredViewport,
   browserPartition,
   browserDeadline,
   browserResult,
   browserLocalServers,
+  mergeBrowserServers,
   BrowserActionQueue,
   savedLinkOpening,
   externalUrl,
@@ -191,6 +194,87 @@ test("responsive captures exclude mismatched-aspect native slot letterboxing", (
   );
 });
 
+test("fill crops keep their requested size when the page has not laid out a native resize yet", () => {
+  // The native slot has grown to 912x520 but the page still reports its earlier 400x400 layout.
+  const region = { x: 20, y: 20, width: 60, height: 40 };
+  const page = browserPageCaptureBounds({ width: 912, height: 520 }, { mode: "fill", width: 400, height: 400 });
+  const stale = { width: 400, height: 400 };
+  assert.deepEqual(browserCropBounds(region, page, "fill", 1, stale), region);
+  // Any reading, fresh or stale, gives the same crop: fill maps CSS pixels through guest zoom alone.
+  assert.deepEqual(browserCropBounds(region, page, "fill", 1, { width: 912, height: 520 }), region);
+});
+
+test("zoomed fill crops scale by guest zoom and stay inside the native page", () => {
+  const page = { x: 0, y: 0, width: 1000, height: 700 };
+  const measured = { width: 4000, height: 2800 };
+  assert.deepEqual(
+    browserCropBounds({ x: 20, y: 20, width: 60, height: 40 }, page, "fill", 0.25, measured),
+    { x: 5, y: 5, width: 15, height: 10 },
+  );
+  assert.deepEqual(
+    browserCropBounds({ x: 3980, y: 2780, width: 40, height: 40 }, page, "fill", 0.25, measured),
+    { x: 995, y: 695, width: 5, height: 5 },
+  );
+  assert.throws(
+    () => browserCropBounds({ x: 4020, y: 20, width: 40, height: 40 }, page, "fill", 0.25, measured),
+    /outside the browser viewport/,
+  );
+});
+
+test("responsive crops map the emulated layout onto its scaled native page", () => {
+  // A 1280x720 preset letterboxed into a 400-wide slot shows the page at 0.3125 scale.
+  const page = browserPageCaptureBounds({ width: 400, height: 500 }, { mode: "responsive", width: 1280, height: 720 });
+  assert.deepEqual(
+    browserCropBounds({ x: 640, y: 360, width: 320, height: 160 }, page, "responsive", 1, { width: 1280, height: 720 }),
+    { x: 200, y: 113, width: 100, height: 50 },
+  );
+});
+
+test("crops fail closed when the page size or guest zoom cannot be trusted", () => {
+  const region = { x: 20, y: 20, width: 60, height: 40 };
+  const page = { x: 0, y: 0, width: 640, height: 480 };
+  for (const measured of [null, { width: 0, height: 480 }, { width: 640, height: NaN }, { width: "640", height: 480 }, { width: 1.5, height: 480 }])
+    assert.throws(() => browserCropBounds(region, page, "fill", 1, measured), /cannot be measured safely/);
+  for (const zoom of [0, -1, NaN, Infinity])
+    assert.throws(() => browserCropBounds(region, page, "fill", zoom, { width: 640, height: 480 }), /cannot be measured safely/);
+});
+
+test("only the latest fill presentation's measurement is stored, even on the same saved viewport", () => {
+  const measurements = new BrowserFillMeasurements();
+  const viewport = { mode: "fill", width: 640, height: 480 };
+  // Two present() calls share the saved viewport object; the first one's 400x400 reading lands late.
+  const first = measurements.begin();
+  const second = measurements.begin();
+  assert.equal(measurements.store(second, viewport, { width: 912, height: 520 }), true);
+  assert.equal(measurements.store(first, viewport, { width: 400, height: 400 }), false);
+  assert.deepEqual(viewport, { mode: "fill", width: 912, height: 520 });
+});
+
+test("a float transition or a switch to a responsive preset drops a fill measurement in flight", () => {
+  const measurements = new BrowserFillMeasurements();
+  const viewport = { mode: "fill", width: 640, height: 480 };
+  const docked = measurements.begin();
+  measurements.invalidate();
+  assert.equal(measurements.store(docked, viewport, { width: 560, height: 550 }), false);
+  assert.deepEqual(viewport, { mode: "fill", width: 640, height: 480 });
+  // present() started measuring the fill slot; a viewport command then chose the iPhone 12 Pro preset.
+  const fill = measurements.begin();
+  const preset = { mode: "responsive", width: 390, height: 844 };
+  measurements.begin();
+  assert.equal(measurements.store(fill, preset, { width: 560, height: 550 }), false);
+  assert.deepEqual(preset, { mode: "responsive", width: 390, height: 844 });
+});
+
+test("a fill measurement is stored only when it is a safe reading", () => {
+  const measurements = new BrowserFillMeasurements();
+  const viewport = { mode: "fill", width: 640, height: 480 };
+  for (const measured of [{ width: 0, height: 550 }, { width: 560, height: NaN }, { width: "560", height: 550 }, null])
+    assert.equal(measurements.store(measurements.begin(), viewport, measured), false);
+  assert.deepEqual(viewport, { mode: "fill", width: 640, height: 480 });
+  assert.equal(measurements.store(measurements.begin(), viewport, { width: 560, height: 550 }), true);
+  assert.deepEqual(viewport, { mode: "fill", width: 560, height: 550 });
+});
+
 test("nested accessibility and diagnostic URL properties do not expose preview capabilities", () => {
   const source = { nodes: [{ properties: [{ name: "url", value: { value: "http://127.0.0.1:3000/doc.html?__aiden_preview=secret" } }] }], title: "Preview" };
   const redacted = browserRedactPreviewUrls(source);
@@ -299,6 +383,44 @@ test("terminal server discovery recognizes only printed loopback URLs without pr
     ["http://localhost:5173/", "http://localhost:3000/", "http://[::1]:8080/test"],
   );
   assert.deepEqual(browserLocalServers("localhost password=secret 3000"), []);
+});
+
+test("mergeBrowserServers puts design-mode servers first, then the terminal's", () => {
+  const design = [{ url: "http://127.0.0.1:5173/", label: "Vite · . · design mode" }];
+  const terminal = [
+    { url: "http://localhost:3000/", label: "localhost:3000" },
+    { url: "http://[::1]:8080/", label: "[::1]:8080" },
+  ];
+  assert.deepEqual(mergeBrowserServers(design, terminal), [...design, ...terminal]);
+  assert.deepEqual(mergeBrowserServers([], terminal), terminal);
+});
+
+test("mergeBrowserServers keeps one entry per URL, with the design label", () => {
+  const merged = mergeBrowserServers(
+    [{ url: "http://127.0.0.1:5173/", label: "Vite · apps/web · design mode" }],
+    [
+      { url: "http://127.0.0.1:5173/", label: "127.0.0.1:5173" },
+      { url: "http://localhost:3000/", label: "localhost:3000" },
+      { url: "http://localhost:3000/", label: "localhost:3000" },
+    ],
+  );
+  assert.deepEqual(merged.map((server) => server.label), ["Vite · apps/web · design mode", "localhost:3000"]);
+});
+
+test("mergeBrowserServers caps the list at 12, design servers kept first", () => {
+  const design = Array.from({ length: 3 }, (_, index) => ({ url: `http://127.0.0.1:${5_000 + index}/`, label: `design ${index}` }));
+  const terminal = Array.from({ length: 20 }, (_, index) => ({ url: `http://localhost:${6_000 + index}/`, label: `terminal ${index}` }));
+  const merged = mergeBrowserServers(design, terminal);
+  assert.equal(merged.length, 12);
+  assert.deepEqual(merged.slice(0, 3), design);
+  assert.equal(merged[11]!.label, "terminal 8");
+});
+
+test("a design server that stopped is gone at the next merge, and the terminal's entries stay", () => {
+  const terminal = [{ url: "http://127.0.0.1:5173/", label: "127.0.0.1:5173" }, { url: "http://localhost:3000/", label: "localhost:3000" }];
+  const running = mergeBrowserServers([{ url: "http://127.0.0.1:4321/", label: "Astro · docs · design mode" }], terminal);
+  assert.equal(running.length, 3);
+  assert.deepEqual(mergeBrowserServers([], terminal), terminal);
 });
 
 test("saved link opening keeps a valid choice and migrates the legacy target", () => {

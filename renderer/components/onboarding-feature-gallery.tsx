@@ -92,7 +92,7 @@ export const onboardingFeatures: OnboardingFeature[] = [
     group: "create",
     title: "Helpers",
     description:
-      "Delegate research, plans, reviews, or coding to a helper. Each helper has its own chat you can open and follow. Helper edits and commands follow your workspace permission.",
+      "Delegate research, plans, reviews, or coding to a helper. Each helper has its own chat where you can read its findings and ask a follow-up. Helper edits and commands follow your workspace permission.",
     icon: UsersRound,
     size: "standard",
   },
@@ -128,7 +128,7 @@ export const onboardingFeatures: OnboardingFeature[] = [
     group: "create",
     title: "Design Mode",
     description:
-      "Turn a chat into a design canvas with the Design button or /design. Aiden places live pages beside your notes and sketches. Comment on any element, edit words in place, and send your comments back as precise edits.",
+      "Turn a chat into a design canvas with the Design button or /design. Run your web app's routes and component cards live (localhost only, after approval), inspect real values and tokens, compare directions, and adopt one.",
     icon: Palette,
     size: "standard",
   },
@@ -267,7 +267,7 @@ export const onboardingFeatures: OnboardingFeature[] = [
     group: "control",
     title: "Bot computers",
     description:
-      "Give a Bot its own macOS virtual machine, apart from your Mac. Watch it work in the Bot's Computer tab and take over anytime. Set it up in Settings → Computers & VMs → Bot computers; nothing downloads until you choose Set up.",
+      "Give a Bot its own macOS virtual machine, apart from your Mac. Watch it work in the Bot's Computer view and take over anytime. Set it up in Settings → Computers & VMs → Bot computers; nothing downloads until you choose Set up.",
     icon: Monitor,
     size: "standard",
   },

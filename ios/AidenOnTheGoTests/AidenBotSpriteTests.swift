@@ -399,6 +399,30 @@ final class AidenBotSpritePoseTests: XCTestCase {
         }
     }
 
+    /// In always-on and other low-frequency modes the sprite stops animating:
+    /// a loop draws once and holds, and a one-shot jumps to the pose it ends
+    /// on, so the held frame is the settled one.
+    func testALowFrequencyScheduleHoldsThePose() {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        for state in AidenBotAvatarState.allCases {
+            let steps = AidenBotSpriteSteps(state)
+            let schedule = AidenBotSpriteSchedule(start: start, steps: steps)
+            let dates = Array(schedule.entries(from: start, mode: .lowFrequency).prefix(5))
+            XCTAssertEqual(dates.first, start, "\(state) draws at once")
+            if steps.period == nil {
+                XCTAssertEqual(dates.count, 2, "\(state)")
+                let settled = dates[1].timeIntervalSince(start)
+                XCTAssertEqual(AidenBotSpritePose(state: state, elapsed: settled),
+                               AidenBotSpritePose(state: state, elapsed: settled + 60),
+                               "\(state) held a pose it later leaves")
+            } else {
+                XCTAssertEqual(dates, [start], "\(state) kept animating")
+            }
+            let late = start.addingTimeInterval(30)
+            XCTAssertEqual(Array(schedule.entries(from: late, mode: .lowFrequency).prefix(5)), [late], "\(state)")
+        }
+    }
+
     /// The timeline wakes only at step edges: between two wakes the pose never
     /// changes, so nothing is missed and no frame is drawn for nothing.
     func testTheScheduleWakesAtEveryStep() {
