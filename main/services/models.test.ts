@@ -858,6 +858,21 @@ test("models.dev cost and canonical id are display-only metadata on the matched 
   );
 });
 
+test("models.dev list prices never reorder the catalog", () => {
+  const priced = parseModelCatalog({
+    openai: {
+      models: {
+        expensive: { name: "Expensive", cost: { input: 100, output: 200 } },
+        cheap: { name: "Cheap", cost: { input: 1, output: 2 } },
+      },
+    },
+  });
+  const plain = parseModelCatalog({
+    openai: { models: { expensive: { name: "Expensive" }, cheap: { name: "Cheap" } } },
+  });
+  assert.deepEqual(Object.keys(priced.openai?.models ?? {}), Object.keys(plain.openai?.models ?? {}));
+});
+
 test("runtime limits use provider-scoped bundled metadata with conservative partial fallbacks", () => {
   const catalog = parseModelCatalog({
     google: {
