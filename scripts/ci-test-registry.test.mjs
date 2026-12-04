@@ -414,7 +414,8 @@ test("Swift package manifests are statically inventoried and fail closed on unwi
   );
 
   // A shared Swift helper build only counts when executable code calls it:
-  // a commented-out or quoted buildSwiftHelperApp( must not keep targets covered.
+  // a commented-out, quoted, templated or regex-literal buildSwiftHelperApp(
+  // must not keep targets covered.
   const inertHelperSource = (folder, product) =>
     [
       `const packagePath = path.join(projectRoot, "native", "${folder}");`,
@@ -422,6 +423,8 @@ test("Swift package manifests are statically inventoried and fail closed on unwi
       "// buildSwiftHelperApp({ projectRoot, packagePath, product });",
       'const note = "buildSwiftHelperApp(";',
       "/* buildSwiftHelperApp( */",
+      "const matcher = /buildSwiftHelperApp(foo)/u;",
+      "const label = `buildSwiftHelperApp(${matcher.source})`;",
     ].join("\n");
   assert.throws(
     () =>

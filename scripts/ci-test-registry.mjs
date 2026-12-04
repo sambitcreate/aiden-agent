@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
 } from "node:fs";
+import { parse as parseAcorn } from "acorn";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1848,43 +1849,38 @@ function collectWorkflowScriptCoverage(
 }
 
 /**
- * Blanks out JavaScript comments and string/template literal contents so a
- * token found in the result is executable code, not prose or data.
+ * True only when the helper module's executable code calls
+ * `buildSwiftHelperApp(...)`. Parsing the module (instead of scanning text)
+ * keeps comments, strings, template and regular-expression literals from
+ * satisfying the coverage gate; unparsable sources fail closed.
  */
-function stripJavaScriptCommentsAndStrings(source) {
-  let output = "";
-  let index = 0;
-  while (index < source.length) {
-    const character = source[index];
-    const next = source[index + 1];
-    if (character === "/" && next === "/") {
-      while (index < source.length && source[index] !== "\n") index += 1;
-      continue;
-    }
-    if (character === "/" && next === "*") {
-      const end = source.indexOf("*/", index + 2);
-      index = end === -1 ? source.length : end + 2;
-      output += " ";
-      continue;
-    }
-    if (character === '"' || character === "'" || character === "`") {
-      index += 1;
-      while (index < source.length && source[index] !== character) {
-        if (source[index] === "\\") index += 1;
-        index += 1;
-      }
-      index += 1;
-      output += `${character}${character}`;
-      continue;
-    }
-    output += character;
-    index += 1;
-  }
-  return output;
-}
-
 function invokesSharedSwiftHelperBuild(scriptSource) {
-  return /(?:^|[^\w$.])buildSwiftHelperApp\s*\(/u.test(stripJavaScriptCommentsAndStrings(scriptSource));
+  let program;
+  try {
+    program = parseAcorn(scriptSource, { ecmaVersion: "latest", sourceType: "module" });
+  } catch {
+    return false;
+  }
+  const pending = [program];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (!node || typeof node.type !== "string") continue;
+    if (
+      (node.type === "CallExpression" || node.type === "NewExpression") &&
+      node.callee.type === "Identifier" &&
+      node.callee.name === "buildSwiftHelperApp"
+    ) {
+      return true;
+    }
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) {
+        for (const child of value) if (child && typeof child.type === "string") pending.push(child);
+      } else if (value && typeof value.type === "string") {
+        pending.push(value);
+      }
+    }
+  }
+  return false;
 }
 
 function parseSwiftHelperBuildScript(scriptSource, scriptPath) {
