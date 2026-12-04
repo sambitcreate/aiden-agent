@@ -1253,6 +1253,49 @@ test("a navigation that waits on the gate's shell goes ahead once main says setu
   assert.equal(await waitForOnboardingActiveCheck(50), false);
 });
 
+// The gate's finished read is enough: a pending usage notice must not wait on
+// the flow's redundant recheck, which may fail or never answer.
+for (const [label, reread] of [
+  ["never answers", () => new Promise(() => undefined)],
+  ["fails", () => Promise.reject(new Error("main is busy"))],
+] as const) {
+  test(`after the gate reads a finished setup the pending usage notice shows even when the flow's recheck ${label}, and nothing is sent before an answer`, async () => {
+    let reads = 0;
+    const { calls } = renderGate(
+      {
+        "app:getOnboardingState": () => {
+          reads += 1;
+          if (reads > 1) return reread();
+          return makeSnapshot({
+            outcome: "completed",
+            lastSatisfiedStep: "provider",
+            profileReady: true,
+            providerReady: true,
+            selectedProviderId: "anthropic",
+          });
+        },
+        "analytics:status": () => ({ ...DEFAULT_ANALYTICS_STATUS, noticePending: true }),
+      },
+      { gate: true },
+    );
+    await flush();
+    await flush();
+    await flush();
+
+    assert.equal(reads, 2, "the flow mounted and rechecked");
+    assert.equal(document.querySelector("[data-onboarding-active='true']"), null);
+    const notice = screen.getByRole("region", { name: "Aiden now shares anonymous usage data" });
+    assert.deepEqual(channelCalls(calls, "analytics:markNoticeShown"), []);
+    assert.deepEqual(channelCalls(calls, "analytics:setEnabled"), []);
+
+    fireEvent.click(within(notice).getByRole("button", { name: "OK" }));
+    await flush();
+
+    assert.deepEqual(channelCalls(calls, "analytics:markNoticeShown"), [["ok"]]);
+    assert.equal(screen.queryByRole("region", { name: "Aiden now shares anonymous usage data" }), null);
+  });
+}
+
 test("the gate keeps setup blocking when main says it is unfinished, then shows the flow", async () => {
   renderGate(
     {

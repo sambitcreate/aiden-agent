@@ -803,7 +803,10 @@ export function OnboardingFlow({
   const loadGenerationRef = React.useRef(0);
   const serverCheckGenerationRef = React.useRef(0);
   const providerSelectionGenerationRef = React.useRef(0);
-  const [usageNoticeEligible, setUsageNoticeEligible] = React.useState(false);
+  // When the gate already read a finished setup, the post-onboarding usage
+  // notice is eligible from the first render: the flow's own reread only
+  // refreshes it, so a reread that fails or never answers cannot hide it.
+  const [usageNoticeEligible, setUsageNoticeEligible] = React.useState(!initiallyOpen);
 
   const step: Step = steps[index] ?? "profile";
   // Step 3 names the Bot access finishing leaves in place, so it reads this
