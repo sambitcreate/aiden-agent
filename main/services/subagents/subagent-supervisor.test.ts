@@ -2092,6 +2092,22 @@ test("steering delivers guidance while helpers finish, then delivers their order
   await batch.close();
 });
 
+test("a helper call that cannot queue behind a running batch says it started nothing", async () => {
+  const batch = new SubagentChatBatch();
+  let finish!: (value: string) => void;
+  const original = batch.run("audit", false, async () => new Promise<string>((resolve) => { finish = resolve; }));
+  batch.userInput();
+  assert.match(await original, /still working/u);
+  // A mixed batch (a follow-up plus a new helper) is not a single follow-up, so
+  // it does not queue behind the running helpers: it must not read as accepted.
+  let launches = 0;
+  const mixed = await batch.run("mixed", false, async () => { launches += 1; return "ran"; });
+  assert.match(mixed, /^Nothing was started/u);
+  assert.equal(launches, 0);
+  finish("done");
+  await batch.close();
+});
+
 test("an unconsumed steer prevents a stale helper call from launching", async () => {
   const batch = new SubagentChatBatch();
   batch.hasQueuedInput = () => true;
