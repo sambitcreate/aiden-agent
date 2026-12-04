@@ -471,6 +471,12 @@ setInterval(() => {}, 1000);
     }
   };
   assert.equal(isAlive(dump.pid), false, "stubborn LSP parent must be killed");
+  // The grandchild ignores SIGTERM, so only the group SIGKILL ends it. It is
+  // reparented and reaped by init, which can lag the parent's exit by a moment.
+  const grandchildDeadline = Date.now() + 2_000;
+  while (isAlive(dump.grandchildPid) && Date.now() < grandchildDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
   assert.equal(isAlive(dump.grandchildPid), false, "stubborn LSP grandchild in process group must be killed");
 
   // AbortSignal cancels immediately and cleans up.
