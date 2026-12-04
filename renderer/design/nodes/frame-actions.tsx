@@ -1,8 +1,14 @@
 // The buttons at the end of a page's, artifact's or image's title row: Open
 // full window and Download. Download saves a PNG, a PDF or the original file;
 // the PDF's paper and layout are set in the same menu and kept on the frame.
+// A live app frame (Phase 3a, D16) has a Dark switch and Download (PNG or
+// PDF) only: no full window, no paper or layout, no original file. With
+// design live on (3c, S92, S93), its device button comes first and More
+// last; a narrow frame folds Dark and Download into More. A direction (5c,
+// S246) shows a small Adopt button first, which a narrow frame also folds
+// into More (where Adopt v<n>… already is).
 
-import { Download, Maximize2 } from "lucide-react";
+import { Download, Maximize2, Moon } from "lucide-react";
 import * as React from "react";
 import {
   Button,
@@ -12,9 +18,17 @@ import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuCheckboxItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "../../components/ui";
+import { Tooltip } from "../../components/ui-primitives";
+import { useAppCapabilities } from "../../lib/app-capabilities";
+import { toastAdoptLocked } from "../app-adopt";
+import { ADOPT_LOCKED_REASON, AppDeviceMenu, AppMoreMenu } from "../app-frame-menus";
 import { designExportFormats, type DesignExportFormat } from "../../shared/design-canvas/frame-export";
 import type { DesignFrame, DesignPaper, DesignPrintMode } from "../../shared/design-canvas/schema";
 import { useDesignNodeContext } from "./design-node-context";
@@ -25,26 +39,86 @@ const FORMAT_LABELS: Readonly<Record<DesignExportFormat, string>> = {
   source: "Original file",
 };
 
-export function FrameActions({ frame }: { frame: DesignFrame }) {
+export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /** A narrow frame's header (3c). */ compact?: boolean }) {
   const canvas = useDesignNodeContext();
+  const { designLive } = useAppCapabilities();
   const formats = designExportFormats(frame);
-  const pdf = formats.includes("pdf");
+  const app = frame.kind === "app";
+  const pdf = formats.includes("pdf") && !app;
+  const dark = frame.colorScheme === "dark";
   const name = frame.title || "frame";
   // Clicks here are the buttons', never a press that drags or selects the frame.
   const stop = (event: React.SyntheticEvent) => event.stopPropagation();
+  const live = app && designLive;
+  // A narrow live frame's header keeps the device button and More; Dark and Download move into More.
+  const fold = live && compact;
+  const toggleDark = () => canvas.update(frame.id, { colorScheme: dark ? undefined : "dark" }, { record: true });
+  // 5c (S246, S345): a direction's Adopt, from the latest document; the header button folds into More when narrow.
+  const direction = live ? (canvas.directionInfo?.(frame.id) ?? null) : null;
+  const adoptDirection = live ? canvas.adoptDirection : undefined;
+  const headerTrigger = React.useRef<HTMLButtonElement | null>(null);
+  const reasonId = React.useId();
+  // The name starts with the visible word, so speaking "Adopt" presses it (WCAG 2.5.3).
+  const adoptName = direction ? `Adopt v${direction.n} into ${direction.originalRoute}` : "";
+  const adoptButton =
+    direction && adoptDirection && !compact ? (
+      direction.locked ? (
+        <>
+          {/* Round 1 (m4): aria-disabled keeps the button focusable and hoverable, so its name and the reason stay reachable.
+              Round 2 (mi3): a press closes the tooltip, so it says the reason as the menu item does. */}
+          <Tooltip content={ADOPT_LOCKED_REASON}>
+            <Button
+              ref={headerTrigger}
+              size="small"
+              variant="muted"
+              aria-label={adoptName}
+              aria-disabled="true"
+              aria-describedby={reasonId}
+              className="opacity-45"
+              onClick={() => toastAdoptLocked(frame.id)}
+            >
+              Adopt
+            </Button>
+          </Tooltip>
+          <span id={reasonId} className="sr-only">
+            {ADOPT_LOCKED_REASON}
+          </span>
+        </>
+      ) : (
+        <Button ref={headerTrigger} size="small" variant="muted" aria-label={adoptName} onClick={() => adoptDirection(frame.id, "header")}>
+          Adopt
+        </Button>
+      )
+    ) : null;
   return (
     <div className="flex items-center gap-0.5" onDoubleClick={stop} onPointerDown={stop}>
-      <Button
-        iconOnly
-        size="small"
-        variant="transparent"
-        aria-label={`Open ${name} in a full window`}
-        title="Open full window"
-        onClick={() => canvas.openFullWindow(frame.id)}
-      >
-        <Maximize2 aria-hidden />
-      </Button>
-      {formats.length > 0 ? (
+      {adoptButton}
+      {live ? <AppDeviceMenu frame={frame} compact={compact} onViewport={(viewport) => canvas.setViewport(frame.id, viewport)} /> : null}
+      {fold ? null : app ? (
+        <Button
+          iconOnly
+          size="small"
+          variant="transparent"
+          aria-label={`Show ${name} dark`}
+          aria-pressed={dark}
+          title="Dark"
+          onClick={toggleDark}
+        >
+          <Moon aria-hidden />
+        </Button>
+      ) : (
+        <Button
+          iconOnly
+          size="small"
+          variant="transparent"
+          aria-label={`Open ${name} in a full window`}
+          title="Open full window"
+          onClick={() => canvas.openFullWindow(frame.id)}
+        >
+          <Maximize2 aria-hidden />
+        </Button>
+      )}
+      {formats.length > 0 && !fold ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button iconOnly size="small" variant="transparent" aria-label={`Download ${name}`} title="Download">
@@ -84,6 +158,47 @@ export function FrameActions({ frame }: { frame: DesignFrame }) {
             ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
+      ) : null}
+      {live ? (
+        <AppMoreMenu
+          frame={frame}
+          onAddView={(size) => canvas.addAppView(frame.id, size)}
+          onDuplicate={() => canvas.duplicateAppPage(frame.id)}
+          onTrash={() => canvas.trashAppPage(frame.id)}
+          onRemove={() => canvas.remove(frame.id)}
+          {...(canvas.checkConsistency ? { onCheckConsistency: () => canvas.checkConsistency!(frame.id) } : {})}
+          {...(canvas.exploreDirections ? { onExplore: () => canvas.exploreDirections!(frame.id) } : {})}
+          {...(adoptDirection && canvas.adoptActions
+            ? {
+                onAdopt: (opener: "menu" | "header") => adoptDirection(frame.id, opener),
+                adopt: { state: canvas.adoptState ?? null, ...canvas.adoptActions },
+              }
+            : {})}
+          direction={direction}
+          headerTrigger={headerTrigger}
+          folded={
+            fold ? (
+              <>
+                <DropdownMenuCheckboxItem checked={dark} onCheckedChange={toggleDark}>
+                  Dark
+                </DropdownMenuCheckboxItem>
+                {formats.length > 0 ? (
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>Download</DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="min-w-44">
+                      {formats.map((format) => (
+                        <DropdownMenuItem key={format} onSelect={() => canvas.download(frame.id, format)}>
+                          {FORMAT_LABELS[format]}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                ) : null}
+                <DropdownMenuSeparator />
+              </>
+            ) : undefined
+          }
+        />
       ) : null}
     </div>
   );

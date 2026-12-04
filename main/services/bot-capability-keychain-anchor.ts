@@ -113,18 +113,27 @@ async function keychainFileExists(file: string): Promise<boolean> {
  * (E2E and packaged acceptance launches) hit that on every run, so resolve the
  * default keychain first and fail closed without ever prompting.
  */
-async function hasDefaultKeychain(
+async function resolveDefaultKeychain(
   command: BotCapabilitySecurityCommand,
   keychainExists: (file: string) => Promise<boolean>,
-): Promise<boolean> {
+): Promise<string | undefined> {
   const result = await command(["default-keychain", "-d", "user"]);
-  if (result.exitCode !== 0) return false;
+  if (result.exitCode !== 0) return undefined;
   const file = DEFAULT_KEYCHAIN_LINE.exec(result.stdout.trim())?.[1];
-  return file !== undefined && path.isAbsolute(file) && keychainExists(file);
+  return file !== undefined && path.isAbsolute(file) && await keychainExists(file) ? file : undefined;
 }
 function createKeychainItem(options: BotCapabilityKeychainItemOptions, service: string, label: string): BotCapabilityRollbackAnchor {
   const command = options.command ?? runSecurity;
   const keychainExists = options.keychainExists ?? keychainFileExists;
+  // Each `security` call is a child process. Once a default keychain resolves,
+  // later writes only re-check that its file still exists; a missing file
+  // re-resolves through `security` and still fails closed without a prompt.
+  let defaultKeychain: string | undefined;
+  const hasDefaultKeychain = async (): Promise<boolean> => {
+    if (defaultKeychain !== undefined && await keychainExists(defaultKeychain)) return true;
+    defaultKeychain = await resolveDefaultKeychain(command, keychainExists);
+    return defaultKeychain !== undefined;
+  };
   return createAuthorityItem(options, {
     async read(account) {
       const result = await command(["find-generic-password", "-a", account, "-s", service, "-w"]);
@@ -133,7 +142,7 @@ function createKeychainItem(options: BotCapabilityKeychainItemOptions, service: 
       return result.stdout.replace(/\r?\n$/u, "");
     },
     async write(account, value) {
-      if (!(await hasDefaultKeychain(command, keychainExists))) {
+      if (!(await hasDefaultKeychain())) {
         throw new BotCapabilityUnavailableError(`The macOS Keychain ${label} has no default keychain to update.`);
       }
       const result = await command(["add-generic-password", "-U", "-a", account, "-s", service, "-w"], value);

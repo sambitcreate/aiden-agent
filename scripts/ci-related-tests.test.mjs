@@ -305,6 +305,70 @@ test("an unmapped desktop path or shared fixture keeps every E2E spec", () => {
   assert.equal(fixtures.mode, "all");
 });
 
+test("a companion unit test or prose doc beside a mapped change keeps related selection", () => {
+  const specs = discoverSpecs();
+  const source = "renderer/components/settings/about-settings.tsx";
+  const alone = selectRelatedE2ESpecs({ changedPaths: [source], specs });
+  assert.equal(alone.mode, "related");
+  for (const extra of [
+    "renderer/lib/chat-message-queue.test.ts",
+    "scripts/ci-related-tests.test.mjs",
+    "docs/ci.md",
+    "README.md",
+  ]) {
+    const selected = selectRelatedE2ESpecs({ changedPaths: [source, extra], specs });
+    assert.equal(selected.mode, "related", extra);
+    assert.deepEqual(selected.specs, alone.specs, extra);
+  }
+
+  // A changed Playwright spec still selects itself next to a unit test.
+  const spec = selectRelatedE2ESpecs({
+    changedPaths: ["tests/e2e/settings-unification.spec.ts", "renderer/lib/chat-message-queue.test.ts"],
+    specs,
+  });
+  assert.equal(spec.mode, "related");
+  assert.deepEqual(spec.specs, ["settings-unification.spec.ts"]);
+
+  // A document a test reads is not prose: it still escalates.
+  const agents = selectRelatedE2ESpecs({ changedPaths: [source, "AGENTS.md"], specs });
+  assert.equal(agents.mode, "all");
+
+  // Docs alone keep the old fallback rather than selecting nothing.
+  const docsOnly = selectRelatedE2ESpecs({ changedPaths: ["docs/ci.md"], specs });
+  assert.equal(docsOnly.mode, "all");
+});
+
+test("prose docs beside code do not force the full unit suite or cli-package", () => {
+  const sourceFiles = Object.keys(files);
+  for (const doc of ["docs/ci.md", "README.md", "PRODUCT.md"]) {
+    const unit = selectRelatedUnitFiles({
+      changedPaths: ["main/services/x.ts", doc],
+      testFiles,
+      sourceFiles,
+      readFile,
+    });
+    assert.equal(unit.mode, "related", doc);
+    assert.deepEqual(unit.files, ["main/services/importer.test.ts", "main/services/x.test.ts"], doc);
+    assert.deepEqual(
+      selectRelatedCli({ changedPaths: ["main/services/x.ts", doc], testFiles, sourceFiles, readFile }),
+      { run: false, reason: "unreachable" },
+      doc,
+    );
+  }
+  for (const changedPaths of [["docs/ci.md"], ["main/services/x.ts", "docs/design-guide.md"]]) {
+    assert.equal(
+      selectRelatedUnitFiles({ changedPaths, testFiles, sourceFiles, readFile }).mode,
+      "all",
+      changedPaths.join(","),
+    );
+    assert.equal(
+      selectRelatedCli({ changedPaths, testFiles, sourceFiles, readFile }).run,
+      true,
+      changedPaths.join(","),
+    );
+  }
+});
+
 test("every deterministic spec has a source map entry, and dropping one fails", () => {
   const specs = discoverSpecs();
   const map = validateE2ESpecMap(specs, readE2ESpecMap(), { requireMatchingFiles: true });
@@ -401,7 +465,7 @@ test("high-fanout shared modules escalate pull-request E2E selection to all host
     assert.equal(selected.mode, "all", file);
     assert.equal(selected.reason, "high-fanout", file);
     assert.ok(!selected.specs.includes("keep-going-goals-computer-use.spec.ts"), file);
-    assert.equal(selected.specs.length, 87, file);
+    assert.equal(selected.specs.length, 98, file);
   }
 });
 

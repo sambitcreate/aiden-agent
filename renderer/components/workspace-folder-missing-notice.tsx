@@ -1,4 +1,4 @@
-import { ChevronDown, Folder, FolderX, MessageCircle } from "lucide-react";
+import { ArrowRightLeft, ChevronDown, Folder, FolderX, MessageCircle } from "lucide-react";
 import {
   Button,
   Callout,
@@ -24,11 +24,13 @@ export interface ContinueInNewChatChoice {
 
 /**
  * Above the composer while the chat's workspace folder is gone. Sends are
- * refused until the folder is back, so the draft stays in the composer. For a
- * deleted Aiden-managed worktree it also offers Restore worktree and a new
- * chat in the main checkout that takes the unsent message along. Continue in
- * a new chat forks the conversation into another workspace, or No workspace;
- * this chat stays as it is.
+ * refused until the folder is back, so the draft stays in the composer.
+ * Change folder points the workspace at another folder (every chat in it
+ * follows); Move chat moves just this chat, with its history, to another
+ * workspace or No workspace. For a deleted Aiden-managed worktree it also
+ * offers Restore worktree and a new chat in the main checkout that takes the
+ * unsent message along. Continue in a new chat forks the conversation into
+ * another workspace, or No workspace; this chat stays as it is.
  */
 export function WorkspaceFolderMissingNotice({
   workspaceName,
@@ -37,11 +39,14 @@ export function WorkspaceFolderMissingNotice({
   checking,
   restoring,
   continuing,
+  changingFolder,
   continueChoices,
   onCheckAgain,
   onRestore,
   onNewChatInMain,
   onContinueIn,
+  onChangeFolder,
+  onMoveChat,
 }: {
   workspaceName: string;
   folder?: string;
@@ -49,12 +54,16 @@ export function WorkspaceFolderMissingNotice({
   checking?: boolean;
   restoring?: boolean;
   continuing?: boolean;
+  changingFolder?: boolean;
   /** Where Continue in a new chat can go, most relevant first. */
   continueChoices?: readonly ContinueInNewChatChoice[];
   onCheckAgain(): void;
   onRestore?(): void;
   onNewChatInMain?(): void;
   onContinueIn?(workspaceId: string): void;
+  /** Not offered for a worktree: Aiden chose its folder, so Restore puts it back. */
+  onChangeFolder?(): void;
+  onMoveChat?(): void;
 }) {
   // Aiden chose a worktree's folder, so its long path would only be noise here.
   const message = worktree
@@ -62,7 +71,10 @@ export function WorkspaceFolderMissingNotice({
     : workspaceFolderMissingMessage(workspaceName, folder);
   const canRestore = Boolean(worktree?.restorable && onRestore);
   const canStartInMain = Boolean(worktree?.mainWorkspaceId && onNewChatInMain);
-  const busy = Boolean(restoring || continuing);
+  const busy = Boolean(restoring || continuing || changingFolder);
+  const canChangeFolder = Boolean(!worktree && onChangeFolder);
+  // One accent action: the worktree's own fixes first, then Change folder.
+  const accentTaken = canRestore || canStartInMain || canChangeFolder;
   const workspaceChoices = continueChoices?.filter((choice) => !choice.noWorkspace) ?? [];
   const noWorkspaceChoice = continueChoices?.find((choice) => choice.noWorkspace);
   const canContinue = Boolean(onContinueIn && (workspaceChoices.length > 0 || noWorkspaceChoice));
@@ -82,7 +94,7 @@ export function WorkspaceFolderMissingNotice({
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
-                  variant={canRestore || canStartInMain ? "transparent" : "accent"}
+                  variant={accentTaken ? "transparent" : "accent"}
                   size="small"
                   disabled={busy}
                 >
@@ -107,6 +119,17 @@ export function WorkspaceFolderMissingNotice({
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
+          ) : null}
+          {onMoveChat ? (
+            <Button variant="transparent" size="small" disabled={busy} onClick={onMoveChat}>
+              <ArrowRightLeft className="size-3.5 shrink-0" aria-hidden="true" />
+              Move chat…
+            </Button>
+          ) : null}
+          {canChangeFolder ? (
+            <Button variant="accent" size="small" disabled={busy || checking} onClick={onChangeFolder}>
+              {changingFolder ? "Changing folder…" : "Change folder…"}
+            </Button>
           ) : null}
           {canStartInMain ? (
             <Button

@@ -1096,17 +1096,30 @@ function DeferredPairingRequestSheet() {
   const queryClient = useQueryClient();
   const [loaded, setLoaded] = React.useState(false);
   const [mounted, setMounted] = React.useState(false);
+  // Pairing requests exist only once Remote Access is loaded in main. Ask the
+  // cheap always-registered probe first, so a cold launch does not load the
+  // Remote runtime; a change push from Remote proves it is loaded.
+  const [remotePushed, setRemotePushed] = React.useState(false);
+  const runtime = useQuery({
+    queryKey: queryKeys.aidenRemoteRuntimeLoaded,
+    queryFn: aidenRemoteApi.runtimeLoaded,
+    retry: false,
+    refetchOnWindowFocus: true,
+    enabled: !mounted && !remotePushed,
+  });
+  const remoteLoaded = remotePushed || runtime.data === true;
   const requests = useQuery({
     queryKey: queryKeys.aidenRemotePairingRequests,
     queryFn: aidenRemoteApi.listPairingRequests,
     retry: false,
     refetchOnWindowFocus: true,
-    enabled: !mounted,
+    enabled: !mounted && remoteLoaded,
   });
 
   React.useEffect(() => {
     if (mounted) return;
     return aidenRemoteApi.onPairingRequestsChanged(() => {
+      setRemotePushed(true);
       void queryClient.invalidateQueries({ queryKey: queryKeys.aidenRemotePairingRequests });
       void queryClient.invalidateQueries({ queryKey: queryKeys.aidenRemote });
     });

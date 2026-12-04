@@ -80,6 +80,7 @@ import type { SubagentAuthorityV2 } from "./authority-v2.js";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { reportedTokens } from "../usage-accounting.js";
 import {
+  SubagentTreeBudgetExhaustedError,
   SubagentTreeBudgetLedgerV2,
   SubagentTreeSchedulerV2,
   createSubagentTreeDescendantV2,
@@ -301,6 +302,7 @@ export type SubagentTranscriptFactory = (input: {
   runId: string;
   chatId: string;
   task: string;
+  previousRunId?: string;
 }) => SubagentTranscriptRecorder | undefined;
 
 /**
@@ -347,7 +349,7 @@ export class SubagentTranscriptRecordings {
       let recorder: SubagentTranscriptRecorder | undefined;
       try {
         recorder = input.runId
-          ? this.transcripts({ runId: input.runId, chatId: input.authority.chatId, task: input.request.task })
+          ? this.transcripts({ runId: input.runId, chatId: input.authority.chatId, task: input.request.task, ...(input.request.previousRunId ? { previousRunId: input.request.previousRunId } : {}) })
           : undefined;
       } catch {
         recorder = undefined;
@@ -475,6 +477,7 @@ export interface SubagentSupervisorInput {
   permission: WorkspacePermission;
   inheritedCeiling: readonly SubagentReadToolName[];
   /** Main-owned persisted read. Called exactly once for each forked batch. */
+  loadHelperContext?: (runId: string, signal: AbortSignal) => Promise<{ capture: SubagentContextCapture; runId: string; label: string; role: SubagentTaskRequest["role"] }>;
   loadPersistedChatForFork?: (signal?: AbortSignal) => Promise<unknown>;
   /** Allow optional `forkMode` (`"auto" | "full" | "pruned"`) on `context: "fork"`. Defaults to enabled on non-Bot V2 runs. */
   allowForkMode?: boolean;
@@ -823,6 +826,8 @@ function withPartialWork(
   };
 }
 
+class HelperBudgetLimit extends Error {}
+
 function safeInterruptedResult(
   request: SubagentTaskRequest,
   reason?: unknown,
@@ -833,6 +838,7 @@ function safeInterruptedResult(
     status: "interrupted",
     summary: "",
     warning:
+      reason instanceof HelperBudgetLimit ? reason.message :
       reason instanceof SubagentUserGuidanceStop
         ? "The child was stopped because the user sent new guidance. Read it before relaunching this task."
         : "The child was interrupted before completion.",
@@ -1283,6 +1289,8 @@ export class SubagentSupervisor {
     lease: SubagentTreeExecutionLeaseV2;
     ledger: SubagentTreeBudgetLedgerV2;
     deadlineMs: number;
+    remainingBranchTokens: number;
+    chargeTokens(tokens: number): void;
     abortTree(reason: Error): void;
     forkContext?: SubagentContextCapture;
   }): Promise<string> {
@@ -1292,6 +1300,7 @@ export class SubagentSupervisor {
       allowCustomAgents: false,
       allowForkMode: false,
     });
+    if (request.tasks.some((task) => task.previousRunId)) throw new Error("Only the main chat can continue a helper.");
     if (request.context === "fork") {
       if (
         !input.forkContext ||
@@ -1305,6 +1314,8 @@ export class SubagentSupervisor {
     } else if (input.forkContext) {
       throw new Error("Fresh nested context cannot carry a fork capture.");
     }
+    const tokenShare = Math.floor(input.remainingBranchTokens / request.tasks.length);
+    if (tokenShare < 1) throw new Error("This helper has no token allowance left to delegate.");
     const liveParent = await input.parentPrepared.revalidateAuthority?.();
     if (
       !liveParent ||
@@ -1448,6 +1459,7 @@ export class SubagentSupervisor {
               await startBarrier;
               const identity = identities[index]!;
               const preparedRun = prepared.get(identity.runId)!;
+              let nestedTokens = 0;
               let result: SubagentTaskResult;
               try {
                 const authority = await preparedRun.revalidateAuthority?.();
@@ -1547,6 +1559,7 @@ export class SubagentSupervisor {
                   signal: signals[index],
                   policy: {
                     deadlineMs: dispatchDeadlineMs,
+                    maxTokens: tokenShare,
                     timeLimit: this.timeLimit,
                     cancellationGraceMs: this.cancellationGraceMs,
                     maxTurns: Math.min(task.maxTurns ?? MAX_SUBAGENT_CHILD_TURNS, authority.budgets.maxTurns),
@@ -1671,21 +1684,11 @@ export class SubagentSupervisor {
                       }
                     },
                     usage: (message: AssistantMessage) => {
-                      try {
-                        input.ledger.consumeUsage({
-                          tokens: reportedTokens(message.usage)?.total ?? 0,
-                          toolCalls: 0,
-                          outputChars: 0,
-                          turns: 0,
-                          networkOperations: 0,
-                        });
-                      } catch (error) {
-                        this.treeBudgetExhausted = true;
-                        input.abortTree(
-                          error instanceof Error
-                            ? error
-                            : new Error("Subagent tree budget exhausted."),
-                        );
+                      const tokens = reportedTokens(message.usage)?.total ?? 0;
+                      input.chargeTokens(tokens);
+                      nestedTokens += tokens;
+                      if (nestedTokens >= tokenShare) {
+                        controllers[index]!.abort(new HelperBudgetLimit("This helper reached its token allowance."));
                       }
                       this.input.projector?.usage(identity.runId, message);
                     },
@@ -1697,6 +1700,9 @@ export class SubagentSupervisor {
                   : safeFailedResult(task);
               }
               this.liveChildren.delete(identity.runId);
+              if (signals[index]?.reason instanceof HelperBudgetLimit) {
+                result = withPartialWork(safeInterruptedResult(task, signals[index]!.reason), result);
+              }
               const disposition = await preparedRun.complete(result);
               if (disposition !== "stopped")
                 this.finishRun(identity.runId, result);
@@ -4127,6 +4133,7 @@ export class SubagentSupervisor {
   async execute(
     input: SubagentToolRequest | unknown,
     signal?: AbortSignal,
+    renewedByUser = false,
   ): Promise<string> {
     if (signal?.aborted) {
       throw signal.reason instanceof Error
@@ -4207,6 +4214,7 @@ export class SubagentSupervisor {
       ...parsedRequest,
       tasks: normalizedTasks,
     };
+    const renewed = renewedByUser && request.tasks.length === 1 && Boolean(request.tasks[0]?.previousRunId);
     if (this.pendingUserGuidance?.()) {
       // The user's guidance lands when this tool call returns. Launch nothing
       // and charge no budget, so a retry after reading it can still run.
@@ -4219,7 +4227,7 @@ export class SubagentSupervisor {
       if (this.timeLimit === "bot") return BOT_SUBAGENT_LIMIT_REACHED_RESULT;
       throw new Error("Subagent tree deadline elapsed.");
     }
-    if (this.treeBudgetExhausted) {
+    if (this.treeBudgetExhausted && !renewed) {
       throw new Error(
         "Subagent generation tree budget exhausted. Start a new parent turn with narrower tasks.",
       );
@@ -4284,6 +4292,7 @@ export class SubagentSupervisor {
     const detachedChildren = new Set<number>();
     const childControllers = request.tasks.map(() => new AbortController());
     const childSignals = childControllers.map((controller) => controller.signal);
+    const startedChildren = new Set<number>();
     const settledChildren = new Set<number>();
     let childrenLaunched = false;
     const interruptedResult = (task: SubagentTaskRequest, index: number) =>
@@ -4301,6 +4310,7 @@ export class SubagentSupervisor {
       });
       return stopped;
     };
+    const drainMs = this.cancellationGraceMs + Math.min(1000, Math.max(50, Math.ceil(this.cancellationGraceMs / 4)));
     let cancellationKind: "timed_out" | "interrupted" | undefined;
     let treeTimer: ReturnType<typeof setTimeout> | undefined;
     let settlementTimer: ReturnType<typeof setTimeout> | undefined;
@@ -4348,6 +4358,18 @@ export class SubagentSupervisor {
       kind: "timed_out" | "interrupted",
       reason: Error,
     ) => {
+      // A budget stop must settle every admitted row through its normal return
+      // path. Cancelling the scheduler rejects the batch and discards those reports.
+      if (childrenLaunched && reason instanceof SubagentTreeBudgetExhaustedError) {
+        this.treeBudgetExhausted = true;
+        childControllers.forEach((controller, index) => {
+          if (detachedChildren.has(index)) return;
+          controller.abort(new HelperBudgetLimit(startedChildren.has(index)
+            ? `The shared ${reason.dimension} allowance was exhausted.`
+            : `This helper never started because the shared ${reason.dimension} allowance was exhausted.`));
+        });
+        return;
+      }
       cancellationKind ??= kind;
       if (!executionController.signal.aborted)
         executionController.abort(reason);
@@ -4360,17 +4382,13 @@ export class SubagentSupervisor {
       if (settlementTimer) return;
       // A child drains for up to the same grace before it hands over partial
       // work, so the seal waits a little longer and does not drop that work.
-      const sealMarginMs = Math.min(
-        1_000,
-        Math.max(50, Math.ceil(this.cancellationGraceMs / 4)),
-      );
       settlementTimer = setTimeout(
         () =>
           resolveSettlementSeal?.({
             kind: "sealed",
             state: cancellationKind ?? kind,
           }),
-        this.cancellationGraceMs + sealMarginMs,
+        drainMs,
       );
     };
     let treePauseDepth = 0;
@@ -4458,6 +4476,7 @@ export class SubagentSupervisor {
       let freshOrLegacyCapture: SubagentContextCapture | undefined;
       let prunedCapture: PrunedSubagentContextCapture | undefined;
       const resolvedTaskForks: Array<ResolvedTaskFork | undefined> = [];
+      let helperCaptures: Array<SubagentContextCapture | undefined> = [];
 
       if (request.context === "fork") {
         batchContextMode = "fork";
@@ -4661,6 +4680,27 @@ export class SubagentSupervisor {
         });
       }
       if (executionController.signal.aborted) await executionCancelled;
+      // A follow-up (`previousRunId`) seeds one task with that helper's saved
+      // conversation instead of fresh context. It carries evidence only: the
+      // child is admitted under fresh authority like any other task.
+      helperCaptures = await Promise.race([
+        Promise.all(request.tasks.map(async (task) => {
+          if (!task.previousRunId) return undefined;
+          if (!this.input.loadHelperContext || request.context === "fork") {
+            throw new Error("A helper follow-up requires its own saved conversation.");
+          }
+          const prior = await this.input.loadHelperContext(task.previousRunId, executionController.signal);
+          if (prior.capture.chatId !== this.input.chatId) throw new Error("Helper belongs to another chat.");
+          if (task.role !== prior.role) throw new Error("Use the same role when following up with a helper.");
+          task.previousRunId = prior.runId;
+          task.label = prior.label;
+          return prior.capture;
+        })),
+        executionCancelled,
+      ]);
+      if (executionController.signal.aborted) await executionCancelled;
+      const priorRuns = request.tasks.flatMap((task) => task.previousRunId ? [task.previousRunId] : []);
+      if (new Set(priorRuns).size !== priorRuns.length) throw new Error("A helper can take only one follow-up per batch.");
 
       if (this.input.prepareRun) {
         const batchConcurrentWriters = request.tasks.reduce((count, task) => {
@@ -4683,8 +4723,8 @@ export class SubagentSupervisor {
                 request,
                 task,
               ),
-              contextMode: batchContextMode,
-              contextRevision: batchContextRevision,
+              contextMode: helperCaptures[index]?.mode ?? batchContextMode,
+              contextRevision: helperCaptures[index]?.revisionHash ?? batchContextRevision,
               deadlineMs,
               signal: childSignals[index]!,
               batchConcurrentWriters,
@@ -4859,6 +4899,22 @@ export class SubagentSupervisor {
         const acceptanceAttestationRequired =
           shouldRunForegroundAcceptance &&
           (acceptancePolicy.mode === "attested" || acceptancePolicy.mode === "checked");
+        const tokenShare = tree ? Math.floor(tree.ledger.limits.maxTokens / request.tasks.length) : undefined;
+        if (tokenShare === 0) {
+          childControllers[index]!.abort(new HelperBudgetLimit("This helper never started because the shared token allowance was exhausted."));
+        }
+        let childTokens = 0;
+        const chargeTokens = (tokens: number) => {
+          childTokens += tokens;
+          try {
+            tree?.ledger.consumeUsage({ tokens, toolCalls: 0, outputChars: 0, turns: 0, networkOperations: 0 });
+            if (tokenShare !== undefined && childTokens >= tokenShare) {
+              childControllers[index]!.abort(new HelperBudgetLimit("This helper reached its token allowance."));
+            }
+          } catch (error) {
+            abortExecution("interrupted", error instanceof Error ? error : new Error("Subagent budget exhausted."));
+          }
+        };
         // Set when the child's own completed report arrived before any stop
         // other than user guidance reached it.
         let completedBeforeStop = false;
@@ -4895,6 +4951,7 @@ export class SubagentSupervisor {
                     ),
                   )
                 : deadlineMs;
+            startedChildren.add(index);
             result = await this.runChild({
               authority: {
                 generationId: this.input.generationId,
@@ -4991,13 +5048,17 @@ export class SubagentSupervisor {
                   ? (params, nestedSignal, forkContext) =>
                       this.executeNestedBatch({
                         params,
-                        signal: nestedSignal,
+                        signal: nestedSignal
+                          ? AbortSignal.any([childControllers[index]!.signal, nestedSignal])
+                          : childControllers[index]!.signal,
                         forkContext,
                         parentAuthority: preparedRun.authority!,
                         parentPrepared: preparedRun,
                         parentNode: tree.node,
                         lease: tree.lease,
                         ledger: tree.ledger,
+                        remainingBranchTokens: Math.max(0, (tokenShare ?? 0) - childTokens),
+                        chargeTokens,
                         deadlineMs: dispatchDeadlineMs,
                         abortTree: (reason) =>
                           abortExecution("interrupted", reason),
@@ -5017,15 +5078,17 @@ export class SubagentSupervisor {
                     },
                   };
                 }
+                const helperCapture = helperCaptures[index];
                 const capture =
-                  taskFork?.kind === "pruned"
+                  helperCapture ??
+                  (taskFork?.kind === "pruned"
                     ? taskFork.capture
                     : taskFork?.kind === "legacy"
                       ? taskFork.capture
-                      : freshOrLegacyCapture!;
+                      : freshOrLegacyCapture!);
                 return {
                   mode: capture.mode,
-                  revisionHash: batchContextRevision,
+                  revisionHash: helperCapture?.revisionHash ?? batchContextRevision,
                   messages: cloneSubagentContextMessages(
                     capture,
                     childModels[index]?.runtime ?? this.input.runtime,
@@ -5036,6 +5099,7 @@ export class SubagentSupervisor {
               ...(acceptanceAttestationRequired ? { acceptanceAttestationRequired: true } : {}),
               signal: childSignals[index],
               policy: {
+                maxTokens: tokenShare,
                 deadlineMs: dispatchDeadlineMs,
                 timeLimit: this.timeLimit,
                 cancellationGraceMs: this.cancellationGraceMs,
@@ -5202,23 +5266,8 @@ export class SubagentSupervisor {
                   }
                 },
                 usage: (message) => {
-                  try {
-                    tree?.ledger.consumeUsage({
-                      tokens: reportedTokens(message.usage)?.total ?? 0,
-                      toolCalls: 0,
-                      outputChars: 0,
-                      turns: 0,
-                      networkOperations: 0,
-                    });
-                  } catch (error) {
-                    this.treeBudgetExhausted = true;
-                    abortExecution(
-                      "interrupted",
-                      error instanceof Error
-                        ? error
-                        : new Error("Subagent tree budget exhausted."),
-                    );
-                  }
+                  const tokens = reportedTokens(message.usage)?.total ?? 0;
+                  chargeTokens(tokens);
                   this.input.projector?.usage(identity.runId, message);
                 },
                 watchdogStatus: (status) => {
@@ -5341,11 +5390,29 @@ export class SubagentSupervisor {
           });
         }
 
+        // Budget cancellation drains this helper only. A stuck provider must
+        // release its scheduler slot without sealing another helper's result.
+        const stop = childControllers[index]!.signal;
+        let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+        let onStop!: () => void;
+        const budgetSeal = new Promise<{ kind: "sealed"; state: "interrupted" }>((resolve) => {
+          onStop = () => {
+            if (stop.reason instanceof HelperBudgetLimit) {
+              budgetTimer = setTimeout(() => resolve({ kind: "sealed", state: "interrupted" }), drainMs);
+            }
+          };
+          if (stop.aborted) onStop();
+          else stop.addEventListener("abort", onStop, { once: true });
+        });
         const outcome = await Promise.race([
           childOperation,
           settlementSeal,
           detachedSentinel,
-        ]);
+          budgetSeal,
+        ]).finally(() => {
+          clearTimeout(budgetTimer);
+          stop.removeEventListener("abort", onStop);
+        });
         settledChildren.add(index);
         if (outcome.kind === "detached") {
           return {
@@ -5374,7 +5441,7 @@ export class SubagentSupervisor {
           outcome.kind === "sealed"
             ? outcome.state === "timed_out"
               ? safeTimedOutResult(task, this.timeLimit)
-              : safeInterruptedResult(task)
+              : interruptedResult(task, index)
             : // A child that finished before a timeout, budget or parent stop
               // reached it keeps its result: the work is done, not lost.
               completedBeforeStop
@@ -5600,14 +5667,14 @@ export class SubagentSupervisor {
         );
         const remainingTokens =
           Math.min(...authorities.map(({ budgets }) => budgets.maxTokens)) -
-          this.v2TokensUsed;
+          (renewed ? 0 : this.v2TokensUsed);
         const remainingToolCalls =
           Math.min(...authorities.map(({ budgets }) => budgets.maxToolCalls)) -
-          this.v2ToolCallsUsed;
+          (renewed ? 0 : this.v2ToolCallsUsed);
         const remainingOutputChars =
           Math.min(
             ...authorities.map(({ budgets }) => budgets.maxOutputChars),
-          ) - this.v2OutputCharsUsed;
+          ) - (renewed ? 0 : this.v2OutputCharsUsed);
         // Every admitted child contributes its own bounded turn ceiling. A
         // sibling with the default 24 must not silently clamp a 72-turn scout.
         const nextTurnAllowance = this.v2TurnAllowance +
@@ -5687,9 +5754,11 @@ export class SubagentSupervisor {
         } finally {
           const usage = ledger.snapshot();
           this.launches += usage.launched;
-          this.v2TokensUsed += usage.tokens;
-          this.v2ToolCallsUsed += usage.toolCalls;
-          this.v2OutputCharsUsed += usage.outputChars;
+          if (!renewed) {
+            this.v2TokensUsed += usage.tokens;
+            this.v2ToolCallsUsed += usage.toolCalls;
+            this.v2OutputCharsUsed += usage.outputChars;
+          }
           this.v2TurnsUsed += usage.turns;
           this.v2NetworkOperationsUsed += usage.networkOperations;
           treeScheduler = undefined;

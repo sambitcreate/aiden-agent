@@ -43,10 +43,22 @@ interface QueueRetention {
   unobserved(queue: ChatMessageQueue): void;
 }
 
+const MAX_QUEUE_SERIALIZED_LENGTH = 32 * 1024 * 1024;
+
+function serializedSize(message: QueuedChatMessage): number {
+  return JSON.stringify(message).length;
+}
+
 /** Unsent, document-local drafts. Never write attachment contents to browser storage. */
 export class ChatMessageQueue {
   private snapshot: QueueSnapshot = { messages: [], paused: false };
   private listeners = new Set<() => void>();
+  /**
+   * JSON length of each stored message, keyed by the stored object. Stored messages are
+   * treated as immutable: every change goes through add/update, which re-measures. Callers
+   * of getSnapshot/claim must not mutate the objects they receive.
+   */
+  private readonly sizes = new WeakMap<QueuedChatMessage, number>();
   private readonly retention: QueueRetention | undefined;
   constructor(retention?: QueueRetention) {
     this.retention = retention;
@@ -77,17 +89,34 @@ export class ChatMessageQueue {
     }
     const others = this.snapshot.messages.filter((item) => item.id !== message.id);
     if (others.length >= 20) throw new Error("The queue is full. Send or remove a message first.");
-    // Bound retained inline attachment data across this chat, including base64 overhead.
-    if (JSON.stringify([...others, message]).length > 32 * 1024 * 1024) {
+    // Bound retained inline attachment data across this chat, including base64 overhead:
+    // the length of JSON.stringify([...others, message]), from per-message sizes
+    // measured once, so base64 attachments already queued are not serialized again.
+    let serializedLength = 2 + others.length + serializedSize(message);
+    for (const item of others) serializedLength += this.storedSize(item);
+    if (serializedLength > MAX_QUEUE_SERIALIZED_LENGTH) {
       throw new Error("The queue is full. Send or remove attachments before adding more.");
     }
+  }
+  /** Serialized length of a stored (never mutated) message, measured on first use. */
+  private storedSize(message: QueuedChatMessage): number {
+    let size = this.sizes.get(message);
+    if (size === undefined) {
+      size = serializedSize(message);
+      this.sizes.set(message, size);
+    }
+    return size;
+  }
+  private store(message: QueuedChatMessage): QueuedChatMessage {
+    this.sizes.set(message, serializedSize(message));
+    return message;
   }
   add(message: QueuedChatMessage) {
     if (this.snapshot.messages.some((item) => item.id === message.id)) return;
     this.validate(message);
     this.publish({
       ...this.snapshot,
-      messages: [...this.snapshot.messages, structuredClone(message)],
+      messages: [...this.snapshot.messages, this.store(structuredClone(message))],
     });
   }
   edit(id: string): boolean {
@@ -111,7 +140,7 @@ export class ChatMessageQueue {
     }
     this.publish({
       ...this.snapshot,
-      messages: this.snapshot.messages.map((item) => (item.id === message.id ? edited : item)),
+      messages: this.snapshot.messages.map((item) => (item.id === message.id ? this.store(edited) : item)),
       editingId: undefined,
     });
   }

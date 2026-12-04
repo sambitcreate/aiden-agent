@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import * as fs from "node:fs/promises";
 import path from "node:path";
 import {
   isScopedApprovalToolName,
@@ -17,8 +18,9 @@ import {
  * A rule never covers more than what the user saw on the approval card: a
  * `run_command` rule matches only the identical (trimmed) command string and a
  * file rule matches only the identical normalized workspace-relative path for
- * the same tool. Rules are always bound to one workspace id, and "this chat"
- * rules are additionally bound to one chat id and live only in memory.
+ * the same tool. Rules are always bound to one workspace id and its verified
+ * folder incarnation, and "this chat" rules are additionally bound to one chat
+ * id and live only in memory.
  */
 
 export const TOOL_APPROVAL_RULES_FILE = "tool-approval-rules.json";
@@ -35,10 +37,23 @@ export const SCOPED_APPROVAL_OFFER: readonly ToolApprovalScope[] = ["once", "cha
 /** A Mac card under an approval mode: Allow once, or this part of the Mac in this workspace. */
 export const MAC_GRANT_OFFER: readonly ToolApprovalScope[] = ["once", "workspace"];
 
+export interface WorkspaceApprovalIdentity {
+  lexical: string;
+  canonical: string;
+  device: string;
+  inode: string;
+  birthtime: string;
+}
+
 export interface ToolApprovalRuleTarget {
   toolName: ScopedApprovalToolName;
   pattern: string;
   workspaceId: string;
+  workspaceIdentity: WorkspaceApprovalIdentity;
+}
+
+export interface ToolApprovalRuleRecord extends ToolApprovalRuleView {
+  workspaceIdentity: WorkspaceApprovalIdentity;
 }
 
 export interface BotGrantOperation {
@@ -60,8 +75,8 @@ export interface BotApprovalPublicationOptions {
 export const BOT_APPROVAL_RULES_PROFILE_MAX = 1_000;
 
 export interface ToolApprovalRulesDocument {
-  version: 1;
-  rules: ToolApprovalRuleView[];
+  version: 2;
+  rules: ToolApprovalRuleRecord[];
   botRules?: BotApprovalRuleView[];
   botGrantOperations?: BotGrantOperation[];
   /** Durable quarantine: never reset replay protection by dropping damaged receipts. */
@@ -70,7 +85,7 @@ export interface ToolApprovalRulesDocument {
 }
 
 export function emptyToolApprovalRulesDocument(): ToolApprovalRulesDocument {
-  return { version: 1, rules: [] };
+  return { version: 2, rules: [] };
 }
 
 function hasControlCharacter(value: string, allowWhitespace: boolean): boolean {
@@ -124,6 +139,103 @@ function validWorkspaceId(value: unknown): value is string {
   );
 }
 
+function normalizeWorkspaceIdentity(value: unknown): WorkspaceApprovalIdentity | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const item = value as Record<string, unknown>;
+  if (
+    [item.lexical, item.canonical].some(
+      (entry) =>
+        typeof entry !== "string" ||
+        !path.isAbsolute(entry) ||
+        entry.length > 4_096 ||
+        hasControlCharacter(entry, false),
+    )
+  ) {
+    return undefined;
+  }
+  if (
+    [item.device, item.inode, item.birthtime].some(
+      (entry) => typeof entry !== "string" || !/^\d{1,30}$/u.test(entry),
+    )
+  ) {
+    return undefined;
+  }
+  return {
+    lexical: item.lexical as string,
+    canonical: item.canonical as string,
+    device: item.device as string,
+    inode: item.inode as string,
+    birthtime: item.birthtime as string,
+  };
+}
+
+function identityKey(identity: WorkspaceApprovalIdentity): string {
+  return JSON.stringify([
+    identity.lexical,
+    identity.canonical,
+    identity.device,
+    identity.inode,
+    identity.birthtime,
+  ]);
+}
+
+export function sameWorkspaceApprovalIdentity(
+  left: WorkspaceApprovalIdentity,
+  right: WorkspaceApprovalIdentity,
+): boolean {
+  return identityKey(left) === identityKey(right);
+}
+
+/** Ordinary workspace records survive folder recreation, so consent needs its own incarnation. */
+export async function captureWorkspaceApprovalIdentity(
+  folder: string,
+): Promise<WorkspaceApprovalIdentity> {
+  const lexical = path.resolve(folder);
+  const canonical = await fs.realpath(lexical);
+  const stat = await fs.stat(canonical, { bigint: true });
+  if (!stat.isDirectory() || (await fs.realpath(lexical)) !== canonical) {
+    throw new Error("The approved workspace folder changed. Start a new response and review it again.");
+  }
+  return {
+    lexical,
+    canonical,
+    device: stat.dev.toString(),
+    inode: stat.ino.toString(),
+    birthtime: stat.birthtimeNs.toString(),
+  };
+}
+
+export async function assertWorkspaceApprovalIdentity(
+  expected: WorkspaceApprovalIdentity,
+  folder: string | undefined,
+): Promise<void> {
+  if (!folder || !sameWorkspaceApprovalIdentity(await captureWorkspaceApprovalIdentity(folder), expected)) {
+    throw new Error("The approved workspace folder changed. Start a new response and review it again.");
+  }
+}
+
+export async function assertToolApprovalWorkspace(
+  target: ToolApprovalRuleTarget,
+  folder: string | undefined,
+): Promise<void> {
+  await assertWorkspaceApprovalIdentity(target.workspaceIdentity, folder);
+}
+
+export async function bindToolApprovalRuleTarget(
+  toolName: string,
+  args: unknown,
+  workspaceId: string | undefined,
+  folder: string | undefined,
+): Promise<ToolApprovalRuleTarget | undefined> {
+  if (!folder) return undefined;
+  return toolApprovalRuleTarget(
+    toolName,
+    args,
+    workspaceId,
+    await captureWorkspaceApprovalIdentity(folder),
+  );
+}
+
 /**
  * The exact rule a scoped approval of this call would create, or undefined
  * when the call cannot be remembered safely (and so only "once" is offered).
@@ -132,8 +244,12 @@ export function toolApprovalRuleTarget(
   toolName: string,
   args: unknown,
   workspaceId: string | undefined,
+  workspaceIdentity?: WorkspaceApprovalIdentity,
 ): ToolApprovalRuleTarget | undefined {
-  if (!isScopedApprovalToolName(toolName) || !validWorkspaceId(workspaceId)) return undefined;
+  const identity = normalizeWorkspaceIdentity(workspaceIdentity);
+  if (!isScopedApprovalToolName(toolName) || !validWorkspaceId(workspaceId) || !identity) {
+    return undefined;
+  }
   const record =
     args !== null && typeof args === "object" && !Array.isArray(args)
       ? (args as Record<string, unknown>)
@@ -143,16 +259,23 @@ export function toolApprovalRuleTarget(
     toolName === "run_command"
       ? normalizeCommandPattern(record.command)
       : normalizePathPattern(record.path);
-  return pattern ? { toolName, pattern, workspaceId } : undefined;
+  return pattern ? { toolName, pattern, workspaceId, workspaceIdentity: identity } : undefined;
 }
 
 function targetKey(target: ToolApprovalRuleTarget): string {
-  return JSON.stringify([target.workspaceId, target.toolName, target.pattern]);
+  return JSON.stringify([
+    target.workspaceId,
+    identityKey(target.workspaceIdentity),
+    target.toolName,
+    target.pattern,
+  ]);
 }
 
-function normalizeRule(value: unknown): ToolApprovalRuleView | undefined {
+function normalizeRule(value: unknown): ToolApprovalRuleRecord | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
+  const workspaceIdentity = normalizeWorkspaceIdentity(record.workspaceIdentity);
+  if (!workspaceIdentity) return undefined;
   if (typeof record.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/u.test(record.id)) return undefined;
   if (!isScopedApprovalToolName(record.toolName) || !validWorkspaceId(record.workspaceId)) {
     return undefined;
@@ -175,6 +298,7 @@ function normalizeRule(value: unknown): ToolApprovalRuleView | undefined {
     toolName: record.toolName,
     pattern,
     workspaceId: record.workspaceId,
+    workspaceIdentity,
     ...(label ? { workspaceLabel: label } : {}),
     createdAt: new Date(record.createdAt).toISOString(),
   };
@@ -261,26 +385,36 @@ export function normalizeToolApprovalRulesDocument(value: unknown): ToolApproval
     value !== null && typeof value === "object" && !Array.isArray(value)
       ? (value as Record<string, unknown>)
       : undefined;
-  if (!record || record.version !== 1 || !Array.isArray(record.rules)) {
+  if (!record || (record.version !== 1 && record.version !== 2) || !Array.isArray(record.rules)) {
     const empty = emptyToolApprovalRulesDocument();
-    if (record && ("botRules" in record || "botGrantOperations" in record || "botGrantOperationsUnreadable" in record)) {
+    if (
+      record &&
+      ("botRules" in record ||
+        "botGrantOperations" in record ||
+        "botGrantOperationsUnreadable" in record ||
+        "botGrantOperationsEvidence" in record)
+    ) {
       empty.botGrantOperationsUnreadable = true;
       empty.botGrantOperationsEvidence = record;
     }
     return empty;
   }
   const seen = new Set<string>();
-  const rules: ToolApprovalRuleView[] = [];
-  for (const candidate of record.rules) {
-    const rule = normalizeRule(candidate);
-    if (!rule) continue;
-    const key = targetKey(rule);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    rules.push(rule);
-    if (rules.length >= MAX_PERSISTED_TOOL_APPROVAL_RULES) break;
+  const rules: ToolApprovalRuleRecord[] = [];
+  // Version 1 workspace rules were not bound to a folder incarnation and must
+  // be re-approved; preserve all Bot rules and grant receipts during migration.
+  if (record.version === 2) {
+    for (const candidate of record.rules) {
+      const rule = normalizeRule(candidate);
+      if (!rule) continue;
+      const key = targetKey(rule);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rules.push(rule);
+      if (rules.length >= MAX_PERSISTED_TOOL_APPROVAL_RULES) break;
+    }
   }
-  const document: ToolApprovalRulesDocument = { version: 1, rules };
+  const document: ToolApprovalRulesDocument = { version: 2, rules };
   if (record.botRules !== undefined) {
     document.botRules = [];
     const ids = new Set<string>();
@@ -357,7 +491,7 @@ function botConsentRevisionOf(document: ToolApprovalRulesDocument, botId: string
 
 /** Holds in-memory chat rules and the persisted "always" rules. */
 export class ToolApprovalRuleBook {
-  private readonly chatRules = new Map<string, Set<string>>();
+  private readonly chatRules = new Map<string, Map<string, string>>();
   private readonly listeners = new Set<() => void>();
   private readonly botListeners = new Set<(botId: string) => void>();
   private readonly forgottenBots = new Set<string>();
@@ -374,7 +508,9 @@ export class ToolApprovalRuleBook {
     chatId: string,
     target: ToolApprovalRuleTarget,
   ): Promise<ToolApprovalRuleMatch | undefined> {
-    const key = targetKey(target);
+    const identity = normalizeWorkspaceIdentity(target.workspaceIdentity);
+    if (!identity) return undefined;
+    const key = targetKey({ ...target, workspaceIdentity: identity });
     if (this.chatRules.get(chatId)?.has(key)) return "chat";
     const document = await this.store.load();
     return document.rules.some((rule) => targetKey(rule) === key) ? "always" : undefined;
@@ -387,21 +523,26 @@ export class ToolApprovalRuleBook {
     target: ToolApprovalRuleTarget,
     workspaceLabel?: string,
   ): Promise<void> {
+    const identity = normalizeWorkspaceIdentity(target.workspaceIdentity);
+    if (!identity) {
+      throw new Error("A remembered workspace approval requires a verified folder incarnation.");
+    }
+    const normalizedTarget: ToolApprovalRuleTarget = { ...target, workspaceIdentity: identity };
+    const key = targetKey(normalizedTarget);
     if (scope === "chat") {
       let rules = this.chatRules.get(chatId);
       if (!rules) {
-        rules = new Set();
+        rules = new Map();
         this.chatRules.set(chatId, rules);
       }
-      if (rules.size >= MAX_CHAT_TOOL_APPROVAL_RULES && !rules.has(targetKey(target))) {
+      if (rules.size >= MAX_CHAT_TOOL_APPROVAL_RULES && !rules.has(key)) {
         // Keep the newest rules: drop the oldest insertion.
-        const oldest = rules.values().next().value;
+        const oldest = rules.keys().next().value;
         if (oldest !== undefined) rules.delete(oldest);
       }
-      rules.add(targetKey(target));
+      rules.set(key, normalizedTarget.workspaceId);
       return;
     }
-    const key = targetKey(target);
     const label = workspaceLabel?.trim().slice(0, MAX_WORKSPACE_LABEL_CHARS);
     const changed = await this.store.update(async (draft) => {
       await this.preserveBotReceiptHealth(draft);
@@ -413,9 +554,10 @@ export class ToolApprovalRuleBook {
       }
       draft.rules.push({
         id: this.newId(),
-        toolName: target.toolName,
-        pattern: target.pattern,
-        workspaceId: target.workspaceId,
+        toolName: normalizedTarget.toolName,
+        pattern: normalizedTarget.pattern,
+        workspaceId: normalizedTarget.workspaceId,
+        workspaceIdentity: structuredClone(identity),
         ...(label ? { workspaceLabel: label } : {}),
         createdAt: this.now().toISOString(),
       });
@@ -425,10 +567,19 @@ export class ToolApprovalRuleBook {
     if (changed) this.notify();
   }
 
-  /** Persisted "always" rules, newest first. */
+  /** Persisted "always" rules, newest first. Private folder identities stay host-only. */
   async list(): Promise<ToolApprovalRuleView[]> {
     const document = await this.store.load();
-    return document.rules.map((rule) => ({ ...rule })).reverse();
+    return document.rules
+      .map((rule) => ({
+        id: rule.id,
+        toolName: rule.toolName,
+        pattern: rule.pattern,
+        workspaceId: rule.workspaceId,
+        ...(rule.workspaceLabel ? { workspaceLabel: rule.workspaceLabel } : {}),
+        createdAt: rule.createdAt,
+      }))
+      .reverse();
   }
 
   async revoke(ruleId: string): Promise<boolean> {
@@ -449,6 +600,28 @@ export class ToolApprovalRuleBook {
       const count = draft.rules.length;
       draft.rules = [];
       return count;
+    });
+    if (removed > 0) this.notify();
+    return removed;
+  }
+
+  /**
+   * Forget every remembered "this chat" and persisted "always" rule bound to
+   * one workspace (for example when a missing folder is replaced or the
+   * workspace is removed). Preserves other workspaces and all Bot rules.
+   */
+  async forgetWorkspace(workspaceId: string): Promise<number> {
+    for (const [chatId, rules] of this.chatRules) {
+      for (const [key, ruleWorkspaceId] of rules) {
+        if (ruleWorkspaceId === workspaceId) rules.delete(key);
+      }
+      if (rules.size === 0) this.chatRules.delete(chatId);
+    }
+    const removed = await this.store.update(async (draft) => {
+      await this.preserveBotReceiptHealth(draft);
+      const before = draft.rules.length;
+      draft.rules = draft.rules.filter((rule) => rule.workspaceId !== workspaceId);
+      return before - draft.rules.length;
     });
     if (removed > 0) this.notify();
     return removed;

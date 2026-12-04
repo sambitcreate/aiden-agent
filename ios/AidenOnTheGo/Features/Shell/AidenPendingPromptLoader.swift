@@ -13,12 +13,27 @@ struct AidenPendingPromptSource {
     /// The machine took an answer on `id` (or someone else's came first):
     /// the row's machine is read again so the row moves on.
     var answered: @MainActor (AidenHostObjectID) -> Void = { _ in }
+    /// How an answer settled, for the row's Live Activity: the same update a
+    /// notification action's answer makes.
+    var settled: @MainActor (AidenHostObjectID, AidenPendingPromptSettlement) async -> Void = { _, _ in }
+}
+
+/// What an answer from a prompt card did, as the Live Activity needs it.
+enum AidenPendingPromptSettlement: Equatable, Sendable {
+    /// `decision` is this phone's answer when the machine took it, or the
+    /// winner's when someone answered first (nil when it doesn't say).
+    case approval(approvalID: String, decision: AgentRunApprovalAnswer?)
+    /// `landed` is false when someone else answered first.
+    case question(landed: Bool)
 }
 
 extension AidenPendingPromptSource {
     /// Each row over the machine the Inbox store reads it from. A row whose
     /// machine is gone, or a pairing that changed, reads nothing.
-    static func live(_ store: AidenUnifiedInboxStore) -> Self {
+    static func live(
+        _ store: AidenUnifiedInboxStore,
+        liveActivities: AidenRemoteLiveActivityManager = .shared
+    ) -> Self {
         @MainActor func client(_ id: AidenHostObjectID) throws -> AidenRemoteClient {
             guard let connection = store.promptHost(for: id) else { throw AidenRemoteClientError.installationChanged }
             return try connection.homeClient(for: connection.homeContext())
@@ -45,7 +60,19 @@ extension AidenPendingPromptSource {
                     idempotencyKey: key
                 )
             },
-            answered: { id in store.refreshMachine(of: id) }
+            answered: { id in store.refreshMachine(of: id) },
+            settled: { id, settlement in
+                switch settlement {
+                case let .approval(approvalID, decision):
+                    await liveActivities.approvalAnswered(approvalID: approvalID, decision: decision)
+                case let .question(landed):
+                    await liveActivities.questionAnswered(
+                        instanceID: id.instanceId,
+                        chatID: id.objectId,
+                        landed: landed
+                    )
+                }
+            }
         )
     }
 }
@@ -347,7 +374,11 @@ final class AidenPendingPromptLoader {
     func answer(_ id: AidenHostObjectID, choice: AidenPendingPromptChoice) {
         guard answers[id] == nil, case .loaded(.approval(let prompt)) = entries[id],
               prompt.choices.contains(choice) || prompt.moreChoices.contains(choice) else { return }
-        send(id, prompt: .approval(prompt), line: choice.answered) { [source] in
+        let taken = AidenPendingPromptSettlement.approval(
+            approvalID: prompt.approvalId,
+            decision: choice.decision == .allow ? .allow : .deny
+        )
+        send(id, prompt: .approval(prompt), line: choice.answered, taken: taken) { [source] in
             try await source.respondToApproval(id, prompt, choice)
         }
     }
@@ -357,7 +388,12 @@ final class AidenPendingPromptLoader {
         guard answers[id] == nil, case .loaded(.question(let prompt)) = entries[id],
               prompt.replies.contains(reply) else { return }
         let key = UUID()
-        send(id, prompt: .question(prompt), line: String(localized: "Answered: \(reply.text)")) { [source] in
+        send(
+            id,
+            prompt: .question(prompt),
+            line: String(localized: "Answered: \(reply.text)"),
+            taken: .question(landed: true)
+        ) { [source] in
             try await source.respondToQuestion(id, prompt, reply, key)
         }
     }
@@ -366,6 +402,7 @@ final class AidenPendingPromptLoader {
         _ id: AidenHostObjectID,
         prompt: AidenPendingPrompt,
         line: String,
+        taken: AidenPendingPromptSettlement,
         request: @escaping @MainActor () async throws -> Void
     ) {
         // An answer retires any read in flight: its result would be older.
@@ -394,11 +431,13 @@ final class AidenPendingPromptLoader {
             case .success:
                 self.entries[id] = .answered(line)
                 self.source.answered(id)
+                await self.source.settled(id, taken)
             case .failure(let error):
                 if let loser = AidenForeignRunResolution.loser(from: error) {
                     // Someone answered first: the card says so, and stays answered.
                     self.entries[id] = .answered(loser.notice)
                     self.source.answered(id)
+                    await self.source.settled(id, Self.settlement(lost: loser, prompt: prompt))
                     return
                 }
                 self.entries[id] = .loaded(prompt)
@@ -411,6 +450,24 @@ final class AidenPendingPromptLoader {
             }
         }
         startWaitingReads()
+    }
+
+    /// The Live Activity update for an answer someone else's beat.
+    private static func settlement(
+        lost loser: AidenForeignRunResolution,
+        prompt: AidenPendingPrompt
+    ) -> AidenPendingPromptSettlement {
+        switch prompt {
+        case .approval(let approval):
+            let winner: AgentRunApprovalAnswer? = switch loser.prompt {
+            case .approval(.allow?): .allow
+            case .approval(.deny?): .deny
+            case .approval(nil), .question: nil
+            }
+            return .approval(approvalID: approval.approvalId, decision: winner)
+        case .question:
+            return .question(landed: false)
+        }
     }
 
     /// The row changed while its answer was out: read it now.

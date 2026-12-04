@@ -841,6 +841,27 @@ test("Use its own chat and deleting the chat drop the binding, and nothing else"
   assert.equal((await store.get(other.id))?.originChatId, "chat-2");
 });
 
+test("a chat moved to another workspace lets go of the tasks that post into it and the task whose own chat it was", async () => {
+  const store = testStore();
+  const posting = await store.save(chatTaskInput({ originChatId: "chat-1" }));
+  const own = await store.save(chatTaskInput({ name: "Own" }));
+  const ownChatId = await store.ensureChatId(own.id, async (id) => ({ id }));
+  const other = await store.save(chatTaskInput({ name: "Other", originChatId: "chat-2" }));
+  const otherOwnChatId = await store.ensureChatId(other.id, async (id) => ({ id }));
+
+  assert.deepEqual(await store.releaseMovedChat("chat-1"), [posting.id]);
+  assert.deepEqual(await store.releaseMovedChat(ownChatId), [own.id]);
+
+  assert.equal((await store.get(posting.id))?.originChatId, undefined);
+  // The task's next run makes its own chat again, in the task's workspace.
+  assert.equal((await store.get(own.id))?.chatId, undefined);
+  assert.notEqual(await store.ensureChatId(own.id, async (id) => ({ id })), ownChatId);
+  // Nothing else changes.
+  assert.equal((await store.get(other.id))?.originChatId, "chat-2");
+  assert.equal((await store.get(other.id))?.chatId, otherOwnChatId);
+  assert.equal((await store.get(own.id))?.prompt, own.prompt);
+});
+
 test("a task that runs when something changes has no cron, survives a reload and turns on without needing attention", async () => {
   const tasks = new MemoryPersistence<unknown[]>([]);
   const runs = new MemoryPersistence<unknown[]>([]);

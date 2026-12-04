@@ -465,7 +465,7 @@ async function semanticReplay(
     pendingReferencesRetained: retained,
     tokensBefore: primaryResults.reduce((total, result) => total + result.tokensBefore, 0),
     tokensAfter: primaryResults.reduce((total, result) => total + result.estimatedTokensAfter, 0),
-    durationMs: performance.now() - started,
+    durationMs: observedReplayDurationMs(started),
     costMicros: usage.cost * 1_000_000,
     cacheReadTokens: usage.cacheRead,
     cacheWriteTokens: usage.cacheWrite,
@@ -475,6 +475,20 @@ async function semanticReplay(
       Math.max(0, primaryResultCount - primaryChecks.length),
     migrationFailures: 0,
   };
+}
+
+/**
+ * Positive 1-microsecond floor for completed replay cases so sub-millisecond
+ * synchronous replays or virtualized coarse/skewed CLOCK_MONOTONIC ticks never
+ * emit <= 0 while validateMeasurement still rejects unexecuted zero inputs.
+ */
+const MINIMUM_OBSERVED_REPLAY_DURATION_MS = 0.001;
+
+function observedReplayDurationMs(startedAt: number): number {
+  const elapsedMs = performance.now() - startedAt;
+  return Number.isFinite(elapsedMs) && elapsedMs >= MINIMUM_OBSERVED_REPLAY_DURATION_MS
+    ? elapsedMs
+    : MINIMUM_OBSERVED_REPLAY_DURATION_MS;
 }
 
 /** The share of a request's prompt tokens read from the provider's cache. */
@@ -573,7 +587,7 @@ export async function runPiUpgradeReplayCases(replayOptions: PiUpgradeReplayOpti
       pendingReferencesRetained: retained,
       tokensBefore: result.estimatedTokensBefore,
       tokensAfter: result.estimatedTokensAfter,
-      durationMs: performance.now() - started,
+      durationMs: observedReplayDurationMs(started),
       costMicros: 0,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,

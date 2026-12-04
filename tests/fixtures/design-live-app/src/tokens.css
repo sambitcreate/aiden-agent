@@ -1,0 +1,45 @@
+/* The /tokens route's design system (design mode v2 Phase 5a, S267): CSS
+   variables on :root, a dark look on .dark, one value off the spacing scale
+   (13px) and one off the type scale (17px). Loaded only with /tokens. */
+:root {
+  --color-primary: #1b1c1e;
+  --spacing-md: 16px;
+  --radius-md: 8px;
+}
+
+.dark {
+  --color-primary: #f5f5f5;
+}
+
+#tokens-root {
+  color: var(--color-primary);
+  font-size: 16px;
+  line-height: 24px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+#tokens-root .card {
+  padding: 16px;
+  border-radius: 8px;
+  color: var(--color-primary);
+}
+
+#tokens-root .odd {
+  padding: 13px;
+}
+
+#tokens-root h1 {
+  margin: 0;
+  font-size: 17px;
+  line-height: 24px;
+}
+
+/* 4b's footer renders on every route: on-scale values here. */
+#site-footer {
+  padding: 16px;
+  font-size: 16px;
+  line-height: 24px;
+}

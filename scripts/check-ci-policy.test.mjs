@@ -42,6 +42,12 @@ const CI_CHECKED_TSCONFIGS = [
   "packages/cli/tsconfig.json",
 ];
 const TRACKED_TYPESCRIPT_PATH = /\.(?:tsx?|[cm]ts)$/u;
+const STANDALONE_FIXTURE_AND_TEMPLATE_TS_PREFIXES = [
+  // Bundled Vite + React design-app starter copied into user workspaces (uses its own JSX runtime and Vite env).
+  "resources/design-app-template/",
+  // Standalone Vite / Next.js / route-discovery fixture apps used by tests (import fixture-local or board-shimmed packages).
+  "tests/fixtures/",
+];
 
 function collectCoveredTypeScriptFiles(rootDir, configPaths = CI_CHECKED_TSCONFIGS) {
   const covered = new Set();
@@ -77,6 +83,10 @@ function assertAllTrackedTypeScriptFilesCovered(rootDir, trackedPaths, configPat
   const covered = collectCoveredTypeScriptFiles(rootDir, configPaths);
   const uncovered = trackedPaths
     .filter((filePath) => TRACKED_TYPESCRIPT_PATH.test(filePath))
+    .filter(
+      (filePath) =>
+        !STANDALONE_FIXTURE_AND_TEMPLATE_TS_PREFIXES.some((prefix) => filePath.startsWith(prefix)),
+    )
     .filter((filePath) => !covered.has(filePath));
   assert.deepEqual(
     uncovered,
@@ -681,7 +691,7 @@ test("Fedora installs the baseline-verified RPM instead of rebuilding native mod
   );
   assert.match(
     linuxJob,
-    /name: linux-rpm-x64-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/u,
+    /name: linux-rpm-x64-\$\{\{ github\.run_id \}\}$/mu,
   );
   const uploadStep = linuxJob.match(
     /- name: Upload baseline-verified RPM for Fedora acceptance\n[\s\S]*?(?=\n {6}- name:|$)/u,
@@ -689,11 +699,14 @@ test("Fedora installs the baseline-verified RPM instead of rebuilding native mod
   assert.ok(uploadStep, "Baseline RPM upload step is missing");
   assert.match(uploadStep, /if: \$\{\{ needs\.changes\.outputs\.linux == 'true' && matrix\.arch == 'x64' \}\}/u);
   assert.match(uploadStep, /actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/u);
+  // Re-running only linux-rpm keeps the earlier linux attempt's RPM; a linux
+  // re-run replaces it under the same run-scoped name.
+  assert.match(uploadStep, /^ {10}overwrite: true$/mu);
   assert.match(rpmJob, /^ {4}needs: \[changes, linux\]$/mu);
   assert.match(rpmJob, /actions\/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e/u);
   assert.match(
     rpmJob,
-    /name: linux-rpm-x64-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/u,
+    /name: linux-rpm-x64-\$\{\{ github\.run_id \}\}$/mu,
   );
   assert.match(rpmJob, /sha256sum --check rpm\.sha256/u);
   assert.match(rpmJob, /test "\$\{#rpm_files\[@\]\}" -eq 1/u);
@@ -1065,6 +1078,13 @@ test("server-bundle workflow runs CLI tests on a keyless bundle before building 
 const PINNED_UPLOAD_ARTIFACT = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
 const PINNED_DOWNLOAD_ARTIFACT = "actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e";
 
+// Single-producer handoffs a separately re-runnable consumer downloads by a
+// fixed name. They are run-scoped and overwrite, so a consumer-only re-run
+// still finds the producer's artifact and a producer re-run replaces it.
+const RUN_SCOPED_HANDOFF_UPLOADS = new Map([
+  ["ci.yml:linux:Upload baseline-verified RPM for Fedora acceptance", "linux-rpm-x64-${{ github.run_id }}"],
+]);
+
 function assertAttemptScopedUploads(workflowName, raw) {
   const doc = parse(raw);
   let uploadCount = 0;
@@ -1075,6 +1095,11 @@ function assertAttemptScopedUploads(workflowName, raw) {
       uploadCount += 1;
       const context = `${workflowName}:${jobName}:${step.name ?? stepIndex}`;
       assert.equal(step.uses, PINNED_UPLOAD_ARTIFACT, `${context}: upload-artifact must stay SHA-pinned`);
+      if (RUN_SCOPED_HANDOFF_UPLOADS.has(context)) {
+        assert.equal(step.with?.name, RUN_SCOPED_HANDOFF_UPLOADS.get(context), `${context}: run-scoped handoff name`);
+        assert.equal(step.with?.overwrite, true, `${context}: run-scoped handoff must overwrite on producer re-runs`);
+        continue;
+      }
       assert.notEqual(step.with?.overwrite, true, `${context}: uploads must use immutable attempt-scoped names instead of overwrite`);
       const artifactName = step.with?.name;
       assert.equal(typeof artifactName, "string", `${context}: upload step must specify with.name`);
@@ -2137,8 +2162,8 @@ test("CI supersedes older PR and main runs, keeps dispatches independent, and ke
   assert.ok(staticSteps.some((step) => step.run === "npm run lint"));
   assert.match(packageJson.scripts["type-check"], /\btsc --noEmit\b/u);
   assert.match(packageJson.scripts["type-check"], /\bnpm run type-check:scripts\b/u);
-  assert.equal(packageJson.scripts["type-check:scripts"], "tsc --noEmit --project scripts/tsconfig.json");
-  assert.equal(packageJson.scripts["type-check:e2e"], "tsc --noEmit --project tests/e2e/tsconfig.json");
+  assert.match(packageJson.scripts["type-check:scripts"], /\btsc --noEmit --project scripts\/tsconfig\.json$/u);
+  assert.match(packageJson.scripts["type-check:e2e"], /\btsc --noEmit --project tests\/e2e\/tsconfig\.json$/u);
   assert.match(packageJson.scripts["test:cli"], /\bnpm --prefix packages\/cli run type-check\b/u);
   const bundleSteps = serverBundleWorkflow.jobs.bundle.steps;
   const bundleInstallIndex = bundleSteps.findIndex((step) => step.run?.includes("npm ci --prefix packages/cli"));
@@ -2151,6 +2176,62 @@ test("CI supersedes older PR and main runs, keeps dispatches independent, and ke
   for (const [name, job] of Object.entries(workflow.jobs)) assert.ok(job["timeout-minutes"] > 0, name);
   assert.equal(workflow.jobs.timings["continue-on-error"], true);
   assert.equal(workflow.jobs.timings.permissions.actions, "read");
+});
+
+test("verify:static, type-check heap limits, and contributor docs stay in parity with ci.yml static and policy gates", async () => {
+  const workflow = parse(await readFile(workflowUrl, "utf8"));
+  const releaseWorkflow = parse(await readFile(releaseWorkflowUrl, "utf8"));
+  const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  const { scripts, dependencies = {}, devDependencies = {} } = manifest;
+
+  const extractNpmRunScripts = (job) =>
+    job.steps
+      .flatMap((step) => [...String(step.run ?? "").matchAll(/npm run ([\w:-]+)/gu)].map((match) => match[1]))
+      .filter((name) => name !== "ci");
+
+  const ciStaticAndPolicyGates = [
+    ...extractNpmRunScripts(workflow.jobs.policy),
+    ...extractNpmRunScripts(workflow.jobs.static),
+  ];
+  assert.deepEqual(ciStaticAndPolicyGates, [
+    "test:ci-policy",
+    "type-check",
+    "type-check:e2e",
+    "lint",
+    "check:aiden-rules",
+  ]);
+
+  const { STATIC_VERIFICATION_GATES } = await import("./run-verify-static.mjs");
+  assert.equal(scripts["verify:static"], "node scripts/run-verify-static.mjs");
+  assert.deepEqual(STATIC_VERIFICATION_GATES, ciStaticAndPolicyGates);
+  assert.equal(scripts.prepare, "node scripts/install-git-hooks.mjs");
+  for (const forbiddenPkg of ["husky", "lefthook", "simple-git-hooks", "lint-staged"]) {
+    assert.equal(forbiddenPkg in dependencies, false, `${forbiddenPkg} must not be in dependencies`);
+    assert.equal(forbiddenPkg in devDependencies, false, `${forbiddenPkg} must not be in devDependencies`);
+  }
+
+  assert.match(scripts["type-check"] ?? "", /--max-old-space-size=6144/u, "type-check must set 6144 MB heap limit");
+  for (const scriptName of ["type-check:scripts", "type-check:e2e"]) {
+    assert.match(scripts[scriptName] ?? "", /--max-old-space-size=4096/u, `${scriptName} must set 4096 MB heap limit`);
+  }
+
+  const releaseTypeCheckStep = releaseWorkflow.jobs.release.steps.find((step) => step.name === "Verify TypeScript");
+  assert.ok(releaseTypeCheckStep, "release.yml must include Verify TypeScript step");
+  assert.equal(releaseTypeCheckStep.run, "npm run type-check");
+  assert.equal(releaseTypeCheckStep.env?.NODE_OPTIONS, undefined);
+
+  for (const docPath of ["../AGENTS.md", "../CONTRIBUTING.md", "../docs/development.md"]) {
+    const content = await readFile(new URL(docPath, import.meta.url), "utf8");
+    assert.match(content, /\bverify:static\b/u, `${docPath} must document verify:static`);
+    assert.match(content, /\.githooks\b/u, `${docPath} must document .githooks`);
+    for (const gate of ciStaticAndPolicyGates) {
+      assert.ok(content.includes(gate), `${docPath} must document ${gate}`);
+    }
+  }
+
+  const hooksDoc = await readFile(new URL("../docs/hooks.md", import.meta.url), "utf8");
+  assert.match(hooksDoc, /\.githooks\b/u, "docs/hooks.md must clarify repository .githooks");
+  assert.match(hooksDoc, /\bverify:static\b/u, "docs/hooks.md must reference verify:static");
 });
 
 test("every git-tracked TypeScript file belongs to a CI-checked tsconfig.json project", () => {

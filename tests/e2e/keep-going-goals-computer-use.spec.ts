@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, finishLmStudioOnboarding, test } from "./fixtures";
+import { E2E_WORKSPACE_ID, expect, finishLmStudioOnboarding, test } from "./fixtures";
 
 // Computer Use in a keep-going round on screen. It drives real macOS apps
 // through cua-driver, so it needs a Mac whose Accessibility and Screen
@@ -26,6 +26,9 @@ test("a round on screen can use Computer Use after the person allows it in the c
   const { lmStudio, page } = aiden;
   await finishLmStudioOnboarding(page);
   await invoke(page, "computerUse:setEnabled", true);
+  // The seeded workspace is a legacy Full one (Never ask), which needs no
+  // Computer Use card; give it its own Ask mode so the card shows.
+  await invoke(page, "workspaces:update", E2E_WORKSPACE_ID, { permission: "ask", approvalMode: "ask" });
   lmStudio.answerToolFreeCompletions!(REVIEW_PROMPT, '{"verdict": "continue", "reason": "Finder has not been checked yet."}', { times: 1 });
   lmStudio.answerToolFreeCompletions!(REVIEW_PROMPT, '{"verdict": "done", "reason": "Finder is listed."}');
   const round = lmStudio.enqueueToolScenario!({

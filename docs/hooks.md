@@ -4,6 +4,8 @@ A hook is a shell command Aiden runs at a fixed point in a chat: before or after
 
 The format is Claude Code's, so most Claude Code command hooks work unchanged. Aiden runs only what you approve.
 
+> **Repository Git hooks vs. Aiden chat hooks:** This document covers in-app Aiden chat and workspace hooks (`.aiden/hooks.json` and Settings → Hooks). Contributor Git commit and push hooks for developing this repository (`pre-commit` and `pre-push`) live in `.githooks/`, are enabled automatically via `core.hooksPath` on `npm install`, and run staged checks plus `npm run verify:static` (`test:ci-policy`, `type-check`, `type-check:e2e`, `lint`, and `check:aiden-rules`); see [Development and architecture](development.md#verify-changes).
+
 ## Where hooks live
 
 | Where | What it holds | Who edits it |
@@ -230,7 +232,7 @@ A proposal shows on the host as a card with the command, or a before-and-after o
 
 ## Files agents can't write
 
-File tools in chats, Bots, subagents and agent harnesses refuse writes to `.aiden/hooks.json`, `.aiden/hooks/`, `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks/`, `.claude/plugins/`, `.codex/config.toml`, `.codex/hooks.json`, `.codex/hooks/`, `.git/config`, `.git/hooks/` and Aiden's `<userData>/hooks/` store, at any depth, through symlinks and regardless of case. They can still read them, and `.claude/skills`, `.claude/agents`, `.claude/commands` and `CLAUDE.md` stay writable.
+File tools in chats, Bots, subagents and agent harnesses refuse writes to `.aiden/hooks.json`, `.aiden/hooks/`, `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks/`, `.claude/plugins/`, `.codex/config.toml`, `.codex/hooks.json`, `.codex/hooks/`, `.aiden/scripts/` (scheduled script watches run those files unattended), anything named `.git` or inside it (including a worktree's or submodule's `gitdir:` pointer file, `config.worktree` and `modules/*/config`), Aiden's `<userData>/hooks/` store and the global `<AIDEN_CONFIG_DIR>/scripts/` folder, at any depth, through symlinks and regardless of case. They can still read them, and `.claude/skills`, `.claude/agents`, `.claude/commands` and `CLAUDE.md` stay writable.
 
 This protects file tools only. `run_command` isn't blocked: a workspace hook whose file or script changes stops running until you approve it again, and a blocking hook keeps its tools blocked, but a shell command runs as you and can write anything you can. That includes `<userData>/hooks/hooks.json` and `hooks-trust.json`, whose digests are not secret, so a shell command could add an approved hook. Aiden doesn't sandbox `run_command`: in a chat, Ask first shows you a card for the command, and Full access runs it with no card, so nothing would show you the new hook being added. Hooks limit what an agent does through Aiden's tools; they don't contain a shell you've let it run. Read `run_command` cards with that in mind, and keep Full access for work you'd trust to edit your settings.
 

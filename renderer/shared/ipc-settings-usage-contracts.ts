@@ -11,7 +11,8 @@ import type { ApprovalMode } from "./approval-mode.js";
 import type { CodexThinkingLevel } from "./codex-thinking.js";
 import type { CompactionEngine, CompactionModelOverrides } from "./compaction.js";
 import type { DictationDictionaryEntry } from "./dictation-dictionary.js";
-import type { DictationActivationMode } from "./dictation-preferences.js";
+import type { DictationActivationMode, DictationLinuxPasteMethod } from "./dictation-preferences.js";
+import type { DictationHistoryAudioPolicy, DictationHistoryRetention } from "./dictation-history.js";
 import type { GenerationThinkingLevel } from "./generation-thinking.js";
 import type { GoogleThinkingLevel } from "./google-thinking.js";
 import type { ScheduledTaskMode, ScheduledTaskPermission } from "./ipc-chat-schedule-contracts.js";
@@ -312,8 +313,12 @@ export interface AppSettings extends AidenLiveSettingsFields {
   dictationHoldToTalk?: boolean;
   /** Refines a release-capable shortcut: `hold` (push-to-talk) or `hybrid` (tap toggles, hold talks). */
   dictationActivationMode?: DictationActivationMode;
+  /** Linux only: how a finished dictation reaches the focused app (default `auto`, Ctrl+V). */
+  dictationLinuxPasteMethod?: DictationLinuxPasteMethod;
   /** Vocabulary and replacement rules applied to finished dictation transcripts. */
   dictationDictionary?: DictationDictionaryEntry[];
+  /** Words and phrases recognition is biased toward (transcribe.cpp models and cloud voice). */
+  dictationVocabulary?: string[];
   /** Minutes an idle on-device voice model stays loaded; 0 keeps it loaded. */
   localVoiceIdleUnloadMinutes?: number;
   /** End dictation shortly after silence. */
@@ -322,6 +327,10 @@ export interface AppSettings extends AidenLiveSettingsFields {
   dictationCleanup?: boolean;
   /** Play start/stop/done cues from the dictation pill. */
   dictationSounds?: boolean;
+  /** How long dictations stay in History on this device (default `7d`); `off` keeps none. */
+  dictationHistoryRetention?: DictationHistoryRetention;
+  /** Which recordings History keeps beside the text (default `failed`). */
+  dictationHistoryAudio?: DictationHistoryAudioPolicy;
   /** Versioned command overrides. Legacy global fields remain migration fallbacks. */
   keybindings?: KeybindingOverridesV1;
   /** Background chat-title generation policy. Defaults to automatic. */

@@ -19,6 +19,7 @@ import {
 } from "../generation-runtime.js";
 import type { ResolvedModelRuntime } from "../model-runtime-core.js";
 import type { SubagentRuntimeTransform } from "./subagent-runtime-authority.js";
+import { reportedTokens } from "../usage-accounting.js";
 import { piRuntimePrivateFailure } from "../pi-runtime-failure.js";
 import type { WorkspacePermission } from "../types.js";
 import {
@@ -80,7 +81,6 @@ import {
   type SubagentRunUsageSummaryV2,
   type SubagentWatchdogStatus,
 } from "../../../renderer/shared/subagent-runs.js";
-import { reportedTokens } from "../usage-accounting.js";
 import {
   SubagentModelVerificationError,
   verifySubagentResponseModel,
@@ -120,6 +120,8 @@ export interface SubagentChildRunnerPolicy {
   timeLimit?: SubagentTimeLimit;
   cancellationGraceMs?: number;
   maxTurns?: number;
+  /** Cumulative share of the remaining parent budget, including the last report. */
+  maxTokens?: number;
   maxToolCalls?: number;
   maxEvents?: number;
   maxOutputChars?: number;
@@ -420,6 +422,8 @@ export function subagentPartialWorkNotes(
   if (ranCommands) notes.push(RAN_COMMANDS_NOTE);
   return notes;
 }
+
+const TOKEN_REPORT_WARNING = "The helper reserved its remaining token allowance for this report.";
 
 function timedOutResult(request: SubagentTaskRequest, timeLimit: SubagentTimeLimit): SubagentTaskResult {
   return {
@@ -765,6 +769,8 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       input.request.acceptance?.mode !== "none" &&
       input.request.acceptance?.mode !== "attested" &&
       workspaceWriteToolNames.size > 0;
+    const pendingReads = new Map<string, string>();
+    const inspectedFiles = new Set<string>();
     let untrackedChangedFiles = 0;
     let ranCommands = false;
     let committedMutatingToolCalls = 0;
@@ -988,6 +994,8 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
           : {}),
       };
     };
+    let usedTokens = 0;
+    let lastRequestTokens = 0;
     if (input.executeNested) {
       const authority = input.v2Authority;
       if (
@@ -1141,6 +1149,11 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
           child!.cancel(new Error("Subagent child deadline exceeded."));
           throw new Error("Subagent child deadline exceeded.");
         }
+        if (input.policy?.maxTokens !== undefined && usedTokens >= input.policy.maxTokens) {
+          const warning = "The helper reached its token allowance.";
+          stopForLimit(warning);
+          throw new Error(warning);
+        }
         if (turns >= policy.maxTurns) {
           stopForLimit(CHILD_TURN_LIMIT_WARNING);
           throw new Error(CHILD_TURN_LIMIT_WARNING);
@@ -1150,10 +1163,15 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
         // is never interrupted to manufacture a report or given extra time.
         // Only a Bot reply's limit is a real deadline worth reporting against;
         // the chat limit is a 24-hour safety net.
-        if (turns >= policy.maxTurns - 1 || toolCalls >= policy.maxToolCalls ||
+        const tokenLimit = input.policy?.maxTokens;
+        const reserveReport = tokenLimit !== undefined &&
+          usedTokens + Math.max(lastRequestTokens * 2, tokenLimit * 0.2) >= tokenLimit;
+        if (reserveReport || turns >= policy.maxTurns - 1 || toolCalls >= policy.maxToolCalls ||
           (policy.timeLimit === "bot" &&
             now() >= deadlineAt - Math.min(30_000, policy.deadlineMs * 0.1))) {
-          reportingWarning ??= turns >= policy.maxTurns - 1
+          reportingWarning ??= reserveReport
+            ? TOKEN_REPORT_WARNING
+            : turns >= policy.maxTurns - 1
             ? CHILD_TURN_LIMIT_WARNING
             : toolCalls >= policy.maxToolCalls
               ? "The child reached its tool-call limit."
@@ -1273,6 +1291,10 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
         ranCommands,
         { mayBeIncomplete: cleanupPending },
       );
+      if (partialReports.length === 0 && inspectedFiles.size > 0) {
+        notes.push(["Files read before stopping (no conclusions recorded):",
+          ...[...inspectedFiles].map((path) => "- " + path)].join("\n"));
+      }
       if (partialReports.length === 0 && notes.length === 0) return undefined;
       const reports = notes.length > 0 ? [...partialReports, notes.join("\n")] : partialReports;
       return projectSubagentPartialFindings(reports);
@@ -1374,8 +1396,16 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
           return;
         }
         toolCalls += 1;
+        if (event.toolName === "read_file" && typeof event.args?.path === "string" && inspectedFiles.size < 12) {
+          pendingReads.set(event.toolCallId, event.args.path.slice(0, 1024));
+        }
         input.telemetry?.toolStarted(event.toolName);
       } else if (event.type === "tool_execution_end" || event.type === "turn_end") {
+        if (event.type === "tool_execution_end") {
+          const path = pendingReads.get(event.toolCallId);
+          pendingReads.delete(event.toolCallId);
+          if (path && !event.isError && inspectedFiles.size < 12) inspectedFiles.add(path);
+        }
         if (input.onSafeBoundary && !input.signal?.aborted) {
           await Promise.resolve(input.onSafeBoundary()).catch(() => undefined);
         }
@@ -1414,6 +1444,8 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
           // Host-owned synthetic failures carry no provider request usage and
           // never belong in provider success/failure aggregates.
           if (!isSyntheticFailure) {
+            lastRequestTokens = reportedTokens(message.usage)?.total ?? 0;
+            usedTokens += lastRequestTokens;
             const breakdown = reportedTokens(message.usage);
             if (breakdown) {
               accumulatedUsage = accumulateSubagentRunUsage(accumulatedUsage, {
@@ -1558,6 +1590,9 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
     if (terminalError) return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request, terminalError))));
     if (terminalAborted) return withRunUsage(withStructuredMeta(withPartial(interruptedResult())));
     if (reportingWarning) {
+      if (reportingWarning === TOKEN_REPORT_WARNING) {
+        return withRunUsage(withStructuredMeta(withPartial({ ...interruptedResult(), warning: reportingWarning })));
+      }
       if (!observedTerminalAssistant || !terminalOutput.trim()) {
         return withRunUsage(withStructuredMeta(withPartial(safeFailure(
           input.request,

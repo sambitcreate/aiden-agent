@@ -75,4 +75,84 @@ test("a helper row in the chat card opens that helper's chat in the side panel",
   await expect(helperChat).toContainText("The notes are fine.");
   await expect(helperChat).toContainText(/Done/u);
   await expect(helperChat.getByRole("button", { name: /^Stop / })).toHaveCount(0);
+  await helperChat.getByRole("button", { name: "Follow up", exact: true }).click();
+  await expect(composer).toHaveValue(/Follow up with Read the notes \(run-/u);
+  await expect(composer).toBeFocused();
+  await page.getByRole("button", { name: "Close environment panel" }).click();
+  const savedFindings = page.locator("[data-subagent-group] details").first();
+  await savedFindings.locator("summary").click();
+  await expect(savedFindings).toContainText("The notes are fine.");
+  const runId = await row.getAttribute("data-subagent-chip-run-id");
+  expect(runId).toBeTruthy();
+  const question = (await composer.inputValue()) + "Which notes did you inspect?";
+  const nextTask = "E2E continue this scout with the earlier note";
+  const nextChild = lmStudio.enqueueStreamedReply!(nextTask);
+  const followUp = lmStudio.enqueueToolScenario!({
+    prompt: question,
+    calls: [{ name: "subagent", arguments: {
+      tasks: [{ role: "scout", label: "Read the notes", task: nextTask, previousRunId: runId }],
+    } }],
+    finalText: "The same scout answered the follow-up.",
+  });
+  await composer.fill(question);
+  await page.getByRole("button", { name: "Send message" }).click();
+  nextChild.push("I inspected the earlier notes.");
+  nextChild.finish();
+  await expect(page.getByText("The same scout answered the follow-up.")).toBeVisible();
+  expect(followUp.results).toHaveLength(1);
+  expect(JSON.stringify(followUp.results)).toContain("I inspected the earlier notes.");
+  expect(lmStudio.requests.some(({ body }) => {
+    const messages = (body as { messages?: Array<{ role: string; content: unknown }> } | null)?.messages;
+    return messages?.some((m) => m.role === "user" && JSON.stringify(m.content).includes(nextTask)) &&
+      messages.some((m) => m.role === "assistant" && JSON.stringify(m.content).includes("The notes are fine."));
+  })).toBe(true);
+});
+
+test("the parent answers a steer while a scout works, then receives the scout's actual report", async ({ aiden }) => {
+  const { page, lmStudio } = aiden;
+  await finishLmStudioOnboarding(page);
+  const composer = page.locator("textarea").first();
+  const prompt = "Delegate a check of the build notes.";
+  const task = "E2E hold scout while the main chat answers";
+  const steer = "Show me a quick status while the scout works.";
+  const child = lmStudio.enqueueStreamedReply!(task);
+  const fastTask = "E2E check the notes index first";
+  const fastScout = lmStudio.enqueueStreamedReply!(fastTask);
+  lmStudio.enqueueToolScenario!({
+    prompt, calls: [{ name: "subagent", arguments: { tasks: [
+      { role: "scout", label: "Notes index", task: fastTask },
+      { role: "scout", label: "Build notes", task },
+    ] } }],
+    finalText: "The original turn settled.",
+  });
+  const status = lmStudio.enqueueStreamedReply!(steer);
+  const finalText = "The build notes check is complete.";
+  lmStudio.enqueueToolScenario!({ prompt: steer, calls: [], finalText });
+  await composer.fill(prompt);
+  await composer.press("Enter");
+  fastScout.push("The notes index lists three appendices.");
+  fastScout.finish();
+  await expect.poll(() => lmStudio.requests.some(({ body }) => JSON.stringify(body).includes(task) &&
+    JSON.stringify(body).includes("read_file") && !JSON.stringify(body).includes(prompt))).toBe(true);
+  const indexCard = page.locator("[data-subagent-group] li").filter({ has: page.getByRole("button", { name: /^Open Notes index\./u }) });
+  await indexCard.locator("summary").click();
+  await expect(indexCard).toContainText("The notes index lists three appendices.");
+  await expect(page.getByRole("button", { name: /^Open Build notes\./u })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Follow up with Build notes" })).toHaveCount(0);
+  await composer.fill(steer);
+  await page.getByRole("button", { name: "Choose message action" }).click();
+  await page.getByRole("menuitemradio", { name: /^Steer/u }).click();
+  status.push("I'm waiting for the build scout.");
+  status.finish();
+  await expect(page.getByText("I'm waiting for the build scout.")).toBeVisible();
+  const finding = "The build notes cite appendix seven.";
+  child.push(finding);
+  child.finish();
+  await expect(page.getByText(finalText)).toBeVisible();
+  const guidedToolOutputs = lmStudio.requests.flatMap(({ body }) => {
+    const messages = (body as { messages?: Array<{ role: string; content: unknown }> } | null)?.messages ?? [];
+    if (!messages.some((m) => m.role === "user" && JSON.stringify(m.content).includes(steer))) return [];
+    return messages.filter((m) => m.role === "tool").map((m) => m.content);
+  });
+  expect(JSON.stringify(guidedToolOutputs)).toContain(finding);
 });

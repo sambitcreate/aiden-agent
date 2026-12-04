@@ -127,13 +127,13 @@ function capabilitySchema(
             ),
           }
         : {}),
-      web: Type.Boolean({
+      web: Type.Optional(Type.Boolean({
         description:
           "Request host-proxied web search. Every exact call still needs approval.",
-      }),
-      mcp: Type.Array(mcpScope, {
+      })),
+      mcp: Type.Optional(Type.Array(mcpScope, {
         maxItems: MAX_SUBAGENT_REQUESTED_MCP_SERVERS,
-      }),
+      })),
       ...(mutationsDeclared
         ? {
             mcpMutations: Type.Optional(
@@ -152,6 +152,8 @@ function capabilitySchema(
 
 /** Which optional request fields the declaration carries; settings, not inventories. */
 export interface SubagentToolDeclarationOptions {
+  chatBatch?: import("./subagent-chat-batch.js").SubagentChatBatch;
+  listHelpers?: () => Promise<readonly { runId: string; label: string; role: string }[]>;
   /** Declare `mcpMutations`. Defaults to whether any mutating tool is requestable. */
   mcpMutationsDeclared?: boolean;
   /** Declare per-task `model` and `effort`. Defaults to whether a model choice exists. */
@@ -287,7 +289,7 @@ export function createSubagentTool(
     delegationEnabled,
   );
   const writeDescription = writeEnabled
-    ? "Workspace-write is a positive foreground authority request; implementer uses a run grant while other roles require exact one-shot owner approval. Only write_file/edit_file calls are exposed. "
+    ? "When the user asks a helper to change files, request workspaceWrite for that task. For file edits alone leave shell off. Workspace-write is a positive foreground authority request; implementer uses a run grant while other roles require exact one-shot owner approval. Only write_file/edit_file calls are exposed. "
     : "";
   const shellDescription = shellEnabled
     ? "Shell is a positive full-host execution request: implementer uses a run grant while other roles require exact Allow once. Commands use only a minimal environment, are not OS-sandboxed or rolled back, may use arbitrary network access, and deliberately detached processes may survive cancellation. "
@@ -306,7 +308,7 @@ export function createSubagentTool(
     ? "Delegation is a positive foreground request. A permitted depth-1 child may launch one bounded depth-2 batch with fresh context by default or an explicit immutable user-visible fork; depth-2 children cannot delegate. "
     : "";
   const modelDescription = modelChoiceDeclared
-    ? 'Omit model and effort unless the user asks for a specific model or reasoning effort; children inherit the current model by default. Action "list" returns the requestable models and efforts; when it lists none, omit both. A different model starts at its own default effort. An unsupported model or effort fails the batch. Model choice never changes a child\'s permissions or approvals. '
+    ? 'Omit model and effort unless the user asks for a specific model or reasoning effort; children inherit the current model by default. Action "list" returns the requestable models and efforts; when it lists none, omit both. Put model and effort inside each requested task. A different model starts at its own default effort. An unsupported model or effort fails the batch. Model choice never changes a child\'s permissions or approvals. '
     : "";
   const taskFields = modelChoiceDeclared
     ? "role, label, task, optional maxTurns, optional narrower capabilities, optional model, and optional effort"
@@ -372,7 +374,7 @@ export function createSubagentTool(
   return {
     name: "subagent",
     label: "Delegate to Subagents",
-    description: `${roleDescription} ${writeDescription}${shellDescription}${delegationDescription}Web and server-declared read-only MCP capabilities are requests, not grants; each exact egress call pauses for owner approval, and the configured server controls the actual effect. Mutating MCP is a separate positive request: every exact call pauses for one-shot owner approval, the configured server controls the effect, rollback is unavailable, and Aiden never retries automatically. When supplied, task capabilities may only narrow their matching root lane. Call with action "list" to see the requestable read-only and mutating MCP tools before requesting any. Context is fresh by default; request a bounded conversation fork only when persisted user-visible decisions or attachments are required. ${forkModeDescription}${pipelinesDescription}${workflowScriptsDescription}${workflowResumeDescription}${executionDescription}${structuredOutputDescription}${acceptanceGatesDescription}${customAgentsDescription}Each task contains ${taskFields}. ${modelDescription}Use for parallel evidence gathering, comparison, planning, implementation, or fresh review. You must reconcile their ordered results and write the final synthesis. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`,
+    description: `${roleDescription} ${declaration.listHelpers ? `For a follow-up, call action "list" for this chat’s helpers and set previousRunId on the task to continue that finished helper with its saved conversation under fresh permissions. Use the prior role and label. ${backgroundDeclared ? 'Use "resume" only for a background run that stopped or needs attention. ' : ""}` : ""}${writeDescription}${shellDescription}${delegationDescription}Web and server-declared read-only MCP capabilities are requests, not grants; each exact egress call pauses for owner approval, and the configured server controls the actual effect. Mutating MCP is a separate positive request: every exact call pauses for one-shot owner approval, the configured server controls the effect, rollback is unavailable, and Aiden never retries automatically. When supplied, task capabilities may only narrow their matching root lane. Call with action "list" to see the requestable read-only and mutating MCP tools before requesting any. Context is fresh by default; request a bounded conversation fork only when persisted user-visible decisions or attachments are required. ${forkModeDescription}${pipelinesDescription}${workflowScriptsDescription}${workflowResumeDescription}${executionDescription}${structuredOutputDescription}${acceptanceGatesDescription}${customAgentsDescription}Each task contains ${taskFields}. ${modelDescription}Use for parallel evidence gathering, comparison, planning, implementation, or fresh review. You must reconcile their ordered results and write the final synthesis. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`,
     parameters: Type.Object(
       {
         action: Type.Optional(
@@ -470,6 +472,9 @@ export function createSubagentTool(
                 maxLength: MAX_SUBAGENT_TASK_CHARS,
                 description: "One self-contained investigation for the child.",
               }),
+              ...(declaration.listHelpers ? {
+                previousRunId: Type.Optional(Type.String({ description: "Run ID from this chat's helper list. Continue that conversation with fresh permissions." })),
+              } : {}),
               maxTurns: Type.Optional(Type.Integer({
                 minimum: 1,
                 maximum: MAX_SUBAGENT_REQUESTED_TURNS,
@@ -829,9 +834,10 @@ export function createSubagentTool(
           ? await supervisor.listCustomAgents?.().catch(() => [])
           : undefined;
         return textResult(
-          JSON.stringify(
-            subagentToolInventory(mcpInventory, mcpMutationInventory, modelOptions, customAgents),
-          ),
+          JSON.stringify({
+            ...subagentToolInventory(mcpInventory, mcpMutationInventory, modelOptions, customAgents),
+            ...(declaration.listHelpers ? { helpers: await declaration.listHelpers() } : {}),
+          }),
         );
       }
       if (isRecord(params) && params.action === "run_pipeline") {
@@ -918,7 +924,12 @@ export function createSubagentTool(
         const parsed = parseSubagentManagementToolAction(params);
         return textResult(await supervisor.manage(parsed, signal));
       }
-      return textResult(await supervisor.execute(params, signal));
+      return textResult(declaration.chatBatch
+        ? await declaration.chatBatch.run(_toolCallId,
+          isRecord(params) && Array.isArray(params.tasks) && params.tasks.length === 1 &&
+            isRecord(params.tasks[0]) && typeof params.tasks[0].previousRunId === "string",
+          (scope, renewed) => supervisor.execute(params, scope, renewed), signal)
+        : await supervisor.execute(params, signal));
     },
   };
 }

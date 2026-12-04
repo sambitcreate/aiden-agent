@@ -53,9 +53,14 @@ after(() => {
 
 // ---------------------------------------------------------------- workspace
 
+const WORKSPACE_IDENTITY = { lexical: "/workspace", canonical: "/workspace", device: "1", inode: "2", birthtime: "3" } as const;
+
 function workspaceOutcome(input: WorkspaceToolApprovalInput, remembered?: "chat" | "always"): string {
-  let decided = workspaceToolApproval(input);
-  if (decided.readsRemembered && remembered) decided = workspaceToolApproval({ ...input, remembered });
+  const withIdentity = input.workspaceId && !input.workspaceIdentity
+    ? { ...input, workspaceIdentity: WORKSPACE_IDENTITY }
+    : input;
+  let decided = workspaceToolApproval(withIdentity);
+  if (decided.readsRemembered && remembered) decided = workspaceToolApproval({ ...withIdentity, remembered });
   const decision = decided.decision;
   switch (decision.outcome) {
     case "allow":

@@ -2,9 +2,14 @@
 // computer. Agent file tools (parent, Bot, subagent and ACP writes) never
 // create, replace or edit these paths, whatever the workspace permission:
 // a model that could rewrite them could grant itself code execution outside
-// any approval. Reading them stays allowed. `.git/config` and `.git/hooks`
-// are here because `core.fsmonitor`, `core.sshCommand` and git's own hooks run
-// code the moment a hook (or anything else) calls git.
+// any approval. Reading them stays allowed. Everything named `.git` (the
+// directory, a worktree's or submodule's `gitdir:` pointer file, and all of
+// their contents, including `worktrees/*/config.worktree`, `modules/*/config`
+// and `commondir`) is here because `core.fsmonitor`, `core.sshCommand` and
+// git's own hooks run code the moment a hook (or anything else) calls git, and
+// a rewritten `gitdir:` pointer moves git onto a config the agent wrote.
+// `.aiden/scripts` (and the global scripts folder) is here because scheduled
+// script watches run those files unattended.
 //
 // `run_command` is out of scope: a shell can write anywhere the person can.
 // Aiden's digest check catches a changed hook file or script, but on the
@@ -14,6 +19,7 @@
 
 import { realpathSync } from "node:fs";
 import * as path from "node:path";
+import { aidenConfigDir } from "./aiden-config-dir.js";
 
 /**
  * Protected children of a configuration directory. Each entry is protected
@@ -21,22 +27,28 @@ import * as path from "node:path";
  * absolute path (so a workspace opened inside `~/.claude` is covered too).
  */
 const PROTECTED_CONFIG_CHILDREN: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  // Aiden hooks (docs/hooks.md), scripts, custom Markdown agents (Slice C1),
-  // trusted WATCHDOG.md guidance (Slice B4), and project workflow scripts (Slice D2).
-  [".aiden", new Set(["hooks.json", "hooks", "agents", "watchdog.md", "workflows"])],
+  // Aiden hooks (docs/hooks.md) and the scripts they run, the scripts scheduled
+  // watches run unattended (docs/scheduled-task-triggers.md), custom Markdown
+  // agents, trusted WATCHDOG.md guidance, and project workflow scripts.
+  [".aiden", new Set(["hooks.json", "hooks", "scripts", "agents", "watchdog.md", "workflows"])],
   // Claude Code hooks, permissions and plugin hooks. `.claude/skills`,
   // `.claude/agents`, `.claude/commands` and CLAUDE.md stay writable.
   [".claude", new Set(["settings.json", "settings.local.json", "hooks", "plugins"])],
   // Codex hooks and configuration (`[hooks]`, MCP servers, sandbox policy).
   [".codex", new Set(["config.toml", "hooks.json", "hooks"])],
-  // Git settings and hooks that run code on any git call.
-  [".git", new Set(["config", "hooks"])],
 ]);
+
+/**
+ * Path segments protected along with everything beneath them, whether the
+ * entry is a directory or a file. A `.git` file is a worktree or submodule's
+ * `gitdir:` pointer; rewriting it points git at a config the agent wrote.
+ */
+const PROTECTED_SEGMENTS: ReadonlySet<string> = new Set([".git"]);
 
 export const PROTECTED_AGENT_CONFIG_WRITE_MESSAGE =
   "File tools cannot change hook or agent settings files (.aiden/hooks.json, .aiden/hooks/, .aiden/agents/, .aiden/WATCHDOG.md, .aiden/workflows/, " +
   ".claude/settings.json, .claude/settings.local.json, .claude/hooks/, .claude/plugins/, " +
-  ".codex/config.toml, .codex/hooks.json, .codex/hooks/, .git/config, .git/hooks/, or Aiden's own hooks/agent/watchdog/workflow trust stores) because they control host execution or agent trust. " +
+  ".codex/config.toml, .codex/hooks.json, .codex/hooks/, .aiden/scripts/, anything in or named .git, or Aiden's own hooks/scripts/agent/watchdog/workflow trust stores) because they run commands on this computer or control agent trust. " +
   "Ask the person to change it in Settings → Hooks or Settings → Subagents, or to edit the file by hand.";
 
 /**
@@ -108,10 +120,25 @@ export function addProtectedAgentConfigRoots(roots: readonly string[]): void {
   protectedRoots = [...forms.values()];
 }
 
+/**
+ * The global scheduled-script folder (`<aidenConfigDir>/scripts`). Its name is
+ * only marked by `.aiden` when AIDEN_CONFIG_DIR is not overridden, so it is
+ * protected as a root too. Read on each check so an override is honoured.
+ */
+function globalScriptRoot(): string[] {
+  try {
+    return foldedSegments(path.resolve(aidenConfigDir(), "scripts"));
+  } catch {
+    return [];
+  }
+}
+
 function underProtectedRoot(candidate: string): boolean {
-  if (protectedRoots.length === 0 || !path.isAbsolute(candidate)) return false;
+  if (!path.isAbsolute(candidate)) return false;
   const segments = foldedSegments(candidate);
-  return protectedRoots.some(
+  const scriptRoot = globalScriptRoot();
+  const roots = scriptRoot.length > 0 ? [...protectedRoots, scriptRoot] : protectedRoots;
+  return roots.some(
     (root) => root.length <= segments.length && root.every((segment, index) => segments[index] === segment),
   );
 }
@@ -126,9 +153,7 @@ export function isProtectedAgentConfigPath(candidate: string): boolean {
   if (typeof candidate !== "string") return false;
   if (underProtectedRoot(candidate)) return true;
   const segments = foldedSegments(candidate);
-  // In a Git worktree, `.git` at the root is a regular pointer file (`gitdir: ...`).
-  // Blocking leaf `.git` prevents redirecting `gitdir` to attacker-controlled hooks/config.
-  if (segments.length > 0 && segments[segments.length - 1] === ".git") return true;
+  if (segments.some((segment) => PROTECTED_SEGMENTS.has(segment))) return true;
   for (let index = 0; index < segments.length - 1; index += 1) {
     const children = PROTECTED_CONFIG_CHILDREN.get(segments[index]!);
     if (children?.has(segments[index + 1]!)) return true;
