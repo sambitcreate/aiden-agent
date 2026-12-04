@@ -4,6 +4,8 @@
 // properties, and the client's before_send guard re-checks every payload.
 // Renaming an event or a value breaks dashboards, so treat names as stable.
 
+import { FRAMEWORK_IDS } from "../../../renderer/shared/design-app.js";
+
 export type AnalyticsPropSpec =
   | { readonly kind: "enum"; readonly values: readonly string[]; readonly optional?: true }
   | { readonly kind: "boolean"; readonly optional?: true }
@@ -119,6 +121,46 @@ export const ANALYTICS_EVENTS = {
   design_mode_exited: {},
   design_mode_declined: {},
   design_comments_sent: { count_bucket: enumProp(...COUNT_BUCKETS) },
+  design_md_linted: {
+    errors_bucket: enumProp(...COUNT_BUCKETS),
+    warnings_bucket: enumProp(...COUNT_BUCKETS),
+  },
+  design_md_drafted: { source: enumProp("app", "mock") },
+  // A design-mode dev server's attempt settled (2b): which framework and
+  // package manager, and whether it ran. Never the app's root, script or port.
+  design_app_started: {
+    framework: enumProp(...FRAMEWORK_IDS),
+    manager: optional(enumProp("npm", "pnpm", "yarn", "bun")),
+    outcome: enumProp("running", "crashed", "failed"),
+  },
+  // A live app frame was placed (3b, S88): by the person's Add, or by Aiden's
+  // tool, a written route file or design mode's entry. Its viewport's device
+  // bucket only; never the route, the app root or the framework.
+  design_app_frame_added: {
+    source: enumProp("person", "aiden"),
+    device_bucket: enumProp("phone", "tablet", "laptop", "desktop"),
+  },
+  // A design app's scaffold card was answered (3d, S115): which kind of app,
+  // and whether it was added, declined, or failed after Allow. Never its
+  // folder, files, aliases or the project it mocks.
+  design_app_scaffolded: {
+    kind: enumProp("react-nonweb", "starter"),
+    outcome: enumProp("added", "declined", "failed"),
+  },
+  // The person pointed at a live frame's element (4a, S127): an Inspect
+  // activation that inspected something, a chip added for Aiden, or a comment
+  // saved from the inspector. Never a path, selector, component or route.
+  design_point_used: {
+    action: enumProp("inspect", "ask", "comment"),
+  },
+  // A consistency check the person started on the design canvas completed
+  // (5a, S227): the off-scale values plus the code drifts it found, bucketed.
+  // Never a token name, value, route, path, app root or frame count.
+  design_drift_checked: { count_bucket: enumProp(...COUNT_BUCKETS) },
+  // The person confirmed Adopt on a direction of a live app page and every
+  // file and canvas change finished (5c, S252). No properties: never the app,
+  // route, files or how many directions there were.
+  design_direction_adopted: {},
   browser_element_grabbed: {
     kind: enumProp("react", "dom"),
     source: enumProp("toolbar", "shortcut"),

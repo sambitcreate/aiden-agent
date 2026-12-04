@@ -92,31 +92,36 @@ function base64Bytes(data: string): number {
 const byteLength = (text: string) => new TextEncoder().encode(text).byteLength;
 
 /**
- * What a message carries for the tray: the comments block as a text file and,
- * when the model takes images and room is left, a picture of each spot. The
- * block always goes first and names the picture each comment has, so Aiden
- * knows which image shows which comment; pictures that do not fit are left
- * out, and so is their name.
+ * What a message carries for a design block (the comments' or, Phase 4a, the
+ * elements'): the block as a text file and, when the model takes images and
+ * room is left, a picture of each item. The block always goes first and names
+ * the picture each item has, so Aiden knows which image shows which; pictures
+ * that do not fit are left out, and so is their name. Null when even the
+ * block can't fit.
  */
-export function designCommentAttachments(input: {
+export function fitDesignBlockAttachments(input: {
   block: (pictures: Readonly<Record<string, string>>) => string;
-  /** The tray's comments in order, each with the picture of its spot when one was taken. */
-  comments: readonly { id: string; picture?: DesignCommentCrop | undefined }[];
+  /** The items in order, each with its picture when one was taken. */
+  items: readonly { id: string; picture?: DesignCommentCrop | undefined }[];
   existing: readonly Attachment[];
   supportsImages: boolean;
   id: string;
+  textName: string;
+  textId: string;
+  pictureName: (index: number, mimeType: DesignCommentCrop["mimeType"]) => string;
+  pictureId: (index: number) => string;
 }): Attachment[] | null {
   const slots = attachmentSlotsRemaining(input.existing.length);
   const remaining = attachmentInlineBytesRemaining(input.existing);
   const offered = input.supportsImages
-    ? input.comments.flatMap((comment, index) =>
-        comment.picture
+    ? input.items.flatMap((item, index) =>
+        item.picture
           ? [
               {
-                commentId: comment.id,
+                itemId: item.id,
                 index,
-                crop: comment.picture,
-                name: `Design comment ${index + 1}.${comment.picture.mimeType === "image/png" ? "png" : "jpg"}`,
+                crop: item.picture,
+                name: input.pictureName(index, item.picture.mimeType),
               },
             ]
           : [],
@@ -126,7 +131,7 @@ export function designCommentAttachments(input: {
   // offered picture bounds the one that goes: pictures are fitted in the room
   // that leaves, then the block names the ones that fit.
   const widest = byteLength(
-    input.block(Object.fromEntries(offered.map((picture) => [picture.commentId, picture.name]))),
+    input.block(Object.fromEntries(offered.map((picture) => [picture.itemId, picture.name]))),
   );
   let pictureSlots = slots - 1;
   let pictureBytes = remaining - widest;
@@ -139,14 +144,14 @@ export function designCommentAttachments(input: {
     pictureBytes -= bytes;
   }
   const block = input.block(
-    Object.fromEntries(chosen.map((picture) => [picture.commentId, picture.name])),
+    Object.fromEntries(chosen.map((picture) => [picture.itemId, picture.name])),
   );
   const size = byteLength(block);
   if (slots < 1 || size > remaining) return null;
   return [
     {
-      id: `${input.id}-comments`,
-      name: "Design comments.txt",
+      id: `${input.id}-${input.textId}`,
+      name: input.textName,
       kind: "text",
       mimeType: "text/plain",
       text: block,
@@ -154,7 +159,7 @@ export function designCommentAttachments(input: {
     },
     ...chosen.map(
       (picture): Attachment => ({
-        id: `${input.id}-picture-${picture.index + 1}`,
+        id: `${input.id}-${input.pictureId(picture.index)}`,
         name: picture.name,
         kind: "image",
         mimeType: picture.crop.mimeType,
@@ -163,4 +168,27 @@ export function designCommentAttachments(input: {
       }),
     ),
   ];
+}
+
+/** What a message carries for the tray: "Design comments.txt" and a picture of each spot that fits. */
+export function designCommentAttachments(input: {
+  block: (pictures: Readonly<Record<string, string>>) => string;
+  /** The tray's comments in order, each with the picture of its spot when one was taken. */
+  comments: readonly { id: string; picture?: DesignCommentCrop | undefined }[];
+  existing: readonly Attachment[];
+  supportsImages: boolean;
+  id: string;
+}): Attachment[] | null {
+  return fitDesignBlockAttachments({
+    block: input.block,
+    items: input.comments,
+    existing: input.existing,
+    supportsImages: input.supportsImages,
+    id: input.id,
+    textName: "Design comments.txt",
+    textId: "comments",
+    pictureName: (index, mimeType) =>
+      `Design comment ${index + 1}.${mimeType === "image/png" ? "png" : "jpg"}`,
+    pictureId: (index) => `picture-${index + 1}`,
+  });
 }

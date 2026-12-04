@@ -11,32 +11,43 @@ import * as React from "react";
 import { StudioCanvas, type CanvasTool } from "../canvas";
 import type { CanvasKeyEvent } from "../canvas/canvas-keymap-core";
 import { CANVAS_MIN_ZOOM } from "../canvas/canvas-viewport-core";
-import { EmptyState, toast } from "../components/ui";
+import { Button, EmptyState, toast } from "../components/ui";
 import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import { prefersReducedMotion } from "../lib/appearance-runtime";
 import { noteDesignCanvasView } from "../lib/design-mode";
-import { designCanvasApi } from "../lib/ipc";
+import { browserApi } from "../lib/ipc";
+import { onNotification } from "../lib/ipc-bridge";
+import { designAppApi, designCanvasApi } from "../lib/ipc-design";
+import { designAppRootText } from "../shared/design-app";
 import {
   addPage,
   deletePage,
   duplicatePage,
   movePage,
   renamePage,
-  showPage,
 } from "../shared/design-canvas/pages";
 import {
   attachTargetAt,
   syncConnectors,
   type DesignPoint,
 } from "../shared/design-canvas/connectors";
+import { withAppViewport, type AppResizeMode } from "../shared/design-canvas/app-frame";
+import { refitGroups } from "../shared/design-canvas/placement";
+import { tidyUp } from "../shared/design-canvas/arrange";
+import {
+  keepMeasure,
+  removeMeasure,
+  type KeepMeasureResult,
+} from "../shared/design-canvas/measures";
 import type { DesignExportFormat } from "../shared/design-canvas/frame-export";
 import { presentationOrder } from "../shared/design-canvas/presentation";
 import { containerAt, regroupFrames } from "../shared/design-canvas/drawing";
 import {
-  activeDesignPage,
+  DESIGN_CANVAS_LIMITS,
+  emptyDesignCanvas,
   framesOnPage,
   isDesignContainer,
-  withActiveViewport,
+  withoutStylesFrames,
 } from "../shared/design-canvas/schema";
 import type {
   DesignCanvas as CanvasDocument,
@@ -46,6 +57,7 @@ import type {
 import {
   applyNodeChanges,
   duplicateFrames,
+  gestureEdit,
   nodesFromCanvas,
   placeFrame,
   presentedFrameIds,
@@ -53,16 +65,20 @@ import {
   type DesignNode,
   type PlaceFrameInput,
 } from "./canvas-adapter-core";
+import { APP_FRAME_ID_ATTRIBUTE } from "./app-frame-focus-guard";
 import { readDesignArtifactTheme } from "./artifact-theme";
 import { resolveDesignCanvasKey } from "./canvas-keymap-core";
 import {
   canvasFocusFrom,
+  canvasFocusLost,
+  focusYieldsToPerson,
   forgetCanvasFocus,
   takeCanvasFocus,
   type CanvasFocusRequest,
 } from "./canvas-focus-requests";
 import { DesignCanvasEmpty } from "./design-canvas-empty";
 import { frameIframe, useDesignComments } from "./design-comments";
+import { useDesignInspect } from "./design-inspect";
 import { usePageTextEdits } from "./page-text-edits";
 import { designFrameSnapshots } from "./frame-snapshots";
 import { DesignTweaksFloat, type DesignTweakOps } from "./design-tweaks-panel";
@@ -80,12 +96,17 @@ import {
 import { postToDesignPage } from "../shared/design-canvas/bridge-messages";
 import { useDesignDrawing, type DesignDrawTool } from "./design-drawing";
 import { DesignExpandButton } from "./design-expand";
+import { DesignFindButton } from "./design-find";
+import { copyCanvasImage } from "./copy-image";
+import { KeptMeasures, useKeptMeasureLocator } from "./kept-measures";
+import { useOptionalCommandHandler } from "../lib/command-system";
 import {
   DesignPresentBar,
   DesignPresentButton,
   presentationKey,
   type DesignPresentation,
 } from "./design-present";
+import { designItemName } from "./item-names";
 import {
   DESIGN_PANEL_TABS,
   DesignPanelButton,
@@ -95,28 +116,90 @@ import {
 } from "./design-side-panel";
 import { reorderLayer, stepLayer, type DesignLayerPlace } from "./layers-core";
 import { DesignToolbar, type DesignAddKind, type DesignPageAction } from "./design-toolbar";
-import { selectLiveFrames } from "./live-set-core";
+import { appRoutePlacer, type AppRouteSource } from "./app-route-picker";
+import { componentCardPlacer, type ComponentCardSource } from "./component-card-picker";
+import { addDesignElementChip } from "./element-chip-store";
+import { useAppPageActions } from "./app-page-actions";
+import { useAppAdopt } from "./app-adopt";
+import { addExploreChip } from "./direction-chips";
+import type { AppDirectionInfo } from "./app-frame-menus";
+import {
+  adoptLockedFrames,
+  directionOf,
+  setDirections,
+} from "../shared/design-canvas/app-directions";
+import { useAppCapabilities } from "../lib/app-capabilities";
+import { DESIGN_LIVE_MIN_ZOOM, selectLiveFrames } from "./live-set-core";
+import { useAppSaveFeedback, useForgetRemovedFrames } from "./use-app-save-feedback";
+import { frameFeedback, useAnyFrameError } from "./app-frame-feedback";
+import { frameProbe, onFrameEvent } from "./frame-probe";
+import { invalidateDesignSystemReads } from "./app-tokens";
+import { stylesFrameRoots, useStylesWatch } from "./styles-frame-data";
+import { firstLiveAppFrame } from "./nodes/styles-node";
+import {
+  consistencyTicket,
+  invalidateConsistencyChecks,
+  noteConsistencyWorkspace,
+  type ConsistencyTicket,
+  runConsistencyCheck,
+  useConsistencyResults,
+} from "./consistency-check";
+import { DesignConsistencyPanel } from "./design-consistency-panel";
+import { addConsistencyRow, addDriftChip, addFixAllChip } from "./consistency-chips";
+import {
+  consistencyAnnouncement,
+  type OffScaleExample,
+  type SkippedReason,
+} from "../shared/design-canvas/consistency";
 import {
   DesignNodeContext,
   DESIGN_DEFAULT_WIDTH,
   DESIGN_FRAME_HEADER_PX,
   type DesignNodeContextValue,
 } from "./nodes/design-node-context";
+import { DesignAppStatusChip } from "./design-app-chip";
+import { DesignAppLogsDrawer } from "./design-app-logs";
+import { useDesignBoardSnapshot } from "./design-board-client";
+import {
+  useAppliedAppearanceScheme,
+  useBoardSaveGenerations,
+  useComponentSnapshots,
+} from "./component-snapshots";
 import { designNodeTypes } from "./nodes/registry";
 import { useDesignCanvas } from "./use-design-canvas";
+import { useDesignView, type DesignViewHandle } from "./use-design-view";
 
 const NO_EDGES: never[] = [];
 
-/** The design canvas for one chat. */
+/**
+ * The canvas of `workspaceId`, as `chatId` sees it: the shared document, on
+ * the chat's own page and view. `onMoved` hears the workspace the chat is in
+ * now when a save finds it has left this one.
+ */
 export default function DesignCanvas({
   chatId,
-  visible = true,
+  workspaceId,
+  onMoved,
+  hidden = false,
 }: {
   chatId: string;
-  visible?: boolean;
+  workspaceId: string;
+  onMoved?(workspaceId: string): void;
+  /** The region is kept mounted but hidden behind the stacked layout's Chat pane. */
+  hidden?: boolean;
 }) {
-  const canvas = useDesignCanvas(chatId);
-  if (!canvas.doc) {
+  const canvas = useDesignCanvas(workspaceId, chatId, { onMoved });
+  const view = useDesignView(workspaceId, chatId, canvas.doc);
+  // 5b (S235): with design live off, the canvas draws, lists, fits, presents and
+  // copies the document without its Styles frames; edits still run on the whole
+  // stored document (`canvas.change`), so saves keep them as they are.
+  const { designLive } = useAppCapabilities();
+  const stored = canvas.doc;
+  const shownDoc = React.useMemo(
+    () => (stored && !designLive ? withoutStylesFrames(stored) : stored),
+    [stored, designLive],
+  );
+  if (!shownDoc || !view.loaded) {
     // The landmark stays the same while the canvas loads or fails, so focus and
     // assistive tech find it in one place.
     return (
@@ -142,7 +225,16 @@ export default function DesignCanvas({
       </div>
     );
   }
-  return <LoadedDesignCanvas chatId={chatId} doc={canvas.doc} canvas={canvas} visible={visible} />;
+  return (
+    <LoadedDesignCanvas
+      chatId={chatId}
+      workspaceId={workspaceId}
+      doc={shownDoc}
+      canvas={canvas}
+      view={view}
+      hidden={hidden}
+    />
+  );
 }
 
 type CanvasHandle = ReturnType<typeof useDesignCanvas>;
@@ -166,17 +258,64 @@ function basename(path: string) {
   return path.slice(path.lastIndexOf("/") + 1) || path;
 }
 
+const NO_DIRECTIONS: ReadonlyMap<string, AppDirectionInfo> = new Map();
+
+/**
+ * 5c (S345, round 1 n5): each direction frame's number, its original's route,
+ * and whether Adopt is off for a lock (S249's 4). A set's lock check runs
+ * once for all its directions.
+ */
+function directionInfoMap(
+  frames: readonly DesignFrame[],
+  designLive: boolean,
+): ReadonlyMap<string, AppDirectionInfo> {
+  if (!designLive || !frames.some((frame) => frame.variantOf !== undefined)) return NO_DIRECTIONS;
+  const doc: CanvasDocument = { ...emptyDesignCanvas(), frames: [...frames] };
+  const infos = new Map<string, AppDirectionInfo>();
+  const lockedSets = new Map<string, boolean>();
+  for (const frame of frames) {
+    if (frame.variantOf === undefined) continue;
+    const found = directionOf(doc, frame.id);
+    if (!found || found.original.route === undefined) continue;
+    const original = found.original;
+    let locked = lockedSets.get(original.id);
+    if (locked === undefined) {
+      const appRoot = original.appRoot ?? ".";
+      locked =
+        adoptLockedFrames(doc, {
+          originalId: original.id,
+          appRoot,
+          directionPaths: setDirections(doc, original).paths,
+        }).length > 0;
+      lockedSets.set(original.id, locked);
+    }
+    infos.set(frame.id, { n: found.n, originalRoute: original.route!, locked });
+  }
+  return infos;
+}
+
 const EXPORT_ERRORS = {
   unsaved: "The canvas couldn't be saved, so this frame can't be downloaded yet.",
   unavailable: "This frame can't be downloaded.",
   missing: "This frame's file is gone, so it can't be downloaded.",
   failed: "The download couldn't be saved. Try again.",
+  // A live app frame's (design mode v2 Phase 3a, D18).
+  "app-not-running": "Start the app to download this frame.",
+  "live-off": "Live apps are off.",
 } as const;
 
 const PICK_ERRORS = {
   "outside-workspace": "Choose a file inside this chat's workspace.",
   unsupported: "That file can't be shown on the canvas.",
-  unavailable: "Files can't be added to this chat's canvas.",
+  unavailable: "Files can't be added to this canvas.",
+} as const;
+
+/** 5b (S235): Add ▸ Styles frame's answers in words. */
+const STYLES_ERRORS = {
+  unsaved: "The canvas couldn't be saved, so the Styles frame wasn't added. Try again in a moment.",
+  unavailable: "A Styles frame can't be added to this canvas.",
+  "unknown-root": "That app isn't in this workspace any more.",
+  full: "This canvas is full. Remove a frame to add another.",
 } as const;
 
 /** Aiden's canvas_focus waits this long after the person last touched the canvas. */
@@ -186,15 +325,23 @@ const FOCUS_WAIT_MS = 3_000;
 
 function LoadedDesignCanvas({
   chatId,
+  workspaceId,
   doc,
   canvas,
-  visible,
+  view,
+  hidden,
 }: {
   chatId: string;
+  workspaceId: string;
   doc: CanvasDocument;
   canvas: CanvasHandle;
-  visible: boolean;
+  view: DesignViewHandle;
+  hidden: boolean;
 }) {
+  const visible = !hidden;
+  const pageId = view.pageId;
+  const latestPage = React.useRef(pageId);
+  latestPage.current = pageId;
   const { undo, redo, flush } = canvas;
   // A recorded change on the canvas comes after any words written into a
   // page's file, so ⌘Z undoes the canvas change before those.
@@ -232,41 +379,166 @@ function LoadedDesignCanvas({
   const [renaming, setRenaming] = React.useState<string | null>(null);
   const [editing, setEditing] = React.useState<string | null>(null);
   const [drawTool, setDrawTool] = React.useState<DesignDrawTool | null>(null);
-  const [viewport, setViewport] = React.useState<Viewport>(() => activeDesignPage(doc).viewport);
+  const [viewport, setViewport] = React.useState<Viewport>(() => view.viewport);
   const [viewSize, setViewSize] = React.useState({ w: 0, h: 0 });
   const [live, setLive] = React.useState<ReadonlySet<string>>(() => new Set());
   const [presentation, setPresentation] = React.useState<DesignPresentation | null>(null);
   const [panel, setPanel] = React.useState(readPanelState);
+  // The app whose output the logs drawer shows, from the chip's Show logs.
+  const [logsTarget, setLogsTarget] = React.useState<{
+    kind: "app" | "board";
+    appRoot: string;
+  } | null>(null);
+  const closeLogs = React.useCallback(() => setLogsTarget(null), []);
+  const chipTrigger = React.useCallback(
+    () => document.querySelector<HTMLElement>("[data-design-app-chip]"),
+    [],
+  );
   React.useEffect(() => writePanelState(panel), [panel]);
   const presentingRef = React.useRef(false);
   presentingRef.current = presentation !== null;
+  // The canvas's polite live region (S210): Find, Tidy up, Copy as image and removals.
+  const [announcement, setAnnouncement] = React.useState("");
+  const announce = React.useCallback((text: string) => {
+    // The same words twice are still said twice.
+    setAnnouncement((previous) => (previous === text ? `${text}\u00a0` : text));
+  }, []);
 
   const wrapper = React.useRef<HTMLDivElement | null>(null);
   const flow = React.useRef<ReactFlowInstance<DesignNode> | null>(null);
-  const latestViewport = React.useRef<Viewport>(activeDesignPage(doc).viewport);
+  const latestViewport = React.useRef<Viewport>(view.viewport);
   const moveFrame = React.useRef<number | null>(null);
   const gesture = React.useRef(false);
   const latestDoc = React.useRef(doc);
   latestDoc.current = doc;
+
+  // 3c (S89): which control each live app frame is being resized by. The ref
+  // is read synchronously by onNodesChange; the state drives the readout.
+  const resizeModes = React.useRef(new Map<string, AppResizeMode>());
+  const resizeGeneration = React.useRef(0);
+  const [activeResize, setActiveResize] = React.useState<{
+    frameId: string;
+    side: AppResizeMode;
+  } | null>(null);
+  // 3c (S92): a device or typed size keeps the frame's scale (refitted to the box limit) and refits its group.
+  const setAppViewport = React.useCallback(
+    (id: string, size: { width: number; height: number }) =>
+      change((current) => {
+        const frame = current.frames.find(
+          (entry) => entry.id === id && (entry.kind === "app" || entry.kind === "component"),
+        );
+        if (!frame || frame.locked) return current;
+        const next = withAppViewport(frame, size, DESIGN_CANVAS_LIMITS.maxSize);
+        const own = frame.viewport;
+        if (
+          own?.width === next.viewport.width &&
+          own.height === next.viewport.height &&
+          frame.scale === next.scale
+        )
+          return current;
+        const frames = current.frames.map((entry) =>
+          entry.id === id ? { ...entry, ...next } : entry,
+        );
+        return refitGroups(syncConnectors({ ...current, frames }), [frame.groupId]);
+      }),
+    [change],
+  );
+  const resizeStart = React.useCallback((id: string, mode: AppResizeMode) => {
+    resizeModes.current.set(id, mode);
+    resizeGeneration.current += 1;
+    setActiveResize({ frameId: id, side: mode });
+    // Resizing an entered frame leaves it first.
+    setEntered((current) => (current === id ? null : current));
+  }, []);
+  // A press on a control that never drags gets no end from xyflow. These
+  // listeners are up from mount, so they run before d3-drag's own per-gesture
+  // capture listener on window (which stops the event): the next task clears
+  // the modes, unless another resize started in between. A real drag has
+  // cleared its mode already, when its last change arrived.
+  React.useEffect(() => {
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const ended = () => {
+      if (resizeModes.current.size === 0) return;
+      const generation = resizeGeneration.current;
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        if (resizeGeneration.current !== generation) return;
+        resizeModes.current.clear();
+        setActiveResize(null);
+      }, 0);
+      timers.add(timer);
+    };
+    const events = [
+      "mouseup",
+      "touchend",
+      "touchcancel",
+      "pointerup",
+      "pointercancel",
+      "blur",
+    ] as const;
+    for (const type of events) window.addEventListener(type, ended, true);
+    return () => {
+      for (const type of events) window.removeEventListener(type, ended, true);
+      for (const timer of timers) clearTimeout(timer);
+    };
+  }, []);
+
+  // Replacing a missing workspace folder revokes the old-root grant and watch;
+  // reacquire both for the new root and clear frames marked missing under the old one.
+  const [workspaceRefresh, setWorkspaceRefresh] = React.useState(0);
+  React.useEffect(
+    () =>
+      onNotification("workspaces:changed", (payload: unknown) => {
+        if (
+          payload &&
+          typeof payload === "object" &&
+          (payload as { kind?: unknown }).kind === "created"
+        ) {
+          return;
+        }
+        setMissing((current) => (current.size === 0 ? current : new Map()));
+        setWorkspaceRefresh((current) => current + 1);
+      }),
+    [],
+  );
 
   // The chat's grant: frames load their pages and images through it.
   React.useEffect(() => {
     let cancelled = false;
     void designCanvasApi.getDesignCanvasGrant(chatId).then(
       (answer) => {
-        if (!cancelled && "grant" in answer) setGrant(answer.grant);
+        // Main already consumed the one-time notice; show it globally even if this effect re-ran (StrictMode or workspaces:changed).
+        if ("grant" in answer && answer.v2BackupDir) {
+          toast.info(`Earlier design canvases were backed up to ${answer.v2BackupDir}.`, {
+            duration: 10_000,
+          });
+        }
+        if (cancelled) return;
+        setGrant("grant" in answer ? answer.grant : null);
       },
       () => undefined,
     );
     return () => {
       cancelled = true;
     };
-  }, [chatId]);
+  }, [chatId, workspaceRefresh]);
 
-  // A save that fails says so once; the next edit tries again.
+  // A save that fails says so once; the persistent banner below keeps Undo and Backup accessible.
   React.useEffect(() => {
     if (canvas.status === "error") toast.error("The canvas couldn't save your latest changes.");
   }, [canvas.status]);
+
+  const downloadCanvasBackup = React.useCallback(() => {
+    const blob = new Blob([JSON.stringify(latestDoc.current, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `design-canvas-backup-${workspaceId}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, [workspaceId]);
 
   // Watch every framed page and image; a change reloads just that path.
   const watchedKey = React.useMemo(() => {
@@ -286,7 +558,7 @@ function LoadedDesignCanvas({
     void designCanvasApi
       .watchDesignFiles(chatId, watchedKey ? watchedKey.split("\n") : [])
       .catch(() => undefined);
-  }, [chatId, watchedKey]);
+  }, [chatId, watchedKey, workspaceRefresh]);
   React.useEffect(
     () => () => {
       void designCanvasApi.watchDesignFiles(chatId, []).catch(() => undefined);
@@ -323,9 +595,22 @@ function LoadedDesignCanvas({
   // Aiden's canvas_read {snapshot: true}: a picture of the canvas region, or
   // null when it is not on screen (the Chat tab of the stacked view, say).
   const visibleRef = React.useRef(visible);
+  const visibleEpochRef = React.useRef(0);
   React.useLayoutEffect(() => {
     visibleRef.current = visible;
+    if (!visible) {
+      visibleEpochRef.current += 1;
+      designFrameSnapshots.invalidateInFlight();
+    }
   }, [visible]);
+  React.useLayoutEffect(
+    () => () => {
+      visibleRef.current = false;
+      visibleEpochRef.current += 1;
+      designFrameSnapshots.invalidateInFlight();
+    },
+    [],
+  );
   React.useEffect(
     () =>
       designCanvasApi.onDesignCanvasSnapshot((request) => {
@@ -345,10 +630,17 @@ function LoadedDesignCanvas({
           answer(null);
           return;
         }
+        const epoch = visibleEpochRef.current;
         void designCanvasApi
           .captureDesignFrame({ x: rect.x, y: rect.y, width: rect.width, height: rect.height })
           .then(
-            (shot) => answer("dataUrl" in shot ? shot.dataUrl : null),
+            (shot) => {
+              const stillVisible =
+                visibleRef.current &&
+                visibleEpochRef.current === epoch &&
+                document.visibilityState !== "hidden";
+              answer(stillVisible && "dataUrl" in shot ? shot.dataUrl : null);
+            },
             () => answer(null),
           );
       }),
@@ -379,13 +671,16 @@ function LoadedDesignCanvas({
     },
     [],
   );
-  // A design-mode message carries the selection and the canvas's size on screen.
+  // A design-mode message carries the page on screen, the selection and the canvas's size on screen.
   React.useEffect(() => {
     noteDesignCanvasView(chatId, {
       selection: [...selection],
+      pageId,
       ...(viewSize.w >= 1 && viewSize.h >= 1 ? { viewSize: { w: viewSize.w, h: viewSize.h } } : {}),
     });
-  }, [chatId, selection, viewSize]);
+  }, [chatId, pageId, selection, viewSize]);
+  const setViewSizeOfView = view.setSize;
+  React.useEffect(() => setViewSizeOfView(viewSize), [setViewSizeOfView, viewSize]);
   React.useEffect(() => () => noteDesignCanvasView(chatId, null), [chatId]);
 
   const versionOf = React.useCallback(
@@ -404,13 +699,18 @@ function LoadedDesignCanvas({
   const latestFrameVersionOf = React.useRef(frameVersionOf);
   latestFrameVersionOf.current = frameVersionOf;
 
-  // Another page on screen (the picker, an undo, or Aiden's canvas_focus):
-  // go to where that page was left, with nothing selected or entered.
-  const shownPage = React.useRef(doc.activePageId);
+  // Another page on screen (the picker, Aiden's canvas_focus, or the page
+  // being deleted): go to where the chat left that page, with nothing
+  // selected or entered.
+  const shownPage = React.useRef(pageId);
+  // The page a pan or zoom began on. One that ends after Aiden showed another
+  // page belongs to neither, so it is not kept.
+  const pageAtMoveStart = React.useRef<string | null>(null);
+  const pageViewport = view.viewport;
   React.useEffect(() => {
-    if (shownPage.current === doc.activePageId) return;
-    shownPage.current = doc.activePageId;
-    const next = activeDesignPage(doc).viewport;
+    if (shownPage.current === pageId) return;
+    shownPage.current = pageId;
+    const next = pageViewport;
     latestViewport.current = next;
     setViewport(next);
     void flow.current?.setViewport(next, { duration: 0 });
@@ -418,8 +718,8 @@ function LoadedDesignCanvas({
     setEntered(null);
     setRenaming(null);
     setEditing(null);
-    // Only a change of page moves the view; the doc's other changes do not.
-  }, [doc]);
+    // Only a change of page moves the view; a pan of the same page does not.
+  }, [pageId]);
 
   // At most six frames run a real page; the rest show their snapshots.
   // When stacked under the chat column, suspend live iframes so none burn VRAM while hidden.
@@ -429,7 +729,7 @@ function LoadedDesignCanvas({
       return;
     }
     // A hidden frame is not drawn, so it never runs its page.
-    const frames = framesOnPage(doc).filter(
+    const frames = framesOnPage(doc, pageId).filter(
       (frame) => !frame.hidden && missing.get(frame.id) !== frameVersionOf(frame),
     );
     setLive((previous) => {
@@ -444,12 +744,17 @@ function LoadedDesignCanvas({
       });
       return sameSet(previous, next) ? previous : next;
     });
-  }, [doc, missing, frameVersionOf, viewport, viewSize, selection, entered, visible]);
+  }, [doc, pageId, missing, frameVersionOf, viewport, viewSize, selection, entered, visible]);
 
-  const nodes = React.useMemo(() => nodesFromCanvas(doc, selection), [doc, selection]);
+  const nodes = React.useMemo(
+    () => nodesFromCanvas(doc, pageId, selection),
+    [doc, pageId, selection],
+  );
   const comments = useDesignComments({
     chatId,
     doc,
+    pageId,
+    showPage: view.showPage,
     change,
     flush,
     flow,
@@ -479,23 +784,326 @@ function LoadedDesignCanvas({
     flush,
     reload: reloadPath,
   });
+  // 3c (S93, S95, S96): the person's actions on a live app frame's page.
+  const { designLive } = useAppCapabilities();
+  // 6a (UI m6): single board snapshot subscription per canvas, shared with all mounted component cards via context.
+  const boardSnapshot = useDesignBoardSnapshot(chatId, designLive);
+  const focusCanvas = React.useCallback(
+    (options?: { unlessMoved?: boolean; onlyIfLost?: boolean; from?: HTMLElement | null }) => {
+      requestAnimationFrame(() => {
+        const host = wrapper.current;
+        if (options?.unlessMoved) {
+          // Focus the person moved out of the canvas meanwhile (into the composer, say) stays there;
+          // focus still in a closing popover (Adopt's Cancel) is lost, and comes to the canvas (S363).
+          if (!canvasFocusLost(document.activeElement, host ?? null)) return;
+        }
+        if (options?.onlyIfLost) {
+          // 4a (S148): only focus that went nowhere, or stayed in the closing
+          // popover, comes back. Focus the person moved anywhere else, inside
+          // the canvas host too (a comment box, a toolbar button), stays.
+          const active = document.activeElement;
+          const lost =
+            !active ||
+            active === document.body ||
+            !active.isConnected ||
+            (options.from ? options.from.contains(active) : false);
+          if (!lost) return;
+        }
+        // A plain focus straight onto the canvas region, the target ⌘Z needs after a Trash.
+        host?.querySelector<HTMLElement>(".studio-canvas")?.focus({ preventScroll: true });
+      });
+    },
+    [],
+  );
+  // 4b (S153, S154): a save in a running app, told once; Show fits the frames it updated.
+  const savePageFrames = React.useMemo(() => framesOnPage(doc, pageId), [doc, pageId]);
+  // 6c (S445, S446): offscreen snapshots for visible off-live component cards.
+  const appScheme = useAppliedAppearanceScheme();
+  const boardSaves = useBoardSaveGenerations(workspaceId, designLive);
+  const componentSnapshots = useComponentSnapshots({
+    chatId,
+    workspaceId,
+    frames: savePageFrames,
+    viewport,
+    view: viewSize,
+    live,
+    boardSnapshot,
+    appScheme,
+    saveStateOf: boardSaves.saveStateOf,
+    saveVersion: boardSaves.version,
+    enabled: designLive,
+    hidden,
+    flushCanvas: flush,
+  });
+  const fitSaved = React.useCallback(
+    (frameIds: readonly string[]) => {
+      if (frameIds.length === 0) return;
+      void flow.current?.fitView({
+        nodes: frameIds.map((id) => ({ id })),
+        padding: 0.15,
+        duration: prefersReducedMotion() ? 0 : 300,
+      });
+      focusCanvas();
+    },
+    [focusCanvas],
+  );
+  useAppSaveFeedback({ chatId, workspaceId, pageFrames: savePageFrames, live, fit: fitSaved });
+  // 5b (S238, D1): a watched DESIGN.md changed. Only this workspace's broadcasts
+  // reach the token sets, which drop that app root's cached sets and read again.
+  React.useLayoutEffect(() => {
+    if (!designLive) return;
+    return designCanvasApi.onDesignSystemChanged((event) => {
+      if (event.workspaceId === workspaceId) invalidateDesignSystemReads(event.appRoot);
+    });
+  }, [designLive, workspaceId]);
+  // 5b (S238): main watches the DESIGN.md of every Styles frame on the page on screen, while the canvas shows.
+  const stylesRoots = React.useMemo(
+    () => (designLive ? stylesFrameRoots(doc.frames, pageId) : []),
+    [designLive, doc.frames, pageId],
+  );
+  const stylesWatch = useStylesWatch(chatId, workspaceId, stylesRoots, designLive && !hidden);
+  const stylesWatchFailed = React.useCallback(
+    (appRoot: string) => stylesWatch.failed.has(appRoot),
+    [stylesWatch.failed],
+  );
+  // 5b (S239): the live app frame a Styles frame with no DESIGN.md reads its variables from: the shown page's, in reading order.
+  const firstLiveApp = React.useCallback(
+    (appRoot: string) => firstLiveAppFrame(doc.frames, pageId, live, appRoot),
+    [doc.frames, pageId, live],
+  );
+  // 6b (S397, m4): reactive lookup of component card frame IDs on the shown page for Styles frame Show/Focus cards.
+  const componentCardFrameIds = React.useCallback(
+    (appRoot: string, componentFile: string, exportName?: string): string[] => {
+      const ids: string[] = [];
+      for (const frame of doc.frames) {
+        if (frame.kind !== "component" || frame.pageId !== pageId) continue;
+        if ((frame.appRoot ?? ".") !== appRoot) continue;
+        if (frame.componentFile !== componentFile) continue;
+        if (exportName !== undefined && frame.exportName !== exportName) continue;
+        ids.push(frame.id);
+      }
+      return ids;
+    },
+    [doc.frames, pageId],
+  );
+  const activateComponentCards = React.useCallback(
+    async (appRoot: string, componentFile: string, exportName?: string): Promise<void> => {
+      const flushed = await flush();
+      if (!flushed) {
+        toast.error(
+          "The canvas couldn't be saved, so the component cards weren't added. Try again in a moment.",
+        );
+        return;
+      }
+      const viewSize =
+        viewSizeRef.current.w >= 1 && viewSizeRef.current.h >= 1
+          ? { ...viewSizeRef.current }
+          : undefined;
+      let answer;
+      try {
+        answer = await designCanvasApi.placeComponents(chatId, {
+          appRoot,
+          componentFile,
+          ...(exportName ? { exportName } : {}),
+          pageId: pageIdRef.current,
+          ...(viewSize ? { viewSize } : {}),
+          evenIfRemoved: true,
+        });
+      } catch {
+        toast.error("Component cards can't be added right now.");
+        return;
+      }
+      if ("error" in answer) {
+        const message =
+          answer.error === "not-found"
+            ? "That component card file or export wasn't found."
+            : answer.error === "full"
+              ? "This page is full. Remove a frame or use another page."
+              : answer.error === "no-app"
+                ? "That app doesn't support live component cards."
+                : "Component cards can't be added right now.";
+        toast.error(message);
+        return;
+      }
+      const targetIds = [...new Set([...answer.placed, ...answer.already])];
+      if (targetIds.length === 0) {
+        toast.info("No component cards found in that file.");
+        return;
+      }
+      void designAppApi.boardStart(chatId, appRoot).catch(() => {});
+      setPendingFocus({
+        ids: targetIds,
+        pageId: answer.pageId,
+        own: true,
+        select: true,
+        at: Date.now(),
+      });
+    },
+    [chatId, flush],
+  );
+  useForgetRemovedFrames(chatId, doc.frames);
+  // 4b (S164, S182): an app frame showing an error is red in the minimap.
+  const erroring = useAnyFrameError();
+  const minimapNodeClassName = React.useCallback(
+    (node: DesignNode) => (erroring.has(node.id) ? "design-minimap-error" : ""),
+    [erroring],
+  );
+  // 4c (S196, S205): kept measurements are found again on every live page's load and hot update.
+  useKeptMeasureLocator({ doc, live, enabled: designLive, change });
+  // 4a (S118): Inspect, a canvas tool beside Comment.
+  /** The frame-leave the node context uses, read late: it is defined below. */
+  const leaveFrameRef = React.useRef<(id: string) => void>(() => undefined);
+  const inspect = useDesignInspect({
+    chatId,
+    workspaceId,
+    hidden,
+    doc,
+    wrapper,
+    live,
+    focusCanvas,
+    designLive,
+    // 4b (S171): Edit text enters the app frame; the edit's end leaves it as the page's Esc does.
+    onEditText: (frameId) => setEntered(frameId),
+    leaveFrame: (frameId) => leaveFrameRef.current(frameId),
+    // 4c (S197): one change, so one undo step; the id and time are fixed at the gesture.
+    // The answer comes from the change's own run against the canvas's current state, not
+    // the last render's document, so a second keep before a re-render is "already" (or full).
+    // A save may replay the change later; only its first run answers.
+    onKeepMeasure: designLive
+      ? (frameId, input) => {
+          const id = crypto.randomUUID();
+          const at = new Date().toISOString();
+          // Set inside the change, so TypeScript mustn't narrow it to null here.
+          let result = null as KeepMeasureResult | null;
+          change((current) => {
+            const kept = keepMeasure(current, frameId, input, id, at);
+            result ??= kept.result;
+            return kept.doc;
+          });
+          // No run means the canvas isn't open to keep it.
+          return result ?? "gone";
+        }
+      : undefined,
+    onComment: (frameId, element, source) => {
+      inspect.setActive(false);
+      setTool("select");
+      setDrawTool(null);
+      comments.setActive(true);
+      const sourcePath = source
+        ? source.line !== undefined
+          ? `${source.path}:${source.line}`
+          : source.path
+        : undefined;
+      comments.commentOnElement(
+        frameId,
+        {
+          selector: element.selector,
+          text: element.text,
+          tag: element.tag,
+          rect: element.rect,
+          ...(sourcePath ? { sourcePath } : {}),
+        },
+        { origin: "inspect" },
+      );
+    },
+  });
+  const pageActions = useAppPageActions({
+    chatId,
+    workspaceId,
+    doc,
+    latestDoc,
+    flush,
+    undo,
+    queueOnFrame: comments.queueOnFrame,
+    focusCanvas,
+  });
+  // 5c (S246, S336): Adopt a direction. The toast's Undo goes through this session's own history entry (S353).
+  const selectFrames = React.useCallback((ids: string[]) => setSelection(new Set(ids)), []);
+  const adopt = useAppAdopt({
+    chatId,
+    workspaceId,
+    latestDoc,
+    revision: doc.revision,
+    announce,
+    historyTop: canvas.historyTop,
+    stepEntry: canvas.stepEntry,
+    undoIfTop: canvas.undoIfTop,
+    flush,
+    select: selectFrames,
+    focusCanvas,
+  });
+  // S345: Adopt's dim ending never undims a frame a Trash still dims, and the other way round.
+  const dimmed = React.useMemo<ReadonlySet<string>>(
+    () =>
+      adopt.dimming.size === 0
+        ? pageActions.trashing
+        : pageActions.trashing.size === 0
+          ? adopt.dimming
+          : new Set([...pageActions.trashing, ...adopt.dimming]),
+    [pageActions.trashing, adopt.dimming],
+  );
+  // S345: what a frame is as a direction, and whether Adopt is off for a lock (S249's 4), from the document on screen.
+  // Round 1 (n5): worked out once per frame list, so a save's revision bump re-renders no node.
+  const directionInfos = React.useMemo(
+    () => directionInfoMap(doc.frames, designLive),
+    [doc.frames, designLive],
+  );
+  const directionInfo = React.useCallback(
+    (frameId: string): AppDirectionInfo | null => directionInfos.get(frameId) ?? null,
+    [directionInfos],
+  );
+  // S244: Explore 3 directions adds a chip; More then puts focus in the composer. It sends nothing.
+  const exploreDirections = React.useCallback(
+    (frameId: string) => {
+      const answer = addExploreChip({
+        chatId,
+        workspaceId,
+        doc: latestDoc.current,
+        frameId,
+        announce,
+      });
+      return answer === "added" || answer === "already";
+    },
+    [chatId, workspaceId, announce],
+  );
+  const adoptActions = React.useMemo(
+    () => ({
+      confirmAdopt: adopt.confirmAdopt,
+      askAidenToAdopt: adopt.askAidenToAdopt,
+      closeAdopt: adopt.closeAdopt,
+    }),
+    [adopt.confirmAdopt, adopt.askAidenToAdopt, adopt.closeAdopt],
+  );
   forgetTextEdits.current = textEdits.forget;
   const toggleComments = () => {
     const next = !comments.active;
     comments.setActive(next);
     if (!next) return;
+    inspect.setActive(false);
     setTool("select");
     setDrawTool(null);
     setEntered(null);
     setSelection((current) => (current.size === 0 ? current : new Set()));
   };
+  // Inspect keeps the selection (S146); frames stay selectable, not draggable.
+  const toggleInspect = () => {
+    const next = !inspect.active;
+    inspect.setActive(next);
+    if (!next) return;
+    comments.setActive(false);
+    setTool("select");
+    setDrawTool(null);
+    setEntered(null);
+  };
   const changeTool = (next: CanvasTool) => {
     comments.setActive(false);
+    inspect.setActive(false);
     setDrawTool(null);
     setTool(next);
   };
   const chooseDrawTool = (next: DesignDrawTool) => {
     comments.setActive(false);
+    inspect.setActive(false);
     setTool("select");
     setDrawTool(next);
     setEntered(null);
@@ -509,24 +1117,89 @@ function LoadedDesignCanvas({
   const noteInteraction = React.useCallback(() => {
     lastInteraction.current = Date.now();
   }, []);
-  // A request that arrived while this canvas was still loading counts too.
-  const [pendingFocus, setPendingFocus] = React.useState<CanvasFocusRequest | null>(() =>
-    takeCanvasFocus(chatId, FOCUS_WAIT_MS),
+  const [pendingFocus, setPendingFocus] = React.useState<CanvasFocusRequest | null>(null);
+  const applyFocus = view.applyFocus;
+  // A page change main counted (it carries a `focusId`) is the chat's page at
+  // once, even when the fit is skipped or the request is too old to fit, and
+  // the view's reports say this canvas has seen it. A request without one
+  // (frames Aiden's turn placed on the chat's page) only fits, and only on
+  // the page on screen: it is in no order with main's page changes, so it
+  // could otherwise bring back a page a later change already left.
+  const receiveFocus = React.useCallback(
+    (request: CanvasFocusRequest) => {
+      const fresh = Date.now() - request.at <= FOCUS_WAIT_MS;
+      if (request.focusId !== undefined) {
+        applyFocus({
+          ...(request.pageId !== undefined ? { pageId: request.pageId } : {}),
+          ...(request.focusId !== undefined ? { focusId: request.focusId } : {}),
+        });
+      }
+      if (fresh) {
+        setPendingFocus((current) => {
+          // Preserve local select:true when main's companion designCanvas:focus broadcast
+          // for the same frame set arrives in the same render batch (e.g. Focus cards).
+          if (
+            current?.select &&
+            !request.select &&
+            current.ids.length === request.ids.length &&
+            current.ids.every((id) => request.ids.includes(id))
+          ) {
+            return {
+              ...request,
+              select: true,
+              ...(current.keepFocus ? { keepFocus: true } : {}),
+              ...(current.own ? { own: true } : {}),
+            };
+          }
+          return request;
+        });
+      }
+    },
+    [applyFocus],
   );
+  // A request that arrived while this canvas was still loading counts too.
+  React.useEffect(() => {
+    const early = takeCanvasFocus(chatId);
+    if (early) receiveFocus(early);
+  }, [chatId, receiveFocus]);
   React.useEffect(
     () =>
       designCanvasApi.onDesignCanvasFocus((payload) => {
         const parsed = canvasFocusFrom(payload);
         if (parsed?.chatId !== chatId) return;
         forgetCanvasFocus(chatId);
-        setPendingFocus(parsed.request);
+        receiveFocus(parsed.request);
       }),
-    [chatId],
+    [chatId, receiveFocus],
   );
+  const showPageOfView = view.showPage;
   React.useEffect(() => {
     if (!pendingFocus) return;
-    if (gesture.current || Date.now() - lastInteraction.current < FOCUS_QUIET_MS) {
+    if (
+      focusYieldsToPerson(pendingFocus, {
+        gesture: gesture.current,
+        sinceInteractionMs: Date.now() - lastInteraction.current,
+        quietMs: FOCUS_QUIET_MS,
+      })
+    ) {
       setPendingFocus(null);
+      return;
+    }
+    // The page the request is for: the one it names, else the one its frames are on.
+    const forPage =
+      pendingFocus.pageId ??
+      latestDoc.current.frames.find((frame) => pendingFocus.ids.includes(frame.id))?.pageId;
+    if (forPage !== undefined && forPage !== latestPage.current) {
+      // Find a frame (S203) shows the frame's page and waits for it.
+      if (pendingFocus.select) {
+        showPageOfView(forPage);
+        return;
+      }
+      // A fit main did not count is for the page on screen only. A counted
+      // request that names no page shows its frames' page.
+      if (pendingFocus.focusId === undefined || pendingFocus.pageId !== undefined)
+        setPendingFocus(null);
+      else showPageOfView(forPage);
       return;
     }
     // Frames Aiden just placed arrive with the next canvas read, and a canvas
@@ -556,7 +1229,49 @@ function LoadedDesignCanvas({
       maxZoom: 1,
       ...(decision.ids.length > 0 ? { nodes: decision.ids.map((id) => ({ id })) } : {}),
     });
-  }, [pendingFocus, nodes]);
+    // The page change cleared the selection; Find's frame is selected now (S203).
+    if (pendingFocus.select && decision.ids.length > 0) {
+      setSelection(new Set(decision.ids));
+      if (!pendingFocus.keepFocus) focusCanvas();
+    }
+  }, [pendingFocus, nodes, showPageOfView, focusCanvas]);
+
+  // Find a frame (⌘F, S192, S204): the popover, and showing what it found.
+  const [findOpen, setFindOpen] = React.useState(false);
+  const [findRequest, setFindRequest] = React.useState(0);
+  // The frame ⌥ is measuring on shows Inspect's lines, not its kept ones (S198).
+  const measuringFrameId = inspect.measuringFrameId;
+  const keptHiddenFor = React.useMemo<ReadonlySet<string>>(
+    () => new Set(measuringFrameId ? [measuringFrameId] : []),
+    [measuringFrameId],
+  );
+  const findAvailable = designLive && presentation === null && !hidden;
+  const openFind = React.useCallback(() => {
+    setFindOpen(true);
+    setFindRequest((current) => current + 1);
+  }, []);
+  useOptionalCommandHandler("designCanvas.find", openFind, findAvailable);
+  // Radix portals sit outside the region's inert, so the popover closes with the canvas.
+  React.useEffect(() => {
+    if (!findAvailable) setFindOpen(false);
+  }, [findAvailable]);
+  const showFrame = React.useCallback(
+    (frameId: string, options: { keepFocus?: boolean } = {}) => {
+      const frame = latestDoc.current.frames.find((entry) => entry.id === frameId);
+      if (!frame) return;
+      // The person asked for it: it skips the quiet wait Aiden's focus keeps (own).
+      setPendingFocus({
+        ids: [frameId],
+        pageId: frame.pageId,
+        own: true,
+        select: true,
+        ...(options.keepFocus ? { keepFocus: true as const } : {}),
+        at: Date.now(),
+      });
+      announce(`Showing ${designItemName(frame)}`);
+    },
+    [announce],
+  );
 
   const onNodesChange = (changes: NodeChange<DesignNode>[]) => {
     const selects = changes.filter((entry) => entry.type === "select");
@@ -576,29 +1291,24 @@ function LoadedDesignCanvas({
     const dropped = edits.flatMap((entry) =>
       entry.type === "position" && entry.dragging === false ? [entry.id] : [],
     );
-    // One undo step per drag or resize, taken when it starts.
-    const flags = edits.map((entry) =>
-      entry.type === "position"
-        ? entry.dragging
-        : entry.type === "dimensions"
-          ? entry.resizing
-          : undefined,
-    );
-    let record = true;
-    if (flags.includes(true)) {
-      record = !gesture.current;
-      gesture.current = true;
-    } else if (flags.includes(false)) {
-      record = !gesture.current;
-      gesture.current = false;
+    // A snapshot: a replay after a save conflict must resize as the drag did, after the modes are gone.
+    const modes = resizeModes.current.size > 0 ? new Map(resizeModes.current) : undefined;
+    // One undo step per drag or resize, taken by its first change that alters the canvas.
+    const step = gestureEdit(gesture, edits, (current) => {
+      const next = applyNodeChanges(current, edits, modes);
+      return dropped.length > 0 ? regroupFrames(next, dropped) : next;
+    });
+    change(step.mutate, { record: step.record });
+    // xyflow's last change of a resize is its `resizing: false` one (S89).
+    for (const entry of edits) {
+      if (
+        entry.type !== "dimensions" ||
+        entry.resizing !== false ||
+        !resizeModes.current.delete(entry.id)
+      )
+        continue;
+      setActiveResize((current) => (current?.frameId === entry.id ? null : current));
     }
-    change(
-      (current) => {
-        const next = applyNodeChanges(current, edits);
-        return dropped.length > 0 ? regroupFrames(next, dropped) : next;
-      },
-      { record },
-    );
   };
 
   const removeFrames = React.useCallback(
@@ -619,7 +1329,9 @@ function LoadedDesignCanvas({
     [change],
   );
 
-  const add = (frame: PlaceFrameInput): string | null => {
+  /** Adds a frame of the person's to the page on screen, beside what is in view. */
+  const add = (frame: Omit<PlaceFrameInput, "pageId">): string | null => {
+    const page = latestPage.current;
     const current = latestViewport.current;
     const zoom = current.zoom || 1;
     const view = {
@@ -632,7 +1344,7 @@ function LoadedDesignCanvas({
     const id = crypto.randomUUID();
     let placed = false;
     change((latest) => {
-      const result = placeFrame(latest, frame, view, () => id);
+      const result = placeFrame(latest, { ...frame, pageId: page }, view, () => id);
       if ("error" in result) return latest;
       placed = true;
       return result.doc;
@@ -646,13 +1358,17 @@ function LoadedDesignCanvas({
   };
 
   /** Places an item a drawing tool made, at its own box, in the group or artboard it was drawn in. */
-  const createDrawn = (input: PlaceFrameInput, options: { edit?: boolean } = {}): string | null => {
+  const createDrawn = (
+    input: Omit<PlaceFrameInput, "pageId">,
+    options: { edit?: boolean } = {},
+  ): string | null => {
+    const page = latestPage.current;
     const id = crypto.randomUUID();
     let placed = false;
     change((latest) => {
       const holder = isDesignContainer(input.kind)
         ? undefined
-        : containerAt(latest, latest.activePageId, {
+        : containerAt(latest, page, {
             x: input.x ?? 0,
             y: input.y ?? 0,
             w: input.w,
@@ -660,7 +1376,7 @@ function LoadedDesignCanvas({
           });
       const result = placeFrame(
         latest,
-        { ...input, ...(holder ? { groupId: holder.id } : {}) },
+        { ...input, pageId: page, ...(holder ? { groupId: holder.id } : {}) },
         { x: 0, y: 0, w: 0, h: 0 },
         () => id,
       );
@@ -679,8 +1395,7 @@ function LoadedDesignCanvas({
 
   const attachAt = React.useCallback((point: DesignPoint, except?: string) => {
     const current = latestDoc.current;
-    return attachTargetAt(current, current.activePageId, point, new Set(except ? [except] : []))
-      ?.id;
+    return attachTargetAt(current, latestPage.current, point, new Set(except ? [except] : []))?.id;
   }, []);
 
   const moveEnd = React.useCallback(
@@ -747,19 +1462,27 @@ function LoadedDesignCanvas({
   const onPage = (action: DesignPageAction) => {
     switch (action.type) {
       case "show":
-        change((current) => showPage(current, action.id), { record: false });
+        // Only this chat's view moves: nothing is saved, and it is no undo step.
+        view.showPage(action.id);
         return;
       case "add": {
         // The id is fixed up front so an edit replayed after a save conflict adds the same page.
         const id = crypto.randomUUID();
-        change((current) => addPage(current, id));
+        const after = pageId;
+        let added = false;
+        change((current) => {
+          const next = addPage(current, id, undefined, after);
+          added = next !== current;
+          return next;
+        });
+        if (added) view.showPage(id);
         return;
       }
       case "rename":
         change((current) => renamePage(current, action.id, action.name));
         return;
       case "duplicate": {
-        const pageId = crypto.randomUUID();
+        const copyId = crypto.randomUUID();
         const ids: string[] = [];
         let made = true;
         change((current) => {
@@ -767,26 +1490,148 @@ function LoadedDesignCanvas({
           const next = duplicatePage(
             current,
             action.id,
-            pageId,
+            copyId,
             () => (ids[index++] ??= crypto.randomUUID()),
           );
           made = next !== current;
           return next;
         });
         if (!made) toast.error("This canvas is full. Remove some frames to copy this page.");
+        else view.showPage(copyId);
         return;
       }
       case "move":
         change((current) => movePage(current, action.id, action.step));
         return;
       case "delete": {
-        const name = doc.pages.find((page) => page.id === action.id)?.name ?? "Page";
+        const at = doc.pages.findIndex((page) => page.id === action.id);
+        const name = doc.pages[at]?.name ?? "Page";
+        // The chat looking at the page goes to the one before it (the next, for the first).
+        const neighbour = doc.pages[at > 0 ? at - 1 : at + 1]?.id;
+        const shown = action.id === pageId;
         change((current) => deletePage(current, action.id));
-        toast(`Deleted "${name}"`, { action: { label: "Undo", onClick: () => undo() } });
+        if (shown && neighbour !== undefined) view.showPage(neighbour);
+        toast(`Deleted "${name}"`, {
+          action: {
+            label: "Undo",
+            onClick: () => {
+              undo();
+              if (shown) view.showPage(action.id);
+            },
+          },
+        });
         return;
       }
     }
   };
+
+  // 3b (S87): Add ▸ Page from app…; main places on the page on screen, after the pending save lands.
+  const pageIdRef = React.useRef(pageId);
+  pageIdRef.current = pageId;
+  const viewSizeRef = React.useRef(viewSize);
+  viewSizeRef.current = viewSize;
+  const appRoutes = React.useMemo<AppRouteSource>(
+    () => ({
+      load: (appRoot) =>
+        designCanvasApi.getDesignAppRoutes(chatId, appRoot === undefined ? {} : { appRoot }),
+      place: appRoutePlacer({
+        flush,
+        place: (request) => designCanvasApi.placeDesignAppRoute(chatId, request),
+        pageId: () => pageIdRef.current,
+        viewSize: () =>
+          viewSizeRef.current.w >= 1 && viewSizeRef.current.h >= 1
+            ? { ...viewSizeRef.current }
+            : undefined,
+      }),
+    }),
+    [chatId, flush],
+  );
+  const componentCards = React.useMemo<ComponentCardSource>(
+    () => ({
+      load: async (appRoot) => {
+        const [statusResult, discovery] = await Promise.all([
+          designAppApi.status(chatId).catch(() => null),
+          designAppApi.components(chatId, appRoot),
+        ]);
+        const seen = new Set<string>();
+        const apps: { appRoot: string; label: string }[] = [];
+        const addApp = (root: string, frameworkLabel?: string) => {
+          if (seen.has(root)) return;
+          seen.add(root);
+          const rootText = designAppRootText(root);
+          apps.push({
+            appRoot: root,
+            label: frameworkLabel ? `${frameworkLabel} · ${rootText}` : rootText,
+          });
+        };
+        for (const candidate of statusResult?.candidates ?? [])
+          addApp(candidate.appRoot, candidate.frameworkLabel);
+        for (const app of statusResult?.apps ?? []) addApp(app.appRoot, app.frameworkLabel);
+        if (discovery.appRoot) addApp(discovery.appRoot);
+        return { apps, discovery };
+      },
+      place: componentCardPlacer({
+        flush,
+        place: async (request) => {
+          const answer = await designCanvasApi.placeComponents(chatId, request);
+          if ("placed" in answer && (answer.placed.length > 0 || answer.already.length > 0)) {
+            void designAppApi.boardStart(chatId, request.appRoot).catch(() => {});
+          }
+          return answer;
+        },
+        pageId: () => pageIdRef.current,
+        viewSize: () =>
+          viewSizeRef.current.w >= 1 && viewSizeRef.current.h >= 1
+            ? { ...viewSizeRef.current }
+            : undefined,
+      }),
+      askAiden: (appRoot) => {
+        addDesignElementChip(chatId, workspaceId, {
+          kind: "components",
+          id: `components-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          appRoot,
+        });
+      },
+    }),
+    [chatId, flush, workspaceId],
+  );
+
+  // 5b (S235): Add ▸ Styles frame. The ticket is taken at the click; a page
+  // change, another chat or workspace, the canvas hidden, AIDEN_DESIGN_LIVE=0 or
+  // an unmount since drops the late answer, and nothing is placed.
+  const stylesTicket = React.useRef(0);
+  React.useLayoutEffect(
+    () => () => {
+      stylesTicket.current += 1;
+    },
+    [chatId, pageId, workspaceId, hidden, designLive],
+  );
+  const addStyles = React.useCallback(
+    async (appRoot: string) => {
+      if (hidden || !designLive) return;
+      const ticket = stylesTicket.current;
+      const pageAt = pageIdRef.current;
+      const current = () => stylesTicket.current === ticket;
+      const saved = await flush().catch(() => false);
+      if (!current()) return;
+      if (saved !== true) {
+        toast.error(STYLES_ERRORS.unsaved);
+        return;
+      }
+      let answer: Awaited<ReturnType<typeof designCanvasApi.placeStyles>>;
+      try {
+        answer = await designCanvasApi.placeStyles(chatId, { appRoot, pageId: pageAt });
+      } catch {
+        if (current()) toast.error(STYLES_ERRORS.unavailable);
+        return;
+      }
+      if (!current()) return;
+      if ("error" in answer) toast.error(STYLES_ERRORS[answer.error] ?? STYLES_ERRORS.unavailable);
+      // A new frame is shown and focused by main; the one already there is shown here too.
+      else if ("already" in answer) showFrame(answer.already);
+    },
+    [chatId, flush, showFrame, hidden, designLive],
+  );
 
   const onAdd = (kind: DesignAddKind) => {
     if (kind === "note") {
@@ -804,6 +1649,161 @@ function LoadedDesignCanvas({
     } else {
       void pick(kind);
     }
+  };
+
+  // Tidy up (⇧T, S193): one undo step, and none when nothing moves.
+  // 4c (S197, S210): a removal is one undo step, said in the canvas's live region.
+  const removeKept = (frameId: string, id: string) => {
+    change((current) => removeMeasure(current, frameId, id));
+    announce("Removed the measurement.");
+  };
+  const tidy = () => {
+    const page = latestPage.current;
+    const selected = [...selection];
+    let result: { moved: number; locked: number } = { moved: 0, locked: 0 };
+    change((current) => {
+      const tidied = tidyUp(current, { pageId: page, selection: selected });
+      result = tidied;
+      return tidied.doc;
+    });
+    if (result.moved === 0) {
+      announce("Nothing to tidy up.");
+      return;
+    }
+    const frames = `Tidied up ${result.moved} frame${result.moved === 1 ? "" : "s"}`;
+    announce(result.locked > 0 ? `${frames} · ${result.locked} locked stayed` : frames);
+  };
+
+  // 5a (S224, S225): Check consistency. The ticket is taken here, at the
+  // gesture, before anything waits; the page, its frames and why one can't be
+  // checked come from the canvas, never from a page's answer.
+  const consistency = useConsistencyResults(chatId, workspaceId, pageId);
+  const [checking, setChecking] = React.useState(false);
+  const latestCheck = React.useRef<ConsistencyTicket | null>(null);
+  const latestViewportForCheck = React.useRef(viewport);
+  latestViewportForCheck.current = viewport;
+  const latestLive = React.useRef(live);
+  latestLive.current = live;
+  // Check again repeats the page's last check (S224): one frame's, or the page's.
+  const lastCheck = React.useRef(new Map<string, readonly string[] | "page">());
+  const checkConsistency = (frameIds: readonly string[] | "page") => {
+    const ticket = consistencyTicket(chatId, workspaceId, latestPage.current);
+    lastCheck.current.set(latestPage.current, frameIds);
+    const doc = latestDoc.current;
+    const zoomedOut = (latestViewportForCheck.current.zoom || 1) < DESIGN_LIVE_MIN_ZOOM;
+    const liveNow = latestLive.current;
+    latestCheck.current = ticket;
+    setPanel({ open: true, tab: "consistency" });
+    setChecking(true);
+    void runConsistencyCheck({
+      ticket,
+      doc,
+      frameIds,
+      person: true,
+      api: designCanvasApi,
+      skippedReason: (frame): SkippedReason | null => {
+        const feedback = frameFeedback(frame.id);
+        if (feedback.error && !feedback.errorHidden) return "error";
+        if (zoomedOut) return "zoomed-out";
+        if (!liveNow.has(frame.id)) return "not-live";
+        // Live, but no page is showing: the app is stopped, starting or waiting to be allowed.
+        if (!frameProbe(frame.id)) return "stopped";
+        return null;
+      },
+    }).then(
+      (found) => {
+        if (latestCheck.current === ticket) setChecking(false);
+        if (found) announce(consistencyAnnouncement(found));
+      },
+      () => {
+        if (latestCheck.current === ticket) setChecking(false);
+      },
+    );
+  };
+  const checkConsistencyRef = React.useRef(checkConsistency);
+  checkConsistencyRef.current = checkConsistency;
+  const checkFrameConsistency = React.useCallback(
+    (id: string) => checkConsistencyRef.current([id]),
+    [],
+  );
+  const checkAgain = () => {
+    const last = lastCheck.current.get(latestPage.current) ?? "page";
+    const onPage = (id: string) =>
+      latestDoc.current.frames.some(
+        (frame) => frame.id === id && frame.pageId === latestPage.current,
+      );
+    checkConsistency(last !== "page" && last.some(onPage) ? last.filter(onPage) : "page");
+  };
+  // A page change, or the canvas going, drops a running check before the next
+  // paint, so a late reply can't land on the new page and its tab can check at once.
+  React.useLayoutEffect(
+    () => () => {
+      invalidateConsistencyChecks(chatId);
+      latestCheck.current = null;
+      setChecking(false);
+    },
+    [chatId, pageId],
+  );
+  // The canvas remounts per workspace, so a move is seen here, at mount (N2).
+  React.useLayoutEffect(() => noteConsistencyWorkspace(chatId, workspaceId), [chatId, workspaceId]);
+  // Show: the frame, then its example outlined for 3 s; nothing is changed or
+  // saved, and keyboard focus stays on Show, in the panel. A frame that wasn't
+  // live, or whose page is still loading, gets its outline when its page says
+  // it's ready, within those 3 s: a post before then reaches no bridge.
+  const highlightClear = React.useRef<{
+    frameId: string;
+    timer: number;
+    stopWaiting: () => void;
+  } | null>(null);
+  const clearHighlight = () => {
+    const current = highlightClear.current;
+    if (!current) return;
+    window.clearTimeout(current.timer);
+    current.stopWaiting();
+    highlightClear.current = null;
+    frameProbe(current.frameId)?.post({ type: "highlight", clear: true });
+  };
+  const showExample = (example: OffScaleExample) => {
+    clearHighlight();
+    showFrame(example.frameId, { keepFocus: true });
+    const highlight = {
+      type: "highlight" as const,
+      commentId: "aiden-consistency",
+      selector: example.selector,
+    };
+    frameProbe(example.frameId)?.post(highlight);
+    const stopWaiting = onFrameEvent(example.frameId, (event) => {
+      if (event.type === "ready") frameProbe(example.frameId)?.post(highlight);
+    });
+    highlightClear.current = {
+      frameId: example.frameId,
+      timer: window.setTimeout(clearHighlight, 3000),
+      stopWaiting,
+    };
+  };
+  const clearHighlightRef = React.useRef(clearHighlight);
+  clearHighlightRef.current = clearHighlight;
+  React.useEffect(() => () => clearHighlightRef.current(), []);
+  const titleOfFrame = (frameId: string) => {
+    const frame = latestDoc.current.frames.find((entry) => entry.id === frameId);
+    return frame ? designItemName(frame) : "a frame";
+  };
+
+  // Copy as image (⇧⌘C, S194): the selection as drawn, or the whole view.
+  const copyImage = () => {
+    // Taken now, at the keystroke (or the click), before anything waits.
+    const region = wrapper.current?.querySelector<HTMLElement>(".studio-canvas");
+    if (!region) return;
+    const selectedIds = [...selection];
+    void copyCanvasImage({ canvas: region, selectedIds, api: designCanvasApi }).then((outcome) => {
+      if (outcome === "copied") toast.success("Copied as an image.");
+      else if (outcome === "clipped") toast.success("Copied the part on screen as an image.");
+      else if (outcome === "off-screen")
+        toast(
+          `The selection isn't on screen. Press ${isMacPlatform() ? "⇧2" : "Shift+2"} to show it, then copy again.`,
+        );
+      else toast.error("The canvas couldn't be copied.");
+    });
   };
 
   const resolveKey = (event: CanvasKeyEvent, context: { editable: boolean }) => {
@@ -827,13 +1827,30 @@ function LoadedDesignCanvas({
         if (!textEdits.redo()) redo();
         return true;
       case "duplicate":
+        // 3c (S94): one live app frame alone duplicates its page as a variant.
+        if (designLive && selection.size === 1) {
+          const [only] = [...selection];
+          if (doc.frames.find((frame) => frame.id === only)?.kind === "app") {
+            pageActions.duplicateAppPage(only!);
+            return true;
+          }
+        }
         if (selection.size > 0) {
+          const selected = [...selection];
+          // 5b (S235): a Styles frame is one per app root on a page, so ⌘D of
+          // only Styles frames copies nothing and points at the ones already here.
+          const tried = duplicateFrames(doc, selected, () => "");
+          if (tried.doc === doc && tried.existing.length > 0) {
+            setSelection(new Set(tried.existing));
+            announce("Already on this page");
+            return true;
+          }
           // Ids are kept across calls so an edit replayed after a save conflict makes the same copies.
           const ids: string[] = [];
-          const selected = [...selection];
           change((current) => {
             let index = 0;
-            return duplicateFrames(current, selected, () => (ids[index++] ??= crypto.randomUUID()));
+            return duplicateFrames(current, selected, () => (ids[index++] ??= crypto.randomUUID()))
+              .doc;
           });
         }
         return true;
@@ -856,6 +1873,8 @@ function LoadedDesignCanvas({
         });
         return true;
       case "enter": {
+        // While inspecting, Enter is Inspect's and never enters a frame (S146).
+        if (inspect.active) return inspect.enter(selection);
         if (drawing.finish()) return true;
         // Enter does what a double-click does: a selected page or artifact takes input,
         // and text, a shape's label or a note takes typing.
@@ -870,8 +1889,20 @@ function LoadedDesignCanvas({
           setAutoFocusId(frame.id);
           return true;
         }
-        if (!frame || (frame.kind !== "file" && frame.kind !== "artifact")) return false;
+        // 5b (S242): a Styles frame is entered like an app frame; it then moves focus into its first section.
+        // 6a (UI M1): a component card is entered when it has a live mounted page.
+        if (
+          !frame ||
+          (frame.kind !== "file" &&
+            frame.kind !== "artifact" &&
+            frame.kind !== "app" &&
+            frame.kind !== "component" &&
+            frame.kind !== "styles")
+        ) {
+          return false;
+        }
         if (frame.kind === "file" && missing.get(frame.id) === frameVersionOf(frame)) return false;
+        if (frame.kind === "component" && (frame.locked || !frameProbe(frame.id))) return false;
         setEntered(frame.id);
         return true;
       }
@@ -887,13 +1918,26 @@ function LoadedDesignCanvas({
       case "comment":
         toggleComments();
         return true;
+      case "inspect":
+        if (!designLive) return false;
+        toggleInspect();
+        return true;
       case "panel":
         setPanel((current) => ({ ...current, open: !current.open }));
+        return true;
+      case "tidy":
+        if (!designLive) return false;
+        tidy();
+        return true;
+      case "copyImage":
+        if (!designLive || entered !== null || hidden) return false;
+        copyImage();
         return true;
       case "draw":
         chooseDrawTool(command.tool);
         return true;
       case "escape":
+        if (inspect.escape()) return true;
         if (comments.escape()) return true;
         if (drawing.finish()) return true;
         if (drawTool !== null) setDrawTool(null);
@@ -950,6 +1994,7 @@ function LoadedDesignCanvas({
   const download = React.useCallback(
     (id: string, format: DesignExportFormat) => {
       // Main exports what is saved, so a frame added a moment ago is saved first.
+      const isComponent = latestDoc.current.frames.find((f) => f.id === id)?.kind === "component";
       void (async () => {
         const saved = await flush().catch(() => false);
         if (!saved) {
@@ -963,7 +2008,13 @@ function LoadedDesignCanvas({
           toast.success(
             format === "source" ? "Saved the original file." : `Saved the ${format.toUpperCase()}.`,
           );
-        else if ("error" in result) toast.error(EXPORT_ERRORS[result.error]);
+        else if ("error" in result) {
+          toast.error(
+            result.error === "app-not-running" && isComponent
+              ? "Start the component board to download this card."
+              : EXPORT_ERRORS[result.error],
+          );
+        }
       })();
     },
     [chatId, flush],
@@ -976,13 +2027,17 @@ function LoadedDesignCanvas({
    */
   function present(fromId: string | null, options: { single?: boolean } = {}) {
     const current = latestDoc.current;
-    const ids = options.single && fromId ? [fromId] : presentationOrder(framesOnPage(current));
+    const ids =
+      options.single && fromId
+        ? [fromId]
+        : presentationOrder(framesOnPage(current, latestPage.current));
     if (ids.length === 0) {
       toast("There's nothing on this page to present yet.");
       return;
     }
     const index = Math.max(0, fromId ? ids.indexOf(fromId) : 0);
     comments.setActive(false);
+    inspect.setActive(false);
     setDrawTool(null);
     setEditing(null);
     setRenaming(null);
@@ -1014,6 +2069,8 @@ function LoadedDesignCanvas({
             : Math.min(last, Math.max(0, current.index + (to === "next" ? 1 : -1)));
       return index === current.index ? current : { ...current, index };
     });
+    // A frame entered on one slide isn't entered on the next (Open full window's single frame stays entered).
+    if (!presentation?.single) setEntered(null);
   }
 
   function stopPresenting() {
@@ -1045,10 +2102,14 @@ function LoadedDesignCanvas({
       // Set straight away rather than through fitView, which waits for the next
       // node update and could land after Exit has put the canvas back.
       const bounds = { ...instance.getNodesBounds([presentedId]) };
-      // A page, artifact or image is shown without its title row (design-canvas.css).
+      // A page, artifact, image, live app or component card is shown without its title row (design-canvas.css).
       const kind = latestDoc.current.frames.find((frame) => frame.id === presentedId)?.kind;
       if (
-        (kind === "file" || kind === "artifact" || kind === "image") &&
+        (kind === "file" ||
+          kind === "artifact" ||
+          kind === "image" ||
+          kind === "app" ||
+          kind === "component") &&
         bounds.height > DESIGN_FRAME_HEADER_PX
       ) {
         bounds.y += DESIGN_FRAME_HEADER_PX;
@@ -1318,9 +2379,27 @@ function LoadedDesignCanvas({
     entered !== null &&
     selection.has(entered);
 
+  const leaveFrame = React.useCallback((id: string) => {
+    // Only when focus was in that frame (its page's Esc, or the page went while
+    // focused) does the next key go to the canvas; focus elsewhere stays put.
+    const active = document.activeElement;
+    const wasInFrame =
+      active === null ||
+      active === document.body ||
+      (active.tagName === "IFRAME" && active.getAttribute(APP_FRAME_ID_ATTRIBUTE) === id);
+    setEntered((current) => (current === id ? null : current));
+    if (wasInFrame)
+      wrapper.current?.querySelector<HTMLElement>(".studio-canvas")?.focus({ preventScroll: true });
+  }, []);
+  leaveFrameRef.current = leaveFrame;
   const context = React.useMemo<DesignNodeContextValue>(
     () => ({
       chatId,
+      workspaceId,
+      stylesWatchFailed,
+      firstLiveAppFrame: firstLiveApp,
+      componentCardFrameIds,
+      activateComponentCards,
       grant,
       live,
       visible,
@@ -1329,6 +2408,12 @@ function LoadedDesignCanvas({
       frameVersionOf,
       autoFocusId,
       enter: setEntered,
+      leave: leaveFrame,
+      openInBrowser: (url) => {
+        void browserApi.command(workspaceId, { action: "open_link", url }).catch(() => {
+          toast.error("The Aiden browser couldn't open this link.");
+        });
+      },
       markMissing: (id, version) =>
         setMissing((current) =>
           current.get(id) === version ? current : new Map(current).set(id, version),
@@ -1338,6 +2423,30 @@ function LoadedDesignCanvas({
       autoFocusDone: (id) => setAutoFocusId((current) => (current === id ? null : current)),
       renaming,
       rename: setRenaming,
+      resizeStart,
+      activeResize,
+      setViewport: setAppViewport,
+      addAppView: pageActions.addAppView,
+      duplicateAppPage: pageActions.duplicateAppPage,
+      duplicateComponentCard: (id: string) => {
+        const ids: string[] = [];
+        change((current) => {
+          let index = 0;
+          return duplicateFrames(current, [id], () => (ids[index++] ??= crypto.randomUUID())).doc;
+        });
+      },
+      boardSnapshot,
+      boardSaveGen: boardSaves.saveGenOf,
+      appScheme,
+      componentSnapshotSkipped: componentSnapshots.isSkipped,
+      ...(designLive ? { checkConsistency: checkFrameConsistency } : {}),
+      trashAppPage: pageActions.trashAppPage,
+      trashing: dimmed,
+      ...(designLive ? { exploreDirections, adoptDirection: adopt.openAdopt } : {}),
+      directionInfo,
+      adoptState: adopt.adoptState,
+      adoptActions,
+      flushCanvas: flush,
       moveEnd,
       editing,
       edit: setEditing,
@@ -1357,6 +2466,7 @@ function LoadedDesignCanvas({
     }),
     [
       chatId,
+      workspaceId,
       grant,
       live,
       visible,
@@ -1367,6 +2477,21 @@ function LoadedDesignCanvas({
       removeFrames,
       update,
       renaming,
+      resizeStart,
+      activeResize,
+      setAppViewport,
+      pageActions.addAppView,
+      pageActions.duplicateAppPage,
+      designLive,
+      checkFrameConsistency,
+      pageActions.trashAppPage,
+      dimmed,
+      exploreDirections,
+      adopt.openAdopt,
+      directionInfo,
+      adopt.adoptState,
+      adoptActions,
+      flush,
       moveEnd,
       editing,
       comments.commentOn,
@@ -1376,11 +2501,24 @@ function LoadedDesignCanvas({
       textEdits.onMessage,
       textEdits.command,
       textEdits.finish,
+      leaveFrame,
+      stylesWatchFailed,
+      firstLiveApp,
+      componentCardFrameIds,
+      activateComponentCards,
+      boardSnapshot,
+      boardSaves.saveGenOf,
+      appScheme,
+      componentSnapshots.isSkipped,
     ],
   );
 
   return (
-    <div className="flex h-full w-full">
+    // The canvas and its side panel: ⌘F here is Find a frame (S191).
+    <div className="flex h-full w-full" data-command-scope="designCanvas">
+      <span className="sr-only" role="status" aria-live="polite">
+        {announcement}
+      </span>
       {/* Its letter, digit and +/- keys are the canvas's own, so the chat's composer leaves them alone. */}
       <div
         ref={wrapper}
@@ -1391,9 +2529,11 @@ function LoadedDesignCanvas({
             ? "design-presenting fixed inset-0 z-[70] bg-background"
             : comments.active
               ? "design-commenting h-full min-w-0 flex-1"
-              : drawTool
-                ? "design-drawing h-full min-w-0 flex-1"
-                : "h-full min-w-0 flex-1"
+              : inspect.active
+                ? "design-inspecting h-full min-w-0 flex-1"
+                : drawTool
+                  ? "design-drawing h-full min-w-0 flex-1"
+                  : "h-full min-w-0 flex-1"
         }
         data-draw-tool={drawTool ?? undefined}
         onPointerDownCapture={noteInteraction}
@@ -1407,6 +2547,7 @@ function LoadedDesignCanvas({
             onToolChange={changeTool}
             minimap={minimap}
             onMinimapChange={setMinimap}
+            minimapNodeClassName={minimapNodeClassName}
             nodes={shownNodes}
             edges={NO_EDGES}
             nodeTypes={designNodeTypes}
@@ -1414,7 +2555,7 @@ function LoadedDesignCanvas({
             onInit={(instance) => {
               flow.current = instance;
             }}
-            defaultViewport={activeDesignPage(doc).viewport}
+            defaultViewport={view.viewport}
             onMove={(_event, next) => {
               latestViewport.current = next;
               if (moveFrame.current !== null) return;
@@ -1423,28 +2564,36 @@ function LoadedDesignCanvas({
                 setViewport(latestViewport.current);
               });
             }}
+            onMoveStart={() => {
+              pageAtMoveStart.current = shownPage.current;
+            }}
             onMoveEnd={(_event, next) => {
               latestViewport.current = next;
+              const startedOn = pageAtMoveStart.current;
+              pageAtMoveStart.current = null;
               // Present moves the view for itself; the page keeps where the person left it.
               if (presentingRef.current) return;
-              change(
-                (current) => withActiveViewport(current, { x: next.x, y: next.y, zoom: next.zoom }),
-                {
-                  record: false,
-                },
-              );
+              if (startedOn !== null && startedOn !== shownPage.current) return;
+              // A pan or zoom is the chat's view, never a change to the shared canvas.
+              view.moved({ x: next.x, y: next.y, zoom: next.zoom });
             }}
             onPaneClick={(event) => {
-              if (presentation) return;
+              if (presentation) {
+                // Clicking off the slide leaves an entered frame; Open full window's single frame stays entered.
+                if (!presentation.single) setEntered(null);
+                return;
+              }
+              if (inspect.onPaneClick()) return;
               if (comments.onPaneClick(event)) return;
               setEntered(null);
             }}
             onNodeClick={(event, node) => {
+              if (inspect.onNodeClick(event, node)) return;
               comments.onNodeClick(event, node);
             }}
-            onNodeMouseMove={comments.onNodeMouseMove}
-            onNodeMouseLeave={comments.onNodeMouseLeave}
-            nodesDraggable={!comments.active && drawTool === null}
+            onNodeMouseMove={inspect.active ? inspect.onNodeMouseMove : comments.onNodeMouseMove}
+            onNodeMouseLeave={inspect.active ? inspect.onNodeMouseLeave : comments.onNodeMouseLeave}
+            nodesDraggable={!comments.active && !inspect.active && drawTool === null}
             elementsSelectable={!comments.active && drawTool === null}
             deleteKeyCode={null}
             elevateNodesOnSelect={false}
@@ -1452,59 +2601,143 @@ function LoadedDesignCanvas({
             resolveKey={resolveKey}
             presenting={presentation !== null}
             actions={
-              <div
-                role="toolbar"
-                aria-label="Canvas view"
-                className="glass-surface flex items-center gap-0.5 rounded-button p-1 shadow-control"
-              >
-                <DesignPresentButton onPresent={() => present(null)} />
-                <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
-                <DesignExpandButton />
-                <DesignPanelButton
-                  open={panel.open}
-                  onToggle={() => setPanel((current) => ({ ...current, open: !current.open }))}
+              <div className="flex items-center gap-2">
+                <DesignAppStatusChip
+                  chatId={chatId}
+                  onShowLogs={(root) => setLogsTarget({ kind: "app", appRoot: root })}
+                  onShowBoardLogs={(root) => setLogsTarget({ kind: "board", appRoot: root })}
+                  pageId={pageId}
+                  flush={flush}
                 />
+                <div
+                  role="toolbar"
+                  aria-label="Canvas view"
+                  className="glass-surface flex items-center gap-0.5 rounded-button p-1 shadow-control"
+                >
+                  {designLive ? (
+                    <DesignFindButton
+                      open={findOpen && findAvailable}
+                      focusRequest={findRequest}
+                      onOpenChange={(open) => (open ? openFind() : setFindOpen(false))}
+                      doc={doc}
+                      pageId={pageId}
+                      onShow={(frameId) => showFrame(frameId)}
+                      onClosed={() => focusCanvas()}
+                    />
+                  ) : null}
+                  <DesignPresentButton onPresent={() => present(null)} />
+                  <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
+                  <DesignExpandButton />
+                  <DesignPanelButton
+                    open={panel.open}
+                    onToggle={() => setPanel((current) => ({ ...current, open: !current.open }))}
+                  />
+                </div>
               </div>
             }
             overlay={
-              presentation ? (
-                <DesignPresentBar
-                  presentation={presentation}
-                  title={
-                    doc.frames.find((frame) => frame.id === presentation.ids[presentation.index])
-                      ?.title ?? ""
-                  }
-                  onStep={step}
-                  onExit={stopPresenting}
-                />
-              ) : enteredPage && !panelShowsTweaks ? (
-                <DesignTweaksFloat
-                  key={enteredPage.id}
-                  frame={enteredPage}
-                  readSource={readSource}
-                  versionOf={versionOf}
-                  ops={tweakOps}
-                />
-              ) : null
+              <>
+                {!presentation && canvas.status === "error" ? (
+                  <div
+                    role="region"
+                    aria-label="Canvas save error"
+                    className="pointer-events-auto absolute top-14 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-button bg-status-red-surface px-3 py-1.5 text-small text-status-red shadow-control"
+                  >
+                    <span>Changes couldn&apos;t be saved.</span>
+                    {canvas.saveError === "error" ? (
+                      <Button size="small" variant="transparent" onClick={() => void flush()}>
+                        Try again
+                      </Button>
+                    ) : (
+                      <>
+                        {canvas.canUndo ? (
+                          <Button size="small" variant="transparent" onClick={undo}>
+                            Undo
+                          </Button>
+                        ) : null}
+                        <Button size="small" variant="transparent" onClick={canvas.discard}>
+                          Discard &amp; reload
+                        </Button>
+                      </>
+                    )}
+                    <Button size="small" variant="transparent" onClick={downloadCanvasBackup}>
+                      Download backup
+                    </Button>
+                  </div>
+                ) : null}
+                {presentation ? null : (
+                  <DesignAppLogsDrawer
+                    chatId={chatId}
+                    appRoot={logsTarget?.appRoot ?? null}
+                    kind={logsTarget?.kind ?? "app"}
+                    onClose={closeLogs}
+                    returnFocus={chipTrigger}
+                  />
+                )}
+                {presentation ? (
+                  <DesignPresentBar
+                    presentation={presentation}
+                    title={
+                      doc.frames.find((frame) => frame.id === presentation.ids[presentation.index])
+                        ?.title ?? ""
+                    }
+                    onStep={step}
+                    onExit={stopPresenting}
+                  />
+                ) : enteredPage && !panelShowsTweaks ? (
+                  <DesignTweaksFloat
+                    key={enteredPage.id}
+                    frame={enteredPage}
+                    readSource={readSource}
+                    versionOf={versionOf}
+                    ops={tweakOps}
+                  />
+                ) : null}
+              </>
             }
             emptyState={<DesignCanvasEmpty />}
             toolbar={
               <DesignToolbar
                 doc={doc}
+                chatId={chatId}
+                pageId={pageId}
                 tool={tool}
                 onToolChange={changeTool}
                 commenting={comments.active}
                 onComment={toggleComments}
+                inspecting={inspect.active}
+                onInspect={designLive ? toggleInspect : undefined}
                 onOpenComment={comments.open}
                 canAddFiles={grant !== null}
                 onAdd={onAdd}
                 onPage={onPage}
                 drawTool={drawTool}
                 onDraw={chooseDrawTool}
+                appRoutes={appRoutes}
+                componentCards={componentCards}
+                {...(designLive
+                  ? {
+                      onCheckConsistency: () => checkConsistency("page"),
+                      onAddStyles: (appRoot: string) => void addStyles(appRoot),
+                    }
+                  : {})}
               />
             }
           >
             {presentation ? null : comments.layer}
+            {presentation || !designLive ? null : inspect.layer}
+            {designLive ? (
+              <KeptMeasures
+                doc={doc}
+                pageId={pageId}
+                entered={entered}
+                hiddenFor={keptHiddenFor}
+                hidden={hidden}
+                presenting={presentation !== null}
+                onRemove={removeKept}
+                onClosed={() => focusCanvas()}
+              />
+            ) : null}
             {presentation ? null : drawing.layer}
           </StudioCanvas>
         </DesignNodeContext.Provider>
@@ -1513,6 +2746,7 @@ function LoadedDesignCanvas({
         <DesignSidePanel
           readSource={readSource}
           doc={doc}
+          pageId={pageId}
           selection={selection}
           tab={panel.tab}
           onTab={(tab) => setPanel((current) => ({ ...current, tab }))}
@@ -1530,6 +2764,45 @@ function LoadedDesignCanvas({
           reorder={reorder}
           step={stepOrder}
           tweaks={tweakOps}
+          {...(designLive
+            ? {
+                arrange: { onTidy: tidy, onCopyImage: copyImage, onRemoveMeasure: removeKept },
+                checks: (
+                  <DesignConsistencyPanel
+                    results={consistency}
+                    running={checking}
+                    titleOf={titleOfFrame}
+                    onCheck={checkAgain}
+                    onShow={showExample}
+                    onDrift={(drift, direction) =>
+                      addDriftChip({ chatId, workspaceId, announce, drift, direction })
+                    }
+                    onFixAll={() => {
+                      if (consistency)
+                        addFixAllChip({
+                          chatId,
+                          workspaceId,
+                          announce,
+                          pageId,
+                          results: consistency,
+                          titleOf: titleOfFrame,
+                        });
+                    }}
+                    onAddGroup={(group) =>
+                      addConsistencyRow({
+                        chatId,
+                        workspaceId,
+                        announce,
+                        pageId,
+                        group,
+                        sources: consistency?.sources ?? "",
+                        titleOf: titleOfFrame,
+                      })
+                    }
+                  />
+                ),
+              }
+            : {})}
         />
       ) : null}
     </div>

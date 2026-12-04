@@ -11,7 +11,13 @@ import { statFile } from "@electron/asar";
 import { verifyAidenFuses } from "./configure-electron-fuses.mjs";
 import { verifyPackagedRendererCsp } from "./verify-renderer-csp.mjs";
 import {
+  DESIGN_MD_BUILD_FILE_RULES,
+  PACKAGED_DESIGN_BOARD_RUNNER_ENTRY,
   assertPackagedMainBundleEntries,
+  verifyPackagedDesignAppTemplate,
+  verifyPackagedDesignBoardRunner,
+  verifyPackagedDesignBoardRunnerResources,
+  verifyPackagedDesignMdLinter,
   verifyPackagedMainBundle,
   verifyPackagedModelCatalogResources,
   verifyPackagedLocalSpeechWorker,
@@ -220,6 +226,40 @@ export function assertLinuxBuildConfiguration(packageJson) {
   if (typeof packageJson.license !== "string" || !packageJson.license.trim()) {
     throw new Error("Linux package metadata must declare the repository license.");
   }
+  const files = new Set((build.files ?? []).filter((entry) => typeof entry === "string"));
+  for (const rule of DESIGN_MD_BUILD_FILE_RULES) {
+    if (!files.has(rule))
+      throw new Error(`build.files must leave out the DESIGN.md CLI files: ${rule} is missing.`);
+  }
+  // Design mode's design app template (3d, S105): shared extraResources, with
+  // its dotfiles named, because a packed template without .npmrc would run
+  // its dependencies' install scripts.
+  const template = (build.extraResources ?? []).find(
+    (entry) => entry?.from === "resources/design-app-template",
+  );
+  if (!template || template.to !== "design-app-template") {
+    throw new Error(
+      "build.extraResources must copy resources/design-app-template to design-app-template.",
+    );
+  }
+  for (const dotfile of [".npmrc", ".gitignore"]) {
+    if (!(template.filter ?? []).includes(dotfile)) {
+      throw new Error(`The design app template's extraResources filter must name ${dotfile}.`);
+    }
+  }
+  // Design mode v2 Phase 6b (S421, m3): bundled Next.js board runner resources
+  // must ship with `.npmrc` explicitly listed so install scripts stay off.
+  const boardRunner = (build.extraResources ?? []).find(
+    (entry) => entry?.from === "resources/design-board-runner",
+  );
+  if (!boardRunner || boardRunner.to !== "design-board-runner") {
+    throw new Error(
+      "build.extraResources must copy resources/design-board-runner to design-board-runner.",
+    );
+  }
+  if (!(boardRunner.filter ?? []).includes(".npmrc")) {
+    throw new Error("The design board runner's extraResources filter must name .npmrc.");
+  }
   if (build.toolsets?.appimage !== "1.0.3") {
     throw new Error("Linux AppImage packages must use the pinned static runtime toolset.");
   }
@@ -266,6 +306,9 @@ export function assertLinuxBuildConfiguration(packageJson) {
     if (excluded) {
       throw new Error(`Linux ${label} native packages are left out of the package: ${excluded}`);
     }
+  }
+  if (!(build.asarUnpack ?? []).includes(PACKAGED_DESIGN_BOARD_RUNNER_ENTRY)) {
+    throw new Error(`build.asarUnpack must include ${PACKAGED_DESIGN_BOARD_RUNNER_ENTRY}.`);
   }
   if ((build.extraResources ?? []).some((entry) => String(entry.from).includes("computer-use"))) {
     throw new Error("Computer Use resources must not be global package resources.");
@@ -363,7 +406,11 @@ export async function verifyLinuxPackage(appDirectory) {
   await verifyPackagedSlimness(asar);
   await verifyPackagedSubagentInferenceWorker(asar);
   await verifyPackagedLocalSpeechWorker(asar);
+  await verifyPackagedDesignMdLinter(asar);
+  await verifyPackagedDesignBoardRunner(asar);
   await verifyPackagedSpeechResources(resources);
+  await verifyPackagedDesignAppTemplate(resources);
+  await verifyPackagedDesignBoardRunnerResources(resources);
 
   const architecture = process.arch === "arm64" ? "arm64" : "x64";
   const unpackedModules = path.join(resources, "app.asar.unpacked", "node_modules");

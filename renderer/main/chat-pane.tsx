@@ -147,6 +147,11 @@ import { useReadAloud } from "../lib/tts-client";
 import type { ReadAloudActionProps } from "../components/read-aloud-button";
 import { Composer, type ComposerApprovalsPatch } from "../components/composer";
 import { AskUserQuestionComposer } from "../components/ask-user-question-composer";
+import { useDesignAppConsents } from "../design/design-app-consent-store";
+
+const DesignAppConsentCards = React.lazy(() =>
+  import("../design/design-app-consent").then((m) => ({ default: m.DesignAppConsentCards })),
+);
 import { DesignModeConsentCard, useDesignModeConsent } from "../design/design-mode-consent";
 import { useCanvasFocusRequests } from "../design/canvas-focus-requests";
 import { designCanvasViewFor } from "../lib/design-mode";
@@ -191,6 +196,10 @@ import {
 import { AttachWorkspaceDialog } from "../components/attach-workspace-dialog";
 import { OpenInEditorPicker } from "../components/open-in-editor-picker";
 import { DesignModeBannerSlot, useDesignChatBodyHidden } from "../design/design-shell";
+import {
+  hasRefusedDesignCanvas,
+  subscribeRefusedDesignCanvas,
+} from "../design/design-refused-store";
 import {
   useCommandHandler,
   useCommandSystem,
@@ -1079,6 +1088,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const [questionnaireSubmitting, setQuestionnaireSubmitting] = React.useState(false);
   // Aiden's "Open design mode?" card for this chat, while one is waiting.
   const designModeConsent = useDesignModeConsent(capabilities.designMode ? chatId : undefined);
+  const designAppConsents = useDesignAppConsents(capabilities.designMode ? chatId : undefined);
   // Aiden's canvas_focus can arrive before the canvas loads; keep it until it does.
   useCanvasFocusRequests(capabilities.designMode);
   // The prompt whose agent deadline passed while its card was still open.
@@ -3903,6 +3913,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
   }, [chatId]);
   const [attachDialogOpen, setAttachDialogOpen] = React.useState(false);
   const [promotingEphemeral, setPromotingEphemeral] = React.useState(false);
+  const hasRefusedDesignCanvasForWorkspace = React.useSyncExternalStore(
+    subscribeRefusedDesignCanvas,
+    () => hasRefusedDesignCanvas(effectiveWorkspace?.id),
+  );
   const attachWorkspaceBlockedReason = React.useMemo(() => {
     if (documentAppendReconciliationRequired) {
       return "Reload Aiden before moving this chat.";
@@ -3914,11 +3928,15 @@ export function ChatPane({ chatId }: { chatId: string }) {
     if (environmentPanel.editorState.dirty) {
       return "Save or discard the open file's edits before moving this chat.";
     }
+    if (hasRefusedDesignCanvasForWorkspace) {
+      return "Resolve or discard the unsaved Design canvas error before moving this chat.";
+    }
     return null;
   }, [
     documentAppendReconciliationRequired,
     environmentPanel.editorState.dirty,
     environmentPanel.editorState.saving,
+    hasRefusedDesignCanvasForWorkspace,
     workspaceChangeBusy,
   ]);
   // A saved, ordinary chat can move with its history: a No workspace or
@@ -5073,6 +5091,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
                 key={designModeConsent.requestId}
                 request={designModeConsent}
               />
+            ) : null}
+            {designAppConsents.length > 0 && !questionnaire ? (
+              <React.Suspense fallback={null}>
+                <DesignAppConsentCards requests={designAppConsents} />
+              </React.Suspense>
             ) : null}
             {missingWorkspaceFolder && !questionnaire ? (
               <WorkspaceFolderMissingNotice

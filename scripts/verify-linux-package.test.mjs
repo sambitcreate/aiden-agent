@@ -205,6 +205,68 @@ test("Linux package verification names every file other users could write", asyn
   }
 });
 
+test("Linux package leaves out the DESIGN.md CLI, its top-level spec files, its nested node_modules and the packages only its CLI needs", () => {
+  for (const rule of [
+    "!**/node_modules/@google/design.md/dist/index.js",
+    "!**/node_modules/@google/design.md/dist/spec.md",
+    "!**/node_modules/@google/design.md/dist/spec-config.yaml",
+    "!**/node_modules/@google/design.md/dist/linter/spec.md",
+    "!**/node_modules/@google/design.md/node_modules/**",
+    "!**/node_modules/{citty,consola,estree-util-visit,fault,format,mdast-util-frontmatter,mdast-util-mdx,micromark-extension-frontmatter,micromark-extension-mdx-expression,micromark-extension-mdx-jsx,micromark-extension-mdx-md,micromark-extension-mdxjs,micromark-extension-mdxjs-esm,micromark-factory-mdx-expression,micromark-util-events-to-acorn,remark-frontmatter,remark-mdx,unist-util-position-from-estree}/**",
+  ]) {
+    const untrimmed = JSON.parse(JSON.stringify(packageJson));
+    untrimmed.build.files = untrimmed.build.files.filter((entry) => entry !== rule);
+    assert.throws(
+      () => assertLinuxBuildConfiguration(untrimmed),
+      (error) => error.message.includes(rule),
+      rule,
+    );
+  }
+});
+
+test("Linux package carries the design app template with its dotfiles", () => {
+  const without = JSON.parse(JSON.stringify(packageJson));
+  without.build.extraResources = without.build.extraResources.filter(
+    (entry) => entry.from !== "resources/design-app-template",
+  );
+  assert.throws(() => assertLinuxBuildConfiguration(without), /design-app-template/u);
+  for (const dotfile of [".npmrc", ".gitignore"]) {
+    const missing = JSON.parse(JSON.stringify(packageJson));
+    const entry = missing.build.extraResources.find(
+      (candidate) => candidate.from === "resources/design-app-template",
+    );
+    entry.filter = entry.filter.filter((rule) => rule !== dotfile);
+    assert.throws(
+      () => assertLinuxBuildConfiguration(missing),
+      (error) => error.message.includes(dotfile),
+      dotfile,
+    );
+  }
+});
+
+test("Linux package unpacks the design board runner beside app.asar (6a, m-F)", () => {
+  const without = JSON.parse(JSON.stringify(packageJson));
+  without.build.asarUnpack = without.build.asarUnpack.filter(
+    (entry) => entry !== "build/main/design-board-runner.mjs",
+  );
+  assert.throws(() => assertLinuxBuildConfiguration(without), /design-board-runner\.mjs/u);
+});
+
+test("Linux package carries the design board runner resources with .npmrc (6b, S421, m3)", () => {
+  const without = JSON.parse(JSON.stringify(packageJson));
+  without.build.extraResources = without.build.extraResources.filter(
+    (entry) => entry.from !== "resources/design-board-runner",
+  );
+  assert.throws(() => assertLinuxBuildConfiguration(without), /design-board-runner/u);
+
+  const missingNpmrc = JSON.parse(JSON.stringify(packageJson));
+  const entry = missingNpmrc.build.extraResources.find(
+    (candidate) => candidate.from === "resources/design-board-runner",
+  );
+  entry.filter = entry.filter.filter((rule) => rule !== ".npmrc");
+  assert.throws(() => assertLinuxBuildConfiguration(missingNpmrc), /\.npmrc/u);
+});
+
 test("Linux package verification enforces split main-process chunks and excludes source maps", async () => {
   assert.throws(
     () => assertPackagedMainBundleEntries(["/build/main/index.js"]),

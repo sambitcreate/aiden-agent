@@ -10,12 +10,14 @@ import {
   type Node,
   type ReactFlowProps,
 } from "@xyflow/react";
+import { isEditableTarget } from "./canvas-keys";
 import * as React from "react";
 import { CanvasToolRail } from "./canvas-tool-rail";
 import { CanvasZoomControls } from "./canvas-zoom-controls";
 import { resolveCanvasKey, type CanvasKeyEvent, type CanvasTool } from "./canvas-keymap-core";
 import { CANVAS_MAX_ZOOM, CANVAS_MIN_ZOOM } from "./canvas-viewport-core";
 import { useTrailingWindowControlsClearance } from "../lib/window-chrome";
+import { hasOpenLayer, isOverlayLayer } from "../lib/layer-stack";
 
 export type StudioCanvasProps<N extends Node = Node, E extends Edge = Edge> = Omit<
   ReactFlowProps<N, E>,
@@ -26,6 +28,8 @@ export type StudioCanvasProps<N extends Node = Node, E extends Edge = Edge> = Om
   onToolChange(tool: CanvasTool): void;
   minimap: boolean;
   onMinimapChange(visible: boolean): void;
+  /** A class for a node's shape in the minimap (design mode's error tint); left out, every node is drawn alike. */
+  minimapNodeClassName?(node: N): string;
   emptyState?: React.ReactNode;
   /**
    * Runs before the shared keymap. Return true when the key was handled; the
@@ -48,11 +52,30 @@ export type StudioCanvasProps<N extends Node = Node, E extends Edge = Edge> = Om
   overlay?: React.ReactNode;
 };
 
-function isEditableTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLElement &&
-    (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
-  );
+const PRESSABLE_ROLES = new Set([
+  "button",
+  "link",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "checkbox",
+  "radio",
+  "switch",
+  "tab",
+  "option",
+]);
+
+/** A control that Enter or Space presses (a node itself is a `group`, not a control). */
+function isPressableTarget(target: EventTarget | null, region: EventTarget): boolean {
+  if (!(target instanceof HTMLElement) || target === region) return false;
+  if (
+    target.tagName === "BUTTON" ||
+    target.tagName === "SUMMARY" ||
+    (target.tagName === "A" && target.hasAttribute("href"))
+  )
+    return true;
+  const role = target.getAttribute("role");
+  return role !== null && PRESSABLE_ROLES.has(role);
 }
 
 export function StudioCanvas<N extends Node = Node, E extends Edge = Edge>(
@@ -71,6 +94,7 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
   onToolChange,
   minimap,
   onMinimapChange,
+  minimapNodeClassName,
   emptyState,
   resolveKey,
   toolbar,
@@ -99,6 +123,15 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented) return;
+    // A menu, popover or dialog owns the keyboard while open (docs/design-guide.md): its keys,
+    // which reach here through React's portal bubbling, never run a canvas command.
+    if (hasOpenLayer(isOverlayLayer)) return;
+    // Enter or Space on a focused button (Reload, a frame's actions) is that button's press.
+    if (
+      (event.key === "Enter" || event.key === " ") &&
+      isPressableTarget(event.target, event.currentTarget)
+    )
+      return;
     const key: CanvasKeyEvent = {
       key: event.key,
       code: event.code,
@@ -150,7 +183,14 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
         proOptions={{ hideAttribution: true }}
       >
         <Background variant={BackgroundVariant.Dots} gap={24} size={1} />
-        {minimap && !presenting ? <MiniMap pannable zoomable ariaLabel="Canvas overview" /> : null}
+        {minimap && !presenting ? (
+          <MiniMap
+            pannable
+            zoomable
+            ariaLabel="Canvas overview"
+            {...(minimapNodeClassName ? { nodeClassName: minimapNodeClassName } : {})}
+          />
+        ) : null}
         {children}
       </ReactFlow>
       {(nodes?.length ?? 0) === 0 && emptyState ? (
@@ -159,11 +199,12 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
         </div>
       ) : null}
       {presenting ? null : toolbar === undefined ? (
-        <div className="absolute left-3 top-1/2 -translate-y-1/2">
+        <div data-design-chrome="" className="absolute left-3 top-1/2 -translate-y-1/2">
           <CanvasToolRail tool={tool} onToolChange={onToolChange} />
         </div>
       ) : (
         <div
+          data-design-chrome=""
           className="@container pointer-events-none absolute inset-x-3 top-2 flex items-start gap-2"
           style={trailingClearance ? { right: trailingClearance } : undefined}
         >
@@ -176,7 +217,7 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
         </div>
       )}
       {presenting ? null : (
-        <div className="absolute bottom-3 right-3">
+        <div data-design-chrome="" className="absolute bottom-3 right-3">
           <CanvasZoomControls
             zoom={zoom}
             minimapVisible={minimap}
@@ -188,7 +229,11 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
           />
         </div>
       )}
-      {overlay}
+      {overlay ? (
+        <div data-design-chrome="" className="contents">
+          {overlay}
+        </div>
+      ) : null}
     </div>
   );
 }

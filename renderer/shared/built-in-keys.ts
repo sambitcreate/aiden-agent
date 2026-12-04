@@ -221,6 +221,41 @@ export const BUILT_IN_KEYS: readonly BuiltInKey[] = [
     requiresCapability: "designMode",
   },
   {
+    id: "canvas-inspect",
+    title: "Inspect tool",
+    description:
+      "Point at an element of a live frame to read its sizes, type, spacing and colours. Shift-click adds it to your message; ⌥ measures; ⌥S keeps it. Esc leaves.",
+    keys: ["X"],
+    section: "Design canvas",
+    requiresCapability: "designLive",
+  },
+  {
+    id: "canvas-keep-measure",
+    title: "Keep a measurement",
+    description: "With Inspect measuring, keeps it on the frame. Its label opens it to remove.",
+    keys: ["Alt+S"],
+    section: "Design canvas",
+    requiresCapability: "designLive",
+  },
+  {
+    id: "canvas-tidy",
+    title: "Tidy up",
+    description:
+      "Lays out the selection, or the page, the way Aiden's arrange does. Locked frames stay.",
+    keys: ["Shift+T"],
+    section: "Design canvas",
+    requiresCapability: "designLive",
+  },
+  {
+    id: "canvas-copy-image",
+    title: "Copy as image",
+    description: "The selection as drawn, or the whole view. Nothing is saved to a file.",
+    keys: ["Command+Shift+C"],
+    alsoKeys: ["Command+Alt+Shift+C"],
+    section: "Design canvas",
+    requiresCapability: "designLive",
+  },
+  {
     id: "canvas-rename",
     title: "Rename the selected frame",
     description: "Or double-click its title. Return keeps the name, Esc cancels.",
@@ -261,6 +296,14 @@ export const BUILT_IN_KEYS: readonly BuiltInKey[] = [
     keys: ["Command+D", "Backspace"],
     section: "Design canvas",
     requiresCapability: "designMode",
+  },
+  {
+    id: "canvas-duplicate-page",
+    title: "Duplicate a live page as a variant",
+    description: "With one live app frame selected, copies its page file as name-v2.",
+    keys: ["Command+D"],
+    section: "Design canvas",
+    requiresCapability: "designLive",
   },
   {
     id: "canvas-fit",

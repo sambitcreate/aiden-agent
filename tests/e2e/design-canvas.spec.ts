@@ -3,10 +3,10 @@ import path from "node:path";
 import { deflateSync } from "node:zlib";
 import type { ElectronApplication, Locator, Page } from "@playwright/test";
 import {
-  canvasRegion,
   capture,
   chooseWorkspace,
   designCanvas,
+  previewAppearance,
   sendFirstMessage,
   setDisplayWidth,
   setWindowWidth,
@@ -171,8 +171,8 @@ async function savedCanvases(userDataDir: string): Promise<
   Array<{
     version: number;
     frames: Array<{ kind: string; text?: string; title: string; pageId: string }>;
-    pages: Array<{ id: string; name: string; viewport: { zoom: number } }>;
-    activePageId: string;
+    pages: Array<{ id: string; name: string; namedFor?: string }>;
+    chatPages: Record<string, string>;
   }>
 > {
   const root = path.join(userDataDir, "design-canvases");
@@ -184,6 +184,36 @@ async function savedCanvases(userDataDir: string): Promise<
   }
   return Promise.all(
     names.map(async (name) => JSON.parse(await readFile(path.join(root, name), "utf8"))),
+  );
+}
+
+/**
+ * Each chat's view of the workspace canvas (the page it shows and where it
+ * looks on each page), which main keeps apart from the shared document. Main
+ * writes it at most once a second.
+ */
+async function savedViews(
+  userDataDir: string,
+): Promise<
+  Array<{ pageId: string; viewports: Record<string, { x: number; y: number; zoom: number }> }>
+> {
+  const root = path.join(userDataDir, "design-canvas-views");
+  let names: string[] = [];
+  try {
+    names = (await readdir(root)).filter((name) => name.endsWith(".json"));
+  } catch {
+    return [];
+  }
+  const files = await Promise.all(
+    names.map(async (name) => JSON.parse(await readFile(path.join(root, name), "utf8"))),
+  );
+  return files.flatMap((file) =>
+    Object.values(
+      file as Record<
+        string,
+        { pageId: string; viewports: Record<string, { x: number; y: number; zoom: number }> }
+      >,
+    ),
   );
 }
 
@@ -266,11 +296,14 @@ test("the design canvas keeps notes and workspace pages across a reload, follows
   await expect
     .poll(async () => {
       const [doc] = await savedCanvases(userDataDir);
+      const [view] = await savedViews(userDataDir);
       if (!doc) return null;
+      // Where the person looks is this chat's view, saved apart from the canvas.
+      const viewport = view?.viewports[doc.pages[0]!.id];
       return {
         kinds: doc.frames.map((saved) => saved.kind).sort(),
         note: doc.frames.find((saved) => saved.kind === "note")?.text,
-        zoomedIn: doc.pages[0]!.viewport.zoom >= 0.25,
+        zoomedIn: viewport !== undefined && viewport.zoom >= 0.25,
       };
     })
     .toEqual({
@@ -390,11 +423,13 @@ test("the design canvas keeps notes and workspace pages across a reload, follows
   await expect
     .poll(async () => {
       const [doc] = await savedCanvases(userDataDir);
+      const [view] = await savedViews(userDataDir);
       if (!doc) return null;
       return {
         version: doc.version,
         pages: doc.pages.map((entry) => entry.name),
-        onScreen: doc.pages.find((entry) => entry.id === doc.activePageId)?.name,
+        // The page on screen is this chat's view, not part of the shared canvas.
+        onScreen: doc.pages.find((entry) => entry.id === view?.pageId)?.name,
         renamed: doc.frames.some((saved) => saved.title === "Ideas"),
         secondPage: doc.frames
           .filter((saved) => saved.pageId === doc.pages[1]?.id)
@@ -402,7 +437,7 @@ test("the design canvas keeps notes and workspace pages across a reload, follows
       };
     })
     .toEqual({
-      version: 2,
+      version: 3,
       pages: ["Page 1", "Page 2"],
       onScreen: "Page 1",
       renamed: true,
@@ -1013,7 +1048,11 @@ test("a page downloads as a PNG, a PDF and its own file, and Present walks the p
     .toBe(await readFile(hero, "utf8"));
 
   // Present fills the window and walks the page in reading order, then gives the canvas back.
-  const before = (await savedCanvases(userDataDir))[0]!.pages[0]!.viewport;
+  const firstPage = (await savedCanvases(userDataDir))[0]!.pages[0]!.id;
+  const viewOf = async () => (await savedViews(userDataDir))[0]?.viewports[firstPage];
+  // The view is reported 250 ms after the last move; wait until main has written it.
+  await expect.poll(viewOf).toBeDefined();
+  const before = await viewOf();
   await canvas.getByRole("button", { name: "Present this page" }).click();
   const bar = canvas.getByRole("toolbar", { name: "Presentation" });
   await expect(bar).toContainText("1 of 3 · hero.html");
@@ -1043,7 +1082,9 @@ test("a page downloads as a PNG, a PDF and its own file, and Present walks the p
   await page.keyboard.press("Escape");
   await expect(bar).toHaveCount(0);
   await expect(canvas.getByRole("toolbar", { name: "Canvas tools" })).toBeVisible();
-  expect((await savedCanvases(userDataDir))[0]!.pages[0]!.viewport).toEqual(before);
+  // Views are written at most once a second, so a moved view would be on disk by now.
+  await page.waitForTimeout(1_500);
+  expect(await viewOf()).toEqual(before);
 
   // Open full window shows one page alone, taking input, until Close.
   await heroFrame.getByRole("button", { name: "Open hero.html in a full window" }).click();
@@ -1497,7 +1538,7 @@ test("the Tweaks panel folds a component's controls, saves versions, makes them 
   await waitForToastsToClear(page);
 
   // Inside the page, its controls float over the canvas when the side panel isn't showing them.
-  await panel.getByRole("button", { name: "Close side panel" }).click();
+  await canvas.getByRole("button", { name: "Hide side panel" }).click();
   await frame(page, "picker.html").dblclick();
   const float = canvas.getByRole("region", { name: "Tweaks" });
   await expect(float.getByRole("switch", { name: "Dark" })).toBeVisible();
@@ -1630,97 +1671,161 @@ test("words edited inside a page are written into its file and ⌘Z puts them ba
   expect(await readFile(hero, "utf8")).toBe(original);
 });
 
-test("pages Aiden writes land on the canvas by themselves and follow its edits, including pages it wrote before design mode opened", async ({
+const sidebarChat = (page: Page, title: string) =>
+  page
+    .locator("[data-sidebar]")
+    .getByRole("button", { name: new RegExp(`^${title}`, "u") })
+    .first();
+
+/** Opens a sidebar chat row's menu from the keyboard, where the row is. */
+async function openChatRowMenu(page: Page, title: string): Promise<void> {
+  await sidebarChat(page, title).focus();
+  await page.keyboard.press("Shift+F10");
+}
+
+/** Light and dark screenshots in the test's output folder, so a sandboxed run brings them back; also `capture`'s folder when set. */
+async function captureToResults(page: Page, name: string): Promise<void> {
+  await capture(page, name);
+  for (const scheme of ["light", "dark"] as const) {
+    await previewAppearance(page, scheme);
+    await expect(page.locator("html")).toHaveAttribute("data-appearance-scheme", scheme);
+    await page.screenshot({
+      path: test.info().outputPath(`${name}-${scheme}.png`),
+      animations: "disabled",
+    });
+  }
+  await previewAppearance(page, null);
+}
+
+test("two chats on one workspace each get their own page, keep it across switches, and a page another chat uses is not deleted without force", async ({
   aiden,
 }) => {
   const { app, page, lmStudio, userDataDir } = aiden;
-  await finishLmStudioOnboarding(page);
-  await waitForToastsToClear(page);
-  await setDisplayWidth(app, 1440);
-  await setWindowWidth(app, page, 1440);
-  await chooseWorkspace(page, new RegExp(`^${WORKSPACE_NAME}`, "u"));
-  await sendFirstMessage(page, "Design the Northwind landing page");
+  const A_TITLE = "Design the Northwind landing page";
+  const B_TITLE = "Sketch the pricing table";
+  const B_RENAMED = "Pricing table for launch";
   const composer = page.locator("textarea").first();
+  const pickerTrigger = () => designCanvas(page).getByRole("button", { name: /^Page: /u });
+  const canvasDoc = async () => (await savedCanvases(userDataDir))[0];
 
-  // Before design mode is on, Aiden writes the first page.
-  const firstPrompt = "Live canvas test: write the home page.";
-  const first = lmStudio.enqueueToolScenario!({
-    prompt: firstPrompt,
+  // 1. Chat A opens design mode on a fresh canvas and claims Page 1 as it is.
+  await openDesignChat(app, page);
+  await expect.poll(async () => Object.keys((await canvasDoc())?.chatPages ?? {}).length).toBe(1);
+  const first = (await canvasDoc())!;
+  const [chatA, aPage] = Object.entries(first.chatPages)[0]!;
+  expect(aPage).toBe(first.pages[0]!.id);
+  expect(first.pages.map((entry) => entry.name)).toEqual(["Page 1"]);
+
+  // 2. A's turn places a note on its page.
+  const aPrompt = "Two chats test: note the Northwind hero.";
+  const aNote = lmStudio.enqueueToolScenario!({
+    prompt: aPrompt,
     calls: [
       {
-        name: "write_file",
-        arguments: { path: "design/home.html", content: page_("Home", "Ship faster", "#3b6cf6") },
+        name: "canvas_place_frame",
+        arguments: { kind: "note", title: "Northwind hero", text: "A bigger headline" },
       },
     ],
-    finalText: "Wrote design/home.html.",
+    finalText: "Placed a note for the hero.",
   });
-  await composer.fill(firstPrompt);
+  await composer.fill(aPrompt);
   await composer.press("Enter");
-  await expect.poll(() => first.completed).toBe(true);
-  expect(first.error).toBeUndefined();
+  await expect.poll(() => aNote.completed).toBe(true);
+  expect(aNote.error).toBeUndefined();
+  await expect(frame(page, "Northwind hero")).toBeVisible();
 
-  // Opening design mode puts that page on the empty canvas.
+  // 3. Chat B in the same workspace gets a page of its own, named after it (its title is set by hand, so it has settled).
+  await page.getByRole("button", { name: "New Agent", exact: true }).click();
+  await chooseWorkspace(page, new RegExp(`^${WORKSPACE_NAME}`, "u"));
+  await sendFirstMessage(page, B_TITLE);
   await typeSlashCommand(page, "/design");
-  await expect(frame(page, "home.html")).toBeVisible();
-  await expect(
-    designCanvas(page).getByText("Ask Aiden to design something, or add a note."),
-  ).toHaveCount(0);
-  // The canvas fits the page it was handed, so it is seen whole.
-  await expect
-    .poll(async () => {
-      const [box, region] = await Promise.all([
-        frame(page, "home.html").boundingBox(),
-        canvasRegion(page).boundingBox(),
-      ]);
-      if (!box || !region) return false;
-      return box.x >= region.x && box.x + box.width <= region.x + region.width;
-    })
-    .toBe(true);
-  await waitForToastsToClear(page);
-  await capture(page, "1440-canvas-earlier-page");
+  await expect(pickerTrigger()).toHaveAccessibleName(`Page: ${B_TITLE}`);
+  await expect(frame(page, "Northwind hero")).toHaveCount(0);
+  await expect.poll(async () => Object.keys((await canvasDoc())?.chatPages ?? {}).length).toBe(2);
+  const second = (await canvasDoc())!;
+  const chatB = Object.keys(second.chatPages).find((id) => id !== chatA)!;
+  const bPage = second.pages.find((entry) => entry.namedFor === chatB);
+  expect(bPage?.name).toBe(B_TITLE);
+  expect(second.chatPages[chatB]).toBe(bPage!.id);
+  expect(second.chatPages[chatA]).toBe(aPage);
 
-  // While design mode is on, a new page lands as it is written and an edit reloads the page already there.
-  const secondPrompt = "Live canvas test: add a library page and soften the headline.";
-  const second = lmStudio.enqueueToolScenario!({
-    prompt: secondPrompt,
+  // 4. B's turn places a note on B's page; each chat keeps its page across switches.
+  const bPrompt = "Two chats test: note the pricing tiers.";
+  const bNote = lmStudio.enqueueToolScenario!({
+    prompt: bPrompt,
     calls: [
       {
-        name: "write_file",
-        arguments: {
-          path: "design/library.html",
-          content: page_("Library", "Every recipe in one place", "#1f9d6b"),
-        },
-      },
-      {
-        name: "edit_file",
-        arguments: {
-          path: "design/home.html",
-          old_string: "Ship faster",
-          new_string: "Ship calmer",
-        },
+        name: "canvas_place_frame",
+        arguments: { kind: "note", title: "Pricing tiers", text: "Three tiers" },
       },
     ],
-    finalText: "Added design/library.html and changed the headline in design/home.html.",
+    finalText: "Placed a note for the tiers.",
   });
-  await composer.fill(secondPrompt);
+  await composer.fill(bPrompt);
   await composer.press("Enter");
-  await expect(frame(page, "library.html")).toBeVisible();
-  await expect.poll(() => second.completed).toBe(true);
-  expect(second.error).toBeUndefined();
-  expect(JSON.stringify(second.results)).toContain("Edited design/home.html.");
-  // The new frame is brought into view and runs live.
-  await expect(pageInFrame(page, "library.html").locator("h1")).toHaveText(
-    "Every recipe in one place",
+  await expect.poll(() => bNote.completed).toBe(true);
+  expect(bNote.error).toBeUndefined();
+  await expect(frame(page, "Pricing tiers")).toBeVisible();
+  expect((await canvasDoc())!.frames.find((entry) => entry.title === "Pricing tiers")?.pageId).toBe(
+    bPage!.id,
   );
-  await zoomToFrame(page, "home.html");
-  await expect(pageInFrame(page, "home.html").locator("h1")).toHaveText("Ship calmer");
 
-  // Each page is on the canvas once, as Aiden's.
-  const [saved] = await savedCanvases(userDataDir);
-  expect(saved?.frames.map((entry) => entry.title).sort()).toEqual(["home.html", "library.html"]);
+  await sidebarChat(page, A_TITLE).click();
+  await expect(pickerTrigger()).toHaveAccessibleName("Page: Page 1");
+  await expect(frame(page, "Northwind hero")).toBeVisible();
+  await expect(frame(page, "Pricing tiers")).toHaveCount(0);
+  await sidebarChat(page, B_TITLE).click();
+  await expect(pickerTrigger()).toHaveAccessibleName(`Page: ${B_TITLE}`);
+  await expect(frame(page, "Pricing tiers")).toBeVisible();
+  await expect(frame(page, "Northwind hero")).toHaveCount(0);
 
-  await zoomToolbar(page).getByRole("button", { name: "Fit to screen" }).click();
-  await clickEmptyCanvas(page);
+  // 5. B's picker marks its own page and counts A on Page 1, naming no chat.
+  await pickerTrigger().click();
+  await expect(
+    page.getByRole("menuitemradio", { name: `${B_TITLE}, This chat`, exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("menuitemradio", { name: "Page 1, 1 chat", exact: true }),
+  ).toBeVisible();
   await waitForToastsToClear(page);
-  await capture(page, "1440-canvas-live-pages");
+  await captureToResults(page, "1440-canvas-two-chats");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menuitemradio")).toHaveCount(0);
+
+  // 6. Aiden in B won't delete A's page without force.
+  const deletePrompt = "Two chats test: delete Page 1.";
+  const refused = lmStudio.enqueueToolScenario!({
+    prompt: deletePrompt,
+    calls: [{ name: "canvas_page", arguments: { action: "delete", page: "Page 1" } }],
+    finalText: "Page 1 is another chat's page, so I left it.",
+  });
+  await composer.fill(deletePrompt);
+  await composer.press("Enter");
+  await expect.poll(() => refused.completed).toBe(true);
+  expect(JSON.stringify(refused.results)).toContain("1 other chat");
+  expect((await canvasDoc())!.pages.some((entry) => entry.id === aPage)).toBe(true);
+
+  // 7. Renaming B from the sidebar renames the page made for it.
+  await openChatRowMenu(page, B_TITLE);
+  await page.getByRole("menu").getByRole("menuitem", { name: "Rename", exact: true }).click();
+  const rename = page.getByRole("dialog", { name: "Rename chat" });
+  await rename.getByRole("textbox").fill(B_RENAMED);
+  await rename.getByRole("button", { name: "Save" }).click();
+  await expect(rename).toBeHidden();
+  await expect(pickerTrigger()).toHaveAccessibleName(`Page: ${B_RENAMED}`);
+  await expect
+    .poll(async () => (await canvasDoc())!.pages.find((entry) => entry.id === bPage!.id)?.name)
+    .toBe(B_RENAMED);
+
+  // 8. Deleting B takes its claim and mark off the canvas; its page and note stay.
+  await openChatRowMenu(page, B_RENAMED);
+  await page.getByRole("menu").getByRole("menuitem", { name: "Delete", exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(sidebarChat(page, B_RENAMED)).toHaveCount(0);
+  await expect.poll(async () => Object.keys((await canvasDoc())!.chatPages)).toEqual([chatA]);
+  const after = (await canvasDoc())!;
+  const kept = after.pages.find((entry) => entry.id === bPage!.id);
+  expect(kept?.name).toBe(B_RENAMED);
+  expect(kept?.namedFor).toBeUndefined();
+  expect(after.frames.find((entry) => entry.title === "Pricing tiers")?.pageId).toBe(bPage!.id);
 });

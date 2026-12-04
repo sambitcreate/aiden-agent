@@ -1,0 +1,10 @@
+{
+  // JSONC comments and trailing commas are supported by the confined tsconfig paths reader.
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    /* Confined alias resolved by Aiden's bundled Vite runner */
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  }
+}

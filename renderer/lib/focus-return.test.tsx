@@ -4,7 +4,15 @@ import * as React from "react";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { returnFocus } from "./focus-return";
-import { AlertDialog, Dialog, TooltipProvider } from "../components/ui";
+import {
+  AlertDialog,
+  Dialog,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  TooltipProvider,
+} from "../components/ui";
 import { Tooltip } from "../components/ui-primitives";
 
 afterEach(() => {
@@ -270,3 +278,103 @@ for (const [kind, Shown] of [
     }
   });
 }
+
+// ---- The shared DropdownMenu: back to its button, unless the chosen item moved focus to something that opened after it ----
+
+/** What has focus, by its text: comparing DOM nodes would make a failing assert print the whole document. */
+const focused = () => document.activeElement?.textContent ?? null;
+
+/** A surface that takes focus as it mounts, as the design app's scaffold card does. */
+function FocusOnMount({ label }: { label: string }) {
+  const ref = React.useRef<HTMLButtonElement>(null);
+  React.useEffect(() => ref.current?.focus(), []);
+  return (
+    <div role="group" aria-label="Card">
+      <button ref={ref} type="button">
+        {label}
+      </button>
+    </div>
+  );
+}
+
+function Harness({ onSelectItem }: { onSelectItem?: (show: () => void) => void }) {
+  const [card, setCard] = React.useState(false);
+  const [dialog, setDialog] = React.useState(false);
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger>Live app</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuItem
+            onSelect={() => (onSelectItem ? onSelectItem(() => setCard(true)) : setCard(true))}
+          >
+            Add design app…
+          </DropdownMenuItem>
+          <DropdownMenuItem>Plain</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => setDialog(true)}>Open dialog</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {card ? <FocusOnMount label="Not now" /> : null}
+      <Dialog open={dialog} onOpenChange={setDialog} title="Rename">
+        <input aria-label="Name" />
+      </Dialog>
+    </>
+  );
+}
+
+async function chooseMenuItem(name: string) {
+  const trigger = screen.getByRole("button", { name: "Live app" });
+  trigger.focus();
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  const item = await screen.findByRole("menuitem", { name });
+  await act(async () => {
+    fireEvent.click(item);
+  });
+  await waitFor(() => assert.equal(screen.queryByRole("menu"), null));
+  // The menu's return-focus runs in a timeout after it unmounts.
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  return trigger;
+}
+
+test("a card that opens after its item is chosen, before the menu's return-focus, keeps focus once the menu has gone", async () => {
+  // As Add design app… raises the scaffold card: after the item is chosen, while the menu closes.
+  render(<Harness onSelectItem={(show) => queueMicrotask(show)} />);
+  await chooseMenuItem("Add design app…");
+  assert.equal(
+    focused(),
+    "Not now",
+    "the card keeps focus; Enter presses Not now, not the menu's button",
+  );
+});
+
+test("a plain item and Escape return focus to the menu's button", async () => {
+  render(<Harness />);
+  const trigger = await chooseMenuItem("Plain");
+  assert.equal(focused(), "Live app");
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  await screen.findByRole("menu");
+  act(() => {
+    (document.activeElement ?? document.body).dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  });
+  await waitFor(() => assert.equal(screen.queryByRole("menu"), null));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.equal(focused(), "Live app");
+});
+
+test("focus that fell back to the app's focus root still returns to the menu's button", async () => {
+  const root = button("App");
+  root.setAttribute("data-app-focus-root", "");
+  root.tabIndex = -1;
+  render(<Harness onSelectItem={() => queueMicrotask(() => root.focus())} />);
+  await chooseMenuItem("Add design app…");
+  assert.equal(focused(), "Live app");
+});
+
+test("an item that opens a dialog leaves focus in the dialog", async () => {
+  render(<Harness />);
+  await chooseMenuItem("Open dialog");
+  const dialog = screen.getByRole("dialog");
+  assert.equal(dialog.contains(document.activeElement), true, `focus is on ${focused()}`);
+});

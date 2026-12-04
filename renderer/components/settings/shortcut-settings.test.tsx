@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { QueryClientProvider } from "@tanstack/react-query";
 import { installBotTestIpc } from "../../main/bots/test-dom";
 import { createBotTestQueryClient } from "../../main/bots/test-providers";
+import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../../lib/app-capabilities";
 import {
   COMMANDS,
   type CommandId,
@@ -31,7 +32,7 @@ function defaults(): KeybindingSnapshot {
 }
 
 /** Main's shortcut store, with every save held open until the test finishes or fails it. */
-async function mount() {
+async function mount(capabilities?: { designMode: boolean; designLive: boolean }) {
   let snapshot = defaults();
   const held: Held[] = [];
   installBotTestIpc({
@@ -64,10 +65,19 @@ async function mount() {
       });
     },
   });
-  render(
+  const settings = (
     <QueryClientProvider client={createBotTestQueryClient()}>
       <ShortcutSettings />
-    </QueryClientProvider>,
+    </QueryClientProvider>
+  );
+  render(
+    capabilities ? (
+      <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, ...capabilities }}>
+        {settings}
+      </AppCapabilitiesProvider>
+    ) : (
+      settings
+    ),
   );
   await screen.findByRole("switch", { name: "Disable Focus composer" });
   return held;
@@ -137,4 +147,24 @@ test("recording a shortcut keeps the recorder enabled and focused while it saves
   );
   assert.notEqual(recorder.textContent, before, "the recorder shows the new shortcut");
   assert.equal(document.activeElement, recorder);
+});
+
+test("4c: with designLive, Find a frame is rebindable and Tidy up and Copy as image are read-only built-in keys", async () => {
+  await mount({ designMode: true, designLive: true });
+  assert.ok(screen.getByRole("button", { name: "Change shortcut for Find a frame" }));
+  assert.ok(screen.getByRole("heading", { name: "Built-in keys" }));
+  assert.ok(screen.getByText("Tidy up"));
+  assert.ok(screen.getByText("Copy as image"));
+  assert.equal(
+    screen.queryByRole("button", { name: /^Change shortcut for (Tidy up|Copy as image)$/u }),
+    null,
+    "they can't be changed",
+  );
+});
+
+test("4c: without designLive none of them is listed", async () => {
+  await mount({ designMode: true, designLive: false });
+  assert.equal(screen.queryByRole("button", { name: "Change shortcut for Find a frame" }), null);
+  assert.equal(screen.queryByText("Tidy up"), null);
+  assert.equal(screen.queryByText("Copy as image"), null);
 });

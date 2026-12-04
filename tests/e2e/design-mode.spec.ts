@@ -302,6 +302,16 @@ test("design mode puts the chat beside a canvas, stays with its chat and gives t
   ).toBeVisible();
   await expect(panel).toBeHidden();
   await expect(paneSwitch(page)).toHaveCount(0);
+  if (process.env.AIDEN_E2E_DESIGN_LIVE_OFF_ALL === "1") {
+    await expect(
+      designCanvas(page).getByRole("button", { name: "Inspect", exact: true }),
+    ).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Live app:/u })).toHaveCount(0);
+  } else {
+    await expect(
+      designCanvas(page).getByRole("button", { name: "Inspect", exact: true }),
+    ).toHaveCount(1);
+  }
   await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
 
   // The chat is a 420 px column and the canvas takes the rest of the window, once the

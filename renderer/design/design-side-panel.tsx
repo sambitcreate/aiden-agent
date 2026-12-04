@@ -4,8 +4,10 @@
 // opens with the panel button at the top right or the I key.
 
 import {
+  AppWindow,
   ArrowRight,
   Circle,
+  Component,
   Eye,
   EyeOff,
   File,
@@ -16,13 +18,14 @@ import {
   Lock,
   LockOpen,
   Minus,
+  Palette,
   PanelRight,
   PenLine,
   RectangleHorizontal,
   Sparkles,
   StickyNote,
+  Trash2,
   Type,
-  X,
   type LucideIcon,
 } from "lucide-react";
 import * as React from "react";
@@ -45,14 +48,17 @@ import {
 } from "../lib/syntax-highlight";
 import { cn } from "../lib/ui-utils";
 import { useTrailingWindowControlsClearance } from "../lib/window-chrome";
+import { useAppCapabilities } from "../lib/app-capabilities";
 import {
   canDesignGuide,
   DESIGN_CANVAS_LIMITS,
   DESIGN_COLORS,
   DESIGN_WIDTHS,
+  designMinBox,
   isDesignContainer,
   isDesignLine,
   isDesignPrintable,
+  withoutStylesFrames,
   type DesignCanvas,
   type DesignColor,
   type DesignFrame,
@@ -70,6 +76,11 @@ import { designLayers, type DesignLayer, type DesignLayerPlace } from "./layers-
 import { designColorVar, designFillVar, DESIGN_COLOR_NAMES } from "./nodes/draw-style";
 import { DESIGN_DEFAULT_WIDTH, type DesignFramePatch } from "./nodes/design-node-context";
 import { isEscapeKey } from "../lib/dismiss-key";
+import { hasOpenLayer, isOverlayLayer } from "../lib/layer-stack";
+import { isEditableTarget } from "../canvas/canvas-keys";
+import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
+import { designItemName, designKindName } from "./item-names";
+import { canKeepMeasures, measureDistances, measureLabel } from "../shared/design-canvas/measures";
 import {
   arrangeByDraft,
   ReorderAnnouncer,
@@ -78,7 +89,7 @@ import {
   useReorderDraft,
 } from "../lib/reorder-draft";
 
-export type DesignPanelTab = "properties" | "layers" | "code" | "tweaks";
+export type DesignPanelTab = "properties" | "layers" | "code" | "tweaks" | "consistency";
 
 /** The height of the top bar Aiden's own window buttons sit in (h-13). */
 const WINDOW_CONTROLS_HEIGHT = 52;
@@ -90,35 +101,20 @@ const TABS = [
   { value: "tweaks", label: "Tweaks" },
 ] as const satisfies readonly { value: DesignPanelTab; label: string }[];
 
-/** Every tab, in order; a tab remembered from last time is kept only if it is one of these. */
-export const DESIGN_PANEL_TABS: readonly DesignPanelTab[] = TABS.map((entry) => entry.value);
+/** 5a (S262): the fifth option, with live design on only; short enough for five in w-88. */
+const LIVE_TABS = [...TABS, { value: "consistency", label: "Checks" }] as const satisfies readonly {
+  value: DesignPanelTab;
+  label: string;
+}[];
 
-/** What a person calls each kind of item. */
-export function designKindName(frame: Pick<DesignFrame, "kind" | "shape" | "arrow">): string {
-  switch (frame.kind) {
-    case "file":
-      return "Page";
-    case "artifact":
-      return "Artifact";
-    case "image":
-      return "Image";
-    case "note":
-      return "Note";
-    case "group":
-      return "Group";
-    case "text":
-      return "Text";
-    case "shape":
-      return frame.shape === "oval" ? "Oval" : "Rectangle";
-    case "connector":
-      return frame.arrow ? "Arrow" : "Line";
-    case "stroke":
-      return "Drawing";
-    case "frame":
-      return "Artboard";
-  }
-}
+/**
+ * Every tab, in order; a tab remembered from last time is kept only if it is
+ * one of these. Checks is kept too, and shown as Properties while the panel
+ * has no Checks tab (flag off, S262).
+ */
+export const DESIGN_PANEL_TABS: readonly DesignPanelTab[] = LIVE_TABS.map((entry) => entry.value);
 
+/** Each kind of item's icon. */
 function kindIcon(frame: DesignFrame): LucideIcon {
   switch (frame.kind) {
     case "file":
@@ -141,42 +137,28 @@ function kindIcon(frame: DesignFrame): LucideIcon {
       return PenLine;
     case "frame":
       return Frame;
+    case "app":
+      return AppWindow;
+    case "styles":
+      return Palette;
+    case "component":
+      return Component;
   }
 }
 
-/**
- * An item's name in the panel: its title, or what it is. A note or text item
- * that was never renamed goes by its first words.
- */
-export function designItemName(frame: DesignFrame): string {
-  const title = frame.title.trim();
-  if (
-    (frame.kind === "note" || frame.kind === "text") &&
-    (title === "" || title === designKindName(frame))
-  ) {
-    const words = (frame.text ?? "")
-      .split("\n")
-      .map((line) =>
-        line
-          .replace(/^\s*(?:[-*]|\d+\.)\s+/u, "")
-          .replace(/<\/?u>|\*\*?|\[|\]\([^)]*\)/gu, "")
-          .trim(),
-      )
-      .find((line) => line.length > 0);
-    if (words) return words.length > 40 ? `${words.slice(0, 39)}…` : words;
-  }
-  return title || designKindName(frame);
-}
-
+export { designItemName, designKindName } from "./item-names";
 export type { DesignFrameSourceResult } from "./frame-source";
 
 export type DesignSidePanelProps = {
   /** Reads a page's file or an artifact's HTML; the canvas saves first, since main reads the stored frame. */
   readSource: DesignReadSource;
   doc: DesignCanvas;
+  /** The page on screen, from the chat's view. */
+  pageId: string;
   selection: ReadonlySet<string>;
   tab: DesignPanelTab;
   onTab(tab: DesignPanelTab): void;
+  /** Closes the panel from a key pressed inside it, and puts focus back on the canvas (S279). */
   onClose(): void;
   /** How many times a workspace file changed since the canvas opened, so the Code tab reloads. */
   versionOf(path: string | undefined): number;
@@ -188,13 +170,32 @@ export type DesignSidePanelProps = {
   step(id: string, direction: "forward" | "backward"): void;
   /** What the Tweaks tab asks of the canvas. */
   tweaks: DesignTweakOps;
+  /** The Properties tab's Arrange section (4c, when live apps are enabled). */
+  arrange?: DesignArrangeActions;
+  /** 5a (S225, S262): the Checks tab's content; left out when AIDEN_DESIGN_LIVE=0, so there is no Checks tab. */
+  checks?: React.ReactNode;
 };
 
-export function DesignSidePanel(props: DesignSidePanelProps) {
-  const { doc, selection, tab, onTab, onClose } = props;
-  const selected = doc.frames.filter(
-    (frame) => selection.has(frame.id) && frame.pageId === doc.activePageId,
+/** The canvas's board tools the Properties tab offers (S197). */
+export type DesignArrangeActions = {
+  onTidy(): void;
+  onCopyImage?(): void;
+  /** Removes one of the selected frame's kept measurements (S197). */
+  onRemoveMeasure?(frameId: string, id: string): void;
+};
+
+export function DesignSidePanel(given: DesignSidePanelProps) {
+  // 5b (S235): with design live off, a stored Styles frame is neither listed nor selectable here.
+  const { designLive } = useAppCapabilities();
+  const shownDoc = React.useMemo(
+    () => (designLive ? given.doc : withoutStylesFrames(given.doc)),
+    [designLive, given.doc],
   );
+  const props = shownDoc === given.doc ? given : { ...given, doc: shownDoc };
+  const { doc, pageId, selection, onTab, onClose, checks } = props;
+  // A stored Checks tab opens Properties while there is no Checks tab (S262).
+  const tab = props.tab === "consistency" && checks === undefined ? "properties" : props.tab;
+  const selected = doc.frames.filter((frame) => selection.has(frame.id) && frame.pageId === pageId);
   // On Linux without a desktop title bar, Aiden's window buttons sit at the top
   // right; the panel starts below them instead of under them.
   const asideRef = React.useRef<HTMLElement>(null);
@@ -206,25 +207,30 @@ export function DesignSidePanel(props: DesignSidePanelProps) {
       className="flex h-full w-88 shrink-0 flex-col border-l border-separator bg-background"
       style={underControls ? { paddingTop: WINDOW_CONTROLS_HEIGHT } : undefined}
       data-typing-surface="canvas"
+      onKeyDown={(event) => {
+        // I closes the panel from inside it too (S279), as it does on the canvas: never
+        // while typing, with a modifier (⌥⌘I is the developer tools) or under a menu.
+        if (
+          event.defaultPrevented ||
+          event.code !== "KeyI" ||
+          event.repeat ||
+          event.nativeEvent.isComposing
+        )
+          return;
+        if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+        if (
+          isEditableTarget(event.target) ||
+          typesAhead(event.target) ||
+          hasOpenLayer(isOverlayLayer)
+        )
+          return;
+        event.preventDefault();
+        onClose();
+      }}
     >
-      <div className="flex shrink-0 items-center gap-1 p-2">
-        <Segmented
-          value={tab}
-          onValueChange={onTab}
-          options={TABS}
-          aria-label="Side panel"
-          className="min-w-0 flex-1 [&>*]:flex-auto [&>*]:px-2"
-        />
-        <Button
-          iconOnly
-          size="small"
-          variant="transparent"
-          aria-label="Close side panel"
-          title="Close (I)"
-          onClick={onClose}
-        >
-          <X aria-hidden />
-        </Button>
+      {/* The canvas's Hide side panel button and I close it (S277, S279): the row is the switcher's. */}
+      <div className="flex shrink-0 items-center p-2">
+        <PanelSwitcher tab={tab} onTab={onTab} options={checks === undefined ? TABS : LIVE_TABS} />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
         {tab === "properties" ? (
@@ -233,11 +239,100 @@ export function DesignSidePanel(props: DesignSidePanelProps) {
           <LayersTab {...props} />
         ) : tab === "code" ? (
           <CodeTab {...props} selected={selected} />
+        ) : tab === "consistency" ? (
+          checks
         ) : (
           <TweaksTab {...props} selected={selected} />
         )}
       </div>
     </aside>
+  );
+}
+
+const SWITCHER_FADE_PX = 16;
+
+/** Controls whose letters pick a choice (a closed Select's typeahead, a list or menu): i is theirs (S279). */
+const TYPEAHEAD =
+  '[role="combobox"], [role="listbox"], [role="menu"], [role="menubar"], [role="tree"], [role="treegrid"], [role="grid"], [aria-haspopup]:not([aria-haspopup="false"])';
+function typesAhead(target: EventTarget | null): boolean {
+  return (
+    typeof Element !== "undefined" &&
+    target instanceof Element &&
+    target.closest(TYPEAHEAD) !== null
+  );
+}
+
+/**
+ * The panel switcher. Every label stays whole (5a: a fifth tab, Checks, cut
+ * them all short at the panel's width, so the row is the switcher's alone):
+ * the segments share the row's width, and when they outgrow it (a larger UI
+ * font size) the strip scrolls, its
+ * scrolled-past edges fade, and the chosen tab is kept clear of the fade.
+ */
+function PanelSwitcher({
+  tab,
+  onTab,
+  options,
+}: {
+  tab: DesignPanelTab;
+  onTab(tab: DesignPanelTab): void;
+  options: readonly { value: DesignPanelTab; label: string }[];
+}) {
+  const strip = React.useRef<HTMLDivElement>(null);
+  const [fade, setFade] = React.useState({ start: false, end: false });
+  const measure = React.useCallback(() => {
+    const list = strip.current;
+    if (!list) return;
+    const start = list.scrollLeft > 1;
+    const end = list.scrollLeft + list.clientWidth < list.scrollWidth - 1;
+    setFade((current) =>
+      current.start === start && current.end === end ? current : { start, end },
+    );
+  }, []);
+  React.useLayoutEffect(() => {
+    const list = strip.current;
+    const chosen = list?.querySelector<HTMLElement>('[role="radio"][data-state="checked"]');
+    if (list && chosen) {
+      const box = list.getBoundingClientRect();
+      const item = chosen.getBoundingClientRect();
+      if (item.left < box.left + SWITCHER_FADE_PX)
+        list.scrollLeft -= box.left + SWITCHER_FADE_PX - item.left;
+      else if (item.right > box.right - SWITCHER_FADE_PX)
+        list.scrollLeft += item.right - (box.right - SWITCHER_FADE_PX);
+    }
+    measure();
+  }, [tab, options.length, measure]);
+  React.useEffect(() => {
+    const list = strip.current;
+    if (!list || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(list);
+    // The tabs grow inside a strip of fixed width when the UI font size changes.
+    if (list.firstElementChild) observer.observe(list.firstElementChild);
+    return () => observer.disconnect();
+  }, [measure]);
+  const mask =
+    fade.start || fade.end
+      ? `linear-gradient(to right, ${fade.start ? "transparent" : "black"} 0, black ${SWITCHER_FADE_PX}px, black calc(100% - ${SWITCHER_FADE_PX}px), ${fade.end ? "transparent" : "black"} 100%)`
+      : undefined;
+  return (
+    <div
+      ref={strip}
+      onScroll={measure}
+      data-fade-start={fade.start || undefined}
+      data-fade-end={fade.end || undefined}
+      className="scrollbar-hidden -m-1 flex min-w-0 flex-1 overflow-x-auto p-1"
+      style={mask ? { maskImage: mask, WebkitMaskImage: mask } : undefined}
+    >
+      <Segmented
+        whole
+        value={tab}
+        onValueChange={onTab}
+        options={options}
+        aria-label="Side panel"
+        className="min-w-full [&>*]:flex-auto"
+      />
+    </div>
   );
 }
 
@@ -280,16 +375,106 @@ export function DesignPanelButton({ open, onToggle }: { open: boolean; onToggle(
 
 // ---- Properties -----------------------------------------------------------
 
-function PropertiesTab({
+function PropertiesTab(props: DesignSidePanelProps & { selected: DesignFrame[] }) {
+  const { arrange } = props;
+  return (
+    <>
+      <FrameProperties {...props} />
+      {arrange ? <ArrangeSection actions={arrange} selected={props.selected} /> : null}
+    </>
+  );
+}
+
+/** Tidy up and Copy as image, for the selection or, with none, the page or the view. */
+function ArrangeSection({
+  actions,
+  selected,
+}: {
+  actions: DesignArrangeActions;
+  selected: DesignFrame[];
+}) {
+  const [only] = selected;
+  const measures =
+    selected.length === 1 && only && canKeepMeasures(only.kind) ? (only.measures ?? []) : [];
+  const tidyRef = React.useRef<HTMLButtonElement | null>(null);
+  const listRef = React.useRef<HTMLUListElement | null>(null);
+  const mac = isMacPlatform();
+  /** Removes one, and gives focus to the next Remove, the one before, or Tidy up, so it never falls to the page. */
+  const remove = (frameId: string, id: string, button: HTMLElement) => {
+    const buttons = [
+      ...(listRef.current?.querySelectorAll<HTMLElement>("[data-remove-measure]") ?? []),
+    ];
+    const index = buttons.indexOf(button);
+    const next =
+      (index >= 0 ? (buttons[index + 1] ?? buttons[index - 1]) : undefined) ?? tidyRef.current;
+    actions.onRemoveMeasure?.(frameId, id);
+    if (button.contains(document.activeElement)) next?.focus();
+  };
+  return (
+    <PanelSection title="Arrange">
+      <div className="flex flex-wrap gap-2">
+        <Button
+          ref={tidyRef}
+          variant="muted"
+          size="small"
+          title={`Tidy up (${mac ? "⇧T" : "Shift+T"})`}
+          aria-keyshortcuts="Shift+T"
+          onClick={actions.onTidy}
+        >
+          Tidy up
+        </Button>
+        {actions.onCopyImage ? (
+          <Button
+            variant="muted"
+            size="small"
+            title={`Copy as image (${mac ? "⇧⌘C" : "Ctrl+Shift+C"})`}
+            aria-keyshortcuts={mac ? "Meta+Shift+C" : "Control+Shift+C"}
+            onClick={actions.onCopyImage}
+          >
+            Copy as image
+          </Button>
+        ) : null}
+      </div>
+      {measures.length > 0 && only && actions.onRemoveMeasure ? (
+        <ul ref={listRef} aria-label="Kept measurements" className="mt-3 flex flex-col gap-1">
+          {measures.map((measure) => (
+            <li key={measure.id} className="flex min-h-8 items-center gap-2">
+              <span className="min-w-0 flex-1 truncate text-small text-primary">
+                {measureDistances(measure)}
+                {measure.state === "stale" ? (
+                  <span className="text-tertiary"> · not found</span>
+                ) : null}
+              </span>
+              <Button
+                variant="transparent"
+                size="small"
+                iconOnly
+                aria-label={`Remove ${measureLabel(measure).replace(/^Measurement: /u, "measurement: ")}`}
+                title="Remove"
+                data-remove-measure=""
+                onClick={(event) => remove(only.id, measure.id, event.currentTarget)}
+              >
+                <Trash2 aria-hidden />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </PanelSection>
+  );
+}
+
+function FrameProperties({
   doc,
+  pageId,
   selected,
   update,
   moveTo,
   resizeTo,
 }: DesignSidePanelProps & { selected: DesignFrame[] }) {
   if (selected.length === 0) {
-    const page = doc.pages.find((entry) => entry.id === doc.activePageId);
-    const count = doc.frames.filter((frame) => frame.pageId === doc.activePageId).length;
+    const page = doc.pages.find((entry) => entry.id === pageId);
+    const count = doc.frames.filter((frame) => frame.pageId === pageId).length;
     return (
       <PanelNote>
         {page?.name ?? "This page"} has {count === 1 ? "1 item" : `${count} items`}. Select one to
@@ -337,7 +522,7 @@ function PropertiesTab({
                 label="W"
                 title="Width"
                 value={frame.w}
-                min={1}
+                min={designMinBox(frame.kind).w}
                 disabled={locked}
                 onCommit={(w) => resizeTo(frame.id, w, frame.h)}
               />
@@ -345,7 +530,7 @@ function PropertiesTab({
                 label="H"
                 title="Height"
                 value={frame.h}
-                min={1}
+                min={designMinBox(frame.kind).h}
                 disabled={locked}
                 onCommit={(h) => resizeTo(frame.id, frame.w, h)}
               />
@@ -644,8 +829,16 @@ function layerGroups(layers: readonly DesignLayer[]): Map<string, string[]> {
   return groups;
 }
 
-function LayersTab({ doc, selection, onSelect, update, reorder, step }: DesignSidePanelProps) {
-  const layers = React.useMemo(() => designLayers(doc), [doc]);
+function LayersTab({
+  doc,
+  pageId,
+  selection,
+  onSelect,
+  update,
+  reorder,
+  step,
+}: DesignSidePanelProps) {
+  const layers = React.useMemo(() => designLayers(doc, pageId), [doc, pageId]);
   const groups = React.useMemo(() => layerGroups(layers), [layers]);
   const [renaming, setRenaming] = React.useState<string | null>(null);
   const listRef = React.useRef<HTMLUListElement>(null);
@@ -857,15 +1050,26 @@ function LayerNameInput({ name, onDone }: { name: string; onDone(title: string |
 
 function codeLanguage(frame: DesignFrame): string {
   if (frame.kind === "artifact") return "xml";
+  if (frame.kind === "component") {
+    return frame.componentFile?.endsWith(".jsx") ? "javascript" : "typescript";
+  }
   const extension = frame.path?.split(".").pop()?.toLowerCase() ?? "";
   if (extension === "css") return "css";
   if (extension === "js" || extension === "mjs") return "javascript";
   return "xml";
 }
 
-/** The one selected page or artifact, the frames Code and Tweaks are about. */
+/** The one selected page or artifact, the frames Tweaks is about. */
 function selectedPage(selected: DesignFrame[]): DesignFrame | null {
   return selected.length === 1 && isDesignPrintable(selected[0]!.kind) ? selected[0]! : null;
+}
+
+/** 6a (m11): Code tab also shows `*.canvas.{tsx,jsx}` for a selected component card frame. */
+function selectedCodeFrame(selected: DesignFrame[]): DesignFrame | null {
+  return selected.length === 1 &&
+    (isDesignPrintable(selected[0]!.kind) || selected[0]!.kind === "component")
+    ? selected[0]!
+    : null;
 }
 
 function CodeTab({
@@ -873,14 +1077,15 @@ function CodeTab({
   selected,
   versionOf,
 }: DesignSidePanelProps & { selected: DesignFrame[] }) {
-  const frame = selectedPage(selected);
+  const frame = selectedCodeFrame(selected);
   const current = useFrameSource(readSource, frame, versionOf);
-  if (!frame) return <PanelNote>Select a page or an artifact to see its code.</PanelNote>;
+  if (!frame)
+    return <PanelNote>Select a page, component card, or artifact to see its code.</PanelNote>;
   return (
     <div className="flex flex-col gap-2 pt-1">
       <div className="flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate font-mono text-small text-secondary">
-          {frame.path ?? designItemName(frame)}
+          {frame.componentFile ?? frame.path ?? designItemName(frame)}
         </span>
         {current && "text" in current ? <CopyButton text={current.text} label="Copy code" /> : null}
       </div>

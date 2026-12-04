@@ -24,13 +24,18 @@ export interface ChoiceOption<T extends string> {
   label: React.ReactNode;
 }
 
-/** A single choice shown as joined segments (a filter, a metric switch). */
+/**
+ * A single choice shown as joined segments (a filter, a metric switch).
+ * `whole`: every segment keeps its whole label, never cut short, with compact
+ * padding; the caller lets the strip scroll when the labels outgrow it.
+ */
 export function Segmented<T extends string>({
   value,
   onValueChange,
   options,
   className,
   disabled,
+  whole = false,
   ...aria
 }: {
   value: T;
@@ -38,6 +43,7 @@ export function Segmented<T extends string>({
   options: readonly ChoiceOption<T>[];
   className?: string;
   disabled?: boolean;
+  whole?: boolean;
   "aria-label"?: string;
   "aria-labelledby"?: string;
   "aria-describedby"?: string;
@@ -50,7 +56,8 @@ export function Segmented<T extends string>({
       loop
       disabled={disabled}
       className={cn(
-        "inline-flex max-w-full min-w-0 gap-0.5 rounded-control bg-control p-0.5",
+        "inline-flex min-w-0 gap-0.5 rounded-control bg-control p-0.5",
+        whole ? "w-max shrink-0" : "max-w-full",
         className,
       )}
       {...aria}
@@ -59,7 +66,10 @@ export function Segmented<T extends string>({
         <RadioGroupPrimitive.Item
           key={option.value}
           value={option.value}
-          className="h-7 min-w-0 truncate rounded-menu px-3 text-small text-secondary outline-none transition-[background-color,color,box-shadow] duration-(--motion-duration) ease-standard hover:text-primary disabled:pointer-events-none disabled:opacity-45 data-[state=checked]:bg-popover data-[state=checked]:text-primary data-[state=checked]:shadow-control"
+          className={cn(
+            "h-7 rounded-menu text-small text-secondary outline-none transition-[background-color,color,box-shadow] duration-(--motion-duration) ease-standard hover:text-primary disabled:pointer-events-none disabled:opacity-45 data-[state=checked]:bg-popover data-[state=checked]:text-primary data-[state=checked]:shadow-control",
+            whole ? "shrink-0 whitespace-nowrap px-1.5" : "min-w-0 truncate px-3",
+          )}
         >
           {option.label}
         </RadioGroupPrimitive.Item>

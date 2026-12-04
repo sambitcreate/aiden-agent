@@ -6,7 +6,11 @@
 import { PencilRuler } from "lucide-react";
 import * as React from "react";
 import { Button, Callout, toast } from "../components/ui";
-import { designCanvasApi } from "../lib/ipc";
+import {
+  answerDesignModeConsent,
+  onDesignModeConsent,
+  onDesignModeConsentClosed,
+} from "../lib/ipc";
 import { forgetPendingDesignEntry, notePendingDesignEntry } from "../lib/design-mode";
 
 export type DesignModeConsentRequest = { requestId: string; chatId: string; reason: string };
@@ -28,7 +32,7 @@ function changed() {
 function install() {
   if (installed) return;
   installed = true;
-  designCanvasApi.onDesignModeConsent((request) => {
+  onDesignModeConsent((request) => {
     if (typeof request?.requestId !== "string" || typeof request.chatId !== "string") return;
     waiting.set(request.chatId, {
       requestId: request.requestId,
@@ -37,7 +41,7 @@ function install() {
     });
     changed();
   });
-  designCanvasApi.onDesignModeConsentClosed((closed) => {
+  onDesignModeConsentClosed((closed) => {
     for (const [chatId, request] of waiting) {
       if (request.requestId === closed?.requestId) waiting.delete(chatId);
     }
@@ -75,7 +79,7 @@ export function DesignModeConsentCard({ request }: { request: DesignModeConsentR
     // The person chose to enter, so the layout makes room the way the Design toggle does.
     if (choice === "enter") notePendingDesignEntry(request.chatId, "card");
     try {
-      const accepted = await designCanvasApi.answerDesignModeConsent(request.requestId, choice);
+      const accepted = await answerDesignModeConsent(request.requestId, choice);
       if (!accepted) {
         if (choice === "enter") forgetPendingDesignEntry(request.chatId);
         toast.info("Aiden is no longer waiting for this answer.");

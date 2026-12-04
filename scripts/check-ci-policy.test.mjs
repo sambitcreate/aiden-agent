@@ -41,6 +41,12 @@ const CI_CHECKED_TSCONFIGS = [
   "packages/cli/tsconfig.json",
 ];
 const TRACKED_TYPESCRIPT_PATH = /\.(?:tsx?|[cm]ts)$/u;
+const STANDALONE_FIXTURE_AND_TEMPLATE_TS_PREFIXES = [
+  // Bundled Vite + React design-app starter copied into user workspaces (uses its own JSX runtime and Vite env).
+  "resources/design-app-template/",
+  // Standalone Vite / Next.js / route-discovery fixture apps used by tests (import fixture-local or board-shimmed packages).
+  "tests/fixtures/",
+];
 
 function collectCoveredTypeScriptFiles(rootDir, configPaths = CI_CHECKED_TSCONFIGS) {
   const covered = new Set();
@@ -82,6 +88,10 @@ function assertAllTrackedTypeScriptFilesCovered(
   const covered = collectCoveredTypeScriptFiles(rootDir, configPaths);
   const uncovered = trackedPaths
     .filter((filePath) => TRACKED_TYPESCRIPT_PATH.test(filePath))
+    .filter(
+      (filePath) =>
+        !STANDALONE_FIXTURE_AND_TEMPLATE_TS_PREFIXES.some((prefix) => filePath.startsWith(prefix)),
+    )
     .filter((filePath) => !covered.has(filePath));
   assert.deepEqual(
     uncovered,

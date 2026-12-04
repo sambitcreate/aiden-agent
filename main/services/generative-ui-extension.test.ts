@@ -433,7 +433,8 @@ test("with the design canvas offered, mockups and pages go to design files rathe
     // The /visualize note rides after the message; it counts as steering too.
     const canvas = { ...steered, prompt: `${steered.prompt} ${runtime.turnNote}` };
     for (const text of [canvas.prompt, canvas.description]) {
-      assert.match(text, /design\/\*\.html/u);
+      assert.match(text, /live app routes or component cards/u);
+      assert.doesNotMatch(text, /design\/\*\.html/u);
       assert.match(text, /design canvas/iu);
     }
     // Mockups, screens and dashboards are only ever named as what does not belong inline.
@@ -465,10 +466,11 @@ test("while design mode can be asked for, whole pages and several directions go 
   assert.match(offered.description, /several design directions/u);
   assert.match(offered.prompt, /screens, pages and directions[^.;]*design_mode/u);
   assert.doesNotMatch(offered.description, /UI mockups/u);
-  // Once the canvas is open, the visuals point to design/ files, not to asking again.
+  // Once the canvas is open, the visuals point to live app routes/component cards, not design/*.html or asking again.
   const open = steering({ designCanvas: true });
   assert.doesNotMatch(open.prompt + open.description, /design_mode/u);
-  assert.match(open.prompt, /design\/\*\.html/u);
+  assert.match(open.prompt, /live app routes or component cards/u);
+  assert.doesNotMatch(open.prompt + open.description, /design\/\*\.html/u);
 });
 
 test("one rule says where a visual goes, naming only the destinations this turn has tools for", () => {
@@ -490,7 +492,8 @@ test("one rule says where a visual goes, naming only the destinations this turn 
     designMode,
     /dashboard they check daily[^;]*workspace_artifact[^;]*even in design mode/u,
   );
-  assert.match(designMode, /screens[^;]*design canvas as design\/\*\.html/u);
+  assert.match(designMode, /screens[^;]*design canvas as live app routes or component cards/u);
+  assert.doesNotMatch(designMode, /design\/\*\.html/u);
   assert.match(designMode, /generate_image/u);
   assert.doesNotMatch(designMode, /design_mode/u);
 

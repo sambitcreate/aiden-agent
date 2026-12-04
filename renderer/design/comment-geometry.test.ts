@@ -7,7 +7,14 @@ import {
   type DesignCanvas,
   type DesignComment,
 } from "../shared/design-canvas/schema";
-import { commentNumbers, marksFromCanvas, marksOnCanvas, pinPlace } from "./comment-geometry";
+import {
+  commentNumbers,
+  elementPlace,
+  marksFromCanvas,
+  marksOnCanvas,
+  pagePlace,
+  pinPlace,
+} from "./comment-geometry";
 
 const page = {
   id: "hero",
@@ -148,4 +155,129 @@ test("pins are numbered per page, oldest first", () => {
     ["late", 2],
     ["other-page", 1],
   ]);
+});
+
+// 4a (S125, S142): one mapping from a page's document point to the canvas, for both frame kinds.
+const phone = {
+  id: "phone",
+  kind: "app" as const,
+  title: "Pricing",
+  x: 100,
+  y: 200,
+  w: 195,
+  h: 458,
+  appRoot: ".",
+  route: "/pricing",
+  viewport: { width: 390, height: 844 },
+  scale: 0.5,
+  pageId: "page-1",
+  createdBy: "aiden" as const,
+};
+const withPhone: DesignCanvas = { ...emptyDesignCanvas(), frames: [page, phone] };
+
+test("an anchored pin on a 390 px app frame at scale 0.5 sits at frame.x + point.x × 0.5, below the header, and moves with scroll", () => {
+  const onCard = comment({
+    frameId: "phone",
+    anchor: { commentId: "c", selector: "section", text: "", tag: "section", point: [200, 300] },
+  });
+  assert.deepEqual(pinPlace(withPhone, onCard), { x: 200, y: 386, hidden: false });
+  assert.deepEqual(pinPlace(withPhone, onCard, new Map([["phone", { x: 0, y: 200 }]])), {
+    x: 200,
+    y: 286,
+    hidden: false,
+  });
+  assert.deepEqual(
+    pagePlace(phone, [200, 300], { x: 0, y: 200 }),
+    { x: 200, y: 286 },
+    "the pins' own mapping",
+  );
+  // A frame that names no scale draws at the default half size.
+  const { scale: _scale, ...unscaled } = phone;
+  assert.deepEqual(pagePlace(unscaled, [200, 300]), { x: 200, y: 386 });
+});
+
+test("a pin scrolled out of an app frame is hidden", () => {
+  const onCard = comment({
+    frameId: "phone",
+    anchor: { commentId: "c", selector: "section", text: "", tag: "section", point: [200, 300] },
+  });
+  assert.equal(
+    pinPlace(withPhone, onCard, new Map([["phone", { x: 0, y: 700 }]])).hidden,
+    true,
+    "above the frame",
+  );
+  assert.equal(
+    pinPlace(
+      withPhone,
+      comment({
+        frameId: "phone",
+        anchor: { commentId: "c", selector: "footer", text: "", tag: "footer", point: [200, 1200] },
+      }),
+    ).hidden,
+    true,
+    "below it",
+  );
+});
+
+test("a comment on an element of a phone-width app frame is placed on the element, inside the frame", () => {
+  const card = {
+    selector: "#main > section",
+    text: "Pro plan",
+    tag: "section",
+    rect: { x: 20, y: 600, w: 350, h: 40 },
+  };
+  const place = elementPlace(phone, card);
+  // The element's top centre, (195, 600), at half size below the 36-unit header, from the frame's top left.
+  assert.deepEqual([place.x, place.y], [97.5, 336]);
+  assert.ok(place.x >= 0 && place.x <= phone.w && place.y >= 0 && place.y <= phone.h);
+  assert.deepEqual(place.anchor?.point, [195, 600]);
+  // Scrolled down 400, the element is 400 page px higher on screen.
+  assert.equal(elementPlace(phone, card, { x: 0, y: 400 }).y, 136);
+  // A page frame scales by its design width, as before.
+  const onPage = elementPlace(page, {
+    selector: "h1",
+    text: "",
+    tag: "h1",
+    rect: { x: 300, y: 100, w: 200, h: 40 },
+  });
+  assert.deepEqual([onPage.x, onPage.y], [200, 36 + 50]);
+  // Far below the frame, the place is kept on it.
+  assert.equal(
+    elementPlace(phone, { ...card, rect: { x: 20, y: 5000, w: 350, h: 40 } }).y,
+    phone.h,
+  );
+});
+
+test("UI M3: component card pagePlace and pinPlace scale by frame.scale (default 1), not w/1280", () => {
+  const card = {
+    id: "comp-1",
+    kind: "component" as const,
+    title: "Primary",
+    x: 100,
+    y: 200,
+    w: 400,
+    h: 276,
+    appRoot: ".",
+    componentFile: "src/Button.canvas.tsx",
+    exportName: "Primary",
+    viewport: { width: 400, height: 240 },
+    scale: 1,
+    pageId: "page-1",
+    createdBy: "person" as const,
+  };
+  const withCard: DesignCanvas = { ...emptyDesignCanvas(), frames: [card] };
+  // At scale 1: (100, 50) maps to (100 + 100*1, 200 + 36 + 50*1) = (200, 286)
+  assert.deepEqual(pagePlace(card, [100, 50]), { x: 200, y: 286 });
+  const anchored = comment({
+    frameId: "comp-1",
+    anchor: { commentId: "c", selector: "button", text: "Save", tag: "button", point: [100, 50] },
+  });
+  assert.deepEqual(pinPlace(withCard, anchored), { x: 200, y: 286, hidden: false });
+  assert.equal(pinPlace(withCard, anchored, new Map([["comp-1", { x: 0, y: 400 }]])).hidden, true);
+  // Without explicit scale, defaults to COMPONENT_FRAME_LIMITS.defaultScale (1)
+  const { scale: _s, ...unscaled } = card;
+  assert.deepEqual(pagePlace(unscaled, [100, 50]), { x: 200, y: 286 });
+  // Half-scale card maps accurately too
+  const half = { ...card, w: 200, h: 156, scale: 0.5 };
+  assert.deepEqual(pagePlace(half, [100, 50]), { x: 150, y: 261 });
 });

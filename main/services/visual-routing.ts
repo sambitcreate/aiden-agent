@@ -22,7 +22,7 @@ const ARTIFACT =
 /** Only said where design mode is part of the choice, so a turn without it never hears of it. */
 const ARTIFACT_IN_DESIGN_MODE = `${ARTIFACT}, even in design mode`;
 const CANVAS_ON =
-  "screens, pages and directions to design and iterate on go on the design canvas as design/*.html files";
+  "screens, pages and directions to design and iterate on go on the design canvas as live app routes or component cards";
 const CANVAS_OFFERED =
   "screens, pages and directions to design and iterate on go on the design canvas: call design_mode to ask to open it";
 const IMAGES =
@@ -55,5 +55,5 @@ export function visualRoutingRule(destinations: VisualDestinations): string {
 /** The whole rule for a skill, which loads whatever tools the turn has. */
 export const VISUAL_ROUTING_SKILL_LINE =
   `Where a visual goes: ${INLINE}; ${ARTIFACT_IN_DESIGN_MODE}; ` +
-  "screens, pages and directions to design and iterate on go on the design canvas as design/*.html files (when design mode is off, design_mode asks to open it); " +
+  "screens, pages and directions to design and iterate on go on the design canvas as live app routes or component cards (when design mode is off, design_mode asks to open it); " +
   `${IMAGES}. Use only the tools you have.`;

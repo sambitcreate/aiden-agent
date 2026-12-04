@@ -30,8 +30,17 @@ import type {
 import type { disposeWorkspaceGitWatchers } from "./handlers/workspaces.js";
 import type { createImagesRuntime } from "./services/create-images/main.js";
 import type {
+  designAppSaveWatcher,
+  designAppServers,
+  designBoardServers,
+  designCanvasCarry,
+  designCanvasChatCleanup,
   designCanvasStore,
+  designCanvasViews,
+  designCanvasWorkspaceCleanup,
+  designComponentSnapshots,
   designFileWatcher,
+  designMdWatcher,
   designModeConsent,
   recentWrittenPages,
 } from "./services/design-canvas/main.js";
@@ -106,8 +115,17 @@ export interface LoadedSubsystemMap {
   };
   createImagesRuntime: typeof createImagesRuntime;
   designCanvas: {
+    designAppSaveWatcher: typeof designAppSaveWatcher;
+    designAppServers: typeof designAppServers;
+    designBoardServers: typeof designBoardServers;
+    designCanvasCarry: typeof designCanvasCarry;
+    designCanvasChatCleanup: typeof designCanvasChatCleanup;
     designCanvasStore: typeof designCanvasStore;
+    designCanvasViews: typeof designCanvasViews;
+    designCanvasWorkspaceCleanup: typeof designCanvasWorkspaceCleanup;
+    designComponentSnapshots: typeof designComponentSnapshots;
     designFileWatcher: typeof designFileWatcher;
+    designMdWatcher: typeof designMdWatcher;
     designModeConsent: typeof designModeConsent;
     recentWrittenPages: typeof recentWrittenPages;
   };

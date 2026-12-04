@@ -182,6 +182,7 @@ export function ChatLayout() {
           <React.Suspense fallback={null}>
             <DesignWorkbench
               chatId={localChatId}
+              workspaceId={design.workspaceId}
               state={design.state}
               containerRef={containerRef}
               onSnapshotChange={onSnapshotChange}

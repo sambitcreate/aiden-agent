@@ -1,10 +1,11 @@
-// The per-chat design canvas document (version 2) and its parser.
+// The workspace design canvas document (version 3) and its parser.
 //
 // Pure on purpose: the renderer, main and the CLI bundle all import it, so it
 // must not touch Node. Every reader goes through `parseDesignCanvas`, which
 // clamps boxes, drops frames it cannot trust and reports how many it dropped.
-// It also reads version 1 documents (one page, no page ids) and returns them
-// as version 2, so the next save writes the new shape.
+// One document is shared by every chat of a workspace, so it holds no view
+// state: which page a chat looks at, and where, lives in `view.ts`. Earlier
+// versions are refused; there is no migration before 1.0.
 
 import { isRecord } from "../../../main/shared/guards.js";
 import { syncConnectors } from "./connectors.js";
@@ -15,6 +16,30 @@ import {
   type DesignTweakVersion,
 } from "./tweaks.js";
 import { clippedUnicode } from "../unicode-prefix.js";
+import {
+  canKeepMeasures,
+  DESIGN_MEASURE_LIMITS,
+  parseDesignMeasureList,
+  type DesignMeasure,
+} from "./measures.js";
+import {
+  APP_FRAME_LIMITS,
+  appFrameBox,
+  appRouteFrom,
+  fitAppScale,
+  isAppRoot,
+  isAppScale,
+  isAppViewportSide,
+} from "./app-frame.js";
+import {
+  COMPONENT_FRAME_LIMITS,
+  componentCardKey,
+  isComponentCanvasFile,
+  isComponentCardKey,
+  isComponentExportName,
+  isComponentViewportHeight,
+  isComponentViewportWidth,
+} from "./component-frame.js";
 
 export type DesignFrameKind =
   | "file"
@@ -26,7 +51,10 @@ export type DesignFrameKind =
   | "shape"
   | "connector"
   | "stroke"
-  | "frame";
+  | "frame"
+  | "app"
+  | "styles"
+  | "component";
 export type DesignWidth = 390 | 768 | 1280 | 1440;
 
 /** The fixed colours a drawn item can use; each follows the theme (`designColorVar`). */
@@ -89,6 +117,8 @@ export type DesignFrame = {
   path?: string;
   /** artifact. */
   mediaId?: string;
+  /** artifact: the chat that made it, whose media it loads. */
+  chatId?: string;
   /** note and text: the Markdown subset in rich-text.ts; a shape's label: plain words. */
   text?: string;
   /** text and note: how large its type is (medium for text and small for a note when left out). */
@@ -117,7 +147,7 @@ export type DesignFrame = {
   printMode?: DesignPrintMode;
   /** file and artifact: the PDF's paper (Letter when left out). */
   paper?: DesignPaper;
-  /** file, artifact and artboard: a layout guide drawn over it. */
+  /** file, artifact, artboard and app: a layout guide drawn over it. */
   guide?: DesignGuide;
   /** file and artifact: drawn in dark mode (`data-theme="dark"` and a dark color scheme on the page). */
   dark?: true;
@@ -125,6 +155,26 @@ export type DesignFrame = {
   tweaks?: DesignTweakValues;
   /** file: saved sets of tweak values to switch between (V1, the file as it is, is never stored). */
   tweakVersions?: DesignTweakVersion[];
+  /** app, styles and component: the app's folder in the workspace (`.` for the workspace folder). */
+  appRoot?: string;
+  /** app: the route shown, from the app's own origin (main decides the origin at mount time). */
+  route?: string;
+  /** component (6a, S396): the app-relative `*.canvas.{tsx,jsx}` file shown by this card. */
+  componentFile?: string;
+  /** component (6a, S396): the uppercase named export rendered by this card. */
+  exportName?: string;
+  /** app and component: the size the page or card is laid out at, in CSS pixels. */
+  viewport?: { width: number; height: number };
+  /** app and component: how the viewport is drawn on the canvas; `w` and `h` follow from it (4 decimals). */
+  scale?: number;
+  /** app and component: the page's or card's colour scheme (the Dark switch). */
+  colorScheme?: "light" | "dark";
+  /** app and component: a short label for a variant. */
+  label?: string;
+  /** app: the frame this one is a variant of (Phase 3c writes it). */
+  variantOf?: string;
+  /** app, component and file: the measurements the person kept with ⌥S (4c, S195), in CSS px. */
+  measures?: DesignMeasure[];
   /** Not drawn on the canvas (it stays in the layer list). */
   hidden?: true;
   /** Cannot be moved, resized or removed until it is unlocked. */
@@ -139,9 +189,15 @@ export function isDesignPrintable(kind: DesignFrameKind): boolean {
   return kind === "file" || kind === "artifact";
 }
 
-/** Kinds a layout guide can be drawn over: pages, artifacts and artboards. */
+/** Kinds a layout guide can be drawn over: pages, artifacts, artboards, app frames and component cards. */
 export function canDesignGuide(kind: DesignFrameKind): boolean {
-  return kind === "file" || kind === "artifact" || kind === "frame";
+  return (
+    kind === "file" ||
+    kind === "artifact" ||
+    kind === "frame" ||
+    kind === "app" ||
+    kind === "component"
+  );
 }
 
 /** Kinds other frames can sit in, with `groupId`: a group, or an empty artboard drawn with the Frame tool. */
@@ -158,7 +214,62 @@ export function isDesignLine(kind: DesignFrameKind): boolean {
 export function designMinSize(kind: DesignFrameKind): number {
   if (isDesignLine(kind)) return 1;
   if (kind === "text" || kind === "shape") return 8;
+  // The smallest app box (a 200 px viewport at scale 0.05), so the clamp never moves a recomputed one.
+  if (kind === "app") return APP_FRAME_LIMITS.minViewport * APP_FRAME_LIMITS.minScale;
+  if (kind === "component")
+    return COMPONENT_FRAME_LIMITS.minHeight * COMPONENT_FRAME_LIMITS.minScale;
   return DESIGN_CANVAS_LIMITS.minSize;
+}
+
+/** 5b (S235): a Styles frame's default box, and the smallest it keeps on each axis. */
+export const STYLES_FRAME_BOX = { w: 960, h: 720, minW: 480, minH: 360 } as const;
+
+/**
+ * The smallest width and height a frame of this kind keeps: a Styles frame's
+ * 480 × 360, a component card's 6 × 4, else `designMinSize` on both axes.
+ */
+export function designMinBox(kind: DesignFrameKind): { w: number; h: number } {
+  if (kind === "styles") return { w: STYLES_FRAME_BOX.minW, h: STYLES_FRAME_BOX.minH };
+  if (kind === "component") {
+    return {
+      w: COMPONENT_FRAME_LIMITS.minWidth * COMPONENT_FRAME_LIMITS.minScale,
+      h: COMPONENT_FRAME_LIMITS.minHeight * COMPONENT_FRAME_LIMITS.minScale,
+    };
+  }
+  const min = designMinSize(kind);
+  return { w: min, h: min };
+}
+
+/** The Styles frame for `appRoot` on `pageId` (5b, S235: at most one per app root on a page). */
+export function stylesFrameOn(
+  doc: Pick<DesignCanvas, "frames">,
+  pageId: string,
+  appRoot: string,
+): DesignFrame | undefined {
+  return doc.frames.find(
+    (frame) => frame.kind === "styles" && frame.pageId === pageId && frame.appRoot === appRoot,
+  );
+}
+
+/**
+ * The document without its Styles frames, and without the comments on them:
+ * what the canvas draws and Aiden reads with design live off (5b, S235). The
+ * same object when it has none, so a view of it can be memoised. Never saved.
+ */
+export function withoutStylesFrames<T extends Pick<DesignCanvas, "frames" | "comments">>(
+  doc: T,
+): T {
+  if (!doc.frames.some((frame) => frame.kind === "styles")) return doc;
+  const gone = new Set(
+    doc.frames.filter((frame) => frame.kind === "styles").map((frame) => frame.id),
+  );
+  return {
+    ...doc,
+    frames: doc.frames.filter((frame) => !gone.has(frame.id)),
+    comments: doc.comments.filter(
+      (comment) => comment.frameId === undefined || !gone.has(comment.frameId),
+    ),
+  };
 }
 
 /** A box in a page's own CSS pixels, from the top left of its document. */
@@ -199,37 +310,52 @@ export type DesignComment = {
   resolvedAt?: string;
   /** Aiden's latest reply on the comment, cut to `replyChars`. */
   reply?: { text: string; at: string };
+  /** The chat whose window left the comment. */
+  chatId?: string;
 };
 
 export type DesignViewport = { x: number; y: number; zoom: number };
 
-/** A page of the canvas: its own name and its own place to look at. */
-export type DesignPage = { id: string; name: string; viewport: DesignViewport };
+/**
+ * A page of the canvas. Where each chat looks at it is that chat's view
+ * (`view.ts`). `namedFor` is the chat a page was made for: it takes that
+ * chat's title until someone renames it (`chat-pages.ts`).
+ */
+export type DesignPage = { id: string; name: string; namedFor?: string };
 
 export type DesignCanvas = {
-  version: 2;
+  version: 3;
   revision: number;
   /** At least one, in the order the page picker lists them. */
   pages: DesignPage[];
-  /** The page on screen; always one of `pages`. */
-  activePageId: string;
+  /**
+   * Each chat's own page, by chat id; every value is one of `pages`. Only
+   * main writes it (`chat-pages.ts`); a person's save is merged in the store.
+   */
+  chatPages: Record<string, string>;
   frames: DesignFrame[];
   comments: DesignComment[];
   /**
-   * Pages (workspace paths) whose last frame the person took off the canvas,
-   * oldest first, so a page Aiden writes again does not come back by itself.
-   * Kept by the main process's store, never by the canvas: a path leaves the
-   * list once any frame shows it again. See `withRemovedPagePaths`.
+   * 3b (S83): app routes (`appRouteKey(appRoot, route)`) whose last frame the
+   * person took off, oldest first, so a route file Aiden writes again doesn't
+   * put it back by itself. Kept by the store only.
    */
-  removedPagePaths?: string[];
+  removedAppRoutes?: string[];
+  /**
+   * 6a (S410): component cards (`componentCardKey(appRoot, componentFile, exportName)`)
+   * whose last frame the person took off, oldest first, so writing the canvas
+   * file again doesn't re-place them automatically. Kept by the store only.
+   */
+  removedComponentCards?: string[];
 };
 
 export const DESIGN_CANVAS_LIMITS = {
-  frames: 1000,
+  frames: 4000,
   framesPerPage: 400,
-  comments: 500,
-  pages: 50,
+  comments: 2000,
+  pages: 200,
   pageNameChars: 60,
+  chatPages: 2000,
   minSize: 40,
   maxSize: 8000,
   maxCoord: 1_000_000,
@@ -243,7 +369,8 @@ export const DESIGN_CANVAS_LIMITS = {
   minStrokeWidth: 1,
   maxStrokeWidth: 24,
   maxRadius: 200,
-  removedPagePaths: 200,
+  removedAppRoutes: 200,
+  removedComponentCards: 200,
 } as const;
 
 export const DESIGN_WIDTHS = [390, 768, 1280, 1440] as const;
@@ -281,6 +408,9 @@ const FRAME_KINDS: ReadonlySet<string> = new Set<DesignFrameKind>([
   "connector",
   "stroke",
   "frame",
+  "app",
+  "styles",
+  "component",
 ]);
 const COLORS: ReadonlySet<string> = new Set(DESIGN_COLORS);
 const SIDES: ReadonlySet<string> = new Set<DesignSide>(["top", "right", "bottom", "left"]);
@@ -289,6 +419,12 @@ const TEXT_SIZES: ReadonlySet<string> = new Set<DesignTextSize>(["small", "mediu
 const COMMENT_STATES: ReadonlySet<string> = new Set(["open", "sent", "resolved"]);
 const ANCHOR_STATES: ReadonlySet<string> = new Set(["anchored", "stale", "lost"]);
 const MAX_ID_CHARS = 128;
+const SAFE_CHAT_ID = /^[A-Za-z0-9._:-]{1,160}$/u;
+
+/** A chat id safe to key a map or a file by: no slashes, and not `.` or `..`. */
+export function isDesignChatId(value: unknown): value is string {
+  return typeof value === "string" && SAFE_CHAT_ID.test(value) && value !== "." && value !== "..";
+}
 const MAX_PATH_CHARS = 1024;
 const MAX_SELECTOR_CHARS = 2000;
 const MAX_TAG_CHARS = 64;
@@ -300,23 +436,18 @@ export type DesignCanvasParseResult =
   | { ok: true; doc: DesignCanvas; dropped: number }
   | { ok: false; issues: string[] };
 
-/** The id of the page a version 1 document becomes, and of a new canvas's first page. */
+/** The id of a new canvas's first page. */
 export const DESIGN_FIRST_PAGE_ID = "page-1";
 
 export function emptyDesignCanvas(): DesignCanvas {
   return {
-    version: 2,
+    version: 3,
     revision: 0,
-    pages: [{ id: DESIGN_FIRST_PAGE_ID, name: "Page 1", viewport: { x: 0, y: 0, zoom: 1 } }],
-    activePageId: DESIGN_FIRST_PAGE_ID,
+    pages: [{ id: DESIGN_FIRST_PAGE_ID, name: "Page 1" }],
+    chatPages: {},
     frames: [],
     comments: [],
   };
-}
-
-/** The page on screen. */
-export function activeDesignPage(doc: DesignCanvas): DesignPage {
-  return doc.pages.find((page) => page.id === doc.activePageId) ?? doc.pages[0]!;
 }
 
 /** A workspace-relative page path as a frame stores it: trimmed, with no leading "./". */
@@ -326,46 +457,42 @@ export function designPagePath(path: string): string {
 
 /**
  * The frame showing a workspace page, such as design/home.html: the one on
- * the page on screen when that page shows it, else the first frame showing it
- * on any page, in document order. Undefined when no frame shows it.
+ * `pageId` when that page shows it, else the first frame showing it on any
+ * page, in document order. Undefined when no frame shows it.
  */
-export function frameShowingDesignPage(doc: DesignCanvas, path: string): DesignFrame | undefined {
+export function frameShowingDesignPage(
+  doc: DesignCanvas,
+  path: string,
+  pageId?: string,
+): DesignFrame | undefined {
   const wanted = designPagePath(path);
   if (!wanted) return undefined;
   const showing = doc.frames.filter((frame) => frame.kind === "file" && frame.path === wanted);
-  return showing.find((frame) => frame.pageId === doc.activePageId) ?? showing[0];
+  return (
+    (pageId === undefined ? undefined : showing.find((frame) => frame.pageId === pageId)) ??
+    showing[0]
+  );
 }
 
 /**
  * A frame named by its id or, when no frame has that id, by the workspace
- * page it shows (see `frameShowingDesignPage`). Undefined when neither matches.
+ * page it shows (see `frameShowingDesignPage`), preferring the one on
+ * `pageId`. Undefined when neither matches.
  */
-export function designFrameByIdOrPath(doc: DesignCanvas, value: unknown): DesignFrame | undefined {
+export function designFrameByIdOrPath(
+  doc: DesignCanvas,
+  value: unknown,
+  pageId?: string,
+): DesignFrame | undefined {
   if (typeof value !== "string" || !value) return undefined;
-  return doc.frames.find((frame) => frame.id === value) ?? frameShowingDesignPage(doc, value);
+  return (
+    doc.frames.find((frame) => frame.id === value) ?? frameShowingDesignPage(doc, value, pageId)
+  );
 }
 
-/** The frames on one page (the page on screen by default), in document order. */
-export function framesOnPage(doc: DesignCanvas, pageId: string = doc.activePageId): DesignFrame[] {
+/** The frames on one page, in document order. */
+export function framesOnPage(doc: DesignCanvas, pageId: string): DesignFrame[] {
   return doc.frames.filter((frame) => frame.pageId === pageId);
-}
-
-/** The document with the page on screen looking at `viewport`. */
-export function withActiveViewport(doc: DesignCanvas, viewport: DesignViewport): DesignCanvas {
-  const page = activeDesignPage(doc);
-  if (
-    page.viewport.x === viewport.x &&
-    page.viewport.y === viewport.y &&
-    page.viewport.zoom === viewport.zoom
-  ) {
-    return doc;
-  }
-  return {
-    ...doc,
-    pages: doc.pages.map((entry) =>
-      entry.id === page.id ? { ...entry, viewport: { ...viewport } } : entry,
-    ),
-  };
 }
 
 /**
@@ -386,8 +513,7 @@ export function isDesignRelativePath(value: unknown): value is string {
 export function parseDesignCanvas(value: unknown): DesignCanvasParseResult {
   if (!isRecord(value)) return { ok: false, issues: ["The canvas document is not an object."] };
   const issues: string[] = [];
-  if (value.version !== 1 && value.version !== 2)
-    issues.push("The canvas document is not version 1 or 2.");
+  if (value.version !== 3) issues.push("The canvas document is not version 3.");
   const revision = value.revision;
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) {
     issues.push("The canvas revision is not a non-negative integer.");
@@ -396,38 +522,65 @@ export function parseDesignCanvas(value: unknown): DesignCanvasParseResult {
   if (!Array.isArray(value.comments)) issues.push("The canvas comments are not a list.");
   if (issues.length > 0) return { ok: false, issues };
 
-  let dropped = 0;
-  // A version 1 document is one page looking where the document looked.
-  const pages =
-    value.version === 1
-      ? [{ id: DESIGN_FIRST_PAGE_ID, name: "Page 1", viewport: parseViewport(value.viewport) }]
-      : parsePages(value.pages);
+  const { pages, dropped: droppedPages } = parsePages(value.pages);
+  let dropped = droppedPages;
   const pageIds = new Set(pages.map((page) => page.id));
   const firstPageId = pages[0]!.id;
   const pageOf = (raw: unknown) => {
     const id = isRecord(raw) ? identifier(raw.pageId) : undefined;
     return id && pageIds.has(id) ? id : firstPageId;
   };
-  const activePageId =
-    typeof value.activePageId === "string" && pageIds.has(value.activePageId)
-      ? value.activePageId
-      : firstPageId;
+  const chatPages: Record<string, string> = {};
+  if (isRecord(value.chatPages)) {
+    let kept = 0;
+    for (const [chatId, pageId] of Object.entries(value.chatPages)) {
+      if (!isDesignChatId(chatId) || typeof pageId !== "string" || !pageIds.has(pageId)) continue;
+      // Past the cap an entry is dropped and counted, as frames are, so the canvas is never set aside.
+      if (kept >= DESIGN_CANVAS_LIMITS.chatPages) {
+        dropped += 1;
+        continue;
+      }
+      chatPages[chatId] = pageId;
+      kept += 1;
+    }
+  }
 
   const frames: DesignFrame[] = [];
   const frameIds = new Set<string>();
   const perPage = new Map<string, number>();
+  // 5b (S235): one Styles frame per app root on a page; the first in document order is kept.
+  const stylesKeys = new Set<string>();
+  const measuresPerPage = new Map<string, number>();
   for (const raw of value.frames as unknown[]) {
     const pageId = pageOf(raw);
     const room =
       frames.length < DESIGN_CANVAS_LIMITS.frames &&
       (perPage.get(pageId) ?? 0) < DESIGN_CANVAS_LIMITS.framesPerPage;
     const frame = room ? parseFrame(raw, pageId) : null;
-    if (!frame || frameIds.has(frame.id)) {
+    const stylesKey =
+      frame?.kind === "styles" ? `${frame.pageId}\u0000${frame.appRoot}` : undefined;
+    if (
+      !frame ||
+      frameIds.has(frame.id) ||
+      (stylesKey !== undefined && stylesKeys.has(stylesKey))
+    ) {
       dropped += 1;
       continue;
     }
+    if (stylesKey !== undefined) stylesKeys.add(stylesKey);
     frameIds.add(frame.id);
     perPage.set(pageId, (perPage.get(pageId) ?? 0) + 1);
+    // 4c (S195): a frame keeps its first 20 measurements and a page its first 100, frame by frame.
+    if (isRecord(raw) && raw.measures !== undefined) {
+      const used = measuresPerPage.get(pageId) ?? 0;
+      const room = canKeepMeasures(frame.kind) ? DESIGN_MEASURE_LIMITS.perPage - used : 0;
+      const { measures, dropped: droppedMeasures } = parseDesignMeasureList(raw.measures, room);
+      dropped += droppedMeasures;
+      if (measures.length > 0) {
+        frame.measures = measures;
+        measuresPerPage.set(pageId, used + measures.length);
+      }
+    }
     frames.push(frame);
   }
   // A frame belongs to a group or artboard on its own page only, and those do not nest.
@@ -462,9 +615,14 @@ export function parseDesignCanvas(value: unknown): DesignCanvasParseResult {
     comments.push(comment);
   }
 
-  const removedPagePaths = Array.isArray(value.removedPagePaths)
-    ? [...new Set((value.removedPagePaths as unknown[]).filter(isDesignRelativePath))].slice(
-        -DESIGN_CANVAS_LIMITS.removedPagePaths,
+  const removedAppRoutes = Array.isArray(value.removedAppRoutes)
+    ? [...new Set((value.removedAppRoutes as unknown[]).filter(isAppRouteKey))].slice(
+        -DESIGN_CANVAS_LIMITS.removedAppRoutes,
+      )
+    : [];
+  const removedComponentCards = Array.isArray(value.removedComponentCards)
+    ? [...new Set((value.removedComponentCards as unknown[]).filter(isComponentCardKey))].slice(
+        -DESIGN_CANVAS_LIMITS.removedComponentCards,
       )
     : [];
 
@@ -472,91 +630,139 @@ export function parseDesignCanvas(value: unknown): DesignCanvasParseResult {
     ok: true,
     // Arrows and lines follow the frames they are on, so a document read back is already up to date.
     doc: syncConnectors({
-      version: 2,
+      version: 3,
       revision: revision as number,
       pages,
-      activePageId,
+      chatPages,
       frames,
       comments,
-      ...(removedPagePaths.length > 0 ? { removedPagePaths } : {}),
+      ...(removedAppRoutes.length > 0 ? { removedAppRoutes } : {}),
+      ...(removedComponentCards.length > 0 ? { removedComponentCards } : {}),
     }),
     dropped,
   };
 }
 
-/** The workspace pages the frames of `doc` show. */
-export function shownPagePaths(doc: Pick<DesignCanvas, "frames">): Set<string> {
+const APP_ROUTE_KEY_CHARS = 2300;
+
+/** 3b (S83): one app route as `removedAppRoutes` and the save's `undoneRoutes` name it. */
+export function appRouteKey(appRoot: string, route: string): string {
+  return `${appRoot}\u0000${route}`;
+}
+
+/** An app root and a route joined by NUL, each valid, at most 2 300 characters. */
+export function isAppRouteKey(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > APP_ROUTE_KEY_CHARS) return false;
+  const split = value.indexOf("\u0000");
+  if (split < 0 || value.indexOf("\u0000", split + 1) >= 0) return false;
+  return (
+    isAppRoot(value.slice(0, split)) &&
+    appRouteFrom(value.slice(split + 1)) === value.slice(split + 1)
+  );
+}
+
+/** The app routes the frames of `doc` show. */
+export function shownAppRoutes(doc: Pick<DesignCanvas, "frames">): Set<string> {
   return new Set(
-    doc.frames.flatMap((frame) => (frame.kind === "file" && frame.path ? [frame.path] : [])),
+    doc.frames.flatMap((frame) =>
+      frame.kind === "app" && frame.appRoot !== undefined && frame.route !== undefined
+        ? [appRouteKey(frame.appRoot, frame.route)]
+        : [],
+    ),
   );
 }
 
 /**
- * The removed pages `after` should carry when it replaces `before`. The list
- * is the store's alone, so whatever `after` says is ignored: it starts from
- * `before`'s. With `byPerson`, a page every frame of which is gone joins it;
- * any page a frame of `after` shows leaves it, whoever added that frame.
- * A page in `undone` (one the person's undo took off) is not noted as removed.
+ * The removed app routes `after` should carry when it replaces `before`. The
+ * list is the store's alone, so whatever `after` says is ignored: with
+ * `byPerson`, a route every frame of which is gone joins; any route a frame of
+ * `after` shows leaves; a route in `undone` (the person's undo of an Aiden
+ * placement) isn't noted.
  */
-export function withRemovedPagePaths<T extends DesignCanvas>(
+export function withRemovedAppRoutes<T extends DesignCanvas>(
   before: DesignCanvas,
   after: T,
   byPerson: boolean,
   undone: ReadonlySet<string> = new Set(),
 ): T {
-  const shown = shownPagePaths(after);
+  const shown = shownAppRoutes(after);
   const gone = byPerson
-    ? [...shownPagePaths(before)].filter((entry) => !shown.has(entry) && !undone.has(entry))
+    ? [...shownAppRoutes(before)].filter((entry) => !shown.has(entry) && !undone.has(entry))
     : [];
-  const kept = (before.removedPagePaths ?? []).filter(
+  const kept = (before.removedAppRoutes ?? []).filter(
     (entry) => !shown.has(entry) && !gone.includes(entry),
   );
-  const removedPagePaths = [...kept, ...gone].slice(-DESIGN_CANVAS_LIMITS.removedPagePaths);
-  const { removedPagePaths: _ignored, ...rest } = after;
-  return (removedPagePaths.length > 0 ? { ...rest, removedPagePaths } : rest) as T;
+  const removedAppRoutes = [...kept, ...gone].slice(-DESIGN_CANVAS_LIMITS.removedAppRoutes);
+  const { removedAppRoutes: _ignored, ...rest } = after;
+  return (removedAppRoutes.length > 0 ? { ...rest, removedAppRoutes } : rest) as T;
 }
 
-/** The pages of a version 2 document; never empty, and ids are unique. */
-function parsePages(value: unknown): DesignPage[] {
+/** 6a (S410): the component cards the frames of `doc` show. */
+export function shownComponentCards(doc: Pick<DesignCanvas, "frames">): Set<string> {
+  return new Set(
+    doc.frames.flatMap((frame) =>
+      frame.kind === "component" &&
+      frame.appRoot !== undefined &&
+      frame.componentFile !== undefined &&
+      frame.exportName !== undefined
+        ? [componentCardKey(frame.appRoot, frame.componentFile, frame.exportName)]
+        : [],
+    ),
+  );
+}
+
+/**
+ * 6a (S410): the removed component cards `after` should carry when it replaces
+ * `before`. Mirrors `withRemovedAppRoutes` verbatim.
+ */
+export function withRemovedComponentCards<T extends DesignCanvas>(
+  before: DesignCanvas,
+  after: T,
+  byPerson: boolean,
+  undone: ReadonlySet<string> = new Set(),
+): T {
+  const shown = shownComponentCards(after);
+  const gone = byPerson
+    ? [...shownComponentCards(before)].filter((entry) => !shown.has(entry) && !undone.has(entry))
+    : [];
+  const kept = (before.removedComponentCards ?? []).filter(
+    (entry) => !shown.has(entry) && !gone.includes(entry),
+  );
+  const removedComponentCards = [...kept, ...gone].slice(
+    -DESIGN_CANVAS_LIMITS.removedComponentCards,
+  );
+  const { removedComponentCards: _ignored, ...rest } = after;
+  return (removedComponentCards.length > 0 ? { ...rest, removedComponentCards } : rest) as T;
+}
+
+/** The pages of a document; never empty, and ids are unique. `dropped` counts pages past the limit. */
+function parsePages(value: unknown): { pages: DesignPage[]; dropped: number } {
   const pages: DesignPage[] = [];
   const ids = new Set<string>();
+  let dropped = 0;
   if (Array.isArray(value)) {
     for (const raw of value) {
-      if (pages.length >= DESIGN_CANVAS_LIMITS.pages) break;
       if (!isRecord(raw)) continue;
       const id = identifier(raw.id);
       if (!id || ids.has(id)) continue;
       ids.add(id);
-      pages.push({
-        id,
-        name: pageName(raw.name, pages.length),
-        viewport: parseViewport(raw.viewport),
-      });
+      if (pages.length >= DESIGN_CANVAS_LIMITS.pages) {
+        dropped += 1;
+        continue;
+      }
+      const page: DesignPage = { id, name: pageName(raw.name, pages.length) };
+      if (isDesignChatId(raw.namedFor)) page.namedFor = raw.namedFor;
+      pages.push(page);
     }
   }
-  if (pages.length === 0) {
-    pages.push({ id: DESIGN_FIRST_PAGE_ID, name: "Page 1", viewport: { x: 0, y: 0, zoom: 1 } });
-  }
-  return pages;
+  if (pages.length === 0) pages.push({ id: DESIGN_FIRST_PAGE_ID, name: "Page 1" });
+  return { pages, dropped };
 }
 
 function pageName(value: unknown, index: number): string {
   const name =
     typeof value === "string" ? value.trim().slice(0, DESIGN_CANVAS_LIMITS.pageNameChars) : "";
   return name || `Page ${index + 1}`;
-}
-
-function parseViewport(value: unknown): DesignViewport {
-  if (!isRecord(value)) return { x: 0, y: 0, zoom: 1 };
-  const zoom = finite(value.zoom);
-  return {
-    x: clampCoord(finite(value.x) ?? 0),
-    y: clampCoord(finite(value.y) ?? 0),
-    zoom:
-      zoom === undefined
-        ? 1
-        : clamp(zoom, DESIGN_CANVAS_LIMITS.minZoom, DESIGN_CANVAS_LIMITS.maxZoom),
-  };
 }
 
 function parseFrame(value: unknown, pageId: string): DesignFrame | null {
@@ -576,24 +782,35 @@ function parseFrame(value: unknown, pageId: string): DesignFrame | null {
       typeof value.title === "string" ? value.title.slice(0, DESIGN_CANVAS_LIMITS.titleChars) : "",
     x: clampCoord(x),
     y: clampCoord(y),
-    w: clampSize(w, kind as DesignFrameKind),
-    h: clampSize(h, kind as DesignFrameKind),
+    w: clampSize(w, kind as DesignFrameKind, "w"),
+    h: clampSize(h, kind as DesignFrameKind, "h"),
     pageId,
     createdBy: value.createdBy === "aiden" ? "aiden" : "person",
   };
   const groupId = identifier(value.groupId);
   if (groupId) frame.groupId = groupId;
-  if ((DESIGN_WIDTHS as readonly unknown[]).includes(value.designWidth)) {
+  if (
+    frame.kind !== "app" &&
+    frame.kind !== "component" &&
+    (DESIGN_WIDTHS as readonly unknown[]).includes(value.designWidth)
+  ) {
     frame.designWidth = value.designWidth as DesignWidth;
   }
   if (frame.kind === "file" || frame.kind === "image") {
     if (!isDesignRelativePath(value.path)) return null;
     frame.path = value.path;
   }
+  if (frame.kind === "app" && !parseAppFields(frame, value)) return null;
+  if (frame.kind === "component" && !parseComponentFields(frame, value)) return null;
+  if (frame.kind === "styles") {
+    if (!isAppRoot(value.appRoot)) return null;
+    frame.appRoot = value.appRoot;
+  }
   if (frame.kind === "artifact") {
     const mediaId = identifier(value.mediaId);
     if (!mediaId) return null;
     frame.mediaId = mediaId;
+    if (isDesignChatId(value.chatId)) frame.chatId = value.chatId;
   }
   if (frame.kind === "note" || frame.kind === "text") {
     frame.text =
@@ -674,6 +891,63 @@ function parseFrame(value: unknown, pageId: string): DesignFrame | null {
   return frame;
 }
 
+/** An app frame's fields (D15). The box is recomputed from the viewport and scale, so it can't disagree. */
+function parseAppFields(frame: DesignFrame, value: Record<string, unknown>): boolean {
+  if (!isAppRoot(value.appRoot)) return false;
+  const route = appRouteFrom(value.route);
+  if (route === null) return false;
+  const viewport = value.viewport;
+  if (
+    !isRecord(viewport) ||
+    !isAppViewportSide(viewport.width) ||
+    !isAppViewportSide(viewport.height)
+  )
+    return false;
+  if (!isAppScale(value.scale)) return false;
+  frame.appRoot = value.appRoot;
+  frame.route = route;
+  frame.viewport = { width: viewport.width, height: viewport.height };
+  frame.scale = fitAppScale(frame.viewport, value.scale, DESIGN_CANVAS_LIMITS.maxSize);
+  const box = appFrameBox(frame.viewport, frame.scale);
+  frame.w = box.w;
+  frame.h = box.h;
+  if (value.colorScheme === "light" || value.colorScheme === "dark")
+    frame.colorScheme = value.colorScheme;
+  if (typeof value.label === "string" && value.label.trim())
+    frame.label = value.label.slice(0, APP_FRAME_LIMITS.labelChars);
+  const variantOf = identifier(value.variantOf);
+  if (variantOf) frame.variantOf = variantOf;
+  return true;
+}
+
+/** A component card frame's fields (6a, S396). Recomputes box from viewport and scale. */
+function parseComponentFields(frame: DesignFrame, value: Record<string, unknown>): boolean {
+  if (!isAppRoot(value.appRoot)) return false;
+  if (!isComponentCanvasFile(value.componentFile)) return false;
+  if (!isComponentExportName(value.exportName)) return false;
+  const viewport = value.viewport;
+  if (
+    !isRecord(viewport) ||
+    !isComponentViewportWidth(viewport.width) ||
+    !isComponentViewportHeight(viewport.height)
+  )
+    return false;
+  if (!isAppScale(value.scale)) return false;
+  frame.appRoot = value.appRoot;
+  frame.componentFile = value.componentFile;
+  frame.exportName = value.exportName;
+  frame.viewport = { width: viewport.width, height: viewport.height };
+  frame.scale = fitAppScale(frame.viewport, value.scale, DESIGN_CANVAS_LIMITS.maxSize);
+  const box = appFrameBox(frame.viewport, frame.scale);
+  frame.w = box.w;
+  frame.h = box.h;
+  if (value.colorScheme === "light" || value.colorScheme === "dark")
+    frame.colorScheme = value.colorScheme;
+  if (typeof value.label === "string" && value.label.trim())
+    frame.label = value.label.slice(0, APP_FRAME_LIMITS.labelChars);
+  return true;
+}
+
 function isColor(value: unknown): value is DesignColor {
   return typeof value === "string" && COLORS.has(value);
 }
@@ -744,6 +1018,7 @@ function parseComment(value: unknown, pageId: string): DesignComment | null {
     if (at)
       comment.reply = { text: value.reply.text.slice(0, DESIGN_CANVAS_LIMITS.replyChars), at };
   }
+  if (isDesignChatId(value.chatId)) comment.chatId = value.chatId;
   return comment;
 }
 
@@ -800,10 +1075,14 @@ function timestamp(value: unknown): string | undefined {
     : undefined;
 }
 
-/** A source stamp: a workspace-relative path with an optional `:line`. */
+/**
+ * A source stamp: a workspace-relative path with an optional `:line`. A colon
+ * anywhere in the path part refuses (Phase 4a, S142), so a raw `ws:` stamp or
+ * any `scheme:` form never survives a parse.
+ */
 export function isSourceStamp(value: string): boolean {
   const match = /^(.*?)(?::(\d{1,7}))?$/u.exec(value);
-  return Boolean(match && isDesignRelativePath(match[1]));
+  return Boolean(match && !match[1]!.includes(":") && isDesignRelativePath(match[1]));
 }
 
 function parseMarks(value: unknown): DesignComment["marks"] {
@@ -841,6 +1120,6 @@ function clampCoord(value: number): number {
   return clamp(value, -DESIGN_CANVAS_LIMITS.maxCoord, DESIGN_CANVAS_LIMITS.maxCoord);
 }
 
-function clampSize(value: number, kind: DesignFrameKind): number {
-  return clamp(value, designMinSize(kind), DESIGN_CANVAS_LIMITS.maxSize);
+function clampSize(value: number, kind: DesignFrameKind, axis: "w" | "h"): number {
+  return clamp(value, designMinBox(kind)[axis], DESIGN_CANVAS_LIMITS.maxSize);
 }

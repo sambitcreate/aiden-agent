@@ -19,6 +19,7 @@ const base: CommandDispatchContext = {
   repeat: false,
   defaultPrevented: false,
   recording: false,
+  designCanvas: false,
 };
 
 const event = (key: string, code: string, shiftKey = false) => ({
@@ -297,4 +298,51 @@ test("⌘/ opens the keyboard list from the message box too", () => {
     null,
     "the terminal keeps it",
   );
+});
+
+const find = event("f", "KeyF");
+
+test("4c: ⌘F on the canvas resolves designCanvas.find", () => {
+  const bindings = effectiveBindings(undefined);
+  assert.equal(
+    resolveCommandForKeyEvent(find, bindings, { ...base, designCanvas: true }),
+    "designCanvas.find",
+  );
+});
+
+test("4c: ⌘F elsewhere resolves chat.find", () => {
+  const bindings = effectiveBindings(undefined);
+  assert.equal(resolveCommandForKeyEvent(find, bindings, base), "chat.find");
+  assert.equal(resolveCommandForKeyEvent(find, bindings, { ...base, editable: true }), "chat.find");
+});
+
+test("4c: rebinding designCanvas.find to Command+G leaves ⌘F on the canvas to chat.find, and ⌘G finds frames there only", () => {
+  const overrides = applyKeybindingMutation(undefined, {
+    commandId: "designCanvas.find",
+    binding: "Command+Shift+G",
+  });
+  const bindings = effectiveBindings(overrides);
+  const g = event("G", "KeyG", true);
+  assert.equal(
+    resolveCommandForKeyEvent(find, bindings, { ...base, designCanvas: true }),
+    "chat.find",
+  );
+  assert.equal(
+    resolveCommandForKeyEvent(g, bindings, { ...base, designCanvas: true }),
+    "designCanvas.find",
+  );
+  assert.notEqual(resolveCommandForKeyEvent(g, bindings, base), "designCanvas.find");
+});
+
+test("4c: designCanvas.find with a null binding leaves ⌘F to chat.find everywhere", () => {
+  const overrides = applyKeybindingMutation(undefined, {
+    commandId: "designCanvas.find",
+    disabled: true,
+  });
+  const bindings = effectiveBindings(overrides);
+  assert.equal(
+    resolveCommandForKeyEvent(find, bindings, { ...base, designCanvas: true }),
+    "chat.find",
+  );
+  assert.equal(resolveCommandForKeyEvent(find, bindings, base), "chat.find");
 });

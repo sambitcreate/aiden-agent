@@ -164,6 +164,14 @@ const SAFE_HIDDEN_FILE_NAMES = new Set([
   ".watchmanconfig",
 ]);
 const SAFE_HIDDEN_CONFIG_EXTENSIONS = [".cjs", ".js", ".json", ".mjs", ".yaml", ".yml"] as const;
+const SAFE_HIDDEN_CONFIG_BASES = [
+  ".commitlintrc",
+  ".eslintrc",
+  ".lintstagedrc",
+  ".markdownlint",
+  ".prettierrc",
+  ".stylelintrc",
+] as const;
 
 function isSafeEnvironmentExample(segment: string): boolean {
   return SAFE_ENVIRONMENT_FILE_NAMES.has(segment.toLocaleLowerCase("en-US"));
@@ -171,46 +179,40 @@ function isSafeEnvironmentExample(segment: string): boolean {
 
 function isSafeHiddenFileName(segment: string): boolean {
   if (SAFE_HIDDEN_FILE_NAMES.has(segment)) return true;
-  const configBases = [
-    ".commitlintrc",
-    ".eslintrc",
-    ".lintstagedrc",
-    ".markdownlint",
-    ".prettierrc",
-    ".stylelintrc",
-  ] as const;
-  return configBases.some((base) =>
+  return SAFE_HIDDEN_CONFIG_BASES.some((base) =>
     SAFE_HIDDEN_CONFIG_EXTENSIONS.some((extension) => segment === `${base}${extension}`),
   );
 }
 
+/** Separators folded to `_` before the family patterns run. */
+const CREDENTIAL_SEPARATORS = /[\p{Z}\p{Pd}\p{Pc}\u00b7\u2022\u2219]+/gu;
+/** Names in a credential family: a match with a data or unknown extension is protected. */
+const CREDENTIAL_FAMILY_PATTERNS: readonly RegExp[] = [
+  /(?:^|[._-])(?:auth|oauth|credentials?|creds?|passwords?|secrets?|tokens?)(?:[._-]|$)/u,
+  /(?:^|[._-])(?:htpasswd|passwd|pw|pwd|shadow)(?:[._-]|$)/u,
+  /(?:^|[._-])(?:(?:key|trust)[._-]?store|keychain|keyring|vault|wallet|logins?|kubeconfig|dockerconfigjson)(?:[._-]|$)/u,
+  /(?:^|[._-])client[._-]?secret(?:[._-]|$)/u,
+  /(?:^|[._-])service[._-]?account(?:[._-]|$)/u,
+  /(?:^|[._-])(?:adc|sp|service[._-]?principal)(?:[._-]|$)/u,
+  /(?:^|[._-])(?:pat|personal[._-]?access[._-]?tokens?)(?:[._-]|$)/u,
+  /(?:^|[-_])(?:gpg|pgp|putty)(?:[-_]|$)/u,
+  /(?:^|[._-])(?:(?:api|access|auth|bearer|consumer|private|refresh|secret)[._-]?)?(?:keys?|tokens?)(?:[._-]|$)/u,
+];
+/** Backup and editor suffixes dropped before a name is checked. */
+const CREDENTIAL_BACKUP_SUFFIX =
+  /[._-](?:backup|bak|copy|old|orig|original|save|saved|swp|temp|tmp)(?=[._-]|$)/gu;
+/** A public SSH key, which is never protected. */
+const PUBLIC_SSH_KEY = /^id_(?:dsa|ecdsa|ed25519|rsa)(?:_sk)?\.pub$/u;
+/** A numbered rotation extension (`.1`, `.20261129`), unwrapped like a backup. */
+const NUMBERED_EXTENSION = /^\.\d{1,14}$/u;
+
 function containsCredentialFamily(value: string): boolean {
-  const candidate = value
-    .normalize("NFKC")
-    .replace(/[\p{Z}\p{Pd}\p{Pc}\u00b7\u2022\u2219]+/gu, "_");
-  return (
-    /(?:^|[._-])(?:auth|oauth|credentials?|creds?|passwords?|secrets?|tokens?)(?:[._-]|$)/u.test(
-      candidate,
-    ) ||
-    /(?:^|[._-])(?:htpasswd|passwd|pw|pwd|shadow)(?:[._-]|$)/u.test(candidate) ||
-    /(?:^|[._-])(?:(?:key|trust)[._-]?store|keychain|keyring|vault|wallet|logins?|kubeconfig|dockerconfigjson)(?:[._-]|$)/u.test(
-      candidate,
-    ) ||
-    /(?:^|[._-])client[._-]?secret(?:[._-]|$)/u.test(candidate) ||
-    /(?:^|[._-])service[._-]?account(?:[._-]|$)/u.test(candidate) ||
-    /(?:^|[._-])(?:adc|sp|service[._-]?principal)(?:[._-]|$)/u.test(candidate) ||
-    /(?:^|[._-])(?:pat|personal[._-]?access[._-]?tokens?)(?:[._-]|$)/u.test(candidate) ||
-    /(?:^|[-_])(?:gpg|pgp|putty)(?:[-_]|$)/u.test(candidate) ||
-    /(?:^|[._-])(?:(?:api|access|auth|bearer|consumer|private|refresh|secret)[._-]?)?(?:keys?|tokens?)(?:[._-]|$)/u.test(
-      candidate,
-    )
-  );
+  const candidate = value.normalize("NFKC").replace(CREDENTIAL_SEPARATORS, "_");
+  return CREDENTIAL_FAMILY_PATTERNS.some((pattern) => pattern.test(candidate));
 }
 
 function isProtectedCredentialFileName(segment: string): boolean {
-  let candidate = segment
-    .replace(/~/gu, "")
-    .replace(/[._-](?:backup|bak|copy|old|orig|original|save|saved|swp|temp|tmp)(?=[._-]|$)/gu, "");
+  let candidate = segment.replace(/~/gu, "").replace(CREDENTIAL_BACKUP_SUFFIX, "");
   for (;;) {
     if (PROTECTED_CREDENTIAL_FILE_NAMES.has(candidate)) return true;
     const extension = path.extname(candidate);
@@ -225,11 +227,11 @@ function isProtectedCredentialFileName(segment: string): boolean {
     ) {
       return true;
     }
-    if (/^id_(?:dsa|ecdsa|ed25519|rsa)(?:_sk)?\.pub$/u.test(candidate)) return false;
+    if (PUBLIC_SSH_KEY.test(candidate)) return false;
     if (PROTECTED_CREDENTIAL_FILE_EXTENSIONS.has(extension)) return true;
     if (
       !extension ||
-      (!CREDENTIAL_WRAPPER_EXTENSIONS.has(extension) && !/^\.\d{1,14}$/u.test(extension))
+      (!CREDENTIAL_WRAPPER_EXTENSIONS.has(extension) && !NUMBERED_EXTENSION.test(extension))
     ) {
       return false;
     }
@@ -290,3 +292,31 @@ export function isEnvironmentSecretPath(relativePath: string): boolean {
     );
   });
 }
+
+const pattern = (expression: RegExp) => ({ source: expression.source, flags: expression.flags });
+
+/**
+ * The credential rule as JSON-safe data: every list and pattern
+ * `isProtectedCredentialPath` uses. The design app template's vite.config.js
+ * carries a generated copy (`npm run design-app:credential-rule`), since it
+ * can't import Aiden's code; its tests require the two to agree.
+ */
+export const PROTECTED_CREDENTIAL_RULE = Object.freeze({
+  fileNames: [...PROTECTED_CREDENTIAL_FILE_NAMES],
+  fileExtensions: [...PROTECTED_CREDENTIAL_FILE_EXTENSIONS],
+  dataExtensions: [...PROTECTED_CREDENTIAL_DATA_EXTENSIONS],
+  safeFamilySourceExtensions: [...SAFE_CREDENTIAL_FAMILY_SOURCE_EXTENSIONS],
+  wrapperExtensions: [...CREDENTIAL_WRAPPER_EXTENSIONS],
+  directoryNames: [...PROTECTED_CREDENTIAL_DIRECTORY_NAMES],
+  pathPrefixes: [...PROTECTED_CREDENTIAL_PATH_PREFIXES],
+  safeHiddenDirectoryNames: [...SAFE_HIDDEN_DIRECTORY_NAMES],
+  safeEnvironmentFileNames: [...SAFE_ENVIRONMENT_FILE_NAMES],
+  safeHiddenFileNames: [...SAFE_HIDDEN_FILE_NAMES],
+  safeHiddenConfigBases: [...SAFE_HIDDEN_CONFIG_BASES],
+  safeHiddenConfigExtensions: [...SAFE_HIDDEN_CONFIG_EXTENSIONS],
+  separators: pattern(CREDENTIAL_SEPARATORS),
+  familyPatterns: CREDENTIAL_FAMILY_PATTERNS.map(pattern),
+  backupSuffix: pattern(CREDENTIAL_BACKUP_SUFFIX),
+  publicSshKey: pattern(PUBLIC_SSH_KEY),
+  numberedExtension: pattern(NUMBERED_EXTENSION),
+});

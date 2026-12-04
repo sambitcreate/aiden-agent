@@ -8,12 +8,16 @@ import type {
   DesignBridgeMessage,
   DesignTextCommand,
 } from "../../shared/design-canvas/bridge-messages";
+import type { AppResizeMode } from "../../shared/design-canvas/app-frame";
+import type { AppDirectionInfo, AppMoreAdopt, AppViewSize } from "../app-frame-menus";
+import type { AdoptOpener } from "../app-adopt";
 import type { DesignPageElement } from "../../shared/design-canvas/comments";
 import type { DesignExportFormat } from "../../shared/design-canvas/frame-export";
 import type { DesignFrame } from "../../shared/design-canvas/schema";
+import type { DesignBoardSnapshot } from "../../shared/design-app";
 
 /** Height of a frame's title bar; a page frame's content box is the rest. */
-export const DESIGN_FRAME_HEADER_PX = 36;
+export { DESIGN_FRAME_HEADER_PX } from "../../shared/design-canvas/app-frame";
 /** A page frame drawn without a design width is laid out at this width. */
 export const DESIGN_DEFAULT_WIDTH = 1280;
 
@@ -39,11 +43,21 @@ export type DesignFramePatch = Partial<
     | "dark"
     | "tweaks"
     | "tweakVersions"
+    | "colorScheme"
   >
 >;
 
 export type DesignNodeContextValue = {
   chatId: string;
+  /** 5b (S238, S242): the canvas's workspace, so a node's reads and chips are for it. */
+  workspaceId: string;
+  /** 5b (S238): main's DESIGN.md watch for this app root didn't start, or stopped. */
+  stylesWatchFailed(appRoot: string): boolean;
+  /**
+   * 5b (S239): the first live app frame of `appRoot` on the page on screen, in
+   * reading order (top, then left), from the canvas document; null when none.
+   */
+  firstLiveAppFrame(appRoot: string): { frameId: string; title: string } | null;
   /** The chat's aiden-design grant, or null while it loads or when the chat cannot frame files. */
   grant: string | null;
   live: ReadonlySet<string>;
@@ -57,6 +71,10 @@ export type DesignNodeContextValue = {
   /** The frame to focus once it mounts (a note the person just added). */
   autoFocusId: string | null;
   enter(id: string): void;
+  /** Leaves `id` if it is the entered frame (a live app's Esc), and gives the keys back to the canvas. */
+  leave(id: string): void;
+  /** Opens a link a live app frame tried to follow in Aiden's browser panel (S53). */
+  openInBrowser(url: string): void;
   markMissing(id: string, version: number): void;
   remove(id: string): void;
   /** Edits one frame; a key set to undefined is taken off. `record` adds an undo step. */
@@ -92,6 +110,63 @@ export type DesignNodeContextValue = {
   renaming: string | null;
   /** Starts editing a frame's title, or stops (null). */
   rename(id: string | null): void;
+  /** 3c (S89): a resize of a live app frame started on this control; an entered frame is left first. */
+  resizeStart(id: string, mode: AppResizeMode): void;
+  /** The live app frame being resized, and by which control, until the resize ends. */
+  activeResize: { frameId: string; side: AppResizeMode } | null;
+  /** 3c (S92): shows a live app frame at another viewport, keeping its scale; one undo step. */
+  setViewport(id: string, viewport: { width: number; height: number }): void;
+  /** 3c (S93): places the frame's page again at a device's size or a typed one, beside its set (main places it). */
+  addAppView(id: string, size: AppViewSize): void;
+  /** 3c (S95): Duplicate page as variant: main copies the page's file as name-vN and places it. */
+  duplicateAppPage(id: string): void;
+  /** 6a (S396): Canvas-only duplicate of a component card frame (never copies files on disk). */
+  duplicateComponentCard?(id: string): void;
+  /** 6b (S397, m4): Component card frame IDs currently on the shown page matching appRoot + componentFile (+ optional exportName). */
+  componentCardFrameIds?(appRoot: string, componentFile: string, exportName?: string): string[];
+  /** 6b (S397, m4): Unified place-or-focus action for DESIGN.md component card links. */
+  activateComponentCards?(
+    appRoot: string,
+    componentFile: string,
+    exportName?: string,
+  ): Promise<void>;
+  /** 6a (UI m6): single workspace-level board snapshot shared across all mounted component cards. */
+  boardSnapshot?: DesignBoardSnapshot | null;
+  /** 6c (S445): monotonic save generation per appRoot for component snapshot cache keys. */
+  boardSaveGen?(appRoot: string): number;
+  /** 6c (S444, B1): applied Aiden appearance scheme for component snapshot parity. */
+  appScheme?: "light" | "dark";
+  /** 6c (S446): true when offscreen snapshot capture was skipped for this (frameId, key). */
+  componentSnapshotSkipped?(frameId: string, key: string): boolean;
+  /** 5a (S224): Check consistency in an app frame's More menu; left out with live design off. */
+  checkConsistency?(id: string): void;
+  /** 3c (S96): Move page file to Trash, already confirmed: every frame of the route dims until main answers. */
+  trashAppPage(id: string): void;
+  /** The frames dimmed while their page's file goes to the Trash, or while an Adopt runs (5c, S345). */
+  trashing: ReadonlySet<string>;
+  /**
+   * 5c (S244): Explore 3 directions: a directions chip for the frame's set
+   * original; true when the composer should take focus (the chip is there).
+   * Left out with live design off.
+   */
+  exploreDirections?(id: string): boolean;
+  /** 5c (S246): opens Adopt for a direction, from More or the header's Adopt button; left out with live design off. */
+  adoptDirection?(id: string, opener: AdoptOpener): boolean;
+  /**
+   * 5c (S345): the frame as a direction of a page on this canvas, from the
+   * latest document; null when it isn't one. Left out (with the two below)
+   * where no canvas offers Adopt, such as a node rendered on its own.
+   */
+  directionInfo?(frameId: string): AppDirectionInfo | null;
+  /** 5c (S343): the Adopt dialog, which belongs to one frame at a time. */
+  adoptState?: AppMoreAdopt["state"];
+  adoptActions?: Omit<AppMoreAdopt, "state">;
+  /**
+   * Saves the canvas's pending edits now. A live app frame waits for it before
+   * asking main for its origin, since main finds the frame on the saved canvas:
+   * one an undo or redo brought back is otherwise not saved yet.
+   */
+  flushCanvas(): Promise<boolean>;
 };
 
 export const DesignNodeContext = React.createContext<DesignNodeContextValue | null>(null);

@@ -76,6 +76,7 @@ export function visibleOnboardingFeatures<
     botComputers: boolean;
     platform: string;
     designMode?: boolean;
+    designLive?: boolean;
     mcpServer?: boolean;
     childChats?: boolean;
   },
@@ -106,12 +107,19 @@ export function visibleOnboardingFeatures<
               ...feature,
               description: "Use Ctrl-K or / for app commands, and $ to attach a reusable skill.",
             }
-          : {
-              ...feature,
-              description:
-                typeof feature.description === "function"
-                  ? feature.description(localComputerNoun(capabilities.platform))
-                  : feature.description,
-            },
+          : feature.id === "designMode" &&
+              (capabilities.designLive === false || capabilities.platform === "other")
+            ? {
+                ...feature,
+                description:
+                  "Turn a chat into a design canvas with the Design button or /design. Arrange notes, shapes, flows, images, and static files beside your chat, and send comments back to Aiden.",
+              }
+            : {
+                ...feature,
+                description:
+                  typeof feature.description === "function"
+                    ? feature.description(localComputerNoun(capabilities.platform))
+                    : feature.description,
+              },
     );
 }

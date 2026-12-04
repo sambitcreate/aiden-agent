@@ -207,6 +207,7 @@ export function createChatStore(
   durability: ChatStoreDurability = {},
 ) {
   const indexListeners = new Set<() => void>();
+  const titleListeners = new Set<(chatId: string) => void>();
   const syncDirectory = durability.syncDirectory ?? syncPath;
   const syncFile = durability.syncFile ?? syncPath;
   const readFile = durability.readFile ?? ((target: string) => fs.readFile(target, "utf-8"));
@@ -565,6 +566,28 @@ export function createChatStore(
         // Observers are best-effort signals; the durable write already succeeded.
       }
     }
+  }
+
+  /** Called after a title write resolved, outside the chat lock. */
+  function notifyTitleChanged(chatId: string): void {
+    for (const listener of [...titleListeners]) {
+      try {
+        listener(chatId);
+      } catch {
+        // Observers are best-effort signals; the title is already written.
+      }
+    }
+  }
+
+  /** Runs a title write and tells title listeners when the title it returns differs from `before`'s. */
+  async function withTitleNotice<T extends Chat | null>(
+    id: string,
+    write: (before: { title?: string }) => Promise<T>,
+  ): Promise<T> {
+    const before: { title?: string } = {};
+    const chat = await write(before);
+    if (chat && before.title !== undefined && chat.title !== before.title) notifyTitleChanged(id);
+    return chat;
   }
 
   async function writeIndex(index: readonly ChatMeta[]): Promise<void> {
@@ -1436,6 +1459,16 @@ export function createChatStore(
       return () => indexListeners.delete(listener);
     },
 
+    /**
+     * Observe title changes: told once after `rename`, `replaceTitleIfUnchanged`,
+     * `replaceAutoTitle` or a first-message seed in `appendMessage` wrote a new
+     * title, outside the chat lock. A listener that throws is ignored.
+     */
+    onTitleChanged(listener: (chatId: string) => void): () => void {
+      titleListeners.add(listener);
+      return () => titleListeners.delete(listener);
+    },
+
     /** List chats, newest first. Legacy chats without a workspace fall under the default one. */
     async list(workspaceId?: string): Promise<ChatMeta[]> {
       return shared([], true, () =>
@@ -1991,15 +2024,18 @@ export function createChatStore(
       title: string,
       assertCurrent: (chat: Chat) => void | Promise<void> = () => undefined,
     ): Promise<Chat> {
-      return shared([id], true, async () => {
-        const chat = await readChat(id, "owner");
-        if (!chat) throw new Error(`Chat ${id} not found`);
-        await assertCurrent(chat);
-        chat.title = title.trim() || chat.title;
-        chat.updatedAt = Date.now();
-        await writeChatAndMeta(chat);
-        return chat;
-      });
+      return withTitleNotice(id, (before) =>
+        shared([id], true, async () => {
+          const chat = await readChat(id, "owner");
+          if (!chat) throw new Error(`Chat ${id} not found`);
+          await assertCurrent(chat);
+          before.title = chat.title;
+          chat.title = title.trim() || chat.title;
+          chat.updatedAt = Date.now();
+          await writeChatAndMeta(chat);
+          return chat;
+        }),
+      );
     },
 
     /**
@@ -2033,16 +2069,19 @@ export function createChatStore(
       expectedTitle: string,
       title: string,
     ): Promise<Chat | null> {
-      return shared([id], true, async () => {
-        const chat = await readChat(id, "owner");
-        if (!chat || chat.title !== expectedTitle) return null;
-        const nextTitle = title.trim();
-        if (!nextTitle || nextTitle === chat.title) return null;
-        chat.title = nextTitle;
-        chat.updatedAt = Date.now();
-        await writeChatAndMeta(chat);
-        return chat;
-      });
+      return withTitleNotice(id, (before) =>
+        shared([id], true, async () => {
+          const chat = await readChat(id, "owner");
+          if (!chat || chat.title !== expectedTitle) return null;
+          const nextTitle = title.trim();
+          if (!nextTitle || nextTitle === chat.title) return null;
+          before.title = chat.title;
+          chat.title = nextTitle;
+          chat.updatedAt = Date.now();
+          await writeChatAndMeta(chat);
+          return chat;
+        }),
+      );
     },
 
     /** Move only an untouched new chat so its workspace can be chosen from the composer. */
@@ -2482,132 +2521,141 @@ export function createChatStore(
       ) {
         throw new Error("Invalid thinking level.");
       }
-      return shared([id], true, async () => {
-        const chat = await readChat(id, "owner");
-        if (!chat) throw new Error(`Chat ${id} not found`);
-        if (meta?.rejectFeatureOwned && chat.owner !== undefined) {
-          throw new Error(
-            "This conversation belongs to another Aiden feature and cannot be written from chat.",
-          );
-        }
-        if (meta?.isCurrent && !meta.isCurrent()) {
-          throw new Error("The renderer document is no longer active.");
-        }
-        if (
-          meta?.expectedWorkspaceId !== undefined &&
-          (chat.workspaceId ?? DEFAULT_WORKSPACE_ID) !== meta.expectedWorkspaceId
-        ) {
-          throw new Error("The chat workspace changed before the message could be saved.");
-        }
-        if (message.role === "user" && forkSummaryHoldsSend(chat.forkedFrom)) {
-          throw new Error(FORK_SUMMARY_HOLD_MESSAGE);
-        }
-        const grabbedElements =
-          message.role === "user"
-            ? parseGrabbedElements(message.grabbedElements, "stored")
-            : undefined;
-        const full: ChatMessage = {
-          id: message.id ?? newId(),
-          role: message.role,
-          content: message.content,
-          model: message.model,
-          reasoning:
-            message.role === "assistant" &&
-            typeof message.reasoning === "string" &&
-            message.reasoning.trim()
-              ? message.reasoning
-              : undefined,
-          pi: message.role === "assistant" ? parseStoredPiAssistantMessage(message.pi) : undefined,
-          providerFailure:
-            message.role === "assistant"
-              ? parseProviderFailureV1(message.providerFailure)
-              : undefined,
-          attachments: safeStoredAttachments(message.attachments),
-          ...(grabbedElements ? { grabbedElements } : {}),
-          appPanels:
-            message.role === "assistant" ? parseAppControlPanels(message.appPanels) : undefined,
-          htmlArtifacts:
-            message.role === "assistant"
-              ? parseChatHtmlArtifacts(message.htmlArtifacts)
-              : undefined,
-          htmlArtifactPlacements:
-            message.role === "assistant" && message.htmlArtifacts
-              ? parseHtmlArtifactPlacements(message.htmlArtifactPlacements)
-              : undefined,
-          imagePlacements:
-            message.role === "assistant"
-              ? parseChatImagePlacements(message.imagePlacements)
-              : undefined,
-          uiVisuals:
-            message.role === "assistant" ? parseChatUiVisuals(message.uiVisuals) : undefined,
-          visualSnapshots:
-            message.role === "assistant"
-              ? parseVisualSnapshots(message.visualSnapshots)
-              : undefined,
-          skill: message.role === "user" ? parseSkillProvenanceV1(message.skill) : undefined,
-          notice: message.role === "user" ? parseAgentNoticeV1(message.notice) : undefined,
-          inputSource:
-            message.role === "user" ? parseChatInputSource(message.inputSource) : undefined,
-          fromLeadChat:
-            message.role === "user" && message.fromLeadChat === true && !message.notice
-              ? true
-              : undefined,
-          timeline:
-            message.role === "assistant"
-              ? parseGenerationTimeline(message.timeline, message.content.length)
-              : undefined,
-          turnStats:
-            message.role === "assistant" ? parseAssistantTurnStatsV1(message.turnStats) : undefined,
-          subagents:
-            message.role === "assistant"
-              ? parseSubagentMessageReferenceV1(message.subagents)
-              : undefined,
-          createdAt: message.createdAt ?? Date.now(),
-          ...(message.role === "user" && meta?.hookBlockedReason !== undefined
-            ? { hookBlocked: { reason: boundedHookBlockedReason(meta.hookBlockedReason) } }
-            : {}),
-        };
-        const isFirstUserMessage =
-          full.role === "user" && !chat.messages.some((entry) => entry.role === "user");
-        chat.messages.push(full);
-        chat.updatedAt = Date.now();
-        if (
-          (meta?.providerId && meta.providerId !== chat.providerId) ||
-          (meta?.model && meta.model !== chat.model)
-        ) {
-          // A chat's own effort belongs to the model it was chosen for.
-          delete chat.thinkingLevel;
-        }
-        if (meta?.providerId) chat.providerId = meta.providerId;
-        if (meta?.model) chat.model = meta.model;
-        if (meta?.thinkingLevel !== undefined && !chat.botId && chat.providerId && chat.model) {
-          if (meta.thinkingLevel) chat.thinkingLevel = meta.thinkingLevel;
-          else delete chat.thinkingLevel;
-        }
-        if (meta?.autoTitle && isFirstUserMessage && isDefaultChatTitle(chat.title)) {
-          chat.title = deriveChatTitleSeed(full);
-        }
-        await writeChatAndMeta(chat, () => {
+      return withTitleNotice(id, (before) =>
+        shared([id], true, async () => {
+          const chat = await readChat(id, "owner");
+          if (!chat) throw new Error(`Chat ${id} not found`);
+          before.title = chat.title;
+          if (meta?.rejectFeatureOwned && chat.owner !== undefined) {
+            throw new Error(
+              "This conversation belongs to another Aiden feature and cannot be written from chat.",
+            );
+          }
           if (meta?.isCurrent && !meta.isCurrent()) {
             throw new Error("The renderer document is no longer active.");
           }
-        });
-        return chat;
-      });
+          if (
+            meta?.expectedWorkspaceId !== undefined &&
+            (chat.workspaceId ?? DEFAULT_WORKSPACE_ID) !== meta.expectedWorkspaceId
+          ) {
+            throw new Error("The chat workspace changed before the message could be saved.");
+          }
+          if (message.role === "user" && forkSummaryHoldsSend(chat.forkedFrom)) {
+            throw new Error(FORK_SUMMARY_HOLD_MESSAGE);
+          }
+          const grabbedElements =
+            message.role === "user"
+              ? parseGrabbedElements(message.grabbedElements, "stored")
+              : undefined;
+          const full: ChatMessage = {
+            id: message.id ?? newId(),
+            role: message.role,
+            content: message.content,
+            model: message.model,
+            reasoning:
+              message.role === "assistant" &&
+              typeof message.reasoning === "string" &&
+              message.reasoning.trim()
+                ? message.reasoning
+                : undefined,
+            pi:
+              message.role === "assistant" ? parseStoredPiAssistantMessage(message.pi) : undefined,
+            providerFailure:
+              message.role === "assistant"
+                ? parseProviderFailureV1(message.providerFailure)
+                : undefined,
+            attachments: safeStoredAttachments(message.attachments),
+            ...(grabbedElements ? { grabbedElements } : {}),
+            appPanels:
+              message.role === "assistant" ? parseAppControlPanels(message.appPanels) : undefined,
+            htmlArtifacts:
+              message.role === "assistant"
+                ? parseChatHtmlArtifacts(message.htmlArtifacts)
+                : undefined,
+            htmlArtifactPlacements:
+              message.role === "assistant" && message.htmlArtifacts
+                ? parseHtmlArtifactPlacements(message.htmlArtifactPlacements)
+                : undefined,
+            imagePlacements:
+              message.role === "assistant"
+                ? parseChatImagePlacements(message.imagePlacements)
+                : undefined,
+            uiVisuals:
+              message.role === "assistant" ? parseChatUiVisuals(message.uiVisuals) : undefined,
+            visualSnapshots:
+              message.role === "assistant"
+                ? parseVisualSnapshots(message.visualSnapshots)
+                : undefined,
+            skill: message.role === "user" ? parseSkillProvenanceV1(message.skill) : undefined,
+            notice: message.role === "user" ? parseAgentNoticeV1(message.notice) : undefined,
+            inputSource:
+              message.role === "user" ? parseChatInputSource(message.inputSource) : undefined,
+            fromLeadChat:
+              message.role === "user" && message.fromLeadChat === true && !message.notice
+                ? true
+                : undefined,
+            timeline:
+              message.role === "assistant"
+                ? parseGenerationTimeline(message.timeline, message.content.length)
+                : undefined,
+            turnStats:
+              message.role === "assistant"
+                ? parseAssistantTurnStatsV1(message.turnStats)
+                : undefined,
+            subagents:
+              message.role === "assistant"
+                ? parseSubagentMessageReferenceV1(message.subagents)
+                : undefined,
+            createdAt: message.createdAt ?? Date.now(),
+            ...(message.role === "user" && meta?.hookBlockedReason !== undefined
+              ? { hookBlocked: { reason: boundedHookBlockedReason(meta.hookBlockedReason) } }
+              : {}),
+          };
+          const isFirstUserMessage =
+            full.role === "user" && !chat.messages.some((entry) => entry.role === "user");
+          chat.messages.push(full);
+          chat.updatedAt = Date.now();
+          if (
+            (meta?.providerId && meta.providerId !== chat.providerId) ||
+            (meta?.model && meta.model !== chat.model)
+          ) {
+            // A chat's own effort belongs to the model it was chosen for.
+            delete chat.thinkingLevel;
+          }
+          if (meta?.providerId) chat.providerId = meta.providerId;
+          if (meta?.model) chat.model = meta.model;
+          if (meta?.thinkingLevel !== undefined && !chat.botId && chat.providerId && chat.model) {
+            if (meta.thinkingLevel) chat.thinkingLevel = meta.thinkingLevel;
+            else delete chat.thinkingLevel;
+          }
+          if (meta?.autoTitle && isFirstUserMessage && isDefaultChatTitle(chat.title)) {
+            chat.title = deriveChatTitleSeed(full);
+          }
+          await writeChatAndMeta(chat, () => {
+            if (meta?.isCurrent && !meta.isCurrent()) {
+              throw new Error("The renderer document is no longer active.");
+            }
+          });
+          return chat;
+        }),
+      );
     },
 
     /** Replace only the untouched first-message seed, preserving any manual rename. */
     async replaceAutoTitle(id: string, expectedSeed: string, title: string): Promise<Chat | null> {
-      return shared([id], true, async () => {
-        const chat = await readChat(id, "owner");
-        if (!chat || !canReplaceGeneratedChatTitle(chat.title, expectedSeed)) return null;
-        const nextTitle = title.trim();
-        if (!nextTitle || nextTitle === chat.title) return null;
-        chat.title = nextTitle;
-        chat.updatedAt = Date.now();
-        await writeChatAndMeta(chat);
-        return chat;
-      });
+      return withTitleNotice(id, (before) =>
+        shared([id], true, async () => {
+          const chat = await readChat(id, "owner");
+          if (!chat || !canReplaceGeneratedChatTitle(chat.title, expectedSeed)) return null;
+          const nextTitle = title.trim();
+          if (!nextTitle || nextTitle === chat.title) return null;
+          before.title = chat.title;
+          chat.title = nextTitle;
+          chat.updatedAt = Date.now();
+          await writeChatAndMeta(chat);
+          return chat;
+        }),
+      );
     },
   };
 }

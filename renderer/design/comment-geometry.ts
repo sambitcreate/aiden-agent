@@ -1,6 +1,9 @@
 // Where comment pins sit on the design canvas, in canvas units. Pure, so the
 // pins layer and tests share it.
 
+import { APP_DEFAULT_SCALE } from "../shared/design-canvas/app-frame";
+import { COMPONENT_FRAME_LIMITS } from "../shared/design-canvas/component-frame";
+import type { DesignCommentPlace, DesignPageElement } from "../shared/design-canvas/comments";
 import type { DesignCanvas, DesignComment, DesignFrame } from "../shared/design-canvas/schema";
 import { DESIGN_DEFAULT_WIDTH, DESIGN_FRAME_HEADER_PX } from "./nodes/design-node-context";
 
@@ -14,11 +17,64 @@ export type PinPlace = {
 };
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+const TOP: FrameScroll = { x: 0, y: 0 };
+
+/** Canvas units per page CSS px: a page frame fits its design width; an app or component frame draws at its scale. */
+function pageScale(frame: DesignFrame): number {
+  if (frame.kind === "app") return frame.scale ?? APP_DEFAULT_SCALE;
+  if (frame.kind === "component") return frame.scale ?? COMPONENT_FRAME_LIMITS.defaultScale;
+  return frame.w / (frame.designWidth ?? DESIGN_DEFAULT_WIDTH);
+}
 
 /**
- * A pin's place on the canvas. A pin on a page's element follows the element
- * inside its frame, scaled to the frame and moved by how far the page is
- * scrolled; a pin on a frame stays at its spot on the frame; a free pin stays
+ * A point of a page's document (its CSS px, scroll included) on the canvas
+ * (4a, S125, S142): below the frame's header, moved by how far the page is
+ * scrolled. The one mapping pins, element comments and the inspector share.
+ */
+export function pagePlace(
+  frame: DesignFrame,
+  point: readonly [number, number],
+  scroll: FrameScroll = TOP,
+): { x: number; y: number } {
+  const scale = pageScale(frame);
+  return {
+    x: frame.x + (point[0] - scroll.x) * scale,
+    y: frame.y + DESIGN_FRAME_HEADER_PX + (point[1] - scroll.y) * scale,
+  };
+}
+
+/** A comment's place on an element a page reported: at its top centre, from the frame's top left, kept on the frame. */
+export function elementPlace(
+  frame: DesignFrame,
+  element: DesignPageElement,
+  scroll: FrameScroll = TOP,
+): Extract<DesignCommentPlace, { frameId: string }> {
+  const point: [number, number] = [
+    Math.round(element.rect.x + element.rect.w / 2),
+    Math.round(element.rect.y),
+  ];
+  const at = pagePlace(frame, point, scroll);
+  const { selector, text, tag, rect, sourcePath, html } = element;
+  return {
+    frameId: frame.id,
+    x: clamp(at.x - frame.x, 0, frame.w),
+    y: clamp(at.y - frame.y, 0, frame.h),
+    anchor: {
+      selector,
+      text,
+      tag,
+      rect,
+      point,
+      ...(sourcePath ? { sourcePath } : {}),
+      ...(html ? { html } : {}),
+    },
+  };
+}
+
+/**
+ * A pin's place on the canvas. A pin on an element of a page or a live app
+ * follows the element inside its frame, scaled to the frame and moved by how
+ * far the page is scrolled; a pin on a frame stays at its spot on the frame; a free pin stays
  * where it was dropped.
  */
 export function pinPlace(
@@ -30,11 +86,11 @@ export function pinPlace(
     ? doc.frames.find((entry) => entry.id === comment.frameId)
     : undefined;
   if (!frame) return { x: comment.x, y: comment.y, hidden: false };
-  if (frame.kind === "file" && comment.anchor?.point) {
-    const scale = frame.w / (frame.designWidth ?? DESIGN_DEFAULT_WIDTH);
-    const offset = scroll.get(frame.id) ?? { x: 0, y: 0 };
-    const x = frame.x + (comment.anchor.point[0] - offset.x) * scale;
-    const y = frame.y + DESIGN_FRAME_HEADER_PX + (comment.anchor.point[1] - offset.y) * scale;
+  if (
+    (frame.kind === "file" || frame.kind === "app" || frame.kind === "component") &&
+    comment.anchor?.point
+  ) {
+    const { x, y } = pagePlace(frame, comment.anchor.point, scroll.get(frame.id));
     const hidden =
       x < frame.x ||
       x > frame.x + frame.w ||

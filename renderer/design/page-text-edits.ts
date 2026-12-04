@@ -17,7 +17,7 @@
 
 import * as React from "react";
 import { toast } from "../components/ui";
-import { designCanvasApi } from "../lib/ipc";
+import { designCanvasApi } from "../lib/ipc-design";
 import {
   postToDesignPage,
   type DesignBridgeMessage,

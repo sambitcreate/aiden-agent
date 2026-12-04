@@ -48,7 +48,7 @@ const grouped = canvas(
 );
 
 test("groups come first so their frames draw above them, and selection and box carry over", () => {
-  const nodes = nodesFromCanvas(grouped, new Set(["b"]));
+  const nodes = nodesFromCanvas(grouped, "page-1", new Set(["b"]));
   assert.deepEqual(
     nodes.map((node) => node.id),
     ["g", "a", "b", "loose"],
@@ -103,6 +103,193 @@ test("a resize is clamped to 40-8000 px on each side", () => {
     },
   ]);
   assert.deepEqual(box(byId(small, "a")), { x: 120, y: 140, w: 40, h: 8000 });
+});
+
+// ── 3c (S89): an edge reflows, a corner scales ──
+
+const liveApp = (overrides: Partial<DesignFrame> = {}) =>
+  canvas(
+    frame("app", {
+      kind: "app",
+      appRoot: ".",
+      route: "/pricing",
+      viewport: { width: 1280, height: 800 },
+      scale: 0.5,
+      x: 1000,
+      w: 640,
+      h: 436,
+      ...overrides,
+    }),
+  );
+
+test("an app frame's edge resize changes its viewport and keeps its scale", () => {
+  const next = applyNodeChanges(
+    liveApp(),
+    [
+      {
+        type: "dimensions",
+        id: "app",
+        dimensions: { width: 590, height: 436 },
+        resizing: true,
+        setAttributes: true,
+      },
+    ],
+    new Map([["app", "right"]]),
+  );
+  const resized = byId(next, "app")!;
+  assert.deepEqual(resized.viewport, { width: 1180, height: 800 });
+  assert.equal(resized.scale, 0.5);
+  assert.deepEqual(box(resized), { x: 1000, y: 0, w: 590, h: 436 });
+});
+
+test("an app frame's corner resize still scales: the corner mode and no map both match today's call", () => {
+  const change = [
+    {
+      type: "dimensions" as const,
+      id: "app",
+      dimensions: { width: 800, height: 536 },
+      resizing: true,
+      setAttributes: true,
+    },
+  ];
+  const today = applyNodeChanges(liveApp(), change);
+  assert.equal(byId(today, "app")!.scale, 0.625);
+  assert.deepEqual(byId(today, "app")!.viewport, { width: 1280, height: 800 });
+  assert.deepEqual(applyNodeChanges(liveApp(), change, new Map([["app", "corner"]])), today);
+  assert.deepEqual(applyNodeChanges(liveApp(), change, new Map()), today);
+  // A mode for another frame changes nothing here.
+  assert.deepEqual(applyNodeChanges(liveApp(), change, new Map([["other", "right"]])), today);
+});
+
+test("a left-edge batch of position and dimensions keeps the right edge, even past the clamp", () => {
+  const next = applyNodeChanges(
+    liveApp(),
+    [
+      { type: "position", id: "app", position: { x: 1600, y: 0 } },
+      {
+        type: "dimensions",
+        id: "app",
+        dimensions: { width: 40, height: 436 },
+        resizing: true,
+        setAttributes: true,
+      },
+    ],
+    new Map([["app", "left"]]),
+  );
+  const resized = byId(next, "app")!;
+  assert.equal(resized.viewport!.width, 200);
+  assert.equal(resized.w, 100);
+  assert.equal(resized.x, 1000 + 640 - 100);
+  assert.equal(resized.scale, 0.5);
+});
+
+test("the final resizing:false change in edge mode keeps the scale", () => {
+  const modes = new Map([["app", "left" as const]]);
+  const dragged = applyNodeChanges(
+    liveApp(),
+    [
+      { type: "position", id: "app", position: { x: 1600, y: 0 } },
+      {
+        type: "dimensions",
+        id: "app",
+        dimensions: { width: 40, height: 436 },
+        resizing: true,
+        setAttributes: true,
+      },
+    ],
+    modes,
+  );
+  // xyflow ends with the last size it computed, and no position.
+  const ended = applyNodeChanges(
+    dragged,
+    [{ type: "dimensions", id: "app", dimensions: { width: 40, height: 436 }, resizing: false }],
+    modes,
+  );
+  const final = byId(ended, "app")!;
+  assert.equal(final.scale, 0.5);
+  assert.deepEqual(final.viewport, { width: 200, height: 800 });
+  assert.equal(final.x + final.w, 1640, "the right edge is where it started");
+});
+
+test("a viewport change that rounds to the same box is still saved", () => {
+  const modes = new Map([["app", "right" as const]]);
+  const quarter = liveApp({ scale: 0.25, w: 320, h: 236 });
+  // 320.1 / 0.25 rounds back to 1280: nothing changed, so the same document comes back.
+  const same = applyNodeChanges(
+    quarter,
+    [
+      {
+        type: "dimensions",
+        id: "app",
+        dimensions: { width: 320.1, height: 236 },
+        resizing: true,
+        setAttributes: true,
+      },
+    ],
+    modes,
+  );
+  assert.equal(same, quarter);
+  // 320.2 / 0.25 is 1281: the box still rounds to 320, but the viewport moved.
+  const moved = applyNodeChanges(
+    quarter,
+    [
+      {
+        type: "dimensions",
+        id: "app",
+        dimensions: { width: 320.2, height: 236 },
+        resizing: true,
+        setAttributes: true,
+      },
+    ],
+    modes,
+  );
+  assert.notEqual(moved, quarter);
+  assert.equal(byId(moved, "app")!.w, 320);
+  assert.equal(byId(moved, "app")!.viewport!.width, 1281);
+});
+
+test("a corner resize of a live app frame keeps its aspect: the width sets the scale, the viewport stays", () => {
+  const app = canvas(
+    frame("app", {
+      kind: "app",
+      appRoot: ".",
+      route: "/pricing",
+      viewport: { width: 1280, height: 800 },
+      scale: 0.5,
+      w: 640,
+      h: 436,
+    }),
+  );
+  const wider = applyNodeChanges(app, [
+    {
+      type: "dimensions",
+      id: "app",
+      dimensions: { width: 800, height: 450 },
+      resizing: true,
+      setAttributes: true,
+    },
+  ]);
+  const resized = byId(wider, "app")!;
+  assert.equal(resized.scale, 0.625);
+  assert.deepEqual(resized.viewport, { width: 1280, height: 800 });
+  assert.deepEqual(
+    box(resized),
+    { x: 0, y: 0, w: 800, h: 500 + 36 },
+    "the box is the viewport at the new scale, plus the title row",
+  );
+
+  // Dragging only the bottom edge: the height decides.
+  const taller = applyNodeChanges(app, [
+    {
+      type: "dimensions",
+      id: "app",
+      dimensions: { width: 640, height: 636 },
+      resizing: true,
+      setAttributes: true,
+    },
+  ]);
+  assert.equal(byId(taller, "app")!.scale, 0.75);
+  assert.deepEqual(box(byId(taller, "app")), { x: 0, y: 0, w: 960, h: 636 });
 });
 
 test("React Flow measuring a node is not an edit", () => {
@@ -293,7 +480,7 @@ test("an explicit position is kept, and a size outside the limits is clamped", (
   assert.deepEqual(box(byId(placed.doc, "p1")), { x: 10, y: 20, w: 40, h: 8000 });
 });
 
-test("a page holds at most 400 frames, and the canvas 1 000", () => {
+test("a page holds at most 400 frames, and the canvas 4 000", () => {
   const note = {
     kind: "note" as const,
     title: "One more",
@@ -315,10 +502,11 @@ test("a page holds at most 400 frames, and the canvas 1 000", () => {
   );
 
   // Another page still has room until the canvas as a whole is full.
-  const second = {
-    ...full,
-    pages: [...full.pages, { id: "page-2", name: "Page 2", viewport: { x: 0, y: 0, zoom: 1 } }],
-  };
+  const pages = Array.from({ length: 10 }, (_, index) => ({
+    id: index === 0 ? "page-1" : `page-${index + 1}`,
+    name: `Page ${index + 1}`,
+  }));
+  const second = { ...full, pages };
   assert.equal(
     "doc" in placeFrame(second, { ...note, pageId: "page-2" }, view, () => "other"),
     true,
@@ -327,18 +515,58 @@ test("a page holds at most 400 frames, and the canvas 1 000", () => {
     ...second,
     frames: [
       ...second.frames,
-      ...Array.from({ length: 600 }, (_, index) => frame(`g${index}`, { pageId: "page-2" })),
+      ...pages
+        .slice(1, 9)
+        .flatMap((page) =>
+          Array.from({ length: 400 }, (_, index) =>
+            frame(`${page.id}-${index}`, { pageId: page.id }),
+          ),
+        ),
+      ...Array.from({ length: 400 }, (_, index) => frame(`last-${index}`, { pageId: "page-10" })),
     ],
   };
+  assert.equal(everywhere.frames.length, 4000);
   assert.deepEqual(
-    placeFrame(everywhere, { ...note, pageId: "page-2" }, view, () => "over"),
+    placeFrame(
+      { ...everywhere, pages: [...pages, { id: "page-11", name: "Page 11" }] },
+      { ...note, pageId: "page-11" },
+      view,
+      () => "over",
+    ),
     { error: "limit" },
   );
 });
 
+test("placeFrame puts the frame on the given page, and on the first page when that page is gone", () => {
+  const note = {
+    kind: "note" as const,
+    title: "N",
+    w: 200,
+    h: 100,
+    text: "",
+    createdBy: "person" as const,
+  };
+  const view = { x: 0, y: 0, w: 1000, h: 800 };
+  const doc = {
+    ...canvas(frame("a")),
+    pages: [
+      { id: "page-1", name: "Page 1" },
+      { id: "p2", name: "Page 2" },
+    ],
+  };
+  const placed = placeFrame(doc, { ...note, pageId: "p2" }, view, () => "n");
+  if ("error" in placed) return assert.fail(placed.error);
+  assert.equal(byId(placed.doc, "n")!.pageId, "p2");
+  // Page 1's frame at the centre does not push it aside: only frames on its own page count.
+  assert.deepEqual(box(byId(placed.doc, "n")), { x: 400, y: 350, w: 200, h: 100 });
+  const gone = placeFrame(doc, { ...note, pageId: "deleted" }, view, () => "m");
+  if ("error" in gone) return assert.fail(gone.error);
+  assert.equal(byId(gone.doc, "m")!.pageId, "page-1");
+});
+
 test("duplicating frames copies them 32 px down and right with new ids", () => {
   counter = 0;
-  const next = duplicateFrames(grouped, ["a", "loose"], newId);
+  const next = duplicateFrames(grouped, ["a", "loose"], newId).doc;
   assert.equal(next.frames.length, grouped.frames.length + 2);
   assert.deepEqual(box(byId(next, "new-1")), { x: 152, y: 172, w: 200, h: 120 });
   assert.equal(byId(next, "new-1")!.groupId, "g", "a copy stays in its group");
@@ -348,7 +576,7 @@ test("duplicating frames copies them 32 px down and right with new ids", () => {
 
 test("duplicating a group copies its frames into the new group", () => {
   counter = 0;
-  const next = duplicateFrames(grouped, ["g"], newId);
+  const next = duplicateFrames(grouped, ["g"], newId).doc;
   const copy = next.frames.find((entry) => entry.kind === "group" && entry.id !== "g")!;
   const members = next.frames.filter((entry) => entry.groupId === copy.id);
   assert.deepEqual(box(copy), { x: 132, y: 132, w: 800, h: 400 });
@@ -374,7 +602,7 @@ test("a copy never joins a locked group it was not copied with, and a copied loc
     ),
   };
   counter = 0;
-  const member = duplicateFrames(locked, ["a"], newId);
+  const member = duplicateFrames(locked, ["a"], newId).doc;
   assert.equal(
     byId(member, "new-1")!.groupId,
     undefined,
@@ -388,7 +616,7 @@ test("a copy never joins a locked group it was not copied with, and a copied loc
   assert.deepEqual(box(byId(member, "g")), box(byId(locked, "g")));
 
   counter = 0;
-  const whole = duplicateFrames(locked, ["g"], newId);
+  const whole = duplicateFrames(locked, ["g"], newId).doc;
   const copy = whole.frames.find((entry) => entry.kind === "group" && entry.id !== "g")!;
   assert.equal(copy.locked, true);
   assert.equal(
@@ -401,8 +629,8 @@ test("a copy never joins a locked group it was not copied with, and a copied loc
 
 test("a duplicate that would pass 400 frames on a page changes nothing", () => {
   const full = canvas(...Array.from({ length: 399 }, (_, index) => frame(`f${index}`)));
-  assert.equal(duplicateFrames(full, ["f0", "f1"], newId), full);
-  assert.equal(duplicateFrames(full, ["f0"], newId).frames.length, 400);
+  assert.equal(duplicateFrames(full, ["f0", "f1"], newId).doc, full);
+  assert.equal(duplicateFrames(full, ["f0"], newId).doc.frames.length, 400);
 });
 
 test("an arrow is drawn where its ends are, and only its line takes the pointer", () => {
@@ -422,14 +650,17 @@ test("an arrow is drawn where its ends are, and only its line takes the pointer"
       ],
     }),
   );
-  const node = nodesFromCanvas(doc, new Set()).find((entry) => entry.id === "ab")!;
+  const node = nodesFromCanvas(doc, "page-1", new Set()).find((entry) => entry.id === "ab")!;
   assert.deepEqual(node.data.ends, [
     { x: 100, y: 30 },
     { x: 400, y: 30 },
   ]);
   assert.deepEqual({ ...node.position, w: node.width }, { x: 88, y: 18, w: 324 });
   assert.equal(node.style?.pointerEvents, "none");
-  assert.equal(nodesFromCanvas(doc, new Set()).find((entry) => entry.id === "a")!.style, undefined);
+  assert.equal(
+    nodesFromCanvas(doc, "page-1", new Set()).find((entry) => entry.id === "a")!.style,
+    undefined,
+  );
 });
 
 test("an artboard draws under what is in it and carries it when moved", () => {
@@ -438,7 +669,7 @@ test("an artboard draws under what is in it and carries it when moved", () => {
     frame("board", { kind: "frame", x: 0, y: 0, w: 800, h: 600 }),
   );
   assert.deepEqual(
-    nodesFromCanvas(doc, new Set()).map((node) => node.id),
+    nodesFromCanvas(doc, "page-1", new Set()).map((node) => node.id),
     ["board", "card"],
   );
   const moved = applyNodeChanges(doc, [
@@ -479,7 +710,7 @@ test("duplicating boxes with the arrow between them joins the copied arrow to th
       ],
     }),
   );
-  const all = duplicateFrames(doc, ["a", "b", "ab"], newId);
+  const all = duplicateFrames(doc, ["a", "b", "ab"], newId).doc;
   const copied = all.frames.find((entry) => entry.kind === "connector" && entry.id !== "ab")!;
   assert.deepEqual(
     copied.ends!.map((end) => end.frameId),
@@ -487,7 +718,7 @@ test("duplicating boxes with the arrow between them joins the copied arrow to th
   );
   // Copied alone, the arrow's ends become free ends beside the original's.
   counter = 0;
-  const alone = duplicateFrames(doc, ["ab"], newId);
+  const alone = duplicateFrames(doc, ["ab"], newId).doc;
   assert.deepEqual(alone.frames.find((entry) => entry.id === "new-1")!.ends, [
     { x: 132, y: 62 },
     { x: 432, y: 62 },
@@ -501,7 +732,7 @@ test("a hidden frame is not drawn, and an artboard's items hide with it", () => 
     frame("shown"),
   );
   const hidden = new Map(
-    nodesFromCanvas(doc, new Set()).map((node) => [node.id, node.hidden === true]),
+    nodesFromCanvas(doc, "page-1", new Set()).map((node) => [node.id, node.hidden === true]),
   );
   assert.deepEqual(Object.fromEntries(hidden), { board: true, inside: true, shown: false });
 });
@@ -520,10 +751,12 @@ test("a locked frame does not move, resize or go away, and its copy is unlocked"
     w: 200,
     h: 120,
   });
-  const node = nodesFromCanvas(doc, new Set(["pinned"])).find((entry) => entry.id === "pinned")!;
+  const node = nodesFromCanvas(doc, "page-1", new Set(["pinned"])).find(
+    (entry) => entry.id === "pinned",
+  )!;
   assert.equal(node.draggable, false);
   assert.equal(node.deletable, false);
-  const copied = duplicateFrames(doc, ["pinned"], newId);
+  const copied = duplicateFrames(doc, ["pinned"], newId).doc;
   assert.equal(copied.frames[copied.frames.length - 1]!.locked, undefined);
 });
 
@@ -677,4 +910,135 @@ test("hidden frames never stall canvas focus or enter fitView targets", () => {
     { action: "drop" },
     "whole-page focus drops immediately when every frame on the page is hidden",
   );
+});
+
+test("4c: ⌘D's copy of a frame has no measures", () => {
+  const measure = {
+    id: "m1",
+    from: { selector: "h1", tag: "h1", text: "", rect: { x: 0, y: 0, w: 10, h: 10 } },
+    to: { selector: "main", tag: "main", text: "", rect: { x: 0, y: 0, w: 100, h: 100 } },
+    relation: "inside" as const,
+    gaps: { kind: "inside" as const, top: 0, right: 90, bottom: 90, left: 0 },
+    state: "ok" as const,
+    createdAt: "2026-11-29T00:00:00.000Z",
+  };
+  const doc = canvas(frame("p", { kind: "file", path: "design/home.html", measures: [measure] }));
+  const next = duplicateFrames(doc, ["p"], () => "copy").doc;
+  assert.deepEqual(byId(next, "p")?.measures, [measure], "the original keeps them");
+  assert.equal(byId(next, "copy")?.measures, undefined);
+});
+
+// ── 5b (S235): the styles frame ──
+
+const stylesAt = (id: string, overrides: Partial<DesignFrame> = {}): DesignFrame => ({
+  id,
+  kind: "styles",
+  title: "Web",
+  appRoot: "apps/web",
+  x: 0,
+  y: 0,
+  w: 960,
+  h: 720,
+  pageId: "page-1",
+  createdBy: "person",
+  ...overrides,
+});
+
+test("5b: a resize below 480 × 360 stops at it, per axis", () => {
+  const doc = canvas(stylesAt("s"));
+  const resized = applyNodeChanges(doc, [
+    {
+      type: "dimensions",
+      id: "s",
+      dimensions: { width: 100, height: 900 },
+      resizing: true,
+      setAttributes: true,
+    },
+  ]);
+  assert.deepEqual([byId(resized, "s")!.w, byId(resized, "s")!.h], [480, 900]);
+  const short = applyNodeChanges(doc, [
+    {
+      type: "dimensions",
+      id: "s",
+      dimensions: { width: 700, height: 50 },
+      resizing: true,
+      setAttributes: true,
+    },
+  ]);
+  assert.deepEqual([byId(short, "s")!.w, byId(short, "s")!.h], [700, 360]);
+});
+
+test("5b: ⌘D of a lone styles frame copies nothing and reports it as existing", () => {
+  const doc = canvas(stylesAt("s"));
+  const copied = duplicateFrames(doc, ["s"], newId);
+  assert.equal(copied.doc, doc);
+  assert.deepEqual(copied.existing, ["s"]);
+});
+
+test("5b: ⌘D of a styles frame and a note copies the note only", () => {
+  counter = 0;
+  const doc = canvas(stylesAt("s"), frame("n", { x: 2000 }));
+  const copied = duplicateFrames(doc, ["s", "n"], newId);
+  assert.deepEqual(copied.existing, ["s"]);
+  assert.deepEqual(
+    copied.doc.frames.map((entry) => [entry.id, entry.kind]),
+    [
+      ["s", "styles"],
+      ["n", "note"],
+      ["new-1", "note"],
+    ],
+  );
+});
+
+test("5b: ⌘D of a group holding a styles frame copies the group and its other members", () => {
+  counter = 0;
+  const doc = canvas(
+    frame("g", { kind: "group", w: 3000, h: 1000 }),
+    stylesAt("s", { groupId: "g" }),
+    frame("n", { groupId: "g", x: 1200 }),
+  );
+  const copied = duplicateFrames(doc, ["g"], newId);
+  assert.deepEqual(copied.existing, ["s"]);
+  const group = copied.doc.frames.find((entry) => entry.kind === "group" && entry.id !== "g")!;
+  assert.deepEqual(
+    copied.doc.frames.filter((entry) => entry.groupId === group.id).map((entry) => entry.kind),
+    ["note"],
+  );
+  assert.equal(copied.doc.frames.filter((entry) => entry.kind === "styles").length, 1);
+});
+
+test("6a: edge resize on a component card clamps viewport to 120×80 min while keeping scale", () => {
+  const card: DesignFrame = {
+    id: "c1",
+    kind: "component",
+    title: "Primary",
+    x: 100,
+    y: 100,
+    w: 200,
+    h: 176,
+    appRoot: ".",
+    componentFile: "src/Button.canvas.tsx",
+    exportName: "Primary",
+    viewport: { width: 400, height: 280 },
+    scale: 0.5,
+    pageId: "page-1",
+    createdBy: "person",
+  };
+  const doc = canvas(card);
+  const resized = applyNodeChanges(
+    doc,
+    [
+      {
+        type: "dimensions",
+        id: "c1",
+        dimensions: { width: 20, height: 176 },
+        resizing: true,
+        setAttributes: true,
+      },
+    ],
+    new Map([["c1", "right"]]),
+  );
+  const after = byId(resized, "c1")!;
+  assert.equal(after.viewport?.width, 120);
+  assert.equal(after.scale, 0.5);
 });

@@ -2096,6 +2096,24 @@ export function DropdownMenu(props: React.ComponentProps<typeof DropdownMenuPrim
   return <DropdownMenuPrimitive.Root {...props} {...useRootLayer(props, "menu")} />;
 }
 export const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger;
+/**
+ * Whether something outside a closing menu or popover took focus while it
+ * closed (a dialog, a field, the composer), so its close auto-focus should
+ * leave focus there. Focus on the body, the document, the app's focus root
+ * or still inside the closing surface (`event.currentTarget`) didn't move.
+ */
+export function focusMovedAway(event: Event): boolean {
+  const active = document.activeElement;
+  const surface = event.currentTarget instanceof Element ? event.currentTarget : null;
+  return (
+    active instanceof Element &&
+    active.isConnected &&
+    active !== document.body &&
+    active !== document.documentElement &&
+    !active.hasAttribute("data-app-focus-root") &&
+    !surface?.contains(active)
+  );
+}
 export function DropdownMenuContent({
   className,
   sideOffset = 6,
@@ -2119,17 +2137,14 @@ export function DropdownMenuContent({
         {...liveGuard}
         onCloseAutoFocus={(event) => {
           onCloseAutoFocus?.(event);
-          // An item that opened a dialog has already moved focus into it. Sending
-          // focus back to the menu button now would pull it out of whatever the
-          // person has started typing in the dialog.
-          const active = document.activeElement;
-          if (
-            !event.defaultPrevented &&
-            active instanceof Element &&
-            active.closest('[role="dialog"], [role="alertdialog"]')
-          ) {
-            event.preventDefault();
-          }
+          // This runs once the menu has unmounted (after its exit animation),
+          // so focus that was in the menu has fallen back to the body or the
+          // app's focus root. Focus anywhere else was moved there by the chosen
+          // item: a dialog, a field, or a card that took focus as it opened (the
+          // design app's scaffold card). Sending it back to the menu button
+          // would pull it out from under the person, and their next Enter would
+          // press the button.
+          if (!event.defaultPrevented && focusMovedAway(event)) event.preventDefault();
         }}
       />
     </DropdownMenuPrimitive.Portal>
@@ -2284,6 +2299,7 @@ export function Popover(props: React.ComponentProps<typeof PopoverPrimitive.Root
   return <PopoverPrimitive.Root {...props} {...useRootLayer(props, "popover")} />;
 }
 export const PopoverTrigger = PopoverPrimitive.Trigger;
+export const PopoverAnchor = PopoverPrimitive.Anchor;
 export function PopoverContent({
   className,
   sideOffset = 6,

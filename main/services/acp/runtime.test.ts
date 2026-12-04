@@ -673,6 +673,7 @@ test(
     const home = path.join(symlinkWorkspace, "design", "home.html");
     const about = path.join(symlinkWorkspace, "design", "about.html");
     const draft = path.join(symlinkWorkspace, "design", "draft.html");
+    const routeHome = path.join(symlinkWorkspace, "src", "routes", "home.tsx");
     const result = await turn(h, [
       toolScript([
         // Diff-less creation reported directly on completion promotes edit_file -> write_file.
@@ -684,6 +685,18 @@ test(
           kind: "edit",
           status: "completed",
           locations: [{ path: home }],
+        },
+        // Route file creation for pagesWrittenInChat (Phase 7, S382).
+        {
+          write: { path: routeHome, content: "export default function Home() { return null; }\n" },
+        },
+        {
+          sessionUpdate: "tool_call",
+          toolCallId: "create-route-home",
+          title: "Write route home",
+          kind: "edit",
+          status: "completed",
+          locations: [{ path: routeHome }],
         },
         // Two pipelined edits to the same file before the first completion keep both FIFO entries.
         {
@@ -747,6 +760,7 @@ test(
     assert.equal(result.stopReason, "stop");
     assert.deepEqual(liveWrites, [
       { relativePath: "design/home.html", operation: "written", bytes: 14 },
+      { relativePath: "src/routes/home.tsx", operation: "written", bytes: 48 },
       { relativePath: "design/home.html", operation: "edited", bytes: 17 },
       { relativePath: "design/home.html", operation: "edited", bytes: 18 },
       { relativePath: "design/about.html", operation: "written", bytes: 15 },
@@ -763,6 +777,11 @@ test(
           "write_file",
           "completed",
           { relativePath: "design/home.html", operation: "written", bytes: 14 },
+        ],
+        [
+          "write_file",
+          "completed",
+          { relativePath: "src/routes/home.tsx", operation: "written", bytes: 48 },
         ],
         [
           "edit_file",
@@ -783,10 +802,16 @@ test(
         ["edit_file", "completed", null],
       ],
     );
-    assert.deepEqual(pagesWrittenInChat([{ timeline: finishedTimeline }]), [
-      "design/home.html",
-      "design/about.html",
-    ]);
+    assert.deepEqual(
+      pagesWrittenInChat([{ timeline: finishedTimeline }], (relativePath) =>
+        relativePath.startsWith("src/routes/"),
+      ),
+      ["src/routes/home.tsx"],
+    );
+    assert.deepEqual(
+      pagesWrittenInChat([{ timeline: finishedTimeline }], () => true),
+      ["src/routes/home.tsx"],
+    );
   },
 );
 

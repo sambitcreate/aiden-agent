@@ -5,6 +5,7 @@
 
 import { clippedUnicode } from "../unicode-prefix.js";
 import type { DesignLocateResult, DesignPageElement } from "./comments.js";
+import { parseInspectReply, type InspectCommand, type InspectReply } from "./inspect-values.js";
 import { DESIGN_CANVAS_LIMITS, isSourceStamp, type DesignRect } from "./schema.js";
 import type { DesignTweakState } from "./tweaks.js";
 import { DESIGN_TEXT_EDIT_LIMITS, type DesignTextChange } from "./text-edit.js";
@@ -29,7 +30,9 @@ export type DesignBridgeMessage =
       beforeHtml: string;
       afterHtml: string;
       element: DesignPageElement | null;
-    };
+    }
+  /** Phase 4a's inspect replies, the same shapes as an app frame's (S119). */
+  | InspectReply;
 
 const PREFIX = "aiden-design:";
 const MAX_COORD = 10_000_000;
@@ -186,7 +189,7 @@ export function parseDesignBridgeMessage(data: unknown): DesignBridgeMessage | n
     }
     return { type, requestId, results: parsed };
   }
-  return null;
+  return parseInspectReply(type, raw);
 }
 
 /** A message to a page's bridge. */
@@ -205,7 +208,8 @@ export type DesignBridgeCommand =
   | { type: "tweak-action"; id: string }
   | { type: "edit-enable"; on: boolean }
   | { type: "edit-command"; command: DesignTextCommand; value?: string }
-  | { type: "edit-finish"; cancel: boolean };
+  | { type: "edit-finish"; cancel: boolean }
+  | InspectCommand;
 
 /** What the formatting bar can do to the element being edited. */
 export type DesignTextCommand =

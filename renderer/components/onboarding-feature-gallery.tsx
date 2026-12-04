@@ -134,7 +134,7 @@ export const onboardingFeatures: OnboardingFeature[] = [
     group: "create",
     title: "Design Mode",
     description:
-      "Turn a chat into a design canvas with the Design button or /design. Aiden places live pages beside your notes and sketches. Comment on any element, edit words in place, and send your comments back as precise edits.",
+      "Turn a chat into a design canvas with the Design button or /design. Run your web app's routes and component cards live (localhost only, after approval), inspect real values and tokens, compare directions, and adopt one.",
     icon: Palette,
     size: "standard",
   },

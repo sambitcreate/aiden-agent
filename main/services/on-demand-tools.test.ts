@@ -343,11 +343,13 @@ test("visual and design tools tell the model when to load them, without a cut-of
 });
 
 test("a design chat starts with the everyday canvas tools and loads the page and duplicate tools when it needs them", () => {
+  // 4a: design_inspect, where design_app is offered, is an everyday tool too.
   const canvas = createDesignCanvasTools({
     chatId: "chat-1",
     workspaceRoot: "/workspace",
     store: {} as never,
     broadcast: () => undefined,
+    inspectApp: async () => ({ error: "busy" }),
   });
   const loading = createOnDemandTools([fixtureTool("read_file", "Read."), ...canvas])!;
   const first = loading.initialTools([]).map((tool) => tool.name);
@@ -357,6 +359,7 @@ test("a design chat starts with the everyday canvas tools and loads the page and
     "canvas_update_frame",
     "canvas_build",
     "canvas_inspect",
+    "design_inspect",
   ]) {
     assert.ok(first.includes(everyday), `${everyday} is declared from the start`);
   }

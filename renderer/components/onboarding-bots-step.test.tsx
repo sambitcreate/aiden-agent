@@ -57,12 +57,18 @@ const readyProvider = {
 function mountOnboarding({
   bots,
   botsCapability = true,
+  platform,
+  designMode,
+  designLive,
   overrides = {},
   onOpenBotChat,
   notice = "pending",
 }: {
   bots: ReturnType<typeof botFixture>[];
   botsCapability?: boolean;
+  platform?: "darwin" | "linux" | "other";
+  designMode?: boolean;
+  designLive?: boolean;
   /** The Full-access notice as main has it before onboarding. */
   notice?: "pending" | "customize_first";
   overrides?: Record<string, (...args: unknown[]) => unknown>;
@@ -114,7 +120,13 @@ function mountOnboarding({
   render(
     <QueryClientProvider client={createBotTestQueryClient()}>
       <AppCapabilitiesProvider
-        capabilities={{ ...DISABLED_APP_CAPABILITIES, bots: botsCapability }}
+        capabilities={{
+          ...DISABLED_APP_CAPABILITIES,
+          bots: botsCapability,
+          ...(platform !== undefined ? { platform } : {}),
+          ...(designMode !== undefined ? { designMode } : {}),
+          ...(designLive !== undefined ? { designLive } : {}),
+        }}
       >
         <OnboardingFlow {...(onOpenBotChat ? { onOpenBotChat } : {})} />
       </AppCapabilitiesProvider>
@@ -531,4 +543,41 @@ test("Google repair saves the missing key, requests chat access and confirms a u
     "provider",
     "google",
   ]);
+});
+
+test("OnboardingFlow threads designLive through to the Design Mode tour tile on darwin", async () => {
+  mountOnboarding({
+    bots: [],
+    botsCapability: false,
+    platform: "darwin",
+    designMode: true,
+    designLive: false,
+  });
+  await screen.findByRole("heading", { name: tourHeading });
+  const offTile = document.querySelector<HTMLElement>('[data-onboarding-feature="designMode"]');
+  assert.ok(offTile, "Design Mode tile renders when designLive is off");
+  assert.match(
+    offTile.getAttribute("aria-label") ?? "",
+    /notes, shapes, flows, images, and static files/u,
+  );
+  assert.doesNotMatch(
+    offTile.getAttribute("aria-label") ?? "",
+    /routes.*live|component cards|localhost only/u,
+  );
+  cleanup();
+
+  mountOnboarding({
+    bots: [],
+    botsCapability: false,
+    platform: "darwin",
+    designMode: true,
+    designLive: true,
+  });
+  await screen.findByRole("heading", { name: tourHeading });
+  const liveTile = document.querySelector<HTMLElement>('[data-onboarding-feature="designMode"]');
+  assert.ok(liveTile, "Design Mode tile renders when designLive is on");
+  assert.match(
+    liveTile.getAttribute("aria-label") ?? "",
+    /routes and component cards live.*localhost only/u,
+  );
 });
