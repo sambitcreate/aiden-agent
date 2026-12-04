@@ -20,6 +20,7 @@ import {
   type AppInspectWindow,
 } from "./app-inspect.ts";
 import { createDesignZoomGate } from "../zoom-gate.ts";
+import type { SnapshotNativeImage } from "./app-export-core.ts";
 
 const ORIGIN = "http://127.0.0.1:5173";
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -924,4 +925,393 @@ test("6a (S408): runDesignInspect loads a component frame from runningBoardOrigi
     `${BOARD_ORIGIN}/__aiden/card?file=src%2FButton.canvas.tsx&export=Primary`,
   ]);
   assert.deepEqual(answer.elements[0]!.resolved, { path: "web/src/Button.tsx", line: 7 });
+});
+
+// ---- F4: design_inspect picture: true runtime -------------------------------
+
+function fakeSnapshotImage(
+  width: number,
+  height: number,
+  options: { empty?: boolean; bytesFor?: (w: number, h: number) => number; resizes?: Array<{ width: number; height: number; quality?: string }> } = {},
+): SnapshotNativeImage {
+  return {
+    isEmpty: () => options.empty === true || width <= 0 || height <= 0,
+    getSize: () => ({ width, height }),
+    resize: (next) => {
+      options.resizes?.push(next);
+      return fakeSnapshotImage(next.width, next.height, options);
+    },
+    toPNG: () => Buffer.alloc(options.bytesFor ? options.bytesFor(width, height) : Math.max(16, Math.round((width * height) / 100)), 0x42),
+  };
+}
+
+test("F4: picture: true with target captures a 1× bounded PNG in the same hidden window and calls setContentSize", async () => {
+  const { window, scripts, destroyed } = fakeWindow({
+    answer: (script) => (script.startsWith("(async (window, target") ? probeAnswer : undefined),
+  });
+  const resizedTo: Array<{ width: number; height: number }> = [];
+  const imageResizes: Array<{ width: number; height: number; quality?: string }> = [];
+  const capturedRects: unknown[] = [];
+  window.setContentSize = (width, height) => void resizedTo.push({ width, height });
+  window.webContents.capturePage = async (rect, opts) => {
+    capturedRects.push({ rect, opts });
+    // Simulate 2× Retina capture for a 1280×800 viewport.
+    return fakeSnapshotImage(2560, 1600, { resizes: imageResizes });
+  };
+  let windowsCreated = 0;
+  const answer = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), target: { selector: "main > section" }, limit: 1, picture: true },
+    {
+      servers: servers(),
+      registry,
+      inspectWindow: { createWindow: () => ((windowsCreated += 1), window), zoomGate: openGate, quietMs: 1 },
+      resolveSource: async () => ({ path: "web/src/PriceCard.tsx", line: 12 }),
+    },
+  );
+  assert.equal(windowsCreated, 1, "one hidden window serves both probe and screenshot");
+  assert.ok("elements" in answer);
+  assert.equal(answer.elements.length, 1);
+  assert.deepEqual(resizedTo, [{ width: 1280, height: 800 }]);
+  assert.deepEqual(capturedRects, [{ rect: { x: 0, y: 0, width: 1280, height: 800 }, opts: { stayHidden: true } }]);
+  assert.deepEqual(imageResizes, [{ width: 1024, height: 640, quality: "best" }]);
+  assert.ok(answer.picture);
+  assert.equal(answer.picture.mimeType, "image/png");
+  assert.equal(answer.picture.width, 1024);
+  assert.equal(answer.picture.height, 640);
+  assert.deepEqual(answer.picture.covered, { width: 1280, height: 800 });
+  assert.ok(Buffer.from(answer.picture.data, "base64").byteLength > 0);
+  assert.ok(scripts.some((script) => script.startsWith("(async (window, target")));
+  assert.equal(destroyed(), true);
+});
+
+test("F4: picture-only call skips DOM probe script and works on app frames", async () => {
+  const { window, scripts, destroyed } = fakeWindow();
+  window.webContents.capturePage = async () => fakeSnapshotImage(390, 844);
+  const answer = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame({ viewport: { width: 390, height: 844 } }), limit: 1, picture: true },
+    {
+      servers: servers(),
+      registry,
+      inspectWindow: { createWindow: () => window, zoomGate: openGate, quietMs: 1 },
+    },
+  );
+  assert.ok("elements" in answer);
+  assert.equal(answer.matched, 0);
+  assert.deepEqual(answer.elements, []);
+  assert.equal(answer.picture?.width, 390);
+  assert.equal(answer.picture?.height, 844);
+  assert.equal(
+    scripts.some((script) => script.startsWith("(async (window, target")),
+    false,
+    "no DOM probe script runs for picture-only inspect",
+  );
+  assert.equal(destroyed(), true);
+});
+
+test("F4: empty capturePage retries up to 3 times; persistent failure degrades gracefully with target and fails picture-only", async () => {
+  // Succeeds on 2nd attempt.
+  let attempts = 0;
+  const first = fakeWindow();
+  first.window.webContents.capturePage = async () => {
+    attempts += 1;
+    return attempts < 2 ? fakeSnapshotImage(0, 0, { empty: true }) : fakeSnapshotImage(640, 400);
+  };
+  const ok = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame({ viewport: { width: 640, height: 400 } }), limit: 1, picture: true },
+    {
+      servers: servers(),
+      registry,
+      inspectWindow: { createWindow: () => first.window, zoomGate: openGate, quietMs: 1, pictureRetryDelayMs: 1 },
+    },
+  );
+  assert.equal(attempts, 2);
+  assert.ok("elements" in ok && ok.picture?.width === 640);
+
+  // Persistent empty: picture-only returns picture-failed.
+  const emptyOnly = fakeWindow();
+  let emptyCalls = 0;
+  emptyOnly.window.webContents.capturePage = async () => {
+    emptyCalls += 1;
+    return fakeSnapshotImage(0, 0, { empty: true });
+  };
+  const failedOnly = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), limit: 1, picture: true },
+    {
+      servers: servers(),
+      registry,
+      inspectWindow: { createWindow: () => emptyOnly.window, zoomGate: openGate, quietMs: 1, pictureRetryDelayMs: 1 },
+    },
+  );
+  assert.equal(emptyCalls, 3);
+  assert.deepEqual(failedOnly, { error: "picture-failed" });
+
+  // Oversized PNG with target keeps element values and reports pictureError: "too-large".
+  const hugeWithTarget = fakeWindow({
+    answer: (script) => (script.startsWith("(async (window, target") ? probeAnswer : undefined),
+  });
+  hugeWithTarget.window.webContents.capturePage = async () => fakeSnapshotImage(640, 400, { bytesFor: () => 20_000 });
+  const degraded = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame({ viewport: { width: 640, height: 400 } }), target: { selector: "main > section" }, limit: 1, picture: true },
+    {
+      servers: servers(),
+      registry,
+      inspectWindow: { createWindow: () => hugeWithTarget.window, zoomGate: openGate, quietMs: 1, pictureMaxBytes: 100 },
+      resolveSource: async () => null,
+    },
+  );
+  assert.ok("elements" in degraded);
+  assert.equal(degraded.elements.length, 1);
+  assert.equal(degraded.picture, undefined);
+  assert.equal(degraded.pictureError, "too-large");
+
+  // Throwing capturePage with target preserves element values and reports pictureError: "failed".
+  const throwing = fakeWindow({
+    answer: (script) => (script.startsWith("(async (window, target") ? probeAnswer : undefined),
+  });
+  throwing.window.webContents.capturePage = async () => {
+    throw new Error("GPU process crashed");
+  };
+  const survived = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), target: { selector: "main > section" }, limit: 1, picture: true },
+    {
+      servers: servers(),
+      registry,
+      inspectWindow: { createWindow: () => throwing.window, zoomGate: openGate, quietMs: 1 },
+      resolveSource: async () => null,
+    },
+  );
+  assert.ok("elements" in survived);
+  assert.equal(survived.elements.length, 1);
+  assert.equal(survived.pictureError, "failed");
+});
+
+test("F4: abort during capturePage rejects with AbortError and destroys window; missing target and picture returns unreadable", async () => {
+  const noArgs = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), limit: 1 },
+    {
+      servers: servers(),
+      registry,
+      inspectWindow: { createWindow: () => fakeWindow().window, zoomGate: openGate, quietMs: 1 },
+    },
+  );
+  assert.deepEqual(noArgs, { error: "unreadable" });
+
+  const turn = new AbortController();
+  const { window, destroyed } = fakeWindow();
+  window.webContents.capturePage = async () => {
+    turn.abort();
+    return new Promise<SnapshotNativeImage>(() => undefined);
+  };
+  await assert.rejects(
+    runDesignInspect(
+      { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), limit: 1, picture: true, signal: turn.signal },
+      {
+        servers: servers(),
+        registry,
+        inspectWindow: { createWindow: () => window, zoomGate: openGate, quietMs: 1 },
+      },
+    ),
+    isAbort,
+  );
+  assert.equal(destroyed(), true);
+  assert.equal(appInspectQueuedWorkspaces(), 0);
+});
+
+test("F4: execution order runs dark -> setContentSize -> settle -> probe -> capturePage, and setContentSize runs on text-only loads too", async () => {
+  const order: string[] = [];
+  const { window } = fakeWindow({
+    load: async () => void order.push("load"),
+    answer: (script) => {
+      if (script.includes('setAttribute("data-theme", "dark")')) order.push("dark");
+      else if (script.includes("requestAnimationFrame")) order.push("settle");
+      else if (script.startsWith("(async (window, target")) {
+        order.push("probe");
+        return probeAnswer;
+      }
+      return undefined;
+    },
+  });
+  window.setContentSize = () => void order.push("setContentSize");
+  window.webContents.capturePage = async () => {
+    order.push("capturePage");
+    return fakeSnapshotImage(1280, 800);
+  };
+  await runDesignInspect(
+    {
+      workspaceId: "ws-1",
+      workspaceRoot: "/work",
+      frame: appFrame({ colorScheme: "dark" }),
+      target: { selector: "main > section" },
+      limit: 1,
+      picture: true,
+    },
+    {
+      servers: servers(),
+      registry,
+      inspectWindow: { createWindow: () => window, zoomGate: openGate, quietMs: 1 },
+      resolveSource: async () => null,
+    },
+  );
+  assert.deepEqual(order, ["load", "dark", "setContentSize", "settle", "probe", "capturePage"]);
+
+  // Text-only inspect also calls setContentSize for Linux/X11 parity.
+  const textOrder: string[] = [];
+  const textWin = fakeWindow({
+    answer: (script) => (script.startsWith("(async (window, target") ? probeAnswer : undefined),
+  });
+  textWin.window.setContentSize = (w, h) => void textOrder.push(`resize:${w}x${h}`);
+  await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), target: { selector: "main > section" }, limit: 1 },
+    {
+      servers: servers(),
+      registry,
+      inspectWindow: { createWindow: () => textWin.window, zoomGate: openGate, quietMs: 1 },
+      resolveSource: async () => null,
+    },
+  );
+  assert.deepEqual(textOrder, ["resize:1280x800"]);
+});
+
+test("F4: component card picture checks mount readiness and invalid-selector skips capturePage", async () => {
+  const BOARD_ORIGIN = "http://127.0.0.1:5174";
+  const componentFrame: DesignFrame = {
+    id: "card-1",
+    kind: "component",
+    title: "Primary",
+    x: 0,
+    y: 0,
+    w: 160,
+    h: 126,
+    appRoot: "web",
+    componentFile: "src/Button.canvas.tsx",
+    exportName: "Primary",
+    viewport: { width: 320, height: 180 },
+    scale: 0.5,
+    pageId: "page-1",
+    createdBy: "aiden",
+  };
+  const liveWithBoard = {
+    ...servers("stopped"),
+    boards: {
+      snapshot: async () => ({
+        workspaceId: "ws-1",
+        boards: [
+          {
+            workspaceId: "ws-1",
+            appRoot: "web",
+            frameworkLabel: "Vite",
+            phase: "running" as const,
+            since: 1,
+            revision: 1,
+            runtime: "app-vite" as const,
+            origin: BOARD_ORIGIN,
+            port: 5174,
+          },
+        ],
+      }),
+      boardForOrigin: (origin: string) => (origin === BOARD_ORIGIN ? { workspaceId: "ws-1", appRoot: "web", server: "board" as const } : undefined),
+    },
+  };
+
+  // Mounted component card returns 1× screenshot.
+  const mountedWin = fakeWindow({
+    answer: (script) => (script.includes("#aiden-card-root") ? true : undefined),
+  });
+  mountedWin.window.webContents.capturePage = async () => fakeSnapshotImage(640, 360);
+  const mounted = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: componentFrame, limit: 1, picture: true },
+    {
+      servers: liveWithBoard,
+      registry,
+      inspectWindow: { createWindow: () => mountedWin.window, zoomGate: openGate, quietMs: 1 },
+    },
+  );
+  assert.ok("elements" in mounted && mounted.picture);
+  assert.equal(mounted.picture.width, 320);
+  assert.equal(mounted.picture.height, 180);
+
+  // Unmounted card skips capturePage and reports pictureError: "not-mounted".
+  let captured = 0;
+  const unmountedWin = fakeWindow({
+    answer: (script) => {
+      if (script.startsWith("(async (window, target")) return probeAnswer;
+      if (script.includes("#aiden-card-root")) return false;
+      return undefined;
+    },
+  });
+  unmountedWin.window.webContents.capturePage = async () => {
+    captured += 1;
+    return fakeSnapshotImage(320, 180);
+  };
+  const unmountedWithTarget = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: componentFrame, target: { selector: "button" }, limit: 1, picture: true },
+    {
+      servers: liveWithBoard,
+      registry,
+      inspectWindow: { createWindow: () => unmountedWin.window, zoomGate: openGate, quietMs: 1 },
+      resolveSource: async () => null,
+    },
+  );
+  assert.equal(captured, 0);
+  assert.ok("elements" in unmountedWithTarget);
+  assert.equal(unmountedWithTarget.pictureError, "not-mounted");
+
+  // Invalid selector skips capturePage completely.
+  const invalidWin = fakeWindow({
+    answer: (script) => (script.startsWith("(async (window, target") ? JSON.stringify({ error: "invalid-selector" }) : undefined),
+  });
+  let invalidCaptures = 0;
+  invalidWin.window.webContents.capturePage = async () => {
+    invalidCaptures += 1;
+    return fakeSnapshotImage(1280, 800);
+  };
+  const invalidRes = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), target: { selector: "[[" }, limit: 1, picture: true },
+    {
+      servers: servers(),
+      registry,
+      inspectWindow: { createWindow: () => invalidWin.window, zoomGate: openGate, quietMs: 1 },
+    },
+  );
+  assert.deepEqual(invalidRes, { error: "invalid-selector" });
+  assert.equal(invalidCaptures, 0);
+});
+
+test("F4: HiDPI two-axis clipped capture uses window.getContentSize() for exact coverage and marks unmappable without it", async () => {
+  const tallFrame = appFrame({ viewport: { width: 1280, height: 1600 } });
+
+  // With window.getContentSize() returning [800, 600] and a 2× capture of 1600×1200:
+  const withSize = fakeWindow();
+  withSize.window.getContentSize = () => [800, 600];
+  withSize.window.webContents.capturePage = async () => fakeSnapshotImage(1600, 1200);
+  const exact = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: tallFrame, limit: 1, picture: true },
+    {
+      servers: servers(),
+      registry,
+      inspectWindow: { createWindow: () => withSize.window, zoomGate: openGate, quietMs: 1 },
+    },
+  );
+  assert.ok("elements" in exact && exact.picture);
+  assert.deepEqual(exact.picture.covered, { width: 800, height: 600 });
+  assert.equal(exact.picture.width, 800);
+  assert.equal(exact.picture.height, 600);
+  assert.equal(exact.picture.unmappable, undefined);
+
+  // Without getContentSize(), the same 1600×1200 capture for 1280×1600 is marked unmappable (never claims 1280×960).
+  const withoutSize = fakeWindow();
+  withoutSize.window.webContents.capturePage = async () => fakeSnapshotImage(1600, 1200);
+  const ambiguous = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: tallFrame, limit: 1, picture: true },
+    {
+      servers: servers(),
+      registry,
+      inspectWindow: { createWindow: () => withoutSize.window, zoomGate: openGate, quietMs: 1 },
+    },
+  );
+  assert.ok("elements" in ambiguous && ambiguous.picture);
+  assert.equal(ambiguous.picture.covered, undefined);
+  assert.equal(ambiguous.picture.unmappable, true);
+  assert.equal(ambiguous.picture.width, 1024);
+  assert.equal(ambiguous.picture.height, 768);
 });
