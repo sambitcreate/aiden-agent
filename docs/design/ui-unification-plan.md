@@ -1,9 +1,9 @@
 # Aiden Desktop UI Unification Plan & 100% Coverage Ledger
 
 > **Status:** Implementation Completed (Waves 1–5 Landed; Guardrails Enforced in CI)
-> **Scope:** **478 / 478 (100.0%)** desktop UI files across `renderer/`, root Electron `.html` shells, and `main/` HTML/CSS/Shadow-DOM generators
+> **Scope:** **478** desktop UI files audited across `renderer/`, root Electron `.html` shells, and `main/` HTML/CSS/Shadow-DOM generators; **440** migrated. The **38** `renderer/design/` files (design mode) are audited only, not migrated: see [Design mode exclusion](#design-mode-exclusion).
 > **Companion Spec:** [`DESIGN.md`](../../DESIGN.md) (canonical token & component specification)
-> **Lint Gate:** `npm run check:aiden-rules` (`scripts/check-aiden-rules.mjs` — **11** enforced rules, **18/18** unit tests passing)
+> **Lint Gate:** `npm run check:aiden-rules` (`scripts/check-aiden-rules.mjs` — **11** enforced rules; the three unification rules skip `renderer/design/`)
 
 ---
 
@@ -16,16 +16,33 @@ All five unification waves defined below have been implemented across the deskto
 | **Wave 1** | Token & Global CSS Foundation (`styles.css`, `appearance.ts`, `generative-ui-theme.ts`, `generative-ui-theme-snapshot.ts`): `--keyboard-focus-offset` fixes, `data-shape="circle"\|"flush"` squircle opt-out, `--radius-xs/sm`, `--z-*` ladder, `--surface-scrim`, `--motion-fast-duration`/`--motion-exit-duration`/`ease-decelerate`, static `--terminal-*`/`--theme-*` defaults, pruned duplicate `--bot-avatar-*` & unused tokens, fixed `aiden-dialog-in` (`10ms`→`--motion-duration`), side-aware `[data-side]` popovers, `0` CSS `ease-in` exits, compositor `.live-outline`/`.terminal-drawer`/`aiden-agent-event-in` | **Completed** |
 | **Wave 2** | Shared Primitives & Core Dialogs (`ui.tsx`, `ui-primitives.tsx`, `list-search-field.tsx`, `agent-slider.tsx`, `onboarding-flow.tsx`, `settings-view.tsx`, `profile-view.tsx`, etc.): `RadioChoiceCard`, `FieldRowButton`, `Badge size="compact"` + `shrink-0 whitespace-nowrap`, `@container` `Field`, `Tooltip` `transform-origin`, compositor `Progress` `scaleX`, `bg-scrim` `SplitView`, Monochrome-Dark-safe `AgentSlider`/`Switch` thumbs, `Text` scale & semantic `color="red"` | **Completed** |
 | **Wave 3A & 3B** | Core Chat, Composer, Assistant, Bots Workbench, Remote Views & all 17+ Settings pages: `.settings-responsive.settings-page` on Bot Workbench/dialogs, `BtwCard`/`AssistantLive`/`Composer` unification, `18px` font scaling + `"1 request"` pluralization, `tabular-nums`, `AidenActivityMark` replacing agent-activity spinners, unified Settings cards/separators/search/radio cards | **Completed** |
-| **Wave 4** | Studios, Secondary Windows & Main Templates: opaque `CanvasNodeChrome` selection, dark `<MiniMap>` tokens, presentation `z-45`, Design Layers depth-6 clamp, `images.css` `:root` migration + focus/filmstrip fixes, `<img>` `onError` fallbacks, Pill/Quick Chat/Bot Bubbles token & Reduce Motion parity, adaptive `main/` OAuth/Generative-UI templates | **Completed** |
+| **Wave 4** | Studios (outside design mode), Secondary Windows & Main Templates: opaque `CanvasNodeChrome` selection, dark `<MiniMap>` tokens, `images.css` `:root` migration + focus/filmstrip fixes, `<img>` `onError` fallbacks, Pill/Quick Chat/Bot Bubbles token & Reduce Motion parity, adaptive `main/` OAuth/Generative-UI templates | **Completed** |
 | **Wave 5** | Automated Guardrails (`scripts/check-aiden-rules.mjs`: `no-decorative-status-border`, `no-stacked-focus-ring`, `no-raw-color-literal`; `literal-motion` ratcheted `12 → 10`), Component Sink expansion, `DESIGN.md` promotion, supporting doc sync, and 6 Aiden-adapted UI/motion skills in `.agents/skills/` | **Completed** |
+
+### Design mode exclusion
+
+Design mode (`renderer/design/`, design mode v2 from #1039 and its follow-ups) is owned and migrated separately. This unification leaves all **38** of its UI files exactly as `main` has them, so the Slice 5 rows for `renderer/design/` (rows 8–45), and the design-mode citations in P0-2, P0-3, P0-9, P0-13 and Pillar 6, record audit findings that are still open, not completed work. `no-decorative-status-border`, `no-stacked-focus-ring` and `no-raw-color-literal` skip `renderer/design/` (17 stacked `focus-visible:ring-2` sites remained there when this landed); every older rule still checks it. The studio canvas shared with Images (`renderer/canvas/`) is in scope.
+
+### UI that landed after the audit
+
+These desktop UI files reached `main` after the 478-file audit (2026-12-02) and before this work merged. They were not line-audited; they pass all 11 rules, and the token sweep moved their radii and motion to `rounded-pill` and `--motion-duration`/`ease-standard`:
+
+| File | Notes |
+|---|---|
+| `renderer/components/settings/dictation-history-settings.tsx` | Skeleton bars on `rounded-pill`. |
+| `renderer/components/settings/dictation-linux-paste-settings.tsx` | Clean. |
+| `renderer/components/settings/dictation-vocabulary-settings.tsx` | Clean; shares the Vocabulary `FieldSet` with the custom dictionary, whose add form stacks by container width (`@[540px]:`). |
+| `renderer/main/bots/bot-panel-header.tsx` | Clean on tokens; keeps explicit `focus-visible:outline-*` classes that the global focus outline already covers. |
+| `renderer/main/bots/bot-panel-overview.tsx` | Status dot and skeletons on `rounded-pill`; rows use main's `bot-panel-row` inset-focus hook. |
+| `renderer/pill/pill-error-notice.tsx` | Retry and Dismiss on `rounded-pill` and motion tokens. |
 
 ### Post-Unification Quantitative Metrics (Before → After)
 
 | Metric | Baseline Audit | Post-Unification | Enforcement |
 |---|---:|---:|---|
-| Enforced rules in `scripts/check-aiden-rules.mjs` | 8 | **11** (PASS, 18/18 tests) | `npm run check:aiden-rules` |
+| Enforced rules in `scripts/check-aiden-rules.mjs` | 8 | **11** (PASS, 23/23 tests) | `npm run check:aiden-rules` |
 | Decorative status borders (`no-decorative-status-border`) | 0 (untracked) | **0** | Automated AST lint |
-| Stacked `focus-visible:ring-*` (`no-stacked-focus-ring`) | 25+ sites | **0** | Automated AST lint |
+| Stacked `focus-visible:ring-*` (`no-stacked-focus-ring`) | 25+ sites | **0** outside design mode (17 in `renderer/design/`, skipped) | Automated AST lint |
 | `focus-visible:outline-accent` on non-text controls | 2 | **0** | Audited clean |
 | Raw Tailwind color utilities (`no-raw-color-literal`) | 5 | **0** un-allowlisted (`1` allowlisted: `code-block.tsx` white SVG paper) | Automated AST lint |
 | `literal-motion` allowlist budget (`renderer/styles.css`) | `max: 12` | **`max: 10`** | Ratcheted in `aiden-rules-allowlist.json` |
@@ -228,7 +245,7 @@ Most of the 254 files with drift trace back to **6 technical root-cause pillars*
 
 ## 4. Complete 478-File Audit & Unification Tracker
 
-Every single desktop UI file in the repository is listed below by slice so unification progress can be tracked to **478 / 478 Clean**.
+Every desktop UI file in the repository at audit time is listed below by slice. Design mode rows (Slice 5, `renderer/design/`) record findings only; see [Design mode exclusion](#design-mode-exclusion).
 
 ### Token Architect (Design Tokens & Runtime) (`token-architect` — 10 UI files: 6 Clean, 3 Minor, 1 Major)
 
@@ -641,6 +658,8 @@ Every single desktop UI file in the repository is listed below by slice so unifi
 ### Slice 5: Design Mode & Studio Canvas (`slice-5-design-studio` — 45 UI files: 24 Clean, 12 Minor, 9 Major)
 
 *Detailed line-level citations in phase scratch report `audit-design-studio.md`.*
+
+*Rows 8–45 (`renderer/design/`) are design mode: audit findings only, not migrated by this unification (see [Design mode exclusion](#design-mode-exclusion)). Rows 1–7 (`renderer/canvas/`) are in scope.*
 
 | # | File | Status | Wave | Drift Category | Primary Notes |
 |---:|---|---|---|---|---|
