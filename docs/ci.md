@@ -235,10 +235,10 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   `darwin`, add it to `macos` (or `hostOnly` if it requires host permissions) in
   `scripts/ci-e2e-spec-map.json`; `npm run test:ci-policy` fails if any
   `darwin`-divergent spec in `tests/e2e/` is missing from both lists.
-- Linux runs the same Electron shards on three Ubuntu runners in `linux-e2e`,
+- Linux runs the same Electron shards on four Ubuntu runners in `linux-e2e`,
   beside the packaging job rather than after it. Any `desktop` or `linux` change
   selects `linux-build` and `linux-e2e`, so a renderer-only PR builds once on
-  `ubuntu-24.04` and runs its E2E specs across the three shards without waiting
+  `ubuntu-24.04` and runs its E2E specs across the four shards without waiting
   on the macOS queue. `jobs.linux` uses `if: ${{ !failure() && !cancelled() }}`
   so its matrix still expands when `linux-build` skips on non-desktop PRs, and
   the required `Linux x64` and `Linux arm64` checks (`linux-required`) fail
@@ -407,6 +407,14 @@ on `main` run 45004973683 earlier the same day, so even a perfect four-way split
 leaves under two minutes of headroom per job. CI now runs five macOS shards,
 which brings an even split to about 14 minutes per job for one more runner
 setup. The 20-minute job limit, retries and the flaky-test gate are unchanged.
+
+On 2026-12-04 the cold fallback weights outgrew both shard plans once the
+subagent background and workflow specs joined `main`'s suite: the busiest of five
+macOS shards came to 906 s and of three Linux shards to 1,507 s, each a few
+seconds past the 900 s and 1,500 s windows that keep 180 s of headroom after the
+120 s setup reserve. With no measured timing for the new specs, `main` now plans
+six macOS shards (`E2E_SHARD_COUNT`) and `linux-e2e` runs four. The job limits,
+the headroom and reserve, retries and the flaky-test gate are unchanged.
 
 On 2026-11-11 the flakes that kept `main` red between 2026-11-05 and 2026-11-10
 were fixed at their causes, without adding a retry or weakening an assertion.

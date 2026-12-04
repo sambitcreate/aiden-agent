@@ -2,7 +2,7 @@
 
 This directory tracks **genuinely active, unshipped, or partially shipped plans** only. Code and git history are the source of truth for shipped behavior — update a row as milestones land, and when one finishes shipping, update the relevant guide in [`docs/`](../README.md) and delete the plan.
 
-Last refreshed 2026-12-03 against `main` (`v0.72.0`, Remote API revision 72, Pi `1.6.0`).
+Last refreshed 2026-12-04 against `main` (`v0.72.0`, Remote API revision 73, Pi `1.6.0`).
 
 ---
 
