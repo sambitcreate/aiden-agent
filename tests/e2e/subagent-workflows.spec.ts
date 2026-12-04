@@ -112,20 +112,27 @@ test("declarative multi-stage lane pipeline isolates blocked lane, skips downstr
   ).toBeVisible();
   expect(scenario.error).toBeUndefined();
 
-  // Verify the skipped stage ("WF_E2E_API_FIX_MUST_NOT_RUN") was NEVER sent to the model.
-  const sentBodies = lmStudio.requests.map((entry) => JSON.stringify(entry.body));
-  expect(sentBodies.some((body) => body.includes("WF_E2E_API_FIX_MUST_NOT_RUN"))).toBe(false);
+  // A stage's task reaches the model as that helper's user message. The
+  // parent's own follow-up request carries the whole run_pipeline call in its
+  // assistant turn, so only user messages say which stages were asked.
+  const askedAsUser = (task: string) =>
+    lmStudio.requests.some(({ body }) =>
+      ((body as { messages?: Array<{ role?: string; content?: unknown }> } | null)?.messages ?? []).some(
+        (message) => message.role === "user" && JSON.stringify(message.content ?? "").includes(task),
+      ));
+  await expect.poll(() => askedAsUser("WF_E2E_UI_PLAN")).toBe(true);
+  // The blocked lane's downstream stage ("WF_E2E_API_FIX_MUST_NOT_RUN") was never sent to the model.
+  expect(askedAsUser("WF_E2E_API_FIX_MUST_NOT_RUN")).toBe(false);
 
-  // Open the Subagents tray from the transcript group card.
-  const summaryButton = page.locator("[data-subagent-group] button").first();
-  await expect(summaryButton).toBeVisible();
-  await summaryButton.click();
-
-  const tray = page.getByRole("dialog", { name: "Subagents" });
-  await expect(tray).toBeVisible();
-
-  // Workflow section renders WorkflowNode -> LaneNode[] -> StageNode[] with semantic pills & steppers.
-  const workflowSection = tray.locator("[data-subagent-workflow]").first();
+  // A row in the transcript card opens the Environment Subagents panel; its
+  // list groups the workflow WorkflowNode -> LaneNode[] -> StageNode[] with
+  // semantic pills & steppers. A narrow panel opens on the row's detail.
+  await page.locator("[data-subagent-group] [data-subagent-chip-run-id]").first().click();
+  const panel = page.locator("#environment-subagents-panel");
+  const backToList = panel.getByRole("button", { name: "Back to subagents" });
+  const workflowSection = panel.locator("[data-subagent-workflow]").first();
+  await expect(backToList.or(workflowSection).first()).toBeVisible();
+  if (await backToList.isVisible()) await backToList.click();
   await expect(workflowSection).toBeVisible();
   await expect(workflowSection.getByText(/E2E Release Pipeline/u)).toBeVisible();
 
