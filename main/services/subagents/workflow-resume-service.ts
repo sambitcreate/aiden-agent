@@ -17,7 +17,9 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
+import { agentNotice } from "../../../renderer/shared/agent-notices.js";
 import { isSafeSubagentIdentifier } from "../../../renderer/shared/subagent-runs.js";
+import type { AgentNoticePost, WorkflowResumeTurnOutcome } from "../follow-through/notice-delivery.js";
 import { subagentWorkflowResumeEnabled } from "./feature-flag.js";
 import type { KillableInferenceProcess } from "./subagent-inference-process-core.js";
 import type { SubagentWorktreeManager } from "./subagent-worktree-manager.js";
@@ -804,8 +806,10 @@ export interface WorkflowResumeHandoffPorts {
   /** Saves the workflow record, to disarm or re-arm 24h auto-resume. */
   upsertWorkflowRun(record: WorkflowRunRecordV2): Promise<unknown>;
   /**
-   * Posts the resume notice. True only when a chat turn will act on it now: a
-   * turn started for it, or a running turn took it in.
+   * Hands the resume to a turn. True only when a turn that may call
+   * `resume_workflow` for this workflow took it: a resume turn started for
+   * it, or a running turn that can run it. Never a turn whose rules refuse the
+   * call, and never a notice that was only recorded.
    */
   deliver(
     prepared: PreparedWorkflowResumeV2<unknown>,
@@ -815,9 +819,41 @@ export interface WorkflowResumeHandoffPorts {
 }
 
 /**
+ * The resume notice a turn reads, and whether a turn that can run it took it.
+ * `start` is the host's resume turn coordinator (`startWorkflowResumeTurn`).
+ */
+export function createWorkflowResumeTurnDelivery(ports: {
+  start(post: AgentNoticePost, workflowId: string): Promise<WorkflowResumeTurnOutcome>;
+  onChanged?(chatId: string): void;
+}): WorkflowResumeHandoffPorts["deliver"] {
+  return async (prepared, trigger) => {
+    const { workflow } = prepared;
+    const reusedCount = prepared.reusedSteps.size;
+    const steps = `${reusedCount} step${reusedCount === 1 ? "" : "s"}`;
+    const title =
+      trigger === "auto_resume"
+        ? `Resuming interrupted workflow (${steps} reusable)`
+        : `Workflow resume requested (${steps} reusable)`;
+    const summary = `Workflow "${workflow.descriptor.label ?? workflow.workflowId}" has ${reusedCount} verified reusable step${reusedCount === 1 ? "" : "s"}.`;
+    ports.onChanged?.(workflow.chatId);
+    const outcome = await ports.start(
+      {
+        chatId: workflow.chatId,
+        notice: agentNotice({ source: "subagent", tone: "info", title, summary }),
+        text: `${summary} Continue by calling subagent({ action: "resume_workflow", workflowId: "${workflow.workflowId}" }).`,
+        wake: true,
+      },
+      workflow.workflowId,
+    );
+    ports.onChanged?.(workflow.chatId);
+    return outcome.kind === "queued" || outcome.kind === "started";
+  };
+}
+
+/**
  * Hands a prepared resume to the chat turn that runs it. Resuming is done by
- * that turn calling `resume_workflow`, so success means a turn took the notice,
- * never that a notice was only recorded. A resume that started nowhere throws
+ * that turn calling `resume_workflow`, so success means a turn that may make
+ * that call took the notice, never that a notice was only recorded. A resume that started nowhere throws
  * and, for auto-resume, stays eligible for the next reopen. A workflow has at
  * most one handoff in flight, and is not handed off again while its turn is
  * expected to pick it up.
@@ -862,7 +898,7 @@ export class WorkflowResumeHandoffs {
         if (disarm) await this.ports.upsertWorkflowRun(prepared.workflow).catch(() => undefined);
         throw new WorkflowResumeError(
           WORKFLOW_RESUME_ERROR_CODES.WORKFLOW_RESUME_BUSY,
-          `Workflow "${workflowId}" did not start resuming: its chat could not take a turn now.`,
+          `Workflow "${workflowId}" did not start resuming: no turn that can resume it could take it now. Try again once the chat is idle.`,
         );
       }
       this.handedOffAt.set(workflowId, this.now());

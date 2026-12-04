@@ -28,6 +28,7 @@ import {
 } from "./feature-flag.js";
 import {
   createWorkflowProcessRegistry,
+  createWorkflowResumeTurnDelivery,
   createWorkflowWorktreeInspector,
   prepareWorkflowResumeV2,
   readGitHeadSha,
@@ -374,32 +375,18 @@ async function surfaceWorkflowNeedsAttention(prepared: PreparedWorkflowResumeV2)
 /**
  * Resume runs in a chat turn that calls `subagent({ action: "resume_workflow" })`,
  * so the prior record keeps its resumable terminal state (never a phantom
- * "running"). The handoff succeeds only when a turn takes the notice.
+ * "running"). The handoff succeeds only when a turn that may call it takes
+ * the notice: a running turn that can, or a resume turn started for it.
  */
 const workflowResumeHandoffs = new WorkflowResumeHandoffs({
   upsertWorkflowRun: (record) => subagentRunStore.upsertWorkflowRun(record),
-  deliver: async (prepared, trigger) => {
-    chatProgressEvents.changed(prepared.workflow.chatId);
-    const { noticeDelivery } = await import("../follow-through/notice-delivery-main.js");
-    const reusedCount = prepared.reusedSteps.size;
-    const title =
-      trigger === "auto_resume"
-        ? `Resuming interrupted workflow (${reusedCount} step${reusedCount === 1 ? "" : "s"} reusable)`
-        : `Workflow resume requested (${reusedCount} step${reusedCount === 1 ? "" : "s"} reusable)`;
-    const summary = `Workflow "${prepared.workflow.descriptor.label ?? prepared.workflow.workflowId}" has ${reusedCount} verified reusable step${reusedCount === 1 ? "" : "s"}.`;
-    const outcome = await noticeDelivery.post({
-      chatId: prepared.workflow.chatId,
-      notice: agentNotice({
-        source: "subagent",
-        tone: "info",
-        title,
-        summary,
-      }),
-      text: `${summary} Continue by calling subagent({ action: "resume_workflow", workflowId: "${prepared.workflow.workflowId}" }).`,
-      wake: true,
-    });
-    return outcome.kind === "woke" || outcome.kind === "queued";
-  },
+  deliver: createWorkflowResumeTurnDelivery({
+    start: async (post, workflowId) => {
+      const { startWorkflowResumeTurnMain } = await import("../follow-through/notice-delivery-main.js");
+      return startWorkflowResumeTurnMain(post, workflowId);
+    },
+    onChanged: (chatId) => chatProgressEvents.changed(chatId),
+  }),
 });
 
 /**

@@ -37,7 +37,19 @@ import {
   type WorkflowStepJournalEntryV2,
 } from "./workflow-reuse-core.js";
 import {
+  chatTurnArgsToolRefusal,
+  chatTurnAudienceFor,
+  type ChatTurnAudience,
+} from "../chat-turn-tool-policy.js";
+import {
+  startWorkflowResumeTurn,
+  UNATTENDED_FOLLOW_UP_GENERATION,
+  workflowResumeGeneration,
+  type WorkflowResumeTurnDeps,
+} from "../follow-through/notice-delivery.js";
+import {
   createWorkflowProcessRegistry,
+  createWorkflowResumeTurnDelivery,
   isInteractiveAttendedDesktopLaunch,
   prepareWorkflowResumeV2,
   runStartupWorkflowAutoResume,
@@ -578,6 +590,140 @@ test("a resume whose notice no chat turn takes is not reported as resumed and st
   now += WORKFLOW_RESUME_HANDOFF_HOLD_MS;
   await explicit("ui_2");
   assert.equal(delivered[delivered.length - 1], "explicit_resume:wf_handoff");
+});
+
+test("a workflow resume is handed only to a turn the chat turn policy lets call resume_workflow", async () => {
+  let now = 1_700_300_000_000;
+  const storage = createInMemoryStorage();
+  const store = createSubagentRunStoreV2(async () => "/tmp/wf-resume-turn-test", {
+    storageFactory: () => storage,
+    now: () => now,
+  });
+  await store.initialize();
+  await store.upsertWorkflowRun(
+    makeWorkflow({ workflowId: "wf_turn", updatedAt: now - 60_000, finishedAt: now - 60_000 }),
+  );
+  const liveAuthority = async () => ({
+    allowed: true as const,
+    permittedCapabilities: { workspaceRead: true, workspaceWrite: false, shell: false, web: false, delegation: false },
+  });
+  const resumeCall = (workflowId: string) => ({ action: "resume_workflow", workflowId });
+  const refusal = (audience: ChatTurnAudience, args: Record<string, unknown>) =>
+    chatTurnArgsToolRefusal(audience)("subagent", args);
+
+  // The Desktop chat as the host sees it: the turn running in it, if any, and
+  // whether a new turn can start. A running turn takes the resume only when the
+  // production turn policy lets it call `resume_workflow` (`runsWorkflowResume`).
+  let running: ChatTurnAudience | undefined;
+  let turnStarts = true;
+  const startedTurns: ChatTurnAudience[] = [];
+  const queuedInto: string[] = [];
+  const host: WorkflowResumeTurnDeps = {
+    queueIntoResumingRun: async (_post, workflowId) => {
+      if (!running) return { kind: "no-run" };
+      if (refusal(running, resumeCall(workflowId)) !== undefined) return { kind: "busy", holder: "run-1" };
+      queuedInto.push(workflowId);
+      return { kind: "queued", messageId: "queued-1" };
+    },
+    startResumeTurn: async (_chatId, post, workflowId) => {
+      if (!turnStarts) return { kind: "unavailable", reason: "The chat has no model yet." };
+      assert.match(post?.text ?? "", new RegExp(`resume_workflow", workflowId: "${workflowId}"`, "u"));
+      startedTurns.push(chatTurnAudienceFor(workflowResumeGeneration(workflowId), {}));
+      return { kind: "started", streamId: "followup-1", messageId: "notice-1" };
+    },
+  };
+  const handoffs = new WorkflowResumeHandoffs({
+    upsertWorkflowRun: (record) => store.upsertWorkflowRun(record),
+    deliver: createWorkflowResumeTurnDelivery({
+      start: (post, workflowId) => startWorkflowResumeTurn(host, post, workflowId),
+    }),
+    now: () => now,
+  });
+  const reopen = (ownerId: string) =>
+    runStartupWorkflowAutoResume({
+      store,
+      autoResumeOnReopen: true,
+      ownerId,
+      env: {},
+      allowAutoResumeInTests: true,
+      now: () => now,
+      resolveLiveAuthority: liveAuthority,
+      executeResumedWorkflow: (prepared) => handoffs.handOff(prepared, "auto_resume"),
+    });
+  const busy = (error: unknown) =>
+    error instanceof WorkflowResumeError && error.code === WORKFLOW_RESUME_ERROR_CODES.WORKFLOW_RESUME_BUSY;
+
+  // Active turn that cannot resume: an unattended follow-up or a keep-going
+  // round refuses the call, so the resume fails and auto-resume stays armed.
+  for (const turn of [{ ...UNATTENDED_FOLLOW_UP_GENERATION }, { goalRound: true }]) {
+    running = chatTurnAudienceFor(turn, {});
+    assert.notEqual(refusal(running, resumeCall("wf_turn")), undefined);
+    const result = await reopen(`startup_busy_${startedTurns.length}`);
+    assert.deepEqual(result.resumedWorkflowIds, []);
+    assert.deepEqual(result.rejected.map((entry) => entry.code), [WORKFLOW_RESUME_ERROR_CODES.WORKFLOW_RESUME_BUSY]);
+    assert.equal((await store.getWorkflowRun("wf_turn"))?.autoResumeEligible, true);
+  }
+  assert.equal(startedTurns.length, 0);
+  assert.equal(queuedInto.length, 0);
+
+  // Idle chat that cannot take a turn: the same honest failure.
+  running = undefined;
+  turnStarts = false;
+  const missed = await reopen("startup_no_turn");
+  assert.deepEqual(missed.resumedWorkflowIds, []);
+  assert.equal((await store.getWorkflowRun("wf_turn"))?.autoResumeEligible, true);
+
+  // Idle chat: a resume turn starts, the resume counts, and auto-resume disarms.
+  turnStarts = true;
+  const idle = await reopen("startup_idle");
+  assert.deepEqual(idle.resumedWorkflowIds, ["wf_turn"]);
+  assert.equal((await store.getWorkflowRun("wf_turn"))?.autoResumeEligible, false);
+  assert.equal(startedTurns.length, 1);
+  // That turn is unattended, and the production policy lets it make exactly
+  // the one call it was started for.
+  const resumeTurn = startedTurns[0]!;
+  assert.equal(resumeTurn.unattended, true);
+  assert.equal(refusal(resumeTurn, resumeCall("wf_turn")), undefined);
+  assert.notEqual(refusal(resumeTurn, resumeCall("wf_other")), undefined);
+  assert.notEqual(refusal(resumeTurn, { ...resumeCall("wf_turn"), execution: "background" }), undefined);
+  assert.notEqual(refusal(resumeTurn, { action: "run_pipeline", pipeline: { lanes: [] } }), undefined);
+  assert.notEqual(refusal(resumeTurn, { tasks: [{ role: "scout", label: "Look", task: "Look" }] }), undefined);
+  assert.notEqual(refusal(resumeTurn, { action: "retry", runId: "run-1" }), undefined);
+  // A plain unattended follow-up still refuses every resume.
+  assert.notEqual(refusal(chatTurnAudienceFor({ ...UNATTENDED_FOLLOW_UP_GENERATION }, {}), resumeCall("wf_turn")), undefined);
+
+  // Active turn the person started: it can call resume_workflow, so the
+  // explicit Resume joins it and no new turn starts.
+  now += WORKFLOW_RESUME_HANDOFF_HOLD_MS;
+  running = chatTurnAudienceFor({}, {});
+  const explicit = async (ownerId: string) => {
+    const prepared = await prepareWorkflowResumeV2({
+      store,
+      workflowId: "wf_turn",
+      targetChatId: "chat_resume_1",
+      targetWorkspaceId: "ws_resume_1",
+      mode: "explicit_resume",
+      ownerId,
+      env: {},
+      now: () => now,
+      resolveLiveAuthority: liveAuthority,
+    });
+    try {
+      await handoffs.handOff(prepared, "explicit_resume");
+    } finally {
+      await prepared.releaseClaim();
+    }
+  };
+  await explicit("ui_attended");
+  assert.deepEqual(queuedInto, ["wf_turn"]);
+  assert.equal(startedTurns.length, 1);
+
+  // An explicit Resume while an unattended follow-up runs is refused, not queued.
+  now += WORKFLOW_RESUME_HANDOFF_HOLD_MS;
+  running = chatTurnAudienceFor({ ...UNATTENDED_FOLLOW_UP_GENERATION }, {});
+  await assert.rejects(explicit("ui_unattended"), busy);
+  assert.deepEqual(queuedInto, ["wf_turn"]);
+  assert.equal(startedTurns.length, 1);
 });
 
 test("executeWorkflowLanes skips launching cached steps in reusedSteps, emits onStageReused, and hands off replayed output to downstream stages", async () => {

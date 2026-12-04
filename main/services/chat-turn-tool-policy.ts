@@ -83,6 +83,13 @@ export interface ChatTurnAudience {
    * whatever its usage source: Aiden started it, not the person.
    */
   scheduledRun?: boolean;
+  /**
+   * Main started this turn to resume one workflow the person asked to resume
+   * (Resume, or auto-resume on reopen). Its `subagent` call with exactly
+   * `{ action: "resume_workflow", workflowId }` for that workflow passes the
+   * turn rules; every other launch stays refused like any unattended turn's.
+   */
+  workflowResumeGrant?: string;
 }
 
 /** What a generation's execution options say about who the turn serves. */
@@ -95,6 +102,7 @@ export interface ChatTurnAudienceOptions {
   goalRound?: boolean;
   leadChatTurn?: boolean;
   scheduledRun?: boolean;
+  workflowResumeGrant?: string;
 }
 
 /** What the turn's own parameters say about inline visuals. */
@@ -132,6 +140,7 @@ export function chatTurnAudienceFor(options: ChatTurnAudienceOptions, params: Ch
     ...(options.goalRound === true ? { goalRound: true } : {}),
     ...(options.leadChatTurn === true ? { leadChatTurn: true } : {}),
     ...(options.scheduledRun === true ? { scheduledRun: true } : {}),
+    ...(options.workflowResumeGrant !== undefined ? { workflowResumeGrant: options.workflowResumeGrant } : {}),
   };
 }
 
@@ -488,6 +497,20 @@ export const TURN_ARGS_REFUSAL_RULES: readonly TurnArgsRefusalRule[] = [
 ];
 
 /**
+ * The one call a workflow resume turn was started for: `resume_workflow` with
+ * exactly the granted workflow and no other fields.
+ */
+function resumesGrantedWorkflow(turn: ChatTurnAudience, name: string, args: Record<string, unknown>): boolean {
+  return (
+    turn.workflowResumeGrant !== undefined &&
+    name === SUBAGENT_TOOL_NAME &&
+    args.action === "resume_workflow" &&
+    args.workflowId === turn.workflowResumeGrant &&
+    Object.keys(args).length === 2
+  );
+}
+
+/**
  * A call this turn refuses because of its arguments, with the reason the
  * model reads, or undefined. Runs with the name-only refusals through
  * `firstTurnToolRefusal`.
@@ -498,6 +521,7 @@ export function chatTurnArgsToolRefusal(
 ): TurnToolRefusal {
   return (name, args) => {
     const values = typeof args === "object" && args !== null && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
+    if (resumesGrantedWorkflow(turn, name, values)) return undefined;
     for (const rule of rules) {
       if (rule.tool === name && rule.turns(turn) && rule.args(values)) return rule.reason;
     }

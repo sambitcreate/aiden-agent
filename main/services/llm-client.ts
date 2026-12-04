@@ -849,6 +849,12 @@ export interface GenerationExecutionOptions {
    * never change the chat's stored model.
    */
   keepChatModel?: boolean;
+  /**
+   * Main-owned: an unattended turn started to resume this one workflow
+   * (`workflowResumeGeneration`). It declares workflow resume, and its only
+   * permitted launch is `resume_workflow` for exactly this workflow.
+   */
+  workflowResumeGrant?: string;
 }
 
 interface BotGenerationAuthorityContext {
@@ -888,6 +894,8 @@ interface ActiveGeneration {
   inputHooks?: ChatRunInputHooks;
   /** Saved input this run's queue no longer takes becomes the chat's next turn. */
   owedTurn?: ChatRunInputGenerationRef["owedTurn"];
+  /** Whether this run declared workflow resume and may call it for `workflowId`. */
+  runsWorkflowResume?: (workflowId: string) => boolean;
   /** The lead chat that started this chat steered or queued a message into the run. */
   leadChatInput?: ChatRunInputGenerationRef["leadChatInput"];
   /** A notice quoting outside text was saved into the run. */
@@ -1990,11 +1998,13 @@ async function prepareGeneration(
     !chat.botId &&
     subagentRunStore.selection === "v2" &&
     subagentForkModeV2Enabled();
+  // A turn started to resume one workflow declares pipelines and resume so it
+  // can call `resume_workflow`; its turn rules still refuse every new launch.
   const subagentPipelinesAvailable =
     !botContext &&
     !chat.botId &&
     !assistantMode &&
-    options.unattended !== true &&
+    (options.unattended !== true || options.workflowResumeGrant !== undefined) &&
     options.usageSource === "chat" &&
     subagentRunStore.selection === "v2" &&
     subagentPipelinesEnabled();
@@ -4132,6 +4142,7 @@ async function prepareGeneration(
     deferred: () => (canvasToolsEntered ? heldCanvasTools : []),
     settleDesignSystemOffer: (delivered) => designNoteOffers.settle(delivered),
   };
+  const turnToolRefusal = firstTurnToolRefusal(turnToolRefusals);
   return {
     runtime: { ...runtime, model },
     agentsInstructions,
@@ -4191,7 +4202,11 @@ async function prepareGeneration(
     botMutatingToolNames,
     offerHooksTool,
     scheduleOriginChatId,
-    turnToolRefusal: firstTurnToolRefusal(turnToolRefusals),
+    turnToolRefusal,
+    runsWorkflowResume: (workflowId: string) =>
+      subagentWorkflowResumeAvailable &&
+      tools.some((tool) => tool.name === "subagent") &&
+      turnToolRefusal("subagent", { action: "resume_workflow", workflowId }) === undefined,
     leadRunTaint,
     /** Whether a lead whose run held outside content wrote in this started chat. */
     startedChatTrust: startedChatLink
@@ -4616,6 +4631,7 @@ export const llmClient = {
       approvalCeiling,
       scheduleOriginChatId,
       turnToolRefusal,
+      runsWorkflowResume,
       leadRunTaint,
       startedChatTrust,
     } = setup;
@@ -7419,6 +7435,7 @@ export const llmClient = {
       cancellationOrigin: initialization.cancellationOrigin,
       rendererDetached: initialization.rendererDetached,
       promptsUnattended: initialization.promptsUnattended,
+      runsWorkflowResume,
       computerUse,
       formFill,
       // The lead steered or queued a message here: if its run held outside
@@ -8263,6 +8280,33 @@ export const llmClient = {
     if (!target) return null;
     if ("busyWith" in target) return target;
     const { streamId } = target;
+    return runInputAdmission.admit({
+      streamId,
+      chatId,
+      mode: "queue",
+      text: input.text,
+      notice: input.notice,
+    });
+  },
+
+  /**
+   * Like `admitAgentNotice` for a workflow resume notice: queued only into a
+   * running turn that can call `resume_workflow` for `workflowId`. `busyWith`
+   * any run holding the chat that cannot (an unattended follow-up, a goal
+   * round, another feature's run). Null when nothing runs there.
+   */
+  async admitWorkflowResumeNotice(
+    chatId: string,
+    input: { text: string; notice: AgentNoticeV1; workflowId: string },
+  ): Promise<ChatRunInputAdmissionResult | { busyWith: string } | null> {
+    const target = agentNoticeRun(
+      [...active.entries()].map(([id, entry]) => [id, { chatId: entry.chatId, cancelRequested: entry.cancelRequested, chatTurn: entry.owedTurn !== undefined }] as const),
+      chatId,
+    );
+    if (!target) return null;
+    if ("busyWith" in target) return target;
+    const { streamId } = target;
+    if (active.get(streamId)?.runsWorkflowResume?.(input.workflowId) !== true) return { busyWith: streamId };
     return runInputAdmission.admit({
       streamId,
       chatId,
