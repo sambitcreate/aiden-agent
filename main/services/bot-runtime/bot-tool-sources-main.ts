@@ -1,3 +1,4 @@
+import { BOT_WORKSPACE_CHATS_TOOL_NAME } from "../../../renderer/shared/bot-workspace-chats.js";
 import { botMessageOffer } from "../bot-messages/messages-main.js";
 import { botFullComputerLabel } from "../../../renderer/shared/bot-capabilities.js";
 // Production candidate tools for durable Bot turns, built by the same legacy
@@ -35,6 +36,8 @@ import type { ComputerUseController } from "../computer-use/controller.js";
 import { COMPUTER_USE_TOOL_NAME } from "../computer-use/tool.js";
 import { chatStore } from "../chat-store.js";
 import { configStore } from "../config-store.js";
+import { planActionGate } from "../approval-gate/gate.js";
+import { effectiveApprovalMode } from "../../../renderer/shared/approval-mode.js";
 import { app, logger } from "../../platform.js";
 import { mcpPresetKeyBinding } from "../mcp-credential-cleanup-core.js";
 import { hasOAuthTokens } from "../mcp-oauth.js";
@@ -243,19 +246,27 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
   /**
    * The Bot's Computer Use controller: platform support, the global beta, an
    * existing grant (Always allow, or the Bot chat was allowed from a desktop
-   * turn) and a ready driver. The durable runtime cannot raise the
-   * once-per-chat access card, so an ungranted Bot never gets the tool. A
+   * turn) or the Never ask mode, and a ready driver. The durable runtime
+   * cannot raise the once-per-chat access card, so outside Never ask an
+   * ungranted Bot never gets the tool. A
    * controller lives across the Bot's turns until it is no longer allowed,
    * the Bot is deleted, or the app quits.
    */
   async function computerUseGranted(botId: string): Promise<boolean> {
     const chat = await chatStore.get(await deps.canonicalChatId(botId));
     const settings = await configStore.getSettings();
-    return (
-      computerUseSupported() &&
-      settings.computerUseEnabled === true &&
-      (settings.computerUseAlwaysAllow === true || chat?.computerUseAllowed === true)
-    );
+    if (!computerUseSupported() || settings.computerUseEnabled !== true) return false;
+    // The person's Mac: a grant covers it, or the mode does (Never ask).
+    return planActionGate(
+      { surface: "bot", access: "ask", mode: effectiveApprovalMode(settings, true) },
+      {
+        toolName: COMPUTER_USE_TOOL_NAME,
+        mac: true,
+        macClass: "computer-use",
+        consequential: true,
+        granted: settings.computerUseAlwaysAllow === true || chat?.computerUseAllowed === true,
+      },
+    ).outcome === "allow";
   }
 
   async function computerUseFor(botId: string, supportsImages: boolean): Promise<ComputerUseController | undefined> {
@@ -552,6 +563,9 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
       // Bots are read by `list` and when sending (candidate.ts).
       const messageBot = await botMessageOffer(botId);
       if (messageBot) tools.push(messageBot);
+      // Chats in the person's workspaces, led by this Bot's own conversation (docs/bots-start-chats.md).
+      const workspaceChats = await (await import("../bot-workspace-chats/tool-main.js")).botWorkspaceChatsOffer(botId, authority.chatId);
+      if (workspaceChats) tools.push(workspaceChats);
       const signInOnComputer = has("computer") && facts.hasComputer;
       // A step in the Bot's own browser or on its computer: Open brings that forward, and phones finish it on the Mac.
       tools.push(botHandoffCandidate(botId, botHandoffs, { targets: { browser: has("browser"), computer: signInOnComputer } }));
@@ -606,6 +620,9 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
         // A guest shell command: allowed, and not something the rules can read.
         case BOT_COMPUTER_SHELL_TOOL_NAME:
           return undefined;
+        // A start asks only where the Bot's list says Ask each time (docs/bots-start-chats.md).
+        case BOT_WORKSPACE_CHATS_TOOL_NAME:
+          return (await import("../bot-workspace-chats/tool-main.js")).botWorkspaceChatsApprovalFor(botId, call);
         default:
           // The browser gateway and tools: the live tab, page and targeted field.
           if (toolName === BOT_BROWSER_GATEWAY_TOOL || isBrowserToolName(toolName)) {

@@ -9,7 +9,7 @@ import type { IpcMainInvokeEvent } from "electron";
 import { getPillPreloadPath, getWindowUrl } from "./window-paths.js";
 import { isTrustedPillSender } from "./pill-window-security.js";
 import { shouldPositionDictationPill } from "./pill-window-platform.js";
-import { markAuxiliaryWindow } from "./auxiliary-windows.js";
+import { markAuxiliaryWindow, setAuxiliaryBackgroundThrottling } from "./auxiliary-windows.js";
 
 const PILL_WIDTH = 280;
 const PILL_HEIGHT = 56;
@@ -54,8 +54,8 @@ async function createPillWindow(): Promise<BrowserWindow> {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      // The pill records while unfocused/hidden; never throttle its renderer.
-      backgroundThrottling: false,
+      // Throttle while hidden/pre-warmed; disabled dynamically while shown for recording.
+      backgroundThrottling: true,
     },
   });
 
@@ -70,6 +70,9 @@ async function createPillWindow(): Promise<BrowserWindow> {
   window.setAlwaysOnTop(true, process.platform === "darwin" ? "status" : "normal");
 
   loadingWindow = window;
+  window.on("hide", () => {
+    setAuxiliaryBackgroundThrottling(window, true);
+  });
   window.on("closed", () => {
     if (pillWindow === window) pillWindow = null;
     if (loadingWindow === window) loadingWindow = null;
@@ -122,12 +125,16 @@ export async function preparePill(): Promise<boolean> {
 export async function showPill(): Promise<boolean> {
   const { window, created } = await ensurePill();
   positionPill(window);
+  setAuxiliaryBackgroundThrottling(window, false);
   window.showInactive();
   return created;
 }
 
 export function hidePill(): void {
-  if (pillWindow && !pillWindow.isDestroyed()) pillWindow.hide();
+  if (pillWindow && !pillWindow.isDestroyed()) {
+    pillWindow.hide();
+    setAuxiliaryBackgroundThrottling(pillWindow, true);
+  }
 }
 
 export function destroyPill(): void {
@@ -147,3 +154,6 @@ export function isCurrentPillEvent(event: IpcMainInvokeEvent): boolean {
     isMainFrame: frame === event.sender.mainFrame,
   });
 }
+
+import { registerLoadedSubsystem } from "../loaded-subsystems.js";
+registerLoadedSubsystem("pillWindow", { destroyPill });

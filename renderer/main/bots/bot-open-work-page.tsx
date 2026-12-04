@@ -229,11 +229,11 @@ export function BotOpenWorkPage({ bot, onClose }: { bot: BotDefinition; onClose(
   return <BotPageShell scrollId={"bot-open-work:" + bot.id} title="Open work" backLabel={bot.name} onBack={guard.requestLeave}><BotOpenWorkContent key={bot.id} bot={bot} onDirtyChange={setDirty} />{guard.dialog}</BotPageShell>;
 }
 
-/** Compact entry for the Advanced tab and the Bot’s Activity tab. */
+/** Compact entry for the Settings tab and the Bot’s Activity tab. */
 export function BotOpenWorkRow({ botId, onOpen, compact = false }: { botId: string; onOpen(): void; compact?: boolean }) {
   const view = useBotOpenWork(botId);
   const count = view.data?.items.filter((item) => item.state === "open" || item.state === "waiting").length;
-  return <Button variant="transparent" onClick={onOpen} className={compact ? "w-full justify-start" : "settings-field h-auto min-h-16 w-full justify-start gap-3 p-4 text-left"}>
+  return <Button variant="transparent" onClick={onOpen} className={compact ? "bot-panel-row w-full justify-start" : "bot-panel-row settings-field h-auto min-h-16 w-full justify-start gap-3 p-4 text-left"}>
     <ListTodo aria-hidden="true" className="size-4 shrink-0 text-secondary" /><span className="min-w-0 flex-1 text-strong">Open work</span>
     <span className="text-small text-secondary">{view.isError ? "Unavailable" : count === undefined ? "Loading…" : String(count)}</span><ChevronRight aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
   </Button>;

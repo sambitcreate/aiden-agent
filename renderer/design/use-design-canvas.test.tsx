@@ -3,10 +3,10 @@ import { emitBotTestNotification, installBotTestIpc, type BotTestIpcCall } from 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import { act, cleanup, render } from "@testing-library/react";
+import { deletePage, renamePage } from "../shared/design-canvas/pages";
 import {
-  activeDesignPage,
+  appRouteKey,
   emptyDesignCanvas,
-  withActiveViewport,
   type DesignCanvas,
   type DesignFrame,
 } from "../shared/design-canvas/schema";
@@ -16,15 +16,19 @@ import {
   DESIGN_CANVAS_SAVE_DELAY_MS,
   isDesignCanvasFlushComplete,
   reduceDesignCanvasSync,
+  resetClosedRefusedCanvasesForTests,
   selectDesignCanvasGuard,
   selectDesignCanvasView,
   useDesignCanvas,
 } from "./use-design-canvas";
+import { discardRefusedDesignCanvas, hasRefusedDesignCanvas } from "./design-refused-store";
+import { applyNodeChanges, gestureEdit } from "./canvas-adapter-core";
 
 type Controller = ReturnType<typeof useDesignCanvas>;
 type SaveReply =
-  | { ok: true; revision: number }
+  | { ok: true; revision: number; chatPages?: Record<string, string>; namedFor?: Record<string, string> }
   | { ok: false; reason: "conflict"; doc: DesignCanvas }
+  | { ok: false; reason: "moved"; workspaceId: string }
   | { ok: false; reason: "invalid"; issues: string[] };
 
 function note(id: string, x = 0): DesignFrame {
@@ -43,11 +47,12 @@ const ids = (doc: DesignCanvas | undefined) => doc?.frames.map((frame) => frame.
 
 let calls: BotTestIpcCall[];
 let stored: DesignCanvas;
-let saveReplies: Array<(doc: DesignCanvas, base: number) => SaveReply>;
+let saveReplies: Array<(doc: DesignCanvas, base: number) => SaveReply | Promise<SaveReply>>;
 let controller: Controller;
+let movedTo: string[];
 
-function Probe({ chatId }: { chatId: string }) {
-  controller = useDesignCanvas(chatId);
+function Probe({ chatId, workspaceId = "workspace-1" }: { chatId: string; workspaceId?: string }) {
+  controller = useDesignCanvas(workspaceId, chatId, { onMoved: (id) => movedTo.push(id) });
   return null;
 }
 
@@ -73,6 +78,7 @@ beforeEach(() => {
   mock.timers.enable({ apis: ["setTimeout"] });
   stored = canvas(4, note("a"));
   saveReplies = [];
+  movedTo = [];
   calls = installBotTestIpc({
     "designCanvas:get": () => structuredClone(stored),
     "designCanvas:save": (_chatId, doc, base) => {
@@ -86,6 +92,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetClosedRefusedCanvasesForTests();
   mock.timers.reset();
 });
 
@@ -103,9 +110,10 @@ test("the canvas loads, then two quick edits make one save from the loaded revis
   await tick(1);
 
   assert.equal(saves().length, 1);
-  const [chatId, doc, base] = saves()[0]!.args as [string, DesignCanvas, number];
+  const [chatId, doc, base, options] = saves()[0]!.args as [string, DesignCanvas, number, { workspaceId?: string }];
   assert.equal(chatId, "chat-1");
   assert.equal(base, 4);
+  assert.equal(options.workspaceId, "workspace-1", "the save names the workspace whose canvas this is");
   assert.deepEqual(ids(doc), ["a", "b"]);
   assert.equal(xOf(doc, "a"), 50);
   assert.equal(controller.status, "ready");
@@ -160,26 +168,33 @@ test("an update from elsewhere reloads an idle canvas but waits while an edit is
   assert.equal(gets().length, 1);
 
   stored = canvas(5, note("a"), note("remote"));
-  await act(async () => emitBotTestNotification("designCanvas:updated", { chatId: "chat-1", revision: 5 }));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: 5 }));
   await settle();
   assert.equal(gets().length, 2);
   assert.deepEqual(ids(controller.doc), ["a", "remote"]);
 
-  await act(async () => emitBotTestNotification("designCanvas:updated", { chatId: "other-chat", revision: 9 }));
-  await act(async () => emitBotTestNotification("designCanvas:updated", { chatId: "chat-1", revision: 5 }));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-2", chatId: "chat-1", revision: 9 }));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: 5 }));
   await settle();
-  assert.equal(gets().length, 2, "another chat's update and an already-held revision are ignored");
+  assert.equal(gets().length, 2, "another workspace's update and an already-held revision are ignored");
+
+  // Another chat of the same workspace changed the shared canvas.
+  stored = canvas(6, note("a"), note("remote"), note("from-b"));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-b", revision: 6 }));
+  await settle();
+  assert.equal(gets().length, 3);
+  assert.deepEqual(ids(controller.doc), ["a", "remote", "from-b"]);
 
   await act(async () => controller.change(moveTo("a", 70)));
-  stored = canvas(6, note("a"), note("remote"), note("later"));
-  await act(async () => emitBotTestNotification("designCanvas:updated", { chatId: "chat-1", revision: 6 }));
+  stored = canvas(7, note("a"), note("remote"), note("from-b"), note("later"));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: 7 }));
   await settle();
-  assert.equal(gets().length, 2, "a pending edit is not thrown away by a reload");
+  assert.equal(gets().length, 3, "a pending edit is not thrown away by a reload");
   assert.equal(xOf(controller.doc, "a"), 70);
 
   saveReplies.push(() => ({ ok: false, reason: "conflict", doc: structuredClone(stored) }));
   await tick(800);
-  assert.deepEqual(ids(controller.doc), ["a", "remote", "later"]);
+  assert.deepEqual(ids(controller.doc), ["a", "remote", "from-b", "later"]);
   assert.equal(xOf(controller.doc, "a"), 70);
 });
 
@@ -306,44 +321,24 @@ test("undo and redo step through recorded edits, and unrecorded edits fold into 
   assert.equal(xOf(saves()[0]!.args[1] as DesignCanvas, "a"), 30);
 });
 
-test("a save says which pages an undo took off, so the store does not remember them as the person's removals", async () => {
+test("3b: a save says which app routes an undo took off, ignoring static file frames", async () => {
   await mount();
-  const page: DesignFrame = { id: "p", kind: "file", title: "q.html", path: "design/q.html", x: 0, y: 400, w: 640, h: 436, designWidth: 1280, pageId: "page-1", createdBy: "aiden" };
-  const dropPage = (doc: DesignCanvas): DesignCanvas => ({ ...doc, frames: doc.frames.filter((frame) => frame.id !== "p") });
-  const undoneOf = (index: number) => (saves()[index]!.args[3] as { undone?: string[] } | undefined)?.undone;
-  await act(async () => controller.change((doc) => ({ ...doc, frames: [...doc.frames, page] })));
+  const app: DesignFrame = { id: "r", kind: "app", title: "/pricing", appRoot: ".", route: "/pricing", viewport: { width: 1280, height: 800 }, scale: 0.5, x: 0, y: 400, w: 640, h: 436, pageId: "page-1", createdBy: "aiden" };
+  const page: DesignFrame = { id: "p", kind: "file", title: "q.html", path: "design/q.html", x: 700, y: 400, w: 640, h: 436, designWidth: 1280, pageId: "page-1", createdBy: "aiden" };
+  const optionsOf = (index: number) => saves()[index]!.args[3] as { undone?: string[]; undoneRoutes?: string[] } | undefined;
+  await act(async () => controller.change((doc) => ({ ...doc, frames: [...doc.frames, page, app] })));
   await tick(800);
-  assert.equal(undoneOf(0), undefined);
+  assert.equal(optionsOf(0)?.undoneRoutes, undefined);
 
   await act(async () => controller.undo());
   await tick(800);
-  assert.deepEqual(undoneOf(1), ["design/q.html"], "the undo took the page off");
+  assert.equal(optionsOf(1)?.undone, undefined, "retired HTML undone option is not sent");
+  assert.deepEqual(optionsOf(1)?.undoneRoutes, [appRouteKey(".", "/pricing")], "the undo took the route off");
 
   await act(async () => controller.redo());
+  await act(async () => controller.change((doc) => ({ ...doc, frames: doc.frames.filter((frame) => frame.id !== "r") })));
   await tick(800);
-  // Within one save: an undo takes the page off, a redo puts it back, then the person deletes it.
-  await act(async () => controller.undo());
-  await act(async () => controller.redo());
-  await act(async () => controller.change(dropPage));
-  await tick(800);
-  assert.equal(saves().length, 4);
-  assert.deepEqual(ids(saves()[3]!.args[1] as DesignCanvas), ["a"]);
-  assert.equal(undoneOf(3), undefined, "deleting the page is the person's removal");
-
-  // An undo and redo within one save leave the page shown; another window then takes it off.
-  await act(async () => controller.change((doc) => ({ ...doc, frames: [...doc.frames, page] })));
-  await act(async () => controller.undo());
-  await act(async () => controller.redo());
-  await tick(800);
-  assert.equal(undoneOf(4), undefined);
-  stored = { ...stored, revision: stored.revision + 1, frames: stored.frames.filter((frame) => frame.id !== "p") };
-  await act(async () => emitBotTestNotification("designCanvas:updated", { chatId: "chat-1", revision: stored.revision }));
-  await settle();
-  assert.deepEqual(ids(controller.doc), ["a"]);
-  await act(async () => controller.change(moveTo("a", 50)));
-  await tick(800);
-  assert.equal(saves().length, 6);
-  assert.equal(undoneOf(5), undefined, "the other window's removal is not called an undo of this one");
+  assert.equal(optionsOf(2)?.undoneRoutes, undefined, "removing the frame by hand is the person's removal");
 });
 
 test("an undo waiting to save does not take back a frame another window added", async () => {
@@ -379,7 +374,7 @@ test("after taking in another window's canvas, undo still takes back this window
 /** Aiden saves `doc` in reply `turn` and an idle canvas hears about it. */
 async function aidenSaves(doc: DesignCanvas, turn: string) {
   stored = doc;
-  await act(async () => emitBotTestNotification("designCanvas:updated", { chatId: "chat-1", revision: doc.revision, aidenTurn: turn }));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: doc.revision, aidenTurn: turn }));
   await settle();
 }
 
@@ -406,16 +401,103 @@ test("all of one Aiden reply's canvas changes undo as one step, after which the 
   assert.deepEqual(ids(stored), ["a", "b", "c"]);
 });
 
+test("undoing a turn that used a page keeps the picker on the stored claim", async () => {
+  stored = { ...canvas(4, note("a")), pages: [{ id: "page-1", name: "Page 1" }, { id: "p2", name: "Pricing" }] };
+  await mount();
+  await act(async () => controller.change(moveTo("a", 10)));
+  await tick(800);
+  // Aiden's reply makes Pricing this chat's page and adds a note there.
+  await aidenSaves({ ...stored, revision: 6, chatPages: { "chat-1": "p2" }, frames: [note("a", 10), { ...note("b"), pageId: "p2" }] }, "reply-1");
+  assert.deepEqual(controller.doc?.chatPages, { "chat-1": "p2" });
+
+  // Undoing the reply sends the old claims; the store keeps its own and says so.
+  saveReplies.push((doc, base) => {
+    stored = { ...doc, revision: base + 1, chatPages: { "chat-1": "p2" } };
+    return { ok: true, revision: stored.revision, chatPages: { "chat-1": "p2" }, namedFor: {} };
+  });
+  await act(async () => controller.undo());
+  await tick(800);
+  assert.deepEqual(ids(controller.doc), ["a"]);
+  assert.deepEqual(controller.doc?.chatPages, { "chat-1": "p2" }, "the canvas shows the stored claim");
+
+  // The claim is in every kept step, so the next undo does not bring the stale one back.
+  await act(async () => controller.undo());
+  assert.equal(xOf(controller.doc, "a"), 0);
+  assert.deepEqual(controller.doc?.chatPages, { "chat-1": "p2" });
+  await tick(800);
+  assert.deepEqual(stored.chatPages, { "chat-1": "p2" });
+});
+
+/** A save reply that answers only once `release` is called, as a save still on its way. */
+function heldReply(answer: (doc: DesignCanvas, base: number) => SaveReply) {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  saveReplies.push(async (doc, base) => {
+    await gate;
+    return answer(doc, base);
+  });
+  return () => act(async () => release());
+}
+
+test("a save's stored claims do not undo a second undo made while that save was on its way", async () => {
+  stored = {
+    ...canvas(4, note("a")),
+    pages: [{ id: "page-1", name: "Page 1" }, { id: "p", name: "P" }, { id: "pa", name: "Pa" }],
+    chatPages: { "chat-1": "pa", "chat-b": "p" },
+  };
+  await mount();
+  // The person deletes P, chat-b's page; chat-b moves to Page 1.
+  await act(async () => controller.change((doc) => deletePage(doc, "p")));
+  await tick(800);
+  // This chat's reply makes Page 1 its page.
+  await aidenSaves({ ...stored, revision: 6, chatPages: { "chat-1": "page-1", "chat-b": "page-1" } }, "reply-1");
+
+  // Undoing the reply sends chat-1 back to Pa; the store keeps its claim on Page 1.
+  const release = heldReply((doc, base) => {
+    stored = { ...doc, revision: base + 1, chatPages: { "chat-1": "page-1", "chat-b": "page-1" } };
+    return { ok: true, revision: stored.revision, chatPages: { "chat-1": "page-1", "chat-b": "page-1" }, namedFor: {} };
+  });
+  await act(async () => controller.undo());
+  await tick(800);
+  // Before that save answers, the person undoes the delete: P is back with chat-b on it.
+  await act(async () => controller.undo());
+  assert.equal(controller.doc?.chatPages["chat-b"], "p");
+  await release();
+  await settle();
+  assert.deepEqual(controller.doc?.chatPages, { "chat-1": "page-1", "chat-b": "p" }, "only what the store changed is applied");
+  assert.ok(controller.doc?.pages.some((page) => page.id === "p"));
+});
+
+test("a page renamed while a save was on its way keeps the person's name and does not follow its chat again", async () => {
+  stored = {
+    ...canvas(4, note("a")),
+    pages: [{ id: "page-1", name: "Page 1" }, { id: "P", name: "Chat A", namedFor: "chat-a" }],
+    chatPages: { "chat-a": "page-1" },
+  };
+  await mount();
+  const release = heldReply((doc, base) => {
+    stored = { ...doc, revision: base + 1, chatPages: { "chat-a": "P" } };
+    return { ok: true, revision: stored.revision, chatPages: { "chat-a": "P" }, namedFor: { P: "chat-a" } };
+  });
+  await act(async () => controller.change(moveTo("a", 50)));
+  await tick(800);
+  await act(async () => controller.change((doc) => renamePage(doc, "P", "Bar")));
+  await release();
+  await settle();
+  assert.deepEqual(controller.doc?.pages[1], { id: "P", name: "Bar" });
+  assert.equal(controller.doc?.chatPages["chat-a"], "P");
+});
+
 test("a reply's change the canvas fetched before hearing whose it was still undoes with the rest of that reply", async () => {
   await mount();
   await act(async () => controller.change(moveTo("a", 10)));
   await tick(800);
   // Aiden has already saved revision 7 by the time the fetch for revision 6 reads the store.
   stored = canvas(7, note("a", 10), note("b", 400), note("c", 800));
-  await act(async () => emitBotTestNotification("designCanvas:updated", { chatId: "chat-1", revision: 6, aidenTurn: "reply-1" }));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: 6, aidenTurn: "reply-1" }));
   await settle();
   assert.deepEqual(ids(controller.doc), ["a", "b", "c"]);
-  await act(async () => emitBotTestNotification("designCanvas:updated", { chatId: "chat-1", revision: 7, aidenTurn: "reply-1" }));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: 7, aidenTurn: "reply-1" }));
   await settle();
 
   await act(async () => controller.undo());
@@ -431,31 +513,69 @@ test("a reply's change the canvas fetched before hearing whose it was still undo
   saveReplies.push(() => ({ ok: false, reason: "conflict", doc: canvas(8, note("a", 10), note("b", 400), note("c", 800), note("d", 1200)) }));
   await tick(800);
   assert.deepEqual(ids(controller.doc).sort(), ["a", "b", "c", "d"]);
-  await act(async () => emitBotTestNotification("designCanvas:updated", { chatId: "chat-1", revision: 8, aidenTurn: "reply-2" }));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: 8, aidenTurn: "reply-2" }));
   await settle();
   await act(async () => controller.undo());
   assert.deepEqual(ids(controller.doc).sort(), ["a", "b", "c"], "the second reply's frame undoes on its own");
 });
 
-test("a long pan while a reply's change waits for its announcement does not stop that change undoing with the reply", async () => {
+test("another chat's reply is never this chat's undo step, and this chat's redo survives it", async () => {
   await mount();
-  // Aiden has saved revisions 5 to 7 by the time the fetch for revision 5 reads the store.
-  stored = canvas(7, note("a"), note("b", 400), note("c", 800));
-  await act(async () => emitBotTestNotification("designCanvas:updated", { chatId: "chat-1", revision: 5, aidenTurn: "reply-1" }));
-  await settle();
-  assert.deepEqual(ids(controller.doc), ["a", "b", "c"]);
-  // Each pan ends in an unrecorded edit of the page's view; far more of them than edits otherwise kept to rebuild from.
-  for (let step = 1; step <= 120; step += 1) {
-    await act(async () => controller.change((doc) => withActiveViewport(doc, { x: -step * 10, y: 0, zoom: 1 }), { record: false }));
-  }
-  for (const revision of [6, 7]) {
-    await act(async () => emitBotTestNotification("designCanvas:updated", { chatId: "chat-1", revision, aidenTurn: "reply-1" }));
-  }
-  await settle();
-
+  await act(async () => controller.change(addNote("mine")));
+  await tick(800);
   await act(async () => controller.undo());
-  assert.deepEqual(ids(controller.doc), ["a"], "the reply's frames still undo as one step");
-  assert.deepEqual(activeDesignPage(controller.doc!).viewport, { x: -1200, y: 0, zoom: 1 }, "and the view stays where the person left it");
+  await tick(800);
+  assert.equal(controller.canRedo, true);
+  // Chat B's reply adds two frames to the shared canvas.
+  const base = stored.revision;
+  stored = canvas(base + 2, note("a"), note("b-1", 400), note("b-2", 800));
+  for (const revision of [base + 1, base + 2]) {
+    await act(async () =>
+      emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-b", revision, aidenTurn: "reply-b" }),
+    );
+  }
+  await settle();
+  assert.deepEqual(ids(controller.doc), ["a", "b-1", "b-2"]);
+  assert.equal(controller.canUndo, false, "chat B's frames are not an undo step here");
+  await act(async () => controller.redo());
+  assert.deepEqual(ids(controller.doc).sort(), ["a", "b-1", "b-2", "mine"], "this chat's redo still comes back, beside B's frames");
+  await act(async () => controller.undo());
+  assert.deepEqual(ids(controller.doc), ["a", "b-1", "b-2"], "and undo takes back only this chat's own frame");
+});
+
+test("a save answered moved drops its edits and names the workspace the chat is in now", async () => {
+  const designDirty = () => (document.documentElement.dataset.aidenDirtySources ?? "").split(" ").includes("design");
+  await mount();
+  saveReplies.push(() => ({ ok: false, reason: "moved", workspaceId: "workspace-2" }));
+  await act(async () => controller.change(addNote("b")));
+  assert.equal(designDirty(), true);
+  await tick(800);
+  assert.deepEqual(movedTo, ["workspace-2"]);
+  await tick(10_000);
+  assert.equal(saves().length, 1, "the edits are not tried again on the old workspace");
+  assert.notEqual(controller.status, "saving");
+  assert.equal(designDirty(), false, "quitting does not ask about edits that can no longer be saved");
+});
+
+test("a moved answer reaching a canvas that has already closed does nothing", async () => {
+  const view = await mount();
+  let answer!: (reply: SaveReply) => void;
+  calls = installBotTestIpc({
+    "designCanvas:get": () => structuredClone(stored),
+    "designCanvas:save": () => new Promise<SaveReply>((resolve) => (answer = resolve)),
+  });
+  await act(async () => controller.change(addNote("b")));
+  // Something waits for the edit to be saved, and the canvas unmounts before the answer.
+  let saved: boolean | undefined;
+  const flushed = controller.flush().then((result) => (saved = result));
+  await settle();
+  view.unmount();
+  await act(async () => answer({ ok: false, reason: "moved", workspaceId: "workspace-2" }));
+  await settle();
+  await flushed;
+  assert.equal(saved, false, "the store never got the edit");
+  assert.deepEqual(movedTo, []);
+  assert.equal(saves().length, 1);
 });
 
 test("undoing a reply leaves an edit the person made without a step of its own during it, such as a text frame growing", async () => {
@@ -500,8 +620,8 @@ test("a change no reply announced is carried into the history instead of becomin
   await tick(800);
   // Revision 6 came from another window, 7 from Aiden: together they are not one reply's.
   stored = canvas(7, note("a", 10), note("other", 400), note("aiden", 800));
-  await act(async () => emitBotTestNotification("designCanvas:updated", { chatId: "chat-1", revision: 6 }));
-  await act(async () => emitBotTestNotification("designCanvas:updated", { chatId: "chat-1", revision: 7, aidenTurn: "reply-1" }));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: 6 }));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: 7, aidenTurn: "reply-1" }));
   await settle();
   assert.deepEqual(ids(controller.doc), ["a", "other", "aiden"]);
 
@@ -522,7 +642,7 @@ test("a visual the person sent to the open canvas undoes as their own step, one 
   ] as const) {
     stored = canvas(revision, ...frames);
     await act(async () =>
-      emitBotTestNotification("designCanvas:updated", { chatId: "chat-1", revision, step: `send-to-canvas:${revision}` }),
+      emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision, step: `send-to-canvas:${revision}` }),
     );
     await settle();
   }
@@ -565,7 +685,7 @@ test("an update from elsewhere that lands while a save is in flight is fetched o
   saveReplies.push((doc, base) => {
     // Another window saves straight after this one, while this save is still on its way back.
     stored = canvas(base + 2, ...doc.frames, note("remote", 900));
-    emitBotTestNotification("designCanvas:updated", { chatId: "chat-1", revision: base + 2 });
+    emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: base + 2 });
     return { ok: true, revision: base + 1 };
   });
   await act(async () => controller.change(moveTo("a", 10)));
@@ -601,7 +721,7 @@ test("an update announced while the initial read is still in flight is refetched
 
   // Main's designPagesOnEntry saves revision 1 and broadcasts before the initial get resolves.
   stored = canvas(1, note("entry-page"));
-  await act(async () => emitBotTestNotification("designCanvas:updated", { chatId: "chat-1", revision: 1 }));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: 1 }));
   await act(async () => resolveInitialGet(canvas(0)));
   await settle();
 
@@ -734,13 +854,13 @@ test("a person's own edit ends unsettled late-announcement tracking, and a non-r
   await mount();
   // Revision 6 is fetched before its announcement arrives, so history is unsettled.
   stored = canvas(6, note("a"), note("b", 400));
-  await act(async () => emitBotTestNotification("designCanvas:updated", { chatId: "chat-1", revision: 5, aidenTurn: "reply-1" }));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: 5, aidenTurn: "reply-1" }));
   await settle();
   assert.deepEqual(ids(controller.doc), ["a", "b"]);
 
   // A recorded edit by the person ends unsettled history rebuild before revision 6 is announced.
   await act(async () => controller.change(moveTo("a", 25)));
-  await act(async () => emitBotTestNotification("designCanvas:updated", { chatId: "chat-1", revision: 6, aidenTurn: "reply-1" }));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: 6, aidenTurn: "reply-1" }));
   await settle();
 
   // Undo reverts only the person's move; the previously fetched frame stays carried rather than rebuilt.
@@ -1118,4 +1238,919 @@ test("disposing during a failing flush-origin save retries immediately instead o
   assert.equal(saves().length, 2, "close retry runs immediately upon flush failure without waiting for backoff");
   assert.deepEqual(ids(stored), ["a", "b"]);
   assert.equal(designDirty(), false, "guard clears once the immediate close attempt succeeds");
+});
+
+/** A loaded session with one recorded edit whose save is on its way. */
+function savingState() {
+  let state = createInitialDesignCanvasSyncState();
+  state = reduceDesignCanvasSync(state, { type: "load_succeeded", doc: canvas(4, note("a")) }).state;
+  state = reduceDesignCanvasSync(state, { type: "change", mutate: addNote("b"), recordHistory: true }).state;
+  state = reduceDesignCanvasSync(state, { type: "debounce_fired" }).state;
+  assert.equal(state.savePhase.kind, "saving");
+  return state;
+}
+const effectTypes = (transition: { effects: readonly { type: string }[] }) => transition.effects.map((effect) => effect.type);
+
+test("reducer: a save answered moved seals the open canvas, so nothing more is saved, fetched or undone there", () => {
+  let state = savingState();
+  // An announcement newer than the stored canvas is waiting for the save to land.
+  state = reduceDesignCanvasSync(state, { type: "announcement", revision: 9 }).state;
+  assert.equal(selectDesignCanvasView(state).canUndo, true);
+
+  const moved = reduceDesignCanvasSync(state, { type: "save_moved", workspaceId: "ws-2" });
+  state = moved.state;
+  assert.deepEqual(effectTypes(moved), ["unsubscribe", "finish", "moved"]);
+  assert.deepEqual(moved.effects[moved.effects.length - 1], { type: "moved", workspaceId: "ws-2" });
+  assert.deepEqual(selectDesignCanvasGuard(state), { dirty: false, saving: false });
+  const view = selectDesignCanvasView(state);
+  assert.equal(view.status, "ready");
+  assert.equal(view.canUndo, false, "the dropped edits cannot be undone into a canvas that is gone");
+  assert.equal(view.canRedo, false);
+  assert.equal(isDesignCanvasFlushComplete(state), false, "the edits never reached the store");
+
+  for (const event of [
+    { type: "change", mutate: addNote("c"), recordHistory: true },
+    { type: "undo" },
+    { type: "redo" },
+    { type: "announcement", revision: 12, aidenTurn: "reply-9" },
+    { type: "refetch_succeeded", doc: canvas(12, note("x")) },
+    { type: "debounce_fired" },
+    { type: "closed_retry_fired" },
+    { type: "flush_requested" },
+    { type: "save_succeeded", revision: 13 },
+    { type: "save_moved", workspaceId: "ws-3" },
+    { type: "dispose" },
+  ] as const) {
+    const after = reduceDesignCanvasSync(state, event);
+    assert.equal(after.state, state, `${event.type} after a move changes nothing`);
+    assert.deepEqual(after.effects, [], `${event.type} after a move does nothing`);
+  }
+});
+
+test("reducer: a moved answer drops newer edits, their debounce and any queued flush with the rest", () => {
+  for (const queued of ["none", "debounce_fired", "flush_requested"] as const) {
+    let state = savingState();
+    state = reduceDesignCanvasSync(state, { type: "change", mutate: addNote("c"), recordHistory: true }).state;
+    if (queued !== "none") state = reduceDesignCanvasSync(state, { type: queued }).state;
+    const timerWasArmed = state.timer !== null;
+    assert.equal(timerWasArmed, queued === "none");
+
+    const moved = reduceDesignCanvasSync(state, { type: "save_moved", workspaceId: "ws-2" });
+    assert.deepEqual(
+      effectTypes(moved),
+      [...(timerWasArmed ? ["cancel_timer"] : []), "unsubscribe", "finish", "moved"],
+      `queued: ${queued}`,
+    );
+    assert.equal(moved.state.unsent.length, 0);
+    assert.equal(moved.state.timer, null);
+    assert.deepEqual(selectDesignCanvasGuard(moved.state), { dirty: false, saving: false });
+    assert.equal(selectDesignCanvasView(moved.state).canUndo, false);
+    // Nothing the old session still holds can start another save.
+    assert.deepEqual(reduceDesignCanvasSync(moved.state, { type: "debounce_fired" }).effects, []);
+    assert.deepEqual(reduceDesignCanvasSync(moved.state, { type: "flush_requested" }).effects, []);
+  }
+});
+
+test("reducer: a moved answer after a failed save clears the error but still leaves the flush incomplete", () => {
+  let state = savingState();
+  state = reduceDesignCanvasSync(state, { type: "save_failed" }).state;
+  assert.equal(selectDesignCanvasView(state).status, "error");
+  const retry = reduceDesignCanvasSync(state, { type: "flush_requested" });
+  assert.deepEqual(effectTypes(retry), ["start_save"]);
+  const moved = reduceDesignCanvasSync(retry.state, { type: "save_moved", workspaceId: "ws-2" });
+  assert.deepEqual(moved.effects[moved.effects.length - 1], { type: "moved", workspaceId: "ws-2" });
+  assert.notEqual(selectDesignCanvasView(moved.state).status, "error", "no error about edits that are gone");
+  assert.deepEqual(selectDesignCanvasGuard(moved.state), { dirty: false, saving: false });
+  assert.equal(isDesignCanvasFlushComplete(moved.state), false);
+});
+
+test("reducer: a moved answer reaching a closing canvas ends it without opening another workspace", () => {
+  const closingCases = {
+    "the close save": (state: ReturnType<typeof savingState>) => reduceDesignCanvasSync(state, { type: "dispose" }).state,
+    "a closed retry": (state: ReturnType<typeof savingState>) => {
+      let next = reduceDesignCanvasSync(state, { type: "dispose" }).state;
+      // The close queued behind the save tries again at once; the second failure waits.
+      next = reduceDesignCanvasSync(next, { type: "save_failed" }).state;
+      assert.equal(next.savePhase.kind, "saving");
+      next = reduceDesignCanvasSync(next, { type: "save_failed" }).state;
+      assert.equal(next.timer?.kind, "closed_retry");
+      return reduceDesignCanvasSync(next, { type: "closed_retry_fired" }).state;
+    },
+    "a conflict replay": (state: ReturnType<typeof savingState>) => {
+      let next = reduceDesignCanvasSync(state, { type: "save_conflicted", doc: canvas(5, note("a"), note("z")) }).state;
+      assert.equal(next.savePhase.kind === "saving" && next.savePhase.save.replayed, true);
+      next = reduceDesignCanvasSync(next, { type: "dispose" }).state;
+      assert.equal(next.flushQueuedWhileSaving, true);
+      return next;
+    },
+  };
+  for (const [name, close] of Object.entries(closingCases)) {
+    const state = close(savingState());
+    assert.equal(state.lifecycle, "closing", name);
+    const moved = reduceDesignCanvasSync(state, { type: "save_moved", workspaceId: "ws-2" });
+    assert.deepEqual(effectTypes(moved), ["finish"], name);
+    assert.equal(moved.state.unsent.length, 0, name);
+    assert.deepEqual(selectDesignCanvasGuard(moved.state), { dirty: false, saving: false }, name);
+    assert.equal(isDesignCanvasFlushComplete(moved.state), false, `${name}: the dropped edits were never kept`);
+    assert.deepEqual(reduceDesignCanvasSync(moved.state, { type: "flush_requested" }).effects, [], name);
+    assert.deepEqual(reduceDesignCanvasSync(moved.state, { type: "dispose" }).effects, [], name);
+  }
+});
+
+test("reducer: a moved answer with no save on its way is ignored", () => {
+  let state = createInitialDesignCanvasSyncState();
+  state = reduceDesignCanvasSync(state, { type: "load_succeeded", doc: canvas(4, note("a")) }).state;
+  state = reduceDesignCanvasSync(state, { type: "change", mutate: addNote("b"), recordHistory: true }).state;
+  const stale = reduceDesignCanvasSync(state, { type: "save_moved", workspaceId: "ws-2" });
+  assert.equal(stale.state, state);
+  assert.deepEqual(stale.effects, []);
+});
+
+test("reducer: another chat's change between two of a reply's revisions keeps them out of one undo step", () => {
+  let state = createInitialDesignCanvasSyncState();
+  state = reduceDesignCanvasSync(state, { type: "load_succeeded", doc: canvas(4, note("a")) }).state;
+  state = reduceDesignCanvasSync(state, { type: "announcement", revision: 5, aidenTurn: "reply-1" }).state;
+  state = reduceDesignCanvasSync(state, {
+    type: "refetch_succeeded",
+    doc: canvas(7, note("a"), note("b", 400), note("other", 800), note("c", 1200)),
+  }).state;
+  assert.ok(state.unsettled !== null, "revisions 6 and 7 may still be reply-1's");
+  // Revision 6 came from another chat of the workspace: announced without a turn or step.
+  state = reduceDesignCanvasSync(state, { type: "announcement", revision: 6 }).state;
+  assert.equal(state.unsettled, null, "one other writer is enough to know it was not one reply");
+  state = reduceDesignCanvasSync(state, { type: "announcement", revision: 7, aidenTurn: "reply-1" }).state;
+  assert.equal(state.unsettled, null);
+  assert.equal(selectDesignCanvasView(state).canUndo, false, "revisions 5 to 7 are carried, not undoable");
+  assert.deepEqual(ids(state.local ?? undefined), ["a", "b", "other", "c"]);
+});
+
+test("saving now answered moved says the edits were not saved, while quitting still does not ask about them", async () => {
+  const designDirty = () => (document.documentElement.dataset.aidenDirtySources ?? "").split(" ").includes("design");
+  await mount();
+  saveReplies.push(() => ({ ok: false, reason: "moved", workspaceId: "workspace-2" }));
+  await act(async () => controller.change(addNote("b")));
+  let saved!: boolean;
+  await act(async () => {
+    saved = await controller.flush();
+  });
+  assert.equal(saved, false, "main's copy does not have the edit");
+  assert.deepEqual(movedTo, ["workspace-2"]);
+  assert.equal(designDirty(), false);
+  await tick(10_000);
+  assert.equal(saves().length, 1, "the edit is not tried again");
+});
+
+test("an undo or an update for the old workspace before the moved canvas unmounts saves and fetches nothing", async () => {
+  const designDirty = () => (document.documentElement.dataset.aidenDirtySources ?? "").split(" ").includes("design");
+  const view = await mount();
+  saveReplies.push(() => ({ ok: false, reason: "moved", workspaceId: "workspace-2" }));
+  await act(async () => controller.change(addNote("b")));
+  await tick(800);
+  assert.deepEqual(movedTo, ["workspace-2"]);
+  assert.equal(controller.canUndo, false);
+
+  await act(async () => controller.undo());
+  await act(async () => controller.change(addNote("c")));
+  await act(async () =>
+    emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-b", revision: 9 }),
+  );
+  await tick(800);
+  assert.equal(designDirty(), false);
+  view.unmount();
+  await settle();
+  assert.equal(saves().length, 1, "nothing more is saved to the workspace the chat left");
+  assert.equal(gets().length, 1, "the canvas of the workspace the chat is in now is not read into this one");
+});
+
+test("a new onMoved is heard without starting the canvas over", async () => {
+  const heard: string[] = [];
+  function MovedProbe({ label }: { label: string }) {
+    controller = useDesignCanvas("workspace-1", "chat-1", { onMoved: (id) => heard.push(`${label}:${id}`) });
+    return null;
+  }
+  const view = render(<MovedProbe label="first" />);
+  await settle();
+  view.rerender(<MovedProbe label="second" />);
+  await settle();
+  saveReplies.push(() => ({ ok: false, reason: "moved", workspaceId: "workspace-2" }));
+  await act(async () => controller.change(addNote("b")));
+  await tick(800);
+  assert.deepEqual(heard, ["second:workspace-2"]);
+  assert.equal(gets().length, 1, "the canvas was read once");
+});
+
+/** Revision 4 with a second page, Pricing (`p2`). */
+function twoPageCanvas(revision = 4): DesignCanvas {
+  return { ...canvas(revision, note("a")), pages: [{ id: "page-1", name: "Page 1" }, { id: "p2", name: "Pricing" }] };
+}
+function startSave(state: ReturnType<typeof createInitialDesignCanvasSyncState>) {
+  const started = reduceDesignCanvasSync(state, { type: "debounce_fired" });
+  const save = started.effects.find((effect) => effect.type === "start_save");
+  assert.ok(save, "the debounce starts a save");
+  return started.state;
+}
+const sentDoc = (transition: ReturnType<typeof reduceDesignCanvasSync>) => {
+  const save = transition.effects.find((effect) => effect.type === "start_save");
+  return save && save.type === "start_save" ? save.doc : undefined;
+};
+
+test("reducer: claims the store kept over a save show at once and stay in every undo and redo step", () => {
+  let state = createInitialDesignCanvasSyncState();
+  state = reduceDesignCanvasSync(state, { type: "load_succeeded", doc: twoPageCanvas() }).state;
+  state = reduceDesignCanvasSync(state, { type: "change", mutate: moveTo("a", 10), recordHistory: true }).state;
+  state = reduceDesignCanvasSync(startSave(state), { type: "save_succeeded", revision: 5 }).state;
+  // This chat's reply makes Pricing its page and adds a note there.
+  state = reduceDesignCanvasSync(state, { type: "announcement", revision: 6, aidenTurn: "reply-1" }).state;
+  const replied: DesignCanvas = {
+    ...twoPageCanvas(6),
+    pages: [{ id: "page-1", name: "Page 1" }, { id: "p2", name: "Pricing", namedFor: "chat-1" }],
+    chatPages: { "chat-1": "p2" },
+    frames: [note("a", 10), { ...note("b"), pageId: "p2" }],
+  };
+  state = reduceDesignCanvasSync(state, { type: "refetch_succeeded", doc: replied }).state;
+  // Undoing the reply sends the old claim and mark; the store keeps its own.
+  state = reduceDesignCanvasSync(state, { type: "undo" }).state;
+  assert.deepEqual(state.local?.chatPages, {});
+  const saved = reduceDesignCanvasSync(startSave(state), {
+    type: "save_succeeded",
+    revision: 7,
+    storedClaims: { chatPages: { "chat-1": "p2" }, namedFor: { p2: "chat-1" } },
+  });
+  state = saved.state;
+  assert.deepEqual(saved.effects, []);
+  for (const doc of [state.server, state.local]) {
+    assert.equal(doc?.revision, 7);
+    assert.deepEqual(doc?.chatPages, { "chat-1": "p2" });
+    assert.equal(doc?.pages[1]?.namedFor, "chat-1");
+    assert.deepEqual(ids(doc ?? undefined), ["a"]);
+  }
+
+  state = reduceDesignCanvasSync(state, { type: "undo" }).state;
+  assert.equal(xOf(state.local ?? undefined, "a"), 0, "the person's move undoes");
+  assert.deepEqual(state.local?.chatPages, { "chat-1": "p2" }, "and the stored claim stays");
+  assert.equal(state.local?.pages[1]?.namedFor, "chat-1");
+  state = reduceDesignCanvasSync(state, { type: "redo" }).state;
+  state = reduceDesignCanvasSync(state, { type: "redo" }).state;
+  assert.deepEqual(ids(state.local ?? undefined), ["a", "b"], "the reply comes back");
+  assert.deepEqual(state.local?.chatPages, { "chat-1": "p2" });
+  assert.equal(state.local?.pages[1]?.namedFor, "chat-1");
+});
+
+test("reducer: kept claims reach edits made during the save only where the store changed them, and go out in the next save", () => {
+  const loaded: DesignCanvas = {
+    ...twoPageCanvas(),
+    pages: [{ id: "page-1", name: "Page 1" }, { id: "p2", name: "Chat A", namedFor: "chat-a" }],
+    chatPages: { "chat-a": "page-1" },
+  };
+  const during = {
+    "a rename": (doc: DesignCanvas) => renamePage(doc, "p2", "Custom"),
+    "a delete": (doc: DesignCanvas) => deletePage(doc, "p2"),
+  };
+  for (const [name, edit] of Object.entries(during)) {
+    let state = createInitialDesignCanvasSyncState();
+    state = reduceDesignCanvasSync(state, { type: "load_succeeded", doc: loaded }).state;
+    state = reduceDesignCanvasSync(state, { type: "change", mutate: moveTo("a", 50), recordHistory: true }).state;
+    state = startSave(state);
+    state = reduceDesignCanvasSync(state, { type: "change", mutate: edit, recordHistory: true }).state;
+    state = reduceDesignCanvasSync(state, { type: "debounce_fired" }).state;
+    assert.equal(state.debounceElapsedWhileSaving, true);
+
+    // The store kept chat-a's own claim on its page.
+    const saved = reduceDesignCanvasSync(state, {
+      type: "save_succeeded",
+      revision: 5,
+      storedClaims: { chatPages: { "chat-a": "p2" }, namedFor: { p2: "chat-a" } },
+    });
+    const next = sentDoc(saved);
+    assert.ok(next, `${name}: the newer edit saves at once`);
+    assert.equal(xOf(next, "a"), 50);
+    if (name === "a rename") {
+      assert.deepEqual(next.pages[1], { id: "p2", name: "Custom" }, "the rename and the mark it dropped stay");
+      assert.deepEqual(next.chatPages, { "chat-a": "p2" }, "the store's claim is in it");
+    } else {
+      assert.deepEqual(next.pages.map((page) => page.id), ["page-1"], "the delete stays");
+      assert.deepEqual(next.chatPages, { "chat-a": "page-1" }, "a claim on the deleted page goes to the first page");
+    }
+    assert.deepEqual(saved.state.local, next);
+  }
+});
+
+test("reducer: claims kept over our own save do not hold a reply's late announcement open", () => {
+  let state = createInitialDesignCanvasSyncState();
+  state = reduceDesignCanvasSync(state, { type: "load_succeeded", doc: twoPageCanvas() }).state;
+  state = reduceDesignCanvasSync(state, { type: "announcement", revision: 5, aidenTurn: "reply-1" }).state;
+  // The fetch brings revision 6 before its announcement: still maybe reply-1's.
+  state = reduceDesignCanvasSync(state, {
+    type: "refetch_succeeded",
+    doc: { ...twoPageCanvas(6), frames: [note("a"), note("b", 400)] },
+  }).state;
+  assert.ok(state.unsettled !== null);
+  // A text frame grows (no step of its own) and saves; the store keeps this chat's claim.
+  state = reduceDesignCanvasSync(state, { type: "change", mutate: moveTo("a", 30), recordHistory: false }).state;
+  state = reduceDesignCanvasSync(startSave(state), {
+    type: "save_succeeded",
+    revision: 7,
+    storedClaims: { chatPages: { "chat-1": "p2" }, namedFor: {} },
+  }).state;
+
+  state = reduceDesignCanvasSync(state, { type: "announcement", revision: 6, aidenTurn: "reply-1" }).state;
+  assert.equal(state.unsettled, null, "every revision that could be the reply's is known now");
+  assert.equal(state.aidenRevisions.size, 0, "so nothing is kept to ask about");
+  assert.equal(selectDesignCanvasView(state).canUndo, true);
+  state = reduceDesignCanvasSync(state, { type: "undo" }).state;
+  assert.deepEqual(ids(state.local ?? undefined), ["a"], "the reply's frame undoes");
+  assert.equal(xOf(state.local ?? undefined, "a"), 30, "the frame's growth stays");
+  assert.deepEqual(state.local?.chatPages, { "chat-1": "p2" }, "and so does the stored claim");
+});
+
+test("reducer: a closing canvas carries the claims a save kept into its last save, then finishes", () => {
+  let state = createInitialDesignCanvasSyncState();
+  state = reduceDesignCanvasSync(state, { type: "load_succeeded", doc: twoPageCanvas() }).state;
+  state = reduceDesignCanvasSync(state, { type: "change", mutate: moveTo("a", 10), recordHistory: true }).state;
+  state = startSave(state);
+  state = reduceDesignCanvasSync(state, { type: "change", mutate: addNote("b"), recordHistory: true }).state;
+  state = reduceDesignCanvasSync(state, { type: "dispose" }).state;
+  assert.equal(state.lifecycle, "closing");
+
+  const first = reduceDesignCanvasSync(state, {
+    type: "save_succeeded",
+    revision: 5,
+    storedClaims: { chatPages: { "chat-1": "p2" }, namedFor: {} },
+  });
+  const last = sentDoc(first);
+  assert.ok(last, "the newer edit saves at once");
+  assert.deepEqual(ids(last), ["a", "b"]);
+  assert.deepEqual(last.chatPages, { "chat-1": "p2" });
+
+  const done = reduceDesignCanvasSync(first.state, { type: "save_succeeded", revision: 6 });
+  assert.equal(done.state.lifecycle, "disposed");
+  assert.deepEqual(effectTypes(done), ["finish"]);
+  assert.deepEqual(selectDesignCanvasGuard(done.state), { dirty: false, saving: false });
+});
+
+test("a save answer that names only the stored page marks still shows them, keeping the claims as sent", async () => {
+  stored = { ...twoPageCanvas(), chatPages: { "chat-1": "p2" } };
+  await mount();
+  saveReplies.push((doc, base) => {
+    stored = { ...doc, revision: base + 1, pages: [doc.pages[0]!, { ...doc.pages[1]!, namedFor: "chat-1" }] };
+    return { ok: true, revision: stored.revision, namedFor: { p2: "chat-1" } };
+  });
+  await act(async () => controller.change(moveTo("a", 20)));
+  await tick(800);
+  assert.equal(controller.doc?.pages[1]?.namedFor, "chat-1");
+  assert.deepEqual(controller.doc?.chatPages, { "chat-1": "p2" });
+});
+
+// ── 3c (S89): one undo step per edge drag ──
+
+test("an edge drag whose first change rounds to the same viewport is still one undo step", () => {
+  const app: DesignFrame = { id: "app", kind: "app", title: "Pricing", pageId: "page-1", x: 0, y: 0, w: 320, h: 236, createdBy: "person", appRoot: ".", route: "/pricing", viewport: { width: 1280, height: 800 }, scale: 0.25 };
+  const modes = new Map([["app", "right" as const]]);
+  const gesture = { current: false };
+  let state = reduceDesignCanvasSync(createInitialDesignCanvasSyncState(), { type: "load_succeeded", doc: canvas(3, note("before"), app) }).state;
+  const edit = (mutate: (doc: DesignCanvas) => DesignCanvas, record: boolean) => {
+    state = reduceDesignCanvasSync(state, { type: "change", mutate, recordHistory: record }).state;
+  };
+  const drag = (width: number, resizing: boolean) => {
+    const edits = [{ type: "dimensions" as const, id: "app", dimensions: { width, height: 236 }, resizing, setAttributes: true }];
+    const step = gestureEdit(gesture, edits, (doc) => applyNodeChanges(doc, edits, modes));
+    edit(step.mutate, step.record);
+  };
+  const widthNow = () => state.local!.frames.find((frame) => frame.id === "app")!.viewport!.width;
+  // An earlier step of the person's own, which the drag's undo must not take instead.
+  edit(moveTo("before", 500), true);
+  // 320.1 at scale 0.25 rounds back to 1280: a change that changes nothing.
+  drag(320.1, true);
+  drag(250, true);
+  drag(250, false);
+  assert.equal(widthNow(), 1000);
+  state = reduceDesignCanvasSync(state, { type: "undo" }).state;
+  assert.equal(widthNow(), 1280, "one undo puts the drag back");
+  assert.equal(state.local!.frames.find((frame) => frame.id === "before")!.x, 500, "and leaves the earlier step");
+  assert.equal(gesture.current, false, "the gesture ended");
+});
+
+// 5c (S330): the redo signal. Adopt's step, made in main, takes direction
+// frames off; ⌘Z brings them back and ⇧⌘Z takes them off again, and only the
+// save after that redo names their routes in `redoneRoutes`.
+const directionFrame = (id: string, route: string, x = 700): DesignFrame => ({
+  id,
+  kind: "app",
+  title: route,
+  appRoot: ".",
+  route,
+  viewport: { width: 1280, height: 800 },
+  scale: 0.5,
+  x,
+  y: 400,
+  w: 640,
+  h: 436,
+  pageId: "page-1",
+  createdBy: "aiden",
+});
+const V2 = appRouteKey(".", "/pricing-v2");
+type SaveOptions = { undone?: string[]; undoneRoutes?: string[]; redoneRoutes?: string[]; undoneCards?: string[] } | undefined;
+const saveOptionsOf = (index: number) => saves()[index]!.args[3] as SaveOptions;
+const withoutFrame = (id: string) => (doc: DesignCanvas): DesignCanvas => ({ ...doc, frames: doc.frames.filter((frame) => frame.id !== id) });
+
+/** Mounts on a canvas holding /pricing-v2, then main's person step `adopt:5` takes it off, as Adopt does. */
+async function mountAfterAdoptStep() {
+  stored = canvas(4, note("a"), directionFrame("v2", "/pricing-v2"));
+  const view = await mount();
+  stored = canvas(5, note("a"));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: 5, step: "adopt:5" }));
+  await settle();
+  assert.deepEqual(ids(controller.doc), ["a"], "the step took the direction off");
+  return view;
+}
+
+test("5c: undo of a step that took an app frame off, then redo, sends the route key in redoneRoutes once", async () => {
+  await mountAfterAdoptStep();
+  await act(async () => controller.undo());
+  await tick(800);
+  assert.deepEqual(ids(controller.doc), ["a", "v2"]);
+  assert.equal(saveOptionsOf(0)?.redoneRoutes, undefined, "an undo that brings a frame back names nothing");
+
+  await act(async () => controller.redo());
+  await tick(800);
+  assert.deepEqual(saveOptionsOf(1)?.redoneRoutes, [V2], "the redo took the route off");
+  assert.equal(saveOptionsOf(1)?.undoneRoutes, undefined);
+
+  await act(async () => controller.change(moveTo("a", 30)));
+  await tick(800);
+  assert.equal(saveOptionsOf(2)?.redoneRoutes, undefined, "a landed save forgets the keys it sent");
+});
+
+test("5c: removing that frame by hand after an undo sends no redoneRoutes", async () => {
+  await mountAfterAdoptStep();
+  await act(async () => controller.undo());
+  await act(async () => controller.change(withoutFrame("v2")));
+  await tick(800);
+  assert.equal(saveOptionsOf(0)?.redoneRoutes, undefined, "the person's own removal is not a redo");
+  assert.equal(saveOptionsOf(0)?.undoneRoutes, undefined);
+});
+
+test("5c: a redone key that is shown again before the next save is forgotten", async () => {
+  await mountAfterAdoptStep();
+  await act(async () => controller.undo());
+  await tick(800);
+  await act(async () => controller.redo());
+  await act(async () => controller.undo());
+  await tick(800);
+  assert.deepEqual(ids(controller.doc), ["a", "v2"]);
+  assert.equal(saveOptionsOf(1)?.redoneRoutes, undefined, "an undo showed the route again");
+
+  // Another window shows the route again (a frame of its own) while the redo waits to save.
+  await act(async () => controller.redo());
+  saveReplies.push(() => ({ ok: false, reason: "conflict", doc: canvas(stored.revision + 1, note("a"), directionFrame("theirs", "/pricing-v2", 2000)) }));
+  await tick(800);
+  assert.deepEqual(saveOptionsOf(2)?.redoneRoutes, [V2], "the first try names the redo");
+  assert.ok(ids(controller.doc).includes("theirs"));
+  assert.equal(saveOptionsOf(3)?.redoneRoutes, undefined, "the replay after the conflict shows the route, so it is no longer a redo's");
+});
+
+test("5c: a save that fails keeps redoneRoutes for the retry; one that lands forgets the keys it sent", async () => {
+  await mountAfterAdoptStep();
+  await act(async () => controller.undo());
+  await tick(800);
+  saveReplies.push(() => {
+    throw new Error("offline");
+  });
+  await act(async () => controller.redo());
+  await tick(800);
+  assert.equal(controller.status, "error");
+  assert.deepEqual(saveOptionsOf(1)?.redoneRoutes, [V2]);
+
+  await act(async () => controller.change(moveTo("a", 10)));
+  await tick(800);
+  assert.deepEqual(saveOptionsOf(2)?.redoneRoutes, [V2], "the retry still names the redo");
+  await act(async () => controller.change(moveTo("a", 20)));
+  await tick(800);
+  assert.equal(saveOptionsOf(3)?.redoneRoutes, undefined);
+});
+
+test("5c: a document change alone never adds to redoneRoutes, recorded or not", async () => {
+  stored = canvas(4, note("a"), directionFrame("v2", "/pricing-v2"), directionFrame("v3", "/pricing-v3", 1400));
+  await mount();
+  await act(async () => controller.change(withoutFrame("v2")));
+  await act(async () => controller.change(withoutFrame("v3"), { record: false }));
+  await tick(800);
+  assert.deepEqual(ids(controller.doc), ["a"]);
+  assert.equal(saveOptionsOf(0)?.redoneRoutes, undefined);
+});
+
+/** A reducer state where a redo has taken /pricing-v2 off and is not yet saved. */
+function redoneState() {
+  let state = createInitialDesignCanvasSyncState();
+  state = reduceDesignCanvasSync(state, { type: "load_succeeded", doc: canvas(4, note("a"), directionFrame("v2", "/pricing-v2")) }).state;
+  state = reduceDesignCanvasSync(state, { type: "change", mutate: withoutFrame("v2"), recordHistory: true }).state;
+  state = reduceDesignCanvasSync(state, { type: "undo" }).state;
+  state = reduceDesignCanvasSync(state, { type: "redo" }).state;
+  assert.deepEqual([...state.redonePages], [V2]);
+  return state;
+}
+
+test("5c reducer: a conflict, a move and a refetch prune redonePages the way they prune undoneRoutes", () => {
+  // Conflict: a stored canvas showing the route again forgets it; one that doesn't keeps it.
+  const saving = reduceDesignCanvasSync(redoneState(), { type: "debounce_fired" });
+  const started = saving.effects.find((effect) => effect.type === "start_save");
+  assert.ok(started && started.type === "start_save");
+  assert.deepEqual(started.redone, [V2], "the start_save effect carries the redo");
+  const shownAgain = reduceDesignCanvasSync(saving.state, { type: "save_conflicted", doc: canvas(5, note("a"), directionFrame("o", "/pricing-v2", 2000)) });
+  assert.deepEqual([...shownAgain.state.redonePages], []);
+  const notShown = reduceDesignCanvasSync(saving.state, { type: "save_conflicted", doc: canvas(5, note("a"), note("c", 900)) });
+  assert.deepEqual([...notShown.state.redonePages], [V2]);
+  const retry = notShown.effects.find((effect) => effect.type === "start_save");
+  assert.ok(retry && retry.type === "start_save");
+  assert.deepEqual(retry.redone, [V2], "the replay still names the redo");
+
+  // Moved: everything is dropped.
+  assert.deepEqual([...reduceDesignCanvasSync(saving.state, { type: "save_moved", workspaceId: "ws-2" }).state.redonePages], []);
+
+  // Refetch and load: a canvas showing the route forgets it.
+  const idle = { ...createInitialDesignCanvasSyncState(), redonePages: new Set([V2]) };
+  const loaded = reduceDesignCanvasSync(idle, { type: "load_succeeded", doc: canvas(4, directionFrame("v2", "/pricing-v2")) }).state;
+  assert.deepEqual([...loaded.redonePages], []);
+  const kept = reduceDesignCanvasSync(idle, { type: "load_succeeded", doc: canvas(4, note("a")) }).state;
+  assert.deepEqual([...kept.redonePages], [V2]);
+  const refetched = reduceDesignCanvasSync(kept, { type: "refetch_succeeded", doc: canvas(6, note("a"), directionFrame("back", "/pricing-v2")) }).state;
+  assert.deepEqual([...refetched.redonePages], []);
+  const refetchedOff = reduceDesignCanvasSync(kept, { type: "refetch_succeeded", doc: canvas(6, note("a"), note("z")) }).state;
+  assert.deepEqual([...refetchedOff.redonePages], [V2]);
+
+  // A landed save forgets only the keys it sent.
+  const landed = reduceDesignCanvasSync(notShown.state, { type: "save_succeeded", revision: 6 }).state;
+  assert.deepEqual([...landed.redonePages], []);
+});
+
+// 5c (S353): the person-step entry map behind the Adopt toast's Undo.
+test("5c: stepEntry is the entry person:adopt:5 pushed, and undoIfTop undoes it once", async () => {
+  await mountAfterAdoptStep();
+  const entry = controller.stepEntry("adopt:5");
+  assert.ok(entry, "the step's entry is known");
+  assert.equal(controller.historyTop, entry, "and it is the history's top");
+  assert.equal(controller.stepEntry("adopt:4"), null, "another step has none");
+
+  let answer = false;
+  await act(async () => {
+    answer = controller.undoIfTop(entry);
+  });
+  assert.equal(answer, true);
+  assert.deepEqual(ids(controller.doc), ["a", "v2"], "the step was undone");
+  await act(async () => {
+    answer = controller.undoIfTop(entry);
+  });
+  assert.equal(answer, false, "a second press finds the entry gone");
+  assert.deepEqual(ids(controller.doc), ["a", "v2"]);
+  assert.equal(controller.canRedo, true, "and changed nothing");
+  assert.equal(controller.stepEntry("adopt:5"), null);
+});
+
+test("5c: after a local edit undoIfTop answers false and changes nothing", async () => {
+  await mountAfterAdoptStep();
+  const entry = controller.stepEntry("adopt:5")!;
+  await act(async () => controller.change(moveTo("a", 40)));
+  assert.notEqual(controller.historyTop, entry);
+  let answer = true;
+  await act(async () => {
+    answer = controller.undoIfTop(entry);
+  });
+  assert.equal(answer, false);
+  assert.equal(xOf(controller.doc, "a"), 40, "the person's edit stays");
+  assert.deepEqual(ids(controller.doc), ["a"]);
+  assert.equal(controller.stepEntry("adopt:5"), entry, "the step's entry is still in the history, just not on top");
+});
+
+test("5c: an edit without a step of its own keeps the step's entry on top", async () => {
+  await mountAfterAdoptStep();
+  await act(async () => controller.change(moveTo("a", 40), { record: false }));
+  const entry = controller.stepEntry("adopt:5");
+  assert.ok(entry);
+  assert.equal(controller.historyTop, entry);
+  let answer = false;
+  await act(async () => {
+    answer = controller.undoIfTop(entry);
+  });
+  assert.equal(answer, true);
+  assert.deepEqual(ids(controller.doc), ["a", "v2"]);
+  assert.equal(xOf(controller.doc, "a"), 40, "the unrecorded edit is kept");
+});
+
+test("5c: after a refetch that carried the history over, undoIfTop answers false and changes nothing", async () => {
+  await mountAfterAdoptStep();
+  const entry = controller.stepEntry("adopt:5")!;
+  // Another chat's change is carried into every kept step: new objects.
+  stored = canvas(6, note("a"), note("b-1", 400));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-b", revision: 6, aidenTurn: "reply-b" }));
+  await settle();
+  assert.deepEqual(ids(controller.doc), ["a", "b-1"]);
+  assert.equal(controller.canUndo, true, "the step itself is still undoable with ⌘Z");
+  assert.notEqual(controller.historyTop, entry);
+  let answer = true;
+  await act(async () => {
+    answer = controller.undoIfTop(entry);
+  });
+  assert.equal(answer, false);
+  assert.deepEqual(ids(controller.doc), ["a", "b-1"]);
+  assert.equal(controller.stepEntry("adopt:5"), null);
+});
+
+test("5c: in a new session undoIfTop answers false for the old session's entry", async () => {
+  const view = await mountAfterAdoptStep();
+  const entry = controller.stepEntry("adopt:5")!;
+  // A → B → A on one mount: the canvas comes back with a fresh session and history.
+  view.rerender(<Probe chatId="chat-2" />);
+  await settle();
+  view.rerender(<Probe chatId="chat-1" />);
+  await settle();
+  assert.equal(controller.stepEntry("adopt:5"), null, "a fresh history holds no step");
+  let answer = true;
+  await act(async () => {
+    answer = controller.undoIfTop(entry);
+  });
+  assert.equal(answer, false);
+  assert.deepEqual(ids(controller.doc), ["a"]);
+});
+
+test("5c: a person step fetched before its announcement gets its entry when the announcement arrives", async () => {
+  stored = canvas(4, note("a"), directionFrame("v2", "/pricing-v2"), directionFrame("v3", "/pricing-v3", 1400));
+  await mount();
+  // Main's step made revisions 5 and 6; the fetch for 5's announcement already reads 6.
+  stored = canvas(6, note("a"));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: 5, step: "adopt:6" }));
+  await settle();
+  assert.deepEqual(ids(controller.doc), ["a"]);
+  assert.equal(controller.stepEntry("adopt:6"), null, "whose revision 6 was isn't known yet");
+
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: 6, step: "adopt:6" }));
+  await settle();
+  const entry = controller.stepEntry("adopt:6");
+  assert.ok(entry, "the rebuilt history names the step's entry");
+  assert.equal(controller.historyTop, entry);
+  let answer = false;
+  await act(async () => {
+    answer = controller.undoIfTop(entry);
+  });
+  assert.equal(answer, true);
+  assert.deepEqual(ids(controller.doc), ["a", "v2", "v3"], "both of the step's revisions undo together");
+});
+
+test("6a (M7, n-B): undoing a component card placement sends undoneCards; redoing removal clears it so removal records", async () => {
+  const { componentCardKey } = await import("../shared/design-canvas/component-frame");
+  const card: DesignFrame = {
+    id: "c1",
+    kind: "component",
+    title: "Primary",
+    x: 0,
+    y: 0,
+    w: 160,
+    h: 126,
+    appRoot: ".",
+    componentFile: "src/Button.canvas.tsx",
+    exportName: "Primary",
+    viewport: { width: 320, height: 180 },
+    scale: 0.5,
+    pageId: "page-1",
+    createdBy: "person",
+  };
+  stored = canvas(1);
+  await mount();
+  // Add card then undo -> save includes undoneCards
+  await act(async () => {
+    controller.change((doc) => ({ ...doc, frames: [...doc.frames, card] }));
+  });
+  await tick(800);
+  const afterAddCount = saves().length;
+  await act(async () => {
+    controller.undo();
+  });
+  await tick(800);
+  assert.equal(saves().length, afterAddCount + 1);
+  assert.deepEqual(saveOptionsOf(saves().length - 1)?.undoneCards, [componentCardKey(".", "src/Button.canvas.tsx", "Primary")]);
+
+  // Redo adds it back, then person deletes it -> save has NO undoneCards so store records removal
+  await act(async () => {
+    controller.redo();
+  });
+  await tick(800);
+  await act(async () => {
+    controller.change((doc) => ({ ...doc, frames: [] }));
+  });
+  await tick(800);
+  assert.equal(saveOptionsOf(saves().length - 1)?.undoneCards, undefined);
+});
+
+test("reducer: save_refused keeps close guard dirty without retrying, blocks background refetch clobber, and clears on undo + save", () => {
+  const initial = canvas(1, note("a"));
+  let state = createInitialDesignCanvasSyncState();
+  state = reduceDesignCanvasSync(state, { type: "load_succeeded", doc: initial }).state;
+  state = reduceDesignCanvasSync(state, { type: "change", mutate: addNote("too-big"), recordHistory: true }).state;
+  state = reduceDesignCanvasSync(state, { type: "debounce_fired" }).state;
+  assert.equal(state.savePhase.kind, "saving");
+
+  const refused = reduceDesignCanvasSync(state, { type: "save_refused" });
+  state = refused.state;
+  assert.deepEqual(refused.effects, [], "refusal does not loop retries");
+  assert.equal(state.unsent.length, 0, "refused batch is not re-queued");
+  assert.equal(state.failed, true);
+  assert.equal(selectDesignCanvasView(state).status, "error");
+  assert.equal(selectDesignCanvasView(state).saveError, "refused");
+  assert.deepEqual(selectDesignCanvasGuard(state), { dirty: true, saving: false });
+  assert.equal(isDesignCanvasFlushComplete(state), false);
+
+  // Remote update while failed does not trigger a refetch or clobber unpersisted local edits.
+  const remoteUpdated = reduceDesignCanvasSync(state, { type: "announcement", revision: 2 });
+  state = remoteUpdated.state;
+  assert.deepEqual(remoteUpdated.effects, []);
+  const staleRefetch = reduceDesignCanvasSync(state, { type: "refetch_succeeded", doc: canvas(2, note("a"), note("other")) });
+  state = staleRefetch.state;
+  assert.deepEqual(ids(state.local!), ["a", "too-big"], "local unpersisted canvas is preserved");
+
+  // Undoing the oversized edit and saving recovers cleanly and clears the dirty guard.
+  state = reduceDesignCanvasSync(state, { type: "undo" }).state;
+  state = reduceDesignCanvasSync(state, { type: "debounce_fired" }).state;
+  state = reduceDesignCanvasSync(state, { type: "save_succeeded", revision: 2 }).state;
+  assert.equal(state.failed, false);
+  assert.equal(selectDesignCanvasView(state).status, "ready");
+  assert.equal(selectDesignCanvasView(state).saveError, null);
+  assert.deepEqual(selectDesignCanvasGuard(state), { dirty: false, saving: false });
+});
+
+test("reducer: discard_local recovers from save_refused when canUndo is false and triggers refetch for announced revisions", () => {
+  const initial = canvas(1, note("a"));
+  let state = createInitialDesignCanvasSyncState();
+  state = reduceDesignCanvasSync(state, { type: "load_succeeded", doc: initial }).state;
+  state = reduceDesignCanvasSync(state, { type: "change", mutate: addNote("unrecorded-too-big"), recordHistory: false }).state;
+  state = reduceDesignCanvasSync(state, { type: "debounce_fired" }).state;
+  state = reduceDesignCanvasSync(state, { type: "save_refused" }).state;
+  assert.equal(selectDesignCanvasView(state).canUndo, false);
+  assert.equal(selectDesignCanvasView(state).saveError, "refused");
+  state = reduceDesignCanvasSync(state, { type: "announcement", revision: 3 }).state;
+
+  const discarded = reduceDesignCanvasSync(state, { type: "discard_local" });
+  state = discarded.state;
+  assert.deepEqual(discarded.effects, [{ type: "refetch" }]);
+  assert.deepEqual(ids(state.local!), ["a"]);
+  assert.equal(state.failed, false);
+  assert.equal(selectDesignCanvasView(state).status, "ready");
+  assert.equal(selectDesignCanvasView(state).saveError, null);
+  assert.deepEqual(selectDesignCanvasGuard(state), { dirty: false, saving: false });
+});
+
+test("reducer: save_refused during closing and dispose after save_refused keep the close guard dirty", () => {
+  const initial = canvas(1, note("a"));
+  // Case 1: save_refused arrives while closing (in-flight close save refused).
+  let s1 = createInitialDesignCanvasSyncState();
+  s1 = reduceDesignCanvasSync(s1, { type: "load_succeeded", doc: initial }).state;
+  s1 = reduceDesignCanvasSync(s1, { type: "change", mutate: addNote("huge"), recordHistory: true }).state;
+  s1 = reduceDesignCanvasSync(s1, { type: "dispose" }).state;
+  assert.equal(s1.lifecycle, "closing");
+  assert.equal(s1.savePhase.kind, "saving");
+  const refusedWhileClosing = reduceDesignCanvasSync(s1, { type: "save_refused" });
+  assert.equal(refusedWhileClosing.state.lifecycle, "closing");
+  assert.deepEqual(refusedWhileClosing.effects, []);
+  assert.deepEqual(selectDesignCanvasGuard(refusedWhileClosing.state), { dirty: true, saving: false });
+
+  // Case 2: dispose arrives after save_refused already settled while open.
+  let s2 = createInitialDesignCanvasSyncState();
+  s2 = reduceDesignCanvasSync(s2, { type: "load_succeeded", doc: initial }).state;
+  s2 = reduceDesignCanvasSync(s2, { type: "change", mutate: addNote("huge"), recordHistory: true }).state;
+  s2 = reduceDesignCanvasSync(s2, { type: "debounce_fired" }).state;
+  s2 = reduceDesignCanvasSync(s2, { type: "save_refused" }).state;
+  const disposedAfterRefusal = reduceDesignCanvasSync(s2, { type: "dispose" });
+  assert.equal(disposedAfterRefusal.state.lifecycle, "closing");
+  assert.deepEqual(disposedAfterRefusal.effects, [{ type: "unsubscribe" }]);
+  assert.deepEqual(selectDesignCanvasGuard(disposedAfterRefusal.state), { dirty: true, saving: false });
+});
+
+test("unmounting a refused canvas keeps the close guard dirty, remounting restores recovery state, and discarding clears the guard", async () => {
+  const dataset = document.documentElement.dataset;
+  const designDirty = () => (dataset.aidenDirtySources ?? "").split(" ").includes("design");
+  saveReplies.push(() => ({ ok: false, reason: "invalid", issues: ["too big"] }));
+  const first = await mount();
+  await act(async () => controller.change(addNote("oversized")));
+  await tick(DESIGN_CANVAS_SAVE_DELAY_MS);
+  assert.equal(controller.status, "error");
+  assert.equal(controller.saveError, "refused");
+  assert.equal(designDirty(), true);
+
+  // Switching away unmounts the canvas while keeping the close guard dirty.
+  first.unmount();
+  await settle();
+  assert.equal(designDirty(), true, "unmounted refused canvas remains guarded");
+
+  // Reopening the same canvas restores the refused edits, undo history, and recovery state.
+  const second = await mount();
+  assert.equal(controller.status, "error");
+  assert.equal(controller.saveError, "refused");
+  assert.equal(controller.canUndo, true);
+  assert.deepEqual(ids(controller.doc), ["a", "oversized"]);
+  assert.equal(designDirty(), true);
+
+  // Discarding restores the stored document and clears the close guard with no orphaned entry.
+  await act(async () => controller.discard());
+  await settle();
+  assert.equal(controller.status, "ready");
+  assert.equal(controller.saveError, null);
+  assert.deepEqual(ids(controller.doc), ["a"]);
+  assert.equal(designDirty(), false, "no orphaned close guard lingers after recovery");
+  assert.equal(dataset.aidenDirty, "0");
+  assert.equal(
+    calls.some((call) => call.channel === "designCanvas:clearRefused" && call.args[0] === "workspace-1"),
+    true,
+    "discard notifies main to release the workspace refusal lock",
+  );
+  second.unmount();
+});
+
+test("refused canvas is workspace-scoped across chats, and explicit workspace discard clears data and close guard", async () => {
+  const dataset = document.documentElement.dataset;
+  const designDirty = () => (dataset.aidenDirtySources ?? "").split(" ").includes("design");
+  saveReplies.push(() => ({ ok: false, reason: "invalid", issues: ["too large"] }));
+
+  // Chat 1 hits save_refused and unmounts (e.g. deleted or switched away).
+  const first = await mount("chat-1");
+  await act(async () => controller.change(addNote("oversized")));
+  await tick(DESIGN_CANVAS_SAVE_DELAY_MS);
+  assert.equal(controller.saveError, "refused");
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), true);
+  assert.equal(designDirty(), true);
+
+  first.unmount();
+  await settle();
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), true);
+  assert.equal(designDirty(), true);
+
+  // Another chat in the same workspace adopts the refused edits and keeps recovery reachable.
+  const second = await mount("chat-2");
+  assert.equal(controller.saveError, "refused");
+  assert.equal(controller.canUndo, true);
+  assert.deepEqual(ids(controller.doc), ["a", "oversized"]);
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), true);
+  assert.equal(designDirty(), true);
+
+  // Explicit workspace discard while closed (e.g. removing the workspace or deleting a hidden No-workspace chat)
+  // drops the stashed refused document and clears the close guard.
+  second.unmount();
+  await settle();
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), true);
+  assert.equal(designDirty(), true);
+
+  discardRefusedDesignCanvas("workspace-1");
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), false);
+  assert.equal(designDirty(), false);
+  assert.equal(dataset.aidenDirty, "0");
+
+  // Reopening after explicit discard loads fresh from the server instead of restoring discarded edits.
+  const third = await mount("chat-3");
+  assert.equal(controller.status, "ready");
+  assert.equal(controller.saveError, null);
+  assert.deepEqual(ids(controller.doc), ["a"]);
+  assert.equal(designDirty(), false);
+
+  // Explicit workspace discard while still mounted also clears data & guard without re-stashing on unmount.
+  saveReplies.push(() => ({ ok: false, reason: "invalid", issues: ["too large"] }));
+  await act(async () => controller.change(addNote("oversized-2")));
+  await tick(DESIGN_CANVAS_SAVE_DELAY_MS);
+  assert.equal(controller.saveError, "refused");
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), true);
+  assert.equal(designDirty(), true);
+
+  discardRefusedDesignCanvas("workspace-1");
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), false);
+  assert.equal(designDirty(), false);
+  third.unmount();
+  await settle();
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), false);
+  assert.equal(designDirty(), false);
+});
+
+test("replacing window.aidenAPI.ipc releases stale closed refused sessions instead of leaking across bridge resets", async () => {
+  const dataset = document.documentElement.dataset;
+  const designDirty = () => (dataset.aidenDirtySources ?? "").split(" ").includes("design");
+  saveReplies.push(() => ({ ok: false, reason: "invalid", issues: ["too large"] }));
+
+  const first = await mount("chat-1");
+  await act(async () => controller.change(addNote("oversized")));
+  await tick(DESIGN_CANVAS_SAVE_DELAY_MS);
+  assert.equal(controller.saveError, "refused");
+  first.unmount();
+  await settle();
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), true);
+  assert.equal(designDirty(), true);
+
+  // Reinstall a fresh IPC bridge (as a subsequent test does) without calling resetClosedRefusedCanvasesForTests().
+  const freshDoc = canvas(1, note("fresh"));
+  installBotTestIpc({
+    "designCanvas:get": () => freshDoc,
+    "designCanvas:save": () => ({ ok: true, revision: 2 }),
+  });
+
+  const next = await mount("chat-1");
+  assert.equal(controller.status, "ready");
+  assert.equal(controller.saveError, null);
+  assert.deepEqual(ids(controller.doc), ["fresh"]);
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), false);
+  assert.equal(designDirty(), false);
+  next.unmount();
 });

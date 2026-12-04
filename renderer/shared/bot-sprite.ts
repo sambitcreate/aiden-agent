@@ -1,4 +1,4 @@
-// Hi-bit pixel sprites, the one Bot avatar look (plan: docs/plans/hibit-sprite-avatars-plan.md).
+// Hi-bit pixel sprites, the one Bot avatar look.
 // Pure data and geometry shared by every desktop surface that draws a Bot's fallback face: the
 // eight curated bodies, the twelve tone sets, the 16×16 expansion, the face and prop geometry,
 // and the avatar states with their mapping from a Bot's live activity. iOS and Android implement

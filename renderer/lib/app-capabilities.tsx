@@ -24,6 +24,8 @@ export interface AppCapabilities {
   dictationHoldToTalk: boolean;
   dictationHoldSetup: boolean;
   dictationHoldTrigger: string | null;
+  /** Dictation pastes with a Linux keystroke tool (xdotool, wtype, dotool, ydotool). */
+  linuxPaste: boolean;
   nativeShare: boolean;
   /** Connectors served by a separate Mac app, such as iMCP. */
   macAppConnectors: boolean;
@@ -33,6 +35,8 @@ export interface AppCapabilities {
   createImages: boolean;
   /** Design mode: a chat column beside a design canvas (on unless `AIDEN_DESIGN_MODE=0`). */
   designMode: boolean;
+  /** Design mode v2's DESIGN.md and live apps (on with design mode unless `AIDEN_DESIGN_LIVE=0`). */
+  designLive: boolean;
 }
 
 export const DISABLED_APP_CAPABILITIES: AppCapabilities = Object.freeze({
@@ -52,6 +56,7 @@ export const DISABLED_APP_CAPABILITIES: AppCapabilities = Object.freeze({
   dictationHoldToTalk: false,
   dictationHoldSetup: false,
   dictationHoldTrigger: null,
+  linuxPaste: false,
   nativeShare: false,
   macAppConnectors: false,
   appleFoundationModels: false,
@@ -59,6 +64,7 @@ export const DISABLED_APP_CAPABILITIES: AppCapabilities = Object.freeze({
   devices: false,
   createImages: false,
   designMode: false,
+  designLive: false,
 });
 
 export function parseAppCapabilities(value: unknown): AppCapabilities {
@@ -84,6 +90,7 @@ export function parseAppCapabilities(value: unknown): AppCapabilities {
     dictationHoldToTalk: record.dictationHoldToTalk === true,
     dictationHoldSetup: record.dictationHoldSetup === true,
     dictationHoldTrigger: typeof record.dictationHoldTrigger === "string" ? record.dictationHoldTrigger.slice(0, 128) : null,
+    linuxPaste: record.linuxPaste === true,
     nativeShare: record.nativeShare === true,
     macAppConnectors: record.macAppConnectors === true,
     appleFoundationModels: record.appleFoundationModels === true,
@@ -91,6 +98,7 @@ export function parseAppCapabilities(value: unknown): AppCapabilities {
     devices: record.devices === true,
     createImages: record.createImages === true,
     designMode: record.designMode === true,
+    designLive: record.designLive === true,
   };
 }
 

@@ -49,6 +49,7 @@ const COMMAND_SECTION: Partial<Record<CommandId, SheetSectionTitle>> = {
   "workspace.openPreferredEditor": "General",
   "chat.previous": "Moving around",
   "chat.next": "Moving around",
+  "designCanvas.find": "Design canvas",
 };
 
 const sectionOf = (id: CommandId, category: CommandCategory) =>

@@ -76,6 +76,29 @@ final class AidenComposerSurfaceTests: XCTestCase {
         XCTAssertEqual(voice.discards, 1)
     }
 
+    func testAHoldWhoseButtonGoesAwayEndsKeepingTheWords() async throws {
+        let voice = AidenComposerFakeVoice()
+        let session = AidenComposerSession(text: "Please ", voice: voice)
+        let swap = AidenComposerSwap()
+        let window = try show(AidenComposerSwapHost(session: session, swap: swap))
+        defer { close(window) }
+        XCTAssertTrue(runMainLoop(until: { swap.appearances == 1 }))
+        await session.beginHoldToTalk()
+        voice.speak("Please ship it")
+
+        swap.showsComposer = false
+        XCTAssertTrue(runMainLoop(until: { swap.disappearances == 1 }))
+        // The release runs as a task on the main actor, which this test holds
+        // while it spins the run loop, so wait for it by suspending instead.
+        let deadline = ContinuousClock.now + .seconds(3)
+        while session.isRecording, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(session.isRecording, "The finger's release can't arrive, so the hold never ended")
+
+        XCTAssertFalse(session.isHoldingToTalk)
+        XCTAssertEqual(session.text, "Please ship it")
+        XCTAssertEqual(voice.discards, 0, "Ending an abandoned hold keeps what was said")
+    }
+
     func testAttachmentPrepKeepsRunningThroughAQuestionCard() throws {
         let owner = AidenComposerFakeAttachments()
         owner.isPreparingAttachments = true
@@ -119,6 +142,10 @@ final class AidenComposerSurfaceTests: XCTestCase {
 
         owner.isPreparingAttachments = false
         owner.pendingAttachments = [Self.attachment]
+        XCTAssertTrue(session.holdsAttachments)
+
+        owner.pendingAttachments = []
+        owner.stagingAttachments = [AidenStagingAttachment(kind: .image, displayName: "Photo.jpg", phase: .preparing)]
         XCTAssertTrue(session.holdsAttachments)
     }
 
@@ -786,6 +813,7 @@ final class AidenComposerFakeDraft: AidenComposerDraftOwner {
 @Observable
 final class AidenComposerFakeAttachments: AidenComposerAttachmentOwner {
     var pendingAttachments: [AidenAttachmentReference] = []
+    var stagingAttachments: [AidenStagingAttachment] = []
     var isPreparingAttachments = false
     private(set) var cancellations = 0
 

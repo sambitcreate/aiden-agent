@@ -27,7 +27,7 @@ import { githubApi } from "../github/github-runtime-main.js";
 import { hostPlatformCapabilities } from "../host-platform-capabilities.js";
 import { hostRunRegistry } from "../host-runs-main.js";
 import type { HostRunSummary } from "../host-run-registry.js";
-import { llmClient } from "../llm-client.js";
+import { lazyLlmLifecycleClient } from "../llm-turn-gates-main.js";
 import {
   BACKGROUND_JOB_MARKER,
   BackgroundJobLimitError,
@@ -36,6 +36,7 @@ import {
   formatDuration,
   newBackgroundJobId,
   type BackgroundJobEnded,
+  type DesignJobView,
 } from "./background-jobs.js";
 import type { RunCommandLeftovers } from "../coding-tools.js";
 import { ChatSettlement } from "./chat-settlement.js";
@@ -120,7 +121,7 @@ async function loadState(): Promise<SavedState> {
 
 // ── When each chat was answering (own-comment detection, check trigger) ──
 
-const answeringRuns = new AnsweringRuns({ isChatBusy: (chatId) => llmClient.isChatBusy(chatId) });
+const answeringRuns = new AnsweringRuns({ isChatBusy: (chatId) => lazyLlmLifecycleClient.isChatBusy(chatId) });
 const settledRuns = new Set<string>();
 /** Recently deleted chats, so a run that ends after its chat is gone leaves no window behind. */
 const deletedChats = new Set<string>();
@@ -188,12 +189,29 @@ function jobEndedNotice({ job, tail }: BackgroundJobEnded): void {
 
 // ── The three services ─────────────────────────────────────────────────────
 
+/** Design mode's listeners for its dev-server jobs; design-canvas subscribes here, so nothing imports it from this file. */
+const designJobListeners = new Set<(view: DesignJobView) => void>();
+
+export function onDesignJobChange(listener: (view: DesignJobView) => void): () => void {
+  designJobListeners.add(listener);
+  return () => designJobListeners.delete(listener);
+}
+
 export const backgroundJobs = new BackgroundJobs({
   logDir: path.join(app.getPath("userData"), "background-jobs"),
   onEnded: jobEndedNotice,
   onChange: (chatId) => {
     changed(chatId);
     if (!deletedChats.has(chatId)) chatSettlement.jobsChanged(chatId);
+  },
+  onDesignChange: (view) => {
+    for (const listener of designJobListeners) {
+      try {
+        listener(view);
+      } catch (error) {
+        logger.warn("background-jobs", "A design job listener failed.", error);
+      }
+    }
   },
   log: (message, error) => logger.warn("background-jobs", message, error),
 });
@@ -203,7 +221,7 @@ export const chatSettlement = new ChatSettlement({
   hasStoppableJobs: (chatId) => backgroundJobs.hasSettleStoppable(chatId),
   // The desktop composer's queue lives in the window; a queued message that
   // sends starts an answer, which cancels the window.
-  isChatBusy: (chatId) => llmClient.isChatBusy(chatId) || noticeDelivery.hasPending(chatId),
+  isChatBusy: (chatId) => lazyLlmLifecycleClient.isChatBusy(chatId) || noticeDelivery.hasPending(chatId),
   stopSettled: (chatId) => backgroundJobs.stopSettled(chatId),
   log: (message, error) => logger.warn("background-jobs", message, error),
 });
@@ -597,3 +615,6 @@ export async function resolvePullRequestTarget(
   const { host, repository, number, url: link, title } = current.pullRequest;
   return { host, repository, number, url: link, ...(title ? { title } : {}) };
 }
+
+import * as loadedSubsystems from "../../loaded-subsystems.js";
+loadedSubsystems.registerLoadedSubsystem?.("followThrough", { shutdownFollowThrough });

@@ -19,27 +19,31 @@ platform checks, renderer-only PRs select desktop checks, and CLI-only PRs selec
 the CLI jobs plus static checks. Desktop changes always imply `catalog`.
 `renderer/shared/` selects `desktop`, `cli` and `linux`; the files native clients
 mirror (listed in `scripts/ci-changes.mjs`) select every area. Infrastructure,
-unknown paths, empty diffs and detection failures select every area, with two
-narrower cases on PRs: `scripts/ci-test-registry.json` selects `desktop`, and a
+unknown paths, empty diffs and detection failures select every area, with
+narrower cases on PRs: `native/apple-foundation-models/` and
+`native/cua-s1-forms/` select `desktop` and `apple`, `scripts/ci-test-registry.json`
+selects `desktop`, and a
 root `package.json` change confined to `scripts` selects `desktop`, `cli` and
 `linux`. That case compares the merge base and head manifests, and stays full if
 either cannot be read or the change touches what the Apple and iOS jobs execute:
-`test:native`, `test:ios-release`, their hooks and any script they reach through
-`npm run` or `npm run-script`. Policy checks always run.
+`test:native`, `test:form-fill:native`, `test:ios-release`, their hooks and any
+script they reach through `npm run` or `npm run-script`. Policy checks always run.
 
-Every main push runs full validation except a push that changes only the
-generated model catalog (`resources/model-capabilities.json`, reason
-`catalog-only`). Those commits run detection, policy and the
-`catalog` job; the other jobs skip. Real code changes on main are never routed
-this way. Linux packaging jobs run only when the `linux` area is selected, which
-includes every full main run.
+Every main push and merge-group run is full (reason `forced-full`), including a
+push that changes only the generated model catalog
+(`resources/model-capabilities.json`). CI cancels an older main run when a newer
+one starts, so a narrower catalog-only run on the newest commit would leave main
+without a full baseline. Only a pull request that changes nothing but the catalog
+selects just the `catalog` area (reason `catalog-only`). Linux packaging jobs run
+only when the `linux` area is selected, which includes every full main run.
 
 `scripts/ci-required.mjs` lists, per job, either `always` or the areas that select
 it. A job may skip only when every one of its areas is false; any other skip,
-failure, cancellation or missing result fails **CI required**. The macOS `e2e`
-job follows the `mac-e2e` plan decision instead of an area (see below), and
-`linux-e2e` follows `desktop` or `linux`. Branch protection
-should require only that check.
+failure, cancellation or missing result fails **CI required**. On macOS, both
+`build` and `e2e` follow the `mac-e2e` plan decision instead of an area (see
+below), while `linux-build` and `linux-e2e` follow `desktop` or `linux`. Branch
+protection should require only **CI required** plus the per-arch `Linux x64` and
+`Linux arm64` checks.
 
 PR pushes cancel superseded PR CI, and main pushes cancel superseded main CI:
 when several merges land close together, the run that joined the concurrency
@@ -57,21 +61,62 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
 
 ## Execution and coverage
 
-- TypeScript (including the e2e project) and lint run on Ubuntu. One macOS
-  `build` job runs `npm run build` and uploads `build/` as a tarred, one-day
-  artifact; the Electron shards and `verify` download it instead of rebuilding.
-  Diagnostics and branding remain in `verify`; the model-catalog suite runs in
-  its own Ubuntu `catalog` job.
-- Apple Foundation Models tests run in their own job. The `ios` job resolves
-  Swift packages into a cached directory keyed on `Package.resolved`, builds for
-  testing once for the generic device and once for the simulator, explicitly
-  boots the selected iPhone simulator (`xcrun simctl bootstatus ... -b`), then
-  runs `test-without-building` against the shared DerivedData on one simulator,
-  with parallel clones off. Both `ios` and the non-blocking `ios-27` preview
-  emit named `[phase]` timings (`build (device)`, `build (simulator)`,
-  `simulator boot`, `test (unit)`, `test (shell UI)`) so a stall shows which
-  phase hung. iOS-only changes also run shipping and TestFlight policies in that
-  job; full desktop runs execute them through the preserved regression lane.
+- TypeScript (`npm run type-check`, which chains the root project and
+  `scripts/tsconfig.json` for `scripts/` and `docs/`; `npm run type-check:e2e`,
+  covering `tests/e2e` and `tests/generative-ui`; and
+  `npm --prefix packages/cli run type-check` after `npm --prefix packages/cli ci`
+  when `cli` is selected) and lint (covering `.ts`, `.tsx`, `.mts`, and `.cts`)
+  run on Ubuntu in `static`. The always-run `policy` job verifies that every
+  git-tracked TypeScript file belongs to a CI-checked `tsconfig.json`. One Ubuntu
+  `linux-build` job (selected when `desktop` or `linux` is `true`) runs
+  `npm run build`, checks `npm run check:bundle-budget`, and uploads `build/` as
+  a tarred, one-day `linux-desktop-build.tar` artifact. All three `linux-e2e`
+  shards, `linux` `x64` packaging (which re-runs
+  `AIDEN_DISTRIBUTION_BUILD=1 npm run build:electron:production` and
+  `npm run package:model-catalog` before `electron-builder` so distribution
+  metadata stays exact, while `arm64` runs `npm run dist:linux` natively), and
+  macOS `verify` (which runs `rm -rf build/native && npm run build:native:c` to
+  replace Linux C17 helpers with darwin binaries) restore `build/` from
+  `linux-build` instead of compiling duplicate bundles. On macOS, `jobs.build`
+  runs only when `mac-e2e` is `true`, executing `npm run build` and
+  `npm run build:native` (compiling both required Swift helpers into
+  `build/native/`) to feed the macOS `e2e` shards, saving a `macos-26` slot on
+  desktop pull requests without macOS-only E2E specs. `verify` runs diagnostics,
+  branding, the foreground file-tools Electron smoke,
+  `test:subagent-worker-smoke:run`, and production-profile diagnostics against
+  the restored bundle; the model-catalog suite runs in its own Ubuntu `catalog`
+  job.
+- Workflows cache toolchain downloads with 40-character SHA-pinned actions:
+  `@electron/get` (`~/.cache/electron` and `~/Library/Caches/electron`) before
+  every root `npm ci` that runs `electron/install.js` (isolating `fedora:44`
+  container keys from host Ubuntu runners because container `HOME` differs, and
+  never setting `ELECTRON_SKIP_BINARY_DOWNLOAD` on workflow jobs) plus
+  `electron-builder` caches on all packaging jobs,
+  Playwright Chromium (`~/.cache/ms-playwright` and `~/Library/Caches/ms-playwright`,
+  still running `npx playwright install-deps chromium` on Linux cache hits),
+  Cargo registries, git checkouts, and crate target directories across all 9 Rust
+  job instances (isolating `fedora:44` keys from Ubuntu), `packages/cli/package-lock.json`
+  alongside the root lockfile in `actions/setup-node`, rotated `docker buildx`
+  BuildKit caches for `apt-get` and `/root/.npm` mounts in `cli-linux`, SwiftPM
+  `AidenOnTheGoSourcePackages` checkouts in `ios`, `ios-27`, and both TestFlight
+  workflows (`DerivedData` stays uncached), and Android 36 SDK platform,
+  build-tools, emulator, and x86_64 system-image directories in `android`.
+- The `apple` job runs both Apple Foundation Models (`test:native`) and CUA-S1
+  form-fill (`test:form-fill:native`) Swift package tests. The `ios` job (and
+  non-blocking `ios-27` preview) resolves Swift packages into a cached directory
+  keyed on `Package.resolved`, builds for testing once for the generic device
+  and once for the simulator, explicitly boots the selected iPhone simulator
+  (`xcrun simctl bootstatus ... -b`), runs unit `test-without-building` against
+  the shared DerivedData on one simulator with parallel clones off, and then runs the
+  selected simulator UI suites (`AidenShellUITests` launch/search smokes plus the
+  offline `AidenSandboxedHTMLUITests`, `AidenWorkspaceHTMLUITests`, and
+  `AidenAgentSliderUITests` classes). `AidenBotUXUITests` and every other
+  `AidenShellUITests` scenario method stay in `manualIosUiTests` so `jobs.ios`
+  stays within its 50-minute budget. Both `ios` and `ios-27` emit named
+  `[phase]` timings (`build (device)`, `build (simulator)`, `simulator boot`,
+  `test (unit)`, `test (shell UI)`) so a stall shows which phase hung. iOS-only changes also run shipping and
+  TestFlight policies in that job; full desktop runs execute them through the
+  preserved regression lane.
 - Four desktop lanes use `scripts/ci-test-registry.json`. GitHub allows five
   concurrent macOS jobs on this plan, and macOS is where jobs queue, so on PRs
   `core-git`, `runtime-subagents` and `renderer-other` run on Ubuntu and only the
@@ -84,17 +129,48 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   the `pretest:serial`/`test:serial` graph belongs to exactly one lane. New files
   require explicit assignment; unknown shell commands, environment changes, test
   flags and root `pretest`/`posttest` hooks fail the inventory check rather than
-  silently dropping or duplicating coverage. Validation also discovers every
-  `*.test.*` file under `main/`, `renderer/` and `scripts/` on disk: each must be
-  reachable from the serial graph, from a registry `workflowScripts` entry (npm
-  scripts a workflow runs directly, such as `test:diagnostics` or
-  `test:linux-native`, which must still appear as `npm run <script>` in a
-  workflow), or from the `manual` allowlist (perf, smoke and Linux D-Bus
-  integration files, each with a reason). Prerequisite and preserved ids must be
-  unique, so the runner schedules each build once.
-- `npm test` runs `scripts/run-ci-tests.mjs --parallel`: prerequisites first, the
-  four lanes concurrently with prefixed output (sharing one machine-sized pool
-  of Node test workers), then the preserved commands.
+  silently dropping or duplicating coverage. `scripts/ci-test-registry.mjs` loads
+  `yaml` lazily so `jobs.changes` (`ci-changes.mjs`, `ci-select-tests.mjs`) stays
+  dependency-free before `npm ci`, while `validateRegistry()` runs static
+  multi-ecosystem manifest discovery on Ubuntu in `jobs.policy` without requiring
+  macOS runners or Xcode:
+  - **JS/TS test files and root scripts**: every `*.test.*` file under `main/`,
+    `renderer/` and `scripts/` must be reachable from the serial graph, from a
+    `workflowScripts` entry (npm scripts executed unconditionally in a blocking
+    workflow job and step whose `continue-on-error` is absent or statically
+    `false`), or from the `manual` allowlist with a reason; every root
+    `package.json` `test:*` script and `build:native` must be covered by the
+    serial graph, `workflowScripts`, a covered local alias, or `manualScripts`.
+  - **Swift packages (`native/*/Package.swift`)**: every `.target`,
+    `.executableTarget`, and `.testTarget` is statically parsed and must map to a
+    workflow-invoked build or test script (`build:native`, `test:native`,
+    `test:form-fill:native`) or be allowlisted in `manualSwiftTargets` with a
+    reason.
+  - **iOS UI tests (`ios/AidenOnTheGoUITests/*.swift`)**: every `XCTestCase`
+    subclass (direct, or through another parsed test class in any file;
+    including cross-file `extension` methods) and zero-argument
+    `func test*()` method must be selected identically in `jobs.ios` and
+    `jobs.ios-27` via `-only-testing:AidenOnTheGoUITests/...` flags in `ci.yml`
+    (with `jobs.ios` and both UI test steps remaining blocking) or listed in
+    `manualIosUiTests` with a reason. The scanner skips string interpolation
+    (`\(…)`, nested strings included), and a `func test*()` in a class that
+    inherits something it cannot tie to `XCTestCase`, or in an extension of an
+    undeclared type, fails the check instead of being dropped.
+  - **Headless CLI (`packages/cli/tests/*.test.mjs`)**: every CLI test file on
+    disk (excluding `fixtures/`) must appear in `packages/cli/package.json`
+    `scripts.test`, and any workflow job packing `./packages/cli`
+    (`server-bundle.yml`) must keep `continue-on-error` absent or statically
+    `false` on both the packing job and its prerequisite steps while building a
+    keyless bundle (`npm run cli:build`) and running
+    `npm --prefix packages/cli test` without `AIDEN_POSTHOG_PROJECT_KEY` before
+    `npm run cli:dist` and `npm pack ./packages/cli`.
+  Every allowlist (`manual`, `manualScripts`, `manualSwiftTargets`,
+  `manualIosUiTests`) fails closed on stale entries whenever CI begins executing
+  a previously manual target. Prerequisite and preserved ids must be unique, so
+  the runner schedules each build once.
+- `npm test` runs `scripts/run-ci-tests.mjs --parallel`: the prerequisites
+  concurrently, then the four lanes concurrently with prefixed output (sharing
+  one machine-sized pool of Node test workers), then the preserved commands.
   Each registered file runs once. `npm run test:serial` keeps the original chain,
   which runs some files more than once, for comparison.
 - When a lane fails, the runner lists its failed tests again after all of its
@@ -108,38 +184,76 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   five isolated macOS runners with one worker each and
   `--fail-on-flaky-tests`, retaining the 20-minute job limit. File-duration weights
   prefer the median of recent hosted Playwright JSON timings (Actions cache plus
-  per-shard artifacts, merged on `main` only; CI never pushes timing files).
-  Missing or unreadable stores fall back to the conservative `FILE_SECONDS` table
-  from hosted runs 41784199399 and 41789418295, then to 30s for a brand-new spec.
+  per-shard artifacts, merged per platform into `platforms.darwin` and
+  `platforms.linux` on `main` only; CI never pushes timing files). The `ubuntu-24.04`
+  `e2e-spec-timings` job saves `test-results/e2e-spec-timings.json` with
+  `enableCrossOsArchive: true` under
+  `e2e-spec-timings-v1-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}`,
+  and `changes` (`ubuntu-24.04`), `e2e` (`macos-26`), `linux-e2e` (`ubuntu-24.04`),
+  and `e2e-spec-timings` restore with `enableCrossOsArchive: true` and `restore-keys`
+  `e2e-spec-timings-v1-${{ github.sha }}-` then `e2e-spec-timings-v1-`, so macOS
+  and Linux runners share one archive scope and reruns match commit timings before
+  older `main` archives. Missing or unreadable stores fall back to the conservative
+  `FILE_SECONDS` table covering every runnable spec (seeded from hosted runs
+  41784199399 and 41789418295 plus conservative estimates for newer specs), then to
+  30s for synthetic or unrecorded paths.
   Cancelled terminal windows are lower bounds, never treated as completed timings.
   The completed run 41778188548 independently checks the allocation. A measured
   budget check reserves two minutes for setup/cleanup and at least three minutes
-  of headroom; real runner variation can still differ. Newly discovered specs get
-  a default weight and always run. A real Playwright collection check verifies
+  of headroom; real runner variation can still differ. `npm run test:ci-policy`
+  verifies cross-OS cache settings, complete `FILE_SECONDS` coverage, and cold-cache
+  shard headroom; newly discovered specs still get a default weight at runtime and
+  always run. A real Playwright collection check verifies
   that every deterministic case belongs to exactly one shard. Live-provider specs
   remain opt-in; production diagnostics run separately with the production profile.
   Pull requests may run a subset of specs (see below); unused shards still start
   and exit successfully so required check names stay stable.
 - On pull requests, macOS runs only the specs in the spec map's `macos` list
-  (specs that skip or assert less off macOS: the isolated keychain, the iOS
-  Simulator device tabs, guided setup's Computer Use and Apple models, and
-  Computer Use goals) that the PR selected, on one runner named
-  `Electron E2E (1/1)`. When the PR selects none, the job skips and the
+  (the 11 hosted specs that skip tests or subsystem checks off `darwin`: the
+  isolated keychain, the iOS Simulator device tabs and SSH hosts, guided
+  setup's Computer Use and Apple models, Picture in Picture screencast and
+  crash recovery in `browser-throttling.spec.ts`, `Computers & VMs` /
+  `Computer Use` in `settings-model-picker.spec.ts`, and `Screen and
+  Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
+  selected. The `changes` job restores the recorded E2E timings cache and
+  passes its Darwin weights (falling back to `FILE_SECONDS`) into `planMacE2E`,
+  which computes the macOS PR shard count from
+  `Math.min(shardCount, Math.max(1, Math.ceil(plannedSeconds / 900)))` against
+  the 900s net budget (20-minute timeout minus two minutes of setup/cleanup
+  reserve and three minutes of headroom) and records those effective weights in
+  `ci-test-selection.json` so PR macOS shard sizing and spec-to-shard assignment
+  always use the same Darwin timings. That keeps one runner for a small set of specs and scales `Electron E2E (1/N)`
+  shards past `900s`. Specs that require interactive macOS Accessibility and Screen
+  Recording permissions (`AIDEN_E2E_COMPUTER_USE_HOST=1`) belong in `hostOnly`
+  (`keep-going-goals-computer-use.spec.ts`); hosted CI never sets
+  `AIDEN_E2E_COMPUTER_USE_HOST` and ignores `hostOnly` during selection while
+  mapping `main/services/computer-use/` to active hosted specs
+  (`guided-setup.spec.ts` and `keep-going-goals.spec.ts`). When the PR selects
+  no `macos` spec, both `jobs.build` and `jobs.e2e` on `macos-26` skip and the
   `changes` job reports `mac-e2e=false`, which is the only way **CI required**
-  accepts that skip. Every other selected spec runs on the Linux shards, so
-  darwin-only branches inside shared specs (such as Meta-modifier shortcuts) are
-  checked at merge rather than on the PR, as with the unit lanes. When you add an
-  E2E spec that only does its work on macOS, add it to `macos` in
-  `scripts/ci-e2e-spec-map.json`.
+  accepts either skip. Every other selected spec runs on the Linux shards, so
+  shared modifier and noun branches (`Meta` vs `Control`, `Mac` vs `computer`)
+  stay Linux-only on pull requests and run on macOS at merge, as with the unit
+  lanes. When you add an E2E spec that skips tests or subsystem checks off
+  `darwin`, add it to `macos` (or `hostOnly` if it requires host permissions) in
+  `scripts/ci-e2e-spec-map.json`; `npm run test:ci-policy` fails if any
+  `darwin`-divergent spec in `tests/e2e/` is missing from both lists.
 - Linux runs the same Electron shards on three Ubuntu runners in `linux-e2e`,
   beside the packaging job rather than after it. Any `desktop` or `linux` change
-  selects it, so a renderer-only PR runs its E2E specs here. The required `Linux x64` and
-  `Linux arm64` checks fail if a selected shard does not pass. Each shard builds
-  the app itself, because waiting for the macOS `build` artifact would tie Linux
-  to the macOS queue.
+  selects `linux-build` and `linux-e2e`, so a renderer-only PR builds once on
+  `ubuntu-24.04` and runs its E2E specs across the three shards without waiting
+  on the macOS queue. `jobs.linux` uses `if: ${{ !failure() && !cancelled() }}`
+  so its matrix still expands when `linux-build` skips on non-desktop PRs, and
+  the required `Linux x64` and `Linux arm64` checks (`linux-required`) fail
+  closed if `changes`, `linux-build`, `linux`, or `linux-e2e` fails, cancels, or
+  unexpectedly skips. The `x64` leg hands its verified RPM to the Fedora `linux-rpm`
+  job as `linux-rpm-x64-<run_id>` with `overwrite: true`, the one upload that is
+  run-scoped rather than attempt-scoped, so re-running only `linux-rpm` still
+  finds it and a `linux` re-run replaces it.
 - Android retains unit tests, lint, test compilation and emulator coverage, with
-  Gradle's build cache enabled and APK publication only on main. Hosted iOS
-  compilation is not physical-device XCTest acceptance.
+  Gradle's build cache and an Android 36 SDK/system-image `actions/cache` step
+  enabled and APK publication only on main. Hosted iOS compilation is not
+  physical-device XCTest acceptance.
 
 On pull requests only, unit lanes run the registry files whose import graph
 reaches a changed path. A quoted path to a source file (`new URL("./x.tsx",
@@ -148,28 +262,56 @@ reads a file's source as text is still selected when that file changes.
 `path.join("renderer", "preload.ts")` segments and `readdir` of a `main/` or
 `renderer/` tree count as well, so a registered inventory test such as
 `main/handlers/ipc-contract.test.ts` still runs when a handler it walks
-changes. Electron shards run the specs listed for those paths
-in `scripts/ci-e2e-spec-map.json`. Pushes to `main`, merge-group runs, releases,
-and `workflow_dispatch` keep the full suites. Selection also falls back to the
-full suite when a changed path is unmapped, or when shared config, fixtures,
-`package.json`, lockfiles, CI files, or test infra change. Empty unit lanes skip
-their `tsx --test` invocation but still start. When you add a deterministic
-E2E spec, add it to `scripts/ci-e2e-spec-map.json` with the `renderer/` and
-`main/` prefixes it covers; CI policy fails if a runnable spec is missing, if
-an entry names a spec that no longer exists, or if a listed prefix matches no
-file on disk. Shared harness files belong in the map's `full` list so they keep
-every spec. Prefixes are exact paths, directories (`settings/`), or stems that
-continue with `/`, `.`, or `-` (`chat-fork` matches `chat-fork-service.ts`).
-Changing a spec file itself selects that spec. A failed-job rerun downloads the
-original `changes` job's selection artifact, not a name built from the rerun
-attempt.
+changes. Electron E2E selection (`selectRelatedE2ESpecs`) also expands changed
+production files through `buildReverseImportGraph` before matching prefixes in
+`scripts/ci-e2e-spec-map.json`, stopping reverse-import walks at `requiresFullE2E`
+paths (`map.full`, configs, shared harness), wiring hubs (`main/handlers/index.ts`,
+`renderer/lib/ipc.ts`), and 40-import aggregators so leaf edits stay scoped.
+When a changed file has 8+ direct importers or matches 25+ specs, E2E selection
+returns `mode: "all"` (`reason: "high-fanout"`), and if `related` selection
+yields zero active Linux specs it falls back to `mode: "all"` so required Linux
+checks never pass with zero E2E assertions. Pushes to `main`, merge-group runs,
+releases, and `workflow_dispatch` keep the full suites. Selection also falls
+back to the full suite when a changed path is unmapped, or when shared config,
+fixtures, `package.json`, lockfiles, CI files, or test infra (`map.full`) are
+edited directly. `scripts/ci-select-tests.mjs` also records `packages/cli`
+reachability (`cli.run`) in `ci-test-selection.json`: on pull requests whose
+changed paths neither lie under `packages/cli/` nor reach `packages/cli/`
+through the reverse import graph, `renderer-other` skips the preserved
+`cli-package` install/bundle/test command, whereas `push`, `merge_group`,
+`workflow_dispatch`, infrastructure PRs, and changes reaching `packages/cli`
+run `cli-package` unconditionally. Empty unit lanes skip their `tsx --test`
+invocation but still start. When you add or remove a deterministic E2E spec,
+update `scripts/ci-e2e-spec-map.json` (with the `renderer/` and `main/`
+prefixes it covers) and `FILE_SECONDS` in `scripts/ci-e2e-shards.mjs`, then run
+`npm run test:ci-policy`; CI policy fails if a runnable spec is missing from
+either table, if an entry names a spec that no longer exists, if a listed prefix
+matches no file on disk, or if a `darwin`-divergent spec is omitted from
+`macos` / `hostOnly`. Shared harness files belong in the map's `full` list so
+they keep every spec. Prefixes are exact paths, directories (`settings/`), or
+stems that continue with `/`, `.`, or `-` (`chat-fork` matches
+`chat-fork-service.ts`). Changing a hosted spec file itself selects that spec.
+Unit-test files (`*.test.*`) outside `tests/e2e/` take no part in E2E selection;
+the unit selection covers them, so editing a module beside its companion test
+selects only the module's specs. Prose documentation paths
+(`isSafeDocumentationPath` in `scripts/ci-changes.mjs`, which excludes
+`AGENTS.md`, `docs/design-guide.md` and other documents a test or package reads)
+are dropped before unit, E2E and `cli-package` selection, so a doc edit beside
+code keeps related selection; a list of only such docs keeps the full-suite
+fallback.
+A failed-job rerun downloads the original `changes` job's selection artifact,
+not a name built from the rerun attempt.
 
 Use `node scripts/run-ci-tests.mjs --list` or `--dry-run` to inspect assignments.
+Set `AIDEN_CI_TEST_SELECTION` to the downloaded selection file to reproduce
+the PR's filtered lane locally. The runner reads this variable at its CLI
+entry point so tests can build independent plans in the same environment.
 Use `--lane core-git`, `--lane runtime-subagents`, `--lane renderer-other`, or
 `--lane macos` to reproduce a lane, and `--summary` to report timings. The `macos`
 lane needs a Mac. Existing focused npm commands remain available. Browser-dependent
-lanes explicitly install Chromium; a warm local browser cache is not proof that
-hosted prerequisites are present.
+lanes cache Playwright Chromium binaries and still run `npx playwright install-deps chromium`
+on Linux cache hits because a warm browser binary cache does not install host
+system libraries.
 
 ## Measurement and rollout
 
@@ -513,8 +655,19 @@ Two causes were fixed:
   each `AidenChatTests` test starts by resetting the fixture's holds,
   overrides and open stream.
 
+On 2026-11-30 the recurring `electronApplication.evaluate: Resulting promise was garbage collected.` Electron E2E flake (for example `tests/e2e/chat-top-bar.spec.ts:470` in Linux E2E (2/3), run 46495218569 / job 142119443579, and `setWindowWidth` in design-mode specs after relaunch) was traced to Playwright's CDP `Runtime.callFunctionOn` (`awaitPromise: true`) interacting with Node's V8 inspector interrupt dispatch:
+
+- When a main-process `evaluate` or `evaluateHandle` arrives while Electron's main process is executing a synchronous JavaScript turn (heavy right after `firstAidenWindow` resolves, as `main/index.ts` releases startup IPC admission and dynamically loads deferred background services), Node's inspector IO thread delivers it via `v8::Isolate::RequestInterrupt`. That interrupt returns to the interrupted turn before V8 drains microtasks.
+- For synchronous return values (such as `undefined` from `BrowserWindow.setSize` / `setBounds`), V8 Inspector's `ProtocolPromiseHandler` wraps the value in a new unreferenced `v8::Promise` tracked with a weak handle and queues its `.then` response microtask. An ordinary V8 GC during the remainder of the interrupted turn collects that unreferenced promise before microtasks drain and rejects the CDP call with `Promise was collected`, which Playwright rewrites to `Resulting promise was garbage collected.`
+- A Linux Cua Space probe against unmodified Aiden on Electron 43.8.4 / Playwright 1.62.1 reproduced `14/240` hits across 8 launches with raw `app.evaluate`, and `0/240` hits when execution is deferred through `setImmediate`.
+- `tests/e2e/electron-evaluate.ts` (`patchElectronEvaluate`) now wraps `app.evaluate`, `app.evaluateHandle`, and handles returned by `app.evaluateHandle` on every launch in `tests/e2e/fixtures.ts`, deferring execution into a `setImmediate`-backed Promise so libuv's immediate queue strongly roots the Promise across any interrupted turn and settles it on a clean event-loop turn. `withStartupMilestones` retains the unpatched `rawEvaluate` for startup-hang diagnostics. `tests/e2e/electron-evaluate.test.ts` covers the V8 inspector reproduction and evaluate semantics.
+
 Release workflows, signing/notarization, publication and repository protection
 settings remain unchanged. The previous draft's release-admission rewrite has
 been removed to keep release hardening separate from this CI rollout.
 
 Shared public Remote DTO, parser and limit modules select both native clients even when edited without a server file, including Bot watches, Open work, routine models and their separately served directory, starter Bot presets, peers and resume contracts. Connection cards, message outcome categories, triage patches, approval controls and custom-model inputs also select native validation. Native source comments naming TypeScript files are not a complete contract inventory. Add newly mirrored public contracts to the inventory and cover their single-file classification. Generic host helpers remain on the desktop/CLI/Linux route.
+
+## Cua Space disk reclaim
+
+`cua cache prune` drops old image digests inside the VM, but its `datadisk` is mounted without `discard`, so the space returns to macOS only after `fstrim`. The runner invokes cua's internal `limactl` best-effort after teardown; the manual form is `LIMA_HOME=~/.cua/runtimes/linux/vm/_lima <limactl> shell --workdir / colima-cua sudo fstrim -v /mnt/lima-colima-cua`. Tests of the runner set `CUA_HOME` so they never touch the real VM.

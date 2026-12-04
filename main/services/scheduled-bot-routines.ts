@@ -1,3 +1,4 @@
+import { BOT_CHAT_ENDING_REQUEST_PREFIX } from "../../renderer/shared/bot-workspace-chats.js";
 import { analyticsRunTrigger } from "./analytics/analytics-ids.js";
 import { reportAnalyticsEvent } from "./analytics/analytics-report.js";
 import { eventTriggerBlock, type EventTriggerSource } from "./event-trigger-block.js";
@@ -55,6 +56,8 @@ export function botRoutineRequestId(taskId: string, trigger: ScheduledRunTrigger
 
 /** The routine task id a routine request id belongs to, if it is one. */
 export function botRoutineTaskIdOf(requestId: string | undefined): string | undefined {
+  // A turn reporting that a Bot's started chats ended runs like a routine but belongs to none.
+  if (requestId?.startsWith(BOT_CHAT_ENDING_REQUEST_PREFIX)) return undefined;
   const match = /^routine:([^:]+):/u.exec(requestId ?? "");
   return match?.[1];
 }
@@ -173,7 +176,7 @@ export interface BotRoutineExecutorDependencies {
 
 /**
  * `RoutineRun` after a run that finished (success or silent), `RoutineFailed`
- * after one that failed (docs/plans/aiden-hooks-plan.md §6). Observe-only and
+ * after one that failed (docs/hooks.md). Observe-only and
  * never awaited: a slow, failing or missing hook never delays the routine,
  * changes its recorded result or its delivery. Skipped and blocked runs
  * (paused, duplicate, cancelled, uncertain) fire neither.

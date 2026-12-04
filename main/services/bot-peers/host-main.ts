@@ -1,13 +1,12 @@
 /** Electron host composition. Construction is offline and never opens a Bot/model. */
 import { app, ipcMain, logger } from "../../platform.js";
-import { createBotPeerService } from "./service.js";
+import { createBotPeerService, createBotPeerWakeScheduler } from "./service.js";
 import type { BotPeerHostIdentity } from "./service.js";
 import { botExecutionScope } from "../bot-runtime/bot-execution.js";
 import { botSessionDeletionPending } from "../bot-runtime/bot-session-service.js";
 import { inspectBotPeerSource } from "./authority.js";
 import { resolveBotPeerSource } from "./source.js";
 import type { BotToolCall } from "../bot-runtime/tool-adapter.js";
-let active = false, timer: ReturnType<typeof setTimeout> | undefined;
 async function identity(botId: string): Promise<BotPeerHostIdentity | undefined> {
   const { initializeBotApplicationService } = await import("../bot-application-service-main.js"); await initializeBotApplicationService();
   const bot = await (await import("../bot-store.js")).botStore.get(botId);
@@ -40,12 +39,13 @@ export const botPeerHost = createBotPeerService({
     outcome: async (exchangeId,senderBotId,recipientBotId,publication) => {const service=await work(), guard=publication.sender??publication.recipient;if(!guard)return;await guard.assertCurrent();const current=await botPeerHost.exchange(guard.botId,exchangeId); if (!current?.result) return; if(publication.sender)await service.completePeer(senderBotId,exchangeId,current.result.outcome,current.result.createdAt,publication.sender);if(publication.recipient)await service.completePeer(recipientBotId,exchangeId,current.result.outcome,current.result.createdAt,publication.recipient);},
   },
   final: async (input,publication) => {if(!publication)return;await publication.assertCurrent();const {botDeliveryFunnel}=await import("../bot-delivery/funnel-main.js");await publication.assertCurrent(); await botDeliveryFunnel().deliver({publication,botId:input.botId,class:"peer_result",dedupeKey:`peer-root:${input.rootId}`,title:input.title,body:input.text,status:input.status,requestId:input.rootId,...(input.quiet?{quiet:true}:{})});},
-  available: () => active,
+  available: () => scheduler.active,
   changed: (botIds) => {for(const botId of botIds){ipcMain.broadcast("bots:peers:changed",{botId});ipcMain.broadcast("bots:openWork:changed",{botId});ipcMain.broadcast("bots:changed",{botId});} wakeBotPeers();},
 });
-export function wakeBotPeers():void { if(!active||timer)return; timer=setTimeout(()=>{timer=undefined; void botPeerHost.reconcile().catch(error=>logger.warn("bots","Bot messaging reconciliation failed.",error)).finally(()=>{if(active){timer=setTimeout(()=>{timer=undefined;wakeBotPeers();},2000);timer.unref?.();}});},0);timer.unref?.(); }
-export function startBotPeers():void {active=true;wakeBotPeers();}
-export function stopBotPeers():void {active=false;if(timer)clearTimeout(timer);timer=undefined;}
+const scheduler = createBotPeerWakeScheduler({ run: () => botPeerHost.reconcile(), onError: error => logger.warn("bots","Bot messaging reconciliation failed.",error) });
+export function wakeBotPeers():void { scheduler.wake(); }
+export function startBotPeers():void { scheduler.start(); }
+export function stopBotPeers():void { scheduler.stop(); }
 export async function observeBotPeerReply(botId:string,message:import("@earendil-works/pi-ai").AssistantMessage,taskId:string):Promise<void>{ const current=botExecutionScope(botId);if(!current||current.taskId!==taskId)return;await botPeerHost.observeReply({botId,claimId:current.claim.id,requestId:current.claim.requestId,taskId,message});wakeBotPeers(); }
 export async function botPeerToolSource(botId:string,call:BotToolCall){return resolveBotPeerSource(botId,call,async(botId,routineId)=>{const task=await(await import("../schedule-store.js")).scheduleStore.get(routineId);return task?.botId===botId&&task.notify===false;});}
 

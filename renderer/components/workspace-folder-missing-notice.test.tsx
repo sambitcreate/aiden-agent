@@ -84,3 +84,50 @@ test("a deleted worktree keeps Restore worktree as the main action next to Conti
   const labels = screen.getAllByRole("button").map((button) => button.textContent);
   assert.deepEqual(labels, ["Check again", "Continue in a new chat", "New chat in main checkout", "Restore worktree"]);
 });
+
+test("a missing workspace folder offers Change folder and Move chat; a missing worktree offers no Change folder", async () => {
+  const actions: string[] = [];
+  const { rerender } = render(
+    <WorkspaceFolderMissingNotice
+      workspaceName="parser"
+      folder="~/parser"
+      onCheckAgain={() => undefined}
+      onChangeFolder={() => actions.push("change")}
+      onMoveChat={() => actions.push("move")}
+    />,
+  );
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Change folder…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move chat…" }));
+  });
+  assert.deepEqual(actions, ["change", "move"]);
+
+  rerender(
+    <WorkspaceFolderMissingNotice
+      workspaceName="parser"
+      worktree={{ branch: "feature", restorable: true }}
+      onCheckAgain={() => undefined}
+      onRestore={() => undefined}
+      onChangeFolder={() => actions.push("change")}
+    />,
+  );
+  assert.equal(screen.queryByRole("button", { name: "Change folder…" }) === null, true);
+  assert.equal(Boolean(screen.getByRole("button", { name: "Restore worktree" })), true);
+});
+
+test("while the folder is being changed, every action waits", () => {
+  render(
+    <WorkspaceFolderMissingNotice
+      workspaceName="parser"
+      changingFolder
+      continueChoices={CHOICES}
+      onCheckAgain={() => undefined}
+      onContinueIn={() => undefined}
+      onChangeFolder={() => undefined}
+      onMoveChat={() => undefined}
+    />,
+  );
+  for (const name of ["Check again", "Continue in a new chat", "Move chat…", "Changing folder…"]) {
+    assert.equal((screen.getByRole("button", { name }) as HTMLButtonElement).disabled, true, name);
+  }
+});

@@ -25,7 +25,10 @@ import {
 } from "../shared/subagent-runs";
 import type { ActivityMark } from "../shared/activity-marks";
 import { AidenActivityMark } from "./aiden-activity-mark";
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "./ui";
+import { askMainChatToRetrySubagent, useSubagentHelperChatStore } from "../lib/subagent-helper-chat-store";
+import { subagentsApi } from "../lib/ipc";
+import { Markdown } from "./markdown";
+import { Button, HoverCard, HoverCardContent, HoverCardTrigger } from "./ui";
 
 function fallbackMarkForRole(role: SubagentRunViewRole | undefined): ActivityMark {
   if (role === "scout") return "scan-grid";
@@ -186,6 +189,7 @@ export function revealSubagentRunInTranscript(
 }
 
 export interface SubagentChipsProps {
+  chatId?: string;
   reference?: SubagentMessageReferenceV1;
   runs?: readonly SubagentRunSnapshot[];
   onOpen: (runId: string, trigger: HTMLButtonElement) => void;
@@ -247,6 +251,7 @@ interface GroupRun {
  * live-to-saved handoff and the composer pill can reveal them.
  */
 export function SubagentChips({
+  chatId,
   reference,
   runs = [],
   onOpen,
@@ -387,6 +392,7 @@ export function SubagentChips({
             {groupRuns.map((item) => (
               <SubagentGroupRow
                 key={item.runId}
+                chatId={chatId}
                 item={item}
                 now={now}
                 onOpen={onOpen}
@@ -401,11 +407,13 @@ export function SubagentChips({
 }
 
 function SubagentGroupRow({
+  chatId,
   item,
   now,
   onOpen,
   showRole,
 }: {
+  chatId?: string;
   item: GroupRun;
   now: number;
   onOpen: (runId: string, trigger: HTMLButtonElement) => void;
@@ -413,6 +421,23 @@ function SubagentGroupRow({
   showRole: boolean;
 }) {
   const { runId, label, role, state, run } = item;
+  const store = useSubagentHelperChatStore();
+  const finished = !isActiveState(state);
+  const [saved, setSaved] = React.useState<SubagentRunSnapshot | null>(null);
+  const [readState, setReadState] = React.useState<"idle" | "loading" | "unavailable">("idle");
+  const snapshot = run || saved;
+  const report = snapshot?.terminalMarkdown || snapshot?.latestText;
+  async function readFindings() {
+    if (run || saved || readState === "loading" || !chatId) return;
+    setReadState("loading");
+    try {
+      const detail = await subagentsApi.get(chatId, runId);
+      setSaved(detail?.snapshot ?? null);
+      setReadState(detail ? "idle" : "unavailable");
+    } catch {
+      setReadState("unavailable");
+    }
+  }
   const status = subagentStatusLabel(state, run?.activity);
   const model = run ? subagentModelDisplay(run) : undefined;
   const catalog = useSubagentModelCatalog();
@@ -451,10 +476,9 @@ function SubagentGroupRow({
       </span>
     </button>
   );
-  if (!model) return <li>{row}</li>;
   return (
     <li>
-      <HoverCard openDelay={200} closeDelay={100}>
+      {!model ? row : <HoverCard openDelay={200} closeDelay={100}>
         <HoverCardTrigger asChild>{row}</HoverCardTrigger>
         <HoverCardContent
           side="top"
@@ -484,7 +508,24 @@ function SubagentGroupRow({
             <dd className="break-words text-secondary">{status}</dd>
           </dl>
         </HoverCardContent>
-      </HoverCard>
+      </HoverCard>}
+      {finished && (report || (chatId && store)) && (
+        <details className="mx-2 mb-1 text-small text-secondary"
+          onToggle={(event) => { if (event.currentTarget.open) void readFindings(); }}>
+          <summary className="cursor-pointer">{(snapshot?.state ?? state) === "completed" || (!snapshot && state === "finished") ? "Findings" : "Partial findings"}</summary>
+          {report ? <Markdown content={report} /> : <p>{
+            snapshot ? snapshot.warnings[0] || "This helper returned no findings."
+              : readState === "unavailable" ? "Couldn’t load these findings. Reopen to try again."
+              : "Loading findings…"
+          }</p>}
+        </details>
+      )}
+      {finished && chatId && store && (
+        <Button variant="transparent" size="small" aria-label={`Follow up with ${label}`}
+          onClick={() => askMainChatToRetrySubagent(store, chatId, `Follow up with ${label} (${runId}): `)}>
+          Follow up
+        </Button>
+      )}
     </li>
   );
 }

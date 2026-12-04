@@ -193,6 +193,55 @@ test("State 1 starter defaults to Temporary, omits Share screen, and morphs to S
   }
 });
 
+test("a burst of streamed tokens reaches the screen once per frame, in full and in order", async () => {
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextHandle = 0;
+  const original = { request: globalThis.requestAnimationFrame, cancel: globalThis.cancelAnimationFrame };
+  globalThis.requestAnimationFrame = (callback: FrameRequestCallback) => {
+    nextHandle += 1;
+    frames.set(nextHandle, callback);
+    return nextHandle;
+  };
+  globalThis.cancelAnimationFrame = (handle: number) => {
+    frames.delete(handle);
+  };
+  const runFrames = () => {
+    const due = [...frames.values()];
+    frames.clear();
+    for (const callback of due) callback(0);
+  };
+  const { calls, qc } = mountFloatingApp();
+  try {
+    const input = await screen.findByTestId("quick-chat-input");
+    await waitFor(() => {
+      fireEvent.change(input, { target: { value: "Count to five" } });
+      assert.equal((screen.getByTestId("quick-chat-send-btn") as HTMLButtonElement).disabled, false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("quick-chat-send-btn"));
+    });
+    await waitFor(() => assert.ok(calls.some((c) => c.channel === "chat:start")));
+    const streamId = String(calls.find((c) => c.channel === "chat:start")!.args[0]);
+    await act(async () => runFrames());
+
+    const tokens = ["One, ", "two, ", "three, ", "four, ", "five.\n\n"];
+    for (const delta of tokens) {
+      // Each IPC message is its own task in the app, so React cannot batch them on its own.
+      await act(async () => emitBotTestNotification("chat:delta", { streamId, delta }));
+    }
+    assert.equal((document.body.textContent ?? "").includes("One,"), false, "nothing renders per token");
+
+    await act(async () => runFrames());
+    await waitFor(() => {
+      assert.ok((document.body.textContent ?? "").includes("One, two, three, four, five."));
+    });
+  } finally {
+    globalThis.requestAnimationFrame = original.request;
+    globalThis.cancelAnimationFrame = original.cancel;
+    qc.clear();
+  }
+});
+
 test("Expand mid-stream hands off cleanly and quickChat:handoff-complete resets to State 1 without cancelling", async () => {
   const { calls, qc } = mountFloatingApp();
   try {

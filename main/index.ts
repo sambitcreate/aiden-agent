@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   dialog,
+  handleIpc,
   ipcMain,
   logger,
   powerMonitor,
@@ -9,15 +10,34 @@ import {
   registerNativeHandlers,
   screen,
   shell,
+  webFrameMain,
 } from "./platform.js";
-import { Menu, nativeImage, nativeTheme, type IpcMainInvokeEvent } from "electron";
+import { Menu, nativeImage, nativeTheme, session, type IpcMainInvokeEvent } from "electron";
+import { claimDefaultSessionWebRequest } from "./services/default-session-web-request.js";
+import { claimDefaultSessionPermissions } from "./services/default-session-permissions.js";
+import * as fsp from "node:fs/promises";
 import path from "node:path";
 
-import { registerHandlers } from "./handlers/index.js";
+import {
+  registerHandlers,
+  registerLazyBrowserHandlers,
+  startDeferredHandlerBackgroundServices,
+} from "./handlers/index.js";
+import {
+  closeLazyIpcGroups,
+  settleInFlightLazyIpcGroups,
+  type LazyIpcGroup,
+} from "./handlers/lazy-ipc.js";
+import { createLazyModule } from "./lazy-module.js";
+import { peekLoadedSubsystem } from "./loaded-subsystems.js";
+import { loadRemoteCompanionHandlerGroups } from "./handlers/remote-companion-groups.js";
 import { aidenAppNavigation } from "./services/aiden-app-navigation.js";
-import { windowDocumentOwner } from "./services/renderer-document-owner.js";
+import { shouldRestoreAidenRemoteAtStartup } from "./services/aiden-remote-startup-restore.js";
+import {
+  rendererDocumentOwner,
+  windowDocumentOwner,
+} from "./services/renderer-document-owner.js";
 import { prepareLocalSpeechStorage } from "./services/local-speech-models.js";
-import { storageUsageService } from "./services/storage-usage-main.js";
 import { chatTriage, startChatTriage, stopChatTriage } from "./services/chat-triage-main.js";
 import {
   registerInboxDockBadgeIpc,
@@ -26,17 +46,25 @@ import {
 } from "./services/inbox-dock-badge-main.js";
 import { applyDockIcon } from "./services/dock-icon.js";
 import { chatReadMarkers } from "./services/chat-read-markers-main.js";
-import { forgetChatInboxState } from "./services/chat-application-service.js";
-import { terminalService } from "./services/terminal.js";
-import { browserService } from "./services/browser/service.js";
-import { externalUrl } from "./services/browser/core.js";
-import { shutdownDevices, terminateDeviceHelperCommands } from "./handlers/devices.js";
-import { disposeWorkspaceGitWatchers } from "./handlers/workspaces.js";
+import { browserLocalServers, externalUrl } from "./services/browser/core.js";
+import { devicesEnabled } from "./services/devices/feature-flag.js";
 import { forwardTrackpadScrollEnd } from "./services/devices/trackpad-scroll-end.js";
-import { registerBrowserHandlers } from "./handlers/browser.js";
-import { TerminalHistoryStore } from "./services/terminal-history.js";
-import { getPreloadPath, getWindowUrl } from "./windows/window-paths.js";
-import { mainWindowOptions } from "./windows/main-window-options.js";
+import { getPreloadPath, getWindowUrl, rendererOrigin } from "./windows/window-paths.js";
+import { installMainWindowNavigation } from "./windows/main-window-navigation.js";
+import type { AppFrameRegistry } from "./services/design-canvas/app-frames/app-frame-registry.js";
+import { installAppNetwork, type AppNetwork } from "./services/design-canvas/app-frames/app-network-main.js";
+import { createAppServiceWorkerOrigins } from "./services/design-canvas/app-frames/app-sw-origins.js";
+import { aidenLoopbackPorts } from "./services/loopback-ports.js";
+import { installMainWindowConsole } from "./windows/main-window-console.js";
+import { installAppBridge } from "./services/design-canvas/app-frames/app-bridge-main.js";
+import { url as inspectorUrl } from "node:inspector";
+import {
+  mainWindowOptions,
+  resolveMainWindowTranslucentSidebar,
+  resolveMainWindowVibrancy,
+  syncMainWindowVibrancy,
+  type MainWindowVibrancy,
+} from "./windows/main-window-options.js";
 import {
   registerWindowControlHandlers,
   trackWindowControlsState,
@@ -52,19 +80,8 @@ import {
   disposeShortcut,
   initShortcutBindingsChanged,
   isDictationShortcutActive,
-  isQuickChatShortcutActive,
 } from "./services/shortcut.js";
-import { mcpManager, prewarmMcpServers } from "./services/mcp.js";
-import { sealPlaintextMcpServerFields } from "./services/mcp-server-save.js";
-import {
-  disposeFoundationModelsConnection,
-  settleFoundationModelsHelperStops,
-  foundationModelsConnection,
-} from "./services/foundation-models-connection.js";
-import { formFillRuntime } from "./services/form-fill/artifacts.js";
-import { shutdownAntigravity } from "./services/antigravity/index.js";
 import { configStore } from "./services/config-store.js";
-import { skillRegistry } from "./services/skill-registry-main.js";
 import { reloadPortableConfig } from "./services/portable-config.js";
 import {
   createLastSafeSnapshotReload,
@@ -74,18 +91,21 @@ import {
 import { setPortableCredentialSnapshotListener } from "./services/portable-credential-snapshot.js";
 import {
   normalizeAppearanceConfig,
+  type AppearanceConfig,
   type DockIconPreference,
 } from "../renderer/shared/appearance.js";
-import { shutdownProviderAuthFlow } from "./services/provider-auth-flow.js";
-import { llmClient } from "./services/llm-client.js";
-import { spending } from "./services/spending-main.js";
-import { usageLimits } from "./services/usage-limit-main.js";
+import {
+  appearanceEvents,
+  appearancePreview,
+} from "./services/appearance-events-main.js";
 import { usageStore } from "./services/usage-store.js";
-import { computerUseStatus } from "./services/computer-use/status.js";
-import { computerUseSettings } from "./services/computer-use/settings.js";
-import { closeRendererBeforeShutdown, type DeadlineOutcome, joinInFlight, requireWithinDeadline, withDeadline } from "./services/quit-barrier.js";
-import { disposeDictation, prepareDictationPill, toggleDictation } from "./services/dictation.js";
-import { disposeLocalSpeech } from "./services/local-speech.js";
+import {
+  closeRendererBeforeShutdown,
+  type DeadlineOutcome,
+  joinInFlight,
+  requireWithinDeadline,
+  withDeadline,
+} from "./services/quit-barrier.js";
 import { isPackagedRuntime } from "./runtime-mode.js";
 import { currentRuntimeProfile } from "./runtime-profile.js";
 import { appUpdateService } from "./services/app-updater.js";
@@ -99,11 +119,7 @@ import { openProcessStartupIpcAdmission } from "./services/startup-ipc-admission
 import { projectDiagnosticError } from "./services/diagnostics-contract.js";
 import { flushDiagnosticHealth } from "./services/diagnostic-health.js";
 import { pruneExpiredDiagnosticCrashDumps } from "./services/diagnostic-support.js";
-import { scheduleService } from "./services/schedule-service.js";
-import { startScheduledTaskTriggers, stopScheduledTaskTriggers } from "./services/scheduled-task-triggers-main.js";
 import { analyticsService, installAnalyticsCrashCapture } from "./services/analytics/analytics-main.js";
-import { initializeHookService } from "./services/hooks/hook-service-main.js";
-import { telegramService } from "./services/telegram/telegram-service.js";
 import { registerAppPathOpener } from "./services/app-navigation.js";
 import {
   effectiveBindings,
@@ -112,12 +128,10 @@ import {
 } from "../renderer/shared/keybindings.js";
 import { applicationMenuTemplate, parseMenuCommandIds } from "./services/application-menu-core.js";
 import type { NotificationChannel } from "../renderer/preload-channels.js";
-import type { AppSettings, Chat } from "./services/types.js";
+import type { AppSettings } from "./services/types.js";
 import { ONBOARDING_COMPLETE_STORAGE_KEY } from "../renderer/shared/onboarding.js";
 import { createRendererReadinessGate } from "./services/renderer-readiness-core.js";
 import { createSupersedingTaskGate } from "./services/superseding-task-core.js";
-import { subagentRuntimeRegistry } from "./services/subagents/child-agent-runtime.js";
-import { subagentHealthMetrics } from "./services/subagents/subagent-health-metrics.js";
 import {
   loadSubagentPackagedSoakSession,
   SUBAGENT_PACKAGED_SOAK_CHAT_ID,
@@ -136,75 +150,35 @@ import { toolOutputStore } from "./services/tool-output-store.js";
 import { generativeUiArtifactStore } from "./services/generative-ui-artifact-store.js";
 import { registerGenerativeUiProtocol } from "./services/generative-ui-protocol.js";
 import { registerChatAttachmentProtocol } from "./services/chat-attachment-protocol.js";
-import { createMainVisualSnapshotQueue } from "./services/visual-snapshot-main.js";
 import { disposeVisualSnapshots, installVisualSnapshotQueue } from "./services/visual-snapshot-service.js";
 import { registerCustomSchemes } from "./services/custom-schemes.js";
-import { createImagesEnabled, designModeEnabled, studioAssetsEnabled, studioCapabilities } from "./services/studio/feature-flags.js";
-import { createDesignFrameNavigationGuard } from "./services/design-canvas/frame-navigation.js";
+import { createImagesEnabled, designLiveEnabled, designModeEnabled, studioAssetsEnabled, studioCapabilities } from "./services/studio/feature-flags.js";
+import { applyDesignLiveSwitches } from "./services/design-canvas/app-frames/app-frame-switches.js";
 import {
   closeGuardDiscardPrompt,
   closeGuardSavingPrompt,
   type CloseGuardSources,
 } from "./services/close-guard-prompt.js";
 import { startDesignProtocol } from "./services/design-canvas/protocol-main.js";
-import { createImagesRuntime } from "./services/create-images/main.js";
+import {
+  DESIGN_VIEWS_SHUTDOWN_DRAIN_BUDGET_MS,
+  designCanvasLoader,
+} from "./services/design-canvas/lazy-main.js";
 import { ImageQuitCoverage, imageRunsAllowQuit } from "./services/create-images/quit-confirm-core.js";
 import { registerStudioAssetProtocol } from "./services/studio-assets/protocol.js";
 import { installStudioAssetProtocol, startStudioAssets } from "./services/studio-assets/startup-core.js";
 import { studioAssetGrants, studioAssetStore } from "./services/studio-assets/main.js";
-import { subagentRunStore } from "./services/subagents/subagent-run-store.js";
-import { flushSubagentRuntimeDiagnostics } from "./services/subagents/subagent-runtime-diagnostics.js";
-import { flushPendingSubagentTranscripts } from "./services/subagents/subagent-supervisor-core.js";
+import { flushSubagentRuntimeDiagnostics } from "./services/subagents/subagent-runtime-journal.js";
 import { chatStore } from "./services/chat-store.js";
-import {
-  gitDeleteManagedWorktree,
-  gitFinalizeManagedWorktreeDeletion,
-  gitFinalizeOrphanedManagedWorktreeDeletionJournals,
-  gitManagedWorktreeDeletionPending,
-} from "./services/git.js";
-import { reconcilePendingManagedWorktreeDeletions } from "./services/managed-worktree-deletion-recovery.js";
-import { reconcilePendingChatDeletions } from "./services/chat-deletion-reconciliation.js";
-import { workspaceApplicationService } from "./services/workspace-application-service-main.js";
-import { chatApplicationService } from "./services/chat-application-service-main.js";
 import { EmptyChatMigrationSnapshotError } from "./services/empty-chat-migration.js";
-import { migrateLegacyEmptyWorkspaceChats } from "./services/empty-chat-migration-main.js";
 import { ensureUserDataDir } from "./services/data-store.js";
-import { piCompactionSessionStore } from "./services/pi-compaction-session-store.js";
-import { designCanvasStore } from "./services/design-canvas/main.js";
-import {
-  reconcileExternalProviderCredentialChanges,
-  reconcilePendingProviderCredentialRotation,
-} from "./services/provider-credential-rotation.js";
-import {
-  reconcileExternalMcpCredentialChanges,
-  reconcilePendingMcpCredentialCleanup,
-  cleanupRetiredMcpServerCredentials,
-} from "./services/mcp-credential-cleanup.js";
+import { recoverStagedArtifactsAtStartup } from "./services/staged-artifact-startup-recovery.js";
 import { cleanUpRetiredModelScoring } from "./services/retired-model-scoring-cleanup.js";
-import { resetOnboardingData } from "./services/onboarding-reset.js";
-import {
-  geminiLiveService,
-  initializeAidenLiveService,
-} from "./services/gemini-live/service-main.js";
-import {
-  getOnboardingSnapshot,
-  setOnboardingOutcome,
-  setOnboardingProgress,
-} from "./services/onboarding-state.js";
-import { rendererDocumentOwner } from "./services/renderer-document-owner.js";
+import { cleanUpRetiredDesignSystemOffers } from "./services/design-canvas/retired-design-system-offers.js";
+import { connectDesignAppJobs, designAppRecoveryDone } from "./services/design-canvas/app-jobs-bridge.js";
+import { initializeAidenLiveService } from "./services/aiden-live-thread-recovery.js";
 import { decideRendererRecovery } from "./services/renderer-crash-recovery.js";
-import {
-  aidenRemoteServiceKeepsApplicationAlive,
-  initializeAidenRemoteService,
-  stopAidenRemoteServiceAndSettle,
-} from "./services/aiden-remote-service-main.js";
-import { initializeBotApplicationService } from "./services/bot-application-service-main.js";
-import { trackConnectionSetupFocus } from "./services/bot-connection-setup.js";
-import { startBotApplication } from "./services/bot-startup-core.js";
-import { botSkillContentWatcher } from "./services/bot-capability-services-main.js";
-import { geminiLiveTranscription } from "./services/gemini-live-transcription.js";
 import { mainWindowState } from "./services/main-window-state.js";
-import { desktopVersionRequested } from "./desktop-cli-core.js";
 import {
   createLifecycleCheck,
   createUpdateInstallIntent,
@@ -214,31 +188,120 @@ import {
   shouldReleaseAuxiliaryWindows,
 } from "./application-lifecycle-core.js";
 import { isAuxiliaryWindow } from "./windows/auxiliary-windows.js";
-import { destroyPill } from "./windows/pill-window.js";
-import {
-  destroyQuickChat,
-  prepareQuickChat,
-  toggleQuickChat,
-} from "./windows/quick-chat-window.js";
-import { destroyBotBubbleOverlays, releaseBotBubbleOverlays, startBotBubbles } from "./windows/bot-bubbles-window.js";
 import { hostPlatformCapabilities } from "./services/host-platform-capabilities.js";
-import { installElectronConnectorWatchTransport } from "./services/bot-routine-events/connector-watch-startup.js";
-import {
-  backgroundJobs,
-  checkBacks,
-  pullRequestFollows,
-  reapFollowThroughProcesses,
-  shutdownFollowThrough,
-  startFollowThrough,
-} from "./services/follow-through/follow-through-main.js";
-import { shutdownGoalLoop, startGoalLoop } from "./services/goal/goal-main.js";
-import { startKeepAwake, stopKeepAwake } from "./services/keep-awake/keep-awake-main.js";
 import { reconcileChatScopedStores } from "./services/startup-chat-reconciliation.js";
-import { removeWorkspaceArtifacts } from "./services/workspace-artifacts/main.js";
+import { mcpServerOffersTools } from "../renderer/shared/mcp-exposure.js";
+import { hasPlaintextMcpFields } from "./services/mcp-field-secrets-core.js";
+import { goalTurnHooks, installGoalTurnHooks } from "./services/goal/goal-turn-hooks.js";
+import {
+  listTelegramProfileNames,
+  telegramProfileFromSettings,
+} from "./services/telegram/telegram-profile-config.js";
 
-if (desktopVersionRequested(process.argv, process.defaultApp === true)) {
-  process.stdout.write(`${app.getVersion()}\n`);
-  app.exit(0);
+const terminalOutputTails = new Map<string, string>();
+function observeTerminalOutputForBrowser(workspaceId: string, data: string): void {
+  const loadedBrowser = peekLoadedSubsystem("browserService");
+  if (loadedBrowser) {
+    loadedBrowser.observeTerminalOutput(workspaceId, data);
+    return;
+  }
+  const tail = ((terminalOutputTails.get(workspaceId) ?? "") + data).slice(-8_192);
+  terminalOutputTails.set(workspaceId, tail);
+  if (terminalOutputTails.size > 100) {
+    terminalOutputTails.delete(terminalOutputTails.keys().next().value!);
+  }
+  if (!tail.slice(-(data.length + 256)).includes("://")) return;
+  if (browserLocalServers(tail).length === 0) return;
+  void browserModule.load().then(({ browserService }) => {
+    browserService.observeTerminalOutput(workspaceId, tail);
+  });
+}
+
+const browserModule = createLazyModule(() => import("./services/browser/service.js"));
+const terminalModule = createLazyModule(async () => {
+  const mod = await import("./services/terminal.js");
+  mod.terminalService.setOutputObserver(observeTerminalOutputForBrowser);
+  return mod;
+});
+const terminalHistoryModule = createLazyModule(() => import("./services/terminal-history.js"));
+const llmClientModule = createLazyModule(() => import("./services/llm-client.js"));
+const subagentRuntimeModule = createLazyModule(() => import("./services/subagents/child-agent-runtime.js"));
+const subagentHealthMetricsModule = createLazyModule(() => import("./services/subagents/subagent-health-metrics.js"));
+const subagentRunStoreModule = createLazyModule(() => import("./services/subagents/subagent-run-store.js"));
+const aidenRemoteModule = createLazyModule(() => import("./services/aiden-remote-service-main.js"));
+const telegramModule = createLazyModule(() => import("./services/telegram/telegram-service.js"));
+const scheduleModule = createLazyModule(() => import("./services/schedule-service.js"));
+const scheduledTaskTriggersModule = createLazyModule(() => import("./services/scheduled-task-triggers-main.js"));
+const devicesHandlerModule = createLazyModule(() => import("./handlers/devices.js"));
+const createImagesModule = createLazyModule(() => import("./services/create-images/main.js"));
+const mcpModule = createLazyModule(() => import("./services/mcp.js"));
+const mcpServerSaveModule = createLazyModule(() => import("./services/mcp-server-save.js"));
+const mcpCredentialCleanupModule = createLazyModule(() => import("./services/mcp-credential-cleanup.js"));
+const providerCredentialRotationModule = createLazyModule(() => import("./services/provider-credential-rotation.js"));
+const foundationModelsModule = createLazyModule(() => import("./services/foundation-models-connection.js"));
+const dictationModule = createLazyModule(() => import("./services/dictation.js"));
+const quickChatModule = createLazyModule(() => import("./windows/quick-chat-window.js"));
+const botBubblesModule = createLazyModule(() => import("./windows/bot-bubbles-window.js"));
+const hookServiceModule = createLazyModule(() => import("./services/hooks/hook-service-main.js"));
+const visualSnapshotMainModule = createLazyModule(() => import("./services/visual-snapshot-main.js"));
+const followThroughModule = createLazyModule(() => import("./services/follow-through/follow-through-main.js"));
+const goalModule = createLazyModule(() => import("./services/goal/goal-main.js"));
+const keepAwakeModule = createLazyModule(() => import("./services/keep-awake/keep-awake-main.js"));
+const piCompactionSessionStoreModule = createLazyModule(() => import("./services/pi-compaction-session-store.js"));
+const chatApplicationModule = createLazyModule(() => import("./services/chat-application-service-main.js"));
+const chatInboxForgetModule = createLazyModule(() => import("./services/chat-application-service.js"));
+const workspaceApplicationModule = createLazyModule(() => import("./services/workspace-application-service-main.js"));
+const emptyChatMigrationModule = createLazyModule(() => import("./services/empty-chat-migration-main.js"));
+const workspaceArtifactsModule = createLazyModule(() => import("./services/workspace-artifacts/main.js"));
+const onboardingResetModule = createLazyModule(() => import("./services/onboarding-reset.js"));
+const onboardingStateModule = createLazyModule(() => import("./services/onboarding-state.js"));
+const gitWorktreeRecoveryModule = createLazyModule(async () => {
+  const [git, worktreeRecovery, chatDeletionRecovery] = await Promise.all([
+    import("./services/git.js"),
+    import("./services/managed-worktree-deletion-recovery.js"),
+    import("./services/chat-deletion-reconciliation.js"),
+  ]);
+  return { ...git, ...worktreeRecovery, ...chatDeletionRecovery };
+});
+const botStartupBundleModule = createLazyModule(async () => {
+  const [startup, appService, connectionSetup] = await Promise.all([
+    import("./services/bot-startup-core.js"),
+    import("./services/bot-application-service-main.js"),
+    import("./services/bot-connection-setup.js"),
+  ]);
+  return { ...startup, ...appService, ...connectionSetup };
+});
+
+function isAidenRemoteKeepingAppAlive(): boolean {
+  return peekLoadedSubsystem("aidenRemote")?.aidenRemoteServiceKeepsApplicationAlive() === true;
+}
+
+async function pathExistsOnDisk(filePath: string): Promise<boolean> {
+  try {
+    await fsp.stat(filePath);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    return true;
+  }
+}
+
+async function shouldRestoreTelegramAtStartup(
+  settings: AppSettings,
+  userDataPath: string,
+): Promise<boolean> {
+  if (
+    listTelegramProfileNames(settings).some(
+      (profile) => telegramProfileFromSettings(settings, profile).enabled === true,
+    )
+  ) {
+    return true;
+  }
+  const [hasBindings, hasRuntime] = await Promise.all([
+    pathExistsOnDisk(path.join(userDataPath, "telegram-bot-bindings.json")),
+    pathExistsOnDisk(path.join(userDataPath, "telegram-runtime.json")),
+  ]);
+  return hasBindings || hasRuntime;
 }
 
 if (process.platform === "linux") {
@@ -256,19 +319,37 @@ if (process.platform === "linux") {
 // sites in the in-app browser, an accepted small cost in page-load speed.
 app.commandLine.appendSwitch("blink-settings", "dnsPrefetchingEnabled=false");
 
+// With live app frames on, a page's own focus() can't take the keys from Aiden
+// until the person clicks into it (S75, K1; the iframes' policy asks for this).
+applyDesignLiveSwitches(app.commandLine, designLiveEnabled());
+
 registerCustomSchemes({ studioAssets: studioAssetsEnabled(), designMode: designModeEnabled() });
 
 // Commands behind a flag that is off claim no shortcut, so they never block a
 // person's own binding or leave a saved `disabled` override behind.
-setUnavailableCommandCapabilities(
-  Object.entries(studioCapabilities())
-    .filter(([, enabled]) => !enabled)
-    .map(([capability]) => capability as keyof ReturnType<typeof studioCapabilities>),
-);
+const studio = studioCapabilities();
+setUnavailableCommandCapabilities((["createImages", "designMode", "designLive"] as const).filter((capability) => !studio[capability]));
 
 const ownsSingleInstanceLock = app.requestSingleInstanceLock();
 
 let mainWindow: BrowserWindow | null = null;
+/** Live app frames (design mode v2 Phase 3a): set by the design wiring unless AIDEN_DESIGN_LIVE=0. */
+let appFrameRegistry: AppFrameRegistry | null = null;
+let appNetwork: AppNetwork | null = null;
+const appFrameOwnPorts = (): ReadonlySet<number> => appNetwork?.ownPorts() ?? aidenLoopbackPorts.snapshot();
+let lastMainWindowAppearance: AppearanceConfig | null = null;
+let lastMainWindowVibrancy: MainWindowVibrancy | undefined;
+
+function applyMainWindowAppearance(appearance: AppearanceConfig): void {
+  lastMainWindowAppearance = appearance;
+  lastMainWindowVibrancy = syncMainWindowVibrancy(
+    mainWindow,
+    appearance,
+    nativeTheme.shouldUseDarkColors,
+    process.platform,
+    lastMainWindowVibrancy,
+  );
+}
 const mainWindowLoads = createSupersedingTaskGate();
 const rendererReadiness = createRendererReadinessGate();
 let resolveShortcutInitialization: (() => void) | null = null;
@@ -410,33 +491,51 @@ function shutdownHasBegun(): boolean {
   return shutdownStarted || cleanupStarted;
 }
 
+let registeredLazyHandlerGroups: LazyIpcGroup[] = [];
+
 function cleanupApplication(): void {
   if (cleanupStarted) return;
   cleanupStarted = true;
+  closeLazyIpcGroups(registeredLazyHandlerGroups);
   disposeAppUpdateStateSubscription();
   appUpdateService.dispose();
   disposeShortcut();
-  disposeDictation();
-  destroyQuickChat();
-  destroyBotBubbleOverlays();
-  disposeLocalSpeech();
-  disposeFoundationModelsConnection();
-  formFillRuntime.dispose();
-  computerUseStatus.invalidate();
-  scheduleService.stop();
+  peekLoadedSubsystem("dictation")?.disposeDictation();
+  peekLoadedSubsystem("quickChatWindow")?.destroyQuickChat();
+  peekLoadedSubsystem("botBubblesWindow")?.destroyBotBubbleOverlays();
+  peekLoadedSubsystem("localSpeech")?.disposeLocalSpeech();
+  peekLoadedSubsystem("foundationModels")?.disposeFoundationModelsConnection();
+  peekLoadedSubsystem("formFillRuntime")?.dispose();
+  peekLoadedSubsystem("computerUseStatus")?.invalidate();
+  peekLoadedSubsystem("scheduleService")?.stop();
   // Synchronously, so no trigger timer fires once cleanup has begun.
-  stopScheduledTaskTriggers();
-  stopKeepAwake();
+  peekLoadedSubsystem("scheduledTaskTriggers")?.stopScheduledTaskTriggers();
+  peekLoadedSubsystem("keepAwake")?.stopKeepAwake();
   stopChatTriage();
   stopInboxDockBadge();
-  llmClient.abortAll();
-  void geminiLiveService.shutdown();
-  telegramService.stop();
-  subagentRuntimeRegistry.abortAll();
-  botSkillContentWatcher.dispose();
-  disposeWorkspaceGitWatchers();
-  geminiLiveTranscription.dispose();
-  void mcpManager.closeAll({ final: true });
+  const llmClient = peekLoadedSubsystem("llmClient");
+  if (llmClient) llmClient.abortAll();
+  const geminiLive = peekLoadedSubsystem("geminiLiveService");
+  if (geminiLive) void geminiLive.shutdown();
+  peekLoadedSubsystem("telegramService")?.stop();
+  const subagentRuntimeRegistry = peekLoadedSubsystem("subagentRuntimeRegistry");
+  if (subagentRuntimeRegistry) subagentRuntimeRegistry.abortAll();
+  peekLoadedSubsystem("botSkillContentWatcher")?.dispose();
+  peekLoadedSubsystem("workspaceGitWatchers")?.disposeWorkspaceGitWatchers();
+  const loadedDesignCanvas = peekLoadedSubsystem("designCanvas");
+  if (loadedDesignCanvas) {
+    loadedDesignCanvas.designFileWatcher.clearAll();
+    // Design mode 4b (S181): no app save watch outlives quit.
+    loadedDesignCanvas.designAppSaveWatcher.closeAll();
+    // 6a/6c: no component board server timer or offscreen snapshot capture outlives quit.
+    loadedDesignCanvas.designComponentSnapshots.dispose();
+    loadedDesignCanvas.designBoardServers.dispose();
+    // 5b (S238): nor a DESIGN.md watch.
+    loadedDesignCanvas.designMdWatcher.closeAll();
+  }
+  peekLoadedSubsystem("geminiLiveTranscription")?.dispose();
+  const mcp = peekLoadedSubsystem("mcpManager");
+  if (mcp) void mcp.closeAll({ final: true });
 }
 
 /**
@@ -445,6 +544,9 @@ function cleanupApplication(): void {
  * service already enforces on itself.
  */
 const SHUTDOWN_BUDGET_MS = {
+  // Already-in-flight lazy IPC module imports finish before subsystem peeks;
+  // untouched lazy groups are refused without starting an import.
+  lazyIpcLoads: 2_000,
   // A Storage sweep stops before its next item; this waits for the one in hand.
   storageCleanup: 6_000,
   geminiLive: 3_000,
@@ -452,6 +554,7 @@ const SHUTDOWN_BUDGET_MS = {
   // grace; the extra second covers aborting and settling around them.
   parentGenerations: 7_000,
   backgroundJobs: 6_000,
+  designViews: 1_000,
   subagentRuntime: 7_000,
   // Each helper conversation's last save; slow saves are left to finish or not.
   subagentConversations: 1_000,
@@ -508,6 +611,7 @@ const PRE_SHUTDOWN_BUDGET_MS = {
 const SHUTDOWN_HARD_CEILING_MS = (() => {
   const b = SHUTDOWN_BUDGET_MS;
   const serial =
+    b.lazyIpcLoads +
     b.storageCleanup + b.geminiLive + b.parentGenerations + b.backgroundJobs +
     b.subagentRuntime + b.subagentConversations + b.spending + b.analytics + b.soakReceipt + b.remoteAccess;
   const parallel = Math.max(
@@ -575,15 +679,15 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
   // The one record that says a quit got past its confirmations, so a quit that
   // never finishes shows whether shutdown work or a prompt held it.
   logger.info("electron-lifecycle", "Application shutdown started", { settingsPrepared });
-  llmClient.setQuitInProgress(true);
+  peekLoadedSubsystem("llmClient")?.setQuitInProgress(true);
   if (!settingsPrepared) {
     try {
       await prepareComputerUseForQuit();
     } catch (error) {
       shutdownStarted = false;
       updateInstall.withdraw();
-      llmClient.setQuitInProgress(false);
-      computerUseSettings.resumeAfterCancelledShutdown();
+      peekLoadedSubsystem("llmClient")?.setQuitInProgress(false);
+      peekLoadedSubsystem("computerUseSettings")?.resumeAfterCancelledShutdown();
       logger.error(
         "main",
         "Computer Use state was not durable; Aiden will stay open.",
@@ -593,61 +697,129 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
     }
   }
   const disarmShutdownCeiling = armShutdownCeiling();
+  // Close lazy IPC admission before peeking loaded subsystems so untouched
+  // handler groups are never imported during quit, in-flight imports cannot
+  // register or dispatch, and already-loaded groups refuse new invokes while
+  // teardown runs.
+  closeLazyIpcGroups(registeredLazyHandlerGroups);
+  if (registeredLazyHandlerGroups.some((group) => group.peekInFlight() !== null)) {
+    await settleShutdownStep(
+      "handlers",
+      "In-flight IPC module loads",
+      SHUTDOWN_BUDGET_MS.lazyIpcLoads,
+      () => settleInFlightLazyIpcGroups(registeredLazyHandlerGroups),
+    );
+  }
   // Quitting ends Aiden's work, so nothing is left to keep the computer awake for.
-  stopKeepAwake();
+  peekLoadedSubsystem("keepAwake")?.stopKeepAwake();
   // No goal reviews or rounds start while generations stop: the quit's aborts aren't the person's Stop.
-  shutdownGoalLoop();
+  peekLoadedSubsystem("goalLoop")?.shutdownGoalLoop();
   // First, so no further chat or worktree is deleted while the rest of the app stops.
-  await settleShutdownStep("main", "Storage cleanup", SHUTDOWN_BUDGET_MS.storageCleanup, () => storageUsageService.shutdown());
-  await settleShutdownStep("voice", "Gemini Live", SHUTDOWN_BUDGET_MS.geminiLive, () => geminiLiveService.shutdown());
+  const loadedStorageUsage = peekLoadedSubsystem("storageUsageService");
+  if (loadedStorageUsage) {
+    await settleShutdownStep("main", "Storage cleanup", SHUTDOWN_BUDGET_MS.storageCleanup, () =>
+      loadedStorageUsage.shutdown(),
+    );
+  }
+  const loadedGeminiLive = peekLoadedSubsystem("geminiLiveService");
+  if (loadedGeminiLive) {
+    await settleShutdownStep("voice", "Gemini Live", SHUTDOWN_BUDGET_MS.geminiLive, () =>
+      loadedGeminiLive.shutdown(),
+    );
+  }
   // Settle parent generations before registry teardown. A child can still be
   // constructing tools before it is registered, and its bounded drain must
   // record any cleanup miss before a packaged-soak receipt is written.
-  llmClient.abortAll();
-  const parentShutdown = await settleShutdownStep("main", "Parent generations", SHUTDOWN_BUDGET_MS.parentGenerations, () =>
-    llmClient.shutdown(),
-  );
-  const parentSettled = parentShutdown.status === "fulfilled" && parentShutdown.value;
-  if (parentShutdown.status === "fulfilled" && !parentSettled) {
-    logger.warn(
+  const llmClient =
+    peekLoadedSubsystem("llmClient") ?? (await llmClientModule.peekOrAwaitInFlight())?.llmClient;
+  let parentSettled = true;
+  if (llmClient) {
+    llmClient.abortAll();
+    const parentShutdown = await settleShutdownStep(
       "main",
-      "Parent generation did not settle before the shutdown deadline; forcing application shutdown.",
+      "Parent generations",
+      SHUTDOWN_BUDGET_MS.parentGenerations,
+      () => llmClient.shutdown(),
     );
+    parentSettled = parentShutdown.status === "fulfilled" && parentShutdown.value;
+    if (parentShutdown.status === "fulfilled" && !parentSettled) {
+      logger.warn(
+        "main",
+        "Parent generation did not settle before the shutdown deadline; forcing application shutdown.",
+      );
+    }
   }
   // Background jobs and goal checks stop with the app; follows and
   // goals are saved for the next launch. Bounded so a stuck job never holds quit.
-  await settleShutdownStep("follow-through", "Background jobs", SHUTDOWN_BUDGET_MS.backgroundJobs, () => shutdownFollowThrough());
-  const subagentShutdown = await settleShutdownStep("main", "Subagent runtime", SHUTDOWN_BUDGET_MS.subagentRuntime, () =>
-    subagentRuntimeRegistry.shutdown(),
-  );
-  const subagentsSettled = subagentShutdown.status === "fulfilled" && subagentShutdown.value;
-  if (!subagentsSettled) {
-    logger.warn(
-      "main",
-      "Subagent work did not settle before the shutdown deadline; forcing application shutdown.",
+  const loadedFollowThrough =
+    peekLoadedSubsystem("followThrough") ?? (await followThroughModule.peekOrAwaitInFlight());
+  if (loadedFollowThrough) {
+    await settleShutdownStep("follow-through", "Background jobs", SHUTDOWN_BUDGET_MS.backgroundJobs, () =>
+      loadedFollowThrough.shutdownFollowThrough(),
     );
+  }
+  if (designCanvasLoader.beginShutdown()) {
+    // Each chat's canvas page and viewports, written at most once a second while running.
+    await settleShutdownStep("design", "Design canvas views", SHUTDOWN_BUDGET_MS.designViews, () =>
+      designCanvasLoader.flushForShutdown({
+        drainBudgetMs: DESIGN_VIEWS_SHUTDOWN_DRAIN_BUDGET_MS,
+      }),
+    );
+  }
+  const subagentRuntimeRegistry =
+    peekLoadedSubsystem("subagentRuntimeRegistry") ??
+    (await subagentRuntimeModule.peekOrAwaitInFlight())?.subagentRuntimeRegistry;
+  let subagentsSettled = true;
+  if (subagentRuntimeRegistry) {
+    const subagentShutdown = await settleShutdownStep(
+      "main",
+      "Subagent runtime",
+      SHUTDOWN_BUDGET_MS.subagentRuntime,
+      () => subagentRuntimeRegistry.shutdown(),
+    );
+    subagentsSettled = subagentShutdown.status === "fulfilled" && subagentShutdown.value;
+    if (!subagentsSettled) {
+      logger.warn(
+        "main",
+        "Subagent work did not settle before the shutdown deadline; forcing application shutdown.",
+      );
+    }
   }
   // Stopped helpers save their conversations in the background; give those
   // saves a moment so a quit keeps the last of what each helper did.
-  await settleShutdownStep("subagents", "Helper conversations", SHUTDOWN_BUDGET_MS.subagentConversations, () =>
-    flushPendingSubagentTranscripts(),
-  );
+  const loadedSubagentSupervisor = peekLoadedSubsystem("subagentSupervisor");
+  if (loadedSubagentSupervisor) {
+    await settleShutdownStep("subagents", "Helper conversations", SHUTDOWN_BUDGET_MS.subagentConversations, () =>
+      loadedSubagentSupervisor.flushPendingSubagentTranscripts(),
+    );
+  }
   // Every reply has settled: save the last spending, usage-limit and usage changes.
   await settleShutdownStep("main", "Spending, usage limits and usage", SHUTDOWN_BUDGET_MS.spending, () =>
-    Promise.all([spending.flush(), usageLimits.flush(), usageStore.flush()]),
+    Promise.all([
+      peekLoadedSubsystem("spending")?.flush(),
+      peekLoadedSubsystem("usageLimits")?.flush(),
+      usageStore.flush(),
+    ]),
   );
   // Send queued usage data, bounded (the service caps itself at 1.5 s).
   await settleShutdownStep("main", "Usage data", SHUTDOWN_BUDGET_MS.analytics, () => analyticsService().shutdown());
   const session = pendingPackagedSubagentSoakReceipt;
   pendingPackagedSubagentSoakReceipt = undefined;
+  const soakMetrics = session
+    ? (peekLoadedSubsystem("subagentHealthMetrics") ??
+      (await subagentHealthMetricsModule.load()).subagentHealthMetrics)
+    : undefined;
   const quitReceiptFinalization =
     await tryFinalizeSubagentPackagedSoakQuitReceipt(
       session,
       parentSettled,
       subagentsSettled,
       {
-        flushMetrics: () => subagentHealthMetrics.flush(),
-        snapshotMetrics: () => subagentHealthMetrics.snapshotForPackagedSoak(),
+        flushMetrics: () => soakMetrics ? soakMetrics.flush() : Promise.resolve(),
+        snapshotMetrics: () => {
+          if (!soakMetrics) throw new Error("Subagent health metrics unavailable.");
+          return soakMetrics.snapshotForPackagedSoak();
+        },
         writeReceipt: writeSubagentPackagedSoakReceipt,
       },
     );
@@ -682,68 +854,152 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
     app.exit(1);
     return;
   }
-  await settleShutdownStep("aiden-remote", "Remote Access", SHUTDOWN_BUDGET_MS.remoteAccess, () =>
-    stopAidenRemoteServiceAndSettle(),
-  );
+  const loadedAidenRemote =
+    peekLoadedSubsystem("aidenRemote") ?? (await aidenRemoteModule.peekOrAwaitInFlight());
+  if (loadedAidenRemote) {
+    await settleShutdownStep("aiden-remote", "Remote Access", SHUTDOWN_BUDGET_MS.remoteAccess, () =>
+      loadedAidenRemote.stopAidenRemoteServiceAndSettle(),
+    );
+  }
   cleanupApplication();
   await Promise.all([
-    settleShutdownStep("main", "Provider sign-in", SHUTDOWN_BUDGET_MS.providerSignIn, () => shutdownProviderAuthFlow()),
-    settleShutdownStep("computer-use", "Computer Use status", SHUTDOWN_BUDGET_MS.computerUseStatus, () => computerUseStatus.shutdown()),
+    (async () => {
+      const providerAuth = peekLoadedSubsystem("providerAuthFlow");
+      if (!providerAuth) return;
+      await settleShutdownStep("main", "Provider sign-in", SHUTDOWN_BUDGET_MS.providerSignIn, () =>
+        providerAuth.shutdownProviderAuthFlow(),
+      );
+    })(),
+    (async () => {
+      const status = peekLoadedSubsystem("computerUseStatus");
+      if (!status) return;
+      await settleShutdownStep("computer-use", "Computer Use status", SHUTDOWN_BUDGET_MS.computerUseStatus, () =>
+        status.shutdown(),
+      );
+    })(),
     (async () => {
       // Stop Bot ingress first so nothing reopens the runtime, then close
       // every Bot harness: a running turn is left interrupted (Resume on
       // next start) and the profile lock is released.
-      await settleShutdownStep("bots", "Bot schedules and Telegram", SHUTDOWN_BUDGET_MS.botIngress, () =>
-        Promise.all([scheduleService.stopAndSettle(), telegramService.stopAndSettle()]),
-      );
-      await settleShutdownStep("bots", "The Bot runtime", SHUTDOWN_BUDGET_MS.botRuntime, async () => {
-        const { shutdownBotSessionRuntime } = await import("./services/bot-runtime/bot-session-main.js");
-        await shutdownBotSessionRuntime();
-      });
+      const scheduleService =
+        peekLoadedSubsystem("scheduleService") ??
+        (await scheduleModule.peekOrAwaitInFlight())?.scheduleService;
+      const telegramService =
+        peekLoadedSubsystem("telegramService") ??
+        (await telegramModule.peekOrAwaitInFlight())?.telegramService;
+      if (scheduleService || telegramService) {
+        await settleShutdownStep("bots", "Bot schedules and Telegram", SHUTDOWN_BUDGET_MS.botIngress, () =>
+          Promise.all([
+            scheduleService ? scheduleService.stopAndSettle() : Promise.resolve(),
+            telegramService ? telegramService.stopAndSettle() : Promise.resolve(),
+          ]),
+        );
+      }
+      const loadedBotSessionRuntime = peekLoadedSubsystem("botSessionRuntime");
+      if (loadedBotSessionRuntime) {
+        await settleShutdownStep("bots", "The Bot runtime", SHUTDOWN_BUDGET_MS.botRuntime, () =>
+          loadedBotSessionRuntime.shutdownBotSessionRuntime(),
+        );
+      }
       // The Bots' stopped helpers save their conversations the same way.
-      await settleShutdownStep("bots", "Bot helper conversations", SHUTDOWN_BUDGET_MS.subagentConversations, () =>
-        flushPendingSubagentTranscripts(),
+      const botSubagentSupervisor = peekLoadedSubsystem("subagentSupervisor");
+      if (botSubagentSupervisor) {
+        await settleShutdownStep("bots", "Bot helper conversations", SHUTDOWN_BUDGET_MS.subagentConversations, () =>
+          botSubagentSupervisor.flushPendingSubagentTranscripts(),
+        );
+      }
+    })(),
+    (async () => {
+      const loadedRunStore =
+        peekLoadedSubsystem("subagentRunStore") ??
+        (await subagentRunStoreModule.peekOrAwaitInFlight())?.subagentRunStore;
+      if (!loadedRunStore) return;
+      await settleShutdownStep("subagents", "Subagent run store", SHUTDOWN_BUDGET_MS.subagentRunStore, async () => {
+        await loadedRunStore.flush();
+        await loadedRunStore.close();
+      });
+    })(),
+    (async () => {
+      const terminalService =
+        peekLoadedSubsystem("terminalService") ??
+        (await terminalModule.peekOrAwaitInFlight())?.terminalService;
+      if (!terminalService) return;
+      await settleShutdownStep("terminal", "Terminal history", SHUTDOWN_BUDGET_MS.terminalHistory, () =>
+        terminalService.flushHistory(),
       );
     })(),
-    settleShutdownStep("subagents", "Subagent run store", SHUTDOWN_BUDGET_MS.subagentRunStore, async () => {
-      await subagentRunStore.flush();
-      await subagentRunStore.close();
-    }),
-    settleShutdownStep("terminal", "Terminal history", SHUTDOWN_BUDGET_MS.terminalHistory, () => terminalService.flushHistory()),
     (async () => {
       // Image runs record their end (and close the run ledger) before the asset store closes.
       // A ledger that was never opened (flag off) resolves at once.
-      await settleShutdownStep("create-images", "Image runs", SHUTDOWN_BUDGET_MS.imageRuns, () =>
-        createImagesRuntime.shutdown("app-quit"),
-      );
+      const loadedCreateImages =
+        peekLoadedSubsystem("createImagesRuntime") ??
+        (await createImagesModule.peekOrAwaitInFlight())?.createImagesRuntime;
+      if (loadedCreateImages) {
+        await settleShutdownStep("create-images", "Image runs", SHUTDOWN_BUDGET_MS.imageRuns, () =>
+          loadedCreateImages.shutdown("app-quit"),
+        );
+      }
       await settleShutdownStep("studio", "Studio asset store", SHUTDOWN_BUDGET_MS.studioAssets, () => studioAssetStore.close());
     })(),
-    settleShutdownStep("browser", "The browser", SHUTDOWN_BUDGET_MS.browser, () => browserService.shutdown()),
+    (async () => {
+      const loadedBrowser =
+        peekLoadedSubsystem("browserService") ??
+        (await browserModule.peekOrAwaitInFlight())?.browserService;
+      if (!loadedBrowser) return;
+      await settleShutdownStep("browser", "The browser", SHUTDOWN_BUDGET_MS.browser, () =>
+        loadedBrowser.shutdown(),
+      );
+    })(),
     // Every running Bot computer is asked to stop, then forced, inside the budget;
     // a computer that never started (or no Apple silicon) resolves at once.
-    settleShutdownStep("bot-computers", "Bot computers", SHUTDOWN_BUDGET_MS.botComputers, async () => {
-      const { shutdownBotComputers } = await import("./services/bot-computers/bot-computers-main.js");
-      await shutdownBotComputers(4_000);
-    }),
-    settleShutdownStep("devices", "Devices", SHUTDOWN_BUDGET_MS.devices, () => shutdownDevices()).then((outcome) => {
+    (async () => {
+      const loadedBotComputers = peekLoadedSubsystem("botComputers");
+      if (!loadedBotComputers) return;
+      await settleShutdownStep("bot-computers", "Bot computers", SHUTDOWN_BUDGET_MS.botComputers, () =>
+        loadedBotComputers.shutdownBotComputers(4_000),
+      );
+    })(),
+    (async () => {
+      const loadedDevices =
+        peekLoadedSubsystem("devices") ?? (await devicesHandlerModule.peekOrAwaitInFlight());
+      if (!loadedDevices) return;
+      const outcome = await settleShutdownStep("devices", "Devices", SHUTDOWN_BUDGET_MS.devices, () =>
+        loadedDevices.shutdownDevices(),
+      );
       // The helpers' own stop timeouts can outlast this budget; end any still running before quit.
-      if (outcome.status === "timed-out") terminateDeviceHelperCommands();
-    }),
+      if (outcome.status === "timed-out") loadedDevices.terminateDeviceHelperCommands();
+    })(),
     // cleanupApplication() asked any running Foundation Models helper to stop; its
     // PID is checked asynchronously first, so wait (bounded) for the signal.
-    settleShutdownStep("main", "Foundation Models helper", SHUTDOWN_BUDGET_MS.foundationModelsHelper, () =>
-      settleFoundationModelsHelperStops(1_500).then((settled) => {
-        if (!settled) logger.warn("main", "Foundation Models helper stop did not settle within the shutdown budget.");
-      }),
-    ),
+    (async () => {
+      const loadedFoundationModels =
+        peekLoadedSubsystem("foundationModels") ?? (await foundationModelsModule.peekOrAwaitInFlight());
+      if (!loadedFoundationModels) return;
+      await settleShutdownStep("main", "Foundation Models helper", SHUTDOWN_BUDGET_MS.foundationModelsHelper, () =>
+        loadedFoundationModels.settleFoundationModelsHelperStops(1_500).then((settled) => {
+          if (!settled) logger.warn("main", "Foundation Models helper stop did not settle within the shutdown budget.");
+        }),
+      );
+    })(),
     // Stdio children that miss the budget are still signalled by their transports' close.
-    settleShutdownStep("main", "MCP servers", SHUTDOWN_BUDGET_MS.mcpServers, () =>
-      mcpManager.closeAllWithin(2_000).then((closed) => {
-        if (!closed) logger.warn("main", "MCP servers did not close within the shutdown budget.");
-      }),
-    ),
+    (async () => {
+      const loadedMcp =
+        peekLoadedSubsystem("mcpManager") ?? (await mcpModule.peekOrAwaitInFlight())?.mcpManager;
+      if (!loadedMcp) return;
+      await settleShutdownStep("main", "MCP servers", SHUTDOWN_BUDGET_MS.mcpServers, () =>
+        loadedMcp.closeAllWithin(2_000).then((closed) => {
+          if (!closed) logger.warn("main", "MCP servers did not close within the shutdown budget.");
+        }),
+      );
+    })(),
     // Agent processes TERM, then KILL after their grace; anything left at exit is killed synchronously.
-    settleShutdownStep("acp", "Agent harness processes", SHUTDOWN_BUDGET_MS.agentHarness, () => shutdownAntigravity()),
+    (async () => {
+      const loadedAntigravity = peekLoadedSubsystem("antigravity");
+      if (!loadedAntigravity) return;
+      await settleShutdownStep("acp", "Agent harness processes", SHUTDOWN_BUDGET_MS.agentHarness, () =>
+        loadedAntigravity.shutdownAntigravity(),
+      );
+    })(),
   ]);
   await flushSubagentRuntimeDiagnostics(1_000);
   await flushDiagnosticJournal(1_000);
@@ -964,7 +1220,7 @@ function confirmImageRequestsBeforeQuit(
   alreadyConfirmedRequests = 0,
 ): boolean {
   return imageRunsAllowQuit(
-    createImagesRuntime.inFlightRequests(),
+    peekLoadedSubsystem("createImagesRuntime")?.inFlightRequests() ?? 0,
     (prompt) => {
       const options = { type: "warning", noLink: true, ...prompt } as const;
       return window && !window.isDestroyed()
@@ -1045,8 +1301,10 @@ async function persistMainWindowState(window: BrowserWindow): Promise<void> {
  * failed write) instead of hanging it before the shutdown ceiling is armed.
  */
 async function prepareComputerUseForQuit(): Promise<void> {
+  const settings = peekLoadedSubsystem("computerUseSettings");
+  if (!settings) return;
   await requireWithinDeadline(
-    () => computerUseSettings.shutdown(),
+    () => settings.shutdown(),
     PRE_SHUTDOWN_BUDGET_MS.computerUseSettings,
     "Computer Use settings did not finish saving within the quit budget.",
   );
@@ -1057,11 +1315,14 @@ async function requestWindowClose(window: BrowserWindow): Promise<void> {
   try {
     // Closing the last window quits on Linux and Windows. On macOS it does not, and runs continue.
     // Asked before the renderer unload is armed, so "Keep Aiden Open" leaves no approved revision behind.
-    const closeQuitsApp = shouldQuitAfterAllWindowsClose(process.platform, aidenRemoteServiceKeepsApplicationAlive());
+    const closeQuitsApp = shouldQuitAfterAllWindowsClose(process.platform, isAidenRemoteKeepingAppAlive());
     // Any earlier confirmation belonged to a close that did not complete.
     imageQuitCoverage.clear();
     if (closeQuitsApp && !confirmImageRequestsBeforeQuit(window)) return;
-    imageQuitCoverage.recordWindowCloseConfirmation(closeQuitsApp, createImagesRuntime.inFlightRequests());
+    imageQuitCoverage.recordWindowCloseConfirmation(
+      closeQuitsApp,
+      peekLoadedSubsystem("createImagesRuntime")?.inFlightRequests() ?? 0,
+    );
     const authorization = await authorizeProtectedActionOrForce(window, "close", "close", RENDERER_UNLOAD_HOLD_MS.close);
     if (authorization === "declined") {
       imageQuitCoverage.clear();
@@ -1122,7 +1383,7 @@ async function requestApplicationQuit(window: BrowserWindow): Promise<boolean> {
     try {
       await prepareComputerUseForQuit();
     } catch (error) {
-      computerUseSettings.resumeAfterCancelledShutdown();
+      peekLoadedSubsystem("computerUseSettings")?.resumeAfterCancelledShutdown();
       clearRendererUnloadApproval(window);
       logger.error(
         "main",
@@ -1146,15 +1407,15 @@ async function requestApplicationQuit(window: BrowserWindow): Promise<boolean> {
     }
     protectedAction = "quit";
     // Set before the window closes, so a question or approval it withdraws stays saved for the next launch.
-    llmClient.setQuitInProgress(true);
+    peekLoadedSubsystem("llmClient")?.setQuitInProgress(true);
     if (authorization === "unresponsive") {
       // A hung renderer never answers beforeunload; destroy skips it.
       window.destroy();
     } else if (!(await closeRendererBeforeShutdown(window))) {
       protectedAction = null;
       clearRendererUnloadApproval(window);
-      llmClient.setQuitInProgress(false);
-      computerUseSettings.resumeAfterCancelledShutdown();
+      peekLoadedSubsystem("llmClient")?.setQuitInProgress(false);
+      peekLoadedSubsystem("computerUseSettings")?.resumeAfterCancelledShutdown();
       return quitNotStarted("renderer-close-cancelled");
     }
     await shutdownAndQuit(true);
@@ -1240,7 +1501,7 @@ async function requestOnboardingReset(window: BrowserWindow): Promise<boolean> {
       await prepareComputerUseForQuit();
       settingsPrepared = true;
     } catch (error) {
-      computerUseSettings.resumeAfterCancelledShutdown();
+      peekLoadedSubsystem("computerUseSettings")?.resumeAfterCancelledShutdown();
       clearRendererUnloadApproval(window);
       logger.error(
         "main",
@@ -1270,14 +1531,15 @@ async function requestOnboardingReset(window: BrowserWindow): Promise<boolean> {
       protectedAction = null;
       clearRendererUnloadApproval(window);
       await restoreRendererOnboardingCompletion(window, onboardingWasComplete);
-      computerUseSettings.resumeAfterCancelledShutdown();
+      peekLoadedSubsystem("computerUseSettings")?.resumeAfterCancelledShutdown();
       return false;
     }
 
     try {
+      const { resetOnboardingData } = await onboardingResetModule.load();
       await resetOnboardingData();
     } catch (error) {
-      computerUseSettings.resumeAfterCancelledShutdown();
+      peekLoadedSubsystem("computerUseSettings")?.resumeAfterCancelledShutdown();
       settingsPrepared = false;
       protectedAction = null;
       logger.error(
@@ -1319,7 +1581,7 @@ async function requestOnboardingReset(window: BrowserWindow): Promise<boolean> {
     await shutdownAndQuit(true);
     return shutdownStarted;
   } catch (error) {
-    if (settingsPrepared) computerUseSettings.resumeAfterCancelledShutdown();
+    if (settingsPrepared) peekLoadedSubsystem("computerUseSettings")?.resumeAfterCancelledShutdown();
     clearRendererUnloadApproval(window);
     throw error;
   } finally {
@@ -1374,6 +1636,7 @@ ipcMain.handle("app:getOnboardingState", async (event, legacyComplete: unknown) 
     event,
     () => new Error("Onboarding state is unavailable outside the active application document."),
   );
+  const { getOnboardingSnapshot } = await onboardingStateModule.load();
   return getOnboardingSnapshot(legacyComplete === true, () => !owner.isDestroyed());
 });
 
@@ -1402,6 +1665,7 @@ ipcMain.handle(
       event,
       () => new Error("Onboarding can only be changed from the active application document."),
     );
+    const { setOnboardingOutcome } = await onboardingStateModule.load();
     const result = await setOnboardingOutcome(outcome, selectedProviderId, () => !owner.isDestroyed());
     void analyticsService().onboardingFinished(outcome, selectedProviderId);
     return result;
@@ -1433,6 +1697,7 @@ ipcMain.handle(
       event,
       () => new Error("Onboarding can only be changed from the active application document."),
     );
+    const { setOnboardingProgress } = await onboardingStateModule.load();
     return setOnboardingProgress(step, selectedProviderId, () => !owner.isDestroyed());
   },
 );
@@ -1564,18 +1829,6 @@ async function restoreDockIconPreference(
   }
 }
 
-ipcMain.handle("app:setDockIcon", async (event, value: unknown) => {
-  if (
-    !mainWindow ||
-    mainWindow.isDestroyed() ||
-    event.sender.id !== mainWindow.webContents.id
-  )
-    return false;
-  if (value !== "aiden" && value !== "monochrome")
-    throw new Error("Invalid Dock icon preference.");
-  return applyDockIconPreference(value);
-});
-
 // The Inbox switch and view, reported by the main window only.
 registerInboxDockBadgeIpc({
   isMainWindow: (event) =>
@@ -1599,7 +1852,9 @@ function openExternalUrl(value: string): void {
  */
 function refreshFoundationModelsStatus(): void {
   if (!hostPlatformCapabilities().appleFoundationModels) return;
-  void foundationModelsConnection.status();
+  void foundationModelsModule
+    .load()
+    .then(({ foundationModelsConnection }) => foundationModelsConnection.status());
 }
 
 /**
@@ -1645,9 +1900,14 @@ async function createMainWindow(
     return;
   }
 
+  const settings = await configStore.getSettings();
+  const appearance = appearancePreview.effective(
+    normalizeAppearanceConfig(settings.appearance),
+  );
+  lastMainWindowAppearance = appearance;
   const windowChrome = resolveWindowChrome({
     platform: process.platform,
-    preference: normalizeAppearanceConfig((await configStore.getSettings()).appearance).linuxTitleBar,
+    preference: appearance.linuxTitleBar,
     env: process.env,
   });
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1661,6 +1921,10 @@ async function createMainWindow(
       process.platform,
       nativeTheme.shouldUseDarkColors,
       windowChrome,
+      resolveMainWindowTranslucentSidebar(
+        appearance,
+        nativeTheme.shouldUseDarkColors,
+      ),
     ),
     ...restoredWindowState.bounds,
     title: app.getName(),
@@ -1668,6 +1932,14 @@ async function createMainWindow(
       ? { icon: nativeImage.createFromPath(applicationIconPath()) }
       : {}),
   });
+  lastMainWindowVibrancy =
+    process.platform === "darwin"
+      ? resolveMainWindowVibrancy(
+          appearance,
+          nativeTheme.shouldUseDarkColors,
+          process.platform,
+        )
+      : undefined;
   resetRendererReadiness();
 
   const createdWindow = mainWindow;
@@ -1698,8 +1970,9 @@ async function createMainWindow(
   forwardTrackpadScrollEnd(createdWindow.webContents);
   createdWindow.webContents.on("did-start-loading", () => {
     resetRendererReadiness();
-    terminalService.closeForWebContents(createdWebContentsId);
-    browserService.closeForWebContents(createdWebContentsId);
+    const terminalService = peekLoadedSubsystem("terminalService");
+    if (terminalService) terminalService.closeForWebContents(createdWebContentsId);
+    peekLoadedSubsystem("browserService")?.closeForWebContents(createdWebContentsId);
   });
   createdWindow.webContents.on("render-process-gone", (_event, details) => {
     void pruneExpiredDiagnosticCrashDumps(currentRuntimeProfile().crashDumpsPath).catch(() => undefined);
@@ -1719,8 +1992,9 @@ async function createMainWindow(
       shutdownStarted,
     });
     rendererReadiness.reset();
-    terminalService.closeForWebContents(createdWebContentsId);
-    browserService.closeForWebContents(createdWebContentsId);
+    const terminalService = peekLoadedSubsystem("terminalService");
+    if (terminalService) terminalService.closeForWebContents(createdWebContentsId);
+    peekLoadedSubsystem("browserService")?.closeForWebContents(createdWebContentsId);
     if (
       cleanupStarted ||
       shutdownStarted ||
@@ -1885,10 +2159,11 @@ async function createMainWindow(
     void requestWindowClose(createdWindow);
   });
   createdWindow.on("closed", () => {
-    terminalService.closeForWebContents(createdWebContentsId);
-    browserService.closeForWebContents(createdWebContentsId);
+    peekLoadedSubsystem("terminalService")?.closeForWebContents(createdWebContentsId);
+    peekLoadedSubsystem("browserService")?.closeForWebContents(createdWebContentsId);
     if (mainWindow === createdWindow) {
       mainWindow = null;
+      lastMainWindowVibrancy = undefined;
       mainWindowLoads.clear();
       rendererReadiness.dispose();
     }
@@ -1934,36 +2209,36 @@ async function createMainWindow(
   createdWindow.webContents.on("did-finish-load", () => {
     protectedAction = null;
   });
-  let liveDiagnosticCount = 0;
-  createdWindow.webContents.on("console-message", (details) => {
-    // Only fixed local lifecycle markers; never forward arbitrary renderer console content.
-    if (liveDiagnosticCount >= 200 || !/^\[aiden-live\] (microphone-ready|input-first-packet|output-first-packet|playback-started|playback-failed|cue-connected|cue-disconnected|cue-failed)$/.test(details.message)) return;
-    liveDiagnosticCount += 1;
-    writeDiagnosticEvent({ level: "info", area: "voice", event: "legacy-log", fields: { message: details.message } });
+  // Only Gemini Live's fixed lifecycle markers, from the main frame, are
+  // forwarded; with live apps on, sandboxed-dialog notices from app frames are
+  // counted for the canvas (design mode v2 Phase 3a, D10).
+  installMainWindowConsole(createdWindow.webContents, {
+    liveMarker: (message) => writeDiagnosticEvent({ level: "info", area: "voice", event: "legacy-log", fields: { message } }),
+    designLive: designLiveEnabled(),
+    registry: () => appFrameRegistry,
   });
 
-  createdWindow.webContents.setWindowOpenHandler(({ url }) => {
-    openExternalUrl(url);
-    return { action: "deny" };
+  // Navigation rules for every main window (design mode v2 Phase 3a, D9, D11,
+  // S1): today's handlers, the loopback refusal in both flag states, and with
+  // live apps on, admission and the app guard.
+  installMainWindowNavigation(createdWindow.webContents, {
+    openExternal: openExternalUrl,
+    warn: (message) => logger.warn("design", message),
+    designLive: designLiveEnabled(),
+    registry: () => appFrameRegistry,
+    rendererOrigin: rendererOrigin(),
+    ownPorts: () => appFrameOwnPorts(),
+    frameFromId: (processId, routingId) => webFrameMain.fromId(processId, routingId) ?? null,
   });
-  createdWindow.webContents.on("will-navigate", (event, url) => {
-    const current = createdWindow.webContents.getURL();
-    if (url === current) return;
-    event.preventDefault();
-    openExternalUrl(url);
-  });
-  createdWindow.webContents.on("will-redirect", (event, url) => {
-    event.preventDefault();
-    openExternalUrl(url);
-  });
-  // A design canvas frame runs a workspace page's own scripts; it must never leave its
-  // aiden-design: host for the web or a blank page that keeps the frame's window.
-  const designFrames = createDesignFrameNavigationGuard();
-  createdWindow.webContents.on("did-navigate", () => designFrames.reset());
-  createdWindow.webContents.on("will-frame-navigate", (event) => {
-    if (designFrames.allows(event)) return;
-    event.preventDefault();
-    logger.warn("design", "Blocked a design canvas frame from leaving its workspace page");
+  // With live apps on, admitted app & component board frames get the canvas bridge (D12, S408).
+  installAppBridge(createdWindow.webContents, {
+    enabled: designLiveEnabled(),
+    registry: () => appFrameRegistry,
+    isAppOrigin: (origin) => {
+      const dc = peekLoadedSubsystem("designCanvas");
+      return dc ? dc.designAppServers.isAppOrigin(origin) || dc.designBoardServers.isBoardOrigin(origin) : false;
+    },
+    fromId: (processId, routingId) => webFrameMain.fromId(processId, routingId),
   });
 
   logger.info("main", "Loading renderer", { url: mainWindowUrl });
@@ -2104,6 +2379,15 @@ async function packagedSubagentSoakGenerationError(): Promise<string | null> {
 async function settlePackagedSubagentSoak(
   session: SubagentPackagedSoakSession,
 ): Promise<void> {
+  const [
+    { llmClient },
+    { subagentRuntimeRegistry },
+    { subagentHealthMetrics },
+  ] = await Promise.all([
+    llmClientModule.load(),
+    subagentRuntimeModule.load(),
+    subagentHealthMetricsModule.load(),
+  ]);
   if (!(await llmClient.waitForChatIdle(SUBAGENT_PACKAGED_SOAK_CHAT_ID))) {
     throw new Error(
       "Packaged subagent soak did not settle its parent generation.",
@@ -2130,6 +2414,11 @@ async function settlePackagedSubagentSoak(
 async function runPackagedSubagentSoak(
   session: SubagentPackagedSoakSession,
 ): Promise<void> {
+  const [{ subagentRuntimeRegistry }, { subagentHealthMetrics }] =
+    await Promise.all([
+      subagentRuntimeModule.load(),
+      subagentHealthMetricsModule.load(),
+    ]);
   await deliverMainWindowNotification("app:navigate", {
     path: SUBAGENT_PACKAGED_SOAK_CHAT_PATH,
   });
@@ -2199,7 +2488,7 @@ let applicationMenuInputs: { settings: AppSettings; acceleratorsEnabled: boolean
 let applicationMenuAvailable: ReadonlySet<string> | null = null;
 
 registerWindowControlHandlers<BrowserWindow>({
-  handle: (channel, handler) => ipcMain.handle(channel, handler),
+  handle: handleIpc,
   mainWindow: () => mainWindow,
   popupMenu: (window, point) => {
     const menu = Menu.getApplicationMenu();
@@ -2261,14 +2550,19 @@ if (!ownsSingleInstanceLock) {
   // First, so a crash in the startup below is covered.
   installAnalyticsCrashCapture();
   registerNativeHandlers();
-  registerHandlers(
+  appearanceEvents.onChange((appearance) => {
+    applyMainWindowAppearance(appearance);
+  });
+  nativeTheme.on("updated", () => {
+    if (lastMainWindowAppearance) applyMainWindowAppearance(lastMainWindowAppearance);
+  });
+  const lazyHandlerGroups = registerHandlers(
     (event) => !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents,
     {
       navigateMainWindow: (path) => navigateMainWindowAndWait(path),
     },
   );
-  registerBrowserHandlers();
-  terminalService.setOutputObserver((workspaceId, data) => browserService.observeTerminalOutput(workspaceId, data));
+  registeredLazyHandlerGroups = [...lazyHandlerGroups, registerLazyBrowserHandlers()];
 
   app.on("child-process-gone", (_event, details) => {
     void pruneExpiredDiagnosticCrashDumps(currentRuntimeProfile().crashDumpsPath).catch(() => undefined);
@@ -2295,17 +2589,17 @@ if (!ownsSingleInstanceLock) {
       const remaining = BrowserWindow.getAllWindows()
         .filter((window) => !window.isDestroyed())
         .map((window) => ({ auxiliary: isAuxiliaryWindow(window) }));
-      if (shouldReleaseAuxiliaryWindows(process.platform, aidenRemoteServiceKeepsApplicationAlive(), remaining)) {
+      if (shouldReleaseAuxiliaryWindows(process.platform, isAidenRemoteKeepingAppAlive(), remaining)) {
         disposeVisualSnapshots();
-        destroyPill();
-        destroyQuickChat();
-        releaseBotBubbleOverlays();
+        peekLoadedSubsystem("pillWindow")?.destroyPill();
+        peekLoadedSubsystem("quickChatWindow")?.destroyQuickChat();
+        peekLoadedSubsystem("botBubblesWindow")?.releaseBotBubbleOverlays();
       }
     });
   });
 
   app.on("window-all-closed", () => {
-    const backgroundServiceRunning = aidenRemoteServiceKeepsApplicationAlive();
+    const backgroundServiceRunning = isAidenRemoteKeepingAppAlive();
     logger.info("electron-lifecycle", "All application windows closed", {
       platform: process.platform,
       backgroundServiceRunning,
@@ -2374,6 +2668,11 @@ if (!ownsSingleInstanceLock) {
     portableCredentialSnapshot,
     reloadPortableConfig,
     async (previous, next) => {
+      const [{ reconcileExternalProviderCredentialChanges }, { reconcileExternalMcpCredentialChanges }] =
+        await Promise.all([
+          providerCredentialRotationModule.load(),
+          mcpCredentialCleanupModule.load(),
+        ]);
       await Promise.all([
         reconcileExternalProviderCredentialChanges(
           previous.providers,
@@ -2382,7 +2681,7 @@ if (!ownsSingleInstanceLock) {
         reconcileExternalMcpCredentialChanges(
           previous.mcpServers,
           next.mcpServers,
-          (serverId) => mcpManager.disconnect(serverId),
+          (serverId) => peekLoadedSubsystem("mcpManager")?.disconnect(serverId) ?? Promise.resolve(),
         ),
       ]);
     },
@@ -2393,15 +2692,29 @@ if (!ownsSingleInstanceLock) {
   const portableConfigWatcher = createPortableConfigWatcher(
     reloadAndReconcilePortableConfig,
     () => {
-      skillRegistry.invalidate();
+      peekLoadedSubsystem("skillRegistry")?.invalidate();
       // Values typed into config.json by hand move into the keychain before
       // Settings re-reads it, so the renderer never holds (and later re-saves)
       // the plain-text copy.
-      void sealPlaintextMcpServerFields()
+      void mcpServerSaveModule
+        .load()
+        .then(({ sealPlaintextMcpServerFields }) => sealPlaintextMcpServerFields())
         .catch((error: unknown) =>
           logger.warn("mcp", "Could not move MCP env and header values into the keychain.", error),
         )
-        .finally(() => ipcMain.broadcast("app:config-externally-changed", {}));
+        .finally(() => {
+          ipcMain.broadcast("app:config-externally-changed", {});
+          void configStore
+            .getSettings()
+            .then((settings) => {
+              const appearance = appearancePreview.effective(
+                normalizeAppearanceConfig(settings.appearance),
+              );
+              nativeTheme.themeSource = appearance.mode;
+              applyMainWindowAppearance(appearance);
+            })
+            .catch(() => undefined);
+        });
     },
     (error: unknown) =>
       logger.warn(
@@ -2416,7 +2729,55 @@ if (!ownsSingleInstanceLock) {
   app
     .whenReady()
     .then(async () => {
-      installElectronConnectorWatchTransport(hostPlatformCapabilities().bots);
+      // One owner each for the default session's webRequest and its permission
+      // handlers and session events (design mode v2 Phase 3a, D6, D8), claimed
+      // synchronously before any window exists. Unpackaged builds also stub the
+      // session's own setters, so nothing else can take them over.
+      const defaultWebRequest = claimDefaultSessionWebRequest(session.defaultSession.webRequest, {
+        guardSetters: !isPackagedRuntime(),
+        log: (kind, fields) =>
+          writeDiagnosticEvent({
+            level: "warn",
+            area: "electron",
+            event: "electron-degraded",
+            fields: { kind, subscriber: typeof fields.subscriber === "string" ? fields.subscriber : null },
+          }),
+      });
+      const defaultPermissions = claimDefaultSessionPermissions(session.defaultSession, { guardSetters: !isPackagedRuntime() });
+      // E2E observers subscribe through the dispatcher like any other owner,
+      // because the stubbed setters refuse them (unpackaged builds only).
+      if (!isPackagedRuntime() && process.env.AIDEN_E2E_WEB_REQUEST_OBSERVER === "1") {
+        (globalThis as { __aidenE2eWebRequest?: typeof defaultWebRequest }).__aidenE2eWebRequest = defaultWebRequest;
+      }
+      // Live app frames' subscribers on both (D3–D8), before any window. With
+      // live apps off nothing is subscribed; app service workers from earlier
+      // runs are still cleared (S76).
+      appNetwork = installAppNetwork({
+        enabled: designLiveEnabled(),
+        webRequest: defaultWebRequest,
+        permissions: defaultPermissions,
+        isAppOrigin: (origin) => {
+          const dc = peekLoadedSubsystem("designCanvas");
+          return dc ? dc.designAppServers.isAppOrigin(origin) || dc.designBoardServers.isBoardOrigin(origin) : false;
+        },
+        appForOrigin: (origin) => {
+          const dc = peekLoadedSubsystem("designCanvas");
+          return dc ? (dc.designAppServers.appForOrigin(origin) ?? dc.designBoardServers.boardForOrigin(origin)) : undefined;
+        },
+        mainContents: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null),
+        rendererOrigin: rendererOrigin(),
+        loopbackPorts: aidenLoopbackPorts,
+        commandLine: app.commandLine,
+        inspectorUrl: () => inspectorUrl(),
+        serviceWorkers: createAppServiceWorkerOrigins({
+          file: path.join(app.getPath("userData"), "design", "app-sw-origins.json"),
+          session: session.defaultSession,
+          log: (event) => logger.warn("design", event),
+        }),
+        log: (event, fields) => logger.warn("design", event, fields),
+        recordFile: isPackagedRuntime() ? undefined : process.env.AIDEN_E2E_DESIGN_LIVE_RECORD || undefined,
+      });
+      appFrameRegistry = appNetwork?.registry ?? null;
       const runtimeProfile = currentRuntimeProfile();
       writeDiagnosticEvent({
         level: "info",
@@ -2448,6 +2809,15 @@ if (!ownsSingleInstanceLock) {
       // Delete-only: the retired benchmark, Artificial Analysis and pace
       // leftovers. Local, never awaited, never rejects; retried next launch.
       void cleanUpRetiredModelScoring();
+      // Delete-only: v1's design-system offer log and its key (3d, S114). Local, never rejects.
+      void cleanUpRetiredDesignSystemOffers(undefined, {
+        onFailure: (file) => logger.debug("design-mode", `Could not remove ${file}; it will be retried next launch.`),
+      });
+      // Finish a workspace memory move that a busy database or a crash left
+      // pending after Change folder. Local; reads one small file when idle.
+      void import("./services/folder-memory-moves-main.js")
+        .then(({ folderMemoryMoves }) => folderMemoryMoves.settle())
+        .catch((error: unknown) => logger.error("memory", "Could not load pending workspace memory moves.", error));
       const packagedSubagentSoak = await loadSubagentPackagedSoakSession({
         isPackaged: isPackagedRuntime(),
       });
@@ -2493,47 +2863,68 @@ if (!ownsSingleInstanceLock) {
       // Stored chat images load via aiden-attachment:// <img> tags in the main window, so the
       // handler must exist before the document commits (same Electron URLLoaderFactory rule).
       registerChatAttachmentProtocol();
+      registerGenerativeUiProtocol();
       initialMainWindow = createMainWindow({ startupAdmissionHeld: true });
       // Observed below after reconciliation; never an unhandled rejection.
       initialMainWindow.catch(() => undefined);
-      try {
-        terminalService.installHistoryStore(
-          await TerminalHistoryStore.create(),
-        );
-      } catch (error) {
-        logger.warn(
-          "terminal",
-          "Persisted terminal history is unavailable; terminals will remain session-only.",
-          error,
-        );
-      }
-      try {
-        await initializeAidenLiveService();
-      } catch (error) {
-        logger.warn(
-          "aiden-live",
-          "Aiden Live thread recovery is unavailable; Live starts will retry before writing session metadata.",
-          error,
-        );
-      }
-      try {
-        await initializeHookService();
-      } catch (error) {
-        logger.warn(
-          "hooks",
-          "Hook settings could not be loaded; tool calls are blocked until they load, and each event tries again.",
-          error,
-        );
-      }
+      // Independent: each owns its own userData folder (terminal-history,
+      // aiden-live, hooks) and module state, and each failure only warns.
+      // Each step is skipped once a quit has begun, so no service starts after shutdown.
+      await Promise.all([
+        (async () => {
+          if (shutdownHasBegun()) return;
+          try {
+            const [{ terminalService }, { TerminalHistoryStore }] = await Promise.all([
+              terminalModule.load(),
+              terminalHistoryModule.load(),
+            ]);
+            terminalService.installHistoryStore(
+              await TerminalHistoryStore.create(),
+            );
+          } catch (error) {
+            logger.warn(
+              "terminal",
+              "Persisted terminal history is unavailable; terminals will remain session-only.",
+              error,
+            );
+          }
+        })(),
+        (async () => {
+          if (shutdownHasBegun()) return;
+          try {
+            await initializeAidenLiveService();
+          } catch (error) {
+            logger.warn(
+              "aiden-live",
+              "Aiden Live thread recovery is unavailable; Live starts will retry before writing session metadata.",
+              error,
+            );
+          }
+        })(),
+        (async () => {
+          if (shutdownHasBegun()) return;
+          try {
+            const { initializeHookService } = await hookServiceModule.load();
+            if (shutdownHasBegun()) return;
+            await initializeHookService();
+          } catch (error) {
+            logger.warn(
+              "hooks",
+              "Hook settings could not be loaded; tool calls are blocked until they load, and each event tries again.",
+              error,
+            );
+          }
+        })(),
+      ]);
       // Reconcile every persisted active child at the actual restart boundary,
       // before a renderer can read or append run history.
       await piRuntimeEffectStore.initialize();
       await displayImageArtifactStore.initialize();
       await generativeUiArtifactStore.initialize();
-      registerGenerativeUiProtocol();
       // Remove picture files left behind by chats deleted while Aiden was closed.
       chatStore.scheduleImageSweep();
       // Phones and other clients that cannot draw a visual get its snapshot.
+      const { createMainVisualSnapshotQueue } = await visualSnapshotMainModule.load();
       installVisualSnapshotQueue(
         createMainVisualSnapshotQueue({
           htmlFor: (chatId, mediaId) => generativeUiArtifactStore.htmlFor(chatId, mediaId),
@@ -2552,15 +2943,18 @@ if (!ownsSingleInstanceLock) {
       });
       // Directly after the studio assets and before startup IPC admission: the ledger's restart sweep
       // runs here exactly once, before any run can start. With the flag off nothing is created.
-      await createImagesRuntime.initialize({
-        enabled: createImagesEnabled(),
-        onError: (error) =>
-          logger.warn(
-            "create-images",
-            "Create Images storage is unavailable; Images will report a storage error.",
-            error,
-          ),
-      });
+      if (createImagesEnabled() && !shutdownHasBegun()) {
+        const { createImagesRuntime } = await createImagesModule.load();
+        if (!shutdownHasBegun()) await createImagesRuntime.initialize({
+          enabled: true,
+          onError: (error) =>
+            logger.warn(
+              "create-images",
+              "Create Images storage is unavailable; Images will report a storage error.",
+              error,
+            ),
+        });
+      }
       const quarantinedImageArtifactPath = displayImageArtifactStore.quarantinedPath();
       if (quarantinedImageArtifactPath) {
         logger.warn(
@@ -2584,6 +2978,7 @@ if (!ownsSingleInstanceLock) {
           new Error(generativeUiArtifactAvailability.reason),
         );
       }
+      const { subagentRunStore } = await subagentRunStoreModule.load();
       await subagentRunStore.initialize();
       // Expiry cleanup is not part of reconciliation; let it run alongside
       // the rest of startup instead of delaying the first window.
@@ -2596,113 +2991,144 @@ if (!ownsSingleInstanceLock) {
         });
       }, 60 * 60 * 1_000);
       toolOutputCleanup.unref();
+      const [
+        {
+          backgroundJobs,
+          checkBacks,
+          onDesignJobChange,
+          pullRequestFollows,
+          reapFollowThroughProcesses,
+          savedFollowThroughGoals,
+          startFollowThrough,
+        },
+        {
+          gitDeleteManagedWorktree,
+          gitFinalizeManagedWorktreeDeletion,
+          gitFinalizeOrphanedManagedWorktreeDeletionJournals,
+          gitManagedWorktreeDeletionPending,
+          reconcilePendingManagedWorktreeDeletions,
+          reconcilePendingChatDeletions,
+        },
+        { piCompactionSessionStore },
+      ] = await Promise.all([
+        followThroughModule.load(),
+        gitWorktreeRecoveryModule.load(),
+        piCompactionSessionStoreModule.load(),
+      ]);
+      // Design mode's live apps run as background jobs; connect once follow-through loads.
+      connectDesignAppJobs({
+        jobs: backgroundJobs,
+        onJobChange: onDesignJobChange,
+        ownedPids: (rows) => backgroundJobs.ownedPids(rows),
+        terminalShellPids: () => peekLoadedSubsystem("terminalService")?.shellPids() ?? [],
+      });
       // Stop prior-session shells before startup removes chats or worktrees.
       const processRecoveryReady = await reapFollowThroughProcesses().then(() => true, (error: unknown) => {
         logger.warn("background-jobs", "Could not finish recovery of prior-session processes.", error);
         return false;
       });
-      await reconcilePendingChatDeletions(subagentRunStore, async (chatId) => {
-        await toolOutputStore.deleteByChat(chatId);
-        if (displayImageArtifactAvailability.available) {
-          await displayImageArtifactStore.deleteChat(chatId);
-        }
-        if (generativeUiArtifactAvailability.available) {
-          await generativeUiArtifactStore.deleteChat(chatId);
-        }
-        await piRuntimeEffectStore.deleteChat(chatId);
-        await piCompactionSessionStore.deleteChat(chatId);
-        await designCanvasStore.delete(chatId);
-        await chatStore.remove(chatId);
-        // The same Inbox cleanup the live delete runs: no snooze or pin is left
-        // behind for a chat whose delete a crash cut short.
-        await forgetChatInboxState({ readMarkers: chatReadMarkers, triage: chatTriage }, chatId, (area, message, error) =>
-          logger.warn(area, message, error),
-        );
-      });
+      // Design apps start only once the last session's leftovers are reaped.
+      designAppRecoveryDone(processRecoveryReady);
+      await reconcilePendingChatDeletions(subagentRunStore, (chatId) =>
+        designCanvasLoader.track(async () => {
+          await toolOutputStore.deleteByChat(chatId);
+          if (displayImageArtifactAvailability.available) {
+            await displayImageArtifactStore.deleteChat(chatId);
+          }
+          if (generativeUiArtifactAvailability.available) {
+            await generativeUiArtifactStore.deleteChat(chatId);
+          }
+          await piRuntimeEffectStore.deleteChat(chatId);
+          await piCompactionSessionStore.deleteChat(chatId);
+          // The chat's comments and view leave its workspace's canvas before the
+          // remove, and its claim and artifact frames after it; the canvas stays.
+          const [{ recoverDeletedChatCanvas }, { forgetChatInboxState }] = await Promise.all([
+            import("./services/design-canvas/cleanup.js"),
+            chatInboxForgetModule.load(),
+          ]);
+          await designCanvasLoader.run(({ designCanvasChatCleanup, designWorkspaceCanvasStore }) =>
+            recoverDeletedChatCanvas(
+              {
+                getMeta: (id) => chatStore.getMeta(id),
+                remove: (id) => chatStore.remove(id),
+                cleanup: designCanvasChatCleanup,
+                workspaceIds: () => designWorkspaceCanvasStore.workspaceIds(),
+                onError: (error) =>
+                  logger.warn(
+                    "design",
+                    "Could not remove a deleted chat's page claim and artifacts from its design canvas.",
+                    error,
+                  ),
+              },
+              chatId,
+            ),
+          );
+          // The same Inbox cleanup the live delete runs: no snooze or pin is left
+          // behind for a chat whose delete a crash cut short.
+          await forgetChatInboxState({ readMarkers: chatReadMarkers, triage: chatTriage }, chatId, (area, message, error) =>
+            logger.warn(area, message, error),
+          );
+        }),
+      );
       // Sweep any temporary floating chats left over from a prior crash, then
       // prepare No workspace folders before any renderer draft exists.
+      const [{ chatApplicationService }, { workspaceApplicationService }] = await Promise.all([
+        chatApplicationModule.load(),
+        workspaceApplicationModule.load(),
+      ]);
       await chatApplicationService.sweepOrphanedEphemeralChats().catch((error: unknown) => {
         logger.warn("chats", "Could not sweep orphaned temporary chats at startup.", error);
       });
       await workspaceApplicationService.prepareNoWorkspaceChats().catch((error: unknown) => {
         logger.warn("workspace", "No workspace chats could not be prepared; they keep their current folders.", error);
       });
-      if (displayImageArtifactAvailability.available) {
-        try {
-          const startupChats = (
-            await Promise.all(
-              (await displayImageArtifactStore.pendingChatIds()).map((chatId) =>
-                chatStore.get(chatId),
-              ),
-            )
-          ).filter((chat): chat is Chat => chat !== null);
-          await displayImageArtifactStore.recover(
-            startupChats,
-            async ({ chatId, attachments, createdAt, model }) => {
-              await chatStore.appendMessage(chatId, {
-                role: "assistant",
-                content: "",
-                attachments,
-                createdAt,
-                model,
-                providerFailure: {
-                  version: 1,
-                  category: "interrupted",
-                  attempts: 1,
-                  retryExhausted: false,
-                },
-              });
-            },
-          );
-        } catch (error) {
+      await recoverStagedArtifactsAtStartup({
+        available: displayImageArtifactAvailability.available,
+        store: displayImageArtifactStore,
+        payloadKey: "attachments",
+        loadChat: (chatId) => chatStore.get(chatId),
+        appendMessage: async (chatId, message) => {
+          await chatStore.appendMessage(chatId, message);
+        },
+        onError: (error) =>
           logger.warn(
             "pi",
             "Could not recover staged image artifacts; affected chats remain blocked.",
             error,
-          );
-        }
-      }
-      if (generativeUiArtifactAvailability.available) {
-        try {
-          const startupHtmlChats = (
-            await Promise.all(
-              (await generativeUiArtifactStore.pendingChatIds()).map((chatId) =>
-                chatStore.get(chatId),
-              ),
-            )
-          ).filter((chat): chat is Chat => chat !== null);
-          await generativeUiArtifactStore.recover(
-            startupHtmlChats,
-            async ({ chatId, htmlArtifacts, createdAt, model }) => {
-              await chatStore.appendMessage(chatId, {
-                role: "assistant",
-                content: "",
-                htmlArtifacts,
-                createdAt,
-                model,
-                providerFailure: {
-                  version: 1,
-                  category: "interrupted",
-                  attempts: 1,
-                  retryExhausted: false,
-                },
-              });
-            },
-          );
-        } catch (error) {
+          ),
+      });
+      await recoverStagedArtifactsAtStartup({
+        available: generativeUiArtifactAvailability.available,
+        store: generativeUiArtifactStore,
+        payloadKey: "htmlArtifacts",
+        loadChat: (chatId) => chatStore.get(chatId),
+        appendMessage: async (chatId, message) => {
+          await chatStore.appendMessage(chatId, message);
+        },
+        onError: (error) =>
           logger.warn(
             "pi",
             "Could not recover staged HTML artifacts; affected chats remain blocked.",
             error,
-          );
-        }
-      }
-      await startBotApplication({
-        supported: hostPlatformCapabilities().bots,
-        initialize: initializeBotApplicationService,
-        trackConnectionSetupFocus,
-        logError: (message, error) => logger.error("bots", message, error),
+          ),
       });
+      if (hostPlatformCapabilities().bots && !shutdownHasBegun()) {
+        const [{ installElectronConnectorWatchTransport }, {
+          startBotApplication,
+          initializeBotApplicationService,
+          trackConnectionSetupFocus,
+        }] = await Promise.all([
+          import("./services/bot-routine-events/connector-watch-startup.js"),
+          botStartupBundleModule.load(),
+        ]);
+        installElectronConnectorWatchTransport(true);
+        if (!shutdownHasBegun()) await startBotApplication({
+          supported: hostPlatformCapabilities().bots,
+          initialize: initializeBotApplicationService,
+          trackConnectionSetupFocus,
+          logError: (message, error) => logger.error("bots", message, error),
+        });
+      }
       // Bot computers left running by an earlier launch stop, and interrupted ones are
       // marked for Reset. Apple silicon only; a Mac that never chose Set up runs no Lume.
       if (hostPlatformCapabilities().botComputers) {
@@ -2713,6 +3139,7 @@ if (!ownsSingleInstanceLock) {
       // One-time legacy cleanup runs after recoverable artifacts and Bot identity
       // restoration, but before renderers, schedules, or remote clients can write.
       try {
+        const { migrateLegacyEmptyWorkspaceChats } = await emptyChatMigrationModule.load();
         await migrateLegacyEmptyWorkspaceChats();
       } catch (error) {
         // Do not admit new writers after an uncertain initial snapshot write:
@@ -2737,6 +3164,7 @@ if (!ownsSingleInstanceLock) {
           );
         },
         blockWorkspace: async (workspaceId) => {
+          const { scheduleService } = await scheduleModule.load();
           await scheduleService.cancelWorkspace(workspaceId);
           if (!processRecoveryReady) throw new Error("Background process recovery did not finish.");
           await backgroundJobs.stopWorkspace(workspaceId, "access-changed");
@@ -2755,10 +3183,16 @@ if (!ownsSingleInstanceLock) {
             managed.worktreeInode,
           );
         },
-        removeWorkspaceRecord: async (workspaceId) => {
-          await configStore.removeWorkspace(workspaceId);
-          await removeWorkspaceArtifacts(workspaceId);
-        },
+        removeWorkspaceRecord: (workspaceId) =>
+          designCanvasLoader.track(async () => {
+            await configStore.removeWorkspace(workspaceId);
+            // Artifacts first, so a design-canvas load failure never leaves them behind.
+            const { removeWorkspaceArtifacts } = await workspaceArtifactsModule.load();
+            await removeWorkspaceArtifacts(workspaceId);
+            await designCanvasLoader.run(({ removeDesignCanvasWorkspace }) =>
+              removeDesignCanvasWorkspace(workspaceId),
+            );
+          }),
         finalizeDeletion: async (workspace) => {
           const managed = workspace.managedWorktree!;
           await gitFinalizeManagedWorktreeDeletion(
@@ -2789,38 +3223,75 @@ if (!ownsSingleInstanceLock) {
         },
       });
       const settings = await configStore.getSettings();
-      try {
-        await reconcilePendingProviderCredentialRotation();
-      } catch (error) {
-        logger.error(
-          "providers",
-          "Could not reconcile an interrupted provider credential rotation.",
-          error,
+      const [
+        { reconcilePendingProviderCredentialRotation },
+        { reconcilePendingMcpCredentialCleanup, cleanupRetiredMcpServerCredentials },
+      ] = await Promise.all([
+        providerCredentialRotationModule.load(),
+        mcpCredentialCleanupModule.load(),
+      ]);
+      // Provider rotation and the MCP steps use separate queues and disjoint
+      // credential ids, so they run together; the two MCP steps stay in order.
+      await Promise.all([
+        (async () => {
+          try {
+            await reconcilePendingProviderCredentialRotation();
+          } catch (error) {
+            logger.error(
+              "providers",
+              "Could not reconcile an interrupted provider credential rotation.",
+              error,
+            );
+          }
+        })(),
+        (async () => {
+          try {
+            await reconcilePendingMcpCredentialCleanup();
+          } catch (error) {
+            logger.error(
+              "mcp",
+              "Could not reconcile an interrupted MCP credential cleanup.",
+              error,
+            );
+          }
+          try {
+            await cleanupRetiredMcpServerCredentials();
+          } catch (error) {
+            logger.error("mcp", "Could not remove credentials of retired SSE MCP servers.", error);
+          }
+        })(),
+      ]);
+      let configuredMcpServers = await configStore.listMcpServers();
+      if (configuredMcpServers.some(hasPlaintextMcpFields)) {
+        // Env and header values still written in config.json move into the keychain.
+        const { sealPlaintextMcpServerFields } = await mcpServerSaveModule.load();
+        await sealPlaintextMcpServerFields().catch((error: unknown) =>
+          logger.warn("mcp", "Could not move MCP env and header values into the keychain.", error),
         );
+        configuredMcpServers = await configStore.listMcpServers();
       }
-      try {
-        await reconcilePendingMcpCredentialCleanup();
-      } catch (error) {
-        logger.error(
-          "mcp",
-          "Could not reconcile an interrupted MCP credential cleanup.",
-          error,
-        );
-      }
-      try {
-        await cleanupRetiredMcpServerCredentials();
-      } catch (error) {
-        logger.error("mcp", "Could not remove credentials of retired SSE MCP servers.", error);
-      }
-      // Env and header values still written in config.json move into the keychain.
-      await sealPlaintextMcpServerFields().catch((error: unknown) =>
-        logger.warn("mcp", "Could not move MCP env and header values into the keychain.", error),
-      );
       // Connect enabled MCP servers in the background so the first turn finds
-      // warm connections and cached inventories. Never blocks startup.
-      prewarmMcpServers();
+      // warm connections and cached inventories. Never blocks startup, and skips
+      // loading the MCP runtime chunk completely when no MCP server is enabled.
+      if (
+        configuredMcpServers.some(
+          (server) => server.enabled && !server.authProvider && mcpServerOffersTools(server),
+        )
+      ) {
+        if (!shutdownHasBegun()) {
+          // Checked again after the chunk loads: a quit that began meanwhile
+          // has already closed MCP, so nothing may spawn a server after it.
+          void mcpModule
+            .load()
+            .then(({ prewarmMcpServers }) => {
+              if (!shutdownHasBegun()) prewarmMcpServers();
+            })
+            .catch((error: unknown) => logger.warn("mcp", "Could not prewarm MCP servers at startup.", error));
+        }
+      }
       const appearance = normalizeAppearanceConfig(settings.appearance);
       nativeTheme.themeSource = appearance.mode;
+      applyMainWindowAppearance(appearancePreview.effective(appearance));
       await restoreDockIconPreference(appearance.dockIcon);
       setupApplicationMenu(settings);
       initShortcutBindingsChanged(setupApplicationMenu);
@@ -2837,16 +3308,24 @@ if (!ownsSingleInstanceLock) {
         });
       });
       initDictationShortcut(() => {
-        toggleDictation();
+        void dictationModule
+          .load()
+          .then(({ toggleDictation }) => toggleDictation())
+          .catch((error: unknown) => {
+            logger.warn("dictation", "Could not toggle Dictation from the global shortcut", error);
+          });
       });
       initQuickChatShortcut(() => {
-        void toggleQuickChat("hotkey").catch((error: unknown) => {
-          logger.warn(
-            "quick-chat",
-            "Could not toggle Quick Chat from the global shortcut",
-            error,
-          );
-        });
+        void quickChatModule
+          .load()
+          .then(({ toggleQuickChat }) => toggleQuickChat("hotkey"))
+          .catch((error: unknown) => {
+            logger.warn(
+              "quick-chat",
+              "Could not toggle Quick Chat from the global shortcut",
+              error,
+            );
+          });
       });
       initAssistantShortcut(() => {
         void deliverMainWindowNotification("app:command", {
@@ -2870,8 +3349,9 @@ if (!ownsSingleInstanceLock) {
       }
       refreshFoundationModelsStatus();
       // Bot bubbles: the saved heads come back on the same side and height.
-      if (hostPlatformCapabilities().bots) {
-        startBotBubbles({
+      if (hostPlatformCapabilities().bots && !shutdownHasBegun()) {
+        const { startBotBubbles } = await botBubblesModule.load();
+        if (!shutdownHasBegun()) startBotBubbles({
           current: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
           reveal: async () => {
             await createMainWindow();
@@ -2890,11 +3370,11 @@ if (!ownsSingleInstanceLock) {
       // first window: the hidden dictation pill and the on-device voice model.
       setTimeout(() => {
         if (shutdownHasBegun()) return;
-        if (isDictationShortcutActive()) void prepareDictationPill();
-        if (isQuickChatShortcutActive()) {
-          void prepareQuickChat().catch((error: unknown) => {
-            logger.warn("quick-chat", "Could not pre-warm Quick Chat window", error);
-          });
+        if (isDictationShortcutActive()) {
+          void dictationModule
+            .load()
+            .then(({ prepareDictationPill }) => prepareDictationPill())
+            .catch(() => undefined);
         }
         void import("./services/local-voice-preload.js").then(({ preloadLocalVoice }) => preloadLocalVoice());
       }, 3_000).unref();
@@ -2921,10 +3401,22 @@ if (!ownsSingleInstanceLock) {
       });
       // Goals live in follow-through's saved state; ones active at quit come back paused.
       if (!shutdownHasBegun()) {
-        try {
-          startGoalLoop();
-        } catch (error) {
-          logger.warn("goal", "Could not restore keep-going goals.", error);
+        if (savedFollowThroughGoals().length > 0) {
+          try {
+            const { startGoalLoop } = await goalModule.load();
+            startGoalLoop();
+          } catch (error) {
+            logger.warn("goal", "Could not restore keep-going goals.", error);
+          }
+        } else {
+          installGoalTurnHooks({
+            ...goalTurnHooks(),
+            proposeGoal: async (chatId, objective) => {
+              const { startGoalLoop } = await goalModule.load();
+              startGoalLoop();
+              return goalTurnHooks().proposeGoal(chatId, objective);
+            },
+          });
         }
       }
       // Started chats' endings that a quit kept from their lead are posted now, without waking it.
@@ -2935,6 +3427,7 @@ if (!ownsSingleInstanceLock) {
       }
       // Watches runs, jobs and checks to keep the computer awake while Aiden works.
       if (!shutdownHasBegun()) {
+        const { startKeepAwake } = await keepAwakeModule.load();
         await startKeepAwake().catch((error: unknown) => {
           logger.warn("keep-awake", "Could not start keeping the computer awake while Aiden works.", error);
         });
@@ -2951,7 +3444,14 @@ if (!ownsSingleInstanceLock) {
       powerMonitor.on("resume", () => checkBacks.rearm());
       powerMonitor.on("unlock-screen", () => checkBacks.rearm());
       try {
-        if (!shutdownHasBegun()) await initializeAidenRemoteService();
+        if (
+          !shutdownHasBegun() &&
+          (await shouldRestoreAidenRemoteAtStartup(runtimeProfile.userDataPath))
+        ) {
+          await loadRemoteCompanionHandlerGroups(lazyHandlerGroups, { devicesEnabled: devicesEnabled() });
+          const { initializeAidenRemoteService } = await aidenRemoteModule.load();
+          if (!shutdownHasBegun()) await initializeAidenRemoteService();
+        }
       } catch (error) {
         logger.error(
           "aiden-remote",
@@ -2971,11 +3471,18 @@ if (!ownsSingleInstanceLock) {
       });
       await initialMainWindow;
       if (shutdownHasBegun()) return;
+      void startDeferredHandlerBackgroundServices().catch((error: unknown) => {
+        logger.warn("handlers", "Could not initialize deferred handler background services.", error);
+      });
       if (packagedSubagentSoak) {
         await runPackagedSubagentSoak(packagedSubagentSoak);
         return;
       }
       try {
+        const [{ scheduleService }, { startScheduledTaskTriggers }] = await Promise.all([
+          scheduleModule.load(),
+          scheduledTaskTriggersModule.load(),
+        ]);
         // Hold the startup catch-up burst while the screen is locked, and
         // re-check it whenever the machine wakes or unlocks.
         scheduleService.setCatchUpDeferPolicy(
@@ -3002,7 +3509,13 @@ if (!ownsSingleInstanceLock) {
       // routes independently revalidate their exact managed home and access
       // policy before queue admission whenever the binding store is healthy.
       try {
-        if (!shutdownHasBegun()) await telegramService.start();
+        if (
+          !shutdownHasBegun() &&
+          (await shouldRestoreTelegramAtStartup(settings, runtimeProfile.userDataPath))
+        ) {
+          const { telegramService } = await telegramModule.load();
+          if (!shutdownHasBegun()) await telegramService.start();
+        }
       } catch (error) {
         logger.error(
           "telegram",

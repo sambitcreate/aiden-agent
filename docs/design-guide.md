@@ -72,6 +72,10 @@ Specialized approvals
 (scheduled tasks, subagent grants, form fills, classifiers, hook proposals)
 keep their own review bodies inside the same card.
 
+When a card offers a first-use workspace permission, the line below the
+request explains why it asks and points to **Allow in this workspace** for
+future actions of that type.
+
 Cards show one at a time with "1 of N". Calls waiting in the same run share one
 card that answers all of them only when they are the same call: the same tool
 with the same arguments (and, in the browser, the same tab). Cards whose text
@@ -253,7 +257,7 @@ skeletons appear only on a true first read with nothing saved, an empty state
 only once the read has settled, and connection status stays quiet. Reads never
 show indeterminate spinners.
 
-Writes follow the instant rule ([plan](plans/instant-ui-optimistic-updates-plan.md)):
+Writes follow the instant optimistic-update rule:
 a tap changes the screen before the round trip. Rename, toggle, send, resume,
 dismiss and list edits apply to the local cache or view first and settle when
 the host answers; a failure rolls the row back and shows one toast or inline
@@ -273,7 +277,7 @@ The documented exception is a Bot's Hi-bit sprite avatar, which acts out its Bot
 
 ## Inbox rows
 
-The sidebar's Inbox view ([plan](plans/inbox-sidebar-plan.md)) uses a compact
+The sidebar's Inbox view uses a compact
 two-line row (`data-chat-row-layout="inbox"` in `renderer/components/sidebar/chat-row.tsx`)
 instead of the one-line chat row. Line 1 is quiet `text-small` meta (the
 workspace, plus the host for a paired Mac, or "Bot" led by a 14px copy of the
@@ -603,33 +607,18 @@ row's button, `data-roving-row` on the wrapper that holds its other buttons,
 
 ## Enforced rules
 
-`npm run check:aiden-rules` (`scripts/check-aiden-rules.mjs`) checks the rules a
-script can check and prints `file:line rule message` for each hit:
-
-- `no-brain-icon`: no `Brain*` icon imports, components or `brain` icon names in
-  the renderer, and no renderer or `public/` file named for a brain.
-- `text-input-focus-ring`: `<input>`, `<textarea>`, `Input` and `Textarea` add no
-  `focus:`/`focus-visible:`/`focus-within:` ring, outline or border class.
-  Checkbox, radio and other non-text inputs keep their rings.
-- `no-dialog-dom-sniff`: no selector strings that look for an open dialog, menu
-  or popover in the DOM; ask the layer stack instead.
-- `network-allowlist`: the models.dev, PostHog ingestion, fal, Replicate and
-  OpenRouter models endpoints appear only in the modules that own them
-  (AGENTS.md "Release model metadata" and "Product analytics"). The retired
-  OpenRouter benchmarks and Artificial Analysis endpoints have no owner, so
-  they may not appear at all. Tests, docs and `.memory` are not checked.
-- `no-source-grep-test`: a test may not read a production `.ts`, `.tsx` or `.css`
-  file and `match`, `doesNotMatch` or `includes` against it.
-- `literal-motion`: no literal `cubic-bezier(` in renderer CSS or code outside a
-  `--motion-*` or `--ease-*` token definition. Comments are skipped.
+`npm run check:aiden-rules` (`scripts/check-aiden-rules.mjs`) encodes the
+scriptable design rules and prints `file:line rule message` for each hit; run it
+for the current list.
 
 Known gaps: the checker does not see focus styles on `focus-within` wrappers,
 CSS `:focus` outlines, a `className` passed in through a variable, or a
 focus shadow ring that does not name the accent (`focus:shadow-[…]` with a
 literal color). It also
 misses source-grep tests that use `indexOf` or `split` instead of `match` or
-`includes`, and an OpenRouter base URL that is joined with a catalog path in
-another file.
+`includes`, an OpenRouter base URL that is joined with a catalog path in
+another file, and a default session reached dynamically (unpackaged builds
+replace its setters with throwing stubs after the dispatchers claim them).
 
 An exception needs a reason. For one line, put
 `// check-aiden-rules: allow <rule> <why>` (or `/* … */` in CSS) on that line or

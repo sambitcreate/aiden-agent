@@ -2,14 +2,16 @@ import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import * as React from "react";
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { installBotTestIpc } from "../main/bots/test-dom";
 import { mountWithBotRouter } from "../main/bots/test-providers";
+import { agentSliderComposerState, homeStopIndex } from "../lib/agent-slider-view";
 import { useSettings } from "../lib/queries";
 import type { AgentSliderSettings } from "../shared/agent-slider";
 import type { GenerationThinkingLevel } from "../shared/generation-thinking";
 import type { SettingsSection } from "../shared/settings-section";
 import type { AppSettings, Provider } from "../lib/types";
+import { AgentSlider } from "./agent-slider";
 import { AgentModelPopover } from "./agent-model-popover";
 import { Toaster } from "./ui";
 
@@ -222,6 +224,30 @@ test("clicking a stop that can run moves the chat; one that can't asks for a mod
   assert.equal(server.calls.filter((call) => call.channel === "settings:setAgentSlider").length, 0);
 });
 
+test("a drag snaps the thumb from stop to stop and moves the chat once, where it is let go", async () => {
+  const { stops } = await openPopover({ agentSlider: slider });
+  await screen.findByRole("slider");
+  const track = document.querySelector<HTMLElement>("[data-agent-slider-track]");
+  assert.ok(track);
+  // 432px wide: with the 28px thumb and 2px insets, the five stops sit 100px apart from x=16.
+  track.getBoundingClientRect = () =>
+    ({ left: 0, top: 0, right: 432, bottom: 32, width: 432, height: 32, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+  const pointer = { pointerId: 1, button: 0 };
+
+  fireEvent.pointerDown(track, { ...pointer, clientX: 116 });
+  // Between Smart (316) and the empty stop (416), nearer Smart.
+  fireEvent.pointerMove(track, { ...pointer, clientX: 340 });
+  assert.equal(thumb().getAttribute("aria-valuetext"), "Smart, Smart Model, High");
+  const whileDragging = thumb().style.left;
+  assert.equal(stops.length, 0, "a drag moves the chat only when it is let go");
+
+  fireEvent.pointerUp(track, { ...pointer, clientX: 340 });
+  assert.deepEqual(stops, [{ providerId: "acme", model: "smart-model", thinkingLevel: "high" }]);
+  assert.equal(thumb().getAttribute("aria-valuenow"), "4");
+  // Mid-drag the thumb already sat exactly where it rests on Smart, not under the pointer.
+  assert.equal(thumb().style.left, whileDragging);
+});
+
 test("choosing a model for an unavailable stop saves it on the stop and moves the chat there", async () => {
   const { stops, picks, server } = await openPopover({ agentSlider: slider });
   await screen.findByRole("slider");
@@ -331,4 +357,51 @@ test("a stop list where nothing can run leaves the chat in Custom", async () => 
   fireEvent.click(stopTarget(2));
   assert.ok(await screen.findByRole("heading", { name: "Choose a model for C" }));
   assert.ok(screen.getByText("gone was removed"));
+});
+
+test("AgentSlider syncs its thumb element with both object and callback thumbRef props and focuses on track press", () => {
+  const state = agentSliderComposerState(
+    slider,
+    { providers: [acme, locked] },
+    { providerId: "acme", model: "mid-model" },
+  )!;
+  const home = homeStopIndex(slider);
+  const objectRef = React.createRef<HTMLDivElement>();
+  const callbackNodes: Array<HTMLDivElement | null> = [];
+  const view = render(
+    <AgentSlider
+      views={state.views}
+      position={state.position}
+      homeIndex={home}
+      customDetail="Mid Model"
+      onSelectStop={() => undefined}
+      onUnavailableStop={() => undefined}
+      onTypeToSearch={() => undefined}
+      thumbRef={objectRef}
+    />,
+  );
+  const thumb = screen.getByRole("slider", { name: "Agent Slider" });
+  assert.equal(objectRef.current, thumb);
+
+  const track = document.querySelector<HTMLDivElement>("[data-agent-slider-track]")!;
+  fireEvent.pointerDown(track, { button: 0, pointerId: 1, clientX: 20 });
+  assert.equal(document.activeElement, thumb);
+
+  view.rerender(
+    <AgentSlider
+      views={state.views}
+      position={state.position}
+      homeIndex={home}
+      customDetail="Mid Model"
+      onSelectStop={() => undefined}
+      onUnavailableStop={() => undefined}
+      onTypeToSearch={() => undefined}
+      thumbRef={(node) => {
+        callbackNodes.push(node);
+      }}
+    />,
+  );
+  assert.equal(callbackNodes[callbackNodes.length - 1], thumb);
+  view.unmount();
+  assert.equal(callbackNodes[callbackNodes.length - 1], null);
 });

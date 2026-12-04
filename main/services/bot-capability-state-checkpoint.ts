@@ -7,6 +7,7 @@ import {
 } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { isPlainObject } from "../shared/guards.js";
 import type { BotCapabilityOpaqueKeyStore } from "./bot-capability-key-store.js";
 import {
   BotCapabilityUnavailableError,
@@ -93,15 +94,6 @@ function unavailable(message: string): BotCapabilityUnavailableError {
   return new BotCapabilityUnavailableError(message);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(
-    value &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    Object.getPrototypeOf(value) === Object.prototype,
-  );
-}
-
 function isSequence(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0;
 }
@@ -156,7 +148,7 @@ function parseHead(bytes: Buffer, key: Uint8Array): StateHead {
   } catch {
     throw unavailable("Bot access rollback checkpoint is invalid.");
   }
-  if (!isRecord(value) || value.version !== VERSION || !isDigest(value.mac)) {
+  if (!isPlainObject(value) || value.version !== VERSION || !isDigest(value.mac)) {
     throw unavailable("Bot access rollback checkpoint is invalid.");
   }
   let head: StateHead;
@@ -328,6 +320,7 @@ export function createBotCapabilityStateCheckpoint(options: {
     }
   };
 
+  let consumedMarkerProof: string | undefined;
   const reconcile = async (
     state: BotCapabilityState,
     stateFilePresent: boolean,
@@ -338,10 +331,21 @@ export function createBotCapabilityStateCheckpoint(options: {
     anchorValue: string;
   }> => {
     const root = await privateRoot(await options.root());
-    const [storedAnchor, initialMarker] = await Promise.all([
-      options.anchor.load(),
-      options.bootstrapMarker.load(),
-    ]);
+    // The bootstrap marker is one-way (pending -> consumed). Once this process
+    // has verified it consumed for its key, a present anchor needs no second
+    // Keychain read; a missing anchor still re-reads the marker and fails closed.
+    // A marker rewritten in Keychain while the anchor exists is therefore not
+    // re-read until restart. That is acceptable: whoever can rewrite the marker
+    // can already rewrite the anchor, which every commit still reads.
+    const consumedProof = consumedMarkerProof;
+    const [storedAnchor, initialMarker] = consumedProof === undefined
+      ? await Promise.all([options.anchor.load(), options.bootstrapMarker.load()])
+      : await options.anchor.load().then(async (value) => [
+        value,
+        value === null
+          ? await options.bootstrapMarker.load()
+          : { phase: "consumed" as const, keyProof: consumedProof },
+      ] as const);
     if (storedAnchor === null && initialMarker?.phase === "consumed") {
       throw unavailable(
         "Bot access rollback authority is missing after bootstrap was consumed; access remains disabled for repair.",
@@ -388,6 +392,7 @@ export function createBotCapabilityStateCheckpoint(options: {
         pendingMarker,
       );
       await write(root, head);
+      consumedMarkerProof = keyProof;
       return { root, key, head, anchorValue };
     }
 
@@ -449,6 +454,7 @@ export function createBotCapabilityStateCheckpoint(options: {
     ) {
       await write(root, head);
     }
+    consumedMarkerProof = keyProof;
     return { root, key, head, anchorValue };
   };
 

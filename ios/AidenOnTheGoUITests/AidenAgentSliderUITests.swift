@@ -88,11 +88,11 @@ final class AidenAgentSliderUITests: XCTestCase {
         let compose = app.buttons["New chat"].firstMatch
         XCTAssertTrue(compose.waitForExistence(timeout: 10), "No New chat button")
         compose.tap()
-        let existing = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Existing Workspace")).firstMatch
-        XCTAssertTrue(existing.waitForExistence(timeout: 5), "No Existing Workspace choice")
-        existing.tap()
-        XCTAssertTrue(app.navigationBars["Choose workspace"].waitForExistence(timeout: 5), "No workspace picker")
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Aiden Agent")).firstMatch.tap()
+        // The sheet names the stop a new chat starts on.
+        let agent = app.descendants(matching: .any)["newchat.agent"].firstMatch
+        XCTAssertTrue(agent.waitForExistence(timeout: 10), "New chat doesn't show the agent")
+        XCTAssertTrue(agent.label.contains("Balanced"), "The agent chip read \(agent.label)")
+        AidenStateMatrix.startNewChat(inWorkspace: "Aiden Agent", in: app)
         // At a wide size the list column is the sidebar, so hide it only
         // once the chat is open.
         hideOverlaySidebar(in: app)

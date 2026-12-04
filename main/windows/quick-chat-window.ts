@@ -16,7 +16,7 @@ import type {
 import { configStore } from "../services/config-store.js";
 import { captureAnalyticsReporter } from "../services/analytics/analytics-report.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
-import { markAuxiliaryWindow } from "./auxiliary-windows.js";
+import { markAuxiliaryWindow, setAuxiliaryBackgroundThrottling } from "./auxiliary-windows.js";
 import { canPositionFloatingWindow } from "./pill-window-platform.js";
 import { getQuickChatPreloadPath, getWindowUrl } from "./window-paths.js";
 import {
@@ -113,8 +113,8 @@ async function createQuickChatWindow(): Promise<BrowserWindow> {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      // Keep active streams, approvals, and voice capture responsive while floating.
-      backgroundThrottling: false,
+      // Throttle while pre-warmed/hidden; disabled dynamically when shown.
+      backgroundThrottling: true,
     },
   });
 
@@ -139,6 +139,9 @@ async function createQuickChatWindow(): Promise<BrowserWindow> {
   window.setAlwaysOnTop(true, process.platform === "darwin" ? "floating" : "normal");
 
   loadingWindow = window;
+  window.on("hide", () => {
+    setAuxiliaryBackgroundThrottling(window, true);
+  });
   window.on("close", (event) => {
     if (!destroying) {
       event.preventDefault();
@@ -200,11 +203,6 @@ async function ensureQuickChat(): Promise<{ window: BrowserWindow; created: bool
   return { window: quickChatWindow, created: true };
 }
 
-/** Pre-warm the hidden Quick Chat window after app startup so the first hotkey feels instant. */
-export async function prepareQuickChat(): Promise<boolean> {
-  return (await ensureQuickChat()).created;
-}
-
 export function isQuickChatVisible(): boolean {
   return Boolean(quickChatWindow && !quickChatWindow.isDestroyed() && quickChatWindow.isVisible());
 }
@@ -253,6 +251,7 @@ export async function showQuickChat(source: QuickChatOpenSource = "hotkey"): Pro
     const size = QUICK_CHAT_STAGE_SIZES[currentMode];
     window.setSize(size.width, size.height, false);
   }
+  setAuxiliaryBackgroundThrottling(window, false);
   window.show();
   window.focus();
   notifyQuickChatOpened(source);
@@ -269,6 +268,7 @@ export function hideQuickChat(): void {
   if (wasVisible && quickChatWindow) {
     quickChatWindow.hide();
   }
+  setAuxiliaryBackgroundThrottling(quickChatWindow, true);
   if (wasVisible || previousMode !== currentMode) {
     notifyQuickChatHidden();
   }
@@ -345,3 +345,12 @@ export function isCurrentQuickChatEvent(event: IpcMainInvokeEvent): boolean {
     return false;
   }
 }
+
+import * as loadedSubsystems from "../loaded-subsystems.js";
+loadedSubsystems.registerLoadedSubsystem?.("quickChatWindow", {
+  destroyQuickChat,
+  assertQuickChatConversationAccess,
+  authorizeQuickChatConversation,
+  isCurrentQuickChatEvent,
+  revokeQuickChatConversation,
+});

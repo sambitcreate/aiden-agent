@@ -49,6 +49,8 @@ test("onboarding's first Bot greets the person, and a Bot made with New bot answ
 
   page = await aiden.relaunch();
   await page.getByRole("button", { name: "Bots", exact: true }).click();
+  const bots = page.getByRole("navigation", { name: "Bots" });
+  await bots.getByRole("button", { name: /^Errand Planner\b/u }).click();
   await expect(page.getByPlaceholder("Ask Errand Planner")).toBeVisible();
   await expect(transcript().getByText(E2E_ASSISTANT_RESPONSE, { exact: true })).toBeVisible();
   await expect(transcript().getByText(question, { exact: true })).toBeVisible();
