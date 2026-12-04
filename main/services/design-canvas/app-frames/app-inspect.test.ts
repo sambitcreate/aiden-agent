@@ -993,3 +993,42 @@ test("F4: component card picture checks mount readiness and invalid-selector ski
   assert.deepEqual(invalidRes, { error: "invalid-selector" });
   assert.equal(invalidCaptures, 0);
 });
+
+test("F4: HiDPI two-axis clipped capture uses window.getContentSize() for exact coverage and marks unmappable without it", async () => {
+  const tallFrame = appFrame({ viewport: { width: 1280, height: 1600 } });
+
+  // With window.getContentSize() returning [800, 600] and a 2× capture of 1600×1200:
+  const withSize = fakeWindow();
+  withSize.window.getContentSize = () => [800, 600];
+  withSize.window.webContents.capturePage = async () => fakeSnapshotImage(1600, 1200);
+  const exact = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: tallFrame, limit: 1, picture: true },
+    {
+      servers: servers(),
+      registry,
+      inspectWindow: { createWindow: () => withSize.window, zoomGate: openGate, quietMs: 1 },
+    },
+  );
+  assert.ok("elements" in exact && exact.picture);
+  assert.deepEqual(exact.picture.covered, { width: 800, height: 600 });
+  assert.equal(exact.picture.width, 800);
+  assert.equal(exact.picture.height, 600);
+  assert.equal(exact.picture.unmappable, undefined);
+
+  // Without getContentSize(), the same 1600×1200 capture for 1280×1600 is marked unmappable (never claims 1280×960).
+  const withoutSize = fakeWindow();
+  withoutSize.window.webContents.capturePage = async () => fakeSnapshotImage(1600, 1200);
+  const ambiguous = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: tallFrame, limit: 1, picture: true },
+    {
+      servers: servers(),
+      registry,
+      inspectWindow: { createWindow: () => withoutSize.window, zoomGate: openGate, quietMs: 1 },
+    },
+  );
+  assert.ok("elements" in ambiguous && ambiguous.picture);
+  assert.equal(ambiguous.picture.covered, undefined);
+  assert.equal(ambiguous.picture.unmappable, true);
+  assert.equal(ambiguous.picture.width, 1024);
+  assert.equal(ambiguous.picture.height, 768);
+});

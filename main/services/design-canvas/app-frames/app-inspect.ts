@@ -156,6 +156,7 @@ export type AppInspectWindow = {
   };
   loadURL(url: string): Promise<void>;
   setContentSize?(width: number, height: number): void;
+  getContentSize?(): number[];
   isDestroyed(): boolean;
   destroy(): void;
 };
@@ -192,15 +193,28 @@ type CapturedInspectPicture =
   | { picture?: undefined; pictureError: AppInspectPictureError };
 
 async function captureInspectPicture(
-  contents: AppInspectWindow["webContents"],
+  window: AppInspectWindow,
   viewport: { width: number; height: number },
   inner: AbortSignal,
   deps: AppInspectWindowDeps,
 ): Promise<CapturedInspectPicture> {
+  const contents = window.webContents;
   if (!contents.capturePage) return { pictureError: "failed" };
   const retryDelayMs = deps.pictureRetryDelayMs ?? 150;
   let image: SnapshotNativeImage | null = null;
   try {
+    const rawContentSize = !window.isDestroyed() ? window.getContentSize?.() : undefined;
+    const contentSize =
+      Array.isArray(rawContentSize) &&
+      rawContentSize.length >= 2 &&
+      typeof rawContentSize[0] === "number" &&
+      typeof rawContentSize[1] === "number" &&
+      Number.isFinite(rawContentSize[0]) &&
+      Number.isFinite(rawContentSize[1]) &&
+      rawContentSize[0] > 0 &&
+      rawContentSize[1] > 0
+        ? { width: rawContentSize[0], height: rawContentSize[1] }
+        : undefined;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (inner.aborted) throw abortError();
       const shot = await contents.capturePage({ x: 0, y: 0, width: viewport.width, height: viewport.height }, { stayHidden: true });
@@ -214,7 +228,7 @@ async function captureInspectPicture(
     }
     if (!image) return { pictureError: "empty" };
     const got = image.getSize();
-    const layout = inspectPictureLayout(got, viewport);
+    const layout = inspectPictureLayout(got, viewport, { ...(contentSize ? { contentSize } : {}) });
     if (layout.target.width !== got.width || layout.target.height !== got.height) {
       image = image.resize({ width: layout.target.width, height: layout.target.height, quality: "best" });
     }
@@ -226,7 +240,8 @@ async function captureInspectPicture(
         mimeType: "image/png",
         width: encoded.width,
         height: encoded.height,
-        covered: layout.covered,
+        ...(layout.covered ? { covered: layout.covered } : {}),
+        ...(layout.unmappable ? { unmappable: true as const } : {}),
       },
     };
   } catch (error) {
@@ -311,7 +326,7 @@ async function loadAppRouteAndInspect(
               if (inner.aborted) throw abortError();
               if (!mounted) return { text, pictureError: "not-mounted" };
             }
-            const captured = await captureInspectPicture(contents, { width: request.width, height: request.height }, inner, deps);
+            const captured = await captureInspectPicture(window, { width: request.width, height: request.height }, inner, deps);
             return {
               text,
               ...(captured.picture ? { picture: captured.picture } : {}),

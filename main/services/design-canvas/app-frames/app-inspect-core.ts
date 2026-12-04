@@ -65,8 +65,10 @@ export type AppInspectPicture = {
   mimeType: "image/png";
   width: number;
   height: number;
-  /** The 1× CSS-pixel region actually covered by the capture (top-left of the viewport). */
+  /** The 1× CSS-pixel region proven to be covered by the capture (top-left of the viewport). */
   covered?: { width: number; height: number };
+  /** True when capture geometry could not be mapped unambiguously to CSS-pixel coverage. */
+  unmappable?: true;
 };
 
 export type AppInspectPictureError = "empty" | "too-large" | "not-mounted" | "failed";
@@ -89,34 +91,66 @@ export type AppInspectArgs = {
 };
 
 /**
- * Computes the 1× CSS-pixel region covered by a captured bitmap (normalizing
- * high-DPI >1× captures without upscaling OS-clamped bitmaps) and the bounded
- * target pixel size fitting within `DESIGN_INSPECT_PICTURE` (`1024×1280`).
+ * Computes the proven 1× CSS-pixel region covered by a captured bitmap and its
+ * bounded target pixel size fitting within `DESIGN_INSPECT_PICTURE` (`1024×1280`).
+ *
+ * Only marks `covered` when the bitmap uniformly matches the known CSS content
+ * size (`options.contentSize`, or `viewport` when unclipped) at scale >= 1×.
+ * Any capture whose dimensions are smaller than the reference or differ in
+ * aspect ratio (for example, a high-DPI capture clipped on both axes without
+ * matching `contentSize`) is treated as `unmappable` (`covered: undefined`) so
+ * callers never overstate coverage or emit invalid CSS-pixel multipliers.
  */
 export function inspectPictureLayout(
   captured: { width: number; height: number },
   viewport: { width: number; height: number },
-  bounds: { maxWidth: number; maxHeight: number } = DESIGN_INSPECT_PICTURE,
+  options: {
+    bounds?: { maxWidth: number; maxHeight: number };
+    /** Actual CSS-pixel content size reported by `window.getContentSize()`. */
+    contentSize?: { width: number; height: number };
+  } = {},
 ): {
-  covered: { width: number; height: number };
+  covered?: { width: number; height: number };
   target: { width: number; height: number };
   clipped: boolean;
+  unmappable: boolean;
 } {
+  const bounds = options.bounds ?? DESIGN_INSPECT_PICTURE;
   const cw = Math.max(1, Math.round(captured.width));
   const ch = Math.max(1, Math.round(captured.height));
   const vw = Math.max(1, Math.round(viewport.width));
   const vh = Math.max(1, Math.round(viewport.height));
-  const dpi = cw > vw || ch > vh ? Math.max(cw / vw, ch / vh) : 1;
-  const coveredWidth = Math.max(1, Math.min(vw, Math.round(cw / dpi)));
-  const coveredHeight = Math.max(1, Math.min(vh, Math.round(ch / dpi)));
-  const fit = Math.min(1, bounds.maxWidth / coveredWidth, bounds.maxHeight / coveredHeight);
+  const ref = options.contentSize
+    ? {
+        width: Math.max(1, Math.min(vw, Math.round(options.contentSize.width))),
+        height: Math.max(1, Math.min(vh, Math.round(options.contentSize.height))),
+      }
+    : { width: vw, height: vh };
+  const rx = cw / ref.width;
+  const ry = ch / ref.height;
+  const uniformAtLeast1x = rx >= 0.99 && ry >= 0.99 && Math.abs(rx - ry) < 0.02;
+  if (uniformAtLeast1x) {
+    const fit = Math.min(1, bounds.maxWidth / ref.width, bounds.maxHeight / ref.height);
+    return {
+      covered: ref,
+      target: {
+        width: Math.max(1, Math.round(ref.width * fit)),
+        height: Math.max(1, Math.round(ref.height * fit)),
+      },
+      clipped: ref.width < vw || ref.height < vh,
+      unmappable: false,
+    };
+  }
+  // Ambiguous or clipped without matching independent contentSize: preserve the
+  // bitmap's own aspect ratio within bounds without upscaling or claiming coverage.
+  const fit = Math.min(1, bounds.maxWidth / cw, bounds.maxHeight / ch);
   return {
-    covered: { width: coveredWidth, height: coveredHeight },
     target: {
-      width: Math.max(1, Math.round(coveredWidth * fit)),
-      height: Math.max(1, Math.round(coveredHeight * fit)),
+      width: Math.max(1, Math.round(cw * fit)),
+      height: Math.max(1, Math.round(ch * fit)),
     },
-    clipped: coveredWidth < vw || coveredHeight < vh,
+    clipped: true,
+    unmappable: true,
   };
 }
 
@@ -131,7 +165,7 @@ export function inspectPictureTargetSize(
   viewport: { width: number; height: number },
   bounds: { maxWidth: number; maxHeight: number } = DESIGN_INSPECT_PICTURE,
 ): { width: number; height: number } {
-  return inspectPictureLayout(captured, viewport, bounds).target;
+  return inspectPictureLayout(captured, viewport, { bounds }).target;
 }
 
 /** C0 and C1 controls, and the two Unicode line breaks. */
@@ -342,7 +376,10 @@ function pictureStatusLine(
   pictureNote?: string,
 ): string | undefined {
   if (result.picture) {
-    const { width, height, covered } = result.picture;
+    const { width, height, covered, unmappable } = result.picture;
+    if (unmappable) {
+      return `Fresh screenshot attached (${width}×${height} PNG; capture geometry does not match the ${viewport.width}×${viewport.height} viewport, so exact CSS-pixel coverage and coordinate mapping are unavailable).`;
+    }
     const isClipped =
       covered !== undefined && (covered.width < viewport.width || covered.height < viewport.height);
     if (isClipped) {
@@ -365,7 +402,7 @@ function pictureStatusLine(
       const pct = Math.max(1, Math.round((width / Math.max(1, viewport.width)) * 100));
       return `Fresh screenshot attached (${width}×${height} PNG, scaled to ${pct}% of the ${viewport.width}×${viewport.height} viewport; multiply image coordinates by ${scaleX.toFixed(2)} for CSS pixels).`;
     }
-    return `Fresh screenshot attached (${width}×${height} PNG; aspect ratio differs from the ${viewport.width}×${viewport.height} viewport, so image coordinates do not map linearly to full-viewport CSS pixels).`;
+    return `Fresh screenshot attached (${width}×${height} PNG; capture geometry does not match the ${viewport.width}×${viewport.height} viewport, so exact CSS-pixel coverage and coordinate mapping are unavailable).`;
   }
   if (pictureNote) return pictureNote;
   if (result.pictureError === "too-large") {

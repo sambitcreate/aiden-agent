@@ -326,12 +326,29 @@ test("F4: inspectPictureTargetSize normalizes high-DPI captures to 1× without u
   assert.deepEqual(inspectPictureTargetSize({ width: 390, height: 844 }, { width: 390, height: 844 }), { width: 390, height: 844 });
   assert.deepEqual(inspectPictureTargetSize({ width: 780, height: 1688 }, { width: 390, height: 844 }), { width: 390, height: 844 });
   assert.deepEqual(inspectPictureTargetSize({ width: 800, height: 2000 }, { width: 800, height: 2000 }), { width: 512, height: 1280 });
-  // OS-clamped 1× capture stays below viewport without upscaling and marks clipped coverage.
+  // OS-clamped capture without independent contentSize is ambiguous (could be HiDPI two-axis clip), so covered is omitted.
   assert.deepEqual(inspectPictureLayout({ width: 1280, height: 600 }, { width: 1280, height: 1600 }), {
-    covered: { width: 1280, height: 600 },
     target: { width: 1024, height: 480 },
     clipped: true,
+    unmappable: true,
   });
+  // High-density (2×) capture clipped on both axes (1600×1200 for 1280×1600):
+  // - Without independent contentSize: unmappable (never claims 1280×960).
+  assert.deepEqual(inspectPictureLayout({ width: 1600, height: 1200 }, { width: 1280, height: 1600 }), {
+    target: { width: 1024, height: 768 },
+    clipped: true,
+    unmappable: true,
+  });
+  // - With independent contentSize from window.getContentSize() (800×600): exact 800×600 CSS coverage at 2×.
+  assert.deepEqual(
+    inspectPictureLayout({ width: 1600, height: 1200 }, { width: 1280, height: 1600 }, { contentSize: { width: 800, height: 600 } }),
+    {
+      covered: { width: 800, height: 600 },
+      target: { width: 800, height: 600 },
+      clipped: true,
+      unmappable: false,
+    },
+  );
   assert.deepEqual(inspectPictureTargetSize({ width: 1280, height: 600 }, { width: 1280, height: 1600 }), { width: 1024, height: 480 });
   // Component card stays crisp at 1×.
   assert.deepEqual(inspectPictureTargetSize({ width: 640, height: 360 }, { width: 320, height: 180 }), { width: 320, height: 180 });
@@ -366,7 +383,21 @@ test("F4: formatDesignInspectAnswer reports clipped captures by covered region a
     "Fresh 1× partial screenshot attached (800×600 PNG, covering only the top-left 800×600 CSS pixels of the 800×1200 viewport).",
   );
 
-  // Without `covered`, an aspect-ratio mismatch warns instead of inventing per-axis full-viewport multipliers.
+  // Ambiguous / unmappable capture (e.g. 2× two-axis clip without matching contentSize) reports unavailable mapping.
+  const unmappable = formatDesignInspectAnswer({
+    frame: tallFrame,
+    result: {
+      matched: 0,
+      elements: [],
+      picture: { data: "AQID", mimeType: "image/png", width: 1024, height: 768, unmappable: true },
+    },
+  });
+  assert.equal(
+    unmappable.split("\n")[1],
+    "Fresh screenshot attached (1024×768 PNG; capture geometry does not match the 1280×1600 viewport, so exact CSS-pixel coverage and coordinate mapping are unavailable).",
+  );
+
+  // Without `covered`, an aspect-ratio mismatch also warns instead of inventing per-axis full-viewport multipliers.
   const mismatched = formatDesignInspectAnswer({
     frame: tallFrame,
     result: {
@@ -377,7 +408,7 @@ test("F4: formatDesignInspectAnswer reports clipped captures by covered region a
   });
   assert.equal(
     mismatched.split("\n")[1],
-    "Fresh screenshot attached (1024×480 PNG; aspect ratio differs from the 1280×1600 viewport, so image coordinates do not map linearly to full-viewport CSS pixels).",
+    "Fresh screenshot attached (1024×480 PNG; capture geometry does not match the 1280×1600 viewport, so exact CSS-pixel coverage and coordinate mapping are unavailable).",
   );
 });
 
