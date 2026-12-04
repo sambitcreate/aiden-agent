@@ -666,3 +666,40 @@ test("record deletions advance the authenticated document commit sequence", asyn
     assert.deepEqual(await readHead(root), { phase: "committed", sequence: 2 });
   });
 });
+
+test("committed mutations read the one-way bootstrap marker once per process and still fail closed on authority loss", async (t) => {
+  const root = await temporaryRoot(t);
+  const anchor = memoryAnchor();
+  let anchorReads = 0;
+  let markerReads = 0;
+  const loadAnchor = anchor.load.bind(anchor);
+  const loadMarker = anchor.marker.load.bind(anchor.marker);
+  anchor.load = async () => {
+    anchorReads += 1;
+    return loadAnchor();
+  };
+  anchor.marker.load = async () => {
+    markerReads += 1;
+    return loadMarker();
+  };
+  const store = protectedStore(root, anchor);
+  await store.initialize();
+  assert.equal(anchor.marker.value?.phase, "consumed");
+
+  // On macOS every authority read is a `security` subprocess.
+  anchorReads = 0;
+  markerReads = 0;
+  await addFullPolicy(store, "bot:one");
+  await addFullPolicy(store, "bot:two");
+  assert.equal(markerReads, 0, "a verified consumed marker is not re-read per mutation");
+  assert.ok(anchorReads >= 2, "every commit still reads the rollback authority");
+
+  anchor.value = null;
+  await assert.rejects(
+    addFullPolicy(store, "bot:three"),
+    (error: unknown) =>
+      error instanceof BotCapabilityUnavailableError &&
+      /bootstrap was consumed/u.test(error.message),
+  );
+  assert.equal(markerReads, 1, "a missing authority re-reads the marker before failing closed");
+});

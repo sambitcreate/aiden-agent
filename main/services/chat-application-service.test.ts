@@ -1292,3 +1292,82 @@ test("application metadata, model selection and workspace lifecycle methods read
   await application.service.remove(imageChat.id);
   assert.equal(imageReads, 0, "no application metadata or workspace lifecycle call reads stored image bytes");
 });
+
+test("workspaceFolderChanged revokes design grants and clears styles watches for every chat in the workspace", async () => {
+  const revoked: string[] = [];
+  const clearedStyles: string[] = [];
+  const application = fixture({
+    chatStore: {
+      list: async (workspaceId?: string) =>
+        workspaceId === "workspace-1"
+          ? [
+              { id: "chat-a", workspaceId: "workspace-1", title: "A", createdAt: 1, updatedAt: 1 },
+              { id: "chat-b", workspaceId: "workspace-1", title: "B", createdAt: 1, updatedAt: 1 },
+            ]
+          : [],
+    } as unknown as ChatApplicationDependencies["chatStore"],
+    designGrants: { revokeChat: (chatId: string) => void revoked.push(chatId) },
+    designStylesWatch: { clearChat: (chatId: string) => void clearedStyles.push(chatId) },
+  });
+  await application.service.workspaceFolderChanged({
+    id: "workspace-1",
+    name: "Project",
+    folderPath: "/tmp/new-folder",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 2,
+  });
+  assert.deepEqual(revoked, ["chat-a", "chat-b"]);
+  assert.deepEqual(clearedStyles, ["chat-a", "chat-b"]);
+});
+
+test("moving a chat between two project workspaces forgets the old canvas claim without carrying the shared canvas", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-move-ws-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const dirA = path.join(root, "a");
+  const dirB = path.join(root, "b");
+  await fs.mkdir(dirA, { recursive: true });
+  await fs.mkdir(dirB, { recursive: true });
+  const forgotten: Array<[string, string, string]> = [];
+  let carried = 0;
+  const wsA: Workspace = { id: "workspace-a", name: "A", folderPath: dirA, permission: "ask", createdAt: 1, updatedAt: 1 };
+  const wsB: Workspace = { id: "workspace-b", name: "B", folderPath: dirB, permission: "ask", createdAt: 1, updatedAt: 1 };
+  const chat: Chat = {
+    id: "chat-move-ws",
+    workspaceId: wsA.id,
+    title: "Move me",
+    providerId: "anthropic",
+    model: "claude-sonnet-4-5",
+    messages: [{ id: "m1", role: "user", content: "hi", createdAt: 1 }],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const application = fixture({
+    chatStore: {
+      get: async (id: string) => (id === chat.id ? chat : null),
+      getMeta: async (id: string) => (id === chat.id ? { id: chat.id, workspaceId: chat.workspaceId, title: chat.title, createdAt: 1, updatedAt: 1 } : null),
+      list: async () => [],
+      attachChatToWorkspace: async (_id: string, targetWorkspaceId: string, assertAllowed?: (current: Chat) => Promise<void>) => {
+        await assertAllowed?.(chat);
+        return { ...chat, workspaceId: targetWorkspaceId };
+      },
+    } as unknown as ChatApplicationDependencies["chatStore"],
+    configStore: {
+      getWorkspace: async (id: string) => (id === wsA.id ? wsA : id === wsB.id ? wsB : null),
+    } as ChatApplicationDependencies["configStore"],
+    designCanvasCarry: {
+      carry: async () => {
+        carried += 1;
+        return "carried";
+      },
+    },
+    designCanvasCleanup: {
+      forgetChat: async (chatId: string, workspaceId: string, scope: string) => {
+        forgotten.push([chatId, workspaceId, scope]);
+      },
+    },
+  });
+  await application.service.attachToWorkspace(chat.id, wsB.id);
+  assert.equal(carried, 0);
+  assert.deepEqual(forgotten, [[chat.id, wsA.id, "move"]]);
+});

@@ -110,6 +110,8 @@ export async function recoverDeletedChatCanvas(
 export interface DesignWorkspaceCleanup {
   /** Deletes the workspace's canvas, its corrupt copies and its views file. Run once its record is gone. */
   removeWorkspace(workspaceId: string): Promise<void>;
+  /** Stops the workspace's running dev/board servers, watches, snapshots and service workers without removing its canvas. */
+  forgetWorkspaceApps(workspaceId: string): Promise<void>;
 }
 
 export function createDesignWorkspaceCleanup(deps: {
@@ -126,6 +128,9 @@ export function createDesignWorkspaceCleanup(deps: {
       await deps.store.delete(workspaceId);
       const failure = await forgotten;
       if (failure !== undefined) throw failure;
+    },
+    async forgetWorkspaceApps(workspaceId) {
+      await deps.apps?.forgetWorkspace(workspaceId);
     },
   };
 }

@@ -190,6 +190,7 @@ import { claimCompactionCommand } from "../lib/compaction-command-admission";
 import { useDesignModeControls } from "../lib/design-mode";
 import { useExpiredCacheReturn } from "../lib/use-expired-cache-return";
 import {
+  flushComposerDraft,
   loadComposerDraft,
   loadComposerDraftGrabbedElements,
   loadComposerDraftGrabbedThumbnails,
@@ -644,6 +645,8 @@ export function Composer({
     },
     [chatId],
   );
+  // Typed drafts reach storage in batches; leaving this chat writes its last one now.
+  React.useEffect(() => () => flushComposerDraft(chatId), [chatId]);
   const [historyState, setHistoryState] = React.useState<ComposerHistoryState>(
     CLOSED_COMPOSER_HISTORY,
   );

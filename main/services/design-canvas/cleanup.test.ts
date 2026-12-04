@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { emptyDesignCanvas } from "../../../renderer/shared/design-canvas/schema.js";
-import { createDesignChatCleanup } from "./cleanup.js";
+import { createDesignChatCleanup, createDesignWorkspaceCleanup } from "./cleanup.js";
 
 type Update = Parameters<Parameters<typeof createDesignChatCleanup>[0]["store"]["update"]>;
 
@@ -36,4 +36,15 @@ test("forgetChat without a stylesWatch dependency still forgets the view", async
   const { cleanup, forgotten } = deps();
   await cleanup.forgetChat("chat-1", "workspace-1", "all");
   assert.deepEqual(forgotten, [["chat-1", "workspace-1"]]);
+});
+
+test("forgetWorkspaceApps stops workspace apps without deleting the canvas or views", async () => {
+  const events: string[] = [];
+  const cleanup = createDesignWorkspaceCleanup({
+    store: { delete: async (workspaceId) => void events.push(`delete:${workspaceId}`) },
+    views: { removeWorkspace: async (workspaceId) => void events.push(`views:${workspaceId}`) },
+    apps: { forgetWorkspace: async (workspaceId) => void events.push(`apps:${workspaceId}`) },
+  });
+  await cleanup.forgetWorkspaceApps("workspace-1");
+  assert.deepEqual(events, ["apps:workspace-1"]);
 });

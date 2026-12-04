@@ -250,7 +250,7 @@ struct AidenWorkspaceRouteView: View {
         } else {
             ContentUnavailableView(
                 "Workspace unavailable",
-                systemImage: "folder",
+                image: AidenChromeSymbols.workspaces,
                 description: Text(unavailableMessage)
             )
             .background(palette.canvas.ignoresSafeArea())

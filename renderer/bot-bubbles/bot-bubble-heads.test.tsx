@@ -319,8 +319,31 @@ test("a head closed elsewhere mid-drag ends the drag: the × goes and the overla
   await waitFor(() => assert.equal(document.querySelector("[data-bubble-close-target]"), null));
   assert.equal(dragging[dragging.length - 1], false);
   assert.equal(interactive[interactive.length - 1], false);
-  fireEvent.mouseMove(document.body);
+  fireEvent.pointerMove(document.body);
   assert.equal(interactive[interactive.length - 1], false, "moving over empty overlay keeps it click-through");
+});
+
+test("while a head's menu is open, the whole overlay takes clicks; once it closes, empty space passes them through", async () => {
+  installBotTestIpc(LAYER_IPC);
+  const interactive: boolean[] = [];
+  renderLayer({ onInteractiveChange: (value) => interactive.push(value) });
+  const button = await head(/^Penny/u);
+  fireEvent.pointerMove(button);
+  assert.equal(interactive[interactive.length - 1], true, "over a head the overlay takes clicks");
+  fireEvent.pointerMove(document.body);
+  assert.equal(interactive[interactive.length - 1], false, "empty overlay is click-through");
+
+  fireEvent.contextMenu(button, { clientX: 960, clientY: 400 });
+  const menu = await screen.findByRole("menu");
+  await act(async () => {});
+  fireEvent.pointerMove(document.body);
+  assert.equal(interactive[interactive.length - 1], true, "beside an open menu the overlay still takes clicks");
+
+  fireEvent.keyDown(menu, { key: "Escape" });
+  await waitFor(() => assert.equal(screen.queryByRole("menu"), null));
+  await act(async () => {});
+  fireEvent.pointerMove(document.body);
+  assert.equal(interactive[interactive.length - 1], false, "with the menu closed, empty overlay is click-through again");
 });
 
 test("losing pointer capture mid-drag ends the drag without moving the head", async () => {

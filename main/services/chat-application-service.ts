@@ -861,6 +861,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
       for (const meta of await deps.chatStore.list(workspace.id)) {
         const chatId = meta.id;
         deps.designGrants?.revokeChat(chatId);
+        deps.designStylesWatch?.clearChat(chatId);
         deps.invalidateChatWorkspaceContext?.(chatId);
         await deps.resetChatWorkspaceSession?.(chatId).catch((error: unknown) => {
           deps.logError("chats", "Could not reset a chat's session after its folder changed.", error);

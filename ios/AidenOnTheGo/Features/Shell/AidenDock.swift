@@ -64,9 +64,16 @@ extension AidenAppTab {
     var dockSymbol: String {
         switch self {
         case .chats: "bubble"
-        case .bots: "person.2"
-        case .workspaces: "folder"
-        case .inbox: "tray"
+        case .bots: AidenChromeSymbols.bots
+        case .workspaces: AidenChromeSymbols.workspaces
+        case .inbox: AidenChromeSymbols.inbox
+        }
+    }
+
+    var usesCustomDockSymbol: Bool {
+        switch self {
+        case .chats: false
+        case .bots, .workspaces, .inbox: true
         }
     }
 
@@ -154,7 +161,7 @@ struct AidenDock: View, Equatable {
             onSelect(tab)
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: tab.dockSymbol)
+                (tab.usesCustomDockSymbol ? Image(tab.dockSymbol) : Image(systemName: tab.dockSymbol))
                     .font(.system(size: iconSize, weight: .medium))
                     .frame(width: iconSize + 2, height: iconSize + 2)
                     .overlay(alignment: .topTrailing) {
@@ -196,7 +203,11 @@ struct AidenDock: View, Equatable {
         .accessibilityHint(Text(isSelected ? chosenTabHint ?? "" : ""))
         .accessibilityInputLabels([Text(tab.title)])
         .accessibilityShowsLargeContentViewer {
-            Label(tab.title, systemImage: tab.dockSymbol)
+            if tab.usesCustomDockSymbol {
+                Label(tab.title, image: tab.dockSymbol)
+            } else {
+                Label(tab.title, systemImage: tab.dockSymbol)
+            }
         }
         .accessibilityIdentifier("aiden.dock.\(tab.rawValue)")
     }

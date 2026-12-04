@@ -21,7 +21,7 @@ import type {
   ManagedWorktreeDirtyState,
   ManagedWorktreeSnapshotCapture,
 } from "./git.js";
-import { GitManagedWorktreeDeleteError } from "./git.js";
+import { GitManagedWorktreeDeleteError, GitPreservedWorktreeError } from "./git.js";
 import {
   commitManagedWorktreeCreation,
   ManagedWorktreeCreationError,
@@ -537,11 +537,18 @@ export function createWorkspaceWorktreeApplicationService(
     owner: WorkspaceOperationDocumentOwner,
     sourceWorkspaceId: string,
     attempt: Pick<WorktreeFromBaseAttempt, "branch" | "ownershipToken" | "baseCommit">,
-  ): Promise<"absent" | "rolled-back"> => {
+  ): Promise<"absent" | "rolled-back" | "preserved"> => {
     const { rollbackOwnedWorktree } = dependencies;
     if (!rollbackOwnedWorktree) throw new Error("Recovering an interrupted worktree is unavailable.");
-    return dependencies.environment.run(owner, sourceWorkspaceId, async (resolved) =>
-      rollbackOwnedWorktree(resolved.folderPath, attempt.branch, attempt.ownershipToken, attempt.baseCommit));
+    return dependencies.environment.run(owner, sourceWorkspaceId, async (resolved) => {
+      try {
+        return await rollbackOwnedWorktree(resolved.folderPath, attempt.branch, attempt.ownershipToken, attempt.baseCommit);
+      } catch (error) {
+        // A changed or partially provisioned checkout is kept on purpose; a retry cannot remove it.
+        if (error instanceof GitPreservedWorktreeError) return "preserved";
+        throw error;
+      }
+    });
   };
 
   const remove = async (

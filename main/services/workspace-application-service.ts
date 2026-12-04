@@ -66,8 +66,11 @@ export interface WorkspaceApplicationDependencies {
   approvalRules?: { forgetWorkspace(workspaceId: string): Promise<void> };
   /** Ends aiden-design grants that serve the removed workspace's folder. */
   designGrants?: { revokeRoot(workspaceRoot: string): void };
-  /** Deletes the workspace's design canvas and its chats' views of it once its record is gone. */
-  designCanvas?: { removeWorkspace(workspaceId: string): Promise<void> };
+  /** Deletes the workspace's design canvas and its chats' views of it once its record is gone, or drops live-app state when its folder changes. */
+  designCanvas?: {
+    removeWorkspace(workspaceId: string): Promise<void>;
+    forgetWorkspaceApps?(workspaceId: string): Promise<void>;
+  };
   /** Tracks workspace removals from admission through settlement so shutdown waits before flushing design views. */
   trackDesignOperation?<T>(work: () => Promise<T>): Promise<T>;
   workspaceMutationGate: Pick<typeof workspaceMutationGate, "begin">;
@@ -625,6 +628,9 @@ export function createWorkspaceApplicationService(deps: WorkspaceApplicationDepe
           await memoryMove?.finish(saved !== undefined);
         }
         deps.designGrants?.revokeRoot(previousFolderPath);
+        await deps.designCanvas?.forgetWorkspaceApps?.(id).catch((error: unknown) => {
+          deps.logError("design", "Could not stop design-mode apps after replacing a missing folder.", error);
+        });
         deps.onChanged?.();
         await deps.afterFolderChanged?.(saved, previousFolderPath).catch((error: unknown) => {
           deps.logError("workspace", "Could not refresh chats after replacing a missing folder.", error);
