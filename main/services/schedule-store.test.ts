@@ -1,5 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { ScheduledScriptBinding } from "./schedule-script-policy.js";
+
+const scriptBinding = (name = "report.sh"): ScheduledScriptBinding => ({
+  version: 1,
+  environment: "agent-shell-v1",
+  location: "global",
+  selection: `/scripts/${name}`,
+  root: { path: "/scripts", device: "1", inode: "2" },
+  file: { path: `/scripts/${name}`, device: "1", inode: "3" },
+});
+const SCRIPT_BINDING = scriptBinding("report.sh");
 import {
   createScheduleStore,
   nextScheduledRun,
@@ -37,6 +48,47 @@ function testStore(now = 1_800_000_000_000) {
 }
 
 const ASSISTANT_PROVIDER_FINGERPRINT = "b".repeat(64);
+
+test("legacy script and script-watch definitions stay paused for review and cannot be re-enabled without consent", async () => {
+  const tasks = new MemoryPersistence<unknown[]>([
+    {
+      id: "legacy-script", name: "Existing script", mode: "script", enabled: true,
+      script: "report.sh", permission: "full", cron: "0 9 * * *", timezone: "UTC",
+      createdAt: 1, updatedAt: 2, notify: true,
+    },
+    {
+      id: "legacy-watch", name: "Existing script watch", mode: "llm", enabled: true,
+      prompt: "Summarize output", permission: "full", cron: "", timezone: "UTC",
+      trigger: { kind: "watch", source: { type: "script", script: "check.sh" }, everyMinutes: 15 },
+      createdAt: 3, updatedAt: 4, notify: true,
+    },
+  ]);
+  const runs = new MemoryPersistence<unknown[]>([]);
+  const store = createScheduleStore(tasks, runs);
+  const legacy = await store.get("legacy-script");
+  assert.equal(legacy?.script, "report.sh");
+  assert.equal(legacy?.enabled, false);
+  assert.equal(legacy?.nextRunAt, undefined);
+  assert.match(legacy?.lastError ?? "", /Review and save/);
+  await assert.rejects(store.setEnabled("legacy-script", true), /Review and save/);
+  await assert.rejects(store.updateRuntime("legacy-script", { enabled: true }), /Review and save/);
+  await assert.rejects(store.save({ ...legacy!, scriptBinding: scriptBinding("other.sh"), enabled: true }), /Review and save/);
+  const reviewed = await store.save({ ...legacy!, scriptBinding: SCRIPT_BINDING, enabled: true });
+  assert.equal(reviewed.enabled, true);
+  assert.equal(reviewed.lastError, undefined);
+  const reloaded = await createScheduleStore(tasks, runs).get(reviewed.id);
+  assert.equal(reloaded?.enabled, true);
+  assert.equal(reloaded?.scriptBinding?.location, "global");
+
+  const legacyWatch = await store.get("legacy-watch");
+  assert.equal(legacyWatch?.enabled, false);
+  assert.match(legacyWatch?.lastError ?? "", /Review and save/);
+  await assert.rejects(store.setEnabled("legacy-watch", true), /Review and save/);
+  const reviewedWatch = await store.save({ ...legacyWatch!, scriptBinding: scriptBinding("check.sh"), enabled: true });
+  assert.equal(reviewedWatch.enabled, true);
+  assert.equal(reviewedWatch.lastError, undefined);
+  assert.equal(reviewedWatch.scriptBinding?.selection, "/scripts/check.sh");
+});
 
 test("cron helpers validate timezone and return ordered future runs", () => {
   const from = new Date("2026-07-23T12:00:01.000Z");
@@ -167,6 +219,7 @@ test("ordinary schedule Web Search authority defaults closed, persists explicitl
   const script = await store.save({
     name: "Script brief",
     mode: "script",
+    scriptBinding: SCRIPT_BINDING,
     cron: "0 9 * * *",
     timezone: "UTC",
     script: "report.sh",
@@ -327,6 +380,7 @@ test("MCP-enabled tasks persist exact scope and require Full Ask Aiden access", 
     store.save({
       name: "Script connector",
       mode: "script",
+      scriptBinding: scriptBinding("brief.sh"),
       cron: "0 9 * * *",
       timezone: "UTC",
       script: "brief.sh",
@@ -342,6 +396,7 @@ test("run history is capped at the newest 50 entries per task", async () => {
   const task = await store.save({
     name: "Script",
     mode: "script",
+    scriptBinding: SCRIPT_BINDING,
     cron: "0 * * * *",
     timezone: "UTC",
     script: "report.sh",
@@ -371,6 +426,7 @@ test("Bot routine skip reasons survive a reload, including a person's pause", as
   const task = await store.save({
     name: "Script",
     mode: "script",
+    scriptBinding: SCRIPT_BINDING,
     cron: "0 * * * *",
     timezone: "UTC",
     script: "report.sh",
@@ -428,10 +484,16 @@ test("store methods remain safe when called without an object receiver", async (
   assert.equal(updated?.lastResult, "success");
 });
 
-test("script names reject traversal and path separators", () => {
+test("script names reject traversal, whitespace padding, hidden files, keys, and path separators", () => {
   assert.equal(validateScriptName("daily-report.sh"), "daily-report.sh");
   for (const invalid of [
     "",
+    " report.sh",
+    "report.sh ",
+    ".hidden.sh",
+    "cert.pem",
+    "private.key",
+    "bad\nname.sh",
     "..",
     "../secret.sh",
     "nested/task.sh",
@@ -515,6 +577,7 @@ test("a quarantined Assistant-profile task cannot be re-enabled with elevated ca
       name: "Corrupt Assistant task",
       enabled: true,
       mode: "script",
+      scriptBinding: SCRIPT_BINDING,
       cron: "0 9 * * *",
       timezone: "UTC",
       script: "report.sh",
@@ -640,6 +703,7 @@ test("script tasks require explicit Full permission", async () => {
     store.save({
       name: "Unsafe default",
       mode: "script",
+      scriptBinding: SCRIPT_BINDING,
       cron: "0 * * * *",
       timezone: "UTC",
       script: "report.sh",
@@ -932,6 +996,15 @@ test("a task trigger is checked strictly and only asks Aiden", async () => {
       trigger: { kind: "watch", source: { type: "url", url: "https://example.com" }, everyMinutes: 15 } }),
     /asks Aiden/u,
   );
-  const script = await store.save({ ...base, permission: "full", trigger: { kind: "watch", source: { type: "script", script: "check.sh" }, everyMinutes: 60 } });
+  await assert.rejects(
+    store.save({ ...base, permission: "full", trigger: { kind: "watch", source: { type: "script", script: "check.sh" }, everyMinutes: 60 } }),
+    /Review and save/u,
+  );
+  const script = await store.save({
+    ...base,
+    permission: "full",
+    scriptBinding: scriptBinding("check.sh"),
+    trigger: { kind: "watch", source: { type: "script", script: "check.sh" }, everyMinutes: 60 },
+  });
   assert.equal(script.trigger?.kind === "watch" && script.trigger.source.type, "script");
 });

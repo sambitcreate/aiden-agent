@@ -1,4 +1,10 @@
 import { Type } from "typebox";
+import {
+  scheduledTaskScriptName,
+  SCRIPT_REVIEW_REQUIRED,
+  scriptLocationLabel,
+  type ScheduledScriptBinding,
+} from "./schedule-script-policy.js";
 import { formatScheduledTaskTriggerLabel, isPrivateWatchAddress, parseScheduledTaskTrigger, type ScheduledTaskTrigger } from "../../renderer/shared/scheduled-task-trigger.js";
 import { localComputerNoun } from "../../renderer/shared/computer-noun.js";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
@@ -373,7 +379,11 @@ export interface ScheduleToolDependencies {
   runNow(id: string, expectedUpdatedAt: number, signal?: AbortSignal): Promise<ScheduledRun>;
   getWorkspace(id: string): Promise<Workspace | undefined>;
   listMcpServers(): Promise<McpServer[]>;
-  validateScript(input: { script: string; workspaceRoot?: string }): Promise<string>;
+  validateScript(input: {
+    script: string;
+    workspaceRoot?: string;
+    binding?: ScheduledScriptBinding;
+  }): Promise<ScheduledScriptBinding>;
   isSchedulingEnabled(): Promise<boolean>;
   getSettings(): Promise<AppSettings>;
   selectionProvider(providerId: string): Promise<StoredProvider | undefined>;
@@ -424,8 +434,12 @@ const defaultDependencies: ScheduleToolDependencies = withoutBotRoutines({
     }),
   getWorkspace: async (id) => (await import("./config-store.js")).configStore.getWorkspace(id),
   listMcpServers: async () => (await import("./config-store.js")).configStore.listMcpServers(),
-  validateScript: async (input) =>
-    (await import("./schedule-script.js")).resolveScheduledScript(input),
+  validateScript: async (input) => {
+    const scripts = await import("./schedule-script.js");
+    if (!input.binding) return scripts.bindScheduledScript(input);
+    await scripts.assertScheduledScriptBinding(input.binding, input.workspaceRoot ?? null, input.script);
+    return structuredClone(input.binding);
+  },
   isSchedulingEnabled: async () =>
     (await import("./config-store.js")).configStore
       .getSettings()
@@ -1267,22 +1281,44 @@ async function resolveStandardScheduleApproval(
     const workspaceId = params.clearWorkspace
       ? undefined
       : params.workspaceId?.trim() || existing?.workspaceId || (action === "create" ? defaultWorkspaceId : undefined);
+    const trigger = action === "create" ? toolTrigger(params.trigger, false) : undefined;
+    if (trigger && mode !== "llm") throw new Error("A task that runs from a trigger asks Aiden; use mode llm.");
+    const effectiveTrigger = trigger ?? existing?.trigger;
+    const triggerScript =
+      effectiveTrigger?.kind === "watch" && effectiveTrigger.source.type === "script"
+        ? effectiveTrigger.source.script
+        : undefined;
     const workspace = await workspaceFor(workspaceId, dependencies);
     let prompt: string | undefined;
     let script: string | undefined;
+    let scriptBinding: ScheduledScriptBinding | undefined;
+    const requestedPermission = params.permission ?? existing?.permission ?? "read-only";
     if (mode === "llm") {
       prompt = required(params.prompt ?? existing?.prompt, "prompt");
       bounded(prompt, "prompt", ASSISTANT_AUTOMATION_PROMPT_LIMIT);
       assertSafeDisplayText(prompt, "Task prompt", true);
       assertSafeScheduledPrompt(prompt);
+      if (triggerScript !== undefined) {
+        if (requestedPermission !== "full") {
+          throw new Error("A script watch runs a script unattended, so the task needs Full permission.");
+        }
+        bounded(triggerScript, "script", ASSISTANT_AUTOMATION_PROMPT_LIMIT);
+        assertSafeDisplayText(triggerScript, "Script name");
+        scriptBinding = await dependencies.validateScript({
+          script: triggerScript,
+          workspaceRoot: workspace?.folderPath,
+        });
+      }
     } else {
       if (params.permission === "read-only") throw new Error("Script tasks require Full permission.");
       script = required(params.script ?? existing?.script, "script");
       bounded(script, "script", ASSISTANT_AUTOMATION_PROMPT_LIMIT);
       assertSafeDisplayText(script, "Script name");
-      await dependencies.validateScript({ script, workspaceRoot: workspace?.folderPath });
+      scriptBinding = await dependencies.validateScript({
+        script,
+        workspaceRoot: workspace?.folderPath,
+      });
     }
-    const requestedPermission = params.permission ?? existing?.permission ?? "read-only";
     let mcpServerIds: string[] = [];
     if (mode === "llm") {
       if (requestedPermission === "read-only" && (params.mcpServerIds?.length ?? 0) > 0) {
@@ -1323,8 +1359,6 @@ async function resolveStandardScheduleApproval(
       }
     }
     const selected = await standardSelection(existing, selection, defaultModel);
-    const trigger = action === "create" ? toolTrigger(params.trigger, false) : undefined;
-    if (trigger && mode !== "llm") throw new Error("A task that runs from a trigger asks Aiden; use mode llm.");
     input = {
       id: existing?.id,
       name: bounded(
@@ -1348,6 +1382,7 @@ async function resolveStandardScheduleApproval(
         existing?.providerFingerprint ?? (selection ? selected.providerFingerprint : undefined),
       prompt,
       script,
+      ...(scriptBinding ? { scriptBinding } : {}),
       permission: mode === "script" || mcpServerIds.length > 0 ? "full" : requestedPermission,
       mcpServerIds: mode === "llm" ? mcpServerIds : undefined,
       webSearchEnabled: existing?.webSearchEnabled,
@@ -1372,6 +1407,13 @@ async function resolveStandardScheduleApproval(
     if (!trigger) assertSafeDisplayText(input.cron, "Cron schedule");
   } else {
     input = { ...existing! };
+    if (
+      (action === "run_now" || action === "resume") &&
+      scheduledTaskScriptName(existing!) !== undefined &&
+      !existing!.scriptBinding
+    ) {
+      throw new Error(SCRIPT_REVIEW_REQUIRED);
+    }
     if (
       existing!.mode === "llm" &&
       existing!.permission === "full" &&
@@ -1401,6 +1443,11 @@ async function resolveStandardScheduleApproval(
   const savedTrigger = input.trigger ?? undefined;
   const cron = savedTrigger ? "" : required(input.cron, "cron");
   const timezone = validateTimezone(input.timezone ?? systemTimezone());
+  const whenLabel = savedTrigger
+    ? savedTrigger.kind === "watch" && savedTrigger.source.type === "script"
+      ? `${formatScheduledTaskTriggerLabel(savedTrigger)} · ${input.scriptBinding ? scriptLocationLabel(input.scriptBinding) : "Review required"}`
+      : formatScheduledTaskTriggerLabel(savedTrigger)
+    : undefined;
   const details: ScheduledTaskApprovalDetails = {
     kind: "scheduled-task",
     action,
@@ -1409,9 +1456,12 @@ async function resolveStandardScheduleApproval(
     enabled: input.enabled ?? true,
     name: required(input.name, "name"),
     prompt: input.mode === "llm" ? required(input.prompt, "prompt") : null,
-    script: input.mode === "script" ? required(input.script, "script") : null,
+    script:
+      input.mode === "script"
+        ? `${required(input.script, "script")} · ${input.scriptBinding ? scriptLocationLabel(input.scriptBinding) : "Review required"}`
+        : null,
     cron,
-    ...(savedTrigger ? { whenLabel: formatScheduledTaskTriggerLabel(savedTrigger) } : {}),
+    ...(whenLabel ? { whenLabel } : {}),
     timezone,
     nextRunAt: savedTrigger ? 0 : nextScheduledRun(cron, timezone, from),
     notify: input.notify !== false,
@@ -1837,11 +1887,13 @@ export function createScheduleTaskTool(
         // Revalidate mutable inventories after approval. Persistence performs
         // the final revision compare-and-swap for updates.
         await standardScope(prepared.input, dependencies);
-        if (prepared.input.mode === "script") {
+        const scriptName = scheduledTaskScriptName(prepared.input);
+        if (scriptName !== undefined) {
           const workspace = await workspaceFor(prepared.input.workspaceId, dependencies);
           await dependencies.validateScript({
-            script: required(prepared.input.script, "script"),
+            script: required(scriptName, "script"),
             workspaceRoot: workspace?.folderPath,
+            binding: prepared.input.scriptBinding,
           });
         }
         throwIfScheduleToolAborted(signal);

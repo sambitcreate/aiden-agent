@@ -1,4 +1,6 @@
+import path from "node:path";
 import { Cron } from "croner";
+import { scheduledTaskScriptName, SCRIPT_REVIEW_REQUIRED } from "./schedule-script-policy.js";
 import { nextScheduledRun, type ScheduleStore } from "./schedule-store-core.js";
 import type {
   ScheduledRun,
@@ -221,6 +223,13 @@ export interface ScheduleServiceDependencies {
   pausedAfterFailures?(task: ScheduledTask, error: string): Promise<void>;
   /** Test seam for the periodic pending-fire reconciliation scan. */
   pendingRetryIntervalMs?: number;
+  /**
+   * Rechecks a script task's or script watch's reviewed file identity (root,
+   * file and workspace device/inode) before it is turned back on. Throws
+   * SCRIPT_REVIEW_REQUIRED when the file changed. Without it, resuming a
+   * script task fails closed.
+   */
+  verifyScriptBinding?(task: ScheduledTask): Promise<void>;
 }
 
 export function createScheduleServiceCore(
@@ -347,6 +356,17 @@ export function createScheduleServiceCore(
     try {
       const task = await store.get(taskId);
       if (!task || task.botId !== undefined || !task.enabled) return;
+      if (run.error === SCRIPT_REVIEW_REQUIRED) {
+        if (!isCurrent()) return;
+        await store.updateRuntime(taskId, {
+          enabled: false,
+          nextRunAt: undefined,
+          lastError: SCRIPT_REVIEW_REQUIRED,
+        }, isCurrent);
+        stopJob(taskId);
+        dependencies.broadcast({ taskId });
+        return;
+      }
       // Since the last pause or since the task was turned back on. Skipped and
       // stopped runs don't count; a failed run started by hand doesn't either,
       // though one that worked still ends the streak. A refusal counts.
@@ -409,6 +429,13 @@ export function createScheduleServiceCore(
           task.updatedAt !== options.expectedUpdatedAt
         ) {
           throw new Error("This automation changed. Refresh it before trying again.");
+        }
+        const scriptName = scheduledTaskScriptName(task);
+        if (
+          scriptName !== undefined &&
+          (!task.scriptBinding || path.basename(task.scriptBinding.selection) !== scriptName)
+        ) {
+          throw new Error(SCRIPT_REVIEW_REQUIRED);
         }
         state.workspaceId = task.workspaceId;
         workspaceResolved = true;
@@ -987,6 +1014,12 @@ export function createScheduleServiceCore(
           throw new Error("This automation changed. Refresh it before trying again.");
         }
         throwIfAborted(options.signal, "resume");
+        if (current && scheduledTaskScriptName(current) !== undefined) {
+          // A replaced or moved script stays paused until it is reviewed and saved again.
+          if (!dependencies.verifyScriptBinding) throw new Error(SCRIPT_REVIEW_REQUIRED);
+          await dependencies.verifyScriptBinding(current);
+          throwIfAborted(options.signal, "resume");
+        }
         const task = await store.setEnabled(id, true);
         const restore = async () => {
           if (!current) return;

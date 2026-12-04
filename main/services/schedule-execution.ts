@@ -8,7 +8,7 @@ import { chatStore } from "./chat-store.js";
 import { configStore } from "./config-store.js";
 import { llmClient } from "./llm-client.js";
 import { providerRegistry } from "./provider-registry.js";
-import { resolveScheduledScript, runScheduledScript } from "./schedule-script.js";
+import { assertScheduledScriptBinding, runBoundScheduledScript } from "./schedule-script.js";
 import { scheduleStore, type ScheduleStore } from "./schedule-store.js";
 import { scheduledGenerationToolPolicy } from "./scheduled-generation-policy.js";
 import { webSearchService } from "./web-search-main.js";
@@ -211,12 +211,9 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
       );
     }
     const workspace = await assertTaskWorkspaceReady(task);
-    const script = await resolveScheduledScript({
-      script: task.script ?? "",
-      workspaceRoot: workspace?.folderPath,
-    });
-    const processResult = await runScheduledScript(script, {
-      cwd: workspace?.folderPath ?? path.dirname(script),
+    await assertScheduledScriptBinding(task.scriptBinding, workspace ? workspace.folderPath : null, task.script);
+    const processResult = await runBoundScheduledScript(task.scriptBinding, {
+      cwd: workspace?.folderPath ?? path.dirname(task.scriptBinding!.file.path),
       signal,
     });
     if (processResult.aborted) {
