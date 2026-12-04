@@ -171,7 +171,7 @@ test("access cards keep their scope visible and wait for the host's answer", asy
     (globalThis as unknown as { accessRequestE2e: AccessE2eState }).accessRequestE2e.release(),
   );
   await expect(card).toBeHidden();
-  await expect(page.getByPlaceholder("Ask Planner")).toBeVisible();
+  await expect(page.getByPlaceholder("Message Planner")).toBeVisible();
 
   const { place: _place, ...wholeMac } = request;
   const wholeMacRequest: BotPendingAccessRequest = {

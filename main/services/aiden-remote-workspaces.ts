@@ -1,18 +1,10 @@
 import type { ManagedWorktreeRootIdentity } from "./managed-worktree-file-io.js";
-import {
-  capturePeerProjectRoot,
-  assertPeerProjectRoot,
-  createPeerProjectFile,
-} from "./peer-project-file-io.js";
+import { capturePeerProjectRoot, assertPeerProjectRoot, createPeerProjectFile } from "./peer-project-file-io.js";
 import { peerProjectGit } from "./peer-project-source.js";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { hasExactKeys, isRecord } from "../shared/guards.js";
-import {
-  parsePeerProjectClone,
-  PEER_PROJECT_CLONE_TIMEOUT_MS,
-  type PeerProjectCloneRequest,
-} from "../../renderer/shared/peer-project-clone.js";
+import { parsePeerProjectClone, PEER_PROJECT_CLONE_TIMEOUT_MS, type PeerProjectCloneRequest } from "../../renderer/shared/peer-project-clone.js";
 import { parseCloneUrl } from "../../renderer/shared/workspace-intake.js";
 import type { WorkspaceIntakeService } from "./workspace-intake.js";
 import { executeAidenDurableOperation } from "./aiden-remote-durable-operation.js";
@@ -26,6 +18,7 @@ import {
 import type { AidenRemoteWorkspaceBrowserService } from "./aiden-remote-workspace-browser.js";
 import type { createWorkspaceApplicationService } from "./workspace-application-service.js";
 import type { Workspace, WorkspacePermission } from "./types.js";
+import type { AidenRemoteWorkspaceGitCache, AidenRemoteWorkspaceGitSummary } from "./aiden-remote-workspace-git-cache.js";
 import { legacyWorkspaceTier, type ApprovalMode } from "../../renderer/shared/approval-mode.js";
 
 const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/u;
@@ -43,6 +36,8 @@ export interface AidenRemoteWorkspaceProjection {
   noWorkspace?: true;
   branchName?: string;
   repositoryName?: string;
+  /** The host's last background Git read of the folder; absent until one has finished cleanly. */
+  git?: AidenRemoteWorkspaceGitSummary;
   createdAt: string;
   updatedAt: string;
   revision: string;
@@ -88,11 +83,13 @@ function displayNameFromPath(value: string | undefined): string | undefined {
 /**
  * A workspace as a Remote client sees it. Phones know only the access tiers,
  * so `permission` is the tier that never reads narrower than what runs under
- * `globalMode` (`legacyWorkspaceTier`). The revision stays the stored one.
+ * `globalMode` (`legacyWorkspaceTier`). The revision stays the stored one, so
+ * the optional Git summary never changes it.
  */
 export function projectAidenRemoteWorkspace(
   workspace: Workspace,
   globalMode: ApprovalMode = "ask",
+  git?: AidenRemoteWorkspaceGitSummary,
 ): AidenRemoteWorkspaceProjection {
   return {
     id: workspace.id,
@@ -108,55 +105,35 @@ export function projectAidenRemoteWorkspace(
     ...(displayNameFromPath(workspace.managedWorktree?.repositoryPath)
       ? { repositoryName: displayNameFromPath(workspace.managedWorktree?.repositoryPath)! }
       : {}),
+    ...(git ? { git } : {}),
     createdAt: new Date(workspace.createdAt).toISOString(),
     updatedAt: new Date(workspace.updatedAt).toISOString(),
     revision: workspaceRevision(workspace),
   };
 }
 
-function parseCreate(
-  value: unknown,
-):
+function parseCreate(value: unknown):
   | { mode: "folderless"; name: string }
   | { mode: "scratch" }
   | { mode: "selected-folder"; selection: string; name?: string }
   | PeerProjectCloneRequest {
   const record = isRecord(value) ? value : null;
   if (!record || typeof record.mode !== "string") {
-    throw new AidenRemoteServiceError(
-      "invalid_request",
-      "The workspace creation request is invalid.",
-      400,
-    );
+    throw new AidenRemoteServiceError("invalid_request", "The workspace creation request is invalid.", 400);
   }
   if (record.mode === "clone") {
-    try {
-      return parsePeerProjectClone(record);
-    } catch {
-      throw new AidenRemoteServiceError(
-        "invalid_request",
-        "The project clone or environment file selection is invalid.",
-        400,
-      );
-    }
+    try { return parsePeerProjectClone(record); }
+    catch { throw new AidenRemoteServiceError("invalid_request", "The project clone or environment file selection is invalid.", 400); }
   }
   if (record.mode === "folderless") {
     if (!hasExactKeys(record, ["mode", "name"]) || !boundedString(record.name, 120)) {
-      throw new AidenRemoteServiceError(
-        "invalid_request",
-        "A folderless workspace requires a valid name.",
-        400,
-      );
+      throw new AidenRemoteServiceError("invalid_request", "A folderless workspace requires a valid name.", 400);
     }
     return { mode: "folderless", name: record.name.trim() };
   }
   if (record.mode === "scratch") {
     if (!hasExactKeys(record, ["mode"])) {
-      throw new AidenRemoteServiceError(
-        "invalid_request",
-        "The scratch workspace request is invalid.",
-        400,
-      );
+      throw new AidenRemoteServiceError("invalid_request", "The scratch workspace request is invalid.", 400);
     }
     return { mode: "scratch" };
   }
@@ -167,11 +144,7 @@ function parseCreate(
       !/^sel_[A-Za-z0-9_-]{43}$/u.test(record.selection) ||
       (record.name !== undefined && !boundedString(record.name, 120))
     ) {
-      throw new AidenRemoteServiceError(
-        "invalid_request",
-        "The selected-folder workspace request is invalid.",
-        400,
-      );
+      throw new AidenRemoteServiceError("invalid_request", "The selected-folder workspace request is invalid.", 400);
     }
     return {
       mode: "selected-folder",
@@ -179,11 +152,7 @@ function parseCreate(
       ...(typeof record.name === "string" ? { name: record.name.trim() } : {}),
     };
   }
-  throw new AidenRemoteServiceError(
-    "invalid_request",
-    "The workspace creation mode is invalid.",
-    400,
-  );
+  throw new AidenRemoteServiceError("invalid_request", "The workspace creation mode is invalid.", 400);
 }
 
 function parsePatch(value: unknown): {
@@ -198,12 +167,9 @@ function parsePatch(value: unknown): {
     !record ||
     !hasExactKeys(record, ["confirmedForeground"], ["name", "permission", "memoryEnabled"]) ||
     record.confirmedForeground !== true ||
-    (record.name === undefined &&
-      record.permission === undefined &&
-      record.memoryEnabled === undefined) ||
+    (record.name === undefined && record.permission === undefined && record.memoryEnabled === undefined) ||
     (record.name !== undefined && !boundedString(record.name, 120)) ||
-    (record.permission !== undefined &&
-      !PERMISSIONS.includes(record.permission as WorkspacePermission)) ||
+    (record.permission !== undefined && !PERMISSIONS.includes(record.permission as WorkspacePermission)) ||
     (record.memoryEnabled !== undefined && typeof record.memoryEnabled !== "boolean")
   ) {
     throw new AidenRemoteServiceError(
@@ -219,17 +185,20 @@ function parsePatch(value: unknown): {
       : {}),
     // An older client's Ask means Ask: the workspace's own mode becomes Ask
     // and its Mac grants go, which only ever narrows what runs.
-    ...(record.permission === "ask"
-      ? { approvalMode: "ask" as const, clearMacGrants: true as const }
+    ...(record.permission === "ask" ? { approvalMode: "ask" as const, clearMacGrants: true as const } : {}),
+    ...(typeof record.memoryEnabled === "boolean"
+      ? { memoryEnabled: record.memoryEnabled }
       : {}),
-    ...(typeof record.memoryEnabled === "boolean" ? { memoryEnabled: record.memoryEnabled } : {}),
   };
 }
 
 function mapOperationError(error: unknown, currentRevision?: string): never {
   if (!(error instanceof AidenOperationContractError)) throw error;
-  const status =
-    error.code === "revision_conflict" ? 409 : error.code === "idempotency_capacity" ? 429 : 409;
+  const status = error.code === "revision_conflict"
+    ? 409
+    : error.code === "idempotency_capacity"
+      ? 429
+      : 409;
   throw new AidenRemoteServiceError(
     error.code,
     error.code === "revision_conflict"
@@ -272,17 +241,19 @@ export class AidenRemoteWorkspaceService {
       /** Optional predicate hiding local-only workspaces on single-item lookups (e.g., an ephemeral floating chat's private folder). */
       isWorkspaceHidden?: (workspace: Workspace) => boolean | Promise<boolean>;
       /** Optional batch visibility filter for `list()` so callers avoid N+1 per-workspace lookups. */
-      filterVisibleWorkspaces?: (
-        workspaces: readonly Workspace[],
-      ) => Workspace[] | Promise<Workspace[]>;
+      filterVisibleWorkspaces?: (workspaces: readonly Workspace[]) => Workspace[] | Promise<Workspace[]>;
+      /**
+       * Workspace Git summaries kept in memory and refreshed in the background.
+       * Absent means workspaces carry no `git` summary. A read only peeks: it
+       * never waits on Git.
+       */
+      gitSummaries?: Pick<AidenRemoteWorkspaceGitCache, "peek">;
     },
   ) {
     this.idempotency = options.idempotency ?? new AidenIdempotencyLedger();
   }
 
-  get supportsClone(): boolean {
-    return Boolean(this.options.clone);
-  }
+  get supportsClone(): boolean { return Boolean(this.options.clone); }
 
   private async executeIdempotent<T>(
     scope: { deviceId: string; route: string; resourceId: string; key: string },
@@ -294,8 +265,7 @@ export class AidenRemoteWorkspaceService {
         ledger: this.idempotency,
         persist: this.options.persistIdempotency,
         notPreparedMessage: "Aiden could not durably prepare this workspace request.",
-        outcomeUnrecordedMessage:
-          "The workspace change may have completed, but Aiden could not durably record its outcome.",
+        outcomeUnrecordedMessage: "The workspace change may have completed, but Aiden could not durably record its outcome.",
       },
       scope,
       input,
@@ -307,11 +277,22 @@ export class AidenRemoteWorkspaceService {
     return (await this.options.approvalMode?.()) ?? "ask";
   }
 
-  async list(): Promise<{ workspaces: AidenRemoteWorkspaceProjection[] }> {
-    const [workspaces, mode] = await Promise.all([
-      this.options.application.list(),
-      this.globalMode(),
-    ]);
+  /** The cached Git summary for a workspace folder, queueing a background refresh when one is due. */
+  private gitSummary(workspace: Workspace): AidenRemoteWorkspaceGitSummary | undefined {
+    if (!workspace.folderPath || workspace.noWorkspace) return undefined;
+    return this.options.gitSummaries?.peek(workspace.folderPath);
+  }
+
+  private async projectWithGit(workspace: Workspace): Promise<AidenRemoteWorkspaceProjection> {
+    return projectAidenRemoteWorkspace(workspace, await this.globalMode(), this.gitSummary(workspace));
+  }
+
+  /**
+   * The visible workspaces. With `git: false` (MCP and chat start) no Git
+   * summary is read or refreshed.
+   */
+  async list(options: { git?: boolean } = {}): Promise<{ workspaces: AidenRemoteWorkspaceProjection[] }> {
+    const [workspaces, mode] = await Promise.all([this.options.application.list(), this.globalMode()]);
     let visible: Workspace[];
     if (this.options.filterVisibleWorkspaces) {
       visible = await this.options.filterVisibleWorkspaces(workspaces);
@@ -324,18 +305,19 @@ export class AidenRemoteWorkspaceService {
     } else {
       visible = workspaces;
     }
-    return { workspaces: visible.map((workspace) => projectAidenRemoteWorkspace(workspace, mode)) };
+    const withGit = options.git !== false;
+    return {
+      workspaces: visible.map((workspace) =>
+        projectAidenRemoteWorkspace(workspace, mode, withGit ? this.gitSummary(workspace) : undefined)),
+    };
   }
 
   async get(workspaceId: string): Promise<AidenRemoteWorkspaceProjection> {
     const workspace = await this.options.application.get(safeWorkspaceId(workspaceId));
-    if (
-      !workspace ||
-      (this.options.isWorkspaceHidden && (await this.options.isWorkspaceHidden(workspace)))
-    ) {
+    if (!workspace || (this.options.isWorkspaceHidden && (await this.options.isWorkspaceHidden(workspace)))) {
       throw new AidenRemoteServiceError("not_found", "This Aiden workspace no longer exists.", 404);
     }
-    return projectAidenRemoteWorkspace(workspace, await this.globalMode());
+    return this.projectWithGit(workspace);
   }
 
   async create(
@@ -360,18 +342,9 @@ export class AidenRemoteWorkspaceService {
         async () => {
           let workspace: Workspace;
           if (parsed.mode === "clone") {
-            if (!this.options.clone)
-              throw new AidenRemoteServiceError(
-                "not_found",
-                "Project cloning is not available on this computer.",
-                404,
-              );
-            const selection = await this.options.browser.consumeSelection(
-              deviceId,
-              parsed.selection,
-            );
-            const current = () =>
-              this.options.browser.revalidateConsumedSelection(deviceId, selection);
+            if (!this.options.clone) throw new AidenRemoteServiceError("not_found", "Project cloning is not available on this computer.", 404);
+            const selection = await this.options.browser.consumeSelection(deviceId, parsed.selection);
+            const current = () => this.options.browser.revalidateConsumedSelection(deviceId, selection);
             await current();
             const controller = new AbortController();
             const cancel = () => controller.abort();
@@ -381,90 +354,46 @@ export class AidenRemoteWorkspaceService {
             deadline.unref?.();
             try {
               const remote = parseCloneUrl(parsed.url);
-              if (!remote.ok)
-                throw new AidenRemoteServiceError(
-                  "invalid_request",
-                  "The repository remote is invalid.",
-                  400,
-                );
+              if (!remote.ok) throw new AidenRemoteServiceError("invalid_request", "The repository remote is invalid.", 400);
               const destination = path.join(selection.canonicalPath, remote.repoName);
               let child: ManagedWorktreeRootIdentity | undefined;
-              const repository = await this.options.clone(
-                { url: remote.url, destination },
-                {
-                  cloneId: randomUUID(),
-                  signal: controller.signal,
-                  onProgress: () => undefined,
-                  beforePublish: async (staged) => {
-                    const root = await capturePeerProjectRoot(staged);
-                    child = { ...root, path: destination };
-                    await current();
-                    await assertPeerProjectRoot(root);
-                    for (const file of parsed.files) {
-                      controller.signal.throwIfAborted();
-                      try {
-                        // A staging-path Git config can differ after the clone is moved.
-                        // Require protection under both case-matching modes.
-                        for (const ignoreCase of ["false", "true"]) {
-                          await peerProjectGit(root.path, [
-                            "-c",
-                            "core.excludesFile=/dev/null",
-                            "-c",
-                            `core.ignoreCase=${ignoreCase}`,
-                            "check-ignore",
-                            "-q",
-                            "--",
-                            file.name,
-                          ]);
-                        }
-                      } catch {
-                        throw new AidenRemoteServiceError(
-                          "invalid_request",
-                          "The destination repository must ignore each selected environment file.",
-                          400,
-                        );
+              const repository = await this.options.clone({ url: remote.url, destination }, {
+                cloneId: randomUUID(), signal: controller.signal, onProgress: () => undefined,
+                beforePublish: async staged => {
+                  const root = await capturePeerProjectRoot(staged);
+                  child = { ...root, path: destination };
+                  await current();
+                  await assertPeerProjectRoot(root);
+                  for (const file of parsed.files) {
+                    controller.signal.throwIfAborted();
+                    try {
+                      // A staging-path Git config can differ after the clone is moved.
+                      // Require protection under both case-matching modes.
+                      for (const ignoreCase of ["false", "true"]) {
+                        await peerProjectGit(root.path, ["-c", "core.excludesFile=/dev/null", "-c", `core.ignoreCase=${ignoreCase}`, "check-ignore", "-q", "--", file.name]);
                       }
-                      await assertPeerProjectRoot(root);
-                      await createPeerProjectFile(root, file.name, file.content, controller.signal);
+                    } catch {
+                      throw new AidenRemoteServiceError("invalid_request", "The destination repository must ignore each selected environment file.", 400);
                     }
+                    await assertPeerProjectRoot(root);
+                    await createPeerProjectFile(root, file.name, file.content, controller.signal);
+                  }
+                  await current();
+                },
+                beforeRegister: async () => { await current(); },
+                registration: {
+                  assertCurrent: async identity => {
                     await current();
-                  },
-                  beforeRegister: async () => {
-                    await current();
-                  },
-                  registration: {
-                    assertCurrent: async (identity) => {
-                      await current();
-                      if (
-                        !child ||
-                        identity.canonicalPath !== child.path ||
-                        identity.filesystemDevice !== child.device ||
-                        identity.filesystemInode !== child.inode
-                      )
-                        throw new Error("The cloned project folder changed before registration.");
-                      await assertPeerProjectRoot(child);
-                    },
+                    if (!child || identity.canonicalPath !== child.path || identity.filesystemDevice !== child.device || identity.filesystemInode !== child.inode) throw new Error("The cloned project folder changed before registration.");
+                    await assertPeerProjectRoot(child);
                   },
                 },
-              );
-              if (!repository.ok)
-                throw new AidenRemoteServiceError(
-                  "invalid_request",
-                  repository.code === "cancelled"
-                    ? "Project clone was stopped. Check the computer's project list before trying again."
-                    : repository.code === "register-failed"
-                      ? "The repository was cloned, but it could not be registered. Check the destination computer before retrying."
-                      : repository.reason,
-                  400,
-                );
+              });
+              if (!repository.ok) throw new AidenRemoteServiceError("invalid_request", repository.code === "cancelled" ? "Project clone was stopped. Check the computer's project list before trying again." : repository.code === "register-failed" ? "The repository was cloned, but it could not be registered. Check the destination computer before retrying." : repository.reason, 400);
               workspace = repository.workspace;
             } catch (error) {
               if (error instanceof AidenRemoteServiceError) throw error;
-              throw new AidenRemoteServiceError(
-                "invalid_request",
-                "The project could not be cloned with the selected environment files. Nothing existing was overwritten. Check the computer's project list before retrying.",
-                400,
-              );
+              throw new AidenRemoteServiceError("invalid_request", "The project could not be cloned with the selected environment files. Nothing existing was overwritten. Check the computer's project list before retrying.", 400);
             } finally {
               clearTimeout(deadline);
               signal?.removeEventListener("abort", cancel);
@@ -517,6 +446,8 @@ export class AidenRemoteWorkspaceService {
             }
           }
           this.options.notifyChanged?.();
+          // The recorded outcome carries no Git summary: Git never runs inside
+          // the durable action, and the next list or get fills it in.
           return projectAidenRemoteWorkspace(workspace, await this.globalMode());
         },
       );
@@ -533,10 +464,7 @@ export class AidenRemoteWorkspaceService {
   ): Promise<AidenRemoteWorkspaceProjection> {
     const id = safeWorkspaceId(workspaceId);
     const current = await this.options.application.get(id);
-    if (
-      !current ||
-      (this.options.isWorkspaceHidden && (await this.options.isWorkspaceHidden(current)))
-    ) {
+    if (!current || (this.options.isWorkspaceHidden && (await this.options.isWorkspaceHidden(current)))) {
       throw new AidenRemoteServiceError("not_found", "This Aiden workspace no longer exists.", 404);
     }
     requireWorkspaceRevision(expectedRevision, current);
@@ -545,16 +473,13 @@ export class AidenRemoteWorkspaceService {
       assertCurrent: (workspace) => requireWorkspaceRevision(expectedRevision, workspace),
     });
     this.options.notifyChanged?.();
-    return projectAidenRemoteWorkspace(updated, await this.globalMode());
+    return this.projectWithGit(updated);
   }
 
   async remove(workspaceId: string, expectedRevision: string): Promise<void> {
     const id = safeWorkspaceId(workspaceId);
     const current = await this.options.application.get(id);
-    if (
-      !current ||
-      (this.options.isWorkspaceHidden && (await this.options.isWorkspaceHidden(current)))
-    ) {
+    if (!current || (this.options.isWorkspaceHidden && (await this.options.isWorkspaceHidden(current)))) {
       throw new AidenRemoteServiceError("not_found", "This Aiden workspace no longer exists.", 404);
     }
     requireWorkspaceRevision(expectedRevision, current);

@@ -660,6 +660,7 @@
         "main/services/aiden-remote-lan-hostname.test.ts",
         "main/services/aiden-remote-workspace-browser.test.ts",
         "main/services/aiden-remote-workspace-http.test.ts",
+        "main/services/aiden-remote-workspace-git-cache.test.ts",
         "main/services/aiden-remote-workspaces.test.ts",
         "main/services/assistant/automation-runtime-contract.test.ts",
         "main/services/assistant/mcp-tool.test.ts",
@@ -2467,6 +2468,14 @@
     },
     {
       "test": "AidenShellUITests/testUnpairedShellFirstRunWalksDesktopCheckDownloadLinksAndAddComputer",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testWorkspaceSettingsKeepTheirEditsWhenTheWindowChangesWidth",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testWorkspaceSettingsOpensWithItsFormEveryTime",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
